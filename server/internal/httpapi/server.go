@@ -162,6 +162,7 @@ func (s *Server) mountAPIRoutes(mux *http.ServeMux) {
 	s.dockChatRoutes(mux)
 	s.httpClientRoutes(mux)
 	s.browserExtensionRoutes(mux)
+	s.browserCoPilotRoutes(mux)
 	s.speechRoutes(mux)
 	s.companionRoutes(mux)
 	strict := api.NewStrictHandlerWithOptions(s, nil, api.StrictHTTPServerOptions{

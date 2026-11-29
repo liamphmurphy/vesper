@@ -26,12 +26,12 @@ LIMIT 8;
 
 -- name: StopBrowserSharesForTab :exec
 -- A tab is shared with one chat at a time; sharing it again ends the last.
-UPDATE browser_shares SET stopped_at = now(), stop_reason = 'replaced'
+UPDATE browser_shares SET stopped_at = now(), stop_reason = 'replaced', copilot_enabled = false, copilot_paused = false, copilot_pause_reason = ''
 WHERE user_id = $1 AND tab_id = $2 AND stopped_at IS NULL;
 
 -- name: StopBrowserSharesForChat :exec
 -- A chat shows one shared tab at a time; a new share ends the last.
-UPDATE browser_shares SET stopped_at = now(), stop_reason = 'replaced'
+UPDATE browser_shares SET stopped_at = now(), stop_reason = 'replaced', copilot_enabled = false, copilot_paused = false, copilot_pause_reason = ''
 WHERE chat_id = $1 AND stopped_at IS NULL;
 
 -- name: CreateBrowserShare :one
@@ -61,7 +61,7 @@ WHERE id = $1 AND user_id = $2 AND stopped_at IS NULL
 RETURNING *;
 
 -- name: StopBrowserShare :one
-UPDATE browser_shares SET stopped_at = now(), stop_reason = $3
+UPDATE browser_shares SET stopped_at = now(), stop_reason = $3, copilot_enabled = false, copilot_paused = false, copilot_pause_reason = ''
 WHERE id = $1 AND user_id = $2 AND stopped_at IS NULL
 RETURNING *;
 

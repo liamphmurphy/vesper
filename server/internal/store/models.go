@@ -188,6 +188,25 @@ type BackupEncryption struct {
 	UpdatedAt   time.Time
 }
 
+type BrowserCopilotCommand struct {
+	ID          uuid.UUID
+	ShareID     uuid.UUID
+	WorkspaceID uuid.UUID
+	UserID      uuid.UUID
+	ChatID      uuid.UUID
+	PersonaID   *uuid.UUID
+	Kind        string
+	Payload     json.RawMessage
+	Status      string
+	GateReason  string
+	GateSummary string
+	Result      json.RawMessage
+	Error       string
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+	CompletedAt *time.Time
+}
+
 type BrowserExtensionToken struct {
 	UserID    uuid.UUID
 	TokenHash []byte
@@ -208,21 +227,26 @@ type BrowserSession struct {
 }
 
 type BrowserShare struct {
-	ID                uuid.UUID
-	WorkspaceID       uuid.UUID
-	UserID            uuid.UUID
-	ChatID            uuid.UUID
-	TabID             string
-	StartUrl          string
-	Until             string
-	IncludeScreenshot bool
-	Url               string
-	Title             string
-	PageText          string
-	SnapshotAt        *time.Time
-	StartedAt         time.Time
-	StoppedAt         *time.Time
-	StopReason        string
+	ID                 uuid.UUID
+	WorkspaceID        uuid.UUID
+	UserID             uuid.UUID
+	ChatID             uuid.UUID
+	TabID              string
+	StartUrl           string
+	Until              string
+	IncludeScreenshot  bool
+	Url                string
+	Title              string
+	PageText           string
+	SnapshotAt         *time.Time
+	StartedAt          time.Time
+	StoppedAt          *time.Time
+	StopReason         string
+	CopilotEnabled     bool
+	CopilotPaused      bool
+	CopilotPauseReason string
+	OriginHost         string
+	SomElements        json.RawMessage
 }
 
 type BrowserShareRead struct {

@@ -112,6 +112,12 @@ func (s *Service) Start(ctx context.Context, ws, userID uuid.UUID, in StartInput
 		if err != nil {
 			return err
 		}
+		if err = q.CancelPendingCoPilotCommandsForTab(ctx, store.CancelPendingCoPilotCommandsForTabParams{UserID: userID, TabID: in.TabID, Error: "the shared browser tab was replaced"}); err != nil {
+			return err
+		}
+		if err = q.CancelPendingCoPilotCommandsForChat(ctx, store.CancelPendingCoPilotCommandsForChatParams{ChatID: chat.ID, Error: "the shared browser tab was replaced"}); err != nil {
+			return err
+		}
 		if err = q.StopBrowserSharesForTab(ctx, store.StopBrowserSharesForTabParams{UserID: userID, TabID: in.TabID}); err != nil {
 			return err
 		}
@@ -217,6 +223,12 @@ func (s *Service) Stop(ctx context.Context, userID, shareID uuid.UUID, reason st
 			return err // already stopped, or not theirs (ErrNoRows → 404)
 		}
 		if err != nil {
+			return err
+		}
+		if err = q.CancelPendingCoPilotCommandsForShare(ctx, store.CancelPendingCoPilotCommandsForShareParams{
+			ShareID: share.ID,
+			Error:   stoppedNote(reason),
+		}); err != nil {
 			return err
 		}
 		if err = q.ClearBrowserShareScreenshot(ctx, share.ID); err != nil {

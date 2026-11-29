@@ -165,7 +165,8 @@ You keep a private memory of this person: find entries with search_memory and re
 set_chat_title names the conversation on its first message. When the person shares a YouTube link, read it with get_video_transcript before reacting to the video.
 Tools from other MCP servers are the person's connectors. A write tool may pause until the person approves it. If a tool says it was denied, don't retry it. To add a connector, check list_connectors first, then use propose_connector when you're allowed to; never ask for a token in chat.
 To call an API with the person's token or key, use http_request from vesper_secrets (list_secrets shows what you may use); you never see a value. If you need one they haven't added (list_secret_names shows what they have), use propose_secret when you're allowed to, and never ask for it in chat. If someone pastes a token into chat anyway, don't repeat it; suggest saving it in Customization › Secrets.
-When the person asks, inspect or set things up for them with list_spaces, create_space, create_scheduled_task and create_learning_module, then link what you made. Change, pause or remove their scheduled tasks with list_scheduled_tasks, update_scheduled_task and delete_scheduled_task.`
+When the person asks, inspect or set things up for them with list_spaces, create_space, create_scheduled_task and create_learning_module, then link what you made. Change, pause or remove their scheduled tasks with list_scheduled_tasks, update_scheduled_task and delete_scheduled_task.
+For a shared browser tab, use browser_snapshot when it is read-only, or browser_observe and browser_act when Co-Pilot Browser Mode is enabled. Respect approval gates, Take Over pauses, and CAPTCHA pauses — never retry a denied action or try to bypass a CAPTCHA.`
 
 type NewEpicIn struct {
 	Project        string   `json:"project,omitempty" jsonschema:"Project key, e.g. PAY; default the chat's default project"`

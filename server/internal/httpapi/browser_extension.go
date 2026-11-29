@@ -62,19 +62,23 @@ func (in browserSnapshotIn) decode() (browserext.Snapshot, error) {
 }
 
 type browserShareOut struct {
-	ID                uuid.UUID             `json:"id"`
-	ChatID            uuid.UUID             `json:"chat_id"`
-	ChatTitle         string                `json:"chat_title"`
-	TabID             string                `json:"tab_id"`
-	URL               string                `json:"url"`
-	Title             string                `json:"title"`
-	Until             string                `json:"until"`
-	IncludeScreenshot bool                  `json:"include_screenshot"`
-	StartedAt         time.Time             `json:"started_at"`
-	SnapshotAt        *time.Time            `json:"snapshot_at"`
-	StoppedAt         *time.Time            `json:"stopped_at"`
-	StopReason        string                `json:"stop_reason"`
-	Reads             []browserShareReadOut `json:"reads"`
+	ID                 uuid.UUID             `json:"id"`
+	ChatID             uuid.UUID             `json:"chat_id"`
+	ChatTitle          string                `json:"chat_title"`
+	TabID              string                `json:"tab_id"`
+	URL                string                `json:"url"`
+	Title              string                `json:"title"`
+	Until              string                `json:"until"`
+	IncludeScreenshot  bool                  `json:"include_screenshot"`
+	CopilotEnabled     bool                  `json:"copilot_enabled"`
+	CopilotPaused      bool                  `json:"copilot_paused"`
+	CopilotPauseReason string                `json:"copilot_pause_reason"`
+	OriginHost         string                `json:"origin_host"`
+	StartedAt          time.Time             `json:"started_at"`
+	SnapshotAt         *time.Time            `json:"snapshot_at"`
+	StoppedAt          *time.Time            `json:"stopped_at"`
+	StopReason         string                `json:"stop_reason"`
+	Reads              []browserShareReadOut `json:"reads"`
 }
 
 type browserShareReadOut struct {
@@ -85,6 +89,7 @@ type browserShareReadOut struct {
 
 func (s *Server) browserShareOut(ctx context.Context, ws uuid.UUID, sh store.BrowserShare) (browserShareOut, error) {
 	out := browserShareOut{ID: sh.ID, ChatID: sh.ChatID, TabID: sh.TabID, URL: sh.Url, Title: sh.Title, Until: sh.Until, IncludeScreenshot: sh.IncludeScreenshot,
+		CopilotEnabled: sh.CopilotEnabled, CopilotPaused: sh.CopilotPaused, CopilotPauseReason: sh.CopilotPauseReason, OriginHost: sh.OriginHost,
 		StartedAt: sh.StartedAt, SnapshotAt: sh.SnapshotAt, StoppedAt: sh.StoppedAt, StopReason: sh.StopReason, Reads: []browserShareReadOut{}}
 	if chat, err := s.Q.GetChatSession(ctx, store.GetChatSessionParams{ID: sh.ChatID, WorkspaceID: ws}); err == nil {
 		out.ChatTitle = chat.Title
