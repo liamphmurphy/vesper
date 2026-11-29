@@ -1395,6 +1395,24 @@ type Memory struct {
 	RecallCount         int32
 }
 
+type MemoryInsight struct {
+	ID          uuid.UUID
+	WorkspaceID uuid.UUID
+	UserID      uuid.UUID
+	PersonaID   *uuid.UUID
+	Kind        string
+	Status      string
+	Fingerprint string
+	Title       string
+	Summary     string
+	Detail      string
+	SourceRefs  json.RawMessage
+	Confidence  float64
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+	ResolvedAt  *time.Time
+}
+
 type MetricSnapshot struct {
 	WorkspaceID uuid.UUID
 	Range       string

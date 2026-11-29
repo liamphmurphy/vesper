@@ -24,11 +24,13 @@ struct RelatedContextInspectorView: View {
     }
 
     private static let statusRequest = SemanticSearchAPI.status()
+    private static let insightsRequest = SemanticSearchAPI.memoryInsights(status: "open")
 
     var body: some View {
         let p = theme.palette
         let entry = context.store.entry(relatedRequest)
         let status = context.store.entry(Self.statusRequest).data
+        let openInsightsCount = context.store.entry(Self.insightsRequest).data?.counts.total ?? 0
         let prefs = context.store.entry(prefsRequest).data?.preferences ?? []
         let items = entry.data?.items ?? []
         let sections = RelatedContextLogic.sections(from: items)
@@ -50,6 +52,17 @@ struct RelatedContextInspectorView: View {
                             Text("· Eco")
                                 .font(.system(size: theme.pointSize(.micro) + 1, weight: .medium))
                                 .foregroundStyle(theme.swiftUIColor("pill-human-fg", fallback: .orange))
+                        }
+                        if openInsightsCount > 0 {
+                            Button {
+                                context.window()?.app.aux.openSettings(destination: .pane(pane: .memory))
+                            } label: {
+                                Text("· \(openInsightsCount) \(openInsightsCount == 1 ? "insight" : "insights")")
+                                    .font(.system(size: theme.pointSize(.micro) + 1, weight: .semibold))
+                                    .foregroundStyle(p.accent)
+                            }
+                            .buttonStyle(.plain)
+                            .help("Review Living Memory insights in Settings")
                         }
                     }
                 }
@@ -176,6 +189,7 @@ struct RelatedContextInspectorView: View {
             guard enabled else { return }
             context.store.load(relatedRequest)
             context.store.load(Self.statusRequest)
+            context.store.load(Self.insightsRequest)
             context.store.load(prefsRequest)
         }
     }

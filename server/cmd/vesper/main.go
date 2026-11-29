@@ -241,6 +241,7 @@ func serve(ctx context.Context, log *slog.Logger) error {
 	srv.Semantic = semanticSvc
 	defer semanticSvc.Close()
 	go semanticSvc.RunIndexer(ctx, log)
+	go semanticSvc.RunSleepConsolidator(ctx, log)
 	hs := &http.Server{
 		Addr:              cfg.Addr,
 		Handler:           srv.Handler(),

@@ -224,6 +224,170 @@ public struct ContextPreferenceMutationResponse: Codable, Sendable, Equatable {
     }
 }
 
+/// Decay/freshness telemetry for one live memory from the Living Memory Engine.
+public struct MemoryFreshness: Codable, Sendable, Equatable {
+    public var score: Double
+    public var label: String // "fresh", "aging", "stale"
+    public var stale: Bool
+    public var daysSinceActive: Int
+    public var thresholdDays: Int
+    public var recallCount: Int
+
+    enum CodingKeys: String, CodingKey {
+        case score, label, stale
+        case daysSinceActive = "days_since_active"
+        case thresholdDays = "threshold_days"
+        case recallCount = "recall_count"
+    }
+
+    public init(
+        score: Double = 1.0,
+        label: String = "fresh",
+        stale: Bool = false,
+        daysSinceActive: Int = 0,
+        thresholdDays: Int = 0,
+        recallCount: Int = 0
+    ) {
+        self.score = score
+        self.label = label
+        self.stale = stale
+        self.daysSinceActive = daysSinceActive
+        self.thresholdDays = thresholdDays
+        self.recallCount = recallCount
+    }
+}
+
+public struct MemoryInsightRef: Codable, Sendable, Equatable, Hashable, Identifiable {
+    public var kind: String
+    public var id: String
+    public var title: String
+    public var subtitle: String?
+    public var snippet: String?
+    public var href: String
+    public var role: String?
+
+    public init(
+        kind: String,
+        id: String,
+        title: String,
+        subtitle: String? = nil,
+        snippet: String? = nil,
+        href: String = "",
+        role: String? = nil
+    ) {
+        self.kind = kind
+        self.id = id
+        self.title = title
+        self.subtitle = subtitle
+        self.snippet = snippet
+        self.href = href
+        self.role = role
+    }
+}
+
+public struct MemoryInsight: Codable, Sendable, Equatable, Identifiable {
+    public var id: String
+    public var personaId: String?
+    public var kind: String // "contradiction", "stale", "synthesis"
+    public var status: String // "open", "accepted", "dismissed"
+    public var title: String
+    public var summary: String
+    public var detail: String
+    public var sourceRefs: [MemoryInsightRef]
+    public var confidence: Double
+    public var createdAt: String
+    public var updatedAt: String
+    public var resolvedAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, kind, status, title, summary, detail, confidence
+        case personaId = "persona_id"
+        case sourceRefs = "source_refs"
+        case createdAt = "created_at"
+        case updatedAt = "updated_at"
+        case resolvedAt = "resolved_at"
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        personaId = try c.decodeIfPresent(String.self, forKey: .personaId)
+        kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? "stale"
+        status = try c.decodeIfPresent(String.self, forKey: .status) ?? "open"
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        summary = try c.decodeIfPresent(String.self, forKey: .summary) ?? ""
+        detail = try c.decodeIfPresent(String.self, forKey: .detail) ?? ""
+        sourceRefs = try c.decodeIfPresent([MemoryInsightRef].self, forKey: .sourceRefs) ?? []
+        confidence = try c.decodeIfPresent(Double.self, forKey: .confidence) ?? 0
+        createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
+        updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt) ?? ""
+        resolvedAt = try c.decodeIfPresent(String.self, forKey: .resolvedAt)
+    }
+}
+
+public struct MemoryInsightCounts: Codable, Sendable, Equatable {
+    public var contradiction: Int
+    public var stale: Int
+    public var synthesis: Int
+    public var total: Int
+
+    public init(contradiction: Int = 0, stale: Int = 0, synthesis: Int = 0, total: Int = 0) {
+        self.contradiction = contradiction
+        self.stale = stale
+        self.synthesis = synthesis
+        self.total = total
+    }
+}
+
+public struct MemoryInsightsResponse: Codable, Sendable, Equatable {
+    public var insights: [MemoryInsight]
+    public var counts: MemoryInsightCounts
+    public var freshness: [String: MemoryFreshness]
+
+    public init(
+        insights: [MemoryInsight] = [],
+        counts: MemoryInsightCounts = MemoryInsightCounts(),
+        freshness: [String: MemoryFreshness] = [:]
+    ) {
+        self.insights = insights
+        self.counts = counts
+        self.freshness = freshness
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        insights = try c.decodeIfPresent([MemoryInsight].self, forKey: .insights) ?? []
+        counts = try c.decodeIfPresent(MemoryInsightCounts.self, forKey: .counts) ?? MemoryInsightCounts()
+        freshness = try c.decodeIfPresent([String: MemoryFreshness].self, forKey: .freshness) ?? [:]
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case insights, counts, freshness
+    }
+}
+
+public struct SleepPassStats: Codable, Sendable, Equatable {
+    public var contradictions: Int
+    public var stale: Int
+    public var synthesis: Int
+    public var upserted: Int
+}
+
+public struct SleepPassResponse: Codable, Sendable, Equatable {
+    public var stats: SleepPassStats
+    public var insights: [MemoryInsight]
+    public var counts: MemoryInsightCounts
+    public var freshness: [String: MemoryFreshness]
+}
+
+public struct ResolveMemoryInsightBody: Encodable, Sendable, Equatable {
+    public var action: String
+
+    public init(action: String) {
+        self.action = action
+    }
+}
+
 public enum SemanticSearchAPI {
     public static func related(
         kind: String,
@@ -314,6 +478,39 @@ public enum SemanticSearchAPI {
             path: "/api/v1/search/context-preferences",
             query: query,
             decode: .empty
+        )
+    }
+
+    public static func memoryInsights(status: String = "open", kind: String? = nil) -> APIRequest<MemoryInsightsResponse> {
+        var query = [URLQueryItem(name: "status", value: status)]
+        if let kind, !kind.isEmpty {
+            query.append(URLQueryItem(name: "kind", value: kind))
+        }
+        return APIRequest(
+            method: "GET",
+            template: "/memories/insights",
+            path: "/api/v1/memories/insights",
+            query: query,
+            decode: .json
+        )
+    }
+
+    public static func runMemorySleepPass() -> APIRequest<SleepPassResponse> {
+        APIRequest(
+            method: "POST",
+            template: "/memories/insights/run",
+            path: "/api/v1/memories/insights/run",
+            decode: .json
+        )
+    }
+
+    public static func resolveMemoryInsight(id: String, action: String) -> APIRequest<MemoryInsight> {
+        APIRequest(
+            method: "POST",
+            template: "/memories/insights/{id}/resolve",
+            path: "/api/v1/memories/insights/\(APIPath.escape(id))/resolve",
+            body: .json(ResolveMemoryInsightBody(action: action)),
+            decode: .json
         )
     }
 }

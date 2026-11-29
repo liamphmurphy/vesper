@@ -309,6 +309,7 @@ func runApp(ctx context.Context, log *slog.Logger, args []string) error {
 	srv.Semantic = semanticSvc
 	defer semanticSvc.Close()
 	go semanticSvc.RunIndexer(ctx, log)
+	go semanticSvc.RunSleepConsolidator(ctx, log)
 
 	imgMgr := NewImageManager()
 	apiHandler := srv.Handler()
