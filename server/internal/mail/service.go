@@ -33,6 +33,7 @@ type Service struct {
 	Log        *slog.Logger
 	NewIMAP    func(ctx context.Context, creds AccountCredentials) (Client, error)
 	NewCardDAV func() ContactsFetcher
+	NewSender  func() Sender
 }
 
 func (s *Service) queries() *store.Queries {
@@ -61,6 +62,13 @@ func (s *Service) carddav() ContactsFetcher {
 		return s.NewCardDAV()
 	}
 	return CardDAVFetcher{}
+}
+
+func (s *Service) sender() Sender {
+	if s.NewSender != nil {
+		return s.NewSender()
+	}
+	return SMTPSender{}
 }
 
 func secretScope(userID uuid.UUID) string {

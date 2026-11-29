@@ -1470,6 +1470,9 @@ var Tools = []Tool{
 	define("search_transcripts", "Search across all local meeting and session recording transcripts and summaries.", searchTranscriptsTool),
 	define("update_recording_notes", "Write a structured summary, action items, or speaker names onto a recording and optionally export it as a formatted Knowledge note.", updateRecordingNotesTool),
 	define("list_local_models", "List configured local/offline LLM providers (Ollama, MLX, OpenAI-compatible, Apple Foundation Models), discovered models, and whether the current chat/Space/Persona is locked to Local Only.", listLocalModelsTool),
+	define("mail_read_thread", "Read a full email thread with HTML sanitization, prompt-injection isolation framing, and attachment metadata (part_id, filename, size).", mailReadThreadTool),
+	define("mail_extract_attachment", "Extract an email attachment by part_id and save it directly into the person's Library.", mailExtractAttachmentTool),
+	define("mail_propose_draft", "Stage an outbound email or reply as an approval-gated draft in Mail (never sends email until the person explicitly approves).", mailProposeDraftTool),
 }
 
 // ByName indexes Tools.
