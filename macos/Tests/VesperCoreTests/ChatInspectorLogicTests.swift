@@ -149,6 +149,28 @@ final class ChatInspectorLogicTests: XCTestCase {
         XCTAssertEqual(turnRow?.title, "Inspect the right rail")
     }
 
+    /// The chrome is republished whenever this model changes, and live activity is refolded on
+    /// every event flush; a seconds count in the note made every flush a new chrome.
+    func testLiveNoteElapsedIsWholeMinutesSoFlushesWithinAMinuteDontChangeTheModel() {
+        func note(elapsedMs: Int) -> String? {
+            let model = ChatInspectorLogic.buildInspectorModel(ChatInspectorLogic.Input(
+                chatId: "chat-1",
+                session: sampleSession(state: .running),
+                messages: [],
+                liveActivity: ChatTurnActivity(
+                    status: ChatStatusInfo(kind: .searchingCode, phrase: "searching the code"),
+                    elapsedMs: elapsedMs
+                ),
+                open: true
+            ))
+            let activity = model.tabs.first { $0.id == "activity" }
+            return activity?.sections?.first { $0.id == "live" }?.items.first { $0.id == "live_note" }?.detail
+        }
+        XCTAssertEqual(note(elapsedMs: 12_000), "Meow is searching the code\u{2026}")
+        XCTAssertEqual(note(elapsedMs: 61_000), "Meow is searching the code\u{2026} (1m)")
+        XCTAssertEqual(note(elapsedMs: 61_000), note(elapsedMs: 119_000))
+    }
+
     func testPlainChatOnlyShowsActivityTabAndFallsBackWhenSelectedTabDisappears() {
         let model = ChatInspectorLogic.buildInspectorModel(ChatInspectorLogic.Input(
             chatId: "chat-2",

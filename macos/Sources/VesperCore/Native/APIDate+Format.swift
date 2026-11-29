@@ -25,12 +25,24 @@ extension APIDate {
         return format(date, "MMM d", calendar: calendar, locale: locale)
     }
 
+    /// Building a `DateFormatter` costs ~115 µs, and chat rows format a timestamp on every body
+    /// evaluation, so formatters are kept per template, calendar, time zone and locale.
+    nonisolated(unsafe) private static var formatters: [String: DateFormatter] = [:]
+    private static let formattersLock = NSLock()
+
     private static func format(_ date: Date, _ template: String, calendar: Calendar, locale: Locale) -> String {
-        let formatter = DateFormatter()
-        formatter.calendar = calendar
-        formatter.timeZone = calendar.timeZone
-        formatter.locale = locale
-        formatter.setLocalizedDateFormatFromTemplate(template)
-        return formatter.string(from: date)
+        let key = "\(template)|\(calendar.identifier)|\(calendar.timeZone.identifier)|\(locale.identifier)"
+        return formattersLock.withLock {
+            let formatter = formatters[key] ?? {
+                let formatter = DateFormatter()
+                formatter.calendar = calendar
+                formatter.timeZone = calendar.timeZone
+                formatter.locale = locale
+                formatter.setLocalizedDateFormatFromTemplate(template)
+                formatters[key] = formatter
+                return formatter
+            }()
+            return formatter.string(from: date)
+        }
     }
 }
