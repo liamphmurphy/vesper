@@ -67,6 +67,9 @@ type Index struct {
 	implementers      map[string][]int
 	implementersBySym map[int][]int
 	refsBySymbol      map[string][]Reference
+
+	searchOnce  sync.Once
+	searchIndex *lexicalSearchIndex
 }
 
 // FileCount returns the number of indexed files.
