@@ -10,6 +10,9 @@ import VesperCore
 final class WindowRootController: NSViewController, NSUserInterfaceValidations {
     let split: NSSplitViewController
     private var rail: RailBarView?
+    /// What the rail last showed. The tracked read re-fires on any change to the active tab's
+    /// state (a chat publishes its chrome on every turn event), mostly with an identical rail.
+    private var appliedRail: (model: RailModel?, theme: ThemeTokens?)?
     private var railWidth: NSLayoutConstraint?
     private var splitTrailing: NSLayoutConstraint?
     private var toastHost: ToastHostingView?
@@ -88,8 +91,11 @@ final class WindowRootController: NSViewController, NSUserInterfaceValidations {
             if active?.state.railHidden == true { return (nil, active?.state.theme) }
             return (services()?.nativeRail.model(for: active, poppedOut: poppedOut), active?.state.theme)
         }) { [weak self] model, theme in
-            self?.railWidth?.constant = model == nil ? 0 : RailBarView.width
-            self?.rail?.apply(model, theme: theme)
+            guard let self else { return }
+            if let applied = self.appliedRail, applied.model == model, applied.theme == theme { return }
+            self.appliedRail = (model, theme)
+            self.railWidth?.constant = model == nil ? 0 : RailBarView.width
+            self.rail?.apply(model, theme: theme)
         }
     }
 

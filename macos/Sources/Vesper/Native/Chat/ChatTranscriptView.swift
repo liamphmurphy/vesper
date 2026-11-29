@@ -21,7 +21,8 @@ struct ChatTranscriptView: View {
     var scrollToMessageRequest: ChatScrollMessageRequest?
     var editLastUserMessageToken: Int = 0
     var isStopping: Bool = false
-    var hasPinnedPlanBar: Bool = false
+    /// The host pins the running turn's plan above its composer (`ChatLivePlanBar`).
+    var pinsPlanBar: Bool = false
     let onSendReply: @MainActor (String) -> Void
     var onQuoteMessage: (@MainActor (String, String?) -> Void)? = nil
     var onOpenThread: (@MainActor (String) -> Void)? = nil
@@ -40,6 +41,7 @@ struct ChatTranscriptView: View {
     @Namespace private var activityMorphNamespace
     @State private var watched: [QueryKey] = []
     @State private var parseCache = ChatParsedMessageCache()
+    @State private var rowActions = ChatTranscriptRowActions()
     @State private var windowState = (chatId: "", limit: ChatTranscriptWindow.initialLimit)
     @State private var pendingPrependAnchor: String?
     @State private var isNearBottom = true
@@ -72,6 +74,7 @@ struct ChatTranscriptView: View {
     }
 
     var body: some View {
+        rowActions.refresh(from: self)
         let store = context.store
         let messagesEntry = store.entry(messagesRequest)
         let messages = messagesEntry.data?.messages ?? []
@@ -240,26 +243,17 @@ struct ChatTranscriptView: View {
                                     harnessModels: harnessModels,
                                     findRow: rowOffset,
                                     morphNamespace: isLastMessage ? activityMorphNamespace : nil,
-                                    onSendReply: onSendReply,
-                                    onQuoteMessage: onQuoteMessage,
-                                    onOpenThread: onOpenThread,
-                                    onForkMessage: onForkMessage,
-                                    onSaveWiki: onSaveWiki,
-                                    onSecondOpinion: onSecondOpinion,
-                                    onSelectReplyVariant: onSelectReplyVariant,
-                                    onEditLastUserMessage: onEditLastUserMessage,
+                                    actions: rowActions,
+                                    actionsPresent: rowActions.present,
                                     editRequestToken: isLastUser ? editLastUserMessageToken : 0,
-                                    onRegenerateMessage: onRegenerateMessage,
                                     isReadingAloud: readingMessageId == message.id,
-                                    onToggleReadAloud: onToggleReadAloud,
-                                    onSelectionAction: onSelectionAction,
-                                    onSaveAsTemplate: onSaveAsTemplate,
                                     onScrollToSelf: {
                                         withAnimation(.easeOut(duration: 0.2)) {
                                             proxy.scrollTo(message.id, anchor: .top)
                                         }
                                     }
                                 )
+                                .equatable()
                                 .overlay(
                                     RoundedRectangle(cornerRadius: 10)
                                         .stroke(isFindCurrent ? theme.palette.accent : .clear, lineWidth: 1.5)
@@ -301,7 +295,7 @@ struct ChatTranscriptView: View {
                                         personas: personas,
                                         fallbackSpeakerName: session?.agent.name ?? "Assistant",
                                         isStopping: isStopping,
-                                        hasPinnedPlanBar: hasPinnedPlanBar,
+                                        pinsPlanBar: pinsPlanBar,
                                         morphId: liveSince.map { "turn-card-\($0)" },
                                         morphNamespace: activityMorphNamespace
                                     )
@@ -659,7 +653,123 @@ private struct ChatStreamingReplyBubble: View {
 
 // MARK: - Isolated Message Row
 
-private struct ChatMessageRowView: View {
+/// The transcript host's callbacks, refreshed on every transcript pass. Rows are `Equatable` on
+/// their data alone and skip re-evaluating when it hasn't changed, so a row can be showing a body
+/// from an older pass; calling through this box always reaches the host's newest callbacks
+/// (which capture state like the active persona).
+@MainActor
+final class ChatTranscriptRowActions {
+    struct Present: OptionSet, Equatable {
+        let rawValue: Int
+        static let quoteMessage = Present(rawValue: 1 << 0)
+        static let openThread = Present(rawValue: 1 << 1)
+        static let forkMessage = Present(rawValue: 1 << 2)
+        static let saveWiki = Present(rawValue: 1 << 3)
+        static let secondOpinion = Present(rawValue: 1 << 4)
+        static let selectReplyVariant = Present(rawValue: 1 << 5)
+        static let editLastUserMessage = Present(rawValue: 1 << 6)
+        static let regenerateMessage = Present(rawValue: 1 << 7)
+        static let toggleReadAloud = Present(rawValue: 1 << 8)
+        static let selectionAction = Present(rawValue: 1 << 9)
+        static let saveAsTemplate = Present(rawValue: 1 << 10)
+    }
+
+    private var host: ChatTranscriptView?
+    private(set) var present: Present = []
+
+    /// Called at the top of the transcript's body. The box is not observable, so this never
+    /// invalidates a view.
+    func refresh(from host: ChatTranscriptView) {
+        self.host = host
+        var present: Present = []
+        if host.onQuoteMessage != nil { present.insert(.quoteMessage) }
+        if host.onOpenThread != nil { present.insert(.openThread) }
+        if host.onForkMessage != nil { present.insert(.forkMessage) }
+        if host.onSaveWiki != nil { present.insert(.saveWiki) }
+        if host.onSecondOpinion != nil { present.insert(.secondOpinion) }
+        if host.onSelectReplyVariant != nil { present.insert(.selectReplyVariant) }
+        if host.onEditLastUserMessage != nil { present.insert(.editLastUserMessage) }
+        if host.onRegenerateMessage != nil { present.insert(.regenerateMessage) }
+        if host.onToggleReadAloud != nil { present.insert(.toggleReadAloud) }
+        if host.onSelectionAction != nil { present.insert(.selectionAction) }
+        if host.onSaveAsTemplate != nil { present.insert(.saveAsTemplate) }
+        self.present = present
+    }
+
+    var sendReply: @MainActor (String) -> Void {
+        { [weak self] in self?.host?.onSendReply($0) }
+    }
+    var quoteMessage: (@MainActor (String, String?) -> Void)? {
+        guard present.contains(.quoteMessage) else { return nil }
+        return { [weak self] body, mention in
+            self?.host?.onQuoteMessage?(body, mention)
+        }
+    }
+    var openThread: (@MainActor (String) -> Void)? {
+        guard present.contains(.openThread) else { return nil }
+        return { [weak self] messageId in
+            self?.host?.onOpenThread?(messageId)
+        }
+    }
+    var forkMessage: (@MainActor (API.ChatMessage) -> Void)? {
+        guard present.contains(.forkMessage) else { return nil }
+        return { [weak self] message in
+            self?.host?.onForkMessage?(message)
+        }
+    }
+    var saveWiki: (@MainActor (API.ChatMessage) -> Void)? {
+        guard present.contains(.saveWiki) else { return nil }
+        return { [weak self] message in
+            self?.host?.onSaveWiki?(message)
+        }
+    }
+    var secondOpinion: (@MainActor (API.ChatMessage, API.Harness, String) -> Void)? {
+        guard present.contains(.secondOpinion) else { return nil }
+        return { [weak self] message, harness, model in
+            self?.host?.onSecondOpinion?(message, harness, model)
+        }
+    }
+    var selectReplyVariant: (@MainActor (String, Int) -> Void)? {
+        guard present.contains(.selectReplyVariant) else { return nil }
+        return { [weak self] userMessageId, index in
+            self?.host?.onSelectReplyVariant?(userMessageId, index)
+        }
+    }
+    var editLastUserMessage: (@MainActor (String) async -> String?)? {
+        guard present.contains(.editLastUserMessage) else { return nil }
+        return { [weak self] body in
+            guard let edit = self?.host?.onEditLastUserMessage else { return nil }
+            return await edit(body)
+        }
+    }
+    var regenerateMessage: (@MainActor (API.ChatMessage, String, String, API.Harness?, String?) async -> String?)? {
+        guard present.contains(.regenerateMessage) else { return nil }
+        return { [weak self] reply, userMessageId, userBody, harness, model in
+            guard let regenerate = self?.host?.onRegenerateMessage else { return nil }
+            return await regenerate(reply, userMessageId, userBody, harness, model)
+        }
+    }
+    var toggleReadAloud: (@MainActor (API.ChatMessage, String?, String, String) -> Void)? {
+        guard present.contains(.toggleReadAloud) else { return nil }
+        return { [weak self] message, personaId, speakerName, bodyMd in
+            self?.host?.onToggleReadAloud?(message, personaId, speakerName, bodyMd)
+        }
+    }
+    var selectionAction: (@MainActor (API.ChatMessage, String?, ChatSelectionAction, String) -> Void)? {
+        guard present.contains(.selectionAction) else { return nil }
+        return { [weak self] message, speaker, action, excerpt in
+            self?.host?.onSelectionAction?(message, speaker, action, excerpt)
+        }
+    }
+    var saveAsTemplate: (@MainActor (String) -> Void)? {
+        guard present.contains(.saveAsTemplate) else { return nil }
+        return { [weak self] body in
+            self?.host?.onSaveAsTemplate?(body)
+        }
+    }
+}
+
+private struct ChatMessageRowView: View, Equatable {
     @Environment(NativeScreenContext.self) private var context
     @Environment(\.vesperTheme) private var theme
 
@@ -687,21 +797,59 @@ private struct ChatMessageRowView: View {
     let harnessModels: [API.ChatHarnessModels]
     let findRow: Int
     var morphNamespace: Namespace.ID? = nil
-    let onSendReply: @MainActor (String) -> Void
-    let onQuoteMessage: (@MainActor (String, String?) -> Void)?
-    let onOpenThread: (@MainActor (String) -> Void)?
-    let onForkMessage: (@MainActor (API.ChatMessage) -> Void)?
-    let onSaveWiki: (@MainActor (API.ChatMessage) -> Void)?
-    let onSecondOpinion: (@MainActor (API.ChatMessage, API.Harness, String) -> Void)?
-    let onSelectReplyVariant: (@MainActor (String, Int) -> Void)?
-    let onEditLastUserMessage: (@MainActor (String) async -> String?)?
+    let actions: ChatTranscriptRowActions
+    /// Which callbacks the host provides, as of this pass: rows hide buttons for missing ones.
+    let actionsPresent: ChatTranscriptRowActions.Present
     var editRequestToken: Int = 0
-    let onRegenerateMessage: (@MainActor (API.ChatMessage, String, String, API.Harness?, String?) async -> String?)?
     let isReadingAloud: Bool
-    let onToggleReadAloud: (@MainActor (API.ChatMessage, String?, String, String) -> Void)?
-    let onSelectionAction: (@MainActor (API.ChatMessage, String?, ChatSelectionAction, String) -> Void)?
-    let onSaveAsTemplate: (@MainActor (String) -> Void)?
+    /// Scrolls the transcript's proxy to this row; captures nothing that changes between passes.
     let onScrollToSelf: @MainActor () -> Void
+
+    /// Data only: callbacks go through `actions`, which always reaches the newest host closures,
+    /// so a row whose data is unchanged can skip its body when the transcript re-evaluates.
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.chatId == rhs.chatId
+            && lhs.message == rhs.message
+            && lhs.displayedBodyMd == rhs.displayedBodyMd
+            && lhs.parsed == rhs.parsed
+            && lhs.nextMessageBody == rhs.nextMessageBody
+            && lhs.personaId == rhs.personaId
+            && lhs.speakerName == rhs.speakerName
+            && lhs.isRunning == rhs.isRunning
+            && lhs.isLastUserMessage == rhs.isLastUserMessage
+            && lhs.isLastAssistantMessage == rhs.isLastAssistantMessage
+            && lhs.lastUserMessageId == rhs.lastUserMessageId
+            && lhs.lastUserMessageBody == rhs.lastUserMessageBody
+            && lhs.variants == rhs.variants
+            && lhs.activeVariantIndex == rhs.activeVariantIndex
+            && lhs.turnWindow == rhs.turnWindow
+            && lhs.endedTurn == rhs.endedTurn
+            && lhs.workflowRuns == rhs.workflowRuns
+            && lhs.canvases == rhs.canvases
+            && lhs.audios == rhs.audios
+            && lhs.videos == rhs.videos
+            && lhs.personas == rhs.personas
+            && lhs.harnessModels == rhs.harnessModels
+            && lhs.findRow == rhs.findRow
+            && lhs.morphNamespace == rhs.morphNamespace
+            && lhs.actions === rhs.actions
+            && lhs.actionsPresent == rhs.actionsPresent
+            && lhs.editRequestToken == rhs.editRequestToken
+            && lhs.isReadingAloud == rhs.isReadingAloud
+    }
+
+    private var onSendReply: @MainActor (String) -> Void { actions.sendReply }
+    private var onQuoteMessage: (@MainActor (String, String?) -> Void)? { actions.quoteMessage }
+    private var onOpenThread: (@MainActor (String) -> Void)? { actions.openThread }
+    private var onForkMessage: (@MainActor (API.ChatMessage) -> Void)? { actions.forkMessage }
+    private var onSaveWiki: (@MainActor (API.ChatMessage) -> Void)? { actions.saveWiki }
+    private var onSecondOpinion: (@MainActor (API.ChatMessage, API.Harness, String) -> Void)? { actions.secondOpinion }
+    private var onSelectReplyVariant: (@MainActor (String, Int) -> Void)? { actions.selectReplyVariant }
+    private var onEditLastUserMessage: (@MainActor (String) async -> String?)? { actions.editLastUserMessage }
+    private var onRegenerateMessage: (@MainActor (API.ChatMessage, String, String, API.Harness?, String?) async -> String?)? { actions.regenerateMessage }
+    private var onToggleReadAloud: (@MainActor (API.ChatMessage, String?, String, String) -> Void)? { actions.toggleReadAloud }
+    private var onSelectionAction: (@MainActor (API.ChatMessage, String?, ChatSelectionAction, String) -> Void)? { actions.selectionAction }
+    private var onSaveAsTemplate: (@MainActor (String) -> Void)? { actions.saveAsTemplate }
 
     @State private var togglingBookmark = false
     @State private var isReplyCollapsed = false

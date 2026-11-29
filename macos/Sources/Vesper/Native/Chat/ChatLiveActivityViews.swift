@@ -425,7 +425,8 @@ struct ChatTurnStepsCardView: View {
     var body: some View {
         let events = context.store.entry(API.listRunEvents(id: runId)).data?.events ?? []
         let turn = ChatTurnActivity.finishedTurn(
-            events: events.map(ChatRunEvent.init),
+            runId: runId,
+            events: events,
             outcome: outcome,
             since: since,
             until: until,
@@ -474,7 +475,8 @@ struct ChatEndedTurnSectionView: View {
     var body: some View {
         let events = context.store.entry(API.listRunEvents(id: runId)).data?.events ?? []
         let turn = ChatTurnActivity.finishedTurn(
-            events: events.map(ChatRunEvent.init),
+            runId: runId,
+            events: events,
             outcome: ended.outcome,
             since: ended.since,
             until: ended.until,
@@ -1029,7 +1031,8 @@ struct ChatLiveActivityCardView: View {
     var personas: [API.Persona] = []
     let fallbackSpeakerName: String
     var isStopping: Bool = false
-    var hasPinnedPlanBar: Bool = false
+    /// The host pins this turn's plan above its composer, so the card can leave plan steps out.
+    var pinsPlanBar: Bool = false
     var morphId: String? = nil
     var morphNamespace: Namespace.ID? = nil
 
@@ -1086,7 +1089,11 @@ struct ChatLiveActivityCardView: View {
             return nil
         }()
         let shouldShowLiveThinking = showLiveThinking && (!activity.thinkingBlocks.isEmpty || activity.timingPhase == .thinking)
-        let deduplicatePlanSteps = activity.planned && hasPinnedPlanBar
+        // The pinned bar folds persisted events only; dedupe only once it can show the plan.
+        let deduplicatePlanSteps = activity.planned && pinsPlanBar && {
+            let pinned = ChatTurnActivity.fold(events: persistedEvents, since: since, now: now)
+            return ChatTurnActivity.planProgress(steps: pinned.steps, planned: pinned.planned) != nil
+        }()
 
         VStack(alignment: .leading, spacing: 8) {
             // Message-row aligned persona identity header (24pt avatar matches ChatMessageRowView)

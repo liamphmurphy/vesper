@@ -35,8 +35,7 @@ struct ChatComposerSlot: View {
     var onEditLastUserMessage: (@MainActor () -> Bool)? = nil
     var prefill: ChatComposerPrefill? = nil
     var onPrefillApplied: (@MainActor (Int) -> Void)? = nil
-    var livePlanProgress: ChatPlanProgress? = nil
-    var livePlanTurnKey: String = ""
+    var livePlan: ChatLivePlanSource? = nil
     var inline: Bool = false
     var autoFocusOnSwitch: Bool = true
     var placeholderOverride: String? = nil
@@ -71,8 +70,7 @@ struct ChatComposerSlot: View {
             onEditLastUserMessage: onEditLastUserMessage,
             prefill: prefill,
             onPrefillApplied: onPrefillApplied,
-            livePlanProgress: livePlanProgress,
-            livePlanTurnKey: livePlanTurnKey,
+            livePlan: livePlan,
             inline: inline,
             autoFocusOnSwitch: autoFocusOnSwitch,
             placeholderOverride: placeholderOverride

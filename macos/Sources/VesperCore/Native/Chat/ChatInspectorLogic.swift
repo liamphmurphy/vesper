@@ -194,8 +194,10 @@ public enum ChatInspectorLogic {
                 var liveItems: [InspectorItem] = []
                 if let liveActivity {
                     var summary = "\(speakerName) is \(liveActivity.status.phrase)\u{2026}"
-                    if let elapsed = liveActivity.elapsedMs {
-                        summary += " (\(ChatTurnActivity.formatSpan(ms: elapsed)))"
+                    // Whole minutes only: the published chrome is compared on every event flush,
+                    // and a seconds count made each flush a new chrome for the whole shell.
+                    if let elapsed = liveActivity.elapsedMs, elapsed >= 60_000 {
+                        summary += " (\(elapsed / 60_000)m)"
                     }
                     liveItems.append(InspectorItem(id: "live_note", kind: .note, detail: summary, tone: .accent))
                     if !liveActivity.steps.isEmpty {
