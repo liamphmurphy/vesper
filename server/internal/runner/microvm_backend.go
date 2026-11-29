@@ -798,7 +798,55 @@ func (b *MicroVM) stopRunVM(ctx context.Context, runID string) {
 	}
 }
 
+func resolveWorkspaceDir(rel string) (string, error) {
+	if rel == "" {
+		return workspacePath, nil
+	}
+	if strings.HasPrefix(rel, "/") {
+		return "", fmt.Errorf("microvm: invalid workspace dir %q", rel)
+	}
+	cleaned := path.Clean(rel)
+	if cleaned == "." {
+		return workspacePath, nil
+	}
+	if cleaned == ".." || strings.HasPrefix(cleaned, "../") {
+		return "", fmt.Errorf("microvm: invalid workspace dir %q", rel)
+	}
+	return path.Join(workspacePath, cleaned), nil
+}
+
+func resolveWorkspaceFile(baseDir, rel string) (string, error) {
+	if rel == "" || strings.HasPrefix(rel, "/") {
+		return "", fmt.Errorf("microvm: invalid workspace file path %q", rel)
+	}
+	cleaned := path.Clean(rel)
+	if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") {
+		return "", fmt.Errorf("microvm: invalid workspace file path %q", rel)
+	}
+	return path.Join(baseDir, cleaned), nil
+}
+
 func (b *MicroVM) Start(ctx context.Context, runID string, spec ExecSpec) (Process, error) {
+	dir, err := resolveWorkspaceDir(spec.Dir)
+	if err != nil {
+		return nil, err
+	}
+
+	var writes []guestproto.FileWrite
+	for rel, data := range spec.Files {
+		filePath, err := resolveWorkspaceFile(dir, rel)
+		if err != nil {
+			return nil, err
+		}
+		writes = append(writes, guestproto.FileWrite{
+			Path: filePath,
+			Data: data,
+			Mode: 0o644,
+			UID:  1000,
+			GID:  1000,
+		})
+	}
+
 	rvm, err := b.acquireVM(ctx, runID)
 	if err != nil {
 		return nil, err
@@ -809,21 +857,6 @@ func (b *MicroVM) Start(ctx context.Context, runID string, spec ExecSpec) (Proce
 			b.releaseVM(rvm)
 		}
 	}()
-
-	var writes []guestproto.FileWrite
-	for rel, data := range spec.Files {
-		clean := path.Clean("/" + rel)
-		if rel == "" || clean == "/" || strings.HasPrefix(rel, "/") || strings.Contains(rel, "..") {
-			return nil, fmt.Errorf("microvm: invalid workspace file path %q", rel)
-		}
-		writes = append(writes, guestproto.FileWrite{
-			Path: path.Join(workspacePath, strings.TrimPrefix(clean, "/")),
-			Data: data,
-			Mode: 0o644,
-			UID:  1000,
-			GID:  1000,
-		})
-	}
 
 	// heldPaths are the credentials this process writes; sweepPaths are
 	// removed after it exits unless a process still running holds them.
@@ -914,10 +947,6 @@ func (b *MicroVM) Start(ctx context.Context, runID string, spec ExecSpec) (Proce
 		env[MacOSEnv] = "1"
 	}
 
-	dir := spec.Dir
-	if dir == "" {
-		dir = workspacePath
-	}
 	// Hold the logins before writing them: a process exiting meanwhile either
 	// finished its sweep before the hold (it sweeps under credMu) or skips them.
 	if len(heldPaths) > 0 {
