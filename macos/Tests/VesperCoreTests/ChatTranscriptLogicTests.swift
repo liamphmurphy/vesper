@@ -1163,6 +1163,13 @@ final class ChatTranscriptLogicTests: XCTestCase {
         XCTAssertTrue(ChatScrollLockLogic.shouldAutoScrollOnRunningStart(isNearBottom: false, lastMessageIsUser: true))
         XCTAssertFalse(ChatScrollLockLogic.shouldAutoScrollOnRunningStart(isNearBottom: false, lastMessageIsUser: false))
 
+        // Hidden tabs never mutate scroll position while frozen offscreen.
+        XCTAssertFalse(ChatScrollLockLogic.shouldAutoScrollOnNewMessage(isNearBottom: true, isUserMessage: true, isActiveTab: false))
+        XCTAssertFalse(ChatScrollLockLogic.shouldAutoScrollOnRunningStart(isNearBottom: true, lastMessageIsUser: true, isActiveTab: false))
+        XCTAssertTrue(ChatScrollLockLogic.shouldAutoScrollWhileStreaming(isNearBottom: true, isActiveTab: true))
+        XCTAssertFalse(ChatScrollLockLogic.shouldAutoScrollWhileStreaming(isNearBottom: false, isActiveTab: true))
+        XCTAssertFalse(ChatScrollLockLogic.shouldAutoScrollWhileStreaming(isNearBottom: true, isActiveTab: false))
+
         // Jump pill labels reflect unread count and live running state.
         XCTAssertEqual(ChatScrollLockLogic.jumpPillLabel(unreadReplies: 0, isRunning: false), "Latest")
         XCTAssertEqual(ChatScrollLockLogic.jumpPillLabel(unreadReplies: 0, isRunning: true), "Follow reply")

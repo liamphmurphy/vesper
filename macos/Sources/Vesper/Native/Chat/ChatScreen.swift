@@ -154,7 +154,11 @@ struct ChatScreen: View {
         let promptTemplates = store.entry(Self.promptTemplatesRequest).data?.templates ?? []
         let session = sessionRequest.flatMap { store.entry($0).data }
         let activePersona = resolvedPersona(session: session, personas: personas)
-        let messages = messagesRequest.flatMap { store.entry($0).data?.messages } ?? []
+        let messagesEntry = messagesRequest.map { store.entry($0) }
+        let messages = messagesEntry?.data?.messages ?? []
+        let messagesReady = messagesEntry.map {
+            $0.hasData && !$0.isFromCache && !$0.isInvalidated && !$0.isFetching
+        } ?? false
         let forceSetup = context.match.query["setup"] != nil
         let wizardMode = OnboardingLogic.wizardMode(me: boot?.me, forceSetup: forceSetup)
         let activeWizardMode: OnboardingLogic.WizardMode? = (chatId == nil && !model.wizardDismissed && boot != nil) ? wizardMode : nil
@@ -305,7 +309,14 @@ struct ChatScreen: View {
                     lastReply: messages.last { $0.role == .assistant },
                     turnRunning: session?.state == .running,
                     syncCompanion: {
-                        companion.observe(chatId: chatId, messages: messages, personas: personas, hostPersonaId: activePersona?.id)
+                        companion.observe(
+                            chatId: chatId,
+                            messages: messages,
+                            personas: personas,
+                            hostPersonaId: activePersona?.id,
+                            messagesReady: messagesReady,
+                            alreadyStreamed: false
+                        )
                     },
                     onSend: { body in await sendMessage(body, activePersona: activePersona, voice: true) },
                     onClose: { liveVoiceOpen = false }
@@ -325,11 +336,27 @@ struct ChatScreen: View {
         }
         .animation(.easeOut(duration: 0.2), value: companionOpen)
         .animation(.easeOut(duration: 0.25), value: liveVoiceOpen)
-        // Replies that arrive while the chat is open reveal at the persona's pace.
-        .onChange(of: "\(chatId ?? "")|\(messages.last?.id ?? "")|\(personas.count)", initial: true) { _, _ in
-            companion.observe(chatId: chatId, messages: messages, personas: personas, hostPersonaId: activePersona?.id)
+        // Replies that arrive while the chat is open reveal at the persona's pace unless they
+        // already streamed live into the transcript.
+        .onChange(of: "\(chatId ?? "")|\(messages.last?.id ?? "")|\(personas.count)|\(messagesReady)", initial: true) { _, _ in
+            let alreadyStreamed = chatId.flatMap { id in
+                messages.last(where: { $0.role == .assistant }).map {
+                    context.chatStreams.wasStreamed(chatId: id, message: $0)
+                }
+            } ?? false
+            companion.observe(
+                chatId: chatId,
+                messages: messages,
+                personas: personas,
+                hostPersonaId: activePersona?.id,
+                messagesReady: messagesReady,
+                alreadyStreamed: alreadyStreamed
+            )
         }
         .onChange(of: chatId) { oldId, _ in
+            if let oldId {
+                ChatCompanions.companion(for: oldId).leaveChat()
+            }
             companionOpen = false
             messageReader.stop()
             // Live Voice in a new chat carries on into the chat its first message created.
@@ -448,6 +475,9 @@ struct ChatScreen: View {
         .onChange(of: theme) { _, next in model.theme = next }
         .onChange(of: colorScheme) { _, next in model.colorScheme = next }
         .onDisappear {
+            if let chatId {
+                ChatCompanions.companion(for: chatId).leaveChat()
+            }
             removeKeyboardMonitor()
             messageReader.stop()
             ChatSelectionPopoverPresenter.shared.dismiss()
@@ -1278,6 +1308,7 @@ struct ChatScreen: View {
                 )
                 // Seed both session and message list together so the live working card starts
                 // scoped to the new user message's timestamp before the background refetch lands.
+                context.chatStreams.beginNewTurn(chatId: chatId)
                 context.store.setData(posted.chat, for: API.getChat(id: chatId))
                 let listReq = API.listChatMessages(id: chatId, limit: 200)
                 if var existing = context.store.entry(listReq).data,
@@ -1418,6 +1449,7 @@ struct ChatScreen: View {
                     )
                 )
             )
+            context.chatStreams.beginNewTurn(chatId: chatId)
             context.store.setData(resp.chat, for: API.getChat(id: chatId))
             let listReq = API.listChatMessages(id: chatId, limit: 200)
             if var existing = context.store.entry(listReq).data {

@@ -1071,16 +1071,25 @@ public enum ChatScrollLockLogic: Sendable {
 
     public static func shouldAutoScrollOnNewMessage(
         isNearBottom: Bool,
-        isUserMessage: Bool
+        isUserMessage: Bool,
+        isActiveTab: Bool = true
     ) -> Bool {
-        isUserMessage || isNearBottom
+        isActiveTab && (isUserMessage || isNearBottom)
     }
 
     public static func shouldAutoScrollOnRunningStart(
         isNearBottom: Bool,
-        lastMessageIsUser: Bool
+        lastMessageIsUser: Bool,
+        isActiveTab: Bool = true
     ) -> Bool {
-        isNearBottom || lastMessageIsUser
+        isActiveTab && (isNearBottom || lastMessageIsUser)
+    }
+
+    public static func shouldAutoScrollWhileStreaming(
+        isNearBottom: Bool,
+        isActiveTab: Bool = true
+    ) -> Bool {
+        isActiveTab && isNearBottom
     }
 
     public static func jumpPillLabel(unreadReplies: Int, isRunning: Bool) -> String {

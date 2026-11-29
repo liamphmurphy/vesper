@@ -2233,6 +2233,10 @@ func (r *Runner) turn(ctx context.Context, turn store.RunTurn) {
 			res, raw, code, waitErr = r.runSession(ctx, c, sh, proc, ws, hTurn, sensitive, maxRuntime-used, r.policyCheck(c), onSession, onText, true)
 		}
 	}
+	// Flush any buffered deltas and emit the terminal done frame before post-turn
+	// work and finishChatTurn commit chat.updated, so clients never receive a late
+	// done frame after they already reconciled and cleared the finished turn.
+	c.streamer.Close()
 	stopCodeGraph()
 	stopSubagents()
 	stopReview()

@@ -6,7 +6,7 @@ struct ChatScrollMessageRequest: Equatable {
     let messageId: String
 }
 
-/// Tail-windowed native chat transcript (`ScrollView` + `LazyVStack`, zero per-message web views).
+/// Tail-windowed native chat transcript (`ScrollView` + `VStack`, zero per-message web views).
 /// Renders parsed `ChatMessageSegment`s, persona avatars, cards, media, proposals, and the live Work/Thinking card.
 struct ChatTranscriptView: View {
     @Environment(NativeScreenContext.self) private var context
@@ -149,6 +149,11 @@ struct ChatTranscriptView: View {
         let lastAssistantFollowsLastUser = lastUserMessage != nil
             && lastAssistantMessage != nil
             && (lastAssistantMessage?.seq ?? 0) > (lastUserMessage?.seq ?? 0)
+        let sessionEntry = store.entry(API.getChat(id: chatId))
+        let sessionAuthoritative = sessionEntry.hasData
+            && !sessionEntry.isFromCache
+            && !sessionEntry.isInvalidated
+            && !sessionEntry.isFetching
 
         return Group {
             switch loadState {
@@ -167,7 +172,10 @@ struct ChatTranscriptView: View {
             case .ready:
                 ScrollViewReader { proxy in
                     ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 18) {
+                        // Regular VStack over the bounded tail window (initialLimit = 30):
+                        // gives .defaultScrollAnchor(.bottom) exact MarkdownTextView heights on
+                        // pass 1 so switching to an active running chat cannot blank the viewport.
+                        VStack(alignment: .leading, spacing: 18) {
                             if hiddenCount > 0 {
                                 earlierMessagesButton(hiddenCount: hiddenCount) {
                                     let anchorId = visibleMessages.first?.message.id
@@ -304,10 +312,15 @@ struct ChatTranscriptView: View {
                                     ChatLiveAsidesView(parentChatId: chatId, asides: liveAsides)
                                     ChatStreamingReplyBubble(
                                         chatId: chatId,
+                                        runId: session?.currentRunId,
                                         speaker: session?.speaker ?? session?.persona,
                                         fallbackSpeakerName: session?.agent.name ?? "Assistant",
                                         isNearBottom: isNearBottom,
                                         onScrollToBottom: {
+                                            guard ChatScrollLockLogic.shouldAutoScrollWhileStreaming(
+                                                isNearBottom: isNearBottom,
+                                                isActiveTab: context.isActiveTab
+                                            ) else { return }
                                             proxy.scrollTo("transcript-bottom", anchor: .bottom)
                                         }
                                     )
@@ -391,19 +404,23 @@ struct ChatTranscriptView: View {
                             windowState = (chatId: chatId, limit: adjusted)
                         }
                     }
-                    .onChange(of: messages.last?.id) { oldId, lastId in
-                        guard oldId != nil, lastId != nil else { return }
+                    .onChange(of: "\(chatId)|\(isRunning)|\(sessionAuthoritative)|\(session?.currentRunId ?? "")|\(messages.last?.id ?? "")", initial: true) { _, _ in
                         context.chatStreams.reconcile(
                             chatId: chatId,
                             runId: session?.currentRunId,
                             isRunning: isRunning,
-                            messages: messages
+                            messages: messages,
+                            isAuthoritative: sessionAuthoritative
                         )
+                    }
+                    .onChange(of: messages.last?.id) { oldId, lastId in
+                        guard oldId != nil, lastId != nil else { return }
                         let lastRole = messages.last?.role
                         let isUser = lastRole == .user
                         if ChatScrollLockLogic.shouldAutoScrollOnNewMessage(
                             isNearBottom: isNearBottom,
-                            isUserMessage: isUser
+                            isUserMessage: isUser,
+                            isActiveTab: context.isActiveTab
                         ) {
                             unreadWhileScrolledUp = 0
                             withAnimation(.easeOut(duration: 0.2)) {
@@ -418,7 +435,8 @@ struct ChatTranscriptView: View {
                             let lastIsUser = messages.last?.role == .user
                             if ChatScrollLockLogic.shouldAutoScrollOnRunningStart(
                                 isNearBottom: isNearBottom,
-                                lastMessageIsUser: lastIsUser
+                                lastMessageIsUser: lastIsUser,
+                                isActiveTab: context.isActiveTab
                             ) {
                                 withAnimation(.easeOut(duration: 0.2)) {
                                     proxy.scrollTo("transcript-bottom", anchor: .bottom)
@@ -429,7 +447,8 @@ struct ChatTranscriptView: View {
                                 chatId: chatId,
                                 runId: session?.currentRunId,
                                 isRunning: false,
-                                messages: messages
+                                messages: messages,
+                                isAuthoritative: true
                             )
                             let finishedRunId = session?.currentRunId ?? messages.last(where: { $0.runId != nil })?.runId
                             if let finishedRunId, !finishedRunId.isEmpty {
@@ -583,13 +602,16 @@ private struct ChatStreamingReplyBubble: View {
     @Environment(\.vesperTheme) private var theme
 
     let chatId: String
+    let runId: String?
     let speaker: API.PersonaSummary?
     let fallbackSpeakerName: String
     let isNearBottom: Bool
     let onScrollToBottom: @MainActor () -> Void
 
     var body: some View {
-        if let turn = context.chatStreams.stream(for: chatId), !turn.display.isEmpty {
+        if let turn = context.chatStreams.stream(for: chatId),
+           !turn.display.isEmpty,
+           runId == nil || runId?.isEmpty == true || turn.runId.isEmpty || turn.runId == runId {
             let p = theme.palette
             let speakerName = speaker?.name ?? fallbackSpeakerName
 

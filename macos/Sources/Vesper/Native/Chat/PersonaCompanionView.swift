@@ -41,6 +41,8 @@ final class ChatCompanion {
     @ObservationIgnored private var streamingPlayer: StreamingPCMPlayer?
     @ObservationIgnored private var systemVoice: SystemVoicePlayer?
     @ObservationIgnored private var voiceTask: Task<Void, Never>?
+    /// Message ID whose voice is loading or playing (may outlast or run without text reveal).
+    @ObservationIgnored private var speakingMessageId: String?
 
     /// The pop-out is open, for voices set to speak only there.
     @ObservationIgnored var popoutOpen = false
@@ -57,14 +59,23 @@ final class ChatCompanion {
     /// holds its text while the voice loads, and even an instant pace shows nothing for a beat.
     var talking: Bool { revealingId != nil && !shown.isEmpty }
 
-    /// Takes in the chat's messages: the first list a chat shows is history and never replays;
-    /// a reply that arrives later is revealed at its author's pace.
-    func observe(chatId: String?, messages: [API.ChatMessage], personas: [API.Persona], hostPersonaId: String?) {
+    /// Takes in the chat's messages: the first live list a chat shows is history and never replays;
+    /// a reply that arrives later is revealed at its author's pace unless it was already streamed
+    /// live into the transcript.
+    func observe(
+        chatId: String?,
+        messages: [API.ChatMessage],
+        personas: [API.Persona],
+        hostPersonaId: String?,
+        messagesReady: Bool = true,
+        alreadyStreamed: Bool = false,
+        reduceMotion: Bool? = nil
+    ) {
         let replies = messages.filter { $0.role == .assistant }
         guard seenFirstList else {
-            if !messages.isEmpty || !personas.isEmpty {
+            revealed.formUnion(replies.map(\.id))
+            if messagesReady {
                 seenFirstList = true
-                revealed.formUnion(replies.map(\.id))
             }
             return
         }
@@ -74,11 +85,25 @@ final class ChatCompanion {
         celebrate = hadWork
         hadWork = false
         let author = personas.first { $0.id == (last.persona?.id ?? hostPersonaId) }
-        let wps = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let wps = (reduceMotion ?? NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
             ? 0
             : PersonaStateLoops.revealWordsPerSecond(pace: author?.revealPace.rawValue, loops: author?.stateMedia?.loops)
         let mode = author?.voice.mode.rawValue ?? "off"
         let speaks = !PersonaVoiceMute.isMuted && (mode == "always" || (mode == "popout" && (popoutOpen || liveVoiceOpen)))
+        if alreadyStreamed && !liveVoiceOpen {
+            // The transcript already streamed this reply live via `chat.delta`; don't hide and
+            // replay its text word-by-word, while still playing voice (if enabled) and complete beat.
+            revealed.insert(last.id)
+            if speaks, let chatId {
+                fullText = companionRevealText(last.bodyMd)
+                stopVoice()
+                speakingMessageId = last.id
+                let messageId = last.id
+                voiceTask = Task { [weak self] in await self?.playVoice(chatId: chatId, messageId: messageId) }
+            }
+            startComplete()
+            return
+        }
         guard wps > 0 || (speaks && chatId != nil) else {
             revealed.insert(last.id)
             startComplete()
@@ -94,6 +119,7 @@ final class ChatCompanion {
             // The voice sets the pace: hold the text until it plays, then reveal in time with it.
             if liveVoiceOpen { LiveVoiceLatencyLog.shared.markReplyObserved(messageId: last.id) }
             waitingForVoice = true
+            speakingMessageId = last.id
             let messageId = last.id
             voiceTask = Task { [weak self] in await self?.playVoice(chatId: chatId, messageId: messageId) }
         }
@@ -107,7 +133,10 @@ final class ChatCompanion {
 
     /// Shows the rest of the reply at once (a click on it, or the person sending).
     func finishReveal() {
-        guard let id = revealingId else { return }
+        guard let id = revealingId else {
+            if speaking || speakingMessageId != nil { stopVoice() }
+            return
+        }
         if shown != fullText { stopVoice() } // skipped: a voice that finished on its own just ends
         revealed.insert(id)
         revealingId = nil
@@ -115,6 +144,14 @@ final class ChatCompanion {
         timer?.invalidate()
         timer = nil
         startComplete()
+    }
+
+    /// Called when leaving this chat so replies that finish while away are treated as history on
+    /// return instead of replaying word-by-word.
+    func leaveChat() {
+        finishReveal()
+        stopVoice()
+        seenFirstList = false
     }
 
     private func startComplete() {
@@ -137,7 +174,7 @@ final class ChatCompanion {
     /// time with it. When the voice provider is out of quota, the Mac's own voice reads it instead.
     private func playVoice(chatId: String, messageId: String) async {
         let outcome = await Self.speechStream("/api/v1/chats/\(chatId)/messages/\(messageId)/speech/stream", within: Self.voiceWait)
-        guard revealingId == messageId, !Task.isCancelled, !PersonaVoiceMute.isMuted else {
+        guard speakingMessageId == messageId, !Task.isCancelled, !PersonaVoiceMute.isMuted else {
             if case let .stream(stream) = outcome { stream.cancel() }
             if revealingId == messageId { revealSilently() }
             return
@@ -148,8 +185,9 @@ final class ChatCompanion {
             await playStream(stream, messageId: messageId)
         case let .limited(message):
             voiceNotice = message
-            speakWithSystemVoice()
+            speakWithSystemVoice(messageId: messageId)
         case .unavailable:
+            if speakingMessageId == messageId { speakingMessageId = nil }
             revealSilently()
         }
     }
@@ -165,7 +203,7 @@ final class ChatCompanion {
         guard let player = StreamingPCMPlayer(
             sampleRate: stream.sampleRate,
             onStarted: { [weak self] in
-                guard let self, self.revealingId == messageId else { return }
+                guard let self, self.speakingMessageId == messageId else { return }
                 self.waitingForVoice = false
                 self.started = Date()
                 self.speaking = true
@@ -175,9 +213,11 @@ final class ChatCompanion {
             onEnd: { [weak self] in
                 self?.streamingPlayer = nil
                 self?.speaking = false
+                if self?.speakingMessageId == messageId { self?.speakingMessageId = nil }
             }
         ) else {
             stream.cancel()
+            if speakingMessageId == messageId { speakingMessageId = nil }
             revealSilently()
             return
         }
@@ -189,6 +229,7 @@ final class ChatCompanion {
                 stream.cancel()
                 player.stop()
                 if streamingPlayer === player { streamingPlayer = nil }
+                if speakingMessageId == messageId { speakingMessageId = nil }
                 return
             }
             if !sawFirst {
@@ -198,12 +239,14 @@ final class ChatCompanion {
             if !player.append(chunk) {
                 stream.cancel()
                 if streamingPlayer === player { streamingPlayer = nil }
+                if speakingMessageId == messageId { speakingMessageId = nil }
                 revealSilently()
                 return
             }
         }
         player.finishInput()
         if !sawFirst || !player.hasStarted {
+            if speakingMessageId == messageId { speakingMessageId = nil }
             revealSilently()
         }
     }
@@ -211,9 +254,10 @@ final class ChatCompanion {
     /// Reads the reply with the Mac's default voice. It counts as speaking from the start, not from
     /// the synthesizer's first word, so Live Voice can't reopen the microphone in between and hear it;
     /// the text reveals at once at a spoken pace, so a slow voice can't hold the reply back.
-    private func speakWithSystemVoice() {
+    private func speakWithSystemVoice(messageId: String) {
         let text = SystemVoiceText.plain(fullText)
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            if speakingMessageId == messageId { speakingMessageId = nil }
             revealSilently()
             return
         }
@@ -221,6 +265,7 @@ final class ChatCompanion {
             guard let self, self.systemVoice === voice else { return }
             self.systemVoice = nil
             self.speaking = false
+            if self.speakingMessageId == messageId { self.speakingMessageId = nil }
         }
         systemVoice = voice
         speaking = true
@@ -251,6 +296,7 @@ final class ChatCompanion {
         systemVoice?.stop()
         systemVoice = nil
         speaking = false
+        speakingMessageId = nil
         waitingForVoice = false
     }
 
@@ -376,7 +422,8 @@ struct PersonaCompanionDock: View {
             } else {
                 ZStack(alignment: .topTrailing) {
                     Button(action: onOpen) {
-                        PersonaStateStageView(loops: loops, state: state, talking: companion.talking, complete: companion.complete && companion.work == nil, width: Self.width, label: "\(persona.name), \(companion.talking ? "talking" : companion.complete && companion.work == nil ? "complete" : state.rawValue.replacingOccurrences(of: "_", with: " "))")
+                        let isTalking = companion.talking || companion.speaking
+                        PersonaStateStageView(loops: loops, state: state, talking: isTalking, complete: companion.complete && companion.work == nil, width: Self.width, label: "\(persona.name), \(isTalking ? "talking" : companion.complete && companion.work == nil ? "complete" : state.rawValue.replacingOccurrences(of: "_", with: " "))")
                     }
                     .buttonStyle(.plain)
                     .help("Talk with \(persona.name)")
@@ -425,7 +472,7 @@ struct PersonaCompanionPopOut: View {
             Rectangle().fill(.ultraThinMaterial).ignoresSafeArea()
                 .onTapGesture(perform: onClose)
             HStack(alignment: .bottom, spacing: 24) {
-                PersonaStateStageView(loops: loops, state: companion.work ?? .idle, talking: companion.talking, complete: companion.complete && companion.work == nil, width: 240, label: persona.name)
+                PersonaStateStageView(loops: loops, state: companion.work ?? .idle, talking: companion.talking || companion.speaking, complete: companion.complete && companion.work == nil, width: 240, label: persona.name)
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
                         Text(persona.name).font(.headline).foregroundStyle(Color(cssHex: persona.color) ?? p.text)

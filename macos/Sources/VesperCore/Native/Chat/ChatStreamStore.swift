@@ -185,13 +185,23 @@ public final class ChatStreamingTurn {
 @MainActor
 @Observable
 public final class ChatStreamStore {
+    private struct StreamedReplyRecord {
+        let runId: String
+        let turnId: String
+        let trimmedText: String
+    }
+
     public private(set) var streams: [String: ChatStreamingTurn] = [:]
     public private(set) var ephemeralRunEvents: [String: [ChatRunEvent]] = [:]
 
     @ObservationIgnored private let throttleInterval: Duration
     @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private var nextSyntheticSeq = 1_000_000
+    @ObservationIgnored private var completedTurnIds: Set<String> = []
+    @ObservationIgnored private var completedTurnOrder: [String] = []
+    @ObservationIgnored private var lastStreamedReplies: [String: StreamedReplyRecord] = [:]
     private static let maxEphemeralEventsPerRun = 500
+    private static let maxCompletedTurnIds = 128
 
     public init(
         throttleInterval: Duration = .milliseconds(33),
@@ -317,6 +327,9 @@ public final class ChatStreamStore {
             return
         }
         if let delta = event.chatDelta {
+            if !delta.turnId.isEmpty && completedTurnIds.contains(delta.turnId) {
+                return
+            }
             let turn: ChatStreamingTurn
             if let existing = streams[delta.chatId] {
                 turn = existing
@@ -330,6 +343,21 @@ public final class ChatStreamStore {
                 streams[delta.chatId] = turn
             }
             turn.apply(delta, now: now())
+            let trimmed = turn.rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                lastStreamedReplies[delta.chatId] = StreamedReplyRecord(
+                    runId: turn.runId,
+                    turnId: turn.turnId,
+                    trimmedText: trimmed
+                )
+            } else if delta.reset && delta.delta.isEmpty {
+                // Tool-start reset cleared an opening line before the final reply; drop any
+                // saved fingerprint for this turn so an unstreamed final reply isn't misclassified.
+                if let prev = lastStreamedReplies[delta.chatId],
+                   prev.turnId == delta.turnId || delta.turnId.isEmpty {
+                    lastStreamedReplies.removeValue(forKey: delta.chatId)
+                }
+            }
             return
         }
         if let push = event.runEvent {
@@ -349,26 +377,124 @@ public final class ChatStreamStore {
         }
     }
 
-    /// Drops a chat's streaming buffer once the turn stops running or its persisted message arrives.
-    public func reconcile(chatId: String, runId: String?, isRunning: Bool, messages: [API.ChatMessage]) {
+    /// Clears any lingering previous-turn buffer and streamed-reply record when the person
+    /// starts a fresh turn (send/edit/regenerate) on `chatId`.
+    public func beginNewTurn(chatId: String) {
+        clear(chatId: chatId, markCompleted: true)
+        lastStreamedReplies.removeValue(forKey: chatId)
+    }
+
+    /// True when `message` was already streamed live via `chat.delta` for `chatId`, so callers
+    /// (such as `ChatCompanion`) don't replay the finished reply word-by-word a second time.
+    public func wasStreamed(chatId: String, message: API.ChatMessage) -> Bool {
+        guard message.role == .assistant else { return false }
+        let persisted = message.bodyMd.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !persisted.isEmpty else { return false }
+        if let active = streams[chatId] {
+            let activeTrimmed = active.rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+            let runMatches = active.runId.isEmpty || (message.runId ?? "").isEmpty || active.runId == message.runId
+            if runMatches && Self.matchesPersistedReply(streamed: activeTrimmed, persisted: persisted) {
+                return true
+            }
+        }
+        if let record = lastStreamedReplies[chatId] {
+            let runMatches = record.runId.isEmpty || (message.runId ?? "").isEmpty || record.runId == message.runId
+            if runMatches && Self.matchesPersistedReply(streamed: record.trimmedText, persisted: persisted) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Drops a chat's streaming buffer once the turn stops running, its persisted message arrives,
+    /// or a newer run/user turn supersedes a completed buffer. When `isAuthoritative` is false
+    /// (e.g. stale cached session while switching chats), active unfinished streams are preserved
+    /// until live session state lands.
+    public func reconcile(
+        chatId: String,
+        runId: String?,
+        isRunning: Bool,
+        messages: [API.ChatMessage],
+        isAuthoritative: Bool = true
+    ) {
         if !isRunning {
-            clear(chatId: chatId)
-            if let runId { ephemeralRunEvents.removeValue(forKey: runId) }
+            if let existing = streams[chatId] {
+                if isAuthoritative || existing.isDone || isSupersededByMessages(turn: existing, runId: runId, messages: messages) {
+                    clear(chatId: chatId, markCompleted: true)
+                }
+            }
+            if isAuthoritative, let runId {
+                ephemeralRunEvents.removeValue(forKey: runId)
+            }
             return
         }
         guard let turn = streams[chatId] else { return }
-        if turn.isDone, let last = messages.last, last.role == .assistant {
-            let matchesRun = turn.runId.isEmpty || last.runId == turn.runId
+        if isSupersededByMessages(turn: turn, runId: runId, messages: messages) {
+            clear(chatId: chatId, markCompleted: true)
+        }
+    }
+
+    private func isSupersededByMessages(turn: ChatStreamingTurn, runId: String?, messages: [API.ChatMessage]) -> Bool {
+        if let runId, !runId.isEmpty, !turn.runId.isEmpty, turn.runId != runId {
+            return true
+        }
+        guard let last = messages.last else { return false }
+        if turn.isDone && last.role == .user {
+            return true
+        }
+        if last.role == .assistant {
+            let matchesRun = turn.runId.isEmpty || (last.runId ?? "").isEmpty || last.runId == turn.runId
             let trimmedStream = turn.rawText.trimmingCharacters(in: .whitespacesAndNewlines)
-            if matchesRun && (trimmedStream.isEmpty || last.bodyMd.trimmingCharacters(in: .whitespacesAndNewlines) == trimmedStream) {
-                clear(chatId: chatId)
+            if matchesRun {
+                if turn.isDone && trimmedStream.isEmpty {
+                    return true
+                }
+                if Self.matchesPersistedReply(
+                    streamed: trimmedStream,
+                    persisted: last.bodyMd.trimmingCharacters(in: .whitespacesAndNewlines)
+                ) {
+                    return true
+                }
             }
+        }
+        return false
+    }
+
+    private static func matchesPersistedReply(streamed: String, persisted: String) -> Bool {
+        guard !streamed.isEmpty, !persisted.isEmpty else { return false }
+        if streamed == persisted { return true }
+        let minLen = min(streamed.count, persisted.count)
+        if persisted.hasPrefix(streamed) && (streamed.count >= 32 || streamed.count * 2 >= persisted.count) {
+            return true
+        }
+        if streamed.hasPrefix(persisted) && (persisted.count >= 32 || persisted.count * 2 >= streamed.count) {
+            return true
+        }
+        if minLen >= 64 && streamed.prefix(64) == persisted.prefix(64) {
+            return true
+        }
+        return false
+    }
+
+    private func markTurnCompleted(_ turnId: String) {
+        guard !turnId.isEmpty, completedTurnIds.insert(turnId).inserted else { return }
+        completedTurnOrder.append(turnId)
+        if completedTurnOrder.count > Self.maxCompletedTurnIds {
+            let evicted = completedTurnOrder.removeFirst()
+            completedTurnIds.remove(evicted)
         }
     }
 
     public func clear(chatId: String) {
+        clear(chatId: chatId, markCompleted: false)
+    }
+
+    private func clear(chatId: String, markCompleted: Bool) {
         if let existing = streams.removeValue(forKey: chatId) {
             existing.cancel()
+            if markCompleted {
+                markTurnCompleted(existing.turnId)
+            }
         }
     }
 
@@ -376,5 +502,8 @@ public final class ChatStreamStore {
         for turn in streams.values { turn.cancel() }
         streams.removeAll()
         ephemeralRunEvents.removeAll()
+        completedTurnIds.removeAll()
+        completedTurnOrder.removeAll()
+        lastStreamedReplies.removeAll()
     }
 }
