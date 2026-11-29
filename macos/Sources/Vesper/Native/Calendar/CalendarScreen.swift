@@ -3,41 +3,8 @@ import VesperCore
 
 /// Native SwiftUI workbench for Apple Calendar, Reminders & Focus Integration (`/calendar`).
 struct CalendarScreen: View {
-    enum AgendaRange: String, CaseIterable, Hashable {
-        case day
-        case week
-
-        var label: String {
-            switch self {
-            case .day: return "Day"
-            case .week: return "Week"
-            }
-        }
-    }
-
-    enum FocusPreset: String, CaseIterable, Identifiable {
-        case off = ""
-        case deepWork = "Deep Work"
-        case dnd = "Do Not Disturb"
-        case personal = "Personal"
-        case travel = "Travel"
-
-        var id: String { rawValue }
-
-        var label: String {
-            rawValue.isEmpty ? "Off" : rawValue
-        }
-
-        var symbol: String {
-            switch self {
-            case .off: return "moon"
-            case .deepWork: return "sparkles"
-            case .dnd: return "moon.fill"
-            case .personal: return "person.fill"
-            case .travel: return "airplane"
-            }
-        }
-    }
+    typealias AgendaRange = CalendarNav.AgendaRange
+    typealias FocusPreset = CalendarNav.FocusPreset
 
     @Environment(NativeScreenContext.self) private var context
     @Environment(\.vesperTheme) private var theme
@@ -50,6 +17,8 @@ struct CalendarScreen: View {
     @State private var agendaRange: AgendaRange = .week
     @State private var anchorDate = Calendar.current.startOfDay(for: Date())
     @State private var searchQuery = ""
+    @State private var selectedCalendarName: String? = nil
+    @State private var selectedReminderList: String? = nil
     @State private var showCompletedReminders = false
 
     @State private var events: [CalendarEvent] = []
@@ -81,7 +50,15 @@ struct CalendarScreen: View {
 
     private var filteredEvents: [CalendarEvent] {
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let active = events.filter { $0.status.lowercased() != "cancelled" }
+        let active = events.filter { ev in
+            guard ev.status.lowercased() != "cancelled" else { return false }
+            if let cal = selectedCalendarName, !cal.isEmpty {
+                let name = ev.calendarName.trimmingCharacters(in: .whitespacesAndNewlines)
+                let effective = name.isEmpty ? "Calendar" : name
+                if effective.caseInsensitiveCompare(cal) != .orderedSame { return false }
+            }
+            return true
+        }
         guard !q.isEmpty else { return active }
         return active.filter { ev in
             ev.title.lowercased().contains(q)
@@ -93,7 +70,14 @@ struct CalendarScreen: View {
     }
 
     private var visibleReminders: [CalendarReminder] {
-        let base = showCompletedReminders ? reminders : reminders.filter { !$0.completed }
+        var base = showCompletedReminders ? reminders : reminders.filter { !$0.completed }
+        if let list = selectedReminderList, !list.isEmpty {
+            base = base.filter { rem in
+                let name = rem.listName.trimmingCharacters(in: .whitespacesAndNewlines)
+                let effective = name.isEmpty ? "Reminders" : name
+                return effective.caseInsensitiveCompare(list) == .orderedSame
+            }
+        }
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !q.isEmpty else { return base }
         return base.filter { rem in
@@ -101,6 +85,24 @@ struct CalendarScreen: View {
                 || rem.listName.lowercased().contains(q)
                 || rem.notes.lowercased().contains(q)
         }
+    }
+
+    private var dateWindowLabel: String {
+        let cal = Calendar.current
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.dateFormat = "MMM d"
+        if agendaRange == .day {
+            if cal.isDateInToday(anchorDate) {
+                return "Today \u{00B7} \(df.string(from: anchorDate))"
+            }
+            let dayFmt = DateFormatter()
+            dayFmt.locale = Locale(identifier: "en_US_POSIX")
+            dayFmt.dateFormat = "EEE, MMM d"
+            return dayFmt.string(from: anchorDate)
+        }
+        let end = cal.date(byAdding: .day, value: 6, to: anchorDate) ?? anchorDate
+        return "\(df.string(from: anchorDate)) \u{2013} \(df.string(from: end))"
     }
 
     private var currentChrome: NativeChrome {
@@ -112,24 +114,39 @@ struct CalendarScreen: View {
             if pendingCount > 0 {
                 return "\(pendingCount) pending proposal\(pendingCount == 1 ? "" : "s")"
             }
-            return nil
+            return dateWindowLabel
         }()
+        let authSummary = "Cal: \(eventKit.calendarAuth.label) \u{00B7} Rem: \(eventKit.remindersAuth.label)"
         return NativeChrome(
             title: "Calendar",
             subtitle: subtitle,
             toolbarItems: [
-                ShellToolbarItem(id: "calendar.sync", label: "Sync Apple", icon: "arrow.triangle.2.circlepath", kind: .button, accent: false, showsLabel: true),
-                ShellToolbarItem(id: "calendar.sources", label: "Sources", icon: "server.rack", kind: .button, accent: false, showsLabel: true),
+                ShellToolbarItem(id: "calendar.sync", label: eventKit.isSyncing ? "Syncing\u{2026}" : "Sync Apple", icon: "sync", kind: .button, disabled: eventKit.isSyncing, accent: false, showsLabel: true),
+                ShellToolbarItem(id: "calendar.sources", label: "Sources", icon: "server", kind: .button, accent: false, showsLabel: true),
                 ShellToolbarItem(id: "calendar.new_event", label: "New Event", icon: "plus", kind: .button, accent: true, showsLabel: true),
-            ]
+            ],
+            navigator: CalendarNav.navModel(
+                range: agendaRange,
+                dateWindowLabel: dateWindowLabel,
+                focusState: focusState,
+                search: searchQuery,
+                events: events,
+                reminders: reminders,
+                sources: sources,
+                pendingProposalsCount: pendingCount,
+                selectedCalendarName: selectedCalendarName,
+                selectedReminderList: selectedReminderList,
+                showCompletedReminders: showCompletedReminders,
+                showingFreeSlots: showFreeSlots,
+                appleAuthSummary: authSummary,
+                appleConnected: eventKit.calendarAuth.isAuthorized || eventKit.remindersAuth.isAuthorized,
+                isSyncing: eventKit.isSyncing
+            )
         )
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            topActionAndFocusBar
-            Divider().overlay(theme.palette.border)
-
             if loading && events.isEmpty && reminders.isEmpty {
                 VStack(spacing: 12) {
                     SkeletonBar(height: 54)
@@ -144,6 +161,8 @@ struct CalendarScreen: View {
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
+                        statusHeaderStrip
+
                         if !proposals.isEmpty {
                             proposalsStrip
                         }
@@ -182,6 +201,7 @@ struct CalendarScreen: View {
         }
         .onDisappear {
             eventKit.stopObserving()
+            context.onCommand = nil
         }
         .sheet(isPresented: $newEventSheetOpen) {
             NewCalendarEventSheet(
@@ -207,67 +227,70 @@ struct CalendarScreen: View {
         }
     }
 
-    // MARK: - Top Chrome & Focus Mode Bar
+    // MARK: - Compact Status Header Strip (Nav controls live in the left native sidebar)
 
-    private var topActionAndFocusBar: some View {
+    private var statusHeaderStrip: some View {
         HStack(spacing: 10) {
-            focusModePill
+            Text(dateWindowLabel)
+                .font(.system(size: theme.pointSize(.heading), weight: .semibold))
+                .foregroundStyle(theme.palette.text)
 
-            Divider()
-                .frame(height: 18)
-                .overlay(theme.palette.border)
-
-            // Sync Apple Calendar button
-            Button {
-                syncAppleCalendar()
-            } label: {
-                HStack(spacing: 6) {
-                    if eventKit.isSyncing {
-                        ProgressView()
-                            .controlSize(.small)
-                    } else {
-                        Image(systemName: "arrow.triangle.2.circlepath")
-                    }
-                    Text(eventKit.isSyncing ? "Syncing\u{2026}" : "Sync Apple Calendar")
-                }
+            if let cal = selectedCalendarName, !cal.isEmpty {
+                filterChip(label: cal) { selectedCalendarName = nil }
             }
-            .buttonStyle(.vesper())
-            .disabled(eventKit.isSyncing)
+            if let list = selectedReminderList, !list.isEmpty {
+                filterChip(label: "List: \(list)") { selectedReminderList = nil }
+            }
+            if !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                filterChip(label: "Search: \(searchQuery)") { searchQuery = "" }
+            }
 
-            if let syncedAt = eventKit.lastSyncedAt {
-                Text("Synced \(APIDate.waited(CalendarLogic.isoString(from: syncedAt)))")
-                    .vesperText(.small, theme)
-                    .foregroundStyle(theme.palette.tertiaryText)
+            if focusState.active && !focusState.mode.isEmpty {
+                focusModePill
             }
 
             Spacer()
 
-            Button {
-                sourcesSheetOpen = true
-            } label: {
-                Label("Sources (\(sources.count))", systemImage: "server.rack")
+            if eventKit.isSyncing {
+                HStack(spacing: 5) {
+                    ProgressView().controlSize(.small)
+                    Text("Syncing Apple Calendar\u{2026}")
+                        .vesperText(.small, theme)
+                        .foregroundStyle(theme.palette.secondaryText)
+                }
+            } else if let syncedAt = eventKit.lastSyncedAt {
+                Text("Synced \(APIDate.waited(CalendarLogic.isoString(from: syncedAt)))")
+                    .vesperText(.small, theme)
+                    .foregroundStyle(theme.palette.tertiaryText)
             }
-            .buttonStyle(.vesper())
-
-            Button {
-                quickReminderFocused = true
-            } label: {
-                Label("Reminder", systemImage: "plus")
-            }
-            .buttonStyle(.vesper())
-
-            Button {
-                newEventInitialStart = nil
-                newEventInitialEnd = nil
-                newEventSheetOpen = true
-            } label: {
-                Label("Event", systemImage: "plus")
-            }
-            .buttonStyle(.vesper(.primary))
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 12)
-        .background(theme.palette.surface)
+    }
+
+    private func filterChip(label: String, onClear: @escaping () -> Void) -> some View {
+        HStack(spacing: 5) {
+            Text(label)
+                .font(.system(size: theme.pointSize(.small), weight: .medium))
+                .foregroundStyle(theme.palette.accent)
+            Button(action: onClear) {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(theme.palette.accent.opacity(0.75))
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .background(theme.swiftUIColor("accent-soft", fallback: theme.palette.selected), in: Capsule())
+    }
+
+    private func focusSymbol(_ preset: FocusPreset) -> String {
+        switch preset {
+        case .off: return "moon"
+        case .deepWork: return "sparkles"
+        case .dnd: return "moon.fill"
+        case .personal: return "person.fill"
+        case .travel: return "airplane"
+        }
     }
 
     private var focusModePill: some View {
@@ -279,11 +302,11 @@ struct CalendarScreen: View {
 
         return HStack(spacing: 6) {
             Menu {
-                ForEach(FocusPreset.allCases) { preset in
+                ForEach(FocusPreset.allCases, id: \.self) { preset in
                     Button {
                         applyFocusPreset(preset)
                     } label: {
-                        Label(preset.label, systemImage: preset.symbol)
+                        Label(preset.label, systemImage: focusSymbol(preset))
                     }
                 }
                 if isActive {
@@ -418,73 +441,10 @@ struct CalendarScreen: View {
         let grouped = CalendarLogic.groupEventsByDay(filteredEvents)
 
         return VStack(alignment: .leading, spacing: 14) {
-            // Range switcher + date navigation + search
-            HStack(spacing: 10) {
-                HStack(spacing: 4) {
-                    ForEach(AgendaRange.allCases, id: \.self) { range in
-                        let selected = agendaRange == range
-                        Button {
-                            agendaRange = range
-                        } label: {
-                            Text(range.label)
-                                .font(.system(size: theme.pointSize(.small), weight: selected ? .semibold : .regular))
-                                .foregroundStyle(selected ? theme.palette.accent : theme.palette.secondaryText)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 5)
-                                .background(
-                                    selected ? theme.swiftUIColor("accent-soft", fallback: theme.palette.selected) : Color.clear,
-                                    in: Capsule()
-                                )
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(3)
-                .background(theme.palette.surface, in: Capsule())
-                .overlay(Capsule().stroke(theme.palette.border))
-
-                HStack(spacing: 4) {
-                    Button { shiftAnchor(by: -1) } label: {
-                        Image(systemName: "chevron.left")
-                    }
-                    .buttonStyle(.vesper())
-
-                    Button("Today") {
-                        anchorDate = Calendar.current.startOfDay(for: Date())
-                    }
-                    .buttonStyle(.vesper())
-
-                    Button { shiftAnchor(by: 1) } label: {
-                        Image(systemName: "chevron.right")
-                    }
-                    .buttonStyle(.vesper())
-                }
-
-                Spacer()
-
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass")
-                        .foregroundStyle(theme.palette.tertiaryText)
-                    TextField("Filter events & reminders\u{2026}", text: $searchQuery)
-                        .textFieldStyle(.plain)
-                        .vesperText(.small, theme)
-                    if !searchQuery.isEmpty {
-                        Button { searchQuery = "" } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .foregroundStyle(theme.palette.tertiaryText)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .frame(maxWidth: 230)
-                .background(theme.palette.surface, in: RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(theme.palette.border))
+            // Quick Find Free Slots bar (toggled from the left nav bar or inline)
+            if showFreeSlots || loadingSlots {
+                freeSlotsBar
             }
-
-            // Quick Find Free Slots bar
-            freeSlotsBar
 
             // Agenda event list
             if grouped.isEmpty {
@@ -917,18 +877,61 @@ struct CalendarScreen: View {
     // MARK: - Actions & Networking
 
     private func handleCommand(_ command: NativeCommand) {
-        guard case .toolbarAction(let itemId, _) = command else { return }
-        switch itemId {
-        case "calendar.sync":
+        if case .toolbarAction(let itemId, _) = command {
+            switch itemId {
+            case "calendar.sync":
+                syncAppleCalendar()
+            case "calendar.sources":
+                sourcesSheetOpen = true
+            case "calendar.new_event":
+                newEventInitialStart = nil
+                newEventInitialEnd = nil
+                newEventSheetOpen = true
+            default:
+                break
+            }
+            return
+        }
+        guard let action = CalendarNav.action(for: command) else { return }
+        switch action {
+        case .syncApple:
             syncAppleCalendar()
-        case "calendar.sources":
-            sourcesSheetOpen = true
-        case "calendar.new_event":
+        case .newEvent:
             newEventInitialStart = nil
             newEventInitialEnd = nil
             newEventSheetOpen = true
-        default:
-            break
+        case .newReminder:
+            quickReminderFocused = true
+        case .openSources:
+            sourcesSheetOpen = true
+        case .setRange(let range):
+            agendaRange = range
+        case .shiftAnchor(let delta):
+            shiftAnchor(by: delta)
+        case .jumpToday:
+            anchorDate = Calendar.current.startOfDay(for: Date())
+        case .setFocus(let preset):
+            applyFocusPreset(preset)
+        case .search(let query):
+            searchQuery = query
+        case .selectCalendar(let name):
+            selectedCalendarName = name
+            selectedReminderList = nil
+        case .toggleFreeSlots:
+            if showFreeSlots {
+                showFreeSlots = false
+            } else {
+                Task { await loadFreeSlots() }
+            }
+        case .focusProposals:
+            selectedCalendarName = nil
+            selectedReminderList = nil
+            searchQuery = ""
+        case .selectReminderList(let list):
+            selectedReminderList = list
+            selectedCalendarName = nil
+        case .toggleCompletedReminders:
+            showCompletedReminders.toggle()
         }
     }
 

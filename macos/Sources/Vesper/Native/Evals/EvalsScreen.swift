@@ -3,27 +3,7 @@ import VesperCore
 
 /// /evals: Native macOS Agent Eval, Replay & Harness Benchmark Studio.
 struct EvalsScreen: View {
-    private enum StudioTab: String, CaseIterable, Hashable {
-        case cases
-        case runs
-        case compare
-
-        var label: String {
-            switch self {
-            case .cases: return "Cases"
-            case .runs: return "Runs"
-            case .compare: return "Compare"
-            }
-        }
-
-        var icon: String {
-            switch self {
-            case .cases: return "checklist"
-            case .runs: return "play.circle"
-            case .compare: return "arrow.left.arrow.right"
-            }
-        }
-    }
+    typealias StudioTab = EvalsNav.StudioTab
 
     @Environment(NativeScreenContext.self) private var context
     @Environment(\.vesperTheme) private var theme
@@ -31,6 +11,7 @@ struct EvalsScreen: View {
     @State private var suites: [EvalSuite] = []
     @State private var selectedSuiteId: String?
     @State private var activeTab: StudioTab = .cases
+    @State private var searchQuery = ""
 
     @State private var loadingSuites = true
     @State private var suitesError: String?
@@ -62,29 +43,51 @@ struct EvalsScreen: View {
     }
 
     private var currentChrome: NativeChrome {
-        NativeChrome(
+        var items: [ShellToolbarItem] = [
+            ShellToolbarItem(id: "evals.refresh", label: "Refresh", icon: "refresh", kind: .button, accent: false, showsLabel: false),
+        ]
+        if let suite = selectedSuite {
+            items.append(
+                ShellToolbarItem(id: "evals.add_case", label: "Add Case", icon: "checklist", kind: .button, accent: false, showsLabel: true)
+            )
+            items.append(
+                ShellToolbarItem(id: "evals.run_benchmark", label: "Run Benchmark", icon: "play", kind: .button, disabled: suite.cases.isEmpty, accent: true, showsLabel: true)
+            )
+            items.append(
+                ShellToolbarItem(id: "evals.new_suite", label: "New Suite", icon: "plus", kind: .button, accent: false, showsLabel: true)
+            )
+        } else {
+            items.append(
+                ShellToolbarItem(id: "evals.new_suite", label: "New Suite", icon: "plus", kind: .button, accent: true, showsLabel: true)
+            )
+        }
+        return NativeChrome(
             title: "Eval Studio",
-            subtitle: selectedSuite?.name ?? "Benchmarks & Replay"
+            subtitle: selectedSuite?.name ?? "Benchmarks & Replay",
+            toolbarItems: items,
+            navigator: EvalsNav.navModel(
+                suites: suites,
+                selectedSuiteId: selectedSuiteId,
+                activeTab: activeTab,
+                search: searchQuery,
+                loading: loadingSuites
+            )
         )
     }
 
     var body: some View {
-        HStack(spacing: 0) {
-            suitesSidebar
-                .frame(width: 264)
-                .background(theme.palette.surface)
-
-            Divider().overlay(theme.palette.border)
-
-            mainPane
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(theme.palette.background)
-        }
+        mainPane
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(theme.palette.background)
         .onChange(of: currentChrome, initial: true) { _, next in
             context.chrome = next
         }
         .onAppear {
             context.chrome = currentChrome
+            context.onCommand = { command in handleCommand(command) }
+        }
+        .onDisappear {
+            context.onCommand = nil
         }
         .task {
             await loadSuites(selectFirstIfNeeded: true)
@@ -150,128 +153,55 @@ struct EvalsScreen: View {
         }
     }
 
-    // MARK: - Left Sidebar (Suites)
+    // MARK: - Native Shell Commands
 
-    private var suitesSidebar: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Eval Suites")
-                        .font(.system(size: theme.pointSize(.body), weight: .semibold))
-                        .foregroundStyle(theme.palette.text)
-                    Text("\(suites.count) suite\(suites.count == 1 ? "" : "s")")
-                        .vesperText(.small, theme)
-                        .foregroundStyle(theme.palette.tertiaryText)
+    private func handleCommand(_ command: NativeCommand) {
+        if case .toolbarAction(let itemId, _) = command {
+            switch itemId {
+            case "evals.new_suite":
+                newSuiteSheetOpen = true
+            case "evals.add_case":
+                if selectedSuite != nil { addCaseSheetOpen = true }
+            case "evals.run_benchmark":
+                if let suite = selectedSuite, !suite.cases.isEmpty { runBenchmarkSheetOpen = true }
+            case "evals.refresh":
+                Task {
+                    await loadSuites(selectFirstIfNeeded: false)
+                    await loadRunsForSelectedSuite()
                 }
-                Spacer()
-                Button {
-                    newSuiteSheetOpen = true
-                } label: {
-                    Label("New Suite", systemImage: "plus")
-                }
-                .buttonStyle(.vesper(.primary))
+            default:
+                break
             }
-            .padding(14)
-
-            Divider().overlay(theme.palette.border)
-
-            if loadingSuites && suites.isEmpty {
-                VStack(spacing: 10) {
-                    SkeletonBar(height: 46)
-                    SkeletonBar(height: 46)
-                    SkeletonBar(height: 46)
-                }
-                .padding(12)
-                Spacer()
-            } else if let suitesError, suites.isEmpty {
-                QueryErrorView(message: suitesError) {
-                    Task { await loadSuites(selectFirstIfNeeded: true) }
-                }
-                Spacer()
-            } else if suites.isEmpty {
-                VStack(spacing: 10) {
-                    Image(systemName: "flask")
-                        .font(.system(size: 26))
-                        .foregroundStyle(theme.palette.tertiaryText)
-                    Text("No eval suites yet")
-                        .font(.system(size: theme.pointSize(.body), weight: .semibold))
-                    Text("Create a suite to benchmark prompts, replay chats, and catch regressions.")
-                        .vesperText(.small, theme)
-                        .foregroundStyle(theme.palette.secondaryText)
-                        .multilineTextAlignment(.center)
-                }
-                .padding(20)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 4) {
-                        ForEach(suites) { suite in
-                            suiteRow(suite)
-                        }
-                    }
-                    .padding(10)
-                }
+            return
+        }
+        guard let action = EvalsNav.action(for: command) else { return }
+        switch action {
+        case .newSuite:
+            newSuiteSheetOpen = true
+        case .refresh:
+            Task {
+                await loadSuites(selectFirstIfNeeded: false)
+                await loadRunsForSelectedSuite()
             }
+        case .search(let query):
+            searchQuery = query
+        case .selectTab(let tab):
+            activeTab = tab
+        case .selectSuite(let id):
+            selectedSuiteId = id
+        case .runSuite(let id):
+            selectedSuiteId = id
+            runBenchmarkSheetOpen = true
+        case .deleteSuite(let id):
+            suitePendingDelete = suites.first { $0.id == id }
         }
     }
 
-    private func suiteRow(_ suite: EvalSuite) -> some View {
-        let selected = suite.id == selectedSuiteId
-        return HStack(alignment: .top, spacing: 8) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(suite.name)
-                    .font(.system(size: theme.pointSize(.body), weight: selected ? .semibold : .medium))
-                    .foregroundStyle(selected ? theme.palette.accent : theme.palette.text)
-                    .lineLimit(1)
-
-                HStack(spacing: 6) {
-                    evalBadge(
-                        label: "\(suite.cases.count) case\(suite.cases.count == 1 ? "" : "s")",
-                        tone: selected ? "accent" : "muted"
-                    )
-                    if !suite.updatedAt.isEmpty {
-                        Text(APIDate.timeline(suite.updatedAt))
-                            .vesperText(.small, theme)
-                            .foregroundStyle(theme.palette.tertiaryText)
-                            .lineLimit(1)
-                    }
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            Button {
-                suitePendingDelete = suite
-            } label: {
-                Image(systemName: "trash")
-                    .font(.system(size: 11))
-                    .foregroundStyle(theme.palette.tertiaryText)
-            }
-            .buttonStyle(.plain)
-            .help("Delete suite")
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 9)
-        .background(
-            selected ? theme.swiftUIColor("accent-soft", fallback: theme.palette.selected) : Color.clear,
-            in: RoundedRectangle(cornerRadius: 8)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .stroke(selected ? theme.palette.accent.opacity(0.35) : Color.clear)
-        )
-        .contentShape(Rectangle())
-        .onTapGesture {
-            selectedSuiteId = suite.id
-        }
-        .contextMenu {
-            Button("Run Benchmark") {
-                selectedSuiteId = suite.id
-                runBenchmarkSheetOpen = true
-            }
-            Divider()
-            Button("Delete Suite", role: .destructive) {
-                suitePendingDelete = suite
-            }
+    private func tabIcon(_ tab: StudioTab) -> String {
+        switch tab {
+        case .cases: return "checklist"
+        case .runs: return "play.circle"
+        case .compare: return "arrow.left.arrow.right"
         }
     }
 
@@ -303,6 +233,12 @@ struct EvalsScreen: View {
             VStack(spacing: 12) {
                 SkeletonBar(height: 60)
                 SkeletonBar(height: 180)
+            }
+            .padding(28)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        } else if let suitesError, suites.isEmpty {
+            QueryErrorView(message: suitesError) {
+                Task { await loadSuites(selectFirstIfNeeded: true) }
             }
             .padding(28)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -388,7 +324,7 @@ struct EvalsScreen: View {
                         activeTab = tab
                     } label: {
                         HStack(spacing: 5) {
-                            Image(systemName: tab.icon)
+                            Image(systemName: tabIcon(tab))
                                 .font(.system(size: 11))
                             Text("\(tab.label)\(countSuffix)")
                                 .font(.system(size: theme.pointSize(.small), weight: selected ? .semibold : .regular))

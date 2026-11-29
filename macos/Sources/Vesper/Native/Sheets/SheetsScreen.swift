@@ -4,9 +4,18 @@ import UniformTypeIdentifiers
 import VesperCore
 
 /// Native Sheets screen: shows the workbook hub at `/sheets` and the interactive
-/// spreadsheet editor when `/sheets/:id` is matched.
+/// spreadsheet editor when `/sheets/:id` is matched, sharing the workbook list so the
+/// left native nav bar (`SheetsNav`) switches smoothly between hub, workbooks, and sheets.
 struct SheetsScreen: View {
     @Environment(NativeScreenContext.self) private var context
+    @Environment(\.vesperTheme) private var theme
+
+    @State private var workbooks: [SheetWorkbookSummary] = []
+    @State private var loadingWorkbooks = true
+    @State private var workbooksError: String?
+    @State private var searchQuery = ""
+    @State private var newWorkbookOpen = false
+    @State private var deleteTarget: SheetWorkbookSummary?
 
     private var workbookId: String? {
         guard let raw = context.match.params["id"]?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -16,78 +25,48 @@ struct SheetsScreen: View {
     }
 
     var body: some View {
-        if let workbookId {
-            SheetsWorkbookEditorView(workbookId: workbookId)
-                .id(workbookId)
-        } else {
-            SheetsHubView()
-        }
-    }
-}
-
-// MARK: - Workbook Hub (/sheets)
-
-private struct SheetsHubView: View {
-    @Environment(NativeScreenContext.self) private var context
-    @Environment(\.vesperTheme) private var theme
-
-    @State private var workbooks: [SheetWorkbookSummary] = []
-    @State private var loading = true
-    @State private var errorMessage: String?
-    @State private var searchQuery = ""
-    @State private var newWorkbookOpen = false
-    @State private var deleteTarget: SheetWorkbookSummary?
-
-    private var filteredWorkbooks: [SheetWorkbookSummary] {
-        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return workbooks }
-        return workbooks.filter { wb in
-            wb.title.lowercased().contains(q)
-                || wb.description.lowercased().contains(q)
-                || wb.sheetNames.contains(where: { $0.lowercased().contains(q) })
-        }
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            headerBar
-            Divider().overlay(theme.palette.border)
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    if loading && workbooks.isEmpty {
-                        VStack(spacing: 12) {
-                            SkeletonBar(height: 76)
-                            SkeletonBar(height: 76)
-                            SkeletonBar(height: 76)
+        Group {
+            if let workbookId {
+                SheetsWorkbookEditorView(
+                    workbookId: workbookId,
+                    workbooks: workbooks,
+                    searchQuery: $searchQuery,
+                    onRefreshWorkbooks: { Task { await loadWorkbooks() } },
+                    onNewWorkbook: { newWorkbookOpen = true },
+                    onRequestDeleteWorkbook: { id in
+                        if let wb = workbooks.first(where: { $0.id == id }) {
+                            deleteTarget = wb
                         }
-                    } else if let errorMessage {
-                        QueryErrorView(message: errorMessage) {
-                            Task { await loadWorkbooks() }
-                        }
-                    } else if filteredWorkbooks.isEmpty {
-                        emptyState
-                    } else {
-                        workbookGrid
                     }
-                }
-                .padding(24)
+                )
+                .id(workbookId)
+            } else {
+                SheetsHubView(
+                    workbooks: workbooks,
+                    loading: loadingWorkbooks,
+                    errorMessage: workbooksError,
+                    searchQuery: $searchQuery,
+                    onReload: { Task { await loadWorkbooks() } },
+                    onNewWorkbook: { newWorkbookOpen = true },
+                    onRequestDelete: { deleteTarget = $0 },
+                    onRequestDeleteById: { id in
+                        if let wb = workbooks.first(where: { $0.id == id }) {
+                            deleteTarget = wb
+                        }
+                    }
+                )
             }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(theme.palette.background)
-        .onAppear {
-            context.chrome = NativeChrome(
-                title: "Sheets",
-                subtitle: "Formulas, CSV, and agent-reviewed models"
-            )
         }
         .task {
             await loadWorkbooks()
         }
+        .onDisappear {
+            context.onCommand = nil
+        }
         .sheet(isPresented: $newWorkbookOpen) {
             NewWorkbookSheet { created in
                 newWorkbookOpen = false
+                Task { await loadWorkbooks() }
                 context.navigate("/sheets/\(created.workbook.id)")
             }
             .environment(context)
@@ -115,61 +94,164 @@ private struct SheetsHubView: View {
         }
     }
 
-    private var headerBar: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Sheets")
-                    .vesperText(.heading, theme)
-                    .foregroundStyle(theme.palette.text)
-                Text("\(workbooks.count) \(workbooks.count == 1 ? "workbook" : "workbooks")")
-                    .vesperText(.small, theme)
-                    .foregroundStyle(theme.palette.secondaryText)
+    private func loadWorkbooks() async {
+        guard let client = context.store.client else {
+            workbooksError = APIError.unauthorized.userMessage
+            loadingWorkbooks = false
+            return
+        }
+        loadingWorkbooks = true
+        workbooksError = nil
+        do {
+            let response = try await client.send(SheetsAPI.listWorkbooks(limit: 100))
+            workbooks = response.workbooks
+            loadingWorkbooks = false
+        } catch is CancellationError {
+            return
+        } catch {
+            workbooksError = (error as? APIError)?.userMessage ?? error.localizedDescription
+            loadingWorkbooks = false
+        }
+    }
+
+    private func deleteWorkbook(_ wb: SheetWorkbookSummary) async {
+        guard let client = context.store.client else { return }
+        do {
+            _ = try await client.send(SheetsAPI.deleteWorkbook(id: wb.id))
+            workbooks.removeAll { $0.id == wb.id }
+            context.showToast(
+                ToastItemModel(id: "sheets.delete.\(wb.id)", title: "Workbook deleted", tone: .success)
+            )
+            if workbookId == wb.id {
+                context.navigate("/sheets")
             }
+        } catch {
+            context.showToast(
+                ToastItemModel(
+                    id: "sheets.delete.err",
+                    title: "Couldn\u{2019}t delete workbook",
+                    description: (error as? APIError)?.userMessage ?? error.localizedDescription,
+                    tone: .error
+                )
+            )
+        }
+    }
+}
 
-            Spacer()
+// MARK: - Workbook Hub (/sheets)
 
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 12))
-                    .foregroundStyle(theme.palette.tertiaryText)
-                TextField("Filter workbooks\u{2026}", text: $searchQuery)
-                    .textFieldStyle(.plain)
-                    .font(theme.font(.body))
-                    .frame(width: 210)
-                if !searchQuery.isEmpty {
-                    Button {
-                        searchQuery = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 12))
-                            .foregroundStyle(theme.palette.tertiaryText)
+private struct SheetsHubView: View {
+    @Environment(NativeScreenContext.self) private var context
+    @Environment(\.vesperTheme) private var theme
+
+    let workbooks: [SheetWorkbookSummary]
+    let loading: Bool
+    let errorMessage: String?
+    @Binding var searchQuery: String
+    let onReload: () -> Void
+    let onNewWorkbook: () -> Void
+    let onRequestDelete: (SheetWorkbookSummary) -> Void
+    let onRequestDeleteById: (String) -> Void
+
+    private var filteredWorkbooks: [SheetWorkbookSummary] {
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return workbooks }
+        return workbooks.filter { wb in
+            wb.title.lowercased().contains(q)
+                || wb.description.lowercased().contains(q)
+                || wb.sheetNames.contains(where: { $0.lowercased().contains(q) })
+        }
+    }
+
+    private var currentChrome: NativeChrome {
+        NativeChrome(
+            title: "Sheets",
+            subtitle: "\(workbooks.count) \(workbooks.count == 1 ? "workbook" : "workbooks")",
+            toolbarItems: [
+                ShellToolbarItem(id: "sheets.refresh", label: "Refresh", icon: "refresh", kind: .button, accent: false, showsLabel: false),
+                ShellToolbarItem(id: "sheets.new_workbook", label: "New Workbook", icon: "plus", kind: .button, accent: true, showsLabel: true),
+            ],
+            navigator: SheetsNav.navModel(
+                workbooks: workbooks,
+                search: searchQuery,
+                loading: loading
+            )
+        )
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                if !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    HStack(spacing: 8) {
+                        Text("Filtered by \"\(searchQuery)\"")
+                            .vesperText(.small, theme)
+                            .foregroundStyle(theme.palette.secondaryText)
+                        Button("Clear") { searchQuery = "" }
+                            .buttonStyle(.vesper())
                     }
-                    .buttonStyle(.plain)
+                }
+
+                if loading && workbooks.isEmpty {
+                    VStack(spacing: 12) {
+                        SkeletonBar(height: 76)
+                        SkeletonBar(height: 76)
+                        SkeletonBar(height: 76)
+                    }
+                } else if let errorMessage {
+                    QueryErrorView(message: errorMessage) {
+                        onReload()
+                    }
+                } else if filteredWorkbooks.isEmpty {
+                    emptyState
+                } else {
+                    workbookGrid
                 }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(theme.palette.surface, in: RoundedRectangle(cornerRadius: 7))
-            .overlay(RoundedRectangle(cornerRadius: 7).stroke(theme.palette.border))
-
-            Button {
-                Task { await loadWorkbooks() }
-            } label: {
-                Image(systemName: "arrow.clockwise")
-            }
-            .buttonStyle(.vesper())
-            .help("Refresh workbooks")
-
-            Button {
-                newWorkbookOpen = true
-            } label: {
-                Label("New Workbook", systemImage: "plus")
-            }
-            .buttonStyle(.vesper(.primary))
+            .padding(24)
         }
-        .padding(.horizontal, 24)
-        .padding(.vertical, 14)
-        .background(theme.palette.surface)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(theme.palette.background)
+        .onChange(of: currentChrome, initial: true) { _, next in
+            context.chrome = next
+        }
+        .onAppear {
+            context.chrome = currentChrome
+            context.onCommand = { command in handleCommand(command) }
+        }
+    }
+
+    private func handleCommand(_ command: NativeCommand) {
+        if case .toolbarAction(let itemId, _) = command {
+            switch itemId {
+            case "sheets.new_workbook":
+                onNewWorkbook()
+            case "sheets.refresh":
+                onReload()
+            default:
+                break
+            }
+            return
+        }
+        guard let action = SheetsNav.action(for: command) else { return }
+        switch action {
+        case .newWorkbook:
+            onNewWorkbook()
+        case .refresh:
+            onReload()
+        case .search(let query):
+            searchQuery = query
+        case .openWorkbook(let id, let newTab):
+            if newTab {
+                context.openInNewTab("/sheets/\(id)")
+            } else {
+                context.navigate("/sheets/\(id)")
+            }
+        case .deleteWorkbook(let id):
+            onRequestDeleteById(id)
+        default:
+            break
+        }
     }
 
     private var emptyState: some View {
@@ -192,7 +274,7 @@ private struct SheetsHubView: View {
 
             if searchQuery.isEmpty {
                 Button {
-                    newWorkbookOpen = true
+                    onNewWorkbook()
                 } label: {
                     Label("New Workbook", systemImage: "plus")
                 }
@@ -253,7 +335,7 @@ private struct SheetsHubView: View {
                 Spacer()
 
                 Button {
-                    deleteTarget = wb
+                    onRequestDelete(wb)
                 } label: {
                     Image(systemName: "trash")
                         .font(.system(size: 11))
@@ -300,48 +382,8 @@ private struct SheetsHubView: View {
             }
             Divider()
             Button("Delete Workbook", role: .destructive) {
-                deleteTarget = wb
+                onRequestDelete(wb)
             }
-        }
-    }
-
-    private func loadWorkbooks() async {
-        guard let client = context.store.client else {
-            errorMessage = APIError.unauthorized.userMessage
-            loading = false
-            return
-        }
-        loading = true
-        errorMessage = nil
-        do {
-            let response = try await client.send(SheetsAPI.listWorkbooks(limit: 100))
-            workbooks = response.workbooks
-            loading = false
-        } catch is CancellationError {
-            return
-        } catch {
-            errorMessage = (error as? APIError)?.userMessage ?? error.localizedDescription
-            loading = false
-        }
-    }
-
-    private func deleteWorkbook(_ wb: SheetWorkbookSummary) async {
-        guard let client = context.store.client else { return }
-        do {
-            _ = try await client.send(SheetsAPI.deleteWorkbook(id: wb.id))
-            workbooks.removeAll { $0.id == wb.id }
-            context.showToast(
-                ToastItemModel(id: "sheets.delete.\(wb.id)", title: "Workbook deleted", tone: .success)
-            )
-        } catch {
-            context.showToast(
-                ToastItemModel(
-                    id: "sheets.delete.err",
-                    title: "Couldn\u{2019}t delete workbook",
-                    description: (error as? APIError)?.userMessage ?? error.localizedDescription,
-                    tone: .error
-                )
-            )
         }
     }
 }
@@ -353,6 +395,11 @@ private struct SheetsWorkbookEditorView: View {
     @Environment(\.vesperTheme) private var theme
 
     let workbookId: String
+    let workbooks: [SheetWorkbookSummary]
+    @Binding var searchQuery: String
+    let onRefreshWorkbooks: () -> Void
+    let onNewWorkbook: () -> Void
+    let onRequestDeleteWorkbook: (String) -> Void
 
     @State private var detail: SheetWorkbookDetail?
     @State private var loading = true
@@ -414,6 +461,29 @@ private struct SheetsWorkbookEditorView: View {
         return SheetsLogic.gridDimensions(for: sheet, minCols: 12, minRows: 30)
     }
 
+    private var currentChrome: NativeChrome {
+        let title = detail?.workbook.title ?? "Sheets"
+        let subtitle = detail.map { "Sheets \u{00B7} v\($0.workbook.version)" }
+        return NativeChrome(
+            title: title,
+            subtitle: subtitle,
+            toolbarItems: [
+                ShellToolbarItem(id: "sheets.refresh", label: "Refresh", icon: "refresh", kind: .button, accent: false, showsLabel: false),
+                ShellToolbarItem(id: "sheets.import_csv", label: "Import CSV", icon: "download", kind: .button, accent: false, showsLabel: true),
+                ShellToolbarItem(id: "sheets.export_csv", label: "Export CSV", icon: "upload", kind: .button, accent: false, showsLabel: true),
+                ShellToolbarItem(id: "sheets.add_sheet", label: "Add Sheet", icon: "plus", kind: .button, accent: true, showsLabel: true),
+            ],
+            navigator: SheetsNav.navModel(
+                workbooks: workbooks,
+                search: searchQuery,
+                activeWorkbook: detail?.workbook,
+                activeSheetIndex: activeSheetIndex,
+                pendingProposals: pendingProposals,
+                loading: loading
+            )
+        )
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if loading && detail == nil {
@@ -449,6 +519,13 @@ private struct SheetsWorkbookEditorView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(theme.palette.background)
+        .onChange(of: currentChrome, initial: true) { _, next in
+            context.chrome = next
+        }
+        .onAppear {
+            context.chrome = currentChrome
+            context.onCommand = { command in handleCommand(command) }
+        }
         .task(id: workbookId) {
             await loadWorkbook()
         }
@@ -492,6 +569,70 @@ private struct SheetsWorkbookEditorView: View {
         }
     }
 
+    // MARK: Native Shell Commands
+
+    private func handleCommand(_ command: NativeCommand) {
+        if case .toolbarAction(let itemId, _) = command {
+            switch itemId {
+            case "sheets.add_sheet":
+                newSheetOpen = true
+            case "sheets.import_csv":
+                importCSVOpen = true
+            case "sheets.export_csv":
+                Task { await exportCurrentSheetCSV() }
+            case "sheets.refresh":
+                onRefreshWorkbooks()
+                Task { await loadWorkbook() }
+            default:
+                break
+            }
+            return
+        }
+        guard let action = SheetsNav.action(for: command) else { return }
+        switch action {
+        case .newWorkbook:
+            onNewWorkbook()
+        case .refresh:
+            onRefreshWorkbooks()
+            Task { await loadWorkbook() }
+        case .addSheet:
+            newSheetOpen = true
+        case .importCSV:
+            importCSVOpen = true
+        case .exportCSV:
+            Task { await exportCurrentSheetCSV() }
+        case .search(let query):
+            searchQuery = query
+        case .openHub(let newTab):
+            if newTab {
+                context.openInNewTab("/sheets")
+            } else {
+                context.navigate("/sheets")
+            }
+        case .openWorkbook(let id, let newTab):
+            if newTab {
+                context.openInNewTab("/sheets/\(id)")
+            } else {
+                context.navigate("/sheets/\(id)")
+            }
+        case .deleteWorkbook(let id):
+            if id == workbookId {
+                deleteConfirmOpen = true
+            } else {
+                onRequestDeleteWorkbook(id)
+            }
+        case .selectSheet(let index):
+            guard let sheets = detail?.workbook.sheets, sheets.indices.contains(index) else { return }
+            activeSheetIndex = index
+            selectedCell = "A1"
+            editingCellRef = nil
+            formulaInput = sheets[index].cells["A1"]?.raw ?? ""
+            livePreview = nil
+        case .focusProposal(let id):
+            expandedProposalIds.insert(id)
+        }
+    }
+
     // MARK: Top Toolbar
 
     private func editorToolbar(_ detail: SheetWorkbookDetail) -> some View {
@@ -501,13 +642,6 @@ private struct SheetsWorkbookEditorView: View {
 
         return ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                Button {
-                    context.navigate("/sheets")
-                } label: {
-                    Label("Sheets", systemImage: "chevron.left")
-                }
-                .buttonStyle(.vesper())
-
                 Button {
                     renameWorkbookOpen = true
                 } label: {
@@ -556,36 +690,7 @@ private struct SheetsWorkbookEditorView: View {
                 .background(theme.palette.background, in: RoundedRectangle(cornerRadius: 7))
                 .overlay(RoundedRectangle(cornerRadius: 7).stroke(theme.palette.border))
 
-                Divider().frame(height: 18)
-
-                Button {
-                    importCSVOpen = true
-                } label: {
-                    Label("Import CSV", systemImage: "square.and.arrow.down")
-                }
-                .buttonStyle(.vesper())
-
-                Button {
-                    Task { await exportCurrentSheetCSV() }
-                } label: {
-                    Label("Export CSV", systemImage: "square.and.arrow.up")
-                }
-                .buttonStyle(.vesper())
-
-                Button {
-                    newSheetOpen = true
-                } label: {
-                    Label("+ Sheet", systemImage: "plus.rectangle.on.rectangle")
-                }
-                .buttonStyle(.vesper())
-
-                Button {
-                    Task { await loadWorkbook() }
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                }
-                .buttonStyle(.vesper())
-                .help("Refresh workbook")
+                Spacer(minLength: 8)
 
                 Button {
                     deleteConfirmOpen = true
@@ -1162,10 +1267,6 @@ private struct SheetsWorkbookEditorView: View {
             formulaInput = activeSheet?.cells[selectedCell]?.raw ?? ""
             livePreview = nil
             loading = false
-            context.chrome = NativeChrome(
-                title: loaded.workbook.title,
-                subtitle: "Sheets \u{00B7} v\(loaded.workbook.version)"
-            )
         } catch is CancellationError {
             return
         } catch {
@@ -1203,10 +1304,6 @@ private struct SheetsWorkbookEditorView: View {
             )
             detail = updated
             livePreview = nil
-            context.chrome = NativeChrome(
-                title: updated.workbook.title,
-                subtitle: "Sheets \u{00B7} v\(updated.workbook.version)"
-            )
             if advanceDown {
                 let next = SheetsLogic.moveSelection(
                     from: ref, dx: 0, dy: 1, maxCols: gridSize.cols, maxRows: gridSize.rows
@@ -1288,6 +1385,7 @@ private struct SheetsWorkbookEditorView: View {
             activeSheetIndex = max(0, updated.workbook.sheets.count - 1)
             selectedCell = "A1"
             formulaInput = ""
+            onRefreshWorkbooks()
             context.showToast(ToastItemModel(id: "sheets.add", title: "Added sheet \"\(name)\"", tone: .success))
         } catch {
             context.showToast(
@@ -1322,6 +1420,7 @@ private struct SheetsWorkbookEditorView: View {
             }
             selectedCell = "A1"
             formulaInput = activeSheet?.cells["A1"]?.raw ?? ""
+            onRefreshWorkbooks()
             context.showToast(ToastItemModel(id: "sheets.csv.in", title: "Imported CSV into \"\(sheetName)\"", tone: .success))
         } catch {
             context.showToast(
@@ -1379,10 +1478,7 @@ private struct SheetsWorkbookEditorView: View {
                 SheetsAPI.updateWorkbookMeta(id: workbookId, title: title, description: description)
             )
             detail = updated
-            context.chrome = NativeChrome(
-                title: updated.workbook.title,
-                subtitle: "Sheets \u{00B7} v\(updated.workbook.version)"
-            )
+            onRefreshWorkbooks()
             context.showToast(ToastItemModel(id: "sheets.meta", title: "Workbook updated", tone: .success))
         } catch {
             context.showToast(
@@ -1407,10 +1503,7 @@ private struct SheetsWorkbookEditorView: View {
             detail = res.workbook
             formulaInput = activeSheet?.cells[selectedCell]?.raw ?? ""
             expandedProposalIds.remove(proposal.id)
-            context.chrome = NativeChrome(
-                title: res.workbook.workbook.title,
-                subtitle: "Sheets \u{00B7} v\(res.workbook.workbook.version)"
-            )
+            onRefreshWorkbooks()
             context.showToast(
                 ToastItemModel(id: "sheets.prop.apply.\(proposal.id)", title: "Applied proposal", tone: .success)
             )
@@ -1455,6 +1548,7 @@ private struct SheetsWorkbookEditorView: View {
         guard let client = context.store.client else { return }
         do {
             _ = try await client.send(SheetsAPI.deleteWorkbook(id: workbookId))
+            onRefreshWorkbooks()
             context.showToast(ToastItemModel(id: "sheets.delete", title: "Workbook deleted", tone: .success))
             context.navigate("/sheets")
         } catch {
