@@ -31,6 +31,7 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/retention"
 	"github.com/liamphmurphy/vesper/server/internal/runs"
 	"github.com/liamphmurphy/vesper/server/internal/semantic"
+	"github.com/liamphmurphy/vesper/server/internal/sheets"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/tracker"
 	"github.com/liamphmurphy/vesper/server/internal/usersecrets"
@@ -49,6 +50,7 @@ type Deps struct {
 	Mail       *mail.Service
 	Semantic   *semantic.Service
 	Retention  *retention.Service
+	Sheets     *sheets.Service
 	Events     *realtime.Hub
 	// AppAPICall forwards vesper.api:* calls from a custom app MCP server for its owning user.
 	AppAPICall func(ctx context.Context, user store.User, method, rawPath string, body any) (any, error)
@@ -1446,6 +1448,11 @@ var Tools = []Tool{
 	define("list_retention_cards", "Inspect the person's FSRS-5 spaced-repetition due queue, decks, retention stats, and flashcards.", listRetentionCards),
 	define("create_retention_cards", "Batch-create 1–25 FSRS-5 flashcards from conversation concepts, Deep Reader highlights, PDFs, articles, or Guided Learning courses.", createRetentionCards),
 	define("record_retention_review", "Record an FSRS-5 recall rating (again/1, hard/2, good/3, or easy/4) for a flashcard during a conversational quiz session and return its updated stability, difficulty, and next due interval.", recordRetentionReview),
+	define("sheet_list", "List the person's Native Sheets workbooks (titles, descriptions, tab names, and versions).", sheetListTool),
+	define("sheet_read", "Read a Native Sheets workbook's raw formulas, evaluated cell display values, errors, and pending proposals.", sheetReadTool),
+	define("sheet_create", "Create a new Native Sheets workbook with optional initial tabs, cells, and formulas.", sheetCreateTool),
+	define("sheet_propose_edits", "Propose cell, formula, formatting, row, or sheet edits on an existing Native Sheets workbook as a reviewable diff proposal (never overwrites live data without approval).", sheetProposeEditsTool),
+	define("sheet_evaluate_formula", "Evaluate a spreadsheet formula against a workbook's live cells without mutating the sheet.", sheetEvaluateFormulaTool),
 }
 
 // ByName indexes Tools.
