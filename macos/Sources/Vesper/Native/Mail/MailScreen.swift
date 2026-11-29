@@ -6,10 +6,7 @@ import VesperCore
 /// Mail Butler triage browser, gated outbound compose/reply composer, and prominent human-approval
 /// strip for persona-proposed drafts.
 struct MailScreen: View {
-    enum MainMode: Hashable {
-        case mailbox(String)
-        case drafts(MailDraftStatus?)
-    }
+    typealias MainMode = MailNav.Selection
 
     @Environment(NativeScreenContext.self) private var context
     @Environment(\.vesperTheme) private var theme
@@ -93,13 +90,49 @@ struct MailScreen: View {
         }
     }
 
+    private var currentChrome: NativeChrome {
+        let subtitle: String? = {
+            if let email = mailAccount?.email, !email.isEmpty {
+                return pendingDrafts.isEmpty ? email : "\(email) \u{00B7} \(pendingDrafts.count) pending"
+            }
+            if !pendingDrafts.isEmpty {
+                return "\(pendingDrafts.count) pending approval"
+            }
+            return nil
+        }()
+        var countsByFolder: [String: Int] = [:]
+        for folder in mailboxes {
+            countsByFolder[folder] = filteredTriageEntries(for: folder).count
+        }
+        let smtpSummary: String? = smtpConfig.flatMap { cfg in
+            cfg.effectiveHost.isEmpty ? nil : "\(cfg.effectiveHost):\(cfg.effectivePort)"
+        }
+        return NativeChrome(
+            title: "Mail",
+            subtitle: subtitle,
+            toolbarItems: [
+                ShellToolbarItem(id: "mail.refresh", label: "Refresh", icon: "refresh", kind: .button, accent: false, showsLabel: false),
+                ShellToolbarItem(id: "mail.settings", label: "Settings", icon: "gear", kind: .button, accent: false, showsLabel: true),
+                ShellToolbarItem(id: "mail.compose", label: "Compose", icon: "compose", kind: .button, accent: true, showsLabel: true),
+            ],
+            navigator: MailNav.navModel(
+                mailboxes: mailboxes,
+                triageCountsByFolder: countsByFolder,
+                drafts: drafts,
+                selection: mode,
+                accountEmail: mailAccount?.email,
+                accountEnabled: mailAccount?.enabled ?? false,
+                accountDryRun: mailAccount?.dryRun ?? false,
+                accountConfigured: mailConfigured,
+                smtpSummary: smtpSummary
+            )
+        )
+    }
+
     var body: some View {
         let p = theme.palette
 
         VStack(spacing: 0) {
-            topBar
-            Divider().overlay(p.border)
-
             if !pendingDrafts.isEmpty {
                 pendingApprovalStrip
                 Divider().overlay(p.border)
@@ -120,24 +153,23 @@ struct MailScreen: View {
                 .padding(24)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             } else {
-                HStack(spacing: 0) {
-                    sidebarPane
-                        .frame(width: 248)
-                    Divider().overlay(p.border)
-                    mainDetailPane
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
+                mainDetailPane
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .background(p.background)
+        .onChange(of: currentChrome, initial: true) { _, next in
+            context.chrome = next
+        }
+        .onAppear {
+            context.chrome = currentChrome
+            context.onCommand = { command in handleCommand(command) }
+        }
+        .onDisappear {
+            context.onCommand = nil
+        }
         .task {
             await reloadAll()
-        }
-        .onChange(of: mailAccount?.email) { _, _ in
-            updateChrome()
-        }
-        .onChange(of: pendingDrafts.count) { _, _ in
-            updateChrome()
         }
         .onChange(of: selectedDraftId) { _, _ in
             syncEditorFromSelectedDraft()
@@ -177,83 +209,41 @@ struct MailScreen: View {
         }
     }
 
-    // MARK: - Top Bar
+    // MARK: - Native Shell Commands
 
-    private var topBar: some View {
-        let p = theme.palette
-        return HStack(spacing: 12) {
-            HStack(spacing: 8) {
-                Image(systemName: "envelope.fill")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(p.accent)
-                Text("Mail")
-                    .vesperText(.title, theme)
-                if let acct = mailAccount {
-                    Text(acct.email)
-                        .vesperText(.small, theme)
-                        .foregroundStyle(p.secondaryText)
-                        .lineLimit(1)
-                    TonePill(
-                        label: acct.enabled ? (acct.dryRun ? "Dry-Run" : "Active") : "Paused",
-                        tone: acct.enabled ? (acct.dryRun ? "review" : "done") : "neutral"
-                    )
-                } else if !loading && !mailConfigured {
-                    TonePill(label: "Not Configured", tone: "neutral")
-                }
-            }
-
-            if !pendingDrafts.isEmpty {
-                Button {
-                    mode = .drafts(.pendingApproval)
-                    if selectedDraftId == nil {
-                        selectedDraftId = pendingDrafts.first?.id
-                    }
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "exclamationmark.bubble.fill")
-                            .font(.system(size: 11))
-                        Text("\(pendingDrafts.count) Pending Approval")
-                            .font(.system(size: theme.pointSize(.small), weight: .semibold))
-                    }
-                    .foregroundStyle(theme.swiftUIColor("pill-human-fg", fallback: .orange))
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 4)
-                    .background(
-                        theme.swiftUIColor("pill-human-bg", fallback: Color.orange.opacity(0.14)),
-                        in: Capsule()
-                    )
-                }
-                .buttonStyle(.plain)
-            }
-
-            Spacer()
-
-            Button {
+    private func handleCommand(_ command: NativeCommand) {
+        if case .toolbarAction(let itemId, _) = command {
+            switch itemId {
+            case "mail.compose":
                 composeReplyContext = nil
                 composeSheetPresented = true
-            } label: {
-                Label("Compose", systemImage: "square.and.pencil")
-            }
-            .buttonStyle(.vesper(.primary))
-
-            Button {
+            case "mail.refresh":
                 Task { await reloadAll() }
-            } label: {
-                Image(systemName: "arrow.clockwise")
-            }
-            .buttonStyle(.vesper())
-            .help("Refresh mail and drafts")
-
-            Button {
+            case "mail.settings":
                 context.navigate("/settings?section=mail")
-            } label: {
-                Label("Mail Butler Settings", systemImage: "gearshape")
+            default:
+                break
             }
-            .buttonStyle(.vesper())
+            return
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 12)
-        .background(p.surface)
+        guard let action = MailNav.action(for: command) else { return }
+        switch action {
+        case .compose:
+            composeReplyContext = nil
+            composeSheetPresented = true
+        case .refresh:
+            Task { await reloadAll() }
+        case .openSettings:
+            context.navigate("/settings?section=mail")
+        case .select(let selection):
+            switch selection {
+            case .mailbox(let folder):
+                mode = .mailbox(folder)
+                folderInput = folder
+            case .drafts(let status):
+                selectDraftsMode(status)
+            }
+        }
     }
 
     // MARK: - Pending Persona Drafts Approval Strip
@@ -412,134 +402,6 @@ struct MailScreen: View {
         .padding(10)
         .background(p.surface, in: RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border))
-    }
-
-    // MARK: - Left Sidebar
-
-    private var sidebarPane: some View {
-        let p = theme.palette
-        return ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("MAILBOXES")
-                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(p.tertiaryText)
-                        .padding(.horizontal, 10)
-                        .padding(.bottom, 2)
-
-                    ForEach(mailboxes, id: \.self) { folder in
-                        let selected = (mode == .mailbox(folder))
-                        let count = filteredTriageEntries(for: folder).count
-                        sidebarRow(
-                            title: folder,
-                            icon: mailboxIcon(folder),
-                            badgeCount: count > 0 ? count : nil,
-                            badgeTone: "neutral",
-                            selected: selected
-                        ) {
-                            mode = .mailbox(folder)
-                            folderInput = folder
-                        }
-                    }
-                }
-
-                Divider().overlay(p.border).padding(.horizontal, 8)
-
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("DRAFTS")
-                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(p.tertiaryText)
-                        .padding(.horizontal, 10)
-                        .padding(.bottom, 2)
-
-                    sidebarRow(
-                        title: "All Drafts",
-                        icon: "doc.text",
-                        badgeCount: drafts.isEmpty ? nil : drafts.count,
-                        badgeTone: "neutral",
-                        selected: mode == .drafts(nil)
-                    ) {
-                        selectDraftsMode(nil)
-                    }
-
-                    ForEach(MailDraftStatus.allCases, id: \.self) { status in
-                        let count = filteredDrafts(for: status).count
-                        sidebarRow(
-                            title: status.label,
-                            icon: draftStatusIcon(status),
-                            badgeCount: count > 0 ? count : nil,
-                            badgeTone: status == .pendingApproval ? "human" : "neutral",
-                            selected: mode == .drafts(status)
-                        ) {
-                            selectDraftsMode(status)
-                        }
-                    }
-                }
-
-                if let smtp = smtpConfig, !smtp.effectiveHost.isEmpty {
-                    Divider().overlay(p.border).padding(.horizontal, 8)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("OUTBOUND SMTP")
-                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(p.tertiaryText)
-                        Text("\(smtp.effectiveHost):\(smtp.effectivePort)")
-                            .vesperText(.mono, theme)
-                            .foregroundStyle(p.secondaryText)
-                            .lineLimit(1)
-                    }
-                    .padding(.horizontal, 10)
-                }
-            }
-            .padding(.vertical, 14)
-            .padding(.horizontal, 8)
-        }
-        .background(p.surface)
-    }
-
-    private func sidebarRow(
-        title: String,
-        icon: String,
-        badgeCount: Int?,
-        badgeTone: String,
-        selected: Bool,
-        action: @escaping () -> Void
-    ) -> some View {
-        let p = theme.palette
-        return Button(action: action) {
-            HStack(spacing: 8) {
-                Image(systemName: icon)
-                    .font(.system(size: 12))
-                    .foregroundStyle(selected ? p.accent : p.secondaryText)
-                    .frame(width: 16)
-                Text(title)
-                    .font(.system(size: theme.pointSize(.body), weight: selected ? .semibold : .regular))
-                    .foregroundStyle(selected ? p.text : p.secondaryText)
-                    .lineLimit(1)
-                Spacer()
-                if let badgeCount {
-                    Text("\(badgeCount)")
-                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(
-                            badgeTone == "human"
-                                ? theme.swiftUIColor("pill-human-fg", fallback: .orange)
-                                : p.secondaryText
-                        )
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1)
-                        .background(
-                            badgeTone == "human"
-                                ? theme.swiftUIColor("pill-human-bg", fallback: Color.orange.opacity(0.14))
-                                : p.border.opacity(0.5),
-                            in: Capsule()
-                        )
-                }
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(selected ? p.selected : Color.clear, in: RoundedRectangle(cornerRadius: 7))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
     }
 
     // MARK: - Main Detail Pane
@@ -1157,16 +1019,6 @@ struct MailScreen: View {
 
     // MARK: - Data Loading & Actions
 
-    private func updateChrome() {
-        let subtitle: String? = {
-            if let email = mailAccount?.email, !email.isEmpty {
-                return pendingDrafts.isEmpty ? email : "\(email) \u{00B7} \(pendingDrafts.count) pending"
-            }
-            return nil
-        }()
-        context.chrome = NativeChrome(title: "Mail", subtitle: subtitle)
-    }
-
     private func selectDraftsMode(_ status: MailDraftStatus?) {
         mode = .drafts(status)
         let list = filteredDrafts(for: status)
@@ -1233,7 +1085,6 @@ struct MailScreen: View {
                 selectedDraftId = loadedDrafts.drafts.first?.id
             }
             syncEditorFromSelectedDraft()
-            updateChrome()
             loading = false
         } catch is CancellationError {
             return
@@ -1251,7 +1102,6 @@ struct MailScreen: View {
                 selectedDraftId = drafts.first?.id
             }
             syncEditorFromSelectedDraft()
-            updateChrome()
         }
     }
 
@@ -1486,27 +1336,6 @@ struct MailScreen: View {
         }
         if selectedDraftId == updated.id {
             syncEditorFromSelectedDraft()
-        }
-        updateChrome()
-    }
-
-    private func mailboxIcon(_ name: String) -> String {
-        switch name.lowercased() {
-        case "inbox": return "tray"
-        case "drafts": return "doc.text"
-        case "sent": return "paperplane"
-        case "trash", "deleted messages": return "trash"
-        case "junk", "spam": return "exclamationmark.octagon"
-        default: return "folder"
-        }
-    }
-
-    private func draftStatusIcon(_ status: MailDraftStatus) -> String {
-        switch status {
-        case .pendingApproval: return "clock.badge.exclamationmark"
-        case .savedToImap: return "tray.and.arrow.down"
-        case .sent: return "checkmark.circle"
-        case .rejected: return "xmark.circle"
         }
     }
 }

@@ -49,8 +49,12 @@
 	<string>Vesper shares your location only when you explicitly grant a website permission in the internal Browser.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Vesper turns what you say in Live Voice and the Meeting Recorder into transcripts, on your Mac.</string>
+	<key>NSCalendarsUsageDescription</key>
+	<string>Vesper syncs your Apple Calendars locally so you and your personas can view schedules, find free slots, and save approved events.</string>
 	<key>NSCalendarsFullAccessUsageDescription</key>
 	<string>Vesper syncs your Apple Calendars locally so you and your personas can view schedules, find free slots, and save approved events.</string>
+	<key>NSRemindersUsageDescription</key>
+	<string>Vesper syncs your Apple Reminders locally so you and your personas can track, create, and complete tasks.</string>
 	<key>NSRemindersFullAccessUsageDescription</key>
 	<string>Vesper syncs your Apple Reminders locally so you and your personas can track, create, and complete tasks.</string>
 	<!-- "Open in editor" opens a terminal command through Terminal. -->

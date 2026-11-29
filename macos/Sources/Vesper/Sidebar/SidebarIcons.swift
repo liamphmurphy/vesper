@@ -25,6 +25,8 @@ enum SidebarIcons {
         "compose": "square.and.pencil", "eye": "eye", "copy": "doc.on.doc", "external": "arrow.up.right.square",
         "outline": "list.bullet.indent", "list": "list.bullet", "mic": "mic", "table": "tablecells", "reviews": "checkmark.bubble", "calendar": "calendar", "mail": "envelope",
         "checklist": "checklist", "window": "macwindow.on.rectangle",
+        "sparkles": "sparkles", "sync": "arrow.triangle.2.circlepath", "record": "record.circle",
+        "stop": "stop.fill", "send": "paperplane", "flask": "flask",
     ]
 
     static func symbolName(_ icon: String) -> String { table[icon] ?? "circle" }

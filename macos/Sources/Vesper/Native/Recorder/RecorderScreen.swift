@@ -4,10 +4,9 @@ import SwiftUI
 import VesperCore
 
 /// Bot-Free Local Meeting & Audio Recorder workbench (`/recorder`).
-/// Left column: live capture card, transcript search, and recordings history.
-/// Right column: live transcript ticker while recording, or recording detail with
-/// native `AVAudioPlayer` playback, speaker rename bar, summary, interactive action items,
-/// timestamped transcript, Knowledge export, and Persona summarize handoff.
+/// Uses the left native nav bar (`RecorderNav`) for capture entry, transcript search, and
+/// recordings history, giving the full main pane to either capture setup, the live transcript
+/// ticker, or recording playback/transcript/summary detail.
 struct RecorderScreen: View {
     @Environment(NativeScreenContext.self) private var context
     @Environment(\.vesperTheme) private var theme
@@ -23,6 +22,7 @@ struct RecorderScreen: View {
     @State private var pendingSegments: [RecordingTranscriptSegment] = []
     @State private var savingRecording = false
     @State private var pulseActive = false
+    @State private var showingCapture = false
 
     // Library & search state
     @State private var recordings: [MeetingRecording] = []
@@ -35,6 +35,7 @@ struct RecorderScreen: View {
     @State private var searchHits: [RecordingSearchHit] = []
     @State private var searching = false
     @State private var highlightedSegmentId: String?
+    @State private var pendingHighlightSegmentId: String?
 
     // Detail interaction state
     @State private var renamingSpeaker: String?
@@ -44,92 +45,155 @@ struct RecorderScreen: View {
     @State private var exportingKnowledge = false
     @State private var exportedPageIds: [String: String] = [:]
 
-    private var isSearching: Bool {
-        !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    private var currentChrome: NativeChrome {
+        var toolbar: [ShellToolbarItem] = [
+            ShellToolbarItem(id: "recorder.refresh", label: "Refresh", icon: "refresh", kind: .button, accent: false, showsLabel: false),
+        ]
+        if !engine.isRecording && !showingCapture && selectedRecording != nil {
+            toolbar.append(
+                ShellToolbarItem(id: "recorder.new", label: "New Recording", icon: "mic", kind: .button, accent: false, showsLabel: true)
+            )
+        }
+        toolbar.append(
+            ShellToolbarItem(
+                id: "recorder.toggle",
+                label: engine.isRecording ? "Stop & Save" : "Start Recording",
+                icon: engine.isRecording ? "stop" : "record",
+                kind: .button,
+                disabled: savingRecording,
+                accent: true,
+                showsLabel: true
+            )
+        )
+        return NativeChrome(
+            title: "Meeting Recorder",
+            subtitle: engine.isRecording
+                ? "Recording locally \u{00B7} \(RecordingsLogic.formatDuration(ms: engine.elapsedMs))"
+                : "Bot-free local audio & live transcript",
+            toolbarItems: toolbar,
+            navigator: RecorderNav.navModel(
+                recordings: recordings,
+                selectedId: showingCapture ? nil : selectedId,
+                isRecording: engine.isRecording,
+                savingRecording: savingRecording,
+                elapsedMs: engine.elapsedMs,
+                search: searchQuery,
+                searchHits: searchHits,
+                searching: searching,
+                loading: loadingList
+            )
+        )
     }
 
     var body: some View {
-        HStack(spacing: 0) {
-            leftColumn
-                .frame(width: 344)
-                .background(theme.palette.surface)
-
-            Rectangle()
-                .fill(theme.palette.border)
-                .frame(width: 1)
-
-            rightColumn
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(theme.palette.background)
-        }
-        .onAppear {
-            updateChrome()
-            engine.onFinalSegment = { segment in
-                handleLiveSegment(segment)
+        rightColumn
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(theme.palette.background)
+            .onChange(of: currentChrome, initial: true) { _, next in
+                context.chrome = next
             }
-        }
-        .onDisappear {
-            player.stop()
-        }
-        .task {
-            await loadRecordings()
-        }
-        .task(id: searchQuery) {
-            await runSearch()
-        }
-        .onChange(of: engine.isRecording) { _, recording in
-            updateChrome()
-            if recording {
-                withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
-                    pulseActive = true
+            .onAppear {
+                context.chrome = currentChrome
+                context.onCommand = { command in handleCommand(command) }
+                engine.onFinalSegment = { segment in
+                    handleLiveSegment(segment)
                 }
-            } else {
-                pulseActive = false
             }
-        }
-        .onChange(of: selectedId) { _, nextId in
-            highlightedSegmentId = nil
-            renamingSpeaker = nil
-            renameDraft = ""
-            player.stop()
-            guard let nextId else {
-                selectedRecording = nil
-                return
+            .onDisappear {
+                player.stop()
+                context.onCommand = nil
             }
-            if let existing = recordings.first(where: { $0.id == nextId }) {
-                selectedRecording = existing
+            .task {
+                await loadRecordings()
             }
-            Task { await loadRecordingDetail(id: nextId) }
-        }
-    }
-
-    // MARK: - Left Column
-
-    private var leftColumn: some View {
-        VStack(spacing: 0) {
-            recordCard
-                .padding(14)
-
-            Divider().overlay(theme.palette.border)
-
-            searchBar
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-
-            Divider().overlay(theme.palette.border)
-
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 6) {
-                    if isSearching {
-                        searchResultsList
-                    } else {
-                        recordingsHistoryList
+            .task(id: searchQuery) {
+                await runSearch()
+            }
+            .onChange(of: engine.isRecording) { _, recording in
+                if recording {
+                    showingCapture = false
+                    withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
+                        pulseActive = true
                     }
+                } else {
+                    pulseActive = false
                 }
-                .padding(12)
             }
+            .onChange(of: selectedId) { _, nextId in
+                highlightedSegmentId = pendingHighlightSegmentId
+                pendingHighlightSegmentId = nil
+                renamingSpeaker = nil
+                renameDraft = ""
+                player.stop()
+                guard let nextId else {
+                    selectedRecording = nil
+                    return
+                }
+                if let existing = recordings.first(where: { $0.id == nextId }) {
+                    selectedRecording = existing
+                }
+                Task { await loadRecordingDetail(id: nextId) }
+            }
+    }
+
+    // MARK: - Native Shell Commands
+
+    private func handleCommand(_ command: NativeCommand) {
+        if case .toolbarAction(let itemId, _) = command {
+            switch itemId {
+            case "recorder.toggle":
+                if engine.isRecording {
+                    Task { await stopRecording() }
+                } else {
+                    Task { await startRecording() }
+                }
+            case "recorder.new":
+                showingCapture = true
+                highlightedSegmentId = nil
+                player.stop()
+            case "recorder.refresh":
+                Task { await loadRecordings() }
+            default:
+                break
+            }
+            return
+        }
+        guard let action = RecorderNav.action(for: command) else { return }
+        switch action {
+        case .toggleRecord:
+            if engine.isRecording {
+                Task { await stopRecording() }
+            } else {
+                Task { await startRecording() }
+            }
+        case .refresh:
+            Task { await loadRecordings() }
+        case .openCapture:
+            showingCapture = true
+            highlightedSegmentId = nil
+            player.stop()
+        case .selectRecording(let id):
+            showingCapture = false
+            pendingHighlightSegmentId = nil
+            selectedId = id
+        case .selectSearchHit(let recordingId, let segmentId):
+            showingCapture = false
+            if selectedId == recordingId {
+                highlightedSegmentId = segmentId
+            } else {
+                pendingHighlightSegmentId = segmentId
+                selectedId = recordingId
+            }
+        case .deleteRecording(let id):
+            if let rec = recordings.first(where: { $0.id == id }) {
+                Task { await deleteRecording(rec) }
+            }
+        case .search(let query):
+            searchQuery = query
         }
     }
+
+    // MARK: - Capture Card (shown in main pane when New Recording is active)
 
     private var recordCard: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -325,195 +389,41 @@ struct RecorderScreen: View {
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(engine.isRecording ? Color.red.opacity(0.5) : theme.palette.border))
     }
 
-    private var searchBar: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass")
-                .foregroundStyle(theme.palette.tertiaryText)
-            TextField("Search all transcripts\u{2026}", text: $searchQuery)
-                .textFieldStyle(.plain)
-                .vesperText(.small, theme)
-            if searching {
-                ProgressView().controlSize(.small)
-            } else if !searchQuery.isEmpty {
-                Button {
-                    searchQuery = ""
-                    searchHits = []
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(theme.palette.tertiaryText)
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background(theme.palette.background, in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(theme.palette.border))
-    }
-
-    @ViewBuilder
-    private var searchResultsList: some View {
-        if searching && searchHits.isEmpty {
-            SkeletonBar(height: 52)
-            SkeletonBar(height: 52)
-        } else if searchHits.isEmpty {
-            VStack(spacing: 6) {
-                Text("No transcript matches")
-                    .vesperText(.body, theme)
-                    .foregroundStyle(theme.palette.secondaryText)
-                Text("Try another keyword or speaker name.")
-                    .vesperText(.small, theme)
-                    .foregroundStyle(theme.palette.tertiaryText)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 28)
-        } else {
-            ForEach(searchHits) { hit in
-                Button {
-                    selectedId = hit.recordingId
-                    highlightedSegmentId = hit.segment?.id
-                } label: {
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 6) {
-                            Text(hit.title.isEmpty ? "Untitled Recording" : hit.title)
-                                .font(.system(size: theme.pointSize(.small), weight: .semibold))
-                                .foregroundStyle(theme.palette.text)
-                                .lineLimit(1)
-                            Spacer()
-                            if let seg = hit.segment {
-                                Text(RecordingsLogic.formatTimestamp(ms: seg.startMs))
-                                    .font(.system(size: 10, design: .monospaced))
-                                    .foregroundStyle(theme.palette.accent)
-                            }
-                        }
-                        Text(hit.snippet)
-                            .vesperText(.small, theme)
-                            .foregroundStyle(theme.palette.secondaryText)
-                            .lineLimit(3)
-                            .multilineTextAlignment(.leading)
-                    }
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        selectedId == hit.recordingId ? theme.palette.selected : theme.palette.background,
-                        in: RoundedRectangle(cornerRadius: 8)
-                    )
-                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(theme.palette.border))
-                }
-                .buttonStyle(.plain)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var recordingsHistoryList: some View {
-        if loadingList && recordings.isEmpty {
-            SkeletonBar(height: 56)
-            SkeletonBar(height: 56)
-            SkeletonBar(height: 56)
-        } else if let listError, recordings.isEmpty {
-            QueryErrorView(message: listError) {
-                Task { await loadRecordings() }
-            }
-        } else if recordings.isEmpty {
-            VStack(spacing: 8) {
-                Image(systemName: "waveform.circle")
-                    .font(.system(size: 28))
-                    .foregroundStyle(theme.palette.tertiaryText)
-                Text("No recordings yet")
-                    .vesperText(.body, theme)
-                    .foregroundStyle(theme.palette.secondaryText)
-                Text("Start a bot-free local recording above to capture audio and live transcripts.")
-                    .vesperText(.small, theme)
-                    .foregroundStyle(theme.palette.tertiaryText)
-                    .multilineTextAlignment(.center)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 36)
-            .padding(.horizontal, 12)
-        } else {
-            ForEach(recordings) { rec in
-                historyRow(rec)
-            }
-        }
-    }
-
-    private func historyRow(_ rec: MeetingRecording) -> some View {
-        let isSelected = selectedId == rec.id
-        return Button {
-            selectedId = rec.id
-        } label: {
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 6) {
-                    Image(systemName: rec.parsedSourceKind.symbolName)
-                        .font(.system(size: 11))
-                        .foregroundStyle(isSelected ? theme.palette.accent : theme.palette.secondaryText)
-                    Text(rec.title)
-                        .font(.system(size: theme.pointSize(.body), weight: isSelected ? .semibold : .medium))
-                        .foregroundStyle(theme.palette.text)
-                        .lineLimit(1)
-                    Spacer()
-                    Text(RecordingsLogic.formatDuration(ms: rec.durationMs))
-                        .font(.system(size: 11, design: .monospaced))
-                        .monospacedDigit()
-                        .foregroundStyle(theme.palette.tertiaryText)
-                }
-
-                HStack(spacing: 8) {
-                    if !rec.startedAt.isEmpty {
-                        Text(APIDate.timeline(rec.startedAt))
-                            .font(.system(size: 11))
-                            .foregroundStyle(theme.palette.tertiaryText)
-                    }
-                    if rec.hasSystemAudio {
-                        Label("System", systemImage: "speaker.wave.2")
-                            .font(.system(size: 10))
-                            .foregroundStyle(theme.palette.accent)
-                    }
-                    if !rec.knowledgePagePath.isEmpty {
-                        Image(systemName: "book.closed")
-                            .font(.system(size: 10))
-                            .foregroundStyle(theme.swiftUIColor("pill-done-fg", fallback: .green))
-                    }
-                    Spacer()
-                    if !rec.segments.isEmpty {
-                        Text("\(rec.segments.count) seg")
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundStyle(theme.palette.tertiaryText)
-                    }
-                }
-            }
-            .padding(10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                isSelected ? theme.palette.selected : Color.clear,
-                in: RoundedRectangle(cornerRadius: 8)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 8)
-                    .stroke(isSelected ? theme.palette.accent.opacity(0.45) : theme.palette.border.opacity(0.6))
-            )
-        }
-        .buttonStyle(.plain)
-        .contextMenu {
-            Button(role: .destructive) {
-                Task { await deleteRecording(rec) }
-            } label: {
-                Label("Delete Recording", systemImage: "trash")
-            }
-        }
-    }
-
-    // MARK: - Right Column
+    // MARK: - Main Pane
 
     @ViewBuilder
     private var rightColumn: some View {
         if engine.isRecording {
             liveTranscriptTicker
-        } else if let rec = selectedRecording {
+        } else if !showingCapture, let rec = selectedRecording {
             recordingDetailView(rec)
         } else {
-            emptyDetailState
+            captureSetupPane
+        }
+    }
+
+    private var captureSetupPane: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                if let listError, recordings.isEmpty {
+                    QueryErrorView(message: listError) {
+                        Task { await loadRecordings() }
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Bot-Free Local Meeting Recorder")
+                        .vesperText(.heading, theme)
+                    Text("Capture microphone and system audio with on-device macOS SpeechAnalyzer transcription. Pick a past recording or search transcripts from the left navigation bar.")
+                        .vesperText(.body, theme)
+                        .foregroundStyle(theme.palette.secondaryText)
+                }
+
+                recordCard
+            }
+            .padding(28)
+            .frame(maxWidth: 640, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .center)
         }
     }
 
@@ -558,6 +468,27 @@ struct RecorderScreen: View {
                 .disabled(savingRecording)
             }
             .padding(20)
+            .background(theme.palette.surface)
+
+            // Live Mic Level Bar
+            HStack(spacing: 10) {
+                Text("Mic level")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(theme.palette.tertiaryText)
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(theme.palette.border.opacity(0.45))
+                        Capsule()
+                            .fill(engine.micLevel > 0.78 ? Color.red : theme.palette.accent)
+                            .frame(width: max(4, geo.size.width * CGFloat(engine.micLevel)))
+                            .animation(.linear(duration: 0.08), value: engine.micLevel)
+                    }
+                }
+                .frame(height: 6)
+            }
+            .padding(.horizontal, 20)
+            .padding(.bottom, 10)
             .background(theme.palette.surface)
 
             Divider().overlay(theme.palette.border)
@@ -1046,23 +977,6 @@ struct RecorderScreen: View {
         )
     }
 
-    private var emptyDetailState: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "waveform.badge.mic")
-                .font(.system(size: 36))
-                .foregroundStyle(theme.palette.tertiaryText)
-            Text("Bot-Free Local Meeting Recorder")
-                .vesperText(.heading, theme)
-            Text("Record meetings, voice memos, or D&D sessions with on-device macOS SpeechAnalyzer transcription. Select a recording from the left or start a new one.")
-                .vesperText(.body, theme)
-                .foregroundStyle(theme.palette.secondaryText)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 440)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(32)
-    }
-
     // MARK: - Recording Lifecycle Actions
 
     private func startRecording() async {
@@ -1145,6 +1059,7 @@ struct RecorderScreen: View {
                 )
             )
             applyUpdatedRecording(finalized)
+            showingCapture = false
             draftTitle = ""
             pendingSegments = []
             context.showToast(
@@ -1426,13 +1341,6 @@ struct RecorderScreen: View {
         if selectedId == updated.id {
             selectedRecording = updated
         }
-    }
-
-    private func updateChrome() {
-        context.chrome = NativeChrome(
-            title: "Meeting Recorder",
-            subtitle: engine.isRecording ? "Recording locally…" : "Bot-free local audio & live transcript"
-        )
     }
 
     private func defaultRecordingTitle() -> String {
