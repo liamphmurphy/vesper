@@ -3,10 +3,12 @@ package runner
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/liamphmurphy/vesper/server/internal/memory"
 	"github.com/liamphmurphy/vesper/server/internal/runs"
@@ -14,9 +16,9 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/store"
 )
 
-// autoRAGTimeout bounds the local semantic pre-pass so a busy embedder can
-// never noticeably delay turn startup (typical local recall is <15ms).
-const autoRAGTimeout = 250 * time.Millisecond
+// autoRAGTimeout bounds the local semantic pre-pass so a cold-mmap or busy
+// embedder can never noticeably delay turn startup (typical local recall is <15ms).
+const autoRAGTimeout = 500 * time.Millisecond
 
 // chatAutoRAGPrompt runs a local on-device semantic recall pre-pass for a
 // non-temporary chat turn, emits a `context_recalled` lifecycle event so the
@@ -52,13 +54,27 @@ func (r *Runner) chatAutoRAGPrompt(ctx context.Context, q *store.Queries, c runC
 		}
 	}
 
+	// Embed only the clean human-authored chat message for this turn — never
+	// turn.InputMessage, which includes Vesper scaffolding (firstTurnNote,
+	// capability/tool notices, interrupt quotes, compacted handoff transcripts,
+	// or dock context markers). System-generated turns without a user message
+	// (persona relays, intros, ticket news, approval resumes) pass an empty
+	// prompt so explicit pins still apply without triggering semantic recall.
+	var prompt string
+	if msg, merr := q.ChatMessageForTurn(rctx, &turn.ID); merr == nil {
+		prompt = strings.TrimSpace(runs.ChatRequestText(msg.BodyMd))
+	} else if !errors.Is(merr, pgx.ErrNoRows) {
+		r.Log.Debug("auto-rag message lookup failed", "run", c.run.ID, "turn", turn.ID, "err", merr)
+		return ""
+	}
+
 	res, err := r.Semantic.RecallForTurn(rctx, semantic.RecallQuery{
 		WorkspaceID:             chat.WorkspaceID,
 		UserID:                  chat.CreatedBy,
 		ChatID:                  chat.ID,
 		PersonaID:               chatSpeaker(chat),
 		SpaceID:                 space,
-		Prompt:                  strings.TrimSpace(turn.InputMessage),
+		Prompt:                  prompt,
 		AlreadyIndexedMemoryIDs: indexedIDs,
 	})
 	if err != nil {

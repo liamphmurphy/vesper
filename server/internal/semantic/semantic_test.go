@@ -273,3 +273,47 @@ func TestLocalSemanticIndexSearchPrivacyAndRelated(t *testing.T) {
 		t.Fatalf("expected Related(chat) to surface OAuth Passkeys page, got %+v", related)
 	}
 }
+
+func TestCorpusIDFAndStrictCorroboration(t *testing.T) {
+	// Build a 10-doc workspace where "system" appears in 9 docs (ubiquitous)
+	// while "webauthn" and "passkey" appear in only 1 doc (high-IDF domain terms).
+	var entries []store.SemanticEmbedding
+	for i := 0; i < 9; i++ {
+		entries = append(entries, store.SemanticEmbedding{
+			SourceKind: KindPage,
+			SourceID:   uuid.New(),
+			ChunkIndex: 0,
+			Title:      "Generic Engineering Doc",
+			Snippet:    "This system describes general architecture patterns.",
+		})
+	}
+	entries = append(entries, store.SemanticEmbedding{
+		SourceKind: KindPage,
+		SourceID:   uuid.New(),
+		ChunkIndex: 0,
+		Title:      "OAuth Passkey Runbook",
+		Snippet:    "Use WebAuthn passkeys and HttpOnly cookies for SSO authentication.",
+	})
+
+	idf := buildCorpusIDF(entries)
+	if wRare, wCommon := idf.weight("webauthn"), idf.weight("system"); wRare <= wCommon*2 {
+		t.Fatalf("expected rare stem weight (%.3f) >> common stem weight (%.3f)", wRare, wCommon)
+	}
+
+	// Single ubiquitous word overlap across a multi-term query must NOT corroborate.
+	qStems, qConcepts := queryFeatures("How does the distributed consensus raft system elect leaders?")
+	if lex, ok := corroborationScore(qStems, qConcepts, "Unrelated Essay", "A complex system of weather patterns.", idf); ok {
+		t.Fatalf("expected ubiquitous single-word overlap not to corroborate (lex=%.3f)", lex)
+	}
+
+	// Multi-term rare domain overlap DOES corroborate.
+	qStems2, qConcepts2 := queryFeatures("Configure WebAuthn passkeys for browser SSO")
+	if lex, ok := corroborationScore(qStems2, qConcepts2, "OAuth Passkey Runbook", "Use WebAuthn passkeys and HttpOnly cookies for SSO authentication.", idf); !ok || lex < 0.5 {
+		t.Fatalf("expected multi-term rare domain overlap to corroborate with high lex, got ok=%v lex=%.3f", ok, lex)
+	}
+
+	// Zero-substance conversational prompt yields empty queryFeatures.
+	if stems, concepts := queryFeatures("Go ahead and fix everything in a single PR please"); len(stems) != 0 || len(concepts) != 0 {
+		t.Fatalf("expected zero substantive features for meta-conversational prompt, got stems=%v concepts=%v", stems, concepts)
+	}
+}

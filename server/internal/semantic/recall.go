@@ -19,14 +19,25 @@ const (
 	// MinAutoRAGSimilarity is the corroborated similarity floor for sparse/concept
 	// embedders (local-concept-v1). Pure zero-overlap hits require a stricter bar,
 	// and anisotropic dense sentence models (apple-nl-en-v1) use calibrated floors
-	// in autoRAGMinSimilarity so generic prompts don't pull unrelated clippings.
+	// in autoRAGMinSimilarity so generic prompts don't pull unrelated prose hubs.
 	MinAutoRAGSimilarity             = 0.28
-	MinAutoRAGPureSemanticSimilarity = 0.38
+	MinAutoRAGPureSemanticSimilarity = 0.42
 
 	appleNLModel                  = "apple-nl-en-v1"
-	appleNLStrongLexSimilarity    = 0.34
-	appleNLCorroboratedSimilarity = 0.38
-	appleNLPureSemanticSimilarity = 0.66
+	appleNLStrongLexSimilarity    = 0.38
+	appleNLCorroboratedSimilarity = 0.44
+	appleNLPureSemanticSimilarity = 0.80
+
+	// Calibrated on Apple Silicon against real user prompts + unrelated prose chunks:
+	// BGE-small-en-v1.5 unrelated cosines cluster at 0.32–0.55 while true positives
+	// land at 0.63–0.85+.
+	bgeSmallStrongLexSimilarity    = 0.56
+	bgeSmallCorroboratedSimilarity = 0.60
+	bgeSmallPureSemanticSimilarity = 0.66
+
+	arcticXSStrongLexSimilarity    = 0.58
+	arcticXSCorroboratedSimilarity = 0.62
+	arcticXSPureSemanticSimilarity = 0.70
 
 	DefaultAutoRAGMaxItems = 6
 	DefaultAutoRAGMaxChars = 3200
@@ -227,105 +238,110 @@ func (s *Service) RecallForTurn(ctx context.Context, q RecallQuery) (RecallResul
 
 	// 2. Local semantic recall over cached float16 vectors.
 	if !skipSemantic && len(selected) < q.MaxItems {
-		qVec, embModel, err := s.embedQuery(ctx, prompt)
-		if err == nil && len(qVec) > 0 {
-			model = embModel
-			promptStems, promptConcepts := queryFeatures(prompt)
-			now := time.Now()
+		promptStems, promptConcepts := queryFeatures(prompt)
+		// Conversational/meta messages with zero topic terms ("go ahead and fix
+		// everything in a single PR please") have nothing to recall semantically.
+		if len(promptStems) > 0 || len(promptConcepts) > 0 {
+			qVec, embModel, err := s.embedQuery(ctx, prompt)
+			if err == nil && len(qVec) > 0 {
+				model = embModel
+				idf := s.workspaceIDF(q.WorkspaceID, entries)
+				now := time.Now()
 
-			type candidate struct {
-				item      RecalledItem
-				rankScore float64
-				key       sourceKey
-			}
-			best := map[sourceKey]candidate{}
+				type candidate struct {
+					item      RecalledItem
+					rankScore float64
+					key       sourceKey
+				}
+				best := map[sourceKey]candidate{}
 
-			for _, e := range entries {
-				if e.Model != model || int(e.Dim) != len(qVec) {
-					continue
-				}
-				k := sourceKey{kind: e.SourceKind, id: e.SourceID}
-				if usedKeys[k] || muted[k] || !isVisible(e) {
-					continue
-				}
-				sim := float64(DotF16(qVec, e.VectorF16))
-				if sim < MinAutoRAGSimilarity {
-					continue
-				}
+				for _, e := range entries {
+					if e.Model != model || int(e.Dim) != len(qVec) {
+						continue
+					}
+					k := sourceKey{kind: e.SourceKind, id: e.SourceID}
+					if usedKeys[k] || muted[k] || !isVisible(e) {
+						continue
+					}
+					sim := float64(DotF16(qVec, e.VectorF16))
+					if sim < MinAutoRAGSimilarity {
+						continue
+					}
 
-				// Stopword-filtered stem + concept-cluster corroboration prevents dense
-				// anisotropic sentence models (apple-nl-en-v1) from recalling unrelated
-				// clippings on generic conversational turns.
-				lex, corroborated := corroborationScore(promptStems, promptConcepts, e.Title+" "+e.Snippet)
-				minSim := autoRAGMinSimilarity(model, lex, corroborated)
-				if sim < minSim {
-					continue
-				}
+					// Corpus-IDF lexical + multi-term concept corroboration prevents
+					// stray single-word collisions and anisotropic prose hubs from
+					// polluting unrelated turns.
+					lex, corroborated := corroborationScore(promptStems, promptConcepts, e.Title, e.Snippet, idf)
+					minSim := autoRAGMinSimilarity(model, lex, corroborated)
+					if sim < minSim {
+						continue
+					}
 
-				ageDays := max(0.0, now.Sub(e.SourceUpdated).Hours()/24.0)
-				recencyBoost := 0.04 * math.Exp(-ageDays/90.0)
-				tailBoost := 0.0
-				reason := "semantic"
-				if e.SourceKind == KindMemory {
-					if q.AlreadyIndexedMemoryIDs != nil && !q.AlreadyIndexedMemoryIDs[e.SourceID] {
-						tailBoost = 0.06
-						reason = "memory_tail"
-					} else if q.AlreadyIndexedMemoryIDs != nil && q.AlreadyIndexedMemoryIDs[e.SourceID] {
-						// Already listed in the 50-item summary index; require stronger match to inject again.
-						if sim < minSim+0.10 {
-							continue
+					ageDays := max(0.0, now.Sub(e.SourceUpdated).Hours()/24.0)
+					recencyBoost := 0.015 * math.Exp(-ageDays/90.0)
+					tailBoost := 0.0
+					reason := "semantic"
+					if e.SourceKind == KindMemory {
+						if q.AlreadyIndexedMemoryIDs != nil && !q.AlreadyIndexedMemoryIDs[e.SourceID] {
+							tailBoost = 0.06
+							reason = "memory_tail"
+						} else if q.AlreadyIndexedMemoryIDs != nil && q.AlreadyIndexedMemoryIDs[e.SourceID] {
+							// Already listed in the 50-item summary index; require stronger match to inject again.
+							if sim < minSim+0.10 {
+								continue
+							}
+						}
+					}
+					rankScore := sim + 0.18*lex + recencyBoost + tailBoost
+
+					if cur, ok := best[k]; !ok || rankScore > cur.rankScore {
+						href, sub := relatedHrefAndSubtitle(e)
+						best[k] = candidate{
+							key:       k,
+							rankScore: rankScore,
+							item: RecalledItem{
+								Kind:     e.SourceKind,
+								ID:       e.SourceID.String(),
+								Title:    e.Title,
+								Subtitle: sub,
+								Snippet:  clipSnippet(e.Snippet, 420),
+								Href:     href,
+								Score:    math.Round(sim*1000) / 1000,
+								Reason:   reason,
+							},
 						}
 					}
 				}
-				rankScore := sim + 0.20*lex + recencyBoost + tailBoost
 
-				if cur, ok := best[k]; !ok || rankScore > cur.rankScore {
-					href, sub := relatedHrefAndSubtitle(e)
-					best[k] = candidate{
-						key:       k,
-						rankScore: rankScore,
-						item: RecalledItem{
-							Kind:     e.SourceKind,
-							ID:       e.SourceID.String(),
-							Title:    e.Title,
-							Subtitle: sub,
-							Snippet:  clipSnippet(e.Snippet, 420),
-							Href:     href,
-							Score:    math.Round(sim*1000) / 1000,
-							Reason:   reason,
-						},
+				ranked := make([]candidate, 0, len(best))
+				for _, c := range best {
+					ranked = append(ranked, c)
+				}
+				slices.SortFunc(ranked, func(a, b candidate) int {
+					if c := cmp.Compare(b.rankScore, a.rankScore); c != 0 {
+						return c
 					}
-				}
-			}
+					return strings.Compare(a.item.ID, b.item.ID)
+				})
 
-			ranked := make([]candidate, 0, len(best))
-			for _, c := range best {
-				ranked = append(ranked, c)
-			}
-			slices.SortFunc(ranked, func(a, b candidate) int {
-				if c := cmp.Compare(b.rankScore, a.rankScore); c != 0 {
-					return c
+				perKind := map[string]int{}
+				const maxPerKind = 3
+				for _, c := range ranked {
+					if len(selected) >= q.MaxItems {
+						break
+					}
+					if perKind[c.item.Kind] >= maxPerKind {
+						continue
+					}
+					itemChars := len(c.item.Title) + len(c.item.Snippet) + 40
+					if usedChars+itemChars > q.MaxChars && len(selected) > 0 {
+						continue
+					}
+					usedChars += itemChars
+					perKind[c.item.Kind]++
+					usedKeys[c.key] = true
+					selected = append(selected, c.item)
 				}
-				return strings.Compare(a.item.ID, b.item.ID)
-			})
-
-			perKind := map[string]int{}
-			const maxPerKind = 3
-			for _, c := range ranked {
-				if len(selected) >= q.MaxItems {
-					break
-				}
-				if perKind[c.item.Kind] >= maxPerKind {
-					continue
-				}
-				itemChars := len(c.item.Title) + len(c.item.Snippet) + 40
-				if usedChars+itemChars > q.MaxChars && len(selected) > 0 {
-					continue
-				}
-				usedChars += itemChars
-				perKind[c.item.Kind]++
-				usedKeys[c.key] = true
-				selected = append(selected, c.item)
 			}
 		}
 	}
@@ -456,8 +472,25 @@ func defaultHrefFor(kind string, id uuid.UUID) (href, subtitle string) {
 }
 
 func autoRAGMinSimilarity(model string, lexRatio float64, corroborated bool) float64 {
-	if model == appleNLModel {
-		if lexRatio >= 0.15 {
+	switch model {
+	case ModelBGESmallEnV15:
+		if corroborated && lexRatio >= 0.30 {
+			return bgeSmallStrongLexSimilarity
+		}
+		if corroborated {
+			return bgeSmallCorroboratedSimilarity
+		}
+		return bgeSmallPureSemanticSimilarity
+	case ModelArcticEmbedXS:
+		if corroborated && lexRatio >= 0.30 {
+			return arcticXSStrongLexSimilarity
+		}
+		if corroborated {
+			return arcticXSCorroboratedSimilarity
+		}
+		return arcticXSPureSemanticSimilarity
+	case appleNLModel:
+		if corroborated && lexRatio >= 0.30 {
 			return appleNLStrongLexSimilarity
 		}
 		if corroborated {
@@ -485,11 +518,142 @@ func isTrivialAck(s string) bool {
 // autoRAGFillerWords are high-frequency conversational/meta words that should not
 // count as substantive lexical corroboration between a prompt and a document.
 var autoRAGFillerWords = map[string]struct{}{
+	// Acknowledgements, politeness, hedges
 	"please": {}, "thanks": {}, "thank": {}, "ahead": {}, "look": {}, "looks": {}, "looked": {},
-	"good": {}, "great": {}, "sure": {}, "make": {}, "want": {}, "need": {}, "really": {},
-	"maybe": {}, "think": {}, "going": {}, "single": {}, "these": {}, "those": {}, "here": {},
-	"agreed": {}, "agree": {}, "fine": {}, "okay": {}, "well": {}, "actually": {}, "thing": {},
-	"things": {}, "stuff": {}, "something": {}, "anything": {}, "everything": {}, "nothing": {},
+	"good": {}, "great": {}, "sure": {}, "really": {}, "maybe": {}, "agreed": {}, "agree": {},
+	"fine": {}, "okay": {}, "well": {}, "actually": {}, "nice": {}, "cool": {}, "awesome": {},
+	"perfect": {}, "exact": {}, "exactly": {}, "pretty": {}, "quite": {}, "rather": {},
+	"almost": {}, "enough": {}, "best": {}, "better": {}, "worse": {}, "bad": {},
+	// Pronouns, quantifiers, generic nouns
+	"these": {}, "those": {}, "here": {}, "thing": {}, "things": {}, "stuff": {},
+	"something": {}, "anything": {}, "everything": {}, "nothing": {}, "every": {},
+	"everyone": {}, "someone": {}, "anyone": {}, "person": {}, "people": {}, "user": {}, "users": {},
+	"both": {}, "either": {}, "neither": {}, "much": {}, "many": {}, "few": {}, "little": {},
+	"whole": {}, "full": {}, "single": {}, "lot": {}, "bit": {}, "kind": {}, "sort": {},
+	"way": {}, "time": {}, "times": {}, "day": {}, "days": {}, "part": {}, "place": {},
+	"point": {}, "case": {}, "one": {}, "two": {}, "three": {}, "four": {}, "five": {},
+	// Spatial / temporal / common English modifiers
+	"right": {}, "left": {}, "corner": {}, "top": {}, "bottom": {}, "side": {},
+	"next": {}, "last": {}, "first": {}, "second": {}, "new": {}, "old": {},
+	"big": {}, "small": {}, "long": {}, "short": {}, "high": {}, "low": {},
+	"same": {}, "different": {}, "another": {}, "still": {}, "now": {}, "today": {},
+	"yesterday": {}, "tomorrow": {}, "again": {}, "always": {}, "never": {}, "often": {},
+	"usually": {}, "already": {}, "yet": {}, "soon": {}, "later": {}, "early": {},
+	"back": {}, "away": {}, "around": {}, "down": {}, "off": {}, "out": {},
+	"even": {}, "ever": {}, "however": {}, "though": {}, "although": {}, "because": {},
+	"since": {}, "until": {}, "unless": {}, "whether": {}, "before": {}, "after": {},
+	"through": {}, "without": {}, "within": {}, "between": {}, "under": {}, "above": {},
+	// Generic verbs
+	"make": {}, "want": {}, "need": {}, "think": {}, "going": {}, "fix": {}, "does": {},
+	"did": {}, "done": {}, "goes": {}, "went": {}, "get": {}, "gets": {}, "got": {},
+	"give": {}, "gives": {}, "gave": {}, "take": {}, "takes": {}, "took": {},
+	"come": {}, "comes": {}, "came": {}, "know": {}, "knows": {}, "knew": {},
+	"see": {}, "sees": {}, "saw": {}, "say": {}, "says": {}, "said": {},
+	"tell": {}, "told": {}, "ask": {}, "asked": {}, "try": {}, "tried": {},
+	"use": {}, "used": {}, "using": {}, "let": {}, "put": {}, "keep": {}, "kept": {},
+	"start": {}, "stop": {}, "help": {}, "show": {}, "change": {}, "work": {}, "working": {},
+	"call": {}, "called": {}, "set": {}, "seem": {}, "seems": {}, "feel": {}, "feels": {},
+	"mean": {}, "means": {}, "grab": {}, "grabbing": {}, "notice": {}, "noticing": {},
+	"happen": {}, "happens": {}, "send": {}, "sent": {}, "check": {}, "checking": {},
+	"pick": {}, "picking": {}, "turn": {}, "move": {}, "add": {}, "remove": {},
+	"update": {}, "create": {}, "open": {}, "close": {}, "read": {}, "write": {},
+	"run": {}, "running": {}, "have": {}, "has": {}, "had": {}, "like": {}, "likes": {},
+	// Conversational / chat-meta nouns
+	"idea": {}, "ideas": {}, "sense": {}, "question": {}, "questions": {},
+	"answer": {}, "answers": {}, "issue": {}, "issues": {}, "problem": {}, "problems": {},
+	"reason": {}, "reasons": {}, "attention": {}, "message": {}, "messages": {},
+	"prompt": {}, "prompts": {}, "response": {}, "reply": {}, "source": {}, "sources": {},
+	"context": {}, "info": {}, "information": {}, "detail": {}, "details": {},
+	"example": {}, "examples": {}, "option": {}, "options": {}, "step": {}, "steps": {},
+	"list": {}, "note": {}, "notes": {}, "chat": {}, "title": {},
+}
+
+// corpusIDF holds per-stem document frequencies across unique workspace sources
+// so rare domain terms outweigh high-frequency prose words during corroboration.
+type corpusIDF struct {
+	docCount int
+	df       map[string]int
+	maxIDF   float64
+}
+
+func (c *corpusIDF) weight(stem string) float64 {
+	if c == nil || c.docCount < 4 || c.maxIDF <= 0 {
+		return 1.0
+	}
+	df := float64(c.df[stem])
+	idf := math.Log(1.0 + (float64(c.docCount)-df+0.5)/(df+0.5))
+	w := idf / c.maxIDF
+	if w < 0.05 {
+		return 0.05
+	}
+	if w > 1.0 {
+		return 1.0
+	}
+	return w
+}
+
+func buildCorpusIDF(entries []store.SemanticEmbedding) *corpusIDF {
+	docStems := make(map[sourceKey]map[string]struct{})
+	for _, e := range entries {
+		k := sourceKey{kind: e.SourceKind, id: e.SourceID}
+		seen := docStems[k]
+		if seen == nil {
+			seen = make(map[string]struct{}, 32)
+			docStems[k] = seen
+		}
+		for _, text := range []string{e.Title, e.Snippet} {
+			for _, raw := range tokenizeSemantic(text) {
+				if len(raw) < 3 || isStopword(raw) {
+					continue
+				}
+				seen[lightStem(raw)] = struct{}{}
+			}
+		}
+	}
+	df := make(map[string]int, len(docStems)*8)
+	for _, seen := range docStems {
+		for stem := range seen {
+			df[stem]++
+		}
+	}
+	n := len(docStems)
+	maxIDF := 0.0
+	if n >= 4 {
+		maxIDF = math.Log(1.0 + (float64(n)+0.5)/1.5)
+	}
+	return &corpusIDF{
+		docCount: n,
+		df:       df,
+		maxIDF:   maxIDF,
+	}
+}
+
+func (s *Service) workspaceIDF(ws uuid.UUID, entries []store.SemanticEmbedding) *corpusIDF {
+	s.mu.RLock()
+	if c := s.caches[ws]; c != nil && c.idf != nil {
+		idf := c.idf
+		s.mu.RUnlock()
+		return idf
+	}
+	s.mu.RUnlock()
+
+	idf := buildCorpusIDF(entries)
+	s.mu.Lock()
+	if c := s.caches[ws]; c != nil && c.loaded {
+		c.idf = idf
+	}
+	s.mu.Unlock()
+	return idf
+}
+
+func isAutoRAGFiller(raw, stem string) bool {
+	if _, ok := autoRAGFillerWords[raw]; ok {
+		return true
+	}
+	if _, ok := autoRAGFillerWords[stem]; ok {
+		return true
+	}
+	return false
 }
 
 func queryFeatures(s string) (stems map[string]struct{}, concepts map[string]struct{}) {
@@ -499,11 +663,8 @@ func queryFeatures(s string) (stems map[string]struct{}, concepts map[string]str
 		if len(raw) < 3 || isStopword(raw) {
 			continue
 		}
-		if _, filler := autoRAGFillerWords[raw]; filler {
-			continue
-		}
 		stem := lightStem(raw)
-		if _, filler := autoRAGFillerWords[stem]; filler {
+		if isAutoRAGFiller(raw, stem) {
 			continue
 		}
 		stems[stem] = struct{}{}
@@ -520,42 +681,91 @@ func queryFeatures(s string) (stems map[string]struct{}, concepts map[string]str
 	return stems, concepts
 }
 
-func corroborationScore(queryStems, queryConcepts map[string]struct{}, doc string) (lexRatio float64, corroborated bool) {
-	if (len(queryStems) == 0 && len(queryConcepts) == 0) || doc == "" {
+func corroborationScore(queryStems, queryConcepts map[string]struct{}, title, snippet string, idf *corpusIDF) (lexRatio float64, corroborated bool) {
+	if (len(queryStems) == 0 && len(queryConcepts) == 0) || (title == "" && snippet == "") {
 		return 0, false
 	}
-	docStems := map[string]struct{}{}
-	docConcepts := map[string]struct{}{}
-	for _, raw := range tokenizeSemantic(doc) {
-		if len(raw) < 3 || isStopword(raw) {
-			continue
-		}
-		stem := lightStem(raw)
-		docStems[stem] = struct{}{}
-		if cs, ok := conceptIndex[stem]; ok {
-			for _, c := range cs {
-				docConcepts[c] = struct{}{}
+	titleStems := map[string]struct{}{}
+	bodyStems := map[string]struct{}{}
+	titleConcepts := map[string]bool{}
+	docConceptStems := map[string]map[string]struct{}{}
+
+	collect := func(text string, dst map[string]struct{}, isTitle bool) {
+		for _, raw := range tokenizeSemantic(text) {
+			if len(raw) < 3 || isStopword(raw) {
+				continue
 			}
-		} else if cs, ok := conceptIndex[raw]; ok {
+			stem := lightStem(raw)
+			if isAutoRAGFiller(raw, stem) {
+				continue
+			}
+			dst[stem] = struct{}{}
+			var cs []string
+			if found, ok := conceptIndex[stem]; ok {
+				cs = found
+			} else if found, ok := conceptIndex[raw]; ok {
+				cs = found
+			}
 			for _, c := range cs {
-				docConcepts[c] = struct{}{}
+				if isTitle {
+					titleConcepts[c] = true
+				}
+				if docConceptStems[c] == nil {
+					docConceptStems[c] = map[string]struct{}{}
+				}
+				docConceptStems[c][stem] = struct{}{}
 			}
 		}
 	}
+	collect(title, titleStems, true)
+	collect(snippet, bodyStems, false)
+
 	stemHits := 0
+	titleHits := 0
+	totalQueryIDF := 0.0
+	matchedIDF := 0.0
 	for s := range queryStems {
-		if _, ok := docStems[s]; ok {
+		w := 1.0
+		if idf != nil {
+			w = idf.weight(s)
+		}
+		totalQueryIDF += w
+		_, inTitle := titleStems[s]
+		_, inBody := bodyStems[s]
+		if inTitle || inBody {
 			stemHits++
+			if inTitle {
+				titleHits++
+				matchedIDF += min(1.0, w*1.35)
+			} else {
+				matchedIDF += w
+			}
 		}
 	}
-	conceptHits := 0
+	if totalQueryIDF > 0 {
+		lexRatio = min(1.0, matchedIDF/totalQueryIDF)
+	}
+
+	// Concept-only corroboration requires substantive domain alignment: either a
+	// concept match in the document's title or >=2 distinct domain terms in the
+	// document, preventing a single stray word ("window") from corroborating fiction.
+	strongConcept := false
 	for c := range queryConcepts {
-		if _, ok := docConcepts[c]; ok {
-			conceptHits++
+		if titleConcepts[c] || len(docConceptStems[c]) >= 2 {
+			strongConcept = true
+			break
 		}
 	}
-	if len(queryStems) > 0 {
-		lexRatio = float64(stemHits) / float64(len(queryStems))
+
+	switch {
+	case stemHits >= 2 && lexRatio >= 0.15:
+		corroborated = true
+	case titleHits >= 1 && lexRatio >= 0.25:
+		corroborated = true
+	case len(queryStems) <= 2 && stemHits >= 1 && lexRatio >= 0.40:
+		corroborated = true
+	case strongConcept:
+		corroborated = true
 	}
-	return lexRatio, stemHits > 0 || conceptHits > 0
+	return lexRatio, corroborated
 }

@@ -35,6 +35,13 @@ const (
 	synthesisMemMinCosine  = 0.50
 )
 
+func livingMinCosines(model string) (contradiction, synthesisPage, synthesisMem float64) {
+	if IsNeuralRetrievalModel(model) || model == appleNLModel {
+		return 0.62, 0.64, 0.64
+	}
+	return contradictionMinCosine, synthesisPageMinCosine, synthesisMemMinCosine
+}
+
 // MemoryFreshness summarizes how fresh or stale one live memory is based on
 // its type-aware decay curve, last edit time, and Auto-RAG recall history.
 type MemoryFreshness struct {
@@ -227,6 +234,7 @@ func (s *Service) RunSleepPass(ctx context.Context, ws uuid.UUID, now time.Time)
 	}
 
 	model := s.Embedder.Model()
+	minContraSim, minSynthPageSim, minSynthMemSim := livingMinCosines(model)
 	memVec := map[uuid.UUID][]float32{}
 	pageVecs := map[uuid.UUID][][]float32{}
 	pageMeta := map[uuid.UUID]store.SemanticEmbedding{}
@@ -298,7 +306,7 @@ func (s *Service) RunSleepPass(ctx context.Context, ws uuid.UUID, now time.Time)
 					continue
 				}
 				sim := float64(dotSlice(va, vb))
-				if sim < contradictionMinCosine {
+				if sim < minContraSim {
 					continue
 				}
 				textB := strings.TrimSpace(b.Title + " " + b.Summary + " " + clipSnippet(b.Body, 240))
@@ -471,7 +479,7 @@ func (s *Service) RunSleepPass(ctx context.Context, ws uuid.UUID, now time.Time)
 					continue
 				}
 				sim := float64(dotSlice(vA, vB))
-				if sim < synthesisPageMinCosine {
+				if sim < minSynthPageSim {
 					continue
 				}
 				metaB := pageMeta[idB]
@@ -504,7 +512,7 @@ func (s *Service) RunSleepPass(ctx context.Context, ws uuid.UUID, now time.Time)
 					continue
 				}
 				sim := float64(dotSlice(vm, vp))
-				if sim < synthesisMemMinCosine {
+				if sim < minSynthMemSim {
 					continue
 				}
 				metaP := pageMeta[pid]

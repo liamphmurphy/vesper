@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"io"
@@ -24,20 +25,131 @@ type Embedder interface {
 	Embed(ctx context.Context, texts []string) ([][]float32, error)
 }
 
-// DefaultEmbedder returns NativeMacEmbedder on macOS when the native on-device
-// `vesper-embed` Apple NaturalLanguage helper is available, otherwise falls back
-// to LocalConceptEmbedder (pure Go, works on macOS and Linux with zero dependencies).
+// QueryEmbedder is optionally implemented by asymmetric retrieval models
+// (such as BGE / Snowflake Arctic-Embed) that prepend an instruction prefix to
+// search queries while encoding indexed passages without a prefix.
+type QueryEmbedder interface {
+	EmbedQuery(ctx context.Context, query string) ([]float32, error)
+}
+
+// SwappableEmbedder delegates to a live Embedder that can be atomically
+// upgraded (e.g. from fallback to a freshly downloaded local neural bi-encoder)
+// without interrupting in-flight calls or restarting the server.
+type SwappableEmbedder struct {
+	mu    sync.RWMutex
+	inner Embedder
+	gen   uint64
+}
+
+func NewSwappableEmbedder(initial Embedder) *SwappableEmbedder {
+	if initial == nil {
+		initial = NewLocalConceptEmbedder()
+	}
+	return &SwappableEmbedder{inner: initial}
+}
+
+func (s *SwappableEmbedder) current() Embedder {
+	s.mu.RLock()
+	e := s.inner
+	s.mu.RUnlock()
+	return e
+}
+
+// Current snapshots the active Embedder and its monotonic swap generation so a
+// caller can issue embedding calls and detect concurrent Swap() without
+// comparing interface values.
+func (s *SwappableEmbedder) Current() (Embedder, uint64) {
+	s.mu.RLock()
+	e := s.inner
+	g := s.gen
+	s.mu.RUnlock()
+	return e, g
+}
+
+func (s *SwappableEmbedder) Model() string { return s.current().Model() }
+func (s *SwappableEmbedder) Dim() int      { return s.current().Dim() }
+
+func (s *SwappableEmbedder) Embed(ctx context.Context, texts []string) ([][]float32, error) {
+	return s.current().Embed(ctx, texts)
+}
+
+func (s *SwappableEmbedder) EmbedQuery(ctx context.Context, query string) ([]float32, error) {
+	cur := s.current()
+	if qe, ok := cur.(QueryEmbedder); ok {
+		return qe.EmbedQuery(ctx, query)
+	}
+	vecs, err := cur.Embed(ctx, []string{query})
+	if err != nil || len(vecs) == 0 {
+		return nil, err
+	}
+	return vecs[0], nil
+}
+
+// Swap atomically installs next as the active embedder and closes the previous
+// one (blocking until any in-flight subprocess call on the old embedder ends).
+func (s *SwappableEmbedder) Swap(next Embedder) {
+	if next == nil {
+		return
+	}
+	s.mu.Lock()
+	prev := s.inner
+	s.inner = next
+	s.gen++
+	s.mu.Unlock()
+	if prev != nil {
+		if c, ok := prev.(io.Closer); ok {
+			_ = c.Close()
+		}
+	}
+}
+
+func (s *SwappableEmbedder) Close() error {
+	cur := s.current()
+	if c, ok := cur.(io.Closer); ok {
+		return c.Close()
+	}
+	return nil
+}
+
+// DefaultEmbedder returns the best available local embedder, searching standard
+// cache directories for a local neural retrieval bi-encoder on macOS.
 func DefaultEmbedder() Embedder {
+	return DefaultEmbedderForDataDir("")
+}
+
+// DefaultEmbedderForDataDir resolves the best available local embedder on this
+// machine, preferring an installed on-device neural retrieval bi-encoder via
+// `vesper-embed` on macOS, falling back to Apple NaturalLanguage (`apple-nl-en-v1`)
+// and finally pure-Go `LocalConceptEmbedder`.
+func DefaultEmbedderForDataDir(dataDir string) *SwappableEmbedder {
+	backend := strings.ToLower(strings.TrimSpace(os.Getenv("VESPER_EMBED_BACKEND")))
+	if backend == "local-concept" {
+		return NewSwappableEmbedder(NewLocalConceptEmbedder())
+	}
 	if runtime.GOOS == "darwin" {
 		if bin := resolveNativeEmbedBin(); bin != "" {
+			if backend != "apple-nl" {
+				spec := DefaultNeuralModelSpec
+				if modelDir, modelID := ResolveNeuralModelDir(dataDir, spec.ID); modelDir != "" {
+					prefix := spec.QueryPrefix
+					if envPrefix, ok := os.LookupEnv("VESPER_EMBED_QUERY_PREFIX"); ok {
+						prefix = envPrefix
+					}
+					neural := NewNativeMacNeuralEmbedder(bin, modelDir, modelID, prefix)
+					if vecs, err := neural.Embed(context.Background(), []string{"probe"}); err == nil && len(vecs) == 1 && len(vecs[0]) > 0 {
+						return NewSwappableEmbedder(neural)
+					}
+					_ = neural.Close()
+				}
+			}
 			native := NewNativeMacEmbedder(bin)
 			if vecs, err := native.Embed(context.Background(), []string{"probe"}); err == nil && len(vecs) == 1 && len(vecs[0]) > 0 {
-				return native
+				return NewSwappableEmbedder(native)
 			}
 			_ = native.Close()
 		}
 	}
-	return NewLocalConceptEmbedder()
+	return NewSwappableEmbedder(NewLocalConceptEmbedder())
 }
 
 // -----------------------------------------------------------------------------
@@ -227,26 +339,26 @@ func isStopword(w string) bool {
 // pure-Go embeddings bridge lexical gaps (e.g., "authentication" <-> "login",
 // "deployment" <-> "release", "budget" <-> "expenses") with zero external models.
 var conceptGroups = map[string][]string{
-	"auth":        {"auth", "authenticat", "login", "signin", "sign", "oauth", "token", "credential", "password", "passkey", "session", "jwt", "cookie", "sso", "keychain"},
+	"auth":        {"auth", "authenticat", "login", "signin", "oauth", "token", "credential", "password", "passkey", "session", "jwt", "cookie", "sso", "keychain", "webauthn"},
 	"security":    {"secur", "encrypt", "privacy", "secret", "vault", "cipher", "tls", "cert", "sandbox", "permission", "acl", "audit", "redact"},
 	"deploy":      {"deploy", "release", "ship", "rollout", "publish", "launch", "ci", "cd", "pipeline", "staging", "prod", "production", "rollback", "cutover"},
 	"database":    {"database", "db", "postgres", "postgresql", "sqlite", "sql", "schema", "migrat", "query", "index", "table", "column", "transaction", "wal", "partition"},
-	"performance": {"perform", "perf", "latency", "speed", "fast", "slow", "fps", "frame", "jank", "stutter", "hz", "promotion", "memory", "cpu", "battery", "thermal", "cache", "optimiz", "profil"},
-	"streaming":   {"stream", "sse", "websocket", "realtime", "delta", "token", "ttft", "push", "event", "notify", "live", "broadcast"},
-	"ui":          {"ui", "ux", "layout", "theme", "color", "dark", "light", "font", "typography", "popover", "modal", "sheet", "sidebar", "inspector", "toolbar", "tab", "split", "pane", "tile", "window", "animation", "hover"},
-	"search":      {"search", "find", "lookup", "query", "semantic", "vector", "embed", "rrf", "rank", "lexical", "fulltext", "tsvector", "index", "retriev", "related", "similar"},
+	"performance": {"perform", "perf", "latency", "speed", "fps", "frame", "jank", "stutter", "hz", "promotion", "memory", "cpu", "battery", "thermal", "cache", "optimiz", "profil"},
+	"streaming":   {"stream", "sse", "websocket", "realtime", "delta", "token", "ttft", "event", "notify", "broadcast"},
+	"ui":          {"ui", "ux", "layout", "theme", "typography", "popover", "modal", "sheet", "sidebar", "inspector", "toolbar", "pane", "menubar", "navbar", "stylesheet", "animation"},
+	"search":      {"search", "lookup", "query", "semantic", "vector", "embed", "rrf", "rank", "lexical", "fulltext", "tsvector", "retriev"},
 	"mail":        {"mail", "email", "imap", "carddav", "inbox", "newsletter", "receipt", "triage", "butler", "folder", "sender", "subject", "icloud", "contact"},
 	"git":         {"git", "github", "branch", "commit", "diff", "patch", "pr", "pull", "merge", "rebase", "review", "repo", "repository", "checkout", "worktree"},
-	"offline":     {"offline", "local", "cache", "queue", "sync", "reconnect", "boot", "startup", "instant", "persist", "snapshot", "draft"},
-	"finance":     {"money", "budget", "cost", "price", "spend", "expense", "income", "salary", "invest", "retire", "financial", "tax", "rent", "ledger", "invoice", "billing"},
+	"offline":     {"offline", "cache", "queue", "sync", "reconnect", "boot", "startup", "persist", "snapshot"},
+	"finance":     {"money", "budget", "spend", "expense", "income", "salary", "invest", "retire", "financial", "tax", "rent", "ledger", "invoice", "billing"},
 	"health":      {"health", "fitness", "workout", "exercise", "muscle", "diet", "nutrition", "protein", "sleep", "mental", "bipolar", "medicat", "doctor", "alcohol", "drink"},
-	"travel":      {"travel", "flight", "hotel", "trip", "airport", "pack", "luggage", "portable", "itinerary", "vacation", "commute"},
+	"travel":      {"travel", "flight", "hotel", "trip", "airport", "luggage", "portable", "itinerary", "vacation", "commute"},
 	"dnd":         {"dnd", "dungeon", "dragon", "campaign", "encounter", "battlemap", "npc", "quest", "spell", "weapon", "mastery", "loot", "tavern", "session", "umbra"},
-	"writing":     {"book", "novel", "chapter", "prologue", "draft", "story", "character", "plot", "scene", "fiction", "dystopian", "prose"},
+	"writing":     {"novel", "chapter", "prologue", "fiction", "dystopian", "prose", "manuscript"},
 	"apple":       {"apple", "macos", "mac", "macbook", "iphone", "ios", "watch", "airpods", "swift", "swiftui", "appkit", "xcode", "coreml", "webkit"},
 	"linux":       {"linux", "nix", "nixos", "neovim", "nvim", "lazyvim", "tmux", "terminal", "shell", "bash", "dotfile", "vim"},
 	"pets":        {"cat", "cats", "pet", "pets", "vet", "litter", "pippin", "sauvie", "kitten", "feline"},
-	"career":      {"career", "job", "interview", "resume", "hiring", "work", "manager", "team", "promotion", "engineer", "backend", "golang"},
+	"career":      {"career", "job", "interview", "resume", "hiring", "manager", "promotion", "engineer", "backend", "golang"},
 }
 
 var conceptIndex = func() map[string][]string {
@@ -278,13 +390,20 @@ var conceptIndex = func() map[string][]string {
 // Native macOS NaturalLanguage Embedder (`vesper-embed` JSONL stdio helper)
 // -----------------------------------------------------------------------------
 
-// NativeMacEmbedder delegates sentence embedding to the bundled Apple Silicon
-// `vesper-embed` Swift binary (NaturalLanguage.NLEmbedding on-device sentence
-// embeddings, zero cloud egress, zero downloads).
+// NativeMacEmbedder delegates sentence/passage embedding to the bundled Apple
+// Silicon `vesper-embed` Swift binary. When modelDir is configured, it runs the
+// on-device Accelerate BERT retrieval bi-encoder with asymmetric query prefixes;
+// otherwise it falls back to Apple NaturalLanguage sentence embeddings.
+var errEmbedderClosed = errors.New("vesper-embed: embedder is closed")
+
 type NativeMacEmbedder struct {
-	binPath string
+	binPath     string
+	modelDir    string
+	modelID     string
+	queryPrefix string
 
 	mu     sync.Mutex
+	closed bool
 	cmd    *exec.Cmd
 	stdin  io.WriteCloser
 	stdout *bufio.Scanner
@@ -297,6 +416,22 @@ func NewNativeMacEmbedder(binPath string) *NativeMacEmbedder {
 		binPath: binPath,
 		model:   "apple-nl-en-v1",
 		dim:     512,
+	}
+}
+
+// NewNativeMacNeuralEmbedder configures `vesper-embed` to load a local BERT
+// retrieval model from modelDir with asymmetric query embedding support.
+func NewNativeMacNeuralEmbedder(binPath, modelDir, modelID, queryPrefix string) *NativeMacEmbedder {
+	if modelID == "" {
+		modelID = filepath.Base(modelDir)
+	}
+	return &NativeMacEmbedder{
+		binPath:     binPath,
+		modelDir:    modelDir,
+		modelID:     modelID,
+		queryPrefix: queryPrefix,
+		model:       modelID,
+		dim:         384,
 	}
 }
 
@@ -315,6 +450,7 @@ func (n *NativeMacEmbedder) Dim() int {
 func (n *NativeMacEmbedder) Close() error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	n.closed = true
 	return n.stopLocked()
 }
 
@@ -336,10 +472,23 @@ func (n *NativeMacEmbedder) stopLocked() error {
 }
 
 func (n *NativeMacEmbedder) ensureRunningLocked() error {
+	if n.closed {
+		return errEmbedderClosed
+	}
 	if n.cmd != nil && n.stdin != nil && n.stdout != nil {
 		return nil
 	}
-	cmd := exec.Command(n.binPath, "--serve")
+	args := []string{"--serve"}
+	if n.modelDir != "" {
+		args = append(args, "--model-dir", n.modelDir)
+		if n.modelID != "" {
+			args = append(args, "--model-id", n.modelID)
+		}
+		if n.queryPrefix != "" {
+			args = append(args, "--query-prefix", n.queryPrefix)
+		}
+	}
+	cmd := exec.Command(n.binPath, args...)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return err
@@ -363,6 +512,19 @@ func (n *NativeMacEmbedder) ensureRunningLocked() error {
 }
 
 func (n *NativeMacEmbedder) Embed(ctx context.Context, texts []string) ([][]float32, error) {
+	return n.embedWithType(ctx, texts, "document")
+}
+
+// EmbedQuery encodes a search query using the model's asymmetric query prompt.
+func (n *NativeMacEmbedder) EmbedQuery(ctx context.Context, query string) ([]float32, error) {
+	vecs, err := n.embedWithType(ctx, []string{query}, "query")
+	if err != nil || len(vecs) == 0 {
+		return nil, err
+	}
+	return vecs[0], nil
+}
+
+func (n *NativeMacEmbedder) embedWithType(ctx context.Context, texts []string, inputType string) ([][]float32, error) {
 	if len(texts) == 0 {
 		return nil, nil
 	}
@@ -376,8 +538,9 @@ func (n *NativeMacEmbedder) Embed(ctx context.Context, texts []string) ([][]floa
 		return nil, err
 	}
 	reqBytes, err := json.Marshal(struct {
-		Texts []string `json:"texts"`
-	}{Texts: texts})
+		Texts     []string `json:"texts"`
+		InputType string   `json:"input_type,omitempty"`
+	}{Texts: texts, InputType: inputType})
 	if err != nil {
 		return nil, err
 	}

@@ -152,3 +152,38 @@ func TestQuerySearchVectorCacheReusesEmbeddingsAcrossOverlaysAndFallsBack(t *tes
 		t.Fatalf("fallback search failed: %+v", res3)
 	}
 }
+
+type asymmetricCountingEmbedder struct {
+	inner      Embedder
+	queryCalls atomic.Int32
+	docCalls   atomic.Int32
+}
+
+func (a *asymmetricCountingEmbedder) Model() string { return "bge-small-en-v1.5" }
+func (a *asymmetricCountingEmbedder) Dim() int      { return a.inner.Dim() }
+func (a *asymmetricCountingEmbedder) Embed(ctx context.Context, texts []string) ([][]float32, error) {
+	a.docCalls.Add(1)
+	return a.inner.Embed(ctx, texts)
+}
+func (a *asymmetricCountingEmbedder) EmbedQuery(ctx context.Context, query string) ([]float32, error) {
+	a.queryCalls.Add(1)
+	vecs, err := a.inner.Embed(ctx, []string{query})
+	if err != nil || len(vecs) == 0 {
+		return nil, err
+	}
+	return vecs[0], nil
+}
+
+func TestQuerySearchUsesAsymmetricEmbedQueryWhenSupported(t *testing.T) {
+	idx := BuildFromFiles("c2", []FileEntry{
+		{Path: "a.go", Content: []byte("package p\nfunc SyncLedger() {}\n")},
+	})
+	emb := &asymmetricCountingEmbedder{inner: NewLocalCodeEmbedder()}
+	res := idx.QuerySearch(context.Background(), SearchQuery{Query: "ledger sync"}, emb, NewVectorCache(16))
+	if res.Model != "bge-small-en-v1.5" || len(res.Results) == 0 {
+		t.Fatalf("unexpected asymmetric search result: %+v", res)
+	}
+	if emb.queryCalls.Load() != 1 || emb.docCalls.Load() != 1 {
+		t.Fatalf("expected 1 EmbedQuery + 1 doc Embed call, got query=%d doc=%d", emb.queryCalls.Load(), emb.docCalls.Load())
+	}
+}

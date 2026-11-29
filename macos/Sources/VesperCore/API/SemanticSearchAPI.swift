@@ -554,6 +554,8 @@ public enum RelatedContextLogic {
 
     public static func modelDisplayName(_ model: String) -> String {
         switch model {
+        case "bge-small-en-v1.5": return "BGE Small v1.5 (On-Device)"
+        case "snowflake-arctic-embed-xs": return "Arctic Embed XS (On-Device)"
         case "apple-nl-en-v1": return "Apple On-Device NL"
         case "local-concept-v1": return "Local Private Vectors"
         case "": return "Local Index"
