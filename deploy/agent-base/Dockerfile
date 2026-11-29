@@ -30,7 +30,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # The docker CLI only: turns get a Docker API through the runner's sandboxing
 # proxy (DOCKER_HOST), never the host's daemon or socket.
-ARG DOCKER_CLI_VERSION=29.10.0
+ARG DOCKER_CLI_VERSION=29.10.1
 RUN arch="$(uname -m)" \
  && curl -fsSL "https://download.docker.com/linux/static/stable/${arch}/docker-${DOCKER_CLI_VERSION}.tgz" \
     | tar -xz -C /usr/local/bin --strip-components=1 docker/docker
@@ -68,9 +68,9 @@ RUN npm install -g --no-fund --no-audit \
 # A failed install fails the build: an image without agy breaks every Antigravity
 # turn. Pass --build-arg INSTALL_ANTIGRAVITY=false to omit it.
 ARG INSTALL_ANTIGRAVITY=true
-ARG AGY_RELEASE=1.5.14-5302690847260672
-ARG AGY_SHA512_AMD64=83311d3f354567612dc16c1ae2ea9b503d6f6833aa4e138d39aa229da3f3bb99b0e4d7cca0bce4796b0060d6a51d8113eb7449ed5dc0e7900bf217107ea5bff9
-ARG AGY_SHA512_ARM64=c9b29bba475f63a1a80161ae93ba72b221c7a586d9851e4d0061546704bab66d6b2760b25d716d191724fc7564f3246456ee151e28aa37af48dbcd72bdc6c463
+ARG AGY_RELEASE=1.5.20-6722198040346624
+ARG AGY_SHA512_AMD64=18f3e9fde2aa605762b1b0950915fa6675ec19c2fbc207119ef20b1e8ff02ff6a85e5c7b90e3db44004127dc32bd0b5da717284624d339b7c559a143a30f2f4c
+ARG AGY_SHA512_ARM64=03b1ead36217ab57eb10ab7ddeb2957133da12011b8b579786419a35c51a94757a66240af2cbd0e6de20a29020f9c8447d46baf8e812330f3f351e247f3755df
 RUN if [ "$INSTALL_ANTIGRAVITY" = true ]; then \
       set -eu; \
       arch="$(dpkg --print-architecture)"; \
