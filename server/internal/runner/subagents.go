@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"strings"
 	"sync"
 	"time"
 
@@ -221,7 +222,11 @@ func (r *Runner) runSubagentJob(ctx context.Context, c runCtx, job store.Subagen
 	env["LAZYAGENTS_SUBAGENT_JOB_ID"] = job.ID.String()
 
 	proc, err := r.Backend.Start(ctx, wsID(c.run), ExecSpec{
-		Name:     fmt.Sprintf("lazyagents-subagent-%s", job.ID.String()[:8]),
+		// Use the full UUIDv7 job ID, never [:8]: UUIDv7's first 8 hex chars are a
+		// coarse timestamp prefix (~65s bucket), so parallel subagents would share
+		// one microVM cgroup and the first finisher's cgroup.kill would SIGKILL
+		// (exit 137) every sibling still running in the batch.
+		Name:     fmt.Sprintf("lazyagents-subagent-%s", job.ID.String()),
 		Argv:     inv.Argv,
 		Env:      env,
 		Dir:      dir,
@@ -325,7 +330,7 @@ func (r *Runner) runSubagentJob(ctx context.Context, c runCtx, job store.Subagen
 			msg = runErr.Error()
 		}
 		if msg == "" && code != 0 {
-			msg = fmt.Sprintf("subagent exited %d: %s", code, lastLines(redact(stderr.String(), sensitive), 8))
+			msg = formatSubagentExitError(code, lastLines(redact(stderr.String(), sensitive), 8))
 		}
 		if msg == "" {
 			msg = "subagent failed"
@@ -385,4 +390,15 @@ func (r *Runner) recordSubagentUsage(ctx context.Context, runID uuid.UUID, usage
 	}); err != nil {
 		r.Log.Warn("record subagent usage", "run", runID, "err", err)
 	}
+}
+
+func formatSubagentExitError(code int, stderrTail string) string {
+	tail := strings.TrimSpace(stderrTail)
+	if tail != "" {
+		return fmt.Sprintf("subagent exited %d: %s", code, tail)
+	}
+	if code == 137 {
+		return "subagent exited 137 (killed by SIGKILL)"
+	}
+	return fmt.Sprintf("subagent exited %d", code)
 }

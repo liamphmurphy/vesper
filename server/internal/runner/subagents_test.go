@@ -14,6 +14,7 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/agentdef"
 	"github.com/liamphmurphy/vesper/server/internal/agents"
 	"github.com/liamphmurphy/vesper/server/internal/chatmodels"
+	"github.com/liamphmurphy/vesper/server/internal/runner"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 )
 
@@ -926,4 +927,60 @@ func TestSubagentTierSelectionAcrossHarnesses(t *testing.T) {
 			{"", "gpt-6-pro", "xhigh"},
 		})
 	})
+}
+
+type recordingSubagentBackend struct {
+	runner.Backend
+	mu    sync.Mutex
+	names []string
+}
+
+func (b *recordingSubagentBackend) Start(ctx context.Context, runID string, spec runner.ExecSpec) (runner.Process, error) {
+	if strings.HasPrefix(spec.Name, "lazyagents-subagent-") {
+		b.mu.Lock()
+		b.names = append(b.names, spec.Name)
+		b.mu.Unlock()
+	}
+	return b.Backend.Start(ctx, runID, spec)
+}
+
+// Regression test: parallel subagents created in the same millisecond share
+// UUIDv7's 8-char timestamp prefix. Each subagent MUST receive a distinct
+// ExecSpec.Name (full UUID) so the microVM guest agent never puts sibling
+// subagents into one cgroup where the first finisher SIGKILLs (exit 137) the rest.
+func TestSubagentParallelBatchUsesUniqueExecNames(t *testing.T) {
+	e := setup(t)
+	rec := &recordingSubagentBackend{Backend: e.runner.Backend}
+	e.runner.Backend = rec
+
+	rawCalls, _ := json.Marshal([]map[string]string{
+		{"type": agentdef.ExplorerAgent, "role": "Worker A", "prompt": "REPORT_MODEL"},
+		{"type": agentdef.ExplorerAgent, "role": "Worker B", "prompt": "REPORT_MODEL"},
+		{"type": agentdef.ExplorerAgent, "role": "Worker C", "prompt": "REPORT_MODEL"},
+	})
+	t.Setenv("FAKE_HARNESS_MODE", "subagent")
+	t.Setenv("FAKE_SUBAGENT_CALLS", string(rawCalls))
+	t.Setenv("FAKE_SUBAGENT_BATCH", "1")
+
+	e.dispatch("PAY-214")
+	e.until("completed", e.state("PAY-214=completed"))
+
+	rec.mu.Lock()
+	names := append([]string(nil), rec.names...)
+	rec.mu.Unlock()
+
+	if len(names) != 3 {
+		t.Fatalf("recorded %d subagent exec names, want 3: %v", len(names), names)
+	}
+	seen := map[string]bool{}
+	for _, name := range names {
+		if seen[name] {
+			t.Fatalf("duplicate subagent ExecSpec.Name %q across parallel batch: %v", name, names)
+		}
+		// "lazyagents-subagent-" (20) + full UUID (36) = 56 chars.
+		if len(name) < len("lazyagents-subagent-")+36 {
+			t.Fatalf("subagent ExecSpec.Name %q appears truncated; expected full UUID", name)
+		}
+		seen[name] = true
+	}
 }
