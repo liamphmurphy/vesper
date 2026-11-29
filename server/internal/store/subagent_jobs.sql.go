@@ -7,6 +7,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 
 	"github.com/google/uuid"
 )
@@ -41,7 +42,7 @@ UPDATE subagent_jobs j
 SET status = 'running', started_at = now()
 FROM next_job
 WHERE j.id = next_job.id
-RETURNING j.id, j.run_id, j.agent_type, j.role, j.prompt, j.status, j.result_text, j.error, j.input_tokens, j.output_tokens, j.cached_tokens, j.cost_usd, j.tool_calls, j.created_at, j.started_at, j.completed_at, j.tier, j.model, j.effort, j.requested_tier, j.reason, j.batch_id
+RETURNING j.id, j.run_id, j.agent_type, j.role, j.prompt, j.status, j.result_text, j.error, j.input_tokens, j.output_tokens, j.cached_tokens, j.cost_usd, j.tool_calls, j.created_at, j.started_at, j.completed_at, j.tier, j.model, j.effort, j.requested_tier, j.reason, j.batch_id, j.isolated, j.merge_status, j.files_changed, j.lines_added, j.lines_removed, j.conflict_files, j.diff_patch
 `
 
 func (q *Queries) ClaimNextSubagentJob(ctx context.Context, runID uuid.UUID) (SubagentJob, error) {
@@ -70,6 +71,13 @@ func (q *Queries) ClaimNextSubagentJob(ctx context.Context, runID uuid.UUID) (Su
 		&i.RequestedTier,
 		&i.Reason,
 		&i.BatchID,
+		&i.Isolated,
+		&i.MergeStatus,
+		&i.FilesChanged,
+		&i.LinesAdded,
+		&i.LinesRemoved,
+		&i.ConflictFiles,
+		&i.DiffPatch,
 	)
 	return i, err
 }
@@ -111,9 +119,9 @@ func (q *Queries) CompleteSubagentJob(ctx context.Context, arg CompleteSubagentJ
 }
 
 const createSubagentJob = `-- name: CreateSubagentJob :one
-INSERT INTO subagent_jobs (run_id, agent_type, role, prompt, tier, model, effort, requested_tier, reason, batch_id)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-RETURNING id, run_id, agent_type, role, prompt, status, result_text, error, input_tokens, output_tokens, cached_tokens, cost_usd, tool_calls, created_at, started_at, completed_at, tier, model, effort, requested_tier, reason, batch_id
+INSERT INTO subagent_jobs (run_id, agent_type, role, prompt, tier, model, effort, requested_tier, reason, batch_id, isolated)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+RETURNING id, run_id, agent_type, role, prompt, status, result_text, error, input_tokens, output_tokens, cached_tokens, cost_usd, tool_calls, created_at, started_at, completed_at, tier, model, effort, requested_tier, reason, batch_id, isolated, merge_status, files_changed, lines_added, lines_removed, conflict_files, diff_patch
 `
 
 type CreateSubagentJobParams struct {
@@ -127,6 +135,7 @@ type CreateSubagentJobParams struct {
 	RequestedTier string
 	Reason        string
 	BatchID       *uuid.UUID
+	Isolated      bool
 }
 
 func (q *Queries) CreateSubagentJob(ctx context.Context, arg CreateSubagentJobParams) (SubagentJob, error) {
@@ -141,6 +150,7 @@ func (q *Queries) CreateSubagentJob(ctx context.Context, arg CreateSubagentJobPa
 		arg.RequestedTier,
 		arg.Reason,
 		arg.BatchID,
+		arg.Isolated,
 	)
 	var i SubagentJob
 	err := row.Scan(
@@ -166,6 +176,13 @@ func (q *Queries) CreateSubagentJob(ctx context.Context, arg CreateSubagentJobPa
 		&i.RequestedTier,
 		&i.Reason,
 		&i.BatchID,
+		&i.Isolated,
+		&i.MergeStatus,
+		&i.FilesChanged,
+		&i.LinesAdded,
+		&i.LinesRemoved,
+		&i.ConflictFiles,
+		&i.DiffPatch,
 	)
 	return i, err
 }
@@ -207,7 +224,7 @@ func (q *Queries) FailSubagentJob(ctx context.Context, arg FailSubagentJobParams
 }
 
 const getSubagentJob = `-- name: GetSubagentJob :one
-SELECT id, run_id, agent_type, role, prompt, status, result_text, error, input_tokens, output_tokens, cached_tokens, cost_usd, tool_calls, created_at, started_at, completed_at, tier, model, effort, requested_tier, reason, batch_id FROM subagent_jobs WHERE id = $1
+SELECT id, run_id, agent_type, role, prompt, status, result_text, error, input_tokens, output_tokens, cached_tokens, cost_usd, tool_calls, created_at, started_at, completed_at, tier, model, effort, requested_tier, reason, batch_id, isolated, merge_status, files_changed, lines_added, lines_removed, conflict_files, diff_patch FROM subagent_jobs WHERE id = $1
 `
 
 func (q *Queries) GetSubagentJob(ctx context.Context, id uuid.UUID) (SubagentJob, error) {
@@ -236,12 +253,19 @@ func (q *Queries) GetSubagentJob(ctx context.Context, id uuid.UUID) (SubagentJob
 		&i.RequestedTier,
 		&i.Reason,
 		&i.BatchID,
+		&i.Isolated,
+		&i.MergeStatus,
+		&i.FilesChanged,
+		&i.LinesAdded,
+		&i.LinesRemoved,
+		&i.ConflictFiles,
+		&i.DiffPatch,
 	)
 	return i, err
 }
 
 const listSubagentJobsForRun = `-- name: ListSubagentJobsForRun :many
-SELECT id, run_id, agent_type, role, prompt, status, result_text, error, input_tokens, output_tokens, cached_tokens, cost_usd, tool_calls, created_at, started_at, completed_at, tier, model, effort, requested_tier, reason, batch_id FROM subagent_jobs WHERE run_id = $1 ORDER BY created_at, id
+SELECT id, run_id, agent_type, role, prompt, status, result_text, error, input_tokens, output_tokens, cached_tokens, cost_usd, tool_calls, created_at, started_at, completed_at, tier, model, effort, requested_tier, reason, batch_id, isolated, merge_status, files_changed, lines_added, lines_removed, conflict_files, diff_patch FROM subagent_jobs WHERE run_id = $1 ORDER BY created_at, id
 `
 
 func (q *Queries) ListSubagentJobsForRun(ctx context.Context, runID uuid.UUID) ([]SubagentJob, error) {
@@ -276,6 +300,13 @@ func (q *Queries) ListSubagentJobsForRun(ctx context.Context, runID uuid.UUID) (
 			&i.RequestedTier,
 			&i.Reason,
 			&i.BatchID,
+			&i.Isolated,
+			&i.MergeStatus,
+			&i.FilesChanged,
+			&i.LinesAdded,
+			&i.LinesRemoved,
+			&i.ConflictFiles,
+			&i.DiffPatch,
 		); err != nil {
 			return nil, err
 		}
@@ -285,4 +316,38 @@ func (q *Queries) ListSubagentJobsForRun(ctx context.Context, runID uuid.UUID) (
 		return nil, err
 	}
 	return items, nil
+}
+
+const setSubagentJobWorktreeResult = `-- name: SetSubagentJobWorktreeResult :exec
+UPDATE subagent_jobs
+SET merge_status = $1,
+    files_changed = $2,
+    lines_added = $3,
+    lines_removed = $4,
+    conflict_files = $5,
+    diff_patch = $6
+WHERE id = $7
+`
+
+type SetSubagentJobWorktreeResultParams struct {
+	MergeStatus   string
+	FilesChanged  int32
+	LinesAdded    int32
+	LinesRemoved  int32
+	ConflictFiles json.RawMessage
+	DiffPatch     string
+	ID            uuid.UUID
+}
+
+func (q *Queries) SetSubagentJobWorktreeResult(ctx context.Context, arg SetSubagentJobWorktreeResultParams) error {
+	_, err := q.db.Exec(ctx, setSubagentJobWorktreeResult,
+		arg.MergeStatus,
+		arg.FilesChanged,
+		arg.LinesAdded,
+		arg.LinesRemoved,
+		arg.ConflictFiles,
+		arg.DiffPatch,
+		arg.ID,
+	)
+	return err
 }

@@ -2,10 +2,12 @@ package runner
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
+	"path"
 	"strings"
 	"sync"
 	"time"
@@ -119,6 +121,9 @@ func (r *Runner) emitSubagentLifecycle(ctx context.Context, c runCtx, sensitive 
 	if job.BatchID != nil {
 		pl["batch_id"] = job.BatchID.String()
 	}
+	if job.Isolated {
+		pl["isolated"] = true
+	}
 	for k, v := range extra {
 		pl[k] = v
 	}
@@ -201,13 +206,30 @@ func (r *Runner) runSubagentJob(ctx context.Context, c runCtx, job store.Subagen
 		return
 	}
 
+	execDir := dir
+	subWS := ws
+	var wt subagentWorktree
+	if job.Isolated && job.AgentType == agentdef.HelperAgent {
+		var wtErr error
+		wt, wtErr = r.prepareSubagentWorktree(ctx, wsID(c.run), dir, job.ID, baseEnv)
+		if wtErr != nil {
+			failJob(wtErr.Error(), harness.Usage{}, 0)
+			return
+		}
+		if wt.used {
+			defer wt.cleanup()
+			execDir = wt.relDir
+			subWS.Dir = path.Join(r.Backend.WorkspaceDir(wsID(c.run)), wt.relDir)
+		}
+	}
+
 	subTurn := harness.Turn{
 		Spec:         subSpec,
 		Prompt:       job.Prompt,
 		SystemAppend: sysAppend,
 		ConfigTag:    "subagent-" + job.ID.String(),
 	}
-	inv, err := sh.SessionInvocation(ws, subTurn)
+	inv, err := sh.SessionInvocation(subWS, subTurn)
 	if err != nil {
 		failJob(err.Error(), harness.Usage{}, 0)
 		return
@@ -221,6 +243,16 @@ func (r *Runner) runSubagentJob(ctx context.Context, c runCtx, job store.Subagen
 	}
 	env["LAZYAGENTS_SUBAGENT_JOB_ID"] = job.ID.String()
 
+	specFiles := inv.Files
+	if wt.used && r.Backend.Name() == "microvm" && len(inv.Files) > 0 {
+		// MicroVM writes ExecSpec.Files relative to workspace root, whereas
+		// Fake writes them relative to ExecSpec.Dir.
+		specFiles = make(map[string][]byte, len(inv.Files))
+		for k, v := range inv.Files {
+			specFiles[path.Join(wt.relDir, k)] = v
+		}
+	}
+
 	proc, err := r.Backend.Start(ctx, wsID(c.run), ExecSpec{
 		// Use the full UUIDv7 job ID, never [:8]: UUIDv7's first 8 hex chars are a
 		// coarse timestamp prefix (~65s bucket), so parallel subagents would share
@@ -229,18 +261,22 @@ func (r *Runner) runSubagentJob(ctx context.Context, c runCtx, job store.Subagen
 		Name:     fmt.Sprintf("lazyagents-subagent-%s", job.ID.String()),
 		Argv:     inv.Argv,
 		Env:      env,
-		Dir:      dir,
-		Files:    inv.Files,
+		Dir:      execDir,
+		Files:    specFiles,
 		Networks: networks,
 	})
 	if err != nil {
 		failJob("couldn't start subagent: "+err.Error(), harness.Usage{}, 0)
 		return
 	}
-	r.emitSubagentLifecycle(ctx, c, sensitive, "subagent_started", job, subSpec, map[string]any{
+	startExtra := map[string]any{
 		"queued_ms":  queuedMs,
 		"started_at": startedAt.UTC().Format(time.RFC3339Nano),
-	})
+	}
+	if wt.used {
+		startExtra["isolated"] = true
+	}
+	r.emitSubagentLifecycle(ctx, c, sensitive, "subagent_started", job, subSpec, startExtra)
 
 	var ctrlMu sync.Mutex
 	var ctrl harness.SessionControl
@@ -272,7 +308,7 @@ func (r *Runner) runSubagentJob(ctx context.Context, c runCtx, job store.Subagen
 	}()
 	go func() {
 		defer readers.Done()
-		res, sessErr = sh.RunSession(ctx, proc.Stdin(), proc.Stdout(), ws, subTurn, harness.SessionCallbacks{
+		res, sessErr = sh.RunSession(ctx, proc.Stdin(), proc.Stdout(), subWS, subTurn, harness.SessionCallbacks{
 			OnEvent: func(e harness.Event) {
 				if e.Type != "tool_call" && e.Type != "tool_result" {
 					return
@@ -339,6 +375,33 @@ func (r *Runner) runSubagentJob(ctx context.Context, c runCtx, job store.Subagen
 		return
 	}
 
+	var synth subagentSynthResult
+	if wt.used {
+		var synthErr error
+		synth, synthErr = r.synthesizeSubagentWorktree(finCtx, wsID(c.run), dir, wt.subPath, wt.baseSHA, job.ID, baseEnv)
+		if synthErr != nil {
+			failJob(synthErr.Error(), res.Usage, calls)
+			return
+		}
+		conflictsJSON := []byte("[]")
+		if len(synth.ConflictFiles) > 0 {
+			if raw, merr := json.Marshal(synth.ConflictFiles); merr == nil {
+				conflictsJSON = raw
+			}
+		}
+		if err := r.q().SetSubagentJobWorktreeResult(finCtx, store.SetSubagentJobWorktreeResultParams{
+			ID:            job.ID,
+			MergeStatus:   synth.MergeStatus,
+			FilesChanged:  synth.FilesChanged,
+			LinesAdded:    synth.LinesAdded,
+			LinesRemoved:  synth.LinesRemoved,
+			ConflictFiles: conflictsJSON,
+			DiffPatch:     synth.DiffPatch,
+		}); err != nil {
+			r.Log.Warn("record subagent worktree result", "job", job.ID, "err", err)
+		}
+	}
+
 	var cost *float64
 	if res.Usage.CostSource == "harness" || res.Usage.CostSource == "computed" {
 		v := res.Usage.CostUSD
@@ -363,6 +426,16 @@ func (r *Runner) runSubagentJob(ctx context.Context, c runCtx, job store.Subagen
 		"cached_tokens": res.Usage.CachedTokens,
 		"queued_ms":     queuedMs,
 		"duration_ms":   max(int64(0), time.Since(startedAt).Milliseconds()),
+	}
+	if wt.used {
+		extra["isolated"] = true
+		extra["merge_status"] = synth.MergeStatus
+		extra["files_changed"] = synth.FilesChanged
+		extra["lines_added"] = synth.LinesAdded
+		extra["lines_removed"] = synth.LinesRemoved
+		if len(synth.ConflictFiles) > 0 {
+			extra["conflict_files"] = synth.ConflictFiles
+		}
 	}
 	if cost != nil {
 		extra["cost_usd"] = *cost

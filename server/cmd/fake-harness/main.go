@@ -653,6 +653,23 @@ func main() {
 				_ = os.WriteFile("helper.txt", []byte("written by helper\n"), 0o644)
 			}
 			reply = fmt.Sprintf("wrote=%v", wOK)
+		case strings.Contains(prompt, "WRITE_FILE:"):
+			idx := strings.Index(prompt, "WRITE_FILE:")
+			spec := prompt[idx+len("WRITE_FILE:"):]
+			if nl := strings.IndexByte(spec, '\n'); nl >= 0 {
+				spec = spec[:nl]
+			}
+			relPath, content, hasContent := strings.Cut(spec, ":")
+			relPath = strings.TrimSpace(relPath)
+			wOK, _ := checkSessionPolicy("Write", map[string]any{"file_path": relPath})
+			if wOK && hasContent && relPath != "" {
+				if dir := filepath.Dir(relPath); dir != "" && dir != "." {
+					_ = os.MkdirAll(dir, 0o755)
+				}
+				content = strings.ReplaceAll(content, `\n`, "\n")
+				_ = os.WriteFile(relPath, []byte(content), 0o644)
+			}
+			reply = fmt.Sprintf("wrote_file=%s ok=%v", relPath, wOK)
 		case strings.Contains(prompt, "REPORT_MODEL"):
 			reply = fmt.Sprintf("model=%s effort=%s", model, sessionEffort)
 		}
@@ -951,11 +968,12 @@ func main() {
 			call("claim_ticket", map[string]any{"ticket": ticket})
 		}
 		type subCall struct {
-			Type   string `json:"type"`
-			Tier   string `json:"tier,omitempty"`
-			Role   string `json:"role"`
-			Reason string `json:"reason,omitempty"`
-			Prompt string `json:"prompt"`
+			Type     string `json:"type"`
+			Tier     string `json:"tier,omitempty"`
+			Role     string `json:"role"`
+			Reason   string `json:"reason,omitempty"`
+			Prompt   string `json:"prompt"`
+			Isolated *bool  `json:"isolated,omitempty"`
 		}
 		calls := []subCall{{Type: "explorer", Role: "Searcher", Prompt: "inspect"}}
 		if rawCalls := os.Getenv("FAKE_SUBAGENT_CALLS"); rawCalls != "" {
@@ -972,6 +990,9 @@ func main() {
 			}
 			if c.Reason != "" {
 				m["reason"] = c.Reason
+			}
+			if c.Isolated != nil {
+				m["isolated"] = *c.Isolated
 			}
 			return m
 		}
@@ -1003,7 +1024,11 @@ func main() {
 						results[i] = fmt.Sprintf("%d:%s:%s:%s", i, typ, status, errStr)
 					} else {
 						resStr, _ := m["result"].(string)
-						results[i] = fmt.Sprintf("%d:%s:%s", i, typ, resStr)
+						line := fmt.Sprintf("%d:%s:%s", i, typ, resStr)
+						if ms, ok := m["merge_status"].(string); ok && ms != "" {
+							line += "|merge=" + ms
+						}
+						results[i] = line
 					}
 				}
 			}
@@ -1030,7 +1055,78 @@ func main() {
 			result(false, "Interrupted")
 			os.Exit(130)
 		}
+		if holdAfter := os.Getenv("FAKE_SUBAGENT_HOLD_AFTER"); holdAfter != "" && ctx.Err() == nil {
+			_ = os.WriteFile(holdAfter+".started", []byte("ready"), 0o644)
+			deadline := time.NewTimer(15 * time.Second)
+			tick := time.NewTicker(25 * time.Millisecond)
+			for {
+				if _, err := os.Stat(holdAfter); err == nil {
+					break
+				}
+				select {
+				case <-ctx.Done():
+					deadline.Stop()
+					tick.Stop()
+					text("Interrupted")
+					result(false, "Interrupted")
+					os.Exit(130)
+				case <-deadline.C:
+					tick.Stop()
+					result(true, "hold_after timed out")
+					os.Exit(2)
+				case <-tick.C:
+				}
+			}
+			deadline.Stop()
+			tick.Stop()
+		}
 		summary := strings.Join(results, " | ")
+		if ticket != "" {
+			call("complete_run", map[string]any{"outcome": summary})
+		}
+		text(summary)
+		result(false, summary)
+		return
+	}
+
+	if os.Getenv("FAKE_HARNESS_MODE") == "codegraph" {
+		if ticket != "" {
+			call("claim_ticket", map[string]any{"ticket": ticket})
+		}
+		type cgStep struct {
+			Tool    string         `json:"tool"`
+			Args    map[string]any `json:"args,omitempty"`
+			Path    string         `json:"path,omitempty"`
+			Content string         `json:"content,omitempty"`
+		}
+		var steps []cgStep
+		if raw := os.Getenv("FAKE_CODEGRAPH_STEPS"); raw != "" {
+			if err := json.Unmarshal([]byte(raw), &steps); err != nil {
+				result(true, "bad FAKE_CODEGRAPH_STEPS: "+err.Error())
+				os.Exit(2)
+			}
+		}
+		outSteps := make([]any, 0, len(steps))
+		for _, s := range steps {
+			if s.Tool == "write_file" {
+				if dir := filepath.Dir(s.Path); dir != "" && dir != "." {
+					_ = os.MkdirAll(dir, 0o755)
+				}
+				if err := os.WriteFile(s.Path, []byte(s.Content), 0o644); err != nil {
+					result(true, "write_file failed: "+err.Error())
+					os.Exit(2)
+				}
+				outSteps = append(outSteps, map[string]any{"wrote": s.Path})
+				continue
+			}
+			args := s.Args
+			if args == nil {
+				args = map[string]any{}
+			}
+			outSteps = append(outSteps, call(s.Tool, args))
+		}
+		rawOut, _ := json.Marshal(outSteps)
+		summary := string(rawOut)
 		if ticket != "" {
 			call("complete_run", map[string]any{"outcome": summary})
 		}

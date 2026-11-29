@@ -616,6 +616,18 @@ type ChatVideoJob struct {
 	FinishedAt        *time.Time
 }
 
+type CodegraphQuery struct {
+	ID          uuid.UUID
+	RunID       uuid.UUID
+	Op          string
+	Params      json.RawMessage
+	Status      string
+	Result      json.RawMessage
+	Error       string
+	CreatedAt   time.Time
+	CompletedAt *time.Time
+}
+
 type Comment struct {
 	ID              uuid.UUID
 	WorkspaceID     uuid.UUID
@@ -1068,6 +1080,19 @@ type KnowledgeAsset struct {
 type KnowledgeAssetDeletion struct {
 	BlobKey   string
 	CreatedAt time.Time
+}
+
+type KnowledgeBasis struct {
+	ID          uuid.UUID
+	WorkspaceID uuid.UUID
+	CreatedBy   *uuid.UUID
+	Name        string
+	Description string
+	Folder      string
+	ViewType    string
+	Spec        json.RawMessage
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
 }
 
 type KnowledgeHiddenChatBackfill struct {
@@ -1985,6 +2010,13 @@ type SubagentJob struct {
 	RequestedTier string
 	Reason        string
 	BatchID       *uuid.UUID
+	Isolated      bool
+	MergeStatus   string
+	FilesChanged  int32
+	LinesAdded    int32
+	LinesRemoved  int32
+	ConflictFiles json.RawMessage
+	DiffPatch     string
 }
 
 type TestEnvironment struct {

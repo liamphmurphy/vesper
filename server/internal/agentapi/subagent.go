@@ -20,11 +20,12 @@ import (
 )
 
 type RunSubagentIn struct {
-	Type   string `json:"type" jsonschema:"Subagent type: explorer (read-only code search, defaults to fast tier) or helper (self-contained task using the parent run's workspace permissions, defaults to standard tier)."`
-	Tier   string `json:"tier,omitempty" jsonschema:"Optional model tier within the parent's harness, capped at the parent's own tier: fast (search, reading, summaries, mechanical edits, running tests), standard (well-scoped implementation, bug fixes, tests, routine review), or deep (tricky debugging, subtle concurrency/security/architecture review, ambiguous multi-file design). Omit for the default (fast for explorer, standard for helper)."`
-	Role   string `json:"role,omitempty" jsonschema:"Short role label (2-5 words), e.g. Codebase Researcher."`
-	Reason string `json:"reason,omitempty" jsonschema:"One short sentence explaining why you are spawning this subagent and why this tier fits (shown in the decision tree)."`
-	Prompt string `json:"prompt" jsonschema:"Clear, self-contained instructions. Subagents cannot ask follow-up questions."`
+	Type     string `json:"type" jsonschema:"Subagent type: explorer (read-only code search, defaults to fast tier) or helper (self-contained task using the parent run's workspace permissions, defaults to standard tier)."`
+	Tier     string `json:"tier,omitempty" jsonschema:"Optional model tier within the parent's harness, capped at the parent's own tier: fast (search, reading, summaries, mechanical edits, running tests), standard (well-scoped implementation, bug fixes, tests, routine review), or deep (tricky debugging, subtle concurrency/security/architecture review, ambiguous multi-file design). Omit for the default (fast for explorer, standard for helper)."`
+	Role     string `json:"role,omitempty" jsonschema:"Short role label (2-5 words), e.g. Codebase Researcher."`
+	Reason   string `json:"reason,omitempty" jsonschema:"One short sentence explaining why you are spawning this subagent and why this tier fits (shown in the decision tree)."`
+	Prompt   string `json:"prompt" jsonschema:"Clear, self-contained instructions. Subagents cannot ask follow-up questions."`
+	Isolated *bool  `json:"isolated,omitempty" jsonschema:"For helper subagents: run in an ephemeral git worktree and 3-way synthesize changes back into the parent checkout. Defaults to true automatically when running 2+ helpers in a run_subagents batch, and false for a single helper or explorer."`
 }
 
 type RunSubagentsIn struct {
@@ -128,6 +129,9 @@ func emitSubagentQueuedEvent(ctx context.Context, q *store.Queries, j store.Suba
 	if batchSize > 1 {
 		pl["batch_size"] = batchSize
 	}
+	if j.Isolated {
+		pl["isolated"] = true
+	}
 	raw, err := json.Marshal(pl)
 	if err != nil {
 		return
@@ -182,6 +186,24 @@ func subagentResultMap(j store.SubagentJob) map[string]any {
 	if j.Effort != "" {
 		out["effort"] = j.Effort
 	}
+	if j.Isolated {
+		out["isolated"] = true
+	}
+	if j.MergeStatus != "" {
+		out["merge_status"] = j.MergeStatus
+		out["files_changed"] = j.FilesChanged
+		out["lines_added"] = j.LinesAdded
+		out["lines_removed"] = j.LinesRemoved
+	}
+	if len(j.ConflictFiles) > 0 {
+		var conflicts []string
+		if json.Unmarshal(j.ConflictFiles, &conflicts) == nil && len(conflicts) > 0 {
+			out["conflict_files"] = conflicts
+		}
+	}
+	if j.MergeStatus == "conflict" && j.DiffPatch != "" {
+		out["diff_patch"] = j.DiffPatch
+	}
 	return out
 }
 
@@ -196,6 +218,8 @@ func runSubagentTool(ctx context.Context, d Deps, c agents.Caller, in RunSubagen
 	}
 	sel, reqTier := resolveSubagentModel(ctx, d, c.Agent.WorkspaceID, spec, typ, tier)
 
+	isolated := typ == agentdef.HelperAgent && in.Isolated != nil && *in.Isolated
+
 	job, err := d.Q.CreateSubagentJob(ctx, store.CreateSubagentJobParams{
 		RunID:         run.ID,
 		AgentType:     typ,
@@ -206,6 +230,7 @@ func runSubagentTool(ctx context.Context, d Deps, c agents.Caller, in RunSubagen
 		Effort:        sel.Effort,
 		RequestedTier: reqTier,
 		Reason:        reason,
+		Isolated:      isolated,
 	})
 	if err != nil {
 		return nil, err
@@ -255,19 +280,32 @@ func runSubagentsTool(ctx context.Context, d Deps, c agents.Caller, in RunSubage
 	// malformed batch creates zero rows.
 	type validTask struct {
 		typ, tier, role, reason, prompt string
+		isolated                        *bool
 	}
 	valid := make([]validTask, len(in.Tasks))
+	helperCount := 0
 	for i, task := range in.Tasks {
 		typ, tier, role, reason, prompt, err := validateSubagentTask(spec, task, fmt.Sprintf("tasks[%d].", i))
 		if err != nil {
 			return nil, err
 		}
-		valid[i] = validTask{typ: typ, tier: tier, role: role, reason: reason, prompt: prompt}
+		if typ == agentdef.HelperAgent {
+			helperCount++
+		}
+		valid[i] = validTask{typ: typ, tier: tier, role: role, reason: reason, prompt: prompt, isolated: task.Isolated}
 	}
 	batchID := uuid.New()
 	validated := make([]store.CreateSubagentJobParams, len(valid))
 	for i, task := range valid {
 		sel, reqTier := resolveSubagentModel(ctx, d, c.Agent.WorkspaceID, spec, task.typ, task.tier)
+		isolated := false
+		if task.typ == agentdef.HelperAgent {
+			if task.isolated != nil {
+				isolated = *task.isolated
+			} else if helperCount >= 2 {
+				isolated = true
+			}
+		}
 		validated[i] = store.CreateSubagentJobParams{
 			RunID:         run.ID,
 			AgentType:     task.typ,
@@ -279,6 +317,7 @@ func runSubagentsTool(ctx context.Context, d Deps, c agents.Caller, in RunSubage
 			RequestedTier: reqTier,
 			Reason:        task.reason,
 			BatchID:       &batchID,
+			Isolated:      isolated,
 		}
 	}
 
