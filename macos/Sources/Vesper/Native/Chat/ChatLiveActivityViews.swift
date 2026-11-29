@@ -1044,8 +1044,9 @@ struct ChatLiveActivityCardView: View {
     var body: some View {
         let p = theme.palette
         let entry = runEventsRequest.map { context.store.entry($0) }
-        let events = waitingForMessages ? [] : (entry?.data?.events ?? [])
-        let activity = ChatTurnActivity.fold(events: events.map(ChatRunEvent.init), since: since, now: now)
+        let persistedEvents = waitingForMessages ? [] : (entry?.data?.events ?? []).map(ChatRunEvent.init)
+        let mergedEvents = waitingForMessages ? [] : context.chatStreams.mergedEvents(persisted: persistedEvents, runId: runId)
+        let activity = ChatTurnActivity.fold(events: mergedEvents, since: since, now: now)
         let speakerName = speaker?.name ?? fallbackSpeakerName
         let folded = ChatTurnActivity.foldSteps(activity.steps)
         let displaySteps = showAllSteps ? activity.steps : folded.shown

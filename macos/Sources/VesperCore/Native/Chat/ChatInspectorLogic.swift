@@ -10,6 +10,7 @@ public enum ChatInspectorLogic {
     public static let codeTabId = "code"
     public static let threadTabId = "thread"
     public static let outlineTabId = "outline"
+    public static let relatedTabId = "related"
     public static let activityTabId = "activity"
 
     public static let jumpTurnActionId = "jump_turn"
@@ -415,6 +416,14 @@ public enum ChatInspectorLogic {
             kind: .native,
             width: .regular,
             badge: bookmarkedCount > 0 ? NavBadge(text: "\(bookmarkedCount)", tone: .accent) : nil
+        ))
+
+        tabs.append(InspectorTab(
+            id: relatedTabId,
+            label: "Related",
+            icon: "search",
+            kind: .native,
+            width: .regular
         ))
 
         let activitySections = buildActivitySections(

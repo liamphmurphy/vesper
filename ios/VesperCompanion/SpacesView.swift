@@ -47,17 +47,19 @@ struct SpacesView: View {
     }
 
     private func load(silent: Bool = false) async {
-        guard let client = connection.apiClient else { return }
+        let req = API.listChatSpaces()
+        if spaces.isEmpty, let cached = connection.queryStore.entry(req).data {
+            spaces = SpacesLogic.sortSpacesByActivity(cached.spaces)
+        }
+        guard connection.apiClient != nil else { return }
         if !silent { loading = true }
         defer { loading = false }
-        do {
-            let resp = try await client.send(API.listChatSpaces())
-            spaces = SpacesLogic.sortSpacesByActivity(resp.spaces)
+        let entry = await connection.queryStore.refetch(req)
+        if let data = entry.data {
+            spaces = SpacesLogic.sortSpacesByActivity(data.spaces)
             errorMessage = nil
-        } catch {
-            if !silent {
-                errorMessage = (error as? APIError)?.userMessage ?? error.localizedDescription
-            }
+        } else if !silent, let err = entry.error {
+            errorMessage = err.userMessage
         }
     }
 }

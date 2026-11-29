@@ -54,6 +54,20 @@ elif [[ -x "${repo_root}/macos/.build/release/vesper-matte" ]]; then
   chmod 0755 "${res_dir}/bin/vesper-matte"
 fi
 
+# Stage the native Apple Silicon NaturalLanguage local embedding helper if available.
+if [[ "$(uname -s)" == "Darwin" ]] && command -v swift >/dev/null 2>&1; then
+  echo "Building vesper-embed (darwin/arm64) local embedding helper..."
+  swift build --package-path "${repo_root}/macos" -c release --product vesper-embed
+  embed_bin="$(swift build --package-path "${repo_root}/macos" -c release --show-bin-path)/vesper-embed"
+  if [[ -x "${embed_bin}" ]]; then
+    cp -f "${embed_bin}" "${res_dir}/bin/vesper-embed"
+    chmod 0755 "${res_dir}/bin/vesper-embed"
+  fi
+elif [[ -x "${repo_root}/macos/.build/release/vesper-embed" ]]; then
+  cp -f "${repo_root}/macos/.build/release/vesper-embed" "${res_dir}/bin/vesper-embed"
+  chmod 0755 "${res_dir}/bin/vesper-embed"
+fi
+
 if [[ ! -s "${img_cache}/vmlinux" ]]; then
   echo "Missing ${img_cache}/vmlinux (run make mac-app or deploy/microvm/build-images.sh --auto)" >&2
   exit 1

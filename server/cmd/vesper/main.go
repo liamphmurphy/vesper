@@ -54,6 +54,7 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/runs"
 	"github.com/liamphmurphy/vesper/server/internal/secrets"
 	"github.com/liamphmurphy/vesper/server/internal/seed"
+	"github.com/liamphmurphy/vesper/server/internal/semantic"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/tracker"
 	"github.com/liamphmurphy/vesper/server/internal/transcript"
@@ -233,6 +234,11 @@ func serve(ctx context.Context, log *slog.Logger) error {
 		go memory.RunConsolidation(ctx, q, log, time.Duration(cfg.MemoryConsolidateInterval)*time.Second)
 	}
 	go mailSvc.Run(ctx, 15*time.Second)
+
+	semanticSvc := semantic.New(q, semantic.DefaultEmbedder(), log)
+	srv.Semantic = semanticSvc
+	defer semanticSvc.Close()
+	go semanticSvc.RunIndexer(ctx, log)
 	hs := &http.Server{
 		Addr:              cfg.Addr,
 		Handler:           srv.Handler(),

@@ -15,6 +15,8 @@ struct TabStripActions {
     var reopenClosed: () -> Void
     var canReopen: () -> Bool
     var move: (_ from: Int, _ to: Int) -> Void
+    var splitRight: ((WebContentController) -> Void)? = nil
+    var splitDown: ((WebContentController) -> Void)? = nil
 }
 
 /// Safari-style compact tabs for the toolbar: title, area icon, a close button on hover and on the
@@ -190,6 +192,11 @@ private struct TabCell: View {
             Divider()
             Button("Move Tab to New Window") { actions.moveToNewWindow(tab) }
             Button("Duplicate Tab") { actions.duplicate(tab) }
+            if let splitRight = actions.splitRight, let splitDown = actions.splitDown {
+                Divider()
+                Button("Split Right") { splitRight(tab) }
+                Button("Split Down") { splitDown(tab) }
+            }
             Divider()
             Button("Reopen Closed Tab") { actions.reopenClosed() }.disabled(!actions.canReopen())
         }

@@ -29,6 +29,22 @@ AND artifact_visible(a.audience, a.owner_user_id, sqlc.narg(viewer)::uuid)
 AND (v.state = 'suggested' OR (v.created_by_type = 'agent' AND v.review_state = 'pending'))
 ORDER BY v.seq;
 
+-- name: ListPendingKnowledgeReviews :many
+-- Pending agent suggestions and direct-review versions across all Knowledge pages
+-- the viewer can see (excluding internal agent-audience memory pages), for the
+-- Mission Control triage queue.
+SELECT v.id, v.artifact_id, v.state, v.review_state, v.changes, v.created_by_id, v.created_at, v.note,
+       a.title AS page_title, a.path AS page_path, a.audience AS page_audience
+FROM artifact_versions v
+JOIN artifacts a ON a.id = v.artifact_id
+WHERE a.workspace_id = sqlc.arg(workspace_id)
+  AND a.type = 'note'
+  AND a.audience <> 'agent'
+  AND artifact_visible(a.audience, a.owner_user_id, sqlc.narg(viewer)::uuid)
+  AND (v.state = 'suggested' OR (v.created_by_type = 'agent' AND v.review_state = 'pending'))
+ORDER BY v.created_at DESC, v.id DESC
+LIMIT 100;
+
 -- name: QueryPages :many
 SELECT a.*, v.properties, v.word_count,
   coalesce((SELECT cv.kind FROM chat_canvases cv WHERE cv.id = a.canvas_id), '')::text AS canvas_kind,

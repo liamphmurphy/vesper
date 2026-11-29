@@ -9,6 +9,7 @@ import VesperCore
 final class NativeScreenContext {
     private(set) var match: NativeRouteMatch
     let store: QueryStore
+    let chatStreams: ChatStreamStore
     let find = NativeFindModel()
     var chrome = NativeChrome() {
         didSet { if chrome != oldValue { onChromeChange?(chrome) } }
@@ -65,10 +66,23 @@ final class NativeScreenContext {
     /// True while this screen is still attached to its tab and that tab is currently shown.
     var isActiveTab: Bool { isAttached && (isActiveTabCheck?() ?? true) }
 
-    init(match: NativeRouteMatch, store: QueryStore, open: @escaping (_ path: String, _ newTab: Bool) -> Void) {
+    init(
+        match: NativeRouteMatch,
+        store: QueryStore,
+        chatStreams: ChatStreamStore = ChatStreamStore(),
+        open: @escaping (_ path: String, _ newTab: Bool) -> Void
+    ) {
         self.match = match
         self.store = store
+        self.chatStreams = chatStreams
         self.open = open
+    }
+
+    /// Pauses or resumes this tab's QueryStore observations when `TabContainerController` hides
+    /// or reveals the tab, so background tabs never refetch on SSE hints until focused again.
+    func setTabVisible(_ visible: Bool) {
+        guard isAttached else { return }
+        store.setActive(visible)
     }
 
     /// Cuts a swapped-out screen off from its tab. The screen keeps running until SwiftUI tears it
@@ -78,6 +92,7 @@ final class NativeScreenContext {
     /// person went.
     func detach() {
         isAttached = false
+        store.releaseScope()
         isActiveTabCheck = nil
         onChromeChange = nil
         onSidebarViewChange = nil
@@ -208,6 +223,7 @@ struct NativeScreenRoot: View {
         switch context.match.screen {
         case .debugPlaceholder: DebugPlaceholderScreen()
         case .inbox: InboxScreen()
+        case .mission: MissionControlScreen()
         case .library: LibraryScreen()
         case .browser: BrowserScreen()
         case .pdf: PDFScreen()

@@ -173,11 +173,15 @@ final class PowerController {
         applying = true
         Task {
             defer { applying = false }
+            let thermal = Self.thermalState()
+            let lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+            let throttleSemantic = onBattery || lowPower || thermal == .serious || thermal == .critical
+            _ = try? await client.send(SemanticSearchAPI.setPowerState(throttled: throttleSemantic), timeout: 4)
             guard let status: RunnerStatus = try? await client.get("/api/v1/runner", timeout: 4),
                   let runner = status.runners?.first, let max = runner.maxConcurrent, max >= 1 else { return }
             let desired = Thermal.desiredSlotLimit(ThermalInput(
-                enabled: hooks.settings().easeOffWhenHot, thermal: Self.thermalState(),
-                lowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled, maxSlots: max))
+                enabled: hooks.settings().easeOffWhenHot, thermal: thermal,
+                lowPowerMode: lowPower, maxSlots: max))
             var current = runner.slotLimit
             if desired != current {
                 do {

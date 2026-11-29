@@ -9,6 +9,7 @@ let package = Package(
         .library(name: "VesperCore", targets: ["VesperCore"]),
         .executable(name: "Vesper", targets: ["Vesper"]),
         .executable(name: "vesper-matte", targets: ["VesperMatte"]),
+        .executable(name: "vesper-embed", targets: ["VesperEmbed"]),
     ],
     targets: [
         // Logic with no AppKit UI, unit-tested.
@@ -73,6 +74,11 @@ let package = Package(
             name: "VesperMatteTests",
             dependencies: ["VesperMatte"],
             path: "Tests/VesperMatteTests"
+        ),
+        // Apple Silicon on-device NaturalLanguage sentence embedding helper invoked by the Go server.
+        .executableTarget(
+            name: "VesperEmbed",
+            path: "Sources/VesperEmbed"
         ),
     ]
 )

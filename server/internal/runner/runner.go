@@ -150,6 +150,9 @@ type Runner struct {
 	// a voiced chat reply's first sentence while the harness is still writing.
 	SpeechBroker *speech.Broker
 	Media        *media.Service
+	// Events, when set (in-process vesper app or tests), streams ephemeral
+	// chat.delta tokens and incremental run.event frames directly over /events.
+	Events       EventPublisher
 	warmSessions warmSessionPool
 	// OnHeartbeat runs after a heartbeat succeeds; vesper app uses it to
 	// clear its startup flag once the runner is visible in LiveRunners.
@@ -623,6 +626,8 @@ type runCtx struct {
 	project         store.Project
 	spec            agentdef.Resolved
 	chatRepoAtStart *string
+	chatID          uuid.UUID
+	streamer        *chatDeltaStreamer
 	isolateGit      bool // see isolatedGitConfig
 }
 
@@ -2059,9 +2064,19 @@ func (r *Runner) turn(ctx context.Context, turn store.RunTurn) {
 		firstTextMS     atomic.Int64
 	)
 	firstTextMS.Store(-1)
+	if c.run.Purpose == "chat" {
+		if chatSess, cerr := q.ChatSessionForRun(ctx, &c.run.ID); cerr == nil {
+			c.chatID = chatSess.ID
+			c.streamer = newChatDeltaStreamer(r.Events, chatSess.ID, c.run.ID, turn.ID, sensitive)
+		}
+	}
+	if c.streamer != nil {
+		defer c.streamer.Close()
+	}
 	onText := func(delta string) {
 		if delta != "" {
 			firstTextMS.CompareAndSwap(-1, time.Since(harnessStart).Milliseconds())
+			c.streamer.Push(delta)
 		}
 	}
 
@@ -2424,6 +2439,10 @@ func (r *Runner) runSession(ctx context.Context, c runCtx, sh harness.SessionHar
 			OnEvent: harness.TrackPlans(func(e harness.Event) {
 				payload, b := redactPayload(e.Payload, env)
 				opening.see(e.Type, payload)
+				if e.Type == "tool_call" || e.Type == "tool_use" {
+					c.streamer.Reset()
+				}
+				r.publishRunEvent(c, e.Type, b)
 				select {
 				case ch <- pendingRunEvent{typ: e.Type, payload: b}:
 				case <-readCtx.Done():

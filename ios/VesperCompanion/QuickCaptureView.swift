@@ -34,12 +34,24 @@ struct QuickCaptureView: View {
                         if savingNote {
                             ProgressView()
                                 .frame(maxWidth: .infinity)
+                        } else if connection.apiClient == nil {
+                            Label("Queue Note Offline", systemImage: "icloud.and.arrow.up")
+                                .frame(maxWidth: .infinity)
                         } else {
                             Label("Save Note to Inbox", systemImage: "tray.and.arrow.down.fill")
                                 .frame(maxWidth: .infinity)
                         }
                     }
-                    .disabled(savingNote || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || connection.apiClient == nil)
+                    .disabled(savingNote || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                    if connection.offlineQueue.pendingCount > 0 {
+                        Label(
+                            "\(connection.offlineQueue.pendingCount) queued offline — will sync automatically when Mac connects",
+                            systemImage: "clock.arrow.circlepath"
+                        )
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    }
 
                     if let noteConfirmation {
                         Label(noteConfirmation, systemImage: "checkmark.circle.fill")
@@ -150,7 +162,14 @@ struct QuickCaptureView: View {
     }
 
     private func captureNote() async {
-        guard let client = connection.apiClient else { return }
+        guard let client = connection.apiClient else {
+            if connection.offlineQueue.enqueueQuickCapture(text: text) != nil {
+                text = ""
+                noteError = nil
+                noteConfirmation = "Queued offline — will sync when your Mac connects."
+            }
+            return
+        }
         switch Capture.buildCaptureRequest(CaptureInput(kind: .note, text: text)) {
         case .failure(let err):
             noteError = err.message
@@ -163,6 +182,11 @@ struct QuickCaptureView: View {
                 try await client.send(call)
                 text = ""
                 noteConfirmation = "Saved to your Knowledge Inbox."
+            } catch let apiError as APIError where apiError == .unreachable || apiError == .timeout {
+                if connection.offlineQueue.enqueueQuickCapture(text: text) != nil {
+                    text = ""
+                    noteConfirmation = "Mac unreachable — queued offline to sync automatically."
+                }
             } catch {
                 noteError = (error as? APIError)?.userMessage ?? error.localizedDescription
             }

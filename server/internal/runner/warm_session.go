@@ -449,6 +449,10 @@ func (r *Runner) runWarmTurn(
 			activity.Store(true)
 			payload, b := redactPayload(e.Payload, ws.sensitive)
 			opening.see(e.Type, payload)
+			if e.Type == "tool_call" || e.Type == "tool_use" {
+				c.streamer.Reset()
+			}
+			r.publishRunEvent(c, e.Type, b)
 			select {
 			case ch <- pendingRunEvent{typ: e.Type, payload: b}:
 			case <-readCtx.Done():

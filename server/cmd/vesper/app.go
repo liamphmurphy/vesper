@@ -50,6 +50,7 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/runs"
 	"github.com/liamphmurphy/vesper/server/internal/secrets"
 	"github.com/liamphmurphy/vesper/server/internal/seed"
+	"github.com/liamphmurphy/vesper/server/internal/semantic"
 	"github.com/liamphmurphy/vesper/server/internal/speech"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/tracker"
@@ -302,6 +303,11 @@ func runApp(ctx context.Context, log *slog.Logger, args []string) error {
 	srv.Mail = mailSvc
 	go mailSvc.Run(ctx, 15*time.Second)
 
+	semanticSvc := semantic.New(q, semantic.DefaultEmbedder(), log)
+	srv.Semantic = semanticSvc
+	defer semanticSvc.Close()
+	go semanticSvc.RunIndexer(ctx, log)
+
 	imgMgr := NewImageManager()
 	apiHandler := srv.Handler()
 	var companionServer *http.Server
@@ -358,7 +364,7 @@ func runApp(ctx context.Context, log *slog.Logger, args []string) error {
 		mediaSvc := srv.MediaService()
 		go func() {
 			defer runnerStarting.Store(false)
-			runnerDone <- runAppMicroVMRunner(ctx, log, dataDir, exeDir, baseURL, designWorkerURL, designToken, pool, blobs, box, blobCfg.ArtifactBucket, appCfg, apiHandler, imgMgr, speechBroker, mediaSvc, srv.SetCustomAppVM, func() {
+			runnerDone <- runAppMicroVMRunner(ctx, log, dataDir, exeDir, baseURL, designWorkerURL, designToken, pool, blobs, box, blobCfg.ArtifactBucket, appCfg, apiHandler, imgMgr, speechBroker, mediaSvc, events, srv.SetCustomAppVM, func() {
 				runnerStarting.Store(false)
 			})
 		}()
@@ -454,6 +460,7 @@ func runAppMicroVMRunner(
 	imgMgr *ImageManager,
 	speechBroker *speech.Broker,
 	mediaSvc *media.Service,
+	events *realtime.Hub,
 	setCustomAppVM func(customapps.VMBackend),
 	onHeartbeat func(),
 ) error {
@@ -569,6 +576,7 @@ func runAppMicroVMRunner(
 		Log:          log,
 		SpeechBroker: speechBroker,
 		Media:        mediaSvc,
+		Events:       events,
 		Workflows:    workflows,
 		Designs:      &designs.Service{Pool: pool, Worker: &designs.Worker{URL: designWorkerURL, Token: designToken}, Blobs: blobs, Bucket: artifactBucket},
 		Scheduled: &runs.Service{

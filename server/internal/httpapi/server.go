@@ -37,6 +37,7 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/realtime"
 	"github.com/liamphmurphy/vesper/server/internal/runs"
 	"github.com/liamphmurphy/vesper/server/internal/secrets"
+	"github.com/liamphmurphy/vesper/server/internal/semantic"
 	"github.com/liamphmurphy/vesper/server/internal/speech"
 	"github.com/liamphmurphy/vesper/server/internal/statemedia"
 	"github.com/liamphmurphy/vesper/server/internal/store"
@@ -66,6 +67,7 @@ type Server struct {
 	Mail      *mail.Service
 	Runs      *runs.Service
 	Wiki      *wiki.Service
+	Semantic  *semantic.Service
 	// PublicURL is how agents reach this server (the /mcp link shown with tokens).
 	PublicURL      string
 	Blobs          *blob.Store
@@ -153,6 +155,8 @@ var _ api.StrictServerInterface = (*Server)(nil)
 
 func (s *Server) mountAPIRoutes(mux *http.ServeMux) {
 	s.knowledgeRoutes(mux)
+	s.missionRoutes(mux)
+	s.semanticRoutes(mux)
 	s.dockChatRoutes(mux)
 	s.httpClientRoutes(mux)
 	s.browserExtensionRoutes(mux)

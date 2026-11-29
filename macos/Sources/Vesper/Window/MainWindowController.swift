@@ -66,11 +66,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     private var sidebarFoldedForPage = false
     private var toolbarController: ToolbarController?
     private var lastContent: WebContentController
+    /// Binary split-pane tiling state for this window (1–4 panes).
+    private var paneLayout: SplitPaneLayout<UUID>
     /// Set when the layout switch emptied and closed this window.
     private(set) var retired = false
 
     /// The active tab. Everything that used to be "the window's page" goes through it.
     var content: WebContentController { tabs.list.active ?? lastContent }
+    var isSplitActive: Bool { paneLayout.isSplit }
+    var isSplitZoomed: Bool { paneLayout.zoomedPaneId != nil }
+    var canSplitPane: Bool { kind == .vesper && paneLayout.canSplit }
     var state: ShellState { content.state }
     var kind: WindowKind { content.kind }
     var hasSidebar: Bool { sidebarItem != nil }
@@ -128,7 +133,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         precondition(!initial.isEmpty)
         self.app = app
         self.compact = compact
-        self.lastContent = initial[min(max(activeIndex, 0), initial.count - 1)]
+        let initialActive = initial[min(max(activeIndex, 0), initial.count - 1)]
+        self.lastContent = initialActive
+        self.paneLayout = SplitPaneLayout(content: initialActive.tabId)
         let firstKind = initial[0].kind
 
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: Self.defaultSize),
@@ -217,6 +224,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         )
         root.installToasts(store: toastStore)
         root.installPerfHUD()
+        root.installConnectingPill(app: app)
         root.onToggleSidebar = { [weak self] sender in self?.split.toggleSidebar(sender) }
         root.onToggleInspector = { [weak self] sender in self?.toggleInspector(sender) }
         root.canToggleSidebar = { [weak self] in self?.hasSidebar == true }
@@ -233,6 +241,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             tabs.list.insert(tab, select: false)
         }
         tabs.list.select(activeIndex)
+        container.onFocusPane = { [weak self] paneId in self?.focusPane(id: paneId) }
+        container.onRatioChange = { [weak self] splitId, ratio in self?.updateSplitRatio(splitId: splitId, ratio: ratio) }
         container.show(content)
         container.updateFindTarget(content.findTarget)
         container.findBar.onDismiss = { [weak self] in
@@ -264,6 +274,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     func send(_ command: NativeCommand) {
         content.dispatch(command)
+    }
+
+    /// True while `tab` is currently displayed on screen in this window (active tab or split pane).
+    func isTabVisible(_ tab: WebContentController) -> Bool {
+        container.isVisible(tab)
     }
 
     /// A tab switched between its web view and a native screen: the find bar follows the active one.
@@ -786,9 +801,19 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     func detachTab(_ tab: WebContentController) -> WebContentController? {
         guard let index = tabs.list.items.firstIndex(where: { $0 === tab }) else { return nil }
         tabs.list.remove(at: index)
+        let fallbackId = tabs.list.active?.tabId
+        paneLayout.removeContent(tab.tabId, fallback: fallbackId)
         container.detach(tab)
         if tab.host === self { tab.host = nil }
-        if !tabs.list.isEmpty { activeTabChanged(focus: false) } else { container.show(nil) }
+        if !tabs.list.isEmpty {
+            if let focusedId = paneLayout.focusedContent,
+               let focusedIdx = tabs.list.items.firstIndex(where: { $0.tabId == focusedId }) {
+                tabs.list.select(focusedIdx)
+            }
+            syncSplitContainer(focus: false)
+        } else {
+            container.show(nil)
+        }
         return tab
     }
 
@@ -801,7 +826,147 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     private func activeTabChanged(focus: Bool) {
         let tab = content
         lastContent = tab
-        container.show(tab)
+        paneLayout.selectOrReplaceFocused(with: tab.tabId)
+        syncSplitContainer(focus: focus)
+    }
+
+    // MARK: Split-Pane Tiling
+
+    /// Splits the focused pane along `axis` with `tab` (or creates a companion tab when omitted).
+    @discardableResult
+    func splitPane(axis: SplitAxis, with existingTab: WebContentController? = nil) -> Bool {
+        guard paneLayout.canSplit else { return false }
+        let target: WebContentController
+        if let existingTab {
+            if !tabs.list.items.contains(where: { $0 === existingTab }) {
+                attachTab(existingTab)
+                tabs.list.insertAfterActive(existingTab, select: false)
+            }
+            target = existingTab
+        } else {
+            let companion = app.makeSplitCompanionTab(for: content)
+            attachTab(companion)
+            tabs.list.insertAfterActive(companion, select: false)
+            target = companion
+        }
+        guard paneLayout.splitFocused(axis: axis, newContent: target.tabId) else {
+            if let idx = tabs.list.items.firstIndex(where: { $0 === target }) {
+                tabs.list.select(idx)
+            }
+            syncSplitContainer(focus: true)
+            return false
+        }
+        if let idx = tabs.list.items.firstIndex(where: { $0 === target }) {
+            tabs.list.select(idx)
+        }
+        syncSplitContainer(focus: true)
+        return true
+    }
+
+    /// Splits the focused pane horizontally with a new tab navigated to `path`.
+    func splitPane(axis: SplitAxis, withPath path: String) {
+        let tab = app.makeTab(kind: .vesper, path: path)
+        _ = splitPane(axis: axis, with: tab)
+    }
+
+    /// Toggles a side-by-side split (used by `⌘⌃\` and the Browser toolbar split button).
+    func toggleHorizontalSplit() {
+        if paneLayout.isSplit {
+            closeFocusedPane()
+        } else {
+            _ = splitPane(axis: .horizontal)
+        }
+    }
+
+    /// Moves focus spatially between tiled panes (`⌃⌘H/J/K/L`).
+    func focusPane(direction: SplitDirection) {
+        guard paneLayout.focusDirection(direction) != nil else { return }
+        syncFocusedTabFromLayout(focus: true)
+    }
+
+    /// Focuses the clicked split pane and rebinds sidebar, toolbar, rail, and inspector to it.
+    func focusPane(id paneId: UUID) {
+        guard paneLayout.focusPane(paneId) else { return }
+        syncFocusedTabFromLayout(focus: false)
+    }
+
+    /// Swaps the focused pane's content with the next pane in traversal order.
+    func swapSplitPanes() {
+        guard paneLayout.swapFocusedWithNext() else { return }
+        syncFocusedTabFromLayout(focus: true)
+    }
+
+    /// Zooms the focused pane to 100% of the content area (or restores all tiled panes).
+    func toggleZoomSplitPane() {
+        guard paneLayout.isSplit else { return }
+        _ = paneLayout.toggleZoom()
+        syncSplitContainer(focus: true)
+    }
+
+    /// Closes just the focused split pane (returning to its sibling), or closes the tab if unsplit.
+    func closeFocusedPane() {
+        guard paneLayout.isSplit else {
+            closeActiveTab()
+            return
+        }
+        guard let removedTabId = paneLayout.closePane(paneLayout.focusedPaneId) else { return }
+        // Keep the tab open in the tab strip if compact; in separate-window layout tear down the extra tab.
+        if !compact, let doomed = tabs.list.items.first(where: { $0.tabId == removedTabId }), tabs.list.count > 1 {
+            if let idx = tabs.list.items.firstIndex(where: { $0 === doomed }) {
+                tabs.list.remove(at: idx)
+            }
+            container.detach(doomed)
+            if doomed.host === self { doomed.host = nil }
+            app.recordClosed(url: doomed.currentURLString)
+            doomed.teardown()
+        }
+        syncFocusedTabFromLayout(focus: true)
+    }
+
+    func savedSplitLayout() -> (node: SavedSplitNode, focusedLeafIndex: Int)? {
+        guard paneLayout.isSplit else { return nil }
+        let items = tabs.list.items
+        guard let encoded = SavedSplitNode.encode(node: paneLayout.root, indexFor: { tabId in
+            items.firstIndex(where: { $0.tabId == tabId })
+        }) else { return nil }
+        let focusedIdx = paneLayout.focusedContent.flatMap { id in items.firstIndex(where: { $0.tabId == id }) } ?? tabs.list.activeIndex
+        return (encoded, focusedIdx)
+    }
+
+    func restoreSplitLayout(_ saved: SavedSplitNode, focusedLeafIndex: Int?) {
+        let items = tabs.list.items
+        var used = Set<UUID>()
+        guard let node = saved.decode(contentForIndex: { idx in
+            items.indices.contains(idx) ? items[idx].tabId : nil
+        }, used: &used), node.leafCount > 1 else { return }
+        let focusedTabId = focusedLeafIndex.flatMap { items.indices.contains($0) ? items[$0].tabId : nil }
+        let focusedPaneId = focusedTabId.flatMap { node.paneId(containing: $0) }
+        paneLayout = SplitPaneLayout(root: node, focusedPaneId: focusedPaneId)
+        syncFocusedTabFromLayout(focus: false)
+    }
+
+    private func updateSplitRatio(splitId: UUID, ratio: Double) {
+        paneLayout.setRatio(splitId: splitId, ratio: ratio)
+        app.scheduleSessionSave()
+    }
+
+    private func syncFocusedTabFromLayout(focus: Bool) {
+        if let focusedId = paneLayout.focusedContent,
+           let idx = tabs.list.items.firstIndex(where: { $0.tabId == focusedId }) {
+            tabs.list.select(idx)
+        }
+        syncSplitContainer(focus: focus)
+    }
+
+    private func syncSplitContainer(focus: Bool) {
+        let tab = content
+        lastContent = tab
+        if paneLayout.isSplit {
+            let tabMap = Dictionary(uniqueKeysWithValues: tabs.list.items.map { ($0.tabId, $0) })
+            container.showSplitLayout(paneLayout) { tabMap[$0] }
+        } else {
+            container.show(tab)
+        }
         container.updateFindTarget(tab.findTarget)
         window?.title = tab.displayTitle
         window?.toolbar?.validateVisibleItems()

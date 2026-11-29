@@ -378,6 +378,99 @@ public struct KnowledgeReview: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
+public struct PendingKnowledgeReview: Codable, Sendable, Equatable, Identifiable {
+    public var id: String
+    public var pageId: String
+    public var pageTitle: String
+    public var pagePath: String
+    public var audience: KnowledgeAudience
+    public var state: String
+    public var reviewState: String?
+    public var changes: [KnowledgePageChange]
+    public var note: String
+    public var authorId: String
+    public var createdAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case pageId = "page_id"
+        case pageTitle = "page_title"
+        case pagePath = "page_path"
+        case audience, state
+        case reviewState = "review_state"
+        case changes, note
+        case authorId = "author_id"
+        case createdAt = "created_at"
+    }
+
+    public init(
+        id: String,
+        pageId: String,
+        pageTitle: String,
+        pagePath: String = "",
+        audience: KnowledgeAudience = .private,
+        state: String = "suggested",
+        reviewState: String? = "pending",
+        changes: [KnowledgePageChange] = [],
+        note: String = "",
+        authorId: String = "",
+        createdAt: String = ""
+    ) {
+        self.id = id
+        self.pageId = pageId
+        self.pageTitle = pageTitle
+        self.pagePath = pagePath
+        self.audience = audience
+        self.state = state
+        self.reviewState = reviewState
+        self.changes = changes
+        self.note = note
+        self.authorId = authorId
+        self.createdAt = createdAt
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        pageId = try c.decode(String.self, forKey: .pageId)
+        pageTitle = try c.decodeIfPresent(String.self, forKey: .pageTitle) ?? ""
+        pagePath = try c.decodeIfPresent(String.self, forKey: .pagePath) ?? ""
+        audience = try c.decodeIfPresent(KnowledgeAudience.self, forKey: .audience) ?? .private
+        state = try c.decodeIfPresent(String.self, forKey: .state) ?? ""
+        reviewState = try c.decodeIfPresent(String.self, forKey: .reviewState)
+        changes = try c.decodeIfPresent([KnowledgePageChange].self, forKey: .changes) ?? []
+        note = try c.decodeIfPresent(String.self, forKey: .note) ?? ""
+        authorId = try c.decodeIfPresent(String.self, forKey: .authorId) ?? ""
+        createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
+    }
+
+    /// Pending changes that still need an accept or reject decision.
+    public var pendingChangeIndices: [Int] {
+        changes.enumerated().compactMap { offset, change in
+            let state = (change.state ?? "pending").lowercased()
+            guard state == "pending" else { return nil }
+            return change.index ?? offset
+        }
+    }
+}
+
+public struct PendingKnowledgeReviewsResponse: Codable, Sendable, Equatable {
+    public var reviews: [PendingKnowledgeReview]
+
+    public init(reviews: [PendingKnowledgeReview] = []) {
+        self.reviews = reviews
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        reviews = try c.decodeIfPresent([PendingKnowledgeReview].self, forKey: .reviews) ?? []
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case reviews
+    }
+}
+
 public struct KnowledgeVersion: Codable, Sendable, Equatable, Identifiable {
     public var id: String
     public var seq: Int
@@ -1284,6 +1377,15 @@ public enum KnowledgeAPI {
             template: "/knowledge/pages/{id}/chat",
             path: "/api/v1/knowledge/pages/\(APIPath.escape(id))/chat",
             body: .json(KnowledgeChatBody(chatId: chatId)),
+            decode: .json
+        )
+    }
+
+    public static func listPendingReviews() -> APIRequest<PendingKnowledgeReviewsResponse> {
+        APIRequest(
+            method: "GET",
+            template: "/knowledge/reviews",
+            path: "/api/v1/knowledge/reviews",
             decode: .json
         )
     }

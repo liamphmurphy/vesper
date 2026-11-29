@@ -247,29 +247,37 @@ struct ChatListView: View {
     }
 
     private func load(silent: Bool = false) async {
-        guard let client = connection.apiClient else { return }
+        let listReq = CompanionChatFilterLogic.listRequest(
+            archived: showArchived,
+            personaId: selectedPersonaId,
+            spaceId: selectedSpaceId
+        )
+        if chats.isEmpty, let cached = connection.queryStore.entry(listReq).data {
+            chats = cached.chats
+        }
+        if personas.isEmpty, let cachedPersonas = connection.queryStore.entry(API.listPersonas()).data {
+            personas = cachedPersonas.personas
+        }
+        if spaces.isEmpty, let cachedSpaces = connection.queryStore.entry(API.listChatSpaces()).data {
+            spaces = cachedSpaces.spaces
+        }
+        guard connection.apiClient != nil else { return }
         if !silent { loading = true }
         defer { loading = false }
-        do {
-            let listReq = CompanionChatFilterLogic.listRequest(
-                archived: showArchived,
-                personaId: selectedPersonaId,
-                spaceId: selectedSpaceId
-            )
-            async let chatsResp = client.send(listReq)
-            async let personasResp = personas.isEmpty ? (try? await client.send(API.listPersonas())) : nil
-            async let spacesResp = spaces.isEmpty ? (try? await client.send(API.listChatSpaces())) : nil
 
-            let (loadedChats, loadedPersonas, loadedSpaces) = try await (chatsResp, personasResp, spacesResp)
-            chats = loadedChats.chats
-            if let loadedPersonas { personas = loadedPersonas.personas }
-            if let loadedSpaces { spaces = loadedSpaces.spaces }
+        async let chatsEntry = connection.queryStore.refetch(listReq)
+        async let personasEntry = personas.isEmpty ? connection.queryStore.refetch(API.listPersonas()) : nil
+        async let spacesEntry = spaces.isEmpty ? connection.queryStore.refetch(API.listChatSpaces()) : nil
+
+        let (loadedChats, loadedPersonas, loadedSpaces) = await (chatsEntry, personasEntry, spacesEntry)
+        if let data = loadedChats.data {
+            chats = data.chats
             errorMessage = nil
-        } catch {
-            if !silent {
-                errorMessage = (error as? APIError)?.userMessage ?? error.localizedDescription
-            }
+        } else if !silent, let err = loadedChats.error {
+            errorMessage = err.userMessage
         }
+        if let pData = loadedPersonas?.data { personas = pData.personas }
+        if let sData = loadedSpaces?.data { spaces = sData.spaces }
     }
 
     private func runSearch(query: String) async {
@@ -800,7 +808,7 @@ struct ChatDetailView: View {
                             .font(.system(size: 30))
                     }
                 }
-                .disabled(sending || (draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && pendingPhotos.isEmpty) || connection.apiClient == nil)
+                .disabled(sending || (draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && pendingPhotos.isEmpty) || (connection.apiClient == nil && !pendingPhotos.isEmpty))
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
@@ -819,15 +827,25 @@ struct ChatDetailView: View {
     // MARK: - Networking
 
     private func refresh(silent: Bool = false) async {
+        let chatRequest = API.getChat(id: chatId)
+        let messagesRequest = API.listChatMessages(id: chatId, limit: 100)
+        if session == nil, let cachedChat = connection.queryStore.entry(chatRequest).data {
+            session = cachedChat
+            title = cachedChat.title.isEmpty ? initialTitle : cachedChat.title
+        }
+        if messages.isEmpty, let cachedMessages = connection.queryStore.entry(messagesRequest).data {
+            messages = cachedMessages.messages
+        }
         guard let client = connection.apiClient else { return }
-        do {
-            async let chatReq: API.ChatSession = client.get("/api/v1/chats/\(chatId)", as: API.ChatSession.self)
-            async let msgReq: API.ListChatMessagesResponse = client.get("/api/v1/chats/\(chatId)/messages?limit=100", as: API.ListChatMessagesResponse.self)
-            async let pushReq: API.PushRequestList? = try? await client.send(API.listPushRequests(id: chatId))
-            async let approvalReq: API.ChatToolApprovalList? = try? await client.send(API.listChatToolApprovals(id: chatId))
-            async let followupsReq: API.ChatFollowupList? = try? await client.send(API.listChatFollowups(id: chatId))
 
-            let (chat, msgResp, pushes, approvals, loadedFollowups) = try await (chatReq, msgReq, pushReq, approvalReq, followupsReq)
+        async let chatEntry = connection.queryStore.refetch(chatRequest)
+        async let msgEntry = connection.queryStore.refetch(messagesRequest)
+        async let pushReq: API.PushRequestList? = try? await client.send(API.listPushRequests(id: chatId))
+        async let approvalReq: API.ChatToolApprovalList? = try? await client.send(API.listChatToolApprovals(id: chatId))
+        async let followupsReq: API.ChatFollowupList? = try? await client.send(API.listChatFollowups(id: chatId))
+
+        let (chatRes, msgRes, pushes, approvals, loadedFollowups) = await (chatEntry, msgEntry, pushReq, approvalReq, followupsReq)
+        if let chat = chatRes.data, let msgResp = msgRes.data {
             session = chat
             title = chat.title.isEmpty ? initialTitle : chat.title
             messages = msgResp.messages
@@ -837,10 +855,8 @@ struct ChatDetailView: View {
             errorMessage = nil
 
             await refreshRunEvents(client: client, chat: chat, messages: msgResp.messages)
-        } catch {
-            if !silent {
-                errorMessage = (error as? APIError)?.userMessage ?? error.localizedDescription
-            }
+        } else if !silent, let err = chatRes.error ?? msgRes.error {
+            errorMessage = err.userMessage
         }
     }
 
@@ -893,11 +909,21 @@ struct ChatDetailView: View {
     }
 
     private func sendMessage(overrideText: String? = nil) async {
-        guard let client = connection.apiClient else { return }
         if dictation.isListening { dictation.stop() }
         let rawText = (overrideText ?? draft).trimmingCharacters(in: .whitespacesAndNewlines)
         let photosToUpload = overrideText == nil ? pendingPhotos : []
         guard !rawText.isEmpty || !photosToUpload.isEmpty else { return }
+        guard let client = connection.apiClient else {
+            guard photosToUpload.isEmpty else {
+                errorMessage = "Photos require a live connection to your Mac."
+                return
+            }
+            if connection.offlineQueue.enqueueChatDraft(chatId: chatId, body: rawText) != nil {
+                if overrideText == nil { draft = "" }
+                showToast("Queued offline — will send when Mac connects")
+            }
+            return
+        }
 
         sending = true
         if overrideText == nil {

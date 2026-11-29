@@ -78,3 +78,44 @@ func TestSlowSubscriberDisconnects(t *testing.T) {
 		t.Fatal("slow subscriber must reconnect")
 	}
 }
+
+func TestPublishEphemeralDeliversAndDropsUnderPressure(t *testing.T) {
+	h := New()
+	fast := make(chan string, 8)
+	slow := make(chan string, 4)
+	h.clients[fast] = struct{}{}
+	h.clients[slow] = struct{}{}
+
+	// Pre-fill slow subscriber past the 75% ephemeral headroom ceiling.
+	slow <- "backlog-1"
+	slow <- "backlog-2"
+	slow <- "backlog-3"
+
+	h.PublishEphemeral(ChatDeltaEvent{
+		Type:   "chat.delta",
+		IDs:    []string{"chat-1"},
+		ChatID: "chat-1",
+		RunID:  "run-1",
+		Seq:    1,
+		Delta:  "Hello",
+		Reset:  true,
+	})
+
+	// Fast subscriber received the delta frame.
+	select {
+	case msg := <-fast:
+		if !strings.Contains(msg, `"type":"chat.delta"`) || !strings.Contains(msg, `"delta":"Hello"`) {
+			t.Fatalf("unexpected delta payload: %s", msg)
+		}
+	default:
+		t.Fatal("fast subscriber missed ephemeral delta")
+	}
+
+	// Slow subscriber skipped the ephemeral frame AND remained connected.
+	if _, ok := h.clients[slow]; !ok {
+		t.Fatal("slow subscriber should not be disconnected by ephemeral frames")
+	}
+	if len(slow) != 3 {
+		t.Fatalf("slow subscriber buffer len = %d, want 3", len(slow))
+	}
+}

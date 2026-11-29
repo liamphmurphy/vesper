@@ -1060,6 +1060,16 @@ struct ChatScreen: View {
                     .environment(\.colorScheme, model.colorScheme)
                 )
             }
+            if tabId == ChatInspectorLogic.relatedTabId,
+               let currentChatId = context.match.params["id"] {
+                return AnyView(
+                    RelatedContextInspectorView(kind: "chat", sourceId: currentChatId)
+                        .id("related:\(currentChatId)")
+                        .environment(context)
+                        .environment(\.vesperTheme, model.theme)
+                        .environment(\.colorScheme, model.colorScheme)
+                )
+            }
             if tabId == ChatInspectorLogic.activityTabId,
                let currentChatId = context.match.params["id"] {
                 return AnyView(

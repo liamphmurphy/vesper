@@ -4,12 +4,45 @@ package realtime
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// ChatDeltaEvent is an ephemeral in-memory streaming token frame sent over /events
+// while a chat turn is writing. Final messages are still persisted at turn end.
+type ChatDeltaEvent struct {
+	Type   string   `json:"type"`
+	IDs    []string `json:"ids"`
+	ChatID string   `json:"chat_id"`
+	RunID  string   `json:"run_id"`
+	TurnID string   `json:"turn_id,omitempty"`
+	Seq    int      `json:"seq"`
+	Delta  string   `json:"delta,omitempty"`
+	Reset  bool     `json:"reset,omitempty"`
+	Done   bool     `json:"done,omitempty"`
+}
+
+// RunEventPush is an ephemeral in-memory incremental run event forwarded straight
+// from the runner so live activity cards update immediately without waiting on
+// Postgres batch flush + HTTP refetch.
+type RunEventPush struct {
+	Type      string          `json:"type"`
+	IDs       []string        `json:"ids"`
+	RunID     string          `json:"run_id"`
+	ChatID    string          `json:"chat_id,omitempty"`
+	EventType string          `json:"event_type"`
+	At        string          `json:"at"`
+	Payload   json.RawMessage `json:"payload"`
+}
+
+const (
+	clientBufferSize       = 256
+	ephemeralBufferCeiling = clientBufferSize * 3 / 4
 )
 
 type Hub struct {
@@ -33,6 +66,50 @@ func (h *Hub) Close() {
 		delete(h.clients, ch)
 	}
 }
+
+// Publish marshals a durable hint payload and fans it out to every subscriber,
+// disconnecting slow subscribers so they reconnect and refetch cleanly.
+func (h *Hub) Publish(payload any) {
+	b, err := json.Marshal(payload)
+	if err != nil {
+		return
+	}
+	h.publish(string(b))
+}
+
+// PublishEphemeral marshals a high-frequency ephemeral frame (such as live token
+// deltas or incremental run events) and delivers it to every subscriber with
+// headroom. Subscribers whose buffer is nearly full skip the frame rather than
+// being disconnected, preserving durable invalidations.
+func (h *Hub) PublishEphemeral(payload any) {
+	b, err := json.Marshal(payload)
+	if err != nil {
+		return
+	}
+	h.publishEphemeral(string(b))
+}
+
+func (h *Hub) publishEphemeral(message string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return
+	}
+	for ch := range h.clients {
+		limit := cap(ch) * 3 / 4
+		if limit < 1 {
+			limit = 1
+		}
+		if len(ch) >= limit {
+			continue
+		}
+		select {
+		case ch <- message:
+		default:
+		}
+	}
+}
+
 func (h *Hub) publish(message string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -78,7 +155,7 @@ func (h *Hub) listen(ctx context.Context, pool *pgxpool.Pool) {
 	}
 }
 func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	ch := make(chan string, 32)
+	ch := make(chan string, clientBufferSize)
 	h.mu.Lock()
 	if h.closed {
 		h.mu.Unlock()

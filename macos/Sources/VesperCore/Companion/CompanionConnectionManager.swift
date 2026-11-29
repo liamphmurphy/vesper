@@ -15,6 +15,10 @@ public final class CompanionConnectionManager {
     /// Views observe this directly via `@Observable` so pushed `NavigationStack` views always update.
     public private(set) var eventVersion: Int = 0
     public private(set) var lastEvent: ServerEvent?
+    /// Local SQLite-backed read cache so recent chats, Spaces, and notes remain readable offline (e.g. flights).
+    public let queryStore: QueryStore
+    /// Durable queue of offline Quick Captures and chat drafts that replay automatically on reconnect.
+    public let offlineQueue: OfflineActionQueue
 
     private let store: CompanionCredentialStore
     private let bonjour = CompanionBonjourBrowser()
@@ -23,13 +27,26 @@ public final class CompanionConnectionManager {
 
     public init(
         store: CompanionCredentialStore = KeychainCompanionStore(),
+        cacheDirectory: URL? = nil,
         probeOverride: CompanionEndpointResolver.HealthProbe? = nil,
         sseConnectorOverride: SSEConnector? = nil
     ) {
         self.store = store
         self.probeOverride = probeOverride
         self.sseConnectorOverride = sseConnectorOverride
-        if let host = store.loadHost(), store.loadToken() != nil {
+        let baseCacheDir = cacheDirectory
+            ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+                .appendingPathComponent("vesper-companion", isDirectory: true)
+            ?? FileManager.default.temporaryDirectory.appendingPathComponent("vesper-companion", isDirectory: true)
+        let loadedHost = store.loadHost()
+        let ns = loadedHost?.deviceId ?? "companion"
+        let snapshotCache = QuerySnapshotCache(
+            databaseURL: baseCacheDir.appendingPathComponent("query-snapshots.sqlite"),
+            namespace: ns
+        )
+        self.queryStore = QueryStore(snapshotCache: snapshotCache)
+        self.offlineQueue = OfflineActionQueue(fileURL: baseCacheDir.appendingPathComponent("offline-queue.json"))
+        if let host = loadedHost, store.loadToken() != nil {
             self.pairedHost = host
             self.state = .connecting
         } else {
@@ -161,6 +178,9 @@ public final class CompanionConnectionManager {
         pairedHost = nil
         lastError = nil
         lastEvent = nil
+        queryStore.setClient(nil)
+        queryStore.clearSnapshotCache()
+        offlineQueue.clearAll()
         state = .unpaired
     }
 
@@ -191,12 +211,21 @@ public final class CompanionConnectionManager {
         stream.onServerEvent = { [weak self] event in
             guard let self else { return }
             self.lastEvent = event
+            self.queryStore.handle(event)
             self.eventVersion += 1
         }
         eventStream?.stop()
         apiClient = client
+        queryStore.setClient(client, namespace: host.deviceId)
         eventStream = stream
         stream.start(client: client)
         state = .connected(endpoint.transport, endpoint.url)
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let flushed = await self.offlineQueue.flush(using: client)
+            if flushed > 0 {
+                self.eventVersion += 1
+            }
+        }
     }
 }

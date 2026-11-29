@@ -179,6 +179,33 @@ func (s *Server) knowledgeRoutes(mux *http.ServeMux) {
 		}
 		return s.knowledgePage(r.Context(), ws, id)
 	})
+	handle("GET /api/v1/knowledge/reviews", func(r *http.Request) (any, error) {
+		u, _, ws := me(r.Context())
+		rows, err := s.Q.ListPendingKnowledgeReviews(r.Context(), store.ListPendingKnowledgeReviewsParams{
+			WorkspaceID: ws,
+			Viewer:      &u.ID,
+		})
+		if err != nil {
+			return nil, err
+		}
+		out := make([]map[string]any, 0, len(rows))
+		for _, rv := range rows {
+			out = append(out, map[string]any{
+				"id":           rv.ID,
+				"page_id":      rv.ArtifactID,
+				"page_title":   rv.PageTitle,
+				"page_path":    deref(rv.PagePath),
+				"audience":     rv.PageAudience,
+				"state":        rv.State,
+				"review_state": rv.ReviewState,
+				"changes":      json.RawMessage(rv.Changes),
+				"note":         rv.Note,
+				"author_id":    rv.CreatedByID,
+				"created_at":   rv.CreatedAt,
+			})
+		}
+		return map[string]any{"reviews": out}, nil
+	})
 	handle("POST /api/v1/knowledge/pages/{id}/reviews/{version}/resolve", func(r *http.Request) (any, error) {
 		u, _, ws := me(r.Context())
 		id, err := knowledgeID(r, "id")
