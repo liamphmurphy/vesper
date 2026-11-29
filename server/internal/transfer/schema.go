@@ -39,6 +39,7 @@ var excluded = map[string]string{
 	"semantic_embeddings":       "derived local semantic search float16 vectors; rebuilt incrementally on-device by the local indexer",
 	"codegraph_queries":         "ephemeral in-turn structural symbol graph queries claimed by the runner",
 	"browser_copilot_commands":  "ephemeral live Co-Pilot DOM observation/action commands and approval gates for active browser tabs",
+	"focus_state":               "ephemeral local macOS/Vesper Focus mode state tied to the current machine session",
 }
 
 // excludedPrefixes are table-name prefixes owned by a library with its own

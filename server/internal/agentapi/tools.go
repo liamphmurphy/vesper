@@ -20,6 +20,7 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/agents"
 	"github.com/liamphmurphy/vesper/server/internal/apperr"
 	"github.com/liamphmurphy/vesper/server/internal/artifacts"
+	"github.com/liamphmurphy/vesper/server/internal/calendar"
 	"github.com/liamphmurphy/vesper/server/internal/connectors"
 	"github.com/liamphmurphy/vesper/server/internal/customapps"
 	"github.com/liamphmurphy/vesper/server/internal/designs"
@@ -51,6 +52,7 @@ type Deps struct {
 	Semantic   *semantic.Service
 	Retention  *retention.Service
 	Sheets     *sheets.Service
+	Calendar   *calendar.Service
 	Events     *realtime.Hub
 	// AppAPICall forwards vesper.api:* calls from a custom app MCP server for its owning user.
 	AppAPICall func(ctx context.Context, user store.User, method, rawPath string, body any) (any, error)
@@ -1453,6 +1455,12 @@ var Tools = []Tool{
 	define("sheet_create", "Create a new Native Sheets workbook with optional initial tabs, cells, and formulas.", sheetCreateTool),
 	define("sheet_propose_edits", "Propose cell, formula, formatting, row, or sheet edits on an existing Native Sheets workbook as a reviewable diff proposal (never overwrites live data without approval).", sheetProposeEditsTool),
 	define("sheet_evaluate_formula", "Evaluate a spreadsheet formula against a workbook's live cells without mutating the sheet.", sheetEvaluateFormulaTool),
+	define("list_calendar_events", "List the person's calendar events across Apple Calendar (EventKit) and CalDAV sources in a date range, along with their current Focus mode.", listCalendarEventsTool),
+	define("find_free_slots", "Find conflict-free calendar time slots of a given duration within working hours.", findFreeSlotsTool),
+	define("propose_calendar_event", "Propose a new calendar event for the person's approval (never writes directly to the calendar until approved).", proposeCalendarEventTool),
+	define("list_reminders", "List the person's Apple/Vesper Reminders (open by default, filterable by list or query).", listRemindersTool),
+	define("create_reminder", "Create a new reminder with optional due date, priority, and list name.", createReminderTool),
+	define("complete_reminder", "Mark a reminder completed or reopen it.", completeReminderTool),
 }
 
 // ByName indexes Tools.

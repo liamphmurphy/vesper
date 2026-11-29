@@ -1,0 +1,109 @@
+package httpapi
+
+import (
+	"net/http"
+	"testing"
+
+	"github.com/google/uuid"
+)
+
+func TestCalendarRemindersFocusHTTPAndMCPFlow(t *testing.T) {
+	e := newChatEnvServer(t, nil, nil)
+
+	// 1. Ingest EventKit sync batch from macOS bridge.
+	syncRes := e.want("POST", "/calendar/sync/eventkit", map[string]any{
+		"window_start": "2026-12-01T00:00:00Z",
+		"window_end":   "2026-12-02T00:00:00Z",
+		"events": []map[string]any{
+			{
+				"external_id":   "ek-standup-1",
+				"calendar_name": "Work",
+				"title":         "Backend Standup",
+				"start_at":      "2026-12-01T10:00:00Z",
+				"end_at":        "2026-12-01T10:30:00Z",
+				"status":        "confirmed",
+			},
+		},
+		"reminders": []map[string]any{
+			{
+				"external_id": "ek-rem-1",
+				"list_name":   "Personal",
+				"title":       "Pack charger for flight",
+				"due_at":      "2026-12-01T18:00:00Z",
+				"priority":    1,
+			},
+		},
+	}, http.StatusOK)
+	if int(syncRes["events_upserted"].(float64)) != 1 || int(syncRes["reminders_upserted"].(float64)) != 1 {
+		t.Fatalf("unexpected sync result: %v", syncRes)
+	}
+
+	// 2. Focus state PUT/GET.
+	focus := e.want("PUT", "/calendar/focus", map[string]any{
+		"mode":                   "Deep Work",
+		"active":                 true,
+		"suppress_notifications": true,
+	}, http.StatusOK)
+	if focus["mode"] != "Deep Work" || focus["active"] != true {
+		t.Fatalf("unexpected focus state: %v", focus)
+	}
+
+	// 3. MCP Persona tools: list_calendar_events, find_free_slots, propose_calendar_event, create_reminder, complete_reminder.
+	chat := e.want("POST", "/chats", map[string]any{"title": "Schedule planning"}, http.StatusCreated)
+	token := e.canvasToken(uuid.MustParse(chat["id"].(string)))
+
+	code, evOut := e.tool(token, "list_calendar_events", map[string]any{
+		"start": "2026-12-01T00:00:00Z",
+		"end":   "2026-12-02T00:00:00Z",
+	})
+	if code != 200 || int(evOut["count"].(float64)) != 1 {
+		t.Fatalf("list_calendar_events %d %v", code, evOut)
+	}
+
+	code, slotsOut := e.tool(token, "find_free_slots", map[string]any{
+		"start":           "2026-12-01T09:00:00Z",
+		"end":             "2026-12-01T12:00:00Z",
+		"duration_mins":   60,
+		"work_start_hour": 9,
+		"work_end_hour":   17,
+		"timezone":        "UTC",
+	})
+	if code != 200 || int(slotsOut["count"].(float64)) < 1 {
+		t.Fatalf("find_free_slots %d %v", code, slotsOut)
+	}
+
+	// Propose event (must wait for approval, not appear in live calendar yet).
+	code, propOut := e.tool(token, "propose_calendar_event", map[string]any{
+		"title":    "Architecture Pairing",
+		"start_at": "2026-12-01T11:00:00Z",
+		"end_at":   "2026-12-01T12:00:00Z",
+		"reason":   "Fits free slot after standup",
+	})
+	if code != 200 || propOut["status"] != "pending" {
+		t.Fatalf("propose_calendar_event %d %v", code, propOut)
+	}
+	propID := propOut["proposal_id"].(string)
+
+	// Approve proposal over HTTP -> event appears in live events.
+	approved := e.want("POST", "/calendar/proposals/"+propID+"/approve", nil, http.StatusOK)
+	if approved["event"] == nil {
+		t.Fatalf("expected created event on approve: %v", approved)
+	}
+
+	// Create and complete reminder via MCP.
+	code, remOut := e.tool(token, "create_reminder", map[string]any{
+		"title":     "Buy espresso beans",
+		"list_name": "Personal",
+	})
+	if code != 200 || remOut["id"] == "" {
+		t.Fatalf("create_reminder %d %v", code, remOut)
+	}
+	remID := remOut["id"].(string)
+
+	code, doneOut := e.tool(token, "complete_reminder", map[string]any{
+		"reminder_id": remID,
+	})
+	if code != 200 || doneOut["reminder"].(map[string]any)["completed"] != true {
+		t.Fatalf("complete_reminder %d %v", code, doneOut)
+	}
+}
