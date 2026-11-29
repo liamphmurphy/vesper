@@ -351,18 +351,35 @@ func TestRecallForTurnSuppressesNoisyAppleNLEmbeddingHits(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Unrelated prose chapter with common words ("right", "corner", "attention",
+	// "window") and a single non-filler overlap ("icon") — reproduces the exact
+	// false-recall failure mode observed on apple-nl-en-v1.
+	chapterTitle := "Chapter 1"
+	chapterPage, err := wk.SaveAsUser(ctx, ws, me.ID, wiki.Save{
+		Title:    &chapterTitle,
+		Path:     "projects/book/chapters/Chapter 1",
+		Body:     "Luna sat near the open window sill on her right ankle. The small icon begged for her attention from the corner of his lit eye.",
+		Audience: "private",
+		Mode:     wiki.ModeCreate,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	// Vectors chosen so dot(q, doc) reproduces real apple-nl-en-v1 anisotropy:
-	// - generic PR prompt vs Goldman clipping: ~0.28 (zero corroboration -> must reject)
-	// - generic PR prompt vs unrelated K8s doc: ~0.48 (zero corroboration -> must reject)
-	// - sign-in credential prompt vs OAuth Passkey doc: ~0.40 (concept "auth" corroboration -> must recall)
-	// - sign-in credential prompt vs unrelated K8s doc: ~0.48 (zero corroboration -> must reject)
+	// - generic PR prompt vs Goldman clipping: ~0.95 on axis z (zero substantive stems -> skipped)
+	// - menu-bar UI prompt vs Chapter 1 prose hub: ~0.72 with 1 stray word ("icon") -> must reject
+	// - sign-in credential prompt vs OAuth Passkey doc: ~0.48 (strong "auth" concept corroboration -> must recall)
+	// - sign-in credential prompt vs unrelated K8s doc: ~0.68 (zero corroboration -> must reject)
 	emb := scriptedAppleNLEmbedder{
 		vectors: map[string][]float32{
-			"Agreed, go ahead":          {1, 0, 0, 0},
+			"Agreed, go ahead":          {0, 0, 1, 0},
+			"menu bar status icon":      {1, 0, 0, 0},
 			"sign-in credentials":       {1, 0, 0, 0},
-			"Goldman interview":         {0.28, 0.96, 0, 0},
-			"Kubernetes Ingress Tuning": {0.48, 0.877, 0, 0},
-			"OAuth Passkey Runbook":     {0.40, 0.9165, 0, 0},
+			"Goldman interview":         {0.28, 0.1469, 0.95, 0},
+			"Chapter 1":                 {0.72, 0.6939, 0, 0},
+			"Kubernetes Ingress Tuning": {0.68, 0.7332, 0, 0},
+			"OAuth Passkey Runbook":     {0.48, 0.8772, 0, 0},
 		},
 	}
 	sem := semantic.New(q, emb, nil)
@@ -370,7 +387,8 @@ func TestRecallForTurnSuppressesNoisyAppleNLEmbeddingHits(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. Conversational PR confirmation must NOT recall unrelated clippings or uncorroborated docs.
+	// 1. Conversational PR confirmation has zero substantive topic stems -> must skip
+	//    semantic recall completely even if a doc has 0.95 cosine!
 	noisyRes, err := sem.RecallForTurn(ctx, semantic.RecallQuery{
 		WorkspaceID: ws,
 		UserID:      me.ID,
@@ -383,8 +401,23 @@ func TestRecallForTurnSuppressesNoisyAppleNLEmbeddingHits(t *testing.T) {
 		t.Fatalf("expected zero noisy recalls for generic PR prompt, got %+v", noisyRes.Items)
 	}
 
-	// 2. Concept-corroborated domain prompt recalls OAuth Passkey (~0.40 + auth concept),
-	//    while still rejecting the higher-cosine (0.48) uncorroborated Kubernetes page & Goldman clipping.
+	// 2. Real-world UI question sharing filler words ("right", "corner", "attention")
+	//    and one stray stem ("icon") against a high-cosine (0.72) prose hub must NOT
+	//    trigger false corroboration.
+	menuRes, err := sem.RecallForTurn(ctx, semantic.RecallQuery{
+		WorkspaceID: ws,
+		UserID:      me.ID,
+		Prompt:      "Can we add a macOS menu bar status icon in the top right corner when an agent needs attention?",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(menuRes.Items) != 0 {
+		t.Fatalf("expected zero recalls for unrelated prose hub (chapter %s), got %+v", chapterPage.Note.ID, menuRes.Items)
+	}
+
+	// 3. Concept-corroborated domain prompt recalls OAuth Passkey (~0.48 + multi-term auth concept),
+	//    while still rejecting higher-cosine uncorroborated Chapter 1 (0.72) & K8s (0.68) docs.
 	authRes, err := sem.RecallForTurn(ctx, semantic.RecallQuery{
 		WorkspaceID: ws,
 		UserID:      me.ID,
@@ -394,7 +427,7 @@ func TestRecallForTurnSuppressesNoisyAppleNLEmbeddingHits(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(authRes.Items) != 1 || authRes.Items[0].ID != authPage.Note.ID.String() {
-		t.Fatalf("expected only authPage %s recalled (excluding clipping %s and k8s %s), got %+v",
-			authPage.Note.ID, clippingPage.Note.ID, unrelatedTech.Note.ID, authRes.Items)
+		t.Fatalf("expected only authPage %s recalled (excluding clipping %s, chapter %s, k8s %s), got %+v",
+			authPage.Note.ID, clippingPage.Note.ID, chapterPage.Note.ID, unrelatedTech.Note.ID, authRes.Items)
 	}
 }

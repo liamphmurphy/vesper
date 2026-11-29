@@ -27,6 +27,14 @@ const (
 	// MinSearchSimilarity filters out weak background cosine noise.
 	MinSearchSimilarity  = 0.14
 	MinRelatedSimilarity = 0.16
+
+	// DefaultChunkChars keeps indexed passages focused (~100-130 tokens) so
+	// dense retrieval models don't blur multiple topics or collapse long prose
+	// into generic hub vectors.
+	DefaultChunkChars    = 500
+	DefaultChunkOverlap  = 80
+	DefaultChatMaxChunks = 80
+	DefaultLibMaxChunks  = 48
 )
 
 // BlobReader reads Library item blobs locally for text/PDF semantic indexing.
@@ -94,6 +102,7 @@ type chunkKey struct {
 type wsCache struct {
 	loaded  bool
 	entries map[chunkKey]store.SemanticEmbedding
+	idf     *corpusIDF
 }
 
 // Service manages local private float16 embeddings, an in-memory vector cache,
@@ -210,6 +219,7 @@ func (s *Service) cacheSet(ws uuid.UUID, row store.SemanticEmbedding) {
 		return
 	}
 	c.entries[chunkKey{kind: row.SourceKind, id: row.SourceID, chunk: row.ChunkIndex}] = row
+	c.idf = nil
 }
 
 func (s *Service) cacheDeleteFrom(ws uuid.UUID, kind string, id uuid.UUID, fromChunk int32) {
@@ -224,6 +234,7 @@ func (s *Service) cacheDeleteFrom(ws uuid.UUID, kind string, id uuid.UUID, fromC
 			delete(c.entries, k)
 		}
 	}
+	c.idf = nil
 }
 
 func (s *Service) invalidateCache(ws uuid.UUID) {
@@ -335,7 +346,7 @@ func (s *Service) IndexWorkspace(ctx context.Context, ws uuid.UUID, maxEmbeds in
 		return stats, err
 	}
 	for _, p := range pages {
-		chunks := ChunkMarkdown(p.Title, p.BodyMd, 1200, 150)
+		chunks := ChunkMarkdown(p.Title, p.BodyMd, DefaultChunkChars, DefaultChunkOverlap)
 		sk := struct {
 			kind string
 			id   uuid.UUID
@@ -453,7 +464,7 @@ func (s *Service) IndexWorkspace(ctx context.Context, ws uuid.UUID, maxEmbeds in
 			}
 		}
 		for _, c := range chats {
-			chunks := ChunkChatTranscript(c.Title, msgsByChat[c.ID], 1200, 150, 40)
+			chunks := ChunkChatTranscript(c.Title, msgsByChat[c.ID], DefaultChunkChars, DefaultChunkOverlap, DefaultChatMaxChunks)
 			if len(chunks) == 0 {
 				full := strings.TrimSpace(c.Title + "\n" + c.RecentText)
 				if full == "" {
@@ -526,9 +537,9 @@ func (s *Service) IndexWorkspace(ctx context.Context, ws uuid.UUID, maxEmbeds in
 			if title == "" {
 				title = strings.TrimSpace(item.Filename)
 			}
-			chunks := ChunkMarkdown(title, body, 1200, 150)
-			if len(chunks) > 20 {
-				chunks = chunks[:20]
+			chunks := ChunkMarkdown(title, body, DefaultChunkChars, DefaultChunkOverlap)
+			if len(chunks) > DefaultLibMaxChunks {
+				chunks = chunks[:DefaultLibMaxChunks]
 			}
 			if len(chunks) == 0 {
 				fallback := strings.TrimSpace(title + " " + item.Filename)
