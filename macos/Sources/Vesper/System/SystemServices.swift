@@ -219,7 +219,7 @@ final class SystemServices {
                 quickCapture: ShortcutSetting(enabled: s.quickCapture.enabled, shortcut: s.quickCapture.shortcut),
                 screenshot: ShortcutSetting(enabled: s.screenshot.enabled, shortcut: s.screenshot.shortcut),
                 notice: power.easingOffNotice),
-            count: badgeCount, showCount: s.tray.showCount)
+            count: badgeCount, showBadge: s.tray.showCount)
     }
 
     private func refreshDockProgress() {

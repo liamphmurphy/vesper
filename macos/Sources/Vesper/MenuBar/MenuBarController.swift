@@ -1,8 +1,8 @@
 import AppKit
 import VesperCore
 
-/// The menu bar extra (desktop/src/native-tray.ts): a template icon per stack state, the Needs-you
-/// count beside it, and the menu from `TrayModel`.
+/// The menu bar extra: a Dusk Prism template icon per stack state, a top-right red attention dot
+/// when something needs you (or the stack errors), and the menu from `TrayModel`.
 ///
 /// The status item keeps one menu for its whole life, refilled just before it opens. The monitors
 /// re-render every few seconds; swapping in a new NSMenu while the old one was open released the
@@ -10,6 +10,7 @@ import VesperCore
 @MainActor
 final class MenuBarController: NSObject, NSMenuDelegate {
     private var statusItem: NSStatusItem?
+    private var attentionDot: AttentionDotView?
     private var icons: [String: NSImage] = [:]
     private let onAction: (TrayAction) -> Void
     private let menu = NSMenu()
@@ -23,12 +24,17 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
     var isActive: Bool { statusItem != nil }
     var statusItemForTesting: NSStatusItem? { statusItem }
+    var showsAttentionDotForTesting: Bool { attentionDot?.isHidden == false }
 
     func ensure() {
         guard statusItem == nil else { return }
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        item.button?.image = icon(.running)
-        item.button?.imagePosition = .imageLeading
+        if let button = item.button {
+            button.image = icon(.running)
+            button.imagePosition = .imageOnly
+            button.title = ""
+            installAttentionDot(on: button)
+        }
         item.menu = menu
         statusItem = item
     }
@@ -36,15 +42,17 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     func destroy() {
         if let statusItem { NSStatusBar.system.removeStatusItem(statusItem) }
         statusItem = nil
+        attentionDot = nil
     }
 
-    func render(_ input: TrayMenuInput, count: Int, showCount: Bool) {
+    func render(_ input: TrayMenuInput, count: Int, showBadge: Bool) {
         guard let statusItem, let button = statusItem.button else { return }
         button.image = icon(TrayModel.iconState(input.health.phase))
-        let title = TrayModel.trayTitle(count: count, showCount: showCount)
-        button.attributedTitle = NSAttributedString(
-            string: title.isEmpty ? "" : " " + title,
-            attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)])
+        button.imagePosition = .imageOnly
+        button.title = ""
+        button.attributedTitle = NSAttributedString(string: "")
+        attentionDot?.isHidden = !TrayModel.showsAttentionDot(
+            phase: input.health.phase, count: count, showBadge: showBadge)
         button.toolTip = TrayModel.trayTooltip(input.health, count: count)
         model = TrayModel.buildTrayMenu(input)
     }
@@ -54,13 +62,28 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         MenuBuilder.populate(menu, model, onAction: onAction)
     }
 
-    // MARK: Icons
+    // MARK: Icons & attention dot
+
+    private func installAttentionDot(on button: NSStatusBarButton) {
+        let dot = AttentionDotView()
+        dot.translatesAutoresizingMaskIntoConstraints = false
+        dot.isHidden = true
+        button.addSubview(dot)
+        // Aligned with the 22x22 Dusk Prism icon's open top-right pocket at (17.6, 4.4).
+        NSLayoutConstraint.activate([
+            dot.widthAnchor.constraint(equalToConstant: 5.5),
+            dot.heightAnchor.constraint(equalToConstant: 5.5),
+            dot.centerXAnchor.constraint(equalTo: button.centerXAnchor, constant: 6.6),
+            dot.centerYAnchor.constraint(equalTo: button.centerYAnchor, constant: -6.6),
+        ])
+        attentionDot = dot
+    }
 
     private func icon(_ state: TrayModel.IconState) -> NSImage? {
         let name = switch state {
         case .running: "trayTemplate"
         case .starting: "trayStartingTemplate"
-        case .error: "trayError"
+        case .error: "trayErrorTemplate"
         }
         if let cached = icons[name] { return cached }
         guard let image = Self.loadIcon(name) else { return nil }
@@ -95,5 +118,24 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         if let first = image.representations.first, first.size != .zero { image.size = first.size }
         image.isTemplate = name.hasSuffix("Template")
         return image
+    }
+}
+
+/// Non-interactive red dot overlaid on the top-right corner of the menu bar icon so the icon
+/// itself remains a true macOS template image across light, dark, and translucent menu bars.
+private final class AttentionDotView: NSView {
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.systemRed.setFill()
+        NSBezierPath(ovalIn: bounds).fill()
     }
 }

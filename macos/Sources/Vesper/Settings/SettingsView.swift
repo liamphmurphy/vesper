@@ -307,9 +307,9 @@ struct SettingsDetail: View {
         Section("Menu bar") {
             Toggle(isOn: bind(\.tray.enabled)) {
                 Text("Show Vesper in the menu bar")
-                Text("Stack status, the Needs-you count, items waiting on you and running runs.")
+                Text("Stack status, attention indicator, items waiting on you and running runs.")
             }
-            Toggle("Show the Needs-you count beside the icon", isOn: bind(\.tray.showCount)).disabled(!s.tray.enabled)
+            Toggle("Show attention dot when something needs you", isOn: bind(\.tray.showCount)).disabled(!s.tray.enabled)
         }
         Section("Tabs") {
             Picker(selection: bind(\.tabs.layout)) {
