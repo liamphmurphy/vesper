@@ -232,6 +232,18 @@ public enum CommandPalettePageContext: Sendable, Equatable, Hashable {
     case customApp(slug: String)
 }
 
+public enum CommandPaletteShortcut: Sendable, Equatable {
+    case commandPalette
+    case quickSwitcher
+    case scopedCommandPalette
+    case focusSearch
+}
+
+public enum CommandPaletteShortcutAction: Sendable, Equatable {
+    case commandPalette(CommandPaletteScope)
+    case knowledgeQuickSwitcher
+}
+
 public struct CommandPaletteFacet: Sendable, Equatable, Hashable, Identifiable {
     public var id: String { value }
     public var value: String
@@ -290,13 +302,12 @@ public enum CommandPaletteLayout {
     public static let screenMargin: Double = 16
     public static let splitPreviewThreshold: Double = 820
 
-    /// Centers the palette horizontally over the active content pane (falling back to the window
-    /// frame or screen), places it ~12% below the anchor's top edge (capped at 104pt), and clamps
-    /// it inside `visibleScreen` with a 16pt margin.
+    /// Centers the palette horizontally over the active app window (falling back to the visible
+    /// screen), places it ~12% below the window's top edge (capped at 104pt), and clamps it inside
+    /// `visibleScreen` with a 16pt margin.
     public static func panelFrame(
         preferredWidth: Double = defaultWidth,
         preferredHeight: Double = defaultHeight,
-        contentPane: CommandPaletteRect?,
         window: CommandPaletteRect?,
         visibleScreen: CommandPaletteRect
     ) -> CommandPaletteRect {
@@ -305,12 +316,11 @@ public enum CommandPaletteLayout {
         let width = min(preferredWidth, maxW)
         let height = min(preferredHeight, maxH)
 
-        let horizontalAnchor = (contentPane.flatMap { $0.width >= 320 ? $0 : nil }) ?? window ?? visibleScreen
-        let verticalAnchor = window ?? contentPane ?? visibleScreen
+        let anchor = window ?? visibleScreen
 
-        let rawX = horizontalAnchor.midX - width / 2
-        let topOffset = min(verticalAnchor.height * 0.12, 104)
-        let rawY = verticalAnchor.maxY - topOffset - height
+        let rawX = anchor.midX - width / 2
+        let topOffset = min(anchor.height * 0.12, 104)
+        let rawY = anchor.maxY - topOffset - height
 
         let minX = visibleScreen.minX + screenMargin
         let maxX = max(minX, visibleScreen.maxX - width - screenMargin)
@@ -473,6 +483,27 @@ public enum CommandPaletteLogic {
 
     private static func matchesPrefix(_ path: String, _ prefix: String) -> Bool {
         path == prefix || path.hasPrefix(prefix + "/")
+    }
+
+    public static func isKnowledgeRoute(_ route: String) -> Bool {
+        route == "/knowledge" || route.hasPrefix("/knowledge/") || route.hasPrefix("/knowledge?") || route.hasPrefix("/wiki/")
+    }
+
+    /// Maps menu/keyboard palette shortcuts to either the floating Command Palette or the inline
+    /// Knowledge Quick Switcher (`⌘O` while viewing Knowledge). `⌘K` always opens the floating
+    /// Command Palette regardless of the active route.
+    public static func resolveShortcut(_ shortcut: CommandPaletteShortcut, route: String?) -> CommandPaletteShortcutAction {
+        switch shortcut {
+        case .commandPalette, .focusSearch:
+            return .commandPalette(.all)
+        case .scopedCommandPalette:
+            return .commandPalette(.page)
+        case .quickSwitcher:
+            if let route, isKnowledgeRoute(route) {
+                return .knowledgeQuickSwitcher
+            }
+            return .commandPalette(.knowledge)
+        }
     }
 
     /// Resolves the page-scoped target for `⇧⌘K` given the current route path and optional query string.

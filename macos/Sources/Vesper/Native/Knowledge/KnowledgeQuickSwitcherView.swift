@@ -4,9 +4,10 @@ import VesperCore
 
 extension Notification.Name {
     static let vesperOpenKnowledgeQuickSwitcher = Notification.Name("VesperOpenKnowledgeQuickSwitcher")
+    static let vesperDismissKnowledgeQuickSwitcher = Notification.Name("VesperDismissKnowledgeQuickSwitcher")
 }
 
-/// Spotlight-style keyboard-first Quick Switcher (`⌘O` / `⌘K`) for Knowledge:
+/// Spotlight-style keyboard-first Quick Switcher (`⌘O`) for Knowledge:
 /// fuzzy-jumps to any doc, heading (live current doc + cross-doc), or attachment in `attachments/`.
 struct KnowledgeQuickSwitcherView: View {
     @Environment(NativeScreenContext.self) private var context

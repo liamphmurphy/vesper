@@ -131,32 +131,61 @@ final class CommandPaletteLogicTests: XCTestCase {
         XCTAssertTrue(q.contains("attach_title=Fix%20palette"))
     }
 
-    func testPanelFrameCentersOnContentPaneNotFullWindow() {
-        // Window is 1440×900 at (0,0) with a 220pt left sidebar and 44pt right rail:
-        // content pane spans x=220..1396 (width 1176, midX = 808).
+    func testResolveShortcutOpensGlobalPaletteOnKnowledgeRoutes() {
+        for route in ["/knowledge", "/knowledge/123", "/knowledge?tab=all", "/wiki/Home", "/chat/abc", nil] {
+            XCTAssertEqual(
+                CommandPaletteLogic.resolveShortcut(.commandPalette, route: route),
+                .commandPalette(.all),
+                "⌘K must open the global floating command palette on route \(route ?? "nil")"
+            )
+            XCTAssertEqual(
+                CommandPaletteLogic.resolveShortcut(.focusSearch, route: route),
+                .commandPalette(.all)
+            )
+            XCTAssertEqual(
+                CommandPaletteLogic.resolveShortcut(.scopedCommandPalette, route: route),
+                .commandPalette(.page)
+            )
+        }
+
+        // ⌘O stays mapped to Knowledge Quick Switcher inside Knowledge and Knowledge-scoped palette elsewhere.
+        XCTAssertEqual(CommandPaletteLogic.resolveShortcut(.quickSwitcher, route: "/knowledge"), .knowledgeQuickSwitcher)
+        XCTAssertEqual(CommandPaletteLogic.resolveShortcut(.quickSwitcher, route: "/knowledge/123"), .knowledgeQuickSwitcher)
+        XCTAssertEqual(CommandPaletteLogic.resolveShortcut(.quickSwitcher, route: "/knowledge?tab=recent"), .knowledgeQuickSwitcher)
+        XCTAssertEqual(CommandPaletteLogic.resolveShortcut(.quickSwitcher, route: "/wiki/Architecture"), .knowledgeQuickSwitcher)
+        XCTAssertEqual(CommandPaletteLogic.resolveShortcut(.quickSwitcher, route: "/chat/abc"), .commandPalette(.knowledge))
+        XCTAssertEqual(CommandPaletteLogic.resolveShortcut(.quickSwitcher, route: nil), .commandPalette(.knowledge))
+    }
+
+    func testPanelFrameCentersOnWholeAppWindow() {
+        // Window is 1440×900 at (100,80) — midX = 820. Even when a sidebar or right-rail inspector
+        // narrows the content pane, the palette must stay centered on the whole app window.
         let screen = CommandPaletteRect(x: 0, y: 0, width: 1728, height: 1080)
         let window = CommandPaletteRect(x: 100, y: 80, width: 1440, height: 900)
-        let contentPane = CommandPaletteRect(x: 320, y: 80, width: 1176, height: 900)
 
         let frame = CommandPaletteLayout.panelFrame(
-            contentPane: contentPane,
             window: window,
             visibleScreen: screen
         )
         XCTAssertEqual(frame.width, 920)
         XCTAssertEqual(frame.height, 520)
-        // Centered on contentPane (midX = 320 + 588 = 908), NOT window (midX = 820)
-        XCTAssertEqual(frame.midX, contentPane.midX, accuracy: 1.0)
-        let leftGap = frame.minX - contentPane.minX
-        let rightGap = contentPane.maxX - frame.maxX
+        XCTAssertEqual(frame.midX, window.midX, accuracy: 1.0)
+        let leftGap = frame.minX - window.minX
+        let rightGap = window.maxX - frame.maxX
         XCTAssertEqual(leftGap, rightGap, accuracy: 1.0)
+
+        // Without a parent window, falls back to centering on the visible screen.
+        let fallback = CommandPaletteLayout.panelFrame(
+            window: nil,
+            visibleScreen: screen
+        )
+        XCTAssertEqual(fallback.midX, screen.midX, accuracy: 1.0)
     }
 
     func testPanelFrameClampsInsideVisibleScreen() {
         let screen = CommandPaletteRect(x: 0, y: 0, width: 1000, height: 700)
         let offEdgeWindow = CommandPaletteRect(x: 600, y: 50, width: 900, height: 600)
         let frame = CommandPaletteLayout.panelFrame(
-            contentPane: offEdgeWindow,
             window: offEdgeWindow,
             visibleScreen: screen
         )

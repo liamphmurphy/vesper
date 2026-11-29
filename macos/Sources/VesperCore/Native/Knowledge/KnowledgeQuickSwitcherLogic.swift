@@ -45,7 +45,7 @@ public struct KnowledgeQuickSwitcherItem: Sendable, Equatable, Hashable, Identif
 
 // MARK: - Fuzzy Ranking Logic
 
-/// Pure Foundation fuzzy search & ranking engine for Knowledge Quick Switcher (`⌘O` / `⌘K`):
+/// Pure Foundation fuzzy search & ranking engine for Knowledge Quick Switcher (`⌘O`):
 /// searches across docs, current-page live headings, cross-doc headings, and `attachments/`.
 public enum KnowledgeQuickSwitcherLogic: Sendable {
     /// Parses optional scope prefix shortcuts (`#query` -> headings, `!query` -> attachments).
