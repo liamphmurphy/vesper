@@ -43,6 +43,13 @@ var Capabilities = map[string]Caps{
 		CollectsGeneratedImages: true,
 		ReportsContextTokens:    true,
 	},
+	HarnessLocal: {
+		ToolGating:           true,
+		PermissionPrompt:     true,
+		NativeCost:           true,
+		Resume:               true,
+		ReportsContextTokens: true,
+	},
 }
 
 // CapsOf returns the capability flags for a harness name.

@@ -25,6 +25,7 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/customapps"
 	"github.com/liamphmurphy/vesper/server/internal/designs"
 	"github.com/liamphmurphy/vesper/server/internal/links"
+	"github.com/liamphmurphy/vesper/server/internal/localmodel"
 	"github.com/liamphmurphy/vesper/server/internal/mail"
 	"github.com/liamphmurphy/vesper/server/internal/media"
 	"github.com/liamphmurphy/vesper/server/internal/pageview"
@@ -53,9 +54,10 @@ type Deps struct {
 	Semantic   *semantic.Service
 	Retention  *retention.Service
 	Sheets     *sheets.Service
-	Calendar   *calendar.Service
-	Recordings *recordings.Service
-	Events     *realtime.Hub
+	Calendar    *calendar.Service
+	Recordings  *recordings.Service
+	LocalModels *localmodel.Service
+	Events      *realtime.Hub
 	// AppAPICall forwards vesper.api:* calls from a custom app MCP server for its owning user.
 	AppAPICall func(ctx context.Context, user store.User, method, rawPath string, body any) (any, error)
 	// Files keeps a file in the person's Library (save_file, render_pdf); nil where there is no object store.
@@ -1467,6 +1469,7 @@ var Tools = []Tool{
 	define("read_recording", "Read a recording's full timestamped multi-speaker transcript, summary, and action items.", readRecordingTool),
 	define("search_transcripts", "Search across all local meeting and session recording transcripts and summaries.", searchTranscriptsTool),
 	define("update_recording_notes", "Write a structured summary, action items, or speaker names onto a recording and optionally export it as a formatted Knowledge note.", updateRecordingNotesTool),
+	define("list_local_models", "List configured local/offline LLM providers (Ollama, MLX, OpenAI-compatible, Apple Foundation Models), discovered models, and whether the current chat/Space/Persona is locked to Local Only.", listLocalModelsTool),
 }
 
 // ByName indexes Tools.

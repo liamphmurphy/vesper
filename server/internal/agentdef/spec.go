@@ -46,9 +46,10 @@ const (
 	HarnessClaudeCode  = "claude-code"
 	HarnessCodex       = "codex"
 	HarnessAntigravity = "antigravity"
+	HarnessLocal       = "local"
 )
 
-var Harnesses = []string{HarnessClaudeCode, HarnessCodex, HarnessAntigravity}
+var Harnesses = []string{HarnessClaudeCode, HarnessCodex, HarnessAntigravity, HarnessLocal}
 
 // CanMakeImages reports whether a harness has a built-in image generator a
 // one-shot image step can use (ImageHarnesses, in preference order).

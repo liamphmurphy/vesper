@@ -42,6 +42,7 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/designs"
 	"github.com/liamphmurphy/vesper/server/internal/githubpr"
 	"github.com/liamphmurphy/vesper/server/internal/httpapi"
+	"github.com/liamphmurphy/vesper/server/internal/localmodel"
 	"github.com/liamphmurphy/vesper/server/internal/mail"
 	"github.com/liamphmurphy/vesper/server/internal/media"
 	"github.com/liamphmurphy/vesper/server/internal/media/providers/gemini"
@@ -91,8 +92,10 @@ func main() {
 		err = importData(ctx, log, os.Args[2:])
 	case "sign-in-link":
 		err = printSignInLink(ctx, len(os.Args) > 2 && os.Args[2] == "-code")
+	case "local-harness":
+		err = localmodel.RunCLI(ctx, os.Args[2:], os.Stdout)
 	default:
-		err = fmt.Errorf("unknown command %q (want serve|app|app-import|migrate|runner|healthcheck|export|import|sign-in-link)", cmd)
+		err = fmt.Errorf("unknown command %q (want serve|app|app-import|migrate|runner|healthcheck|export|import|sign-in-link|local-harness)", cmd)
 	}
 	if err != nil {
 		log.Error("exit", "err", err)

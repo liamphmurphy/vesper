@@ -29,6 +29,7 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/blob"
 	"github.com/liamphmurphy/vesper/server/internal/codegraph"
 	"github.com/liamphmurphy/vesper/server/internal/harness"
+	"github.com/liamphmurphy/vesper/server/internal/localmodel"
 	"github.com/liamphmurphy/vesper/server/internal/media"
 	"github.com/liamphmurphy/vesper/server/internal/pageview"
 	"github.com/liamphmurphy/vesper/server/internal/runs"
@@ -1644,6 +1645,16 @@ func (r *Runner) turn(ctx context.Context, turn store.RunTurn) {
 	planRollover := c.run.RolloverRequested
 	if planRollover {
 		c.run.HarnessSessionID = nil
+	}
+	// Enforce local-only privacy locks before any harness selection or cloud fallback.
+	if c.run.Purpose == "chat" {
+		if chatSess, cerr := q.ChatSessionForRun(ctx, &c.run.ID); cerr == nil {
+			lmSvc := &localmodel.Service{Pool: r.Pool}
+			if verr := lmSvc.ValidateHarnessForScope(ctx, c.run.WorkspaceID, c.spec.Harness, chatSess.SpaceID, runs.ChatSpeakerID(chatSess), &chatSess.ID); verr != nil {
+				r.failChat(ctx, c, verr.Error())
+				return
+			}
+		}
 	}
 	// Skip a harness another run already found exhausted instead of burning a failing turn on it.
 	handoff, err := r.selectHarness(ctx, &c, turn)

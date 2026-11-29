@@ -386,6 +386,9 @@ func HarnessKey(spec agentdef.Resolved) (struct {
 		Secret string
 		Env    []string
 	}
+	if spec.Harness == agentdef.HarnessLocal {
+		return out, nil
+	}
 	k, ok := HarnessKeys[spec.Harness]
 	if !ok {
 		return out, fmt.Errorf("runner: no credential mapping for harness %q", spec.Harness)

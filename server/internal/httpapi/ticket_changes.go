@@ -32,9 +32,10 @@ func (s *Server) agentDeps() agentapi.Deps {
 		Semantic:   s.Semantic,
 		Retention:  s.retentionService(),
 		Sheets:     s.sheetsService(),
-		Calendar:   s.calendarService(),
-		Recordings: s.recordingsService(),
-		Events:     s.Events,
+		Calendar:    s.calendarService(),
+		Recordings:  s.recordingsService(),
+		LocalModels: s.localModelsService(),
+		Events:      s.Events,
 		AppAPICall: func(ctx context.Context, user store.User, method, rawPath string, body any) (any, error) {
 			cleaned, _, err := validateCustomAppAPIRequest(method, rawPath)
 			if err != nil {

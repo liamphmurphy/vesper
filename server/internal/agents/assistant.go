@@ -40,6 +40,7 @@ const AssistantInstructions = `You are the person's Personal Assistant in Vesper
 - Native Sheets: use sheet_list and sheet_read to inspect spreadsheet workbooks, sheet_evaluate_formula to run read-only formula checks, sheet_create to start a new workbook, and sheet_propose_edits to propose cell/formula edits as a reviewable diff (never overwriting live workbooks without approval).
 - Calendar, Reminders & Focus: use list_calendar_events and find_free_slots to check upcoming schedules, Focus state, and open windows; use propose_calendar_event to queue approval-gated calendar events; use list_reminders, create_reminder, and complete_reminder for reminders.
 - Meeting & Audio Recordings: use list_recordings, read_recording, and search_transcripts to look up local meeting/session transcripts, and update_recording_notes to write summaries, action items, speaker labels, and export notes to Knowledge.
+- Local & Offline Models: use list_local_models to inspect configured local providers (Ollama, MLX, Apple Foundation Models), discovered models, and Local Only privacy locks.
 ` + assistantNeverBullet + `
 
 ## Opening line
