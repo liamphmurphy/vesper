@@ -1,11 +1,18 @@
 import SwiftUI
 import VesperCore
 
-/// /learn: lists active module builds and studyable learning modules, plus the New Learning Module wizard.
+/// /learn: lists active module builds and studyable learning modules, plus the FSRS-5 Active Retention Studio.
 struct LearnScreen: View {
+    private enum LearnMode: String, CaseIterable, Hashable {
+        case modules
+        case retention
+    }
+
     @Environment(NativeScreenContext.self) private var context
     @Environment(\.vesperTheme) private var theme
 
+    @State private var mode: LearnMode = .modules
+    @State private var dueCount = 0
     @State private var guideOpen = false
     @State private var navSearch = ""
 
@@ -28,7 +35,14 @@ struct LearnScreen: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
                     header
-                    content(entry: entry, all: all, building: building, ready: ready)
+                    switch mode {
+                    case .modules:
+                        content(entry: entry, all: all, building: building, ready: ready)
+                    case .retention:
+                        RetentionStudioView { nextDue in
+                            dueCount = nextDue
+                        }
+                    }
                 }
                 .padding(.horizontal, 28)
                 .padding(.vertical, 28)
@@ -49,6 +63,10 @@ struct LearnScreen: View {
         }
         .task {
             context.store.load(Self.coursesRequest)
+            if context.match.query["tab"] == "retention" {
+                mode = .retention
+            }
+            await refreshDueCount()
         }
         .task(id: hasBuilding) {
             guard hasBuilding else { return }
@@ -77,13 +95,67 @@ struct LearnScreen: View {
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Learn")
-                .vesperText(.display, theme)
-            Text("Turn a topic into a sourced, properly ordered module, then work through it with a tutor.")
-                .vesperText(.reading, theme)
-                .foregroundStyle(theme.palette.secondaryText)
-                .frame(maxWidth: 720, alignment: .leading)
+        HStack(alignment: .bottom, spacing: 16) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Learn")
+                    .vesperText(.display, theme)
+                Text(mode == .modules
+                     ? "Turn a topic into a sourced, properly ordered module, then work through it with a tutor."
+                     : "Review FSRS-5 spaced-repetition cards from your modules, PDFs, articles, and video transcripts.")
+                    .vesperText(.reading, theme)
+                    .foregroundStyle(theme.palette.secondaryText)
+                    .frame(maxWidth: 720, alignment: .leading)
+            }
+
+            Spacer(minLength: 12)
+
+            HStack(spacing: 4) {
+                modeButton(.modules, label: "Modules", badge: nil)
+                modeButton(.retention, label: "Active Retention", badge: dueCount > 0 ? dueCount : nil)
+            }
+            .padding(3)
+            .background(theme.palette.surface, in: Capsule())
+            .overlay(Capsule().stroke(theme.palette.border))
+        }
+    }
+
+    private func modeButton(_ target: LearnMode, label: String, badge: Int?) -> some View {
+        let selected = mode == target
+        return Button {
+            withAnimation(.easeOut(duration: 0.14)) {
+                mode = target
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Text(label)
+                    .font(.system(size: theme.pointSize(.small), weight: selected ? .semibold : .regular))
+                if let badge {
+                    Text("\(badge)")
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1)
+                        .background(
+                            selected ? theme.palette.accent : theme.palette.border.opacity(0.7),
+                            in: Capsule()
+                        )
+                        .foregroundStyle(selected ? Color.white : theme.palette.text)
+                }
+            }
+            .foregroundStyle(selected ? theme.palette.accent : theme.palette.secondaryText)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(
+                selected ? theme.swiftUIColor("accent-soft", fallback: theme.palette.selected) : Color.clear,
+                in: Capsule()
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func refreshDueCount() async {
+        guard let client = context.store.client else { return }
+        if let q = try? await client.send(ReaderRetentionAPI.getQueue(limit: 1)) {
+            dueCount = q.stats.dueNow
         }
     }
 

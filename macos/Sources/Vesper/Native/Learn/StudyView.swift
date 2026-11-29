@@ -29,6 +29,7 @@ struct StudyView: View {
 
     @State private var controller = StudyController()
     @State private var highlightedSourceAnchor: String?
+    @State private var syncingFlashcards = false
 
     private var requestedKey: String? {
         context.match.query["lesson"]
@@ -143,6 +144,18 @@ struct StudyView: View {
                     } else {
                         Spacer()
                     }
+
+                    Button {
+                        syncCourseToFlashcards()
+                    } label: {
+                        Label(
+                            syncingFlashcards ? "Syncing\u{2026}" : "Sync to Flashcards",
+                            systemImage: "rectangle.stack.badge.plus"
+                        )
+                    }
+                    .buttonStyle(.vesper())
+                    .disabled(syncingFlashcards)
+                    .help("Seed FSRS-5 flashcards from this module\u{2019}s knowledge checks")
 
                     if compact, lesson != nil {
                         Button {
@@ -541,6 +554,22 @@ struct StudyView: View {
                 controller.stopPending = false
                 controller.navActionError = (error as? APIError)?.userMessage ?? error.localizedDescription
                 syncControllerAndChrome()
+            }
+        }
+    }
+
+    private func syncCourseToFlashcards() {
+        guard let client = context.store.client, !syncingFlashcards else { return }
+        syncingFlashcards = true
+        let courseId = course.summary.id
+        Task {
+            defer { syncingFlashcards = false }
+            do {
+                let res = try await client.send(ReaderRetentionAPI.seedCardsFromCourse(courseId: courseId))
+                let title = "Added \(res.created) flashcard\(res.created == 1 ? "" : "s") to FSRS-5 queue (\(res.skipped) already synced)"
+                context.showToast(ToastItemModel(id: "learn.sync.cards.\(courseId)", title: title, description: res.deck.isEmpty ? nil : "Deck: \(res.deck)", tone: .success))
+            } catch {
+                context.showToast(ToastItemModel(id: "learn.sync.cards.err.\(courseId)", title: "Couldn\u{2019}t sync flashcards", description: (error as? APIError)?.userMessage ?? error.localizedDescription, tone: .error))
             }
         }
     }

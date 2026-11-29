@@ -55,7 +55,7 @@ type CreateReaderAnnotationIn struct {
 	Quote       string         `json:"quote" jsonschema:"Highlighted passage, quote, or transcript line (1–8000 characters)"`
 	Note        string         `json:"note,omitempty" jsonschema:"Optional margin note or commentary"`
 	Color       string         `json:"color,omitempty" jsonschema:"Highlight color: yellow (default), green, blue, pink, or purple"`
-	Locator     map[string]any `json:"locator,omitempty" jsonschema:"Optional location metadata, e.g. {\"page\": 4} for PDF or {\"timestamp_s\": 142} for video"`
+	Locator     map[string]any `json:"locator,omitempty" jsonschema:"Optional location metadata, e.g. {\"page_index\": 3} (0-based) for PDF or {\"start_sec\": 142} for video"`
 }
 
 func createReaderAnnotation(ctx context.Context, d Deps, c agents.Caller, in CreateReaderAnnotationIn) (any, error) {
