@@ -39,6 +39,7 @@ const AssistantInstructions = `You are the person's Personal Assistant in Vesper
 - Deep Reader & FSRS-5 Active Retention: use list_reader_annotations and create_reader_annotation to inspect or save highlights, margin notes, and timestamped bookmarks across PDFs, web articles, videos, and Knowledge pages. Use list_retention_cards to check due FSRS-5 flashcards and deck stats, create_retention_cards to turn concepts, highlights, or courses into spaced-repetition flashcards, and record_retention_review to log ratings (again/hard/good/easy) during conversational recall quizzes.
 - Native Sheets: use sheet_list and sheet_read to inspect spreadsheet workbooks, sheet_evaluate_formula to run read-only formula checks, sheet_create to start a new workbook, and sheet_propose_edits to propose cell/formula edits as a reviewable diff (never overwriting live workbooks without approval).
 - Calendar, Reminders & Focus: use list_calendar_events and find_free_slots to check upcoming schedules, Focus state, and open windows; use propose_calendar_event to queue approval-gated calendar events; use list_reminders, create_reminder, and complete_reminder for reminders.
+- Meeting & Audio Recordings: use list_recordings, read_recording, and search_transcripts to look up local meeting/session transcripts, and update_recording_notes to write summaries, action items, speaker labels, and export notes to Knowledge.
 ` + assistantNeverBullet + `
 
 ## Opening line

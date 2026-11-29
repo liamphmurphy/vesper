@@ -29,6 +29,7 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/media"
 	"github.com/liamphmurphy/vesper/server/internal/pageview"
 	"github.com/liamphmurphy/vesper/server/internal/realtime"
+	"github.com/liamphmurphy/vesper/server/internal/recordings"
 	"github.com/liamphmurphy/vesper/server/internal/retention"
 	"github.com/liamphmurphy/vesper/server/internal/runs"
 	"github.com/liamphmurphy/vesper/server/internal/semantic"
@@ -53,6 +54,7 @@ type Deps struct {
 	Retention  *retention.Service
 	Sheets     *sheets.Service
 	Calendar   *calendar.Service
+	Recordings *recordings.Service
 	Events     *realtime.Hub
 	// AppAPICall forwards vesper.api:* calls from a custom app MCP server for its owning user.
 	AppAPICall func(ctx context.Context, user store.User, method, rawPath string, body any) (any, error)
@@ -1461,6 +1463,10 @@ var Tools = []Tool{
 	define("list_reminders", "List the person's Apple/Vesper Reminders (open by default, filterable by list or query).", listRemindersTool),
 	define("create_reminder", "Create a new reminder with optional due date, priority, and list name.", createReminderTool),
 	define("complete_reminder", "Mark a reminder completed or reopen it.", completeReminderTool),
+	define("list_recordings", "List local meeting, session, and voice memo recordings (titles, durations, speakers, and Knowledge links).", listRecordingsTool),
+	define("read_recording", "Read a recording's full timestamped multi-speaker transcript, summary, and action items.", readRecordingTool),
+	define("search_transcripts", "Search across all local meeting and session recording transcripts and summaries.", searchTranscriptsTool),
+	define("update_recording_notes", "Write a structured summary, action items, or speaker names onto a recording and optionally export it as a formatted Knowledge note.", updateRecordingNotesTool),
 }
 
 // ByName indexes Tools.
