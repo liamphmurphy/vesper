@@ -128,15 +128,18 @@ public final class ChatStreamingTurn {
     }
 
     func apply(_ delta: ChatDeltaPayload, now: Date) {
-        if delta.reset || (!delta.turnId.isEmpty && delta.turnId != turnId) {
+        let turnChanged = !delta.turnId.isEmpty && delta.turnId != turnId
+        if !turnChanged && delta.seq > 0 && delta.seq <= lastSeq {
+            return
+        }
+        if delta.reset || turnChanged {
             rawText = ""
-            lastSeq = 0
             isDone = false
             runId = delta.runId
             turnId = delta.turnId
-        }
-        if delta.seq > 0 && delta.seq <= lastSeq {
-            return
+            if turnChanged {
+                lastSeq = 0
+            }
         }
         if delta.seq > 0 {
             lastSeq = delta.seq
@@ -150,8 +153,8 @@ public final class ChatStreamingTurn {
         }
         updatedAt = now
 
-        // Flush immediately on the first chunk, on completion, or when throttling is disabled (tests).
-        if wasEmpty || delta.done || throttleInterval == .zero {
+        // Flush immediately on resets/clears, first chunk, completion, or when throttling is disabled (tests).
+        if delta.reset || wasEmpty || delta.done || throttleInterval == .zero {
             flushNow()
         } else if pendingFlush == nil {
             let interval = throttleInterval
@@ -206,18 +209,68 @@ public final class ChatStreamStore {
         ephemeralRunEvents[runId] ?? []
     }
 
-    /// Merges persisted HTTP `run_events` with any newer in-memory pushed `run.event` frames
-    /// (matched by `at` timestamp after the last persisted event so completed fetches dedupe cleanly).
+    /// Merges persisted HTTP `run_events` with any newer in-memory pushed `run.event` frames.
+    /// Uses structural event-signature multiset deduplication plus parsed epoch timestamps so
+    /// nanosecond/microsecond clock differences between in-memory pushes and Postgres batch
+    /// inserts never duplicate opening lines or tool calls.
     public func mergedEvents(persisted: [ChatRunEvent], runId: String?) -> [ChatRunEvent] {
         guard let runId, let pushed = ephemeralRunEvents[runId], !pushed.isEmpty else {
             return persisted
         }
-        guard let lastPersistedAt = persisted.last?.at, !lastPersistedAt.isEmpty else {
+        if persisted.isEmpty {
             return pushed
         }
-        let newer = pushed.filter { $0.at > lastPersistedAt }
+        var persistedCounts: [String: Int] = [:]
+        persistedCounts.reserveCapacity(persisted.count)
+        var lastPersistedEpoch: TimeInterval = 0
+        for ev in persisted {
+            persistedCounts[Self.eventDedupKey(ev), default: 0] += 1
+            let ep = APIDate.epoch(ev.at)
+            if ep > lastPersistedEpoch {
+                lastPersistedEpoch = ep
+            }
+        }
+        var newer: [ChatRunEvent] = []
+        for ev in pushed {
+            let key = Self.eventDedupKey(ev)
+            if let remaining = persistedCounts[key], remaining > 0 {
+                persistedCounts[key] = remaining - 1
+                continue
+            }
+            let ep = APIDate.epoch(ev.at)
+            if lastPersistedEpoch > 0 && ep > 0 && ep < lastPersistedEpoch - 0.25 {
+                continue
+            }
+            newer.append(ev)
+        }
         if newer.isEmpty { return persisted }
         return persisted + newer
+    }
+
+    private static func eventDedupKey(_ ev: ChatRunEvent) -> String {
+        let p = ev.payload
+        let subId = p["subagent_id"]?.stringValue ?? ""
+        switch ev.type {
+        case "tool_call", "tool_result":
+            let id = p["id"]?.stringValue ?? ""
+            let tool = p["tool"]?.stringValue ?? ""
+            return "\(ev.type)|\(subId)|\(id)|\(tool)"
+        case "message":
+            let role = p["role"]?.stringValue ?? ""
+            let kind = p["kind"]?.stringValue ?? ""
+            let text = (p["text"]?.stringValue ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .prefix(200)
+            return "message|\(subId)|\(role)|\(kind)|\(text)"
+        case "lifecycle":
+            let state = p["state"]?.stringValue ?? ""
+            let phase = p["phase"]?.stringValue ?? ""
+            let status = p["status"]?.stringValue ?? ""
+            let detail = (p["detail"]?.stringValue ?? "").prefix(120)
+            return "lifecycle|\(subId)|\(state)|\(phase)|\(status)|\(detail)"
+        default:
+            return "\(ev.type)|\(subId)|\(p.count)"
+        }
     }
 
     public func handle(_ event: ServerEvent) {

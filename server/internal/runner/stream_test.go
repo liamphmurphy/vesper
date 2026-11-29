@@ -59,11 +59,18 @@ func TestChatDeltaStreamerImmediateFirstTokenCoalesceRedactAndReset(t *testing.T
 		t.Fatalf("coalesced delta = %+v", got)
 	}
 
-	// Tool boundary resets the stream segment so the post-tool answer starts clean.
+	// Tool boundary emits a single clear frame so the client hides the pre-tool
+	// opening preview while tools run; repeated resets do not spam clear frames.
 	s.Reset()
+	s.Reset()
+	got = pub.deltas()
+	if len(got) != 3 || !got[2].Reset || got[2].Delta != "" || got[2].Done || got[2].Seq != 3 {
+		t.Fatalf("reset clear frame = %+v", got)
+	}
+
 	s.Push("Final answer.")
 	got = pub.deltas()
-	if len(got) != 3 || !got[2].Reset || got[2].Delta != "Final answer." || got[2].Seq != 3 {
+	if len(got) != 4 || !got[3].Reset || got[3].Delta != "Final answer." || got[3].Seq != 4 {
 		t.Fatalf("post-reset delta = %+v", got)
 	}
 
@@ -71,7 +78,7 @@ func TestChatDeltaStreamerImmediateFirstTokenCoalesceRedactAndReset(t *testing.T
 	s.Close()
 	s.Close() // idempotent
 	got = pub.deltas()
-	if len(got) != 4 || !got[3].Done || got[3].Delta != "" || got[3].Seq != 4 {
+	if len(got) != 5 || !got[4].Done || got[4].Delta != "" || got[4].Seq != 5 {
 		t.Fatalf("done frame = %+v", got)
 	}
 }

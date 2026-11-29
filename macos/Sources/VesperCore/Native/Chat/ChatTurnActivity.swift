@@ -1271,12 +1271,18 @@ public struct ChatTurnActivity: Sendable, Equatable {
                         if firstAssistantText == nil && calls.isEmpty {
                             firstAssistantText = text
                         } else if let parsed = parseNarration(text) {
-                            let narration = ChatDecisionNarration(text: parsed.text, tag: parsed.tag, at: at)
-                            pendingNarration = narration
-                            // Explicit "New approach:" / "Surprise:" narrations surface immediately;
-                            // untagged lines wait for a subsequent tool_call so final replies never leak.
-                            if parsed.tag != nil {
-                                latestNarration = narration
+                            let openingNorm = (openingLine ?? firstAssistantText)?
+                                .split(whereSeparator: { $0.isNewline || $0.isWhitespace })
+                                .joined(separator: " ")
+                            let isOpeningEcho = parsed.tag == nil && openingNorm != nil && parsed.text == openingNorm
+                            if !isOpeningEcho {
+                                let narration = ChatDecisionNarration(text: parsed.text, tag: parsed.tag, at: at)
+                                pendingNarration = narration
+                                // Explicit "New approach:" / "Surprise:" narrations surface immediately;
+                                // untagged lines wait for a subsequent tool_call so final replies never leak.
+                                if parsed.tag != nil {
+                                    latestNarration = narration
+                                }
                             }
                         }
                     }
