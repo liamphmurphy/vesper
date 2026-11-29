@@ -14,6 +14,7 @@ final class WindowRootController: NSViewController, NSUserInterfaceValidations {
     private var splitTrailing: NSLayoutConstraint?
     private var toastHost: ToastHostingView?
     private var toastHideTask: Task<Void, Never>?
+    private var connectingHost: NSHostingView<ConnectingPillView>?
     private var perfHUD: PerfHUDView?
 
     static let toastExitGraceMs = 340
@@ -59,6 +60,10 @@ final class WindowRootController: NSViewController, NSUserInterfaceValidations {
 
         if let perfHUD {
             attachPerfHUD(perfHUD, to: root)
+        }
+
+        if let connectingHost {
+            attachConnectingPill(connectingHost, to: root)
         }
     }
 
@@ -139,6 +144,26 @@ final class WindowRootController: NSViewController, NSUserInterfaceValidations {
         }
     }
 
+    /// Installs a quiet floating "Connecting…" indicator shown only when the window painted
+    /// immediately from the local SQLite snapshot cache while the embedded stack is still booting.
+    func installConnectingPill(app: AppModel) {
+        precondition(connectingHost == nil)
+        let host = NSHostingView(rootView: ConnectingPillView(app: app))
+        host.translatesAutoresizingMaskIntoConstraints = false
+        host.sizingOptions = [.intrinsicContentSize]
+        host.isHidden = true
+        connectingHost = host
+        if isViewLoaded {
+            attachConnectingPill(host, to: view)
+        }
+        track({ [weak app] in
+            guard let app else { return false }
+            return app.connection == nil && app.system.store.hasSnapshotData
+        }) { [weak host] visible in
+            host?.isHidden = !visible
+        }
+    }
+
     func teardownPerfHUD() {
         perfHUD?.teardown()
     }
@@ -181,6 +206,14 @@ final class WindowRootController: NSViewController, NSUserInterfaceValidations {
         ])
     }
 
+    private func attachConnectingPill(_ host: NSView, to root: NSView) {
+        root.addSubview(host, positioned: .above, relativeTo: nil)
+        NSLayoutConstraint.activate([
+            host.topAnchor.constraint(equalTo: root.safeAreaLayoutGuide.topAnchor, constant: 10),
+            host.centerXAnchor.constraint(equalTo: split.view.centerXAnchor),
+        ])
+    }
+
     @objc func toggleSidebar(_ sender: Any?) {
         onToggleSidebar?(sender)
     }
@@ -198,5 +231,27 @@ final class WindowRootController: NSViewController, NSUserInterfaceValidations {
         default:
             return true
         }
+    }
+}
+
+private struct ConnectingPillView: View {
+    let app: AppModel
+
+    var body: some View {
+        let subtitle = app.stack?.health.title ?? "Connecting…"
+        HStack(spacing: 7) {
+            ProgressView()
+                .controlSize(.mini)
+            Text(subtitle.isEmpty ? "Connecting…" : subtitle)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(.regularMaterial, in: Capsule())
+        .overlay(Capsule().stroke(Color.primary.opacity(0.1), lineWidth: 0.75))
+        .shadow(color: .black.opacity(0.12), radius: 8, y: 2)
+        .allowsHitTesting(false)
     }
 }

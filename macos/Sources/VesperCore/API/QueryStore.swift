@@ -11,9 +11,12 @@ public final class QueryEntry<Value: Sendable> {
     public internal(set) var error: APIError?
     public internal(set) var isFetching = false
     public internal(set) var updatedAt: Date?
+    /// True while `data` was hydrated from the local SQLite snapshot cache and hasn't yet reconciled with live server data.
+    public internal(set) var isFromCache = false
     @ObservationIgnored public internal(set) var isInvalidated = false
 
-    @ObservationIgnored let fetch: @Sendable (APIClient) async throws -> Value
+    @ObservationIgnored let method: String
+    @ObservationIgnored let fetch: @Sendable (APIClient) async throws -> (Value, Data)
     /// Bumped by every local write (optimistic update, rollback, `setData`); a fetch that started
     /// before the write is older than it and is dropped.
     @ObservationIgnored var generation = 0
@@ -28,8 +31,14 @@ public final class QueryEntry<Value: Sendable> {
     @ObservationIgnored var lastUsed: Date
     @ObservationIgnored var task: Task<Void, Never>?
 
-    init(key: QueryKey, now: Date, fetch: @escaping @Sendable (APIClient) async throws -> Value) {
+    init(
+        key: QueryKey,
+        method: String = "GET",
+        now: Date,
+        fetch: @escaping @Sendable (APIClient) async throws -> (Value, Data)
+    ) {
         self.key = key
+        self.method = method
         self.lastUsed = now
         self.fetch = fetch
     }
@@ -61,7 +70,7 @@ extension QueryEntry: StoredQuery {
     func refetch(in store: QueryStore) { store.refetchNow(self) }
     func revalidateIfNeeded(in store: QueryStore) { store.revalidateIfNeeded(self) }
     func makeReplacement(now: Date) -> any StoredQuery {
-        let fresh = QueryEntry<Value>(key: key, now: now, fetch: fetch)
+        let fresh = QueryEntry<Value>(key: key, method: method, now: now, fetch: fetch)
         fresh.observers = observers
         fresh.inactiveObservers = inactiveObservers
         fresh.pendingLoad = pendingLoad
@@ -102,11 +111,20 @@ final class QueryStoreBacking {
     @ObservationIgnored var entries: [QueryKey: any StoredQuery] = [:]
     @ObservationIgnored let staleAfter: TimeInterval
     @ObservationIgnored let now: () -> Date
+    @ObservationIgnored let snapshotCache: QuerySnapshotCache?
+    @ObservationIgnored var hasConnectedOnce = false
 
-    init(client: APIClient?, staleAfter: TimeInterval, now: @escaping () -> Date) {
+    init(
+        client: APIClient?,
+        staleAfter: TimeInterval,
+        now: @escaping () -> Date,
+        snapshotCache: QuerySnapshotCache?
+    ) {
         self.client = client
         self.staleAfter = staleAfter
         self.now = now
+        self.snapshotCache = snapshotCache
+        self.hasConnectedOnce = client != nil
     }
 }
 
@@ -130,14 +148,26 @@ public final class QueryStore {
 
     public var client: APIClient? { backing.client }
     public var isScopeActive: Bool { scopeActive }
+    /// True when the local SQLite snapshot cache holds at least one entry for instant cold-start reads.
+    public var hasSnapshotData: Bool { backing.snapshotCache?.hasAnyEntries ?? false }
 
     /// - Parameters:
     ///   - staleAfter: how long an answer counts as fresh; using an older one refetches it in the background.
     ///   - now: the clock, for tests.
-    public init(client: APIClient? = nil, staleAfter: TimeInterval = 30, now: @escaping () -> Date = Date.init) {
-        self.backing = QueryStoreBacking(client: client, staleAfter: staleAfter, now: now)
+    ///   - snapshotCache: optional SQLite snapshot cache for instant cold-start hydration and offline reads.
+    public init(
+        client: APIClient? = nil,
+        staleAfter: TimeInterval = 30,
+        now: @escaping () -> Date = Date.init,
+        snapshotCache: QuerySnapshotCache? = nil
+    ) {
+        self.backing = QueryStoreBacking(client: client, staleAfter: staleAfter, now: now, snapshotCache: snapshotCache)
         self.isScoped = false
         self.scopeActive = true
+    }
+
+    public func clearSnapshotCache() {
+        backing.snapshotCache?.clearAll()
     }
 
     private init(backing: QueryStoreBacking, initiallyActive: Bool) {
@@ -195,14 +225,42 @@ public final class QueryStore {
         }
     }
 
-    /// Switches the session. Every cached answer belongs to the old one, so all are dropped.
-    /// Entries actively observed by mounted views (or asked to load while disconnected) get fresh
-    /// entries on the new session and fetch immediately once a client is present.
-    public func setClient(_ client: APIClient?) {
+    /// Switches the session.
+    ///
+    /// On cold start (hydrating from the local SQLite snapshot cache before the first live client
+    /// connects in the same namespace), keeps painted snapshot data on screen while silently
+    /// revalidating active queries in the background. Switching between live sessions or namespaces
+    /// drops all in-memory entries so data never leaks across workspaces/accounts.
+    public func setClient(_ client: APIClient?, namespace: String? = nil) {
+        let sameNamespace: Bool = {
+            guard let cache = backing.snapshotCache else { return false }
+            guard let namespace else { return true }
+            return cache.currentNamespace == namespace
+        }()
+        if let namespace, let cache = backing.snapshotCache, cache.currentNamespace != namespace {
+            cache.switchNamespace(namespace)
+        }
+
+        // Cold-start reconciliation: preserve hydrated snapshot entries in place and refetch silently.
+        if backing.snapshotCache != nil && !backing.hasConnectedOnce && backing.client == nil && client != nil && sameNamespace {
+            backing.client = client
+            backing.hasConnectedOnce = true
+            for entry in backing.entries.values {
+                entry.markInvalidated()
+                if entry.observers > 0 || entry.pendingLoad {
+                    entry.refetch(in: self)
+                }
+            }
+            return
+        }
+
         let previous = Array(backing.entries.values)
         for entry in previous { entry.cancel() }
         backing.entries.removeAll()
         backing.client = client
+        if client != nil {
+            backing.hasConnectedOnce = true
+        }
         let timestamp = backing.now()
         for old in previous where old.observers > 0 || old.inactiveObservers > 0 || old.pendingLoad {
             let fresh = old.makeReplacement(now: timestamp)
@@ -220,10 +278,23 @@ public final class QueryStore {
     // MARK: Reading
 
     /// The shared entry for `request`, without fetching. Safe to call while SwiftUI computes a body.
+    /// When a local SQLite snapshot cache is configured, synchronously hydrates cached GET payloads
+    /// so screens paint real content immediately while live reconciliation runs.
     public func entry<V: Sendable>(_ request: APIRequest<V>) -> QueryEntry<V> {
         _ = backing.sessionGeneration
         if let entry = existingEntry(request) { return entry }
-        let entry = QueryEntry<V>(key: request.key, now: backing.now()) { client in try await client.send(request) }
+        let entry = QueryEntry<V>(key: request.key, method: request.method, now: backing.now()) { client in
+            try await client.sendWithRawData(request)
+        }
+        if let cache = backing.snapshotCache,
+           QueryCachePolicy.isCacheable(method: request.method, key: request.key),
+           let cached = cache.load(key: request.key),
+           let decoded = try? request.decoding.decode(cached.data) {
+            entry.data = decoded
+            entry.updatedAt = cached.updatedAt
+            entry.isFromCache = true
+            entry.isInvalidated = true
+        }
         backing.entries[request.key] = entry
         return entry
     }
@@ -332,21 +403,21 @@ public final class QueryStore {
         let generation = entry.generation
         let fetch = entry.fetch
         entry.task = Task { [weak self, weak entry] in
-            let result: Result<V, any Error>
+            let result: Result<(V, Data), any Error>
             do { result = .success(try await fetch(client)) } catch { result = .failure(error) }
             guard let self, let entry else { return }
             self.finish(entry, result: result, generation: generation, client: client)
         }
     }
 
-    private func finish<V: Sendable>(_ entry: QueryEntry<V>, result: Result<V, any Error>, generation: Int, client: APIClient) {
+    private func finish<V: Sendable>(_ entry: QueryEntry<V>, result: Result<(V, Data), any Error>, generation: Int, client: APIClient) {
         if entry.isFetching { entry.isFetching = false }
         entry.task = nil
         // A newer session, or a local write since this fetch began, makes the answer outdated.
         guard backing.client === client, (backing.entries[entry.key] as AnyObject?) === entry else { return }
         if generation == entry.generation {
             switch result {
-            case .success(let value):
+            case .success(let (value, rawData)):
                 // Skip writing identical Equatable payloads so SSE refetches while a persona is
                 // working don't re-evaluate unrelated views that observe `.data`.
                 if let existing = entry.data, Self.valuesEqual(existing, value) {
@@ -354,9 +425,18 @@ public final class QueryStore {
                 } else {
                     entry.data = value
                 }
+                if entry.isFromCache { entry.isFromCache = false }
                 if entry.error != nil { entry.error = nil }
-                entry.updatedAt = backing.now()
+                let ts = backing.now()
+                entry.updatedAt = ts
                 entry.isInvalidated = false
+                if let cache = backing.snapshotCache {
+                    let key = entry.key
+                    let method = entry.method
+                    Task.detached(priority: .utility) {
+                        cache.save(key: key, method: method, data: rawData, updatedAt: ts)
+                    }
+                }
             case .failure(is CancellationError):
                 break
             case .failure(let error as APIError):

@@ -314,8 +314,8 @@ public struct APIMultipartForm: Sendable, Equatable {
 // MARK: Sending
 
 extension APIClient {
-    /// Sends a generated request and decodes its answer.
-    public func send<Response>(_ request: APIRequest<Response>, timeout: TimeInterval = 15) async throws -> Response {
+    /// Sends a generated request and returns both the decoded answer and its raw response bytes.
+    public func sendWithRawData<Response>(_ request: APIRequest<Response>, timeout: TimeInterval = 15) async throws -> (Response, Data) {
         var body: Data?
         var contentType: String?
         if let requestBody = request.body {
@@ -325,6 +325,11 @@ extension APIClient {
         let data = try await self.request(
             request.method, request.pathAndQuery, body: body, contentType: contentType, headers: request.headers, timeout: timeout
         )
-        return try request.decoding.decode(data)
+        return (try request.decoding.decode(data), data)
+    }
+
+    /// Sends a generated request and decodes its answer.
+    public func send<Response>(_ request: APIRequest<Response>, timeout: TimeInterval = 15) async throws -> Response {
+        try await sendWithRawData(request, timeout: timeout).0
     }
 }

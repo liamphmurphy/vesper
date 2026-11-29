@@ -224,6 +224,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         )
         root.installToasts(store: toastStore)
         root.installPerfHUD()
+        root.installConnectingPill(app: app)
         root.onToggleSidebar = { [weak self] sender in self?.split.toggleSidebar(sender) }
         root.onToggleInspector = { [weak self] sender in self?.toggleInspector(sender) }
         root.canToggleSidebar = { [weak self] in self?.hasSidebar == true }

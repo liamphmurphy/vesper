@@ -15,8 +15,11 @@ final class SystemServices {
     private let eventStream = EventStream()
     private let inboxMonitor = InboxMonitor()
     private let runMonitor = RunMonitor()
-    /// The native screens' shared data cache: one per app, so every window reads the same answers.
-    let store = QueryStore()
+    /// The native screens' shared data cache: one per app, backed by a local SQLite snapshot cache
+    /// for instant cold starts and silent reconciliation once Postgres connects.
+    let store: QueryStore
+    /// Durable offline queue for Quick Captures and drafts submitted before the stack is ready.
+    let offlineQueue: OfflineActionQueue
     /// Ephemeral per-chat live token streams and incremental run events from GET /events.
     let chatStreams = ChatStreamStore()
     private var client: APIClient?
@@ -50,6 +53,13 @@ final class SystemServices {
 
     init(app: AppModel) {
         self.app = app
+        let cacheDir = app.dataDirectory.appendingPathComponent("cache", isDirectory: true)
+        let snapshotCache = QuerySnapshotCache(
+            databaseURL: cacheDir.appendingPathComponent("query-snapshots.sqlite"),
+            namespace: "local"
+        )
+        self.store = QueryStore(snapshotCache: snapshotCache)
+        self.offlineQueue = OfflineActionQueue(fileURL: cacheDir.appendingPathComponent("offline-queue.json"))
     }
 
     private var settings: NativeSettings { app?.settings.settings ?? NativeSettings() }
@@ -160,8 +170,13 @@ final class SystemServices {
         }
         let client = APIClient(baseURL: connection.baseURL, sessionToken: connection.sessionToken)
         self.client = client
-        store.setClient(client)
+        let ns = connection.baseURL.host ?? "local"
+        store.setClient(client, namespace: ns == "127.0.0.1" || ns == "localhost" ? "local" : ns)
         eventStream.start(client: client)
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            _ = await self.offlineQueue.flush(using: client)
+        }
         inboxMonitor.start(client: client)
         runMonitor.start(client: client)
         nativeRail.start()

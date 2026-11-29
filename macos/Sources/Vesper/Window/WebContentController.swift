@@ -112,7 +112,13 @@ final class WebContentController: NSViewController, WKNavigationDelegate, WKUIDe
 
     private var overlayVisible: Bool {
         if state.loadError != nil { return true }
-        return kind == .vesper && app.connection == nil
+        guard kind == .vesper && app.connection == nil else { return false }
+        if let health = app.stack?.health, health.phase == .error || health.phase == .stopped {
+            return true
+        }
+        // When a local SQLite read cache exists, render the restored native screen immediately
+        // instead of blocking on Postgres boot (WindowRootController shows a quiet Connecting pill).
+        return !app.system.store.hasSnapshotData
     }
 
     // MARK: Loading
