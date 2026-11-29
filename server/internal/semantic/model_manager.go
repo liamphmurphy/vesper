@@ -225,7 +225,7 @@ func downloadModelFile(ctx context.Context, client *http.Client, rawURL, dst, wa
 	}
 	defer res.Body.Close()
 
-	if res.StatusCode == http.StatusRequestedRangeNotSatisfiable {
+	if res.StatusCode == http.StatusRequestedRangeNotSatisfiable && offset > 0 {
 		_ = os.Remove(part)
 		return downloadModelFile(ctx, client, rawURL, dst, wantSHA)
 	}

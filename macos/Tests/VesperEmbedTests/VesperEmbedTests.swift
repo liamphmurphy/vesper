@@ -77,6 +77,21 @@ struct VesperEmbedTests {
         let pbf = try st.floatPointer(named: "t_bf16", expectedShape: [2])
         #expect(abs(pbf[0] - 1.5) < 1e-2)
         #expect(abs(pbf[1] - (-4.0)) < 1e-2)
+
+        // Malformed negative shape dimension must fail safely on open.
+        let badHdr: [String: Any] = [
+            "bad": ["dtype": "F32", "shape": [-1, 2], "data_offsets": [0, 0]]
+        ]
+        let badHdrData = try JSONSerialization.data(withJSONObject: badHdr)
+        var badPayload = Data()
+        var badLen = UInt64(badHdrData.count).littleEndian
+        badPayload.append(Data(bytes: &badLen, count: 8))
+        badPayload.append(badHdrData)
+        let badURL = dir.appendingPathComponent("bad.safetensors")
+        try badPayload.write(to: badURL)
+        #expect(throws: SafeTensorsError.self) {
+            _ = try SafeTensorsFile(url: badURL)
+        }
     }
 
     @Test("BertEncoder forward pass matches independent reference math and applies asymmetric query prefix")
@@ -194,6 +209,14 @@ struct VesperEmbedTests {
         )
         for i in 0..<H {
             #expect(abs(docVec[i] - refVec[i]) < 1e-5, "dim \(i): got \(docVec[i]), want \(refVec[i])")
+        }
+
+        // Direct forwardCLS call exceeding maxPositionEmbeddings must clamp safely instead of overreading.
+        let overlong = [Int32](repeating: 6, count: P + 8)
+        let clampedA = enc.forwardCLS(tokenIDs: overlong)
+        let clampedB = enc.forwardCLS(tokenIDs: Array(overlong.prefix(P)))
+        for i in 0..<H {
+            #expect(abs(clampedA[i] - clampedB[i]) < 1e-6)
         }
     }
 

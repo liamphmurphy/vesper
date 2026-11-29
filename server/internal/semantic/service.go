@@ -338,7 +338,8 @@ func (s *Service) IndexWorkspace(ctx context.Context, ws uuid.UUID, maxEmbeds in
 		}
 	}
 
-	model := s.Embedder.Model()
+	emb, embGen := s.activeEmbedder()
+	model := emb.Model()
 	type pendingChunk struct {
 		params store.UpsertSemanticEmbeddingParams
 		text   string
@@ -603,23 +604,31 @@ func (s *Service) IndexWorkspace(ctx context.Context, ws uuid.UUID, maxEmbeds in
 		if ctx.Err() != nil {
 			return stats, ctx.Err()
 		}
+		if _, curGen := s.activeEmbedder(); curGen != embGen {
+			// Embedder was upgraded mid-pass; stop here so the next catch-up pass
+			// re-indexes cleanly under the new model without mixing hashes.
+			break
+		}
 		end := min(start+subBatch, len(queue))
 		texts := make([]string, end-start)
 		for i := start; i < end; i++ {
 			texts[i-start] = queue[i].text
 		}
-		vecs, err := s.Embedder.Embed(ctx, texts)
+		vecs, err := emb.Embed(ctx, texts)
 		if err != nil {
 			return stats, err
 		}
-		actualModel := s.Embedder.Model()
+		actualModel := emb.Model()
 		for i := start; i < end; i++ {
 			vec := vecs[i-start]
 			if len(vec) == 0 {
 				continue
 			}
 			p := queue[i].params
-			p.Model = actualModel
+			if actualModel != p.Model {
+				p.Model = actualModel
+				p.ContentHash = ContentHash(actualModel, queue[i].text)
+			}
 			p.Dim = int32(len(vec))
 			p.VectorF16 = EncodeVector(vec)
 			if err := s.Q.UpsertSemanticEmbedding(ctx, p); err != nil {
@@ -666,23 +675,31 @@ func (s *Service) IndexWorkspace(ctx context.Context, ws uuid.UUID, maxEmbeds in
 // Privacy-Enforced Semantic Vector Search
 // -----------------------------------------------------------------------------
 
+func (s *Service) activeEmbedder() (Embedder, uint64) {
+	if sw, ok := s.Embedder.(*SwappableEmbedder); ok {
+		return sw.Current()
+	}
+	return s.Embedder, 0
+}
+
 func (s *Service) embedQuery(ctx context.Context, text string) ([]float32, string, error) {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return nil, "", nil
 	}
-	if qe, ok := s.Embedder.(QueryEmbedder); ok {
+	emb, _ := s.activeEmbedder()
+	if qe, ok := emb.(QueryEmbedder); ok {
 		vec, err := qe.EmbedQuery(ctx, text)
 		if err != nil || len(vec) == 0 {
 			return nil, "", err
 		}
-		return Normalize(vec), s.Embedder.Model(), nil
+		return Normalize(vec), emb.Model(), nil
 	}
-	vecs, err := s.Embedder.Embed(ctx, []string{text})
+	vecs, err := emb.Embed(ctx, []string{text})
 	if err != nil || len(vecs) == 0 {
 		return nil, "", err
 	}
-	return Normalize(vecs[0]), s.Embedder.Model(), nil
+	return Normalize(vecs[0]), emb.Model(), nil
 }
 
 func pageVisible(e store.SemanticEmbedding, viewer *uuid.UUID, includeAgent bool) bool {

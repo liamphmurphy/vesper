@@ -158,7 +158,7 @@ final class BertEncoder {
 
     /// Runs the BERT encoder on `tokenIDs` and returns the L2-normalized `[CLS]` embedding.
     func forwardCLS(tokenIDs: [Int32]) -> [Float] {
-        let S = tokenIDs.count
+        let S = min(tokenIDs.count, config.maxPositionEmbeddings)
         let H = config.hiddenSize
         let I = config.intermediateSize
         let numHeads = config.numAttentionHeads

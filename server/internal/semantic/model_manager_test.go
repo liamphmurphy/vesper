@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -101,6 +102,24 @@ func TestEnsureNeuralModelDownloadVerifyResumeAndCache(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(badDest, "config.json")); !os.IsNotExist(err) {
 		t.Fatalf("corrupt file must not be moved into place: %v", err)
+	}
+
+	// HTTP 416 with no partial file (offset == 0) must return an error without recursing.
+	var r416Hits atomic.Int32
+	srv416 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		r416Hits.Add(1)
+		w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+	}))
+	defer srv416.Close()
+	spec416 := NeuralModelSpec{
+		ID:    "test-416",
+		Files: []NeuralModelFile{{Name: "config.json", URL: srv416.URL + "/config.json", SHA256: sha256Hex(files["config.json"])}},
+	}
+	if _, err := EnsureNeuralModel(context.Background(), spec416, filepath.Join(t.TempDir(), "r416"), srv416.Client()); err == nil {
+		t.Fatal("expected HTTP 416 error when offset is 0")
+	}
+	if r416Hits.Load() != 1 {
+		t.Fatalf("expected exactly 1 HTTP request on 416 with offset=0, got %d", r416Hits.Load())
 	}
 }
 
@@ -202,5 +221,12 @@ for line in sys.stdin:
 		if !strings.Contains(gotArgs, want) {
 			t.Fatalf("expected CLI arg %q in %q", want, gotArgs)
 		}
+	}
+
+	// Once closed (e.g. after SwappableEmbedder.Swap), subsequent calls must fail
+	// cleanly instead of respawning an orphaned subprocess.
+	_ = emb.Close()
+	if _, err := emb.Embed(context.Background(), []string{"after close"}); !errors.Is(err, errEmbedderClosed) {
+		t.Fatalf("expected errEmbedderClosed after Close, got %v", err)
 	}
 }

@@ -102,6 +102,10 @@ final class SafeTensorsFile {
                 throw SafeTensorsError.invalidHeader("malformed entry for \(name)")
             }
             let shape = shapeNums.map { $0.intValue }
+            guard shape.allSatisfy({ $0 >= 0 }) else {
+                munmap(rawPtr, size)
+                throw SafeTensorsError.invalidHeader("negative shape dimension for \(name)")
+            }
             let start = offsets[0].intValue
             let end = offsets[1].intValue
             guard start >= 0, end >= start, dataStart + end <= size else {

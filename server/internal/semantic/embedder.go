@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"io"
@@ -37,6 +38,7 @@ type QueryEmbedder interface {
 type SwappableEmbedder struct {
 	mu    sync.RWMutex
 	inner Embedder
+	gen   uint64
 }
 
 func NewSwappableEmbedder(initial Embedder) *SwappableEmbedder {
@@ -51,6 +53,17 @@ func (s *SwappableEmbedder) current() Embedder {
 	e := s.inner
 	s.mu.RUnlock()
 	return e
+}
+
+// Current snapshots the active Embedder and its monotonic swap generation so a
+// caller can issue embedding calls and detect concurrent Swap() without
+// comparing interface values.
+func (s *SwappableEmbedder) Current() (Embedder, uint64) {
+	s.mu.RLock()
+	e := s.inner
+	g := s.gen
+	s.mu.RUnlock()
+	return e, g
 }
 
 func (s *SwappableEmbedder) Model() string { return s.current().Model() }
@@ -81,8 +94,9 @@ func (s *SwappableEmbedder) Swap(next Embedder) {
 	s.mu.Lock()
 	prev := s.inner
 	s.inner = next
+	s.gen++
 	s.mu.Unlock()
-	if prev != nil && prev != next {
+	if prev != nil {
 		if c, ok := prev.(io.Closer); ok {
 			_ = c.Close()
 		}
@@ -380,6 +394,8 @@ var conceptIndex = func() map[string][]string {
 // Silicon `vesper-embed` Swift binary. When modelDir is configured, it runs the
 // on-device Accelerate BERT retrieval bi-encoder with asymmetric query prefixes;
 // otherwise it falls back to Apple NaturalLanguage sentence embeddings.
+var errEmbedderClosed = errors.New("vesper-embed: embedder is closed")
+
 type NativeMacEmbedder struct {
 	binPath     string
 	modelDir    string
@@ -387,6 +403,7 @@ type NativeMacEmbedder struct {
 	queryPrefix string
 
 	mu     sync.Mutex
+	closed bool
 	cmd    *exec.Cmd
 	stdin  io.WriteCloser
 	stdout *bufio.Scanner
@@ -433,6 +450,7 @@ func (n *NativeMacEmbedder) Dim() int {
 func (n *NativeMacEmbedder) Close() error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	n.closed = true
 	return n.stopLocked()
 }
 
@@ -454,6 +472,9 @@ func (n *NativeMacEmbedder) stopLocked() error {
 }
 
 func (n *NativeMacEmbedder) ensureRunningLocked() error {
+	if n.closed {
+		return errEmbedderClosed
+	}
 	if n.cmd != nil && n.stdin != nil && n.stdout != nil {
 		return nil
 	}
