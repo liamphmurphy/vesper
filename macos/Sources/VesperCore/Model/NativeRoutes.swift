@@ -136,10 +136,12 @@ public struct NativeRouteRegistry: Sendable {
         // Artifact detail and mockup review workspace (specific route before :id).
         NativeRoute("/artifacts/:id/review", .artifactReview),
         NativeRoute("/artifacts/:id", .artifactDetail),
-        // Knowledge explorer, home, search, connect, graph and pages (specific routes before :id).
+        // Knowledge explorer, home, search, connect, bases, graph and pages (specific routes before :id).
         NativeRoute("/knowledge", .knowledge),
         NativeRoute("/knowledge/graph", .knowledgeGraph),
         NativeRoute("/knowledge/connect", .knowledge),
+        NativeRoute("/knowledge/bases", .knowledge),
+        NativeRoute("/knowledge/bases/:id", .knowledge),
         NativeRoute("/knowledge/attachments/:id", .knowledge),
         NativeRoute("/knowledge/:id", .knowledgePage),
         NativeRoute("/knowledge/:id/*", .knowledgePage),

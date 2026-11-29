@@ -154,6 +154,8 @@ public enum KnowledgeInspectorLogic {
             case .design: return "Designs"
             }
         case .page: return "Page"
+        case .base: return "Base"
+        case .folderBase(let folder): return folder.isEmpty ? "Base" : "\(folder) Base"
         case .legacyWiki: return "Wiki"
         case .attachment: return "Attachment"
         }

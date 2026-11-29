@@ -33,12 +33,14 @@ enum KnowledgeDeleteTarget: Equatable {
     case page(KnowledgePageRow)
     case folder(path: String, name: String, pageCount: Int)
     case attachment(KnowledgeAttachment)
+    case base(KnowledgeBase)
 }
 
 enum KnowledgeSheetKind: Identifiable, Equatable {
     case capture
     case vaultImport
     case newFolder(parent: String)
+    case newBase(folder: String)
     case renamePage(KnowledgePageRow)
     case renameFolder(path: String, name: String)
     case renameAttachment(KnowledgeAttachment)
@@ -52,6 +54,7 @@ enum KnowledgeSheetKind: Identifiable, Equatable {
         case .capture: return "capture"
         case .vaultImport: return "import"
         case .newFolder(let p): return "newFolder:\(p)"
+        case .newBase(let f): return "newBase:\(f)"
         case .renamePage(let r): return "renamePage:\(r.id)"
         case .renameFolder(let p, _): return "renameFolder:\(p)"
         case .renameAttachment(let a): return "renameAttachment:\(a.id)"
@@ -61,6 +64,7 @@ enum KnowledgeSheetKind: Identifiable, Equatable {
             case .page(let r): return "deletePage:\(r.id)"
             case .folder(let p, _, _): return "deleteFolder:\(p)"
             case .attachment(let a): return "deleteAttachment:\(a.id)"
+            case .base(let b): return "deleteBase:\(b.id)"
             }
         case .bulkMove(let ids): return "bulkMove:\(ids.joined(separator: ","))"
         case .bulkDelete(let ids): return "bulkDelete:\(ids.joined(separator: ","))"
@@ -141,6 +145,7 @@ final class KnowledgeShellController {
     static let slideStartersRequest = API.listSlideStarters()
     static let bootstrapRequest = API.getBootstrap()
     static let attachmentsRequest = KnowledgeAPI.listAttachments()
+    static let basesRequest = KnowledgeBasesAPI.listBases()
 
     var headingsRequest: APIRequest<KnowledgeHeadingsResponse> {
         KnowledgeAPI.listHeadings(includeAgent: viewMode == .agent)
@@ -197,6 +202,40 @@ final class KnowledgeShellController {
 
     func attachments(in context: NativeScreenContext) -> [KnowledgeAttachment] {
         context.store.entry(Self.attachmentsRequest).data?.attachments ?? []
+    }
+
+    func bases(in context: NativeScreenContext) -> [KnowledgeBase] {
+        context.store.entry(Self.basesRequest).data?.bases ?? []
+    }
+
+    func openBase(id: String, in context: NativeScreenContext, newTab: Bool = false) {
+        let href = KnowledgeShellLogic.baseRoute(id: id)
+        if newTab {
+            context.openInNewTab(href)
+        } else {
+            context.navigate(href)
+        }
+    }
+
+    func openFolderBase(folder: String, in context: NativeScreenContext, newTab: Bool = false) {
+        let href = KnowledgeShellLogic.folderBaseRoute(folder: folder)
+        if newTab {
+            context.openInNewTab(href)
+        } else {
+            context.navigate(href)
+        }
+    }
+
+    func deleteBase(_ base: KnowledgeBase, in context: NativeScreenContext) async throws {
+        _ = try await context.store.mutate(
+            KnowledgeBasesAPI.deleteBase(id: base.id),
+            invalidating: KnowledgeBasesAPI.invalidation
+        )
+        _ = await context.store.refetch(Self.basesRequest)
+        if activeDestination.activeBaseId == base.id {
+            context.navigate("/knowledge")
+        }
+        context.showToast(ToastItemModel(id: "knowledge.base.delete.\(base.id)", title: "Deleted \(base.name)", tone: .success))
     }
 
     func openAttachment(_ attachment: KnowledgeAttachment, in context: NativeScreenContext, newTab: Bool = false) {
@@ -1130,6 +1169,29 @@ final class KnowledgeShellController {
                 ],
                 inspector: inspector
             )
+        case .base(let id):
+            let saved = bases(in: context).first { $0.id == id }
+            context.chrome = NativeChrome(
+                title: saved?.name.isEmpty == false ? saved!.name : "Base",
+                subtitle: saved?.folder.isEmpty == false ? saved!.folder : "Knowledge Base",
+                toolbarItems: [
+                    ShellToolbarItem(id: "kn.home", label: "Home", icon: "home", kind: .button),
+                    ShellToolbarItem(id: "kn.search", label: "Search", icon: "search", kind: .button),
+                    ShellToolbarItem(id: "kn.graph", label: "Graph", icon: "graph", kind: .button),
+                ],
+                inspector: inspector
+            )
+        case .folderBase(let folder):
+            context.chrome = NativeChrome(
+                title: folder.isEmpty ? "All Notes" : KnowledgeShellLogic.nameOf(folder),
+                subtitle: folder.isEmpty ? "Knowledge Base" : folder,
+                toolbarItems: [
+                    ShellToolbarItem(id: "kn.home", label: "Home", icon: "home", kind: .button),
+                    ShellToolbarItem(id: "kn.search", label: "Search", icon: "search", kind: .button),
+                    ShellToolbarItem(id: "kn.graph", label: "Graph", icon: "graph", kind: .button),
+                ],
+                inspector: inspector
+            )
         case .attachment(let id):
             let att = attachments(in: context).first { $0.id == id }
             context.chrome = NativeChrome(
@@ -1328,6 +1390,12 @@ struct KnowledgeScreen: View {
                     KnowledgeConnectView(controller: controller)
                 case .graph:
                     KnowledgeGraphScreenSlot()
+                case .base(let baseId):
+                    KnowledgeBaseView(controller: controller, baseId: baseId, folderPath: nil)
+                        .id("base:\(baseId)")
+                case .folderBase(let folder):
+                    KnowledgeBaseView(controller: controller, baseId: nil, folderPath: folder)
+                        .id("folderBase:\(folder)")
                 case .page(let pageId):
                     KnowledgePageView(controller: controller, pageId: pageId)
                         .id(pageId)
@@ -1370,6 +1438,7 @@ struct KnowledgeScreen: View {
         .task(id: controller.treeListRequest.key) {
             context.store.load(controller.treeListRequest)
             context.store.load(KnowledgeShellController.attachmentsRequest)
+            context.store.load(KnowledgeShellController.basesRequest)
             context.store.load(controller.headingsRequest)
             context.store.load(KnowledgeShellController.slideStartersRequest)
         }
@@ -1394,6 +1463,7 @@ struct KnowledgeScreen: View {
             controller.colorScheme = colorScheme
             context.store.observe(controller.treeListRequest)
             context.store.observe(KnowledgeShellController.attachmentsRequest)
+            context.store.observe(KnowledgeShellController.basesRequest)
             installSpaceQuickLookMonitor()
             context.sidebarView = AnyView(KnowledgeSidebarHost(context: context, controller: controller))
             context.inspectorView = { tabId in
@@ -1435,6 +1505,7 @@ struct KnowledgeScreen: View {
             removeSpaceQuickLookMonitor()
             context.store.stopObserving(controller.treeListRequest.key)
             context.store.stopObserving(KnowledgeShellController.attachmentsRequest.key)
+            context.store.stopObserving(KnowledgeShellController.basesRequest.key)
             context.sidebarView = nil
             context.inspectorView = nil
             context.onCommand = nil
@@ -1541,6 +1612,19 @@ struct KnowledgeScreen: View {
             KnowledgeImportSheet(controller: controller)
         case .newFolder(let parent):
             KnowledgeNewFolderSheet(controller: controller, parent: parent)
+        case .newBase(let folder):
+            KnowledgeBaseFormSheet(
+                initialName: folder.isEmpty ? "" : "\(KnowledgeShellLogic.nameOf(folder)) Base",
+                initialFolder: folder,
+                initialViewType: .table,
+                initialGroupBy: "",
+                initialSpec: nil
+            ) { created in
+                controller.sheet = nil
+                context.store.invalidate(KnowledgeBasesAPI.invalidation)
+                _ = await context.store.refetch(KnowledgeShellController.basesRequest)
+                controller.openBase(id: created.id, in: context)
+            }
         case .renamePage(let row):
             KnowledgeRenameSheet(
                 title: "Rename \u{201C}\(row.title)\u{201D}",
@@ -1580,6 +1664,7 @@ struct KnowledgeScreen: View {
                 case .page(let row): try await controller.deletePage(row, in: context)
                 case .folder(let path, _, _): try await controller.deleteFolder(path, in: context)
                 case .attachment(let att): try await controller.deleteAttachment(att, in: context)
+                case .base(let base): try await controller.deleteBase(base, in: context)
                 }
             }
         case .bulkMove(let rowIds):
@@ -2297,6 +2382,7 @@ struct KnowledgeDeleteSheet: View {
         case .page(let row): "Delete \u{201C}\(row.title)\u{201D}?"
         case .folder(_, let name, _): "Delete the folder \u{201C}\(name)\u{201D}?"
         case .attachment(let att): "Delete \u{201C}\(att.filename)\u{201D}?"
+        case .base(let base): "Delete Base \u{201C}\(base.name)\u{201D}?"
         }
         let bodyText: String = switch target {
         case .page:
@@ -2307,11 +2393,14 @@ struct KnowledgeDeleteSheet: View {
             att.usageCount > 0
                 ? "Used in \(att.usageCount) \(att.usageCount == 1 ? "doc" : "docs") \u{2014} deleting will make those inline embeds unavailable. It can\u{2019}t be undone."
                 : "Not currently used in any doc (orphaned). This deletes the file permanently and can\u{2019}t be undone."
+        case .base:
+            "This deletes the saved Base view. Your underlying Knowledge pages are untouched."
         }
         let actionLabel: String = switch target {
         case .page: "Delete page"
         case .folder(_, _, let count): count == 1 ? "Delete folder" : "Delete \(count) pages"
         case .attachment: "Delete attachment"
+        case .base: "Delete Base"
         }
 
         VStack(alignment: .leading, spacing: 14) {

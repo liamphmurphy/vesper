@@ -49,7 +49,8 @@ struct MarkdownView: View {
         let segments = MarkdownViewSegmenter.segment(
             document,
             extractCodeBlocks: chat && !hugWidth,
-            extractTables: !hugWidth
+            extractTables: !hugWidth,
+            extractBaseBlocks: !hugWidth
         )
         Group {
             if segments.count == 1, case .rich(let singleDoc, let map) = segments[0] {
@@ -94,6 +95,8 @@ struct MarkdownView: View {
                                     open(target, newTab: newTab, anchor: nil, codeBlocks: codeBlocks)
                                 }
                             )
+                        case .baseBlock(let spec):
+                            InlineBaseBlockView(rawSpec: spec)
                         }
                     }
                 }
