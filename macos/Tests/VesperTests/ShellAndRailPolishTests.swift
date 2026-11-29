@@ -128,4 +128,99 @@ struct ShellAndRailPolishTests {
         #expect(!root.isToastHostHidden)
         store.teardown()
     }
+
+    @Test("Every icon used by Sheets, Calendar, Recorder, Mail, and Evals navigators resolves in SidebarIcons.table")
+    func newAppsNavigatorIconsResolve() {
+        let sheetsNav = SheetsNav.navModel(
+            workbooks: [SheetWorkbookSummary(id: "w1", title: "Model", version: 1, sheetCount: 1)],
+            activeWorkbook: SheetWorkbook(id: "w1", title: "Model", sheets: [SheetTab(id: "s1", name: "Sheet1")], version: 1),
+            pendingProposals: [SheetProposal(id: "p1", workbookId: "w1", summary: "Edit", status: "pending")]
+        )
+        let calNav = CalendarNav.navModel(
+            range: .week,
+            dateWindowLabel: "This Week",
+            focusState: CalendarFocusState(mode: "Deep Work", active: true),
+            search: "",
+            events: [CalendarEvent(id: "e1", calendarName: "Work", title: "Sync", startAt: "2026-11-29T10:00:00Z", endAt: "2026-11-29T10:30:00Z")],
+            reminders: [
+                CalendarReminder(id: "r1", listName: "Inbox", title: "Task 1"),
+                CalendarReminder(id: "r2", listName: "Errands", title: "Task 2"),
+            ],
+            sources: [CalendarSource(id: "src1", kind: "caldav", name: "Fastmail")],
+            pendingProposalsCount: 1,
+            selectedCalendarName: nil,
+            selectedReminderList: nil,
+            showCompletedReminders: false,
+            showingFreeSlots: false,
+            appleAuthSummary: "Connected",
+            appleConnected: true
+        )
+        let recNav = RecorderNav.navModel(
+            recordings: [
+                MeetingRecording(id: "rec1", title: "Meeting", sourceKind: RecordingSourceKind.meeting.rawValue),
+                MeetingRecording(id: "rec2", title: "Memo", sourceKind: RecordingSourceKind.voiceMemo.rawValue),
+                MeetingRecording(id: "rec3", title: "D&D", sourceKind: RecordingSourceKind.session.rawValue),
+            ],
+            selectedId: nil,
+            isRecording: true
+        )
+        let recSearchNav = RecorderNav.navModel(
+            recordings: [],
+            selectedId: nil,
+            isRecording: false,
+            search: "dragon",
+            searchHits: [RecordingSearchHit(recordingId: "rec3", title: "D&D", snippet: "dragon")]
+        )
+        let mailNav = MailNav.navModel(
+            mailboxes: ["INBOX", "Drafts", "Sent", "Trash", "Archive"],
+            triageCountsByFolder: [:],
+            drafts: [MailDraft(id: "d1", subject: "Hi", status: MailDraftStatus.pendingApproval.rawValue)],
+            selection: .mailbox("INBOX"),
+            accountEmail: "liam@example.com",
+            accountEnabled: true,
+            accountDryRun: false,
+            accountConfigured: true,
+            smtpSummary: "smtp.example.com:587"
+        )
+        let evalsNav = EvalsNav.navModel(
+            suites: [EvalSuite(id: "ev1", name: "Suite", cases: [EvalCase(id: "c1")])],
+            selectedSuiteId: "ev1",
+            activeTab: .cases
+        )
+
+        var iconNames: Set<String> = []
+        func collectMenu(_ items: [MenuItem]?) {
+            for m in items ?? [] {
+                if let icon = m.icon { iconNames.insert(icon) }
+                collectMenu(m.children)
+            }
+        }
+        func collect(_ nav: NavModel) {
+            for a in nav.actions ?? [] {
+                iconNames.insert(a.icon)
+                collectMenu(a.menu)
+            }
+            for f in nav.filters ?? [] {
+                if let icon = f.icon { iconNames.insert(icon) }
+            }
+            for sec in nav.sections {
+                for a in sec.actions ?? [] {
+                    iconNames.insert(a.icon)
+                    collectMenu(a.menu)
+                }
+                for item in sec.items {
+                    if let icon = item.icon { iconNames.insert(icon) }
+                    collectMenu(item.contextMenu)
+                }
+            }
+        }
+
+        for nav in [sheetsNav, calNav, recNav, recSearchNav, mailNav, evalsNav] {
+            collect(nav)
+        }
+        #expect(!iconNames.isEmpty)
+        for icon in iconNames {
+            #expect(SidebarIcons.table[icon] != nil, "Missing SidebarIcons.table entry for '\(icon)'")
+        }
+    }
 }
