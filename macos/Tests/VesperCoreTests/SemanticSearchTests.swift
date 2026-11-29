@@ -80,6 +80,7 @@ final class SemanticSearchTests: XCTestCase {
                         "href": .string("/knowledge/p1"),
                         "score": .double(0.84),
                         "pinned": .bool(true),
+                        "pin_scope": .string("global"),
                         "reason": .string("pinned"),
                     ]),
                     .object([
@@ -99,10 +100,44 @@ final class SemanticSearchTests: XCTestCase {
         XCTAssertEqual(live.recalledContext?.elapsedMs, 8)
         XCTAssertEqual(live.recalledContext?.items.count, 2)
         XCTAssertEqual(live.recalledContext?.items.first?.pinned, true)
+        XCTAssertEqual(live.recalledContext?.items.first?.pinScope, "global")
         XCTAssertEqual(live.recalledContext?.items.last?.reason, "memory_tail")
 
         let finished = ChatTurnActivity.finishedTurn(events: [ev], outcome: .done, since: "2026-11-29T03:59:59Z")
         XCTAssertEqual(finished.recalledContext?.items.count, 2)
+    }
+
+    func testRecalledContextPillUnpinAndGlobalScopeClearing() {
+        let globalPinned = ChatRecalledContextItem(id: "p1", kind: "page", title: "Spec", pinned: true, pinScope: "global")
+        let chatPinned = ChatRecalledContextItem(id: "p2", kind: "page", title: "Notes", pinned: true, pinScope: "chat")
+        let legacyPinned = ChatRecalledContextItem(id: "p3", kind: "page", title: "Legacy", pinned: true, pinScope: nil)
+        let normal = ChatRecalledContextItem(id: "p4", kind: "page", title: "Normal", pinned: false)
+
+        // Server-pinned item starts pinned with its scope label, and `.cleared` flips isPinned to false.
+        XCTAssertTrue(RelatedContextLogic.isPinned(item: globalPinned, override: nil))
+        XCTAssertEqual(RelatedContextLogic.pinScopeLabel(item: globalPinned, override: nil), "All chats")
+        XCTAssertEqual(RelatedContextLogic.clearChatScopes(for: globalPinned, override: nil, chatId: "c1"), [nil])
+        XCTAssertFalse(RelatedContextLogic.isPinned(item: globalPinned, override: .cleared))
+        XCTAssertNil(RelatedContextLogic.pinScopeLabel(item: globalPinned, override: .cleared))
+
+        // Chat-scoped pin only clears chatId; legacy pin without pinScope clears both chat and global.
+        XCTAssertEqual(RelatedContextLogic.clearChatScopes(for: chatPinned, override: nil, chatId: "c1"), ["c1"])
+        XCTAssertEqual(RelatedContextLogic.clearChatScopes(for: legacyPinned, override: nil, chatId: "c1"), ["c1", nil])
+
+        // Local global mute clears only global scope (`nil`), not chat scope.
+        let globalMute: RelatedContextLogic.RecalledContextPrefOverride = .muted(chatScoped: false)
+        XCTAssertTrue(RelatedContextLogic.isMuted(override: globalMute))
+        XCTAssertFalse(RelatedContextLogic.isPinned(item: globalPinned, override: globalMute))
+        XCTAssertEqual(RelatedContextLogic.clearChatScopes(for: normal, override: globalMute, chatId: "c1"), [nil])
+        XCTAssertEqual(
+            RelatedContextLogic.overrideAfterClearing(item: globalPinned, previousOverride: globalMute),
+            .cleared
+        )
+
+        // Clearing a chat-scoped mute over a globally pinned item restores the underlying global pin.
+        let chatMute: RelatedContextLogic.RecalledContextPrefOverride = .muted(chatScoped: true)
+        XCTAssertEqual(RelatedContextLogic.clearChatScopes(for: globalPinned, override: chatMute, chatId: "c1"), ["c1"])
+        XCTAssertNil(RelatedContextLogic.overrideAfterClearing(item: globalPinned, previousOverride: chatMute))
     }
 
     func testLivingMemoryInsightsDecodingAndRequests() throws {

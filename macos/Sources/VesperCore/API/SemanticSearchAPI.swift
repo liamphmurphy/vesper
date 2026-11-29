@@ -560,4 +560,87 @@ public enum RelatedContextLogic {
         default: return model
         }
     }
+
+    /// Local UI override state for a recalled-context pill after the person pins,
+    /// mutes, or clears a rule during the current session (persisted turn payloads
+    /// are immutable, so unpinning a server-pinned item requires an explicit `.cleared`
+    /// override rather than only removing from a local set).
+    public enum RecalledContextPrefOverride: Sendable, Equatable {
+        case pinned(chatScoped: Bool)
+        case muted(chatScoped: Bool)
+        case cleared
+    }
+
+    public static func isPinned(
+        item: ChatRecalledContextItem,
+        override: RecalledContextPrefOverride?
+    ) -> Bool {
+        switch override {
+        case .pinned: return true
+        case .muted, .cleared: return false
+        case nil: return item.pinned
+        }
+    }
+
+    public static func isMuted(override: RecalledContextPrefOverride?) -> Bool {
+        if case .muted = override { return true }
+        return false
+    }
+
+    public static func pinScopeLabel(
+        item: ChatRecalledContextItem,
+        override: RecalledContextPrefOverride?
+    ) -> String? {
+        switch override {
+        case .pinned(let chatScoped):
+            return chatScoped ? "This chat" : "All chats"
+        case .muted, .cleared:
+            return nil
+        case nil:
+            guard item.pinned else { return nil }
+            switch item.pinScope {
+            case "chat": return "This chat"
+            case "global": return "All chats"
+            default: return nil
+            }
+        }
+    }
+
+    /// Returns the `chatId` scope targets (`nil` = global) to `DELETE` when clearing
+    /// a pill's pin or mute preference. Exact scopes avoid wiping unrelated rules;
+    /// legacy persisted items without `pinScope` clear both scopes.
+    public static func clearChatScopes(
+        for item: ChatRecalledContextItem,
+        override: RecalledContextPrefOverride?,
+        chatId: String
+    ) -> [String?] {
+        switch override {
+        case .pinned(let chatScoped), .muted(let chatScoped):
+            return [chatScoped ? chatId : nil]
+        case .cleared:
+            return []
+        case nil:
+            switch item.pinScope {
+            case "chat": return [chatId]
+            case "global": return [nil]
+            default: return [chatId, nil]
+            }
+        }
+    }
+
+    /// Returns the local override to store after `clearChatScopes` succeeds.
+    /// Clearing a chat-scoped mute over a globally-pinned item restores the
+    /// underlying server global pin (`nil` override); otherwise `.cleared`.
+    public static func overrideAfterClearing(
+        item: ChatRecalledContextItem,
+        previousOverride: RecalledContextPrefOverride?
+    ) -> RecalledContextPrefOverride? {
+        if case .muted(let chatScoped) = previousOverride,
+           chatScoped,
+           item.pinned,
+           item.pinScope == "global" {
+            return nil
+        }
+        return .cleared
+    }
 }

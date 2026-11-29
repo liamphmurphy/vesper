@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -721,13 +722,14 @@ func toInsightView(r store.MemoryInsight) MemoryInsightView {
 
 var (
 	negationMarkers = []string{
-		"stopped ", "quit ", "no longer ", "don't ", "doesn't ", "do not ", "does not ",
-		"never ", "avoid ", "avoids ", "broke up ", "left ", "dropped ", "discontinued ",
-		"switched away", "off ", "not using ", "gave up ",
+		" stopped ", " quit ", " no longer ", " don't ", " doesn't ", " do not ", " does not ",
+		" never ", " avoid ", " avoids ", " broke up ", " left ", " dropped ", " discontinued ",
+		" switched away ", " went off ", " got off ", " swore off ", " cut off ", " weaned off ",
+		" not using ", " gave up ",
 	}
 	replacementMarkers = []string{
-		"switched to ", "moved to ", "migrated to ", "replaced ", "instead of ",
-		"now uses ", "now prefers ", "changed to ",
+		" switched to ", " moved to ", " migrated to ", " replaced ", " instead of ",
+		" now uses ", " now prefers ", " changed to ",
 	}
 )
 
@@ -735,8 +737,8 @@ var (
 // the same subject show a polarity flip (e.g. stopped/avoids vs active) or an
 // explicit replacement shift (e.g. switched/moved to something new).
 func detectContradictionSignal(newerText, olderText string, cosine float64) (string, float64) {
-	ln := " " + strings.ToLower(newerText) + " "
-	lo := " " + strings.ToLower(olderText) + " "
+	ln := normalizeMarkerText(newerText)
+	lo := normalizeMarkerText(olderText)
 	negN := containsAnyMarker(ln, negationMarkers)
 	negO := containsAnyMarker(lo, negationMarkers)
 	repN := containsAnyMarker(ln, replacementMarkers)
@@ -751,6 +753,32 @@ func detectContradictionSignal(newerText, olderText string, cosine float64) (str
 		return fmt.Sprintf("Newer memory describes a switch or replacement on the same topic (%.0f%% similar).", cosine*100), conf
 	}
 	return "", 0
+}
+
+// normalizeMarkerText lowercases text, normalizes typographic apostrophes, and
+// replaces non-alphanumeric punctuation with single spaces flanked by spaces so
+// negation/replacement markers only match on whole word boundaries.
+func normalizeMarkerText(text string) string {
+	var b strings.Builder
+	b.Grow(len(text) + 2)
+	b.WriteByte(' ')
+	prevSpace := true
+	for _, r := range strings.ToLower(text) {
+		if r == '\u2019' {
+			r = '\''
+		}
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '\'' {
+			b.WriteRune(r)
+			prevSpace = false
+		} else if !prevSpace {
+			b.WriteByte(' ')
+			prevSpace = true
+		}
+	}
+	if !prevSpace {
+		b.WriteByte(' ')
+	}
+	return b.String()
 }
 
 func containsAnyMarker(text string, markers []string) bool {
