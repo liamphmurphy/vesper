@@ -12,7 +12,7 @@ struct ChatRecalledContextPillsView: View {
     let chatId: String
     let recalled: ChatRecalledContext
 
-    @State private var expanded = false
+    @State private var expandedOverride: Bool?
     @State private var inspectedItem: ChatRecalledContextItem?
     @State private var pinnedKeys: Set<String> = []
     @State private var mutedKeys: Set<String> = []
@@ -21,11 +21,12 @@ struct ChatRecalledContextPillsView: View {
     var body: some View {
         let p = theme.palette
         let count = recalled.items.count
+        let isExpanded = expandedOverride ?? (count <= 3)
 
         VStack(alignment: .leading, spacing: 6) {
             Button {
                 withAnimation(.easeOut(duration: 0.16)) {
-                    expanded.toggle()
+                    expandedOverride = !isExpanded
                 }
             } label: {
                 HStack(spacing: 6) {
@@ -40,7 +41,7 @@ struct ChatRecalledContextPillsView: View {
                             .font(.system(size: theme.pointSize(.micro), design: .monospaced))
                             .foregroundStyle(p.tertiaryText)
                     }
-                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
                         .font(.system(size: 9, weight: .semibold))
                         .foregroundStyle(p.tertiaryText)
                 }
@@ -51,7 +52,7 @@ struct ChatRecalledContextPillsView: View {
             }
             .buttonStyle(.plain)
 
-            if expanded || count <= 3 {
+            if isExpanded {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
                         ForEach(recalled.items) { item in
