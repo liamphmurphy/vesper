@@ -28,6 +28,7 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/media"
 	"github.com/liamphmurphy/vesper/server/internal/pageview"
 	"github.com/liamphmurphy/vesper/server/internal/realtime"
+	"github.com/liamphmurphy/vesper/server/internal/retention"
 	"github.com/liamphmurphy/vesper/server/internal/runs"
 	"github.com/liamphmurphy/vesper/server/internal/semantic"
 	"github.com/liamphmurphy/vesper/server/internal/store"
@@ -47,6 +48,7 @@ type Deps struct {
 	CustomApps *customapps.Service
 	Mail       *mail.Service
 	Semantic   *semantic.Service
+	Retention  *retention.Service
 	Events     *realtime.Hub
 	// AppAPICall forwards vesper.api:* calls from a custom app MCP server for its owning user.
 	AppAPICall func(ctx context.Context, user store.User, method, rawPath string, body any) (any, error)
@@ -1437,6 +1439,11 @@ var Tools = []Tool{
 	define("http_get_workspace", "Read an HTTP Client workspace's environments, folders, and saved requests.", httpGetWorkspace),
 	define("http_save_request", "Create or update a saved HTTP request in an HTTP Client workspace.", httpSaveRequest),
 	define("http_run_request", "Execute a saved HTTP request against an external host using workspace/folder auth inheritance and active environment variables (secret values are masked).", httpRunRequest),
+	define("list_reader_annotations", "List the person's Deep Reader highlights and margin notes across PDFs, web articles, videos, and Knowledge pages.", listReaderAnnotations),
+	define("create_reader_annotation", "Save a highlight, margin note, or timestamped bookmark on a PDF, web article, video, or Knowledge page.", createReaderAnnotation),
+	define("list_retention_cards", "Inspect the person's FSRS-5 spaced-repetition due queue, decks, retention stats, and flashcards.", listRetentionCards),
+	define("create_retention_cards", "Batch-create 1–25 FSRS-5 flashcards from conversation concepts, Deep Reader highlights, PDFs, articles, or Guided Learning courses.", createRetentionCards),
+	define("record_retention_review", "Record an FSRS-5 recall rating (again/1, hard/2, good/3, or easy/4) for a flashcard during a conversational quiz session and return its updated stability, difficulty, and next due interval.", recordRetentionReview),
 }
 
 // ByName indexes Tools.

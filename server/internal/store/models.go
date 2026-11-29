@@ -1749,6 +1749,32 @@ type PushRequest struct {
 	PrSyncedAt  *time.Time
 }
 
+type ReaderAnnotation struct {
+	ID          uuid.UUID
+	WorkspaceID uuid.UUID
+	UserID      uuid.UUID
+	SourceKind  string
+	SourceID    string
+	SourceTitle string
+	SourceUrl   string
+	Quote       string
+	Note        string
+	Color       string
+	Locator     json.RawMessage
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+}
+
+type ReaderProgress struct {
+	WorkspaceID uuid.UUID
+	UserID      uuid.UUID
+	SourceKind  string
+	SourceID    string
+	Position    json.RawMessage
+	Percent     float64
+	UpdatedAt   time.Time
+}
+
 type RepositoryPushPolicy struct {
 	WorkspaceID uuid.UUID
 	UserID      uuid.UUID
@@ -1794,6 +1820,53 @@ type ResearchTask struct {
 	Label    string
 	Question string
 	Findings json.RawMessage
+}
+
+type RetentionCard struct {
+	ID            uuid.UUID
+	WorkspaceID   uuid.UUID
+	UserID        uuid.UUID
+	Deck          string
+	Front         string
+	Back          string
+	Hint          string
+	Tags          []string
+	SourceKind    string
+	SourceID      string
+	SourceTitle   string
+	AnnotationID  *uuid.UUID
+	CourseID      *uuid.UUID
+	LessonKey     string
+	State         string
+	Stability     float64
+	Difficulty    float64
+	ElapsedDays   float64
+	ScheduledDays float64
+	Reps          int32
+	Lapses        int32
+	DueAt         time.Time
+	LastReviewAt  *time.Time
+	Suspended     bool
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+}
+
+type RetentionReviewLog struct {
+	ID               uuid.UUID
+	CardID           uuid.UUID
+	WorkspaceID      uuid.UUID
+	UserID           uuid.UUID
+	Rating           int16
+	StateBefore      string
+	StateAfter       string
+	StabilityBefore  float64
+	StabilityAfter   float64
+	DifficultyBefore float64
+	DifficultyAfter  float64
+	ElapsedDays      float64
+	ScheduledDays    float64
+	DurationMs       int32
+	ReviewedAt       time.Time
 }
 
 type Run struct {
