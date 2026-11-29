@@ -79,10 +79,9 @@ func TestMCPProfiles(t *testing.T) {
 	without := func(hide ...string) []string {
 		return slices.DeleteFunc(slices.Clone(all), func(n string) bool { return slices.Contains(hide, n) })
 	}
-	subTools := []string{"get_ticket", "search_memory", "read_memory", "read_artifact", "create_artifact", "comment", "request_approval", "wait_for_approval", "run_gated", "await_human", "search_knowledge", "find_pattern", "propose_pattern", "list_proposed_patterns", "read_page", "write_note", "get_backlinks", "complete_run", "run_subagent", "run_subagents"}
-	chatTools := []string{"whoami", "search_knowledge", "read_page", "read_artifact", "get_backlinks", "list_spaces",
-		"librarian_pass", "daily_note", "import_vault", "list_pages", "page_outline", "patch_page", "set_properties", "move_page", "move_folder", "delete_page", "delete_folder", "list_page_versions", "restore_page_version", "file_capture", "attach_file", "list_page_reviews", "withdraw_suggestion", "set_page_controls", "attach_chat_to_page", "promote_canvas", "knowledge_graph", "list_imports", "confirm_import", "cancel_import", "undo_import", "create_page", "capture_note", "suggest_links", "propose_connector", "propose_secret", "write_note", "search_memory", "read_memory", "save_memory", "update_memory", "forget_memory", "search_chats", "read_chat", "search_repositories", "use_repository", "request_push", "set_chat_title", "set_plan", "generate_image", "start_video", "update_video", "finish_video", "fail_video", "start_audio", "update_audio", "finish_audio", "fail_audio", "generate_music", "save_file", "render_pdf", "create_mockup", "start_playground", "playground_status", "stop_playground", "set_playground_openapi", "get_video_transcript", "propose_persona", "propose_persona_character", "list_saved_links", "save_link", "browser_snapshot", "search_library", "read_library_item", "list_inbox", "submit_research_report", "canvas_create", "canvas_patch", "canvas_read", "canvas_list", "canvas_comment", "canvas_reply", "design_list", "design_outline", "design_read", "design_render", "design_patch", "design_import", "design_comments", "design_comment", "design_reply", "design_create", "list_workflows", "read_workflow", "propose_workflow_edit", "list_connectors", "list_secret_names", "create_space", "create_scheduled_task", "list_scheduled_tasks", "update_scheduled_task", "delete_scheduled_task", "create_learning_module", "list_learning_modules", "get_learning_progress", "design_flows", "design_components", "design_tokens", "design_inspect", "list_custom_apps", "get_custom_app", "create_custom_app", "update_custom_app", "delete_custom_app", "custom_app_sql", "http_list_workspaces", "http_get_workspace", "http_save_request", "http_run_request", "run_subagent", "run_subagents"}
-	planTools := []string{"whoami", "get_ticket", "read_artifact", "search_knowledge", "read_page", "get_backlinks", "propose_tickets", "run_subagent", "run_subagents"}
+	subTools := []string{"get_ticket", "search_memory", "read_memory", "read_artifact", "create_artifact", "comment", "request_approval", "wait_for_approval", "run_gated", "await_human", "search_knowledge", "find_pattern", "propose_pattern", "list_proposed_patterns", "read_page", "write_note", "get_backlinks", "list_bases", "query_base", "complete_run", "run_subagent", "run_subagents", "code_symbols", "code_definition", "code_callers", "code_grep", "code_search"}
+	chatTools := slices.Clone(runs.ChatTools)
+	planTools := []string{"whoami", "get_ticket", "read_artifact", "search_knowledge", "read_page", "get_backlinks", "list_bases", "query_base", "propose_tickets", "run_subagent", "run_subagents", "code_symbols", "code_definition", "code_callers", "code_grep", "code_search"}
 
 	connect := func(tok string) *mcp.ClientSession {
 		t.Helper()
@@ -120,11 +119,12 @@ func TestMCPProfiles(t *testing.T) {
 	sub := connect(mkRun(&ticket.ID, &lead.ID, "ticket"))
 	leadSess := connect(leadTok)
 	check("subagent", sub, subTools)
-	check("lead", leadSess, without("submit_outline", "submit_lesson", "submit_review", "submit_workflow_output", "list_workflows", "read_workflow", "propose_workflow_edit", "submit_findings", "submit_research_report", "list_saved_links", "save_link", "browser_snapshot", "search_library", "read_library_item", "list_inbox", "report_usage", "next_ticket", "save_memory", "update_memory", "forget_memory", "search_chats", "read_chat", "search_repositories", "use_repository", "request_push", "set_chat_title", "set_plan", "list_tickets", "list_runs", "get_run", "generate_image", "start_video", "update_video", "finish_video", "fail_video", "start_audio", "update_audio", "finish_audio", "fail_audio", "generate_music", "save_file", "render_pdf", "start_playground", "playground_status", "stop_playground", "set_playground_openapi", "get_video_transcript", "propose_persona", "propose_persona_character", "canvas_create", "canvas_patch", "canvas_read", "canvas_list", "canvas_comment", "canvas_reply", "design_list", "design_outline", "design_read", "design_render", "design_patch", "design_import", "design_comments", "design_comment", "design_reply", "design_create", "list_connectors", "list_secret_names", "list_spaces", "create_space", "create_scheduled_task", "list_scheduled_tasks", "update_scheduled_task", "delete_scheduled_task", "create_learning_module", "list_learning_modules", "get_learning_progress", "design_flows", "design_components", "design_tokens", "design_inspect", "design_link_ticket", "list_custom_apps", "get_custom_app", "create_custom_app", "update_custom_app", "delete_custom_app", "custom_app_sql", "http_list_workspaces", "http_get_workspace", "http_save_request", "http_run_request"))
+	check("lead", leadSess, without("submit_outline", "submit_lesson", "submit_review", "submit_workflow_output", "list_workflows", "read_workflow", "propose_workflow_edit", "submit_findings", "submit_research_report", "list_saved_links", "save_link", "browser_snapshot", "browser_observe", "browser_act", "search_library", "read_library_item", "list_inbox", "report_usage", "next_ticket", "save_memory", "update_memory", "forget_memory", "search_chats", "read_chat", "search_repositories", "use_repository", "request_push", "set_chat_title", "set_plan", "list_tickets", "list_runs", "get_run", "generate_image", "start_video", "update_video", "finish_video", "fail_video", "start_audio", "update_audio", "finish_audio", "fail_audio", "generate_music", "save_file", "render_pdf", "start_playground", "playground_status", "stop_playground", "set_playground_openapi", "get_video_transcript", "propose_persona", "propose_persona_character", "canvas_create", "canvas_patch", "canvas_read", "canvas_list", "canvas_comment", "canvas_reply", "design_list", "design_outline", "design_read", "design_render", "design_patch", "design_import", "design_comments", "design_comment", "design_reply", "design_create", "list_connectors", "list_secret_names", "list_spaces", "create_space", "create_scheduled_task", "list_scheduled_tasks", "update_scheduled_task", "delete_scheduled_task", "create_learning_module", "list_learning_modules", "get_learning_progress", "design_flows", "design_components", "design_tokens", "design_inspect", "design_link_ticket", "list_custom_apps", "get_custom_app", "create_custom_app", "update_custom_app", "delete_custom_app", "custom_app_sql", "http_list_workspaces", "http_get_workspace", "http_save_request", "http_run_request", "mail_list_mailboxes", "mail_create_mailbox", "mail_rename_mailbox", "mail_search", "mail_move_messages", "mail_list_rules", "mail_create_rule", "mail_delete_rule", "mail_triage_log", "mail_undo_move", "create_base", "update_base_properties", "list_reader_annotations", "create_reader_annotation", "list_retention_cards", "create_retention_cards", "record_retention_review"))
 	check("chat", connect(mkRun(nil, nil, "chat")), chatTools)
 	// Claude Code defers MCP tools behind tool search unless the server marks
 	// them alwaysLoad: the tools nearly every turn starts with are marked, and
-	// nothing else, so they're callable with no discovery round-trip (LAZYAGENTS-254).
+	// coding turns additionally mark code-graph search tools alwaysLoad so agents
+	// call them in one shot instead of paying a discovery turn (LAZYAGENTS-254).
 	alwaysLoad := func(sess *mcp.ClientSession) []string {
 		t.Helper()
 		res, err := sess.ListTools(ctx, nil)
@@ -140,16 +140,40 @@ func TestMCPProfiles(t *testing.T) {
 		slices.Sort(out)
 		return out
 	}
-	for _, name := range agentdef.EagerVesperTools {
+	for _, name := range append(slices.Clone(agentdef.EagerVesperTools), agentdef.EagerCodeVesperTools...) {
 		if !slices.Contains(all, name) {
 			t.Errorf("eager tool %s isn't a Vesper tool", name)
 		}
 	}
 	if got, want := alwaysLoad(connect(mkRun(nil, nil, "chat"))), []string{"request_push", "run_subagent", "run_subagents", "set_chat_title"}; !slices.Equal(got, want) {
-		t.Errorf("chat alwaysLoad tools = %v, want %v", got, want)
+		t.Errorf("non-coding chat alwaysLoad tools = %v, want %v", got, want)
 	}
-	if got := alwaysLoad(leadSess); !slices.Contains(got, "claim_ticket") || !slices.Contains(got, "complete_run") || slices.Contains(got, "read_page") {
+	codingChatRun, err := q.CreateRun(ctx, store.CreateRunParams{
+		WorkspaceID:  ws,
+		AgentID:      atlas.ID,
+		Mode:         "managed",
+		State:        "running",
+		ResolvedSpec: json.RawMessage(`{"scopes":[{"scope":"repo:read","mode":"allowed"}]}`),
+		Harness:      "claude",
+		Model:        "test",
+		Purpose:      "chat",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	codingChatTok, _, err := agents.IssueToken(ctx, q, atlas.ID, "run", "profiles-code", &codingChatRun.ID, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCodingChatAlways := []string{"code_callers", "code_definition", "code_grep", "code_search", "code_symbols", "request_push", "run_subagent", "run_subagents", "set_chat_title"}
+	if got := alwaysLoad(connect(codingChatTok)); !slices.Equal(got, wantCodingChatAlways) {
+		t.Errorf("coding chat alwaysLoad tools = %v, want %v", got, wantCodingChatAlways)
+	}
+	if got := alwaysLoad(leadSess); !slices.Contains(got, "claim_ticket") || !slices.Contains(got, "complete_run") || !slices.Contains(got, "code_grep") || !slices.Contains(got, "code_search") || slices.Contains(got, "read_page") {
 		t.Errorf("lead alwaysLoad tools = %v", got)
+	}
+	if got := alwaysLoad(sub); !slices.Contains(got, "code_symbols") || !slices.Contains(got, "code_grep") || !slices.Contains(got, "code_search") {
+		t.Errorf("subagent alwaysLoad tools = %v", got)
 	}
 	check("planning", connect(mkRun(nil, nil, "planning")), planTools)
 	check("course run", connect(mkRun(nil, nil, "learning")), []string{"submit_outline", "submit_lesson", "submit_review"})

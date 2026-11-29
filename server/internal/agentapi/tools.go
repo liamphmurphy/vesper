@@ -68,7 +68,7 @@ type Tool struct {
 	Description string
 	// register adds the tool to an MCP server and returns a REST invoker.
 	call   func(ctx context.Context, d Deps, c agents.Caller, raw json.RawMessage) (any, error)
-	addMCP func(srv mcpServer, d Deps)
+	addMCP func(srv mcpServer, d Deps, eagerCode bool)
 }
 
 // TicketArg is shared by tools that act on a run: optional when the caller
