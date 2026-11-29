@@ -235,6 +235,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
     @objc func toggleSidebarAction(_ sender: Any?) { app.keyController?.split.toggleSidebar(sender) }
     @objc func toggleInspectorAction(_ sender: Any?) { app.keyController?.toggleInspector(sender) }
+    @objc func openMissionControl(_ sender: Any?) {
+        if let controller = app.keyController {
+            controller.content.navigate(path: "/mission")
+        } else {
+            app.openVesperTab(path: "/mission", nextTo: nil)
+        }
+    }
     @objc func reload(_ sender: Any?) {
         if app.keyController?.isBrowserActive == true {
             app.browser.activeTab?.reload(fromOrigin: false)

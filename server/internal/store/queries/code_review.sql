@@ -94,3 +94,13 @@ WHERE chat_id = $1 AND repo_url = $2 AND state = 'pushed' AND pr_url IS NOT NULL
   AND coalesce(pr_state, 'open') IN ('draft', 'open', 'merged')
 ORDER BY decided_at DESC NULLS LAST, created_at DESC
 LIMIT 10;
+
+-- name: ListPendingPushRequests :many
+-- Every open push request across the signed-in person's chats, newest first,
+-- for the cross-space Mission Control decision queue.
+SELECT p.*, c.title AS chat_title, c.space_id AS space_id
+FROM push_requests p
+JOIN chat_sessions c ON c.id = p.chat_id
+WHERE p.workspace_id = $1 AND p.user_id = $2 AND p.state IN ('staging', 'pending', 'pushing')
+ORDER BY p.created_at DESC, p.id DESC
+LIMIT 100;

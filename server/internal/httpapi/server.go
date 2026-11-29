@@ -153,6 +153,7 @@ var _ api.StrictServerInterface = (*Server)(nil)
 
 func (s *Server) mountAPIRoutes(mux *http.ServeMux) {
 	s.knowledgeRoutes(mux)
+	s.missionRoutes(mux)
 	s.dockChatRoutes(mux)
 	s.httpClientRoutes(mux)
 	s.browserExtensionRoutes(mux)

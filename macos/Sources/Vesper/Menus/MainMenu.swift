@@ -91,6 +91,8 @@ enum MainMenu {
 
         // View
         _ = add("View", [
+            item("Mission Control", #selector(AppDelegate.openMissionControl(_:)), "0"),
+            sep(),
             item("Show Sidebar", #selector(AppDelegate.toggleSidebarAction(_:)), "s", [.command, .control]),
             item("Show Inspector", #selector(AppDelegate.toggleInspectorAction(_:)), "\\", [.command]),
             sep(),
@@ -109,7 +111,7 @@ enum MainMenu {
             item("Developer Tools", #selector(AppDelegate.showInspector(_:)), "i", [.command, .option]),
             item("Show Performance HUD", #selector(AppDelegate.togglePerfHUD(_:)), "p", [.command, .option, .control]),
             sep(),
-            item("Actual Size", #selector(AppDelegate.zoomReset(_:)), "0"),
+            item("Actual Size", #selector(AppDelegate.zoomReset(_:)), "0", [.command, .option]),
             item("Zoom In", #selector(AppDelegate.zoomIn(_:)), "+"),
             item("Zoom Out", #selector(AppDelegate.zoomOut(_:)), "-"),
             sep(),

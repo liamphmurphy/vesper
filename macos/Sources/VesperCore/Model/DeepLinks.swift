@@ -54,6 +54,7 @@ public enum DeepLinks {
         let segments = pathPart.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
 
         if host == "inbox" && segments.isEmpty { return .ok(.navigate(path: "/inbox")) }
+        if host == "mission" && segments.isEmpty { return .ok(.navigate(path: "/mission")) }
         if host == "capture" && segments.isEmpty { return .ok(.capture) }
         guard let route = idRoutes.first(where: { $0.host == host }) else { return .rejected("unknown target \"\(host)\"") }
         guard segments.count == 1 else { return .rejected("expected exactly one id") }
@@ -67,6 +68,7 @@ public enum DeepLinks {
         guard href.hasPrefix("/"), !href.hasPrefix("//") else { return nil }
         let clean = href.split(omittingEmptySubsequences: false, whereSeparator: { $0 == "?" || $0 == "#" }).first.map(String.init) ?? href
         if clean == "/inbox" { return "\(vesperScheme)://inbox" }
+        if clean == "/mission" { return "\(vesperScheme)://mission" }
         for route in idRoutes where clean.hasPrefix(route.prefix) {
             let id = String(clean.dropFirst(route.prefix.count))
             if route.valid(id) { return "\(vesperScheme)://\(route.host)/\(id)" }

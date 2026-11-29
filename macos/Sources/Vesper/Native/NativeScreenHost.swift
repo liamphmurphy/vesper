@@ -223,6 +223,7 @@ struct NativeScreenRoot: View {
         switch context.match.screen {
         case .debugPlaceholder: DebugPlaceholderScreen()
         case .inbox: InboxScreen()
+        case .mission: MissionControlScreen()
         case .library: LibraryScreen()
         case .browser: BrowserScreen()
         case .pdf: PDFScreen()

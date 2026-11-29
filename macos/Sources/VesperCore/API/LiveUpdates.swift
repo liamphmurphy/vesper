@@ -92,14 +92,14 @@ public enum LiveUpdates {
         "knowledge": ["knowledge", "wiki"],
         "project": ["projects", "planning", "bootstrap", "tickets", "boards", "inbox", "search"],
         "inbox": ["inbox", "bootstrap"],
-        "chat": ["chats", "canvases", "videos", "audio", "push-requests", "dock"],
+        "chat": ["chats", "canvases", "videos", "audio", "push-requests", "mission", "dock"],
         "design": ["canvases"],
         "video": ["videos"],
         "audio": ["audio"],
         "playground": ["playgrounds"],
         "code_review": ["code-review", "spaces"],
-        "push_request": ["push-requests", "spaces"],
-        "pr_feedback": ["tickets", "push-requests", "inbox", "bootstrap", "spaces"],
+        "push_request": ["push-requests", "mission", "spaces"],
+        "pr_feedback": ["tickets", "push-requests", "mission", "inbox", "bootstrap", "spaces"],
         "persona": ["personas", "chats", "dock"],
         "browser_share": ["browser-shares"],
         "custom_app": ["custom-apps"],
@@ -114,6 +114,8 @@ public enum LiveUpdates {
         "space": ["spaces", "chat-spaces"],
         "image_engine": ["image-engine"],
         "http": ["http"],
+        "mail": ["mail"],
+        "workflow_run": ["workflow-runs", "workflows"],
     ]
 
     /// Hints that change one narrow thing, so they don't also refresh the dashboards.

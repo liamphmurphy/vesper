@@ -5,6 +5,7 @@ import Foundation
 public enum NativeScreen: String, Sendable, CaseIterable {
     case debugPlaceholder
     case inbox
+    case mission
     case library
     case browser
     case pdf
@@ -66,7 +67,7 @@ public enum NativeScreen: String, Sendable, CaseIterable {
         case .library, .artifactDetail, .artifactReview: .library
         case .browser: .browser
         case .workflows, .workflowEditor, .workflowRun, .scheduled, .learn, .learnCourse, .reports, .http, .dev, .appsHome, .appsRedirect, .customApp: .apps
-        case .inbox, .pdf, .setup, .agentDetail, .slidesPresent, .designPresent, .printKnowledge, .printArtifact, .debugPlaceholder, .markdownDebug, .scenesDebug, .embedsDebug: nil
+        case .inbox, .mission, .pdf, .setup, .agentDetail, .slidesPresent, .designPresent, .printKnowledge, .printArtifact, .debugPlaceholder, .markdownDebug, .scenesDebug, .embedsDebug: nil
         }
     }
 }
@@ -117,6 +118,7 @@ public struct NativeRouteRegistry: Sendable {
         NativeRoute("/native-debug/embeds", .embedsDebug),
         NativeRoute("/native-debug/:id", .debugPlaceholder),
         NativeRoute("/inbox", .inbox),
+        NativeRoute("/mission", .mission),
         NativeRoute("/library", .library),
         NativeRoute("/browser", .browser),
         NativeRoute("/pdf", .pdf),

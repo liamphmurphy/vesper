@@ -1086,6 +1086,7 @@ final class CommandPaletteModel {
 
     private var allAppJumps: [AppJump] {
         var items: [AppJump] = [
+            AppJump(label: "Mission Control", href: "/mission", aliases: "cockpit fleet triage mail butler approvals prs", kind: "app", sfSymbol: "gauge.with.dots.needle.33percent"),
             AppJump(label: "Chat", href: "/chat", aliases: "messages assistant", kind: "app", sfSymbol: "bubble.left"),
             AppJump(label: "Spaces", href: "/spaces", aliases: "projects hubs repos", kind: "app", sfSymbol: "square.stack.3d.up"),
             AppJump(label: "Inbox", href: "/inbox", aliases: "needs you approvals", kind: "app", sfSymbol: "tray"),

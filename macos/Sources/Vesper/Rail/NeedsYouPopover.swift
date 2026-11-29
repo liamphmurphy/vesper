@@ -35,6 +35,10 @@ final class NeedsYouPopover: NSObject, NSPopoverDelegate {
                 self?.close()
                 self?.navigate("/inbox")
             },
+            openMissionControl: { [weak self] in
+                self?.close()
+                self?.navigate("/mission")
+            },
             close: { [weak self] in self?.close() })
         let host: NSHostingController<NeedsYouContent>
         if let existing = hostController {
@@ -69,6 +73,7 @@ private struct NeedsYouContent: View {
     let services: SystemServices
     let open: (InboxItem) -> Void
     let showAll: () -> Void
+    let openMissionControl: () -> Void
     let close: () -> Void
 
     @State private var tab: InboxTrayTab = .needs
@@ -128,16 +133,29 @@ private struct NeedsYouContent: View {
                 }
             }
             Divider()
-            Button(action: showAll) {
-                HStack {
-                    Text("Show all in Inbox")
-                    Spacer()
-                    Image(systemName: "chevron.right").font(.caption)
+            HStack(spacing: 0) {
+                Button(action: openMissionControl) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "gauge.with.dots.needle.33percent").font(.caption)
+                        Text("Mission Control")
+                        Text("⌘0").font(.caption2).foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .padding(.horizontal, 14).padding(.vertical, 10)
+                Divider().frame(height: 18)
+                Button(action: showAll) {
+                    HStack(spacing: 4) {
+                        Text("Inbox")
+                        Image(systemName: "chevron.right").font(.caption)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 14).padding(.vertical, 10)
             }
-            .buttonStyle(.plain)
-            .padding(.horizontal, 14).padding(.vertical, 10)
         }
         .frame(width: Self.width)
         .focusable()

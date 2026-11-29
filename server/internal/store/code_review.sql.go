@@ -8,6 +8,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -528,6 +529,108 @@ type LinkPushRequestsToMessageParams struct {
 func (q *Queries) LinkPushRequestsToMessage(ctx context.Context, arg LinkPushRequestsToMessageParams) error {
 	_, err := q.db.Exec(ctx, linkPushRequestsToMessage, arg.MessageID, arg.RunID, arg.TurnID)
 	return err
+}
+
+const listPendingPushRequests = `-- name: ListPendingPushRequests :many
+SELECT p.id, p.workspace_id, p.user_id, p.chat_id, p.run_id, p.persona_id, p.agent_id, p.repo_url, p.branch, p.base_branch, p.base_sha, p.head_sha, p.staging_ref, p.commits, p.files, p.title, p.body, p.draft, p.state, p.auto, p.pr_url, p.pr_number, p.error, p.created_at, p.decided_at, p.turn_id, p.message_id, p.pr_state, p.pr_synced_at, c.title AS chat_title, c.space_id AS space_id
+FROM push_requests p
+JOIN chat_sessions c ON c.id = p.chat_id
+WHERE p.workspace_id = $1 AND p.user_id = $2 AND p.state IN ('staging', 'pending', 'pushing')
+ORDER BY p.created_at DESC, p.id DESC
+LIMIT 100
+`
+
+type ListPendingPushRequestsParams struct {
+	WorkspaceID uuid.UUID
+	UserID      uuid.UUID
+}
+
+type ListPendingPushRequestsRow struct {
+	ID          uuid.UUID
+	WorkspaceID uuid.UUID
+	UserID      uuid.UUID
+	ChatID      uuid.UUID
+	RunID       *uuid.UUID
+	PersonaID   *uuid.UUID
+	AgentID     uuid.UUID
+	RepoUrl     string
+	Branch      string
+	BaseBranch  *string
+	BaseSha     *string
+	HeadSha     *string
+	StagingRef  *string
+	Commits     json.RawMessage
+	Files       json.RawMessage
+	Title       string
+	Body        string
+	Draft       bool
+	State       string
+	Auto        bool
+	PrUrl       *string
+	PrNumber    *int32
+	Error       *string
+	CreatedAt   time.Time
+	DecidedAt   *time.Time
+	TurnID      *uuid.UUID
+	MessageID   *uuid.UUID
+	PrState     *string
+	PrSyncedAt  *time.Time
+	ChatTitle   string
+	SpaceID     *uuid.UUID
+}
+
+// Every open push request across the signed-in person's chats, newest first,
+// for the cross-space Mission Control decision queue.
+func (q *Queries) ListPendingPushRequests(ctx context.Context, arg ListPendingPushRequestsParams) ([]ListPendingPushRequestsRow, error) {
+	rows, err := q.db.Query(ctx, listPendingPushRequests, arg.WorkspaceID, arg.UserID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListPendingPushRequestsRow{}
+	for rows.Next() {
+		var i ListPendingPushRequestsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.UserID,
+			&i.ChatID,
+			&i.RunID,
+			&i.PersonaID,
+			&i.AgentID,
+			&i.RepoUrl,
+			&i.Branch,
+			&i.BaseBranch,
+			&i.BaseSha,
+			&i.HeadSha,
+			&i.StagingRef,
+			&i.Commits,
+			&i.Files,
+			&i.Title,
+			&i.Body,
+			&i.Draft,
+			&i.State,
+			&i.Auto,
+			&i.PrUrl,
+			&i.PrNumber,
+			&i.Error,
+			&i.CreatedAt,
+			&i.DecidedAt,
+			&i.TurnID,
+			&i.MessageID,
+			&i.PrState,
+			&i.PrSyncedAt,
+			&i.ChatTitle,
+			&i.SpaceID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listRepositoryPushPolicies = `-- name: ListRepositoryPushPolicies :many

@@ -726,6 +726,74 @@ func (q *Queries) ListPageReviews(ctx context.Context, arg ListPageReviewsParams
 	return items, nil
 }
 
+const listPendingKnowledgeReviews = `-- name: ListPendingKnowledgeReviews :many
+SELECT v.id, v.artifact_id, v.state, v.review_state, v.changes, v.created_by_id, v.created_at, v.note,
+       a.title AS page_title, a.path AS page_path, a.audience AS page_audience
+FROM artifact_versions v
+JOIN artifacts a ON a.id = v.artifact_id
+WHERE a.workspace_id = $1
+  AND a.type = 'note'
+  AND a.audience <> 'agent'
+  AND artifact_visible(a.audience, a.owner_user_id, $2::uuid)
+  AND (v.state = 'suggested' OR (v.created_by_type = 'agent' AND v.review_state = 'pending'))
+ORDER BY v.created_at DESC, v.id DESC
+LIMIT 100
+`
+
+type ListPendingKnowledgeReviewsParams struct {
+	WorkspaceID uuid.UUID
+	Viewer      *uuid.UUID
+}
+
+type ListPendingKnowledgeReviewsRow struct {
+	ID           uuid.UUID
+	ArtifactID   uuid.UUID
+	State        string
+	ReviewState  *string
+	Changes      json.RawMessage
+	CreatedByID  uuid.UUID
+	CreatedAt    time.Time
+	Note         string
+	PageTitle    string
+	PagePath     *string
+	PageAudience string
+}
+
+// Pending agent suggestions and direct-review versions across all Knowledge pages
+// the viewer can see (excluding internal agent-audience memory pages), for the
+// Mission Control triage queue.
+func (q *Queries) ListPendingKnowledgeReviews(ctx context.Context, arg ListPendingKnowledgeReviewsParams) ([]ListPendingKnowledgeReviewsRow, error) {
+	rows, err := q.db.Query(ctx, listPendingKnowledgeReviews, arg.WorkspaceID, arg.Viewer)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListPendingKnowledgeReviewsRow{}
+	for rows.Next() {
+		var i ListPendingKnowledgeReviewsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ArtifactID,
+			&i.State,
+			&i.ReviewState,
+			&i.Changes,
+			&i.CreatedByID,
+			&i.CreatedAt,
+			&i.Note,
+			&i.PageTitle,
+			&i.PagePath,
+			&i.PageAudience,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockKnowledgeBlob = `-- name: LockKnowledgeBlob :exec
 SELECT pg_advisory_xact_lock(hashtextextended('knowledge-blob:' || $1::text,0))
 `
