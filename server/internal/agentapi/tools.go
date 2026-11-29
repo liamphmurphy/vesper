@@ -24,6 +24,7 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/connectors"
 	"github.com/liamphmurphy/vesper/server/internal/customapps"
 	"github.com/liamphmurphy/vesper/server/internal/designs"
+	"github.com/liamphmurphy/vesper/server/internal/evals"
 	"github.com/liamphmurphy/vesper/server/internal/links"
 	"github.com/liamphmurphy/vesper/server/internal/localmodel"
 	"github.com/liamphmurphy/vesper/server/internal/mail"
@@ -42,21 +43,22 @@ import (
 )
 
 type Deps struct {
-	Connectors *connectors.Service
-	Secrets    *usersecrets.Service
-	Q          *store.Queries
-	Runs       *runs.Service
-	Tracker    *tracker.Service
-	Wiki       *wiki.Service
-	Designs    *designs.Service
-	CustomApps *customapps.Service
-	Mail       *mail.Service
-	Semantic   *semantic.Service
-	Retention  *retention.Service
-	Sheets     *sheets.Service
+	Connectors  *connectors.Service
+	Secrets     *usersecrets.Service
+	Q           *store.Queries
+	Runs        *runs.Service
+	Tracker     *tracker.Service
+	Wiki        *wiki.Service
+	Designs     *designs.Service
+	CustomApps  *customapps.Service
+	Mail        *mail.Service
+	Semantic    *semantic.Service
+	Retention   *retention.Service
+	Sheets      *sheets.Service
 	Calendar    *calendar.Service
 	Recordings  *recordings.Service
 	LocalModels *localmodel.Service
+	Evals       *evals.Service
 	Events      *realtime.Hub
 	// AppAPICall forwards vesper.api:* calls from a custom app MCP server for its owning user.
 	AppAPICall func(ctx context.Context, user store.User, method, rawPath string, body any) (any, error)
@@ -1473,6 +1475,10 @@ var Tools = []Tool{
 	define("mail_read_thread", "Read a full email thread with HTML sanitization, prompt-injection isolation framing, and attachment metadata (part_id, filename, size).", mailReadThreadTool),
 	define("mail_extract_attachment", "Extract an email attachment by part_id and save it directly into the person's Library.", mailExtractAttachmentTool),
 	define("mail_propose_draft", "Stage an outbound email or reply as an approval-gated draft in Mail (never sends email until the person explicitly approves).", mailProposeDraftTool),
+	define("list_eval_suites", "List the person's Agent Eval benchmark suites.", listEvalSuitesTool),
+	define("create_eval_suite", "Create a new Agent Eval benchmark suite with reproducible prompt cases and deterministic or rubric assertions.", createEvalSuiteTool),
+	define("run_eval", "Execute an Agent Eval suite against a chosen harness/model/effort and record pass rate, score, latency, token usage, and estimated cost.", runEvalTool),
+	define("compare_eval_runs", "Compare a candidate Agent Eval run against a baseline run to surface regressions, improvements, and latency/token/cost deltas.", compareEvalRunsTool),
 }
 
 // ByName indexes Tools.
