@@ -64,6 +64,8 @@ type CoPilotElement struct {
 	Href         string      `json:"href"`
 	Placeholder  string      `json:"placeholder"`
 	ValuePresent bool        `json:"value_present"`
+	Checked      *bool       `json:"checked,omitempty"`
+	Expanded     *bool       `json:"expanded,omitempty"`
 	Sensitive    bool        `json:"sensitive"`
 	GatedReason  string      `json:"gated_reason"`
 	InForm       bool        `json:"in_form"`
@@ -132,7 +134,7 @@ type CoPilotStoredResult struct {
 
 var (
 	destructiveActionRe = regexp.MustCompile(`(?i)\b(buy|purchase|checkout|place\s+order|order\s+now|pay|payment|confirm\s+payment|delete|remove|destroy|transfer|wire|send|submit|publish|sign\s+out|log\s+out|close\s+account|authorize)\b`)
-	sensitiveInputRe    = regexp.MustCompile(`(?i)\b(password|passcode|passphrase|pin|cvv|cvc|security\s+code|card\s+number|credit\s+card|debit\s+card|ssn|social\s+security|routing\s+number|account\s+number|one[\s-]?time\s+(code|password)|otp|2fa|secret|api\s+key)\b`)
+	sensitiveInputRe    = regexp.MustCompile(`(?i)\b(password|passcode|passphrase|pin|cvv|cvc|security[\s_-]*code|card[\s_-]*number|credit[\s_-]*card|debit[\s_-]*card|ssn|social[\s_-]*security|routing[\s_-]*number|account[\s_-]*number|one[\s_-]?time[\s_-]?(code|password)|otp|2fa|secret|api[\s_-]*key)\b`)
 )
 
 // IsSensitiveInput reports whether a Set-of-Mark element is a password, payment,
@@ -213,11 +215,12 @@ func ClassifyActionGate(originHost, currentURL, kind string, el *CoPilotElement,
 
 	// 2. form_submit
 	if el != nil && (strings.EqualFold(el.Type, "submit") ||
+		(strings.EqualFold(el.Tag, "input") && strings.EqualFold(el.Type, "image")) ||
 		(strings.EqualFold(el.Tag, "button") && el.InForm && !strings.EqualFold(el.Type, "button") && !strings.EqualFold(el.Type, "reset")) ||
 		el.GatedReason == GateFormSubmit) {
 		return GateFormSubmit, fmt.Sprintf("Submit form via %q", label)
 	}
-	if kind == "type" && strings.ContainsAny(text, "\r\n") {
+	if kind == "type" && strings.ContainsAny(text, "\r\n") && (el == nil || !strings.EqualFold(el.Tag, "textarea")) {
 		return GateFormSubmit, fmt.Sprintf("Type and submit form in %q", label)
 	}
 
@@ -616,6 +619,36 @@ func (s *Service) GetCoPilotCommand(ctx context.Context, userID, cmdID uuid.UUID
 	), nil
 }
 
+// LatestCoPilotMaxElements returns the most recently requested max_elements value
+// for shareID, or 0 if none has been recorded yet.
+func (s *Service) LatestCoPilotMaxElements(ctx context.Context, userID, shareID uuid.UUID) (int, error) {
+	n, err := s.Q.LatestCoPilotMaxElementsForShare(ctx, store.LatestCoPilotMaxElementsForShareParams{
+		ShareID: shareID,
+		UserID:  userID,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return int(n), nil
+}
+
+// CancelCoPilotCommand cancels a pending or awaiting-approval command (for example
+// after a caller timeout or cancellation) so stale actions never execute late.
+func (s *Service) CancelCoPilotCommand(ctx context.Context, userID, cmdID uuid.UUID, reason string) (bool, error) {
+	rows, err := s.Q.CancelBrowserCoPilotCommand(ctx, store.CancelBrowserCoPilotCommandParams{
+		ID:     cmdID,
+		UserID: userID,
+		Error:  strings.TrimSpace(reason),
+	})
+	if err != nil {
+		return false, err
+	}
+	return rows > 0, nil
+}
+
 // SubmitCoPilotResult records the Mac app's execution result for a Co-Pilot command,
 // enforcing never-share auto-revoke, CAPTCHA auto-pause, Set-of-Mark persistence,
 // and optional JPEG screenshot storage.
@@ -711,20 +744,24 @@ func (s *Service) SubmitCoPilotResult(ctx context.Context, userID, cmdID uuid.UU
 		}
 	}
 
+	updateSnapshot := in.OK || len(in.Elements) > 0 || strings.TrimSpace(in.Text) != ""
+
 	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		q := s.Q.WithTx(tx)
-		if _, err := q.UpdateBrowserShareCoPilotSnapshot(ctx, store.UpdateBrowserShareCoPilotSnapshotParams{
-			ID:          share.ID,
-			UserID:      userID,
-			Url:         strings.TrimSpace(in.URL),
-			Title:       title,
-			PageText:    text,
-			SomElements: somJSON,
-		}); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return ErrStopped
+		if updateSnapshot {
+			if _, err := q.UpdateBrowserShareCoPilotSnapshot(ctx, store.UpdateBrowserShareCoPilotSnapshotParams{
+				ID:          share.ID,
+				UserID:      userID,
+				Url:         strings.TrimSpace(in.URL),
+				Title:       title,
+				PageText:    text,
+				SomElements: somJSON,
+			}); err != nil {
+				if errors.Is(err, pgx.ErrNoRows) {
+					return ErrStopped
+				}
+				return err
 			}
-			return err
 		}
 		if shot != nil {
 			if err := q.SetBrowserShareScreenshot(ctx, store.SetBrowserShareScreenshotParams{

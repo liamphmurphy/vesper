@@ -15,6 +15,7 @@ SET
   copilot_enabled = $3,
   copilot_paused = $4,
   copilot_pause_reason = $5,
+  until = CASE WHEN $3 THEN 'stop' ELSE until END,
   origin_host = CASE WHEN sqlc.arg(origin_host)::text <> '' THEN sqlc.arg(origin_host)::text ELSE origin_host END,
   url = CASE WHEN sqlc.arg(url)::text <> '' THEN sqlc.arg(url)::text ELSE url END,
   title = CASE WHEN sqlc.arg(title)::text <> '' THEN sqlc.arg(title)::text ELSE title END,
@@ -144,3 +145,22 @@ WHERE c.share_id = s.id
   AND s.chat_id = $1
   AND s.stopped_at IS NULL
   AND c.status IN ('pending', 'approved', 'awaiting_approval', 'running');
+
+-- name: CancelBrowserCoPilotCommand :execrows
+UPDATE browser_copilot_commands
+SET
+  status = 'canceled',
+  error = $3,
+  updated_at = now(),
+  completed_at = now()
+WHERE id = $1 AND user_id = $2 AND status IN ('pending', 'awaiting_approval');
+
+-- name: LatestCoPilotMaxElementsForShare :one
+SELECT coalesce((payload->>'max_elements')::int, 0)::int AS max_elements
+FROM browser_copilot_commands
+WHERE share_id = $1
+  AND user_id = $2
+  AND payload ? 'max_elements'
+  AND (payload->>'max_elements') ~ '^[0-9]+$'
+ORDER BY created_at DESC
+LIMIT 1;
