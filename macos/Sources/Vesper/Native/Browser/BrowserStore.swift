@@ -167,6 +167,8 @@ final class BrowserStore {
     @ObservationIgnored private let credentialStore: any BrowserCredentialStore
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private var sharePollTask: Task<Void, Never>?
+    @ObservationIgnored private var coPilotPollTask: Task<Void, Never>?
+    @ObservationIgnored private var inFlightCoPilotCommandIds: Set<String> = []
     @ObservationIgnored private var didLoadInitialState = false
 
     // MARK: Active Profile Convenience Accessors
@@ -249,6 +251,12 @@ final class BrowserStore {
         followShare != nil
             || multiTabShare != nil
             || runtimes.contains { runtime in runtime.tabs.contains(where: { $0.activeShare != nil }) }
+    }
+
+    var anyActiveCoPilot: Bool {
+        runtimes.contains { runtime in
+            runtime.tabs.contains(where: { $0.coPilotState?.enabled == true })
+        }
     }
 
     var highlights: [BrowserWebHighlight] { currentRuntime.highlights }
@@ -565,6 +573,10 @@ final class BrowserStore {
             guard let self else { return }
             Task { await self.stopShare(for: tab, reason: reason) }
         }
+        session.onRevokeCoPilot = { [weak self] tab, reason in
+            guard let self else { return }
+            Task { await self.disableCoPilot(for: tab, reason: reason) }
+        }
         session.onCredentialsSubmitted = { [weak self, weak runtime] tab, url, username, password in
             guard let self, let runtime else { return }
             if let pending = runtime.autofill.evaluateSubmission(
@@ -747,6 +759,9 @@ final class BrowserStore {
         guard let rawIndex = runtime.tabs.firstIndex(where: { $0.id == id }) else { return }
         let removed = runtime.tabs.remove(at: rawIndex)
         if regionCaptureTabId == id { regionCaptureTabId = nil }
+        if removed.coPilotState?.enabled == true {
+            Task { await disableCoPilot(for: removed, reason: "tab_closed") }
+        }
         if removed.activeShare != nil {
             Task { await stopShare(for: removed, reason: "tab_closed") }
         }
@@ -1822,6 +1837,13 @@ final class BrowserStore {
         guard let share = tab.activeShare else { return }
         tab.activeShare = nil
         tab.shareStartURL = nil
+        if tab.coPilotState != nil {
+            tab.clearCoPilotOverlay()
+            tab.coPilotState = nil
+            tab.coPilotStatusText = nil
+            tab.pendingCoPilotGate = nil
+            updateCoPilotPolling()
+        }
         updateSharePolling()
         guard let client = makeExtensionClient() else { return }
         do {
@@ -1838,13 +1860,22 @@ final class BrowserStore {
         guard let client = makeExtensionClient() else { return }
         do {
             extensionConfig = try await client.addNeverShare(host: host)
+            var revokedCoPilotTabs: [BrowserTabSession] = []
             for runtime in runtimes {
-                for tab in runtime.tabs where tab.activeShare != nil {
+                for tab in runtime.tabs {
                     if !pageShareCheck(for: tab).ok {
-                        tab.activeShare = nil
-                        tab.shareStartURL = nil
+                        if tab.activeShare != nil {
+                            tab.activeShare = nil
+                            tab.shareStartURL = nil
+                        }
+                        if tab.coPilotState?.enabled == true {
+                            revokedCoPilotTabs.append(tab)
+                        }
                     }
                 }
+            }
+            for tab in revokedCoPilotTabs {
+                await disableCoPilot(for: tab, reason: "never_share")
             }
             updateSharePolling()
             showToast("Added \(host) to never-share list", tone: .neutral)
@@ -1860,6 +1891,376 @@ final class BrowserStore {
             showToast("Removed \(host) from never-share list", tone: .neutral)
         } catch {
             showToast((error as? APIError)?.userMessage ?? error.localizedDescription, tone: .error)
+        }
+    }
+
+    // MARK: Co-Pilot Browser Mode (Per-Tab Opt-In Delegation)
+
+    func enableCoPilot(
+        for tab: BrowserTabSession,
+        chatId: String?,
+        personaId: String?
+    ) async {
+        guard let apiClient = app?.system.store.client else {
+            showToast("Connect Vesper before enabling Co-Pilot", tone: .error)
+            return
+        }
+        let check = pageShareCheck(for: tab)
+        guard check.ok else {
+            tab.shareError = check.reason
+            showToast(check.reason ?? "This page can't be delegated to Co-Pilot", tone: .error)
+            return
+        }
+
+        // Ensure this tab has an active share with the target chat before enabling Co-Pilot.
+        let needsShare = tab.activeShare == nil || (chatId != nil && tab.activeShare?.chatId != chatId)
+        if needsShare {
+            await startShare(
+                for: tab,
+                chatId: chatId,
+                personaId: personaId,
+                until: "stop",
+                includeScreenshot: true,
+                openInCompanion: true
+            )
+        }
+        guard let share = tab.activeShare else { return }
+
+        let req = BrowserCoPilotToggleRequest(
+            enabled: true,
+            paused: false,
+            shareId: share.id,
+            tabId: tab.id.uuidString,
+            url: tab.urlString,
+            title: tab.displayTitle
+        )
+        do {
+            let res = try await apiClient.send(BrowserCoPilotAPI.setCoPilot(chatId: share.chatId, request: req))
+            tab.coPilotState = res.copilot
+            tab.coPilotStatusText = nil
+            tab.pendingCoPilotGate = nil
+            updateCoPilotPolling()
+            app?.keyController?.openCompanionChat(res.copilot.chatId)
+            let label = res.copilot.chatTitle.isEmpty ? "chat" : res.copilot.chatTitle
+            showToast("Co-Pilot active on this tab for \(label)", tone: .success)
+        } catch {
+            let msg = (error as? APIError)?.userMessage ?? error.localizedDescription
+            tab.shareError = msg
+            showToast(msg, tone: .error)
+        }
+    }
+
+    func disableCoPilot(for tab: BrowserTabSession, reason: String? = nil) async {
+        let previous = tab.coPilotState
+        let shareId = previous?.shareId.isEmpty == false ? previous?.shareId : tab.activeShare?.id
+        let chatId = previous?.chatId.isEmpty == false ? previous?.chatId : tab.activeShare?.chatId
+
+        tab.clearCoPilotOverlay()
+        tab.coPilotState = nil
+        tab.coPilotStatusText = nil
+        tab.pendingCoPilotGate = nil
+        updateCoPilotPolling()
+
+        guard let apiClient = app?.system.store.client, let chatId, !chatId.isEmpty else { return }
+        let req = BrowserCoPilotToggleRequest(
+            enabled: false,
+            shareId: shareId,
+            tabId: tab.id.uuidString
+        )
+        do {
+            _ = try await apiClient.send(BrowserCoPilotAPI.setCoPilot(chatId: chatId, request: req))
+            if reason == "never_share" {
+                showToast("Co-Pilot stopped — entered protected site", tone: .neutral)
+            } else if reason == nil || reason == "person" {
+                showToast("Co-Pilot stopped for this tab", tone: .neutral)
+            }
+        } catch {
+            vlog("browser copilot disable failed: \(error)")
+        }
+    }
+
+    func takeOverCoPilot(for tab: BrowserTabSession, resume: Bool) async {
+        guard let state = tab.coPilotState, let apiClient = app?.system.store.client else { return }
+        if !resume {
+            tab.clearCoPilotOverlay()
+            tab.coPilotStatusText = nil
+            tab.pendingCoPilotGate = nil
+        }
+        let req = BrowserCoPilotTakeOverRequest(
+            shareId: state.shareId.isEmpty ? nil : state.shareId,
+            chatId: state.chatId.isEmpty ? nil : state.chatId,
+            tabId: tab.id.uuidString,
+            resume: resume
+        )
+        do {
+            let res = try await apiClient.send(BrowserCoPilotAPI.takeOver(req))
+            tab.coPilotState = res.copilot
+            updateCoPilotPolling()
+            showToast(
+                resume ? "Resumed Co-Pilot on this tab" : "You have control — Co-Pilot paused",
+                tone: .neutral
+            )
+        } catch {
+            showToast((error as? APIError)?.userMessage ?? error.localizedDescription, tone: .error)
+        }
+    }
+
+    func decideCoPilotGate(
+        _ command: BrowserCoPilotCommand,
+        approved: Bool,
+        for tab: BrowserTabSession
+    ) async {
+        guard let apiClient = app?.system.store.client else { return }
+        if tab.pendingCoPilotGate?.id == command.id {
+            tab.pendingCoPilotGate = nil
+        }
+        do {
+            _ = try await apiClient.send(BrowserCoPilotAPI.decide(commandId: command.id, approved: approved))
+            if approved {
+                tab.coPilotStatusText = BrowserCoPilotLogic.actionStatusText(for: command)
+                await pollCoPilotCommands()
+            } else {
+                showToast("Denied Co-Pilot action", tone: .neutral)
+            }
+        } catch {
+            showToast((error as? APIError)?.userMessage ?? error.localizedDescription, tone: .error)
+        }
+    }
+
+    private func updateCoPilotPolling() {
+        if !anyActiveCoPilot {
+            coPilotPollTask?.cancel()
+            coPilotPollTask = nil
+            return
+        }
+        guard coPilotPollTask == nil else { return }
+        coPilotPollTask = Task { @MainActor [weak self] in
+            while let self, !Task.isCancelled, self.anyActiveCoPilot {
+                await self.pollCoPilotCommands()
+                try? await Task.sleep(for: .milliseconds(350))
+            }
+            self?.coPilotPollTask = nil
+        }
+    }
+
+    private func findCoPilotTab(tabId: String, shareId: String) -> BrowserTabSession? {
+        for runtime in runtimes {
+            for tab in runtime.tabs {
+                if !tabId.isEmpty && tab.id.uuidString == tabId {
+                    return tab
+                }
+                if !shareId.isEmpty && (tab.coPilotState?.shareId == shareId || tab.activeShare?.id == shareId) {
+                    return tab
+                }
+            }
+        }
+        return nil
+    }
+
+    private func pollCoPilotCommands() async {
+        guard anyActiveCoPilot, let apiClient = app?.system.store.client else { return }
+        do {
+            let pending = try await apiClient.send(BrowserCoPilotAPI.pending())
+
+            let sessionsByTabId = Dictionary(uniqueKeysWithValues: pending.sessions.map { ($0.tabId, $0) })
+            let sessionsByShareId = Dictionary(uniqueKeysWithValues: pending.sessions.map { ($0.shareId, $0) })
+
+            for runtime in runtimes {
+                for tab in runtime.tabs where tab.coPilotState?.enabled == true {
+                    let matched = sessionsByTabId[tab.id.uuidString]
+                        ?? tab.coPilotState.flatMap { sessionsByShareId[$0.shareId] }
+                    if let updated = matched, updated.enabled {
+                        tab.coPilotState = updated
+                        if updated.paused {
+                            tab.clearCoPilotOverlay()
+                            tab.pendingCoPilotGate = nil
+                        }
+                    } else {
+                        tab.clearCoPilotOverlay()
+                        tab.coPilotState = nil
+                        tab.coPilotStatusText = nil
+                        tab.pendingCoPilotGate = nil
+                    }
+                }
+            }
+
+            // Surface awaiting_approval gates per tab.
+            var gatesByTab: [UUID: BrowserCoPilotCommand] = [:]
+            for cmd in pending.commands where cmd.status == "awaiting_approval" {
+                if let tab = findCoPilotTab(tabId: cmd.tabId, shareId: cmd.shareId),
+                   gatesByTab[tab.id] == nil
+                {
+                    gatesByTab[tab.id] = cmd
+                }
+            }
+            for runtime in runtimes {
+                for tab in runtime.tabs {
+                    tab.pendingCoPilotGate = gatesByTab[tab.id]
+                }
+            }
+
+            // Dispatch pending / approved commands once each.
+            for cmd in pending.commands where cmd.status == "pending" || cmd.status == "approved" {
+                guard !inFlightCoPilotCommandIds.contains(cmd.id) else { continue }
+                guard let tab = findCoPilotTab(tabId: cmd.tabId, shareId: cmd.shareId),
+                      let state = tab.coPilotState,
+                      state.enabled,
+                      !state.paused
+                else { continue }
+                inFlightCoPilotCommandIds.insert(cmd.id)
+                Task { @MainActor [weak self] in
+                    await self?.executeCoPilotCommand(cmd, on: tab)
+                }
+            }
+
+            updateCoPilotPolling()
+        } catch {
+            // Keep polling on transient network blips.
+        }
+    }
+
+    private func executeCoPilotCommand(_ command: BrowserCoPilotCommand, on tab: BrowserTabSession) async {
+        defer {
+            inFlightCoPilotCommandIds.remove(command.id)
+            tab.coPilotStatusText = nil
+        }
+        guard let apiClient = app?.system.store.client else { return }
+
+        // Enforce never-share before executing any command.
+        if !pageShareCheck(for: tab).ok {
+            await disableCoPilot(for: tab, reason: "never_share")
+            return
+        }
+
+        tab.coPilotStatusText = BrowserCoPilotLogic.actionStatusText(for: command)
+
+        let result: BrowserCoPilotCommandResult
+        switch command.kind.lowercased() {
+        case "observe":
+            let obs = await tab.evaluateCoPilotObserve(maxElements: command.maxElementsArg)
+            let shot = command.includeScreenshotArg ? await tab.captureSnapshotJPEGBase64() : nil
+            result = BrowserCoPilotCommandResult(
+                ok: true,
+                url: obs.url,
+                title: obs.title,
+                text: obs.text,
+                screenshot: shot,
+                elements: obs.elements,
+                captchaDetected: obs.captchaDetected,
+                captchaReason: obs.captchaReason,
+                actionSummary: "Observed \(obs.elements.count) interactive elements",
+                error: ""
+            )
+
+        case "wait":
+            let ms = max(100, min(10_000, command.waitMsArg ?? 500))
+            try? await Task.sleep(for: .milliseconds(ms))
+            let obs = await tab.evaluateCoPilotObserve(maxElements: 80)
+            let shot = await tab.captureSnapshotJPEGBase64()
+            result = BrowserCoPilotCommandResult(
+                ok: true,
+                url: obs.url,
+                title: obs.title,
+                text: obs.text,
+                screenshot: shot,
+                elements: obs.elements,
+                captchaDetected: obs.captchaDetected,
+                captchaReason: obs.captchaReason,
+                actionSummary: "Waited \(ms)ms",
+                error: ""
+            )
+
+        case "navigate":
+            let rawURL = command.urlArg?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let destCheck = BrowserPageGuard.shareablePage(
+                url: rawURL,
+                isPrivate: tab.isPrivate,
+                neverShare: extensionConfig.neverShare
+            )
+            if !destCheck.ok {
+                result = BrowserCoPilotCommandResult(
+                    ok: false,
+                    url: tab.urlString,
+                    title: tab.displayTitle,
+                    error: destCheck.reason ?? "Destination URL is blocked by never-share policy."
+                )
+            } else if let destURL = URL(string: rawURL) {
+                tab.load(destURL)
+                try? await Task.sleep(for: .milliseconds(800))
+                let obs = await tab.evaluateCoPilotObserve(maxElements: 80)
+                let shot = await tab.captureSnapshotJPEGBase64()
+                result = BrowserCoPilotCommandResult(
+                    ok: true,
+                    url: obs.url,
+                    title: obs.title,
+                    text: obs.text,
+                    screenshot: shot,
+                    elements: obs.elements,
+                    captchaDetected: obs.captchaDetected,
+                    captchaReason: obs.captchaReason,
+                    actionSummary: "Navigated to \(rawURL)",
+                    error: ""
+                )
+            } else {
+                result = BrowserCoPilotCommandResult(
+                    ok: false,
+                    url: tab.urlString,
+                    title: tab.displayTitle,
+                    error: "Invalid destination URL: \(rawURL)"
+                )
+            }
+
+        case "click", "type", "select", "scroll":
+            let actionOut = await tab.evaluateCoPilotAction(
+                kind: command.kind,
+                markId: command.markId,
+                text: command.textArg,
+                value: command.valueArg,
+                submit: command.submitArg,
+                deltaY: command.deltaYArg
+            )
+            if actionOut.ok {
+                tab.coPilotStatusText = actionOut.actionSummary.isEmpty
+                    ? BrowserCoPilotLogic.actionStatusText(for: command)
+                    : actionOut.actionSummary
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+            let obs = await tab.evaluateCoPilotObserve(maxElements: 80)
+            let shot = await tab.captureSnapshotJPEGBase64()
+            result = BrowserCoPilotCommandResult(
+                ok: actionOut.ok,
+                url: obs.url,
+                title: obs.title,
+                text: obs.text,
+                screenshot: shot,
+                elements: obs.elements,
+                captchaDetected: obs.captchaDetected,
+                captchaReason: obs.captchaReason,
+                actionSummary: actionOut.actionSummary,
+                error: actionOut.error
+            )
+
+        default:
+            result = BrowserCoPilotCommandResult(
+                ok: false,
+                url: tab.urlString,
+                title: tab.displayTitle,
+                error: "Unsupported Co-Pilot command: \(command.kind)"
+            )
+        }
+
+        if result.captchaDetected {
+            tab.clearCoPilotOverlay()
+            tab.coPilotState?.paused = true
+            tab.coPilotState?.pauseReason = "captcha"
+            tab.pendingCoPilotGate = nil
+            showToast("Co-Pilot paused for CAPTCHA — please complete it directly", tone: .neutral)
+        }
+
+        do {
+            _ = try await apiClient.send(BrowserCoPilotAPI.submitResult(commandId: command.id, result: result))
+        } catch {
+            vlog("browser copilot submitResult failed: \(error)")
         }
     }
 
@@ -1890,6 +2291,13 @@ final class BrowserStore {
                     if updated.stoppedAt != nil {
                         tab.activeShare = nil
                         tab.shareStartURL = nil
+                        if tab.coPilotState != nil {
+                            tab.clearCoPilotOverlay()
+                            tab.coPilotState = nil
+                            tab.coPilotStatusText = nil
+                            tab.pendingCoPilotGate = nil
+                            updateCoPilotPolling()
+                        }
                     } else {
                         tab.activeShare = updated
                     }
