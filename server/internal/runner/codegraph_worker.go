@@ -27,7 +27,7 @@ import (
 )
 
 const (
-	codeGraphWorkerPoll   = 30 * time.Millisecond
+	codeGraphWorkerPoll   = 20 * time.Millisecond
 	codeGraphQueryTimeout = 25 * time.Second
 )
 
@@ -36,6 +36,20 @@ func (r *Runner) codeGraphCache() *codegraph.Cache {
 		r.codeGraph = codegraph.NewCache(codegraph.DefaultCacheEntries)
 	})
 	return r.codeGraph
+}
+
+func (r *Runner) codeGraphVectors() *codegraph.VectorCache {
+	r.codeGraphVecsOnce.Do(func() {
+		r.codeGraphVecs = codegraph.NewVectorCache(0)
+	})
+	return r.codeGraphVecs
+}
+
+func (r *Runner) codeGraphEmbedder() codegraph.Embedder {
+	if r.Semantic != nil && r.Semantic.Embedder != nil {
+		return r.Semantic.Embedder
+	}
+	return codegraph.NewLocalCodeEmbedder()
 }
 
 // startCodeGraphWorker claims queued codegraph_queries for the running turn,
@@ -107,43 +121,70 @@ func (r *Runner) runCodeGraphQuery(ctx context.Context, c runCtx, job store.Code
 		}
 	}
 
-	idx, cacheHit, err := r.resolveCodeGraphIndex(qctx, wsID(c.run), dir, env)
-	if err != nil {
-		fail(err)
-		return
-	}
-
 	var out any
 	switch job.Op {
-	case "symbols":
-		var params codegraph.SymbolsQuery
+	case "grep":
+		var params codegraph.GrepQuery
 		if len(job.Params) > 0 {
 			if err := json.Unmarshal(job.Params, &params); err != nil {
-				fail(fmt.Errorf("invalid symbols params: %w", err))
+				fail(fmt.Errorf("invalid grep params: %w", err))
 				return
 			}
 		}
-		res := idx.QuerySymbols(params)
-		res.CacheHit = cacheHit
+		res, err := r.runCodeGraphGrep(qctx, wsID(c.run), dir, params, env)
+		if err != nil {
+			fail(err)
+			return
+		}
 		out = res
-	case "definition":
-		var params codegraph.DefinitionQuery
-		if len(job.Params) > 0 {
-			if err := json.Unmarshal(job.Params, &params); err != nil {
-				fail(fmt.Errorf("invalid definition params: %w", err))
-				return
-			}
+	case "symbols", "definition", "callers", "search":
+		idx, cacheHit, err := r.resolveCodeGraphIndex(qctx, wsID(c.run), dir, env)
+		if err != nil {
+			fail(err)
+			return
 		}
-		out = idx.QueryDefinition(params)
-	case "callers":
-		var params codegraph.CallersQuery
-		if len(job.Params) > 0 {
-			if err := json.Unmarshal(job.Params, &params); err != nil {
-				fail(fmt.Errorf("invalid callers params: %w", err))
-				return
+		switch job.Op {
+		case "symbols":
+			var params codegraph.SymbolsQuery
+			if len(job.Params) > 0 {
+				if err := json.Unmarshal(job.Params, &params); err != nil {
+					fail(fmt.Errorf("invalid symbols params: %w", err))
+					return
+				}
 			}
+			res := idx.QuerySymbols(params)
+			res.CacheHit = cacheHit
+			out = res
+		case "definition":
+			var params codegraph.DefinitionQuery
+			if len(job.Params) > 0 {
+				if err := json.Unmarshal(job.Params, &params); err != nil {
+					fail(fmt.Errorf("invalid definition params: %w", err))
+					return
+				}
+			}
+			out = idx.QueryDefinition(params)
+		case "callers":
+			var params codegraph.CallersQuery
+			if len(job.Params) > 0 {
+				if err := json.Unmarshal(job.Params, &params); err != nil {
+					fail(fmt.Errorf("invalid callers params: %w", err))
+					return
+				}
+			}
+			out = idx.QueryCallers(params)
+		case "search":
+			var params codegraph.SearchQuery
+			if len(job.Params) > 0 {
+				if err := json.Unmarshal(job.Params, &params); err != nil {
+					fail(fmt.Errorf("invalid search params: %w", err))
+					return
+				}
+			}
+			res := idx.QuerySearch(qctx, params, r.codeGraphEmbedder(), r.codeGraphVectors())
+			res.CacheHit = cacheHit
+			out = res
 		}
-		out = idx.QueryCallers(params)
 	default:
 		fail(fmt.Errorf("unknown codegraph op %q", job.Op))
 		return
@@ -662,4 +703,327 @@ func parseFramedCodeGraphFiles(out string) []codegraph.FileEntry {
 		})
 	}
 	return entries
+}
+
+var ripgrepIgnoredGlobs = []string{
+	"!vendor/**",
+	"!node_modules/**",
+	"!.git/**",
+	"!dist/**",
+	"!build/**",
+	"!.build/**",
+	"!.lazyagents/**",
+	"!third_party/**",
+}
+
+func (r *Runner) runCodeGraphGrep(ctx context.Context, ws, dir string, params codegraph.GrepQuery, env map[string]string) (codegraph.GrepResult, error) {
+	if strings.TrimSpace(params.Pattern) == "" {
+		return codegraph.GrepResult{}, errors.New("pattern is required")
+	}
+	if strings.TrimSpace(params.PathPrefix) != "" && normalizeCodeGraphPath(params.PathPrefix) == "" {
+		return codegraph.GrepResult{}, errors.New("invalid path prefix")
+	}
+
+	if fake, ok := r.Backend.(*Fake); ok {
+		root := fake.WorkspaceDir(ws)
+		if dir != "" {
+			var err error
+			if root, err = subDir(root, dir); err != nil {
+				return codegraph.GrepResult{}, err
+			}
+		}
+		hits, truncated, engine, err := runLocalGrep(ctx, root, params)
+		if err != nil {
+			return codegraph.GrepResult{}, err
+		}
+		idx, _, idxErr := r.resolveCodeGraphIndex(ctx, ws, dir, env)
+		if idxErr != nil && r.Log != nil {
+			r.Log.Warn("codegraph grep symbol index", "err", idxErr)
+		}
+		return codegraph.EnrichGrepHits(idx, engine, params, hits, truncated), nil
+	}
+
+	// Sandboxed backend (e.g. MicroVM): collect git status and rg --json output in
+	// a single guest exec so warm-cache grep pays only one round-trip.
+	commit, statusOut, engine, grepRaw, grepErrStr, err := r.runGrepAndStatusExec(ctx, ws, dir, params, env)
+	if err != nil {
+		return codegraph.GrepResult{}, err
+	}
+	if grepErrStr != "" {
+		return codegraph.GrepResult{}, errors.New(grepErrStr)
+	}
+	hits, truncated := codegraph.ParseRipgrepJSON([]byte(grepRaw), codegraph.DefaultMaxRawGrepHits)
+	dirty, deleted := parseGitPorcelainPaths(statusOut)
+	idx, _, idxErr := resolveCodeGraphWithFetchers(ctx, r.codeGraphCache(), ws+":"+dir, commit, dirty, deleted, codeGraphFetchers{
+		readAll: func(ctx context.Context) ([]codegraph.FileEntry, error) {
+			return r.readAllCodeGraphFilesExec(ctx, ws, dir, env)
+		},
+		readFiles: func(ctx context.Context, paths []string) ([]codegraph.FileEntry, error) {
+			return r.readCodeGraphFilesExec(ctx, ws, dir, paths, env)
+		},
+		readHead: func(ctx context.Context, commit string, paths []string) ([]codegraph.FileEntry, error) {
+			return r.readCommitBlobsExec(ctx, ws, dir, commit, paths, env)
+		},
+	})
+	if idxErr != nil && r.Log != nil {
+		r.Log.Warn("codegraph grep symbol index", "err", idxErr)
+	}
+	return codegraph.EnrichGrepHits(idx, engine, params, hits, truncated), nil
+}
+
+func runLocalGrep(ctx context.Context, root string, params codegraph.GrepQuery) ([]codegraph.RawGrepHit, bool, string, error) {
+	rgBin, err := exec.LookPath("rg")
+	if err != nil {
+		hits, trunc, serr := codegraph.ScanDirGrep(root, params, codegraph.DefaultMaxRawGrepHits)
+		return hits, trunc, "scan", serr
+	}
+
+	args := buildRipgrepArgs(params, localRipgrepTarget(root, params.PathPrefix))
+	cmd := exec.CommandContext(ctx, rgBin, args...)
+	cmd.Dir = root
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	runErr := cmd.Run()
+	if runErr != nil {
+		var exitErr *exec.ExitError
+		if errors.As(runErr, &exitErr) && exitErr.ExitCode() == 1 {
+			return nil, false, "rg", nil
+		}
+		if ctx.Err() != nil {
+			return nil, false, "rg", ctx.Err()
+		}
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = runErr.Error()
+		}
+		return nil, false, "rg", fmt.Errorf("ripgrep: %s", msg)
+	}
+	hits, trunc := codegraph.ParseRipgrepJSON(stdout.Bytes(), codegraph.DefaultMaxRawGrepHits)
+	return hits, trunc, "rg", nil
+}
+
+func localRipgrepTarget(root, pathPrefix string) string {
+	norm := normalizeCodeGraphPath(pathPrefix)
+	if norm == "" {
+		return "."
+	}
+	if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(norm))); err == nil {
+		return norm
+	}
+	parent := path.Dir(norm)
+	if parent != "." && parent != "/" {
+		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(parent))); err == nil {
+			return parent
+		}
+	}
+	return "."
+}
+
+func buildRipgrepArgs(params codegraph.GrepQuery, target string) []string {
+	args := []string{
+		"--json",
+		"--line-number",
+		"--no-heading",
+		"--color", "never",
+		"--max-filesize", "512K",
+	}
+	if glob := strings.TrimSpace(params.Glob); glob != "" {
+		args = append(args, "--glob", glob)
+	}
+	// Place exclusions after any positive user glob so ignored dirs stay excluded.
+	for _, ig := range ripgrepIgnoredGlobs {
+		args = append(args, "--glob", ig)
+	}
+	if params.Literal {
+		args = append(args, "-F")
+	}
+	if params.CaseInsensitive {
+		args = append(args, "-i")
+	}
+	args = append(args, "--", params.Pattern)
+	if target == "" {
+		target = "."
+	}
+	args = append(args, target)
+	return args
+}
+
+func (r *Runner) runGrepAndStatusExec(ctx context.Context, ws, dir string, params codegraph.GrepQuery, env map[string]string) (commit, statusOut, engine, grepRaw, grepErr string, err error) {
+	reqJSON, _ := json.Marshal(struct {
+		Pattern         string   `json:"pattern"`
+		Literal         bool     `json:"literal"`
+		CaseInsensitive bool     `json:"case_insensitive"`
+		PathPrefix      string   `json:"path_prefix"`
+		Glob            string   `json:"glob"`
+		IgnoredGlobs    []string `json:"ignored_globs"`
+		MaxHits         int      `json:"max_hits"`
+		MaxFileSize     int      `json:"max_file_size"`
+	}{
+		Pattern:         params.Pattern,
+		Literal:         params.Literal,
+		CaseInsensitive: params.CaseInsensitive,
+		PathPrefix:      normalizeCodeGraphPath(params.PathPrefix),
+		Glob:            strings.TrimSpace(params.Glob),
+		IgnoredGlobs:    ripgrepIgnoredGlobs,
+		MaxHits:         codegraph.DefaultMaxRawGrepHits,
+		MaxFileSize:     codegraph.MaxFileSize,
+	})
+	script := fmt.Sprintf(`python3 - <<'PY'
+import fnmatch, json, os, re, shutil, subprocess, sys
+
+req = json.loads(%q)
+
+def run_git(args):
+    try:
+        p = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        return p.stdout if p.returncode == 0 else ""
+    except OSError:
+        return ""
+
+head = run_git(["git", "rev-parse", "HEAD"]).strip()
+status = run_git(["git", "-c", "core.quotepath=false", "status", "--porcelain", "-uall"])
+
+sys.stdout.write(head + "\n===STATUS===\n" + status)
+if status and not status.endswith("\n"):
+    sys.stdout.write("\n")
+
+target = "."
+pp = req["path_prefix"]
+if pp:
+    if os.path.exists(pp):
+        target = pp
+    else:
+        parent = os.path.dirname(pp)
+        if parent and os.path.exists(parent):
+            target = parent
+
+rg = shutil.which("rg")
+if rg:
+    sys.stdout.write("===ENGINE===\nrg\n")
+    cmd = [rg, "--json", "--line-number", "--no-heading", "--color", "never", "--max-filesize", "512K"]
+    if req["glob"]:
+        cmd += ["--glob", req["glob"]]
+    for ig in req["ignored_globs"]:
+        cmd += ["--glob", ig]
+    if req["literal"]:
+        cmd.append("-F")
+    if req["case_insensitive"]:
+        cmd.append("-i")
+    cmd += ["--", req["pattern"], target]
+    proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    lines = []
+    match_count = 0
+    cap = req["max_hits"] + 1
+    assert proc.stdout is not None
+    for raw in proc.stdout:
+        if b'"type":"match"' in raw or b'"type": "match"' in raw:
+            match_count += 1
+            if match_count > cap:
+                proc.terminate()
+                break
+            lines.append(raw.decode("utf-8", "replace"))
+    stderr_bytes = proc.stderr.read() if proc.stderr is not None else b""
+    rc = proc.wait()
+    if rc == 2 and match_count == 0:
+        sys.stdout.write("===ERROR===\n" + stderr_bytes.decode("utf-8", "replace").strip() + "\n")
+        sys.exit(0)
+    sys.stdout.write("===GREP===\n")
+    for ln in lines:
+        sys.stdout.write(ln)
+    sys.exit(0)
+
+sys.stdout.write("===ENGINE===\nscan\n")
+pat = re.escape(req["pattern"]) if req["literal"] else req["pattern"]
+flags = re.IGNORECASE if req["case_insensitive"] else 0
+try:
+    rx = re.compile(pat, flags)
+except re.error as e:
+    sys.stdout.write("===ERROR===\ninvalid grep pattern: " + str(e) + "\n")
+    sys.exit(0)
+
+ignored = {"vendor", "node_modules", ".git", "dist", "build", ".build", ".lazyagents", "third_party"}
+max_size = req["max_file_size"]
+cap = req["max_hits"] + 1
+matches = []
+
+def scan_file(full_path):
+    rel = os.path.relpath(full_path, ".").replace("\\", "/")
+    if req["glob"] and not fnmatch.fnmatch(os.path.basename(rel) if "/" not in req["glob"] else rel, req["glob"]):
+        return
+    try:
+        st = os.stat(full_path)
+        if not os.path.isfile(full_path) or st.st_size == 0 or st.st_size > max_size:
+            return
+        with open(full_path, "rb") as f:
+            data = f.read(max_size + 1)
+        if len(data) > max_size or b"\x00" in data[:8192]:
+            return
+    except OSError:
+        return
+    text = data.decode("utf-8", "replace")
+    for idx, line in enumerate(text.splitlines(), 1):
+        m = rx.search(line)
+        if not m:
+            continue
+        matches.append(json.dumps({
+            "type": "match",
+            "data": {
+                "path": {"text": rel},
+                "lines": {"text": line},
+                "line_number": idx,
+                "submatches": [{"start": m.start()}],
+            },
+        }) + "\n")
+        if len(matches) >= cap:
+            return
+
+if os.path.isfile(target):
+    scan_file(target)
+else:
+    for root, dirs, files in os.walk(target):
+        dirs[:] = sorted(d for d in dirs if d not in ignored)
+        for fn in sorted(files):
+            scan_file(os.path.join(root, fn))
+            if len(matches) >= cap:
+                break
+        if len(matches) >= cap:
+            break
+
+sys.stdout.write("===GREP===\n")
+for ln in matches:
+    sys.stdout.write(ln)
+PY
+`, string(reqJSON))
+
+	out, code, execErr := r.execIn(ctx, ws, dir, "lazyagents-cg-grep-"+uuid.NewString(), script, env)
+	if execErr != nil {
+		return "", "", "", "", "", fmt.Errorf("codegraph grep: %w", execErr)
+	}
+	if code != 0 {
+		return "", "", "", "", "", fmt.Errorf("codegraph grep (exit %d): %s", code, lastLines(strings.TrimSpace(out), 6))
+	}
+	commit, statusOut, engine, grepRaw, grepErr = parseCodeGraphGrepExecOutput(out)
+	return commit, statusOut, engine, grepRaw, grepErr, nil
+}
+
+func parseCodeGraphGrepExecOutput(out string) (commit, statusOut, engine, grepRaw, grepErr string) {
+	head, rest, found := strings.Cut(out, "===STATUS===\n")
+	if !found {
+		return strings.TrimSpace(out), "", "", "", ""
+	}
+	commit = strings.TrimSpace(head)
+	statusPart, afterStatus, found := strings.Cut(rest, "===ENGINE===\n")
+	if !found {
+		return commit, statusPart, "", "", ""
+	}
+	statusOut = statusPart
+	if engPart, errPart, hasErr := strings.Cut(afterStatus, "===ERROR===\n"); hasErr {
+		return commit, statusOut, strings.TrimSpace(engPart), "", strings.TrimSpace(errPart)
+	}
+	engPart, grepPart, hasGrep := strings.Cut(afterStatus, "===GREP===\n")
+	if !hasGrep {
+		return commit, statusOut, strings.TrimSpace(afterStatus), "", ""
+	}
+	return commit, statusOut, strings.TrimSpace(engPart), grepPart, ""
 }

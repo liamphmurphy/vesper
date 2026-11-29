@@ -125,9 +125,9 @@ func define[In any](name, desc string, fn func(context.Context, Deps, agents.Cal
 			}
 			return fn(ctx, d, c, in)
 		},
-		addMCP: func(srv mcpServer, d Deps) {
+		addMCP: func(srv mcpServer, d Deps, eagerCode bool) {
 			tool := &mcp.Tool{Name: name, Description: desc, InputSchema: inputSchema[In]()}
-			if slices.Contains(agentdef.EagerVesperTools, name) {
+			if slices.Contains(agentdef.EagerVesperTools, name) || (eagerCode && slices.Contains(agentdef.EagerCodeVesperTools, name)) {
 				// Claude Code otherwise defers every MCP tool behind tool search.
 				tool.Meta = mcp.Meta{"anthropic/alwaysLoad": true}
 			}
@@ -192,6 +192,9 @@ func verifier(d Deps) auth.TokenVerifier {
 // must not use.
 const (
 	profileChat = "chat"
+	// A coding chat serves the same chatTools as profileChat, but marks
+	// EagerCodeVesperTools alwaysLoad so Claude Code skips tool-search latency.
+	profileChatCode = "chat-code"
 	// An aside reads, and changes nothing (runs.ChatCaps.Aside).
 	profileAside    = "aside"
 	profilePlanning = "planning"
@@ -214,11 +217,11 @@ var researchTools = []string{"submit_findings"}
 var learningTools = []string{"submit_outline", "submit_lesson", "submit_review"}
 
 // planningTools is the whole MCP surface of a planning run.
-var planningTools = []string{"whoami", "get_ticket", "read_artifact", "search_knowledge", "read_page", "get_backlinks", "list_bases", "query_base", "propose_tickets", "run_subagent", "run_subagents", "code_symbols", "code_definition", "code_callers"}
+var planningTools = []string{"whoami", "get_ticket", "read_artifact", "search_knowledge", "read_page", "get_backlinks", "list_bases", "query_base", "propose_tickets", "run_subagent", "run_subagents", "code_symbols", "code_definition", "code_callers", "code_grep", "code_search"}
 
 // subagentTools is the whole MCP surface of a delegated run: its brief is
 // already in hand, so no claiming, planning or step bookkeeping.
-var subagentTools = []string{"get_ticket", "search_memory", "read_memory", "read_artifact", "create_artifact", "comment", "request_approval", "wait_for_approval", "run_gated", "await_human", "search_knowledge", "find_pattern", "propose_pattern", "list_proposed_patterns", "read_page", "write_note", "get_backlinks", "list_bases", "query_base", "complete_run", "run_subagent", "run_subagents", "code_symbols", "code_definition", "code_callers"}
+var subagentTools = []string{"get_ticket", "search_memory", "read_memory", "read_artifact", "create_artifact", "comment", "request_approval", "wait_for_approval", "run_gated", "await_human", "search_knowledge", "find_pattern", "propose_pattern", "list_proposed_patterns", "read_page", "write_note", "get_backlinks", "list_bases", "query_base", "complete_run", "run_subagent", "run_subagents", "code_symbols", "code_definition", "code_callers", "code_grep", "code_search"}
 
 // leadHidden are the tools a managed ticket run never needs: usage is reported
 // by the runner, the ticket is already assigned, and changing personal memory belongs
@@ -231,6 +234,9 @@ func profileFor(run store.Run) string {
 	case run.Purpose == "chat":
 		if isAsideRun(run) {
 			return profileAside
+		}
+		if isCodingChatRun(run) {
+			return profileChatCode
 		}
 		return profileChat
 	case run.Purpose == runs.PurposeResearch:
@@ -250,12 +256,29 @@ func profileFor(run store.Run) string {
 	return profileLead
 }
 
+func isCodingChatRun(run store.Run) bool {
+	spec, err := runs.Spec(run)
+	if err != nil {
+		return false
+	}
+	return spec.Mode("repo:read") != agentdef.Denied
+}
+
+func profileEagerCode(profile string) bool {
+	switch profile {
+	case profileChatCode, profilePlanning, profileSubagent, profileLead, profileFull:
+		return true
+	default:
+		return false
+	}
+}
+
 func profileTools(profile string) []Tool {
 	var out []Tool
 	for _, t := range Tools {
 		var ok bool
 		switch profile {
-		case profileChat:
+		case profileChat, profileChatCode:
 			ok = slices.Contains(chatTools, t.Name)
 		case profileAside:
 			ok = slices.Contains(asideTools, t.Name)
@@ -289,6 +312,7 @@ var profileInstructions = map[string]string{
 	profileWorkflow:    `You are one step of a Vesper workflow. Your task and AGENTS.md are your instructions; report through submit_workflow_output.`,
 	profileWorkflowWeb: `You are one step of a Vesper workflow. Your task and AGENTS.md are your instructions; report through submit_workflow_output.`,
 	profileChat:        `You are answering a person in a Vesper chat. Your instructions are in AGENTS.md. Use the Vesper tools to look up context and help the person when asked.`,
+	profileChatCode:    `You are answering a person in a Vesper chat. Your instructions are in AGENTS.md. Use the Vesper tools to look up context and help the person when asked.`,
 	profileAside:       `You are answering an aside in a Vesper chat: one question about a reply that is still running. Use the Vesper tools only to read; you can't change anything here.`,
 	profilePlanning:    `This is a Vesper planning run. Follow the planner instructions returned by whoami: read context and finish with propose_tickets; do not claim a ticket.`,
 	profileSubagent:    `You are a sub agent: a main agent delegated one task to you through Vesper. Your task brief and AGENTS.md are your instructions.`,
@@ -318,8 +342,9 @@ func MCPHandler(d Deps, version string, log *slog.Logger) http.Handler {
 	servers := map[string]*mcp.Server{}
 	for profile, text := range profileInstructions {
 		srv := mcp.NewServer(&mcp.Implementation{Name: "lazyagents", Version: version}, &mcp.ServerOptions{Instructions: text})
+		eagerCode := profileEagerCode(profile)
 		for _, t := range profileTools(profile) {
-			t.addMCP(srv, d)
+			t.addMCP(srv, d, eagerCode)
 		}
 		servers[profile] = srv
 	}

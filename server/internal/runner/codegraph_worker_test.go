@@ -197,3 +197,110 @@ func TestResolveCodeGraphWithFetchersReadHeadFallbackAndNonCodeDirty(t *testing.
 		t.Fatalf("expected clean base to be cached when only non-code files are dirty")
 	}
 }
+
+type countingExecBackend struct {
+	Backend
+	starts int
+}
+
+func (b *countingExecBackend) Start(ctx context.Context, ws string, spec ExecSpec) (Process, error) {
+	b.starts++
+	return b.Backend.Start(ctx, ws, spec)
+}
+
+func TestCodeGraphWorkerGrepBothBackends(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		fallback bool
+	}{
+		{name: "fake-local", fallback: false},
+		{name: "sandbox-exec", fallback: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &Fake{Dir: t.TempDir()}
+			ws := "cg-grep"
+			root := fake.WorkspaceDir(ws)
+			initCodeGraphTestRepo(t, root, map[string]string{
+				"server/auth/cookie.go": `package auth
+
+type SessionStore struct{}
+
+func (s *SessionStore) RevokeCookie(id string) string {
+	return "err_cookie_revoked:" + id
+}
+`,
+				"server/auth/cookie_test.go": `package auth
+
+func TestRevokeCookie() string {
+	return "err_cookie_revoked:test"
+}
+`,
+				"server/migrations/001.sql": "-- err_cookie_revoked audit log\nCREATE TABLE audit (msg text);\n",
+			})
+
+			var backend Backend = fake
+			var counter *countingExecBackend
+			if tc.fallback {
+				counter = &countingExecBackend{Backend: fake}
+				backend = counter
+			}
+			r := &Runner{Backend: backend}
+			ctx := context.Background()
+
+			// Warm the commit index first so we can verify warm-cache grep makes only 1 guest exec.
+			if _, _, err := r.resolveCodeGraphIndex(ctx, ws, "", nil); err != nil {
+				t.Fatalf("warm index: %v", err)
+			}
+			if counter != nil {
+				counter.starts = 0
+			}
+
+			res, err := r.runCodeGraphGrep(ctx, ws, "", codegraph.GrepQuery{
+				Pattern: "err_cookie_revoked",
+				Literal: true,
+			}, nil)
+			if err != nil {
+				t.Fatalf("runCodeGraphGrep: %v", err)
+			}
+			if counter != nil && counter.starts != 1 {
+				t.Fatalf("warm sandboxed code_grep ran %d guest execs, want 1", counter.starts)
+			}
+			if res.Total != 3 || len(res.Groups) != 3 {
+				t.Fatalf("unexpected grep result: %+v", res)
+			}
+			// Order: code -> config (.sql) -> test.
+			g0 := res.Groups[0]
+			if g0.File != "server/auth/cookie.go" || g0.Category != codegraph.FileCategoryCode {
+				t.Fatalf("group[0] = %+v, want prod code file first", g0)
+			}
+			if g0.Enclosing == nil || g0.Enclosing.Container != "SessionStore" || g0.Enclosing.Name != "RevokeCookie" {
+				t.Fatalf("group[0].Enclosing = %+v, want SessionStore.RevokeCookie", g0.Enclosing)
+			}
+			if res.Groups[1].File != "server/migrations/001.sql" || res.Groups[1].Category != codegraph.FileCategoryConfig || res.Groups[1].Enclosing != nil {
+				t.Fatalf("group[1] = %+v, want SQL migration with nil enclosing", res.Groups[1])
+			}
+			if res.Groups[2].File != "server/auth/cookie_test.go" || res.Groups[2].Category != codegraph.FileCategoryTest {
+				t.Fatalf("group[2] = %+v, want test file ranked last", res.Groups[2])
+			}
+
+			// Glob filter "*.sql" returns only the migration.
+			sqlRes, err := r.runCodeGraphGrep(ctx, ws, "", codegraph.GrepQuery{
+				Pattern: "err_cookie_revoked",
+				Glob:    "*.sql",
+			}, nil)
+			if err != nil {
+				t.Fatalf("sql glob grep: %v", err)
+			}
+			if len(sqlRes.Groups) != 1 || sqlRes.Groups[0].File != "server/migrations/001.sql" {
+				t.Fatalf("sql glob groups = %+v", sqlRes.Groups)
+			}
+
+			// Invalid regex surfaces an error instead of empty results.
+			if _, err := r.runCodeGraphGrep(ctx, ws, "", codegraph.GrepQuery{
+				Pattern: "[unclosed",
+			}, nil); err == nil {
+				t.Fatalf("expected error for invalid regex")
+			}
+		})
+	}
+}

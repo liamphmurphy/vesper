@@ -68,7 +68,7 @@ type Tool struct {
 	Description string
 	// register adds the tool to an MCP server and returns a REST invoker.
 	call   func(ctx context.Context, d Deps, c agents.Caller, raw json.RawMessage) (any, error)
-	addMCP func(srv mcpServer, d Deps)
+	addMCP func(srv mcpServer, d Deps, eagerCode bool)
 }
 
 // TicketArg is shared by tools that act on a run: optional when the caller
@@ -1417,6 +1417,8 @@ var Tools = []Tool{
 	define("code_symbols", "Search structural symbol declarations (Go, Swift, TypeScript, JavaScript) in the active workspace using the runner's commit-cached symbol graph with live dirty-file overlay. Faster and more precise than regex grep for finding functions, methods, structs, interfaces, classes, protocols, and types.", codeSymbolsTool),
 	define("code_definition", "Resolve exact symbol definitions in the active workspace along with their declared members (methods/fields) and conforming implementers (Go structural interfaces, Swift protocol conformances, TS implements/extends).", codeDefinitionTool),
 	define("code_callers", "Find call sites, type references, and conformances referencing a symbol across the active workspace, ranked by receiver/container and reference kind.", codeCallersTool),
+	define("code_grep", "Symbol-enriched text/regex search across all repository files (code, SQL, YAML, JSON, Markdown, configs). Wraps ripgrep, ranks production code above tests and generated files, and annotates/groups hits by their enclosing function or type so you skip follow-up file reads.", codeGrepTool),
+	define("code_search", "Conceptual hybrid code search combining BM25 lexical matching and local semantic embeddings (Reciprocal Rank Fusion) over indexed symbols. Use when you know what a feature does but not the exact symbol name.", codeSearchTool),
 	define("complete_run", "Finish the run: In Review and Done require all acceptance criteria verified and checked. Implement or delegate remaining work before finishing; use todo only to explicitly hand unfinished work back. Use status=done only when every review you delegated completed with verdict=approved. If you were delegated a task, this reports your summary back to the main agent instead and leaves the ticket alone; a delegated review sets verdict=approved or changes_requested.",
 		func(ctx context.Context, d Deps, c agents.Caller, in CompleteIn) (any, error) {
 			return ok(nil), d.Runs.CompleteWithRepro(ctx, c, in.Ticket, in.Outcome, in.Report, in.Status, in.Verdict,

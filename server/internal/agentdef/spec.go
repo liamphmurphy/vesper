@@ -372,10 +372,31 @@ var EagerVesperTools = []string{
 	"run_subagent", "run_subagents",
 }
 
+// EagerCodeVesperTools load up front alongside EagerVesperTools on coding turns
+// (`repo:read` not denied) so agents call structural/enriched code search tools
+// in one shot instead of paying a schema-discovery turn or defaulting to grep.
+var EagerCodeVesperTools = []string{
+	"code_symbols", "code_definition", "code_callers", "code_grep", "code_search",
+}
+
+// EagerToolsForSpec returns the lazyagents MCP tools that should load up front
+// for spec: always EagerVesperTools, plus EagerCodeVesperTools when the turn
+// may read repository code and has tools/MCP enabled.
+func EagerToolsForSpec(spec Resolved) []string {
+	out := slices.Clone(EagerVesperTools)
+	if spec.HarnessOptions[OptionNoTools] == "true" || spec.HarnessOptions[OptionNoMCP] == "true" {
+		return out
+	}
+	if spec.Mode("repo:read") != Denied {
+		out = append(out, EagerCodeVesperTools...)
+	}
+	return out
+}
+
 // BatchExplorationGuide is the one line every coding prompt (chat and ticket
 // run, on every harness) carries about exploring a codebase. Each model turn
 // costs seconds of latency, so independent lookups belong in one turn.
-const BatchExplorationGuide = "Explore in batches: make independent file reads and searches together in one turn, don't repeat a lookup you've already answered, and start editing once you know where the change goes and the local conventions."
+const BatchExplorationGuide = "Explore in batches: use code_symbols/code_definition/code_callers for Go/Swift/TS/JS symbols, code_search for concepts, and code_grep (not raw grep) for literals/configs/SQL. Combine independent reads in one turn and stop exploring once you know where the change goes."
 
 // Efforts are the allowed values of the "effort" harness option.
 var Efforts = []string{"low", "medium", "high", "xhigh", "max"}

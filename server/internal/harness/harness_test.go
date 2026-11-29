@@ -614,6 +614,11 @@ func TestAgentsMDBatchesExploration(t *testing.T) {
 	if n := len(agentdef.BatchExplorationGuide); n >= 300 {
 		t.Fatalf("batching guide is %d bytes; keep it under 300 so it doesn't grow AGENTS.md", n)
 	}
+	for _, tool := range []string{"code_symbols", "code_search", "code_grep"} {
+		if !strings.Contains(agentdef.BatchExplorationGuide, tool) {
+			t.Fatalf("batching guide missing %s: %q", tool, agentdef.BatchExplorationGuide)
+		}
+	}
 	s := spec("repo:read", "allowed")
 	if md := string(AgentsMD("", s, nil, "PAY-214")); !strings.Contains(md, agentdef.BatchExplorationGuide) {
 		t.Fatal("ticket run is missing the batching guide")

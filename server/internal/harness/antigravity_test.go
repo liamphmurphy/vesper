@@ -282,15 +282,30 @@ func TestAntigravityConnectorsAndInstallInContainers(t *testing.T) {
 	if !slices.Contains(rules(cfg, "allow"), "mcp(github/*)") || !slices.Contains(rules(cfg, "allow"), "mcp(docs/*)") {
 		t.Fatalf("allow = %v", rules(cfg, "allow"))
 	}
-	// Vesper's core tools load up front; connectors stay lazy (TestAgyProbe/turn).
+	// Vesper's core tools + codegraph tools (since repo:read is allowed) load up front;
+	// connectors stay lazy (TestAgyProbe/turn).
 	tools, _ := cfg.MCPServers[lazyagentsServer].(map[string]any)["tools"].(map[string]any)
-	for _, name := range agentdef.EagerVesperTools {
+	for _, name := range agentdef.EagerToolsForSpec(s) {
 		if tl, _ := tools[name].(map[string]any); tl["eager"] != true {
 			t.Errorf("%s isn't eager: %v", name, tools)
 		}
 	}
+	for _, name := range agentdef.EagerCodeVesperTools {
+		if tl, _ := tools[name].(map[string]any); tl["eager"] != true {
+			t.Errorf("coding turn %s isn't eager: %v", name, tools)
+		}
+	}
 	if gh["tools"] != nil || docs["tools"] != nil {
 		t.Errorf("only Vesper's own server marks eager tools: github=%v docs=%v", gh["tools"], docs["tools"])
+	}
+
+	// Non-coding turns (repo:read denied) keep codegraph tools lazy to save prompt tokens.
+	_, nonCodeCfg := agyInvocation(t, spec("repo:read", "denied"), Turn{Prompt: "chat"})
+	nonCodeTools, _ := nonCodeCfg.MCPServers[lazyagentsServer].(map[string]any)["tools"].(map[string]any)
+	for _, name := range agentdef.EagerCodeVesperTools {
+		if nonCodeTools[name] != nil {
+			t.Errorf("non-coding turn marked %s eager: %v", name, nonCodeTools)
+		}
 	}
 }
 

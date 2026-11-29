@@ -63,9 +63,13 @@ type Index struct {
 	symbols           []Symbol
 	byName            map[string][]int
 	byContainer       map[string][]int
+	byFile            map[string][]int
 	implementers      map[string][]int
 	implementersBySym map[int][]int
 	refsBySymbol      map[string][]Reference
+
+	searchOnce  sync.Once
+	searchIndex *lexicalSearchIndex
 }
 
 // FileCount returns the number of indexed files.
@@ -247,6 +251,7 @@ func buildIndexFromParsed(commit string, dirtyFiles int, files map[string]*Parse
 		files:             files,
 		byName:            make(map[string][]int),
 		byContainer:       make(map[string][]int),
+		byFile:            make(map[string][]int, len(files)),
 		implementers:      make(map[string][]int),
 		implementersBySym: make(map[int][]int),
 		refsBySymbol:      make(map[string][]Reference),
@@ -287,6 +292,7 @@ func buildIndexFromParsed(commit string, dirtyFiles int, files map[string]*Parse
 
 			lowerName := strings.ToLower(copied.Name)
 			idx.byName[lowerName] = append(idx.byName[lowerName], symIdx)
+			idx.byFile[copied.File] = append(idx.byFile[copied.File], symIdx)
 			if copied.Container != "" {
 				lowerCont := strings.ToLower(copied.Container)
 				idx.byContainer[lowerCont] = append(idx.byContainer[lowerCont], symIdx)

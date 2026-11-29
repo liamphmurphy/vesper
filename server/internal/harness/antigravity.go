@@ -120,9 +120,9 @@ func buildAgyConfig(ws Workspace, t Turn) (agyConfigBuild, error) {
 	if !noMCP {
 		addServer(lazyagentsServer, ws.MCPURL, true, 2400)
 		// agy lists MCP tools lazily (the model reads a schema file before its
-		// first call); the ones nearly every turn starts with load up front.
+		// first call); core tools load up front, plus codegraph tools on coding turns.
 		eager := map[string]any{}
-		for _, name := range agentdef.EagerVesperTools {
+		for _, name := range agentdef.EagerToolsForSpec(spec) {
 			eager[name] = map[string]any{"eager": true}
 		}
 		servers[lazyagentsServer].(map[string]any)["tools"] = eager
