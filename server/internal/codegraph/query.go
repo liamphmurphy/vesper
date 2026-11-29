@@ -251,7 +251,12 @@ func (idx *Index) QueryDefinition(q DefinitionQuery) DefinitionResult {
 
 		// Collect conforming implementers for interfaces/protocols/base classes.
 		if c.sym.Kind == KindInterface || c.sym.Kind == KindProtocol || c.sym.Kind == KindClass {
-			implIndices := idx.implementers[strings.ToLower(c.sym.Name)]
+			var implIndices []int
+			if c.sym.Language == LangGo && c.sym.Kind == KindInterface {
+				implIndices = idx.implementersBySym[c.idx]
+			} else {
+				implIndices = idx.implementers[strings.ToLower(c.sym.Name)]
+			}
 			for _, implIdx := range implIndices {
 				if implIdx == c.idx {
 					continue

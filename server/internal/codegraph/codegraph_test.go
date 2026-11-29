@@ -178,6 +178,70 @@ func (s *Service) Load(id string) (string, error) {
 	}
 }
 
+func TestGoSameNamedInterfacesInDifferentPackagesDoNotCollide(t *testing.T) {
+	files := []FileEntry{
+		{
+			Path: "playground/gateway.go",
+			Content: []byte(`package playground
+
+type Backend interface {
+	ReadFile(path string) ([]byte, error)
+	Logs() string
+}
+
+type fakeGatewayBackend struct{}
+
+func (fakeGatewayBackend) ReadFile(string) ([]byte, error) { return nil, nil }
+func (fakeGatewayBackend) Logs() string                    { return "" }
+`),
+		},
+		{
+			Path: "runner/backend.go",
+			Content: []byte(`package runner
+
+type Backend interface {
+	Name() string
+	Start() error
+}
+
+type Fake struct{}
+
+func (*Fake) Name() string { return "fake" }
+func (*Fake) Start() error { return nil }
+
+type MicroVM struct{}
+
+func (*MicroVM) Name() string { return "microvm" }
+func (*MicroVM) Start() error { return nil }
+`),
+		},
+	}
+
+	idx := BuildFromFiles("collide-sha", files)
+	res := idx.QueryDefinition(DefinitionQuery{Symbol: "Backend"})
+	if len(res.Definitions) != 2 {
+		t.Fatalf("Backend definitions = %d, want 2", len(res.Definitions))
+	}
+
+	byFile := make(map[string][]string, 2)
+	for _, def := range res.Definitions {
+		var names []string
+		for _, impl := range def.Implementers {
+			names = append(names, impl.Name)
+		}
+		byFile[def.File] = names
+	}
+
+	gotPlayground := strings.Join(byFile["playground/gateway.go"], ",")
+	if gotPlayground != "fakeGatewayBackend" {
+		t.Errorf("playground.Backend implementers = %q, want fakeGatewayBackend", gotPlayground)
+	}
+	gotRunner := strings.Join(byFile["runner/backend.go"], ",")
+	if gotRunner != "Fake,MicroVM" {
+		t.Errorf("runner.Backend implementers = %q, want Fake,MicroVM", gotRunner)
+	}
+}
+
 func TestSwiftParser(t *testing.T) {
 	files := []FileEntry{
 		{

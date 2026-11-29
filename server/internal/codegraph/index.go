@@ -59,12 +59,13 @@ type Index struct {
 	Commit     string
 	DirtyFiles int
 
-	files        map[string]*ParsedFile
-	symbols      []Symbol
-	byName       map[string][]int
-	byContainer  map[string][]int
-	implementers map[string][]int
-	refsBySymbol map[string][]Reference
+	files             map[string]*ParsedFile
+	symbols           []Symbol
+	byName            map[string][]int
+	byContainer       map[string][]int
+	implementers      map[string][]int
+	implementersBySym map[int][]int
+	refsBySymbol      map[string][]Reference
 }
 
 // FileCount returns the number of indexed files.
@@ -231,13 +232,14 @@ func buildIndexFromParsed(commit string, dirtyFiles int, files map[string]*Parse
 	sort.Strings(paths)
 
 	idx := &Index{
-		Commit:       commit,
-		DirtyFiles:   dirtyFiles,
-		files:        files,
-		byName:       make(map[string][]int),
-		byContainer:  make(map[string][]int),
-		implementers: make(map[string][]int),
-		refsBySymbol: make(map[string][]Reference),
+		Commit:            commit,
+		DirtyFiles:        dirtyFiles,
+		files:             files,
+		byName:            make(map[string][]int),
+		byContainer:       make(map[string][]int),
+		implementers:      make(map[string][]int),
+		implementersBySym: make(map[int][]int),
+		refsBySymbol:      make(map[string][]Reference),
 	}
 
 	type goPkgKey struct {
@@ -342,6 +344,7 @@ func buildIndexFromParsed(commit string, dirtyFiles int, files map[string]*Parse
 				continue
 			}
 			appendUniqueStr(&idx.symbols[typeSymIdx].Implements, ifaceSym.Name)
+			idx.implementersBySym[iface.symIdx] = appendUniqueInt(idx.implementersBySym[iface.symIdx], typeSymIdx)
 		}
 	}
 
@@ -373,13 +376,15 @@ func buildIndexFromParsed(commit string, dirtyFiles int, files map[string]*Parse
 		}
 	}
 
-	// Populate implementers lookup map from all non-extension symbols.
+	// Populate nominal implementers lookup map from non-Go non-extension symbols.
+	// Go interfaces resolve structural implementers per definition via implementersBySym
+	// so same-named interfaces in different packages never collide.
 	for i := range idx.symbols {
 		sym := &idx.symbols[i]
 		if len(sym.Implements) > 1 {
 			sort.Strings(sym.Implements)
 		}
-		if sym.Kind == KindExtension {
+		if sym.Kind == KindExtension || sym.Language == LangGo {
 			continue
 		}
 		for _, target := range sym.Implements {
