@@ -1,0 +1,448 @@
+import XCTest
+@testable import VesperCore
+
+final class CalendarTests: XCTestCase {
+    private static var utcCalendar: Calendar {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        return cal
+    }
+
+    // MARK: - CalendarLogic Tests
+
+    func testFormatTimeRange() {
+        let utc = TimeZone(secondsFromGMT: 0)!
+        XCTAssertEqual(
+            CalendarLogic.formatTimeRange(
+                startISO: "2026-11-29T09:00:00Z",
+                endISO: "2026-11-29T10:30:00Z",
+                allDay: true,
+                timeZone: utc
+            ),
+            "All day"
+        )
+        XCTAssertEqual(
+            CalendarLogic.formatTimeRange(
+                startISO: "2026-11-29T09:00:00Z",
+                endISO: "2026-11-29T10:30:00Z",
+                allDay: false,
+                timeZone: utc
+            ),
+            "9:00 AM \u{2013} 10:30 AM"
+        )
+        XCTAssertEqual(
+            CalendarLogic.formatTimeRange(
+                startISO: "2026-11-29T14:15:00Z",
+                endISO: "",
+                allDay: false,
+                timeZone: utc
+            ),
+            "2:15 PM"
+        )
+        XCTAssertEqual(
+            CalendarLogic.formatTimeRange(
+                startISO: "",
+                endISO: "",
+                allDay: false,
+                timeZone: utc
+            ),
+            "—"
+        )
+    }
+
+    func testGroupEventsByDayOrdersChronologicallyAndAllDayFirst() {
+        let cal = Self.utcCalendar
+        let events: [CalendarEvent] = [
+            CalendarEvent(
+                id: "ev-3",
+                title: "Afternoon Review",
+                startAt: "2026-11-29T15:00:00Z",
+                endAt: "2026-11-29T16:00:00Z",
+                allDay: false
+            ),
+            CalendarEvent(
+                id: "ev-next",
+                title: "Monday Planning",
+                startAt: "2026-11-30T09:00:00Z",
+                endAt: "2026-11-30T10:00:00Z",
+                allDay: false
+            ),
+            CalendarEvent(
+                id: "ev-1",
+                title: "Standup",
+                startAt: "2026-11-29T09:00:00Z",
+                endAt: "2026-11-29T09:30:00Z",
+                allDay: false
+            ),
+            CalendarEvent(
+                id: "ev-allday",
+                title: "Company Offsite",
+                startAt: "2026-11-29T00:00:00Z",
+                endAt: "2026-11-30T00:00:00Z",
+                allDay: true
+            ),
+        ]
+
+        let grouped = CalendarLogic.groupEventsByDay(events, calendar: cal)
+        XCTAssertEqual(grouped.map(\.dayKey), ["2026-11-29", "2026-11-30"])
+        XCTAssertEqual(grouped[0].events.map(\.id), ["ev-allday", "ev-1", "ev-3"])
+        XCTAssertEqual(grouped[1].events.map(\.id), ["ev-next"])
+    }
+
+    func testFormatDayHeader() {
+        let cal = Self.utcCalendar
+        let now = APIDate.parse("2026-11-29T12:00:00Z")!
+
+        XCTAssertEqual(CalendarLogic.formatDayHeader("2026-11-29", now: now, calendar: cal), "Today \u{00B7} Sun, Nov 29")
+        XCTAssertEqual(CalendarLogic.formatDayHeader("2026-11-30", now: now, calendar: cal), "Tomorrow \u{00B7} Mon, Nov 30")
+        XCTAssertEqual(CalendarLogic.formatDayHeader("2026-11-28", now: now, calendar: cal), "Yesterday \u{00B7} Sat, Nov 28")
+        XCTAssertEqual(CalendarLogic.formatDayHeader("2026-12-03", now: now, calendar: cal), "Thu, Dec 3")
+    }
+
+    func testPartitionReminders() {
+        let cal = Self.utcCalendar
+        let now = APIDate.parse("2026-11-29T14:00:00Z")!
+
+        let reminders: [CalendarReminder] = [
+            CalendarReminder(id: "r-overdue-yesterday", title: "File expenses", dueAt: "2026-11-28T17:00:00Z", priority: 1, completed: false),
+            CalendarReminder(id: "r-overdue-morning", title: "Call dentist", dueAt: "2026-11-29T10:00:00Z", priority: 5, completed: false),
+            CalendarReminder(id: "r-completed-past", title: "Morning run", dueAt: "2026-11-29T08:00:00Z", priority: 0, completed: true),
+            CalendarReminder(id: "r-today-evening", title: "Prep slides", dueAt: "2026-11-29T18:00:00Z", priority: 1, completed: false),
+            CalendarReminder(id: "r-upcoming", title: "Book flights", dueAt: "2026-12-02T09:00:00Z", priority: 0, completed: false),
+            CalendarReminder(id: "r-nodue-low", title: "Organize desk", dueAt: nil, priority: 0, completed: false),
+            CalendarReminder(id: "r-nodue-high", title: "Renew passport", dueAt: nil, priority: 1, completed: false),
+        ]
+
+        let result = CalendarLogic.partitionReminders(reminders, now: now, calendar: cal)
+        XCTAssertEqual(result.overdue.map(\.id), ["r-overdue-yesterday", "r-overdue-morning"])
+        XCTAssertEqual(result.today.map(\.id), ["r-today-evening", "r-completed-past"])
+        XCTAssertEqual(result.upcoming.map(\.id), ["r-upcoming"])
+        XCTAssertEqual(result.noDue.map(\.id), ["r-nodue-high", "r-nodue-low"])
+    }
+
+    func testProposalSummaryExtraction() {
+        let utc = TimeZone(secondsFromGMT: 0)!
+
+        let eventProposal = CalendarProposal(
+            id: "prop-1",
+            kind: "create_event",
+            payload: [
+                "title": .string("Architecture Sync"),
+                "start_at": .string("2026-11-30T15:00:00Z"),
+                "end_at": .string("2026-11-30T16:00:00Z"),
+                "all_day": .bool(false),
+                "location": .string("Zoom"),
+                "calendar_name": .string("Work"),
+            ],
+            reason: "Requested during sprint planning"
+        )
+        let evSummary = CalendarLogic.proposalSummary(eventProposal, timeZone: utc)
+        XCTAssertEqual(evSummary.title, "Architecture Sync")
+        XCTAssertTrue(evSummary.detail.contains("Nov 30"))
+        XCTAssertTrue(evSummary.detail.contains("3:00 PM \u{2013} 4:00 PM"))
+        XCTAssertTrue(evSummary.detail.contains("Zoom"))
+        XCTAssertTrue(evSummary.detail.contains("Work"))
+        XCTAssertTrue(evSummary.detail.contains("Requested during sprint planning"))
+
+        let reminderProposal = CalendarProposal(
+            id: "prop-2",
+            kind: "create_reminder",
+            payload: [
+                "title": .string("Send Q4 metrics"),
+                "list_name": .string("Work"),
+                "due_at": .string("2026-12-01T17:00:00Z"),
+            ],
+            reason: "Follow-up from standup"
+        )
+        let remSummary = CalendarLogic.proposalSummary(reminderProposal, timeZone: utc)
+        XCTAssertEqual(remSummary.title, "Send Q4 metrics")
+        XCTAssertTrue(remSummary.detail.contains("Work"))
+        XCTAssertTrue(remSummary.detail.contains("Due Dec 1, 5:00 PM"))
+        XCTAssertTrue(remSummary.detail.contains("Follow-up from standup"))
+
+        let deleteProposal = CalendarProposal(
+            id: "prop-3",
+            kind: "delete_event",
+            payload: ["event_id": .string("ev-99")],
+            reason: "Duplicate hold"
+        )
+        let delSummary = CalendarLogic.proposalSummary(deleteProposal, timeZone: utc)
+        XCTAssertEqual(delSummary.title, "Delete Calendar Event")
+        XCTAssertTrue(delSummary.detail.contains("Removes event from calendar"))
+        XCTAssertTrue(delSummary.detail.contains("Duplicate hold"))
+    }
+
+    // MARK: - Codable Decoding & Round-Trip Tests
+
+    func testCalendarModelsDecodingAndRoundTrip() throws {
+        let briefingJSON = """
+        {
+          "date": "2026-11-29",
+          "events": [
+            {
+              "id": "ev-1",
+              "workspace_id": "ws-1",
+              "user_id": "u-1",
+              "source_id": "src-1",
+              "external_id": "ek-123",
+              "calendar_name": "Work",
+              "calendar_color": "#3B82F6",
+              "title": "Deep Work Block",
+              "notes": "No Slack",
+              "location": "Home Office",
+              "url": "https://example.com/meet",
+              "start_at": "2026-11-29T10:00:00Z",
+              "end_at": "2026-11-29T12:00:00Z",
+              "all_day": false,
+              "timezone": "America/Los_Angeles",
+              "status": "confirmed",
+              "attendees": [
+                {"email": "alex@example.com", "name": "Alex", "status": "accepted"}
+              ],
+              "recurrence_rule": "FREQ=WEEKLY;BYDAY=MO",
+              "created_at": "2026-11-28T00:00:00Z",
+              "updated_at": "2026-11-28T00:00:00Z"
+            }
+          ],
+          "overdue_reminders": [
+            {
+              "id": "rem-1",
+              "workspace_id": "ws-1",
+              "user_id": "u-1",
+              "list_name": "Personal",
+              "title": "Pay invoice",
+              "due_at": "2026-11-28T17:00:00Z",
+              "priority": 1,
+              "completed": false,
+              "created_at": "2026-11-20T00:00:00Z",
+              "updated_at": "2026-11-20T00:00:00Z"
+            }
+          ],
+          "due_today_reminders": [],
+          "pending_proposals_count": 2,
+          "focus": {
+            "workspace_id": "ws-1",
+            "user_id": "u-1",
+            "mode": "Deep Work",
+            "active": true,
+            "suppress_notifications": true,
+            "updated_at": "2026-11-29T09:00:00Z"
+          }
+        }
+        """.data(using: .utf8)!
+
+        let briefing = try JSONDecoder().decode(CalendarDailyBriefing.self, from: briefingJSON)
+        XCTAssertEqual(briefing.date, "2026-11-29")
+        XCTAssertEqual(briefing.events.count, 1)
+        XCTAssertEqual(briefing.events[0].calendarName, "Work")
+        XCTAssertEqual(briefing.events[0].attendees.first?.email, "alex@example.com")
+        XCTAssertEqual(briefing.overdueReminders.count, 1)
+        XCTAssertEqual(briefing.overdueReminders[0].priority, 1)
+        XCTAssertEqual(briefing.pendingProposalsCount, 2)
+        XCTAssertEqual(briefing.focus.mode, "Deep Work")
+        XCTAssertTrue(briefing.focus.active)
+        XCTAssertTrue(briefing.focus.suppressNotifications)
+
+        let roundTripped = try JSONDecoder().decode(
+            CalendarDailyBriefing.self,
+            from: JSONEncoder().encode(briefing)
+        )
+        XCTAssertEqual(roundTripped, briefing)
+    }
+
+    func testEventKitSyncPayloadAndResponseDecoding() throws {
+        let req = EventKitSyncRequest(
+            sourceName: "Apple Calendar & Reminders",
+            windowStart: "2026-11-22T00:00:00Z",
+            windowEnd: "2026-12-29T00:00:00Z",
+            events: [
+                EventKitSyncEventPayload(
+                    externalId: "ek-ev-1",
+                    calendarName: "Home",
+                    calendarColor: "#10B981",
+                    title: "Dinner",
+                    startAt: "2026-11-29T19:00:00Z",
+                    endAt: "2026-11-29T20:30:00Z",
+                    allDay: false
+                )
+            ],
+            reminders: [
+                EventKitSyncReminderPayload(
+                    externalId: "ek-rem-1",
+                    listName: "Groceries",
+                    title: "Coffee beans",
+                    priority: 5,
+                    completed: false
+                )
+            ],
+            pruneMissingReminders: true,
+            approvedSince: "2026-11-29T00:00:00Z"
+        )
+        let encoded = try JSONEncoder().encode(req)
+        let decodedReq = try JSONDecoder().decode(EventKitSyncRequest.self, from: encoded)
+        XCTAssertEqual(decodedReq, req)
+
+        let respJSON = """
+        {
+          "source_id": "src-ek-1",
+          "events_upserted": 12,
+          "events_deleted": 1,
+          "reminders_upserted": 8,
+          "reminders_deleted": 0,
+          "approved_proposals": [
+            {
+              "id": "prop-approved-1",
+              "kind": "create_event",
+              "payload": {"title": "Focus Block", "start_at": "2026-11-30T10:00:00Z", "end_at": "2026-11-30T11:00:00Z"},
+              "reason": "Protect morning focus",
+              "status": "approved"
+            }
+          ],
+          "synced_at": "2026-11-29T22:00:00Z"
+        }
+        """.data(using: .utf8)!
+
+        let resp = try JSONDecoder().decode(EventKitSyncResponse.self, from: respJSON)
+        XCTAssertEqual(resp.sourceId, "src-ek-1")
+        XCTAssertEqual(resp.eventsUpserted, 12)
+        XCTAssertEqual(resp.eventsDeleted, 1)
+        XCTAssertEqual(resp.remindersUpserted, 8)
+        XCTAssertEqual(resp.approvedProposals.count, 1)
+        XCTAssertEqual(resp.approvedProposals[0].payload["title"]?.stringValue, "Focus Block")
+    }
+
+    func testApproveProposalAndFreeSlotDecoding() throws {
+        let approveJSON = """
+        {
+          "proposal": {
+            "id": "prop-1",
+            "kind": "create_event",
+            "payload": {"title": "Sync"},
+            "status": "approved"
+          },
+          "event": {
+            "id": "ev-created-1",
+            "title": "Sync",
+            "start_at": "2026-11-30T14:00:00Z",
+            "end_at": "2026-11-30T14:30:00Z"
+          }
+        }
+        """.data(using: .utf8)!
+        let approve = try JSONDecoder().decode(CalendarApproveProposalResponse.self, from: approveJSON)
+        XCTAssertEqual(approve.proposal.status, "approved")
+        XCTAssertEqual(approve.event?.id, "ev-created-1")
+        XCTAssertNil(approve.reminder)
+
+        let slotsJSON = """
+        {
+          "slots": [
+            {"start_at": "2026-11-30T09:00:00Z", "end_at": "2026-11-30T10:00:00Z", "duration_mins": 60}
+          ]
+        }
+        """.data(using: .utf8)!
+        let slots = try JSONDecoder().decode(CalendarFreeSlotListResponse.self, from: slotsJSON)
+        XCTAssertEqual(slots.slots.count, 1)
+        XCTAssertEqual(slots.slots[0].durationMins, 60)
+    }
+
+    // MARK: - API Request Construction Tests
+
+    func testCalendarAPIRequestURLsAndMethods() {
+        let briefing = CalendarAPI.dailyBriefing(date: "2026-11-29", tz: "America/Los_Angeles")
+        XCTAssertEqual(briefing.method, "GET")
+        XCTAssertEqual(briefing.pathAndQuery, "/api/v1/calendar/briefing?date=2026-11-29&tz=America%2FLos_Angeles")
+
+        let sources = CalendarAPI.listSources()
+        XCTAssertEqual(sources.method, "GET")
+        XCTAssertEqual(sources.pathAndQuery, "/api/v1/calendar/sources")
+
+        let upsert = CalendarAPI.upsertSource(kind: "caldav", name: "iCloud", caldavUrl: "https://caldav.icloud.com")
+        XCTAssertEqual(upsert.method, "POST")
+        XCTAssertEqual(upsert.pathAndQuery, "/api/v1/calendar/sources")
+        XCTAssertNotNil(upsert.body)
+
+        let delSource = CalendarAPI.deleteSource(id: "src-1")
+        XCTAssertEqual(delSource.method, "DELETE")
+        XCTAssertEqual(delSource.pathAndQuery, "/api/v1/calendar/sources/src-1")
+
+        let syncCalDAV = CalendarAPI.syncCalDAVSource(id: "src-1")
+        XCTAssertEqual(syncCalDAV.method, "POST")
+        XCTAssertEqual(syncCalDAV.pathAndQuery, "/api/v1/calendar/sources/src-1/sync")
+
+        let syncEK = CalendarAPI.syncEventKit(EventKitSyncRequest())
+        XCTAssertEqual(syncEK.method, "POST")
+        XCTAssertEqual(syncEK.pathAndQuery, "/api/v1/calendar/sync/eventkit")
+
+        let listEvents = CalendarAPI.listEvents(
+            start: "2026-11-29T00:00:00Z",
+            end: "2026-12-06T00:00:00Z",
+            calendarName: "Work",
+            query: "sync"
+        )
+        XCTAssertEqual(listEvents.method, "GET")
+        XCTAssertEqual(
+            listEvents.pathAndQuery,
+            "/api/v1/calendar/events?start=2026-11-29T00%3A00%3A00Z&end=2026-12-06T00%3A00%3A00Z&calendar_name=Work&q=sync"
+        )
+
+        let createEv = CalendarAPI.createEvent(
+            title: "Standup",
+            startAt: "2026-11-29T09:00:00Z",
+            endAt: "2026-11-29T09:15:00Z"
+        )
+        XCTAssertEqual(createEv.method, "POST")
+        XCTAssertEqual(createEv.pathAndQuery, "/api/v1/calendar/events")
+
+        let delEv = CalendarAPI.deleteEvent(id: "ev-1")
+        XCTAssertEqual(delEv.method, "DELETE")
+        XCTAssertEqual(delEv.pathAndQuery, "/api/v1/calendar/events/ev-1")
+
+        let freeSlots = CalendarAPI.findFreeSlots(
+            start: "2026-11-29T00:00:00Z",
+            end: "2026-12-01T00:00:00Z",
+            durationMins: 45,
+            timezone: "UTC"
+        )
+        XCTAssertEqual(freeSlots.method, "GET")
+        XCTAssertEqual(
+            freeSlots.pathAndQuery,
+            "/api/v1/calendar/free-slots?start=2026-11-29T00%3A00%3A00Z&end=2026-12-01T00%3A00%3A00Z&duration_mins=45&timezone=UTC"
+        )
+
+        let listRem = CalendarAPI.listReminders(completed: false, listName: "Work", query: "tax")
+        XCTAssertEqual(listRem.method, "GET")
+        XCTAssertEqual(listRem.pathAndQuery, "/api/v1/calendar/reminders?completed=false&list_name=Work&q=tax")
+
+        let createRem = CalendarAPI.createReminder(title: "Submit report")
+        XCTAssertEqual(createRem.method, "POST")
+        XCTAssertEqual(createRem.pathAndQuery, "/api/v1/calendar/reminders")
+
+        let updateRem = CalendarAPI.updateReminder(id: "rem-1", completed: true)
+        XCTAssertEqual(updateRem.method, "PATCH")
+        XCTAssertEqual(updateRem.pathAndQuery, "/api/v1/calendar/reminders/rem-1")
+
+        let delRem = CalendarAPI.deleteReminder(id: "rem-1")
+        XCTAssertEqual(delRem.method, "DELETE")
+        XCTAssertEqual(delRem.pathAndQuery, "/api/v1/calendar/reminders/rem-1")
+
+        let listProps = CalendarAPI.listProposals(status: "pending")
+        XCTAssertEqual(listProps.method, "GET")
+        XCTAssertEqual(listProps.pathAndQuery, "/api/v1/calendar/proposals?status=pending")
+
+        let approveProp = CalendarAPI.approveProposal(id: "prop-1")
+        XCTAssertEqual(approveProp.method, "POST")
+        XCTAssertEqual(approveProp.pathAndQuery, "/api/v1/calendar/proposals/prop-1/approve")
+
+        let rejectProp = CalendarAPI.rejectProposal(id: "prop-1")
+        XCTAssertEqual(rejectProp.method, "POST")
+        XCTAssertEqual(rejectProp.pathAndQuery, "/api/v1/calendar/proposals/prop-1/reject")
+
+        let getFocus = CalendarAPI.getFocusState()
+        XCTAssertEqual(getFocus.method, "GET")
+        XCTAssertEqual(getFocus.pathAndQuery, "/api/v1/calendar/focus")
+
+        let setFocus = CalendarAPI.setFocusState(mode: "Deep Work", active: true, suppressNotifications: true)
+        XCTAssertEqual(setFocus.method, "PUT")
+        XCTAssertEqual(setFocus.pathAndQuery, "/api/v1/calendar/focus")
+    }
+}
