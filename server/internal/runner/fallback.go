@@ -228,6 +228,9 @@ func (r *Runner) recordUsage(ctx context.Context, c runCtx, infos []json.RawMess
 // otherwise. With no usable target the run is left alone: the limit may have
 // lifted early, and if not the normal failure path applies.
 func (r *Runner) selectHarness(ctx context.Context, c *runCtx, turn store.RunTurn) (string, error) {
+	if c.spec.Harness == agentdef.HarnessLocal {
+		return "", nil
+	}
 	if len(chainOf(c.spec)) == 0 {
 		return "", nil
 	}

@@ -35,6 +35,12 @@ func (f *testMailIMAP) MoveByUID(context.Context, string, []uint32, string) erro
 func (f *testMailIMAP) MoveByMessageID(context.Context, string, string, string) (bool, error) {
 	return true, nil
 }
+func (f *testMailIMAP) FetchMessage(context.Context, string, uint32) ([]byte, error) {
+	return nil, nil
+}
+func (f *testMailIMAP) AppendDraft(context.Context, string, []byte) (uint32, error) {
+	return 1, nil
+}
 
 type testMailCardDAV struct{}
 

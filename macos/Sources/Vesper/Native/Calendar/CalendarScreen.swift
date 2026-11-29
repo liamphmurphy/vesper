@@ -1,0 +1,1736 @@
+import SwiftUI
+import VesperCore
+
+/// Native SwiftUI workbench for Apple Calendar, Reminders & Focus Integration (`/calendar`).
+struct CalendarScreen: View {
+    enum AgendaRange: String, CaseIterable, Hashable {
+        case day
+        case week
+
+        var label: String {
+            switch self {
+            case .day: return "Day"
+            case .week: return "Week"
+            }
+        }
+    }
+
+    enum FocusPreset: String, CaseIterable, Identifiable {
+        case off = ""
+        case deepWork = "Deep Work"
+        case dnd = "Do Not Disturb"
+        case personal = "Personal"
+        case travel = "Travel"
+
+        var id: String { rawValue }
+
+        var label: String {
+            rawValue.isEmpty ? "Off" : rawValue
+        }
+
+        var symbol: String {
+            switch self {
+            case .off: return "moon"
+            case .deepWork: return "sparkles"
+            case .dnd: return "moon.fill"
+            case .personal: return "person.fill"
+            case .travel: return "airplane"
+            }
+        }
+    }
+
+    @Environment(NativeScreenContext.self) private var context
+    @Environment(\.vesperTheme) private var theme
+
+    @State private var eventKit = EventKitBridge()
+
+    @State private var loading = true
+    @State private var errorMessage: String?
+
+    @State private var agendaRange: AgendaRange = .week
+    @State private var anchorDate = Calendar.current.startOfDay(for: Date())
+    @State private var searchQuery = ""
+    @State private var showCompletedReminders = false
+
+    @State private var events: [CalendarEvent] = []
+    @State private var reminders: [CalendarReminder] = []
+    @State private var proposals: [CalendarProposal] = []
+    @State private var sources: [CalendarSource] = []
+    @State private var focusState = CalendarFocusState()
+
+    // Free slots bar
+    @State private var freeSlotDurationMins = 30
+    @State private var loadingSlots = false
+    @State private var freeSlots: [CalendarFreeSlot] = []
+    @State private var showFreeSlots = false
+
+    // Quick-add reminder
+    @State private var quickReminderTitle = ""
+    @State private var quickReminderDueToday = false
+    @State private var addingReminder = false
+    @FocusState private var quickReminderFocused: Bool
+
+    // Sheets
+    @State private var newEventSheetOpen = false
+    @State private var newEventInitialStart: Date? = nil
+    @State private var newEventInitialEnd: Date? = nil
+    @State private var sourcesSheetOpen = false
+
+    @State private var busyProposalIds: Set<String> = []
+    @State private var savingFocus = false
+
+    private var filteredEvents: [CalendarEvent] {
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let active = events.filter { $0.status.lowercased() != "cancelled" }
+        guard !q.isEmpty else { return active }
+        return active.filter { ev in
+            ev.title.lowercased().contains(q)
+                || ev.location.lowercased().contains(q)
+                || ev.calendarName.lowercased().contains(q)
+                || ev.notes.lowercased().contains(q)
+                || ev.attendees.contains { $0.name.lowercased().contains(q) || $0.email.lowercased().contains(q) }
+        }
+    }
+
+    private var visibleReminders: [CalendarReminder] {
+        let base = showCompletedReminders ? reminders : reminders.filter { !$0.completed }
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return base }
+        return base.filter { rem in
+            rem.title.lowercased().contains(q)
+                || rem.listName.lowercased().contains(q)
+                || rem.notes.lowercased().contains(q)
+        }
+    }
+
+    private var currentChrome: NativeChrome {
+        let pendingCount = proposals.count
+        let subtitle: String? = {
+            if focusState.active && !focusState.mode.isEmpty {
+                return "Focus: \(focusState.mode)"
+            }
+            if pendingCount > 0 {
+                return "\(pendingCount) pending proposal\(pendingCount == 1 ? "" : "s")"
+            }
+            return nil
+        }()
+        return NativeChrome(
+            title: "Calendar",
+            subtitle: subtitle,
+            toolbarItems: [
+                ShellToolbarItem(id: "calendar.sync", label: "Sync Apple", icon: "arrow.triangle.2.circlepath", kind: .button, accent: false, showsLabel: true),
+                ShellToolbarItem(id: "calendar.sources", label: "Sources", icon: "server.rack", kind: .button, accent: false, showsLabel: true),
+                ShellToolbarItem(id: "calendar.new_event", label: "New Event", icon: "plus", kind: .button, accent: true, showsLabel: true),
+            ]
+        )
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            topActionAndFocusBar
+            Divider().overlay(theme.palette.border)
+
+            if loading && events.isEmpty && reminders.isEmpty {
+                VStack(spacing: 12) {
+                    SkeletonBar(height: 54)
+                    SkeletonBar(height: 160)
+                    SkeletonBar(height: 120)
+                }
+                .padding(24)
+            } else if let errorMessage, events.isEmpty && reminders.isEmpty {
+                QueryErrorView(message: errorMessage) {
+                    Task { await reloadAll() }
+                }
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        if !proposals.isEmpty {
+                            proposalsStrip
+                        }
+
+                        if let ekError = eventKit.lastError, !ekError.isEmpty {
+                            eventKitErrorBanner(ekError)
+                        }
+
+                        HStack(alignment: .top, spacing: 20) {
+                            agendaColumn
+                                .frame(maxWidth: .infinity, alignment: .leading)
+
+                            remindersSidebar
+                                .frame(width: 330, alignment: .topLeading)
+                        }
+                    }
+                    .padding(20)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(theme.palette.background)
+        .onChange(of: currentChrome, initial: true) { _, next in
+            context.chrome = next
+        }
+        .onAppear {
+            context.onCommand = { command in handleCommand(command) }
+        }
+        .task(id: "\(agendaRange.rawValue)|\(Int(anchorDate.timeIntervalSince1970))") {
+            if let client = context.store.client {
+                eventKit.startObserving(using: client) { _ in
+                    Task { await reloadAll() }
+                }
+            }
+            await reloadAll()
+        }
+        .onDisappear {
+            eventKit.stopObserving()
+        }
+        .sheet(isPresented: $newEventSheetOpen) {
+            NewCalendarEventSheet(
+                initialStart: newEventInitialStart,
+                initialEnd: newEventInitialEnd
+            ) { created in
+                events.append(created)
+                Task { await reloadAll() }
+            }
+            .environment(context)
+            .environment(\.vesperTheme, theme)
+        }
+        .sheet(isPresented: $sourcesSheetOpen) {
+            CalendarSourcesSheet(
+                sources: sources,
+                eventKit: eventKit,
+                onChanged: {
+                    Task { await reloadAll() }
+                }
+            )
+            .environment(context)
+            .environment(\.vesperTheme, theme)
+        }
+    }
+
+    // MARK: - Top Chrome & Focus Mode Bar
+
+    private var topActionAndFocusBar: some View {
+        HStack(spacing: 10) {
+            focusModePill
+
+            Divider()
+                .frame(height: 18)
+                .overlay(theme.palette.border)
+
+            // Sync Apple Calendar button
+            Button {
+                syncAppleCalendar()
+            } label: {
+                HStack(spacing: 6) {
+                    if eventKit.isSyncing {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else {
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                    }
+                    Text(eventKit.isSyncing ? "Syncing\u{2026}" : "Sync Apple Calendar")
+                }
+            }
+            .buttonStyle(.vesper())
+            .disabled(eventKit.isSyncing)
+
+            if let syncedAt = eventKit.lastSyncedAt {
+                Text("Synced \(APIDate.waited(CalendarLogic.isoString(from: syncedAt)))")
+                    .vesperText(.small, theme)
+                    .foregroundStyle(theme.palette.tertiaryText)
+            }
+
+            Spacer()
+
+            Button {
+                sourcesSheetOpen = true
+            } label: {
+                Label("Sources (\(sources.count))", systemImage: "server.rack")
+            }
+            .buttonStyle(.vesper())
+
+            Button {
+                quickReminderFocused = true
+            } label: {
+                Label("Reminder", systemImage: "plus")
+            }
+            .buttonStyle(.vesper())
+
+            Button {
+                newEventInitialStart = nil
+                newEventInitialEnd = nil
+                newEventSheetOpen = true
+            } label: {
+                Label("Event", systemImage: "plus")
+            }
+            .buttonStyle(.vesper(.primary))
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 12)
+        .background(theme.palette.surface)
+    }
+
+    private var focusModePill: some View {
+        let isActive = focusState.active && !focusState.mode.isEmpty
+        let fg: Color = isActive ? theme.palette.accent : theme.palette.secondaryText
+        let bg: Color = isActive
+            ? theme.swiftUIColor("accent-soft", fallback: theme.palette.selected)
+            : theme.swiftUIColor("surface-sunken", fallback: theme.palette.background)
+
+        return HStack(spacing: 6) {
+            Menu {
+                ForEach(FocusPreset.allCases) { preset in
+                    Button {
+                        applyFocusPreset(preset)
+                    } label: {
+                        Label(preset.label, systemImage: preset.symbol)
+                    }
+                }
+                if isActive {
+                    Divider()
+                    Button {
+                        toggleSuppressNotifications()
+                    } label: {
+                        Label(
+                            focusState.suppressNotifications ? "Allow Notifications" : "Suppress Notifications",
+                            systemImage: focusState.suppressNotifications ? "bell" : "bell.slash"
+                        )
+                    }
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: isActive ? "moon.fill" : "moon")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text(isActive ? focusState.mode : "Focus: Off")
+                        .font(.system(size: theme.pointSize(.small), weight: .semibold))
+                    if isActive && focusState.suppressNotifications {
+                        Image(systemName: "bell.slash.fill")
+                            .font(.system(size: 10))
+                    }
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 9, weight: .semibold))
+                }
+                .foregroundStyle(fg)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(bg, in: Capsule())
+                .overlay(Capsule().stroke(isActive ? theme.palette.accent.opacity(0.45) : theme.palette.border))
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .disabled(savingFocus)
+
+            if isActive {
+                Button {
+                    applyFocusPreset(.off)
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(theme.palette.tertiaryText)
+                }
+                .buttonStyle(.plain)
+                .help("Turn off Focus mode")
+                .disabled(savingFocus)
+            }
+        }
+    }
+
+    // MARK: - Pending Persona Proposals Strip
+
+    private var proposalsStrip: some View {
+        let amberFg = theme.swiftUIColor("pill-human-fg", fallback: .orange)
+        let amberBg = theme.swiftUIColor("pill-human-bg", fallback: Color.orange.opacity(0.10))
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "sparkles")
+                    .foregroundStyle(amberFg)
+                Text("Pending Persona Proposals (\(proposals.count))")
+                    .font(.system(size: theme.pointSize(.body), weight: .semibold))
+                    .foregroundStyle(amberFg)
+                Spacer()
+                Text("Review before writing to your calendar")
+                    .vesperText(.small, theme)
+                    .foregroundStyle(theme.palette.secondaryText)
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(proposals) { proposal in
+                    let summary = CalendarLogic.proposalSummary(proposal)
+                    let busy = busyProposalIds.contains(proposal.id)
+                    HStack(alignment: .center, spacing: 12) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 6) {
+                                TonePill(label: proposalKindLabel(proposal.kind), tone: "human")
+                                Text(summary.title)
+                                    .font(.system(size: theme.pointSize(.body), weight: .semibold))
+                                    .foregroundStyle(theme.palette.text)
+                            }
+                            Text(summary.detail)
+                                .vesperText(.small, theme)
+                                .foregroundStyle(theme.palette.secondaryText)
+                                .lineLimit(2)
+                        }
+
+                        Spacer()
+
+                        Button("Reject") {
+                            decideProposal(proposal, approve: false)
+                        }
+                        .buttonStyle(.vesper())
+                        .disabled(busy)
+
+                        Button("Approve") {
+                            decideProposal(proposal, approve: true)
+                        }
+                        .buttonStyle(.vesper(.approve))
+                        .disabled(busy)
+                    }
+                    .padding(12)
+                    .background(theme.palette.surface, in: RoundedRectangle(cornerRadius: 10))
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(amberFg.opacity(0.35)))
+                }
+            }
+        }
+        .padding(14)
+        .background(amberBg, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(amberFg.opacity(0.35)))
+    }
+
+    private func eventKitErrorBanner(_ message: String) -> some View {
+        let fg = theme.swiftUIColor("pill-blocked-fg", fallback: .red)
+        let bg = theme.swiftUIColor("pill-blocked-bg", fallback: Color.red.opacity(0.10))
+        return HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(fg)
+            Text(message)
+                .vesperText(.small, theme)
+                .foregroundStyle(fg)
+            Spacer()
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(bg, in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    // MARK: - Left Column: Agenda + Free Slots
+
+    private var agendaColumn: some View {
+        let grouped = CalendarLogic.groupEventsByDay(filteredEvents)
+
+        return VStack(alignment: .leading, spacing: 14) {
+            // Range switcher + date navigation + search
+            HStack(spacing: 10) {
+                HStack(spacing: 4) {
+                    ForEach(AgendaRange.allCases, id: \.self) { range in
+                        let selected = agendaRange == range
+                        Button {
+                            agendaRange = range
+                        } label: {
+                            Text(range.label)
+                                .font(.system(size: theme.pointSize(.small), weight: selected ? .semibold : .regular))
+                                .foregroundStyle(selected ? theme.palette.accent : theme.palette.secondaryText)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 5)
+                                .background(
+                                    selected ? theme.swiftUIColor("accent-soft", fallback: theme.palette.selected) : Color.clear,
+                                    in: Capsule()
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(3)
+                .background(theme.palette.surface, in: Capsule())
+                .overlay(Capsule().stroke(theme.palette.border))
+
+                HStack(spacing: 4) {
+                    Button { shiftAnchor(by: -1) } label: {
+                        Image(systemName: "chevron.left")
+                    }
+                    .buttonStyle(.vesper())
+
+                    Button("Today") {
+                        anchorDate = Calendar.current.startOfDay(for: Date())
+                    }
+                    .buttonStyle(.vesper())
+
+                    Button { shiftAnchor(by: 1) } label: {
+                        Image(systemName: "chevron.right")
+                    }
+                    .buttonStyle(.vesper())
+                }
+
+                Spacer()
+
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .foregroundStyle(theme.palette.tertiaryText)
+                    TextField("Filter events & reminders\u{2026}", text: $searchQuery)
+                        .textFieldStyle(.plain)
+                        .vesperText(.small, theme)
+                    if !searchQuery.isEmpty {
+                        Button { searchQuery = "" } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(theme.palette.tertiaryText)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .frame(maxWidth: 230)
+                .background(theme.palette.surface, in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(theme.palette.border))
+            }
+
+            // Quick Find Free Slots bar
+            freeSlotsBar
+
+            // Agenda event list
+            if grouped.isEmpty {
+                VStack(spacing: 10) {
+                    Image(systemName: "calendar")
+                        .font(.system(size: 28))
+                        .foregroundStyle(theme.palette.tertiaryText)
+                    Text("No events in this \(agendaRange == .day ? "day" : "week")")
+                        .vesperText(.heading, theme)
+                    Text("Sync Apple Calendar, connect a CalDAV source, or create an event to see your schedule here.")
+                        .vesperText(.small, theme)
+                        .foregroundStyle(theme.palette.secondaryText)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 380)
+                    HStack(spacing: 8) {
+                        Button("Sync Apple Calendar") { syncAppleCalendar() }
+                            .buttonStyle(.vesper())
+                        Button {
+                            newEventInitialStart = nil
+                            newEventInitialEnd = nil
+                            newEventSheetOpen = true
+                        } label: {
+                            Label("New Event", systemImage: "plus")
+                        }
+                        .buttonStyle(.vesper(.primary))
+                    }
+                    .padding(.top, 4)
+                }
+                .padding(.vertical, 44)
+                .padding(.horizontal, 20)
+                .frame(maxWidth: .infinity)
+                .background(theme.palette.surface, in: RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).stroke(theme.palette.border))
+            } else {
+                LazyVStack(alignment: .leading, spacing: 16) {
+                    ForEach(grouped, id: \.dayKey) { section in
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Text(CalendarLogic.formatDayHeader(section.dayKey))
+                                    .font(.system(size: theme.pointSize(.body), weight: .semibold))
+                                    .foregroundStyle(theme.palette.text)
+                                Spacer()
+                                Text("\(section.events.count) event\(section.events.count == 1 ? "" : "s")")
+                                    .vesperText(.small, theme)
+                                    .foregroundStyle(theme.palette.tertiaryText)
+                            }
+
+                            VStack(spacing: 8) {
+                                ForEach(section.events) { event in
+                                    eventCard(event)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var freeSlotsBar: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "clock.badge.checkmark")
+                    .foregroundStyle(theme.palette.accent)
+                Text("Find Free Slots")
+                    .font(.system(size: theme.pointSize(.small), weight: .semibold))
+                    .foregroundStyle(theme.palette.text)
+
+                Picker("", selection: $freeSlotDurationMins) {
+                    Text("30 min").tag(30)
+                    Text("45 min").tag(45)
+                    Text("60 min").tag(60)
+                    Text("90 min").tag(90)
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .frame(width: 240)
+
+                Spacer()
+
+                Button {
+                    Task { await loadFreeSlots() }
+                } label: {
+                    if loadingSlots {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Text("Find Slots")
+                    }
+                }
+                .buttonStyle(.vesper())
+                .disabled(loadingSlots)
+
+                if showFreeSlots {
+                    Button {
+                        showFreeSlots = false
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(theme.palette.tertiaryText)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            if showFreeSlots {
+                if freeSlots.isEmpty {
+                    Text("No conflict-free \(freeSlotDurationMins)-minute slots found in this window.")
+                        .vesperText(.small, theme)
+                        .foregroundStyle(theme.palette.secondaryText)
+                } else {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(freeSlots.prefix(12)) { slot in
+                                Button {
+                                    newEventInitialStart = APIDate.parse(slot.startAt)
+                                    newEventInitialEnd = APIDate.parse(slot.endAt)
+                                    newEventSheetOpen = true
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(slotDayLabel(slot.startAt))
+                                            .font(.system(size: 10, weight: .semibold))
+                                            .foregroundStyle(theme.palette.accent)
+                                        Text(CalendarLogic.formatTimeRange(startISO: slot.startAt, endISO: slot.endAt, allDay: false))
+                                            .font(.system(size: theme.pointSize(.small), design: .monospaced))
+                                            .foregroundStyle(theme.palette.text)
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(
+                                        theme.swiftUIColor("accent-soft", fallback: theme.palette.selected),
+                                        in: RoundedRectangle(cornerRadius: 8)
+                                    )
+                                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(theme.palette.accent.opacity(0.35)))
+                                }
+                                .buttonStyle(.plain)
+                                .help("Click to schedule an event in this slot")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .padding(12)
+        .background(theme.palette.surface, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(theme.palette.border))
+    }
+
+    private func eventCard(_ event: CalendarEvent) -> some View {
+        let dotColor = Color(cssHex: event.calendarColor) ?? theme.palette.accent
+
+        return HStack(alignment: .top, spacing: 12) {
+            // Color accent bar
+            RoundedRectangle(cornerRadius: 2)
+                .fill(dotColor)
+                .frame(width: 4)
+                .padding(.vertical, 2)
+
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(event.title.isEmpty ? "(Untitled)" : event.title)
+                        .font(.system(size: theme.pointSize(.body), weight: .semibold))
+                        .foregroundStyle(theme.palette.text)
+
+                    Spacer()
+
+                    Text(CalendarLogic.formatTimeRange(startISO: event.startAt, endISO: event.endAt, allDay: event.allDay))
+                        .font(.system(size: theme.pointSize(.small), design: .monospaced))
+                        .foregroundStyle(theme.palette.secondaryText)
+
+                    Button {
+                        deleteEvent(event)
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.system(size: 11))
+                            .foregroundStyle(theme.palette.tertiaryText)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Delete event")
+                }
+
+                HStack(spacing: 10) {
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(dotColor)
+                            .frame(width: 7, height: 7)
+                        Text(event.calendarName)
+                            .vesperText(.small, theme)
+                            .foregroundStyle(theme.palette.secondaryText)
+                    }
+
+                    if !event.location.isEmpty {
+                        HStack(spacing: 4) {
+                            Image(systemName: "mappin.and.ellipse")
+                                .font(.system(size: 10))
+                            Text(event.location)
+                                .lineLimit(1)
+                        }
+                        .vesperText(.small, theme)
+                        .foregroundStyle(theme.palette.secondaryText)
+                    }
+                }
+
+                if !event.attendees.isEmpty {
+                    HStack(spacing: 6) {
+                        ForEach(Array(event.attendees.prefix(3).enumerated()), id: \.offset) { _, attendee in
+                            let label = attendee.name.isEmpty ? attendee.email : attendee.name
+                            Text(label)
+                                .font(.system(size: 11))
+                                .foregroundStyle(theme.palette.secondaryText)
+                                .lineLimit(1)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(
+                                    theme.swiftUIColor("surface-sunken", fallback: theme.palette.background),
+                                    in: Capsule()
+                                )
+                        }
+                        if event.attendees.count > 3 {
+                            Text("+\(event.attendees.count - 3)")
+                                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                .foregroundStyle(theme.palette.tertiaryText)
+                        }
+                    }
+                    .padding(.top, 2)
+                }
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(theme.palette.surface, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(theme.palette.border))
+    }
+
+    // MARK: - Right Sidebar: Reminders Checklist
+
+    private var remindersSidebar: some View {
+        let groups = CalendarLogic.partitionReminders(visibleReminders)
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Reminders")
+                    .font(.system(size: theme.pointSize(.heading), weight: .semibold))
+                    .foregroundStyle(theme.palette.text)
+
+                let openCount = reminders.filter { !$0.completed }.count
+                Text("\(openCount)")
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(theme.palette.accent)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(theme.swiftUIColor("accent-soft", fallback: theme.palette.selected), in: Capsule())
+
+                Spacer()
+
+                Button(showCompletedReminders ? "Hide Done" : "Show Done") {
+                    showCompletedReminders.toggle()
+                }
+                .buttonStyle(.plain)
+                .vesperText(.small, theme)
+                .foregroundStyle(theme.palette.secondaryText)
+            }
+
+            // Inline quick-add reminder
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    TextField("Add a reminder\u{2026}", text: $quickReminderTitle)
+                        .textFieldStyle(.plain)
+                        .vesperText(.body, theme)
+                        .focused($quickReminderFocused)
+                        .onSubmit {
+                            addQuickReminder()
+                        }
+
+                    Button {
+                        addQuickReminder()
+                    } label: {
+                        Image(systemName: "plus.circle.fill")
+                            .font(.system(size: 16))
+                            .foregroundStyle(
+                                quickReminderTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                    ? theme.palette.tertiaryText
+                                    : theme.palette.accent
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(addingReminder || quickReminderTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(
+                    theme.swiftUIColor("surface-sunken", fallback: theme.palette.background),
+                    in: RoundedRectangle(cornerRadius: 8)
+                )
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(theme.palette.border))
+
+                Toggle("Due today", isOn: $quickReminderDueToday)
+                    .toggleStyle(.checkbox)
+                    .vesperText(.small, theme)
+                    .foregroundStyle(theme.palette.secondaryText)
+            }
+
+            if visibleReminders.isEmpty {
+                VStack(spacing: 6) {
+                    Text("No reminders")
+                        .vesperText(.body, theme)
+                        .foregroundStyle(theme.palette.secondaryText)
+                    Text("Type above to capture a task or sync Apple Reminders.")
+                        .vesperText(.small, theme)
+                        .foregroundStyle(theme.palette.tertiaryText)
+                        .multilineTextAlignment(.center)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 28)
+            } else {
+                VStack(alignment: .leading, spacing: 14) {
+                    if !groups.overdue.isEmpty {
+                        reminderSection(title: "Overdue", items: groups.overdue, tone: "blocked")
+                    }
+                    if !groups.today.isEmpty {
+                        reminderSection(title: "Today", items: groups.today, tone: "accent")
+                    }
+                    if !groups.upcoming.isEmpty {
+                        reminderSection(title: "Upcoming", items: groups.upcoming, tone: "neutral")
+                    }
+                    if !groups.noDue.isEmpty {
+                        reminderSection(title: "Anytime", items: groups.noDue, tone: "neutral")
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .background(theme.palette.surface, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(theme.palette.border))
+    }
+
+    private func reminderSection(title: String, items: [CalendarReminder], tone: String) -> some View {
+        let headerColor: Color = {
+            switch tone {
+            case "blocked": return theme.swiftUIColor("pill-blocked-fg", fallback: .red)
+            case "accent": return theme.palette.accent
+            default: return theme.palette.tertiaryText
+            }
+        }()
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(title.uppercased())
+                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(headerColor)
+                Spacer()
+                Text("\(items.count)")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(theme.palette.tertiaryText)
+            }
+
+            ForEach(items) { reminder in
+                reminderRow(reminder, isOverdue: tone == "blocked")
+            }
+        }
+    }
+
+    private func reminderRow(_ reminder: CalendarReminder, isOverdue: Bool) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Button {
+                toggleReminderCompletion(reminder)
+            } label: {
+                Image(systemName: reminder.completed ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 15))
+                    .foregroundStyle(
+                        reminder.completed
+                            ? theme.swiftUIColor("pill-done-fg", fallback: .green)
+                            : (isOverdue ? theme.swiftUIColor("pill-blocked-fg", fallback: .red) : theme.palette.secondaryText)
+                    )
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 1)
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 5) {
+                    if let badge = priorityBadge(reminder.priority) {
+                        Text(badge.label)
+                            .font(.system(size: 10, weight: .bold, design: .monospaced))
+                            .foregroundStyle(badge.color)
+                    }
+                    Text(reminder.title)
+                        .vesperText(.body, theme)
+                        .strikethrough(reminder.completed)
+                        .foregroundStyle(reminder.completed ? theme.palette.tertiaryText : theme.palette.text)
+                        .lineLimit(2)
+                }
+
+                HStack(spacing: 6) {
+                    if !reminder.listName.isEmpty {
+                        Text(reminder.listName)
+                            .vesperText(.small, theme)
+                            .foregroundStyle(theme.palette.tertiaryText)
+                    }
+                    if let dueAt = reminder.dueAt, !dueAt.isEmpty {
+                        Text(formatReminderDue(dueAt))
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(
+                                isOverdue && !reminder.completed
+                                    ? theme.swiftUIColor("pill-blocked-fg", fallback: .red)
+                                    : theme.palette.secondaryText
+                            )
+                    }
+                }
+            }
+
+            Spacer(minLength: 4)
+
+            Button {
+                deleteReminder(reminder)
+            } label: {
+                Image(systemName: "trash")
+                    .font(.system(size: 11))
+                    .foregroundStyle(theme.palette.tertiaryText)
+            }
+            .buttonStyle(.plain)
+            .help("Delete reminder")
+        }
+        .padding(.vertical, 5)
+        .padding(.horizontal, 6)
+        .background(
+            theme.swiftUIColor("surface-sunken", fallback: theme.palette.background).opacity(0.6),
+            in: RoundedRectangle(cornerRadius: 7)
+        )
+    }
+
+    // MARK: - Actions & Networking
+
+    private func handleCommand(_ command: NativeCommand) {
+        guard case .toolbarAction(let itemId, _) = command else { return }
+        switch itemId {
+        case "calendar.sync":
+            syncAppleCalendar()
+        case "calendar.sources":
+            sourcesSheetOpen = true
+        case "calendar.new_event":
+            newEventInitialStart = nil
+            newEventInitialEnd = nil
+            newEventSheetOpen = true
+        default:
+            break
+        }
+    }
+
+    private func shiftAnchor(by delta: Int) {
+        let days = agendaRange == .day ? delta : delta * 7
+        if let next = Calendar.current.date(byAdding: .day, value: days, to: anchorDate) {
+            anchorDate = next
+        }
+    }
+
+    private func windowBounds() -> (start: Date, end: Date) {
+        let cal = Calendar.current
+        let start = cal.startOfDay(for: anchorDate)
+        let days = agendaRange == .day ? 1 : 7
+        let end = cal.date(byAdding: .day, value: days, to: start) ?? start.addingTimeInterval(Double(days) * 86_400)
+        return (start, end)
+    }
+
+    private func reloadAll() async {
+        loading = true
+        errorMessage = nil
+        guard let client = context.store.client else {
+            errorMessage = APIError.unauthorized.userMessage
+            loading = false
+            return
+        }
+
+        let bounds = windowBounds()
+        let startISO = CalendarLogic.isoString(from: bounds.start)
+        let endISO = CalendarLogic.isoString(from: bounds.end)
+
+        do {
+            async let evReq = client.send(CalendarAPI.listEvents(start: startISO, end: endISO, limit: 300))
+            async let remReq = client.send(CalendarAPI.listReminders(limit: 300))
+            async let propReq = client.send(CalendarAPI.listProposals(status: "pending", limit: 100))
+            async let srcReq = client.send(CalendarAPI.listSources())
+            async let focusReq = client.send(CalendarAPI.getFocusState())
+
+            let (evRes, remRes, propRes, srcRes, focusRes) = try await (evReq, remReq, propReq, srcReq, focusReq)
+            events = evRes.events
+            reminders = remRes.reminders
+            proposals = propRes.proposals
+            sources = srcRes.sources
+            focusState = focusRes
+            loading = false
+        } catch is CancellationError {
+            return
+        } catch {
+            errorMessage = (error as? APIError)?.userMessage ?? error.localizedDescription
+            loading = false
+        }
+    }
+
+    private func syncAppleCalendar() {
+        guard let client = context.store.client else { return }
+        Task {
+            if let res = await eventKit.syncNow(using: client) {
+                context.showToast(
+                    ToastItemModel(
+                        id: "calendar.eventkit.synced",
+                        title: "Apple Calendar synced",
+                        description: "\(res.eventsUpserted) events \u{00B7} \(res.remindersUpserted) reminders",
+                        tone: .success
+                    )
+                )
+                await reloadAll()
+            } else if let err = eventKit.lastError {
+                context.showToast(
+                    ToastItemModel(
+                        id: "calendar.eventkit.err",
+                        title: "Apple Calendar sync failed",
+                        description: err,
+                        tone: .error
+                    )
+                )
+            }
+        }
+    }
+
+    private func applyFocusPreset(_ preset: FocusPreset) {
+        guard let client = context.store.client, !savingFocus else { return }
+        savingFocus = true
+        let active = preset != .off
+        let suppress = active && (preset == .deepWork || preset == .dnd)
+        Task {
+            defer { savingFocus = false }
+            do {
+                focusState = try await client.send(
+                    CalendarAPI.setFocusState(
+                        mode: preset.rawValue,
+                        active: active,
+                        suppressNotifications: suppress
+                    )
+                )
+                context.showToast(
+                    ToastItemModel(
+                        id: "calendar.focus.updated",
+                        title: active ? "Focus: \(preset.label)" : "Focus mode off",
+                        tone: .success
+                    )
+                )
+            } catch {
+                context.showToast(
+                    ToastItemModel(
+                        id: "calendar.focus.err",
+                        title: "Couldn\u{2019}t update Focus mode",
+                        description: (error as? APIError)?.userMessage,
+                        tone: .error
+                    )
+                )
+            }
+        }
+    }
+
+    private func toggleSuppressNotifications() {
+        guard let client = context.store.client, !savingFocus else { return }
+        savingFocus = true
+        let nextSuppress = !focusState.suppressNotifications
+        Task {
+            defer { savingFocus = false }
+            do {
+                focusState = try await client.send(
+                    CalendarAPI.setFocusState(
+                        mode: focusState.mode,
+                        active: focusState.active,
+                        suppressNotifications: nextSuppress
+                    )
+                )
+            } catch {
+                context.showToast(
+                    ToastItemModel(
+                        id: "calendar.focus.suppress.err",
+                        title: "Couldn\u{2019}t update Focus notifications",
+                        description: (error as? APIError)?.userMessage,
+                        tone: .error
+                    )
+                )
+            }
+        }
+    }
+
+    private func loadFreeSlots() async {
+        guard let client = context.store.client else { return }
+        loadingSlots = true
+        defer { loadingSlots = false }
+        let bounds = windowBounds()
+        let start = max(Date(), bounds.start)
+        let end = max(bounds.end, start.addingTimeInterval(3 * 86_400))
+        do {
+            let res = try await client.send(
+                CalendarAPI.findFreeSlots(
+                    start: CalendarLogic.isoString(from: start),
+                    end: CalendarLogic.isoString(from: end),
+                    durationMins: freeSlotDurationMins,
+                    timezone: TimeZone.current.identifier,
+                    maxSlots: 20
+                )
+            )
+            freeSlots = res.slots
+            showFreeSlots = true
+        } catch {
+            context.showToast(
+                ToastItemModel(
+                    id: "calendar.slots.err",
+                    title: "Couldn\u{2019}t find free slots",
+                    description: (error as? APIError)?.userMessage,
+                    tone: .error
+                )
+            )
+        }
+    }
+
+    private func decideProposal(_ proposal: CalendarProposal, approve: Bool) {
+        guard let client = context.store.client else { return }
+        busyProposalIds.insert(proposal.id)
+        Task {
+            defer { busyProposalIds.remove(proposal.id) }
+            do {
+                if approve {
+                    _ = try await client.send(CalendarAPI.approveProposal(id: proposal.id))
+                    context.showToast(
+                        ToastItemModel(
+                            id: "calendar.proposal.approved.\(proposal.id)",
+                            title: "Proposal approved",
+                            tone: .success
+                        )
+                    )
+                } else {
+                    _ = try await client.send(CalendarAPI.rejectProposal(id: proposal.id))
+                    context.showToast(
+                        ToastItemModel(
+                            id: "calendar.proposal.rejected.\(proposal.id)",
+                            title: "Proposal rejected",
+                            tone: .neutral
+                        )
+                    )
+                }
+                proposals.removeAll { $0.id == proposal.id }
+                await reloadAll()
+            } catch {
+                context.showToast(
+                    ToastItemModel(
+                        id: "calendar.proposal.err",
+                        title: "Couldn\u{2019}t update proposal",
+                        description: (error as? APIError)?.userMessage,
+                        tone: .error
+                    )
+                )
+            }
+        }
+    }
+
+    private func addQuickReminder() {
+        let title = quickReminderTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty, let client = context.store.client, !addingReminder else { return }
+        addingReminder = true
+        let dueISO: String? = quickReminderDueToday
+            ? CalendarLogic.isoString(from: Calendar.current.date(bySettingHour: 17, minute: 0, second: 0, of: Date()) ?? Date())
+            : nil
+
+        Task {
+            defer { addingReminder = false }
+            do {
+                let created = try await client.send(
+                    CalendarAPI.createReminder(title: title, dueAt: dueISO)
+                )
+                reminders.insert(created, at: 0)
+                quickReminderTitle = ""
+            } catch {
+                context.showToast(
+                    ToastItemModel(
+                        id: "calendar.rem.add.err",
+                        title: "Couldn\u{2019}t add reminder",
+                        description: (error as? APIError)?.userMessage,
+                        tone: .error
+                    )
+                )
+            }
+        }
+    }
+
+    private func toggleReminderCompletion(_ reminder: CalendarReminder) {
+        guard let client = context.store.client else { return }
+        let next = !reminder.completed
+        Task {
+            do {
+                let updated = try await client.send(
+                    CalendarAPI.updateReminder(id: reminder.id, completed: next)
+                )
+                if let idx = reminders.firstIndex(where: { $0.id == reminder.id }) {
+                    reminders[idx] = updated
+                }
+            } catch {
+                context.showToast(
+                    ToastItemModel(
+                        id: "calendar.rem.toggle.err",
+                        title: "Couldn\u{2019}t update reminder",
+                        description: (error as? APIError)?.userMessage,
+                        tone: .error
+                    )
+                )
+            }
+        }
+    }
+
+    private func deleteReminder(_ reminder: CalendarReminder) {
+        guard let client = context.store.client else { return }
+        Task {
+            do {
+                _ = try await client.send(CalendarAPI.deleteReminder(id: reminder.id))
+                reminders.removeAll { $0.id == reminder.id }
+            } catch {
+                context.showToast(
+                    ToastItemModel(
+                        id: "calendar.rem.del.err",
+                        title: "Couldn\u{2019}t delete reminder",
+                        description: (error as? APIError)?.userMessage,
+                        tone: .error
+                    )
+                )
+            }
+        }
+    }
+
+    private func deleteEvent(_ event: CalendarEvent) {
+        guard let client = context.store.client else { return }
+        Task {
+            do {
+                _ = try await client.send(CalendarAPI.deleteEvent(id: event.id))
+                events.removeAll { $0.id == event.id }
+            } catch {
+                context.showToast(
+                    ToastItemModel(
+                        id: "calendar.ev.del.err",
+                        title: "Couldn\u{2019}t delete event",
+                        description: (error as? APIError)?.userMessage,
+                        tone: .error
+                    )
+                )
+            }
+        }
+    }
+
+    // MARK: - Formatting Helpers
+
+    private func proposalKindLabel(_ kind: String) -> String {
+        switch kind {
+        case "create_event": return "New Event"
+        case "update_event": return "Update Event"
+        case "delete_event": return "Delete Event"
+        case "create_reminder": return "New Reminder"
+        case "complete_reminder": return "Complete"
+        default: return kind.capitalized
+        }
+    }
+
+    private func slotDayLabel(_ iso: String) -> String {
+        guard let date = APIDate.parse(iso) else { return "" }
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.dateFormat = "EEE, MMM d"
+        return df.string(from: date)
+    }
+
+    private func formatReminderDue(_ iso: String) -> String {
+        guard let date = APIDate.parse(iso) else { return iso }
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.dateFormat = Calendar.current.isDateInToday(date) ? "h:mm a" : "MMM d, h:mm a"
+        return df.string(from: date)
+    }
+
+    private func priorityBadge(_ priority: Int) -> (label: String, color: Color)? {
+        switch priority {
+        case 1...3:
+            return ("!!!", theme.swiftUIColor("pill-blocked-fg", fallback: .red))
+        case 4...5:
+            return ("!!", theme.swiftUIColor("pill-human-fg", fallback: .orange))
+        case 6...9:
+            return ("!", theme.palette.accent)
+        default:
+            return nil
+        }
+    }
+}
+
+// MARK: - New Event Sheet
+
+private struct NewCalendarEventSheet: View {
+    @Environment(NativeScreenContext.self) private var context
+    @Environment(\.vesperTheme) private var theme
+    @Environment(\.dismiss) private var dismiss
+
+    let initialStart: Date?
+    let initialEnd: Date?
+    let onCreated: (CalendarEvent) -> Void
+
+    @State private var title = ""
+    @State private var calendarName = "Calendar"
+    @State private var colorHex = "#6366F1"
+    @State private var location = ""
+    @State private var notes = ""
+    @State private var allDay = false
+    @State private var startDate = Date()
+    @State private var endDate = Date().addingTimeInterval(3600)
+    @State private var saving = false
+    @State private var errorMessage: String?
+
+    private let colorSwatches = ["#6366F1", "#10B981", "#F59E0B", "#EF4444", "#3B82F6", "#EC4899"]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("New Calendar Event")
+                    .vesperText(.heading, theme)
+                Spacer()
+                Button("Cancel") { dismiss() }
+                    .buttonStyle(.vesper())
+                    .keyboardShortcut(.cancelAction)
+            }
+
+            if let errorMessage {
+                Text(errorMessage)
+                    .vesperText(.small, theme)
+                    .foregroundStyle(theme.swiftUIColor("pill-blocked-fg", fallback: .red))
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Title")
+                    .vesperText(.small, theme)
+                    .foregroundStyle(theme.palette.secondaryText)
+                TextField("Design review, 1:1, focus block\u{2026}", text: $title)
+                    .textFieldStyle(.roundedBorder)
+            }
+
+            Toggle("All-day event", isOn: $allDay)
+                .toggleStyle(.checkbox)
+
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Starts")
+                        .vesperText(.small, theme)
+                        .foregroundStyle(theme.palette.secondaryText)
+                    DatePicker(
+                        "",
+                        selection: $startDate,
+                        displayedComponents: allDay ? [.date] : [.date, .hourAndMinute]
+                    )
+                    .labelsHidden()
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Ends")
+                        .vesperText(.small, theme)
+                        .foregroundStyle(theme.palette.secondaryText)
+                    DatePicker(
+                        "",
+                        selection: $endDate,
+                        in: startDate...,
+                        displayedComponents: allDay ? [.date] : [.date, .hourAndMinute]
+                    )
+                    .labelsHidden()
+                }
+            }
+
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Calendar")
+                        .vesperText(.small, theme)
+                        .foregroundStyle(theme.palette.secondaryText)
+                    TextField("Calendar", text: $calendarName)
+                        .textFieldStyle(.roundedBorder)
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Color")
+                        .vesperText(.small, theme)
+                        .foregroundStyle(theme.palette.secondaryText)
+                    HStack(spacing: 6) {
+                        ForEach(colorSwatches, id: \.self) { hex in
+                            Button {
+                                colorHex = hex
+                            } label: {
+                                Circle()
+                                    .fill(Color(cssHex: hex) ?? theme.palette.accent)
+                                    .frame(width: 18, height: 18)
+                                    .overlay(
+                                        Circle()
+                                            .stroke(theme.palette.text, lineWidth: colorHex == hex ? 2 : 0)
+                                            .padding(-2)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.top, 4)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Location")
+                    .vesperText(.small, theme)
+                    .foregroundStyle(theme.palette.secondaryText)
+                TextField("Zoom, Room 4B, or address (optional)", text: $location)
+                    .textFieldStyle(.roundedBorder)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Notes")
+                    .vesperText(.small, theme)
+                    .foregroundStyle(theme.palette.secondaryText)
+                TextEditor(text: $notes)
+                    .font(.system(size: theme.pointSize(.body)))
+                    .frame(height: 70)
+                    .scrollContentBackground(.hidden)
+                    .padding(6)
+                    .background(
+                        theme.swiftUIColor("surface-sunken", fallback: theme.palette.surface),
+                        in: RoundedRectangle(cornerRadius: 6)
+                    )
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(theme.palette.border))
+            }
+
+            HStack {
+                Spacer()
+                Button(saving ? "Creating\u{2026}" : "Create Event") {
+                    saveEvent()
+                }
+                .buttonStyle(.vesper(.primary))
+                .disabled(saving || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 460)
+        .onAppear {
+            if let initialStart {
+                startDate = initialStart
+            }
+            if let initialEnd {
+                endDate = initialEnd
+            } else {
+                endDate = startDate.addingTimeInterval(3600)
+            }
+        }
+    }
+
+    private func saveEvent() {
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTitle.isEmpty, let client = context.store.client else { return }
+        saving = true
+        errorMessage = nil
+
+        let effectiveEnd = endDate > startDate
+            ? endDate
+            : startDate.addingTimeInterval(allDay ? 86_400 : 3600)
+
+        Task {
+            defer { saving = false }
+            do {
+                let created = try await client.send(
+                    CalendarAPI.createEvent(
+                        title: cleanTitle,
+                        startAt: CalendarLogic.isoString(from: startDate),
+                        endAt: CalendarLogic.isoString(from: effectiveEnd),
+                        allDay: allDay,
+                        calendarName: calendarName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : calendarName,
+                        calendarColor: colorHex,
+                        location: location.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : location,
+                        notes: notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : notes,
+                        timezone: TimeZone.current.identifier
+                    )
+                )
+                onCreated(created)
+                dismiss()
+            } catch {
+                errorMessage = (error as? APIError)?.userMessage ?? error.localizedDescription
+            }
+        }
+    }
+}
+
+// MARK: - CalDAV & EventKit Sources Sheet
+
+private struct CalendarSourcesSheet: View {
+    @Environment(NativeScreenContext.self) private var context
+    @Environment(\.vesperTheme) private var theme
+    @Environment(\.dismiss) private var dismiss
+
+    let sources: [CalendarSource]
+    let eventKit: EventKitBridge
+    let onChanged: () -> Void
+
+    @State private var name = ""
+    @State private var caldavUrl = ""
+    @State private var username = ""
+    @State private var password = ""
+    @State private var colorHex = "#6366F1"
+    @State private var saving = false
+    @State private var syncingSourceId: String? = nil
+    @State private var errorMessage: String?
+
+    private let colorSwatches = ["#6366F1", "#10B981", "#F59E0B", "#EF4444", "#3B82F6", "#EC4899"]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                Text("Calendar & Reminder Sources")
+                    .vesperText(.heading, theme)
+                Spacer()
+                Button("Done") { dismiss() }
+                    .buttonStyle(.vesper())
+                    .keyboardShortcut(.cancelAction)
+            }
+
+            // Native Apple EventKit status row
+            HStack(spacing: 10) {
+                Image(systemName: "applelogo")
+                    .font(.system(size: 16))
+                    .foregroundStyle(theme.palette.text)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Apple Calendar & Reminders (EventKit)")
+                        .font(.system(size: theme.pointSize(.body), weight: .semibold))
+                    Text("Calendar: \(eventKit.calendarAuth.label) \u{00B7} Reminders: \(eventKit.remindersAuth.label)")
+                        .vesperText(.small, theme)
+                        .foregroundStyle(theme.palette.secondaryText)
+                }
+                Spacer()
+                if !eventKit.calendarAuth.isAuthorized || !eventKit.remindersAuth.isAuthorized {
+                    Button("Grant Access") {
+                        Task { _ = await eventKit.requestAccess() }
+                    }
+                    .buttonStyle(.vesper(.primary))
+                }
+            }
+            .padding(12)
+            .background(theme.palette.surface, in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(theme.palette.border))
+
+            // Configured sources list
+            if !sources.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Configured Sources")
+                        .vesperText(.small, theme)
+                        .foregroundStyle(theme.palette.secondaryText)
+
+                    ForEach(sources) { src in
+                        HStack(spacing: 10) {
+                            Circle()
+                                .fill(Color(cssHex: src.color) ?? theme.palette.accent)
+                                .frame(width: 10, height: 10)
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Text(src.name)
+                                        .font(.system(size: theme.pointSize(.body), weight: .semibold))
+                                    TonePill(label: src.kind.uppercased(), tone: src.kind == "eventkit" ? "done" : "neutral")
+                                }
+                                if !src.caldavUrl.isEmpty {
+                                    Text(src.caldavUrl)
+                                        .vesperText(.small, theme)
+                                        .foregroundStyle(theme.palette.tertiaryText)
+                                        .lineLimit(1)
+                                }
+                                if !src.lastError.isEmpty {
+                                    Text(src.lastError)
+                                        .vesperText(.small, theme)
+                                        .foregroundStyle(theme.swiftUIColor("pill-blocked-fg", fallback: .red))
+                                        .lineLimit(2)
+                                }
+                            }
+                            Spacer()
+                            if src.kind == "caldav" {
+                                Button(syncingSourceId == src.id ? "Syncing\u{2026}" : "Sync") {
+                                    syncCalDAV(src)
+                                }
+                                .buttonStyle(.vesper())
+                                .disabled(syncingSourceId != nil)
+                            }
+                            Button {
+                                deleteSource(src)
+                            } label: {
+                                Image(systemName: "trash")
+                            }
+                            .buttonStyle(.vesper(.danger))
+                            .help("Remove source")
+                        }
+                        .padding(10)
+                        .background(theme.palette.surface, in: RoundedRectangle(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(theme.palette.border))
+                    }
+                }
+            }
+
+            Divider().overlay(theme.palette.border)
+
+            // Add CalDAV source form
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Add CalDAV Source")
+                    .font(.system(size: theme.pointSize(.body), weight: .semibold))
+
+                if let errorMessage {
+                    Text(errorMessage)
+                        .vesperText(.small, theme)
+                        .foregroundStyle(theme.swiftUIColor("pill-blocked-fg", fallback: .red))
+                }
+
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Name")
+                            .vesperText(.small, theme)
+                            .foregroundStyle(theme.palette.secondaryText)
+                        TextField("iCloud, Fastmail, Nextcloud\u{2026}", text: $name)
+                            .textFieldStyle(.roundedBorder)
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Color")
+                            .vesperText(.small, theme)
+                            .foregroundStyle(theme.palette.secondaryText)
+                        HStack(spacing: 6) {
+                            ForEach(colorSwatches, id: \.self) { hex in
+                                Button {
+                                    colorHex = hex
+                                } label: {
+                                    Circle()
+                                        .fill(Color(cssHex: hex) ?? theme.palette.accent)
+                                        .frame(width: 16, height: 16)
+                                        .overlay(
+                                            Circle()
+                                                .stroke(theme.palette.text, lineWidth: colorHex == hex ? 2 : 0)
+                                                .padding(-2)
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.top, 4)
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("CalDAV URL")
+                        .vesperText(.small, theme)
+                        .foregroundStyle(theme.palette.secondaryText)
+                    TextField("https://caldav.icloud.com/...", text: $caldavUrl)
+                        .textFieldStyle(.roundedBorder)
+                }
+
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Username")
+                            .vesperText(.small, theme)
+                            .foregroundStyle(theme.palette.secondaryText)
+                        TextField("user@example.com", text: $username)
+                            .textFieldStyle(.roundedBorder)
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("App-Specific Password")
+                            .vesperText(.small, theme)
+                            .foregroundStyle(theme.palette.secondaryText)
+                        SecureField("Password", text: $password)
+                            .textFieldStyle(.roundedBorder)
+                    }
+                }
+
+                HStack {
+                    Spacer()
+                    Button(saving ? "Adding\u{2026}" : "Add CalDAV Source") {
+                        addCalDAVSource()
+                    }
+                    .buttonStyle(.vesper(.primary))
+                    .disabled(
+                        saving
+                            || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            || caldavUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    )
+                }
+            }
+        }
+        .padding(20)
+        .frame(width: 540)
+    }
+
+    private func addCalDAVSource() {
+        guard let client = context.store.client else { return }
+        saving = true
+        errorMessage = nil
+        Task {
+            defer { saving = false }
+            do {
+                _ = try await client.send(
+                    CalendarAPI.upsertSource(
+                        kind: "caldav",
+                        name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+                        caldavUrl: caldavUrl.trimmingCharacters(in: .whitespacesAndNewlines),
+                        username: username.trimmingCharacters(in: .whitespacesAndNewlines),
+                        password: password.isEmpty ? nil : password,
+                        color: colorHex,
+                        enabled: true
+                    )
+                )
+                name = ""
+                caldavUrl = ""
+                username = ""
+                password = ""
+                onChanged()
+            } catch {
+                errorMessage = (error as? APIError)?.userMessage ?? error.localizedDescription
+            }
+        }
+    }
+
+    private func syncCalDAV(_ source: CalendarSource) {
+        guard let client = context.store.client else { return }
+        syncingSourceId = source.id
+        errorMessage = nil
+        Task {
+            defer { syncingSourceId = nil }
+            do {
+                let res = try await client.send(CalendarAPI.syncCalDAVSource(id: source.id))
+                context.showToast(
+                    ToastItemModel(
+                        id: "calendar.caldav.synced.\(source.id)",
+                        title: "Synced \(source.name)",
+                        description: "\(res.eventsUpserted) events \u{00B7} \(res.remindersUpserted) reminders",
+                        tone: .success
+                    )
+                )
+                onChanged()
+            } catch {
+                errorMessage = (error as? APIError)?.userMessage ?? error.localizedDescription
+            }
+        }
+    }
+
+    private func deleteSource(_ source: CalendarSource) {
+        guard let client = context.store.client else { return }
+        Task {
+            do {
+                _ = try await client.send(CalendarAPI.deleteSource(id: source.id))
+                onChanged()
+            } catch {
+                errorMessage = (error as? APIError)?.userMessage ?? error.localizedDescription
+            }
+        }
+    }
+}

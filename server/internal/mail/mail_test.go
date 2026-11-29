@@ -4,15 +4,18 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/liamphmurphy/vesper/server/internal/apperr"
 	"github.com/liamphmurphy/vesper/server/internal/secrets"
 	"github.com/liamphmurphy/vesper/server/internal/seed"
 	"github.com/liamphmurphy/vesper/server/internal/store"
@@ -20,13 +23,21 @@ import (
 )
 
 type fakeIMAP struct {
-	mailboxes  []Mailbox
-	fetched    InboxFetchResult
-	searchRes  []MessageSummary
-	movedUIDs  []movedCall
-	movedMsgID []movedMsgIDCall
-	created    []string
-	renamed    [][2]string
+	mailboxes      []Mailbox
+	fetched        InboxFetchResult
+	searchRes      []MessageSummary
+	movedUIDs      []movedCall
+	movedMsgID     []movedMsgIDCall
+	created        []string
+	renamed        [][2]string
+	rawMessages    map[string][]byte // key: folder + "/" + uid
+	appendedDrafts []appendedDraftCall
+	nextDraftUID   uint32
+}
+
+type appendedDraftCall struct {
+	folder string
+	raw    []byte
 }
 
 type movedCall struct {
@@ -68,6 +79,39 @@ func (f *fakeIMAP) MoveByUID(_ context.Context, source string, uids []uint32, ta
 func (f *fakeIMAP) MoveByMessageID(_ context.Context, source, msgID, target string) (bool, error) {
 	f.movedMsgID = append(f.movedMsgID, movedMsgIDCall{source: source, messageID: msgID, target: target})
 	return true, nil
+}
+func (f *fakeIMAP) FetchMessage(_ context.Context, folder string, uid uint32) ([]byte, error) {
+	key := fmt.Sprintf("%s/%d", folder, uid)
+	if raw, ok := f.rawMessages[key]; ok {
+		return slices.Clone(raw), nil
+	}
+	return nil, apperr.ErrNotFound
+}
+func (f *fakeIMAP) AppendDraft(_ context.Context, folder string, raw []byte) (uint32, error) {
+	f.appendedDrafts = append(f.appendedDrafts, appendedDraftCall{folder: folder, raw: slices.Clone(raw)})
+	f.nextDraftUID++
+	return f.nextDraftUID, nil
+}
+
+type fakeSender struct {
+	calls []sentCall
+}
+
+type sentCall struct {
+	creds      AccountCredentials
+	from       string
+	recipients []string
+	raw        []byte
+}
+
+func (f *fakeSender) Send(_ context.Context, creds AccountCredentials, from string, recipients []string, raw []byte) error {
+	f.calls = append(f.calls, sentCall{
+		creds:      creds,
+		from:       from,
+		recipients: slices.Clone(recipients),
+		raw:        slices.Clone(raw),
+	})
+	return nil
 }
 
 type fakeCardDAV struct {
@@ -298,5 +342,186 @@ func TestScopedBasicAuthTransportHostLockdown(t *testing.T) {
 	_ = resp.Body.Close()
 	if gotAuth != "" {
 		t.Fatalf("credentials leaked to non-allowed host: %q", gotAuth)
+	}
+}
+
+func TestReadThreadGetAttachmentAndGatedCompose(t *testing.T) {
+	ctx := context.Background()
+	_, svc, ws, user, fi, _ := setupTestEnv(t)
+	fs := &fakeSender{}
+	svc.NewSender = func() Sender { return fs }
+
+	if _, err := svc.UpsertAccount(ctx, ws, user, UpsertAccountInput{
+		Enabled:  true,
+		DryRun:   false,
+		Email:    "liam@icloud.com",
+		Password: "app-password",
+	}); err != nil {
+		t.Fatalf("upsert account: %v", err)
+	}
+
+	// Verify SMTP defaults & update.
+	cfg, err := svc.GetSMTPConfig(ctx, ws, user)
+	if err != nil {
+		t.Fatalf("GetSMTPConfig: %v", err)
+	}
+	if cfg.EffectiveHost != "smtp.mail.me.com" || cfg.EffectivePort != 587 {
+		t.Fatalf("unexpected default SMTP: %+v", cfg)
+	}
+	cfg, err = svc.UpdateSMTPConfig(ctx, ws, user, "smtp.custom.test", 465)
+	if err != nil {
+		t.Fatalf("UpdateSMTPConfig: %v", err)
+	}
+	if cfg.EffectiveHost != "smtp.custom.test" || cfg.EffectivePort != 465 {
+		t.Fatalf("unexpected updated SMTP: %+v", cfg)
+	}
+
+	// Populate a 2-message thread with an attachment on message 2.
+	pdfBytes := []byte("%PDF-1.4\nreceipt-data")
+	msg1 := strings.Join([]string{
+		"From: Alice <alice@example.com>",
+		"To: liam@icloud.com",
+		"Subject: Contract Review",
+		"Date: Mon, 02 Mar 2026 10:00:00 +0000",
+		"Message-ID: <thread-1@example.com>",
+		"Content-Type: text/plain; charset=utf-8",
+		"",
+		"Initial contract draft.",
+	}, "\r\n")
+	msg2 := strings.Join([]string{
+		"From: Bob <bob@example.com>",
+		"To: liam@icloud.com",
+		"Subject: Re: Contract Review",
+		"Date: Mon, 02 Mar 2026 11:00:00 +0000",
+		"Message-ID: <thread-2@example.com>",
+		"In-Reply-To: <thread-1@example.com>",
+		"References: <thread-1@example.com>",
+		"MIME-Version: 1.0",
+		`Content-Type: multipart/mixed; boundary="b1"`,
+		"",
+		"--b1",
+		"Content-Type: text/plain; charset=utf-8",
+		"",
+		"Updated PDF attached.",
+		"--b1",
+		`Content-Type: application/pdf; name="contract.pdf"`,
+		`Content-Disposition: attachment; filename="contract.pdf"`,
+		"Content-Transfer-Encoding: base64",
+		"",
+		base64.StdEncoding.EncodeToString(pdfBytes),
+		"--b1--",
+		"",
+	}, "\r\n")
+
+	fi.rawMessages = map[string][]byte{
+		"INBOX/10": []byte(msg1),
+		"INBOX/11": []byte(msg2),
+	}
+	fi.searchRes = []MessageSummary{
+		{UID: 10, Subject: "Contract Review", MessageID: "<thread-1@example.com>"},
+		{UID: 11, Subject: "Re: Contract Review", MessageID: "<thread-2@example.com>"},
+	}
+
+	thread, err := svc.ReadThread(ctx, ws, user, "INBOX", 11)
+	if err != nil {
+		t.Fatalf("ReadThread: %v", err)
+	}
+	if len(thread.Messages) != 2 {
+		t.Fatalf("expected 2 messages in thread, got %d", len(thread.Messages))
+	}
+	if thread.Messages[0].UID != 10 || thread.Messages[1].UID != 11 {
+		t.Fatalf("expected chronological order [10, 11], got [%d, %d]", thread.Messages[0].UID, thread.Messages[1].UID)
+	}
+	if len(thread.Messages[1].Attachments) != 1 {
+		t.Fatalf("expected 1 attachment metadata on uid 11, got %d", len(thread.Messages[1].Attachments))
+	}
+	attMeta := thread.Messages[1].Attachments[0]
+	if len(attMeta.Data) != 0 {
+		t.Fatalf("ThreadView must not retain raw attachment bytes")
+	}
+
+	att, err := svc.GetAttachment(ctx, ws, user, "INBOX", 11, attMeta.PartID)
+	if err != nil {
+		t.Fatalf("GetAttachment: %v", err)
+	}
+	if att.Filename != "contract.pdf" || string(att.Data) != string(pdfBytes) {
+		t.Fatalf("unexpected attachment: %+v", att)
+	}
+
+	// 1. ProposeDraft creates a pending_approval row and NEVER invokes SMTP or IMAP.
+	d1, err := svc.ProposeDraft(ctx, ws, user, DraftInput{
+		To:            []string{"alice@example.com"},
+		Subject:       "Re: Contract Review",
+		BodyText:      "Looks good to me.",
+		InReplyTo:     "<thread-2@example.com>",
+		ReferencesHdr: "<thread-1@example.com> <thread-2@example.com>",
+		ThreadFolder:  "INBOX",
+		ThreadUID:     11,
+		Reason:        "Draft reply requested by user",
+	})
+	if err != nil {
+		t.Fatalf("ProposeDraft: %v", err)
+	}
+	if d1.Status != DraftStatusPendingApproval {
+		t.Fatalf("expected pending_approval, got %q", d1.Status)
+	}
+	if len(fs.calls) != 0 || len(fi.appendedDrafts) != 0 {
+		t.Fatalf("ProposeDraft must never invoke SMTP or IMAP")
+	}
+
+	// 2. ApproveDraft("imap_draft") appends to IMAP Drafts and never invokes SMTP.
+	saved, err := svc.ApproveDraft(ctx, ws, user, d1.ID, "imap_draft")
+	if err != nil {
+		t.Fatalf("ApproveDraft(imap_draft): %v", err)
+	}
+	if saved.Status != DraftStatusSavedToIMAP || saved.IMAPDraftUID == nil || *saved.IMAPDraftUID == 0 {
+		t.Fatalf("expected saved_to_imap with uid, got %+v", saved)
+	}
+	if len(fi.appendedDrafts) != 1 || len(fs.calls) != 0 {
+		t.Fatalf("expected 1 IMAP append and 0 SMTP calls, got append=%d smtp=%d", len(fi.appendedDrafts), len(fs.calls))
+	}
+
+	// 3. ApproveDraft("send") invokes SMTP and sets status='sent', sent_at != nil.
+	d2, err := svc.ProposeDraft(ctx, ws, user, DraftInput{
+		To:       []string{"bob@example.com"},
+		Cc:       []string{"alice@example.com"},
+		Subject:  "Final Sign-off",
+		BodyText: "Approved!",
+	})
+	if err != nil {
+		t.Fatalf("ProposeDraft d2: %v", err)
+	}
+	sent, err := svc.ApproveDraft(ctx, ws, user, d2.ID, "send")
+	if err != nil {
+		t.Fatalf("ApproveDraft(send): %v", err)
+	}
+	if sent.Status != DraftStatusSent || sent.SentAt == nil {
+		t.Fatalf("expected sent with sent_at, got %+v", sent)
+	}
+	if len(fs.calls) != 1 || fs.calls[0].creds.SMTPHost != "smtp.custom.test" || fs.calls[0].creds.SMTPPort != 465 {
+		t.Fatalf("expected 1 SMTP call with custom host/port, got %+v", fs.calls)
+	}
+
+	// 4. RejectDraft blocks subsequent ApproveDraft("send").
+	d3, err := svc.ProposeDraft(ctx, ws, user, DraftInput{
+		To:       []string{"stranger@example.com"},
+		Subject:  "Do not send",
+		BodyText: "Nope",
+	})
+	if err != nil {
+		t.Fatalf("ProposeDraft d3: %v", err)
+	}
+	rej, err := svc.RejectDraft(ctx, ws, user, d3.ID, "user declined")
+	if err != nil {
+		t.Fatalf("RejectDraft: %v", err)
+	}
+	if rej.Status != DraftStatusRejected {
+		t.Fatalf("expected rejected, got %q", rej.Status)
+	}
+	if _, err := svc.ApproveDraft(ctx, ws, user, d3.ID, "send"); err == nil {
+		t.Fatalf("expected ApproveDraft on rejected draft to fail")
+	}
+	if len(fs.calls) != 1 {
+		t.Fatalf("rejected draft must never invoke SMTP, calls=%d", len(fs.calls))
 	}
 }

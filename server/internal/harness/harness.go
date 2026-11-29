@@ -146,6 +146,8 @@ func For(name string) (Harness, error) {
 		return Codex{}, nil
 	case agentdef.HarnessAntigravity:
 		return Antigravity{}, nil
+	case agentdef.HarnessLocal:
+		return NewLocalHarness(), nil
 	}
 	return nil, fmt.Errorf("harness: unknown harness %q", name)
 }

@@ -85,6 +85,18 @@ final class AppsAndSetupLogicTests: XCTestCase {
         let filtered = AppsHomeLogic.navModel(apps: [app], search: "http", devWorkspaceEnabled: false)
         XCTAssertEqual(filtered.sections.first(where: { $0.id == "tools" })?.items.map(\.href), ["/http"])
 
+        let allToolHrefs = Set(AppsHomeLogic.toolEntries(devWorkspaceEnabled: false).map(\.href))
+        for expected in ["/sheets", "/calendar", "/recorder", "/mail", "/evals"] {
+            XCTAssertTrue(allToolHrefs.contains(expected), "missing tool entry \(expected)")
+        }
+        let registry = NativeRouteRegistry.standard(debug: false)
+        XCTAssertEqual(registry.resolve("/sheets")?.screen, .sheets)
+        XCTAssertEqual(registry.resolve("/sheets/abc-123")?.screen, .sheetDetail)
+        XCTAssertEqual(registry.resolve("/calendar")?.screen, .calendar)
+        XCTAssertEqual(registry.resolve("/recorder")?.screen, .recorder)
+        XCTAssertEqual(registry.resolve("/mail")?.screen, .mail)
+        XCTAssertEqual(registry.resolve("/evals")?.screen, .evals)
+
         XCTAssertEqual(
             AppsHomeLogic.navAction(for: .navAction(navigatorId: AppsHomeLogic.navId, actionId: AppsHomeLogic.newAppAction)),
             .newApp(.blank)

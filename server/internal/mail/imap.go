@@ -15,6 +15,8 @@ import (
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
 	gomail "github.com/emersion/go-message/mail"
+
+	"github.com/liamphmurphy/vesper/server/internal/apperr"
 )
 
 const imapDialTimeout = 20 * time.Second
@@ -280,6 +282,64 @@ func (ic *IMAPClient) MoveByMessageID(_ context.Context, sourceFolder, messageID
 		return false, fmt.Errorf("imap move to %q: %w", targetFolder, err)
 	}
 	return true, nil
+}
+
+// FetchMessage fetches the full raw RFC 5322 bytes of a message by UID without
+// marking it as \Seen.
+func (ic *IMAPClient) FetchMessage(_ context.Context, folder string, uid uint32) ([]byte, error) {
+	folder = strings.TrimSpace(folder)
+	if folder == "" {
+		folder = "INBOX"
+	}
+	if _, err := ic.c.Select(folder, &imap.SelectOptions{ReadOnly: true}).Wait(); err != nil {
+		return nil, fmt.Errorf("imap select %q: %w", folder, err)
+	}
+	var set imap.UIDSet
+	set.AddNum(imap.UID(uid))
+	bodySection := &imap.FetchItemBodySection{Peek: true}
+	buffers, err := ic.c.Fetch(set, &imap.FetchOptions{
+		UID:         true,
+		BodySection: []*imap.FetchItemBodySection{bodySection},
+	}).Collect()
+	if err != nil {
+		return nil, fmt.Errorf("imap fetch uid %d: %w", uid, err)
+	}
+	for _, buf := range buffers {
+		if uint32(buf.UID) == uid || len(buffers) == 1 {
+			if raw := buf.FindBodySection(bodySection); len(raw) > 0 {
+				return raw, nil
+			}
+		}
+	}
+	return nil, fmt.Errorf("mail message %s/%d: %w", folder, uid, apperr.ErrNotFound)
+}
+
+// AppendDraft appends a raw RFC 5322 message to the given Drafts mailbox with
+// \Draft and \Seen flags and returns the newly assigned UID (if reported by the server).
+func (ic *IMAPClient) AppendDraft(_ context.Context, folder string, raw []byte) (uint32, error) {
+	folder = strings.TrimSpace(folder)
+	if folder == "" {
+		folder = "Drafts"
+	}
+	appendCmd := ic.c.Append(folder, int64(len(raw)), &imap.AppendOptions{
+		Flags: []imap.Flag{imap.FlagDraft, imap.FlagSeen},
+		Time:  time.Now(),
+	})
+	if _, err := appendCmd.Write(raw); err != nil {
+		_ = appendCmd.Close()
+		return 0, fmt.Errorf("imap append write: %w", err)
+	}
+	if err := appendCmd.Close(); err != nil {
+		return 0, fmt.Errorf("imap append close: %w", err)
+	}
+	data, err := appendCmd.Wait()
+	if err != nil {
+		return 0, fmt.Errorf("imap append wait: %w", err)
+	}
+	if data == nil {
+		return 0, nil
+	}
+	return uint32(data.UID), nil
 }
 
 func (ic *IMAPClient) fetchSummaries(uids []imap.UID, uidValidity uint32, includeSnippet bool) ([]MessageSummary, error) {

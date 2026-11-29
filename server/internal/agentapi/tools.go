@@ -20,17 +20,22 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/agents"
 	"github.com/liamphmurphy/vesper/server/internal/apperr"
 	"github.com/liamphmurphy/vesper/server/internal/artifacts"
+	"github.com/liamphmurphy/vesper/server/internal/calendar"
 	"github.com/liamphmurphy/vesper/server/internal/connectors"
 	"github.com/liamphmurphy/vesper/server/internal/customapps"
 	"github.com/liamphmurphy/vesper/server/internal/designs"
+	"github.com/liamphmurphy/vesper/server/internal/evals"
 	"github.com/liamphmurphy/vesper/server/internal/links"
+	"github.com/liamphmurphy/vesper/server/internal/localmodel"
 	"github.com/liamphmurphy/vesper/server/internal/mail"
 	"github.com/liamphmurphy/vesper/server/internal/media"
 	"github.com/liamphmurphy/vesper/server/internal/pageview"
 	"github.com/liamphmurphy/vesper/server/internal/realtime"
+	"github.com/liamphmurphy/vesper/server/internal/recordings"
 	"github.com/liamphmurphy/vesper/server/internal/retention"
 	"github.com/liamphmurphy/vesper/server/internal/runs"
 	"github.com/liamphmurphy/vesper/server/internal/semantic"
+	"github.com/liamphmurphy/vesper/server/internal/sheets"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/tracker"
 	"github.com/liamphmurphy/vesper/server/internal/usersecrets"
@@ -38,18 +43,23 @@ import (
 )
 
 type Deps struct {
-	Connectors *connectors.Service
-	Secrets    *usersecrets.Service
-	Q          *store.Queries
-	Runs       *runs.Service
-	Tracker    *tracker.Service
-	Wiki       *wiki.Service
-	Designs    *designs.Service
-	CustomApps *customapps.Service
-	Mail       *mail.Service
-	Semantic   *semantic.Service
-	Retention  *retention.Service
-	Events     *realtime.Hub
+	Connectors  *connectors.Service
+	Secrets     *usersecrets.Service
+	Q           *store.Queries
+	Runs        *runs.Service
+	Tracker     *tracker.Service
+	Wiki        *wiki.Service
+	Designs     *designs.Service
+	CustomApps  *customapps.Service
+	Mail        *mail.Service
+	Semantic    *semantic.Service
+	Retention   *retention.Service
+	Sheets      *sheets.Service
+	Calendar    *calendar.Service
+	Recordings  *recordings.Service
+	LocalModels *localmodel.Service
+	Evals       *evals.Service
+	Events      *realtime.Hub
 	// AppAPICall forwards vesper.api:* calls from a custom app MCP server for its owning user.
 	AppAPICall func(ctx context.Context, user store.User, method, rawPath string, body any) (any, error)
 	// Files keeps a file in the person's Library (save_file, render_pdf); nil where there is no object store.
@@ -1446,6 +1456,29 @@ var Tools = []Tool{
 	define("list_retention_cards", "Inspect the person's FSRS-5 spaced-repetition due queue, decks, retention stats, and flashcards.", listRetentionCards),
 	define("create_retention_cards", "Batch-create 1–25 FSRS-5 flashcards from conversation concepts, Deep Reader highlights, PDFs, articles, or Guided Learning courses.", createRetentionCards),
 	define("record_retention_review", "Record an FSRS-5 recall rating (again/1, hard/2, good/3, or easy/4) for a flashcard during a conversational quiz session and return its updated stability, difficulty, and next due interval.", recordRetentionReview),
+	define("sheet_list", "List the person's Native Sheets workbooks (titles, descriptions, tab names, and versions).", sheetListTool),
+	define("sheet_read", "Read a Native Sheets workbook's raw formulas, evaluated cell display values, errors, and pending proposals.", sheetReadTool),
+	define("sheet_create", "Create a new Native Sheets workbook with optional initial tabs, cells, and formulas.", sheetCreateTool),
+	define("sheet_propose_edits", "Propose cell, formula, formatting, row, or sheet edits on an existing Native Sheets workbook as a reviewable diff proposal (never overwrites live data without approval).", sheetProposeEditsTool),
+	define("sheet_evaluate_formula", "Evaluate a spreadsheet formula against a workbook's live cells without mutating the sheet.", sheetEvaluateFormulaTool),
+	define("list_calendar_events", "List the person's calendar events across Apple Calendar (EventKit) and CalDAV sources in a date range, along with their current Focus mode.", listCalendarEventsTool),
+	define("find_free_slots", "Find conflict-free calendar time slots of a given duration within working hours.", findFreeSlotsTool),
+	define("propose_calendar_event", "Propose a new calendar event for the person's approval (never writes directly to the calendar until approved).", proposeCalendarEventTool),
+	define("list_reminders", "List the person's Apple/Vesper Reminders (open by default, filterable by list or query).", listRemindersTool),
+	define("create_reminder", "Create a new reminder with optional due date, priority, and list name.", createReminderTool),
+	define("complete_reminder", "Mark a reminder completed or reopen it.", completeReminderTool),
+	define("list_recordings", "List local meeting, session, and voice memo recordings (titles, durations, speakers, and Knowledge links).", listRecordingsTool),
+	define("read_recording", "Read a recording's full timestamped multi-speaker transcript, summary, and action items.", readRecordingTool),
+	define("search_transcripts", "Search across all local meeting and session recording transcripts and summaries.", searchTranscriptsTool),
+	define("update_recording_notes", "Write a structured summary, action items, or speaker names onto a recording and optionally export it as a formatted Knowledge note.", updateRecordingNotesTool),
+	define("list_local_models", "List configured local/offline LLM providers (Ollama, MLX, OpenAI-compatible, Apple Foundation Models), discovered models, and whether the current chat/Space/Persona is locked to Local Only.", listLocalModelsTool),
+	define("mail_read_thread", "Read a full email thread with HTML sanitization, prompt-injection isolation framing, and attachment metadata (part_id, filename, size).", mailReadThreadTool),
+	define("mail_extract_attachment", "Extract an email attachment by part_id and save it directly into the person's Library.", mailExtractAttachmentTool),
+	define("mail_propose_draft", "Stage an outbound email or reply as an approval-gated draft in Mail (never sends email until the person explicitly approves).", mailProposeDraftTool),
+	define("list_eval_suites", "List the person's Agent Eval benchmark suites.", listEvalSuitesTool),
+	define("create_eval_suite", "Create a new Agent Eval benchmark suite with reproducible prompt cases and deterministic or rubric assertions.", createEvalSuiteTool),
+	define("run_eval", "Execute an Agent Eval suite against a chosen harness/model/effort and record pass rate, score, latency, token usage, and estimated cost.", runEvalTool),
+	define("compare_eval_runs", "Compare a candidate Agent Eval run against a baseline run to surface regressions, improvements, and latency/token/cost deltas.", compareEvalRunsTool),
 }
 
 // ByName indexes Tools.

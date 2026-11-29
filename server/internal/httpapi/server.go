@@ -171,6 +171,12 @@ func (s *Server) mountAPIRoutes(mux *http.ServeMux) {
 	s.speechRoutes(mux)
 	s.companionRoutes(mux)
 	s.readerRetentionRoutes(mux)
+	s.sheetsRoutes(mux)
+	s.calendarRoutes(mux)
+	s.recordingsRoutes(mux)
+	s.localModelsRoutes(mux)
+	s.mailComposeRoutes(mux)
+	s.evalsRoutes(mux)
 	strict := api.NewStrictHandlerWithOptions(s, nil, api.StrictHTTPServerOptions{
 		RequestErrorHandlerFunc: func(w http.ResponseWriter, r *http.Request, err error) {
 			writeError(w, http.StatusBadRequest, api.Invalid, err.Error(), "")

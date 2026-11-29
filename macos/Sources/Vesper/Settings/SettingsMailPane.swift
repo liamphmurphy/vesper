@@ -11,6 +11,9 @@ struct SettingsMailPane: View {
     @State private var password = ""
     @State private var imapHost = "imap.mail.me.com"
     @State private var imapPort = "993"
+    @State private var smtpHost = ""
+    @State private var smtpPort = "587"
+    @State private var smtpEffectiveHint = "smtp.mail.me.com:587"
     @State private var carddavUrl = "https://contacts.icloud.com/"
     @State private var defaultFolder = "Low Priority"
     @State private var allowedFoldersText = "Low Priority, Newsletters, Receipts"
@@ -47,6 +50,9 @@ struct SettingsMailPane: View {
                 "Mail Butler",
                 subtitle: "Opt-in background IMAP/CardDAV organizer for iCloud Mail. Keeps Apple Contacts and important notices in Inbox, files noise into folders synced to Apple Mail, and uses an idle VM with your default persona's fast model for unknown senders."
             ) {
+                Button("Open Mail & Drafts") {
+                    aux.openInMainWindow("/mail")
+                }
                 Button(busy ? "Saving…" : "Save") {
                     Task { await saveAccount() }
                 }
@@ -124,6 +130,15 @@ struct SettingsMailPane: View {
                         }
                         LabeledContent("IMAP Port") {
                             TextField("993", text: $imapPort)
+                                .textFieldStyle(.roundedBorder)
+                                .frame(width: 90)
+                        }
+                        LabeledContent("SMTP Host (optional)") {
+                            TextField(smtpEffectiveHint, text: $smtpHost)
+                                .textFieldStyle(.roundedBorder)
+                        }
+                        LabeledContent("SMTP Port") {
+                            TextField("587", text: $smtpPort)
                                 .textFieldStyle(.roundedBorder)
                                 .frame(width: 90)
                         }
@@ -325,11 +340,21 @@ struct SettingsMailPane: View {
             if let resp {
                 syncForm(from: resp)
             }
+            Task { await loadSMTPConfig() }
         }
         .onChange(of: resp) { _, newResp in
             if let newResp, !loaded {
                 syncForm(from: newResp)
             }
+        }
+    }
+
+    private func loadSMTPConfig() async {
+        guard let client = store?.client else { return }
+        if let cfg = try? await client.send(MailComposeAPI.getSMTPConfig()) {
+            smtpHost = cfg.smtpHost
+            smtpPort = String(cfg.smtpPort > 0 ? cfg.smtpPort : cfg.effectivePort)
+            smtpEffectiveHint = "\(cfg.effectiveHost):\(cfg.effectivePort)"
         }
     }
 
@@ -382,6 +407,14 @@ struct SettingsMailPane: View {
                 API.upsertMailAccount(body: body),
                 invalidating: QueryInvalidation(resources: ["mail"])
             )
+            let trimmedSMTP = smtpHost.trimmingCharacters(in: .whitespacesAndNewlines)
+            let parsedSMTPPort = Int(smtpPort) ?? 587
+            if let cfg = try? await store.mutate(
+                MailComposeAPI.updateSMTPConfig(smtpHost: trimmedSMTP, smtpPort: parsedSMTPPort),
+                invalidating: QueryInvalidation(resources: ["mail"])
+            ) {
+                smtpEffectiveHint = "\(cfg.effectiveHost):\(cfg.effectivePort)"
+            }
             password = ""
             statusMessage = enabled
                 ? (dryRun ? "Saved — Mail Butler enabled in Dry-Run mode." : "Saved — Mail Butler enabled (Live).")

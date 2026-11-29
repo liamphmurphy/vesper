@@ -87,6 +87,8 @@ type AccountCredentials struct {
 	Password   string
 	IMAPHost   string
 	IMAPPort   int
+	SMTPHost   string
+	SMTPPort   int
 	CardDAVURL string
 }
 
@@ -102,6 +104,8 @@ type Client interface {
 	FetchNewInbox(ctx context.Context, lastUIDValidity, lastSeenUID uint32, limit int) (InboxFetchResult, error)
 	MoveByUID(ctx context.Context, sourceFolder string, uids []uint32, targetFolder string) error
 	MoveByMessageID(ctx context.Context, sourceFolder, messageID, targetFolder string) (bool, error)
+	FetchMessage(ctx context.Context, folder string, uid uint32) ([]byte, error)
+	AppendDraft(ctx context.Context, folder string, raw []byte) (uint32, error)
 }
 
 // ContactsFetcher abstracts CardDAV contact syncing.

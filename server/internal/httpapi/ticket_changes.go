@@ -20,18 +20,23 @@ import (
 // edit, run with.
 func (s *Server) agentDeps() agentapi.Deps {
 	return agentapi.Deps{
-		Q:          s.Q,
-		Runs:       s.Runs,
-		Tracker:    s.Tracker,
-		Wiki:       s.Wiki,
-		Connectors: s.connectors(),
-		Secrets:    s.userSecrets(),
-		Designs:    s.designs(),
-		CustomApps: s.customApps(),
-		Mail:       s.mailService(),
-		Semantic:   s.Semantic,
-		Retention:  s.retentionService(),
-		Events:     s.Events,
+		Q:           s.Q,
+		Runs:        s.Runs,
+		Tracker:     s.Tracker,
+		Wiki:        s.Wiki,
+		Connectors:  s.connectors(),
+		Secrets:     s.userSecrets(),
+		Designs:     s.designs(),
+		CustomApps:  s.customApps(),
+		Mail:        s.mailService(),
+		Semantic:    s.Semantic,
+		Retention:   s.retentionService(),
+		Sheets:      s.sheetsService(),
+		Calendar:    s.calendarService(),
+		Recordings:  s.recordingsService(),
+		LocalModels: s.localModelsService(),
+		Evals:       s.evalsService(),
+		Events:      s.Events,
 		AppAPICall: func(ctx context.Context, user store.User, method, rawPath string, body any) (any, error) {
 			cleaned, _, err := validateCustomAppAPIRequest(method, rawPath)
 			if err != nil {

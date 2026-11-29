@@ -16,6 +16,7 @@ public enum SettingsPane: String, CaseIterable, Sendable, Hashable, Codable {
     case repositories
     // Workspace
     case workspace
+    case localModels = "local-models"
     case runners
     case devWorkspace = "dev-workspace"
     case spaces
@@ -75,6 +76,7 @@ public enum SettingsRouteResolver {
         "templates": .promptTemplates,
         "connectors": .connectors,
         "mail": .mail,
+        "local-models": .localModels,
         "repositories": .repositories,
         "runners": .runners,
         "dev-workspace": .devWorkspace,
@@ -108,6 +110,7 @@ public enum SettingsRouteResolver {
         .repositories: "repos github owners organizations presets discovery",
         .companion: "iphone ios mobile companion tailscale lan qr pair remote",
         .workspace: "setup checklist encryption secrets_key image engine generation codex antigravity media providers music video omni tts voice speech lyria gemini",
+        .localModels: "local offline ollama mlx lmstudio apple intelligence foundation models privacy lock",
         .runners: "runner backends microvm docker fake concurrency slots host folders environment test",
         .devWorkspace: "nix lazyvim neovim tmux gitconfig container ssh dev",
         .spaces: "space memory overrides skills project instructions",

@@ -1,0 +1,292 @@
+package agentapi
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/liamphmurphy/vesper/server/internal/agents"
+	"github.com/liamphmurphy/vesper/server/internal/apperr"
+	"github.com/liamphmurphy/vesper/server/internal/calendar"
+)
+
+func requireCalendar(d Deps) (*calendar.Service, error) {
+	if d.Calendar == nil {
+		return nil, apperr.Conflict("Calendar & Reminders service is not configured")
+	}
+	return d.Calendar, nil
+}
+
+func parseFlexibleTime(field, raw string) (*time.Time, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	if t, err := time.Parse(time.RFC3339, raw); err == nil {
+		return &t, nil
+	}
+	if t, err := time.Parse("2006-01-02", raw); err == nil {
+		return &t, nil
+	}
+	return nil, apperr.Invalid(field, "must be RFC3339 or YYYY-MM-DD")
+}
+
+type ListCalendarEventsIn struct {
+	Start        string `json:"start,omitempty" jsonschema:"Window start (RFC3339 or YYYY-MM-DD); defaults to today"`
+	End          string `json:"end,omitempty" jsonschema:"Window end (RFC3339 or YYYY-MM-DD); defaults to 7 days after start"`
+	CalendarName string `json:"calendar_name,omitempty" jsonschema:"Optional calendar name filter"`
+	Query        string `json:"query,omitempty" jsonschema:"Optional substring filter across title, notes, and location"`
+	Limit        int    `json:"limit,omitempty" jsonschema:"Up to 500, default 100"`
+}
+
+func listCalendarEventsTool(ctx context.Context, d Deps, c agents.Caller, in ListCalendarEventsIn) (any, error) {
+	s, err := personChatScope(ctx, d, c, "list_calendar_events")
+	if err != nil {
+		return nil, err
+	}
+	svc, err := requireCalendar(d)
+	if err != nil {
+		return nil, err
+	}
+	start, err := parseFlexibleTime("start", in.Start)
+	if err != nil {
+		return nil, err
+	}
+	end, err := parseFlexibleTime("end", in.End)
+	if err != nil {
+		return nil, err
+	}
+	if start == nil && end == nil {
+		now := time.Now().UTC().Truncate(24 * time.Hour)
+		until := now.AddDate(0, 0, 7)
+		start, end = &now, &until
+	}
+	events, err := svc.ListEvents(ctx, c.Agent.WorkspaceID, s.UserID, calendar.EventFilter{
+		Start:        start,
+		End:          end,
+		CalendarName: in.CalendarName,
+		Query:        in.Query,
+		Limit:        in.Limit,
+	})
+	if err != nil {
+		return nil, err
+	}
+	focus, _ := svc.GetFocusState(ctx, c.Agent.WorkspaceID, s.UserID)
+	return map[string]any{"events": events, "count": len(events), "focus": focus}, nil
+}
+
+type FindFreeSlotsIn struct {
+	Start         string `json:"start,omitempty" jsonschema:"Range start (RFC3339 or YYYY-MM-DD); defaults to now"`
+	End           string `json:"end,omitempty" jsonschema:"Range end (RFC3339 or YYYY-MM-DD); defaults to 7 days from start"`
+	DurationMins  int    `json:"duration_mins" jsonschema:"Required meeting/block duration in minutes (e.g. 30, 60)"`
+	WorkStartHour int    `json:"work_start_hour,omitempty" jsonschema:"Start of day hour 0–23 (default 9)"`
+	WorkEndHour   int    `json:"work_end_hour,omitempty" jsonschema:"End of day hour 1–24 (default 17)"`
+	BufferMins    int    `json:"buffer_mins,omitempty" jsonschema:"Optional buffer minutes around existing events"`
+	Timezone      string `json:"timezone,omitempty" jsonschema:"Optional IANA timezone, e.g. America/Los_Angeles"`
+	MaxSlots      int    `json:"max_slots,omitempty" jsonschema:"Maximum slots to return (default 20)"`
+}
+
+func findFreeSlotsTool(ctx context.Context, d Deps, c agents.Caller, in FindFreeSlotsIn) (any, error) {
+	s, err := personChatScope(ctx, d, c, "find_free_slots")
+	if err != nil {
+		return nil, err
+	}
+	svc, err := requireCalendar(d)
+	if err != nil {
+		return nil, err
+	}
+	startPtr, err := parseFlexibleTime("start", in.Start)
+	if err != nil {
+		return nil, err
+	}
+	endPtr, err := parseFlexibleTime("end", in.End)
+	if err != nil {
+		return nil, err
+	}
+	start := time.Now().UTC()
+	if startPtr != nil {
+		start = *startPtr
+	}
+	end := start.AddDate(0, 0, 7)
+	if endPtr != nil {
+		end = *endPtr
+	}
+	maxSlots := in.MaxSlots
+	if maxSlots <= 0 {
+		maxSlots = 20
+	}
+	slots, err := svc.FindFreeSlots(ctx, c.Agent.WorkspaceID, s.UserID, calendar.FreeSlotsInput{
+		Start:         start,
+		End:           end,
+		DurationMins:  in.DurationMins,
+		WorkStartHour: in.WorkStartHour,
+		WorkEndHour:   in.WorkEndHour,
+		BufferMins:    in.BufferMins,
+		Timezone:      in.Timezone,
+		MaxSlots:      maxSlots,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"slots": slots, "count": len(slots)}, nil
+}
+
+type ProposeCalendarEventIn struct {
+	Title        string `json:"title" jsonschema:"Event title"`
+	StartAt      string `json:"start_at" jsonschema:"Start timestamp (RFC3339)"`
+	EndAt        string `json:"end_at" jsonschema:"End timestamp (RFC3339)"`
+	AllDay       bool   `json:"all_day,omitempty" jsonschema:"True for an all-day event"`
+	CalendarName string `json:"calendar_name,omitempty" jsonschema:"Target calendar name (default 'Calendar')"`
+	Location     string `json:"location,omitempty" jsonschema:"Optional location or meeting link"`
+	Notes        string `json:"notes,omitempty" jsonschema:"Optional event notes or agenda"`
+	Timezone     string `json:"timezone,omitempty" jsonschema:"Optional IANA timezone"`
+	Reason       string `json:"reason,omitempty" jsonschema:"Short reason explaining why you are proposing this event"`
+}
+
+func proposeCalendarEventTool(ctx context.Context, d Deps, c agents.Caller, in ProposeCalendarEventIn) (any, error) {
+	s, err := personChatScope(ctx, d, c, "propose_calendar_event")
+	if err != nil {
+		return nil, err
+	}
+	svc, err := requireCalendar(d)
+	if err != nil {
+		return nil, err
+	}
+	startAt, err := parseFlexibleTime("start_at", in.StartAt)
+	if err != nil || startAt == nil {
+		return nil, apperr.Invalid("start_at", "valid RFC3339 start_at is required")
+	}
+	endAt, err := parseFlexibleTime("end_at", in.EndAt)
+	if err != nil || endAt == nil {
+		return nil, apperr.Invalid("end_at", "valid RFC3339 end_at is required")
+	}
+	payload, err := json.Marshal(calendar.CreateEventInput{
+		Title:        strings.TrimSpace(in.Title),
+		StartAt:      *startAt,
+		EndAt:        *endAt,
+		AllDay:       in.AllDay,
+		CalendarName: in.CalendarName,
+		Location:     in.Location,
+		Notes:        in.Notes,
+		Timezone:     in.Timezone,
+	})
+	if err != nil {
+		return nil, err
+	}
+	prop, err := svc.CreateProposal(ctx, c.Agent.WorkspaceID, s.UserID, calendar.CreateProposalInput{
+		SessionID: &s.ChatID,
+		PersonaID: s.PersonaID,
+		Kind:      "create_event",
+		Payload:   payload,
+		Reason:    in.Reason,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"proposal_id": prop.ID,
+		"status":      prop.Status,
+		"proposal":    prop,
+		"url":         "/calendar",
+		"note":        "Calendar event proposal queued for the person's approval in Calendar.",
+	}, nil
+}
+
+type ListRemindersIn struct {
+	IncludeCompleted bool   `json:"include_completed,omitempty" jsonschema:"When false (default), returns only open reminders"`
+	ListName         string `json:"list_name,omitempty" jsonschema:"Optional reminder list filter"`
+	Query            string `json:"query,omitempty" jsonschema:"Optional substring filter on title/notes"`
+	Limit            int    `json:"limit,omitempty" jsonschema:"Up to 500, default 100"`
+}
+
+func listRemindersTool(ctx context.Context, d Deps, c agents.Caller, in ListRemindersIn) (any, error) {
+	s, err := personChatScope(ctx, d, c, "list_reminders")
+	if err != nil {
+		return nil, err
+	}
+	svc, err := requireCalendar(d)
+	if err != nil {
+		return nil, err
+	}
+	var completed *bool
+	if !in.IncludeCompleted {
+		f := false
+		completed = &f
+	}
+	items, err := svc.ListReminders(ctx, c.Agent.WorkspaceID, s.UserID, calendar.ReminderFilter{
+		Completed: completed,
+		ListName:  in.ListName,
+		Query:     in.Query,
+		Limit:     in.Limit,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"reminders": items, "count": len(items)}, nil
+}
+
+type CreateReminderIn struct {
+	Title    string `json:"title" jsonschema:"Reminder title"`
+	Notes    string `json:"notes,omitempty" jsonschema:"Optional details"`
+	ListName string `json:"list_name,omitempty" jsonschema:"Optional list name (default 'Reminders')"`
+	DueAt    string `json:"due_at,omitempty" jsonschema:"Optional due timestamp (RFC3339 or YYYY-MM-DD)"`
+	Priority int    `json:"priority,omitempty" jsonschema:"Optional priority 0 (none) to 9 (1=high, 5=medium, 9=low)"`
+}
+
+func createReminderTool(ctx context.Context, d Deps, c agents.Caller, in CreateReminderIn) (any, error) {
+	s, err := personChatScope(ctx, d, c, "create_reminder")
+	if err != nil {
+		return nil, err
+	}
+	svc, err := requireCalendar(d)
+	if err != nil {
+		return nil, err
+	}
+	dueAt, err := parseFlexibleTime("due_at", in.DueAt)
+	if err != nil {
+		return nil, err
+	}
+	rem, err := svc.CreateReminder(ctx, c.Agent.WorkspaceID, s.UserID, calendar.CreateReminderInput{
+		Title:    in.Title,
+		Notes:    in.Notes,
+		ListName: in.ListName,
+		DueAt:    dueAt,
+		Priority: in.Priority,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"id": rem.ID, "reminder": rem, "url": "/calendar"}, nil
+}
+
+type CompleteReminderIn struct {
+	ReminderID string `json:"reminder_id" jsonschema:"Reminder UUID from list_reminders"`
+	Completed  *bool  `json:"completed,omitempty" jsonschema:"True to mark complete (default true); false to reopen"`
+}
+
+func completeReminderTool(ctx context.Context, d Deps, c agents.Caller, in CompleteReminderIn) (any, error) {
+	s, err := personChatScope(ctx, d, c, "complete_reminder")
+	if err != nil {
+		return nil, err
+	}
+	svc, err := requireCalendar(d)
+	if err != nil {
+		return nil, err
+	}
+	id, err := uuid.Parse(strings.TrimSpace(in.ReminderID))
+	if err != nil {
+		return nil, apperr.Invalid("reminder_id", "must be a UUID")
+	}
+	done := true
+	if in.Completed != nil {
+		done = *in.Completed
+	}
+	rem, err := svc.CompleteReminder(ctx, c.Agent.WorkspaceID, s.UserID, id, done)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"reminder": rem}, nil
+}
