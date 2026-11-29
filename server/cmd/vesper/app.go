@@ -304,9 +304,12 @@ func runApp(ctx context.Context, log *slog.Logger, args []string) error {
 	go mailSvc.Run(ctx, 15*time.Second)
 
 	semanticSvc := semantic.New(q, semantic.DefaultEmbedder(), log)
+	semanticSvc.Blobs = blobs
+	semanticSvc.BlobBucket = blobCfg.ArtifactBucket
 	srv.Semantic = semanticSvc
 	defer semanticSvc.Close()
 	go semanticSvc.RunIndexer(ctx, log)
+	go semanticSvc.RunSleepConsolidator(ctx, log)
 
 	imgMgr := NewImageManager()
 	apiHandler := srv.Handler()
@@ -364,7 +367,7 @@ func runApp(ctx context.Context, log *slog.Logger, args []string) error {
 		mediaSvc := srv.MediaService()
 		go func() {
 			defer runnerStarting.Store(false)
-			runnerDone <- runAppMicroVMRunner(ctx, log, dataDir, exeDir, baseURL, designWorkerURL, designToken, pool, blobs, box, blobCfg.ArtifactBucket, appCfg, apiHandler, imgMgr, speechBroker, mediaSvc, events, srv.SetCustomAppVM, func() {
+			runnerDone <- runAppMicroVMRunner(ctx, log, dataDir, exeDir, baseURL, designWorkerURL, designToken, pool, blobs, box, blobCfg.ArtifactBucket, appCfg, apiHandler, imgMgr, speechBroker, mediaSvc, events, semanticSvc, srv.SetCustomAppVM, func() {
 				runnerStarting.Store(false)
 			})
 		}()
@@ -461,6 +464,7 @@ func runAppMicroVMRunner(
 	speechBroker *speech.Broker,
 	mediaSvc *media.Service,
 	events *realtime.Hub,
+	semanticSvc *semantic.Service,
 	setCustomAppVM func(customapps.VMBackend),
 	onHeartbeat func(),
 ) error {
@@ -577,6 +581,7 @@ func runAppMicroVMRunner(
 		SpeechBroker: speechBroker,
 		Media:        mediaSvc,
 		Events:       events,
+		Semantic:     semanticSvc,
 		Workflows:    workflows,
 		Designs:      &designs.Service{Pool: pool, Worker: &designs.Worker{URL: designWorkerURL, Token: designToken}, Blobs: blobs, Bucket: artifactBucket},
 		Scheduled: &runs.Service{

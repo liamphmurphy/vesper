@@ -352,4 +352,24 @@ func (s *Server) fuseSemanticPaletteHits(
 			})
 		}
 	}
+	if want("library") {
+		if matches, err := s.Semantic.SearchLibrary(ctx, ws, userID, query, perKind); err == nil {
+			mergeKind("library", matches, func(m semantic.Match, score float32) api.SearchHit {
+				id := m.ID
+				href := "/library?item=" + id.String()
+				at := m.SourceUpdated
+				detail := m.Path
+				if detail == "" {
+					detail = "Library"
+				}
+				return api.SearchHit{
+					Target:    api.LinkTarget{Kind: api.LinkTargetKind("library"), Id: &id, Title: m.Title, Href: &href},
+					Snippet:   m.Snippet,
+					Score:     score,
+					Detail:    &detail,
+					UpdatedAt: &at,
+				}
+			})
+		}
+	}
 }

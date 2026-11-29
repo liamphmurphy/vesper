@@ -412,6 +412,7 @@ struct ChatTurnStepsCardView: View {
     @Environment(NativeScreenContext.self) private var context
     @AppStorage(ChatLiveThinkingPreference.defaultsKey) private var showLiveThinking = false
 
+    let chatId: String
     let runId: String
     let outcome: ChatTurnOutcome
     let since: String?
@@ -431,8 +432,11 @@ struct ChatTurnStepsCardView: View {
             end: end
         )
         let showThinking = showLiveThinking && !turn.thinkingBlocks.isEmpty
-        if showThinking || !turn.steps.isEmpty || !turn.memoryDiffs.isEmpty {
+        if showThinking || !turn.steps.isEmpty || !turn.memoryDiffs.isEmpty || turn.recalledContext != nil {
             VStack(alignment: .leading, spacing: 6) {
+                if let recalled = turn.recalledContext, !recalled.items.isEmpty {
+                    ChatRecalledContextPillsView(chatId: chatId, recalled: recalled)
+                }
                 if showThinking {
                     ChatFinishedThinkingDisclosureView(
                         blocks: turn.thinkingBlocks,
@@ -1130,7 +1134,22 @@ struct ChatLiveActivityCardView: View {
             }
 
             // Indented to align cleanly with assistant reply content & finished turn strip
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 8) {
+                if let recalled = activity.recalledContext, !recalled.items.isEmpty {
+                    ChatRecalledContextPillsView(chatId: chatId, recalled: recalled)
+                }
+
+                // Once confirmed by a tool call, keep the opening line once above the working card
+                // (matching where it lands when persisted) instead of duplicating it inside the card.
+                if let opening = activity.openingLine, !opening.isEmpty {
+                    Text(ChatLightweightMarkdownView.inlineAttributed(opening, theme: theme))
+                        .font(.system(size: theme.pointSize(.body)))
+                        .foregroundStyle(p.text)
+                        .lineSpacing(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
+
                 let cockpitCard = VStack(alignment: .leading, spacing: 0) {
                     // Main Diorama + Telemetry Split (width-driven so long wrapping text stays side-by-side)
                     ChatLiveStageSplitLayout {
@@ -1257,14 +1276,6 @@ struct ChatLiveActivityCardView: View {
             if !isStopping, let target = activity.activeTarget, !target.isEmpty {
                 ChatTargetTickerView(kind: activity.status.kind, target: target, tint: stageTint)
                     .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: target)
-            }
-
-            if let opening = activity.openingLine, !opening.isEmpty {
-                Text(ChatLightweightMarkdownView.inlineAttributed(opening, theme: theme))
-                    .font(.system(size: theme.pointSize(.small)))
-                    .foregroundStyle(p.secondaryText)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
             }
 
             if let narration = activity.latestNarration {

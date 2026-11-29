@@ -33,13 +33,14 @@ type chatDeltaStreamer struct {
 	wait      time.Duration
 	maxBytes  int
 
-	mu         sync.Mutex
-	buf        strings.Builder
-	seq        int
-	needReset  bool
-	emittedAny bool
-	closed     bool
-	timer      *time.Timer
+	mu             sync.Mutex
+	buf            strings.Builder
+	seq            int
+	needReset      bool
+	emittedAny     bool
+	segmentEmitted bool
+	closed         bool
+	timer          *time.Timer
 }
 
 func newChatDeltaStreamer(pub EventPublisher, chatID, runID, turnID uuid.UUID, sensitive map[string]string) *chatDeltaStreamer {
@@ -89,12 +90,15 @@ func (s *chatDeltaStreamer) Push(delta string) {
 }
 
 // Reset marks a segment boundary (e.g. when a tool call begins after an opening
-// line) so the next streamed reply text replaces the preview rather than gluing
-// onto pre-tool narration.
+// line). If tokens were already streamed in the current segment, it immediately
+// publishes a clear frame (Reset=true, Delta="") so clients hide the live reply
+// bubble while tools run instead of leaving the opening line stuck with a
+// "Streaming" badge.
 func (s *chatDeltaStreamer) Reset() {
 	if s == nil {
 		return
 	}
+	var clearEv *realtime.ChatDeltaEvent
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -106,7 +110,26 @@ func (s *chatDeltaStreamer) Reset() {
 	}
 	s.buf.Reset()
 	s.needReset = true
+	if s.segmentEmitted {
+		s.segmentEmitted = false
+		s.seq++
+		clearEv = &realtime.ChatDeltaEvent{
+			Type:   "chat.delta",
+			IDs:    []string{s.chatID},
+			ChatID: s.chatID,
+			RunID:  s.runID,
+			TurnID: s.turnID,
+			Seq:    s.seq,
+			Delta:  "",
+			Reset:  true,
+			Done:   false,
+		}
+	}
 	s.mu.Unlock()
+
+	if clearEv != nil {
+		s.pub.PublishEphemeral(*clearEv)
+	}
 }
 
 // Close flushes any remaining buffered tokens and emits a terminal done frame
@@ -165,6 +188,7 @@ func (s *chatDeltaStreamer) takeLocked(done bool) *realtime.ChatDeltaEvent {
 	if chunk != "" {
 		s.needReset = false
 		s.emittedAny = true
+		s.segmentEmitted = true
 	}
 	return &realtime.ChatDeltaEvent{
 		Type:   "chat.delta",
@@ -196,7 +220,7 @@ func (r *Runner) publishRunEvent(c runCtx, typ string, payload []byte) {
 		RunID:     c.run.ID.String(),
 		ChatID:    chatID,
 		EventType: typ,
-		At:        time.Now().UTC().Format(time.RFC3339Nano),
+		At:        time.Now().UTC().Truncate(time.Microsecond).Format("2006-01-02T15:04:05.000000Z"),
 		Payload:   json.RawMessage(payload),
 	})
 }

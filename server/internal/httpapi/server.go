@@ -157,6 +157,7 @@ func (s *Server) mountAPIRoutes(mux *http.ServeMux) {
 	s.knowledgeRoutes(mux)
 	s.missionRoutes(mux)
 	s.semanticRoutes(mux)
+	s.memoryInsightRoutes(mux)
 	s.dockChatRoutes(mux)
 	s.httpClientRoutes(mux)
 	s.browserExtensionRoutes(mux)

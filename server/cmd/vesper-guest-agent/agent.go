@@ -637,6 +637,19 @@ func unlinkGuestPaths(paths []string, recursive bool) error {
 	return firstErr
 }
 
+// uniqueCgroupName guarantees that every exec receives its own cgroup
+// directory even if two concurrent callers pass the same CgroupName (e.g. an
+// older host truncating UUIDv7 IDs). Sharing a cgroup would cause the first
+// process to finish to SIGKILL (exit 137) every sibling via cgroup.kill.
+func (s *agentServer) uniqueCgroupName(requested string) string {
+	seq := s.reqSeq.Add(1)
+	base := filepath.Base(strings.TrimSpace(requested))
+	if base == "" || base == "." || base == "/" {
+		return fmt.Sprintf("turn-%d", seq)
+	}
+	return fmt.Sprintf("%s-%d", base, seq)
+}
+
 func (s *agentServer) handleExec(ctx context.Context, conn net.Conn, id uint32, in guestproto.ExecReq) {
 	if len(in.Argv) == 0 {
 		_ = writeRPCError(conn, id, "empty argv")
@@ -646,10 +659,7 @@ func (s *agentServer) handleExec(ctx context.Context, conn net.Conn, id uint32, 
 		_ = writeRPCError(conn, id, err.Error())
 		return
 	}
-	cgName := in.CgroupName
-	if cgName == "" {
-		cgName = fmt.Sprintf("turn-%d", s.reqSeq.Add(1))
-	}
+	cgName := s.uniqueCgroupName(in.CgroupName)
 	cgPath, err := applyCgroupLimits(cgName, in.MemoryLimitBytes, in.PidsLimit)
 	if err != nil {
 		s.log.Warn("cgroup setup failed", "name", cgName, "err", err)

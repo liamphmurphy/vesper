@@ -164,4 +164,102 @@ final class ChatStreamingTests: XCTestCase {
         XCTAssertNil(store.stream(for: "c1"))
         XCTAssertTrue(store.ephemeralEvents(for: "r1").isEmpty)
     }
+
+    func testResetClearFrameHidesStreamingBubbleImmediatelyOnToolStart() {
+        // Use a non-zero throttle to ensure empty reset flushes synchronously rather than lingering.
+        let store = ChatStreamStore(throttleInterval: .seconds(5))
+        store.handle(ServerEvent(
+            type: "chat.delta",
+            ids: ["c1"],
+            chatDelta: ChatDeltaPayload(chatId: "c1", runId: "r1", turnId: "t1", seq: 1, delta: "Let me check the logs.", reset: true)
+        ))
+        XCTAssertEqual(store.stream(for: "c1")?.display.markdown, "Let me check the logs.")
+
+        // Server emits empty reset when tool_call begins.
+        store.handle(ServerEvent(
+            type: "chat.delta",
+            ids: ["c1"],
+            chatDelta: ChatDeltaPayload(chatId: "c1", runId: "r1", turnId: "t1", seq: 2, delta: "", reset: true)
+        ))
+        XCTAssertEqual(store.stream(for: "c1")?.display.isEmpty, true)
+
+        // Late out-of-order pre-reset delta must not resurrect cleared opening text.
+        store.handle(ServerEvent(
+            type: "chat.delta",
+            ids: ["c1"],
+            chatDelta: ChatDeltaPayload(chatId: "c1", runId: "r1", turnId: "t1", seq: 1, delta: "Stale", reset: false)
+        ))
+        XCTAssertEqual(store.stream(for: "c1")?.display.isEmpty, true)
+
+        // Post-tool final reply streams cleanly.
+        store.handle(ServerEvent(
+            type: "chat.delta",
+            ids: ["c1"],
+            chatDelta: ChatDeltaPayload(chatId: "c1", runId: "r1", turnId: "t1", seq: 3, delta: "Found it.", reset: true)
+        ))
+        XCTAssertEqual(store.stream(for: "c1")?.display.markdown, "Found it.")
+    }
+
+    func testMergedEventsDedupesNanosecondPushesAndNeverEchoesOpeningLineIntoNarration() {
+        let store = ChatStreamStore(throttleInterval: .zero)
+        let opening = "Let me scan the codebase for bottlenecks."
+        // Pushed ephemeral events carry nanosecond precision slightly after Postgres microsecond timestamps.
+        store.handle(ServerEvent(
+            type: "run.event",
+            ids: ["r1"],
+            runEvent: RunEventPushPayload(
+                runId: "r1",
+                chatId: "c1",
+                eventType: "message",
+                at: "2026-11-29T03:56:55.100500999Z",
+                payload: ["role": .string("assistant"), "text": .string(opening)]
+            )
+        ))
+        store.handle(ServerEvent(
+            type: "run.event",
+            ids: ["r1"],
+            runEvent: RunEventPushPayload(
+                runId: "r1",
+                chatId: "c1",
+                eventType: "tool_call",
+                at: "2026-11-29T03:56:55.101500999Z",
+                payload: ["id": .string("call-1"), "tool": .string("run_subagents")]
+            )
+        ))
+        store.handle(ServerEvent(
+            type: "run.event",
+            ids: ["r1"],
+            runEvent: RunEventPushPayload(
+                runId: "r1",
+                chatId: "c1",
+                eventType: "tool_call",
+                at: "2026-11-29T03:56:56.000000Z",
+                payload: ["id": .string("call-2"), "tool": .string("Read")]
+            )
+        ))
+
+        let persisted = [
+            ChatRunEvent(seq: 1, type: "message", at: "2026-11-29T03:56:55.100000Z", payload: ["role": .string("assistant"), "text": .string(opening)]),
+            ChatRunEvent(seq: 2, type: "tool_call", at: "2026-11-29T03:56:55.101000Z", payload: ["id": .string("call-1"), "tool": .string("run_subagents")]),
+        ]
+
+        let merged = store.mergedEvents(persisted: persisted, runId: "r1")
+        XCTAssertEqual(merged.count, 3, "Persisted message + call-1 must not duplicate; only unpersisted call-2 appends")
+
+        let activity = ChatTurnActivity.fold(events: merged, since: "2026-11-29T03:56:55.000000Z")
+        XCTAssertEqual(activity.openingLine, opening)
+        XCTAssertNil(activity.latestNarration, "Opening line must never duplicate into latestNarration")
+        XCTAssertEqual(activity.steps.count, 2)
+        XCTAssertNil(activity.steps.first?.intent, "Opening line must never attach as step narration")
+
+        // Even if an upstream harness emits the opening line twice, ChatTurnActivity still suppresses the echo.
+        let echoed = persisted + [
+            ChatRunEvent(seq: 3, type: "message", at: "2026-11-29T03:56:55.500000Z", payload: ["role": .string("assistant"), "text": .string(opening)]),
+            ChatRunEvent(seq: 4, type: "tool_call", at: "2026-11-29T03:56:56.000000Z", payload: ["id": .string("call-2"), "tool": .string("Read")]),
+        ]
+        let echoedActivity = ChatTurnActivity.fold(events: echoed, since: "2026-11-29T03:56:55.000000Z")
+        XCTAssertEqual(echoedActivity.openingLine, opening)
+        XCTAssertNil(echoedActivity.latestNarration)
+        XCTAssertTrue(echoedActivity.steps.allSatisfy { $0.intent == nil })
+    }
 }

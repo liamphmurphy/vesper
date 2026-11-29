@@ -46,4 +46,107 @@ final class SemanticSearchTests: XCTestCase {
         XCTAssertTrue(knowledgeModel.tabs.contains(where: { $0.id == KnowledgeInspectorLogic.relatedTabId }))
         XCTAssertEqual(knowledgeModel.activeTabId, KnowledgeInspectorLogic.relatedTabId)
     }
+
+    func testAutoRAGRecalledContextParsingAndLibrarySection() throws {
+        let items = [
+            SemanticRelatedItem(kind: "page", id: "p1", title: "Spec"),
+            SemanticRelatedItem(kind: "library", id: "l1", title: "Architecture.pdf", subtitle: "Architecture.pdf", href: "/library?item=l1", score: 0.77),
+        ]
+        XCTAssertEqual(RelatedContextLogic.sections(from: items).map(\.id), ["page", "library"])
+
+        let prefJSON = """
+        {"preferences":[{"id":"pref-1","chat_id":"c1","kind":"page","source_id":"p1","mode":"pin","title":"Spec","href":"/knowledge/p1","updated_at":"2026-11-29T01:00:00Z"}]}
+        """.data(using: .utf8)!
+        let decodedPrefs = try JSONDecoder().decode(ContextPreferencesResponse.self, from: prefJSON)
+        XCTAssertEqual(decodedPrefs.preferences.count, 1)
+        XCTAssertEqual(decodedPrefs.preferences[0].mode, "pin")
+        XCTAssertEqual(decodedPrefs.preferences[0].chatId, "c1")
+
+        let ev = ChatRunEvent(
+            seq: 1,
+            type: "lifecycle",
+            at: "2026-11-29T04:00:00Z",
+            payload: [
+                "state": .string("context_recalled"),
+                "elapsed_ms": .int(8),
+                "model": .string("apple-nl-en-v1"),
+                "items": .array([
+                    .object([
+                        "kind": .string("page"),
+                        "id": .string("p1"),
+                        "title": .string("Postgres WAL Runbook"),
+                        "subtitle": .string("Ops/Postgres WAL"),
+                        "snippet": .string("Check pg_stat_replication lag."),
+                        "href": .string("/knowledge/p1"),
+                        "score": .double(0.84),
+                        "pinned": .bool(true),
+                        "reason": .string("pinned"),
+                    ]),
+                    .object([
+                        "kind": .string("memory"),
+                        "id": .string("m99"),
+                        "title": .string("Long-tail preference"),
+                        "snippet": .string("Prefer passkeys"),
+                        "href": .string("/settings/memory?focus=m99"),
+                        "score": .double(0.61),
+                        "reason": .string("memory_tail"),
+                    ]),
+                ]),
+            ]
+        )
+
+        let live = ChatTurnActivity.fold(events: [ev], since: "2026-11-29T03:59:59Z")
+        XCTAssertEqual(live.recalledContext?.elapsedMs, 8)
+        XCTAssertEqual(live.recalledContext?.items.count, 2)
+        XCTAssertEqual(live.recalledContext?.items.first?.pinned, true)
+        XCTAssertEqual(live.recalledContext?.items.last?.reason, "memory_tail")
+
+        let finished = ChatTurnActivity.finishedTurn(events: [ev], outcome: .done, since: "2026-11-29T03:59:59Z")
+        XCTAssertEqual(finished.recalledContext?.items.count, 2)
+    }
+
+    func testLivingMemoryInsightsDecodingAndRequests() throws {
+        let listReq = SemanticSearchAPI.memoryInsights(status: "open", kind: "contradiction")
+        XCTAssertEqual(listReq.path, "/api/v1/memories/insights")
+        XCTAssertTrue(listReq.query.contains(URLQueryItem(name: "kind", value: "contradiction")))
+
+        let runReq = SemanticSearchAPI.runMemorySleepPass()
+        XCTAssertEqual(runReq.method, "POST")
+        XCTAssertEqual(runReq.path, "/api/v1/memories/insights/run")
+
+        let resolveReq = SemanticSearchAPI.resolveMemoryInsight(id: "ins-1", action: "retire_older")
+        XCTAssertEqual(resolveReq.method, "POST")
+        XCTAssertEqual(resolveReq.path, "/api/v1/memories/insights/ins-1/resolve")
+
+        let payload = """
+        {
+          "insights": [
+            {
+              "id": "ins-1",
+              "kind": "contradiction",
+              "status": "open",
+              "title": "Possible conflict: Alcohol change vs Evening drinks",
+              "summary": "Opposite stance on same topic.",
+              "detail": "Newer vs Older",
+              "source_refs": [
+                {"kind":"memory","id":"m2","title":"Stopped drinking","href":"/settings/memory?focus=m2","role":"newer"},
+                {"kind":"memory","id":"m1","title":"Drinks beer","href":"/settings/memory?focus=m1","role":"older"}
+              ],
+              "confidence": 0.88,
+              "created_at": "2026-11-29T04:00:00Z",
+              "updated_at": "2026-11-29T04:00:00Z"
+            }
+          ],
+          "counts": {"contradiction": 1, "stale": 2, "synthesis": 3, "total": 6},
+          "freshness": {
+            "m1": {"score": 0.28, "label": "stale", "stale": true, "days_since_active": 95, "threshold_days": 60, "recall_count": 0}
+          }
+        }
+        """.data(using: .utf8)!
+        let decoded = try JSONDecoder().decode(MemoryInsightsResponse.self, from: payload)
+        XCTAssertEqual(decoded.counts.total, 6)
+        XCTAssertEqual(decoded.insights.first?.sourceRefs.count, 2)
+        XCTAssertEqual(decoded.freshness["m1"]?.stale, true)
+        XCTAssertEqual(decoded.freshness["m1"]?.daysSinceActive, 95)
+    }
 }

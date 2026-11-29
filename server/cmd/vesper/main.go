@@ -236,9 +236,12 @@ func serve(ctx context.Context, log *slog.Logger) error {
 	go mailSvc.Run(ctx, 15*time.Second)
 
 	semanticSvc := semantic.New(q, semantic.DefaultEmbedder(), log)
+	semanticSvc.Blobs = blobs
+	semanticSvc.BlobBucket = cfg.Blob.ArtifactBucket
 	srv.Semantic = semanticSvc
 	defer semanticSvc.Close()
 	go semanticSvc.RunIndexer(ctx, log)
+	go semanticSvc.RunSleepConsolidator(ctx, log)
 	hs := &http.Server{
 		Addr:              cfg.Addr,
 		Handler:           srv.Handler(),
@@ -449,6 +452,10 @@ func runRunner(ctx context.Context, log *slog.Logger) error {
 	workflows := runs.NewWorkflowEngine(pool, &artifacts.Service{Pool: pool, Blobs: blobs, Bucket: cfg.Blob.ArtifactBucket}, &tracker.Service{Pool: pool})
 	workflows.Catalog = chatmodels.Catalog{RequireKey: config.IsolatesBackend(rc.Backend), Secrets: secretStore, PlanModels: planModels(rc.Backend, pool)}
 	workflows.GeminiImageStatus = geminiImageStatus
+	runnerSemantic := semantic.New(store.New(pool), semantic.DefaultEmbedder(), log)
+	runnerSemantic.Blobs = blobs
+	runnerSemantic.BlobBucket = cfg.Blob.ArtifactBucket
+	defer runnerSemantic.Close()
 	r := &runner.Runner{
 		Cfg: runner.Config{
 			ModelPrices: rc.ModelPrices,
@@ -461,6 +468,7 @@ func runRunner(ctx context.Context, log *slog.Logger) error {
 		Pool: pool, Backend: backend, Secrets: secretStore,
 		Tracker: &tracker.Service{Pool: pool}, Blobs: blobs, Attachments: blobs, Log: log,
 		Media:     mediaSvc,
+		Semantic:  runnerSemantic,
 		Workflows: workflows,
 		Designs:   &designs.Service{Pool: pool, Worker: &designs.Worker{URL: cfg.DesignWorkerURL, Token: cfg.DesignWorkerToken}, Blobs: blobs, Bucket: cfg.Blob.ArtifactBucket},
 		Scheduled: &runs.Service{Pool: pool, Secrets: secretStore, Tracker: &tracker.Service{Pool: pool}, Artifacts: &artifacts.Service{Pool: pool, Blobs: blobs, Bucket: cfg.Blob.ArtifactBucket}, RequireHarnessKey: config.IsolatesBackend(rc.Backend), PlanModels: planModels(rc.Backend, pool), RolloverContextTokens: int64(cfg.RolloverContextTokens), GeminiImageStatus: geminiImageStatus},

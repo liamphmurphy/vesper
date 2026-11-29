@@ -55,7 +55,7 @@ const createMemory = `-- name: CreateMemory :one
 
 INSERT INTO memories (workspace_id, user_id, persona_id, space_id, title, summary, body, tags, type, source, source_chat_id, source_run_id)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8::text[], $9, $10, $11, $12)
-RETURNING id, workspace_id, user_id, title, summary, body, tags, type, source, source_chat_id, source_run_id, superseded_by, created_at, updated_at, retired_reason, retired_at, consolidation_exempt, persona_id, space_id
+RETURNING id, workspace_id, user_id, title, summary, body, tags, type, source, source_chat_id, source_run_id, superseded_by, created_at, updated_at, retired_reason, retired_at, consolidation_exempt, persona_id, space_id, last_recalled_at, recall_count
 `
 
 type CreateMemoryParams struct {
@@ -122,6 +122,8 @@ func (q *Queries) CreateMemory(ctx context.Context, arg CreateMemoryParams) (Mem
 		&i.ConsolidationExempt,
 		&i.PersonaID,
 		&i.SpaceID,
+		&i.LastRecalledAt,
+		&i.RecallCount,
 	)
 	return i, err
 }
@@ -258,7 +260,7 @@ func (q *Queries) DuplicateMemoryPairs(ctx context.Context, arg DuplicateMemoryP
 }
 
 const exportMemories = `-- name: ExportMemories :many
-SELECT id, workspace_id, user_id, title, summary, body, tags, type, source, source_chat_id, source_run_id, superseded_by, created_at, updated_at, retired_reason, retired_at, consolidation_exempt, persona_id, space_id FROM memories WHERE workspace_id = $1 AND user_id = $2 ORDER BY created_at, id
+SELECT id, workspace_id, user_id, title, summary, body, tags, type, source, source_chat_id, source_run_id, superseded_by, created_at, updated_at, retired_reason, retired_at, consolidation_exempt, persona_id, space_id, last_recalled_at, recall_count FROM memories WHERE workspace_id = $1 AND user_id = $2 ORDER BY created_at, id
 `
 
 type ExportMemoriesParams struct {
@@ -297,6 +299,8 @@ func (q *Queries) ExportMemories(ctx context.Context, arg ExportMemoriesParams) 
 			&i.ConsolidationExempt,
 			&i.PersonaID,
 			&i.SpaceID,
+			&i.LastRecalledAt,
+			&i.RecallCount,
 		); err != nil {
 			return nil, err
 		}
@@ -309,7 +313,7 @@ func (q *Queries) ExportMemories(ctx context.Context, arg ExportMemoriesParams) 
 }
 
 const getMemory = `-- name: GetMemory :one
-SELECT id, workspace_id, user_id, title, summary, body, tags, type, source, source_chat_id, source_run_id, superseded_by, created_at, updated_at, retired_reason, retired_at, consolidation_exempt, persona_id, space_id FROM memories WHERE id = $1 AND workspace_id = $2 AND user_id = $3
+SELECT id, workspace_id, user_id, title, summary, body, tags, type, source, source_chat_id, source_run_id, superseded_by, created_at, updated_at, retired_reason, retired_at, consolidation_exempt, persona_id, space_id, last_recalled_at, recall_count FROM memories WHERE id = $1 AND workspace_id = $2 AND user_id = $3
   AND CASE $4::text WHEN 'all' THEN true WHEN 'personas' THEN persona_id IS NOT NULL
         WHEN 'run' THEN (persona_id IS NULL AND type IN ('project', 'work')) OR persona_id = $5
         WHEN 'chat' THEN persona_id IS NULL OR persona_id = $5 ELSE persona_id IS NOT DISTINCT FROM $5 END
@@ -355,12 +359,14 @@ func (q *Queries) GetMemory(ctx context.Context, arg GetMemoryParams) (Memory, e
 		&i.ConsolidationExempt,
 		&i.PersonaID,
 		&i.SpaceID,
+		&i.LastRecalledAt,
+		&i.RecallCount,
 	)
 	return i, err
 }
 
 const listIndexMemories = `-- name: ListIndexMemories :many
-SELECT m.id, m.workspace_id, m.user_id, m.title, m.summary, m.body, m.tags, m.type, m.source, m.source_chat_id, m.source_run_id, m.superseded_by, m.created_at, m.updated_at, m.retired_reason, m.retired_at, m.consolidation_exempt, m.persona_id, m.space_id FROM memories m
+SELECT m.id, m.workspace_id, m.user_id, m.title, m.summary, m.body, m.tags, m.type, m.source, m.source_chat_id, m.source_run_id, m.superseded_by, m.created_at, m.updated_at, m.retired_reason, m.retired_at, m.consolidation_exempt, m.persona_id, m.space_id, m.last_recalled_at, m.recall_count FROM memories m
 WHERE m.workspace_id = $1 AND m.user_id = $2
   AND m.id IN (
   SELECT ranked.id FROM (
@@ -423,6 +429,8 @@ func (q *Queries) ListIndexMemories(ctx context.Context, arg ListIndexMemoriesPa
 			&i.ConsolidationExempt,
 			&i.PersonaID,
 			&i.SpaceID,
+			&i.LastRecalledAt,
+			&i.RecallCount,
 		); err != nil {
 			return nil, err
 		}
@@ -435,7 +443,7 @@ func (q *Queries) ListIndexMemories(ctx context.Context, arg ListIndexMemoriesPa
 }
 
 const listMemories = `-- name: ListMemories :many
-SELECT id, workspace_id, user_id, title, summary, body, tags, type, source, source_chat_id, source_run_id, superseded_by, created_at, updated_at, retired_reason, retired_at, consolidation_exempt, persona_id, space_id FROM memories
+SELECT id, workspace_id, user_id, title, summary, body, tags, type, source, source_chat_id, source_run_id, superseded_by, created_at, updated_at, retired_reason, retired_at, consolidation_exempt, persona_id, space_id, last_recalled_at, recall_count FROM memories
 WHERE workspace_id = $1 AND user_id = $2
   AND CASE $3::text WHEN 'all' THEN true WHEN 'personas' THEN persona_id IS NOT NULL
         WHEN 'run' THEN (persona_id IS NULL AND type IN ('project', 'work')) OR persona_id = $4
@@ -505,6 +513,8 @@ func (q *Queries) ListMemories(ctx context.Context, arg ListMemoriesParams) ([]M
 			&i.ConsolidationExempt,
 			&i.PersonaID,
 			&i.SpaceID,
+			&i.LastRecalledAt,
+			&i.RecallCount,
 		); err != nil {
 			return nil, err
 		}
@@ -517,7 +527,7 @@ func (q *Queries) ListMemories(ctx context.Context, arg ListMemoriesParams) ([]M
 }
 
 const nearDuplicateMemory = `-- name: NearDuplicateMemory :one
-SELECT m.id, m.workspace_id, m.user_id, m.title, m.summary, m.body, m.tags, m.type, m.source, m.source_chat_id, m.source_run_id, m.superseded_by, m.created_at, m.updated_at, m.retired_reason, m.retired_at, m.consolidation_exempt, m.persona_id, m.space_id,
+SELECT m.id, m.workspace_id, m.user_id, m.title, m.summary, m.body, m.tags, m.type, m.source, m.source_chat_id, m.source_run_id, m.superseded_by, m.created_at, m.updated_at, m.retired_reason, m.retired_at, m.consolidation_exempt, m.persona_id, m.space_id, m.last_recalled_at, m.recall_count,
   greatest(similarity(lower(m.title), lower($1::text)),
            CASE WHEN $2::text <> '' AND m.summary <> '' THEN similarity(lower(m.summary), lower($2::text)) ELSE 0 END)::float8 AS score,
   similarity(lower(m.title), lower($1::text))::float8 AS title_score
@@ -583,6 +593,8 @@ func (q *Queries) NearDuplicateMemory(ctx context.Context, arg NearDuplicateMemo
 		&i.Memory.ConsolidationExempt,
 		&i.Memory.PersonaID,
 		&i.Memory.SpaceID,
+		&i.Memory.LastRecalledAt,
+		&i.Memory.RecallCount,
 		&i.Score,
 		&i.TitleScore,
 	)
@@ -590,7 +602,7 @@ func (q *Queries) NearDuplicateMemory(ctx context.Context, arg NearDuplicateMemo
 }
 
 const personaContextMemories = `-- name: PersonaContextMemories :many
-SELECT id, workspace_id, user_id, title, summary, body, tags, type, source, source_chat_id, source_run_id, superseded_by, created_at, updated_at, retired_reason, retired_at, consolidation_exempt, persona_id, space_id FROM memories
+SELECT id, workspace_id, user_id, title, summary, body, tags, type, source, source_chat_id, source_run_id, superseded_by, created_at, updated_at, retired_reason, retired_at, consolidation_exempt, persona_id, space_id, last_recalled_at, recall_count FROM memories
 WHERE workspace_id = $1 AND user_id = $2 AND persona_id = $3 AND superseded_by IS NULL
 ORDER BY (type = 'moment'), CASE WHEN type = 'moment' THEN created_at ELSE updated_at END DESC, id DESC
 LIMIT $4
@@ -639,6 +651,8 @@ func (q *Queries) PersonaContextMemories(ctx context.Context, arg PersonaContext
 			&i.ConsolidationExempt,
 			&i.PersonaID,
 			&i.SpaceID,
+			&i.LastRecalledAt,
+			&i.RecallCount,
 		); err != nil {
 			return nil, err
 		}
@@ -656,7 +670,7 @@ WHERE m.id = $3 AND m.workspace_id = $4 AND m.user_id = $5
   AND m.superseded_by IS NULL AND m.updated_at = $6
   AND EXISTS (SELECT 1 FROM memories n WHERE n.id = $1 AND n.workspace_id = $4 AND n.user_id = $5
     AND n.persona_id IS NOT DISTINCT FROM m.persona_id AND n.space_id IS NOT DISTINCT FROM m.space_id AND n.superseded_by IS NULL FOR SHARE)
-RETURNING id, workspace_id, user_id, title, summary, body, tags, type, source, source_chat_id, source_run_id, superseded_by, created_at, updated_at, retired_reason, retired_at, consolidation_exempt, persona_id, space_id
+RETURNING id, workspace_id, user_id, title, summary, body, tags, type, source, source_chat_id, source_run_id, superseded_by, created_at, updated_at, retired_reason, retired_at, consolidation_exempt, persona_id, space_id, last_recalled_at, recall_count
 `
 
 type RetireDuplicateMemoryParams struct {
@@ -701,12 +715,14 @@ func (q *Queries) RetireDuplicateMemory(ctx context.Context, arg RetireDuplicate
 		&i.ConsolidationExempt,
 		&i.PersonaID,
 		&i.SpaceID,
+		&i.LastRecalledAt,
+		&i.RecallCount,
 	)
 	return i, err
 }
 
 const searchMemories = `-- name: SearchMemories :many
-SELECT m.id, m.workspace_id, m.user_id, m.title, m.summary, m.body, m.tags, m.type, m.source, m.source_chat_id, m.source_run_id, m.superseded_by, m.created_at, m.updated_at, m.retired_reason, m.retired_at, m.consolidation_exempt, m.persona_id, m.space_id,
+SELECT m.id, m.workspace_id, m.user_id, m.title, m.summary, m.body, m.tags, m.type, m.source, m.source_chat_id, m.source_run_id, m.superseded_by, m.created_at, m.updated_at, m.retired_reason, m.retired_at, m.consolidation_exempt, m.persona_id, m.space_id, m.last_recalled_at, m.recall_count,
   (ts_rank(memory_search_vector(m.title, m.summary, m.body, m.tags), websearch_to_tsquery('english', $1::text))
    + similarity(lower(m.title), lower($1::text)))::float8 AS rank
 FROM memories m
@@ -784,6 +800,8 @@ func (q *Queries) SearchMemories(ctx context.Context, arg SearchMemoriesParams) 
 			&i.Memory.ConsolidationExempt,
 			&i.Memory.PersonaID,
 			&i.Memory.SpaceID,
+			&i.Memory.LastRecalledAt,
+			&i.Memory.RecallCount,
 			&i.Rank,
 		); err != nil {
 			return nil, err
@@ -810,7 +828,7 @@ WHERE m.id = $4 AND m.workspace_id = $5 AND m.user_id = $6
   AND ($1::uuid IS NULL OR EXISTS (
     SELECT 1 FROM memories n WHERE n.id = $1 AND n.workspace_id = $5 AND n.user_id = $6
       AND n.persona_id IS NOT DISTINCT FROM m.persona_id AND n.space_id IS NOT DISTINCT FROM m.space_id AND n.superseded_by IS NULL FOR SHARE))
-RETURNING id, workspace_id, user_id, title, summary, body, tags, type, source, source_chat_id, source_run_id, superseded_by, created_at, updated_at, retired_reason, retired_at, consolidation_exempt, persona_id, space_id
+RETURNING id, workspace_id, user_id, title, summary, body, tags, type, source, source_chat_id, source_run_id, superseded_by, created_at, updated_at, retired_reason, retired_at, consolidation_exempt, persona_id, space_id, last_recalled_at, recall_count
 `
 
 type SetMemorySupersededByParams struct {
@@ -865,6 +883,8 @@ func (q *Queries) SetMemorySupersededBy(ctx context.Context, arg SetMemorySupers
 		&i.ConsolidationExempt,
 		&i.PersonaID,
 		&i.SpaceID,
+		&i.LastRecalledAt,
+		&i.RecallCount,
 	)
 	return i, err
 }
@@ -890,7 +910,7 @@ WHERE memories.id = $11 AND memories.workspace_id = $12 AND memories.user_id = $
   AND ($14::text = 'all' OR memories.space_id IS NULL OR memories.space_id = $16)
   AND (NOT $6::bool OR $7::uuid IS NULL OR EXISTS (
     SELECT 1 FROM personas p WHERE p.id = $7 AND p.workspace_id = $12 AND p.user_id = $13))
-RETURNING id, workspace_id, user_id, title, summary, body, tags, type, source, source_chat_id, source_run_id, superseded_by, created_at, updated_at, retired_reason, retired_at, consolidation_exempt, persona_id, space_id
+RETURNING id, workspace_id, user_id, title, summary, body, tags, type, source, source_chat_id, source_run_id, superseded_by, created_at, updated_at, retired_reason, retired_at, consolidation_exempt, persona_id, space_id, last_recalled_at, recall_count
 `
 
 type UpdateMemoryParams struct {
@@ -956,6 +976,8 @@ func (q *Queries) UpdateMemory(ctx context.Context, arg UpdateMemoryParams) (Mem
 		&i.ConsolidationExempt,
 		&i.PersonaID,
 		&i.SpaceID,
+		&i.LastRecalledAt,
+		&i.RecallCount,
 	)
 	return i, err
 }

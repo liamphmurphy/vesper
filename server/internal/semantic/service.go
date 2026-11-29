@@ -13,19 +13,26 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/liamphmurphy/vesper/server/internal/blob"
 	"github.com/liamphmurphy/vesper/server/internal/memory"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 )
 
 const (
-	KindPage   = "page"
-	KindMemory = "memory"
-	KindChat   = "chat"
+	KindPage    = "page"
+	KindMemory  = "memory"
+	KindChat    = "chat"
+	KindLibrary = "library"
 
 	// MinSearchSimilarity filters out weak background cosine noise.
 	MinSearchSimilarity  = 0.14
 	MinRelatedSimilarity = 0.16
 )
+
+// BlobReader reads Library item blobs locally for text/PDF semantic indexing.
+type BlobReader interface {
+	Get(ctx context.Context, bucket, key string) (blob.Object, error)
+}
 
 // Match is one semantic match returned by a vector scan.
 type Match struct {
@@ -92,9 +99,11 @@ type wsCache struct {
 // Service manages local private float16 embeddings, an in-memory vector cache,
 // hybrid search queries, related-context lookups, and power-aware background indexing.
 type Service struct {
-	Q        *store.Queries
-	Embedder Embedder
-	Log      *slog.Logger
+	Q          *store.Queries
+	Embedder   Embedder
+	Log        *slog.Logger
+	Blobs      BlobReader
+	BlobBucket string
 
 	throttled atomic.Bool
 
@@ -427,48 +436,145 @@ func (s *Service) IndexWorkspace(ctx context.Context, ws uuid.UUID, maxEmbeds in
 		}
 	}
 
-	// 3. Active non-temporary Chats.
+	// 3. Active non-temporary Chats (full multi-turn chunked transcripts).
 	if !budgetHit() {
 		chats, err := s.Q.ListSemanticSourceChats(ctx, ws)
 		if err != nil {
 			return stats, err
 		}
+		msgsByChat := map[uuid.UUID][]ChatTurnSlice{}
+		if rows, merr := s.Q.ListSemanticSourceChatMessages(ctx, ws); merr == nil {
+			for _, m := range rows {
+				msgsByChat[m.SessionID] = append(msgsByChat[m.SessionID], ChatTurnSlice{
+					Seq:  m.Seq,
+					Role: m.Role,
+					Body: m.BodyMd,
+				})
+			}
+		}
 		for _, c := range chats {
-			full := strings.TrimSpace(c.Title + "\n" + c.RecentText)
-			if full == "" {
-				continue
+			chunks := ChunkChatTranscript(c.Title, msgsByChat[c.ID], 1200, 150, 40)
+			if len(chunks) == 0 {
+				full := strings.TrimSpace(c.Title + "\n" + c.RecentText)
+				if full == "" {
+					continue
+				}
+				snippet := clipSnippet(c.RecentText, 220)
+				if snippet == "" {
+					snippet = clipSnippet(c.Title, 220)
+				}
+				chunks = []Chunk{{Index: 0, Text: full, Snippet: snippet}}
 			}
-			hash := ContentHash(model, full)
-			ck := chunkKey{kind: KindChat, id: c.ID, chunk: 0}
-			if existingHash[ck] == hash {
-				stats.Skipped++
-				continue
-			}
-			if budgetHit() {
-				break
+			sk := struct {
+				kind string
+				id   uuid.UUID
+			}{kind: KindChat, id: c.ID}
+			if prevCount := existingMaxChunk[sk]; int32(len(chunks)) < prevCount {
+				_ = s.Q.DeleteSemanticEmbeddingsFromChunk(ctx, store.DeleteSemanticEmbeddingsFromChunkParams{
+					WorkspaceID: ws, SourceKind: KindChat, SourceID: c.ID, ChunkIndex: int32(len(chunks)),
+				})
+				s.cacheDeleteFrom(ws, KindChat, c.ID, int32(len(chunks)))
 			}
 			owner := c.CreatedBy
-			snippet := clipSnippet(c.RecentText, 220)
-			if snippet == "" {
-				snippet = clipSnippet(c.Title, 220)
+			for _, ch := range chunks {
+				hash := ContentHash(model, ch.Text)
+				ck := chunkKey{kind: KindChat, id: c.ID, chunk: int32(ch.Index)}
+				if existingHash[ck] == hash {
+					stats.Skipped++
+					continue
+				}
+				if budgetHit() {
+					break
+				}
+				queue = append(queue, pendingChunk{
+					text: ch.Text,
+					params: store.UpsertSemanticEmbeddingParams{
+						WorkspaceID:   ws,
+						SourceKind:    KindChat,
+						SourceID:      c.ID,
+						ChunkIndex:    int32(ch.Index),
+						OwnerUserID:   &owner,
+						SpaceID:       c.SpaceID,
+						ProjectID:     c.ProjectID,
+						Title:         c.Title,
+						Snippet:       ch.Snippet,
+						ContentHash:   hash,
+						Model:         model,
+						SourceUpdated: c.SourceUpdated,
+					},
+				})
 			}
-			queue = append(queue, pendingChunk{
-				text: full,
-				params: store.UpsertSemanticEmbeddingParams{
-					WorkspaceID:   ws,
-					SourceKind:    KindChat,
-					SourceID:      c.ID,
-					ChunkIndex:    0,
-					OwnerUserID:   &owner,
-					SpaceID:       c.SpaceID,
-					ProjectID:     c.ProjectID,
-					Title:         c.Title,
-					Snippet:       snippet,
-					ContentHash:   hash,
-					Model:         model,
-					SourceUpdated: c.SourceUpdated,
-				},
-			})
+		}
+	}
+
+	// 4. Text-bearing Library items (PDFs, documents, files, links, diagrams).
+	if !budgetHit() {
+		items, err := s.Q.ListSemanticSourceLibraryItems(ctx, ws)
+		if err != nil {
+			return stats, err
+		}
+		for _, item := range items {
+			body := ""
+			if s.Blobs != nil && s.BlobBucket != "" && item.BlobKey != "" && item.SizeBytes > 0 && item.SizeBytes <= 4<<20 {
+				if obj, berr := s.Blobs.Get(ctx, s.BlobBucket, item.BlobKey); berr == nil && obj.Body != nil {
+					raw, _ := io.ReadAll(io.LimitReader(obj.Body, 4<<20))
+					_ = obj.Body.Close()
+					body = ExtractLibraryText(item.ContentType, item.Filename, raw)
+				}
+			}
+			title := strings.TrimSpace(item.Title)
+			if title == "" {
+				title = strings.TrimSpace(item.Filename)
+			}
+			chunks := ChunkMarkdown(title, body, 1200, 150)
+			if len(chunks) > 20 {
+				chunks = chunks[:20]
+			}
+			if len(chunks) == 0 {
+				fallback := strings.TrimSpace(title + " " + item.Filename)
+				if fallback == "" {
+					continue
+				}
+				chunks = []Chunk{{Index: 0, Text: fallback, Snippet: clipSnippet(fallback, 220)}}
+			}
+			sk := struct {
+				kind string
+				id   uuid.UUID
+			}{kind: KindLibrary, id: item.ID}
+			if prevCount := existingMaxChunk[sk]; int32(len(chunks)) < prevCount {
+				_ = s.Q.DeleteSemanticEmbeddingsFromChunk(ctx, store.DeleteSemanticEmbeddingsFromChunkParams{
+					WorkspaceID: ws, SourceKind: KindLibrary, SourceID: item.ID, ChunkIndex: int32(len(chunks)),
+				})
+				s.cacheDeleteFrom(ws, KindLibrary, item.ID, int32(len(chunks)))
+			}
+			owner := item.UserID
+			for _, ch := range chunks {
+				hash := ContentHash(model, ch.Text)
+				ck := chunkKey{kind: KindLibrary, id: item.ID, chunk: int32(ch.Index)}
+				if existingHash[ck] == hash {
+					stats.Skipped++
+					continue
+				}
+				if budgetHit() {
+					break
+				}
+				queue = append(queue, pendingChunk{
+					text: ch.Text,
+					params: store.UpsertSemanticEmbeddingParams{
+						WorkspaceID:   ws,
+						SourceKind:    KindLibrary,
+						SourceID:      item.ID,
+						ChunkIndex:    int32(ch.Index),
+						OwnerUserID:   &owner,
+						Title:         title,
+						Path:          item.Filename,
+						Snippet:       ch.Snippet,
+						ContentHash:   hash,
+						Model:         model,
+						SourceUpdated: item.CreatedAt,
+					},
+				})
+			}
 		}
 	}
 
@@ -766,8 +872,62 @@ func (s *Service) SearchChats(
 	return topMatches(best, limit), nil
 }
 
-// Related finds semantically related Knowledge pages, Memories, and Chats for a
-// given Knowledge page or Chat, excluding the source item itself and enforcing
+// SearchLibrary runs cosine similarity search over indexed Library files & PDFs owned by userID.
+func (s *Service) SearchLibrary(
+	ctx context.Context,
+	ws, userID uuid.UUID,
+	query string,
+	limit int,
+) ([]Match, error) {
+	if s == nil {
+		return nil, nil
+	}
+	qVec, model, err := s.embedQuery(ctx, query)
+	if err != nil || len(qVec) == 0 {
+		return nil, err
+	}
+	entries, err := s.ensureLoaded(ctx, ws)
+	if err != nil {
+		return nil, err
+	}
+	best := make(map[uuid.UUID]Match)
+	for _, e := range entries {
+		if e.SourceKind != KindLibrary || e.Model != model || int(e.Dim) != len(qVec) {
+			continue
+		}
+		if e.OwnerUserID == nil || *e.OwnerUserID != userID {
+			continue
+		}
+		score := float64(DotF16(qVec, e.VectorF16))
+		if score < MinSearchSimilarity {
+			continue
+		}
+		if cur, ok := best[e.SourceID]; !ok || score > cur.Score {
+			best[e.SourceID] = Match{
+				Kind:          KindLibrary,
+				ID:            e.SourceID,
+				Title:         e.Title,
+				Path:          e.Path,
+				Snippet:       e.Snippet,
+				Score:         score,
+				SourceUpdated: e.SourceUpdated,
+			}
+		}
+	}
+	return topMatches(best, limit), nil
+}
+
+// WorkspaceEntries returns a snapshot of the workspace's loaded semantic vector
+// cache for read-only analysis (used by Living Memory contradiction & synthesis passes).
+func (s *Service) WorkspaceEntries(ctx context.Context, ws uuid.UUID) ([]store.SemanticEmbedding, error) {
+	if s == nil {
+		return nil, nil
+	}
+	return s.ensureLoaded(ctx, ws)
+}
+
+// Related finds semantically related Knowledge pages, Memories, Chats, and Library items
+// for a given Knowledge page or Chat, excluding the source item itself and enforcing
 // strict user/audience visibility.
 func (s *Service) Related(ctx context.Context, q RelatedQuery) ([]RelatedItem, error) {
 	if s == nil {
@@ -852,6 +1012,10 @@ func (s *Service) Related(ctx context.Context, q RelatedQuery) ([]RelatedItem, e
 			if e.OwnerUserID == nil || *e.OwnerUserID != q.UserID {
 				continue
 			}
+		case KindLibrary:
+			if e.OwnerUserID == nil || *e.OwnerUserID != q.UserID {
+				continue
+			}
 		default:
 			continue
 		}
@@ -899,6 +1063,12 @@ func relatedHrefAndSubtitle(e store.SemanticEmbedding) (href, subtitle string) {
 		return "/settings/memory?focus=" + e.SourceID.String(), e.MemoryType
 	case KindChat:
 		return "/chat/" + e.SourceID.String(), "Chat"
+	case KindLibrary:
+		sub := e.Path
+		if sub == "" {
+			sub = "Library"
+		}
+		return "/library?item=" + e.SourceID.String(), sub
 	default:
 		return "", ""
 	}

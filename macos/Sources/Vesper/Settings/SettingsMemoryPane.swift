@@ -20,10 +20,14 @@ struct SettingsMemoryPane: View {
     @State private var editingMemory: API.Memory?
     @State private var showingImport = false
     @State private var busy = false
+    @State private var sleepPassRunning = false
+    @State private var resolvingInsightIds: Set<String> = []
+    @State private var insightFilter: String = "all"
     @State private var errorMessage: String?
     @State private var statusMessage: String?
 
     private var store: QueryStore? { aux.store }
+    private static let insightsRequest = SemanticSearchAPI.memoryInsights(status: "open")
 
     private var currentRequest: APIRequest<API.MemoryList> {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -52,6 +56,8 @@ struct SettingsMemoryPane: View {
     var body: some View {
         let personas = store?.entry(API.listPersonas()).data?.personas ?? []
         let entry = store?.entry(currentRequest)
+        let insightsData = store?.entry(Self.insightsRequest).data
+        let freshnessById = insightsData?.freshness ?? [:]
 
         SettingsScrollContainer {
             SettingsPaneHeader(
@@ -59,6 +65,10 @@ struct SettingsMemoryPane: View {
                 subtitle: "What Vesper remembers about you across chats, plus each persona's own memories."
             ) {
                 HStack(spacing: 8) {
+                    Button(sleepPassRunning ? "Scanning…" : "Run Sleep Pass") {
+                        runSleepPass()
+                    }
+                    .disabled(sleepPassRunning || busy)
                     Menu("Export") {
                         Button("Export JSON…") { exportJSON() }
                         Button("Export Markdown…") { exportMarkdown() }
@@ -70,6 +80,10 @@ struct SettingsMemoryPane: View {
                     }
                     .buttonStyle(.borderedProminent)
                 }
+            }
+
+            if let insightsData {
+                livingMemoryCard(data: insightsData)
             }
 
             SettingsCard {
@@ -116,7 +130,7 @@ struct SettingsMemoryPane: View {
                     ScrollViewReader { proxy in
                         LazyVStack(spacing: 10) {
                             ForEach(list.memories, id: \.id) { memory in
-                                memoryRow(memory, personas: personas)
+                                memoryRow(memory, personas: personas, freshness: freshnessById[memory.id])
                                     .id(memory.id)
                             }
                         }
@@ -163,6 +177,7 @@ struct SettingsMemoryPane: View {
         .task {
             store?.load(API.listPersonas())
             store?.load(currentRequest)
+            store?.load(Self.insightsRequest)
         }
         .onChange(of: scope) { _, _ in store?.load(currentRequest) }
         .onChange(of: searchText) { _, _ in store?.load(currentRequest) }
@@ -199,7 +214,7 @@ struct SettingsMemoryPane: View {
         }
     }
 
-    private func memoryRow(_ m: API.Memory, personas: [API.Persona]) -> some View {
+    private func memoryRow(_ m: API.Memory, personas: [API.Persona], freshness: MemoryFreshness?) -> some View {
         let focused = navigation.memoryFocusId == m.id
         let personaName = m.personaId.flatMap { pid in personas.first(where: { $0.id == pid })?.name }
         return SettingsCard {
@@ -216,6 +231,15 @@ struct SettingsMemoryPane: View {
                         }
                         if m.supersededBy != nil {
                             SettingsBadge(label: "Retired", tone: .blocked)
+                        } else if let freshness {
+                            if freshness.stale {
+                                SettingsBadge(label: "Stale · \(freshness.daysSinceActive)d", tone: .human)
+                            } else if freshness.label == "aging" {
+                                SettingsBadge(label: "Aging", tone: .neutral)
+                            }
+                            if freshness.recallCount > 0 {
+                                SettingsBadge(label: "Recalled \(freshness.recallCount)×", tone: .done)
+                            }
                         }
                     }
                     if !m.summary.isEmpty {
@@ -354,6 +378,227 @@ struct SettingsMemoryPane: View {
         let res = try await store.mutate(API.importMemories(body: API.MemoryImport(memories: entries)))
         statusMessage = "Imported \(res.created) new, updated \(res.updated)\(res.failed.isEmpty ? "" : ", \(res.failed.count) failed")."
         return res
+    }
+
+    // MARK: - Living Memory & Sleep Consolidator
+
+    @ViewBuilder
+    private func livingMemoryCard(data: MemoryInsightsResponse) -> some View {
+        let filtered = data.insights.filter { insightFilter == "all" || $0.kind == insightFilter }
+        if data.counts.total > 0 || sleepPassRunning {
+            SettingsCard {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "sparkles")
+                            .foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Living Memory Review")
+                                .font(.headline)
+                            Text("Local Sleep Consolidator suggestions — nothing changes until you review.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Picker("Kind", selection: $insightFilter) {
+                            Text("All (\(data.counts.total))").tag("all")
+                            if data.counts.contradiction > 0 {
+                                Text("Conflicts (\(data.counts.contradiction))").tag("contradiction")
+                            }
+                            if data.counts.stale > 0 {
+                                Text("Stale (\(data.counts.stale))").tag("stale")
+                            }
+                            if data.counts.synthesis > 0 {
+                                Text("Synthesis (\(data.counts.synthesis))").tag("synthesis")
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .frame(maxWidth: 340)
+                    }
+
+                    if filtered.isEmpty {
+                        Text("No open suggestions in this category.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ForEach(filtered.prefix(12)) { insight in
+                                insightRow(insight)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func insightRow(_ insight: MemoryInsight) -> some View {
+        let resolving = resolvingInsightIds.contains(insight.id)
+        let badgeTone: SettingsBadgeTone = switch insight.kind {
+        case "contradiction": .blocked
+        case "stale": .human
+        default: .done
+        }
+        let badgeLabel: String = switch insight.kind {
+        case "contradiction": "Conflict"
+        case "stale": "Stale"
+        default: "Synthesis"
+        }
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                SettingsBadge(label: badgeLabel, tone: badgeTone)
+                Text(insight.title)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+                Spacer()
+                if insight.confidence > 0 {
+                    Text("\(Int((min(1, max(0, insight.confidence)) * 100).rounded()))%")
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            if !insight.summary.isEmpty {
+                Text(insight.summary)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            if !insight.sourceRefs.isEmpty {
+                HStack(spacing: 6) {
+                    ForEach(insight.sourceRefs) { ref in
+                        Button {
+                            openInsightRef(ref)
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: ref.kind == "memory" ? "bookmark" : "doc.text")
+                                    .font(.caption2)
+                                if let role = ref.role, role == "newer" || role == "older" {
+                                    Text("\(role.capitalized):")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(.secondary)
+                                }
+                                Text(ref.title)
+                                    .font(.caption)
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Color.primary.opacity(0.06), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            HStack(spacing: 8) {
+                switch insight.kind {
+                case "contradiction":
+                    Button("Retire Older") {
+                        resolveInsight(insight, action: "retire_older", successMessage: "Retired older contradicting memory (reversible via Retired).")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(resolving)
+                    Button("Keep Both") {
+                        resolveInsight(insight, action: "dismiss", successMessage: "Dismissed conflict suggestion.")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(resolving)
+                case "stale":
+                    Button("Keep Fresh") {
+                        resolveInsight(insight, action: "keep_fresh", successMessage: "Marked memory fresh.")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(resolving)
+                    Button("Forget") {
+                        resolveInsight(insight, action: "forget_target", successMessage: "Forgot stale memory.")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .foregroundStyle(.red)
+                    .disabled(resolving)
+                    Button("Dismiss") {
+                        resolveInsight(insight, action: "dismiss", successMessage: "Dismissed staleness notice.")
+                    }
+                    .buttonStyle(.plain)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .disabled(resolving)
+                default:
+                    Button("Mark Reviewed") {
+                        resolveInsight(insight, action: "accept", successMessage: "Marked synthesis reviewed.")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(resolving)
+                    Button("Dismiss") {
+                        resolveInsight(insight, action: "dismiss", successMessage: "Dismissed synthesis suggestion.")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(resolving)
+                }
+                Spacer()
+            }
+        }
+        .padding(10)
+        .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.08)))
+    }
+
+    private func openInsightRef(_ ref: MemoryInsightRef) {
+        if ref.kind == "memory" {
+            navigation.memoryFocusId = ref.id
+            return
+        }
+        if !ref.href.isEmpty {
+            aux.openInMainWindow(ref.href)
+        }
+    }
+
+    private func runSleepPass() {
+        guard let store else { return }
+        errorMessage = nil
+        sleepPassRunning = true
+        Task {
+            defer { sleepPassRunning = false }
+            do {
+                let res = try await store.mutate(
+                    SemanticSearchAPI.runMemorySleepPass(),
+                    invalidating: QueryInvalidation(resources: ["memories", "search"])
+                )
+                await store.refetch(Self.insightsRequest)
+                statusMessage = res.counts.total == 0
+                    ? "Sleep pass finished — no conflicts, stale entries, or unlinked clusters."
+                    : "Sleep pass finished — \(res.counts.total) reviewable Living Memory \(res.counts.total == 1 ? "insight" : "insights")."
+            } catch {
+                errorMessage = settingsErrorText(error)
+            }
+        }
+    }
+
+    private func resolveInsight(_ insight: MemoryInsight, action: String, successMessage: String) {
+        guard let store else { return }
+        errorMessage = nil
+        resolvingInsightIds.insert(insight.id)
+        Task {
+            defer { resolvingInsightIds.remove(insight.id) }
+            do {
+                _ = try await store.mutate(
+                    SemanticSearchAPI.resolveMemoryInsight(id: insight.id, action: action),
+                    invalidating: QueryInvalidation(resources: ["memories", "search"])
+                )
+                await store.refetch(Self.insightsRequest)
+                await store.refetch(currentRequest)
+                statusMessage = successMessage
+            } catch {
+                errorMessage = settingsErrorText(error)
+            }
+        }
     }
 
     private func exportJSON() {
