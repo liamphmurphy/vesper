@@ -483,6 +483,7 @@ struct DockedChatView<ContextChips: View>: View {
         )
         do {
             let posted = try await context.store.mutate(API.postChatMessage(id: chatId, body: msg))
+            context.chatStreams.beginNewTurn(chatId: chatId)
             context.store.setData(posted.chat, for: API.getChat(id: chatId))
             let listReq = API.listChatMessages(id: chatId, limit: 200)
             if var existing = context.store.entry(listReq).data,

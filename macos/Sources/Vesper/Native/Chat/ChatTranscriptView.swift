@@ -149,6 +149,11 @@ struct ChatTranscriptView: View {
         let lastAssistantFollowsLastUser = lastUserMessage != nil
             && lastAssistantMessage != nil
             && (lastAssistantMessage?.seq ?? 0) > (lastUserMessage?.seq ?? 0)
+        let sessionEntry = store.entry(API.getChat(id: chatId))
+        let sessionAuthoritative = sessionEntry.hasData
+            && !sessionEntry.isFromCache
+            && !sessionEntry.isInvalidated
+            && !sessionEntry.isFetching
 
         return Group {
             switch loadState {
@@ -307,6 +312,7 @@ struct ChatTranscriptView: View {
                                     ChatLiveAsidesView(parentChatId: chatId, asides: liveAsides)
                                     ChatStreamingReplyBubble(
                                         chatId: chatId,
+                                        runId: session?.currentRunId,
                                         speaker: session?.speaker ?? session?.persona,
                                         fallbackSpeakerName: session?.agent.name ?? "Assistant",
                                         isNearBottom: isNearBottom,
@@ -398,14 +404,17 @@ struct ChatTranscriptView: View {
                             windowState = (chatId: chatId, limit: adjusted)
                         }
                     }
-                    .onChange(of: messages.last?.id) { oldId, lastId in
-                        guard oldId != nil, lastId != nil else { return }
+                    .onChange(of: "\(chatId)|\(isRunning)|\(sessionAuthoritative)|\(session?.currentRunId ?? "")|\(messages.last?.id ?? "")", initial: true) { _, _ in
                         context.chatStreams.reconcile(
                             chatId: chatId,
                             runId: session?.currentRunId,
                             isRunning: isRunning,
-                            messages: messages
+                            messages: messages,
+                            isAuthoritative: sessionAuthoritative
                         )
+                    }
+                    .onChange(of: messages.last?.id) { oldId, lastId in
+                        guard oldId != nil, lastId != nil else { return }
                         let lastRole = messages.last?.role
                         let isUser = lastRole == .user
                         if ChatScrollLockLogic.shouldAutoScrollOnNewMessage(
@@ -438,7 +447,8 @@ struct ChatTranscriptView: View {
                                 chatId: chatId,
                                 runId: session?.currentRunId,
                                 isRunning: false,
-                                messages: messages
+                                messages: messages,
+                                isAuthoritative: true
                             )
                             let finishedRunId = session?.currentRunId ?? messages.last(where: { $0.runId != nil })?.runId
                             if let finishedRunId, !finishedRunId.isEmpty {
@@ -592,13 +602,16 @@ private struct ChatStreamingReplyBubble: View {
     @Environment(\.vesperTheme) private var theme
 
     let chatId: String
+    let runId: String?
     let speaker: API.PersonaSummary?
     let fallbackSpeakerName: String
     let isNearBottom: Bool
     let onScrollToBottom: @MainActor () -> Void
 
     var body: some View {
-        if let turn = context.chatStreams.stream(for: chatId), !turn.display.isEmpty {
+        if let turn = context.chatStreams.stream(for: chatId),
+           !turn.display.isEmpty,
+           runId == nil || runId?.isEmpty == true || turn.runId.isEmpty || turn.runId == runId {
             let p = theme.palette
             let speakerName = speaker?.name ?? fallbackSpeakerName
 

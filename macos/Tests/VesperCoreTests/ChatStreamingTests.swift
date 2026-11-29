@@ -303,4 +303,121 @@ final class ChatStreamingTests: XCTestCase {
         XCTAssertEqual(merged.count, 2, "Identical pushed usage event should dedupe while distinct same-arity usage event must survive")
         XCTAssertEqual(merged.last?.payload["input_tokens"], .int(420))
     }
+
+    func testReconcileClearsCompletedTurnWhenNewUserTurnStartsAndBlocksLateDeltas() {
+        let store = ChatStreamStore(throttleInterval: .zero)
+        store.handle(ServerEvent(
+            type: "chat.delta",
+            ids: ["c1"],
+            chatDelta: ChatDeltaPayload(chatId: "c1", runId: "r1", turnId: "t1", seq: 1, delta: "Old completed answer.", reset: true, done: true)
+        ))
+        XCTAssertEqual(store.stream(for: "c1")?.isDone, true)
+
+        let u1 = API.ChatMessage(bodyMd: "First", createdAt: "2026-11-29T01:00:00Z", id: "u1", role: .user, runId: "r1", seq: 1)
+        let a1 = API.ChatMessage(bodyMd: "Old completed answer.", createdAt: "2026-11-29T01:00:05Z", id: "a1", role: .assistant, runId: "r1", seq: 2)
+        let u2 = API.ChatMessage(bodyMd: "Second", createdAt: "2026-11-29T01:01:00Z", id: "u2", role: .user, runId: "r1", seq: 3)
+
+        // Turn 1 finished in the background, and now Turn 2 is running after u2: stale Turn 1 buffer must clear.
+        store.reconcile(chatId: "c1", runId: "r1", isRunning: true, messages: [u1, a1, u2])
+        XCTAssertNil(store.stream(for: "c1"), "Completed Turn 1 stream must clear when a newer user turn is running")
+
+        // A late/out-of-order delta from Turn 1 must never resurrect the cleared buffer.
+        store.handle(ServerEvent(
+            type: "chat.delta",
+            ids: ["c1"],
+            chatDelta: ChatDeltaPayload(chatId: "c1", runId: "r1", turnId: "t1", seq: 2, delta: "Late tail.", reset: false, done: true)
+        ))
+        XCTAssertNil(store.stream(for: "c1"), "Late delta for already-completed turnId must be ignored")
+
+        // Turn 2's own deltas still stream normally.
+        store.handle(ServerEvent(
+            type: "chat.delta",
+            ids: ["c1"],
+            chatDelta: ChatDeltaPayload(chatId: "c1", runId: "r1", turnId: "t2", seq: 1, delta: "Fresh Turn 2", reset: true)
+        ))
+        XCTAssertEqual(store.stream(for: "c1")?.display.markdown, "Fresh Turn 2")
+    }
+
+    func testReconcileClearsRunMismatchAndMatchedAssistantReplyWithoutDoneFrame() {
+        let store = ChatStreamStore(throttleInterval: .zero)
+        // Missing terminal done frame (e.g. dropped under backpressure) before persisted reply lands.
+        store.handle(ServerEvent(
+            type: "chat.delta",
+            ids: ["c1"],
+            chatDelta: ChatDeltaPayload(chatId: "c1", runId: "r1", turnId: "t1", seq: 1, delta: "Persisted reply text.", reset: true, done: false)
+        ))
+        let u1 = API.ChatMessage(bodyMd: "Question", createdAt: "2026-11-29T01:00:00Z", id: "u1", role: .user, runId: "r1", seq: 1)
+        let a1 = API.ChatMessage(bodyMd: "Persisted reply text.", createdAt: "2026-11-29T01:00:05Z", id: "a1", role: .assistant, runId: "r1", seq: 2)
+
+        store.reconcile(chatId: "c1", runId: "r1", isRunning: true, messages: [u1, a1])
+        XCTAssertNil(store.stream(for: "c1"), "Stream whose text already landed in messages.last must clear even if done frame was dropped")
+
+        // Stream belonging to an older runId clears immediately once a new run is active on the chat.
+        store.handle(ServerEvent(
+            type: "chat.delta",
+            ids: ["c1"],
+            chatDelta: ChatDeltaPayload(chatId: "c1", runId: "r1", turnId: "t2", seq: 1, delta: "Old run", reset: true)
+        ))
+        store.reconcile(chatId: "c1", runId: "r2", isRunning: true, messages: [u1])
+        XCTAssertNil(store.stream(for: "c1"), "Stream from a previous runId must clear when a different run is active")
+    }
+
+    func testNonAuthoritativeIdleReconcilePreservesLiveStreamUntilLiveStateLands() {
+        let store = ChatStreamStore(throttleInterval: .zero)
+        store.handle(ServerEvent(
+            type: "chat.delta",
+            ids: ["c1"],
+            chatDelta: ChatDeltaPayload(chatId: "c1", runId: "r1", turnId: "t2", seq: 1, delta: "Live in flight", reset: true, done: false)
+        ))
+
+        let u1 = API.ChatMessage(bodyMd: "Hi", createdAt: "2026-11-29T01:00:00Z", id: "u1", role: .user, runId: "r1", seq: 1)
+        // Stale cached idle session on chat switch must not wipe an active unfinished stream.
+        store.reconcile(chatId: "c1", runId: "r1", isRunning: false, messages: [u1], isAuthoritative: false)
+        XCTAssertEqual(store.stream(for: "c1")?.display.markdown, "Live in flight")
+
+        // Once authoritative idle state arrives, the stream clears and blocks late frames for t2.
+        store.reconcile(chatId: "c1", runId: "r1", isRunning: false, messages: [u1], isAuthoritative: true)
+        XCTAssertNil(store.stream(for: "c1"))
+        store.handle(ServerEvent(
+            type: "chat.delta",
+            ids: ["c1"],
+            chatDelta: ChatDeltaPayload(chatId: "c1", runId: "r1", turnId: "t2", seq: 2, delta: " late", reset: false, done: true)
+        ))
+        XCTAssertNil(store.stream(for: "c1"))
+    }
+
+    func testWasStreamedSurvivesReconcileClearsOnToolResetAndNewTurn() {
+        let store = ChatStreamStore(throttleInterval: .zero)
+        // Opening line followed by tool reset must not mark an unstreamed final reply as streamed.
+        store.handle(ServerEvent(
+            type: "chat.delta",
+            ids: ["c1"],
+            chatDelta: ChatDeltaPayload(chatId: "c1", runId: "r1", turnId: "t1", seq: 1, delta: "Let me check.", reset: true)
+        ))
+        store.handle(ServerEvent(
+            type: "chat.delta",
+            ids: ["c1"],
+            chatDelta: ChatDeltaPayload(chatId: "c1", runId: "r1", turnId: "t1", seq: 2, delta: "", reset: true)
+        ))
+        let openingMsg = API.ChatMessage(bodyMd: "Let me check.", createdAt: "2026-11-29T01:00:01Z", id: "m1", role: .assistant, runId: "r1", seq: 2)
+        XCTAssertFalse(store.wasStreamed(chatId: "c1", message: openingMsg))
+
+        // Final reply streams, then turn ends and reconciles.
+        store.handle(ServerEvent(
+            type: "chat.delta",
+            ids: ["c1"],
+            chatDelta: ChatDeltaPayload(chatId: "c1", runId: "r1", turnId: "t1", seq: 3, delta: "Here is the complete final reply.", reset: true, done: true)
+        ))
+        let finalMsg = API.ChatMessage(bodyMd: "Here is the complete final reply.", createdAt: "2026-11-29T01:00:05Z", id: "m2", role: .assistant, runId: "r1", seq: 3)
+        store.reconcile(chatId: "c1", runId: "r1", isRunning: false, messages: [openingMsg, finalMsg], isAuthoritative: true)
+        XCTAssertNil(store.stream(for: "c1"))
+        XCTAssertTrue(store.wasStreamed(chatId: "c1", message: finalMsg), "wasStreamed must remain true after reconcile clears the active buffer")
+
+        let unrelatedMsg = API.ChatMessage(bodyMd: "A completely different reply.", createdAt: "2026-11-29T01:02:00Z", id: "m3", role: .assistant, runId: "r1", seq: 4)
+        XCTAssertFalse(store.wasStreamed(chatId: "c1", message: unrelatedMsg))
+
+        // Starting a fresh turn clears the previous streamed fingerprint.
+        store.beginNewTurn(chatId: "c1")
+        XCTAssertFalse(store.wasStreamed(chatId: "c1", message: finalMsg))
+    }
 }

@@ -1278,6 +1278,7 @@ struct ChatScreen: View {
                 )
                 // Seed both session and message list together so the live working card starts
                 // scoped to the new user message's timestamp before the background refetch lands.
+                context.chatStreams.beginNewTurn(chatId: chatId)
                 context.store.setData(posted.chat, for: API.getChat(id: chatId))
                 let listReq = API.listChatMessages(id: chatId, limit: 200)
                 if var existing = context.store.entry(listReq).data,
@@ -1418,6 +1419,7 @@ struct ChatScreen: View {
                     )
                 )
             )
+            context.chatStreams.beginNewTurn(chatId: chatId)
             context.store.setData(resp.chat, for: API.getChat(id: chatId))
             let listReq = API.listChatMessages(id: chatId, limit: 200)
             if var existing = context.store.entry(listReq).data {
