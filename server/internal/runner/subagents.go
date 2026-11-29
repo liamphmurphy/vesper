@@ -243,16 +243,6 @@ func (r *Runner) runSubagentJob(ctx context.Context, c runCtx, job store.Subagen
 	}
 	env["LAZYAGENTS_SUBAGENT_JOB_ID"] = job.ID.String()
 
-	specFiles := inv.Files
-	if wt.used && r.Backend.Name() == "microvm" && len(inv.Files) > 0 {
-		// MicroVM writes ExecSpec.Files relative to workspace root, whereas
-		// Fake writes them relative to ExecSpec.Dir.
-		specFiles = make(map[string][]byte, len(inv.Files))
-		for k, v := range inv.Files {
-			specFiles[path.Join(wt.relDir, k)] = v
-		}
-	}
-
 	proc, err := r.Backend.Start(ctx, wsID(c.run), ExecSpec{
 		// Use the full UUIDv7 job ID, never [:8]: UUIDv7's first 8 hex chars are a
 		// coarse timestamp prefix (~65s bucket), so parallel subagents would share
@@ -262,7 +252,7 @@ func (r *Runner) runSubagentJob(ctx context.Context, c runCtx, job store.Subagen
 		Argv:     inv.Argv,
 		Env:      env,
 		Dir:      execDir,
-		Files:    specFiles,
+		Files:    inv.Files,
 		Networks: networks,
 	})
 	if err != nil {

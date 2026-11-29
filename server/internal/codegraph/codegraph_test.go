@@ -178,6 +178,70 @@ func (s *Service) Load(id string) (string, error) {
 	}
 }
 
+func TestGoSameNamedInterfacesInDifferentPackagesDoNotCollide(t *testing.T) {
+	files := []FileEntry{
+		{
+			Path: "playground/gateway.go",
+			Content: []byte(`package playground
+
+type Backend interface {
+	ReadFile(path string) ([]byte, error)
+	Logs() string
+}
+
+type fakeGatewayBackend struct{}
+
+func (fakeGatewayBackend) ReadFile(string) ([]byte, error) { return nil, nil }
+func (fakeGatewayBackend) Logs() string                    { return "" }
+`),
+		},
+		{
+			Path: "runner/backend.go",
+			Content: []byte(`package runner
+
+type Backend interface {
+	Name() string
+	Start() error
+}
+
+type Fake struct{}
+
+func (*Fake) Name() string { return "fake" }
+func (*Fake) Start() error { return nil }
+
+type MicroVM struct{}
+
+func (*MicroVM) Name() string { return "microvm" }
+func (*MicroVM) Start() error { return nil }
+`),
+		},
+	}
+
+	idx := BuildFromFiles("collide-sha", files)
+	res := idx.QueryDefinition(DefinitionQuery{Symbol: "Backend"})
+	if len(res.Definitions) != 2 {
+		t.Fatalf("Backend definitions = %d, want 2", len(res.Definitions))
+	}
+
+	byFile := make(map[string][]string, 2)
+	for _, def := range res.Definitions {
+		var names []string
+		for _, impl := range def.Implementers {
+			names = append(names, impl.Name)
+		}
+		byFile[def.File] = names
+	}
+
+	gotPlayground := strings.Join(byFile["playground/gateway.go"], ",")
+	if gotPlayground != "fakeGatewayBackend" {
+		t.Errorf("playground.Backend implementers = %q, want fakeGatewayBackend", gotPlayground)
+	}
+	gotRunner := strings.Join(byFile["runner/backend.go"], ",")
+	if gotRunner != "Fake,MicroVM" {
+		t.Errorf("runner.Backend implementers = %q, want Fake,MicroVM", gotRunner)
+	}
+}
+
 func TestSwiftParser(t *testing.T) {
 	files := []FileEntry{
 		{
@@ -581,4 +645,66 @@ func Gamma() {}
 		}(g)
 	}
 	wg.Wait()
+}
+
+func TestCacheResolveDirDirtyColdStartDoesNotPoisonCommitCache(t *testing.T) {
+	dir := t.TempDir()
+	aPath := filepath.Join(dir, "a.go")
+	dirtyPath := filepath.Join(dir, "dirty.go")
+
+	if err := os.WriteFile(aPath, []byte("package demo\n\nfunc CleanSym() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dirtyPath, []byte("package demo\n\nfunc DirtyOnly() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cache := NewCache(4)
+
+	// Cold call while working tree is already dirty must return DirtyOnly
+	// without caching the dirty snapshot as the clean base for commit-1.
+	coldDirty, hit, err := cache.ResolveDir("repo1", dir, "commit-1", []string{"dirty.go"}, nil)
+	if err != nil {
+		t.Fatalf("ResolveDir cold dirty: %v", err)
+	}
+	if hit {
+		t.Fatalf("expected cache miss on dirty cold start")
+	}
+	if coldDirty.DirtyFiles != 1 {
+		t.Errorf("coldDirty.DirtyFiles = %d, want 1", coldDirty.DirtyFiles)
+	}
+	if res := coldDirty.QueryDefinition(DefinitionQuery{Symbol: "DirtyOnly"}); len(res.Definitions) != 1 {
+		t.Fatalf("expected DirtyOnly in cold dirty index, got %+v", res.Definitions)
+	}
+
+	// Revert the dirty file; next clean call must NOT observe stale DirtyOnly
+	// and must now populate the clean base cache.
+	if err := os.Remove(dirtyPath); err != nil {
+		t.Fatal(err)
+	}
+	cleanIdx, hit, err := cache.ResolveDir("repo1", dir, "commit-1", nil, nil)
+	if err != nil {
+		t.Fatalf("ResolveDir clean after revert: %v", err)
+	}
+	if hit {
+		t.Fatalf("expected cache miss when building clean base after dirty cold start")
+	}
+	if cleanIdx.DirtyFiles != 0 {
+		t.Errorf("cleanIdx.DirtyFiles = %d, want 0", cleanIdx.DirtyFiles)
+	}
+	if res := cleanIdx.QueryDefinition(DefinitionQuery{Symbol: "DirtyOnly"}); len(res.Definitions) != 0 {
+		t.Fatalf("poisoned cache leaked reverted DirtyOnly: %+v", res.Definitions)
+	}
+	if res := cleanIdx.QueryDefinition(DefinitionQuery{Symbol: "CleanSym"}); len(res.Definitions) != 1 {
+		t.Fatalf("CleanSym missing from clean index: %+v", res.Definitions)
+	}
+
+	// Subsequent clean call should hit the clean cached base.
+	hitIdx, hit, err := cache.ResolveDir("repo1", dir, "commit-1", nil, nil)
+	if err != nil {
+		t.Fatalf("ResolveDir warm clean: %v", err)
+	}
+	if !hit || hitIdx != cleanIdx {
+		t.Fatalf("expected warm cache hit returning clean base")
+	}
 }

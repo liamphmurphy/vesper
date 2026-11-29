@@ -492,3 +492,134 @@ func TestCredentialHolds(t *testing.T) {
 		t.Fatalf("holds left: %v", rvm.credHolds)
 	}
 }
+
+func TestMicroVMStartResolvesRelativeDirAndFiles(t *testing.T) {
+	var mu sync.Mutex
+	var gotReqs []guestproto.ExecReq
+	drv := &microvm.MemDriver{Handler: func(_ context.Context, conn net.Conn) {
+		f, err := guestproto.ReadFrame(conn)
+		if err != nil {
+			return
+		}
+		var req guestproto.Request
+		_ = json.Unmarshal(f.Data, &req)
+		resp := guestproto.Response{ID: f.ID}
+		if req.Op == guestproto.OpExecStart {
+			var in guestproto.ExecReq
+			_ = json.Unmarshal(req.V, &in)
+			mu.Lock()
+			gotReqs = append(gotReqs, in)
+			mu.Unlock()
+		}
+		raw, _ := json.Marshal(resp)
+		_ = guestproto.WriteFrame(conn, guestproto.Frame{Type: guestproto.FrameResp, ID: f.ID, Data: raw})
+		if req.Op == guestproto.OpExecStart {
+			ex, _ := json.Marshal(guestproto.ExecExit{Code: 0})
+			_ = guestproto.WriteFrame(conn, guestproto.Frame{Type: guestproto.FrameExecExit, ID: f.ID, Data: ex})
+		}
+	}}
+	b := &MicroVM{
+		Driver:             drv,
+		StateDir:           t.TempDir(),
+		KernelPath:         "/k",
+		RootfsPath:         "/r",
+		MemoryMB:           512,
+		TestWorkspaceBytes: 2 << 20,
+		TestHomeBytes:      2 << 20,
+		TestDockerBytes:    2 << 20,
+	}
+	t.Cleanup(func() { _ = b.Close() })
+
+	ctx := context.Background()
+	cases := []struct {
+		name     string
+		dir      string
+		files    map[string][]byte
+		wantDir  string
+		wantFile string
+	}{
+		{
+			name:     "empty dir defaults to workspace root",
+			dir:      "",
+			files:    map[string][]byte{".lazyagents/cfg.json": []byte("{}")},
+			wantDir:  "/workspace",
+			wantFile: "/workspace/.lazyagents/cfg.json",
+		},
+		{
+			name:     "dot dir resolves to workspace root",
+			dir:      ".",
+			files:    map[string][]byte{"a.txt": []byte("ok")},
+			wantDir:  "/workspace",
+			wantFile: "/workspace/a.txt",
+		},
+		{
+			name:     "subagent worktree relative dir resolves under /workspace and scopes files",
+			dir:      ".lazyagents/subagent-worktrees/job-123",
+			files:    map[string][]byte{".lazyagents/agy-launch.py": []byte("#!/usr/bin/env python3\n")},
+			wantDir:  "/workspace/.lazyagents/subagent-worktrees/job-123",
+			wantFile: "/workspace/.lazyagents/subagent-worktrees/job-123/.lazyagents/agy-launch.py",
+		},
+		{
+			name:     "benign double dots in path segment are allowed",
+			dir:      "foo..bar/sub",
+			files:    map[string][]byte{"note..v2.txt": []byte("ok")},
+			wantDir:  "/workspace/foo..bar/sub",
+			wantFile: "/workspace/foo..bar/sub/note..v2.txt",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mu.Lock()
+			gotReqs = nil
+			mu.Unlock()
+
+			p, err := b.Start(ctx, "rel-dir-run", ExecSpec{
+				Name:  "test-" + tc.name,
+				Argv:  []string{"true"},
+				Dir:   tc.dir,
+				Files: tc.files,
+			})
+			if err != nil {
+				t.Fatalf("Start(%q): %v", tc.dir, err)
+			}
+			_, _ = io.Copy(io.Discard, p.Stdout())
+			_, _ = io.Copy(io.Discard, p.Stderr())
+			if code, err := p.Wait(); err != nil || code != 0 {
+				t.Fatalf("Wait: code=%d err=%v", code, err)
+			}
+
+			mu.Lock()
+			reqs := append([]guestproto.ExecReq(nil), gotReqs...)
+			mu.Unlock()
+			if len(reqs) != 1 {
+				t.Fatalf("ExecReq count = %d, want 1", len(reqs))
+			}
+			if reqs[0].Dir != tc.wantDir {
+				t.Errorf("ExecReq.Dir = %q, want %q", reqs[0].Dir, tc.wantDir)
+			}
+			var gotPaths []string
+			for _, wf := range reqs[0].Files {
+				gotPaths = append(gotPaths, wf.Path)
+			}
+			if !slices.Contains(gotPaths, tc.wantFile) {
+				t.Errorf("ExecReq.Files paths = %v, want %q", gotPaths, tc.wantFile)
+			}
+		})
+	}
+
+	for _, badDir := range []string{"..", "../outside", "a/../../outside", "/etc", "/workspace"} {
+		if _, err := b.Start(ctx, "rel-dir-run", ExecSpec{Argv: []string{"true"}, Dir: badDir}); err == nil {
+			t.Errorf("expected invalid workspace dir error for %q", badDir)
+		}
+	}
+	for _, badFile := range []string{"", ".", "..", "../secret", "a/../../secret", "/etc/passwd"} {
+		if _, err := b.Start(ctx, "rel-dir-run", ExecSpec{
+			Argv:  []string{"true"},
+			Dir:   "sub",
+			Files: map[string][]byte{badFile: []byte("x")},
+		}); err == nil {
+			t.Errorf("expected invalid workspace file error for %q", badFile)
+		}
+	}
+}

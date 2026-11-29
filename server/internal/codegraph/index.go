@@ -59,12 +59,13 @@ type Index struct {
 	Commit     string
 	DirtyFiles int
 
-	files        map[string]*ParsedFile
-	symbols      []Symbol
-	byName       map[string][]int
-	byContainer  map[string][]int
-	implementers map[string][]int
-	refsBySymbol map[string][]Reference
+	files             map[string]*ParsedFile
+	symbols           []Symbol
+	byName            map[string][]int
+	byContainer       map[string][]int
+	implementers      map[string][]int
+	implementersBySym map[int][]int
+	refsBySymbol      map[string][]Reference
 }
 
 // FileCount returns the number of indexed files.
@@ -145,9 +146,9 @@ func BuildFromFiles(commit string, files []FileEntry) *Index {
 	return buildIndexFromParsed(commit, 0, parsed)
 }
 
-// BuildFromDir walks root, reads up to MaxFiles supported source files, and
-// returns a finalized Index.
-func BuildFromDir(root, commit string) (*Index, error) {
+// ReadDirFiles walks root and reads up to MaxFiles supported source files
+// (each at most MaxFileSize bytes).
+func ReadDirFiles(root string) ([]FileEntry, error) {
 	var entries []FileEntry
 	err := filepath.WalkDir(root, func(fullPath string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -184,6 +185,16 @@ func BuildFromDir(root, commit string) (*Index, error) {
 		entries = append(entries, FileEntry{Path: norm, Content: data})
 		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	return entries, nil
+}
+
+// BuildFromDir walks root, reads up to MaxFiles supported source files, and
+// returns a finalized Index.
+func BuildFromDir(root, commit string) (*Index, error) {
+	entries, err := ReadDirFiles(root)
 	if err != nil {
 		return nil, err
 	}
@@ -231,13 +242,14 @@ func buildIndexFromParsed(commit string, dirtyFiles int, files map[string]*Parse
 	sort.Strings(paths)
 
 	idx := &Index{
-		Commit:       commit,
-		DirtyFiles:   dirtyFiles,
-		files:        files,
-		byName:       make(map[string][]int),
-		byContainer:  make(map[string][]int),
-		implementers: make(map[string][]int),
-		refsBySymbol: make(map[string][]Reference),
+		Commit:            commit,
+		DirtyFiles:        dirtyFiles,
+		files:             files,
+		byName:            make(map[string][]int),
+		byContainer:       make(map[string][]int),
+		implementers:      make(map[string][]int),
+		implementersBySym: make(map[int][]int),
+		refsBySymbol:      make(map[string][]Reference),
 	}
 
 	type goPkgKey struct {
@@ -342,6 +354,7 @@ func buildIndexFromParsed(commit string, dirtyFiles int, files map[string]*Parse
 				continue
 			}
 			appendUniqueStr(&idx.symbols[typeSymIdx].Implements, ifaceSym.Name)
+			idx.implementersBySym[iface.symIdx] = appendUniqueInt(idx.implementersBySym[iface.symIdx], typeSymIdx)
 		}
 	}
 
@@ -373,13 +386,15 @@ func buildIndexFromParsed(commit string, dirtyFiles int, files map[string]*Parse
 		}
 	}
 
-	// Populate implementers lookup map from all non-extension symbols.
+	// Populate nominal implementers lookup map from non-Go non-extension symbols.
+	// Go interfaces resolve structural implementers per definition via implementersBySym
+	// so same-named interfaces in different packages never collide.
 	for i := range idx.symbols {
 		sym := &idx.symbols[i]
 		if len(sym.Implements) > 1 {
 			sort.Strings(sym.Implements)
 		}
-		if sym.Kind == KindExtension {
+		if sym.Kind == KindExtension || sym.Language == LangGo {
 			continue
 		}
 		for _, target := range sym.Implements {
@@ -505,9 +520,17 @@ func (c *Cache) ResolveDir(repoKey, root, commit string, dirtyPaths, deletedPath
 		if err != nil {
 			return nil, false, err
 		}
-		if key != "" {
-			c.Put(key, base)
+		if len(dirtyPaths) == 0 && len(deletedPaths) == 0 {
+			if key != "" {
+				c.Put(key, base)
+			}
+			return base, false, nil
 		}
+		// BuildFromDir read a dirty working tree, so do not cache it under
+		// repoKey@commit (otherwise reverting edits later would serve stale
+		// dirty symbols). Report the unique dirty/deleted path count directly.
+		base.DirtyFiles = countUniqueRelPaths(dirtyPaths, deletedPaths)
+		return base, false, nil
 	}
 
 	if len(dirtyPaths) == 0 && len(deletedPaths) == 0 {
@@ -543,4 +566,16 @@ func (c *Cache) ResolveDir(repoKey, root, commit string, dirtyPaths, deletedPath
 	}
 
 	return base.Overlay(dirtyEntries, allDeleted), cacheHit, nil
+}
+
+func countUniqueRelPaths(groups ...[]string) int {
+	seen := make(map[string]struct{})
+	for _, group := range groups {
+		for _, p := range group {
+			if norm := normalizeRelPath(p); norm != "" {
+				seen[norm] = struct{}{}
+			}
+		}
+	}
+	return len(seen)
 }
