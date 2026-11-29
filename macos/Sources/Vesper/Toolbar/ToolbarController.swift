@@ -85,7 +85,9 @@ final class ToolbarController: NSObject, NSToolbarDelegate {
             duplicate: { [weak host] tab in if let host { host.app.duplicateTab(tab, in: host) } },
             reopenClosed: { [weak host] in host?.app.reopenClosedTab(nextTo: host?.window) },
             canReopen: { [weak host] in host?.app.canReopenClosedTab ?? false },
-            move: { [weak host] in host?.moveTab(from: $0, to: $1) })
+            move: { [weak host] in host?.moveTab(from: $0, to: $1) },
+            splitRight: { [weak host] tab in _ = host?.splitPane(axis: .horizontal, with: tab) },
+            splitDown: { [weak host] tab in _ = host?.splitPane(axis: .vertical, with: tab) })
         item.view = TabStripView.hostView(model: owner?.tabs ?? TabsModel(), actions: actions)
         item.visibilityPriority = .high
         return item

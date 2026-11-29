@@ -164,6 +164,9 @@ final class AppModel {
         var created: [MainWindowController]
         if compactLayout {
             created = [makeWindow(tabs: tabs, active: active)]
+            if let splitLayout = saved.splitLayout {
+                created[0].restoreSplitLayout(splitLayout, focusedLeafIndex: saved.focusedSplitLeafIndex)
+            }
         } else {
             created = tabs.map { makeWindow(tabs: [$0]) }
             for (prev, c) in zip(created, created.dropFirst()) { prev.window?.addTabbedWindow(c.window!, ordered: .above) }
@@ -285,6 +288,22 @@ final class AppModel {
         host.addTab(copy, at: index + 1)
     }
 
+    /// Creates a companion tab when splitting a shell pane (`⌘D` / `⇧⌘D`).
+    /// For Browser panes, picks or opens a second web tab so both panes display distinct pages.
+    func makeSplitCompanionTab(for tab: WebContentController) -> WebContentController {
+        if tab.kind == .vesper && tab.state.currentArea == .browser {
+            let currentWebId = browser.activeTab?.id
+            let targetWebTab: BrowserTabSession
+            if let other = browser.orderedTabs.first(where: { $0.id != currentWebId }) {
+                targetWebTab = other
+            } else {
+                targetWebTab = browser.newTab(isPrivate: browser.activeTab?.isPrivate ?? false, select: false)
+            }
+            return makeTab(kind: .vesper, path: "/browser?tab=\(targetWebTab.id.uuidString)")
+        }
+        return makeCopy(of: tab) ?? makeTab(kind: .vesper, path: DockModel.newChatHref())
+    }
+
     /// A fresh tab at `tab`'s page: its Vesper path with the query, or its playground URL.
     /// Nil for a playground that never loaded.
     private func makeCopy(of tab: WebContentController) -> WebContentController? {
@@ -385,7 +404,11 @@ final class AppModel {
             urls = group.map { $0.kind == .vesper ? $0.currentURLString : nil }
             active = group.firstIndex { $0 === ref } ?? 0
         }
-        guard let state = sessionState(urls: urls, activeIndex: active, bounds: ref.currentBounds()) else { return }
+        guard var state = sessionState(urls: urls, activeIndex: active, bounds: ref.currentBounds()) else { return }
+        if ref.compact, let split = ref.savedSplitLayout() {
+            state.splitLayout = split.node
+            state.focusedSplitLeafIndex = split.focusedLeafIndex
+        }
         do { try SessionStore.save(state, to: sessionFileURL) } catch { vlog("session save failed: \(error)") }
     }
 

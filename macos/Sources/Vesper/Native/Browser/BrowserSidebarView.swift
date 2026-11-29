@@ -79,10 +79,7 @@ struct BrowserSidebarView: View {
     }
 
     private func splitBadge(for tab: BrowserTabSession) -> String? {
-        guard store.isSplitViewActive else { return nil }
-        if store.primaryTab?.id == tab.id { return "L" }
-        if store.splitTab?.id == tab.id { return "R" }
-        return nil
+        nil
     }
 
     var body: some View {

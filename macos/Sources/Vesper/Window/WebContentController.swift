@@ -9,6 +9,7 @@ enum WindowKind { case vesper, playground }
 /// playground `WKWebView` (`.playground`), plus the offline/error overlay.
 @MainActor
 final class WebContentController: NSViewController, WKNavigationDelegate, WKUIDelegate {
+    let tabId = UUID()
     let app: AppModel
     let kind: WindowKind
     let state: ShellState

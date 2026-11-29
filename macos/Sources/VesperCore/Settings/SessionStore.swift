@@ -19,9 +19,21 @@ public struct SessionState: Sendable, Equatable, Codable {
     public var tabs: [String]
     public var activeIndex: Int
     public var bounds: WindowBounds?
+    public var splitLayout: SavedSplitNode?
+    public var focusedSplitLeafIndex: Int?
 
-    public init(tabs: [String] = [], activeIndex: Int = 0, bounds: WindowBounds? = nil) {
-        self.tabs = tabs; self.activeIndex = activeIndex; self.bounds = bounds
+    public init(
+        tabs: [String] = [],
+        activeIndex: Int = 0,
+        bounds: WindowBounds? = nil,
+        splitLayout: SavedSplitNode? = nil,
+        focusedSplitLeafIndex: Int? = nil
+    ) {
+        self.tabs = tabs
+        self.activeIndex = activeIndex
+        self.bounds = bounds
+        self.splitLayout = splitLayout
+        self.focusedSplitLeafIndex = focusedSplitLeafIndex
     }
 
     public static let empty = SessionState()
@@ -57,7 +69,27 @@ public enum SessionStore {
                 x: number(b["x"]).map { Int($0.rounded()) }, y: number(b["y"]).map { Int($0.rounded()) },
                 width: Int(w.rounded()), height: Int(h.rounded()), isMaximized: b["isMaximized"] as? Bool)
         }
-        return SessionState(tabs: tabs, activeIndex: activeIndex, bounds: bounds)
+        var splitLayout: SavedSplitNode?
+        if let rawSplit = obj["splitLayout"],
+           JSONSerialization.isValidJSONObject(rawSplit),
+           let splitData = try? JSONSerialization.data(withJSONObject: rawSplit),
+           let decoded = try? JSONDecoder().decode(SavedSplitNode.self, from: splitData) {
+            splitLayout = decoded
+        }
+        var focusedSplitLeafIndex: Int?
+        if let n = obj["focusedSplitLeafIndex"] as? NSNumber,
+           CFGetTypeID(n) != CFBooleanGetTypeID(),
+           n.doubleValue == n.doubleValue.rounded(),
+           n.intValue >= 0 {
+            focusedSplitLeafIndex = n.intValue
+        }
+        return SessionState(
+            tabs: tabs,
+            activeIndex: activeIndex,
+            bounds: bounds,
+            splitLayout: splitLayout,
+            focusedSplitLeafIndex: focusedSplitLeafIndex
+        )
     }
 
     private static func number(_ v: Any?) -> Double? {

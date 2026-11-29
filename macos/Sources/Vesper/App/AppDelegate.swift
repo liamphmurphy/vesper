@@ -334,8 +334,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     @objc func toggleBrowserSplitView(_ sender: Any?) {
-        guard app.keyController?.isBrowserActive == true else { return }
-        app.browser.toggleSplitView()
+        app.keyController?.toggleHorizontalSplit()
     }
 
     @objc func toggleBrowserFocusMode(_ sender: Any?) {
@@ -344,8 +343,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     @objc func swapBrowserSplitPanes(_ sender: Any?) {
-        guard app.keyController?.isBrowserActive == true else { return }
-        app.browser.swapSplitPanes()
+        app.keyController?.swapSplitPanes()
+    }
+
+    // MARK: Split-Pane Shell Actions
+
+    @objc func splitPaneHorizontal(_ sender: Any?) {
+        _ = app.keyController?.splitPane(axis: .horizontal)
+    }
+
+    @objc func splitPaneVertical(_ sender: Any?) {
+        _ = app.keyController?.splitPane(axis: .vertical)
+    }
+
+    @objc func focusPaneLeft(_ sender: Any?) {
+        app.keyController?.focusPane(direction: .left)
+    }
+
+    @objc func focusPaneDown(_ sender: Any?) {
+        app.keyController?.focusPane(direction: .down)
+    }
+
+    @objc func focusPaneUp(_ sender: Any?) {
+        app.keyController?.focusPane(direction: .up)
+    }
+
+    @objc func focusPaneRight(_ sender: Any?) {
+        app.keyController?.focusPane(direction: .right)
+    }
+
+    @objc func swapSplitPanesAction(_ sender: Any?) {
+        app.keyController?.swapSplitPanes()
+    }
+
+    @objc func toggleZoomSplitPane(_ sender: Any?) {
+        app.keyController?.toggleZoomSplitPane()
+    }
+
+    @objc func closeSplitPaneAction(_ sender: Any?) {
+        app.keyController?.closeFocusedPane()
     }
 
     @objc func toggleBrowserTabMute(_ sender: Any?) {
@@ -523,10 +559,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         case #selector(focusBrowserAddressBar(_:)), #selector(newPrivateBrowserTab(_:)),
              #selector(openBrowserAutofill(_:)), #selector(openBrowserExtensions(_:)):
             return app.keyController?.kind == .vesper
-        case #selector(newBrowserTabGroup(_:)), #selector(toggleBrowserSplitView(_:)):
+        case #selector(newBrowserTabGroup(_:)):
             return app.keyController?.isBrowserActive == true
-        case #selector(swapBrowserSplitPanes(_:)):
-            return app.keyController?.isBrowserActive == true && app.browser.isSplitViewActive
+        case #selector(toggleBrowserSplitView(_:)):
+            return app.keyController?.kind == .vesper
+        case #selector(swapBrowserSplitPanes(_:)), #selector(swapSplitPanesAction(_:)),
+             #selector(focusPaneLeft(_:)), #selector(focusPaneDown(_:)),
+             #selector(focusPaneUp(_:)), #selector(focusPaneRight(_:)),
+             #selector(closeSplitPaneAction(_:)):
+            return app.keyController?.isSplitActive == true
+        case #selector(toggleZoomSplitPane(_:)):
+            guard let controller = app.keyController, controller.isSplitActive else { return false }
+            item.title = controller.isSplitZoomed ? "Unzoom Split Pane" : "Zoom Split Pane"
+            return true
+        case #selector(splitPaneHorizontal(_:)), #selector(splitPaneVertical(_:)):
+            return app.keyController?.canSplitPane == true
         case #selector(toggleBrowserTabMute(_:)):
             guard app.keyController?.isBrowserActive == true, let tab = app.browser.activeTab else { return false }
             item.title = tab.isMuted ? "Unmute Tab" : "Mute Tab"

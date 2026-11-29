@@ -236,15 +236,11 @@ final class BrowserStore {
         return match
     }
 
-    var isSplitViewActive: Bool { splitTab != nil }
+    var isSplitViewActive: Bool { app?.keyController?.isSplitActive == true }
 
     /// The tab currently targeted by the omnibox, keyboard shortcuts, Find, Reader Mode, and Share.
-    /// In single-pane mode this is `primaryTab`; in Split View this is whichever pane is focused.
     var activeTab: BrowserTabSession? {
-        if currentRuntime.focusedPane == .secondary, let right = splitTab {
-            return right
-        }
-        return primaryTab
+        primaryTab
     }
 
     var canReopenClosedTab: Bool { !currentRuntime.closedTabs.isEmpty }
@@ -1044,68 +1040,23 @@ final class BrowserStore {
         scheduleSave()
     }
 
-    // MARK: Split View
+    // MARK: Split View (delegated to main shell split-pane tiling)
 
     func toggleSplitView() {
-        let runtime = currentRuntime
-        if isSplitViewActive {
-            closeSplitView()
-            return
-        }
-        guard let primary = primaryTab else { return }
-        // Prefer another existing open tab; otherwise open a fresh tab on the right.
-        if let other = orderedTabs.first(where: { $0.id != primary.id }) {
-            runtime.splitTabId = other.id
-            runtime.focusedPane = .secondary
-        } else {
-            let right = newTab(url: nil, isPrivate: primary.isPrivate, select: false, in: runtime)
-            runtime.splitTabId = right.id
-            runtime.focusedPane = .secondary
-            focusAddressBarTick &+= 1
-        }
-        scheduleSave()
+        app?.keyController?.toggleHorizontalSplit()
     }
 
     func openInSplitView(tabId: UUID) {
-        let runtime = currentRuntime
-        guard runtime.tabs.contains(where: { $0.id == tabId }) else { return }
-        if runtime.activeTabId == tabId {
-            // If called on the already-primary tab, open a companion right pane.
-            if !isSplitViewActive {
-                toggleSplitView()
-            }
-            return
-        }
-        let next = BrowserTabGroupLogic.openInSplit(
-            tabId: tabId,
-            current: BrowserSplitState(primaryTabId: runtime.activeTabId, secondaryTabId: runtime.splitTabId, ratio: runtime.splitRatio)
-        )
-        runtime.activeTabId = next.primaryTabId
-        runtime.splitTabId = next.secondaryTabId
-        runtime.focusedPane = .secondary
-        scheduleSave()
+        guard currentRuntime.tabs.contains(where: { $0.id == tabId }) else { return }
+        app?.keyController?.splitPane(axis: .horizontal, withPath: "/browser?tab=\(tabId.uuidString)")
     }
 
     func closeSplitView() {
-        let runtime = currentRuntime
-        if runtime.focusedPane == .secondary, let sec = runtime.splitTabId {
-            runtime.activeTabId = sec
-        }
-        runtime.splitTabId = nil
-        runtime.focusedPane = .primary
-        scheduleSave()
+        app?.keyController?.closeFocusedPane()
     }
 
     func swapSplitPanes() {
-        let runtime = currentRuntime
-        let current = BrowserSplitState(primaryTabId: runtime.activeTabId, secondaryTabId: runtime.splitTabId, ratio: runtime.splitRatio)
-        guard current.isSplit else { return }
-        let swapped = BrowserTabGroupLogic.swapPanes(current)
-        runtime.activeTabId = swapped.primaryTabId
-        runtime.splitTabId = swapped.secondaryTabId
-        runtime.splitRatio = swapped.ratio
-        runtime.focusedPane = runtime.focusedPane == .primary ? .secondary : .primary
-        scheduleSave()
+        app?.keyController?.swapSplitPanes()
     }
 
     func focusSplitPane(_ pane: SplitPane) {

@@ -70,7 +70,8 @@ struct BrowserScreen: View {
 
     @ViewBuilder
     private func browserContent(store: BrowserStore) -> some View {
-        let activeTab = store.activeTab
+        let boundTabId = context.match.query["tab"].flatMap(UUID.init(uuidString:))
+        let activeTab = boundTabId.flatMap { id in store.tabs.first(where: { $0.id == id }) } ?? store.activeTab
         let chromeAutoHidden = store.isFocusMode || store.layoutConfig.autoHideOmnibox
         let showOmnibox = !chromeAutoHidden || isEditingOmnibox || omniboxPeekVisible || anyPopoverOpen
         let canHoverPeekSidebar = store.layoutConfig.hoverPeekSidebar && (context.window()?.isSidebarCollapsed == true || store.isFocusMode)
@@ -107,10 +108,8 @@ struct BrowserScreen: View {
             }
 
             ZStack(alignment: .topLeading) {
-                if store.isSplitViewActive, let left = store.primaryTab, let right = store.splitTab {
-                    splitBrowserCanvas(store: store, left: left, right: right)
-                } else if let tab = activeTab {
-                    browserPane(store: store, tab: tab, pane: .primary, isSplit: false)
+                if let tab = activeTab {
+                    browserPane(store: store, tab: tab)
                 } else {
                     Color.clear
                 }
@@ -229,153 +228,40 @@ struct BrowserScreen: View {
         }
     }
 
-    // MARK: Split View & Single Pane Canvas
-
-    private func splitBrowserCanvas(store: BrowserStore, left: BrowserTabSession, right: BrowserTabSession) -> some View {
-        GeometryReader { geo in
-            let dividerWidth: CGFloat = 5
-            let usableWidth = max(200, geo.size.width - dividerWidth)
-            let leftWidth = max(240, min(usableWidth - 240, usableWidth * CGFloat(store.splitRatio)))
-            let rightWidth = max(240, usableWidth - leftWidth)
-
-            HStack(spacing: 0) {
-                browserPane(store: store, tab: left, pane: .primary, isSplit: true)
-                    .frame(width: leftWidth)
-
-                Rectangle()
-                    .fill(theme.palette.border.opacity(0.65))
-                    .frame(width: dividerWidth)
-                    .contentShape(Rectangle())
-                    .onHover { hovering in
-                        if hovering { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
-                    }
-                    .gesture(
-                        DragGesture(minimumDistance: 1)
-                            .onChanged { value in
-                                let proposed = (leftWidth + value.translation.width) / max(1, usableWidth)
-                                store.setSplitRatio(Double(proposed))
-                            }
-                    )
-                    .onTapGesture(count: 2) {
-                        store.setSplitRatio(0.5)
-                    }
-
-                browserPane(store: store, tab: right, pane: .secondary, isSplit: true)
-                    .frame(width: rightWidth)
-            }
-        }
-    }
+    // MARK: Browser Pane Canvas
 
     private func browserPane(
         store: BrowserStore,
-        tab: BrowserTabSession,
-        pane: BrowserStore.SplitPane,
-        isSplit: Bool
+        tab: BrowserTabSession
     ) -> some View {
-        let isFocusedPane = !isSplit || store.focusedPane == pane
-        return VStack(spacing: 0) {
-            if isSplit {
-                splitPaneHeader(store: store, tab: tab, pane: pane, isFocused: isFocusedPane)
-                Divider().opacity(0.35)
-            }
-            ZStack {
-                if tab.hasLoadedPage {
-                    BrowserWebViewContainer(webView: tab.webView)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .overlay {
-                            if let fallbackURL = tab.pendingHTTPSFallbackURL {
-                                httpsFallbackOverlay(fallbackURL: fallbackURL, store: store, tab: tab)
-                            } else if let tlsError = tab.tlsErrorMessage {
-                                tlsErrorOverlay(error: tlsError, tab: tab)
-                            } else if let error = tab.loadError {
-                                loadErrorOverlay(error: error, tab: tab)
-                            }
+        ZStack {
+            if tab.hasLoadedPage {
+                BrowserWebViewContainer(webView: tab.webView)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .overlay {
+                        if let fallbackURL = tab.pendingHTTPSFallbackURL {
+                            httpsFallbackOverlay(fallbackURL: fallbackURL, store: store, tab: tab)
+                        } else if let tlsError = tab.tlsErrorMessage {
+                            tlsErrorOverlay(error: tlsError, tab: tab)
+                        } else if let error = tab.loadError {
+                            loadErrorOverlay(error: error, tab: tab)
                         }
-                        .overlay {
-                            if store.regionCaptureTabId == tab.id {
-                                BrowserRegionCaptureOverlay(
-                                    onCapture: { rect, destination in
-                                        Task { await store.completeRegionCapture(tab: tab, rect: rect, destination: destination) }
-                                    },
-                                    onCancel: { store.cancelRegionCapture() }
-                                )
-                            }
+                    }
+                    .overlay {
+                        if store.regionCaptureTabId == tab.id {
+                            BrowserRegionCaptureOverlay(
+                                onCapture: { rect, destination in
+                                    Task { await store.completeRegionCapture(tab: tab, rect: rect, destination: destination) }
+                                },
+                                onCancel: { store.cancelRegionCapture() }
+                            )
                         }
-                } else {
-                    newTabStartPage(store: store, tab: tab)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-        .overlay(
-            Rectangle()
-                .stroke(isSplit && isFocusedPane ? theme.palette.accent.opacity(0.55) : Color.clear, lineWidth: 1.5)
-                .allowsHitTesting(false)
-        )
-        .simultaneousGesture(
-            TapGesture().onEnded {
-                if isSplit && store.focusedPane != pane {
-                    store.focusSplitPane(pane)
-                }
-            }
-        )
-    }
-
-    private func splitPaneHeader(
-        store: BrowserStore,
-        tab: BrowserTabSession,
-        pane: BrowserStore.SplitPane,
-        isFocused: Bool
-    ) -> some View {
-        HStack(spacing: 6) {
-            Circle()
-                .fill(isFocused ? theme.palette.accent : theme.palette.tertiaryText.opacity(0.35))
-                .frame(width: 6, height: 6)
-            if let icon = tab.favicon {
-                Image(nsImage: icon)
-                    .resizable()
-                    .aspectRatio(contentMode: .fit)
-                    .frame(width: 12, height: 12)
-                    .clipShape(RoundedRectangle(cornerRadius: 2))
-            }
-            Text(tab.displayTitle)
-                .font(.system(size: 11, weight: isFocused ? .semibold : .regular))
-                .foregroundStyle(isFocused ? theme.palette.text : theme.palette.secondaryText)
-                .lineLimit(1)
-            if !tab.displayHost.isEmpty {
-                Text(tab.displayHost)
-                    .font(.system(size: 10))
-                    .foregroundStyle(theme.palette.tertiaryText)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 4)
-            if pane == .secondary {
-                Button {
-                    store.swapSplitPanes()
-                } label: {
-                    Image(systemName: "arrow.left.arrow.right")
-                        .font(.system(size: 10))
-                        .foregroundStyle(theme.palette.secondaryText)
-                }
-                .buttonStyle(.plain)
-                .hoverTooltip("Swap Split Panes")
-
-                Button {
-                    store.closeSplitView()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(theme.palette.secondaryText)
-                }
-                .buttonStyle(.plain)
-                .hoverTooltip("Close Split View (⌘⌃\\)")
+                    }
+            } else {
+                newTabStartPage(store: store, tab: tab)
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 4)
-        .background(isFocused ? theme.palette.surface : theme.palette.background)
-        .contentShape(Rectangle())
-        .onTapGesture { store.focusSplitPane(pane) }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     // MARK: Save Password Banner
@@ -813,18 +699,19 @@ struct BrowserScreen: View {
                 .frame(width: 1, height: 1)
             )
 
-            // Split View Toggle
+            // Split View Toggle (delegates to main shell split-pane tiling)
+            let shellSplit = context.window()?.isSplitActive == true
             Button {
-                store.toggleSplitView()
+                context.window()?.toggleHorizontalSplit()
             } label: {
-                Image(systemName: store.isSplitViewActive ? "rectangle.split.2x1.fill" : "rectangle.split.2x1")
+                Image(systemName: shellSplit ? "rectangle.split.2x1.fill" : "rectangle.split.2x1")
                     .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(store.isSplitViewActive ? theme.palette.accent : theme.palette.secondaryText)
+                    .foregroundStyle(shellSplit ? theme.palette.accent : theme.palette.secondaryText)
                     .frame(width: 22, height: 22)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .hoverTooltip(store.isSplitViewActive ? "Close Split View (⌘⌃\\)" : "Split View Side-by-Side (⌘⌃\\)")
+            .hoverTooltip(shellSplit ? "Close Split Pane (⌥⌘W)" : "Split Pane Side-by-Side (⌘D)")
 
             // Focus Mode Toggle
             Button {

@@ -1,5 +1,6 @@
 import AppKit
 import Testing
+import VesperCore
 @testable import Vesper
 
 @MainActor
@@ -156,5 +157,49 @@ struct TabContainerTests {
         window.contentView?.layoutSubtreeIfNeeded()
         #expect(tabA.view.frame.width == 520)
         #expect(tabA.frameSizeChanges == hiddenResizesBefore + 1)
+    }
+
+    @Test("split-pane tiling mounts multiple visible panes simultaneously and collapses back cleanly")
+    func splitPaneTilingVisibilityAndZoom() {
+        let (window, container) = makeHostedContainer()
+        window.isReleasedWhenClosed = false
+        window.setContentSize(NSSize(width: 900, height: 600))
+
+        let idA = UUID(), idB = UUID(), idC = UUID()
+        let vcA = TrackingVC(), vcB = TrackingVC(), vcC = TrackingVC()
+        let map: [UUID: NSViewController] = [idA: vcA, idB: vcB, idC: vcC]
+
+        var layout = SplitPaneLayout(content: idA)
+        layout.splitFocused(axis: .horizontal, newContent: idB)
+        container.showSplitLayout(layout) { map[$0] }
+        window.contentView?.layoutSubtreeIfNeeded()
+
+        #expect(container.isSplitActive)
+        #expect(container.isVisible(vcA))
+        #expect(container.isVisible(vcB))
+        #expect(!container.isVisible(vcC))
+        #expect(!vcA.view.isHidden)
+        #expect(!vcB.view.isHidden)
+
+        // Zooming collapses back to single-pane rendering for the focused pane.
+        layout.toggleZoom()
+        container.showSplitLayout(layout) { map[$0] }
+        #expect(!container.isSplitActive)
+        #expect(!container.isVisible(vcA))
+        #expect(container.isVisible(vcB))
+
+        // Unzooming restores both panes without losing mounted controllers.
+        layout.toggleZoom()
+        container.showSplitLayout(layout) { map[$0] }
+        #expect(container.isSplitActive)
+        #expect(container.isVisible(vcA))
+        #expect(container.isVisible(vcB))
+
+        // Closing the focused pane cleanly collapses back to single pane.
+        layout.closePane(layout.focusedPaneId)
+        container.showSplitLayout(layout) { map[$0] }
+        #expect(!container.isSplitActive)
+        #expect(container.isVisible(vcA))
+        #expect(!container.isVisible(vcB))
     }
 }
