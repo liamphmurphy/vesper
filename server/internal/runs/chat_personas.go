@@ -57,7 +57,7 @@ func ChatSpeakerID(chat store.ChatSession) *uuid.UUID {
 // start the text or follow a character that isn't a letter or digit (so an
 // email address isn't a mention), and the name must end at one too.
 func PersonaMentions(body string, ps []store.Persona) []uuid.UUID {
-	body = chatRequestText(body)
+	body = ChatRequestText(body)
 	byLen := slices.Clone(ps)
 	slices.SortStableFunc(byLen, func(a, b store.Persona) int {
 		return utf8.RuneCountInString(b.Name) - utf8.RuneCountInString(a.Name)
@@ -100,7 +100,9 @@ var contextMarkers = []string{
 	"\n\n<!-- vesper:custom-app-context -->\n",
 }
 
-func chatRequestText(body string) string {
+// ChatRequestText returns the human-authored portion of a chat message body,
+// stripping any appended dock context block (knowledge, work, or custom-app).
+func ChatRequestText(body string) string {
 	for _, marker := range contextMarkers {
 		body, _, _ = strings.Cut(body, marker)
 	}
@@ -125,7 +127,7 @@ var numberWords = map[string]int{
 // to each other ("talk up to 25 messages"), capped at MaxRelayLimit. It
 // returns 0 when the message doesn't say, so MaxRelayTurns applies.
 func RelayLimitIn(body string) int {
-	body = chatRequestText(body)
+	body = ChatRequestText(body)
 	if relayUnlimited.MatchString(body) {
 		return MaxRelayLimit
 	}
