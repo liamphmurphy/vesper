@@ -277,3 +277,124 @@ func TestRecallForTurnFullTranscriptLibraryPinMuteAndPrivacy(t *testing.T) {
 		t.Fatalf("unexpected formatted Auto-RAG block: %s", xml)
 	}
 }
+
+// scriptedAppleNLEmbedder mimics apple-nl-en-v1's anisotropic dense geometry in
+// deterministic unit tests without requiring macOS NaturalLanguage.
+type scriptedAppleNLEmbedder struct {
+	vectors map[string][]float32
+}
+
+func (s scriptedAppleNLEmbedder) Model() string { return "apple-nl-en-v1" }
+func (s scriptedAppleNLEmbedder) Dim() int      { return 4 }
+func (s scriptedAppleNLEmbedder) Embed(_ context.Context, texts []string) ([][]float32, error) {
+	out := make([][]float32, len(texts))
+	for i, text := range texts {
+		for needle, vec := range s.vectors {
+			if strings.Contains(text, needle) {
+				out[i] = semantic.Normalize(append([]float32(nil), vec...))
+				break
+			}
+		}
+		if out[i] == nil {
+			out[i] = semantic.Normalize([]float32{0, 0, 0, 1})
+		}
+	}
+	return out, nil
+}
+
+func TestRecallForTurnSuppressesNoisyAppleNLEmbeddingHits(t *testing.T) {
+	pool := testdb.New(t)
+	ctx := context.Background()
+	q := store.New(pool)
+	arts := &artifacts.Service{Pool: pool}
+	if _, err := seed.Run(ctx, pool, seed.Options{Demo: false, Artifacts: arts}); err != nil {
+		t.Fatal(err)
+	}
+	me, err := q.GetLocalUser(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws := me.WorkspaceID
+	wk := &wiki.Service{Pool: pool, Artifacts: arts}
+
+	clippingTitle := "Not your typical Goldman interview question"
+	clippingPage, err := wk.SaveAsUser(ctx, ws, me.ID, wiki.Save{
+		Title:    &clippingTitle,
+		Path:     "Clippings/Goldman Interview",
+		Body:     "Source: reddit.com/r/TheFinanceCareer finance career interview question.",
+		Audience: "private",
+		Mode:     wiki.ModeCreate,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	unrelatedTechTitle := "Kubernetes Ingress Tuning"
+	unrelatedTech, err := wk.SaveAsUser(ctx, ws, me.ID, wiki.Save{
+		Title:    &unrelatedTechTitle,
+		Path:     "Ops/K8s Ingress",
+		Body:     "Configure NGINX proxy buffer sizes and upstream keepalive connections.",
+		Audience: "private",
+		Mode:     wiki.ModeCreate,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	authTitle := "OAuth Passkey Runbook"
+	authPage, err := wk.SaveAsUser(ctx, ws, me.ID, wiki.Save{
+		Title:    &authTitle,
+		Path:     "Security/OAuth Passkey",
+		Body:     "Use WebAuthn passkeys and HttpOnly cookies for zero-trust SSO authentication.",
+		Audience: "private",
+		Mode:     wiki.ModeCreate,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Vectors chosen so dot(q, doc) reproduces real apple-nl-en-v1 anisotropy:
+	// - generic PR prompt vs Goldman clipping: ~0.28 (zero corroboration -> must reject)
+	// - generic PR prompt vs unrelated K8s doc: ~0.48 (zero corroboration -> must reject)
+	// - sign-in credential prompt vs OAuth Passkey doc: ~0.40 (concept "auth" corroboration -> must recall)
+	// - sign-in credential prompt vs unrelated K8s doc: ~0.48 (zero corroboration -> must reject)
+	emb := scriptedAppleNLEmbedder{
+		vectors: map[string][]float32{
+			"Agreed, go ahead":              {1, 0, 0, 0},
+			"sign-in credentials":           {1, 0, 0, 0},
+			"Goldman interview":             {0.28, 0.96, 0, 0},
+			"Kubernetes Ingress Tuning":     {0.48, 0.877, 0, 0},
+			"OAuth Passkey Runbook":         {0.40, 0.9165, 0, 0},
+		},
+	}
+	sem := semantic.New(q, emb, nil)
+	if _, err := sem.IndexWorkspace(ctx, ws, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Conversational PR confirmation must NOT recall unrelated clippings or uncorroborated docs.
+	noisyRes, err := sem.RecallForTurn(ctx, semantic.RecallQuery{
+		WorkspaceID: ws,
+		UserID:      me.ID,
+		Prompt:      "Agreed, go ahead and fix these in a single PR please? It all looked good",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(noisyRes.Items) != 0 {
+		t.Fatalf("expected zero noisy recalls for generic PR prompt, got %+v", noisyRes.Items)
+	}
+
+	// 2. Concept-corroborated domain prompt recalls OAuth Passkey (~0.40 + auth concept),
+	//    while still rejecting the higher-cosine (0.48) uncorroborated Kubernetes page & Goldman clipping.
+	authRes, err := sem.RecallForTurn(ctx, semantic.RecallQuery{
+		WorkspaceID: ws,
+		UserID:      me.ID,
+		Prompt:      "How should user sign-in credentials be verified?",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(authRes.Items) != 1 || authRes.Items[0].ID != authPage.Note.ID.String() {
+		t.Fatalf("expected only authPage %s recalled (excluding clipping %s and k8s %s), got %+v",
+			authPage.Note.ID, clippingPage.Note.ID, unrelatedTech.Note.ID, authRes.Items)
+	}
+}

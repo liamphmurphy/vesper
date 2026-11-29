@@ -16,10 +16,17 @@ import (
 )
 
 const (
-	// MinAutoRAGSimilarity is intentionally stricter than manual ⌘K search so
-	// casual conversational messages ("thanks!", "sounds good") don't pull
-	// low-signal background chunks into the prompt.
-	MinAutoRAGSimilarity = 0.22
+	// MinAutoRAGSimilarity is the corroborated similarity floor for sparse/concept
+	// embedders (local-concept-v1). Pure zero-overlap hits require a stricter bar,
+	// and anisotropic dense sentence models (apple-nl-en-v1) use calibrated floors
+	// in autoRAGMinSimilarity so generic prompts don't pull unrelated clippings.
+	MinAutoRAGSimilarity             = 0.28
+	MinAutoRAGPureSemanticSimilarity = 0.38
+
+	appleNLModel                  = "apple-nl-en-v1"
+	appleNLStrongLexSimilarity    = 0.34
+	appleNLCorroboratedSimilarity = 0.38
+	appleNLPureSemanticSimilarity = 0.66
 
 	DefaultAutoRAGMaxItems = 6
 	DefaultAutoRAGMaxChars = 3200
@@ -213,7 +220,7 @@ func (s *Service) RecallForTurn(ctx context.Context, q RecallQuery) (RecallResul
 		qVec, embModel, err := s.embedQuery(ctx, prompt)
 		if err == nil && len(qVec) > 0 {
 			model = embModel
-			promptTokens := queryTokenSet(prompt)
+			promptStems, promptConcepts := queryFeatures(prompt)
 			now := time.Now()
 
 			type candidate struct {
@@ -236,8 +243,15 @@ func (s *Service) RecallForTurn(ctx context.Context, q RecallQuery) (RecallResul
 					continue
 				}
 
-				// Light lexical overlap + gentle recency decay + boost for memories past the 50-item static index.
-				lex := lexicalOverlapRatio(promptTokens, e.Title+" "+e.Snippet)
+				// Stopword-filtered stem + concept-cluster corroboration prevents dense
+				// anisotropic sentence models (apple-nl-en-v1) from recalling unrelated
+				// clippings on generic conversational turns.
+				lex, corroborated := corroborationScore(promptStems, promptConcepts, e.Title+" "+e.Snippet)
+				minSim := autoRAGMinSimilarity(model, lex, corroborated)
+				if sim < minSim {
+					continue
+				}
+
 				ageDays := max(0.0, now.Sub(e.SourceUpdated).Hours()/24.0)
 				recencyBoost := 0.04 * math.Exp(-ageDays/90.0)
 				tailBoost := 0.0
@@ -248,12 +262,12 @@ func (s *Service) RecallForTurn(ctx context.Context, q RecallQuery) (RecallResul
 						reason = "memory_tail"
 					} else if q.AlreadyIndexedMemoryIDs != nil && q.AlreadyIndexedMemoryIDs[e.SourceID] {
 						// Already listed in the 50-item summary index; require stronger match to inject again.
-						if sim < MinAutoRAGSimilarity+0.10 {
+						if sim < minSim+0.10 {
 							continue
 						}
 					}
 				}
-				rankScore := sim + 0.12*lex + recencyBoost + tailBoost
+				rankScore := sim + 0.20*lex + recencyBoost + tailBoost
 
 				if cur, ok := best[k]; !ok || rankScore > cur.rankScore {
 					href, sub := relatedHrefAndSubtitle(e)
@@ -431,38 +445,107 @@ func defaultHrefFor(kind string, id uuid.UUID) (href, subtitle string) {
 	}
 }
 
+func autoRAGMinSimilarity(model string, lexRatio float64, corroborated bool) float64 {
+	if model == appleNLModel {
+		if lexRatio >= 0.15 {
+			return appleNLStrongLexSimilarity
+		}
+		if corroborated {
+			return appleNLCorroboratedSimilarity
+		}
+		return appleNLPureSemanticSimilarity
+	}
+	if corroborated {
+		return MinAutoRAGSimilarity
+	}
+	return MinAutoRAGPureSemanticSimilarity
+}
+
 func isTrivialAck(s string) bool {
 	norm := strings.ToLower(strings.Trim(strings.TrimSpace(s), ".!?"))
 	switch norm {
 	case "ok", "okay", "thanks", "thank you", "ty", "thx", "cool", "nice", "great",
-		"sounds good", "got it", "yes", "no", "yep", "nope", "sure", "awesome", "lgtm", "perfect":
+		"sounds good", "got it", "yes", "no", "yep", "nope", "sure", "awesome", "lgtm", "perfect",
+		"go ahead", "looks good", "it all looked good", "do it", "ship it", "yes please", "agreed":
 		return true
 	}
 	return false
 }
 
-func queryTokenSet(s string) map[string]struct{} {
-	out := map[string]struct{}{}
-	for _, f := range strings.FieldsFunc(strings.ToLower(s), func(r rune) bool {
-		return !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'))
-	}) {
-		if len(f) >= 3 {
-			out[f] = struct{}{}
-		}
-	}
-	return out
+// autoRAGFillerWords are high-frequency conversational/meta words that should not
+// count as substantive lexical corroboration between a prompt and a document.
+var autoRAGFillerWords = map[string]struct{}{
+	"please": {}, "thanks": {}, "thank": {}, "ahead": {}, "look": {}, "looks": {}, "looked": {},
+	"good": {}, "great": {}, "sure": {}, "make": {}, "want": {}, "need": {}, "really": {},
+	"maybe": {}, "think": {}, "going": {}, "single": {}, "these": {}, "those": {}, "here": {},
+	"agreed": {}, "agree": {}, "fine": {}, "okay": {}, "well": {}, "actually": {}, "thing": {},
+	"things": {}, "stuff": {}, "something": {}, "anything": {}, "everything": {}, "nothing": {},
 }
 
-func lexicalOverlapRatio(queryTokens map[string]struct{}, doc string) float64 {
-	if len(queryTokens) == 0 || doc == "" {
-		return 0
-	}
-	lower := strings.ToLower(doc)
-	hits := 0
-	for tok := range queryTokens {
-		if strings.Contains(lower, tok) {
-			hits++
+func queryFeatures(s string) (stems map[string]struct{}, concepts map[string]struct{}) {
+	stems = map[string]struct{}{}
+	concepts = map[string]struct{}{}
+	for _, raw := range tokenizeSemantic(s) {
+		if len(raw) < 3 || isStopword(raw) {
+			continue
+		}
+		if _, filler := autoRAGFillerWords[raw]; filler {
+			continue
+		}
+		stem := lightStem(raw)
+		if _, filler := autoRAGFillerWords[stem]; filler {
+			continue
+		}
+		stems[stem] = struct{}{}
+		if cs, ok := conceptIndex[stem]; ok {
+			for _, c := range cs {
+				concepts[c] = struct{}{}
+			}
+		} else if cs, ok := conceptIndex[raw]; ok {
+			for _, c := range cs {
+				concepts[c] = struct{}{}
+			}
 		}
 	}
-	return float64(hits) / float64(len(queryTokens))
+	return stems, concepts
+}
+
+func corroborationScore(queryStems, queryConcepts map[string]struct{}, doc string) (lexRatio float64, corroborated bool) {
+	if (len(queryStems) == 0 && len(queryConcepts) == 0) || doc == "" {
+		return 0, false
+	}
+	docStems := map[string]struct{}{}
+	docConcepts := map[string]struct{}{}
+	for _, raw := range tokenizeSemantic(doc) {
+		if len(raw) < 3 || isStopword(raw) {
+			continue
+		}
+		stem := lightStem(raw)
+		docStems[stem] = struct{}{}
+		if cs, ok := conceptIndex[stem]; ok {
+			for _, c := range cs {
+				docConcepts[c] = struct{}{}
+			}
+		} else if cs, ok := conceptIndex[raw]; ok {
+			for _, c := range cs {
+				docConcepts[c] = struct{}{}
+			}
+		}
+	}
+	stemHits := 0
+	for s := range queryStems {
+		if _, ok := docStems[s]; ok {
+			stemHits++
+		}
+	}
+	conceptHits := 0
+	for c := range queryConcepts {
+		if _, ok := docConcepts[c]; ok {
+			conceptHits++
+		}
+	}
+	if len(queryStems) > 0 {
+		lexRatio = float64(stemHits) / float64(len(queryStems))
+	}
+	return lexRatio, stemHits > 0 || conceptHits > 0
 }
