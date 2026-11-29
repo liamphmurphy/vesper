@@ -190,3 +190,96 @@ func TestLivingMemorySleepPassContradictionsStaleSynthesisAndResolution(t *testi
 		}
 	}
 }
+
+func TestLivingMemoryContradictionWordBoundedMarkersAvoidOffFalsePositives(t *testing.T) {
+	pool := testdb.New(t)
+	ctx := context.Background()
+	q := store.New(pool)
+	arts := &artifacts.Service{Pool: pool}
+	if _, err := seed.Run(ctx, pool, seed.Options{Demo: false, Artifacts: arts}); err != nil {
+		t.Fatal(err)
+	}
+	me, err := q.GetLocalUser(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws := me.WorkspaceID
+	memSvc := memory.New(q)
+	owner := memory.Owner{WorkspaceID: ws, UserID: me.ID}
+
+	// Semantically very close memories where one contains "day off" / "kickoff" / "off-the-shelf".
+	// None of these represent cessation or contradiction.
+	m1, err := memSvc.Save(ctx, owner, memory.Input{
+		Title:   "Hardware launch schedule",
+		Summary: "Planning hardware launch schedule and component procurement with the team.",
+		Type:    "project",
+	}, memory.Source{Label: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE memories SET updated_at = now() - interval '5 days' WHERE id = $1`, m1.Memory.ID); err != nil {
+		t.Fatal(err)
+	}
+	m2, err := memSvc.Save(ctx, owner, memory.Input{
+		Title:   "Hardware launch kickoff",
+		Summary: "Taking a day off after hardware launch kickoff; uses off-the-shelf component procurement.",
+		Type:    "project",
+	}, memory.Source{Label: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m2.Memory.ID == m1.Memory.ID {
+		t.Fatal("expected distinct memory rows for m1 and m2")
+	}
+
+	emb := semantic.NewLocalConceptEmbedder()
+	vecs, _ := emb.Embed(ctx, []string{
+		m1.Memory.Title + "\n" + m1.Memory.Summary,
+		m2.Memory.Title + "\n" + m2.Memory.Summary,
+	})
+	if sim := semantic.DotF16(vecs[0], semantic.EncodeVector(vecs[1])); sim < 0.36 {
+		t.Fatalf("test setup error: m1/m2 cosine %.3f < 0.36, would not reach contradiction marker check", sim)
+	}
+
+	sem := semantic.New(q, emb, nil)
+	stats, err := sem.RunSleepPass(ctx, ws, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.Contradictions != 0 {
+		insights, _, _, _ := sem.ListInsights(ctx, ws, me.ID, "open", semantic.InsightContradiction, 20)
+		t.Fatalf("expected 0 contradiction false positives for day off/kickoff/off-the-shelf, got %d (%+v)", stats.Contradictions, insights)
+	}
+
+	// Genuine cessation phrase ("went off") on the same topic SHOULD still be flagged.
+	c1, err := memSvc.Save(ctx, owner, memory.Input{
+		Title:   "Morning espresso habit",
+		Summary: "Drinks morning espresso and caffeine every day for focus.",
+		Type:    "life",
+	}, memory.Source{Label: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE memories SET updated_at = now() - interval '10 days' WHERE id = $1`, c1.Memory.ID); err != nil {
+		t.Fatal(err)
+	}
+	c2, err := memSvc.Save(ctx, owner, memory.Input{
+		Title:   "Morning espresso change",
+		Summary: "Went off morning espresso and caffeine completely for better sleep.",
+		Type:    "life",
+	}, memory.Source{Label: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c2.Memory.ID == c1.Memory.ID {
+		t.Fatal("expected distinct memory rows for c1 and c2")
+	}
+
+	stats2, err := sem.RunSleepPass(ctx, ws, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats2.Contradictions < 1 {
+		t.Fatalf("expected genuine 'went off' cessation to produce a contradiction insight, got %+v", stats2)
+	}
+}

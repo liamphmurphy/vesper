@@ -14,8 +14,7 @@ struct ChatRecalledContextPillsView: View {
 
     @State private var expandedOverride: Bool?
     @State private var inspectedItem: ChatRecalledContextItem?
-    @State private var pinnedKeys: Set<String> = []
-    @State private var mutedKeys: Set<String> = []
+    @State private var prefOverrides: [String: RelatedContextLogic.RecalledContextPrefOverride] = [:]
     @State private var busyKeys: Set<String> = []
 
     var body: some View {
@@ -73,8 +72,9 @@ struct ChatRecalledContextPillsView: View {
 
     private func pill(for item: ChatRecalledContextItem, p: NativePalette) -> some View {
         let k = key(for: item)
-        let isPinned = item.pinned || pinnedKeys.contains(k)
-        let isMuted = mutedKeys.contains(k)
+        let override = prefOverrides[k]
+        let isPinned = RelatedContextLogic.isPinned(item: item, override: override)
+        let isMuted = RelatedContextLogic.isMuted(override: override)
         let isBusy = busyKeys.contains(k)
 
         return HStack(spacing: 5) {
@@ -135,8 +135,10 @@ struct ChatRecalledContextPillsView: View {
     @ViewBuilder
     private func detailPopover(for item: ChatRecalledContextItem, p: NativePalette) -> some View {
         let k = key(for: item)
-        let isPinned = item.pinned || pinnedKeys.contains(k)
-        let isMuted = mutedKeys.contains(k)
+        let override = prefOverrides[k]
+        let isPinned = RelatedContextLogic.isPinned(item: item, override: override)
+        let isMuted = RelatedContextLogic.isMuted(override: override)
+        let pinScopeLabel = RelatedContextLogic.pinScopeLabel(item: item, override: override)
         let isBusy = busyKeys.contains(k)
 
         VStack(alignment: .leading, spacing: 10) {
@@ -158,7 +160,11 @@ struct ChatRecalledContextPillsView: View {
                                 .foregroundStyle(p.tertiaryText)
                                 .lineLimit(1)
                         }
-                        if item.reason == "memory_tail" {
+                        if let pinScopeLabel {
+                            Text("· Pinned (\(pinScopeLabel))")
+                                .font(.system(size: theme.pointSize(.micro), weight: .medium))
+                                .foregroundStyle(p.accent)
+                        } else if item.reason == "memory_tail" {
                             Text("· Long-tail memory")
                                 .font(.system(size: theme.pointSize(.micro), weight: .medium))
                                 .foregroundStyle(p.accent)
@@ -188,7 +194,7 @@ struct ChatRecalledContextPillsView: View {
 
                 if isPinned {
                     Button("Unpin") {
-                        Task { await clearPref(item: item, chatScoped: true) }
+                        Task { await clearPref(item: item) }
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
@@ -208,7 +214,7 @@ struct ChatRecalledContextPillsView: View {
 
                 if isMuted {
                     Button("Unmute") {
-                        Task { await clearPref(item: item, chatScoped: true) }
+                        Task { await clearPref(item: item) }
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
@@ -233,6 +239,10 @@ struct ChatRecalledContextPillsView: View {
 
     @ViewBuilder
     private func contextMenuItems(for item: ChatRecalledContextItem) -> some View {
+        let override = prefOverrides[key(for: item)]
+        let isPinned = RelatedContextLogic.isPinned(item: item, override: override)
+        let isMuted = RelatedContextLogic.isMuted(override: override)
+
         Button("Open") { openItem(item) }
         if item.kind != "memory", !item.href.isEmpty {
             Button("Open in New Tab") { context.openInNewTab(item.href) }
@@ -243,17 +253,29 @@ struct ChatRecalledContextPillsView: View {
             }
         }
         Divider()
-        Button("Pin to This Chat") {
-            Task { await setPref(item: item, mode: "pin", chatScoped: true) }
+        if isPinned {
+            Button("Unpin") {
+                Task { await clearPref(item: item) }
+            }
+        } else {
+            Button("Pin to This Chat") {
+                Task { await setPref(item: item, mode: "pin", chatScoped: true) }
+            }
+            Button("Pin Always") {
+                Task { await setPref(item: item, mode: "pin", chatScoped: false) }
+            }
         }
-        Button("Pin Always") {
-            Task { await setPref(item: item, mode: "pin", chatScoped: false) }
-        }
-        Button("Mute in This Chat") {
-            Task { await setPref(item: item, mode: "mute", chatScoped: true) }
-        }
-        Button("Mute Always") {
-            Task { await setPref(item: item, mode: "mute", chatScoped: false) }
+        if isMuted {
+            Button("Unmute") {
+                Task { await clearPref(item: item) }
+            }
+        } else {
+            Button("Mute in This Chat") {
+                Task { await setPref(item: item, mode: "mute", chatScoped: true) }
+            }
+            Button("Mute Always") {
+                Task { await setPref(item: item, mode: "mute", chatScoped: false) }
+            }
         }
     }
 
@@ -281,11 +303,9 @@ struct ChatRecalledContextPillsView: View {
                 invalidating: QueryInvalidation(resources: ["search"])
             )
             if mode == "pin" {
-                pinnedKeys.insert(k)
-                mutedKeys.remove(k)
+                prefOverrides[k] = .pinned(chatScoped: chatScoped)
             } else {
-                mutedKeys.insert(k)
-                pinnedKeys.remove(k)
+                prefOverrides[k] = .muted(chatScoped: chatScoped)
             }
             inspectedItem = nil
             context.showToast(ToastItemModel(
@@ -304,25 +324,36 @@ struct ChatRecalledContextPillsView: View {
         }
     }
 
-    private func clearPref(item: ChatRecalledContextItem, chatScoped: Bool) async {
+    private func clearPref(item: ChatRecalledContextItem) async {
         let k = key(for: item)
+        let scopes = RelatedContextLogic.clearChatScopes(
+            for: item,
+            override: prefOverrides[k],
+            chatId: chatId
+        )
+        guard !scopes.isEmpty else { return }
         busyKeys.insert(k)
         defer { busyKeys.remove(k) }
         do {
-            _ = try await context.store.mutate(
-                SemanticSearchAPI.deleteContextPreference(
-                    kind: item.kind,
-                    id: item.id,
-                    chatId: chatScoped ? chatId : nil
-                ),
-                invalidating: QueryInvalidation(resources: ["search"])
+            for targetChatId in scopes {
+                _ = try await context.store.mutate(
+                    SemanticSearchAPI.deleteContextPreference(
+                        kind: item.kind,
+                        id: item.id,
+                        chatId: targetChatId
+                    ),
+                    invalidating: QueryInvalidation(resources: ["search"])
+                )
+            }
+            let next = RelatedContextLogic.overrideAfterClearing(
+                item: item,
+                previousOverride: prefOverrides[k]
             )
-            _ = try? await context.store.mutate(
-                SemanticSearchAPI.deleteContextPreference(kind: item.kind, id: item.id, chatId: nil),
-                invalidating: QueryInvalidation(resources: ["search"])
-            )
-            pinnedKeys.remove(k)
-            mutedKeys.remove(k)
+            if let next {
+                prefOverrides[k] = next
+            } else {
+                prefOverrides.removeValue(forKey: k)
+            }
             inspectedItem = nil
         } catch {
             context.showToast(ToastItemModel(

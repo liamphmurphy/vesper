@@ -262,4 +262,45 @@ final class ChatStreamingTests: XCTestCase {
         XCTAssertNil(echoedActivity.latestNarration)
         XCTAssertTrue(echoedActivity.steps.allSatisfy { $0.intent == nil })
     }
+
+    func testMergedEventsDefaultEventTypeDoesNotCollideOnMatchingPayloadKeyCount() {
+        let store = ChatStreamStore(throttleInterval: .zero)
+        // Pushed copy of persisted usage event (same content, nanosecond timestamp) + a second distinct
+        // usage event with the exact same payload key count (2 keys).
+        store.handle(ServerEvent(
+            type: "run.event",
+            ids: ["r1"],
+            runEvent: RunEventPushPayload(
+                runId: "r1",
+                chatId: "c1",
+                eventType: "usage",
+                at: "2026-11-29T05:00:01.100500Z",
+                payload: ["input_tokens": .int(100), "output_tokens": .int(20)]
+            )
+        ))
+        store.handle(ServerEvent(
+            type: "run.event",
+            ids: ["r1"],
+            runEvent: RunEventPushPayload(
+                runId: "r1",
+                chatId: "c1",
+                eventType: "usage",
+                at: "2026-11-29T05:00:02.000000Z",
+                payload: ["input_tokens": .int(420), "output_tokens": .int(95)]
+            )
+        ))
+
+        let persisted = [
+            ChatRunEvent(
+                seq: 1,
+                type: "usage",
+                at: "2026-11-29T05:00:01.100000Z",
+                payload: ["output_tokens": .int(20), "input_tokens": .int(100)]
+            ),
+        ]
+
+        let merged = store.mergedEvents(persisted: persisted, runId: "r1")
+        XCTAssertEqual(merged.count, 2, "Identical pushed usage event should dedupe while distinct same-arity usage event must survive")
+        XCTAssertEqual(merged.last?.payload["input_tokens"], .int(420))
+    }
 }
