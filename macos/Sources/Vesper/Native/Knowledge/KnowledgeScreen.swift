@@ -1424,6 +1424,13 @@ struct KnowledgeScreen: View {
             }
             controller.quickSwitcherOpen.toggle()
         }
+        .onReceive(NotificationCenter.default.publisher(for: .vesperDismissKnowledgeQuickSwitcher)) { note in
+            guard controller.quickSwitcherOpen else { return }
+            if let targetWindow = note.object as? NSWindow, targetWindow !== context.window()?.window {
+                return
+            }
+            controller.quickSwitcherOpen = false
+        }
         .onChange(of: theme, initial: true) { _, next in
             controller.theme = next
         }

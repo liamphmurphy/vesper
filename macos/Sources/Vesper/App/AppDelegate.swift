@@ -204,34 +204,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc func findNext(_ sender: Any?) { app.keyController?.findNext() }
     @objc func findPrevious(_ sender: Any?) { app.keyController?.findPrevious() }
     @objc func useSelectionForFind(_ sender: Any?) { app.keyController?.useSelectionForFind() }
-    private func isOnKnowledgeRoute(_ controller: MainWindowController?) -> Bool {
-        guard let route = controller?.state.route else { return false }
-        return route == "/knowledge" || route.hasPrefix("/knowledge/") || route.hasPrefix("/knowledge?") || route.hasPrefix("/wiki/")
+    private func dispatchPaletteShortcut(_ shortcut: CommandPaletteShortcut) {
+        let controller = app.keyController
+        switch CommandPaletteLogic.resolveShortcut(shortcut, route: controller?.state.route) {
+        case .commandPalette(let scope):
+            app.aux.openCommandPalette(request: CommandPaletteRequest(scope: scope), from: controller)
+        case .knowledgeQuickSwitcher:
+            if let window = controller?.window {
+                NotificationCenter.default.post(name: .vesperOpenKnowledgeQuickSwitcher, object: window)
+            } else {
+                app.aux.openCommandPalette(request: CommandPaletteRequest(scope: .knowledge), from: controller)
+            }
+        }
     }
 
-    /// ⌘K: opens Knowledge Quick Switcher when in Knowledge, otherwise opens the global command palette.
+    /// ⌘K: opens (or toggles) the native floating command palette.
     @objc func openCommandPalette(_ sender: Any?) {
-        if let controller = app.keyController, isOnKnowledgeRoute(controller), let window = controller.window {
-            NotificationCenter.default.post(name: .vesperOpenKnowledgeQuickSwitcher, object: window)
-            return
-        }
-        app.aux.openCommandPalette(request: CommandPaletteRequest(scope: .all), from: app.keyController)
+        dispatchPaletteShortcut(.commandPalette)
     }
-    /// ⌘O: opens Knowledge Quick Switcher (or Knowledge-scoped Command Palette from other screens).
+    /// ⌘O: opens Knowledge Quick Switcher when in Knowledge, or Knowledge-scoped Command Palette from other screens.
     @objc func openQuickSwitcher(_ sender: Any?) {
-        if let controller = app.keyController, isOnKnowledgeRoute(controller), let window = controller.window {
-            NotificationCenter.default.post(name: .vesperOpenKnowledgeQuickSwitcher, object: window)
-            return
-        }
-        app.aux.openCommandPalette(request: CommandPaletteRequest(scope: .knowledge), from: app.keyController)
+        dispatchPaletteShortcut(.quickSwitcher)
     }
     /// ⇧⌘K: opens the floating command palette scoped to the current view.
     @objc func openScopedCommandPalette(_ sender: Any?) {
-        app.aux.openCommandPalette(request: CommandPaletteRequest(scope: .page), from: app.keyController)
+        dispatchPaletteShortcut(.scopedCommandPalette)
     }
     /// ⌥⌘F: opens the floating command palette, like the toolbar's search button.
     @objc func focusSearch(_ sender: Any?) {
-        app.aux.openCommandPalette(request: CommandPaletteRequest(scope: .all), from: app.keyController)
+        dispatchPaletteShortcut(.focusSearch)
     }
     @objc func toggleSidebarAction(_ sender: Any?) { app.keyController?.split.toggleSidebar(sender) }
     @objc func toggleInspectorAction(_ sender: Any?) { app.keyController?.toggleInspector(sender) }

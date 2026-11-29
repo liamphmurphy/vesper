@@ -56,7 +56,7 @@ private final class CommandPaletteGlassView: NSVisualEffectView {
 }
 
 /// Hosts Vesper's native SwiftUI floating Command Palette (`⌘K` / `⇧⌘K`) in a borderless
-/// Spotlight-style `NSPanel` centered over the active window's content pane.
+/// Spotlight-style `NSPanel` centered over the active app window.
 @MainActor
 final class CommandPaletteController: NSObject, NSWindowDelegate {
     private weak var aux: AuxWindows?
@@ -96,6 +96,10 @@ final class CommandPaletteController: NSObject, NSWindowDelegate {
         if isVisible && panel?.isKeyWindow == true && resolved.query == nil && resolved.scope == lastScope {
             close(restoreFocus: true)
             return
+        }
+
+        if let targetWindow = target?.window {
+            NotificationCenter.default.post(name: .vesperDismissKnowledgeQuickSwitcher, object: targetWindow)
         }
 
         targetController = target
@@ -376,16 +380,12 @@ final class CommandPaletteController: NSObject, NSWindowDelegate {
         let screen = parentWindow?.screen ?? NSScreen.main ?? NSScreen.screens.first
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
 
-        let contentRect = target?.contentPaneScreenFrame.map {
-            CommandPaletteRect(x: $0.origin.x, y: $0.origin.y, width: $0.width, height: $0.height)
-        }
         let windowRect = parentWindow.map {
             CommandPaletteRect(x: $0.frame.origin.x, y: $0.frame.origin.y, width: $0.frame.width, height: $0.frame.height)
         }
         let visibleRect = CommandPaletteRect(x: visible.origin.x, y: visible.origin.y, width: visible.width, height: visible.height)
 
         let targetFrame = CommandPaletteLayout.panelFrame(
-            contentPane: contentRect,
             window: windowRect,
             visibleScreen: visibleRect
         )
