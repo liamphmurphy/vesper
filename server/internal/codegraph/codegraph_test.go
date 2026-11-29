@@ -646,3 +646,65 @@ func Gamma() {}
 	}
 	wg.Wait()
 }
+
+func TestCacheResolveDirDirtyColdStartDoesNotPoisonCommitCache(t *testing.T) {
+	dir := t.TempDir()
+	aPath := filepath.Join(dir, "a.go")
+	dirtyPath := filepath.Join(dir, "dirty.go")
+
+	if err := os.WriteFile(aPath, []byte("package demo\n\nfunc CleanSym() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dirtyPath, []byte("package demo\n\nfunc DirtyOnly() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cache := NewCache(4)
+
+	// Cold call while working tree is already dirty must return DirtyOnly
+	// without caching the dirty snapshot as the clean base for commit-1.
+	coldDirty, hit, err := cache.ResolveDir("repo1", dir, "commit-1", []string{"dirty.go"}, nil)
+	if err != nil {
+		t.Fatalf("ResolveDir cold dirty: %v", err)
+	}
+	if hit {
+		t.Fatalf("expected cache miss on dirty cold start")
+	}
+	if coldDirty.DirtyFiles != 1 {
+		t.Errorf("coldDirty.DirtyFiles = %d, want 1", coldDirty.DirtyFiles)
+	}
+	if res := coldDirty.QueryDefinition(DefinitionQuery{Symbol: "DirtyOnly"}); len(res.Definitions) != 1 {
+		t.Fatalf("expected DirtyOnly in cold dirty index, got %+v", res.Definitions)
+	}
+
+	// Revert the dirty file; next clean call must NOT observe stale DirtyOnly
+	// and must now populate the clean base cache.
+	if err := os.Remove(dirtyPath); err != nil {
+		t.Fatal(err)
+	}
+	cleanIdx, hit, err := cache.ResolveDir("repo1", dir, "commit-1", nil, nil)
+	if err != nil {
+		t.Fatalf("ResolveDir clean after revert: %v", err)
+	}
+	if hit {
+		t.Fatalf("expected cache miss when building clean base after dirty cold start")
+	}
+	if cleanIdx.DirtyFiles != 0 {
+		t.Errorf("cleanIdx.DirtyFiles = %d, want 0", cleanIdx.DirtyFiles)
+	}
+	if res := cleanIdx.QueryDefinition(DefinitionQuery{Symbol: "DirtyOnly"}); len(res.Definitions) != 0 {
+		t.Fatalf("poisoned cache leaked reverted DirtyOnly: %+v", res.Definitions)
+	}
+	if res := cleanIdx.QueryDefinition(DefinitionQuery{Symbol: "CleanSym"}); len(res.Definitions) != 1 {
+		t.Fatalf("CleanSym missing from clean index: %+v", res.Definitions)
+	}
+
+	// Subsequent clean call should hit the clean cached base.
+	hitIdx, hit, err := cache.ResolveDir("repo1", dir, "commit-1", nil, nil)
+	if err != nil {
+		t.Fatalf("ResolveDir warm clean: %v", err)
+	}
+	if !hit || hitIdx != cleanIdx {
+		t.Fatalf("expected warm cache hit returning clean base")
+	}
+}
