@@ -171,10 +171,11 @@ public enum TrayModel {
         return out
     }
 
-    /// Text beside the menu bar icon: the Needs-you count, or nothing.
-    public static func trayTitle(count: Int, showCount: Bool) -> String {
-        if !showCount || count <= 0 { return "" }
-        return count > 99 ? "99+" : String(count)
+    /// Whether the menu bar icon should display its top-right red attention dot.
+    /// Stack errors always show the dot; otherwise it reflects unread Needs-you items when enabled.
+    public static func showsAttentionDot(phase: StackPhase, count: Int, showBadge: Bool) -> Bool {
+        if iconState(phase) == .error { return true }
+        return showBadge && count > 0
     }
 
     public static func trayTooltip(_ health: StackHealth, count: Int) -> String {

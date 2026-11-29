@@ -66,11 +66,15 @@ final class TrayModelTests: XCTestCase {
         if case .item(_, _, let enabled, _) = pause { XCTAssertFalse(enabled) } else { XCTFail("no Pause Runs item") }
     }
 
-    func testTitleTooltipClipAndLastWindowPolicy() {
-        XCTAssertEqual(TrayModel.trayTitle(count: 0, showCount: true), "")
-        XCTAssertEqual(TrayModel.trayTitle(count: 3, showCount: true), "3")
-        XCTAssertEqual(TrayModel.trayTitle(count: 3, showCount: false), "")
-        XCTAssertEqual(TrayModel.trayTitle(count: 250, showCount: true), "99+")
+    func testAttentionDotTooltipClipAndLastWindowPolicy() {
+        XCTAssertFalse(TrayModel.showsAttentionDot(phase: .running, count: 0, showBadge: true))
+        XCTAssertTrue(TrayModel.showsAttentionDot(phase: .running, count: 1, showBadge: true))
+        XCTAssertTrue(TrayModel.showsAttentionDot(phase: .running, count: 250, showBadge: true))
+        XCTAssertFalse(TrayModel.showsAttentionDot(phase: .running, count: 3, showBadge: false))
+        XCTAssertFalse(TrayModel.showsAttentionDot(phase: .starting, count: 0, showBadge: true))
+        XCTAssertTrue(TrayModel.showsAttentionDot(phase: .starting, count: 2, showBadge: true))
+        XCTAssertTrue(TrayModel.showsAttentionDot(phase: .error, count: 0, showBadge: false), "stack errors always show the dot")
+        XCTAssertTrue(TrayModel.showsAttentionDot(phase: .degraded, count: 0, showBadge: false), "degraded stacks always show the dot")
         XCTAssertEqual(TrayModel.trayTooltip(running, count: 1), "Vesper: Vesper is running · 1 needs you")
         XCTAssertEqual(TrayModel.trayTooltip(running, count: 2), "Vesper: Vesper is running · 2 need you")
         XCTAssertEqual(TrayModel.trayTooltip(running, count: 0), "Vesper: Vesper is running")
