@@ -269,7 +269,45 @@ public final class ChatStreamStore {
             let detail = (p["detail"]?.stringValue ?? "").prefix(120)
             return "lifecycle|\(subId)|\(state)|\(phase)|\(status)|\(detail)"
         default:
-            return "\(ev.type)|\(subId)|\(p.count)"
+            return "\(ev.type)|\(subId)|\(canonicalPayloadKey(p))"
+        }
+    }
+
+    private static func canonicalPayloadKey(_ payload: [String: JSONValue]) -> String {
+        guard !payload.isEmpty else { return "" }
+        var out = ""
+        for k in payload.keys.sorted() {
+            if !out.isEmpty { out.append(";") }
+            out.append(k)
+            out.append("=")
+            if let v = payload[k] {
+                out.append(canonicalJSONValue(v, depth: 0))
+            }
+            if out.count >= 256 {
+                return String(out.prefix(256))
+            }
+        }
+        return out
+    }
+
+    private static func canonicalJSONValue(_ value: JSONValue, depth: Int) -> String {
+        switch value {
+        case .null: return "null"
+        case .bool(let b): return b ? "true" : "false"
+        case .int(let n): return "\(n)"
+        case .double(let d): return "\(d)"
+        case .string(let s):
+            return String(s.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
+        case .array(let arr):
+            guard depth < 2 else { return "[\(arr.count)]" }
+            let inner = arr.prefix(6).map { canonicalJSONValue($0, depth: depth + 1) }.joined(separator: ",")
+            return "[\(arr.count):\(inner)]"
+        case .object(let obj):
+            guard depth < 2 else { return "{\(obj.count)}" }
+            let inner = obj.keys.sorted().prefix(6).map { k in
+                "\(k):\(obj[k].map { canonicalJSONValue($0, depth: depth + 1) } ?? "null")"
+            }.joined(separator: ",")
+            return "{\(inner)}"
         }
     }
 
