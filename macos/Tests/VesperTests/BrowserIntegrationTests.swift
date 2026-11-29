@@ -715,6 +715,41 @@ struct BrowserIntegrationTests {
         let forcedResult = try #require((try? await webView.evaluateJavaScript(inspectJS)) as? [String: Any])
         #expect((forcedResult["active"] as? Bool) == true)
     }
+
+    @Test("BrowserTabSession preserves Co-Pilot max_elements across observe calls")
+    func tabSessionPreservesCoPilotMaxElements() async throws {
+        let session = BrowserTabSession(record: BrowserTabRecord())
+        #expect(session.coPilotMaxElements == BrowserCoPilotLogic.defaultMaxElements)
+
+        var buttons = ""
+        for i in 1...135 {
+            buttons += "<button type=\"button\" style=\"display:inline-block;width:60px;height:20px\">B\(i)</button>"
+        }
+        let html = "<!doctype html><html><body style=\"margin:0\">\(buttons)</body></html>"
+        let window = NSWindow(
+            contentRect: NSRect(x: -20000, y: -20000, width: 1200, height: 800),
+            styleMask: .borderless,
+            backing: .buffered,
+            defer: false
+        )
+        session.webView.frame = CGRect(x: 0, y: 0, width: 1200, height: 800)
+        window.contentView = session.webView
+        defer { window.orderOut(nil) }
+
+        let waiter = TestNavigationWaiter()
+        session.webView.navigationDelegate = waiter
+        session.webView.loadHTMLString(html, baseURL: URL(string: "https://example.com/form"))
+        await waiter.waitForFinish()
+
+        // Default observation uses defaultMaxElements (120), not the legacy 80 cap.
+        let defaultObs = await session.evaluateCoPilotObserve()
+        #expect(defaultObs.elements.count == BrowserCoPilotLogic.defaultMaxElements)
+
+        // Updating coPilotMaxElements to 150 preserves the larger cap on subsequent default observe calls.
+        session.coPilotMaxElements = 150
+        let expandedObs = await session.evaluateCoPilotObserve()
+        #expect(expandedObs.elements.count == 135)
+    }
 }
 
 @MainActor

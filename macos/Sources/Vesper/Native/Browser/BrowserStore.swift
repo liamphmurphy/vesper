@@ -169,6 +169,7 @@ final class BrowserStore {
     @ObservationIgnored private var sharePollTask: Task<Void, Never>?
     @ObservationIgnored private var coPilotPollTask: Task<Void, Never>?
     @ObservationIgnored private var inFlightCoPilotCommandIds: Set<String> = []
+    @ObservationIgnored private var inFlightCoPilotTabIds: Set<UUID> = []
     @ObservationIgnored private var didLoadInitialState = false
 
     // MARK: Active Profile Convenience Accessors
@@ -1840,6 +1841,7 @@ final class BrowserStore {
         if tab.coPilotState != nil {
             tab.clearCoPilotOverlay()
             tab.coPilotState = nil
+            tab.coPilotMaxElements = BrowserCoPilotLogic.defaultMaxElements
             tab.coPilotStatusText = nil
             tab.pendingCoPilotGate = nil
             updateCoPilotPolling()
@@ -1912,8 +1914,10 @@ final class BrowserStore {
             return
         }
 
-        // Ensure this tab has an active share with the target chat before enabling Co-Pilot.
-        let needsShare = tab.activeShare == nil || (chatId != nil && tab.activeShare?.chatId != chatId)
+        // Ensure this tab has an active share with the target chat (or new persona chat) before enabling Co-Pilot.
+        let needsShare = tab.activeShare == nil
+            || personaId != nil
+            || (chatId != nil && tab.activeShare?.chatId != chatId)
         if needsShare {
             await startShare(
                 for: tab,
@@ -1937,8 +1941,16 @@ final class BrowserStore {
         do {
             let res = try await apiClient.send(BrowserCoPilotAPI.setCoPilot(chatId: share.chatId, request: req))
             tab.coPilotState = res.copilot
+            tab.coPilotMaxElements = BrowserCoPilotLogic.defaultMaxElements
             tab.coPilotStatusText = nil
             tab.pendingCoPilotGate = nil
+            // Keep local share state in sync with the server's until='stop' upgrade so same-site navigation doesn't drop Co-Pilot.
+            if tab.activeShare?.id == res.copilot.shareId {
+                tab.activeShare?.until = "stop"
+                tab.activeShare?.copilotEnabled = res.copilot.enabled
+                tab.activeShare?.copilotPaused = res.copilot.paused
+                tab.activeShare?.copilotPauseReason = res.copilot.pauseReason
+            }
             updateCoPilotPolling()
             app?.keyController?.openCompanionChat(res.copilot.chatId)
             let label = res.copilot.chatTitle.isEmpty ? "chat" : res.copilot.chatTitle
@@ -1957,6 +1969,7 @@ final class BrowserStore {
 
         tab.clearCoPilotOverlay()
         tab.coPilotState = nil
+        tab.coPilotMaxElements = BrowserCoPilotLogic.defaultMaxElements
         tab.coPilotStatusText = nil
         tab.pendingCoPilotGate = nil
         updateCoPilotPolling()
@@ -2062,8 +2075,8 @@ final class BrowserStore {
         do {
             let pending = try await apiClient.send(BrowserCoPilotAPI.pending())
 
-            let sessionsByTabId = Dictionary(uniqueKeysWithValues: pending.sessions.map { ($0.tabId, $0) })
-            let sessionsByShareId = Dictionary(uniqueKeysWithValues: pending.sessions.map { ($0.shareId, $0) })
+            let sessionsByTabId = Dictionary(pending.sessions.map { ($0.tabId, $0) }, uniquingKeysWith: { first, _ in first })
+            let sessionsByShareId = Dictionary(pending.sessions.map { ($0.shareId, $0) }, uniquingKeysWith: { first, _ in first })
 
             for runtime in runtimes {
                 for tab in runtime.tabs where tab.coPilotState?.enabled == true {
@@ -2078,6 +2091,7 @@ final class BrowserStore {
                     } else {
                         tab.clearCoPilotOverlay()
                         tab.coPilotState = nil
+                        tab.coPilotMaxElements = BrowserCoPilotLogic.defaultMaxElements
                         tab.coPilotStatusText = nil
                         tab.pendingCoPilotGate = nil
                     }
@@ -2099,15 +2113,17 @@ final class BrowserStore {
                 }
             }
 
-            // Dispatch pending / approved commands once each.
+            // Dispatch pending / approved commands sequentially per tab.
             for cmd in pending.commands where cmd.status == "pending" || cmd.status == "approved" {
                 guard !inFlightCoPilotCommandIds.contains(cmd.id) else { continue }
                 guard let tab = findCoPilotTab(tabId: cmd.tabId, shareId: cmd.shareId),
                       let state = tab.coPilotState,
                       state.enabled,
-                      !state.paused
+                      !state.paused,
+                      !inFlightCoPilotTabIds.contains(tab.id)
                 else { continue }
                 inFlightCoPilotCommandIds.insert(cmd.id)
+                inFlightCoPilotTabIds.insert(tab.id)
                 Task { @MainActor [weak self] in
                     await self?.executeCoPilotCommand(cmd, on: tab)
                 }
@@ -2119,9 +2135,22 @@ final class BrowserStore {
         }
     }
 
+    private func waitForCoPilotTabSettle(_ tab: BrowserTabSession, maxWaitMs: Int = 5_000) async {
+        var waited = 0
+        while tab.isLoading,
+              waited < maxWaitMs,
+              tab.coPilotState?.enabled == true,
+              tab.coPilotState?.paused != true
+        {
+            try? await Task.sleep(for: .milliseconds(100))
+            waited += 100
+        }
+    }
+
     private func executeCoPilotCommand(_ command: BrowserCoPilotCommand, on tab: BrowserTabSession) async {
         defer {
             inFlightCoPilotCommandIds.remove(command.id)
+            inFlightCoPilotTabIds.remove(tab.id)
             tab.coPilotStatusText = nil
         }
         guard let apiClient = app?.system.store.client else { return }
@@ -2132,12 +2161,24 @@ final class BrowserStore {
             return
         }
 
+        // Preserve max_elements across the tab's Co-Pilot session so actions don't revert to a lower cap.
+        if let explicitMax = command.explicitMaxElementsArg {
+            tab.coPilotMaxElements = explicitMax
+        }
+        let effectiveMaxElements = command.explicitMaxElementsArg ?? tab.coPilotMaxElements
+
         tab.coPilotStatusText = BrowserCoPilotLogic.actionStatusText(for: command)
 
         let result: BrowserCoPilotCommandResult
         switch command.kind.lowercased() {
         case "observe":
-            let obs = await tab.evaluateCoPilotObserve(maxElements: command.maxElementsArg)
+            await waitForCoPilotTabSettle(tab, maxWaitMs: 3_000)
+            guard tab.coPilotState?.enabled == true, tab.coPilotState?.paused != true else { return }
+            if !pageShareCheck(for: tab).ok {
+                await disableCoPilot(for: tab, reason: "never_share")
+                return
+            }
+            let obs = await tab.evaluateCoPilotObserve(maxElements: effectiveMaxElements)
             let shot = command.includeScreenshotArg ? await tab.captureSnapshotJPEGBase64() : nil
             result = BrowserCoPilotCommandResult(
                 ok: true,
@@ -2155,7 +2196,13 @@ final class BrowserStore {
         case "wait":
             let ms = max(100, min(10_000, command.waitMsArg ?? 500))
             try? await Task.sleep(for: .milliseconds(ms))
-            let obs = await tab.evaluateCoPilotObserve(maxElements: 80)
+            await waitForCoPilotTabSettle(tab, maxWaitMs: 3_000)
+            guard tab.coPilotState?.enabled == true, tab.coPilotState?.paused != true else { return }
+            if !pageShareCheck(for: tab).ok {
+                await disableCoPilot(for: tab, reason: "never_share")
+                return
+            }
+            let obs = await tab.evaluateCoPilotObserve(maxElements: effectiveMaxElements)
             let shot = await tab.captureSnapshotJPEGBase64()
             result = BrowserCoPilotCommandResult(
                 ok: true,
@@ -2186,8 +2233,14 @@ final class BrowserStore {
                 )
             } else if let destURL = URL(string: rawURL) {
                 tab.load(destURL)
-                try? await Task.sleep(for: .milliseconds(800))
-                let obs = await tab.evaluateCoPilotObserve(maxElements: 80)
+                try? await Task.sleep(for: .milliseconds(250))
+                await waitForCoPilotTabSettle(tab, maxWaitMs: 5_000)
+                guard tab.coPilotState?.enabled == true, tab.coPilotState?.paused != true else { return }
+                if !pageShareCheck(for: tab).ok {
+                    await disableCoPilot(for: tab, reason: "never_share")
+                    return
+                }
+                let obs = await tab.evaluateCoPilotObserve(maxElements: effectiveMaxElements)
                 let shot = await tab.captureSnapshotJPEGBase64()
                 result = BrowserCoPilotCommandResult(
                     ok: true,
@@ -2219,26 +2272,41 @@ final class BrowserStore {
                 submit: command.submitArg,
                 deltaY: command.deltaYArg
             )
-            if actionOut.ok {
+            if !actionOut.ok {
+                // Keep existing DOM markers and stored elements intact on failure so callers can retry without desync.
+                result = BrowserCoPilotCommandResult(
+                    ok: false,
+                    url: tab.urlString,
+                    title: tab.displayTitle,
+                    actionSummary: actionOut.actionSummary,
+                    error: actionOut.error
+                )
+            } else {
                 tab.coPilotStatusText = actionOut.actionSummary.isEmpty
                     ? BrowserCoPilotLogic.actionStatusText(for: command)
                     : actionOut.actionSummary
                 try? await Task.sleep(for: .milliseconds(250))
+                await waitForCoPilotTabSettle(tab, maxWaitMs: 5_000)
+                guard tab.coPilotState?.enabled == true, tab.coPilotState?.paused != true else { return }
+                if !pageShareCheck(for: tab).ok {
+                    await disableCoPilot(for: tab, reason: "never_share")
+                    return
+                }
+                let obs = await tab.evaluateCoPilotObserve(maxElements: effectiveMaxElements)
+                let shot = await tab.captureSnapshotJPEGBase64()
+                result = BrowserCoPilotCommandResult(
+                    ok: true,
+                    url: obs.url,
+                    title: obs.title,
+                    text: obs.text,
+                    screenshot: shot,
+                    elements: obs.elements,
+                    captchaDetected: obs.captchaDetected,
+                    captchaReason: obs.captchaReason,
+                    actionSummary: actionOut.actionSummary,
+                    error: ""
+                )
             }
-            let obs = await tab.evaluateCoPilotObserve(maxElements: 80)
-            let shot = await tab.captureSnapshotJPEGBase64()
-            result = BrowserCoPilotCommandResult(
-                ok: actionOut.ok,
-                url: obs.url,
-                title: obs.title,
-                text: obs.text,
-                screenshot: shot,
-                elements: obs.elements,
-                captchaDetected: obs.captchaDetected,
-                captchaReason: obs.captchaReason,
-                actionSummary: actionOut.actionSummary,
-                error: actionOut.error
-            )
 
         default:
             result = BrowserCoPilotCommandResult(
