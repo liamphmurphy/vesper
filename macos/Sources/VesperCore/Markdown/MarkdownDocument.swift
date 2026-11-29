@@ -228,22 +228,24 @@ public enum MarkdownViewSegment: Sendable, Equatable {
     case rich(document: MarkdownDocument, codeIndexMap: [Int])
     case codeBlock(index: Int, info: String, code: String)
     case table(MarkdownTable)
+    case baseBlock(spec: String)
 }
 
 public enum MarkdownViewSegmenter: Sendable {
-    /// Splits top-level code fences and/or tables out of `document` while keeping exact global
-    /// code-block indices so Shiki highlights, Copy, and fold toggles line up across all segments.
+    /// Splits top-level code fences, tables, and/or ```base blocks out of `document` while keeping
+    /// exact global code-block indices so Shiki highlights, Copy, and fold toggles line up across all segments.
     public static func segment(
         _ document: MarkdownDocument,
         extractCodeBlocks: Bool,
-        extractTables: Bool
+        extractTables: Bool,
+        extractBaseBlocks: Bool = false
     ) -> [MarkdownViewSegment] {
-        guard extractCodeBlocks || extractTables else {
+        guard extractCodeBlocks || extractTables || extractBaseBlocks else {
             return [.rich(document: document, codeIndexMap: Array(0..<document.codeBlocks.count))]
         }
         let hasExtractable = document.blocks.contains { block in
             switch block {
-            case .code: return extractCodeBlocks
+            case .code(let info, _): return extractCodeBlocks || (extractBaseBlocks && isBaseFence(info))
             case .table: return extractTables
             default: return false
             }
@@ -281,6 +283,10 @@ public enum MarkdownViewSegmenter: Sendable {
 
         for block in document.blocks {
             switch block {
+            case .code(let info, let code) where extractBaseBlocks && isBaseFence(info):
+                flushRich()
+                segments.append(.baseBlock(spec: code))
+                nextCodeIndex += 1
             case .code(let info, let code) where extractCodeBlocks:
                 flushRich()
                 segments.append(.codeBlock(index: nextCodeIndex, info: info, code: code))
@@ -299,6 +305,15 @@ public enum MarkdownViewSegmenter: Sendable {
         }
         flushRich(footnotes: document.footnotes)
         return segments
+    }
+
+    private static func isBaseFence(_ info: String) -> Bool {
+        let lang = info
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(whereSeparator: \.isWhitespace)
+            .first
+            .map { String($0).lowercased() }
+        return lang == "base"
     }
 
     private static func codeBlockCount(in block: MarkdownBlock) -> Int {

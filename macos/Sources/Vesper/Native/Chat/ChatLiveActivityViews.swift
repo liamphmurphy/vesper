@@ -300,6 +300,8 @@ private struct ChatSubagentLanesView: View {
     private func subagentLaneRow(_ lane: ChatSubagentLane, palette p: NativePalette) -> some View {
         let doneColor = theme.swiftUIColor("state-done", fallback: .green)
         let failedColor = theme.swiftUIColor("pill-blocked-fg", fallback: .red)
+        let conflictColor = theme.swiftUIColor("state-progress", fallback: .orange)
+        let badgeFontSize = max(9, theme.pointSize(.micro) - 0.5)
         let elapsedMs: Int? = {
             if let dur = lane.durationMs { return dur }
             if lane.state == .running, let start = lane.startedAt, let now {
@@ -360,11 +362,21 @@ private struct ChatSubagentLanesView: View {
             if let tier = lane.tier, !tier.isEmpty {
                 let tierColor = tierTint(tier, palette: p)
                 Text(tier)
-                    .font(.system(size: max(9, theme.pointSize(.micro) - 0.5), weight: .semibold, design: .monospaced))
+                    .font(.system(size: badgeFontSize, weight: .semibold, design: .monospaced))
                     .foregroundStyle(tierColor)
                     .padding(.horizontal, 5)
                     .padding(.vertical, 1)
                     .background(tierColor.opacity(0.13), in: Capsule())
+            }
+
+            if lane.isolated {
+                Image(systemName: "arrow.triangle.branch")
+                    .font(.system(size: badgeFontSize, weight: .semibold))
+                    .foregroundStyle(p.secondaryText)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 1.5)
+                    .background(p.secondaryText.opacity(0.11), in: Capsule())
+                    .help("Isolated git worktree")
             }
 
             if let activityLine {
@@ -376,6 +388,41 @@ private struct ChatSubagentLanesView: View {
             }
 
             Spacer(minLength: 6)
+
+            if lane.state == .done && lane.hasDiffStats {
+                HStack(spacing: 3) {
+                    Text("+\(lane.linesAdded)")
+                        .foregroundStyle(doneColor)
+                    Text("-\(lane.linesRemoved)")
+                        .foregroundStyle(failedColor)
+                }
+                .font(.system(size: badgeFontSize, weight: .semibold, design: .monospaced))
+                .monospacedDigit()
+                .padding(.horizontal, 5)
+                .padding(.vertical, 1)
+                .background(p.secondaryText.opacity(0.09), in: Capsule())
+                .help("\(lane.filesChanged) \(lane.filesChanged == 1 ? "file" : "files") changed")
+            }
+
+            if lane.hasMergeConflict {
+                let conflictLabel = lane.conflictFiles.isEmpty
+                    ? "conflict"
+                    : "conflict (\(lane.conflictFiles.count))"
+                let conflictTooltip = lane.conflictFiles.isEmpty
+                    ? "Merge conflict"
+                    : "Merge conflicts:\n" + lane.conflictFiles.joined(separator: "\n")
+                HStack(spacing: 3) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: max(8.5, badgeFontSize - 0.5), weight: .semibold))
+                    Text(conflictLabel)
+                        .font(.system(size: badgeFontSize, weight: .semibold, design: .monospaced))
+                }
+                .foregroundStyle(conflictColor)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 1)
+                .background(conflictColor.opacity(0.14), in: Capsule())
+                .help(conflictTooltip)
+            }
 
             if let elapsedMs, elapsedMs >= 1000 {
                 Text(ChatTurnActivity.formatSpan(ms: elapsedMs))

@@ -27,6 +27,7 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/agents"
 	"github.com/liamphmurphy/vesper/server/internal/artifacts"
 	"github.com/liamphmurphy/vesper/server/internal/blob"
+	"github.com/liamphmurphy/vesper/server/internal/codegraph"
 	"github.com/liamphmurphy/vesper/server/internal/harness"
 	"github.com/liamphmurphy/vesper/server/internal/media"
 	"github.com/liamphmurphy/vesper/server/internal/pageview"
@@ -187,6 +188,9 @@ type Runner struct {
 	wtLocks sync.Map
 	// repoMaps are generated repo maps by repository and commit (repomap.go).
 	repoMaps repoMapCache
+	// codeGraph caches commit-indexed structural symbol graphs (codegraph_worker.go).
+	codeGraphOnce sync.Once
+	codeGraph     *codegraph.Cache
 }
 
 const tokenEnv = "LAZYAGENTS_TOKEN"
@@ -2099,6 +2103,7 @@ func (r *Runner) turn(ctx context.Context, turn store.RunTurn) {
 	if agentdef.SubagentsOn(turnSpec) {
 		stopSubagents = r.startSubagentWorker(ctx, c, ws, turnEnv, sensitive, networks, dir)
 	}
+	stopCodeGraph := r.startCodeGraphWorker(ctx, c, turnEnv, dir)
 
 	if warmEligible {
 		if reused := r.warmSessions.take(c.run.ID, warmFP); reused != nil {
@@ -2148,6 +2153,7 @@ func (r *Runner) turn(ctx context.Context, turn store.RunTurn) {
 			if procCancel != nil {
 				procCancel()
 			}
+			stopCodeGraph()
 			stopSubagents()
 			stopReview()
 			stopVideos()
@@ -2231,6 +2237,7 @@ func (r *Runner) turn(ctx context.Context, turn store.RunTurn) {
 	// work and finishChatTurn commit chat.updated, so clients never receive a late
 	// done frame after they already reconciled and cleared the finished turn.
 	c.streamer.Close()
+	stopCodeGraph()
 	stopSubagents()
 	stopReview()
 	harnessDur := time.Since(harnessStart)

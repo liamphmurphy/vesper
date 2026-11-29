@@ -44,6 +44,15 @@ final class BrowserTabSession: NSObject, Identifiable, WKNavigationDelegate, WKU
     var shareStartURL: String?
     var shareError: String?
 
+    /// Active Co-Pilot Browser Mode state for this tab (strictly per-tab, opt-in).
+    var coPilotState: BrowserCoPilotState?
+    var coPilotStatusText: String?
+    var pendingCoPilotGate: BrowserCoPilotCommand?
+
+    var isCoPilotEnabled: Bool {
+        coPilotState?.enabled == true
+    }
+
     @ObservationIgnored let webView: BrowserWKWebView
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
     @ObservationIgnored private var popups: [BrowserPopupWindowController] = []
@@ -65,6 +74,7 @@ final class BrowserTabSession: NSObject, Identifiable, WKNavigationDelegate, WKU
     @ObservationIgnored var onTabShouldClose: ((BrowserTabSession) -> Void)?
     @ObservationIgnored var onSnapshotDue: ((BrowserTabSession) -> Void)?
     @ObservationIgnored var onStopShare: ((BrowserTabSession, String) -> Void)?
+    @ObservationIgnored var onRevokeCoPilot: ((BrowserTabSession, String) -> Void)?
     @ObservationIgnored var onCredentialsSubmitted: ((BrowserTabSession, String, String, String) -> Void)?
     @ObservationIgnored var onExtensionPropertiesChanged: ((BrowserTabSession, WKWebExtension.TabChangedProperties) -> Void)?
     @ObservationIgnored var neverShareProvider: (() -> BrowserNeverShareLists)?
@@ -717,12 +727,71 @@ final class BrowserTabSession: NSObject, Identifiable, WKNavigationDelegate, WKU
         try? await webView.pdf(configuration: WKPDFConfiguration())
     }
 
+    // MARK: Co-Pilot Set-of-Mark DOM Bridge
+
+    /// Runs the Set-of-Mark observation script on this tab, redacts card numbers from extracted text,
+    /// and returns structured interactive elements plus CAPTCHA detection state.
+    func evaluateCoPilotObserve(maxElements: Int = 80) async -> BrowserCoPilotObserveOutput {
+        let fallbackURL = webView.url?.absoluteString ?? urlString
+        let fallbackTitle = webView.title ?? title
+        let js = BrowserCoPilotLogic.observeJavaScript(maxElements: maxElements)
+        guard let jsonString = try? await webView.evaluateJavaScript(js) as? String,
+              let data = jsonString.data(using: .utf8),
+              var decoded = try? JSONDecoder().decode(BrowserCoPilotObserveOutput.self, from: data)
+        else {
+            return BrowserCoPilotObserveOutput(url: fallbackURL, title: fallbackTitle, text: "")
+        }
+        if decoded.url.isEmpty { decoded.url = fallbackURL }
+        if decoded.title.isEmpty { decoded.title = fallbackTitle }
+        decoded.text = BrowserPageGuard.redactCardNumbers(decoded.text)
+        return decoded
+    }
+
+    /// Highlights and executes one Co-Pilot DOM action (`click`, `type`, `select`, `scroll`) on this tab.
+    func evaluateCoPilotAction(
+        kind: String,
+        markId: Int?,
+        text: String?,
+        value: String?,
+        submit: Bool = false,
+        deltaY: Int? = nil
+    ) async -> BrowserCoPilotActionOutput {
+        let js = BrowserCoPilotLogic.executeActionJavaScript(
+            kind: kind,
+            markId: markId,
+            text: text,
+            value: value,
+            submit: submit,
+            deltaY: deltaY
+        )
+        do {
+            guard let jsonString = try await webView.evaluateJavaScript(js) as? String,
+                  let data = jsonString.data(using: .utf8),
+                  let decoded = try? JSONDecoder().decode(BrowserCoPilotActionOutput.self, from: data)
+            else {
+                return BrowserCoPilotActionOutput(ok: false, error: "Unable to read Co-Pilot action result.")
+            }
+            return decoded
+        } catch {
+            return BrowserCoPilotActionOutput(ok: false, error: error.localizedDescription)
+        }
+    }
+
+    /// Clears Set-of-Mark badges, active highlight ring, and marker attributes immediately.
+    func clearCoPilotOverlay() {
+        webView.evaluateJavaScript(BrowserCoPilotLogic.clearOverlayJavaScript(), completionHandler: nil)
+    }
+
     // MARK: Share Lifecycle
 
     private func handleURLChanged(_ nextURL: String) {
-        guard let share = activeShare else { return }
         let lists = neverShareProvider?() ?? BrowserNeverShareLists()
         let check = BrowserPageGuard.shareablePage(url: nextURL, isPrivate: isPrivate, neverShare: lists)
+        if coPilotState?.enabled == true, !check.ok {
+            clearCoPilotOverlay()
+            onRevokeCoPilot?(self, "never_share")
+        }
+        guard let share = activeShare else { return }
         if !check.ok {
             onStopShare?(self, "never_share")
             return

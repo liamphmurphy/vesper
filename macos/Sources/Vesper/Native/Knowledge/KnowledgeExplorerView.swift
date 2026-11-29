@@ -69,6 +69,10 @@ struct KnowledgeExplorerView: View {
                 LazyVStack(alignment: .leading, spacing: 1) {
                     staticNavRows
 
+                    if !isFiltering {
+                        basesSection
+                    }
+
                     if !pinnedPages.isEmpty && !isFiltering {
                         sectionHeader("Pinned")
                         ForEach(pinnedPages) { page in
@@ -197,6 +201,12 @@ struct KnowledgeExplorerView: View {
                     controller.sheet = .newFolder(parent: "")
                 } label: {
                     Label("New Folder\u{2026}", systemImage: "folder.badge.plus")
+                }
+
+                Button {
+                    controller.sheet = .newBase(folder: "")
+                } label: {
+                    Label("New Base\u{2026}", systemImage: "tablecells.badge.ellipsis")
                 }
 
                 Button {
@@ -390,6 +400,82 @@ struct KnowledgeExplorerView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+
+    private var basesSection: some View {
+        let p = theme.palette
+        let bases = controller.bases(in: context)
+        return Group {
+            HStack(spacing: 4) {
+                Text("BASES")
+                    .font(.system(size: theme.pointSize(.micro), weight: .semibold))
+                    .foregroundStyle(p.tertiaryText)
+                Spacer()
+                Button {
+                    controller.sheet = .newBase(folder: "")
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(p.tertiaryText)
+                        .frame(width: 16, height: 16)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("New Base")
+            }
+            .padding(.horizontal, 6)
+            .padding(.top, 4)
+            .padding(.bottom, 2)
+
+            if bases.isEmpty {
+                let isAllNotesBase: Bool = {
+                    if case .folderBase(let f) = controller.activeDestination { return f.isEmpty }
+                    return false
+                }()
+                staticRow(title: "All Notes", symbol: "tablecells", selected: isAllNotesBase) {
+                    controller.openFolderBase(folder: "", in: context)
+                }
+            } else {
+                ForEach(bases) { base in
+                    baseRow(base)
+                }
+            }
+        }
+    }
+
+    private func baseRow(_ base: KnowledgeBase) -> some View {
+        let p = theme.palette
+        let active = controller.activeDestination.activeBaseId == base.id
+        return Button {
+            let newTab = context.currentEventModifiers.contains(.command)
+            controller.openBase(id: base.id, in: context, newTab: newTab)
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: base.viewType.sfSymbol)
+                    .font(.system(size: 11))
+                    .foregroundStyle(active ? p.accent : p.secondaryText)
+                    .frame(width: 14)
+                Text(base.name.isEmpty ? "Untitled Base" : base.name)
+                    .font(.system(size: theme.pointSize(.small), weight: active ? .semibold : .regular))
+                    .foregroundStyle(active ? p.text : p.secondaryText)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+            }
+            .padding(.horizontal, 6)
+            .frame(height: 22)
+            .background(active ? p.selected : .clear, in: RoundedRectangle(cornerRadius: 5))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            Button("Open in New Tab") {
+                controller.openBase(id: base.id, in: context, newTab: true)
+            }
+            Divider()
+            Button("Delete Base\u{2026}", role: .destructive) {
+                controller.sheet = .delete(target: .base(base))
+            }
+        }
     }
 
     private func sectionHeader(_ title: String?, trailingDropHint: Bool = false) -> some View {
@@ -950,6 +1036,9 @@ struct KnowledgeExplorerView: View {
             }
             Button("New Folder\u{2026}") {
                 controller.sheet = .newFolder(parent: folder.path)
+            }
+            Button("Open as Base") {
+                controller.openFolderBase(folder: folder.path, in: context)
             }
             Divider()
             Button("Rename") {

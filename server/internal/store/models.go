@@ -188,6 +188,25 @@ type BackupEncryption struct {
 	UpdatedAt   time.Time
 }
 
+type BrowserCopilotCommand struct {
+	ID          uuid.UUID
+	ShareID     uuid.UUID
+	WorkspaceID uuid.UUID
+	UserID      uuid.UUID
+	ChatID      uuid.UUID
+	PersonaID   *uuid.UUID
+	Kind        string
+	Payload     json.RawMessage
+	Status      string
+	GateReason  string
+	GateSummary string
+	Result      json.RawMessage
+	Error       string
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+	CompletedAt *time.Time
+}
+
 type BrowserExtensionToken struct {
 	UserID    uuid.UUID
 	TokenHash []byte
@@ -208,21 +227,26 @@ type BrowserSession struct {
 }
 
 type BrowserShare struct {
-	ID                uuid.UUID
-	WorkspaceID       uuid.UUID
-	UserID            uuid.UUID
-	ChatID            uuid.UUID
-	TabID             string
-	StartUrl          string
-	Until             string
-	IncludeScreenshot bool
-	Url               string
-	Title             string
-	PageText          string
-	SnapshotAt        *time.Time
-	StartedAt         time.Time
-	StoppedAt         *time.Time
-	StopReason        string
+	ID                 uuid.UUID
+	WorkspaceID        uuid.UUID
+	UserID             uuid.UUID
+	ChatID             uuid.UUID
+	TabID              string
+	StartUrl           string
+	Until              string
+	IncludeScreenshot  bool
+	Url                string
+	Title              string
+	PageText           string
+	SnapshotAt         *time.Time
+	StartedAt          time.Time
+	StoppedAt          *time.Time
+	StopReason         string
+	CopilotEnabled     bool
+	CopilotPaused      bool
+	CopilotPauseReason string
+	OriginHost         string
+	SomElements        json.RawMessage
 }
 
 type BrowserShareRead struct {
@@ -614,6 +638,18 @@ type ChatVideoJob struct {
 	CreatedAt         time.Time
 	UpdatedAt         time.Time
 	FinishedAt        *time.Time
+}
+
+type CodegraphQuery struct {
+	ID          uuid.UUID
+	RunID       uuid.UUID
+	Op          string
+	Params      json.RawMessage
+	Status      string
+	Result      json.RawMessage
+	Error       string
+	CreatedAt   time.Time
+	CompletedAt *time.Time
 }
 
 type Comment struct {
@@ -1068,6 +1104,19 @@ type KnowledgeAsset struct {
 type KnowledgeAssetDeletion struct {
 	BlobKey   string
 	CreatedAt time.Time
+}
+
+type KnowledgeBasis struct {
+	ID          uuid.UUID
+	WorkspaceID uuid.UUID
+	CreatedBy   *uuid.UUID
+	Name        string
+	Description string
+	Folder      string
+	ViewType    string
+	Spec        json.RawMessage
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
 }
 
 type KnowledgeHiddenChatBackfill struct {
@@ -1700,6 +1749,32 @@ type PushRequest struct {
 	PrSyncedAt  *time.Time
 }
 
+type ReaderAnnotation struct {
+	ID          uuid.UUID
+	WorkspaceID uuid.UUID
+	UserID      uuid.UUID
+	SourceKind  string
+	SourceID    string
+	SourceTitle string
+	SourceUrl   string
+	Quote       string
+	Note        string
+	Color       string
+	Locator     json.RawMessage
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+}
+
+type ReaderProgress struct {
+	WorkspaceID uuid.UUID
+	UserID      uuid.UUID
+	SourceKind  string
+	SourceID    string
+	Position    json.RawMessage
+	Percent     float64
+	UpdatedAt   time.Time
+}
+
 type RepositoryPushPolicy struct {
 	WorkspaceID uuid.UUID
 	UserID      uuid.UUID
@@ -1745,6 +1820,53 @@ type ResearchTask struct {
 	Label    string
 	Question string
 	Findings json.RawMessage
+}
+
+type RetentionCard struct {
+	ID            uuid.UUID
+	WorkspaceID   uuid.UUID
+	UserID        uuid.UUID
+	Deck          string
+	Front         string
+	Back          string
+	Hint          string
+	Tags          []string
+	SourceKind    string
+	SourceID      string
+	SourceTitle   string
+	AnnotationID  *uuid.UUID
+	CourseID      *uuid.UUID
+	LessonKey     string
+	State         string
+	Stability     float64
+	Difficulty    float64
+	ElapsedDays   float64
+	ScheduledDays float64
+	Reps          int32
+	Lapses        int32
+	DueAt         time.Time
+	LastReviewAt  *time.Time
+	Suspended     bool
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+}
+
+type RetentionReviewLog struct {
+	ID               uuid.UUID
+	CardID           uuid.UUID
+	WorkspaceID      uuid.UUID
+	UserID           uuid.UUID
+	Rating           int16
+	StateBefore      string
+	StateAfter       string
+	StabilityBefore  float64
+	StabilityAfter   float64
+	DifficultyBefore float64
+	DifficultyAfter  float64
+	ElapsedDays      float64
+	ScheduledDays    float64
+	DurationMs       int32
+	ReviewedAt       time.Time
 }
 
 type Run struct {
@@ -1985,6 +2107,13 @@ type SubagentJob struct {
 	RequestedTier string
 	Reason        string
 	BatchID       *uuid.UUID
+	Isolated      bool
+	MergeStatus   string
+	FilesChanged  int32
+	LinesAdded    int32
+	LinesRemoved  int32
+	ConflictFiles json.RawMessage
+	DiffPatch     string
 }
 
 type TestEnvironment struct {
