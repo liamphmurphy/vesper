@@ -57,6 +57,12 @@ public struct ChatSubagentLane: Sendable, Equatable, Identifiable {
     public var endedAt: TimeInterval?
     public var durationMs: Int?
     public var error: String?
+    public var isolated: Bool
+    public var mergeStatus: String?
+    public var filesChanged: Int
+    public var linesAdded: Int
+    public var linesRemoved: Int
+    public var conflictFiles: [String]
 
     public init(
         id: String,
@@ -71,7 +77,13 @@ public struct ChatSubagentLane: Sendable, Equatable, Identifiable {
         startedAt: TimeInterval? = nil,
         endedAt: TimeInterval? = nil,
         durationMs: Int? = nil,
-        error: String? = nil
+        error: String? = nil,
+        isolated: Bool = false,
+        mergeStatus: String? = nil,
+        filesChanged: Int = 0,
+        linesAdded: Int = 0,
+        linesRemoved: Int = 0,
+        conflictFiles: [String] = []
     ) {
         self.id = id
         self.agentType = agentType
@@ -86,6 +98,20 @@ public struct ChatSubagentLane: Sendable, Equatable, Identifiable {
         self.endedAt = endedAt
         self.durationMs = durationMs
         self.error = error
+        self.isolated = isolated
+        self.mergeStatus = mergeStatus
+        self.filesChanged = filesChanged
+        self.linesAdded = linesAdded
+        self.linesRemoved = linesRemoved
+        self.conflictFiles = conflictFiles
+    }
+
+    public var hasDiffStats: Bool {
+        filesChanged > 0 || linesAdded > 0 || linesRemoved > 0
+    }
+
+    public var hasMergeConflict: Bool {
+        mergeStatus == "conflict" || !conflictFiles.isEmpty
     }
 
     public var displayName: String {
@@ -1264,18 +1290,42 @@ public struct ChatTurnActivity: Sendable, Equatable {
                 let state = e.payload["state"]?.stringValue ?? ""
                 switch state {
                 case "subagent_queued":
+                    if case .bool(let isolated) = e.payload["isolated"] {
+                        lane.isolated = isolated
+                    }
                     if lane.state != .running && lane.state != .done && lane.state != .failed {
                         lane.state = .queued
                     }
                 case "subagent_started":
+                    if case .bool(let isolated) = e.payload["isolated"] {
+                        lane.isolated = isolated
+                    }
                     lane.state = .running
                     if lane.startedAt == nil { lane.startedAt = at }
                 case "subagent_finished":
+                    if case .bool(let isolated) = e.payload["isolated"] {
+                        lane.isolated = isolated
+                    }
                     let status = e.payload["status"]?.stringValue ?? ""
                     lane.state = status == "failed" ? .failed : .done
                     lane.endedAt = at
                     if let err = e.payload["error"]?.stringValue, !err.isEmpty {
                         lane.error = err
+                    }
+                    if let mergeStatus = e.payload["merge_status"]?.stringValue, !mergeStatus.isEmpty {
+                        lane.mergeStatus = mergeStatus
+                    }
+                    if let files = jsonInt(e.payload["files_changed"]) {
+                        lane.filesChanged = max(0, files)
+                    }
+                    if let added = jsonInt(e.payload["lines_added"]) {
+                        lane.linesAdded = max(0, added)
+                    }
+                    if let removed = jsonInt(e.payload["lines_removed"]) {
+                        lane.linesRemoved = max(0, removed)
+                    }
+                    if case .array(let rawConflicts) = e.payload["conflict_files"] {
+                        lane.conflictFiles = rawConflicts.compactMap { $0.stringValue }.filter { !$0.isEmpty }
                     }
                     if let count = jsonInt(e.payload["tool_calls"]) {
                         lane.toolCallCount = max(lane.toolCallCount, count)
