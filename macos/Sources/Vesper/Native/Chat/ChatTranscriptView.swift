@@ -1008,6 +1008,7 @@ private struct ChatMessageRowView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     if let turnWindow, let runId = message.runId, !runId.isEmpty {
                         ChatTurnStepsCardView(
+                            chatId: chatId,
                             runId: runId,
                             outcome: .done,
                             since: turnWindow.since,

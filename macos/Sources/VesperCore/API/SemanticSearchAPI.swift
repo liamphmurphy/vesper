@@ -119,6 +119,111 @@ public struct SemanticPowerStateResponse: Codable, Sendable, Equatable {
     public var throttled: Bool
 }
 
+/// One pinned or muted Auto-RAG source preference (global or chat-scoped).
+public struct ContextPreference: Codable, Sendable, Equatable, Hashable, Identifiable {
+    public var id: String
+    public var chatId: String?
+    public var kind: String
+    public var sourceId: String
+    public var mode: String // "pin" or "mute"
+    public var title: String
+    public var subtitle: String?
+    public var href: String
+    public var updatedAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, kind, mode, title, subtitle, href
+        case chatId = "chat_id"
+        case sourceId = "source_id"
+        case updatedAt = "updated_at"
+    }
+
+    public init(
+        id: String,
+        chatId: String? = nil,
+        kind: String,
+        sourceId: String,
+        mode: String,
+        title: String = "",
+        subtitle: String? = nil,
+        href: String = "",
+        updatedAt: String = ""
+    ) {
+        self.id = id
+        self.chatId = chatId
+        self.kind = kind
+        self.sourceId = sourceId
+        self.mode = mode
+        self.title = title
+        self.subtitle = subtitle
+        self.href = href
+        self.updatedAt = updatedAt
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+        chatId = try c.decodeIfPresent(String.self, forKey: .chatId)
+        kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? "page"
+        sourceId = try c.decodeIfPresent(String.self, forKey: .sourceId) ?? ""
+        mode = try c.decodeIfPresent(String.self, forKey: .mode) ?? "pin"
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        subtitle = try c.decodeIfPresent(String.self, forKey: .subtitle)
+        href = try c.decodeIfPresent(String.self, forKey: .href) ?? ""
+        updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt) ?? ""
+    }
+}
+
+public struct ContextPreferencesResponse: Codable, Sendable, Equatable {
+    public var preferences: [ContextPreference]
+
+    public init(preferences: [ContextPreference] = []) {
+        self.preferences = preferences
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        preferences = try c.decodeIfPresent([ContextPreference].self, forKey: .preferences) ?? []
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case preferences
+    }
+}
+
+public struct SetContextPreferenceBody: Encodable, Sendable, Equatable {
+    public var chatId: String?
+    public var kind: String
+    public var id: String
+    public var mode: String
+
+    enum CodingKeys: String, CodingKey {
+        case chatId = "chat_id"
+        case kind, id, mode
+    }
+
+    public init(chatId: String? = nil, kind: String, id: String, mode: String) {
+        self.chatId = chatId
+        self.kind = kind
+        self.id = id
+        self.mode = mode
+    }
+}
+
+public struct ContextPreferenceMutationResponse: Codable, Sendable, Equatable {
+    public var id: String
+    public var chatId: String?
+    public var kind: String
+    public var sourceId: String
+    public var mode: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, kind, mode
+        case chatId = "chat_id"
+        case sourceId = "source_id"
+    }
+}
+
 public enum SemanticSearchAPI {
     public static func related(
         kind: String,
@@ -161,6 +266,56 @@ public enum SemanticSearchAPI {
             decode: .json
         )
     }
+
+    public static func contextPreferences(chatId: String? = nil) -> APIRequest<ContextPreferencesResponse> {
+        var query: [URLQueryItem] = []
+        if let chatId, !chatId.isEmpty {
+            query.append(URLQueryItem(name: "chat_id", value: chatId))
+        }
+        return APIRequest(
+            method: "GET",
+            template: "/search/context-preferences",
+            path: "/api/v1/search/context-preferences",
+            query: query,
+            decode: .json
+        )
+    }
+
+    public static func setContextPreference(
+        kind: String,
+        id: String,
+        mode: String,
+        chatId: String? = nil
+    ) -> APIRequest<ContextPreferenceMutationResponse> {
+        APIRequest(
+            method: "PUT",
+            template: "/search/context-preferences",
+            path: "/api/v1/search/context-preferences",
+            body: .json(SetContextPreferenceBody(chatId: chatId, kind: kind, id: id, mode: mode)),
+            decode: .json
+        )
+    }
+
+    public static func deleteContextPreference(
+        kind: String,
+        id: String,
+        chatId: String? = nil
+    ) -> APIRequest<APIEmpty> {
+        var query: [URLQueryItem] = [
+            URLQueryItem(name: "kind", value: kind),
+            URLQueryItem(name: "id", value: id),
+        ]
+        if let chatId, !chatId.isEmpty {
+            query.append(URLQueryItem(name: "chat_id", value: chatId))
+        }
+        return APIRequest(
+            method: "DELETE",
+            template: "/search/context-preferences",
+            path: "/api/v1/search/context-preferences",
+            query: query,
+            decode: .empty
+        )
+    }
 }
 
 /// Pure grouping and formatting helpers for the opt-in Related Context inspector drawer.
@@ -178,6 +333,7 @@ public enum RelatedContextLogic {
         let pages = items.filter { $0.kind == "page" }
         let memories = items.filter { $0.kind == "memory" }
         let chats = items.filter { $0.kind == "chat" }
+        let library = items.filter { $0.kind == "library" }
         var out: [Section] = []
         if !pages.isEmpty {
             out.append(Section(id: "page", title: "Knowledge Pages", icon: "doc.text", items: pages))
@@ -187,6 +343,9 @@ public enum RelatedContextLogic {
         }
         if !chats.isEmpty {
             out.append(Section(id: "chat", title: "Related Chats", icon: "bubble.left", items: chats))
+        }
+        if !library.isEmpty {
+            out.append(Section(id: "library", title: "Library Files", icon: "doc.richtext", items: library))
         }
         return out
     }

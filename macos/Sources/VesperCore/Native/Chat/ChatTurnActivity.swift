@@ -250,13 +250,62 @@ public struct ChatMemoryDiff: Sendable, Equatable, Identifiable {
     }
 }
 
-/// A finished turn's folded steps, duration, pure thinking time, thinking blocks, memory changes, and subagents.
+/// One locally recalled context source injected into a turn by the Auto-RAG pre-pass.
+public struct ChatRecalledContextItem: Sendable, Equatable, Identifiable {
+    public var id: String
+    public var kind: String // "page", "memory", "chat", "library"
+    public var title: String
+    public var subtitle: String?
+    public var snippet: String
+    public var href: String
+    public var score: Double
+    public var pinned: Bool
+    public var reason: String?
+
+    public init(
+        id: String,
+        kind: String,
+        title: String,
+        subtitle: String? = nil,
+        snippet: String = "",
+        href: String = "",
+        score: Double = 0,
+        pinned: Bool = false,
+        reason: String? = nil
+    ) {
+        self.id = id
+        self.kind = kind
+        self.title = title
+        self.subtitle = subtitle
+        self.snippet = snippet
+        self.href = href
+        self.score = score
+        self.pinned = pinned
+        self.reason = reason
+    }
+}
+
+/// Summary of the local Auto-RAG recall pass for one turn.
+public struct ChatRecalledContext: Sendable, Equatable {
+    public var items: [ChatRecalledContextItem]
+    public var elapsedMs: Int?
+    public var model: String?
+
+    public init(items: [ChatRecalledContextItem], elapsedMs: Int? = nil, model: String? = nil) {
+        self.items = items
+        self.elapsedMs = elapsedMs
+        self.model = model
+    }
+}
+
+/// A finished turn's folded steps, duration, pure thinking time, thinking blocks, memory changes, recalled context, and subagents.
 public struct ChatFinishedTurn: Sendable, Equatable {
     public var steps: [ChatTurnStep]
     public var durationMs: Int?
     public var thinkingDurationMs: Int?
     public var thinkingBlocks: [ChatThinkingBlock]
     public var memoryDiffs: [ChatMemoryDiff]
+    public var recalledContext: ChatRecalledContext?
     public var subagents: [ChatSubagentLane]
     public var toolCallCount: Int
 
@@ -266,6 +315,7 @@ public struct ChatFinishedTurn: Sendable, Equatable {
         thinkingDurationMs: Int? = nil,
         thinkingBlocks: [ChatThinkingBlock] = [],
         memoryDiffs: [ChatMemoryDiff] = [],
+        recalledContext: ChatRecalledContext? = nil,
         subagents: [ChatSubagentLane] = [],
         toolCallCount: Int = 0
     ) {
@@ -274,6 +324,7 @@ public struct ChatFinishedTurn: Sendable, Equatable {
         self.thinkingDurationMs = thinkingDurationMs
         self.thinkingBlocks = thinkingBlocks
         self.memoryDiffs = memoryDiffs
+        self.recalledContext = recalledContext
         self.subagents = subagents
         self.toolCallCount = toolCallCount
     }
@@ -328,6 +379,7 @@ public struct ChatTurnActivity: Sendable, Equatable {
     public var timingPhase: ChatTurnTimingPhase
     public var thinkingDurationMs: Int
     public var thinkingBlocks: [ChatThinkingBlock]
+    public var recalledContext: ChatRecalledContext?
     public var idleMs: Int?
     public var between: Bool
     public var quiet: Bool
@@ -347,6 +399,7 @@ public struct ChatTurnActivity: Sendable, Equatable {
         timingPhase: ChatTurnTimingPhase = .thinking,
         thinkingDurationMs: Int = 0,
         thinkingBlocks: [ChatThinkingBlock] = [],
+        recalledContext: ChatRecalledContext? = nil,
         idleMs: Int? = nil,
         between: Bool = false,
         quiet: Bool = false,
@@ -365,6 +418,7 @@ public struct ChatTurnActivity: Sendable, Equatable {
         self.timingPhase = timingPhase
         self.thinkingDurationMs = thinkingDurationMs
         self.thinkingBlocks = thinkingBlocks
+        self.recalledContext = recalledContext
         self.idleMs = idleMs
         self.between = between
         self.quiet = quiet
@@ -756,6 +810,7 @@ public struct ChatTurnActivity: Sendable, Equatable {
             timingPhase: timingPhase,
             thinkingDurationMs: thinkingDurationMs,
             thinkingBlocks: parsed.thinkingBlocks,
+            recalledContext: parsed.recalledContext,
             idleMs: idleMs,
             between: between,
             quiet: quiet,
@@ -797,6 +852,7 @@ public struct ChatTurnActivity: Sendable, Equatable {
                 thinkingDurationMs: thinkingDurationMs,
                 thinkingBlocks: parsed.thinkingBlocks,
                 memoryDiffs: memoryDiffs,
+                recalledContext: parsed.recalledContext,
                 subagents: parsed.subagents,
                 toolCallCount: 0
             )
@@ -818,6 +874,7 @@ public struct ChatTurnActivity: Sendable, Equatable {
             thinkingDurationMs: thinkingDurationMs,
             thinkingBlocks: parsed.thinkingBlocks,
             memoryDiffs: memoryDiffs,
+            recalledContext: parsed.recalledContext,
             subagents: parsed.subagents,
             toolCallCount: toolCallCount
         )
@@ -1054,6 +1111,8 @@ public struct ChatTurnActivity: Sendable, Equatable {
         var plans: [PlanSnapshot]
         /// Subagent worker lanes spawned during this turn, in spawn order.
         var subagents: [ChatSubagentLane]
+        /// Auto-RAG context items recalled before this turn.
+        var recalledContext: ChatRecalledContext?
     }
 
     private static func parseEventWindow(events: [ChatRunEvent], since: String?, until: String?) -> ParsedEventWindow {
@@ -1079,6 +1138,7 @@ public struct ChatTurnActivity: Sendable, Equatable {
         var plans: [PlanSnapshot] = []
         var subagentOrder: [String] = []
         var subagentById: [String: ChatSubagentLane] = [:]
+        var recalledContext: ChatRecalledContext?
 
         func transition(to next: ChatTurnTimingPhase, at: TimeInterval, resetIfSame: Bool = false) {
             guard let current = timingPhase else {
@@ -1231,6 +1291,10 @@ public struct ChatTurnActivity: Sendable, Equatable {
                     callTimes[e.seq] = (at, at)
                 } else if state == planLifecycleState {
                     plans.append(planSnapshot(seq: e.seq, steps: e.payload["steps"]))
+                } else if state == "context_recalled" {
+                    if let parsedRecall = parseRecalledContext(e.payload) {
+                        recalledContext = parsedRecall
+                    }
                 } else if state == "activity" {
                     let phase = e.payload["phase"]?.stringValue ?? ""
                     if phase == "thinking" {
@@ -1312,7 +1376,52 @@ public struct ChatTurnActivity: Sendable, Equatable {
             closedThinkingMs: closedThinkingMs,
             thinkingBlocks: thinkingBlocks,
             plans: plans,
-            subagents: subagents
+            subagents: subagents,
+            recalledContext: recalledContext
+        )
+    }
+
+    private static func parseRecalledContext(_ payload: [String: JSONValue]) -> ChatRecalledContext? {
+        guard case .array(let rawItems) = payload["items"] else { return nil }
+        var items: [ChatRecalledContextItem] = []
+        items.reserveCapacity(rawItems.count)
+        for raw in rawItems {
+            guard case .object(let obj) = raw else { continue }
+            guard let id = obj["id"]?.stringValue, !id.isEmpty,
+                  let kind = obj["kind"]?.stringValue, !kind.isEmpty else { continue }
+            let title = obj["title"]?.stringValue ?? ""
+            let subtitle = obj["subtitle"]?.stringValue
+            let snippet = obj["snippet"]?.stringValue ?? ""
+            let href = obj["href"]?.stringValue ?? ""
+            let score: Double = {
+                switch obj["score"] {
+                case .double(let d): d
+                case .int(let n): Double(n)
+                default: 0
+                }
+            }()
+            let pinned: Bool = {
+                if case .bool(let b) = obj["pinned"] { return b }
+                return false
+            }()
+            let reason = obj["reason"]?.stringValue
+            items.append(ChatRecalledContextItem(
+                id: id,
+                kind: kind,
+                title: title.isEmpty ? id : title,
+                subtitle: subtitle,
+                snippet: snippet,
+                href: href,
+                score: score,
+                pinned: pinned,
+                reason: reason
+            ))
+        }
+        guard !items.isEmpty else { return nil }
+        return ChatRecalledContext(
+            items: items,
+            elapsedMs: jsonInt(payload["elapsed_ms"]),
+            model: payload["model"]?.stringValue
         )
     }
 

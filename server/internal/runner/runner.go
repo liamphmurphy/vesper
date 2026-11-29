@@ -31,6 +31,7 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/media"
 	"github.com/liamphmurphy/vesper/server/internal/pageview"
 	"github.com/liamphmurphy/vesper/server/internal/runs"
+	"github.com/liamphmurphy/vesper/server/internal/semantic"
 	"github.com/liamphmurphy/vesper/server/internal/slides"
 	"github.com/liamphmurphy/vesper/server/internal/speech"
 	"github.com/liamphmurphy/vesper/server/internal/store"
@@ -152,7 +153,10 @@ type Runner struct {
 	Media        *media.Service
 	// Events, when set (in-process vesper app or tests), streams ephemeral
 	// chat.delta tokens and incremental run.event frames directly over /events.
-	Events       EventPublisher
+	Events EventPublisher
+	// Semantic, when set, runs a fast local on-device Auto-RAG pre-pass before
+	// non-temporary chat turns to recall relevant Knowledge, Memories, Chats, and Library docs.
+	Semantic     *semantic.Service
 	warmSessions warmSessionPool
 	// OnHeartbeat runs after a heartbeat succeeds; vesper app uses it to
 	// clear its startup flag once the runner is visible in LiveRunners.
@@ -1867,6 +1871,9 @@ func (r *Runner) turn(ctx context.Context, turn store.RunTurn) {
 		}
 		ctxFiles = append(ctxFiles, attFiles...)
 		prompt += attPrompt
+		if ragPrompt := r.chatAutoRAGPrompt(ctx, q, c, turn); ragPrompt != "" {
+			prompt += ragPrompt
+		}
 		if turn.Trigger == runs.TriggerImageFollowup {
 			// The images (and failures) the previous turn's generate_image calls made.
 			imgFiles, imgPrompt, err := r.imageFollowup(ctx, q, turn)

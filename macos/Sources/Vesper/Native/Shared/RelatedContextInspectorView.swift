@@ -19,12 +19,17 @@ struct RelatedContextInspectorView: View {
         SemanticSearchAPI.related(kind: kind, id: sourceId, limit: 10)
     }
 
+    private var prefsRequest: APIRequest<ContextPreferencesResponse> {
+        SemanticSearchAPI.contextPreferences(chatId: kind == "chat" ? sourceId : nil)
+    }
+
     private static let statusRequest = SemanticSearchAPI.status()
 
     var body: some View {
         let p = theme.palette
         let entry = context.store.entry(relatedRequest)
         let status = context.store.entry(Self.statusRequest).data
+        let prefs = context.store.entry(prefsRequest).data?.preferences ?? []
         let items = entry.data?.items ?? []
         let sections = RelatedContextLogic.sections(from: items)
 
@@ -141,6 +146,27 @@ struct RelatedContextInspectorView: View {
                                 }
                             }
                         }
+
+                        if !prefs.isEmpty {
+                            Divider().overlay(p.border)
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "pin")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(p.tertiaryText)
+                                    Text("Auto-RAG Rules")
+                                        .font(.system(size: theme.pointSize(.small), weight: .semibold))
+                                        .foregroundStyle(p.secondaryText)
+                                    Spacer()
+                                    Text("\(prefs.count)")
+                                        .font(.system(size: theme.pointSize(.micro), design: .monospaced))
+                                        .foregroundStyle(p.tertiaryText)
+                                }
+                                ForEach(prefs) { pref in
+                                    preferenceRow(pref, p: p)
+                                }
+                            }
+                        }
                     }
                     .padding(14)
                 }
@@ -150,6 +176,7 @@ struct RelatedContextInspectorView: View {
             guard enabled else { return }
             context.store.load(relatedRequest)
             context.store.load(Self.statusRequest)
+            context.store.load(prefsRequest)
         }
     }
 
@@ -199,7 +226,63 @@ struct RelatedContextInspectorView: View {
                     }
                 }
             }
+            Divider()
+            if kind == "chat" {
+                Button("Pin to This Chat") { Task { await setPreference(item: item, mode: "pin", chatScoped: true) } }
+                Button("Mute in This Chat") { Task { await setPreference(item: item, mode: "mute", chatScoped: true) } }
+            }
+            Button("Pin Always") { Task { await setPreference(item: item, mode: "pin", chatScoped: false) } }
+            Button("Mute Always") { Task { await setPreference(item: item, mode: "mute", chatScoped: false) } }
         }
+    }
+
+    private func preferenceRow(_ pref: ContextPreference, p: NativePalette) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: pref.mode == "pin" ? "pin.fill" : "speaker.slash")
+                .font(.system(size: 10))
+                .foregroundStyle(pref.mode == "pin" ? p.accent : p.tertiaryText)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(pref.title.isEmpty ? pref.sourceId : pref.title)
+                    .font(.system(size: theme.pointSize(.small), weight: .medium))
+                    .foregroundStyle(p.text)
+                    .lineLimit(1)
+                Text("\(pref.mode == "pin" ? "Pinned" : "Muted") · \(pref.chatId == nil ? "All chats" : "This chat")")
+                    .font(.system(size: theme.pointSize(.micro)))
+                    .foregroundStyle(p.tertiaryText)
+            }
+            Spacer(minLength: 4)
+            Button("Remove") {
+                Task { await removePreference(pref) }
+            }
+            .buttonStyle(.plain)
+            .font(.system(size: theme.pointSize(.micro), weight: .medium))
+            .foregroundStyle(p.accent)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(p.surface, in: RoundedRectangle(cornerRadius: 7))
+        .overlay(RoundedRectangle(cornerRadius: 7).stroke(p.border))
+    }
+
+    private func setPreference(item: SemanticRelatedItem, mode: String, chatScoped: Bool) async {
+        _ = try? await context.store.mutate(
+            SemanticSearchAPI.setContextPreference(
+                kind: item.kind,
+                id: item.id,
+                mode: mode,
+                chatId: chatScoped && kind == "chat" ? sourceId : nil
+            ),
+            invalidating: QueryInvalidation(resources: ["search"])
+        )
+        await context.store.refetch(prefsRequest)
+    }
+
+    private func removePreference(_ pref: ContextPreference) async {
+        _ = try? await context.store.mutate(
+            SemanticSearchAPI.deleteContextPreference(kind: pref.kind, id: pref.sourceId, chatId: pref.chatId),
+            invalidating: QueryInvalidation(resources: ["search"])
+        )
+        await context.store.refetch(prefsRequest)
     }
 
     private func openRelated(_ item: SemanticRelatedItem) {
@@ -216,6 +299,7 @@ struct RelatedContextInspectorView: View {
         Task {
             await context.store.refetch(relatedRequest)
             await context.store.refetch(Self.statusRequest)
+            await context.store.refetch(prefsRequest)
             loading = false
         }
     }

@@ -114,4 +114,37 @@ func TestSemanticSearchHybridRelatedAndPowerState(t *testing.T) {
 	if !st.Throttled || st.Docs["page"] < 1 || st.Docs["memory"] < 1 {
 		t.Fatalf("unexpected semantic status: %+v", st)
 	}
+
+	// 4. Context preferences CRUD: PUT pin, GET list with enriched metadata, DELETE.
+	putBody, _ := json.Marshal(map[string]any{
+		"kind": "page",
+		"id":   page.Note.ID.String(),
+		"mode": "pin",
+	})
+	putRec := httptest.NewRecorder()
+	handler.ServeHTTP(putRec, httptest.NewRequest(http.MethodPut, "/api/v1/search/context-preferences", bytes.NewReader(putBody)))
+	if putRec.Code != http.StatusOK {
+		t.Fatalf("PUT context-preferences status=%d body=%s", putRec.Code, putRec.Body.String())
+	}
+
+	listRec := httptest.NewRecorder()
+	handler.ServeHTTP(listRec, httptest.NewRequest(http.MethodGet, "/api/v1/search/context-preferences", nil))
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("GET context-preferences status=%d body=%s", listRec.Code, listRec.Body.String())
+	}
+	var listResp struct {
+		Preferences []semantic.ContextPrefView `json:"preferences"`
+	}
+	if err := json.Unmarshal(listRec.Body.Bytes(), &listResp); err != nil {
+		t.Fatalf("decode context-preferences: %v", err)
+	}
+	if len(listResp.Preferences) != 1 || listResp.Preferences[0].Mode != "pin" || listResp.Preferences[0].Title != title {
+		t.Fatalf("unexpected context preferences: %+v", listResp.Preferences)
+	}
+
+	delRec := httptest.NewRecorder()
+	handler.ServeHTTP(delRec, httptest.NewRequest(http.MethodDelete, "/api/v1/search/context-preferences?kind=page&id="+page.Note.ID.String(), nil))
+	if delRec.Code != http.StatusNoContent {
+		t.Fatalf("DELETE context-preferences status=%d body=%s", delRec.Code, delRec.Body.String())
+	}
 }

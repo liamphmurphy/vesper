@@ -58,6 +58,10 @@ WHERE e.workspace_id = $1 AND (
     SELECT 1 FROM chat_sessions c
     WHERE c.id = e.source_id AND c.workspace_id = e.workspace_id AND NOT c.archived AND NOT c.hidden AND NOT c.temporary
   ))
+  OR (e.source_kind = 'library' AND NOT EXISTS (
+    SELECT 1 FROM library_items l
+    WHERE l.id = e.source_id AND l.workspace_id = e.workspace_id
+  ))
 );
 
 -- name: ListSemanticSourcePages :many
@@ -95,3 +99,63 @@ FROM semantic_embeddings
 WHERE workspace_id = $1
 GROUP BY source_kind
 ORDER BY source_kind;
+
+-- name: ListSemanticSourceChatMessages :many
+-- Full multi-turn transcript slices (capped to recent 240 messages per chat)
+-- for chunked semantic indexing of active non-temporary chats.
+SELECT m.session_id, m.seq, m.role, left(m.body_md, 4000)::text AS body_md, m.created_at
+FROM (
+  SELECT cm.session_id, cm.seq, cm.role, cm.body_md, cm.created_at,
+         row_number() OVER (PARTITION BY cm.session_id ORDER BY cm.seq DESC) AS rn
+  FROM chat_messages cm
+  JOIN chat_sessions c ON c.id = cm.session_id
+  WHERE c.workspace_id = $1
+    AND NOT c.archived AND NOT c.hidden AND NOT c.temporary
+    AND c.parent_chat_id IS NULL
+    AND cm.role IN ('user', 'assistant')
+    AND cm.body_md <> ''
+) m
+WHERE m.rn <= 240
+ORDER BY m.session_id, m.seq ASC;
+
+-- name: ListSemanticSourceLibraryItems :many
+-- Text-bearing Library items (PDFs, documents, files, exports, links, diagrams)
+-- eligible for local private semantic indexing.
+SELECT id, user_id, kind, title, filename, content_type, size_bytes, blob_key, created_at
+FROM library_items
+WHERE workspace_id = $1
+  AND kind IN ('file', 'document', 'export', 'link', 'diagram')
+  AND size_bytes <= 10485760
+ORDER BY created_at DESC, id DESC;
+
+-- name: BumpMemoryRecalled :exec
+UPDATE memories
+SET last_recalled_at = now(),
+    recall_count = recall_count + 1
+WHERE workspace_id = @workspace_id
+  AND user_id = @user_id
+  AND superseded_by IS NULL
+  AND id = ANY(@ids::uuid[]);
+
+-- name: ListChatContextPreferences :many
+-- Returns global (chat_id IS NULL) and optional chat-scoped pin/mute rules for one user.
+SELECT * FROM chat_context_preferences
+WHERE workspace_id = @workspace_id
+  AND user_id = @user_id
+  AND (chat_id IS NULL OR (sqlc.narg(chat_id)::uuid IS NOT NULL AND chat_id = sqlc.narg(chat_id)::uuid))
+ORDER BY CASE WHEN chat_id IS NULL THEN 0 ELSE 1 END, updated_at DESC, id DESC;
+
+-- name: UpsertChatContextPreference :one
+INSERT INTO chat_context_preferences (workspace_id, user_id, chat_id, source_kind, source_id, mode)
+VALUES (@workspace_id, @user_id, sqlc.narg(chat_id), @source_kind, @source_id, @mode)
+ON CONFLICT (workspace_id, user_id, coalesce(chat_id, '00000000-0000-0000-0000-000000000000'::uuid), source_kind, source_id)
+DO UPDATE SET mode = EXCLUDED.mode, updated_at = now()
+RETURNING *;
+
+-- name: DeleteChatContextPreference :exec
+DELETE FROM chat_context_preferences
+WHERE workspace_id = @workspace_id
+  AND user_id = @user_id
+  AND chat_id IS NOT DISTINCT FROM sqlc.narg(chat_id)::uuid
+  AND source_kind = @source_kind
+  AND source_id = @source_id;

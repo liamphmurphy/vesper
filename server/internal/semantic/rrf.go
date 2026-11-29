@@ -204,6 +204,96 @@ func ContentHash(model, text string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// ChatTurnSlice is one message in a chat transcript fed into ChunkChatTranscript.
+type ChatTurnSlice struct {
+	Seq  int64
+	Role string
+	Body string
+}
+
+// ChunkChatTranscript splits a full multi-turn chat transcript into overlapping
+// turn-aware chunks capped at maxChunks (default 40) so decisions, debugging
+// details, and story/lore discussions across long conversations are searchable.
+func ChunkChatTranscript(title string, turns []ChatTurnSlice, maxChars, overlap, maxChunks int) []Chunk {
+	if maxChars <= 0 {
+		maxChars = 1200
+	}
+	if overlap < 0 || overlap >= maxChars/2 {
+		overlap = maxChars / 8
+	}
+	if maxChunks <= 0 {
+		maxChunks = 40
+	}
+	title = strings.TrimSpace(title)
+	var entries []string
+	for _, t := range turns {
+		body := strings.TrimSpace(strings.ReplaceAll(t.Body, "\r\n", "\n"))
+		if body == "" {
+			continue
+		}
+		role := "User"
+		if t.Role == "assistant" {
+			role = "Assistant"
+		}
+		// Keep each message bounded so one massive code dump doesn't crowd out the transcript.
+		if len(body) > maxChars*2 {
+			body = body[:maxChars*2] + "…"
+		}
+		entries = append(entries, role+": "+body)
+	}
+	if len(entries) == 0 {
+		if title == "" {
+			return nil
+		}
+		return []Chunk{{Index: 0, Text: title, Snippet: clipSnippet(title, 220)}}
+	}
+
+	var chunks []Chunk
+	var cur strings.Builder
+	var lastEntry string
+	flush := func() {
+		raw := strings.TrimSpace(cur.String())
+		cur.Reset()
+		if raw == "" {
+			return
+		}
+		full := raw
+		if title != "" {
+			full = title + "\n" + raw
+		}
+		chunks = append(chunks, Chunk{
+			Index:   len(chunks),
+			Text:    full,
+			Snippet: clipSnippet(raw, 220),
+		})
+	}
+	for _, entry := range entries {
+		if cur.Len() > 0 && cur.Len()+len(entry)+2 > maxChars {
+			flush()
+			if len(chunks) >= maxChunks {
+				break
+			}
+			// Carry a short tail of the previous entry for conversational continuity across chunks.
+			if overlap > 0 && lastEntry != "" {
+				tail := lastEntry
+				if len(tail) > overlap {
+					tail = tail[len(tail)-overlap:]
+				}
+				cur.WriteString(strings.TrimSpace(tail))
+			}
+		}
+		if cur.Len() > 0 {
+			cur.WriteString("\n\n")
+		}
+		cur.WriteString(entry)
+		lastEntry = entry
+	}
+	if len(chunks) < maxChunks {
+		flush()
+	}
+	return chunks
+}
+
 func clipSnippet(s string, maxLen int) string {
 	collapsed := strings.Join(strings.Fields(s), " ")
 	if len(collapsed) <= maxLen {

@@ -350,6 +350,18 @@ type ChatCodeReview struct {
 	TreeTruncated bool
 }
 
+type ChatContextPreference struct {
+	ID          uuid.UUID
+	WorkspaceID uuid.UUID
+	UserID      uuid.UUID
+	ChatID      *uuid.UUID
+	SourceKind  string
+	SourceID    uuid.UUID
+	Mode        string
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+}
+
 type ChatFollowup struct {
 	ID        uuid.UUID
 	SessionID uuid.UUID
@@ -1379,6 +1391,8 @@ type Memory struct {
 	ConsolidationExempt bool
 	PersonaID           *uuid.UUID
 	SpaceID             *uuid.UUID
+	LastRecalledAt      *time.Time
+	RecallCount         int32
 }
 
 type MetricSnapshot struct {

@@ -12,6 +12,27 @@ import (
 	"github.com/google/uuid"
 )
 
+const bumpMemoryRecalled = `-- name: BumpMemoryRecalled :exec
+UPDATE memories
+SET last_recalled_at = now(),
+    recall_count = recall_count + 1
+WHERE workspace_id = $1
+  AND user_id = $2
+  AND superseded_by IS NULL
+  AND id = ANY($3::uuid[])
+`
+
+type BumpMemoryRecalledParams struct {
+	WorkspaceID uuid.UUID
+	UserID      uuid.UUID
+	Ids         []uuid.UUID
+}
+
+func (q *Queries) BumpMemoryRecalled(ctx context.Context, arg BumpMemoryRecalledParams) error {
+	_, err := q.db.Exec(ctx, bumpMemoryRecalled, arg.WorkspaceID, arg.UserID, arg.Ids)
+	return err
+}
+
 const countSemanticEmbeddings = `-- name: CountSemanticEmbeddings :many
 SELECT source_kind, count(DISTINCT source_id)::int AS docs, count(*)::int AS chunks
 FROM semantic_embeddings
@@ -46,6 +67,34 @@ func (q *Queries) CountSemanticEmbeddings(ctx context.Context, workspaceID uuid.
 	return items, nil
 }
 
+const deleteChatContextPreference = `-- name: DeleteChatContextPreference :exec
+DELETE FROM chat_context_preferences
+WHERE workspace_id = $1
+  AND user_id = $2
+  AND chat_id IS NOT DISTINCT FROM $3::uuid
+  AND source_kind = $4
+  AND source_id = $5
+`
+
+type DeleteChatContextPreferenceParams struct {
+	WorkspaceID uuid.UUID
+	UserID      uuid.UUID
+	ChatID      *uuid.UUID
+	SourceKind  string
+	SourceID    uuid.UUID
+}
+
+func (q *Queries) DeleteChatContextPreference(ctx context.Context, arg DeleteChatContextPreferenceParams) error {
+	_, err := q.db.Exec(ctx, deleteChatContextPreference,
+		arg.WorkspaceID,
+		arg.UserID,
+		arg.ChatID,
+		arg.SourceKind,
+		arg.SourceID,
+	)
+	return err
+}
+
 const deleteOrphanSemanticEmbeddings = `-- name: DeleteOrphanSemanticEmbeddings :exec
 DELETE FROM semantic_embeddings e
 WHERE e.workspace_id = $1 AND (
@@ -60,6 +109,10 @@ WHERE e.workspace_id = $1 AND (
   OR (e.source_kind = 'chat' AND NOT EXISTS (
     SELECT 1 FROM chat_sessions c
     WHERE c.id = e.source_id AND c.workspace_id = e.workspace_id AND NOT c.archived AND NOT c.hidden AND NOT c.temporary
+  ))
+  OR (e.source_kind = 'library' AND NOT EXISTS (
+    SELECT 1 FROM library_items l
+    WHERE l.id = e.source_id AND l.workspace_id = e.workspace_id
   ))
 )
 `
@@ -107,6 +160,51 @@ func (q *Queries) DeleteSemanticEmbeddingsFromChunk(ctx context.Context, arg Del
 	return err
 }
 
+const listChatContextPreferences = `-- name: ListChatContextPreferences :many
+SELECT id, workspace_id, user_id, chat_id, source_kind, source_id, mode, created_at, updated_at FROM chat_context_preferences
+WHERE workspace_id = $1
+  AND user_id = $2
+  AND (chat_id IS NULL OR ($3::uuid IS NOT NULL AND chat_id = $3::uuid))
+ORDER BY CASE WHEN chat_id IS NULL THEN 0 ELSE 1 END, updated_at DESC, id DESC
+`
+
+type ListChatContextPreferencesParams struct {
+	WorkspaceID uuid.UUID
+	UserID      uuid.UUID
+	ChatID      *uuid.UUID
+}
+
+// Returns global (chat_id IS NULL) and optional chat-scoped pin/mute rules for one user.
+func (q *Queries) ListChatContextPreferences(ctx context.Context, arg ListChatContextPreferencesParams) ([]ChatContextPreference, error) {
+	rows, err := q.db.Query(ctx, listChatContextPreferences, arg.WorkspaceID, arg.UserID, arg.ChatID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ChatContextPreference{}
+	for rows.Next() {
+		var i ChatContextPreference
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.UserID,
+			&i.ChatID,
+			&i.SourceKind,
+			&i.SourceID,
+			&i.Mode,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listSemanticEmbeddings = `-- name: ListSemanticEmbeddings :many
 SELECT workspace_id, source_kind, source_id, chunk_index, owner_user_id, audience, persona_id, space_id, project_id, memory_type, title, path, snippet, content_hash, model, dim, vector_f16, source_updated, updated_at FROM semantic_embeddings
 WHERE workspace_id = $1
@@ -142,6 +240,59 @@ func (q *Queries) ListSemanticEmbeddings(ctx context.Context, workspaceID uuid.U
 			&i.VectorF16,
 			&i.SourceUpdated,
 			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSemanticSourceChatMessages = `-- name: ListSemanticSourceChatMessages :many
+SELECT m.session_id, m.seq, m.role, left(m.body_md, 4000)::text AS body_md, m.created_at
+FROM (
+  SELECT cm.session_id, cm.seq, cm.role, cm.body_md, cm.created_at,
+         row_number() OVER (PARTITION BY cm.session_id ORDER BY cm.seq DESC) AS rn
+  FROM chat_messages cm
+  JOIN chat_sessions c ON c.id = cm.session_id
+  WHERE c.workspace_id = $1
+    AND NOT c.archived AND NOT c.hidden AND NOT c.temporary
+    AND c.parent_chat_id IS NULL
+    AND cm.role IN ('user', 'assistant')
+    AND cm.body_md <> ''
+) m
+WHERE m.rn <= 240
+ORDER BY m.session_id, m.seq ASC
+`
+
+type ListSemanticSourceChatMessagesRow struct {
+	SessionID uuid.UUID
+	Seq       int64
+	Role      string
+	BodyMd    string
+	CreatedAt time.Time
+}
+
+// Full multi-turn transcript slices (capped to recent 240 messages per chat)
+// for chunked semantic indexing of active non-temporary chats.
+func (q *Queries) ListSemanticSourceChatMessages(ctx context.Context, workspaceID uuid.UUID) ([]ListSemanticSourceChatMessagesRow, error) {
+	rows, err := q.db.Query(ctx, listSemanticSourceChatMessages, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListSemanticSourceChatMessagesRow{}
+	for rows.Next() {
+		var i ListSemanticSourceChatMessagesRow
+		if err := rows.Scan(
+			&i.SessionID,
+			&i.Seq,
+			&i.Role,
+			&i.BodyMd,
+			&i.CreatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -196,6 +347,59 @@ func (q *Queries) ListSemanticSourceChats(ctx context.Context, workspaceID uuid.
 			&i.Title,
 			&i.SourceUpdated,
 			&i.RecentText,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSemanticSourceLibraryItems = `-- name: ListSemanticSourceLibraryItems :many
+SELECT id, user_id, kind, title, filename, content_type, size_bytes, blob_key, created_at
+FROM library_items
+WHERE workspace_id = $1
+  AND kind IN ('file', 'document', 'export', 'link', 'diagram')
+  AND size_bytes <= 10485760
+ORDER BY created_at DESC, id DESC
+`
+
+type ListSemanticSourceLibraryItemsRow struct {
+	ID          uuid.UUID
+	UserID      uuid.UUID
+	Kind        string
+	Title       string
+	Filename    string
+	ContentType string
+	SizeBytes   int64
+	BlobKey     string
+	CreatedAt   time.Time
+}
+
+// Text-bearing Library items (PDFs, documents, files, exports, links, diagrams)
+// eligible for local private semantic indexing.
+func (q *Queries) ListSemanticSourceLibraryItems(ctx context.Context, workspaceID uuid.UUID) ([]ListSemanticSourceLibraryItemsRow, error) {
+	rows, err := q.db.Query(ctx, listSemanticSourceLibraryItems, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListSemanticSourceLibraryItemsRow{}
+	for rows.Next() {
+		var i ListSemanticSourceLibraryItemsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.UserID,
+			&i.Kind,
+			&i.Title,
+			&i.Filename,
+			&i.ContentType,
+			&i.SizeBytes,
+			&i.BlobKey,
+			&i.CreatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -331,6 +535,47 @@ func (q *Queries) ListWorkspaceIDsForSemantic(ctx context.Context) ([]uuid.UUID,
 		return nil, err
 	}
 	return items, nil
+}
+
+const upsertChatContextPreference = `-- name: UpsertChatContextPreference :one
+INSERT INTO chat_context_preferences (workspace_id, user_id, chat_id, source_kind, source_id, mode)
+VALUES ($1, $2, $3, $4, $5, $6)
+ON CONFLICT (workspace_id, user_id, coalesce(chat_id, '00000000-0000-0000-0000-000000000000'::uuid), source_kind, source_id)
+DO UPDATE SET mode = EXCLUDED.mode, updated_at = now()
+RETURNING id, workspace_id, user_id, chat_id, source_kind, source_id, mode, created_at, updated_at
+`
+
+type UpsertChatContextPreferenceParams struct {
+	WorkspaceID uuid.UUID
+	UserID      uuid.UUID
+	ChatID      *uuid.UUID
+	SourceKind  string
+	SourceID    uuid.UUID
+	Mode        string
+}
+
+func (q *Queries) UpsertChatContextPreference(ctx context.Context, arg UpsertChatContextPreferenceParams) (ChatContextPreference, error) {
+	row := q.db.QueryRow(ctx, upsertChatContextPreference,
+		arg.WorkspaceID,
+		arg.UserID,
+		arg.ChatID,
+		arg.SourceKind,
+		arg.SourceID,
+		arg.Mode,
+	)
+	var i ChatContextPreference
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.UserID,
+		&i.ChatID,
+		&i.SourceKind,
+		&i.SourceID,
+		&i.Mode,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }
 
 const upsertSemanticEmbedding = `-- name: UpsertSemanticEmbedding :exec

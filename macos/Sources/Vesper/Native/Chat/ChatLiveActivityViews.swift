@@ -412,6 +412,7 @@ struct ChatTurnStepsCardView: View {
     @Environment(NativeScreenContext.self) private var context
     @AppStorage(ChatLiveThinkingPreference.defaultsKey) private var showLiveThinking = false
 
+    let chatId: String
     let runId: String
     let outcome: ChatTurnOutcome
     let since: String?
@@ -431,8 +432,11 @@ struct ChatTurnStepsCardView: View {
             end: end
         )
         let showThinking = showLiveThinking && !turn.thinkingBlocks.isEmpty
-        if showThinking || !turn.steps.isEmpty || !turn.memoryDiffs.isEmpty {
+        if showThinking || !turn.steps.isEmpty || !turn.memoryDiffs.isEmpty || turn.recalledContext != nil {
             VStack(alignment: .leading, spacing: 6) {
+                if let recalled = turn.recalledContext, !recalled.items.isEmpty {
+                    ChatRecalledContextPillsView(chatId: chatId, recalled: recalled)
+                }
                 if showThinking {
                     ChatFinishedThinkingDisclosureView(
                         blocks: turn.thinkingBlocks,
@@ -1131,6 +1135,10 @@ struct ChatLiveActivityCardView: View {
 
             // Indented to align cleanly with assistant reply content & finished turn strip
             VStack(alignment: .leading, spacing: 8) {
+                if let recalled = activity.recalledContext, !recalled.items.isEmpty {
+                    ChatRecalledContextPillsView(chatId: chatId, recalled: recalled)
+                }
+
                 // Once confirmed by a tool call, keep the opening line once above the working card
                 // (matching where it lands when persisted) instead of duplicating it inside the card.
                 if let opening = activity.openingLine, !opening.isEmpty {
