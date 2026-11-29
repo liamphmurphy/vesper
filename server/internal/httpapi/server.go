@@ -155,6 +155,7 @@ var _ api.StrictServerInterface = (*Server)(nil)
 
 func (s *Server) mountAPIRoutes(mux *http.ServeMux) {
 	s.knowledgeRoutes(mux)
+	s.knowledgeBaseRoutes(mux)
 	s.missionRoutes(mux)
 	s.semanticRoutes(mux)
 	s.memoryInsightRoutes(mux)
