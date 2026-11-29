@@ -48,6 +48,7 @@ final class BrowserTabSession: NSObject, Identifiable, WKNavigationDelegate, WKU
     var coPilotState: BrowserCoPilotState?
     var coPilotStatusText: String?
     var pendingCoPilotGate: BrowserCoPilotCommand?
+    @ObservationIgnored var coPilotMaxElements: Int = BrowserCoPilotLogic.defaultMaxElements
 
     var isCoPilotEnabled: Bool {
         coPilotState?.enabled == true
@@ -731,20 +732,27 @@ final class BrowserTabSession: NSObject, Identifiable, WKNavigationDelegate, WKU
 
     /// Runs the Set-of-Mark observation script on this tab, redacts card numbers from extracted text,
     /// and returns structured interactive elements plus CAPTCHA detection state.
-    func evaluateCoPilotObserve(maxElements: Int = 80) async -> BrowserCoPilotObserveOutput {
+    func evaluateCoPilotObserve(maxElements: Int? = nil) async -> BrowserCoPilotObserveOutput {
+        let effectiveMax = max(1, min(BrowserCoPilotLogic.maxElementsLimit, maxElements ?? coPilotMaxElements))
         let fallbackURL = webView.url?.absoluteString ?? urlString
         let fallbackTitle = webView.title ?? title
-        let js = BrowserCoPilotLogic.observeJavaScript(maxElements: maxElements)
-        guard let jsonString = try? await webView.evaluateJavaScript(js) as? String,
-              let data = jsonString.data(using: .utf8),
-              var decoded = try? JSONDecoder().decode(BrowserCoPilotObserveOutput.self, from: data)
-        else {
+        let js = BrowserCoPilotLogic.observeJavaScript(maxElements: effectiveMax)
+        do {
+            guard let jsonString = try await webView.evaluateJavaScript(js) as? String,
+                  let data = jsonString.data(using: .utf8)
+            else {
+                vlog("browser copilot observe returned non-string result on \(fallbackURL)")
+                return BrowserCoPilotObserveOutput(url: fallbackURL, title: fallbackTitle, text: "")
+            }
+            var decoded = try JSONDecoder().decode(BrowserCoPilotObserveOutput.self, from: data)
+            if decoded.url.isEmpty { decoded.url = fallbackURL }
+            if decoded.title.isEmpty { decoded.title = fallbackTitle }
+            decoded.text = BrowserPageGuard.redactCardNumbers(decoded.text)
+            return decoded
+        } catch {
+            vlog("browser copilot observe failed: \(error)")
             return BrowserCoPilotObserveOutput(url: fallbackURL, title: fallbackTitle, text: "")
         }
-        if decoded.url.isEmpty { decoded.url = fallbackURL }
-        if decoded.title.isEmpty { decoded.title = fallbackTitle }
-        decoded.text = BrowserPageGuard.redactCardNumbers(decoded.text)
-        return decoded
     }
 
     /// Highlights and executes one Co-Pilot DOM action (`click`, `type`, `select`, `scroll`) on this tab.

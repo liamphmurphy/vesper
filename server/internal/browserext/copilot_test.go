@@ -49,6 +49,14 @@ func TestClassifyActionGate(t *testing.T) {
 			wantReason: GateFormSubmit,
 		},
 		{
+			name:       "form submit input type=image",
+			originHost: "example.com",
+			currentURL: "https://example.com/form",
+			kind:       "click",
+			el:         &CoPilotElement{ID: 30, Tag: "input", Type: "image", Label: "Save Item", InForm: true},
+			wantReason: GateFormSubmit,
+		},
+		{
 			name:       "form submit default button inside form",
 			originHost: "example.com",
 			currentURL: "https://example.com/form",
@@ -72,6 +80,15 @@ func TestClassifyActionGate(t *testing.T) {
 			el:         &CoPilotElement{ID: 6, Tag: "input", Type: "text", Label: "Search"},
 			text:       "vesper\n",
 			wantReason: GateFormSubmit,
+		},
+		{
+			name:       "type with newline in textarea does not trigger form_submit",
+			originHost: "example.com",
+			currentURL: "https://example.com/edit",
+			kind:       "type",
+			el:         &CoPilotElement{ID: 60, Tag: "textarea", Label: "Description"},
+			text:       "<p>Line 1</p>\n<p>Line 2</p>",
+			wantReason: "",
 		},
 		{
 			name:       "navigate to external host",
@@ -167,6 +184,10 @@ func TestIsSensitiveInput(t *testing.T) {
 		{ID: 4, Tag: "input", Type: "text", Placeholder: "Enter CVV"},
 		{ID: 5, Tag: "input", Type: "text", Label: "SSN"},
 		{ID: 6, Tag: "input", Type: "text", Label: "Passcode"},
+		{ID: 7, Tag: "input", Type: "text", Label: "api_key"},
+		{ID: 8, Tag: "input", Type: "text", Placeholder: "card-number"},
+		{ID: 9, Tag: "input", Type: "text", Label: "security_code"},
+		{ID: 10, Tag: "input", Type: "text", Label: "credit_card"},
 	}
 	for _, el := range sensitive {
 		if !IsSensitiveInput(el) {
@@ -325,5 +346,106 @@ func TestCoPilotDBLifecycle(t *testing.T) {
 	sh, err := svc.Q.GetBrowserShare(ctx, store.GetBrowserShareParams{ID: st.ShareID, UserID: userID})
 	if err != nil || sh.StoppedAt == nil || sh.StopReason != StopNeverShare || sh.CopilotEnabled {
 		t.Fatalf("share after never-share navigation = (%+v, %v)", sh, err)
+	}
+}
+
+func TestCoPilotUpgradesPageShareAndPreservesElementsOnFailure(t *testing.T) {
+	ctx := context.Background()
+	svc, ws, userID, chatID := seedCoPilotFixture(t)
+
+	// Start a read-only share scoped to a single page ("until: page").
+	sh, err := svc.Start(ctx, ws, userID, StartInput{
+		ChatID:            chatID,
+		TabID:             "tab-page-upgrade",
+		Until:             "page",
+		IncludeScreenshot: false,
+		Snapshot: Snapshot{
+			URL:   "https://www.dndbeyond.com/homebrew/creations/magic-items/123/edit",
+			Title: "Edit Magic Item",
+			Text:  "Item form",
+		},
+	})
+	if err != nil {
+		t.Fatalf("Start share: %v", err)
+	}
+
+	// Enabling Co-Pilot on that existing share must upgrade until='stop' so same-site
+	// navigation (e.g. clicking Add a Modifier) does not terminate Co-Pilot with left_page.
+	if _, err := svc.SetCoPilot(ctx, ws, userID, chatID, true, false, "", &sh.ID, sh.TabID, sh.Url, sh.Title); err != nil {
+		t.Fatalf("SetCoPilot enable: %v", err)
+	}
+	updated, err := svc.Update(ctx, userID, sh.ID, Snapshot{
+		URL:   "https://www.dndbeyond.com/homebrew/creations/magic-items/123/modifier/create/0",
+		Title: "Add a Modifier",
+		Text:  "Modifier form",
+	})
+	if err != nil {
+		t.Fatalf("Update on same-site navigation after enabling Co-Pilot failed: %v", err)
+	}
+	if updated.Until != "stop" || !updated.CopilotEnabled || updated.StoppedAt != nil {
+		t.Fatalf("share after Co-Pilot enable + navigation = %+v, want until=stop and copilot_enabled=true", updated)
+	}
+
+	// Seed Set-of-Mark elements via an observe result.
+	obsCmd, err := svc.EnqueueCoPilotCommand(ctx, ws, userID, chatID, nil, "observe", map[string]any{"max_elements": 150}, "", "")
+	if err != nil {
+		t.Fatalf("enqueue observe: %v", err)
+	}
+	if _, err := svc.SubmitCoPilotResult(ctx, userID, obsCmd.ID, CoPilotCommandResultInput{
+		OK:    true,
+		URL:   updated.Url,
+		Title: updated.Title,
+		Text:  "Modifier form text",
+		Elements: []CoPilotElement{
+			{ID: 1, Tag: "a", Label: "Modifier Type"},
+			{ID: 2, Tag: "button", Label: "Save"},
+		},
+	}); err != nil {
+		t.Fatalf("submit observe: %v", err)
+	}
+
+	// A failed action reporting empty elements/text must NOT wipe the share's existing som_elements.
+	failCmd, err := svc.EnqueueCoPilotCommand(ctx, ws, userID, chatID, nil, "select", map[string]any{"mark_id": 1, "value": "Missing"}, "", "")
+	if err != nil {
+		t.Fatalf("enqueue failed select: %v", err)
+	}
+	if _, err := svc.SubmitCoPilotResult(ctx, userID, failCmd.ID, CoPilotCommandResultInput{
+		OK:    false,
+		URL:   updated.Url,
+		Title: updated.Title,
+		Error: `Option "Missing" not found in [1]`,
+	}); err != nil {
+		t.Fatalf("submit failed select: %v", err)
+	}
+	_, elements, err := svc.GetActiveCoPilotShare(ctx, userID, chatID)
+	if err != nil {
+		t.Fatalf("GetActiveCoPilotShare after failed action: %v", err)
+	}
+	if len(elements) != 2 {
+		t.Fatalf("existing som_elements wiped after failed action: got %d elements, want 2", len(elements))
+	}
+
+	// LatestCoPilotMaxElements returns the share's last requested max_elements (150).
+	gotMax, err := svc.LatestCoPilotMaxElements(ctx, userID, sh.ID)
+	if err != nil || gotMax != 150 {
+		t.Fatalf("LatestCoPilotMaxElements = (%d, %v), want (150, nil)", gotMax, err)
+	}
+
+	// CancelCoPilotCommand cancels a pending/awaiting_approval command and ignores completed ones.
+	staleCmd, err := svc.EnqueueCoPilotCommand(ctx, ws, userID, chatID, nil, "click", map[string]any{"mark_id": 2}, GateFormSubmit, "Save")
+	if err != nil {
+		t.Fatalf("enqueue staleCmd: %v", err)
+	}
+	canceled, err := svc.CancelCoPilotCommand(ctx, userID, staleCmd.ID, "timed out")
+	if err != nil || !canceled {
+		t.Fatalf("CancelCoPilotCommand(pending) = (%v, %v), want (true, nil)", canceled, err)
+	}
+	reloaded, err := svc.GetCoPilotCommand(ctx, userID, staleCmd.ID)
+	if err != nil || reloaded.Status != CmdCanceled {
+		t.Fatalf("staleCmd after cancel = (%+v, %v), want canceled", reloaded, err)
+	}
+	canceledCompleted, err := svc.CancelCoPilotCommand(ctx, userID, obsCmd.ID, "late")
+	if err != nil || canceledCompleted {
+		t.Fatalf("CancelCoPilotCommand(completed) = (%v, %v), want (false, nil)", canceledCompleted, err)
 	}
 }

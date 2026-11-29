@@ -51,6 +51,30 @@ func (q *Queries) ActiveBrowserShareForTab(ctx context.Context, arg ActiveBrowse
 	return i, err
 }
 
+const cancelBrowserCoPilotCommand = `-- name: CancelBrowserCoPilotCommand :execrows
+UPDATE browser_copilot_commands
+SET
+  status = 'canceled',
+  error = $3,
+  updated_at = now(),
+  completed_at = now()
+WHERE id = $1 AND user_id = $2 AND status IN ('pending', 'awaiting_approval')
+`
+
+type CancelBrowserCoPilotCommandParams struct {
+	ID     uuid.UUID
+	UserID uuid.UUID
+	Error  string
+}
+
+func (q *Queries) CancelBrowserCoPilotCommand(ctx context.Context, arg CancelBrowserCoPilotCommandParams) (int64, error) {
+	result, err := q.db.Exec(ctx, cancelBrowserCoPilotCommand, arg.ID, arg.UserID, arg.Error)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const cancelPendingCoPilotCommandsForChat = `-- name: CancelPendingCoPilotCommandsForChat :exec
 UPDATE browser_copilot_commands c
 SET
@@ -415,6 +439,29 @@ func (q *Queries) GetBrowserCoPilotCommand(ctx context.Context, arg GetBrowserCo
 	return i, err
 }
 
+const latestCoPilotMaxElementsForShare = `-- name: LatestCoPilotMaxElementsForShare :one
+SELECT coalesce((payload->>'max_elements')::int, 0)::int AS max_elements
+FROM browser_copilot_commands
+WHERE share_id = $1
+  AND user_id = $2
+  AND payload ? 'max_elements'
+  AND (payload->>'max_elements') ~ '^[0-9]+$'
+ORDER BY created_at DESC
+LIMIT 1
+`
+
+type LatestCoPilotMaxElementsForShareParams struct {
+	ShareID uuid.UUID
+	UserID  uuid.UUID
+}
+
+func (q *Queries) LatestCoPilotMaxElementsForShare(ctx context.Context, arg LatestCoPilotMaxElementsForShareParams) (int32, error) {
+	row := q.db.QueryRow(ctx, latestCoPilotMaxElementsForShare, arg.ShareID, arg.UserID)
+	var max_elements int32
+	err := row.Scan(&max_elements)
+	return max_elements, err
+}
+
 const listActiveCoPilotShares = `-- name: ListActiveCoPilotShares :many
 SELECT s.id, s.workspace_id, s.user_id, s.chat_id, s.tab_id, s.start_url, s.until, s.include_screenshot, s.url, s.title, s.page_text, s.snapshot_at, s.started_at, s.stopped_at, s.stop_reason, s.copilot_enabled, s.copilot_paused, s.copilot_pause_reason, s.origin_host, s.som_elements, coalesce(c.title, '')::text AS chat_title
 FROM browser_shares s
@@ -577,6 +624,7 @@ SET
   copilot_enabled = $3,
   copilot_paused = $4,
   copilot_pause_reason = $5,
+  until = CASE WHEN $3 THEN 'stop' ELSE until END,
   origin_host = CASE WHEN $6::text <> '' THEN $6::text ELSE origin_host END,
   url = CASE WHEN $7::text <> '' THEN $7::text ELSE url END,
   title = CASE WHEN $8::text <> '' THEN $8::text ELSE title END,

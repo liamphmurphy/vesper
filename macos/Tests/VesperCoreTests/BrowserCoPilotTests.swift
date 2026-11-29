@@ -40,6 +40,8 @@ final class BrowserCoPilotTests: XCTestCase {
             href: "",
             placeholder: "you@example.com",
             valuePresent: true,
+            checked: true,
+            expanded: false,
             sensitive: false,
             gatedReason: "form_submit",
             inForm: true,
@@ -51,6 +53,8 @@ final class BrowserCoPilotTests: XCTestCase {
 
         let raw = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         XCTAssertEqual(raw["value_present"] as? Bool, true)
+        XCTAssertEqual(raw["checked"] as? Bool, true)
+        XCTAssertEqual(raw["expanded"] as? Bool, false)
         XCTAssertEqual(raw["gated_reason"] as? String, "form_submit")
         XCTAssertEqual(raw["in_form"] as? Bool, true)
     }
@@ -87,8 +91,13 @@ final class BrowserCoPilotTests: XCTestCase {
         XCTAssertEqual(cmd.textArg, "Portland, OR")
         XCTAssertTrue(cmd.submitArg)
         XCTAssertEqual(cmd.reasonArg, "Enter destination")
+        XCTAssertEqual(cmd.explicitMaxElementsArg, 60)
         XCTAssertEqual(cmd.maxElementsArg, 60)
         XCTAssertFalse(cmd.includeScreenshotArg)
+
+        let defaultCmd = BrowserCoPilotCommand(id: "cmd-default", kind: "click")
+        XCTAssertNil(defaultCmd.explicitMaxElementsArg)
+        XCTAssertEqual(defaultCmd.maxElementsArg, BrowserCoPilotLogic.defaultMaxElements)
 
         let encoded = try JSONEncoder().encode(cmd)
         let roundTripped = try JSONDecoder().decode(BrowserCoPilotCommand.self, from: encoded)

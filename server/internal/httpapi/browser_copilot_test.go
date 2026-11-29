@@ -207,3 +207,114 @@ func TestBrowserCoPilotEndToEnd(t *testing.T) {
 		t.Fatalf("browser_observe while paused by takeover = %d %v", code, out)
 	}
 }
+
+func TestBrowserCoPilotPreservesMaxElements(t *testing.T) {
+	e := newChatEnv(t)
+	token := e.extToken()
+	chat := uuid.MustParse(e.newChat(nil)["id"].(string))
+	agentToken := e.canvasToken(chat)
+
+	e.extWant(token, "POST", "shares", map[string]any{
+		"chat_id": chat, "tab_id": "tab-budget", "until": "stop", "include_screenshot": false,
+		"url":   "https://www.dndbeyond.com/homebrew/creations/create-magic-item/create",
+		"title": "Create Magic Item", "text": "Form",
+	}, http.StatusCreated)
+	e.want("POST", "/chats/"+chat.String()+"/browser-copilot", map[string]any{"enabled": true}, http.StatusOK)
+
+	// Build 96 Set-of-Mark elements (IDs 1..96) simulating TinyMCE toolbar + Source Code modal at 91..96.
+	makeElements := func(n int) []browserext.CoPilotElement {
+		els := make([]browserext.CoPilotElement, 0, n)
+		for i := 1; i <= n; i++ {
+			els = append(els, browserext.CoPilotElement{
+				ID:    i,
+				Tag:   "button",
+				Type:  "button",
+				Label: "Control",
+			})
+		}
+		return els
+	}
+
+	type toolResp struct {
+		code int
+		out  map[string]any
+	}
+
+	// 1. Observe with max_elements=150 and return 96 elements.
+	obsDone := make(chan toolResp, 1)
+	go func() {
+		code, out := e.tool(agentToken, "browser_observe", map[string]any{"include_screenshot": false, "max_elements": 150})
+		obsDone <- toolResp{code: code, out: out}
+	}()
+	obsCmd := e.waitPendingCoPilotCommand("tab-budget")
+	obsPayload := obsCmd["payload"].(map[string]any)
+	if got := int(obsPayload["max_elements"].(float64)); got != 150 {
+		t.Fatalf("observe payload max_elements = %d, want 150", got)
+	}
+	e.want("POST", "/browser-copilot/commands/"+obsCmd["id"].(string)+"/result", map[string]any{
+		"ok":       true,
+		"url":      "https://www.dndbeyond.com/homebrew/creations/create-magic-item/create",
+		"title":    "Create Magic Item",
+		"text":     "Form",
+		"elements": makeElements(96),
+	}, http.StatusOK)
+	obsRes := <-obsDone
+	if obsRes.code != http.StatusOK {
+		t.Fatalf("browser_observe failed: %d %v", obsRes.code, obsRes.out)
+	}
+	if got := len(obsRes.out["elements"].([]any)); got != 96 {
+		t.Fatalf("browser_observe returned %d elements, want 96", got)
+	}
+
+	// 2. Act on [92] WITHOUT specifying max_elements — must preserve 150 in command payload AND output.
+	act1Done := make(chan toolResp, 1)
+	go func() {
+		code, out := e.tool(agentToken, "browser_act", map[string]any{
+			"action": "click", "mark_id": 92, "reason": "open source code modal",
+		})
+		act1Done <- toolResp{code: code, out: out}
+	}()
+	act1Cmd := e.waitPendingCoPilotCommand("tab-budget")
+	act1Payload := act1Cmd["payload"].(map[string]any)
+	rawMax, ok := act1Payload["max_elements"].(float64)
+	if !ok || int(rawMax) != 150 {
+		t.Fatalf("browser_act payload max_elements = %v, want 150", act1Payload["max_elements"])
+	}
+	e.want("POST", "/browser-copilot/commands/"+act1Cmd["id"].(string)+"/result", map[string]any{
+		"ok":             true,
+		"url":            "https://www.dndbeyond.com/homebrew/creations/create-magic-item/create",
+		"title":          "Create Magic Item",
+		"text":           "Source code modal open",
+		"action_summary": "Clicked [92] Source code",
+		"elements":       makeElements(96),
+	}, http.StatusOK)
+	act1Res := <-act1Done
+	if act1Res.code != http.StatusOK {
+		t.Fatalf("browser_act [92] failed: %d %v", act1Res.code, act1Res.out)
+	}
+	if got := len(act1Res.out["elements"].([]any)); got != 96 {
+		t.Fatalf("browser_act returned %d elements (truncated?), want 96", got)
+	}
+
+	// 3. Subsequent action on [94] must still find [94] in the latest observation.
+	act2Done := make(chan toolResp, 1)
+	go func() {
+		code, out := e.tool(agentToken, "browser_act", map[string]any{
+			"action": "click", "mark_id": 94, "reason": "click Ok in modal",
+		})
+		act2Done <- toolResp{code: code, out: out}
+	}()
+	act2Cmd := e.waitPendingCoPilotCommand("tab-budget")
+	e.want("POST", "/browser-copilot/commands/"+act2Cmd["id"].(string)+"/result", map[string]any{
+		"ok":             true,
+		"url":            "https://www.dndbeyond.com/homebrew/creations/create-magic-item/create",
+		"title":          "Create Magic Item",
+		"text":           "Modal closed",
+		"action_summary": "Clicked [94] Ok",
+		"elements":       makeElements(96),
+	}, http.StatusOK)
+	act2Res := <-act2Done
+	if act2Res.code != http.StatusOK || act2Res.out["ok"] != true {
+		t.Fatalf("browser_act [94] failed: %d %v", act2Res.code, act2Res.out)
+	}
+}
