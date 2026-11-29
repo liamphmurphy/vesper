@@ -330,6 +330,53 @@ public struct ChatFinishedTurn: Sendable, Equatable {
     }
 }
 
+/// Remembered `ChatTurnActivity.finishedTurn(runId:…)` results. Bounded: cleared whole when full,
+/// since a chat shows at most a few hundred turns and a refold after clearing is cheap.
+@MainActor
+public final class ChatFinishedTurnMemo {
+    public static let shared = ChatFinishedTurnMemo()
+
+    /// The events inside a turn's window. Run events are append-only and keyed by `seq`, so the
+    /// count, the seq range and the seq sum change whenever the window's events do.
+    struct Window: Hashable {
+        var count = 0
+        var firstSeq = Int.max
+        var lastSeq = Int.min
+        var seqSum = 0
+
+        mutating func add(seq: Int) {
+            count += 1
+            firstSeq = min(firstSeq, seq)
+            lastSeq = max(lastSeq, seq)
+            seqSum &+= seq
+        }
+    }
+
+    struct Key: Hashable {
+        var runId: String
+        var outcome: ChatTurnOutcome
+        var since: String?
+        var until: String?
+        var end: TimeInterval?
+        var window: Window
+    }
+
+    private let capacity: Int
+    private(set) var results: [Key: ChatFinishedTurn] = [:]
+    /// Folds computed (cache misses); tests read it to prove a hit.
+    public private(set) var foldCount = 0
+
+    public init(capacity: Int = 512) {
+        self.capacity = capacity
+    }
+
+    func store(_ turn: ChatFinishedTurn, for key: Key) {
+        foldCount += 1
+        if results.count >= capacity { results.removeAll(keepingCapacity: true) }
+        results[key] = turn
+    }
+}
+
 /// A turn that ended without a reply (failed system notice or stopped/interrupted user message).
 public struct ChatEndedTurn: Sendable, Equatable {
     public var outcome: ChatTurnOutcome
@@ -878,6 +925,36 @@ public struct ChatTurnActivity: Sendable, Equatable {
             subagents: parsed.subagents,
             toolCallCount: toolCallCount
         )
+    }
+
+    /// `finishedTurn` over raw API events, remembered per turn window. History cards call this
+    /// from their view bodies, which re-run on every store update; a chat run is shared by all
+    /// its turns, so each live-events refetch would otherwise re-fold every finished reply.
+    /// Only events inside `since…until` can change the result, so the key fingerprints just those:
+    /// new events after a finished turn keep its cached fold.
+    @MainActor
+    public static func finishedTurn(
+        runId: String,
+        events: [API.RunEvent],
+        outcome: ChatTurnOutcome,
+        since: String? = nil,
+        until: String? = nil,
+        end: TimeInterval? = nil,
+        memo: ChatFinishedTurnMemo = .shared
+    ) -> ChatFinishedTurn {
+        let minEpoch = since.map(APIDate.epoch) ?? 0
+        let maxEpoch = until.map(APIDate.epoch) ?? Double.infinity
+        var window = ChatFinishedTurnMemo.Window()
+        for e in events {
+            let at = APIDate.epoch(e.at)
+            if at < minEpoch || at > maxEpoch { continue }
+            window.add(seq: e.seq)
+        }
+        let key = ChatFinishedTurnMemo.Key(runId: runId, outcome: outcome, since: since, until: until, end: end, window: window)
+        if let hit = memo.results[key] { return hit }
+        let turn = finishedTurn(events: events.map(ChatRunEvent.init), outcome: outcome, since: since, until: until, end: end)
+        memo.store(turn, for: key)
+        return turn
     }
 
     /// Parses successful `save_memory`, `update_memory`, and `forget_memory` calls into inline diff pills.
