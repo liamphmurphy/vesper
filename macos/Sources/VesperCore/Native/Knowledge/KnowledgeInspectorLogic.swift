@@ -37,6 +37,7 @@ public enum KnowledgeInspectorLogic {
     public static let queryTabId = "query"
     public static let historyTabId = "history"
     public static let reviewsTabId = "reviews"
+    public static let relatedTabId = "related"
     public static let calendarTabId = "calendar"
     public static let jumpHeadingActionId = "jump_heading"
 
@@ -207,6 +208,7 @@ public enum KnowledgeInspectorLogic {
             }
             pageTabs.append(contentsOf: [
                 InspectorTab(id: linksTabId, label: "Links", icon: "link", kind: .native, width: .regular),
+                InspectorTab(id: relatedTabId, label: "Related", icon: "search", kind: .native, width: .regular),
                 InspectorTab(id: propertiesTabId, label: "Properties", icon: "sliders", kind: .native, width: .regular),
                 InspectorTab(id: queryTabId, label: "Query", icon: "table", kind: .native, width: .regular),
                 InspectorTab(id: historyTabId, label: "History", icon: "history", kind: .native, width: .regular),

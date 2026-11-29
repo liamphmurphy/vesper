@@ -50,6 +50,7 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/runs"
 	"github.com/liamphmurphy/vesper/server/internal/secrets"
 	"github.com/liamphmurphy/vesper/server/internal/seed"
+	"github.com/liamphmurphy/vesper/server/internal/semantic"
 	"github.com/liamphmurphy/vesper/server/internal/speech"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/tracker"
@@ -301,6 +302,11 @@ func runApp(ctx context.Context, log *slog.Logger, args []string) error {
 	mailSvc := &mail.Service{Pool: pool, Q: q, Box: box, Log: log}
 	srv.Mail = mailSvc
 	go mailSvc.Run(ctx, 15*time.Second)
+
+	semanticSvc := semantic.New(q, semantic.DefaultEmbedder(), log)
+	srv.Semantic = semanticSvc
+	defer semanticSvc.Close()
+	go semanticSvc.RunIndexer(ctx, log)
 
 	imgMgr := NewImageManager()
 	apiHandler := srv.Handler()

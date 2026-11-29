@@ -29,6 +29,7 @@ func (s *Server) agentDeps() agentapi.Deps {
 		Designs:    s.designs(),
 		CustomApps: s.customApps(),
 		Mail:       s.mailService(),
+		Semantic:   s.Semantic,
 		AppAPICall: func(ctx context.Context, user store.User, method, rawPath string, body any) (any, error) {
 			cleaned, _, err := validateCustomAppAPIRequest(method, rawPath)
 			if err != nil {

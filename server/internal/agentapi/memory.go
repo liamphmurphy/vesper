@@ -11,6 +11,7 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/agents"
 	"github.com/liamphmurphy/vesper/server/internal/apperr"
 	"github.com/liamphmurphy/vesper/server/internal/memory"
+	"github.com/liamphmurphy/vesper/server/internal/semantic"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 )
 
@@ -216,6 +217,36 @@ func findMemory(ctx context.Context, d Deps, o memory.Owner, in SearchMemoryIn) 
 	hits, err := memory.New(d.Q).Find(ctx, o, memory.Query{Text: in.Query, Type: in.Type, Limit: in.Limit, IncludeRetired: in.IncludeRetired})
 	if err != nil {
 		return nil, err
+	}
+	if d.Semantic != nil && strings.TrimSpace(in.Query) != "" && !in.IncludeRetired {
+		if semMatches, serr := d.Semantic.SearchMemories(ctx, o, in.Type, nil, in.Query, in.Limit); serr == nil && len(semMatches) > 0 {
+			lexRanked := make([]semantic.RankedID, len(hits))
+			lexByID := make(map[uuid.UUID]memory.Hit, len(hits))
+			for i, h := range hits {
+				lexRanked[i] = semantic.RankedID{ID: h.ID, Score: h.Rank}
+				lexByID[h.ID] = h
+			}
+			semRanked := make([]semantic.RankedID, len(semMatches))
+			for i, m := range semMatches {
+				semRanked[i] = semantic.RankedID{ID: m.ID, Score: m.Score}
+			}
+			fused := semantic.FuseRRF(lexRanked, semRanked, semantic.DefaultRRFK)
+			merged := make([]memory.Hit, 0, min(len(fused), in.Limit))
+			for _, f := range fused {
+				if len(merged) >= in.Limit {
+					break
+				}
+				if h, ok := lexByID[f.ID]; ok {
+					h.Rank = f.FusedScore
+					merged = append(merged, h)
+					continue
+				}
+				if m, gerr := memory.New(d.Q).Get(ctx, o, f.ID); gerr == nil && m.SupersededBy == nil {
+					merged = append(merged, memory.Hit{Memory: m, Rank: f.FusedScore})
+				}
+			}
+			hits = merged
+		}
 	}
 	out := make([]memoryEntry, len(hits))
 	for i, h := range hits {

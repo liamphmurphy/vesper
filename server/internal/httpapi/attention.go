@@ -12,7 +12,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/liamphmurphy/vesper/server/internal/api"
 	"github.com/liamphmurphy/vesper/server/internal/links"
+	"github.com/liamphmurphy/vesper/server/internal/memory"
 	"github.com/liamphmurphy/vesper/server/internal/pageview"
+	"github.com/liamphmurphy/vesper/server/internal/semantic"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/tracker"
 	"github.com/liamphmurphy/vesper/server/internal/wiki"
@@ -218,5 +220,136 @@ func (s *Server) Search(ctx context.Context, req api.SearchRequestObject) (api.S
 			Snippet: snippet, Score: 0.05, Detail: &author, UpdatedAt: &at,
 		})
 	}
+	s.fuseSemanticPaletteHits(ctx, ws, u.ID, text, kind, projectID, perKind, deref(req.Params.IncludeAgent), &out)
 	return out, nil
+}
+
+// fuseSemanticPaletteHits blends local on-device semantic matches for Knowledge pages,
+// Memories, and Chats into ⌘K Search using Reciprocal Rank Fusion (RRF), surfacing
+// conceptual matches even when PostgreSQL lexical search returns zero hits.
+func (s *Server) fuseSemanticPaletteHits(
+	ctx context.Context,
+	ws, userID uuid.UUID,
+	query, kind string,
+	projectID *uuid.UUID,
+	perKind int,
+	includeAgent bool,
+	out *api.Search200JSONResponse,
+) {
+	if s.Semantic == nil || len(query) < 3 {
+		return
+	}
+	want := func(k string) bool { return kind == "" || kind == k }
+
+	// Track existing hits by (kind, id) so dual lexical+semantic hits receive an RRF boost
+	// instead of duplicating rows.
+	hitIdx := make(map[string]int, len(out.Hits))
+	lexByKind := map[string][]semantic.RankedID{}
+	for i, h := range out.Hits {
+		if h.Target.Id == nil || (h.Target.Anchor != nil && *h.Target.Anchor != "") {
+			continue
+		}
+		k := string(h.Target.Kind)
+		if h.Target.Kind == api.LinkTargetKindArtifact && h.Target.ArtifactType != nil && *h.Target.ArtifactType == api.ArtifactTypeNote {
+			k = "page"
+		}
+		key := k + ":" + h.Target.Id.String()
+		if _, exists := hitIdx[key]; !exists {
+			hitIdx[key] = i
+			lexByKind[k] = append(lexByKind[k], semantic.RankedID{ID: *h.Target.Id, Score: float64(h.Score)})
+		}
+	}
+
+	mergeKind := func(k string, semMatches []semantic.Match, buildHit func(m semantic.Match, score float32) api.SearchHit) {
+		if len(semMatches) == 0 {
+			return
+		}
+		semRanked := make([]semantic.RankedID, len(semMatches))
+		semByID := make(map[uuid.UUID]semantic.Match, len(semMatches))
+		for i, m := range semMatches {
+			semRanked[i] = semantic.RankedID{ID: m.ID, Score: m.Score}
+			semByID[m.ID] = m
+		}
+		fused := semantic.FuseRRF(lexByKind[k], semRanked, semantic.DefaultRRFK)
+		added := 0
+		for _, f := range fused {
+			key := k + ":" + f.ID.String()
+			// Scale RRF score (~0.015–0.033) into the palette's [0.1..1.2] range so dual hits rise cleanly.
+			boost := float32(f.FusedScore * 30.0)
+			if idx, ok := hitIdx[key]; ok {
+				if f.SemanticRank > 0 {
+					out.Hits[idx].Score += boost * 0.35
+				}
+				continue
+			}
+			if added >= perKind {
+				continue
+			}
+			m, ok := semByID[f.ID]
+			if !ok {
+				continue
+			}
+			out.Hits = append(out.Hits, buildHit(m, boost))
+			hitIdx[key] = len(out.Hits) - 1
+			out.Counts[k]++
+			added++
+		}
+	}
+
+	if want("page") {
+		if matches, err := s.Semantic.SearchPages(ctx, ws, &userID, includeAgent, projectID, query, perKind); err == nil {
+			mergeKind("page", matches, func(m semantic.Match, score float32) api.SearchHit {
+				id := m.ID
+				artType := api.ArtifactTypeNote
+				href := "/knowledge/" + id.String()
+				path := m.Path
+				detail := ""
+				if i := strings.LastIndex(path, "/"); i > 0 {
+					detail = path[:i]
+				}
+				at := m.SourceUpdated
+				return api.SearchHit{
+					Target:    api.LinkTarget{Kind: api.LinkTargetKindArtifact, ArtifactType: &artType, Id: &id, Title: m.Title, Path: &path, Href: &href},
+					Snippet:   m.Snippet,
+					Score:     score,
+					Detail:    nonEmpty(detail),
+					UpdatedAt: &at,
+				}
+			})
+		}
+	}
+	if want("memory") {
+		memOwner := memory.Owner{WorkspaceID: ws, UserID: userID, Scope: memory.ScopeAll}
+		if matches, err := s.Semantic.SearchMemories(ctx, memOwner, "", nil, query, perKind); err == nil {
+			mergeKind("memory", matches, func(m semantic.Match, score float32) api.SearchHit {
+				id := m.ID
+				href := "/settings/memory?focus=" + id.String()
+				at := m.SourceUpdated
+				return api.SearchHit{
+					Target:    api.LinkTarget{Kind: api.LinkTargetKind("memory"), Id: &id, Title: m.Title, Href: &href},
+					Snippet:   m.Snippet,
+					Score:     score,
+					Detail:    nonEmpty(m.MemoryType),
+					UpdatedAt: &at,
+				}
+			})
+		}
+	}
+	if want("chat") {
+		if matches, err := s.Semantic.SearchChats(ctx, ws, userID, projectID, query, perKind); err == nil {
+			mergeKind("chat", matches, func(m semantic.Match, score float32) api.SearchHit {
+				id := m.ID
+				href := "/chat/" + id.String()
+				at := m.SourceUpdated
+				detail := "Related chat"
+				return api.SearchHit{
+					Target:    api.LinkTarget{Kind: api.LinkTargetKind("chat"), Id: &id, Title: m.Title, Href: &href},
+					Snippet:   m.Snippet,
+					Score:     score,
+					Detail:    &detail,
+					UpdatedAt: &at,
+				}
+			})
+		}
+	}
 }

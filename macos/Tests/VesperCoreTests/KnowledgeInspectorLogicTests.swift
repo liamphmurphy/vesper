@@ -86,7 +86,7 @@ final class KnowledgeInspectorLogicTests: XCTestCase {
         XCTAssertEqual(model.activeTabId, KnowledgeInspectorLogic.outlineTabId)
         XCTAssertEqual(
             model.tabs.map(\.id),
-            ["chat", "outline", "links", "properties", "query", "history", "reviews", "calendar"]
+            ["chat", "outline", "links", "related", "properties", "query", "history", "reviews", "calendar"]
         )
         XCTAssertEqual(model.tabs.first(where: { $0.id == "chat" })?.kind, .native)
         XCTAssertNil(model.tabs.first(where: { $0.id == "chat" })?.panel)

@@ -1413,6 +1413,16 @@ struct KnowledgeScreen: View {
                             .environment(\.colorScheme, controller.colorScheme)
                     )
                 }
+                if tabId == KnowledgeInspectorLogic.relatedTabId,
+                   case .page(let pageId) = controller.activeDestination {
+                    return AnyView(
+                        RelatedContextInspectorView(kind: "page", sourceId: pageId)
+                            .id("related:\(pageId)")
+                            .environment(context)
+                            .environment(\.vesperTheme, controller.theme)
+                            .environment(\.colorScheme, controller.colorScheme)
+                    )
+                }
                 guard let tab = KnowledgeSidePanelsView.Tab(inspectorTabId: tabId) else { return nil }
                 return AnyView(KnowledgeInspectorHost(context: context, controller: controller, tab: tab))
             }

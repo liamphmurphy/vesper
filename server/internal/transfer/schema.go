@@ -36,6 +36,7 @@ var excluded = map[string]string{
 	"companion_devices":         "paired mobile companion credentials: devices re-pair with the new machine",
 	"mail_contacts":             "cached Apple Contacts emails synced from iCloud CardDAV; the mail poller refills it",
 	"mail_triage_queue":         "ephemeral pending mail classification jobs claimed by the runner",
+	"semantic_embeddings":       "derived local semantic search float16 vectors; rebuilt incrementally on-device by the local indexer",
 }
 
 // excludedPrefixes are table-name prefixes owned by a library with its own

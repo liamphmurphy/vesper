@@ -1892,6 +1892,28 @@ type Secret struct {
 	LastUsedAt      *time.Time
 }
 
+type SemanticEmbedding struct {
+	WorkspaceID   uuid.UUID
+	SourceKind    string
+	SourceID      uuid.UUID
+	ChunkIndex    int32
+	OwnerUserID   *uuid.UUID
+	Audience      string
+	PersonaID     *uuid.UUID
+	SpaceID       *uuid.UUID
+	ProjectID     *uuid.UUID
+	MemoryType    string
+	Title         string
+	Path          string
+	Snippet       string
+	ContentHash   string
+	Model         string
+	Dim           int32
+	VectorF16     []byte
+	SourceUpdated time.Time
+	UpdatedAt     time.Time
+}
+
 type SignIn struct {
 	ID          uuid.UUID
 	WorkspaceID uuid.UUID

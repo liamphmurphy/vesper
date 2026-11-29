@@ -23,10 +23,12 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/connectors"
 	"github.com/liamphmurphy/vesper/server/internal/customapps"
 	"github.com/liamphmurphy/vesper/server/internal/designs"
+	"github.com/liamphmurphy/vesper/server/internal/links"
 	"github.com/liamphmurphy/vesper/server/internal/mail"
 	"github.com/liamphmurphy/vesper/server/internal/media"
 	"github.com/liamphmurphy/vesper/server/internal/pageview"
 	"github.com/liamphmurphy/vesper/server/internal/runs"
+	"github.com/liamphmurphy/vesper/server/internal/semantic"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/tracker"
 	"github.com/liamphmurphy/vesper/server/internal/usersecrets"
@@ -43,6 +45,7 @@ type Deps struct {
 	Designs    *designs.Service
 	CustomApps *customapps.Service
 	Mail       *mail.Service
+	Semantic   *semantic.Service
 	// AppAPICall forwards vesper.api:* calls from a custom app MCP server for its owning user.
 	AppAPICall func(ctx context.Context, user store.User, method, rawPath string, body any) (any, error)
 	// Files keeps a file in the person's Library (save_file, render_pdf); nil where there is no object store.
@@ -665,6 +668,53 @@ func searchKnowledge(ctx context.Context, d Deps, c agents.Caller, in SearchIn) 
 	hits, err := wiki.Search(ctx, d.Q, c.Agent.WorkspaceID, in.Q, in.Kinds, project, in.Limit)
 	if err != nil {
 		return nil, err
+	}
+	if d.Semantic != nil && (len(in.Kinds) == 0 || slices.Contains(in.Kinds, "note")) {
+		limit := in.Limit
+		if limit <= 0 || limit > 50 {
+			limit = 10
+		}
+		pv := pageview.From(ctx)
+		if semMatches, serr := d.Semantic.SearchPages(ctx, c.Agent.WorkspaceID, pv.UserID, pv.IncludeAgent, project, in.Q, limit); serr == nil && len(semMatches) > 0 {
+			lexRanked := make([]semantic.RankedID, 0, len(hits))
+			lexByID := make(map[uuid.UUID]wiki.Hit, len(hits))
+			var nonPageHits []wiki.Hit
+			for _, h := range hits {
+				if h.Target.ID != nil && h.Kind == "artifact" && h.ArtifactType == "note" {
+					lexRanked = append(lexRanked, semantic.RankedID{ID: *h.Target.ID, Score: h.Score})
+					lexByID[*h.Target.ID] = h
+				} else {
+					nonPageHits = append(nonPageHits, h)
+				}
+			}
+			semRanked := make([]semantic.RankedID, len(semMatches))
+			semByID := make(map[uuid.UUID]semantic.Match, len(semMatches))
+			for i, m := range semMatches {
+				semRanked[i] = semantic.RankedID{ID: m.ID, Score: m.Score}
+				semByID[m.ID] = m
+			}
+			fused := semantic.FuseRRF(lexRanked, semRanked, semantic.DefaultRRFK)
+			merged := make([]wiki.Hit, 0, len(fused)+len(nonPageHits))
+			for _, f := range fused {
+				if h, ok := lexByID[f.ID]; ok {
+					h.Score = f.FusedScore
+					merged = append(merged, h)
+				} else if m, ok := semByID[f.ID]; ok {
+					id := m.ID
+					path := m.Path
+					merged = append(merged, wiki.Hit{
+						Target:  links.ArtifactTarget(store.Artifact{ID: id, Type: "note", Title: m.Title, Path: &path}, ""),
+						Snippet: m.Snippet,
+						Score:   f.FusedScore,
+					})
+				}
+			}
+			merged = append(merged, nonPageHits...)
+			if len(merged) > limit {
+				merged = merged[:limit]
+			}
+			hits = merged
+		}
 	}
 	out := make([]map[string]any, len(hits))
 	for i, h := range hits {
