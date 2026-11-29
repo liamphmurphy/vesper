@@ -18,6 +18,7 @@ final class SettingsRouteResolverTests: XCTestCase {
         XCTAssertEqual(SettingsRouteResolver.resolve("/settings?section=secrets&secret=sec-1"), .pane(pane: .secrets, secretsTab: .api, secretId: "sec-1"))
         XCTAssertEqual(SettingsRouteResolver.resolve("/settings?section=secrets&tab=provider&secret=sec-1"), .pane(pane: .secrets, secretsTab: .provider, secretId: "sec-1"))
         XCTAssertEqual(SettingsRouteResolver.resolve("/settings?section=connectors"), .pane(pane: .connectors))
+        XCTAssertEqual(SettingsRouteResolver.resolve("/settings?section=local-models"), .pane(pane: .localModels))
         XCTAssertEqual(SettingsRouteResolver.resolve("/settings?section=repositories"), .pane(pane: .repositories))
         XCTAssertEqual(SettingsRouteResolver.resolve("/settings?section=workspace#images"), .pane(pane: .workspace, anchor: "images"))
         XCTAssertEqual(SettingsRouteResolver.resolve("/settings?section=workspace#media"), .pane(pane: .workspace, anchor: "media"))
@@ -76,6 +77,7 @@ final class SettingsRouteResolverTests: XCTestCase {
         XCTAssertTrue(SettingsRouteResolver.matchesPane(.workspace, title: "Workspace", query: "omni video"))
         XCTAssertTrue(SettingsRouteResolver.matchesPane(.workspace, title: "Workspace", query: "tts voice"))
         XCTAssertTrue(SettingsRouteResolver.matchesPane(.workspace, title: "Workspace", query: "lyria music"))
+        XCTAssertTrue(SettingsRouteResolver.matchesPane(.localModels, title: "Local & Offline Models", query: "mlx ollama privacy"))
         XCTAssertFalse(SettingsRouteResolver.matchesPane(.you, title: "You", query: "runner slots"))
     }
 }

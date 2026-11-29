@@ -19,6 +19,7 @@ extension SettingsPane: Identifiable {
         case .mail: return "Mail Butler"
         case .repositories: return "Repositories"
         case .workspace: return "Workspace"
+        case .localModels: return "Local & Offline Models"
         case .runners: return "Runners"
         case .devWorkspace: return "Dev Workspace"
         case .spaces: return "Spaces"
@@ -48,6 +49,7 @@ extension SettingsPane: Identifiable {
         case .mail: return "envelope.badge.shield.half.filled"
         case .repositories: return "chevron.left.forwardslash.chevron.right"
         case .workspace: return "building.2"
+        case .localModels: return "cpu"
         case .runners: return "server.rack"
         case .devWorkspace: return "terminal"
         case .spaces: return "square.grid.2x2"
@@ -76,7 +78,7 @@ private let settingsSidebarGroups: [SettingsSidebarGroup] = [
     SettingsSidebarGroup(id: "personal", title: "Personal", panes: [.you, .appearance, .memory, .promptTemplates]),
     SettingsSidebarGroup(id: "personas", title: "Personas", panes: [.personas]),
     SettingsSidebarGroup(id: "integrations", title: "Integrations", panes: [.secrets, .connectors, .mail, .repositories]),
-    SettingsSidebarGroup(id: "workspace", title: "Workspace", panes: [.workspace, .runners, .devWorkspace, .spaces]),
+    SettingsSidebarGroup(id: "workspace", title: "Workspace", panes: [.workspace, .localModels, .runners, .devWorkspace, .spaces]),
     SettingsSidebarGroup(id: "account", title: "Account", panes: [.signIn]),
     SettingsSidebarGroup(id: "mac-app", title: "Mac App", panes: [.general, .notifications, .shortcuts, .files, .workspaces, .power, .backups, .security, .companion, .updates]),
 ]
@@ -220,6 +222,8 @@ struct SettingsView: View {
             SettingsRepositoriesPane(aux: aux)
         case .workspace:
             SettingsWorkspacePane(aux: aux, navigation: navigation)
+        case .localModels:
+            SettingsLocalModelsPane(aux: aux)
         case .runners:
             SettingsRunnersPane(aux: aux, navigation: navigation)
         case .devWorkspace:
