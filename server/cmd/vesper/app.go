@@ -303,11 +303,12 @@ func runApp(ctx context.Context, log *slog.Logger, args []string) error {
 	srv.Mail = mailSvc
 	go mailSvc.Run(ctx, 15*time.Second)
 
-	semanticSvc := semantic.New(q, semantic.DefaultEmbedder(), log)
+	semanticSvc := semantic.New(q, semantic.DefaultEmbedderForDataDir(dataDir), log)
 	semanticSvc.Blobs = blobs
 	semanticSvc.BlobBucket = blobCfg.ArtifactBucket
 	srv.Semantic = semanticSvc
 	defer semanticSvc.Close()
+	go semanticSvc.StartNeuralModelUpgrade(ctx, dataDir, log)
 	go semanticSvc.RunIndexer(ctx, log)
 	go semanticSvc.RunSleepConsolidator(ctx, log)
 

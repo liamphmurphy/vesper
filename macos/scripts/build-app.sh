@@ -113,6 +113,11 @@ for sub in postgres design-worker node; do
 done
 log "signed ${count} Mach-O files"
 sign --entitlements "${entitlements}" "${contents}/Resources/bin/vesper" 2>&1 | grep -v 'replacing existing signature' || true
+for helper in vesper-embed vesper-matte; do
+  if [[ -x "${contents}/Resources/bin/${helper}" ]]; then
+    sign "${contents}/Resources/bin/${helper}" 2>&1 | grep -v 'replacing existing signature' || true
+  fi
+done
 sign "${contents}/Resources/Vesper_VesperCore.bundle" 2>&1 | grep -v 'replacing existing signature' || true
 sign "${contents}/Resources/Vesper_SwiftMath.bundle" 2>&1 | grep -v 'replacing existing signature' || true
 sign "${app}" 2>&1 | grep -v 'replacing existing signature' || true

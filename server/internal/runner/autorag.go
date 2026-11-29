@@ -16,9 +16,9 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/store"
 )
 
-// autoRAGTimeout bounds the local semantic pre-pass so a busy embedder can
-// never noticeably delay turn startup (typical local recall is <15ms).
-const autoRAGTimeout = 250 * time.Millisecond
+// autoRAGTimeout bounds the local semantic pre-pass so a cold-mmap or busy
+// embedder can never noticeably delay turn startup (typical local recall is <15ms).
+const autoRAGTimeout = 500 * time.Millisecond
 
 // chatAutoRAGPrompt runs a local on-device semantic recall pre-pass for a
 // non-temporary chat turn, emits a `context_recalled` lifecycle event so the

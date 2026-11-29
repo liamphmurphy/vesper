@@ -28,6 +28,17 @@ const (
 	appleNLCorroboratedSimilarity = 0.44
 	appleNLPureSemanticSimilarity = 0.80
 
+	// Calibrated on Apple Silicon against real user prompts + unrelated prose chunks:
+	// BGE-small-en-v1.5 unrelated cosines cluster at 0.32–0.55 while true positives
+	// land at 0.63–0.85+.
+	bgeSmallStrongLexSimilarity    = 0.56
+	bgeSmallCorroboratedSimilarity = 0.60
+	bgeSmallPureSemanticSimilarity = 0.66
+
+	arcticXSStrongLexSimilarity    = 0.58
+	arcticXSCorroboratedSimilarity = 0.62
+	arcticXSPureSemanticSimilarity = 0.70
+
 	DefaultAutoRAGMaxItems = 6
 	DefaultAutoRAGMaxChars = 3200
 )
@@ -461,7 +472,24 @@ func defaultHrefFor(kind string, id uuid.UUID) (href, subtitle string) {
 }
 
 func autoRAGMinSimilarity(model string, lexRatio float64, corroborated bool) float64 {
-	if model == appleNLModel {
+	switch model {
+	case ModelBGESmallEnV15:
+		if corroborated && lexRatio >= 0.30 {
+			return bgeSmallStrongLexSimilarity
+		}
+		if corroborated {
+			return bgeSmallCorroboratedSimilarity
+		}
+		return bgeSmallPureSemanticSimilarity
+	case ModelArcticEmbedXS:
+		if corroborated && lexRatio >= 0.30 {
+			return arcticXSStrongLexSimilarity
+		}
+		if corroborated {
+			return arcticXSCorroboratedSimilarity
+		}
+		return arcticXSPureSemanticSimilarity
+	case appleNLModel:
 		if corroborated && lexRatio >= 0.30 {
 			return appleNLStrongLexSimilarity
 		}

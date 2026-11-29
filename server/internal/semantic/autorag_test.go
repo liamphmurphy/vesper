@@ -431,3 +431,149 @@ func TestRecallForTurnSuppressesNoisyAppleNLEmbeddingHits(t *testing.T) {
 			authPage.Note.ID, clippingPage.Note.ID, chapterPage.Note.ID, unrelatedTech.Note.ID, authRes.Items)
 	}
 }
+
+type scriptedBGEEmbedder struct {
+	docVectors   map[string][]float32
+	queryVectors map[string][]float32
+	queryCalls   int
+}
+
+func (s *scriptedBGEEmbedder) Model() string { return semantic.ModelBGESmallEnV15 }
+func (s *scriptedBGEEmbedder) Dim() int      { return 4 }
+func (s *scriptedBGEEmbedder) Embed(_ context.Context, texts []string) ([][]float32, error) {
+	out := make([][]float32, len(texts))
+	for i, text := range texts {
+		for needle, vec := range s.docVectors {
+			if strings.Contains(text, needle) {
+				out[i] = semantic.Normalize(append([]float32(nil), vec...))
+				break
+			}
+		}
+		if out[i] == nil {
+			out[i] = semantic.Normalize([]float32{0, 0, 0, 1})
+		}
+	}
+	return out, nil
+}
+func (s *scriptedBGEEmbedder) EmbedQuery(_ context.Context, query string) ([]float32, error) {
+	s.queryCalls++
+	for needle, vec := range s.queryVectors {
+		if strings.Contains(query, needle) {
+			return semantic.Normalize(append([]float32(nil), vec...)), nil
+		}
+	}
+	return semantic.Normalize([]float32{0, 0, 0, 1}), nil
+}
+
+func TestRecallForTurnCalibratedBGESmallThresholdsAndAsymmetricQuery(t *testing.T) {
+	pool := testdb.New(t)
+	ctx := context.Background()
+	q := store.New(pool)
+	arts := &artifacts.Service{Pool: pool}
+	if _, err := seed.Run(ctx, pool, seed.Options{Demo: false, Artifacts: arts}); err != nil {
+		t.Fatal(err)
+	}
+	me, err := q.GetLocalUser(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws := me.WorkspaceID
+	wk := &wiki.Service{Pool: pool, Artifacts: arts}
+
+	chTitle := "Chapter 0"
+	_, err = wk.SaveAsUser(ctx, ws, me.ID, wiki.Save{
+		Title:    &chTitle,
+		Path:     "projects/book/Chapter 0",
+		Body:     "Lelan sighed of suffering once more as he stepped into the dusty courtyard.",
+		Audience: "private",
+		Mode:     wiki.ModeCreate,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	authTitle := "OAuth Passkey Runbook"
+	authPage, err := wk.SaveAsUser(ctx, ws, me.ID, wiki.Save{
+		Title:    &authTitle,
+		Path:     "Security/OAuth Passkey",
+		Body:     "Use WebAuthn passkeys and HttpOnly cookies for zero-trust SSO authentication.",
+		Audience: "private",
+		Mode:     wiki.ModeCreate,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	swordTitle := "Eclipse Greatsword"
+	swordPage, err := wk.SaveAsUser(ctx, ws, me.ID, wiki.Save{
+		Title:    &swordTitle,
+		Path:     "DnD/Eclipse Greatsword",
+		Body:     "Deals 2d6 slashing damage plus 1d6 necrotic damage with the Graze mastery property.",
+		Audience: "private",
+		Mode:     wiki.ModeCreate,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Mirrors measured BAAI/bge-small-en-v1.5 cosine distribution:
+	// - unrelated prose distractors: 0.48–0.55 (below 0.66 pure-semantic floor -> rejected)
+	// - corroborated auth query: 0.633 (>= 0.60 corroborated floor -> recalled)
+	// - zero-overlap DnD blade query: 0.67 (>= 0.66 pure-semantic floor -> recalled)
+	emb := &scriptedBGEEmbedder{
+		queryVectors: map[string][]float32{
+			"RAG sources":         {1, 0, 0, 0},
+			"sign-in credentials": {1, 0, 0, 0},
+			"two-handed blade":    {0, 0, 1, 0},
+		},
+		docVectors: map[string][]float32{
+			"Chapter 0":          {0.55, 0.744, 0.38, 0},
+			"OAuth Passkey":      {0.633, 0.6628, 0.40, 0},
+			"Eclipse Greatsword": {0.43, 0.6051, 0.67, 0},
+		},
+	}
+	sem := semantic.New(q, emb, nil)
+	if _, err := sem.IndexWorkspace(ctx, ws, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Unrelated RAG question must NOT recall Chapter 0 (0.55) or OAuth (0.633 uncorroborated < 0.66).
+	ragRes, err := sem.RecallForTurn(ctx, semantic.RecallQuery{
+		WorkspaceID: ws,
+		UserID:      me.ID,
+		Prompt:      "Personas are grabbing bogus RAG sources for unrelated questions",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ragRes.Items) != 0 {
+		t.Fatalf("expected 0 recalls for unrelated RAG question on bge-small-en-v1.5, got %+v", ragRes.Items)
+	}
+
+	// 2. Corroborated auth prompt recalls OAuth Passkey (0.633 >= 0.60).
+	authRes, err := sem.RecallForTurn(ctx, semantic.RecallQuery{
+		WorkspaceID: ws,
+		UserID:      me.ID,
+		Prompt:      "How should user sign-in credentials be verified?",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(authRes.Items) != 1 || authRes.Items[0].ID != authPage.Note.ID.String() {
+		t.Fatalf("expected OAuth Passkey %s, got %+v", authPage.Note.ID, authRes.Items)
+	}
+
+	// 3. Zero-lexical-overlap query with high BGE cosine (0.67 >= 0.66) recalls Eclipse Greatsword.
+	dndRes, err := sem.RecallForTurn(ctx, semantic.RecallQuery{
+		WorkspaceID: ws,
+		UserID:      me.ID,
+		Prompt:      "Which paladin two-handed blade should I equip?",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(dndRes.Items) != 1 || dndRes.Items[0].ID != swordPage.Note.ID.String() {
+		t.Fatalf("expected pure-semantic recall of Eclipse Greatsword %s, got %+v", swordPage.Note.ID, dndRes.Items)
+	}
+	if emb.queryCalls != 3 {
+		t.Fatalf("expected RecallForTurn to use asymmetric EmbedQuery (3 calls), got %d", emb.queryCalls)
+	}
+}

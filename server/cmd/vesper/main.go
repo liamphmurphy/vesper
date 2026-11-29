@@ -235,11 +235,12 @@ func serve(ctx context.Context, log *slog.Logger) error {
 	}
 	go mailSvc.Run(ctx, 15*time.Second)
 
-	semanticSvc := semantic.New(q, semantic.DefaultEmbedder(), log)
+	semanticSvc := semantic.New(q, semantic.DefaultEmbedderForDataDir(""), log)
 	semanticSvc.Blobs = blobs
 	semanticSvc.BlobBucket = cfg.Blob.ArtifactBucket
 	srv.Semantic = semanticSvc
 	defer semanticSvc.Close()
+	go semanticSvc.StartNeuralModelUpgrade(ctx, "", log)
 	go semanticSvc.RunIndexer(ctx, log)
 	go semanticSvc.RunSleepConsolidator(ctx, log)
 	hs := &http.Server{
@@ -452,10 +453,11 @@ func runRunner(ctx context.Context, log *slog.Logger) error {
 	workflows := runs.NewWorkflowEngine(pool, &artifacts.Service{Pool: pool, Blobs: blobs, Bucket: cfg.Blob.ArtifactBucket}, &tracker.Service{Pool: pool})
 	workflows.Catalog = chatmodels.Catalog{RequireKey: config.IsolatesBackend(rc.Backend), Secrets: secretStore, PlanModels: planModels(rc.Backend, pool)}
 	workflows.GeminiImageStatus = geminiImageStatus
-	runnerSemantic := semantic.New(store.New(pool), semantic.DefaultEmbedder(), log)
+	runnerSemantic := semantic.New(store.New(pool), semantic.DefaultEmbedderForDataDir(""), log)
 	runnerSemantic.Blobs = blobs
 	runnerSemantic.BlobBucket = cfg.Blob.ArtifactBucket
 	defer runnerSemantic.Close()
+	go runnerSemantic.StartNeuralModelUpgrade(ctx, "", log)
 	r := &runner.Runner{
 		Cfg: runner.Config{
 			ModelPrices: rc.ModelPrices,

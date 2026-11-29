@@ -25,6 +25,8 @@ final class SemanticSearchTests: XCTestCase {
         let decoded = try JSONDecoder().decode(SemanticRelatedResponse.self, from: json)
         XCTAssertTrue(decoded.enabled)
         XCTAssertEqual(RelatedContextLogic.modelDisplayName(decoded.model), "Apple On-Device NL")
+        XCTAssertEqual(RelatedContextLogic.modelDisplayName("bge-small-en-v1.5"), "BGE Small v1.5 (On-Device)")
+        XCTAssertEqual(RelatedContextLogic.modelDisplayName("snowflake-arctic-embed-xs"), "Arctic Embed XS (On-Device)")
 
         let sections = RelatedContextLogic.sections(from: decoded.items)
         XCTAssertEqual(sections.map(\.id), ["page", "memory", "chat"])

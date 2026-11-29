@@ -456,8 +456,20 @@ func rankSemanticDocs(
 	}
 
 	activeEmbedder := embedder
-	qVecs, err := activeEmbedder.Embed(ctx, []string{query})
-	if err != nil || len(qVecs) != 1 || len(qVecs[0]) == 0 {
+	embedQueryVec := func(e Embedder) ([]float32, error) {
+		if qe, ok := e.(interface {
+			EmbedQuery(ctx context.Context, query string) ([]float32, error)
+		}); ok {
+			return qe.EmbedQuery(ctx, query)
+		}
+		vecs, err := e.Embed(ctx, []string{query})
+		if err != nil || len(vecs) != 1 {
+			return nil, err
+		}
+		return vecs[0], nil
+	}
+	qRaw, err := embedQueryVec(activeEmbedder)
+	if err != nil || len(qRaw) == 0 {
 		if ctx.Err() != nil {
 			return nil, activeEmbedder.Model()
 		}
@@ -465,12 +477,12 @@ func rankSemanticDocs(
 			return nil, activeEmbedder.Model()
 		}
 		activeEmbedder = NewLocalCodeEmbedder()
-		qVecs, err = activeEmbedder.Embed(ctx, []string{query})
-		if err != nil || len(qVecs) != 1 || len(qVecs[0]) == 0 {
+		qRaw, err = embedQueryVec(activeEmbedder)
+		if err != nil || len(qRaw) == 0 {
 			return nil, activeEmbedder.Model()
 		}
 	}
-	qVec := normalizeVec(qVecs[0])
+	qVec := normalizeVec(qRaw)
 	model := activeEmbedder.Model()
 
 	vecs := make([][]byte, len(embedCandidates))

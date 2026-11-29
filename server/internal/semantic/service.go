@@ -266,12 +266,18 @@ func (s *Service) RunIndexer(ctx context.Context, log *slog.Logger) {
 	for {
 		batchLimit := 48
 		interval := 25 * time.Second
-		if s.IsThrottled() {
+		throttled := s.IsThrottled()
+		if throttled {
 			batchLimit = 6
 			interval = 3 * time.Minute
 		}
-		if err := s.indexAllWorkspaces(ctx, batchLimit); err != nil && ctx.Err() == nil {
+		embedded, err := s.indexAllWorkspaces(ctx, batchLimit)
+		if err != nil && ctx.Err() == nil {
 			log.Warn("semantic indexer pass failed", "err", err)
+		} else if !throttled && embedded >= batchLimit {
+			// Still catching up (e.g. initial index or after upgrading embedder model);
+			// pace quickly on AC power without monopolizing CPU.
+			interval = 2 * time.Second
 		}
 		select {
 		case <-ctx.Done():
@@ -281,26 +287,28 @@ func (s *Service) RunIndexer(ctx context.Context, log *slog.Logger) {
 	}
 }
 
-func (s *Service) indexAllWorkspaces(ctx context.Context, maxEmbeds int) error {
+func (s *Service) indexAllWorkspaces(ctx context.Context, maxEmbeds int) (int, error) {
 	ids, err := s.Q.ListWorkspaceIDsForSemantic(ctx)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	remaining := maxEmbeds
+	totalEmbedded := 0
 	for _, ws := range ids {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return totalEmbedded, ctx.Err()
 		}
 		if remaining <= 0 {
 			break
 		}
 		stats, err := s.IndexWorkspace(ctx, ws, remaining)
 		if err != nil {
-			return err
+			return totalEmbedded, err
 		}
+		totalEmbedded += stats.Embedded
 		remaining -= stats.Embedded
 	}
-	return nil
+	return totalEmbedded, nil
 }
 
 // IndexWorkspace incrementally indexes changed/missing Knowledge pages, Memories,
@@ -663,6 +671,13 @@ func (s *Service) embedQuery(ctx context.Context, text string) ([]float32, strin
 	if text == "" {
 		return nil, "", nil
 	}
+	if qe, ok := s.Embedder.(QueryEmbedder); ok {
+		vec, err := qe.EmbedQuery(ctx, text)
+		if err != nil || len(vec) == 0 {
+			return nil, "", err
+		}
+		return Normalize(vec), s.Embedder.Model(), nil
+	}
 	vecs, err := s.Embedder.Embed(ctx, []string{text})
 	if err != nil || len(vecs) == 0 {
 		return nil, "", err
@@ -733,6 +748,32 @@ func uuidPtrEqual(a, b *uuid.UUID) bool {
 	return *a == *b
 }
 
+func minSearchSimilarity(model string) float64 {
+	switch model {
+	case ModelBGESmallEnV15:
+		return 0.54
+	case ModelArcticEmbedXS:
+		return 0.56
+	case appleNLModel:
+		return 0.38
+	default:
+		return MinSearchSimilarity
+	}
+}
+
+func minRelatedSimilarity(model string) float64 {
+	switch model {
+	case ModelBGESmallEnV15:
+		return 0.56
+	case ModelArcticEmbedXS:
+		return 0.58
+	case appleNLModel:
+		return 0.45
+	default:
+		return MinRelatedSimilarity
+	}
+}
+
 // SearchPages runs cosine similarity search over indexed Knowledge page chunks,
 // deduplicating by page (keeping the highest-scoring chunk) and strictly enforcing
 // audience / private owner visibility.
@@ -756,6 +797,7 @@ func (s *Service) SearchPages(
 	if err != nil {
 		return nil, err
 	}
+	minSim := minSearchSimilarity(model)
 	best := make(map[uuid.UUID]Match)
 	for _, e := range entries {
 		if e.SourceKind != KindPage || e.Model != model || int(e.Dim) != len(qVec) {
@@ -768,7 +810,7 @@ func (s *Service) SearchPages(
 			continue
 		}
 		score := float64(DotF16(qVec, e.VectorF16))
-		if score < MinSearchSimilarity {
+		if score < minSim {
 			continue
 		}
 		if cur, ok := best[e.SourceID]; !ok || score > cur.Score {
@@ -808,6 +850,7 @@ func (s *Service) SearchMemories(
 	if err != nil {
 		return nil, err
 	}
+	minSim := minSearchSimilarity(model)
 	best := make(map[uuid.UUID]Match)
 	for _, e := range entries {
 		if e.SourceKind != KindMemory || e.Model != model || int(e.Dim) != len(qVec) {
@@ -817,7 +860,7 @@ func (s *Service) SearchMemories(
 			continue
 		}
 		score := float64(DotF16(qVec, e.VectorF16))
-		if score < MinSearchSimilarity {
+		if score < minSim {
 			continue
 		}
 		if cur, ok := best[e.SourceID]; !ok || score > cur.Score {
@@ -854,6 +897,7 @@ func (s *Service) SearchChats(
 	if err != nil {
 		return nil, err
 	}
+	minSim := minSearchSimilarity(model)
 	best := make(map[uuid.UUID]Match)
 	for _, e := range entries {
 		if e.SourceKind != KindChat || e.Model != model || int(e.Dim) != len(qVec) {
@@ -866,7 +910,7 @@ func (s *Service) SearchChats(
 			continue
 		}
 		score := float64(DotF16(qVec, e.VectorF16))
-		if score < MinSearchSimilarity {
+		if score < minSim {
 			continue
 		}
 		if cur, ok := best[e.SourceID]; !ok || score > cur.Score {
@@ -901,6 +945,7 @@ func (s *Service) SearchLibrary(
 	if err != nil {
 		return nil, err
 	}
+	minSim := minSearchSimilarity(model)
 	best := make(map[uuid.UUID]Match)
 	for _, e := range entries {
 		if e.SourceKind != KindLibrary || e.Model != model || int(e.Dim) != len(qVec) {
@@ -910,7 +955,7 @@ func (s *Service) SearchLibrary(
 			continue
 		}
 		score := float64(DotF16(qVec, e.VectorF16))
-		if score < MinSearchSimilarity {
+		if score < minSim {
 			continue
 		}
 		if cur, ok := best[e.SourceID]; !ok || score > cur.Score {
@@ -1002,6 +1047,7 @@ func (s *Service) Related(ctx context.Context, q RelatedQuery) ([]RelatedItem, e
 		kind string
 		id   uuid.UUID
 	}
+	minRelSim := minRelatedSimilarity(model)
 	best := make(map[itemKey]RelatedItem)
 	for _, e := range entries {
 		if e.Model != model || int(e.Dim) != len(anchorVec) {
@@ -1031,7 +1077,7 @@ func (s *Service) Related(ctx context.Context, q RelatedQuery) ([]RelatedItem, e
 			continue
 		}
 		score := float64(DotF16(anchorVec, e.VectorF16))
-		if score < MinRelatedSimilarity {
+		if score < minRelSim {
 			continue
 		}
 		key := itemKey{kind: e.SourceKind, id: e.SourceID}

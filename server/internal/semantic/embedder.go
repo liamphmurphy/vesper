@@ -24,20 +24,118 @@ type Embedder interface {
 	Embed(ctx context.Context, texts []string) ([][]float32, error)
 }
 
-// DefaultEmbedder returns NativeMacEmbedder on macOS when the native on-device
-// `vesper-embed` Apple NaturalLanguage helper is available, otherwise falls back
-// to LocalConceptEmbedder (pure Go, works on macOS and Linux with zero dependencies).
+// QueryEmbedder is optionally implemented by asymmetric retrieval models
+// (such as BGE / Snowflake Arctic-Embed) that prepend an instruction prefix to
+// search queries while encoding indexed passages without a prefix.
+type QueryEmbedder interface {
+	EmbedQuery(ctx context.Context, query string) ([]float32, error)
+}
+
+// SwappableEmbedder delegates to a live Embedder that can be atomically
+// upgraded (e.g. from fallback to a freshly downloaded local neural bi-encoder)
+// without interrupting in-flight calls or restarting the server.
+type SwappableEmbedder struct {
+	mu    sync.RWMutex
+	inner Embedder
+}
+
+func NewSwappableEmbedder(initial Embedder) *SwappableEmbedder {
+	if initial == nil {
+		initial = NewLocalConceptEmbedder()
+	}
+	return &SwappableEmbedder{inner: initial}
+}
+
+func (s *SwappableEmbedder) current() Embedder {
+	s.mu.RLock()
+	e := s.inner
+	s.mu.RUnlock()
+	return e
+}
+
+func (s *SwappableEmbedder) Model() string { return s.current().Model() }
+func (s *SwappableEmbedder) Dim() int      { return s.current().Dim() }
+
+func (s *SwappableEmbedder) Embed(ctx context.Context, texts []string) ([][]float32, error) {
+	return s.current().Embed(ctx, texts)
+}
+
+func (s *SwappableEmbedder) EmbedQuery(ctx context.Context, query string) ([]float32, error) {
+	cur := s.current()
+	if qe, ok := cur.(QueryEmbedder); ok {
+		return qe.EmbedQuery(ctx, query)
+	}
+	vecs, err := cur.Embed(ctx, []string{query})
+	if err != nil || len(vecs) == 0 {
+		return nil, err
+	}
+	return vecs[0], nil
+}
+
+// Swap atomically installs next as the active embedder and closes the previous
+// one (blocking until any in-flight subprocess call on the old embedder ends).
+func (s *SwappableEmbedder) Swap(next Embedder) {
+	if next == nil {
+		return
+	}
+	s.mu.Lock()
+	prev := s.inner
+	s.inner = next
+	s.mu.Unlock()
+	if prev != nil && prev != next {
+		if c, ok := prev.(io.Closer); ok {
+			_ = c.Close()
+		}
+	}
+}
+
+func (s *SwappableEmbedder) Close() error {
+	cur := s.current()
+	if c, ok := cur.(io.Closer); ok {
+		return c.Close()
+	}
+	return nil
+}
+
+// DefaultEmbedder returns the best available local embedder, searching standard
+// cache directories for a local neural retrieval bi-encoder on macOS.
 func DefaultEmbedder() Embedder {
+	return DefaultEmbedderForDataDir("")
+}
+
+// DefaultEmbedderForDataDir resolves the best available local embedder on this
+// machine, preferring an installed on-device neural retrieval bi-encoder via
+// `vesper-embed` on macOS, falling back to Apple NaturalLanguage (`apple-nl-en-v1`)
+// and finally pure-Go `LocalConceptEmbedder`.
+func DefaultEmbedderForDataDir(dataDir string) *SwappableEmbedder {
+	backend := strings.ToLower(strings.TrimSpace(os.Getenv("VESPER_EMBED_BACKEND")))
+	if backend == "local-concept" {
+		return NewSwappableEmbedder(NewLocalConceptEmbedder())
+	}
 	if runtime.GOOS == "darwin" {
 		if bin := resolveNativeEmbedBin(); bin != "" {
+			if backend != "apple-nl" {
+				spec := DefaultNeuralModelSpec
+				if modelDir, modelID := ResolveNeuralModelDir(dataDir, spec.ID); modelDir != "" {
+					prefix := spec.QueryPrefix
+					if envPrefix, ok := os.LookupEnv("VESPER_EMBED_QUERY_PREFIX"); ok {
+						prefix = envPrefix
+					}
+					neural := NewNativeMacNeuralEmbedder(bin, modelDir, modelID, prefix)
+					if vecs, err := neural.Embed(context.Background(), []string{"probe"}); err == nil && len(vecs) == 1 && len(vecs[0]) > 0 {
+						return NewSwappableEmbedder(neural)
+					}
+					_ = neural.Close()
+				}
+			}
 			native := NewNativeMacEmbedder(bin)
 			if vecs, err := native.Embed(context.Background(), []string{"probe"}); err == nil && len(vecs) == 1 && len(vecs[0]) > 0 {
-				return native
+				return NewSwappableEmbedder(native)
 			}
 			_ = native.Close()
 		}
 	}
-	return NewLocalConceptEmbedder()
+	return NewSwappableEmbedder(NewLocalConceptEmbedder())
 }
 
 // -----------------------------------------------------------------------------
@@ -278,11 +376,15 @@ var conceptIndex = func() map[string][]string {
 // Native macOS NaturalLanguage Embedder (`vesper-embed` JSONL stdio helper)
 // -----------------------------------------------------------------------------
 
-// NativeMacEmbedder delegates sentence embedding to the bundled Apple Silicon
-// `vesper-embed` Swift binary (NaturalLanguage.NLEmbedding on-device sentence
-// embeddings, zero cloud egress, zero downloads).
+// NativeMacEmbedder delegates sentence/passage embedding to the bundled Apple
+// Silicon `vesper-embed` Swift binary. When modelDir is configured, it runs the
+// on-device Accelerate BERT retrieval bi-encoder with asymmetric query prefixes;
+// otherwise it falls back to Apple NaturalLanguage sentence embeddings.
 type NativeMacEmbedder struct {
-	binPath string
+	binPath     string
+	modelDir    string
+	modelID     string
+	queryPrefix string
 
 	mu     sync.Mutex
 	cmd    *exec.Cmd
@@ -297,6 +399,22 @@ func NewNativeMacEmbedder(binPath string) *NativeMacEmbedder {
 		binPath: binPath,
 		model:   "apple-nl-en-v1",
 		dim:     512,
+	}
+}
+
+// NewNativeMacNeuralEmbedder configures `vesper-embed` to load a local BERT
+// retrieval model from modelDir with asymmetric query embedding support.
+func NewNativeMacNeuralEmbedder(binPath, modelDir, modelID, queryPrefix string) *NativeMacEmbedder {
+	if modelID == "" {
+		modelID = filepath.Base(modelDir)
+	}
+	return &NativeMacEmbedder{
+		binPath:     binPath,
+		modelDir:    modelDir,
+		modelID:     modelID,
+		queryPrefix: queryPrefix,
+		model:       modelID,
+		dim:         384,
 	}
 }
 
@@ -339,7 +457,17 @@ func (n *NativeMacEmbedder) ensureRunningLocked() error {
 	if n.cmd != nil && n.stdin != nil && n.stdout != nil {
 		return nil
 	}
-	cmd := exec.Command(n.binPath, "--serve")
+	args := []string{"--serve"}
+	if n.modelDir != "" {
+		args = append(args, "--model-dir", n.modelDir)
+		if n.modelID != "" {
+			args = append(args, "--model-id", n.modelID)
+		}
+		if n.queryPrefix != "" {
+			args = append(args, "--query-prefix", n.queryPrefix)
+		}
+	}
+	cmd := exec.Command(n.binPath, args...)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return err
@@ -363,6 +491,19 @@ func (n *NativeMacEmbedder) ensureRunningLocked() error {
 }
 
 func (n *NativeMacEmbedder) Embed(ctx context.Context, texts []string) ([][]float32, error) {
+	return n.embedWithType(ctx, texts, "document")
+}
+
+// EmbedQuery encodes a search query using the model's asymmetric query prompt.
+func (n *NativeMacEmbedder) EmbedQuery(ctx context.Context, query string) ([]float32, error) {
+	vecs, err := n.embedWithType(ctx, []string{query}, "query")
+	if err != nil || len(vecs) == 0 {
+		return nil, err
+	}
+	return vecs[0], nil
+}
+
+func (n *NativeMacEmbedder) embedWithType(ctx context.Context, texts []string, inputType string) ([][]float32, error) {
 	if len(texts) == 0 {
 		return nil, nil
 	}
@@ -376,8 +517,9 @@ func (n *NativeMacEmbedder) Embed(ctx context.Context, texts []string) ([][]floa
 		return nil, err
 	}
 	reqBytes, err := json.Marshal(struct {
-		Texts []string `json:"texts"`
-	}{Texts: texts})
+		Texts     []string `json:"texts"`
+		InputType string   `json:"input_type,omitempty"`
+	}{Texts: texts, InputType: inputType})
 	if err != nil {
 		return nil, err
 	}
