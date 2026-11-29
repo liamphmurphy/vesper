@@ -56,7 +56,8 @@ type RecalledItem struct {
 	Href     string  `json:"href"`
 	Score    float64 `json:"score"`
 	Pinned   bool    `json:"pinned,omitempty"`
-	Reason   string  `json:"reason,omitempty"` // "pinned", "semantic", "memory_tail"
+	PinScope string  `json:"pin_scope,omitempty"` // "chat" or "global" when Pinned
+	Reason   string  `json:"reason,omitempty"`    // "pinned", "semantic", "memory_tail"
 }
 
 // RecallResult is the output of RecallForTurn.
@@ -101,6 +102,7 @@ func (s *Service) RecallForTurn(ctx context.Context, q RecallQuery) (RecallResul
 
 	// Load user's global + chat-scoped pin/mute rules. Per-chat overrides global.
 	pinned := map[sourceKey]bool{}
+	pinScopeByKey := map[sourceKey]string{}
 	muted := map[sourceKey]bool{}
 	var pinOrder []sourceKey
 	if s.Q != nil {
@@ -116,6 +118,7 @@ func (s *Service) RecallForTurn(ctx context.Context, q RecallQuery) (RecallResul
 		}); err == nil {
 			// Rows are ordered global first, then chat-scoped, so chat-scoped wins.
 			modeByKey := map[sourceKey]string{}
+			scopeByKey := map[sourceKey]string{}
 			var seenOrder []sourceKey
 			for _, p := range prefs {
 				k := sourceKey{kind: p.SourceKind, id: p.SourceID}
@@ -123,11 +126,17 @@ func (s *Service) RecallForTurn(ctx context.Context, q RecallQuery) (RecallResul
 					seenOrder = append(seenOrder, k)
 				}
 				modeByKey[k] = p.Mode
+				if p.ChatID != nil {
+					scopeByKey[k] = "chat"
+				} else {
+					scopeByKey[k] = "global"
+				}
 			}
 			for _, k := range seenOrder {
 				switch modeByKey[k] {
 				case "pin":
 					pinned[k] = true
+					pinScopeByKey[k] = scopeByKey[k]
 					pinOrder = append(pinOrder, k)
 				case "mute":
 					muted[k] = true
@@ -204,6 +213,7 @@ func (s *Service) RecallForTurn(ctx context.Context, q RecallQuery) (RecallResul
 				Href:     href,
 				Score:    1.0,
 				Pinned:   true,
+				PinScope: pinScopeByKey[k],
 				Reason:   "pinned",
 			}
 			if usedChars+len(item.Snippet)+len(item.Title) > q.MaxChars && len(selected) > 0 {

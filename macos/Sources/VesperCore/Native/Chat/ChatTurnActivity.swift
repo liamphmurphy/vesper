@@ -260,6 +260,7 @@ public struct ChatRecalledContextItem: Sendable, Equatable, Identifiable {
     public var href: String
     public var score: Double
     public var pinned: Bool
+    public var pinScope: String? // "chat" or "global" when pinned
     public var reason: String?
 
     public init(
@@ -271,6 +272,7 @@ public struct ChatRecalledContextItem: Sendable, Equatable, Identifiable {
         href: String = "",
         score: Double = 0,
         pinned: Bool = false,
+        pinScope: String? = nil,
         reason: String? = nil
     ) {
         self.id = id
@@ -281,6 +283,7 @@ public struct ChatRecalledContextItem: Sendable, Equatable, Identifiable {
         self.href = href
         self.score = score
         self.pinned = pinned
+        self.pinScope = pinScope
         self.reason = reason
     }
 }
@@ -1404,6 +1407,7 @@ public struct ChatTurnActivity: Sendable, Equatable {
                 if case .bool(let b) = obj["pinned"] { return b }
                 return false
             }()
+            let pinScope = obj["pin_scope"]?.stringValue
             let reason = obj["reason"]?.stringValue
             items.append(ChatRecalledContextItem(
                 id: id,
@@ -1414,6 +1418,7 @@ public struct ChatTurnActivity: Sendable, Equatable {
                 href: href,
                 score: score,
                 pinned: pinned,
+                pinScope: pinScope,
                 reason: reason
             ))
         }

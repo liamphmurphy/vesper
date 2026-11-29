@@ -239,8 +239,8 @@ func TestRecallForTurnFullTranscriptLibraryPinMuteAndPrivacy(t *testing.T) {
 	for _, it := range res.Items {
 		gotIDs[it.ID] = it
 	}
-	if it, ok := gotIDs[pinPage.Note.ID.String()]; !ok || !it.Pinned {
-		t.Fatalf("expected pinned page %s in recall results, got %+v", pinPage.Note.ID, res.Items)
+	if it, ok := gotIDs[pinPage.Note.ID.String()]; !ok || !it.Pinned || it.PinScope != "chat" {
+		t.Fatalf("expected chat-pinned page %s with pin_scope=chat in recall results, got %+v", pinPage.Note.ID, res.Items)
 	}
 	if _, ok := gotIDs[page.Note.ID.String()]; ok {
 		t.Fatalf("muted page %s must be excluded from recall, got %+v", page.Note.ID, res.Items)
@@ -358,11 +358,11 @@ func TestRecallForTurnSuppressesNoisyAppleNLEmbeddingHits(t *testing.T) {
 	// - sign-in credential prompt vs unrelated K8s doc: ~0.48 (zero corroboration -> must reject)
 	emb := scriptedAppleNLEmbedder{
 		vectors: map[string][]float32{
-			"Agreed, go ahead":              {1, 0, 0, 0},
-			"sign-in credentials":           {1, 0, 0, 0},
-			"Goldman interview":             {0.28, 0.96, 0, 0},
-			"Kubernetes Ingress Tuning":     {0.48, 0.877, 0, 0},
-			"OAuth Passkey Runbook":         {0.40, 0.9165, 0, 0},
+			"Agreed, go ahead":          {1, 0, 0, 0},
+			"sign-in credentials":       {1, 0, 0, 0},
+			"Goldman interview":         {0.28, 0.96, 0, 0},
+			"Kubernetes Ingress Tuning": {0.48, 0.877, 0, 0},
+			"OAuth Passkey Runbook":     {0.40, 0.9165, 0, 0},
 		},
 	}
 	sem := semantic.New(q, emb, nil)
