@@ -238,7 +238,13 @@ final class WebContentController: NSViewController, WKNavigationDelegate, WKUIDe
         guard match != nil || nativeHost != nil else { return }
         removeNativeHost()
         if let match {
-            let context = NativeScreenContext(match: match, store: app.system.store) { [weak self] path, newTab in
+            let initiallyVisible = host.map { $0.isTabVisible(self) } ?? true
+            let scopedStore = app.system.store.scoped(initiallyActive: initiallyVisible)
+            let context = NativeScreenContext(
+                match: match,
+                store: scopedStore,
+                chatStreams: app.system.chatStreams
+            ) { [weak self] path, newTab in
                 guard let self else { return }
                 if newTab { self.app.openVesperTab(path: path, nextTo: self.ownerWindow) } else { self.navigate(path: path) }
             }
@@ -250,7 +256,7 @@ final class WebContentController: NSViewController, WKNavigationDelegate, WKUIDe
             context.isActiveTabCheck = { [weak self] in
                 guard let self else { return false }
                 guard let host = self.host else { return true }
-                return host.content === self
+                return host.isTabVisible(self)
             }
             context.baseURL = { [weak self] in self?.app.connection?.baseURL }
             context.openCustomAppWindow = { [weak self] slug in self?.app.aux.openCustomAppWindow(slug: slug) }
@@ -293,6 +299,11 @@ final class WebContentController: NSViewController, WKNavigationDelegate, WKUIDe
         // `onChange`) or mid-event; freeing its NSHostingView there is a use-after-free. Let it go
         // on the next main-queue turn instead.
         DispatchQueue.main.async { withExtendedLifetime(host) {} }
+    }
+
+    /// Pauses or resumes this tab's scoped `QueryStore` observations when hidden or shown.
+    func setTabVisible(_ visible: Bool) {
+        nativeHost?.context.setTabVisible(visible)
     }
 
     func teardown() {

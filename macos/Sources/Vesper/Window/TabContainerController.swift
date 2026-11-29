@@ -18,6 +18,11 @@ final class TabContainerController: NSViewController {
 
     var mountedCount: Int { mounted.count }
 
+    /// True while `controller` is currently shown on screen in this container.
+    func isVisible(_ controller: NSViewController) -> Bool {
+        current === controller
+    }
+
     init(maxMountedTabs: Int = defaultMaxMountedTabs) {
         self.maxMountedTabs = max(1, maxMountedTabs)
         super.init(nibName: nil, bundle: nil)
@@ -128,6 +133,7 @@ final class TabContainerController: NSViewController {
         child.autoresizingMask = []
         child.frame = frozenFrame
         child.isHidden = true
+        (controller as? WebContentController)?.setTabVisible(false)
     }
 
     /// Re-attaches edge constraints for the active tab so it tracks the container's current bounds.
@@ -148,6 +154,7 @@ final class TabContainerController: NSViewController {
             activeConstraints[key] = constraints
         }
         child.isHidden = false
+        (controller as? WebContentController)?.setTabVisible(true)
         view.needsLayout = true
     }
 

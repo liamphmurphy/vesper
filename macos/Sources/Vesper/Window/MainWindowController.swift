@@ -266,6 +266,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         content.dispatch(command)
     }
 
+    /// True while `tab` is currently displayed on screen in this window (active tab or split pane).
+    func isTabVisible(_ tab: WebContentController) -> Bool {
+        container.isVisible(tab)
+    }
+
     /// A tab switched between its web view and a native screen: the find bar follows the active one.
     func findTargetChanged(_ tab: WebContentController) {
         guard tab === content else { return }

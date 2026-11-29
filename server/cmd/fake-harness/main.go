@@ -170,6 +170,22 @@ func text(s string) {
 		item("item.completed", map[string]any{"id": fmt.Sprintf("item_%d", items), "type": "agent_message", "text": s})
 		return
 	}
+	if os.Getenv("FAKE_HARNESS_STREAM_DELTAS") == "1" && !agy && (sessionProto == protoLegacy || sessionProto == protoClaudeSession) {
+		words := strings.SplitAfter(s, " ")
+		for _, w := range words {
+			if w == "" {
+				continue
+			}
+			emit(map[string]any{
+				"type": "stream_event",
+				"event": map[string]any{
+					"type":  "content_block_delta",
+					"index": 0,
+					"delta": map[string]any{"type": "text_delta", "text": w},
+				},
+			})
+		}
+	}
 	emit(map[string]any{"type": "assistant", "message": map[string]any{"role": "assistant", "content": []any{map[string]any{"type": "text", "text": s}}}})
 }
 

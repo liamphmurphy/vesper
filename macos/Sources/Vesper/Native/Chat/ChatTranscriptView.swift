@@ -308,6 +308,15 @@ struct ChatTranscriptView: View {
                                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.985, anchor: .top)))
                                     .id("live-activity")
                                     ChatLiveAsidesView(parentChatId: chatId, asides: liveAsides)
+                                    ChatStreamingReplyBubble(
+                                        chatId: chatId,
+                                        speaker: session?.speaker ?? session?.persona,
+                                        fallbackSpeakerName: session?.agent.name ?? "Assistant",
+                                        isNearBottom: isNearBottom,
+                                        onScrollToBottom: {
+                                            proxy.scrollTo("transcript-bottom", anchor: .bottom)
+                                        }
+                                    )
                                 }
                             }
                             .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.86), value: isRunning)
@@ -390,6 +399,12 @@ struct ChatTranscriptView: View {
                     }
                     .onChange(of: messages.last?.id) { oldId, lastId in
                         guard oldId != nil, lastId != nil else { return }
+                        context.chatStreams.reconcile(
+                            chatId: chatId,
+                            runId: session?.currentRunId,
+                            isRunning: isRunning,
+                            messages: messages
+                        )
                         let lastRole = messages.last?.role
                         let isUser = lastRole == .user
                         if ChatScrollLockLogic.shouldAutoScrollOnNewMessage(
@@ -416,6 +431,12 @@ struct ChatTranscriptView: View {
                                 }
                             }
                         } else if wasRunning {
+                            context.chatStreams.reconcile(
+                                chatId: chatId,
+                                runId: session?.currentRunId,
+                                isRunning: false,
+                                messages: messages
+                            )
                             let finishedRunId = session?.currentRunId ?? messages.last(where: { $0.runId != nil })?.runId
                             if let finishedRunId, !finishedRunId.isEmpty {
                                 Task { _ = await context.store.refetch(API.listRunEvents(id: finishedRunId)) }
@@ -543,14 +564,95 @@ struct ChatTranscriptView: View {
     private func pollWhileActive() async {
         guard isRunning || hasAnsweringAside else { return }
         while !Task.isCancelled {
-            try? await Task.sleep(for: .milliseconds(1500))
+            // SSE `chat.updated` / `chat.delta` / `run.event` push in real time; keep a calm 5s
+            // fallback only while this tab is visible so hidden tabs do zero background polling.
+            try? await Task.sleep(for: .seconds(5))
             guard !Task.isCancelled else { return }
+            guard context.isActiveTab else { continue }
             if isRunning {
                 _ = await context.store.refetch(API.getChat(id: chatId))
                 _ = await context.store.refetch(messagesRequest)
                 _ = await context.store.refetch(API.listChatFollowups(id: chatId))
             }
             _ = await context.store.refetch(asidesRequest)
+        }
+    }
+}
+
+// MARK: - Live Streaming Reply Bubble
+
+/// Renders live tokens pushed over SSE `chat.delta` frames directly beneath the live activity card.
+/// Reads only `context.chatStreams.stream(for: chatId)` so streaming tokens in one chat never
+/// invalidate the transcript array or re-render other chats.
+private struct ChatStreamingReplyBubble: View {
+    @Environment(NativeScreenContext.self) private var context
+    @Environment(\.vesperTheme) private var theme
+
+    let chatId: String
+    let speaker: API.PersonaSummary?
+    let fallbackSpeakerName: String
+    let isNearBottom: Bool
+    let onScrollToBottom: @MainActor () -> Void
+
+    var body: some View {
+        if let turn = context.chatStreams.stream(for: chatId), !turn.display.isEmpty {
+            let p = theme.palette
+            let speakerName = speaker?.name ?? fallbackSpeakerName
+
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    WorkPersonaAvatarView(
+                        id: speaker?.id,
+                        handle: nil,
+                        name: speakerName,
+                        size: 24,
+                        preferCharacter: true
+                    )
+                    Text(speakerName)
+                        .font(.system(size: theme.pointSize(.body), weight: .semibold))
+                        .foregroundStyle(p.text)
+                    HStack(spacing: 4) {
+                        ChatPulsingStatusDot(color: p.accent, size: 5, active: !turn.isDone)
+                        Text(turn.isDone ? "Finishing…" : "Streaming")
+                            .font(.system(size: theme.pointSize(.micro), weight: .semibold))
+                            .foregroundStyle(p.accent)
+                    }
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(p.accent.opacity(0.11), in: Capsule())
+                }
+
+                VStack(alignment: .leading, spacing: 10) {
+                    if !turn.display.markdown.isEmpty {
+                        MarkdownView(
+                            markdown: turn.display.markdown,
+                            textStyle: .chat,
+                            chat: true
+                        )
+                    }
+                    if let pendingKind = turn.display.pendingRichBlockKind {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text(ChatStreamingMarkdownLogic.placeholderLabel(for: pendingKind))
+                                .font(.system(size: theme.pointSize(.small), weight: .medium))
+                                .foregroundStyle(p.secondaryText)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .frame(maxWidth: .infinity, minHeight: 42, alignment: .leading)
+                        .background(theme.swiftUIColor("surface-sunken", fallback: p.surface), in: RoundedRectangle(cornerRadius: 10))
+                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border))
+                    }
+                }
+                .padding(.leading, 32)
+            }
+            .id("streaming-reply-\(chatId)")
+            .onChange(of: turn.display.markdown.count) { _, _ in
+                if isNearBottom {
+                    onScrollToBottom()
+                }
+            }
         }
     }
 }

@@ -358,7 +358,7 @@ func runApp(ctx context.Context, log *slog.Logger, args []string) error {
 		mediaSvc := srv.MediaService()
 		go func() {
 			defer runnerStarting.Store(false)
-			runnerDone <- runAppMicroVMRunner(ctx, log, dataDir, exeDir, baseURL, designWorkerURL, designToken, pool, blobs, box, blobCfg.ArtifactBucket, appCfg, apiHandler, imgMgr, speechBroker, mediaSvc, srv.SetCustomAppVM, func() {
+			runnerDone <- runAppMicroVMRunner(ctx, log, dataDir, exeDir, baseURL, designWorkerURL, designToken, pool, blobs, box, blobCfg.ArtifactBucket, appCfg, apiHandler, imgMgr, speechBroker, mediaSvc, events, srv.SetCustomAppVM, func() {
 				runnerStarting.Store(false)
 			})
 		}()
@@ -454,6 +454,7 @@ func runAppMicroVMRunner(
 	imgMgr *ImageManager,
 	speechBroker *speech.Broker,
 	mediaSvc *media.Service,
+	events *realtime.Hub,
 	setCustomAppVM func(customapps.VMBackend),
 	onHeartbeat func(),
 ) error {
@@ -569,6 +570,7 @@ func runAppMicroVMRunner(
 		Log:          log,
 		SpeechBroker: speechBroker,
 		Media:        mediaSvc,
+		Events:       events,
 		Workflows:    workflows,
 		Designs:      &designs.Service{Pool: pool, Worker: &designs.Worker{URL: designWorkerURL, Token: designToken}, Blobs: blobs, Bucket: artifactBucket},
 		Scheduled: &runs.Service{

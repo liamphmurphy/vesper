@@ -10,7 +10,7 @@ public enum SSE {
         event(fromLine: line)?.type
     }
 
-    /// The whole hint of one stream line: its type and the ids it names (strings only).
+    /// The whole hint of one stream line: its type, ids, and optional ephemeral streaming payload.
     public static func event(fromLine line: String) -> ServerEvent? {
         guard line.hasPrefix("data:") else { return nil }
         let raw = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
@@ -19,6 +19,42 @@ public enum SSE {
               let type = object["type"] as? String
         else { return nil }
         let ids = (object["ids"] as? [Any])?.compactMap { $0 as? String } ?? []
+
+        if type == "chat.delta", let chatId = object["chat_id"] as? String, !chatId.isEmpty {
+            let payload = ChatDeltaPayload(
+                chatId: chatId,
+                runId: object["run_id"] as? String ?? "",
+                turnId: object["turn_id"] as? String ?? "",
+                seq: object["seq"] as? Int ?? 0,
+                delta: object["delta"] as? String ?? "",
+                reset: object["reset"] as? Bool ?? false,
+                done: object["done"] as? Bool ?? false
+            )
+            return ServerEvent(type: type, ids: ids, chatDelta: payload)
+        }
+
+        if type == "run.event",
+           let runId = object["run_id"] as? String, !runId.isEmpty,
+           let eventType = object["event_type"] as? String, !eventType.isEmpty {
+            let at = object["at"] as? String ?? ""
+            let chatId = (object["chat_id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            var decodedPayload: [String: JSONValue] = [:]
+            if let rawPayload = object["payload"],
+               JSONSerialization.isValidJSONObject(rawPayload),
+               let payloadData = try? JSONSerialization.data(withJSONObject: rawPayload),
+               let parsed = try? JSONDecoder().decode([String: JSONValue].self, from: payloadData) {
+                decodedPayload = parsed
+            }
+            let payload = RunEventPushPayload(
+                runId: runId,
+                chatId: chatId,
+                eventType: eventType,
+                at: at,
+                payload: decodedPayload
+            )
+            return ServerEvent(type: type, ids: ids, runEvent: payload)
+        }
+
         return ServerEvent(type: type, ids: ids)
     }
 

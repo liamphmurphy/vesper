@@ -17,6 +17,8 @@ final class SystemServices {
     private let runMonitor = RunMonitor()
     /// The native screens' shared data cache: one per app, so every window reads the same answers.
     let store = QueryStore()
+    /// Ephemeral per-chat live token streams and incremental run events from GET /events.
+    let chatStreams = ChatStreamStore()
     private var client: APIClient?
     private var monitoredConnection: Connection?
 
@@ -79,7 +81,10 @@ final class SystemServices {
             self?.inboxMonitor.handleServerEvent(type)
             self?.runMonitor.handleServerEvent(type)
         }
-        eventStream.onServerEvent = { [weak self] event in self?.store.handle(event) }
+        eventStream.onServerEvent = { [weak self] event in
+            self?.chatStreams.handle(event)
+            self?.store.handle(event)
+        }
         // The monitors call back after every refetch; skip unchanged answers so they don't redraw
         // the Dock tile, the menu-bar item and every window's rail.
         inboxMonitor.onBadgeChange = { [weak self] text, count in
@@ -133,6 +138,7 @@ final class SystemServices {
         guard connection != monitoredConnection else { return }
         monitoredConnection = connection
         eventStream.stop()
+        chatStreams.clearAll()
         inboxMonitor.stop()
         runMonitor.stop()
         nativeRail.stop()

@@ -1,13 +1,75 @@
 import Foundation
 
-/// One server change hint from GET /events: `{"type": "ticket.updated", "ids": [...]}`.
+/// Ephemeral token chunk streamed in memory over GET /events while a chat turn writes.
+public struct ChatDeltaPayload: Sendable, Equatable {
+    public var chatId: String
+    public var runId: String
+    public var turnId: String
+    public var seq: Int
+    public var delta: String
+    public var reset: Bool
+    public var done: Bool
+
+    public init(
+        chatId: String,
+        runId: String,
+        turnId: String = "",
+        seq: Int = 0,
+        delta: String = "",
+        reset: Bool = false,
+        done: Bool = false
+    ) {
+        self.chatId = chatId
+        self.runId = runId
+        self.turnId = turnId
+        self.seq = seq
+        self.delta = delta
+        self.reset = reset
+        self.done = done
+    }
+}
+
+/// Ephemeral incremental run event pushed in memory over GET /events for instant activity updates.
+public struct RunEventPushPayload: Sendable, Equatable {
+    public var runId: String
+    public var chatId: String?
+    public var eventType: String
+    public var at: String
+    public var payload: [String: JSONValue]
+
+    public init(
+        runId: String,
+        chatId: String? = nil,
+        eventType: String,
+        at: String,
+        payload: [String: JSONValue] = [:]
+    ) {
+        self.runId = runId
+        self.chatId = chatId
+        self.eventType = eventType
+        self.at = at
+        self.payload = payload
+    }
+}
+
+/// One server change hint from GET /events: `{"type": "ticket.updated", "ids": [...]}`
+/// or an ephemeral streaming frame (`chat.delta`, `run.event`).
 public struct ServerEvent: Sendable, Equatable {
     public var type: String
     public var ids: [String]
+    public var chatDelta: ChatDeltaPayload?
+    public var runEvent: RunEventPushPayload?
 
-    public init(type: String, ids: [String] = []) {
+    public init(
+        type: String,
+        ids: [String] = [],
+        chatDelta: ChatDeltaPayload? = nil,
+        runEvent: RunEventPushPayload? = nil
+    ) {
         self.type = type
         self.ids = ids
+        self.chatDelta = chatDelta
+        self.runEvent = runEvent
     }
 }
 
@@ -74,41 +136,67 @@ public enum LiveUpdates {
 
     /// The web query key roots a hint invalidates (web `invalidatedBy`).
     public static func invalidatedRoots(_ type: String) -> [String] {
+        if type == "chat.delta" || type == "run.event" { return [] }
         if type == "run.events" { return ["runs"] }
         let entity = String(type.split(separator: ".", maxSplits: 1).first ?? "")
         let keys = prefixes[entity] ?? []
         return quiet.contains(type) ? keys : keys + ["dashboard", "epics", "agent-overviews"]
     }
 
-    /// What a hint makes stale in `QueryStore`: path resources, or exact path prefixes for
-    /// `run.events` with run ids (one run's events shouldn't refetch every run).
+    /// What a hint makes stale in `QueryStore`: path resources, exact path prefixes for
+    /// `run.events` with run ids, and ID-scoped entity invalidation for `chat.*` / `run.*`
+    /// so an update to chat A never refetches unrelated chat B's 200-message transcript.
     public static func invalidation(for event: ServerEvent) -> QueryInvalidation {
+        if event.type == "chat.delta" || event.type == "run.event" {
+            return QueryInvalidation()
+        }
+        let ids = event.ids.filter { !$0.isEmpty }
         if event.type == "run.events" {
-            let ids = event.ids.filter { !$0.isEmpty }
             if !ids.isEmpty { return QueryInvalidation(prefixes: ids.map { ["runs", $0] }) }
         }
         var resources = Set<String>()
         for root in invalidatedRoots(event.type) {
             resources.formUnion(resourceAliases[root] ?? [root])
         }
-        return QueryInvalidation(resources: resources)
+        var scopedEntities: [String: Set<String>] = [:]
+        if !ids.isEmpty {
+            let entity = String(event.type.split(separator: ".", maxSplits: 1).first ?? "")
+            if entity == "chat" {
+                scopedEntities["chats"] = Set(ids)
+            } else if entity == "run" {
+                scopedEntities["runs"] = Set(ids)
+            }
+        }
+        return QueryInvalidation(resources: resources, scopedEntities: scopedEntities)
     }
 }
 
 /// A set of cached queries to mark stale: any whose template names one of `resources`, or whose
-/// path starts with one of `prefixes`.
+/// path starts with one of `prefixes`. When `scopedEntities` constrains an entity segment (such as
+/// `"chats"` or `"runs"`), per-ID detail paths like `/chats/{id}/messages` match only if `{id}` is
+/// in the allowed set, while collection paths like `/chats` still invalidate normally.
 public struct QueryInvalidation: Sendable, Equatable {
     public var resources: Set<String>
     public var prefixes: [[String]]
+    public var scopedEntities: [String: Set<String>]
 
-    public init(resources: Set<String> = [], prefixes: [[String]] = []) {
+    public init(
+        resources: Set<String> = [],
+        prefixes: [[String]] = [],
+        scopedEntities: [String: Set<String>] = [:]
+    ) {
         self.resources = resources
         self.prefixes = prefixes
+        self.scopedEntities = scopedEntities
     }
 
     public func matches(_ key: QueryKey) -> Bool {
-        !key.resources.isDisjoint(with: resources) || prefixes.contains { key.hasPrefix($0) }
+        if key.segments.count >= 2, let allowed = scopedEntities[key.segments[0]] {
+            let targetID = key.segments[1].removingPercentEncoding ?? key.segments[1]
+            return allowed.contains(targetID)
+        }
+        return !key.resources.isDisjoint(with: resources) || prefixes.contains { key.hasPrefix($0) }
     }
 
-    public var isEmpty: Bool { resources.isEmpty && prefixes.isEmpty }
+    public var isEmpty: Bool { resources.isEmpty && prefixes.isEmpty && scopedEntities.isEmpty }
 }

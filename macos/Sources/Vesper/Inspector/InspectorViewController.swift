@@ -93,6 +93,7 @@ final class InspectorViewController: NSViewController {
         let ctx = NativeScreenContext(
             match: NativeRouteMatch(screen: .chat, path: "/companion", params: [:], query: [:]),
             store: app.system.store,
+            chatStreams: app.system.chatStreams,
             open: navigate
         )
         ctx.window = ownerWindow

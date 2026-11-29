@@ -1,0 +1,167 @@
+import XCTest
+@testable import VesperCore
+
+private struct StreamCounter: Codable, Sendable, Equatable { var n: Int }
+
+private final class ScopedStubServer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var answers: [String: (Int, Any)] = [:]
+    private var hitCounts: [String: Int] = [:]
+
+    func answer(_ path: String, _ body: Any) {
+        lock.lock(); answers[path] = (200, body); lock.unlock()
+    }
+
+    func hits(_ path: String) -> Int {
+        lock.lock(); defer { lock.unlock() }
+        return hitCounts[path] ?? 0
+    }
+
+    var client: APIClient {
+        APIClient(baseURL: URL(string: "http://localhost:8080")!, sessionToken: "tok") { [self] request in
+            let path = request.url!.path
+            lock.withLock { hitCounts[path, default: 0] += 1 }
+            let (status, body) = lock.withLock { answers[path] ?? (404, ["message": "no"]) }
+            let data = try JSONSerialization.data(withJSONObject: body)
+            return (data, HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
+        }
+    }
+}
+
+@MainActor
+final class ChatStreamingTests: XCTestCase {
+    func testSSEDecodesChatDeltaAndRunEvent() {
+        let deltaLine = #"data: {"type":"chat.delta","ids":["c1"],"chat_id":"c1","run_id":"r1","turn_id":"t1","seq":2,"delta":"Hello ","reset":true,"done":false}"#
+        let ev = SSE.event(fromLine: deltaLine)
+        XCTAssertEqual(ev?.type, "chat.delta")
+        XCTAssertEqual(ev?.ids, ["c1"])
+        XCTAssertEqual(ev?.chatDelta, ChatDeltaPayload(chatId: "c1", runId: "r1", turnId: "t1", seq: 2, delta: "Hello ", reset: true, done: false))
+
+        let runLine = #"data: {"type":"run.event","ids":["r1"],"run_id":"r1","chat_id":"c1","event_type":"tool_call","at":"2026-11-29T01:00:00Z","payload":{"tool":"Read","id":"call-1"}}"#
+        let rev = SSE.event(fromLine: runLine)
+        XCTAssertEqual(rev?.type, "run.event")
+        XCTAssertEqual(rev?.runEvent?.runId, "r1")
+        XCTAssertEqual(rev?.runEvent?.eventType, "tool_call")
+        XCTAssertEqual(rev?.runEvent?.payload["tool"], .string("Read"))
+    }
+
+    func testLiveUpdatesScopesChatInvalidationsAndSkipsEphemeralFrames() {
+        XCTAssertTrue(LiveUpdates.invalidation(for: ServerEvent(type: "chat.delta", ids: ["c1"])).isEmpty)
+        XCTAssertTrue(LiveUpdates.invalidation(for: ServerEvent(type: "run.event", ids: ["r1"])).isEmpty)
+
+        let inv = LiveUpdates.invalidation(for: ServerEvent(type: "chat.updated", ids: ["chat-a"]))
+        let chatAMessages = QueryKey(path: "/api/v1/chats/chat-a/messages", template: "/chats/{id}/messages")
+        let chatBMessages = QueryKey(path: "/api/v1/chats/chat-b/messages", template: "/chats/{id}/messages")
+        let chatBDetail = QueryKey(path: "/api/v1/chats/chat-b", template: "/chats/{id}")
+        let chatList = QueryKey(path: "/api/v1/chats", template: "/chats")
+        let dock = QueryKey(path: "/api/v1/persona-dock", template: "/persona-dock")
+
+        XCTAssertTrue(inv.matches(chatAMessages), "Target chat messages must invalidate")
+        XCTAssertFalse(inv.matches(chatBMessages), "Unrelated chat messages must NOT invalidate")
+        XCTAssertFalse(inv.matches(chatBDetail), "Unrelated chat session must NOT invalidate")
+        XCTAssertTrue(inv.matches(chatList), "Chat collection list must still invalidate")
+        XCTAssertTrue(inv.matches(dock), "Persona dock summary must still invalidate")
+    }
+
+    func testScopedQueryStorePausesHiddenTabAndRevalidatesOnceOnFocus() async {
+        let server = ScopedStubServer()
+        server.answer("/api/v1/chats/chat-a/messages", ["n": 1])
+        server.answer("/api/v1/chats/chat-b/messages", ["n": 10])
+        let root = QueryStore(client: server.client, staleAfter: 30)
+
+        let reqA = APIRequest<StreamCounter>(method: "GET", template: "/chats/{id}/messages", path: "/api/v1/chats/chat-a/messages", decode: .json)
+        let reqB = APIRequest<StreamCounter>(method: "GET", template: "/chats/{id}/messages", path: "/api/v1/chats/chat-b/messages", decode: .json)
+
+        let tabA = root.scoped(initiallyActive: true)
+        let tabB = root.scoped(initiallyActive: true)
+        tabA.observe(reqA)
+        tabB.observe(reqB)
+        let entryA = tabA.load(reqA)
+        let entryB = tabB.load(reqB)
+        while let t = entryA.task { await t.value }
+        while let t = entryB.task { await t.value }
+        XCTAssertEqual(server.hits("/api/v1/chats/chat-a/messages"), 1)
+        XCTAssertEqual(server.hits("/api/v1/chats/chat-b/messages"), 1)
+
+        // Hide Tab B, then broadcast broad chat invalidation (empty ids).
+        tabB.setActive(false)
+        server.answer("/api/v1/chats/chat-a/messages", ["n": 2])
+        server.answer("/api/v1/chats/chat-b/messages", ["n": 20])
+        root.handle(ServerEvent(type: "chat.updated", ids: []))
+        while let t = entryA.task { await t.value }
+
+        XCTAssertEqual(server.hits("/api/v1/chats/chat-a/messages"), 2, "Visible Tab A refetched immediately")
+        XCTAssertEqual(server.hits("/api/v1/chats/chat-b/messages"), 1, "Hidden Tab B skipped background refetch")
+
+        // Focusing Tab B revalidates once and loads the new value.
+        tabB.setActive(true)
+        while let t = entryB.task { await t.value }
+        XCTAssertEqual(server.hits("/api/v1/chats/chat-b/messages"), 2)
+        XCTAssertEqual(entryB.data, StreamCounter(n: 20))
+
+        tabA.releaseScope()
+        tabB.releaseScope()
+    }
+
+    func testStreamingMarkdownStabilizesRichAndCodeFences() {
+        let partialChart = "Here is revenue:\n\n```chart\n{\"type\":\"bar\",\"title\":\"Q4"
+        let chartDisplay = ChatStreamingMarkdownLogic.prepareForDisplay(partialChart)
+        XCTAssertEqual(chartDisplay.markdown, "Here is revenue:")
+        XCTAssertEqual(chartDisplay.pendingRichBlockKind, "chart")
+
+        let closedChart = partialChart + "\"}\n```\nDone."
+        let closedDisplay = ChatStreamingMarkdownLogic.prepareForDisplay(closedChart)
+        XCTAssertEqual(closedDisplay.markdown, closedChart)
+        XCTAssertNil(closedDisplay.pendingRichBlockKind)
+
+        let partialCode = "Example:\n```swift\nlet x = 1"
+        let codeDisplay = ChatStreamingMarkdownLogic.prepareForDisplay(partialCode)
+        XCTAssertEqual(codeDisplay.markdown, "Example:\n```swift\nlet x = 1\n```")
+        XCTAssertNil(codeDisplay.pendingRichBlockKind)
+    }
+
+    func testChatStreamStoreAccumulatesResetsAndMergesRunEvents() {
+        let store = ChatStreamStore(throttleInterval: .zero)
+        store.handle(ServerEvent(
+            type: "chat.delta",
+            ids: ["c1"],
+            chatDelta: ChatDeltaPayload(chatId: "c1", runId: "r1", turnId: "t1", seq: 1, delta: "Checking...", reset: true)
+        ))
+        XCTAssertEqual(store.stream(for: "c1")?.display.markdown, "Checking...")
+
+        // Tool boundary reset replaces preview cleanly.
+        store.handle(ServerEvent(
+            type: "chat.delta",
+            ids: ["c1"],
+            chatDelta: ChatDeltaPayload(chatId: "c1", runId: "r1", turnId: "t1", seq: 2, delta: "Answer: ", reset: true)
+        ))
+        store.handle(ServerEvent(
+            type: "chat.delta",
+            ids: ["c1"],
+            chatDelta: ChatDeltaPayload(chatId: "c1", runId: "r1", turnId: "t1", seq: 3, delta: "42", reset: false, done: true)
+        ))
+        XCTAssertEqual(store.stream(for: "c1")?.display.markdown, "Answer: 42")
+        XCTAssertEqual(store.stream(for: "c1")?.isDone, true)
+
+        // Ephemeral run events merge only entries newer than persisted events.
+        store.handle(ServerEvent(
+            type: "run.event",
+            ids: ["r1"],
+            runEvent: RunEventPushPayload(runId: "r1", chatId: "c1", eventType: "tool_call", at: "2026-11-29T01:00:01Z")
+        ))
+        store.handle(ServerEvent(
+            type: "run.event",
+            ids: ["r1"],
+            runEvent: RunEventPushPayload(runId: "r1", chatId: "c1", eventType: "tool_result", at: "2026-11-29T01:00:03Z")
+        ))
+        let persisted = [ChatRunEvent(seq: 1, type: "tool_call", at: "2026-11-29T01:00:02Z")]
+        let merged = store.mergedEvents(persisted: persisted, runId: "r1")
+        XCTAssertEqual(merged.count, 2)
+        XCTAssertEqual(merged.last?.type, "tool_result")
+
+        // Turn end clears both stream and ephemeral run events.
+        store.reconcile(chatId: "c1", runId: "r1", isRunning: false, messages: [])
+        XCTAssertNil(store.stream(for: "c1"))
+        XCTAssertTrue(store.ephemeralEvents(for: "r1").isEmpty)
+    }
+}

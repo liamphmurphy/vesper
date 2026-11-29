@@ -36,7 +36,7 @@ final class CustomAppWindowController: NSWindowController, NSWindowDelegate, NST
             params: ["slug": slug],
             query: ["standalone": "1"]
         )
-        let ctx = NativeScreenContext(match: match, store: app.system.store) { [weak app] targetPath, newTab in
+        let ctx = NativeScreenContext(match: match, store: app.system.store, chatStreams: app.system.chatStreams) { [weak app] targetPath, newTab in
             guard let app else { return }
             if newTab {
                 app.openVesperTab(path: targetPath, nextTo: app.keyController?.window)
