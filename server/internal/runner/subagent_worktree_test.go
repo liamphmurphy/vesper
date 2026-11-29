@@ -341,6 +341,14 @@ func RunGreeting(g Greeter, who string) string {
 			"tool": "code_callers",
 			"args": map[string]any{"symbol": "Greet"},
 		},
+		{
+			"tool": "code_grep",
+			"args": map[string]any{"pattern": "dirty", "literal": true},
+		},
+		{
+			"tool": "code_search",
+			"args": map[string]any{"query": "friendly greeting helper"},
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -361,8 +369,8 @@ func RunGreeting(g Greeter, who string) string {
 	if err := json.Unmarshal([]byte(*run.Outcome), &rawSteps); err != nil {
 		t.Fatalf("unmarshal outcome (%s): %v", *run.Outcome, err)
 	}
-	if len(rawSteps) != 6 {
-		t.Fatalf("got %d steps, want 6: %s", len(rawSteps), *run.Outcome)
+	if len(rawSteps) != 8 {
+		t.Fatalf("got %d steps, want 8: %s", len(rawSteps), *run.Outcome)
 	}
 
 	var sym1, sym2, symDirty codegraph.SymbolsResult
@@ -431,5 +439,24 @@ func RunGreeting(g Greeter, who string) string {
 	}
 	if !foundCaller {
 		t.Fatalf("step 5 missing RunGreeting caller of Greet: %+v", callersRes.References)
+	}
+
+	var grepRes codegraph.GrepResult
+	if err := json.Unmarshal(rawSteps[6], &grepRes); err != nil {
+		t.Fatalf("unmarshal step 6 (code_grep): %v", err)
+	}
+	if grepRes.Total < 1 || len(grepRes.Groups) == 0 {
+		t.Fatalf("step 6 expected grep match in dirty extra.go, got %+v", grepRes)
+	}
+	if grepRes.Groups[0].File != "greeter/extra.go" || grepRes.Groups[0].Enclosing == nil || grepRes.Groups[0].Enclosing.Name != "UncommittedHelper" {
+		t.Fatalf("step 6 group[0] = %+v, want greeter/extra.go enclosed in UncommittedHelper", grepRes.Groups[0])
+	}
+
+	var searchRes codegraph.SearchResult
+	if err := json.Unmarshal(rawSteps[7], &searchRes); err != nil {
+		t.Fatalf("unmarshal step 7 (code_search): %v", err)
+	}
+	if !searchRes.CacheHit || searchRes.Total < 1 || len(searchRes.Results) == 0 {
+		t.Fatalf("step 7 unexpected code_search result: %+v", searchRes)
 	}
 }

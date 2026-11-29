@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	codeGraphPollInterval = 40 * time.Millisecond
+	codeGraphPollInterval = 20 * time.Millisecond
 	codeGraphPollTimeout  = 30 * time.Second
 )
 
@@ -37,6 +37,24 @@ type CodeCallersIn struct {
 	Container string `json:"container,omitempty" jsonschema:"Optional enclosing type/receiver name to rank matching call sites first."`
 	Path      string `json:"path,omitempty" jsonschema:"Optional repository-relative path prefix to restrict references."`
 	Limit     int    `json:"limit,omitempty" jsonschema:"Maximum number of references (default 60, max 200)."`
+}
+
+type CodeGrepIn struct {
+	Pattern         string `json:"pattern" jsonschema:"Text or regex pattern to search for across all repository files (code, SQL, YAML, JSON, Markdown, configs)."`
+	Literal         bool   `json:"literal,omitempty" jsonschema:"Treat pattern as a fixed literal string instead of a regular expression."`
+	CaseInsensitive bool   `json:"case_insensitive,omitempty" jsonschema:"Perform case-insensitive matching."`
+	Path            string `json:"path,omitempty" jsonschema:"Optional repository-relative file or directory path prefix to restrict the search."`
+	Glob            string `json:"glob,omitempty" jsonschema:"Optional file glob filter (e.g. *.sql, **/*.swift, *.yaml)."`
+	IncludeTests    *bool  `json:"include_tests,omitempty" jsonschema:"Include test files (default true; tests rank below production code). Set false to exclude tests."`
+	Limit           int    `json:"limit,omitempty" jsonschema:"Maximum number of matched lines returned (default 50, max 200)."`
+}
+
+type CodeSearchIn struct {
+	Query        string `json:"query" jsonschema:"Natural-language concept or keywords describing what you are looking for (e.g. 'revoke browser cookies on private tabs' or 'worktree merge conflict rollback')."`
+	Kind         string `json:"kind,omitempty" jsonschema:"Optional symbol kind filter: func, method, struct, interface, class, enum, actor, protocol, extension, type, const, var."`
+	Path         string `json:"path,omitempty" jsonschema:"Optional repository-relative path prefix to restrict results."`
+	IncludeTests *bool  `json:"include_tests,omitempty" jsonschema:"Include test files (default true; tests rank below production code). Set false to exclude tests."`
+	Limit        int    `json:"limit,omitempty" jsonschema:"Maximum number of ranked symbols returned (default 20, max 100)."`
 }
 
 func runCodeGraphTool(ctx context.Context, d Deps, c agents.Caller, toolName, op string, params any) (any, error) {
@@ -131,5 +149,35 @@ func codeCallersTool(ctx context.Context, d Deps, c agents.Caller, in CodeCaller
 		Container:  strings.TrimSpace(in.Container),
 		PathPrefix: strings.TrimSpace(in.Path),
 		Limit:      in.Limit,
+	})
+}
+
+func codeGrepTool(ctx context.Context, d Deps, c agents.Caller, in CodeGrepIn) (any, error) {
+	pat := in.Pattern
+	if strings.TrimSpace(pat) == "" {
+		return nil, apperr.Invalid("pattern", "pattern is required")
+	}
+	return runCodeGraphTool(ctx, d, c, "code_grep", "grep", codegraph.GrepQuery{
+		Pattern:         pat,
+		Literal:         in.Literal,
+		CaseInsensitive: in.CaseInsensitive,
+		PathPrefix:      strings.TrimSpace(in.Path),
+		Glob:            strings.TrimSpace(in.Glob),
+		IncludeTests:    in.IncludeTests,
+		Limit:           in.Limit,
+	})
+}
+
+func codeSearchTool(ctx context.Context, d Deps, c agents.Caller, in CodeSearchIn) (any, error) {
+	q := strings.TrimSpace(in.Query)
+	if q == "" {
+		return nil, apperr.Invalid("query", "query is required")
+	}
+	return runCodeGraphTool(ctx, d, c, "code_search", "search", codegraph.SearchQuery{
+		Query:        q,
+		Kind:         strings.TrimSpace(in.Kind),
+		PathPrefix:   strings.TrimSpace(in.Path),
+		IncludeTests: in.IncludeTests,
+		Limit:        in.Limit,
 	})
 }

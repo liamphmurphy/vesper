@@ -189,8 +189,10 @@ type Runner struct {
 	// repoMaps are generated repo maps by repository and commit (repomap.go).
 	repoMaps repoMapCache
 	// codeGraph caches commit-indexed structural symbol graphs (codegraph_worker.go).
-	codeGraphOnce sync.Once
-	codeGraph     *codegraph.Cache
+	codeGraphOnce     sync.Once
+	codeGraph         *codegraph.Cache
+	codeGraphVecsOnce sync.Once
+	codeGraphVecs     *codegraph.VectorCache
 }
 
 const tokenEnv = "LAZYAGENTS_TOKEN"
