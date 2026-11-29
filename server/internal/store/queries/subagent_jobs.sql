@@ -1,6 +1,6 @@
 -- name: CreateSubagentJob :one
-INSERT INTO subagent_jobs (run_id, agent_type, role, prompt, tier, model, effort, requested_tier, reason, batch_id)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+INSERT INTO subagent_jobs (run_id, agent_type, role, prompt, tier, model, effort, requested_tier, reason, batch_id, isolated)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 RETURNING *;
 
 -- name: GetSubagentJob :one
@@ -53,3 +53,13 @@ WHERE run_id = sqlc.arg(run_id) AND status IN ('queued', 'running');
 
 -- name: ListSubagentJobsForRun :many
 SELECT * FROM subagent_jobs WHERE run_id = $1 ORDER BY created_at, id;
+
+-- name: SetSubagentJobWorktreeResult :exec
+UPDATE subagent_jobs
+SET merge_status = sqlc.arg(merge_status),
+    files_changed = sqlc.arg(files_changed),
+    lines_added = sqlc.arg(lines_added),
+    lines_removed = sqlc.arg(lines_removed),
+    conflict_files = sqlc.arg(conflict_files),
+    diff_patch = sqlc.arg(diff_patch)
+WHERE id = sqlc.arg(id);

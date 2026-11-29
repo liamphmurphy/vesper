@@ -37,6 +37,8 @@ var excluded = map[string]string{
 	"mail_contacts":             "cached Apple Contacts emails synced from iCloud CardDAV; the mail poller refills it",
 	"mail_triage_queue":         "ephemeral pending mail classification jobs claimed by the runner",
 	"semantic_embeddings":       "derived local semantic search float16 vectors; rebuilt incrementally on-device by the local indexer",
+	"codegraph_queries":         "ephemeral in-turn structural symbol graph queries claimed by the runner",
+	"browser_copilot_commands":  "ephemeral live Co-Pilot DOM observation/action commands and approval gates for active browser tabs",
 }
 
 // excludedPrefixes are table-name prefixes owned by a library with its own

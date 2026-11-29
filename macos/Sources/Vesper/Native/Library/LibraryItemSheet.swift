@@ -344,11 +344,25 @@ private struct LibraryPDFPane: View {
     var body: some View {
         PDFViewerView(model: model) { load() }
             .frame(minHeight: 420, maxHeight: .infinity)
-            .task(id: item.id) { await model.load(path: LibraryLogic.contentPath(item.id), client: context.store.client) }
+            .task(id: item.id) {
+                await model.load(
+                    path: LibraryLogic.contentPath(item.id),
+                    client: context.store.client,
+                    sourceId: item.id,
+                    sourceTitle: item.title
+                )
+            }
     }
 
     private func load() {
-        Task { await model.load(path: LibraryLogic.contentPath(item.id), client: context.store.client) }
+        Task {
+            await model.load(
+                path: LibraryLogic.contentPath(item.id),
+                client: context.store.client,
+                sourceId: item.id,
+                sourceTitle: item.title
+            )
+        }
     }
 }
 

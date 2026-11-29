@@ -13,6 +13,8 @@ public enum KnowledgeDestination: Sendable, Equatable, Hashable {
     case search(initialQuery: String?)
     case connect
     case graph
+    case base(id: String)
+    case folderBase(folder: String)
     case page(id: String)
     case attachment(id: String)
     case legacyWiki(path: String)
@@ -24,6 +26,16 @@ public enum KnowledgeDestination: Sendable, Equatable, Hashable {
 
     public var activeAttachmentId: String? {
         if case .attachment(let id) = self { return id }
+        return nil
+    }
+
+    public var activeBaseId: String? {
+        if case .base(let id) = self { return id }
+        return nil
+    }
+
+    public var activeFolderBase: String? {
+        if case .folderBase(let folder) = self { return folder }
         return nil
     }
 }
@@ -489,6 +501,14 @@ public enum KnowledgeShellLogic: Sendable {
             if match.path == "/knowledge/connect" {
                 return .connect
             }
+            if match.path == "/knowledge/bases" {
+                let folder = match.query["folder"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                return .folderBase(folder: normalizeFolderPath(folder))
+            }
+            if match.path.hasPrefix("/knowledge/bases/"),
+               let id = match.params["id"], !id.isEmpty {
+                return .base(id: id)
+            }
             if match.path.hasPrefix("/knowledge/attachments/"),
                let id = match.params["id"], !id.isEmpty {
                 return .attachment(id: id)
@@ -515,6 +535,17 @@ public enum KnowledgeShellLogic: Sendable {
 
     public static func attachmentRoute(id: String) -> String {
         "/knowledge/attachments/\(APIPath.escape(id))"
+    }
+
+    public static func baseRoute(id: String) -> String {
+        "/knowledge/bases/\(APIPath.escape(id))"
+    }
+
+    public static func folderBaseRoute(folder: String) -> String {
+        let clean = normalizeFolderPath(folder)
+        guard !clean.isEmpty else { return "/knowledge/bases" }
+        let qs = APIQuery.encode([URLQueryItem(name: "folder", value: clean)])
+        return "/knowledge/bases?\(qs)"
     }
 
     public static func markdownEmbedBlock(for refs: [String]) -> String {

@@ -63,6 +63,7 @@ struct LibraryLinksView: View {
     @State private var selection = LibrarySelection()
     @State private var removing = false
     @State private var columns = 1
+    @State private var readerTarget: DeepReaderTarget?
     @FocusState private var gridFocused: Bool
 
     private static let gridSpacing: CGFloat = 16
@@ -179,6 +180,13 @@ struct LibraryLinksView: View {
             }
         }
         .onDisappear { for key in pageKeys { context.store.stopObserving(key) } }
+        .sheet(item: $readerTarget) { target in
+            DeepReaderSheet(item: target.item) { status in
+                setLinkStatus(target.item, to: status)
+            }
+            .environment(context)
+            .environment(\.vesperTheme, theme)
+        }
     }
 
     private func linkTile(_ item: API.LibraryItem, visible: [API.LibraryItem], visibleIds: [String]) -> some View {
@@ -209,7 +217,11 @@ struct LibraryLinksView: View {
                 gridFocused = true
             }
         ) {
-            LinkCard(item: item, pages: offsets.map(page)) { hide in
+            LinkCard(
+                item: item,
+                pages: offsets.map(page),
+                onOpenReader: { readerTarget = DeepReaderTarget(item: item) }
+            ) { hide in
                 if hide { hidden.insert(item.id) } else { hidden.remove(item.id) }
             }
         }
@@ -221,6 +233,9 @@ struct LibraryLinksView: View {
             } else {
                 let url = item.url ?? ""
                 let done = LibraryLogic.isDone(item)
+                Button(item.videoId != nil ? "Open Transcript" : "Read in Deep Reader") {
+                    readerTarget = DeepReaderTarget(item: item)
+                }
                 Button("Open Link") { context.openExternal(url) }
                 Button("Copy Link") {
                     NSPasteboard.general.clearContents()
@@ -311,6 +326,7 @@ private struct LinkCard: View {
     @Environment(\.vesperTheme) private var theme
     let item: API.LibraryItem
     let pages: [APIRequest<API.LibraryList>]
+    let onOpenReader: () -> Void
     let setHidden: (Bool) -> Void
     @State private var busy = false
 
@@ -361,9 +377,16 @@ private struct LinkCard: View {
                 HStack(spacing: 8) {
                     Text("From \(item.personaName ?? "Assistant") · \(APIDate.timeline(item.createdAt))").lineLimit(1)
                     Spacer(minLength: 4)
+                    Button {
+                        onOpenReader()
+                    } label: {
+                        Label(item.videoId != nil ? "Transcript" : "Read", systemImage: item.videoId != nil ? "captions.bubble" : "doc.richtext")
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(theme.palette.accent)
                     Button(done ? "Move to To read" : "Mark done") { setStatus(done ? .toRead : .done) }
                         .buttonStyle(.plain)
-                        .foregroundStyle(theme.palette.accent)
+                        .foregroundStyle(theme.palette.secondaryText)
                         .disabled(busy)
                     Button { remove() } label: { Image(systemName: "trash") }
                         .buttonStyle(.plain)

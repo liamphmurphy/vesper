@@ -13,7 +13,7 @@ import (
 )
 
 const activeBrowserShareForChat = `-- name: ActiveBrowserShareForChat :one
-SELECT id, workspace_id, user_id, chat_id, tab_id, start_url, until, include_screenshot, url, title, page_text, snapshot_at, started_at, stopped_at, stop_reason FROM browser_shares WHERE chat_id = $1 AND user_id = $2 AND stopped_at IS NULL
+SELECT id, workspace_id, user_id, chat_id, tab_id, start_url, until, include_screenshot, url, title, page_text, snapshot_at, started_at, stopped_at, stop_reason, copilot_enabled, copilot_paused, copilot_pause_reason, origin_host, som_elements FROM browser_shares WHERE chat_id = $1 AND user_id = $2 AND stopped_at IS NULL
 `
 
 type ActiveBrowserShareForChatParams struct {
@@ -40,12 +40,17 @@ func (q *Queries) ActiveBrowserShareForChat(ctx context.Context, arg ActiveBrows
 		&i.StartedAt,
 		&i.StoppedAt,
 		&i.StopReason,
+		&i.CopilotEnabled,
+		&i.CopilotPaused,
+		&i.CopilotPauseReason,
+		&i.OriginHost,
+		&i.SomElements,
 	)
 	return i, err
 }
 
 const activeBrowserShares = `-- name: ActiveBrowserShares :many
-SELECT id, workspace_id, user_id, chat_id, tab_id, start_url, until, include_screenshot, url, title, page_text, snapshot_at, started_at, stopped_at, stop_reason FROM browser_shares WHERE user_id = $1 AND stopped_at IS NULL ORDER BY started_at DESC
+SELECT id, workspace_id, user_id, chat_id, tab_id, start_url, until, include_screenshot, url, title, page_text, snapshot_at, started_at, stopped_at, stop_reason, copilot_enabled, copilot_paused, copilot_pause_reason, origin_host, som_elements FROM browser_shares WHERE user_id = $1 AND stopped_at IS NULL ORDER BY started_at DESC
 `
 
 func (q *Queries) ActiveBrowserShares(ctx context.Context, userID uuid.UUID) ([]BrowserShare, error) {
@@ -73,6 +78,11 @@ func (q *Queries) ActiveBrowserShares(ctx context.Context, userID uuid.UUID) ([]
 			&i.StartedAt,
 			&i.StoppedAt,
 			&i.StopReason,
+			&i.CopilotEnabled,
+			&i.CopilotPaused,
+			&i.CopilotPauseReason,
+			&i.OriginHost,
+			&i.SomElements,
 		); err != nil {
 			return nil, err
 		}
@@ -121,7 +131,7 @@ func (q *Queries) ClearBrowserShareScreenshot(ctx context.Context, shareID uuid.
 const createBrowserShare = `-- name: CreateBrowserShare :one
 INSERT INTO browser_shares (workspace_id, user_id, chat_id, tab_id, start_url, until, include_screenshot, url, title, page_text, snapshot_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $5, $8, $9, now())
-RETURNING id, workspace_id, user_id, chat_id, tab_id, start_url, until, include_screenshot, url, title, page_text, snapshot_at, started_at, stopped_at, stop_reason
+RETURNING id, workspace_id, user_id, chat_id, tab_id, start_url, until, include_screenshot, url, title, page_text, snapshot_at, started_at, stopped_at, stop_reason, copilot_enabled, copilot_paused, copilot_pause_reason, origin_host, som_elements
 `
 
 type CreateBrowserShareParams struct {
@@ -165,12 +175,17 @@ func (q *Queries) CreateBrowserShare(ctx context.Context, arg CreateBrowserShare
 		&i.StartedAt,
 		&i.StoppedAt,
 		&i.StopReason,
+		&i.CopilotEnabled,
+		&i.CopilotPaused,
+		&i.CopilotPauseReason,
+		&i.OriginHost,
+		&i.SomElements,
 	)
 	return i, err
 }
 
 const getBrowserShare = `-- name: GetBrowserShare :one
-SELECT id, workspace_id, user_id, chat_id, tab_id, start_url, until, include_screenshot, url, title, page_text, snapshot_at, started_at, stopped_at, stop_reason FROM browser_shares WHERE id = $1 AND user_id = $2
+SELECT id, workspace_id, user_id, chat_id, tab_id, start_url, until, include_screenshot, url, title, page_text, snapshot_at, started_at, stopped_at, stop_reason, copilot_enabled, copilot_paused, copilot_pause_reason, origin_host, som_elements FROM browser_shares WHERE id = $1 AND user_id = $2
 `
 
 type GetBrowserShareParams struct {
@@ -197,6 +212,11 @@ func (q *Queries) GetBrowserShare(ctx context.Context, arg GetBrowserShareParams
 		&i.StartedAt,
 		&i.StoppedAt,
 		&i.StopReason,
+		&i.CopilotEnabled,
+		&i.CopilotPaused,
+		&i.CopilotPauseReason,
+		&i.OriginHost,
+		&i.SomElements,
 	)
 	return i, err
 }
@@ -213,7 +233,7 @@ func (q *Queries) GetBrowserShareScreenshot(ctx context.Context, shareID uuid.UU
 }
 
 const latestBrowserShareForChat = `-- name: LatestBrowserShareForChat :one
-SELECT id, workspace_id, user_id, chat_id, tab_id, start_url, until, include_screenshot, url, title, page_text, snapshot_at, started_at, stopped_at, stop_reason FROM browser_shares WHERE chat_id = $1 AND user_id = $2
+SELECT id, workspace_id, user_id, chat_id, tab_id, start_url, until, include_screenshot, url, title, page_text, snapshot_at, started_at, stopped_at, stop_reason, copilot_enabled, copilot_paused, copilot_pause_reason, origin_host, som_elements FROM browser_shares WHERE chat_id = $1 AND user_id = $2
 ORDER BY (stopped_at IS NULL) DESC, started_at DESC
 LIMIT 1
 `
@@ -244,6 +264,11 @@ func (q *Queries) LatestBrowserShareForChat(ctx context.Context, arg LatestBrows
 		&i.StartedAt,
 		&i.StoppedAt,
 		&i.StopReason,
+		&i.CopilotEnabled,
+		&i.CopilotPaused,
+		&i.CopilotPauseReason,
+		&i.OriginHost,
+		&i.SomElements,
 	)
 	return i, err
 }
@@ -439,9 +464,9 @@ func (q *Queries) SetBrowserShareScreenshot(ctx context.Context, arg SetBrowserS
 }
 
 const stopBrowserShare = `-- name: StopBrowserShare :one
-UPDATE browser_shares SET stopped_at = now(), stop_reason = $3
+UPDATE browser_shares SET stopped_at = now(), stop_reason = $3, copilot_enabled = false, copilot_paused = false, copilot_pause_reason = ''
 WHERE id = $1 AND user_id = $2 AND stopped_at IS NULL
-RETURNING id, workspace_id, user_id, chat_id, tab_id, start_url, until, include_screenshot, url, title, page_text, snapshot_at, started_at, stopped_at, stop_reason
+RETURNING id, workspace_id, user_id, chat_id, tab_id, start_url, until, include_screenshot, url, title, page_text, snapshot_at, started_at, stopped_at, stop_reason, copilot_enabled, copilot_paused, copilot_pause_reason, origin_host, som_elements
 `
 
 type StopBrowserShareParams struct {
@@ -469,12 +494,17 @@ func (q *Queries) StopBrowserShare(ctx context.Context, arg StopBrowserSharePara
 		&i.StartedAt,
 		&i.StoppedAt,
 		&i.StopReason,
+		&i.CopilotEnabled,
+		&i.CopilotPaused,
+		&i.CopilotPauseReason,
+		&i.OriginHost,
+		&i.SomElements,
 	)
 	return i, err
 }
 
 const stopBrowserSharesForChat = `-- name: StopBrowserSharesForChat :exec
-UPDATE browser_shares SET stopped_at = now(), stop_reason = 'replaced'
+UPDATE browser_shares SET stopped_at = now(), stop_reason = 'replaced', copilot_enabled = false, copilot_paused = false, copilot_pause_reason = ''
 WHERE chat_id = $1 AND stopped_at IS NULL
 `
 
@@ -485,7 +515,7 @@ func (q *Queries) StopBrowserSharesForChat(ctx context.Context, chatID uuid.UUID
 }
 
 const stopBrowserSharesForTab = `-- name: StopBrowserSharesForTab :exec
-UPDATE browser_shares SET stopped_at = now(), stop_reason = 'replaced'
+UPDATE browser_shares SET stopped_at = now(), stop_reason = 'replaced', copilot_enabled = false, copilot_paused = false, copilot_pause_reason = ''
 WHERE user_id = $1 AND tab_id = $2 AND stopped_at IS NULL
 `
 
@@ -503,7 +533,7 @@ func (q *Queries) StopBrowserSharesForTab(ctx context.Context, arg StopBrowserSh
 const updateBrowserShareSnapshot = `-- name: UpdateBrowserShareSnapshot :one
 UPDATE browser_shares SET url = $3, title = $4, page_text = $5, snapshot_at = now()
 WHERE id = $1 AND user_id = $2 AND stopped_at IS NULL
-RETURNING id, workspace_id, user_id, chat_id, tab_id, start_url, until, include_screenshot, url, title, page_text, snapshot_at, started_at, stopped_at, stop_reason
+RETURNING id, workspace_id, user_id, chat_id, tab_id, start_url, until, include_screenshot, url, title, page_text, snapshot_at, started_at, stopped_at, stop_reason, copilot_enabled, copilot_paused, copilot_pause_reason, origin_host, som_elements
 `
 
 type UpdateBrowserShareSnapshotParams struct {
@@ -539,6 +569,11 @@ func (q *Queries) UpdateBrowserShareSnapshot(ctx context.Context, arg UpdateBrow
 		&i.StartedAt,
 		&i.StoppedAt,
 		&i.StopReason,
+		&i.CopilotEnabled,
+		&i.CopilotPaused,
+		&i.CopilotPauseReason,
+		&i.OriginHost,
+		&i.SomElements,
 	)
 	return i, err
 }

@@ -62,6 +62,10 @@ public struct BrowserShare: Codable, Sendable, Equatable, Hashable, Identifiable
     public var title: String
     public var until: String
     public var includeScreenshot: Bool
+    public var copilotEnabled: Bool
+    public var copilotPaused: Bool
+    public var copilotPauseReason: String
+    public var originHost: String
     public var startedAt: String
     public var snapshotAt: String?
     public var stoppedAt: String?
@@ -75,6 +79,10 @@ public struct BrowserShare: Codable, Sendable, Equatable, Hashable, Identifiable
         case tabId = "tab_id"
         case url, title, until
         case includeScreenshot = "include_screenshot"
+        case copilotEnabled = "copilot_enabled"
+        case copilotPaused = "copilot_paused"
+        case copilotPauseReason = "copilot_pause_reason"
+        case originHost = "origin_host"
         case startedAt = "started_at"
         case snapshotAt = "snapshot_at"
         case stoppedAt = "stopped_at"
@@ -91,6 +99,10 @@ public struct BrowserShare: Codable, Sendable, Equatable, Hashable, Identifiable
         title: String,
         until: String,
         includeScreenshot: Bool,
+        copilotEnabled: Bool = false,
+        copilotPaused: Bool = false,
+        copilotPauseReason: String = "",
+        originHost: String = "",
         startedAt: String = "",
         snapshotAt: String? = nil,
         stoppedAt: String? = nil,
@@ -105,6 +117,10 @@ public struct BrowserShare: Codable, Sendable, Equatable, Hashable, Identifiable
         self.title = title
         self.until = until
         self.includeScreenshot = includeScreenshot
+        self.copilotEnabled = copilotEnabled
+        self.copilotPaused = copilotPaused
+        self.copilotPauseReason = copilotPauseReason
+        self.originHost = originHost
         self.startedAt = startedAt
         self.snapshotAt = snapshotAt
         self.stoppedAt = stoppedAt
@@ -122,6 +138,10 @@ public struct BrowserShare: Codable, Sendable, Equatable, Hashable, Identifiable
         title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
         until = try c.decodeIfPresent(String.self, forKey: .until) ?? "page"
         includeScreenshot = try c.decodeIfPresent(Bool.self, forKey: .includeScreenshot) ?? false
+        copilotEnabled = try c.decodeIfPresent(Bool.self, forKey: .copilotEnabled) ?? false
+        copilotPaused = try c.decodeIfPresent(Bool.self, forKey: .copilotPaused) ?? false
+        copilotPauseReason = try c.decodeIfPresent(String.self, forKey: .copilotPauseReason) ?? ""
+        originHost = try c.decodeIfPresent(String.self, forKey: .originHost) ?? ""
         startedAt = try c.decodeIfPresent(String.self, forKey: .startedAt) ?? ""
         snapshotAt = try c.decodeIfPresent(String.self, forKey: .snapshotAt)
         stoppedAt = try c.decodeIfPresent(String.self, forKey: .stoppedAt)

@@ -35,6 +35,7 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/media"
 	"github.com/liamphmurphy/vesper/server/internal/media/providers/gemini"
 	"github.com/liamphmurphy/vesper/server/internal/realtime"
+	"github.com/liamphmurphy/vesper/server/internal/retention"
 	"github.com/liamphmurphy/vesper/server/internal/runs"
 	"github.com/liamphmurphy/vesper/server/internal/secrets"
 	"github.com/liamphmurphy/vesper/server/internal/semantic"
@@ -68,6 +69,10 @@ type Server struct {
 	Runs      *runs.Service
 	Wiki      *wiki.Service
 	Semantic  *semantic.Service
+	// Retention serves Deep Reader & FSRS-5 active retention; lazily constructed when nil.
+	Retention     *retention.Service
+	retentionSvc  *retention.Service
+	retentionOnce sync.Once
 	// PublicURL is how agents reach this server (the /mcp link shown with tokens).
 	PublicURL      string
 	Blobs          *blob.Store
@@ -155,14 +160,17 @@ var _ api.StrictServerInterface = (*Server)(nil)
 
 func (s *Server) mountAPIRoutes(mux *http.ServeMux) {
 	s.knowledgeRoutes(mux)
+	s.knowledgeBaseRoutes(mux)
 	s.missionRoutes(mux)
 	s.semanticRoutes(mux)
 	s.memoryInsightRoutes(mux)
 	s.dockChatRoutes(mux)
 	s.httpClientRoutes(mux)
 	s.browserExtensionRoutes(mux)
+	s.browserCoPilotRoutes(mux)
 	s.speechRoutes(mux)
 	s.companionRoutes(mux)
+	s.readerRetentionRoutes(mux)
 	strict := api.NewStrictHandlerWithOptions(s, nil, api.StrictHTTPServerOptions{
 		RequestErrorHandlerFunc: func(w http.ResponseWriter, r *http.Request, err error) {
 			writeError(w, http.StatusBadRequest, api.Invalid, err.Error(), "")

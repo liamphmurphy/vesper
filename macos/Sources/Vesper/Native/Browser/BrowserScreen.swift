@@ -16,6 +16,7 @@ struct BrowserScreen: View {
     @FocusState private var omniboxFocused: Bool
 
     @State private var sharePopoverOpen = false
+    @State private var coPilotPopoverOpen = false
     @State private var shieldPopoverOpen = false
     @State private var siteSecurityPopoverOpen = false
     @State private var autofillPopoverOpen = false
@@ -27,13 +28,14 @@ struct BrowserScreen: View {
     @State private var sidebarPeekVisible = false
 
     private var anyPopoverOpen: Bool {
-        sharePopoverOpen || shieldPopoverOpen || siteSecurityPopoverOpen || autofillPopoverOpen || extensionsPopoverOpen || downloadsPopoverOpen || knowledgePopoverOpen || darkModePopoverOpen
+        sharePopoverOpen || coPilotPopoverOpen || shieldPopoverOpen || siteSecurityPopoverOpen || autofillPopoverOpen || extensionsPopoverOpen || downloadsPopoverOpen || knowledgePopoverOpen || darkModePopoverOpen
     }
 
     @State private var askPrompt = ""
     @State private var shareUntil = "page"
     @State private var shareIncludeScreenshot = true
     @State private var selectedShareTarget = "companion"
+    @State private var selectedCoPilotTarget = "companion"
     @State private var isSubmittingAction = false
     @State private var highlightColor: BrowserHighlightColor = .yellow
     @State private var highlightNote = ""
@@ -105,6 +107,40 @@ struct BrowserScreen: View {
             if let tab = activeTab, tab.passkeyFallbackSuggested {
                 passkeyFallbackBanner(store: store, tab: tab)
                 Divider().opacity(0.4)
+            }
+
+            if let tab = activeTab, let coPilot = tab.coPilotState, coPilot.enabled {
+                BrowserCoPilotBanner(
+                    state: coPilot,
+                    statusText: tab.coPilotStatusText,
+                    onTakeOver: {
+                        Task { await store.takeOverCoPilot(for: tab, resume: false) }
+                    },
+                    onResume: {
+                        Task { await store.takeOverCoPilot(for: tab, resume: true) }
+                    },
+                    onOpenChat: {
+                        context.window()?.openCompanionChat(coPilot.chatId)
+                    },
+                    onStop: {
+                        Task { await store.disableCoPilot(for: tab, reason: "person") }
+                    }
+                )
+            }
+
+            if let tab = activeTab, let gate = tab.pendingCoPilotGate, gate.status == "awaiting_approval" {
+                BrowserCoPilotActionGateBar(
+                    command: gate,
+                    onApprove: {
+                        Task { await store.decideCoPilotGate(gate, approved: true, for: tab) }
+                    },
+                    onDeny: {
+                        Task { await store.decideCoPilotGate(gate, approved: false, for: tab) }
+                    },
+                    onTakeOver: {
+                        Task { await store.takeOverCoPilot(for: tab, resume: false) }
+                    }
+                )
             }
 
             ZStack(alignment: .topLeading) {
@@ -259,6 +295,14 @@ struct BrowserScreen: View {
                     }
             } else {
                 newTabStartPage(store: store, tab: tab)
+            }
+        }
+        .overlay {
+            if let coPilot = tab.coPilotState, coPilot.enabled, !coPilot.paused {
+                Rectangle()
+                    .strokeBorder(theme.palette.accent.opacity(0.65), lineWidth: 2)
+                    .shadow(color: theme.palette.accent.opacity(0.35), radius: 6)
+                    .allowsHitTesting(false)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -744,8 +788,9 @@ struct BrowserScreen: View {
                 }
             }
 
-            // Vesper Actions: Share with Persona, Screenshot (Viewport + Region), Clip, Open in Safari
+            // Vesper Actions: Co-Pilot, Share with Persona, Screenshot (Viewport + Region), Clip, Open in Safari
             if let tab {
+                coPilotPillButton(store: store, tab: tab)
                 sharePillButton(store: store, tab: tab)
 
                 Menu {
@@ -1202,6 +1247,96 @@ struct BrowserScreen: View {
         .frame(maxHeight: 460)
     }
 
+    // MARK: Co-Pilot Per-Tab Pill & Popover
+
+    private func coPilotPillButton(store: BrowserStore, tab: BrowserTabSession) -> some View {
+        let state = tab.coPilotState
+        let isEnabled = state?.enabled == true
+        let isPaused = state?.paused == true
+        let hasGate = tab.pendingCoPilotGate != nil
+        let check = store.pageShareCheck(for: tab)
+
+        let pillColor: Color = if hasGate {
+            .red
+        } else if isEnabled && isPaused {
+            .orange
+        } else if isEnabled {
+            theme.palette.accent
+        } else {
+            theme.palette.secondaryText
+        }
+
+        let labelText: String = if hasGate {
+            "Approve"
+        } else if isEnabled && isPaused {
+            "Co-Pilot · Paused"
+        } else if isEnabled {
+            "Co-Pilot"
+        } else {
+            "Co-Pilot"
+        }
+
+        return Button {
+            coPilotPopoverOpen.toggle()
+            if coPilotPopoverOpen {
+                if tab.activeShare != nil {
+                    selectedCoPilotTarget = "active_share"
+                } else {
+                    let boundSpace = store.boundSpaceSummary(for: tab)
+                    selectedCoPilotTarget = BrowserSpaceRoutingLogic.defaultShareTarget(
+                        space: boundSpace,
+                        companionChatId: context.window()?.companionChatId,
+                        personas: store.extensionConfig.personas
+                    )
+                }
+                Task { await store.refreshExtensionConfig() }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Circle()
+                    .fill(isEnabled ? pillColor : (check.ok ? Color.secondary.opacity(0.4) : Color.red.opacity(0.4)))
+                    .frame(width: 6.5, height: 6.5)
+                    .shadow(color: isEnabled && !isPaused ? pillColor.opacity(0.75) : .clear, radius: 4)
+                Text(labelText)
+                    .font(.system(size: 11.5, weight: isEnabled ? .semibold : .medium))
+                    .foregroundStyle(isEnabled ? pillColor : theme.palette.text)
+            }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2.5)
+            .background(
+                Capsule()
+                    .fill(isEnabled ? pillColor.opacity(0.14) : theme.palette.surface)
+                    .overlay(
+                        Capsule()
+                            .stroke(isEnabled ? pillColor.opacity(0.5) : theme.palette.border.opacity(0.55), lineWidth: 1)
+                    )
+            )
+        }
+        .buttonStyle(.plain)
+        .disabled(!tab.hasLoadedPage && !isEnabled)
+        .hoverTooltip(
+            isEnabled
+                ? "Manage Co-Pilot Browser Mode on this tab"
+                : "Delegate this tab to a persona (Co-Pilot Browser Mode)"
+        )
+        .popover(isPresented: $coPilotPopoverOpen, arrowEdge: .bottom) {
+            BrowserCoPilotPopoverSection(
+                store: store,
+                tab: tab,
+                companionChatId: context.window()?.companionChatId,
+                selectedTarget: $selectedCoPilotTarget,
+                onOpenChat: { chatId in
+                    context.window()?.openCompanionChat(chatId)
+                },
+                onDismissPopover: {
+                    coPilotPopoverOpen = false
+                }
+            )
+            .padding(12)
+            .frame(width: 310)
+        }
+    }
+
     // MARK: Share With Persona Pill & Popover
 
     private func sharePillButton(store: BrowserStore, tab: BrowserTabSession) -> some View {
@@ -1241,6 +1376,7 @@ struct BrowserScreen: View {
                     companionChatId: context.window()?.companionChatId,
                     personas: store.extensionConfig.personas
                 )
+                selectedCoPilotTarget = tab.activeShare != nil ? "active_share" : selectedShareTarget
                 if multiTabSelection.isEmpty {
                     multiTabSelection = [tab.id]
                 }
@@ -1287,6 +1423,20 @@ struct BrowserScreen: View {
 
         return ScrollView {
             VStack(alignment: .leading, spacing: 12) {
+                // Per-tab Co-Pilot Browser Mode delegation section
+                BrowserCoPilotPopoverSection(
+                    store: store,
+                    tab: tab,
+                    companionChatId: companionChatId,
+                    selectedTarget: $selectedCoPilotTarget,
+                    onOpenChat: { chatId in
+                        context.window()?.openCompanionChat(chatId)
+                    },
+                    onDismissPopover: {
+                        sharePopoverOpen = false
+                    }
+                )
+
                 // Companion Auto-Follow Active Tab toggle
                 VStack(alignment: .leading, spacing: 5) {
                     Toggle(isOn: Binding(
