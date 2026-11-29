@@ -6,7 +6,7 @@ struct ChatScrollMessageRequest: Equatable {
     let messageId: String
 }
 
-/// Tail-windowed native chat transcript (`ScrollView` + `LazyVStack`, zero per-message web views).
+/// Tail-windowed native chat transcript (`ScrollView` + `VStack`, zero per-message web views).
 /// Renders parsed `ChatMessageSegment`s, persona avatars, cards, media, proposals, and the live Work/Thinking card.
 struct ChatTranscriptView: View {
     @Environment(NativeScreenContext.self) private var context
@@ -167,7 +167,10 @@ struct ChatTranscriptView: View {
             case .ready:
                 ScrollViewReader { proxy in
                     ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 18) {
+                        // Regular VStack over the bounded tail window (initialLimit = 30):
+                        // gives .defaultScrollAnchor(.bottom) exact MarkdownTextView heights on
+                        // pass 1 so switching to an active running chat cannot blank the viewport.
+                        VStack(alignment: .leading, spacing: 18) {
                             if hiddenCount > 0 {
                                 earlierMessagesButton(hiddenCount: hiddenCount) {
                                     let anchorId = visibleMessages.first?.message.id
@@ -308,6 +311,10 @@ struct ChatTranscriptView: View {
                                         fallbackSpeakerName: session?.agent.name ?? "Assistant",
                                         isNearBottom: isNearBottom,
                                         onScrollToBottom: {
+                                            guard ChatScrollLockLogic.shouldAutoScrollWhileStreaming(
+                                                isNearBottom: isNearBottom,
+                                                isActiveTab: context.isActiveTab
+                                            ) else { return }
                                             proxy.scrollTo("transcript-bottom", anchor: .bottom)
                                         }
                                     )
@@ -403,7 +410,8 @@ struct ChatTranscriptView: View {
                         let isUser = lastRole == .user
                         if ChatScrollLockLogic.shouldAutoScrollOnNewMessage(
                             isNearBottom: isNearBottom,
-                            isUserMessage: isUser
+                            isUserMessage: isUser,
+                            isActiveTab: context.isActiveTab
                         ) {
                             unreadWhileScrolledUp = 0
                             withAnimation(.easeOut(duration: 0.2)) {
@@ -418,7 +426,8 @@ struct ChatTranscriptView: View {
                             let lastIsUser = messages.last?.role == .user
                             if ChatScrollLockLogic.shouldAutoScrollOnRunningStart(
                                 isNearBottom: isNearBottom,
-                                lastMessageIsUser: lastIsUser
+                                lastMessageIsUser: lastIsUser,
+                                isActiveTab: context.isActiveTab
                             ) {
                                 withAnimation(.easeOut(duration: 0.2)) {
                                     proxy.scrollTo("transcript-bottom", anchor: .bottom)
