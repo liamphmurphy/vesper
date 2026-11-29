@@ -50,9 +50,8 @@ struct ChatComposerView: View {
     /// Text to draft without sending; `onPrefillApplied` gets its token once it is in the composer.
     var prefill: ChatComposerPrefill? = nil
     var onPrefillApplied: (@MainActor (Int) -> Void)? = nil
-    /// Active TodoWrite/TaskCreate plan progress pinned above the composer while a turn runs.
-    var livePlanProgress: ChatPlanProgress? = nil
-    var livePlanTurnKey: String = ""
+    /// The running turn whose TodoWrite/TaskCreate plan is pinned above the composer.
+    var livePlan: ChatLivePlanSource? = nil
     /// When true, omits the bottom-docked bar chrome (outer padding, background, and top divider)
     /// so the composer can sit inline inside a scrollable screen such as a Space hub.
     var inline: Bool = false
@@ -128,11 +127,8 @@ struct ChatComposerView: View {
         let messages = chatId.flatMap { context.store.entry(API.listChatMessages(id: $0, limit: 200)).data?.messages } ?? []
 
         VStack(alignment: .leading, spacing: 6) {
-            if isRunning, let livePlanProgress {
-                ChatPinnedPlanChecklistBar(
-                    progress: livePlanProgress,
-                    turnKey: livePlanTurnKey
-                )
+            if isRunning, let livePlan {
+                ChatLivePlanBar(source: livePlan)
             }
 
             if let chatId, session?.archived != true, !followups.isEmpty {

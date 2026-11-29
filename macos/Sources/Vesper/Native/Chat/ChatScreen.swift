@@ -159,15 +159,8 @@ struct ChatScreen: View {
         let wizardMode = OnboardingLogic.wizardMode(me: boot?.me, forceSetup: forceSetup)
         let activeWizardMode: OnboardingLogic.WizardMode? = (chatId == nil && !model.wizardDismissed && boot != nil) ? wizardMode : nil
         let liveSince = ChatTurnActivity.runningSince(for: messages)
-        let liveActivity: ChatTurnActivity? = {
-            guard session?.state == .running, let runId = session?.currentRunId, !runId.isEmpty else { return nil }
-            if messages.isEmpty && (session?.messageCount ?? 0) > 0 { return nil }
-            let events = store.entry(ChatTurnActivity.liveEventsRequest(runId: runId, since: liveSince)).data?.events ?? []
-            guard !events.isEmpty else { return nil }
-            return ChatTurnActivity.fold(events: events.map(ChatRunEvent.init), since: liveSince)
-        }()
-        let livePlanProgress = liveActivity.flatMap { ChatTurnActivity.planProgress(steps: $0.steps, planned: $0.planned) }
-        let livePlanTurnKey = "\(chatId ?? "")|\(liveSince ?? "")"
+        // Live run events are read only by leaf views (`ChatLiveTurn`): they refetch every event flush.
+        let livePlan = ChatLivePlanSource(session: session, chatId: chatId, liveSince: liveSince)
         let longTurnUsageRefreshKey: String = {
             guard session?.state == .running, windowVisible, AppPowerState.shared.isActive else { return "" }
             return "\(chatId ?? "")|\(session?.currentRunId ?? "")|\(liveSince ?? "")"
@@ -215,8 +208,7 @@ struct ChatScreen: View {
                             session: session,
                             personas: personas,
                             activePersona: activePersona,
-                            harnessModels: harnessModels,
-                            hasPinnedPlanBar: livePlanProgress != nil
+                            harnessModels: harnessModels
                         )
                     } else {
                         emptyChatView(
@@ -299,8 +291,7 @@ struct ChatScreen: View {
                                 model.composerPrefill = nil
                             }
                         },
-                        livePlanProgress: livePlanProgress,
-                        livePlanTurnKey: livePlanTurnKey
+                        livePlan: livePlan
                     )
                 }
             }
@@ -356,7 +347,6 @@ struct ChatScreen: View {
                 spaces: spaces,
                 harnessModels: harnessModels,
                 messages: messages,
-                liveActivity: liveActivity,
                 onCanvasesChange: { updatedCanvases in
                     if let canvasQuery = context.match.query["canvas"], !canvasQuery.isEmpty, canvasQuery != "none" {
                         applyInspectorQuery(context.match.query, canvases: updatedCanvases)
@@ -529,8 +519,7 @@ struct ChatScreen: View {
         session: API.ChatSession?,
         personas: [API.Persona],
         activePersona: API.Persona?,
-        harnessModels: [API.ChatHarnessModels],
-        hasPinnedPlanBar: Bool
+        harnessModels: [API.ChatHarnessModels]
     ) -> some View {
         ChatTranscriptView(
             chatId: chatId,
@@ -541,7 +530,7 @@ struct ChatScreen: View {
             scrollToMessageRequest: model.scrollToMessageRequest,
             editLastUserMessageToken: model.editLastUserMessageToken,
             isStopping: model.stoppingChatId == chatId,
-            hasPinnedPlanBar: hasPinnedPlanBar,
+            pinsPlanBar: true,
             onSendReply: { body in
                 Task { _ = await sendMessage(body, activePersona: activePersona) }
             },
@@ -1764,7 +1753,6 @@ private struct ChatChromeBridge: View {
     let spaces: [API.ChatSpace]
     let harnessModels: [API.ChatHarnessModels]
     let messages: [API.ChatMessage]
-    let liveActivity: ChatTurnActivity?
     let onCanvasesChange: @MainActor ([API.ChatCanvasSummary]) -> Void
 
     @State private var watched: [QueryKey] = []
@@ -1899,7 +1887,7 @@ private struct ChatChromeBridge: View {
             codeReviews: codeReviews,
             playgroundState: playgroundState,
             canvases: canvases,
-            liveActivity: liveActivity,
+            liveActivity: ChatLiveTurn.activity(store: context.store, session: session, messages: messages),
             open: model.inspectorOpen,
             activeTabId: model.inspectorTabId,
             activeDesignId: model.activeDesignId,

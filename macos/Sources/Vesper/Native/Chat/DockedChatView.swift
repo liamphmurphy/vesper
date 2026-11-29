@@ -86,13 +86,7 @@ struct DockedChatView<ContextChips: View>: View {
         let allKnownChats = sections.flatMap(\.chats)
         let currentSummary = allKnownChats.first(where: { $0.id == chatId }) ?? session
         let liveSince = ChatTurnActivity.runningSince(for: messages)
-        let livePlanProgress: ChatPlanProgress? = {
-            guard session?.state == .running, let runId = session?.currentRunId, !runId.isEmpty else { return nil }
-            let events = store.entry(ChatTurnActivity.liveEventsRequest(runId: runId, since: liveSince)).data?.events ?? []
-            guard !events.isEmpty else { return nil }
-            let activity = ChatTurnActivity.fold(events: events.map(ChatRunEvent.init), since: liveSince)
-            return ChatTurnActivity.planProgress(steps: activity.steps, planned: activity.planned)
-        }()
+        let livePlan = ChatLivePlanSource(session: session, chatId: chatId, liveSince: liveSince)
         let longTurnUsageRefreshKey: String = {
             guard session?.state == .running, windowVisible, AppPowerState.shared.isActive else { return "" }
             return "\(chatId ?? "")|\(session?.currentRunId ?? "")|\(liveSince ?? "")"
@@ -115,7 +109,7 @@ struct DockedChatView<ContextChips: View>: View {
                         knownPersonaNames: personas.map(\.name),
                         personas: personas,
                         isStopping: stoppingChatId == chatId,
-                        hasPinnedPlanBar: livePlanProgress != nil,
+                        pinsPlanBar: true,
                         onSendReply: { reply in
                             Task {
                                 _ = await sendDirectMessage(reply, chatId: chatId)
@@ -168,8 +162,7 @@ struct DockedChatView<ContextChips: View>: View {
                         },
                         prefill: composerPrefill,
                         onPrefillApplied: onComposerPrefillApplied,
-                        livePlanProgress: livePlanProgress,
-                        livePlanTurnKey: "\(chatId)|\(liveSince ?? "")"
+                        livePlan: livePlan
                     )
                 }
                 .padding(.top, 4)
