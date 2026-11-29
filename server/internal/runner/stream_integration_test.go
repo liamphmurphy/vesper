@@ -5,6 +5,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/liamphmurphy/vesper/server/internal/agentdef"
 	"github.com/liamphmurphy/vesper/server/internal/agents"
 	"github.com/liamphmurphy/vesper/server/internal/realtime"
@@ -12,19 +13,29 @@ import (
 )
 
 type spyEvents struct {
-	mu     sync.Mutex
-	deltas []realtime.ChatDeltaEvent
-	events []realtime.RunEventPush
+	mu      sync.Mutex
+	deltas  []realtime.ChatDeltaEvent
+	events  []realtime.RunEventPush
+	onDelta func(realtime.ChatDeltaEvent)
 }
 
 func (s *spyEvents) PublishEphemeral(payload any) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	var cb func(realtime.ChatDeltaEvent)
+	var delta realtime.ChatDeltaEvent
+	hasDelta := false
 	switch v := payload.(type) {
 	case realtime.ChatDeltaEvent:
 		s.deltas = append(s.deltas, v)
+		cb = s.onDelta
+		delta = v
+		hasDelta = true
 	case realtime.RunEventPush:
 		s.events = append(s.events, v)
+	}
+	s.mu.Unlock()
+	if hasDelta && cb != nil {
+		cb(delta)
 	}
 }
 
@@ -40,6 +51,21 @@ func TestChatLiveTokenStreamingViaFakeHarness(t *testing.T) {
 		Budget:  agentdef.Budget{MaxTurns: 1, MaxRuntime: "5s"},
 	}); err != nil {
 		t.Fatal(err)
+	}
+
+	var stateAtDone string
+	var stateMu sync.Mutex
+	spy.onDelta = func(d realtime.ChatDeltaEvent) {
+		if d.Done && d.ChatID != "" {
+			id, err := uuid.Parse(d.ChatID)
+			if err != nil {
+				return
+			}
+			st := e.chat(id).State
+			stateMu.Lock()
+			stateAtDone = st
+			stateMu.Unlock()
+		}
 	}
 
 	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{
@@ -74,6 +100,12 @@ func TestChatLiveTokenStreamingViaFakeHarness(t *testing.T) {
 	}
 	if !sawDone {
 		t.Fatalf("missing terminal done frame in %+v", deltas)
+	}
+	stateMu.Lock()
+	gotStateAtDone := stateAtDone
+	stateMu.Unlock()
+	if gotStateAtDone != "running" {
+		t.Fatalf("chat state when terminal chat.delta done frame published = %q, want %q (must close streamer before finishChatTurn commits)", gotStateAtDone, "running")
 	}
 	if !strings.Contains(assembled.String(), "Stream me tokens please") {
 		t.Fatalf("assembled stream %q did not contain expected reply", assembled.String())
