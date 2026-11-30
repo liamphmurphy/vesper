@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -54,6 +55,8 @@ type AdHocRunInput struct {
 type resolvedVars struct {
 	values       map[string]string
 	secretVars   map[string]string
+	usedSecrets  map[string]store.UserSecret
+	secretCache  map[string]string
 	secretValues []string
 	denySecrets  bool
 }
@@ -357,6 +360,15 @@ func (s *Service) execute(ctx context.Context, ws, user, httpWS uuid.UUID, reqID
 		hdr.Set("Content-Type", mw.FormDataContentType())
 	}
 
+	// Enforce AllowedHosts, scheme, expiration, and read/write policy for every
+	// user_secrets handle resolved into this request before dialing anything.
+	usedSecrets := sortedUsedSecrets(vars.usedSecrets)
+	for _, sec := range usedSecrets {
+		if err := validateSecretForURL(s.now(), req.Method, u, sec); err != nil {
+			return out, err
+		}
+	}
+
 	timeout := time.Duration(clampTimeout(req.TimeoutMS)) * time.Millisecond
 	reqCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -367,7 +379,8 @@ func (s *Service) execute(ctx context.Context, ws, user, httpWS uuid.UUID, reqID
 	}
 	httpReq.Header = hdr
 
-	client := s.httpClient(req.FollowRedirects, timeout)
+	client, closeTransport := s.httpClient(req.FollowRedirects, timeout, u, usedSecrets)
+	defer closeTransport()
 	start := s.now()
 	resp, runErr := client.Do(httpReq)
 	durationMS := int(s.now().Sub(start).Milliseconds())
@@ -375,10 +388,14 @@ func (s *Service) execute(ctx context.Context, ws, user, httpWS uuid.UUID, reqID
 		durationMS = 0
 	}
 
-	// If SSRF blocked the request, fail cleanly with 422 rather than pretending it ran.
+	// If SSRF or secret policy blocked the request (initial or redirect), fail cleanly with 422.
 	var blocked *usersecrets.Blocked
 	if errors.As(runErr, &blocked) {
 		return out, apperr.Invalid("url", "%s", blocked.Reason)
+	}
+	var ve *apperr.ValidationError
+	if errors.As(runErr, &ve) {
+		return out, ve
 	}
 
 	envName := ""
@@ -525,49 +542,38 @@ func (s *Service) resolveVariables(ctx context.Context, ws, user uuid.UUID, wsVa
 	rv := resolvedVars{
 		values:      map[string]string{},
 		secretVars:  map[string]string{},
+		usedSecrets: map[string]store.UserSecret{},
+		secretCache: map[string]string{},
 		denySecrets: denySecrets,
 	}
-	applyList := func(list []EnvVar) error {
+	applyList := func(list []EnvVar) {
 		for _, v := range list {
 			if !v.Enabled || strings.TrimSpace(v.Key) == "" {
 				continue
 			}
 			key := strings.TrimSpace(v.Key)
 			if v.SecretHandle != "" {
-				if denySecrets {
-					rv.secretVars[key] = v.SecretHandle
-					delete(rv.values, key)
-					continue
-				}
-				val, err := s.lookupSecret(ctx, ws, user, v.SecretHandle)
-				if err != nil {
-					return err
-				}
-				rv.values[key] = val
-				if val != "" {
-					rv.secretValues = append(rv.secretValues, val)
-				}
+				// Defer decryption until the variable is actually interpolated so we
+				// only enforce AllowedHosts / policy for secrets used by this request.
+				rv.secretVars[key] = v.SecretHandle
+				delete(rv.values, key)
 			} else {
 				rv.values[key] = v.Value
 				delete(rv.secretVars, key)
 			}
 		}
-		return nil
 	}
-	if err := applyList(wsVars); err != nil {
-		return rv, err
-	}
+	applyList(wsVars)
 	if env != nil {
-		if err := applyList(env.Variables); err != nil {
-			return rv, err
-		}
+		applyList(env.Variables)
 	}
 	return rv, nil
 }
 
-func (s *Service) lookupSecret(ctx context.Context, ws, user uuid.UUID, handle string) (string, error) {
+func (s *Service) lookupSecret(ctx context.Context, ws, user uuid.UUID, handle string) (store.UserSecret, string, error) {
+	var zero store.UserSecret
 	if s.Secrets == nil {
-		return "", apperr.Conflict("secrets service is not configured")
+		return zero, "", apperr.Conflict("secrets service is not configured")
 	}
 	sec, err := s.Q.GetUserSecretByHandle(ctx, store.GetUserSecretByHandleParams{
 		WorkspaceID: ws,
@@ -575,14 +581,43 @@ func (s *Service) lookupSecret(ctx context.Context, ws, user uuid.UUID, handle s
 		Handle:      strings.TrimSpace(handle),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", apperr.Invalid("variables", "secret %q not found", handle)
+		return zero, "", apperr.Invalid("variables", "secret %q not found", handle)
 	}
 	if err != nil {
-		return "", err
+		return zero, "", err
 	}
 	val, err := s.Secrets.Value(ctx, sec)
 	if err != nil {
+		return zero, "", err
+	}
+	return sec, val, nil
+}
+
+func (s *Service) resolveSecretHandle(ctx context.Context, ws, user uuid.UUID, handle string, vars *resolvedVars) (string, error) {
+	h := strings.TrimSpace(handle)
+	if val, ok := vars.secretCache[h]; ok {
+		if sec, okSec := vars.usedSecrets[h]; okSec {
+			vars.usedSecrets[h] = sec
+		}
+		return val, nil
+	}
+	sec, val, err := s.lookupSecret(ctx, ws, user, h)
+	if err != nil {
 		return "", err
+	}
+	if vars.usedSecrets == nil {
+		vars.usedSecrets = map[string]store.UserSecret{}
+	}
+	if vars.secretCache == nil {
+		vars.secretCache = map[string]string{}
+	}
+	vars.usedSecrets[sec.Handle] = sec
+	vars.secretCache[h] = val
+	if sec.Handle != h {
+		vars.secretCache[sec.Handle] = val
+	}
+	if val != "" {
+		vars.secretValues = append(vars.secretValues, val)
 	}
 	return val, nil
 }
@@ -607,21 +642,24 @@ func (s *Service) interpolateString(ctx context.Context, ws, user uuid.UUID, raw
 				return match
 			}
 			handle := strings.TrimPrefix(name, "secret:")
-			val, err := s.lookupSecret(ctx, ws, user, handle)
+			val, err := s.resolveSecretHandle(ctx, ws, user, handle, vars)
 			if err != nil {
 				firstErr = err
 				return match
 			}
-			if val != "" {
-				vars.secretValues = append(vars.secretValues, val)
-			}
 			return val
 		}
-		if vars.denySecrets {
-			if _, isSec := vars.secretVars[name]; isSec {
+		if handle, isSec := vars.secretVars[name]; isSec {
+			if vars.denySecrets {
 				firstErr = apperr.Conflict("agent HTTP requests cannot resolve secret-backed variable %q; use vesper_secrets http_request instead", name)
 				return match
 			}
+			val, err := s.resolveSecretHandle(ctx, ws, user, handle, vars)
+			if err != nil {
+				firstErr = err
+				return match
+			}
+			return val
 		}
 		if v, ok := vars.values[name]; ok {
 			return v
@@ -690,26 +728,37 @@ func (s *Service) applyAuth(ctx context.Context, ws, user uuid.UUID, auth AuthCo
 		if auth.OAuth2 == nil {
 			return apperr.Invalid("auth.oauth2", "oauth2 configuration is required")
 		}
-		tokenURL, err := interp(auth.OAuth2.TokenURL)
+		oauthVars := &resolvedVars{
+			values:      vars.values,
+			secretVars:  vars.secretVars,
+			usedSecrets: map[string]store.UserSecret{},
+			secretCache: map[string]string{},
+			denySecrets: vars.denySecrets,
+		}
+		oauthInterp := func(raw string) (string, error) {
+			return s.interpolateString(ctx, ws, user, raw, oauthVars)
+		}
+		tokenURL, err := oauthInterp(auth.OAuth2.TokenURL)
 		if err != nil {
 			return err
 		}
-		clientID, err := interp(auth.OAuth2.ClientID)
+		clientID, err := oauthInterp(auth.OAuth2.ClientID)
 		if err != nil {
 			return err
 		}
-		clientSecret, err := interp(auth.OAuth2.ClientSecret)
+		clientSecret, err := oauthInterp(auth.OAuth2.ClientSecret)
 		if err != nil {
 			return err
 		}
-		scope, err := interp(auth.OAuth2.Scope)
+		scope, err := oauthInterp(auth.OAuth2.Scope)
 		if err != nil {
 			return err
 		}
-		audience, err := interp(auth.OAuth2.Audience)
+		audience, err := oauthInterp(auth.OAuth2.Audience)
 		if err != nil {
 			return err
 		}
+		vars.secretValues = append(vars.secretValues, oauthVars.secretValues...)
 		if clientSecret != "" {
 			vars.secretValues = append(vars.secretValues, clientSecret)
 		}
@@ -720,7 +769,7 @@ func (s *Service) applyAuth(ctx context.Context, ws, user uuid.UUID, auth AuthCo
 			ClientSecret: clientSecret,
 			Scope:        scope,
 			Audience:     audience,
-		})
+		}, sortedUsedSecrets(oauthVars.usedSecrets))
 		if err != nil {
 			return err
 		}
@@ -734,9 +783,15 @@ func (s *Service) applyAuth(ctx context.Context, ws, user uuid.UUID, auth AuthCo
 	return nil
 }
 
-func (s *Service) fetchOAuth2ClientCredentials(ctx context.Context, cfg OAuth2Config) (string, error) {
-	if _, err := parseExternalURL(cfg.TokenURL); err != nil {
+func (s *Service) fetchOAuth2ClientCredentials(ctx context.Context, cfg OAuth2Config, usedSecrets []store.UserSecret) (string, error) {
+	parsedTokenURL, err := parseExternalURL(cfg.TokenURL)
+	if err != nil {
 		return "", apperr.Invalid("auth.oauth2.token_url", "%v", err)
+	}
+	for _, sec := range usedSecrets {
+		if err := validateSecretForURL(s.now(), http.MethodPost, parsedTokenURL, sec); err != nil {
+			return "", err
+		}
 	}
 	sum := sha256.Sum256([]byte(strings.Join([]string{cfg.TokenURL, cfg.ClientID, cfg.ClientSecret, cfg.Scope, cfg.Audience}, "\x00")))
 	cacheKey := hex.EncodeToString(sum[:])
@@ -774,7 +829,9 @@ func (s *Service) fetchOAuth2ClientCredentials(ctx context.Context, cfg OAuth2Co
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
 
-	resp, err := s.httpClient(false, 15*time.Second).Do(req)
+	oauthClient, closeOAuthTransport := s.httpClient(false, 15*time.Second, parsedTokenURL, usedSecrets)
+	defer closeOAuthTransport()
+	resp, err := oauthClient.Do(req)
 	if err != nil {
 		var blocked *usersecrets.Blocked
 		if errors.As(err, &blocked) {
@@ -811,6 +868,102 @@ func (s *Service) fetchOAuth2ClientCredentials(ctx context.Context, cfg OAuth2Co
 	return parsed.AccessToken, nil
 }
 
+func sortedUsedSecrets(m map[string]store.UserSecret) []store.UserSecret {
+	if len(m) == 0 {
+		return nil
+	}
+	out := make([]store.UserSecret, 0, len(m))
+	for _, sec := range m {
+		out = append(out, sec)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Handle < out[j].Handle })
+	return out
+}
+
+func validateSecretForURL(now time.Time, method string, u *url.URL, sec store.UserSecret) error {
+	if sec.ExpiresAt != nil && !now.Before(*sec.ExpiresAt) {
+		return apperr.Invalid("url", "secret %q has expired", sec.Handle)
+	}
+	if sec.Kind == usersecrets.KindOAuth {
+		if sec.SignedInAt == nil {
+			return apperr.Invalid("url", "secret %q is not signed in", sec.Handle)
+		}
+		if sec.OauthError != "" {
+			return apperr.Invalid("url", "secret %q needs signing in again (%s)", sec.Handle, sec.OauthError)
+		}
+	}
+	m := strings.ToUpper(strings.TrimSpace(method))
+	if m == "" {
+		m = http.MethodGet
+	}
+	write := m != http.MethodGet && m != http.MethodHead
+	policy := sec.ReadPolicy
+	if write {
+		policy = sec.WritePolicy
+	}
+	if policy == usersecrets.PolicyOff {
+		kind := "read"
+		if write {
+			kind = "write"
+		}
+		return apperr.Invalid("url", "%s requests with secret %q are turned off", kind, sec.Handle)
+	}
+	if u.User != nil {
+		return apperr.Invalid("url", "URL cannot contain credentials when using secret %q", sec.Handle)
+	}
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	if !slices.Contains(sec.AllowedHosts, host) {
+		return apperr.Invalid("url", "secret %q can only be sent to %s (not %s)", sec.Handle, strings.Join(sec.AllowedHosts, ", "), host)
+	}
+	if u.Scheme != "https" {
+		return apperr.Invalid("url", "secret %q requires https", sec.Handle)
+	}
+	return nil
+}
+
+func effectiveURLPort(u *url.URL) string {
+	if p := u.Port(); p != "" {
+		return p
+	}
+	if strings.EqualFold(u.Scheme, "https") {
+		return "443"
+	}
+	return "80"
+}
+
+var reservedExternalNets = func() []*net.IPNet {
+	var out []*net.IPNet
+	for _, c := range []string{
+		"0.0.0.0/8", "100.64.0.0/10", "192.0.0.0/24", "198.18.0.0/15", "240.0.0.0/4",
+		"fec0::/10",
+		"2001::/32",
+		"64:ff9b:1::/48",
+	} {
+		_, n, _ := net.ParseCIDR(c)
+		out = append(out, n)
+	}
+	return out
+}()
+
+func embeddedV4(ip net.IP) net.IP {
+	ip16 := ip.To16()
+	if ip16 == nil || ip.To4() != nil {
+		return nil
+	}
+	allZero := func(b []byte) bool {
+		return !slices.ContainsFunc(b, func(x byte) bool { return x != 0 })
+	}
+	switch {
+	case ip16[0] == 0x00 && ip16[1] == 0x64 && ip16[2] == 0xff && ip16[3] == 0x9b && allZero(ip16[4:12]):
+		return net.IP(ip16[12:16])
+	case ip16[0] == 0x20 && ip16[1] == 0x02:
+		return net.IP(ip16[2:6])
+	case allZero(ip16[:12]):
+		return net.IP(ip16[12:16])
+	}
+	return nil
+}
+
 func parseExternalURL(raw string) (*url.URL, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" || len(trimmed) > 8192 {
@@ -821,7 +974,7 @@ func parseExternalURL(raw string) (*url.URL, error) {
 		return nil, apperr.Invalid("url", "URL must start with http:// or https:// and include a host")
 	}
 	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
-	if host == "" || host == "localhost" || host == "host.docker.internal" || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
+	if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") || host == "host.docker.internal" || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
 		return nil, apperr.Invalid("url", "only external hosts are allowed in v1 (local/private hosts are blocked)")
 	}
 	if ip := net.ParseIP(host); ip != nil && isBlockedExternalIP(ip) {
@@ -832,14 +985,23 @@ func parseExternalURL(raw string) (*url.URL, error) {
 }
 
 func isBlockedExternalIP(ip net.IP) bool {
+	if v4 := embeddedV4(ip); v4 != nil && isBlockedExternalIP(v4) {
+		return true
+	}
+	if slices.ContainsFunc(reservedExternalNets, func(n *net.IPNet) bool { return n.Contains(ip) }) {
+		return true
+	}
 	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() || ip.IsInterfaceLocalMulticast()
 }
 
-func (s *Service) httpClient(followRedirects bool, timeout time.Duration) *http.Client {
+func (s *Service) httpClient(followRedirects bool, timeout time.Duration, origURL *url.URL, usedSecrets []store.UserSecret) (*http.Client, func()) {
 	tr := s.HTTP
+	cleanup := func() {}
 	if tr == nil {
 		// SafeTransport(false, ...) enforces SSRF protection at dial time on every address.
-		tr = usersecrets.SafeTransport(false, s.LookupIP)
+		safe := usersecrets.SafeTransport(false, s.LookupIP)
+		tr = safe
+		cleanup = safe.CloseIdleConnections
 	}
 	return &http.Client{
 		Transport: tr,
@@ -851,12 +1013,25 @@ func (s *Service) httpClient(followRedirects bool, timeout time.Duration) *http.
 			if len(via) >= maxRedirects {
 				return errors.New("stopped after 10 redirects")
 			}
-			if _, err := parseExternalURL(req.URL.String()); err != nil {
+			parsedNext, err := parseExternalURL(req.URL.String())
+			if err != nil {
 				return err
+			}
+			if len(usedSecrets) > 0 {
+				for _, sec := range usedSecrets {
+					if err := validateSecretForURL(s.now(), req.Method, parsedNext, sec); err != nil {
+						return err
+					}
+				}
+				if origURL != nil && (!strings.EqualFold(parsedNext.Hostname(), origURL.Hostname()) ||
+					parsedNext.Scheme != origURL.Scheme ||
+					effectiveURLPort(parsedNext) != effectiveURLPort(origURL)) {
+					return apperr.Invalid("url", "redirect to %s is blocked while secrets are attached", parsedNext.Host)
+				}
 			}
 			return nil
 		},
-	}
+	}, cleanup
 }
 
 func maskSecrets(s string, secrets []string) string {
