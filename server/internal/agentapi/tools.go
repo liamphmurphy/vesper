@@ -40,6 +40,7 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/tracker"
 	"github.com/liamphmurphy/vesper/server/internal/usersecrets"
+	"github.com/liamphmurphy/vesper/server/internal/warroom"
 	"github.com/liamphmurphy/vesper/server/internal/wiki"
 )
 
@@ -63,6 +64,7 @@ type Deps struct {
 	Evals       *evals.Service
 	GitHubPR    *githubpr.Service
 	GitHubToken func(ctx context.Context, ws uuid.UUID) (string, error)
+	WarRoom     *warroom.Service
 	Events      *realtime.Hub
 	// AppAPICall forwards vesper.api:* calls from a custom app MCP server for its owning user.
 	AppAPICall func(ctx context.Context, user store.User, method, rawPath string, body any) (any, error)
@@ -1506,6 +1508,10 @@ var Tools = []Tool{
 	define("list_pr_checks", "Inspect GitHub Actions / check run statuses on a pull request and optionally fetch sanitized log snippets for failing checks.", listPRChecksTool),
 	define("propose_pr_review", "Stage an approval-gated GitHub PR review (Approve / Request Changes / Comment) with inline diff comments in Vesper's PR Workbench; never posts directly to GitHub until the person approves.", proposePRReviewTool),
 	define("draft_pr_thread_reply", "Stage a draft reply to an existing GitHub PR review comment in Vesper's PR Workbench for human review.", draftPRThreadReplyTool),
+	define("start_war_room", "Launch a Multi-Persona Blind War Room deliberation: runs 2–6 personas concurrently in strict blind isolation (no groupthink), followed by adversarial red-team cross-examination and structured trade-off synthesis.", startWarRoomTool),
+	define("get_war_room_synthesis", "Read a Blind War Room session's isolated position papers, red-team critiques, trade-off matrix, dissent register, and linked decisions (or list recent War Room sessions when session_id is omitted).", getWarRoomSynthesisTool),
+	define("record_decision_outcome", "Record the empirical outcome (succeeded, mixed, or failed) and prescient personas for a committed Decision Ledger entry, updating calibration Brier score and completing any linked Reminder.", recordDecisionOutcomeTool),
+	define("list_due_decision_reviews", "List committed Decision Ledger entries whose 30/90/180-day outcome review is due along with Brier calibration stats and the persona prescience leaderboard.", listDueDecisionReviewsTool),
 }
 
 // ByName indexes Tools.
