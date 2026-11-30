@@ -311,7 +311,7 @@ struct SettingsLocalModelsPane: View {
 
     private func registerAppleFoundationProvider() async {
         if !bridge.isRunning && bridge.isAvailableOnDevice {
-            bridge.start()
+            _ = await bridge.startAndWait()
         }
         let body = CreateLocalModelProviderBody(
             name: "Apple Foundation Models",

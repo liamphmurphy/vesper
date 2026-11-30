@@ -461,5 +461,38 @@ final class ChatComposerLogicTests: XCTestCase {
         let noEfforts = ChatModelEffortPickerLogic.selectModel(haiku, harness: .claudeCode, currentEffort: .medium)
         XCTAssertNil(noEfforts.effort)
         XCTAssertTrue(noEfforts.shouldDismiss)
+
+        let appleFoundation = API.ChatModel(
+            default: true,
+            defaultEffort: nil,
+            efforts: [],
+            id: "apple-foundation-default",
+            label: "apple-foundation-default"
+        )
+        let localGroup = API.ChatHarnessModels(
+            available: true,
+            harness: .local,
+            label: "Local",
+            models: [appleFoundation]
+        )
+        let localState = ChatModelEffortPickerLogic.resolve(
+            harnessModels: [localGroup],
+            selectedHarness: .local,
+            selectedModel: "apple-foundation-default",
+            selectedEffort: nil,
+            sessionHarness: nil,
+            sessionModel: nil,
+            sessionEffort: nil
+        )
+        XCTAssertEqual(localState.availableGroups.map(\.harness), [.local])
+        XCTAssertEqual(localState.currentModel?.id, "apple-foundation-default")
+        XCTAssertEqual(localState.pillLabel, "apple-foundation-default")
+        XCTAssertTrue(localState.availableEfforts.isEmpty)
+
+        let localPick = ChatModelEffortPickerLogic.selectModel(appleFoundation, harness: .local, currentEffort: .high)
+        XCTAssertEqual(localPick.harness, .local)
+        XCTAssertEqual(localPick.model, "apple-foundation-default")
+        XCTAssertNil(localPick.effort)
+        XCTAssertTrue(localPick.shouldDismiss)
     }
 }

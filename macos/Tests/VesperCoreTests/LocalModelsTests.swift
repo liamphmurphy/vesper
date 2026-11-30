@@ -270,5 +270,10 @@ final class LocalModelsTests: XCTestCase {
         let locksReq = LocalModelsAPI.getPrivacyLocks()
         XCTAssertEqual(locksReq.method, "GET")
         XCTAssertEqual(locksReq.path, "/api/v1/local-models/privacy-locks")
+
+        // Mutating local model providers must also refresh the chat model picker and bootstrap state.
+        XCTAssertTrue(LocalModelsAPI.invalidation.matches(API.listChatModels().key))
+        XCTAssertTrue(LocalModelsAPI.invalidation.matches(LocalModelsAPI.getStatus().key))
+        XCTAssertTrue(LocalModelsAPI.invalidation.resources.contains("bootstrap"))
     }
 }
