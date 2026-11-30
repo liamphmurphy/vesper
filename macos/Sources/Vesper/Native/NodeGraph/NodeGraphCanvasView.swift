@@ -311,6 +311,44 @@ struct NodeGraphCanvasView: View {
         arrow.addLine(to: CGPoint(x: tip.x - arrowLen * cos(angle + 0.42), y: tip.y - arrowLen * sin(angle + 0.42)))
         arrow.closeSubpath()
         ctx.fill(arrow, with: .color(strokeColor))
+
+        if let label = edge.label, !label.isEmpty, viewport.scale >= 0.45 {
+            let mid: CGPoint
+            if pts.count == 2 {
+                let p0 = pts[0], p1 = pts[1]
+                let dx = max(24, abs(p1.x - p0.x) * 0.45)
+                let c1 = CGPoint(x: p0.x + dx, y: p0.y)
+                let c2 = CGPoint(x: p1.x - dx, y: p1.y)
+                // Cubic Bezier midpoint at t = 0.5
+                mid = CGPoint(
+                    x: 0.125 * p0.x + 0.375 * c1.x + 0.375 * c2.x + 0.125 * p1.x,
+                    y: 0.125 * p0.y + 0.375 * c1.y + 0.375 * c2.y + 0.125 * p1.y
+                )
+            } else {
+                let idx = pts.count / 2
+                let a = pts[idx - 1], b = pts[idx]
+                mid = CGPoint(x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5)
+            }
+            let fontSize = max(8.5, 10.0 * viewport.scale)
+            let resolved = ctx.resolve(
+                Text(label)
+                    .font(.system(size: fontSize, weight: .semibold))
+                    .foregroundStyle(isSelected ? theme.palette.accent : toneText(edge.tone))
+            )
+            let textSize = resolved.measure(in: CGSize(width: 140, height: 24))
+            let padX: CGFloat = 6 * viewport.scale
+            let padY: CGFloat = 2.5 * viewport.scale
+            let pillRect = CGRect(
+                x: mid.x - textSize.width * 0.5 - padX,
+                y: mid.y - textSize.height * 0.5 - padY,
+                width: textSize.width + padX * 2,
+                height: textSize.height + padY * 2
+            )
+            let pillPath = Path(roundedRect: pillRect, cornerRadius: pillRect.height * 0.5)
+            ctx.fill(pillPath, with: .color(theme.palette.background))
+            ctx.stroke(pillPath, with: .color(strokeColor.opacity(isSelected ? 0.95 : 0.65)), lineWidth: isSelected ? 1.4 : 1.0)
+            ctx.draw(resolved, at: mid, anchor: .center)
+        }
     }
 
     private func drawDraftConnection(ctx: inout GraphicsContext, from: GraphPoint, to: GraphPoint) {

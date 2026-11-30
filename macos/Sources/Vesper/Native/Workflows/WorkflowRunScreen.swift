@@ -232,7 +232,18 @@ struct WorkflowRunScreen: View {
                 }
             }
 
-            if let output = step?.output, !output.isEmpty {
+            if step?.state == .skipped {
+                HStack(spacing: 8) {
+                    Image(systemName: "arrow.triangle.branch")
+                        .foregroundStyle(theme.palette.tertiaryText)
+                    Text("Skipped because an upstream branch routed down another path.")
+                        .vesperText(.body, theme)
+                        .foregroundStyle(theme.palette.secondaryText)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(theme.palette.background, in: RoundedRectangle(cornerRadius: 8))
+            } else if let output = step?.output, !output.isEmpty {
                 MarkdownView(markdown: output)
             } else {
                 Text("No output yet.")

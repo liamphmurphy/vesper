@@ -38,7 +38,11 @@ public enum WorkflowsLogic {
         PaletteGroup(group: "Steps", items: [
             PaletteItem(type: .enrich, label: "Enrich prompt"),
             PaletteItem(type: .agent, label: "Agent step"),
+            PaletteItem(type: .branch, label: "Branch / condition"),
             PaletteItem(type: .gate, label: "Human gate"),
+        ]),
+        PaletteGroup(group: "Actions", items: [
+            PaletteItem(type: .action, label: "Deterministic action"),
         ]),
         PaletteGroup(group: "Outputs", items: [
             PaletteItem(type: .wiki, label: "Add to wiki"),
@@ -53,6 +57,8 @@ public enum WorkflowsLogic {
         case .trigger: "Trigger"
         case .enrich: "Enrich"
         case .agent: "Agent step"
+        case .branch: "Branch"
+        case .action: "Action"
         case .gate: "Human gate"
         case .wiki, .library, .ticket, .chat: "Output"
         default: type.rawValue.capitalized
@@ -77,6 +83,9 @@ public enum WorkflowsLogic {
         let c = node.config
         switch node.type {
         case .trigger:
+            if let tk = c.triggerKind, !tk.isEmpty, tk != "chat" {
+                return AutomationsCatalog.triggerMeta(for: tk).shortLabel
+            }
             return "outputs: input"
         case .enrich:
             return "Sharpens the request"
@@ -89,7 +98,37 @@ public enum WorkflowsLogic {
                 return "Persona · images · \(imageEngineName(c.imageEngine))"
             }
             if let handle = c.agentHandle, !handle.isEmpty { return "@\(handle)" }
-            return c.web == true ? "Persona · web" : "Persona · read-only"
+            var parts: [String] = []
+            if let harness = c.harnessOverride, !harness.isEmpty {
+                parts.append(harness == "local" ? "Local" : harness.capitalized)
+            } else {
+                parts.append("Persona")
+            }
+            if c.web == true {
+                parts.append("web")
+            } else if let scopes = c.toolScopes, !scopes.isEmpty {
+                parts.append("\(scopes.count) \(scopes.count == 1 ? "tool" : "tools")")
+            } else {
+                parts.append("read-only")
+            }
+            return parts.joined(separator: " · ")
+        case .branch:
+            let op = c.conditionOp ?? "contains"
+            if op == "json_field", let field = c.conditionField, !field.isEmpty {
+                if let val = c.conditionValue, !val.isEmpty {
+                    return "\(field) == \(val)"
+                }
+                return "switch \(field)"
+            }
+            if let val = c.conditionValue, !val.isEmpty {
+                return "\(op) “\(val)”"
+            }
+            return AutomationsCatalog.conditionOpLabel(op)
+        case .action:
+            if let meta = AutomationsCatalog.actionMeta(for: c.actionKind) {
+                return meta.approvalGated ? "\(meta.label) · gated" : meta.label
+            }
+            return "Choose action"
         case .gate:
             if let req = c.requiresCheck, !req.isEmpty { return "Needs \(req) to pass" }
             if let retry = c.retryFrom, !retry.isEmpty { return "Can re-run \(retry)" }
@@ -102,6 +141,25 @@ public enum WorkflowsLogic {
             return "Posts a message"
         default:
             return ""
+        }
+    }
+
+    public static func edgeDisplayLabel(_ edge: API.WorkflowEdge) -> String? {
+        if let label = edge.label?.trimmingCharacters(in: .whitespacesAndNewlines), !label.isEmpty {
+            return label
+        }
+        guard let cond = edge.condition?.trimmingCharacters(in: .whitespacesAndNewlines), !cond.isEmpty else {
+            return nil
+        }
+        switch cond.lowercased() {
+        case "true": return "True"
+        case "false": return "False"
+        case "default": return "Else"
+        default:
+            if cond.lowercased().hasPrefix("match:") {
+                return "= \(cond.dropFirst(6))"
+            }
+            return cond
         }
     }
 
@@ -282,23 +340,30 @@ public enum WorkflowsLogic {
             case .waiting: tone = .human
             case .done: tone = .done
             case .failed: tone = .blocked
+            case .skipped: tone = .neutral
             default:
                 if d == .added || d == .changed { tone = .accent }
                 else if d == .removed { tone = .blocked }
-                else if n.type == .gate { tone = .human }
+                else if n.type == .gate || n.type == .branch { tone = .human }
+                else if n.type == .action { tone = .done }
                 else { tone = .neutral }
             }
             let diffPrefix = d == .added ? "+ " : d == .changed ? "~ " : d == .removed ? "− " : ""
+            let subtitle: String = {
+                if status == .waiting { return "Waiting for you" }
+                if status == .skipped { return "Skipped · branch not taken" }
+                return nodeSummary(n)
+            }()
             return NodeGraphNodeModel(
                 id: n.id,
                 eyebrow: "\(diffPrefix)\(nodeLabel(n.type).uppercased())",
                 title: n.title.isEmpty ? "Untitled" : n.title,
-                subtitle: status == .waiting ? "Waiting for you" : nodeSummary(n),
+                subtitle: subtitle,
                 frame: GraphRect(x: x, y: y, width: defaultNodeWidth, height: defaultNodeHeight),
                 shape: .card,
                 tone: tone,
                 isLive: status == .running,
-                isDashed: d == .added || d == .removed,
+                isDashed: d == .added || d == .removed || status == .skipped,
                 diff: d,
                 hasInputPort: n.type != .trigger,
                 hasOutputPort: !isOutput(n.type),
@@ -310,11 +375,23 @@ public enum WorkflowsLogic {
             let key = "\(e.from)->\(e.to)"
             let isAdded = addedEdgeKeys.contains(key)
             let isRemoved = removedEdgeKeys.contains(key)
+            let edgeTone: NodeGraphTone = {
+                if isAdded { return .accent }
+                if isRemoved { return .blocked }
+                switch e.condition?.lowercased() {
+                case "true": return .done
+                case "false": return .blocked
+                case "default": return .neutral
+                case let c? where c.hasPrefix("match:"): return .accent
+                default: return .neutral
+                }
+            }()
             return NodeGraphEdgeModel(
                 id: key,
                 from: e.from,
                 to: e.to,
-                tone: isAdded ? .accent : isRemoved ? .blocked : .neutral,
+                label: edgeDisplayLabel(e),
+                tone: edgeTone,
                 isDashed: isAdded || isRemoved
             )
         }
