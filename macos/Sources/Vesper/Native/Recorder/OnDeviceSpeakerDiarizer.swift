@@ -4,13 +4,14 @@ import Foundation
 import os
 import VesperCore
 
-/// Thread-safe, on-device acoustic speaker diarizer for the remote meeting audio channel.
+/// Thread-safe, on-device acoustic speaker diarizer for meeting audio channels.
 ///
 /// Extracts a normalized 12-dimensional acoustic feature vector per voiced buffer using
 /// `Accelerate` (`vDSP`) — log RMS energy, zero-crossing rate, spectral centroid, spectral
 /// rolloff, spectral flatness, autocorrelation pitch estimate, and 6 log-mel-like subband
-/// energy ratios — and performs online cosine clustering with hysteresis so remote speakers
-/// are separated into `"Speaker 1"`, `"Speaker 2"`, etc.
+/// energy ratios — and performs online cosine clustering with hysteresis so distinct speakers
+/// are separated into `"Speaker 1"`, `"Speaker 2"`, etc. (or `"Me"`, `"Speaker 2"`, etc. when
+/// configured for mic-only recordings).
 final class OnDeviceSpeakerDiarizer: Sendable {
     private struct Cluster: Sendable {
         let label: String
@@ -20,23 +21,29 @@ final class OnDeviceSpeakerDiarizer: Sendable {
 
     private struct State: Sendable {
         var clusters: [Cluster] = []
-        var currentLabel: String = "Speaker 1"
+        var currentLabel: String
         var pendingLabel: String?
         var pendingStreak: Int = 0
     }
 
-    private let state = OSAllocatedUnfairLock(initialState: State())
+    private let state: OSAllocatedUnfairLock<State>
+    private let firstSpeakerLabel: String
     private let similarityThreshold: Double
     private let maxSpeakers: Int
     private let hysteresisFrames: Int
     private let voiceActivityRMSThreshold: Float
 
     init(
+        firstSpeakerLabel: String = "Speaker 1",
         similarityThreshold: Double = 0.82,
         maxSpeakers: Int = 8,
         hysteresisFrames: Int = 2,
         voiceActivityRMSThreshold: Float = 0.008
     ) {
+        let trimmed = firstSpeakerLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedFirst = trimmed.isEmpty ? "Speaker 1" : trimmed
+        self.firstSpeakerLabel = resolvedFirst
+        self.state = OSAllocatedUnfairLock(initialState: State(currentLabel: resolvedFirst))
         self.similarityThreshold = similarityThreshold
         self.maxSpeakers = max(1, maxSpeakers)
         self.hysteresisFrames = max(1, hysteresisFrames)
@@ -68,7 +75,7 @@ final class OnDeviceSpeakerDiarizer: Sendable {
 
         return state.withLock { st in
             if st.clusters.isEmpty {
-                let first = Cluster(label: "Speaker 1", centroid: vector, sampleCount: 1)
+                let first = Cluster(label: firstSpeakerLabel, centroid: vector, sampleCount: 1)
                 st.clusters.append(first)
                 st.currentLabel = first.label
                 st.pendingLabel = nil
@@ -159,7 +166,7 @@ final class OnDeviceSpeakerDiarizer: Sendable {
     func reset() {
         state.withLock { st in
             st.clusters.removeAll()
-            st.currentLabel = "Speaker 1"
+            st.currentLabel = firstSpeakerLabel
             st.pendingLabel = nil
             st.pendingStreak = 0
         }
