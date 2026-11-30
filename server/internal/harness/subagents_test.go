@@ -113,6 +113,118 @@ func TestIsolatedSubagentSessionConfigs(t *testing.T) {
 	}
 }
 
+func TestSubagentNoParentTokenLeak(t *testing.T) {
+	const (
+		tag         = "subagent-job456"
+		parentToken = "vsp_parent_secret_live_token_1234567890"
+		policyToken = "vsp_policy_only_scoped_token_9876543210"
+	)
+
+	assertNoParentToken := func(t *testing.T, name string, inv Invocation) {
+		t.Helper()
+		if v := inv.Env["LAZYAGENTS_TOKEN"]; v != "" {
+			t.Errorf("%s leaked LAZYAGENTS_TOKEN=%q", name, v)
+		}
+		if v := inv.Env["VESPER_LOCAL_MCP_TOKEN"]; v != "" {
+			t.Errorf("%s leaked VESPER_LOCAL_MCP_TOKEN=%q", name, v)
+		}
+		for k, v := range inv.Env {
+			if strings.Contains(v, parentToken) {
+				t.Errorf("%s env[%q] contains parent token", name, k)
+			}
+		}
+		for p, body := range inv.Files {
+			if strings.Contains(string(body), parentToken) {
+				t.Errorf("%s file %q contains parent token", name, p)
+			}
+		}
+		for _, a := range inv.Argv {
+			if strings.Contains(a, parentToken) {
+				t.Errorf("%s argv contains parent token", name)
+			}
+		}
+	}
+
+	// Subagent workspace: parent Token cleared, PolicyToken populated.
+	subWS := Workspace{
+		Dir:              "/workspace",
+		MCPURL:           "http://api:8000/mcp",
+		PolicyToken:      policyToken,
+		ContainerSandbox: true,
+	}
+	// Defense-in-depth workspace: even if a caller passes OptionNoMCP with ws.Token still set,
+	// LAZYAGENTS_TOKEN must never be emitted and PolicyToken must win for LAZYAGENTS_POLICY_TOKEN.
+	defenseWS := Workspace{
+		Dir:              "/workspace",
+		MCPURL:           "http://api:8000/mcp",
+		Token:            parentToken,
+		TokenEnv:         "LAZYAGENTS_TOKEN",
+		PolicyToken:      policyToken,
+		ContainerSandbox: true,
+	}
+
+	for _, wsCase := range []struct {
+		label string
+		ws    Workspace
+	}{
+		{"subagentWS", subWS},
+		{"defenseWS", defenseWS},
+	} {
+		// Claude Code SessionInvocation: no MCP, no command hook, no policy token at all.
+		cs := explorerSpec(agentdef.OptionNoMCP, "true", agentdef.OptionSubagents, "false")
+		cInv, err := (ClaudeCode{}).SessionInvocation(wsCase.ws, Turn{Spec: cs, Prompt: "read x", ConfigTag: tag})
+		if err != nil {
+			t.Fatalf("%s claude: %v", wsCase.label, err)
+		}
+		assertNoParentToken(t, wsCase.label+"/claude", cInv)
+		if v := cInv.Env["LAZYAGENTS_POLICY_TOKEN"]; v != "" {
+			t.Errorf("%s/claude SessionInvocation unexpectedly set LAZYAGENTS_POLICY_TOKEN=%q", wsCase.label, v)
+		}
+
+		// Codex SessionInvocation: no LAZYAGENTS_TOKEN, LAZYAGENTS_POLICY_TOKEN uses PolicyToken.
+		xs := explorerSpec(agentdef.OptionNoMCP, "true", agentdef.OptionSubagents, "false")
+		xs.Harness, xs.Model = agentdef.HarnessCodex, "gpt-5-mini"
+		xInv, err := (Codex{}).SessionInvocation(wsCase.ws, Turn{Spec: xs, Prompt: "read x", ConfigTag: tag})
+		if err != nil {
+			t.Fatalf("%s codex: %v", wsCase.label, err)
+		}
+		assertNoParentToken(t, wsCase.label+"/codex", xInv)
+		if got := xInv.Env["LAZYAGENTS_POLICY_TOKEN"]; got != policyToken {
+			t.Errorf("%s/codex LAZYAGENTS_POLICY_TOKEN = %q, want %q", wsCase.label, got, policyToken)
+		}
+
+		// Antigravity SessionInvocation: no LAZYAGENTS_TOKEN, empty token_env in config, LAZYAGENTS_POLICY_TOKEN uses PolicyToken.
+		as := explorerSpec(agentdef.OptionNoMCP, "true", agentdef.OptionSubagents, "false")
+		as.Harness, as.Model = agentdef.HarnessAntigravity, "gemini-3.8-flash"
+		aInv, err := (Antigravity{}).SessionInvocation(wsCase.ws, Turn{Spec: as, Prompt: "read x", ConfigTag: tag})
+		if err != nil {
+			t.Fatalf("%s agy: %v", wsCase.label, err)
+		}
+		assertNoParentToken(t, wsCase.label+"/agy", aInv)
+		if got := aInv.Env["LAZYAGENTS_POLICY_TOKEN"]; got != policyToken {
+			t.Errorf("%s/agy LAZYAGENTS_POLICY_TOKEN = %q, want %q", wsCase.label, got, policyToken)
+		}
+		var aCfg struct {
+			TokenEnv string `json:"token_env"`
+		}
+		if err := json.Unmarshal(aInv.Files[".lazyagents/"+tag+"-agy-config.json"], &aCfg); err != nil {
+			t.Fatalf("%s/agy config decode: %v", wsCase.label, err)
+		}
+		if aCfg.TokenEnv != "" {
+			t.Errorf("%s/agy config token_env = %q, want empty", wsCase.label, aCfg.TokenEnv)
+		}
+
+		// LocalHarness Invocation: no LAZYAGENTS_TOKEN or VESPER_LOCAL_MCP_TOKEN.
+		ls := explorerSpec(agentdef.OptionNoMCP, "true", agentdef.OptionSubagents, "false")
+		ls.Harness, ls.Model = agentdef.HarnessLocal, "qwen3"
+		lInv, err := NewLocalHarness().Invocation(wsCase.ws, Turn{Spec: ls, Prompt: "read x", ConfigTag: tag})
+		if err != nil {
+			t.Fatalf("%s local: %v", wsCase.label, err)
+		}
+		assertNoParentToken(t, wsCase.label+"/local", lInv)
+	}
+}
+
 func TestClaudeSubagentMessagesAreNotTheReply(t *testing.T) {
 	lines := []string{
 		`{"type":"assistant","message":{"content":[{"type":"text","text":"Let me ask the explorer."},{"type":"tool_use","id":"a1","name":"Agent","input":{"subagent_type":"explorer","prompt":"where?"}}]}}`,

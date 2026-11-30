@@ -77,7 +77,7 @@ func (h *LocalHarness) Invocation(ws Workspace, t Turn) (Invocation, error) {
 			env["VESPER_LOCAL_MCP_TOKEN"] = ws.Token
 		}
 	}
-	if ws.TokenEnv != "" && ws.Token != "" {
+	if !noMCP && ws.TokenEnv != "" && ws.Token != "" {
 		env[ws.TokenEnv] = ws.Token
 	}
 	if t.SessionID != "" {

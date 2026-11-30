@@ -64,7 +64,7 @@ func buildCodexConfig(ws Workspace, t Turn, includeCacheInPerm bool) (codexConfi
 	if err != nil {
 		return codexConfigBuild{}, err
 	}
-	if ws.TokenEnv != "" {
+	if !noMCP && ws.TokenEnv != "" && ws.Token != "" {
 		env[ws.TokenEnv] = ws.Token
 	}
 	command := env["LAZYAGENTS_POLICY_HOOK_COMMAND"]

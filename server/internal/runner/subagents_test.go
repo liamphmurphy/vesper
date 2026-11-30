@@ -3,7 +3,9 @@ package runner_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -982,5 +984,125 @@ func TestSubagentParallelBatchUsesUniqueExecNames(t *testing.T) {
 			t.Fatalf("subagent ExecSpec.Name %q appears truncated; expected full UUID", name)
 		}
 		seen[name] = true
+	}
+}
+
+type recordingExecBackend struct {
+	runner.Backend
+	mu          sync.Mutex
+	parentToken string
+	subagents   []runner.ExecSpec
+}
+
+func (b *recordingExecBackend) Start(ctx context.Context, runID string, spec runner.ExecSpec) (runner.Process, error) {
+	b.mu.Lock()
+	if strings.HasPrefix(spec.Name, "lazyagents-subagent-") {
+		cp := spec
+		cp.Env = maps.Clone(spec.Env)
+		cp.Argv = append([]string(nil), spec.Argv...)
+		cp.Files = maps.Clone(spec.Files)
+		b.subagents = append(b.subagents, cp)
+	} else if tok := spec.Env["LAZYAGENTS_TOKEN"]; tok != "" && b.parentToken == "" {
+		b.parentToken = tok
+	}
+	b.mu.Unlock()
+	return b.Backend.Start(ctx, runID, spec)
+}
+
+// Regression test for SEC-05: explorer and helper subagents must never inherit
+// the parent run's live vsp_ MCP bearer token in LAZYAGENTS_TOKEN,
+// LAZYAGENTS_POLICY_TOKEN, or any other env var/config file.
+func TestSubagentEnvExcludesParentToken(t *testing.T) {
+	for _, tc := range []struct {
+		harness          string
+		model            string
+		expectPolicyHook bool
+	}{
+		{agentdef.HarnessClaudeCode, "sonnet-5.5", false},
+		{agentdef.HarnessCodex, "gpt-5-codex", true},
+		{agentdef.HarnessAntigravity, "gemini-3.8-flash", true},
+	} {
+		t.Run(tc.harness, func(t *testing.T) {
+			e := setup(t)
+			rec := &recordingExecBackend{Backend: e.runner.Backend}
+			e.runner.Backend = rec
+
+			svc := &agents.Service{Pool: e.pool}
+			p, err := e.q.GetProjectByKey(e.ctx, store.GetProjectByKeyParams{WorkspaceID: e.ws, Key: "PAY"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			row, err := e.q.GetOverride(e.ctx, store.GetOverrideParams{AgentID: e.atlas.ID, ProjectID: p.ID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ov, err := agents.DecodeOverride(row.Spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ov.Harness = tc.harness
+			ov.Model = tc.model
+			if err := svc.SetOverride(e.ctx, e.ws, e.me.ID, "atlas", "PAY", ov); err != nil {
+				t.Fatal(err)
+			}
+
+			rawCalls, _ := json.Marshal([]map[string]string{
+				{"type": agentdef.ExplorerAgent, "role": "Reader", "prompt": "TRY_WRITE"},
+				{"type": agentdef.HelperAgent, "role": "Writer", "prompt": "DO_WRITE"},
+			})
+			t.Setenv("FAKE_HARNESS_MODE", "subagent")
+			t.Setenv("FAKE_SUBAGENT_CALLS", string(rawCalls))
+
+			e.dispatch("PAY-214")
+			e.until("completed", e.state("PAY-214=completed"))
+
+			rec.mu.Lock()
+			parentTok := rec.parentToken
+			subs := append([]runner.ExecSpec(nil), rec.subagents...)
+			rec.mu.Unlock()
+
+			if !strings.HasPrefix(parentTok, agents.TokenPrefix) {
+				t.Fatalf("parent token = %q, want %s prefix", parentTok, agents.TokenPrefix)
+			}
+			if len(subs) != 2 {
+				t.Fatalf("recorded %d subagent launches, want 2", len(subs))
+			}
+
+			for i, sub := range subs {
+				if v := sub.Env["LAZYAGENTS_TOKEN"]; v != "" {
+					t.Errorf("subagent %d leaked LAZYAGENTS_TOKEN=%q", i, v)
+				}
+				for k, v := range sub.Env {
+					if strings.Contains(v, parentTok) {
+						t.Errorf("subagent %d env[%q] leaked parent token", i, k)
+					}
+				}
+				for _, a := range sub.Argv {
+					if strings.Contains(a, parentTok) {
+						t.Errorf("subagent %d argv leaked parent token", i)
+					}
+				}
+				for path, body := range sub.Files {
+					if strings.Contains(string(body), parentTok) {
+						t.Errorf("subagent %d file %q leaked parent token", i, path)
+					}
+				}
+				policyTok := sub.Env["LAZYAGENTS_POLICY_TOKEN"]
+				if tc.expectPolicyHook {
+					if !strings.HasPrefix(policyTok, agents.TokenPrefix) {
+						t.Errorf("subagent %d LAZYAGENTS_POLICY_TOKEN = %q, want scoped %s token", i, policyTok, agents.TokenPrefix)
+					}
+					if policyTok == parentTok {
+						t.Errorf("subagent %d LAZYAGENTS_POLICY_TOKEN equals parent token", i)
+					}
+					// Policy token must be revoked once the subagent finishes.
+					if _, err := agents.ResolvePolicyToken(e.ctx, e.q, policyTok); !errors.Is(err, agents.ErrBadToken) {
+						t.Errorf("subagent %d policy token not revoked after completion: err=%v", i, err)
+					}
+				} else if policyTok != "" {
+					t.Errorf("subagent %d unexpectedly set LAZYAGENTS_POLICY_TOKEN=%q", i, policyTok)
+				}
+			}
+		})
 	}
 }

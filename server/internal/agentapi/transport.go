@@ -388,8 +388,11 @@ func RESTHandler(d Deps) http.Handler {
 		}
 		var out runs.ToolDecision
 		var err error
-		if rawJob := strings.TrimSpace(r.Header.Get("X-Vesper-Subagent-Job")); rawJob != "" {
+		rawJob := strings.TrimSpace(r.Header.Get("X-Vesper-Subagent-Job"))
+		if rawJob != "" {
 			out, err = checkSubagentJobPolicy(r.Context(), d, c, rawJob, in)
+		} else if c.Kind == agents.TokenKindPolicy {
+			out = runs.ToolDecision{Decision: "deny", Reason: "Policy-scoped token requires an active subagent job"}
 		} else {
 			out, err = d.Runs.CheckTool(r.Context(), c, in)
 		}
@@ -453,7 +456,11 @@ func requireAgent(d Deps, next http.Handler) http.Handler {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"code": "unauthenticated", "message": "send Authorization: Bearer vsp_…"})
 			return
 		}
-		c, err := agents.ResolveToken(r.Context(), d.Q, strings.TrimSpace(tok))
+		resolve := agents.ResolveToken
+		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/agent/tool-policy" {
+			resolve = agents.ResolvePolicyToken
+		}
+		c, err := resolve(r.Context(), d.Q, strings.TrimSpace(tok))
 		if err != nil {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"code": "unauthenticated", "message": "invalid or revoked token"})
 			return

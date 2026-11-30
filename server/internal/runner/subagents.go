@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/liamphmurphy/vesper/server/internal/agentdef"
+	"github.com/liamphmurphy/vesper/server/internal/agents"
 	"github.com/liamphmurphy/vesper/server/internal/harness"
 	"github.com/liamphmurphy/vesper/server/internal/runs"
 	"github.com/liamphmurphy/vesper/server/internal/store"
@@ -206,12 +207,37 @@ func (r *Runner) runSubagentJob(ctx context.Context, c runCtx, job store.Subagen
 		return
 	}
 
+	cleanBaseEnv := sanitizeSubagentEnv(baseEnv, ws.Token, ws.TokenEnv)
+	subSensitive := maps.Clone(sensitive)
+
 	execDir := dir
 	subWS := ws
+	// Subagents must never inherit the parent run's live MCP bearer token.
+	subWS.Token = ""
+	subWS.TokenEnv = ""
+	subWS.PolicyToken = ""
+	if subSpec.Harness != agentdef.HarnessClaudeCode {
+		policyExpires := time.Now().Add(2 * time.Hour)
+		policyToken, policyTok, tokErr := agents.IssueToken(ctx, r.q(), c.agent.ID, agents.TokenKindPolicy, "subagent "+job.ID.String()[:8], &c.run.ID, nil, &policyExpires)
+		if tokErr != nil {
+			failJob("couldn't issue subagent policy token: "+tokErr.Error(), harness.Usage{}, 0)
+			return
+		}
+		defer func() {
+			qctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
+			defer cancel()
+			_ = agents.RevokeToken(qctx, r.q(), c.agent.ID, policyTok.ID)
+		}()
+		subWS.PolicyToken = policyToken
+		if subSensitive == nil {
+			subSensitive = map[string]string{}
+		}
+		subSensitive["LAZYAGENTS_POLICY_TOKEN"] = policyToken
+	}
 	var wt subagentWorktree
 	if job.Isolated && job.AgentType == agentdef.HelperAgent {
 		var wtErr error
-		wt, wtErr = r.prepareSubagentWorktree(ctx, wsID(c.run), dir, job.ID, baseEnv)
+		wt, wtErr = r.prepareSubagentWorktree(ctx, wsID(c.run), dir, job.ID, cleanBaseEnv)
 		if wtErr != nil {
 			failJob(wtErr.Error(), harness.Usage{}, 0)
 			return
@@ -234,10 +260,7 @@ func (r *Runner) runSubagentJob(ctx context.Context, c runCtx, job store.Subagen
 		failJob(err.Error(), harness.Usage{}, 0)
 		return
 	}
-	env := maps.Clone(baseEnv)
-	if env == nil {
-		env = map[string]string{}
-	}
+	env := maps.Clone(cleanBaseEnv)
 	for k, v := range inv.Env {
 		env[k] = v
 	}
@@ -266,7 +289,7 @@ func (r *Runner) runSubagentJob(ctx context.Context, c runCtx, job store.Subagen
 	if wt.used {
 		startExtra["isolated"] = true
 	}
-	r.emitSubagentLifecycle(ctx, c, sensitive, "subagent_started", job, subSpec, startExtra)
+	r.emitSubagentLifecycle(ctx, c, subSensitive, "subagent_started", job, subSpec, startExtra)
 
 	var ctrlMu sync.Mutex
 	var ctrl harness.SessionControl
@@ -328,7 +351,7 @@ func (r *Runner) runSubagentJob(ctx context.Context, c runCtx, job store.Subagen
 				if job.BatchID != nil {
 					pl["batch_id"] = job.BatchID.String()
 				}
-				redacted, _ := redactPayload(pl, sensitive)
+				redacted, _ := redactPayload(pl, subSensitive)
 				r.event(ctx, c.run.ID, e.Type, redacted)
 			},
 			OnControl: func(sc harness.SessionControl) {
@@ -356,7 +379,7 @@ func (r *Runner) runSubagentJob(ctx context.Context, c runCtx, job store.Subagen
 			msg = runErr.Error()
 		}
 		if msg == "" && code != 0 {
-			msg = formatSubagentExitError(code, lastLines(redact(stderr.String(), sensitive), 8))
+			msg = formatSubagentExitError(code, lastLines(redact(stderr.String(), subSensitive), 8))
 		}
 		if msg == "" {
 			msg = "subagent failed"
@@ -368,7 +391,7 @@ func (r *Runner) runSubagentJob(ctx context.Context, c runCtx, job store.Subagen
 	var synth subagentSynthResult
 	if wt.used {
 		var synthErr error
-		synth, synthErr = r.synthesizeSubagentWorktree(finCtx, wsID(c.run), dir, wt.subPath, wt.baseSHA, job.ID, baseEnv)
+		synth, synthErr = r.synthesizeSubagentWorktree(finCtx, wsID(c.run), dir, wt.subPath, wt.baseSHA, job.ID, cleanBaseEnv)
 		if synthErr != nil {
 			failJob(synthErr.Error(), res.Usage, calls)
 			return
@@ -430,8 +453,40 @@ func (r *Runner) runSubagentJob(ctx context.Context, c runCtx, job store.Subagen
 	if cost != nil {
 		extra["cost_usd"] = *cost
 	}
-	r.emitSubagentLifecycle(finCtx, c, sensitive, "subagent_finished", job, subSpec, extra)
+	r.emitSubagentLifecycle(finCtx, c, subSensitive, "subagent_finished", job, subSpec, extra)
 	r.recordSubagentUsage(finCtx, c.run.ID, res.Usage, calls)
+}
+
+// sanitizeSubagentEnv clones the parent turn's environment and strips the
+// parent run's MCP/policy bearer token and hook variables so explorer and
+// helper subagents can never escalate to parent MCP or agentapi tools.
+func sanitizeSubagentEnv(baseEnv map[string]string, parentToken, parentTokenEnv string) map[string]string {
+	env := maps.Clone(baseEnv)
+	if env == nil {
+		return map[string]string{}
+	}
+	for _, k := range []string{
+		tokenEnv,
+		parentTokenEnv,
+		"LAZYAGENTS_POLICY_TOKEN",
+		"LAZYAGENTS_POLICY_URL",
+		"LAZYAGENTS_POLICY_HOOK_PATH",
+		"LAZYAGENTS_POLICY_HOOK_COMMAND",
+		"VESPER_LOCAL_MCP_TOKEN",
+		"VESPER_LOCAL_MCP_URL",
+	} {
+		if k != "" {
+			delete(env, k)
+		}
+	}
+	if parentToken != "" {
+		for k, v := range env {
+			if strings.Contains(v, parentToken) {
+				delete(env, k)
+			}
+		}
+	}
+	return env
 }
 
 func (r *Runner) recordSubagentUsage(ctx context.Context, runID uuid.UUID, usage harness.Usage, calls int32) {
