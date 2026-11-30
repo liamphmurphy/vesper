@@ -148,6 +148,12 @@ func (s *Service) UpsertAccount(ctx context.Context, ws, user uuid.UUID, in Upse
 		return zero, apperr.Invalid("poll_interval_seconds", "must be between 15 and 3600")
 	}
 
+	existing, getErr := s.queries().GetMailAccount(ctx, store.GetMailAccountParams{WorkspaceID: ws, UserID: user})
+	if getErr != nil && !errors.Is(getErr, pgx.ErrNoRows) {
+		return zero, getErr
+	}
+	hasExisting := getErr == nil
+
 	var nonce, ct []byte
 	pw := strings.TrimSpace(in.Password)
 	if pw != "" {
@@ -158,12 +164,31 @@ func (s *Service) UpsertAccount(ctx context.Context, ws, user uuid.UUID, in Upse
 		}
 	} else {
 		// Ensure an account already exists with a stored password.
-		if _, err := s.queries().GetMailAccount(ctx, store.GetMailAccountParams{WorkspaceID: ws, UserID: user}); errors.Is(err, pgx.ErrNoRows) {
+		if !hasExisting {
 			return zero, apperr.Invalid("password", "an iCloud App-Specific Password is required")
-		} else if err != nil {
-			return zero, err
 		}
 		nonce, ct = []byte{}, []byte{}
+	}
+
+	if hasExisting {
+		return s.queries().UpdateMailAccountByID(ctx, store.UpdateMailAccountByIDParams{
+			ID:                  existing.ID,
+			WorkspaceID:         ws,
+			UserID:              user,
+			Enabled:             in.Enabled,
+			DryRun:              in.DryRun,
+			Email:               email,
+			ImapHost:            imapHost,
+			ImapPort:            int32(imapPort),
+			CarddavUrl:          carddavURL,
+			PasswordNonce:       nonce,
+			PasswordCiphertext:  ct,
+			DefaultFolder:       defaultFolder,
+			AllowedFolders:      allowed,
+			TriagePolicy:        strings.TrimSpace(in.TriagePolicy),
+			PinnedModel:         strings.TrimSpace(in.PinnedModel),
+			PollIntervalSeconds: int32(pollSec),
+		})
 	}
 
 	return s.queries().UpsertMailAccount(ctx, store.UpsertMailAccountParams{
@@ -698,6 +723,42 @@ func (s *Service) PollAccount(ctx context.Context, acct store.MailAccount) error
 	if err != nil {
 		_ = q.UpdateMailAccountError(ctx, store.UpdateMailAccountErrorParams{ID: acct.ID, LastError: err.Error()})
 		return err
+	}
+
+	if len(fetched.Messages) > 0 && s.Pool != nil {
+		cached := make([]CachedMessageInput, 0, len(fetched.Messages))
+		for _, m := range fetched.Messages {
+			cached = append(cached, CachedMessageInput{
+				UID:                 m.UID,
+				UIDValidity:         m.UIDValidity,
+				MessageID:           m.MessageID,
+				InReplyTo:           m.InReplyTo,
+				FromEmail:           m.FromEmail,
+				FromName:            m.FromName,
+				ToAddrs:             m.ToAddrs,
+				CcAddrs:             m.CcAddrs,
+				Subject:             m.Subject,
+				Snippet:             m.Snippet,
+				DateUTC:             m.ReceivedAt,
+				Seen:                m.Seen,
+				Flagged:             m.Flagged,
+				HasAttachments:      m.HasAttachments,
+				IsNewsletter:        m.ListUnsubscribe || m.ListID != "" || m.ListUnsubscribeURL != "",
+				ListID:              m.ListID,
+				ListUnsubscribeURL:  m.ListUnsubscribeURL,
+				ListUnsubscribePost: m.ListUnsubscribePost,
+				RawSize:             m.RawSize,
+			})
+		}
+		if _, cacheErr := s.UpsertCachedMessages(ctx, acct.WorkspaceID, acct.UserID, acct.ID, "INBOX", cached); cacheErr != nil {
+			s.logger().Warn("mail cache poll messages failed", "account", acct.ID, "err", cacheErr)
+		}
+		if _, replyErr := s.DetectRepliesForMessages(ctx, acct.WorkspaceID, acct.UserID, acct.ID, fetched.Messages); replyErr != nil {
+			s.logger().Warn("mail radar reply detection failed", "account", acct.ID, "err", replyErr)
+		}
+	}
+	if s.Pool != nil {
+		_, _ = s.RefreshDueFollowups(ctx, acct.WorkspaceID, acct.UserID)
 	}
 
 	rules, err := q.ListMailRules(ctx, acct.ID)

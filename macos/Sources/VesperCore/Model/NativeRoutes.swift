@@ -53,6 +53,8 @@ public enum NativeScreen: String, Sendable, CaseIterable {
     case recorder
     case mail
     case evals
+    case prWorkbench
+    case prWorkbenchDetail
 
     /// Screens sharing one SwiftUI root host so navigating between them preserves sidebar & chrome state.
     public var hostGroup: NativeScreen {
@@ -60,6 +62,7 @@ public enum NativeScreen: String, Sendable, CaseIterable {
         case .knowledge, .knowledgeGraph, .knowledgePage: .knowledge
         case .chat, .chatDetail: .chat
         case .sheets, .sheetDetail: .sheets
+        case .prWorkbench, .prWorkbenchDetail: .prWorkbench
         default: self
         }
     }
@@ -73,7 +76,7 @@ public enum NativeScreen: String, Sendable, CaseIterable {
         case .knowledge, .knowledgeGraph, .knowledgePage, .docEditor, .slidesEditor, .designEditor: .knowledge
         case .library, .artifactDetail, .artifactReview: .library
         case .browser: .browser
-        case .workflows, .workflowEditor, .workflowRun, .scheduled, .learn, .learnCourse, .reports, .http, .dev, .appsHome, .appsRedirect, .customApp, .sheets, .sheetDetail, .calendar, .recorder, .mail, .evals: .apps
+        case .workflows, .workflowEditor, .workflowRun, .scheduled, .learn, .learnCourse, .reports, .http, .dev, .appsHome, .appsRedirect, .customApp, .sheets, .sheetDetail, .calendar, .recorder, .mail, .evals, .prWorkbench, .prWorkbenchDetail: .apps
         case .inbox, .mission, .pdf, .setup, .agentDetail, .slidesPresent, .designPresent, .printKnowledge, .printArtifact, .debugPlaceholder, .markdownDebug, .scenesDebug, .embedsDebug: nil
         }
     }
@@ -140,6 +143,8 @@ public struct NativeRouteRegistry: Sendable {
         NativeRoute("/recorder", .recorder),
         NativeRoute("/mail", .mail),
         NativeRoute("/evals", .evals),
+        NativeRoute("/prs/:owner/:repo/:number", .prWorkbenchDetail),
+        NativeRoute("/prs", .prWorkbench),
         // Guided Learning modules and course study/build screens.
         NativeRoute("/learn", .learn),
         NativeRoute("/learn/:id", .learnCourse),

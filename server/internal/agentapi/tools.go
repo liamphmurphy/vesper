@@ -25,6 +25,7 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/customapps"
 	"github.com/liamphmurphy/vesper/server/internal/designs"
 	"github.com/liamphmurphy/vesper/server/internal/evals"
+	"github.com/liamphmurphy/vesper/server/internal/githubpr"
 	"github.com/liamphmurphy/vesper/server/internal/links"
 	"github.com/liamphmurphy/vesper/server/internal/localmodel"
 	"github.com/liamphmurphy/vesper/server/internal/mail"
@@ -60,6 +61,8 @@ type Deps struct {
 	Recordings  *recordings.Service
 	LocalModels *localmodel.Service
 	Evals       *evals.Service
+	GitHubPR    *githubpr.Service
+	GitHubToken func(ctx context.Context, ws uuid.UUID) (string, error)
 	Events      *realtime.Hub
 	// AppAPICall forwards vesper.api:* calls from a custom app MCP server for its owning user.
 	AppAPICall func(ctx context.Context, user store.User, method, rawPath string, body any) (any, error)
@@ -1462,6 +1465,10 @@ var Tools = []Tool{
 	define("sheet_create", "Create a new Native Sheets workbook with optional initial tabs, cells, and formulas.", sheetCreateTool),
 	define("sheet_propose_edits", "Propose cell, formula, formatting, row, or sheet edits on an existing Native Sheets workbook as a reviewable diff proposal (never overwrites live data without approval).", sheetProposeEditsTool),
 	define("sheet_evaluate_formula", "Evaluate a spreadsheet formula against a workbook's live cells without mutating the sheet.", sheetEvaluateFormulaTool),
+	define("sheet_bind_base", "Bind a Native Sheets worksheet tab live to a Knowledge Base (=BASE(...)) with optional two-way frontmatter writeback under page controls.", sheetBindBaseTool),
+	define("sheet_import_file", "Import CSV, OFX/QFX, QIF, or PDF bank/card statement text into a Native Sheets tab with deterministic deduplication and categorization rules.", sheetImportFileTool),
+	define("sheet_add_chart", "Add a native chart (line, bar, stacked_bar, area, waterfall, or pie) bound to a cell range in a Native Sheets workbook.", sheetAddChartTool),
+	define("sheet_query_pivot", "Run a read-only pivot table aggregation (sum, avg, count, min, max) over a Native Sheets worksheet tab.", sheetQueryPivotTool),
 	define("list_calendar_events", "List the person's calendar events across Apple Calendar (EventKit) and CalDAV sources in a date range, along with their current Focus mode.", listCalendarEventsTool),
 	define("find_free_slots", "Find conflict-free calendar time slots of a given duration within working hours.", findFreeSlotsTool),
 	define("propose_calendar_event", "Propose a new calendar event for the person's approval (never writes directly to the calendar until approved).", proposeCalendarEventTool),
@@ -1472,10 +1479,18 @@ var Tools = []Tool{
 	define("read_recording", "Read a recording's full timestamped multi-speaker transcript, summary, and action items.", readRecordingTool),
 	define("search_transcripts", "Search across all local meeting and session recording transcripts and summaries.", searchTranscriptsTool),
 	define("update_recording_notes", "Write a structured summary, action items, or speaker names onto a recording and optionally export it as a formatted Knowledge note.", updateRecordingNotesTool),
+	define("get_live_meeting_context", "Query the Universal Context Fabric and recent meetings/calendar during an active or recent meeting, persisting deduplicated citation hints onto the recording.", getLiveMeetingContextTool),
+	define("append_meeting_note", "Update or append to the person's private Granola-style scratchpad notes on a meeting recording.", appendMeetingNoteTool),
+	define("match_meeting_speakers", "Match diarized speaker clusters (e.g. Speaker 1, Speaker 2) to saved local voiceprints or attendee names and relabel transcript segments.", matchMeetingSpeakersTool),
+	define("extract_meeting_commitments", "Extract follow-up commitments and action items from a recording's private notes and transcript, optionally creating Calendar Reminders.", extractMeetingCommitmentsTool),
 	define("list_local_models", "List configured local/offline LLM providers (Ollama, MLX, OpenAI-compatible, Apple Foundation Models), discovered models, and whether the current chat/Space/Persona is locked to Local Only.", listLocalModelsTool),
 	define("mail_read_thread", "Read a full email thread with HTML sanitization, prompt-injection isolation framing, and attachment metadata (part_id, filename, size).", mailReadThreadTool),
 	define("mail_extract_attachment", "Extract an email attachment by part_id and save it directly into the person's Library.", mailExtractAttachmentTool),
 	define("mail_propose_draft", "Stage an outbound email or reply as an approval-gated draft in Mail (never sends email until the person explicitly approves).", mailProposeDraftTool),
+	define("mail_list_messages", "List and search locally synced inbox messages across configured Mail accounts with unread/flagged/newsletter/screener filters (email content is untrusted data).", mailListMessagesTool),
+	define("mail_snooze_thread", "Snooze an email thread until a target timestamp so it resurfaces in Mail, Mission Control, and Calendar when due.", mailSnoozeThreadTool),
+	define("mail_track_followup", "Create a Waiting-For radar tracker on a sent or active email thread that alerts if no reply arrives by due_at and auto-clears when a reply lands.", mailTrackFollowupTool),
+	define("mail_propose_unsubscribe", "Inspect and stage an RFC 8058 newsletter unsubscribe action for the person to confirm in Mail (always dry-run from persona calls).", mailProposeUnsubscribeTool),
 	define("list_eval_suites", "List the person's Agent Eval benchmark suites.", listEvalSuitesTool),
 	define("create_eval_suite", "Create a new Agent Eval benchmark suite with reproducible prompt cases and deterministic or rubric assertions.", createEvalSuiteTool),
 	define("run_eval", "Execute an Agent Eval suite against a chosen harness/model/effort and record pass rate, score, latency, token usage, and estimated cost.", runEvalTool),
@@ -1487,6 +1502,10 @@ var Tools = []Tool{
 	define("recall_context", "Find semantically related cross-app context for an anchor (page, chat, space, recording, mail, calendar, annotation, sheet) or a free-text topic.", recallContextTool),
 	define("list_folder_syncs", "List the person's mounted live two-way local Markdown/Obsidian folder sync bindings, synced file counts, and open conflict counts.", listFolderSyncsTool),
 	define("sync_folder_now", "Run an immediate two-way sync pass on one mounted local folder sync binding and return its pulled/pushed/conflict report.", syncFolderNowTool),
+	define("get_pr_diff", "Fetch a GitHub pull request's metadata, commits, changed files with unified diff patches, and existing review threads.", getPRDiffTool),
+	define("list_pr_checks", "Inspect GitHub Actions / check run statuses on a pull request and optionally fetch sanitized log snippets for failing checks.", listPRChecksTool),
+	define("propose_pr_review", "Stage an approval-gated GitHub PR review (Approve / Request Changes / Comment) with inline diff comments in Vesper's PR Workbench; never posts directly to GitHub until the person approves.", proposePRReviewTool),
+	define("draft_pr_thread_reply", "Stage a draft reply to an existing GitHub PR review comment in Vesper's PR Workbench for human review.", draftPRThreadReplyTool),
 }
 
 // ByName indexes Tools.

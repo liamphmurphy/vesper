@@ -21,6 +21,8 @@ import (
 
 	"github.com/liamphmurphy/vesper/server/internal/apperr"
 	"github.com/liamphmurphy/vesper/server/internal/blob"
+	"github.com/liamphmurphy/vesper/server/internal/calendar"
+	"github.com/liamphmurphy/vesper/server/internal/semantic"
 	"github.com/liamphmurphy/vesper/server/internal/wiki"
 )
 
@@ -33,6 +35,11 @@ const (
 	StatusTranscribing = "transcribing"
 	StatusReady        = "ready"
 	StatusFailed       = "failed"
+
+	DiarizationNone    = "none"
+	DiarizationLive    = "live"
+	DiarizationMatched = "matched"
+	DiarizationManual  = "manual"
 
 	DefaultMaxAudioBytes int64 = 256 << 20 // 256 MiB
 )
@@ -55,7 +62,30 @@ type Service struct {
 	Blobs            *blob.Store
 	Bucket           string
 	Wiki             *wiki.Service
+	Semantic         *semantic.Service
+	Calendar         *calendar.Service
 	OnRecordingReady func(ctx context.Context, rec Recording)
+}
+
+// CopilotHint is a persisted Universal Context Fabric citation surfaced during a live meeting.
+type CopilotHint struct {
+	ID         string    `json:"id"`
+	SourceKind string    `json:"source_kind"`
+	SourceID   string    `json:"source_id"`
+	Title      string    `json:"title"`
+	Snippet    string    `json:"snippet"`
+	Citation   string    `json:"citation"`
+	Score      float64   `json:"score"`
+	Query      string    `json:"query,omitempty"`
+	CapturedAt time.Time `json:"captured_at"`
+	Untrusted  bool      `json:"untrusted,omitempty"`
+}
+
+// MeetingAttendee is a calendar or meeting participant bound to a recording.
+type MeetingAttendee struct {
+	Name   string `json:"name,omitempty"`
+	Email  string `json:"email,omitempty"`
+	Status string `json:"status,omitempty"`
 }
 
 // TranscriptSegment is one timestamped utterance in a recording transcript.
@@ -93,6 +123,12 @@ type Recording struct {
 	Segments          []TranscriptSegment `json:"segments"`
 	SummaryMD         string              `json:"summary_md"`
 	ActionItems       []ActionItem        `json:"action_items"`
+	NotesMD           string              `json:"notes_md"`
+	CopilotContext    []CopilotHint       `json:"copilot_context"`
+	Attendees         []MeetingAttendee   `json:"attendees"`
+	DiarizationStatus string              `json:"diarization_status"`
+	SpeakerMap        map[string]string   `json:"speaker_map"`
+	AutoDetected      bool                `json:"auto_detected"`
 	KnowledgePagePath string              `json:"knowledge_page_path,omitempty"`
 	CalendarEventID   *uuid.UUID          `json:"calendar_event_id,omitempty"`
 	StartedAt         time.Time           `json:"started_at"`
@@ -111,13 +147,17 @@ type ListFilter struct {
 
 // CreateInput holds fields for creating a new recording.
 type CreateInput struct {
-	Title           string     `json:"title"`
-	SourceKind      string     `json:"source_kind"`
-	Status          string     `json:"status"`
-	SpaceID         *uuid.UUID `json:"space_id,omitempty"`
-	HasSystemAudio  bool       `json:"has_system_audio"`
-	CalendarEventID *uuid.UUID `json:"calendar_event_id,omitempty"`
-	StartedAt       *time.Time `json:"started_at,omitempty"`
+	Title             string            `json:"title"`
+	SourceKind        string            `json:"source_kind"`
+	Status            string            `json:"status"`
+	SpaceID           *uuid.UUID        `json:"space_id,omitempty"`
+	HasSystemAudio    bool              `json:"has_system_audio"`
+	CalendarEventID   *uuid.UUID        `json:"calendar_event_id,omitempty"`
+	StartedAt         *time.Time        `json:"started_at,omitempty"`
+	NotesMD           string            `json:"notes_md,omitempty"`
+	Attendees         []MeetingAttendee `json:"attendees,omitempty"`
+	AutoDetected      bool              `json:"auto_detected,omitempty"`
+	DiarizationStatus string            `json:"diarization_status,omitempty"`
 }
 
 // SpeakerRename renames all segments spoken by From to To.
@@ -128,19 +168,22 @@ type SpeakerRename struct {
 
 // UpdateInput holds partial updates for a recording.
 type UpdateInput struct {
-	Title                *string           `json:"title,omitempty"`
-	Status               *string           `json:"status,omitempty"`
-	DurationMS           *int64            `json:"duration_ms,omitempty"`
-	HasSystemAudio       *bool             `json:"has_system_audio,omitempty"`
-	EndedAt              *time.Time        `json:"ended_at,omitempty"`
-	SummaryMD            *string           `json:"summary_md,omitempty"`
-	ActionItems          *[]ActionItem     `json:"action_items,omitempty"`
-	SpeakerRename        *SpeakerRename    `json:"speaker_rename,omitempty"`
-	SpeakerMap           map[string]string `json:"speaker_map,omitempty"`
-	SpaceID              *uuid.UUID        `json:"space_id,omitempty"`
-	ClearSpaceID         bool              `json:"clear_space_id,omitempty"`
-	CalendarEventID      *uuid.UUID        `json:"calendar_event_id,omitempty"`
-	ClearCalendarEventID bool              `json:"clear_calendar_event_id,omitempty"`
+	Title                *string            `json:"title,omitempty"`
+	Status               *string            `json:"status,omitempty"`
+	DurationMS           *int64             `json:"duration_ms,omitempty"`
+	HasSystemAudio       *bool              `json:"has_system_audio,omitempty"`
+	EndedAt              *time.Time         `json:"ended_at,omitempty"`
+	SummaryMD            *string            `json:"summary_md,omitempty"`
+	NotesMD              *string            `json:"notes_md,omitempty"`
+	ActionItems          *[]ActionItem      `json:"action_items,omitempty"`
+	Attendees            *[]MeetingAttendee `json:"attendees,omitempty"`
+	DiarizationStatus    *string            `json:"diarization_status,omitempty"`
+	SpeakerRename        *SpeakerRename     `json:"speaker_rename,omitempty"`
+	SpeakerMap           map[string]string  `json:"speaker_map,omitempty"`
+	SpaceID              *uuid.UUID         `json:"space_id,omitempty"`
+	ClearSpaceID         bool               `json:"clear_space_id,omitempty"`
+	CalendarEventID      *uuid.UUID         `json:"calendar_event_id,omitempty"`
+	ClearCalendarEventID bool               `json:"clear_calendar_event_id,omitempty"`
 }
 
 // SearchHit is one transcript/title/summary search result.
@@ -157,13 +200,18 @@ const recordingColumns = `
 	duration_ms, audio_blob_key, audio_mime, audio_size, has_system_audio,
 	transcript_text, segments_json, summary_md, action_items_json,
 	knowledge_page_path, calendar_event_id, started_at, ended_at,
+	notes_md, copilot_context_json, attendees_json, diarization_status,
+	speaker_map_json, auto_detected,
 	created_at, updated_at`
 
 func scanRecording(row pgx.Row) (Recording, error) {
 	var (
-		rec       Recording
-		segRaw    []byte
-		actionRaw []byte
+		rec           Recording
+		segRaw        []byte
+		actionRaw     []byte
+		copilotRaw    []byte
+		attendeesRaw  []byte
+		speakerMapRaw []byte
 	)
 	err := row.Scan(
 		&rec.ID,
@@ -186,6 +234,12 @@ func scanRecording(row pgx.Row) (Recording, error) {
 		&rec.CalendarEventID,
 		&rec.StartedAt,
 		&rec.EndedAt,
+		&rec.NotesMD,
+		&copilotRaw,
+		&attendeesRaw,
+		&rec.DiarizationStatus,
+		&speakerMapRaw,
+		&rec.AutoDetected,
 		&rec.CreatedAt,
 		&rec.UpdatedAt,
 	)
@@ -207,7 +261,64 @@ func scanRecording(row pgx.Row) (Recording, error) {
 	if rec.ActionItems == nil {
 		rec.ActionItems = []ActionItem{}
 	}
+	if len(copilotRaw) > 0 {
+		_ = json.Unmarshal(copilotRaw, &rec.CopilotContext)
+	}
+	if rec.CopilotContext == nil {
+		rec.CopilotContext = []CopilotHint{}
+	}
+	if len(attendeesRaw) > 0 {
+		_ = json.Unmarshal(attendeesRaw, &rec.Attendees)
+	}
+	if rec.Attendees == nil {
+		rec.Attendees = []MeetingAttendee{}
+	}
+	if len(speakerMapRaw) > 0 {
+		_ = json.Unmarshal(speakerMapRaw, &rec.SpeakerMap)
+	}
+	if rec.SpeakerMap == nil {
+		rec.SpeakerMap = map[string]string{}
+	}
+	if rec.DiarizationStatus == "" {
+		rec.DiarizationStatus = DiarizationNone
+	}
 	return rec, nil
+}
+
+func validDiarizationStatus(st string) bool {
+	switch st {
+	case DiarizationNone, DiarizationLive, DiarizationMatched, DiarizationManual:
+		return true
+	default:
+		return false
+	}
+}
+
+func normalizeAttendees(in []MeetingAttendee) []MeetingAttendee {
+	out := make([]MeetingAttendee, 0, len(in))
+	seen := map[string]bool{}
+	for _, a := range in {
+		name := strings.TrimSpace(a.Name)
+		email := strings.TrimSpace(a.Email)
+		status := strings.TrimSpace(a.Status)
+		if name == "" && email == "" {
+			continue
+		}
+		key := strings.ToLower(email)
+		if key == "" {
+			key = strings.ToLower(name)
+		}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, MeetingAttendee{
+			Name:   name,
+			Email:  email,
+			Status: status,
+		})
+	}
+	return out
 }
 
 func validSourceKind(kind string) bool {
@@ -312,15 +423,28 @@ func (s *Service) Create(ctx context.Context, ws, user uuid.UUID, in CreateInput
 	if in.StartedAt != nil && !in.StartedAt.IsZero() {
 		startedAt = in.StartedAt.UTC()
 	}
+	diarizationStatus := strings.TrimSpace(in.DiarizationStatus)
+	if diarizationStatus == "" {
+		diarizationStatus = DiarizationNone
+	}
+	if !validDiarizationStatus(diarizationStatus) {
+		return Recording{}, apperr.Invalid("diarization_status", "must be none, live, matched, or manual")
+	}
+	attendeesJSON, err := json.Marshal(normalizeAttendees(in.Attendees))
+	if err != nil {
+		return Recording{}, err
+	}
 
 	row := s.Pool.QueryRow(ctx, `
 		INSERT INTO meeting_recordings (
 			workspace_id, user_id, space_id, title, source_kind, status,
-			has_system_audio, calendar_event_id, started_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+			has_system_audio, calendar_event_id, started_at,
+			notes_md, attendees_json, diarization_status, auto_detected
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 		RETURNING `+recordingColumns,
 		ws, user, in.SpaceID, title, sourceKind, status,
 		in.HasSystemAudio, in.CalendarEventID, startedAt,
+		in.NotesMD, attendeesJSON, diarizationStatus, in.AutoDetected,
 	)
 	return scanRecording(row)
 }
@@ -379,6 +503,19 @@ func (s *Service) Update(ctx context.Context, ws, user, id uuid.UUID, in UpdateI
 		if in.SummaryMD != nil {
 			cur.SummaryMD = *in.SummaryMD
 		}
+		if in.NotesMD != nil {
+			cur.NotesMD = *in.NotesMD
+		}
+		if in.Attendees != nil {
+			cur.Attendees = normalizeAttendees(*in.Attendees)
+		}
+		if in.DiarizationStatus != nil {
+			ds := strings.TrimSpace(*in.DiarizationStatus)
+			if !validDiarizationStatus(ds) {
+				return apperr.Invalid("diarization_status", "must be none, live, matched, or manual")
+			}
+			cur.DiarizationStatus = ds
+		}
 		if in.ActionItems != nil {
 			items := make([]ActionItem, 0, len(*in.ActionItems))
 			for _, it := range *in.ActionItems {
@@ -417,6 +554,12 @@ func (s *Service) Update(ctx context.Context, ws, user, id uuid.UUID, in UpdateI
 			}
 		}
 		if len(renames) > 0 {
+			if cur.SpeakerMap == nil {
+				cur.SpeakerMap = map[string]string{}
+			}
+			for f, t := range renames {
+				cur.SpeakerMap[f] = t
+			}
 			changed := false
 			for i := range cur.Segments {
 				if next, ok := renames[strings.TrimSpace(cur.Segments[i].Speaker)]; ok {
@@ -427,6 +570,8 @@ func (s *Service) Update(ctx context.Context, ws, user, id uuid.UUID, in UpdateI
 			if changed {
 				cur.TranscriptText = FormatTranscript(cur.Segments)
 			}
+		} else if in.SpeakerMap != nil && in.SpeakerRename == nil {
+			cur.SpeakerMap = map[string]string{}
 		}
 
 		if in.ClearSpaceID {
@@ -450,6 +595,14 @@ func (s *Service) Update(ctx context.Context, ws, user, id uuid.UUID, in UpdateI
 		if err != nil {
 			return err
 		}
+		attendeesJSON, err := json.Marshal(cur.Attendees)
+		if err != nil {
+			return err
+		}
+		speakerMapJSON, err := json.Marshal(cur.SpeakerMap)
+		if err != nil {
+			return err
+		}
 
 		updated, err = scanRecording(tx.QueryRow(ctx, `
 			UPDATE meeting_recordings
@@ -464,6 +617,10 @@ func (s *Service) Update(ctx context.Context, ws, user, id uuid.UUID, in UpdateI
 			    transcript_text = $12,
 			    space_id = $13,
 			    calendar_event_id = $14,
+			    notes_md = $15,
+			    attendees_json = $16,
+			    diarization_status = $17,
+			    speaker_map_json = $18,
 			    updated_at = now()
 			WHERE id = $1 AND workspace_id = $2 AND user_id = $3
 			RETURNING `+recordingColumns,
@@ -471,6 +628,7 @@ func (s *Service) Update(ctx context.Context, ws, user, id uuid.UUID, in UpdateI
 			cur.Title, cur.Status, cur.DurationMS, cur.HasSystemAudio,
 			cur.EndedAt, cur.SummaryMD, actionJSON, segJSON, cur.TranscriptText,
 			cur.SpaceID, cur.CalendarEventID,
+			cur.NotesMD, attendeesJSON, cur.DiarizationStatus, speakerMapJSON,
 		))
 		return err
 	})

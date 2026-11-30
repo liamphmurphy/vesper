@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	netmail "net/mail"
 	"slices"
 	"strings"
 	"time"
@@ -24,6 +25,24 @@ const imapDialTimeout = 20 * time.Second
 // IMAPClient wraps an authenticated emersion/go-imap/v2 connection.
 type IMAPClient struct {
 	c *imapclient.Client
+}
+
+// xoauth2SASLClient implements the SASL XOAUTH2 mechanism (RFC 7628 / Google
+// XOAUTH2) for IMAP AUTHENTICATE without requiring an extra direct module dep.
+type xoauth2SASLClient struct {
+	username string
+	token    string
+}
+
+func (x *xoauth2SASLClient) Start() (string, []byte, error) {
+	ir := fmt.Sprintf("user=%s\x01auth=Bearer %s\x01\x01", x.username, x.token)
+	return "XOAUTH2", []byte(ir), nil
+}
+
+func (x *xoauth2SASLClient) Next(_ []byte) ([]byte, error) {
+	// Per XOAUTH2 spec, an empty response acknowledges a server error challenge
+	// so the server returns its tagged NO response cleanly.
+	return []byte{}, nil
 }
 
 // DialIMAP connects over TLS and authenticates with the account's credentials.
@@ -51,9 +70,19 @@ func DialIMAP(ctx context.Context, creds AccountCredentials) (Client, error) {
 		return nil, fmt.Errorf("imap tls handshake: %w", err)
 	}
 	c := imapclient.New(tlsConn, nil)
-	if err := c.Login(creds.Email, creds.Password).Wait(); err != nil {
-		_ = c.Close()
-		return nil, fmt.Errorf("imap login: %w", err)
+	if strings.EqualFold(strings.TrimSpace(creds.AuthMode), "oauth2") {
+		if err := c.Authenticate(&xoauth2SASLClient{
+			username: creds.Email,
+			token:    creds.Password,
+		}); err != nil {
+			_ = c.Close()
+			return nil, fmt.Errorf("imap xoauth2 authenticate: %w", err)
+		}
+	} else {
+		if err := c.Login(creds.Email, creds.Password).Wait(); err != nil {
+			_ = c.Close()
+			return nil, fmt.Errorf("imap login: %w", err)
+		}
 	}
 	return &IMAPClient{c: c}, nil
 }
@@ -342,6 +371,93 @@ func (ic *IMAPClient) AppendDraft(_ context.Context, folder string, raw []byte) 
 	return uint32(data.UID), nil
 }
 
+// FetchFolderMessages fetches the newest messages in the given mailbox for
+// local cache synchronization (implements SyncClient).
+func (ic *IMAPClient) FetchFolderMessages(_ context.Context, folder string, limit int) ([]MessageSummary, error) {
+	folder = strings.TrimSpace(folder)
+	if folder == "" {
+		folder = "INBOX"
+	}
+	sel, err := ic.c.Select(folder, &imap.SelectOptions{ReadOnly: true}).Wait()
+	if err != nil {
+		return nil, fmt.Errorf("imap select %q: %w", folder, err)
+	}
+	if sel.NumMessages == 0 {
+		return []MessageSummary{}, nil
+	}
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	res, err := ic.c.UIDSearch(&imap.SearchCriteria{}, nil).Wait()
+	if err != nil {
+		return nil, fmt.Errorf("imap search %q: %w", folder, err)
+	}
+	uids := res.AllUIDs()
+	if len(uids) == 0 {
+		return []MessageSummary{}, nil
+	}
+	slices.Sort(uids)
+	slices.Reverse(uids)
+	if len(uids) > limit {
+		uids = uids[:limit]
+	}
+	return ic.fetchSummaries(uids, sel.UIDValidity, true)
+}
+
+// SetMessageFlags updates \Seen and/or \Flagged IMAP flags on a single message
+// UID (implements SyncClient).
+func (ic *IMAPClient) SetMessageFlags(_ context.Context, folder string, uid uint32, seen *bool, flagged *bool) error {
+	if seen == nil && flagged == nil {
+		return nil
+	}
+	folder = strings.TrimSpace(folder)
+	if folder == "" {
+		folder = "INBOX"
+	}
+	if _, err := ic.c.Select(folder, nil).Wait(); err != nil {
+		return fmt.Errorf("imap select %q: %w", folder, err)
+	}
+	var set imap.UIDSet
+	set.AddNum(imap.UID(uid))
+	var addFlags, delFlags []imap.Flag
+	if seen != nil {
+		if *seen {
+			addFlags = append(addFlags, imap.FlagSeen)
+		} else {
+			delFlags = append(delFlags, imap.FlagSeen)
+		}
+	}
+	if flagged != nil {
+		if *flagged {
+			addFlags = append(addFlags, imap.FlagFlagged)
+		} else {
+			delFlags = append(delFlags, imap.FlagFlagged)
+		}
+	}
+	if len(addFlags) > 0 {
+		if err := ic.c.Store(set, &imap.StoreFlags{
+			Op:     imap.StoreFlagsAdd,
+			Silent: true,
+			Flags:  addFlags,
+		}, nil).Close(); err != nil {
+			return fmt.Errorf("imap add flags: %w", err)
+		}
+	}
+	if len(delFlags) > 0 {
+		if err := ic.c.Store(set, &imap.StoreFlags{
+			Op:     imap.StoreFlagsDel,
+			Silent: true,
+			Flags:  delFlags,
+		}, nil).Close(); err != nil {
+			return fmt.Errorf("imap del flags: %w", err)
+		}
+	}
+	return nil
+}
+
 func (ic *IMAPClient) fetchSummaries(uids []imap.UID, uidValidity uint32, includeSnippet bool) ([]MessageSummary, error) {
 	if len(uids) == 0 {
 		return []MessageSummary{}, nil
@@ -352,7 +468,7 @@ func (ic *IMAPClient) fetchSummaries(uids []imap.UID, uidValidity uint32, includ
 	}
 	headerSection := &imap.FetchItemBodySection{
 		Specifier:    imap.PartSpecifierHeader,
-		HeaderFields: []string{"List-Id", "List-Unsubscribe"},
+		HeaderFields: []string{"List-Id", "List-Unsubscribe", "List-Unsubscribe-Post", "In-Reply-To", "To", "Cc"},
 		Peek:         true,
 	}
 	bodySection := &imap.FetchItemBodySection{
@@ -365,7 +481,9 @@ func (ic *IMAPClient) fetchSummaries(uids []imap.UID, uidValidity uint32, includ
 	opts := &imap.FetchOptions{
 		UID:          true,
 		Envelope:     true,
+		Flags:        true,
 		InternalDate: true,
+		RFC822Size:   true,
 		BodySection:  []*imap.FetchItemBodySection{headerSection},
 	}
 	if includeSnippet {
@@ -382,10 +500,22 @@ func (ic *IMAPClient) fetchSummaries(uids []imap.UID, uidValidity uint32, includ
 			UID:         uint32(buf.UID),
 			UIDValidity: uidValidity,
 			ReceivedAt:  buf.InternalDate,
+			RawSize:     buf.RFC822Size,
+		}
+		for _, fl := range buf.Flags {
+			switch fl {
+			case imap.FlagSeen:
+				msg.Seen = true
+			case imap.FlagFlagged:
+				msg.Flagged = true
+			}
 		}
 		if buf.Envelope != nil {
 			msg.Subject = strings.TrimSpace(buf.Envelope.Subject)
 			msg.MessageID = strings.TrimSpace(buf.Envelope.MessageID)
+			if len(buf.Envelope.InReplyTo) > 0 {
+				msg.InReplyTo = strings.TrimSpace(buf.Envelope.InReplyTo[0])
+			}
 			if msg.ReceivedAt.IsZero() {
 				msg.ReceivedAt = buf.Envelope.Date
 			}
@@ -394,13 +524,25 @@ func (ic *IMAPClient) fetchSummaries(uids []imap.UID, uidValidity uint32, includ
 				msg.FromName = strings.TrimSpace(from.Name)
 				msg.FromEmail = NormalizeEmail(from.Addr())
 			}
+			for _, addr := range buf.Envelope.To {
+				if a := NormalizeEmail(addr.Addr()); a != "" {
+					msg.ToAddrs = append(msg.ToAddrs, a)
+				}
+			}
+			for _, addr := range buf.Envelope.Cc {
+				if a := NormalizeEmail(addr.Addr()); a != "" {
+					msg.CcAddrs = append(msg.CcAddrs, a)
+				}
+			}
 		}
 		if hdrBytes := buf.FindBodySection(headerSection); len(hdrBytes) > 0 {
 			parseExtraHeaders(hdrBytes, &msg)
 		}
 		if includeSnippet {
 			if rawBody := buf.FindBodySection(bodySection); len(rawBody) > 0 {
-				msg.Snippet = extractPlainSnippet(rawBody)
+				snip, hasAtt := extractPlainSnippetAndAttachments(rawBody)
+				msg.Snippet = snip
+				msg.HasAttachments = hasAtt
 			}
 		}
 		byUID[buf.UID] = msg
@@ -415,25 +557,114 @@ func (ic *IMAPClient) fetchSummaries(uids []imap.UID, uidValidity uint32, includ
 }
 
 func parseExtraHeaders(raw []byte, msg *MessageSummary) {
-	for _, line := range strings.Split(string(raw), "\n") {
-		line = strings.TrimSpace(line)
-		lower := strings.ToLower(line)
-		if strings.HasPrefix(lower, "list-unsubscribe:") {
-			val := strings.TrimSpace(line[len("list-unsubscribe:"):])
-			if val != "" {
-				msg.ListUnsubscribe = true
+	// Unfold RFC 5322 folded header lines (CRLF or LF followed by space/tab).
+	normalized := strings.ReplaceAll(string(raw), "\r\n", "\n")
+	lines := strings.Split(normalized, "\n")
+	unfolded := make([]string, 0, len(lines))
+	for _, line := range lines {
+		if len(line) > 0 && (line[0] == ' ' || line[0] == '\t') && len(unfolded) > 0 {
+			unfolded[len(unfolded)-1] += " " + strings.TrimSpace(line)
+			continue
+		}
+		unfolded = append(unfolded, strings.TrimSpace(line))
+	}
+	for _, line := range unfolded {
+		colon := strings.IndexByte(line, ':')
+		if colon <= 0 {
+			continue
+		}
+		name := strings.ToLower(strings.TrimSpace(line[:colon]))
+		val := strings.TrimSpace(line[colon+1:])
+		if val == "" {
+			continue
+		}
+		switch name {
+		case "list-unsubscribe":
+			msg.ListUnsubscribe = true
+			if u := extractListUnsubscribeURL(val); u != "" {
+				msg.ListUnsubscribeURL = u
 			}
-		} else if strings.HasPrefix(lower, "list-id:") {
-			msg.ListID = strings.TrimSpace(line[len("list-id:"):])
+		case "list-unsubscribe-post":
+			msg.ListUnsubscribePost = val
+		case "list-id":
+			msg.ListID = val
+		case "in-reply-to":
+			if msg.InReplyTo == "" {
+				msg.InReplyTo = val
+			}
+		case "to":
+			if len(msg.ToAddrs) == 0 {
+				msg.ToAddrs = parseHeaderAddrList(val)
+			}
+		case "cc":
+			if len(msg.CcAddrs) == 0 {
+				msg.CcAddrs = parseHeaderAddrList(val)
+			}
 		}
 	}
 }
 
+func extractListUnsubscribeURL(val string) string {
+	// RFC 2369 / RFC 8058 header values look like:
+	// <mailto:unsub@example.com>, <https://example.com/unsub?id=123>
+	// Prefer an https:// URL when present; otherwise fall back to mailto: or http://.
+	var fallback string
+	rest := val
+	for {
+		start := strings.IndexByte(rest, '<')
+		if start < 0 {
+			break
+		}
+		end := strings.IndexByte(rest[start+1:], '>')
+		if end < 0 {
+			break
+		}
+		candidate := strings.TrimSpace(rest[start+1 : start+1+end])
+		rest = rest[start+1+end+1:]
+		lower := strings.ToLower(candidate)
+		if strings.HasPrefix(lower, "https://") {
+			return candidate
+		}
+		if fallback == "" && (strings.HasPrefix(lower, "mailto:") || strings.HasPrefix(lower, "http://")) {
+			fallback = candidate
+		}
+	}
+	if fallback != "" {
+		return fallback
+	}
+	lower := strings.ToLower(val)
+	if strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "mailto:") {
+		return val
+	}
+	return ""
+}
+
+func parseHeaderAddrList(val string) []string {
+	addrs, err := netmail.ParseAddressList(val)
+	if err != nil {
+		return nil
+	}
+	out := make([]string, 0, len(addrs))
+	for _, a := range addrs {
+		if norm := NormalizeEmail(a.Address); norm != "" {
+			out = append(out, norm)
+		}
+	}
+	return out
+}
+
 func extractPlainSnippet(raw []byte) string {
+	snip, _ := extractPlainSnippetAndAttachments(raw)
+	return snip
+}
+
+func extractPlainSnippetAndAttachments(raw []byte) (string, bool) {
 	mr, err := gomail.CreateReader(bytes.NewReader(raw))
 	if err != nil {
-		return ""
+		return "", false
 	}
+	var snippet string
+	var hasAttachments bool
 	for {
 		p, err := mr.NextPart()
 		if err != nil {
@@ -441,14 +672,18 @@ func extractPlainSnippet(raw []byte) string {
 		}
 		switch h := p.Header.(type) {
 		case *gomail.InlineHeader:
-			ct, _, _ := h.ContentType()
-			if strings.HasPrefix(strings.ToLower(ct), "text/plain") {
-				b, _ := io.ReadAll(io.LimitReader(p.Body, 4096))
-				if snip := SanitizeSnippet(string(b), MaxSnippetRunes); snip != "" {
-					return snip
+			if snippet == "" {
+				ct, _, _ := h.ContentType()
+				if strings.HasPrefix(strings.ToLower(ct), "text/plain") {
+					b, _ := io.ReadAll(io.LimitReader(p.Body, 4096))
+					if s := SanitizeSnippet(string(b), MaxSnippetRunes); s != "" {
+						snippet = s
+					}
 				}
 			}
+		case *gomail.AttachmentHeader:
+			hasAttachments = true
 		}
 	}
-	return ""
+	return snippet, hasAttachments
 }

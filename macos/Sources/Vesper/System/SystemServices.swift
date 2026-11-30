@@ -24,6 +24,8 @@ final class SystemServices {
     let chatStreams = ChatStreamStore()
     /// Live macOS FSEvents watcher for mounted two-way Knowledge local folders.
     let folderSyncWatcher = FolderSyncWatcher()
+    /// Passive macOS active-call + Calendar detector prompting bot-free local recording.
+    let callDetectorWatcher = CallDetectorWatcher()
     private var client: APIClient?
     private var monitoredConnection: Connection?
 
@@ -152,6 +154,7 @@ final class SystemServices {
         eventStream.stop()
         chatStreams.clearAll()
         folderSyncWatcher.stop()
+        callDetectorWatcher.stop()
         inboxMonitor.stop()
         runMonitor.stop()
         nativeRail.stop()
@@ -177,6 +180,16 @@ final class SystemServices {
         store.setClient(client, namespace: ns == "127.0.0.1" || ns == "localhost" ? "local" : ns)
         eventStream.start(client: client)
         folderSyncWatcher.start(client: client, store: store)
+        callDetectorWatcher.start(client: client) { [weak self] call in
+            guard let self else { return }
+            let href = CallDetectorWatcher.recorderHref(for: call)
+            self.notifications.notice(
+                title: "Meeting detected: \(call.suggestedTitle)",
+                body: "Click to record locally with Live Meeting Co-Pilot (\(call.appName)).",
+                target: .href(href),
+                silent: false
+            )
+        }
         Task { @MainActor [weak self] in
             guard let self else { return }
             _ = await self.offlineQueue.flush(using: client)

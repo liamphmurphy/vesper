@@ -105,6 +105,7 @@ public enum AppsHomeLogic {
     public static func toolEntries(devWorkspaceEnabled: Bool) -> [ToolEntry] {
         var tools: [ToolEntry] = [
             ToolEntry(href: "/mission", label: "Mission Control", icon: "dashboard"),
+            ToolEntry(href: "/prs", label: "PR Review Workbench", icon: "git"),
             ToolEntry(href: "/sheets", label: "Sheets", icon: "table"),
             ToolEntry(href: "/calendar", label: "Calendar & Reminders", icon: "calendar"),
             ToolEntry(href: "/recorder", label: "Meeting Recorder", icon: "mic"),

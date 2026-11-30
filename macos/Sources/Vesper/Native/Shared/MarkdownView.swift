@@ -97,6 +97,10 @@ struct MarkdownView: View {
                             )
                         case .baseBlock(let spec):
                             InlineBaseBlockView(rawSpec: spec)
+                        case .sheetRangeBlock(let spec):
+                            InlineSheetRangeBlockView(rawSpec: spec)
+                        case .sheetChartBlock(let spec):
+                            InlineSheetChartBlockView(rawSpec: spec)
                         }
                     }
                 }

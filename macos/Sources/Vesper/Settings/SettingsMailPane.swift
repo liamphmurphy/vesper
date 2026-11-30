@@ -33,6 +33,11 @@ struct SettingsMailPane: View {
     @State private var errorMessage: String?
     @State private var testSummary: String?
 
+    @State private var connectedAccounts: [MailAccountSummary] = []
+    @State private var providerPresets: [MailProviderPreset] = []
+    @State private var syncingAccountId: String?
+    @State private var addAccountSheetPresented = false
+
     private var store: QueryStore? { aux.store }
 
     var body: some View {
@@ -68,6 +73,103 @@ struct SettingsMailPane: View {
             }
             if let testSummary {
                 SettingsBanner(tone: .done, title: "Connection test", message: testSummary)
+            }
+
+            SettingsCard("Connected Mail Accounts") {
+                HStack {
+                    Text("Connect multiple iCloud, Fastmail, Gmail (OAuth2), JMAP, or custom IMAP accounts for the native Mail client.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button {
+                        addAccountSheetPresented = true
+                    } label: {
+                        Label("Add Account", systemImage: "plus")
+                    }
+                    .controlSize(.small)
+                    .disabled(busy)
+                }
+
+                if connectedAccounts.isEmpty {
+                    Text("No connected accounts yet. Click Add Account to configure iCloud, Fastmail, Gmail, JMAP, or IMAP.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.top, 2)
+                } else {
+                    ForEach(connectedAccounts) { item in
+                        HStack(alignment: .center, spacing: 10) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 6) {
+                                    Text(item.effectiveDisplayName)
+                                        .font(.callout.weight(.medium))
+                                    Text(item.providerLabel.uppercased())
+                                        .font(.caption2.weight(.semibold))
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1)
+                                        .background(Color.secondary.opacity(0.15), in: Capsule())
+                                    if item.isPrimary {
+                                        Text("PRIMARY")
+                                            .font(.caption2.weight(.semibold))
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 1)
+                                            .background(Color.green.opacity(0.2), in: Capsule())
+                                    }
+                                    if item.dryRun {
+                                        Text("DRY RUN")
+                                            .font(.caption2.weight(.semibold))
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 1)
+                                            .background(Color.orange.opacity(0.2), in: Capsule())
+                                    }
+                                }
+                                HStack(spacing: 8) {
+                                    Text(item.email)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    if let synced = item.lastInboxSyncAt, !synced.isEmpty {
+                                        Text("\u{00B7} Synced \(APIDate.shortAgo(synced))")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                if !item.lastError.isEmpty {
+                                    Text(item.lastError)
+                                        .font(.caption)
+                                        .foregroundStyle(.red)
+                                        .lineLimit(2)
+                                }
+                            }
+
+                            Spacer()
+
+                            Button(syncingAccountId == item.id ? "Syncing\u{2026}" : "Sync Now") {
+                                Task { await syncConnectedAccount(item) }
+                            }
+                            .controlSize(.small)
+                            .disabled(busy || syncingAccountId != nil)
+
+                            if !item.isPrimary {
+                                Button("Set Primary") {
+                                    Task { await setPrimaryConnectedAccount(item) }
+                                }
+                                .controlSize(.small)
+                                .disabled(busy)
+                            }
+
+                            Button(role: .destructive) {
+                                Task { await deleteConnectedAccount(item) }
+                            } label: {
+                                Image(systemName: "trash")
+                            }
+                            .buttonStyle(.borderless)
+                            .disabled(busy)
+                        }
+                        .padding(.vertical, 4)
+                        if item.id != connectedAccounts.last?.id {
+                            Divider()
+                        }
+                    }
+                }
             }
 
             SettingsCard("Status & Safety (Opt-in)") {
@@ -340,12 +442,83 @@ struct SettingsMailPane: View {
             if let resp {
                 syncForm(from: resp)
             }
-            Task { await loadSMTPConfig() }
+            Task {
+                await loadSMTPConfig()
+                await loadConnectedAccounts()
+            }
         }
         .onChange(of: resp) { _, newResp in
             if let newResp, !loaded {
                 syncForm(from: newResp)
             }
+        }
+        .sheet(isPresented: $addAccountSheetPresented) {
+            MailAddAccountSheet(
+                client: store?.client,
+                presets: providerPresets
+            ) { created in
+                statusMessage = "Connected \(created.email)."
+                Task { await loadConnectedAccounts() }
+            }
+        }
+    }
+
+    private func loadConnectedAccounts() async {
+        guard let client = store?.client else { return }
+        async let accts = try? client.send(MailClientAPI.listAccounts())
+        async let presets = try? client.send(MailClientAPI.providers())
+        let (loadedAccts, loadedPresets) = await (accts, presets)
+        if let loadedAccts {
+            connectedAccounts = loadedAccts.accounts
+        }
+        if let loadedPresets {
+            providerPresets = loadedPresets.providers
+        }
+    }
+
+    private func syncConnectedAccount(_ account: MailAccountSummary) async {
+        guard let client = store?.client else { return }
+        syncingAccountId = account.id
+        errorMessage = nil
+        statusMessage = nil
+        defer { syncingAccountId = nil }
+        do {
+            let res = try await client.send(MailClientAPI.syncAccount(id: account.id), timeout: 60)
+            statusMessage = "Synced \(account.email): \(res.messagesSynced) messages across \(res.foldersSynced) folders."
+            await loadConnectedAccounts()
+        } catch {
+            errorMessage = (error as? APIError)?.userMessage ?? error.localizedDescription
+        }
+    }
+
+    private func setPrimaryConnectedAccount(_ account: MailAccountSummary) async {
+        guard let client = store?.client else { return }
+        busy = true
+        errorMessage = nil
+        statusMessage = nil
+        defer { busy = false }
+        do {
+            _ = try await client.send(MailClientAPI.setPrimaryAccount(id: account.id))
+            statusMessage = "\(account.email) is now your primary mail account."
+            await loadConnectedAccounts()
+        } catch {
+            errorMessage = (error as? APIError)?.userMessage ?? error.localizedDescription
+        }
+    }
+
+    private func deleteConnectedAccount(_ account: MailAccountSummary) async {
+        guard let client = store?.client else { return }
+        busy = true
+        errorMessage = nil
+        statusMessage = nil
+        defer { busy = false }
+        do {
+            _ = try await client.send(MailClientAPI.deleteAccount(id: account.id))
+            connectedAccounts.removeAll { $0.id == account.id }
+            statusMessage = "Removed \(account.email)."
+            await loadConnectedAccounts()
+        } catch {
+            errorMessage = (error as? APIError)?.userMessage ?? error.localizedDescription
         }
     }
 

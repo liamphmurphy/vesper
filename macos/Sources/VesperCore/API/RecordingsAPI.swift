@@ -110,6 +110,379 @@ public struct RecordingActionItem: Codable, Sendable, Equatable, Hashable, Ident
     }
 }
 
+public struct RecordingCopilotHint: Codable, Sendable, Equatable, Hashable, Identifiable {
+    public var id: String
+    public var sourceKind: String
+    public var sourceId: String
+    public var title: String
+    public var snippet: String
+    public var citation: String
+    public var score: Double
+    public var query: String
+    public var capturedAt: String
+    public var untrusted: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case id, title, snippet, citation, score, query, untrusted
+        case sourceKind = "source_kind"
+        case sourceId = "source_id"
+        case capturedAt = "captured_at"
+    }
+
+    public init(
+        id: String = UUID().uuidString,
+        sourceKind: String = "",
+        sourceId: String = "",
+        title: String = "",
+        snippet: String = "",
+        citation: String = "",
+        score: Double = 0,
+        query: String = "",
+        capturedAt: String = "",
+        untrusted: Bool = false
+    ) {
+        self.id = id
+        self.sourceKind = sourceKind
+        self.sourceId = sourceId
+        self.title = title
+        self.snippet = snippet
+        self.citation = citation
+        self.score = score
+        self.query = query
+        self.capturedAt = capturedAt
+        self.untrusted = untrusted
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
+        sourceKind = try c.decodeIfPresent(String.self, forKey: .sourceKind) ?? ""
+        sourceId = try c.decodeIfPresent(String.self, forKey: .sourceId) ?? ""
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        snippet = try c.decodeIfPresent(String.self, forKey: .snippet) ?? ""
+        citation = try c.decodeIfPresent(String.self, forKey: .citation) ?? ""
+        score = try c.decodeIfPresent(Double.self, forKey: .score) ?? 0
+        query = try c.decodeIfPresent(String.self, forKey: .query) ?? ""
+        capturedAt = try c.decodeIfPresent(String.self, forKey: .capturedAt) ?? ""
+        untrusted = try c.decodeIfPresent(Bool.self, forKey: .untrusted) ?? false
+    }
+}
+
+public struct RecordingAttendee: Codable, Sendable, Equatable, Hashable {
+    public var name: String
+    public var email: String
+    public var status: String
+
+    enum CodingKeys: String, CodingKey {
+        case name, email, status
+    }
+
+    public init(name: String = "", email: String = "", status: String = "") {
+        self.name = name
+        self.email = email
+        self.status = status
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        email = try c.decodeIfPresent(String.self, forKey: .email) ?? ""
+        status = try c.decodeIfPresent(String.self, forKey: .status) ?? ""
+    }
+}
+
+public struct SpeakerVoiceprint: Codable, Sendable, Equatable, Hashable, Identifiable {
+    public var id: String
+    public var workspaceId: String
+    public var userId: String
+    public var speakerName: String
+    public var email: String
+    public var embedding: [Double]
+    public var sampleCount: Int
+    public var createdAt: String
+    public var updatedAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, email, embedding
+        case workspaceId = "workspace_id"
+        case userId = "user_id"
+        case speakerName = "speaker_name"
+        case sampleCount = "sample_count"
+        case createdAt = "created_at"
+        case updatedAt = "updated_at"
+    }
+
+    public init(
+        id: String = UUID().uuidString,
+        workspaceId: String = "",
+        userId: String = "",
+        speakerName: String = "",
+        email: String = "",
+        embedding: [Double] = [],
+        sampleCount: Int = 1,
+        createdAt: String = "",
+        updatedAt: String = ""
+    ) {
+        self.id = id
+        self.workspaceId = workspaceId
+        self.userId = userId
+        self.speakerName = speakerName
+        self.email = email
+        self.embedding = embedding
+        self.sampleCount = sampleCount
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        workspaceId = try c.decodeIfPresent(String.self, forKey: .workspaceId) ?? ""
+        userId = try c.decodeIfPresent(String.self, forKey: .userId) ?? ""
+        speakerName = try c.decodeIfPresent(String.self, forKey: .speakerName) ?? ""
+        email = try c.decodeIfPresent(String.self, forKey: .email) ?? ""
+        embedding = try c.decodeIfPresent([Double].self, forKey: .embedding) ?? []
+        sampleCount = try c.decodeIfPresent(Int.self, forKey: .sampleCount) ?? 1
+        createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
+        updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt) ?? ""
+    }
+}
+
+public struct SpeakerVoiceprintListResponse: Codable, Sendable, Equatable, Hashable {
+    public var voiceprints: [SpeakerVoiceprint]
+
+    enum CodingKeys: String, CodingKey {
+        case voiceprints
+    }
+
+    public init(voiceprints: [SpeakerVoiceprint] = []) {
+        self.voiceprints = voiceprints
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        voiceprints = try c.decodeIfPresent([SpeakerVoiceprint].self, forKey: .voiceprints) ?? []
+    }
+}
+
+public struct SpeakerClusterInput: Codable, Sendable, Equatable, Hashable {
+    public var clusterLabel: String
+    public var embedding: [Double]
+    public var explicitName: String?
+    public var email: String?
+    public var saveVoiceprint: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case embedding, email
+        case clusterLabel = "cluster_label"
+        case explicitName = "explicit_name"
+        case saveVoiceprint = "save_voiceprint"
+    }
+
+    public init(
+        clusterLabel: String,
+        embedding: [Double] = [],
+        explicitName: String? = nil,
+        email: String? = nil,
+        saveVoiceprint: Bool = false
+    ) {
+        self.clusterLabel = clusterLabel
+        self.embedding = embedding
+        self.explicitName = explicitName
+        self.email = email
+        self.saveVoiceprint = saveVoiceprint
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        clusterLabel = try c.decodeIfPresent(String.self, forKey: .clusterLabel) ?? ""
+        embedding = try c.decodeIfPresent([Double].self, forKey: .embedding) ?? []
+        explicitName = try c.decodeIfPresent(String.self, forKey: .explicitName)
+        email = try c.decodeIfPresent(String.self, forKey: .email)
+        saveVoiceprint = try c.decodeIfPresent(Bool.self, forKey: .saveVoiceprint) ?? false
+    }
+}
+
+public struct SpeakerMatchEntry: Codable, Sendable, Equatable, Hashable, Identifiable {
+    public var id: String { clusterLabel }
+
+    public var clusterLabel: String
+    public var speakerName: String
+    public var source: String
+    public var similarity: Double
+    public var voiceprintId: String
+    public var enrolled: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case source, similarity, enrolled
+        case clusterLabel = "cluster_label"
+        case speakerName = "speaker_name"
+        case voiceprintId = "voiceprint_id"
+    }
+
+    public init(
+        clusterLabel: String,
+        speakerName: String = "",
+        source: String = "unmatched",
+        similarity: Double = 0,
+        voiceprintId: String = "",
+        enrolled: Bool = false
+    ) {
+        self.clusterLabel = clusterLabel
+        self.speakerName = speakerName
+        self.source = source
+        self.similarity = similarity
+        self.voiceprintId = voiceprintId
+        self.enrolled = enrolled
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        clusterLabel = try c.decodeIfPresent(String.self, forKey: .clusterLabel) ?? ""
+        speakerName = try c.decodeIfPresent(String.self, forKey: .speakerName) ?? ""
+        source = try c.decodeIfPresent(String.self, forKey: .source) ?? "unmatched"
+        similarity = try c.decodeIfPresent(Double.self, forKey: .similarity) ?? 0
+        voiceprintId = try c.decodeIfPresent(String.self, forKey: .voiceprintId) ?? ""
+        enrolled = try c.decodeIfPresent(Bool.self, forKey: .enrolled) ?? false
+    }
+}
+
+public struct LiveCopilotResult: Codable, Sendable, Equatable, Hashable {
+    public var recordingId: String
+    public var query: String
+    public var freshHints: [RecordingCopilotHint]
+    public var hints: [RecordingCopilotHint]
+    public var capturedAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case query, hints
+        case recordingId = "recording_id"
+        case freshHints = "fresh_hints"
+        case capturedAt = "captured_at"
+    }
+
+    public init(
+        recordingId: String = "",
+        query: String = "",
+        freshHints: [RecordingCopilotHint] = [],
+        hints: [RecordingCopilotHint] = [],
+        capturedAt: String = ""
+    ) {
+        self.recordingId = recordingId
+        self.query = query
+        self.freshHints = freshHints
+        self.hints = hints
+        self.capturedAt = capturedAt
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        recordingId = try c.decodeIfPresent(String.self, forKey: .recordingId) ?? ""
+        query = try c.decodeIfPresent(String.self, forKey: .query) ?? ""
+        freshHints = try c.decodeIfPresent([RecordingCopilotHint].self, forKey: .freshHints) ?? []
+        hints = try c.decodeIfPresent([RecordingCopilotHint].self, forKey: .hints) ?? []
+        capturedAt = try c.decodeIfPresent(String.self, forKey: .capturedAt) ?? ""
+    }
+}
+
+public struct MatchSpeakersResult: Codable, Sendable, Equatable, Hashable {
+    public var recording: MeetingRecording
+    public var matches: [SpeakerMatchEntry]
+    public var speakerMap: [String: String]
+
+    enum CodingKeys: String, CodingKey {
+        case recording, matches
+        case speakerMap = "speaker_map"
+    }
+
+    public init(
+        recording: MeetingRecording,
+        matches: [SpeakerMatchEntry] = [],
+        speakerMap: [String: String] = [:]
+    ) {
+        self.recording = recording
+        self.matches = matches
+        self.speakerMap = speakerMap
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        recording = try c.decode(MeetingRecording.self, forKey: .recording)
+        matches = try c.decodeIfPresent([SpeakerMatchEntry].self, forKey: .matches) ?? []
+        speakerMap = try c.decodeIfPresent([String: String].self, forKey: .speakerMap) ?? [:]
+    }
+}
+
+public struct ExtractCommitmentsResult: Codable, Sendable, Equatable, Hashable {
+    public var recording: MeetingRecording
+    public var extracted: [RecordingActionItem]
+    public var addedCount: Int
+    public var remindersCreated: [CalendarReminder]
+
+    enum CodingKeys: String, CodingKey {
+        case recording, extracted
+        case addedCount = "added_count"
+        case remindersCreated = "reminders_created"
+    }
+
+    public init(
+        recording: MeetingRecording,
+        extracted: [RecordingActionItem] = [],
+        addedCount: Int = 0,
+        remindersCreated: [CalendarReminder] = []
+    ) {
+        self.recording = recording
+        self.extracted = extracted
+        self.addedCount = addedCount
+        self.remindersCreated = remindersCreated
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        recording = try c.decode(MeetingRecording.self, forKey: .recording)
+        extracted = try c.decodeIfPresent([RecordingActionItem].self, forKey: .extracted) ?? []
+        addedCount = try c.decodeIfPresent(Int.self, forKey: .addedCount) ?? 0
+        remindersCreated = try c.decodeIfPresent([CalendarReminder].self, forKey: .remindersCreated) ?? []
+    }
+}
+
+public struct FuseExportResult: Codable, Sendable, Equatable, Hashable {
+    public var recording: MeetingRecording
+    public var pageId: String
+    public var path: String
+    public var created: Bool
+    public var remindersCreated: [CalendarReminder]
+
+    enum CodingKeys: String, CodingKey {
+        case recording, path, created
+        case pageId = "page_id"
+        case remindersCreated = "reminders_created"
+    }
+
+    public init(
+        recording: MeetingRecording,
+        pageId: String = "",
+        path: String = "",
+        created: Bool = false,
+        remindersCreated: [CalendarReminder] = []
+    ) {
+        self.recording = recording
+        self.pageId = pageId
+        self.path = path
+        self.created = created
+        self.remindersCreated = remindersCreated
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        recording = try c.decode(MeetingRecording.self, forKey: .recording)
+        pageId = try c.decodeIfPresent(String.self, forKey: .pageId) ?? ""
+        path = try c.decodeIfPresent(String.self, forKey: .path) ?? ""
+        created = try c.decodeIfPresent(Bool.self, forKey: .created) ?? false
+        remindersCreated = try c.decodeIfPresent([CalendarReminder].self, forKey: .remindersCreated) ?? []
+    }
+}
+
 public struct MeetingRecording: Codable, Sendable, Equatable, Hashable, Identifiable {
     public var id: String
     public var workspaceId: String
@@ -127,6 +500,12 @@ public struct MeetingRecording: Codable, Sendable, Equatable, Hashable, Identifi
     public var segments: [RecordingTranscriptSegment]
     public var summaryMd: String
     public var actionItems: [RecordingActionItem]
+    public var notesMd: String
+    public var copilotContext: [RecordingCopilotHint]
+    public var attendees: [RecordingAttendee]
+    public var diarizationStatus: String
+    public var speakerMap: [String: String]
+    public var autoDetected: Bool
     public var knowledgePagePath: String
     public var calendarEventId: String?
     public var startedAt: String
@@ -147,7 +526,7 @@ public struct MeetingRecording: Codable, Sendable, Equatable, Hashable, Identifi
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, title, status, segments
+        case id, title, status, segments, attendees
         case workspaceId = "workspace_id"
         case userId = "user_id"
         case spaceId = "space_id"
@@ -160,6 +539,11 @@ public struct MeetingRecording: Codable, Sendable, Equatable, Hashable, Identifi
         case transcriptText = "transcript_text"
         case summaryMd = "summary_md"
         case actionItems = "action_items"
+        case notesMd = "notes_md"
+        case copilotContext = "copilot_context"
+        case diarizationStatus = "diarization_status"
+        case speakerMap = "speaker_map"
+        case autoDetected = "auto_detected"
         case knowledgePagePath = "knowledge_page_path"
         case calendarEventId = "calendar_event_id"
         case startedAt = "started_at"
@@ -185,6 +569,12 @@ public struct MeetingRecording: Codable, Sendable, Equatable, Hashable, Identifi
         segments: [RecordingTranscriptSegment] = [],
         summaryMd: String = "",
         actionItems: [RecordingActionItem] = [],
+        notesMd: String = "",
+        copilotContext: [RecordingCopilotHint] = [],
+        attendees: [RecordingAttendee] = [],
+        diarizationStatus: String = "none",
+        speakerMap: [String: String] = [:],
+        autoDetected: Bool = false,
         knowledgePagePath: String = "",
         calendarEventId: String? = nil,
         startedAt: String = "",
@@ -208,6 +598,12 @@ public struct MeetingRecording: Codable, Sendable, Equatable, Hashable, Identifi
         self.segments = segments
         self.summaryMd = summaryMd
         self.actionItems = actionItems
+        self.notesMd = notesMd
+        self.copilotContext = copilotContext
+        self.attendees = attendees
+        self.diarizationStatus = diarizationStatus
+        self.speakerMap = speakerMap
+        self.autoDetected = autoDetected
         self.knowledgePagePath = knowledgePagePath
         self.calendarEventId = calendarEventId
         self.startedAt = startedAt
@@ -234,6 +630,12 @@ public struct MeetingRecording: Codable, Sendable, Equatable, Hashable, Identifi
         segments = try c.decodeIfPresent([RecordingTranscriptSegment].self, forKey: .segments) ?? []
         summaryMd = try c.decodeIfPresent(String.self, forKey: .summaryMd) ?? ""
         actionItems = try c.decodeIfPresent([RecordingActionItem].self, forKey: .actionItems) ?? []
+        notesMd = try c.decodeIfPresent(String.self, forKey: .notesMd) ?? ""
+        copilotContext = try c.decodeIfPresent([RecordingCopilotHint].self, forKey: .copilotContext) ?? []
+        attendees = try c.decodeIfPresent([RecordingAttendee].self, forKey: .attendees) ?? []
+        diarizationStatus = try c.decodeIfPresent(String.self, forKey: .diarizationStatus) ?? "none"
+        speakerMap = try c.decodeIfPresent([String: String].self, forKey: .speakerMap) ?? [:]
+        autoDetected = try c.decodeIfPresent(Bool.self, forKey: .autoDetected) ?? false
         knowledgePagePath = try c.decodeIfPresent(String.self, forKey: .knowledgePagePath) ?? ""
         calendarEventId = try c.decodeIfPresent(String.self, forKey: .calendarEventId)
         startedAt = try c.decodeIfPresent(String.self, forKey: .startedAt) ?? ""
@@ -357,24 +759,43 @@ public struct CreateRecordingBody: Codable, Sendable, Equatable {
     public var sourceKind: String
     public var spaceId: String?
     public var hasSystemAudio: Bool
+    public var calendarEventId: String?
+    public var notesMd: String?
+    public var attendees: [RecordingAttendee]?
+    public var autoDetected: Bool?
+    public var diarizationStatus: String?
 
     enum CodingKeys: String, CodingKey {
-        case title
+        case title, attendees
         case sourceKind = "source_kind"
         case spaceId = "space_id"
         case hasSystemAudio = "has_system_audio"
+        case calendarEventId = "calendar_event_id"
+        case notesMd = "notes_md"
+        case autoDetected = "auto_detected"
+        case diarizationStatus = "diarization_status"
     }
 
     public init(
         title: String,
         sourceKind: String = RecordingSourceKind.meeting.rawValue,
         spaceId: String? = nil,
-        hasSystemAudio: Bool = false
+        hasSystemAudio: Bool = false,
+        calendarEventId: String? = nil,
+        notesMd: String? = nil,
+        attendees: [RecordingAttendee]? = nil,
+        autoDetected: Bool? = nil,
+        diarizationStatus: String? = nil
     ) {
         self.title = title
         self.sourceKind = sourceKind
         self.spaceId = spaceId
         self.hasSystemAudio = hasSystemAudio
+        self.calendarEventId = calendarEventId
+        self.notesMd = notesMd
+        self.attendees = attendees
+        self.autoDetected = autoDetected
+        self.diarizationStatus = diarizationStatus
     }
 }
 
@@ -429,6 +850,106 @@ public struct ExportRecordingKnowledgeBody: Codable, Sendable, Equatable {
     }
 }
 
+public struct UpsertRecordingNotesBody: Codable, Sendable, Equatable {
+    public var notesMd: String
+    public var append: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case append
+        case notesMd = "notes_md"
+    }
+
+    public init(notesMd: String, append: Bool = false) {
+        self.notesMd = notesMd
+        self.append = append
+    }
+}
+
+public struct FetchCopilotContextBody: Codable, Sendable, Equatable {
+    public var query: String?
+    public var recentTranscript: String?
+    public var limit: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case query, limit
+        case recentTranscript = "recent_transcript"
+    }
+
+    public init(query: String? = nil, recentTranscript: String? = nil, limit: Int? = nil) {
+        self.query = query
+        self.recentTranscript = recentTranscript
+        self.limit = limit
+    }
+}
+
+public struct MatchSpeakersBody: Codable, Sendable, Equatable {
+    public var clusters: [SpeakerClusterInput]
+    public var attendeeHints: [RecordingAttendee]?
+    public var threshold: Double?
+
+    enum CodingKeys: String, CodingKey {
+        case clusters, threshold
+        case attendeeHints = "attendee_hints"
+    }
+
+    public init(
+        clusters: [SpeakerClusterInput],
+        attendeeHints: [RecordingAttendee]? = nil,
+        threshold: Double? = nil
+    ) {
+        self.clusters = clusters
+        self.attendeeHints = attendeeHints
+        self.threshold = threshold
+    }
+}
+
+public struct ExtractCommitmentsBody: Codable, Sendable, Equatable {
+    public var createReminders: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case createReminders = "create_reminders"
+    }
+
+    public init(createReminders: Bool = true) {
+        self.createReminders = createReminders
+    }
+}
+
+public struct FuseExportBody: Codable, Sendable, Equatable {
+    public var targetPath: String?
+    public var folder: String?
+    public var syncReminders: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case folder
+        case targetPath = "target_path"
+        case syncReminders = "sync_reminders"
+    }
+
+    public init(targetPath: String? = nil, folder: String? = nil, syncReminders: Bool = true) {
+        self.targetPath = targetPath
+        self.folder = folder
+        self.syncReminders = syncReminders
+    }
+}
+
+public struct UpsertVoiceprintBody: Codable, Sendable, Equatable {
+    public var speakerName: String
+    public var email: String?
+    public var embedding: [Double]
+
+    enum CodingKeys: String, CodingKey {
+        case email, embedding
+        case speakerName = "speaker_name"
+    }
+
+    public init(speakerName: String, email: String? = nil, embedding: [Double]) {
+        self.speakerName = speakerName
+        self.email = email
+        self.embedding = embedding
+    }
+}
+
 // MARK: - API Request Builders
 
 public enum RecordingsAPI {
@@ -460,7 +981,12 @@ public enum RecordingsAPI {
         title: String,
         sourceKind: String = RecordingSourceKind.meeting.rawValue,
         spaceId: String? = nil,
-        hasSystemAudio: Bool = false
+        hasSystemAudio: Bool = false,
+        calendarEventId: String? = nil,
+        notesMd: String? = nil,
+        attendees: [RecordingAttendee]? = nil,
+        autoDetected: Bool? = nil,
+        diarizationStatus: String? = nil
     ) -> APIRequest<MeetingRecording> {
         APIRequest(
             method: "POST",
@@ -470,7 +996,12 @@ public enum RecordingsAPI {
                 title: title,
                 sourceKind: sourceKind,
                 spaceId: spaceId,
-                hasSystemAudio: hasSystemAudio
+                hasSystemAudio: hasSystemAudio,
+                calendarEventId: calendarEventId,
+                notesMd: notesMd,
+                attendees: attendees,
+                autoDetected: autoDetected,
+                diarizationStatus: diarizationStatus
             )),
             decode: .json
         )
@@ -562,6 +1093,134 @@ public enum RecordingsAPI {
             path: "/api/v1/recordings/\(APIPath.escape(id))/export-knowledge",
             body: .json(ExportRecordingKnowledgeBody(folder: folder)),
             decode: .json
+        )
+    }
+
+    /// PATCH /api/v1/recordings/{id}/notes
+    public static func upsertNotes(
+        id: String,
+        notesMd: String,
+        append: Bool = false
+    ) -> APIRequest<MeetingRecording> {
+        APIRequest(
+            method: "PATCH",
+            template: "/recordings/{id}/notes",
+            path: "/api/v1/recordings/\(APIPath.escape(id))/notes",
+            body: .json(UpsertRecordingNotesBody(notesMd: notesMd, append: append)),
+            decode: .json
+        )
+    }
+
+    /// POST /api/v1/recordings/{id}/copilot-context
+    public static func fetchCopilotContext(
+        id: String,
+        query: String? = nil,
+        recentTranscript: String? = nil,
+        limit: Int? = nil
+    ) -> APIRequest<LiveCopilotResult> {
+        APIRequest(
+            method: "POST",
+            template: "/recordings/{id}/copilot-context",
+            path: "/api/v1/recordings/\(APIPath.escape(id))/copilot-context",
+            body: .json(FetchCopilotContextBody(
+                query: query,
+                recentTranscript: recentTranscript,
+                limit: limit
+            )),
+            decode: .json
+        )
+    }
+
+    /// POST /api/v1/recordings/{id}/match-speakers
+    public static func matchSpeakers(
+        id: String,
+        clusters: [SpeakerClusterInput],
+        attendeeHints: [RecordingAttendee]? = nil,
+        threshold: Double? = nil
+    ) -> APIRequest<MatchSpeakersResult> {
+        APIRequest(
+            method: "POST",
+            template: "/recordings/{id}/match-speakers",
+            path: "/api/v1/recordings/\(APIPath.escape(id))/match-speakers",
+            body: .json(MatchSpeakersBody(
+                clusters: clusters,
+                attendeeHints: attendeeHints,
+                threshold: threshold
+            )),
+            decode: .json
+        )
+    }
+
+    /// POST /api/v1/recordings/{id}/extract-commitments
+    public static func extractCommitments(
+        id: String,
+        createReminders: Bool = true
+    ) -> APIRequest<ExtractCommitmentsResult> {
+        APIRequest(
+            method: "POST",
+            template: "/recordings/{id}/extract-commitments",
+            path: "/api/v1/recordings/\(APIPath.escape(id))/extract-commitments",
+            body: .json(ExtractCommitmentsBody(createReminders: createReminders)),
+            decode: .json
+        )
+    }
+
+    /// POST /api/v1/recordings/{id}/fuse-export
+    public static func fuseExport(
+        id: String,
+        targetPath: String? = nil,
+        folder: String? = nil,
+        syncReminders: Bool = true
+    ) -> APIRequest<FuseExportResult> {
+        APIRequest(
+            method: "POST",
+            template: "/recordings/{id}/fuse-export",
+            path: "/api/v1/recordings/\(APIPath.escape(id))/fuse-export",
+            body: .json(FuseExportBody(
+                targetPath: targetPath,
+                folder: folder,
+                syncReminders: syncReminders
+            )),
+            decode: .json
+        )
+    }
+
+    /// GET /api/v1/recordings/voiceprints
+    public static func listVoiceprints() -> APIRequest<SpeakerVoiceprintListResponse> {
+        APIRequest(
+            method: "GET",
+            template: "/recordings/voiceprints",
+            path: "/api/v1/recordings/voiceprints",
+            decode: .json
+        )
+    }
+
+    /// POST /api/v1/recordings/voiceprints
+    public static func upsertVoiceprint(
+        speakerName: String,
+        email: String? = nil,
+        embedding: [Double]
+    ) -> APIRequest<SpeakerVoiceprint> {
+        APIRequest(
+            method: "POST",
+            template: "/recordings/voiceprints",
+            path: "/api/v1/recordings/voiceprints",
+            body: .json(UpsertVoiceprintBody(
+                speakerName: speakerName,
+                email: email,
+                embedding: embedding
+            )),
+            decode: .json
+        )
+    }
+
+    /// DELETE /api/v1/recordings/voiceprints/{id} (204 No Content)
+    public static func deleteVoiceprint(id: String) -> APIRequest<APIEmpty> {
+        APIRequest(
+            method: "DELETE",
+            template: "/recordings/voiceprints/{id}",
+            path: "/api/v1/recordings/voiceprints/\(APIPath.escape(id))",
+            decode: .empty
         )
     }
 

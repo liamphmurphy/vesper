@@ -375,7 +375,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
                 app.aux.openSettings()
             }
         case .openExternalURL(let url):
-            NSWorkspace.shared.open(url)
+            if let prPath = PRWorkbenchLogic.workbenchPath(fromGitHubURL: url) {
+                send(.navigate(path: prPath))
+            } else {
+                NSWorkspace.shared.open(url)
+            }
         case .refreshReviews:
             app.system.nativeRail.refreshReviews()
         case .clearReviews:

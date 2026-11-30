@@ -24,6 +24,7 @@ final class MeetingAudioCaptureEngine {
     private(set) var downloadingModel = false
     private(set) var liveSegments: [RecordingTranscriptSegment] = []
     private(set) var partialText: String = ""
+    private(set) var detectedSpeakerClusters: [String] = []
     private(set) var recordedFileURL: URL?
     private(set) var errorMessage: String?
 
@@ -31,6 +32,7 @@ final class MeetingAudioCaptureEngine {
     @ObservationIgnored var onFinalSegment: ((RecordingTranscriptSegment) -> Void)?
 
     @ObservationIgnored private let audioEngine = AVAudioEngine()
+    @ObservationIgnored private let remoteDiarizer = OnDeviceSpeakerDiarizer()
     @ObservationIgnored private var startedAt: Date?
     @ObservationIgnored private var timerTask: Task<Void, Never>?
     @ObservationIgnored private var generation = 0
@@ -60,6 +62,8 @@ final class MeetingAudioCaptureEngine {
         systemAudioEnabled = false
         partialText = ""
         liveSegments = []
+        detectedSpeakerClusters = []
+        remoteDiarizer.reset()
         elapsedMs = 0
         recordedFileURL = nil
 
@@ -115,7 +119,7 @@ final class MeetingAudioCaptureEngine {
                         analyzer: analyzer,
                         transcriber: transcriber,
                         inputStream: stream,
-                        speaker: "Me",
+                        speakerProvider: { "Me" },
                         gen: gen
                     )
                     micChannel = TranscriptionChannel(analyzer: analyzer, input: feed, results: task)
@@ -230,6 +234,12 @@ final class MeetingAudioCaptureEngine {
         }
     }
 
+    /// Returns the acoustic speaker clusters collected by the on-device diarizer during the current
+    /// or most recent recording session.
+    func currentSpeakerClusters() -> [SpeakerClusterInput] {
+        remoteDiarizer.clusterEmbeddings()
+    }
+
     func clearError() {
         errorMessage = nil
     }
@@ -260,7 +270,7 @@ final class MeetingAudioCaptureEngine {
         analyzer: SpeechAnalyzer,
         transcriber: SpeechTranscriber,
         inputStream: AsyncStream<AnalyzerInput>,
-        speaker: String,
+        speakerProvider: @escaping @Sendable () -> String,
         gen: Int
     ) -> Task<Void, Never> {
         Task { [weak self] in
@@ -274,6 +284,7 @@ final class MeetingAudioCaptureEngine {
                     if segmentStartMs == nil {
                         segmentStartMs = nowMs
                     }
+                    let speaker = speakerProvider()
                     if result.isFinal {
                         let startMs = segmentStartMs ?? nowMs
                         segmentStartMs = nil
@@ -363,15 +374,24 @@ final class MeetingAudioCaptureEngine {
 
             let remoteAnalyzer = SpeechAnalyzer(modules: [remoteTranscriber])
             let (remoteStream, remoteFeed) = AsyncStream<AnalyzerInput>.makeStream()
+            let diarizer = remoteDiarizer
             let remoteTask = makeResultsTask(
                 analyzer: remoteAnalyzer,
                 transcriber: remoteTranscriber,
                 inputStream: remoteStream,
-                speaker: "Remote",
+                speakerProvider: { diarizer.currentSpeakerLabel() },
                 gen: gen
             )
 
-            let output = SystemAudioStreamOutput(targetFormat: remoteFormat, feed: remoteFeed)
+            let output = SystemAudioStreamOutput(
+                targetFormat: remoteFormat,
+                feed: remoteFeed,
+                diarizer: diarizer
+            ) { [weak self] clusters in
+                Task { @MainActor in
+                    self?.updateDetectedSpeakerClusters(clusters, gen: gen)
+                }
+            }
             let stream = SCStream(filter: filter, configuration: config, delegate: output)
             let queue = DispatchQueue(label: "vesper.recorder.system-audio", qos: .userInitiated)
             try stream.addStreamOutput(output, type: .audio, sampleHandlerQueue: queue)
@@ -422,6 +442,13 @@ final class MeetingAudioCaptureEngine {
     private func updateMicLevel(_ level: Float, gen: Int) {
         guard gen == generation, isRecording else { return }
         micLevel = max(level, micLevel * 0.78)
+    }
+
+    private func updateDetectedSpeakerClusters(_ clusters: [String], gen: Int) {
+        guard gen == generation, isRecording else { return }
+        if detectedSpeakerClusters != clusters {
+            detectedSpeakerClusters = clusters
+        }
     }
 
     private func updatePartial(speaker: String, text: String, gen: Int) {
@@ -559,12 +586,22 @@ final class MeetingAudioCaptureEngine {
 private final class SystemAudioStreamOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     private let targetFormat: AVAudioFormat
     private let feed: AsyncStream<AnalyzerInput>.Continuation
+    private let diarizer: OnDeviceSpeakerDiarizer
+    private let onClustersUpdated: @Sendable ([String]) -> Void
+    private var lastClusterCount = 0
     private var converter: AVAudioConverter?
     private var lastSourceFormat: AVAudioFormat?
 
-    init(targetFormat: AVAudioFormat, feed: AsyncStream<AnalyzerInput>.Continuation) {
+    init(
+        targetFormat: AVAudioFormat,
+        feed: AsyncStream<AnalyzerInput>.Continuation,
+        diarizer: OnDeviceSpeakerDiarizer,
+        onClustersUpdated: @escaping @Sendable ([String]) -> Void
+    ) {
         self.targetFormat = targetFormat
         self.feed = feed
+        self.diarizer = diarizer
+        self.onClustersUpdated = onClustersUpdated
         super.init()
     }
 
@@ -575,6 +612,13 @@ private final class SystemAudioStreamOutput: NSObject, SCStreamOutput, SCStreamD
     ) {
         guard type == .audio, sampleBuffer.isValid else { return }
         guard let pcm = Self.pcmBuffer(from: sampleBuffer) else { return }
+
+        _ = diarizer.processAudioBuffer(pcm)
+        let labels = diarizer.detectedClusterLabels()
+        if labels.count != lastClusterCount {
+            lastClusterCount = labels.count
+            onClustersUpdated(labels)
+        }
 
         let activeConverter: AVAudioConverter?
         if pcm.format == targetFormat {

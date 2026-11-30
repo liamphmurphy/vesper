@@ -424,8 +424,31 @@ private struct SheetsWorkbookEditorView: View {
     @State private var renameWorkbookOpen = false
     @State private var deleteConfirmOpen = false
 
+    // Pillar 4: Bidirectional Data Layer state
+    @State private var bindings: [SheetBaseBinding] = []
+    @State private var feeds: [SheetDataFeed] = []
+    @State private var charts: [SheetChartRecord] = []
+    @State private var evaluatedCharts: [String: SheetEvaluatedChart] = [:]
+    @State private var syncingBinding = false
+    @State private var baseBindingOpen = false
+    @State private var feedsImportOpen = false
+    @State private var chartBuilderOpen = false
+    @State private var editingChart: SheetChartRecord?
+    @State private var studioOpen = false
+    @State private var studioTab: StudioTab = .charts
+
+    private enum StudioTab: String, CaseIterable {
+        case charts = "Charts"
+        case pivot = "Pivot Summary"
+    }
+
     @FocusState private var formulaBarFocused: Bool
     @FocusState private var inlineFieldFocused: Bool
+
+    private var activeBaseBinding: SheetBaseBinding? {
+        guard let name = activeSheet?.name else { return nil }
+        return bindings.first { $0.sheetName.caseInsensitiveCompare(name) == .orderedSame }
+    }
 
     private var activeSheet: SheetTab? {
         guard let sheets = detail?.workbook.sheets, !sheets.isEmpty else { return nil }
@@ -469,8 +492,11 @@ private struct SheetsWorkbookEditorView: View {
             subtitle: subtitle,
             toolbarItems: [
                 ShellToolbarItem(id: "sheets.refresh", label: "Refresh", icon: "refresh", kind: .button, accent: false, showsLabel: false),
-                ShellToolbarItem(id: "sheets.import_csv", label: "Import CSV", icon: "download", kind: .button, accent: false, showsLabel: true),
-                ShellToolbarItem(id: "sheets.export_csv", label: "Export CSV", icon: "upload", kind: .button, accent: false, showsLabel: true),
+                ShellToolbarItem(id: "sheets.link_base", label: "Link Base", icon: "link", kind: .button, accent: false, showsLabel: true),
+                ShellToolbarItem(id: "sheets.feeds_import", label: "Feeds & Import", icon: "download", kind: .button, accent: false, showsLabel: true),
+                ShellToolbarItem(id: "sheets.charts", label: "Charts", icon: "activity", kind: .button, accent: studioOpen && studioTab == .charts, showsLabel: true),
+                ShellToolbarItem(id: "sheets.pivot", label: "Pivot", icon: "table", kind: .button, accent: studioOpen && studioTab == .pivot, showsLabel: true),
+                ShellToolbarItem(id: "sheets.export_csv", label: "Export CSV", icon: "upload", kind: .button, accent: false, showsLabel: false),
                 ShellToolbarItem(id: "sheets.add_sheet", label: "Add Sheet", icon: "plus", kind: .button, accent: true, showsLabel: true),
             ],
             navigator: SheetsNav.navModel(
@@ -502,6 +528,11 @@ private struct SheetsWorkbookEditorView: View {
                 editorToolbar(detail)
                 Divider().overlay(theme.palette.border)
 
+                if let binding = activeBaseBinding {
+                    liveBaseBanner(binding)
+                    Divider().overlay(theme.palette.border)
+                }
+
                 formulaBar
                 Divider().overlay(theme.palette.border)
 
@@ -510,8 +541,17 @@ private struct SheetsWorkbookEditorView: View {
                     Divider().overlay(theme.palette.border)
                 }
 
-                spreadsheetGrid
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                HStack(spacing: 0) {
+                    spreadsheetGrid
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                    if studioOpen {
+                        Divider().overlay(theme.palette.border)
+                        chartsAndPivotStudio(detail)
+                            .frame(width: 400)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                 Divider().overlay(theme.palette.border)
                 bottomTabBar(detail)
@@ -528,6 +568,7 @@ private struct SheetsWorkbookEditorView: View {
         }
         .task(id: workbookId) {
             await loadWorkbook()
+            await loadDataLayer()
         }
         .onDisappear {
             previewTask?.cancel()
@@ -538,6 +579,70 @@ private struct SheetsWorkbookEditorView: View {
                 Task { await importCSV(sheetName: sheetName, csv: csv) }
             }
             .environment(\.vesperTheme, theme)
+        }
+        .sheet(isPresented: $baseBindingOpen) {
+            SheetsBaseBindingSheet(
+                workbookId: workbookId,
+                defaultSheetName: activeSheet?.name ?? "Base",
+                bindings: $bindings
+            ) { result in
+                detail = result.workbook
+                if let idx = result.workbook.workbook.sheets.firstIndex(where: {
+                    $0.name.caseInsensitiveCompare(result.binding.sheetName) == .orderedSame
+                }) {
+                    activeSheetIndex = idx
+                }
+                selectedCell = "A1"
+                formulaInput = activeSheet?.cells["A1"]?.raw ?? ""
+                onRefreshWorkbooks()
+                Task { await refreshAllEvaluatedCharts() }
+            }
+            .environment(context)
+            .environment(\.vesperTheme, theme)
+        }
+        .sheet(isPresented: $feedsImportOpen) {
+            SheetsFeedsAndImportSheet(
+                workbookId: workbookId,
+                defaultSheetName: activeSheet?.name ?? "Transactions",
+                feeds: $feeds
+            ) { result in
+                detail = result.workbook
+                if let idx = result.workbook.workbook.sheets.firstIndex(where: {
+                    $0.name.caseInsensitiveCompare(result.sheetName) == .orderedSame
+                }) {
+                    activeSheetIndex = idx
+                }
+                selectedCell = "A1"
+                formulaInput = activeSheet?.cells["A1"]?.raw ?? ""
+                onRefreshWorkbooks()
+                Task { await refreshAllEvaluatedCharts() }
+            }
+            .environment(context)
+            .environment(\.vesperTheme, theme)
+        }
+        .sheet(isPresented: $chartBuilderOpen) {
+            if let detail {
+                SheetsChartBuilderSheet(
+                    workbookId: workbookId,
+                    sheets: detail.workbook.sheets,
+                    evaluatedWorkbook: detail.evaluated,
+                    defaultSheetName: activeSheet?.name ?? "",
+                    existingChart: editingChart
+                ) { saved in
+                    chartBuilderOpen = false
+                    editingChart = nil
+                    if let idx = charts.firstIndex(where: { $0.id == saved.id }) {
+                        charts[idx] = saved
+                    } else {
+                        charts.append(saved)
+                    }
+                    studioOpen = true
+                    studioTab = .charts
+                    Task { await refreshEvaluatedChart(chartId: saved.id) }
+                }
+                .environment(context)
+                .environment(\.vesperTheme, theme)
+            }
         }
         .sheet(isPresented: $newSheetOpen) {
             AddSheetModal(existingNames: (detail?.workbook.sheets ?? []).map(\.name)) { name in
@@ -576,13 +681,35 @@ private struct SheetsWorkbookEditorView: View {
             switch itemId {
             case "sheets.add_sheet":
                 newSheetOpen = true
+            case "sheets.link_base":
+                baseBindingOpen = true
+            case "sheets.feeds_import":
+                feedsImportOpen = true
+            case "sheets.charts":
+                if studioOpen && studioTab == .charts {
+                    studioOpen = false
+                } else {
+                    studioTab = .charts
+                    studioOpen = true
+                    Task { await refreshAllEvaluatedCharts() }
+                }
+            case "sheets.pivot":
+                if studioOpen && studioTab == .pivot {
+                    studioOpen = false
+                } else {
+                    studioTab = .pivot
+                    studioOpen = true
+                }
             case "sheets.import_csv":
                 importCSVOpen = true
             case "sheets.export_csv":
                 Task { await exportCurrentSheetCSV() }
             case "sheets.refresh":
                 onRefreshWorkbooks()
-                Task { await loadWorkbook() }
+                Task {
+                    await loadWorkbook()
+                    await loadDataLayer()
+                }
             default:
                 break
             }
@@ -725,6 +852,220 @@ private struct SheetsWorkbookEditorView: View {
         }
         .buttonStyle(.plain)
         .disabled(saving || activeSheet == nil)
+    }
+
+    // MARK: Live Knowledge Base Banner
+
+    private func liveBaseBanner(_ binding: SheetBaseBinding) -> some View {
+        let p = theme.palette
+        return HStack(spacing: 10) {
+            Image(systemName: "link.circle.fill")
+                .font(.system(size: 13))
+                .foregroundStyle(p.accent)
+
+            Text("Linked to \"\(binding.baseName.isEmpty ? "Knowledge Base" : binding.baseName)\"")
+                .vesperText(.small, theme)
+                .fontWeight(.semibold)
+                .foregroundStyle(p.text)
+                .lineLimit(1)
+
+            TonePill(label: binding.twoWay ? "Two-Way Sync" : "Read-Only", tone: binding.twoWay ? "done" : "neutral")
+
+            if let ts = binding.lastSyncedAt, !ts.isEmpty {
+                Text("\u{00B7} Last synced \(SheetTimestampFormatter.short(ts))")
+                    .vesperText(.small, theme)
+                    .foregroundStyle(p.secondaryText)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 8)
+
+            if syncingBinding {
+                ProgressView().controlSize(.mini)
+            }
+
+            Button {
+                Task { await syncActiveBaseBinding(binding) }
+            } label: {
+                Label("Sync Now", systemImage: "arrow.triangle.2.circlepath")
+            }
+            .buttonStyle(.vesper())
+            .disabled(syncingBinding)
+
+            if let baseId = binding.baseId, !baseId.isEmpty {
+                Button {
+                    context.navigate(KnowledgeShellLogic.baseRoute(id: baseId))
+                } label: {
+                    Label("Open Base", systemImage: "arrow.up.right.square")
+                }
+                .buttonStyle(.vesper())
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
+        .background(p.accent.opacity(0.08))
+    }
+
+    // MARK: Charts & Pivot Studio Drawer
+
+    private func chartsAndPivotStudio(_ detail: SheetWorkbookDetail) -> some View {
+        let p = theme.palette
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Picker("Studio", selection: $studioTab) {
+                    ForEach(StudioTab.allCases, id: \.self) { tab in
+                        Text(tab.rawValue).tag(tab)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+
+                Button {
+                    studioOpen = false
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(p.tertiaryText)
+                }
+                .buttonStyle(.plain)
+                .help("Close studio")
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(p.surface)
+
+            Divider().overlay(p.border)
+
+            if studioTab == .charts {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack {
+                            Text("\(charts.count) \(charts.count == 1 ? "chart" : "charts")")
+                                .vesperText(.small, theme)
+                                .foregroundStyle(p.secondaryText)
+                            Spacer()
+                            Button {
+                                editingChart = nil
+                                chartBuilderOpen = true
+                            } label: {
+                                Label("Add Chart", systemImage: "plus")
+                            }
+                            .buttonStyle(.vesper(.primary))
+                        }
+
+                        if charts.isEmpty {
+                            VStack(spacing: 8) {
+                                Image(systemName: "chart.bar.xaxis")
+                                    .font(.system(size: 26, weight: .light))
+                                    .foregroundStyle(p.tertiaryText)
+                                Text("No charts yet")
+                                    .vesperText(.body, theme)
+                                    .fontWeight(.medium)
+                                Text("Create native Line, Bar, Stacked Bar, Area, Waterfall, or Pie charts bound live to this workbook.")
+                                    .vesperText(.small, theme)
+                                    .foregroundStyle(p.secondaryText)
+                                    .multilineTextAlignment(.center)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 32)
+                            .padding(.horizontal, 12)
+                            .background(p.background, in: RoundedRectangle(cornerRadius: 8))
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border))
+                        } else {
+                            ForEach(charts) { chart in
+                                studioChartCard(chart)
+                            }
+                        }
+                    }
+                    .padding(12)
+                }
+            } else {
+                ScrollView {
+                    SheetsPivotDrawerView(
+                        workbookId: workbookId,
+                        activeSheetName: activeSheet?.name ?? "",
+                        evaluatedSheet: activeEvaluatedSheet
+                    )
+                    .padding(12)
+                }
+            }
+        }
+        .background(p.surface)
+    }
+
+    private func studioChartCard(_ chart: SheetChartRecord) -> some View {
+        let p = theme.palette
+        let evaluated = evaluatedCharts[chart.id]
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: chart.chartType.sfSymbol)
+                    .font(.system(size: 11))
+                    .foregroundStyle(p.accent)
+                Text(chart.title)
+                    .vesperText(.body, theme)
+                    .fontWeight(.semibold)
+                    .lineLimit(1)
+                TonePill(label: chart.sheetName, tone: "neutral")
+                Spacer(minLength: 4)
+
+                Button {
+                    let snippet = """
+                    ```sheet-chart
+                    workbook_id: \(workbookId)
+                    chart_id: \(chart.id)
+                    title: \(chart.title)
+                    ```
+                    """
+                    context.copyToClipboard(snippet)
+                    context.showToast(ToastItemModel(
+                        id: "sheets.chart.embed.\(chart.id)",
+                        title: "Copied sheet-chart embed",
+                        description: "Paste into any Knowledge page",
+                        tone: .success
+                    ))
+                } label: {
+                    Image(systemName: "doc.on.doc")
+                        .font(.system(size: 11))
+                        .foregroundStyle(p.secondaryText)
+                }
+                .buttonStyle(.plain)
+                .help("Copy ```sheet-chart embed snippet")
+
+                Button {
+                    editingChart = chart
+                    chartBuilderOpen = true
+                } label: {
+                    Image(systemName: "pencil")
+                        .font(.system(size: 11))
+                        .foregroundStyle(p.secondaryText)
+                }
+                .buttonStyle(.plain)
+                .help("Edit chart")
+
+                Button {
+                    Task { await deleteChart(chart) }
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.system(size: 11))
+                        .foregroundStyle(p.tertiaryText)
+                }
+                .buttonStyle(.plain)
+                .help("Delete chart")
+            }
+
+            if let evaluated {
+                SheetNativeChartView(evaluated: evaluated, height: 190, showLegend: true)
+            } else {
+                SkeletonBar(height: 170)
+                    .task(id: chart.id) {
+                        await refreshEvaluatedChart(chartId: chart.id)
+                    }
+            }
+        }
+        .padding(10)
+        .background(p.background, in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border))
     }
 
     // MARK: Formula Bar
@@ -1312,6 +1653,20 @@ private struct SheetsWorkbookEditorView: View {
             } else {
                 formulaInput = activeSheet?.cells[selectedCell]?.raw ?? ""
             }
+
+            // Refresh charts live after cell edit
+            if studioOpen && !charts.isEmpty {
+                Task { await refreshAllEvaluatedCharts() }
+            }
+
+            // Automatic 2-way writeback to Knowledge frontmatter when editing a bound sheet row > 1
+            if let binding = activeBaseBinding, binding.twoWay,
+               let parsed = SheetsLogic.parseCellRef(ref), parsed.row > 1
+            {
+                Task {
+                    await pushCellEditToKnowledge(binding: binding, ref: ref, raw: raw)
+                }
+            }
         } catch {
             context.showToast(
                 ToastItemModel(
@@ -1560,6 +1915,140 @@ private struct SheetsWorkbookEditorView: View {
                     tone: .error
                 )
             )
+        }
+    }
+
+    // MARK: Pillar 4 — Bidirectional Data Layer Actions
+
+    private func loadDataLayer() async {
+        guard let client = context.store.client else { return }
+        let wbId = workbookId
+        async let bindingsReq: SheetBaseBindingListResponse? = try? await client.send(SheetsDataAPI.listBindings(workbookId: wbId))
+        async let feedsReq: SheetDataFeedListResponse? = try? await client.send(SheetsDataAPI.listFeeds(workbookId: wbId))
+        async let chartsReq: SheetChartListResponse? = try? await client.send(SheetsDataAPI.listCharts(workbookId: wbId))
+
+        let (bRes, fRes, cRes) = await (bindingsReq, feedsReq, chartsReq)
+        if let bRes { bindings = bRes.bindings }
+        if let fRes { feeds = fRes.feeds }
+        if let cRes { charts = cRes.charts }
+        if studioOpen && studioTab == .charts {
+            await refreshAllEvaluatedCharts()
+        }
+    }
+
+    private func syncActiveBaseBinding(_ binding: SheetBaseBinding) async {
+        guard let client = context.store.client else { return }
+        syncingBinding = true
+        defer { syncingBinding = false }
+        do {
+            let res = try await client.send(
+                SheetsDataAPI.syncBinding(workbookId: workbookId, bindingId: binding.id)
+            )
+            detail = res.workbook
+            if let idx = bindings.firstIndex(where: { $0.id == res.binding.id }) {
+                bindings[idx] = res.binding
+            }
+            formulaInput = activeSheet?.cells[selectedCell]?.raw ?? ""
+            if studioOpen && !charts.isEmpty {
+                await refreshAllEvaluatedCharts()
+            }
+            context.showToast(ToastItemModel(
+                id: "sheets.base.sync.\(binding.id)",
+                title: "Synced \"\(res.binding.baseName)\"",
+                description: "\(res.rowsSynced) rows refreshed",
+                tone: .success
+            ))
+        } catch {
+            context.showToast(ToastItemModel(
+                id: "sheets.base.sync.err",
+                title: "Base sync failed",
+                description: (error as? APIError)?.userMessage ?? error.localizedDescription,
+                tone: .error
+            ))
+        }
+    }
+
+    private func pushCellEditToKnowledge(binding: SheetBaseBinding, ref: String, raw: String) async {
+        guard let client = context.store.client else { return }
+        // Ignore formula cells so we only push literal property values back to frontmatter.
+        if raw.trimmingCharacters(in: .whitespaces).hasPrefix("=") {
+            return
+        }
+        let value: JSONValue? = raw.isEmpty ? nil : .string(raw)
+        let edit = SheetBasePushEdit(cell: ref, value: value)
+        do {
+            let res = try await client.send(
+                SheetsDataAPI.pushBaseEdits(
+                    workbookId: workbookId,
+                    bindingId: binding.id,
+                    sheetName: binding.sheetName,
+                    edits: [edit]
+                )
+            )
+            if res.paused > 0 || res.suggested > 0 {
+                let firstReason = res.results.first(where: { $0.status == "paused" || $0.status == "suggested" })?.reason
+                context.showToast(ToastItemModel(
+                    id: "sheets.base.push.review.\(ref)",
+                    title: res.paused > 0 ? "Knowledge page is paused" : "Page requires review",
+                    description: firstReason ?? "Edit saved in sheet; Knowledge page frontmatter was not modified.",
+                    tone: .neutral
+                ))
+            } else if res.applied > 0, let outcome = res.results.first {
+                let prop = outcome.property ?? ref
+                context.showToast(ToastItemModel(
+                    id: "sheets.base.push.ok.\(ref)",
+                    title: "Synced \(prop) to Knowledge",
+                    description: outcome.pagePath,
+                    tone: .success
+                ))
+            }
+        } catch {
+            // Silently ignore read-only column refusals; surface unexpected API failures.
+            if let apiErr = error as? APIError {
+                context.showToast(ToastItemModel(
+                    id: "sheets.base.push.err.\(ref)",
+                    title: "Two-way sync notice",
+                    description: apiErr.userMessage,
+                    tone: .neutral
+                ))
+            }
+        }
+    }
+
+    private func refreshAllEvaluatedCharts() async {
+        guard context.store.client != nil else { return }
+        for chart in charts {
+            await refreshEvaluatedChart(chartId: chart.id)
+        }
+    }
+
+    private func refreshEvaluatedChart(chartId: String) async {
+        guard let client = context.store.client else { return }
+        if let evaluated = try? await client.send(
+            SheetsDataAPI.evaluateChart(workbookId: workbookId, chartId: chartId)
+        ) {
+            evaluatedCharts[chartId] = evaluated
+        }
+    }
+
+    private func deleteChart(_ chart: SheetChartRecord) async {
+        guard let client = context.store.client else { return }
+        do {
+            _ = try await client.send(SheetsDataAPI.deleteChart(workbookId: workbookId, chartId: chart.id))
+            charts.removeAll { $0.id == chart.id }
+            evaluatedCharts.removeValue(forKey: chart.id)
+            context.showToast(ToastItemModel(
+                id: "sheets.chart.del.\(chart.id)",
+                title: "Deleted chart \"\(chart.title)\"",
+                tone: .neutral
+            ))
+        } catch {
+            context.showToast(ToastItemModel(
+                id: "sheets.chart.del.err",
+                title: "Couldn\u{2019}t delete chart",
+                description: (error as? APIError)?.userMessage ?? error.localizedDescription,
+                tone: .error
+            ))
         }
     }
 }

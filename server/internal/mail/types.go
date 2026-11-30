@@ -46,16 +46,25 @@ type Mailbox struct {
 // MessageSummary is the metadata and short plain-text snippet fetched for
 // search results or incoming triage.
 type MessageSummary struct {
-	UID             uint32
-	UIDValidity     uint32
-	MessageID       string
-	FromEmail       string
-	FromName        string
-	Subject         string
-	ListID          string
-	ListUnsubscribe bool
-	Snippet         string
-	ReceivedAt      time.Time
+	UID                 uint32
+	UIDValidity         uint32
+	MessageID           string
+	InReplyTo           string
+	FromEmail           string
+	FromName            string
+	ToAddrs             []string
+	CcAddrs             []string
+	Subject             string
+	ListID              string
+	ListUnsubscribe     bool
+	ListUnsubscribeURL  string
+	ListUnsubscribePost string
+	Seen                bool
+	Flagged             bool
+	HasAttachments      bool
+	RawSize             int64
+	Snippet             string
+	ReceivedAt          time.Time
 }
 
 // InboxFetchResult holds newly arrived INBOX messages since the last poll.
@@ -85,6 +94,7 @@ type SearchQuery struct {
 type AccountCredentials struct {
 	Email      string
 	Password   string
+	AuthMode   string // "password" (default) or "oauth2"
 	IMAPHost   string
 	IMAPPort   int
 	SMTPHost   string
@@ -106,6 +116,14 @@ type Client interface {
 	MoveByMessageID(ctx context.Context, sourceFolder, messageID, targetFolder string) (bool, error)
 	FetchMessage(ctx context.Context, folder string, uid uint32) ([]byte, error)
 	AppendDraft(ctx context.Context, folder string, raw []byte) (uint32, error)
+}
+
+// SyncClient is an optional extension of Client for full folder syncing and
+// message flag updates (seen/flagged). Callers type-assert client.(SyncClient)
+// so existing mock implementations of Client continue working untouched.
+type SyncClient interface {
+	FetchFolderMessages(ctx context.Context, folder string, limit int) ([]MessageSummary, error)
+	SetMessageFlags(ctx context.Context, folder string, uid uint32, seen *bool, flagged *bool) error
 }
 
 // ContactsFetcher abstracts CardDAV contact syncing.
