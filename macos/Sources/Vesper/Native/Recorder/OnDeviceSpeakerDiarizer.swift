@@ -6,12 +6,13 @@ import VesperCore
 
 /// Thread-safe, on-device acoustic speaker diarizer for meeting audio channels.
 ///
-/// Extracts a normalized 12-dimensional acoustic feature vector per voiced buffer using
+/// Extracts a normalized 12-dimensional acoustic feature vector per voiced frame using
 /// `Accelerate` (`vDSP`) — log RMS energy, zero-crossing rate, spectral centroid, spectral
 /// rolloff, spectral flatness, autocorrelation pitch estimate, and 6 log-mel-like subband
-/// energy ratios — and performs online cosine clustering with hysteresis so distinct speakers
+/// energy ratios — averages voiced frames over a short utterance window (LTAS), and performs
+/// loudness-invariant online cosine clustering with confirmation & hysteresis so distinct speakers
 /// are separated into `"Speaker 1"`, `"Speaker 2"`, etc. (or `"Me"`, `"Speaker 2"`, etc. when
-/// configured for mic-only recordings).
+/// configured for mic-only recordings) without fracturing a single voice.
 final class OnDeviceSpeakerDiarizer: Sendable {
     private struct Cluster: Sendable {
         let label: String
@@ -19,26 +20,79 @@ final class OnDeviceSpeakerDiarizer: Sendable {
         var sampleCount: Int
     }
 
+    private struct PendingCluster: Sendable {
+        var centroid: [Double]
+        var windowCount: Int
+    }
+
+    private struct TimelineEntry: Sendable {
+        let atMs: Int64
+        let label: String
+    }
+
+    private struct ExtractedFeatures: Sendable {
+        let vector: [Double]
+        let voicingCorrelation: Double
+        let spectralFlatness: Double
+    }
+
     private struct State: Sendable {
         var clusters: [Cluster] = []
         var currentLabel: String
         var pendingLabel: String?
         var pendingStreak: Int = 0
+        var pendingNewCluster: PendingCluster?
+        var windowAccumulator: [Double] = []
+        var windowFrameCount: Int = 0
+        var windowVoicedDurationSec: Double = 0
+        var timeline: [TimelineEntry] = []
+    }
+
+    private static let fftSize = 2048
+    private static let log2n = vDSP_Length(11) // 2^11 = 2048
+
+    /// Precomputed FFT setup and Hann window shared across all diarizer calls so the audio
+    /// callback never allocates or destroys vDSP state per buffer.
+    private final class SharedFFT: @unchecked Sendable {
+        static let shared = SharedFFT()
+        let setup: FFTSetup?
+        let hannWindow: [Float]
+
+        private init() {
+            setup = vDSP_create_fftsetup(OnDeviceSpeakerDiarizer.log2n, FFTRadix(kFFTRadix2))
+            var win = [Float](repeating: 0, count: OnDeviceSpeakerDiarizer.fftSize)
+            vDSP_hann_window(&win, vDSP_Length(OnDeviceSpeakerDiarizer.fftSize), Int32(vDSP_HANN_NORM))
+            hannWindow = win
+        }
+
+        deinit {
+            if let setup {
+                vDSP_destroy_fftsetup(setup)
+            }
+        }
     }
 
     private let state: OSAllocatedUnfairLock<State>
     private let firstSpeakerLabel: String
     private let similarityThreshold: Double
     private let maxSpeakers: Int
-    private let hysteresisFrames: Int
+    private let hysteresisWindows: Int
+    private let newClusterConfirmationWindows: Int
+    private let windowDurationSec: Double
     private let voiceActivityRMSThreshold: Float
+    private let minVoicingCorrelation: Double
+    private let maxSpectralFlatness: Double
 
     init(
         firstSpeakerLabel: String = "Speaker 1",
-        similarityThreshold: Double = 0.82,
+        similarityThreshold: Double = 0.76,
         maxSpeakers: Int = 8,
         hysteresisFrames: Int = 2,
-        voiceActivityRMSThreshold: Float = 0.008
+        newClusterConfirmationWindows: Int = 3,
+        windowDurationSec: Double = 0.75,
+        voiceActivityRMSThreshold: Float = 0.008,
+        minVoicingCorrelation: Double = 0.35,
+        maxSpectralFlatness: Double = 0.45
     ) {
         let trimmed = firstSpeakerLabel.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedFirst = trimmed.isEmpty ? "Speaker 1" : trimmed
@@ -46,57 +100,136 @@ final class OnDeviceSpeakerDiarizer: Sendable {
         self.state = OSAllocatedUnfairLock(initialState: State(currentLabel: resolvedFirst))
         self.similarityThreshold = similarityThreshold
         self.maxSpeakers = max(1, maxSpeakers)
-        self.hysteresisFrames = max(1, hysteresisFrames)
+        self.hysteresisWindows = max(1, hysteresisFrames)
+        self.newClusterConfirmationWindows = max(1, newClusterConfirmationWindows)
+        self.windowDurationSec = max(0.05, windowDurationSec)
         self.voiceActivityRMSThreshold = voiceActivityRMSThreshold
+        self.minVoicingCorrelation = minVoicingCorrelation
+        self.maxSpectralFlatness = maxSpectralFlatness
     }
 
-    /// Processes a remote audio PCM buffer and returns the active speaker cluster label
-    /// (e.g. `"Speaker 1"`, `"Speaker 2"`).
+    /// Processes an audio PCM buffer and returns the active speaker cluster label
+    /// (e.g. `"Speaker 1"`, `"Speaker 2"`). Unvoiced frames (fricatives, plosives, breaths, noise)
+    /// are ignored; voiced frames are averaged across `windowDurationSec` before clustering so
+    /// phoneme-level variance doesn't fracture one voice into multiple speakers.
+    ///
+    /// When `atMs` is provided, records voiced speaker activity in a short timeline so
+    /// `dominantSpeakerLabel(from:to:)` can attribute finalized transcript segments to the
+    /// speaker who actually spoke during that time range.
     @discardableResult
-    func processAudioBuffer(_ buffer: AVAudioPCMBuffer) -> String {
+    func processAudioBuffer(_ buffer: AVAudioPCMBuffer, atMs: Int64? = nil) -> String {
         guard let samples = Self.extractMonoSamples(from: buffer), !samples.isEmpty else {
             return currentSpeakerLabel()
         }
 
-        var rms: Float = 0
-        vDSP_rmsqv(samples, 1, &rms, vDSP_Length(samples.count))
-        guard rms.isFinite, rms >= voiceActivityRMSThreshold else {
-            return currentSpeakerLabel()
-        }
-
         let sampleRate = buffer.format.sampleRate > 0 ? buffer.format.sampleRate : 48_000
-        guard let vector = Self.extractFeatureVector(
-            samples: samples,
-            rms: rms,
-            sampleRate: sampleRate
-        ) else {
-            return currentSpeakerLabel()
+
+        // Slice long buffers (e.g. 4096-sample mic taps) into 2048-sample analysis chunks so no
+        // voiced speech is silently discarded, while short buffers (e.g. 960-sample SCStream
+        // packets) are analyzed as a single zero-padded frame.
+        let chunkSize = Self.fftSize
+        var offset = 0
+        var latestLabel = currentSpeakerLabel()
+
+        while offset < samples.count {
+            let end = min(offset + chunkSize, samples.count)
+            let chunkCount = end - offset
+            // Skip tiny trailing remainders (< 5 ms) when a buffer has already been chunked.
+            if offset > 0, Double(chunkCount) / sampleRate < 0.005 {
+                break
+            }
+
+            let chunk = (offset == 0 && end == samples.count)
+                ? samples
+                : Array(samples[offset..<end])
+
+            var rms: Float = 0
+            vDSP_rmsqv(chunk, 1, &rms, vDSP_Length(chunk.count))
+            if rms.isFinite, rms >= voiceActivityRMSThreshold,
+               let extracted = Self.extractFeatureVector(
+                   samples: chunk,
+                   rms: rms,
+                   sampleRate: sampleRate
+               ),
+               extracted.voicingCorrelation >= minVoicingCorrelation,
+               extracted.spectralFlatness <= maxSpectralFlatness
+            {
+                let chunkDurationSec = Double(chunk.count) / sampleRate
+                let chunkAtMs: Int64? = atMs.map { base in
+                    base + Int64((Double(offset) / sampleRate) * 1000.0)
+                }
+                latestLabel = ingestVoicedFrame(
+                    vector: extracted.vector,
+                    durationSec: chunkDurationSec,
+                    atMs: chunkAtMs
+                )
+            }
+
+            offset = end
         }
 
-        return state.withLock { st in
+        return latestLabel
+    }
+
+    private func ingestVoicedFrame(vector frameVector: [Double], durationSec: Double, atMs: Int64?) -> String {
+        state.withLock { st in
+            if st.windowAccumulator.count != frameVector.count {
+                st.windowAccumulator = [Double](repeating: 0, count: frameVector.count)
+                st.windowFrameCount = 0
+                st.windowVoicedDurationSec = 0
+            }
+            for i in 0..<frameVector.count {
+                st.windowAccumulator[i] += frameVector[i]
+            }
+            st.windowFrameCount += 1
+            st.windowVoicedDurationSec += durationSec
+
+            // Wait until enough voiced speech has accumulated for a stable utterance vector.
+            guard st.windowVoicedDurationSec >= windowDurationSec else {
+                if let atMs {
+                    Self.appendTimeline(&st.timeline, atMs: atMs, label: st.currentLabel)
+                }
+                return st.currentLabel
+            }
+
+            let averaged = st.windowAccumulator.map { $0 / Double(st.windowFrameCount) }
+            st.windowAccumulator = [Double](repeating: 0, count: frameVector.count)
+            st.windowFrameCount = 0
+            st.windowVoicedDurationSec = 0
+
+            guard let vector = Self.l2Normalize(averaged) else {
+                return st.currentLabel
+            }
+
             if st.clusters.isEmpty {
                 let first = Cluster(label: firstSpeakerLabel, centroid: vector, sampleCount: 1)
                 st.clusters.append(first)
                 st.currentLabel = first.label
                 st.pendingLabel = nil
                 st.pendingStreak = 0
+                st.pendingNewCluster = nil
+                if let atMs {
+                    Self.appendTimeline(&st.timeline, atMs: atMs, label: first.label)
+                }
                 return first.label
             }
 
-            // Find closest existing cluster by cosine similarity.
+            // Find closest existing cluster using loudness-invariant acoustic similarity so
+            // volume changes or mic distance shifts don't fracture one speaker into multiple.
             var bestIdx = 0
             var bestSim = -1.0
             for idx in st.clusters.indices {
-                let sim = Self.cosineSimilarity(vector, st.clusters[idx].centroid)
+                let sim = Self.speakerSimilarity(vector, st.clusters[idx].centroid)
                 if sim > bestSim {
                     bestSim = sim
                     bestIdx = idx
                 }
             }
 
-            let candidateLabel: String
             if bestSim >= similarityThreshold || st.clusters.count >= maxSpeakers {
-                // Update running centroid (capped weight so clusters remain responsive).
+                // Matched an existing speaker: clear any tentative new-speaker candidate.
+                st.pendingNewCluster = nil
+
                 let oldCount = min(st.clusters[bestIdx].sampleCount, 120)
                 let newCount = oldCount + 1
                 var updated = [Double](repeating: 0, count: vector.count)
@@ -109,40 +242,105 @@ final class OnDeviceSpeakerDiarizer: Sendable {
                     st.clusters[bestIdx].centroid = normalized
                 }
                 st.clusters[bestIdx].sampleCount += 1
-                candidateLabel = st.clusters[bestIdx].label
-            } else {
-                let nextLabel = "Speaker \(st.clusters.count + 1)"
-                st.clusters.append(Cluster(label: nextLabel, centroid: vector, sampleCount: 1))
-                candidateLabel = nextLabel
-            }
+                let candidateLabel = st.clusters[bestIdx].label
 
-            // Apply hysteresis smoothing to avoid rapid speaker flicker on brief transients.
-            if candidateLabel == st.currentLabel {
-                st.pendingLabel = nil
-                st.pendingStreak = 0
+                if candidateLabel == st.currentLabel {
+                    st.pendingLabel = nil
+                    st.pendingStreak = 0
+                } else {
+                    if st.pendingLabel == candidateLabel {
+                        st.pendingStreak += 1
+                    } else {
+                        st.pendingLabel = candidateLabel
+                        st.pendingStreak = 1
+                    }
+
+                    if st.pendingStreak >= hysteresisWindows {
+                        st.currentLabel = candidateLabel
+                        st.pendingLabel = nil
+                        st.pendingStreak = 0
+                    }
+                }
+
+                if let atMs {
+                    Self.appendTimeline(&st.timeline, atMs: atMs, label: st.currentLabel)
+                }
                 return st.currentLabel
             }
 
-            if st.pendingLabel == candidateLabel {
-                st.pendingStreak += 1
+            // Below similarity threshold: require sustained, self-consistent voiced windows
+            // before promoting to a new speaker cluster so brief vocal inflections don't
+            // fracture a single speaker.
+            st.pendingLabel = nil
+            st.pendingStreak = 0
+
+            if var pending = st.pendingNewCluster,
+               Self.speakerSimilarity(vector, pending.centroid) >= similarityThreshold
+            {
+                let wOld = Double(pending.windowCount)
+                let newCount = pending.windowCount + 1
+                var merged = [Double](repeating: 0, count: vector.count)
+                for i in 0..<vector.count {
+                    merged[i] = (pending.centroid[i] * wOld + vector[i]) / Double(newCount)
+                }
+                if let normalized = Self.l2Normalize(merged) {
+                    pending.centroid = normalized
+                }
+                pending.windowCount = newCount
+                st.pendingNewCluster = pending
             } else {
-                st.pendingLabel = candidateLabel
-                st.pendingStreak = 1
+                st.pendingNewCluster = PendingCluster(centroid: vector, windowCount: 1)
             }
 
-            if st.pendingStreak >= hysteresisFrames {
-                st.currentLabel = candidateLabel
-                st.pendingLabel = nil
-                st.pendingStreak = 0
+            if let pending = st.pendingNewCluster, pending.windowCount >= newClusterConfirmationWindows {
+                let nextLabel = "Speaker \(st.clusters.count + 1)"
+                st.clusters.append(
+                    Cluster(label: nextLabel, centroid: pending.centroid, sampleCount: pending.windowCount)
+                )
+                st.currentLabel = nextLabel
+                st.pendingNewCluster = nil
             }
 
+            if let atMs {
+                Self.appendTimeline(&st.timeline, atMs: atMs, label: st.currentLabel)
+            }
             return st.currentLabel
         }
     }
 
-    /// Returns the most recently active remote speaker cluster label.
+    /// Returns the most recently active speaker cluster label.
     func currentSpeakerLabel() -> String {
         state.withLock { $0.currentLabel }
+    }
+
+    /// Returns the dominant speaker label observed during `[startMs, endMs]` (with a small
+    /// boundary pad), falling back to `currentSpeakerLabel()` if no timeline entries overlap.
+    func dominantSpeakerLabel(from startMs: Int64, to endMs: Int64) -> String {
+        let low = min(startMs, endMs) - 250
+        let high = max(startMs, endMs) + 250
+        return state.withLock { st in
+            guard !st.timeline.isEmpty else { return st.currentLabel }
+            var counts: [String: Int] = [:]
+            var lastSeen: [String: Int64] = [:]
+            for entry in st.timeline.reversed() {
+                if entry.atMs < low {
+                    break
+                }
+                if entry.atMs <= high {
+                    counts[entry.label, default: 0] += 1
+                    if lastSeen[entry.label] == nil {
+                        lastSeen[entry.label] = entry.atMs
+                    }
+                }
+            }
+            guard !counts.isEmpty else { return st.currentLabel }
+            return counts.max { lhs, rhs in
+                if lhs.value != rhs.value {
+                    return lhs.value < rhs.value
+                }
+                return (lastSeen[lhs.key] ?? 0) < (lastSeen[rhs.key] ?? 0)
+            }?.key ?? st.currentLabel
+        }
     }
 
     /// Returns the ordered list of detected speaker cluster labels.
@@ -162,13 +360,31 @@ final class OnDeviceSpeakerDiarizer: Sendable {
         }
     }
 
-    /// Clears all detected clusters and resets the active speaker label.
+    /// Clears all detected clusters, pending windows, timeline history, and resets the active label.
     func reset() {
         state.withLock { st in
             st.clusters.removeAll()
             st.currentLabel = firstSpeakerLabel
             st.pendingLabel = nil
             st.pendingStreak = 0
+            st.pendingNewCluster = nil
+            st.windowAccumulator.removeAll()
+            st.windowFrameCount = 0
+            st.windowVoicedDurationSec = 0
+            st.timeline.removeAll()
+        }
+    }
+
+    private static func appendTimeline(_ timeline: inout [TimelineEntry], atMs: Int64, label: String) {
+        if let last = timeline.last, last.label == label, atMs >= last.atMs, atMs - last.atMs < 150 {
+            return
+        }
+        timeline.append(TimelineEntry(atMs: atMs, label: label))
+        let cutoff = atMs - 120_000
+        if timeline.count > 256, let firstKeep = timeline.firstIndex(where: { $0.atMs >= cutoff }) {
+            if firstKeep > 0 {
+                timeline.removeFirst(firstKeep)
+            }
         }
     }
 
@@ -186,10 +402,22 @@ final class OnDeviceSpeakerDiarizer: Sendable {
             }
             var mono = [Float](repeating: 0, count: count)
             let scale = 1.0 / Float(channelCount)
-            for ch in 0..<channelCount {
-                let ptr = floatData[ch]
+            if buffer.format.isInterleaved {
+                let ptr = floatData[0]
                 for i in 0..<count {
-                    mono[i] += ptr[i] * scale
+                    var sum: Float = 0
+                    let base = i * channelCount
+                    for ch in 0..<channelCount {
+                        sum += ptr[base + ch]
+                    }
+                    mono[i] = sum * scale
+                }
+            } else {
+                for ch in 0..<channelCount {
+                    let ptr = floatData[ch]
+                    for i in 0..<count {
+                        mono[i] += ptr[i] * scale
+                    }
                 }
             }
             return mono
@@ -199,10 +427,22 @@ final class OnDeviceSpeakerDiarizer: Sendable {
             let norm: Float = 1.0 / Float(Int16.max)
             var mono = [Float](repeating: 0, count: count)
             let scale = norm / Float(channelCount)
-            for ch in 0..<channelCount {
-                let ptr = int16Data[ch]
+            if buffer.format.isInterleaved {
+                let ptr = int16Data[0]
                 for i in 0..<count {
-                    mono[i] += Float(ptr[i]) * scale
+                    var sum: Float = 0
+                    let base = i * channelCount
+                    for ch in 0..<channelCount {
+                        sum += Float(ptr[base + ch])
+                    }
+                    mono[i] = sum * scale
+                }
+            } else {
+                for ch in 0..<channelCount {
+                    let ptr = int16Data[ch]
+                    for i in 0..<count {
+                        mono[i] += Float(ptr[i]) * scale
+                    }
                 }
             }
             return mono
@@ -215,9 +455,12 @@ final class OnDeviceSpeakerDiarizer: Sendable {
         samples: [Float],
         rms: Float,
         sampleRate: Double
-    ) -> [Double]? {
-        let fftSize = 1024
-        let log2n = vDSP_Length(10) // 2^10 = 1024
+    ) -> ExtractedFeatures? {
+        guard let fftSetup = SharedFFT.shared.setup else {
+            return nil
+        }
+        let fftSize = Self.fftSize
+        let log2n = Self.log2n
         let halfN = fftSize / 2
 
         // 1. Log RMS energy (mapped roughly -60...0 dBFS -> 0...1)
@@ -236,22 +479,18 @@ final class OnDeviceSpeakerDiarizer: Sendable {
         }
         let zcr = sampleCount > 1 ? Double(crossings) / Double(sampleCount - 1) : 0.0
 
-        // Prepare 1024-sample Hann-windowed frame for FFT & autocorrelation
+        // Prepare DC-removed frame for pitch autocorrelation and Hann-windowed frame for FFT.
+        var mean: Float = 0
+        vDSP_meanv(samples, 1, &mean, vDSP_Length(sampleCount))
+
         var frame = [Float](repeating: 0, count: fftSize)
         let copyCount = min(sampleCount, fftSize)
         for i in 0..<copyCount {
-            frame[i] = samples[i]
+            frame[i] = samples[i] - mean
         }
-        var window = [Float](repeating: 0, count: fftSize)
-        vDSP_hann_window(&window, vDSP_Length(fftSize), Int32(vDSP_HANN_NORM))
-        var windowed = [Float](repeating: 0, count: fftSize)
-        vDSP_vmul(frame, 1, window, 1, &windowed, 1, vDSP_Length(fftSize))
 
-        // Forward FFT via vDSP
-        guard let fftSetup = vDSP_create_fftsetup(log2n, FFTRadix(kFFTRadix2)) else {
-            return nil
-        }
-        defer { vDSP_destroy_fftsetup(fftSetup) }
+        var windowed = [Float](repeating: 0, count: fftSize)
+        vDSP_vmul(frame, 1, SharedFFT.shared.hannWindow, 1, &windowed, 1, vDSP_Length(fftSize))
 
         var real = windowed
         var imag = [Float](repeating: 0, count: fftSize)
@@ -309,8 +548,14 @@ final class OnDeviceSpeakerDiarizer: Sendable {
             ? min(1.0, max(0.0, geometricMean / arithmeticMean))
             : 0.0
 
-        // 6. Pitch / autocorrelation estimate (70 Hz ... 400 Hz)
-        let pitchFeature = estimatePitchNormalized(windowed: windowed, sampleRate: sampleRate)
+        // 6. Pitch / voicing autocorrelation estimate (70 Hz ... 400 Hz) on unwindowed DC-removed
+        //    samples with local energy normalization so low male pitches aren't attenuated by
+        //    window tapering.
+        let (pitchFeature, voicingCorrelation) = estimatePitchAndVoicing(
+            samples: frame,
+            validCount: copyCount,
+            sampleRate: sampleRate
+        )
 
         // 7-12. Six log-mel-like subband energy ratios
         let bandEdges: [Double] = [80, 250, 600, 1200, 2400, 4800, 8000]
@@ -344,39 +589,72 @@ final class OnDeviceSpeakerDiarizer: Sendable {
             subbands[5],
         ]
 
-        return l2Normalize(raw)
+        guard let normalized = l2Normalize(raw) else { return nil }
+        return ExtractedFeatures(
+            vector: normalized,
+            voicingCorrelation: voicingCorrelation,
+            spectralFlatness: spectralFlatness
+        )
     }
 
-    private static func estimatePitchNormalized(windowed: [Float], sampleRate: Double) -> Double {
-        let n = windowed.count
+    private static func estimatePitchAndVoicing(
+        samples: [Float],
+        validCount: Int,
+        sampleRate: Double
+    ) -> (pitchFeature: Double, correlation: Double) {
+        let n = min(validCount, samples.count)
         let minLag = max(1, Int(sampleRate / 400.0))
-        let maxLag = min(n / 2, Int(sampleRate / 70.0))
-        guard minLag < maxLag else { return 0.0 }
-
-        var zeroLagEnergy: Float = 0
-        vDSP_dotpr(windowed, 1, windowed, 1, &zeroLagEnergy, vDSP_Length(n))
-        guard zeroLagEnergy > 1e-7 else { return 0.0 }
+        let maxLag = min(n - max(64, n / 4), Int(sampleRate / 70.0))
+        guard minLag < maxLag else { return (0.0, 0.0) }
 
         var bestLag = minLag
-        var bestCorr: Float = 0
+        var bestCorr: Double = 0
 
-        windowed.withUnsafeBufferPointer { buf in
+        samples.withUnsafeBufferPointer { buf in
             guard let base = buf.baseAddress else { return }
-            for lag in minLag...maxLag {
+            // Step by 2 samples at high sample rates (>= 32 kHz) to halve CPU cost while keeping
+            // ~0.5% pitch resolution, then refine +/-1 around the peak.
+            let strideStep = sampleRate >= 32_000 ? 2 : 1
+
+            func normalizedCorrelation(at lag: Int) -> Double {
                 let len = vDSP_Length(n - lag)
                 var dot: Float = 0
+                var e1: Float = 0
+                var e2: Float = 0
                 vDSP_dotpr(base, 1, base.advanced(by: lag), 1, &dot, len)
-                let normCorr = dot / zeroLagEnergy
-                if normCorr > bestCorr {
-                    bestCorr = normCorr
+                vDSP_dotpr(base, 1, base, 1, &e1, len)
+                vDSP_dotpr(base.advanced(by: lag), 1, base.advanced(by: lag), 1, &e2, len)
+                let denom = Double(e1) * Double(e2)
+                guard denom > 1e-12 else { return 0.0 }
+                return Double(dot) / sqrt(denom)
+            }
+
+            var lag = minLag
+            while lag <= maxLag {
+                let corr = normalizedCorrelation(at: lag)
+                if corr > bestCorr {
+                    bestCorr = corr
                     bestLag = lag
+                }
+                lag += strideStep
+            }
+
+            if strideStep > 1 {
+                for refined in [bestLag - 1, bestLag + 1] where refined >= minLag && refined <= maxLag {
+                    let corr = normalizedCorrelation(at: refined)
+                    if corr > bestCorr {
+                        bestCorr = corr
+                        bestLag = refined
+                    }
                 }
             }
         }
 
-        guard bestCorr > 0.2 else { return 0.0 }
+        let clampedCorr = min(1.0, max(0.0, bestCorr))
+        guard clampedCorr > 0.2 else { return (0.0, clampedCorr) }
         let pitchHz = sampleRate / Double(bestLag)
-        return min(1.0, max(0.0, (pitchHz - 70.0) / 330.0))
+        let pitchFeature = min(1.0, max(0.0, (pitchHz - 70.0) / 330.0))
+        return (pitchFeature, clampedCorr)
     }
 
     private static func l2Normalize(_ vector: [Double]) -> [Double]? {
@@ -388,6 +666,25 @@ final class OnDeviceSpeakerDiarizer: Sendable {
         guard normSq > 1e-12 else { return nil }
         let invNorm = 1.0 / sqrt(normSq)
         return vector.map { $0 * invNorm }
+    }
+
+    /// Loudness-invariant cosine similarity over vocal-timbre features (indices `1..<count`,
+    /// excluding index `0` `logRMS`) so volume changes don't split a single speaker into multiple
+    /// clusters while preserving the full 12-D centroid for server voiceprint matching.
+    private static func speakerSimilarity(_ a: [Double], _ b: [Double]) -> Double {
+        guard a.count == b.count, a.count > 1 else {
+            return cosineSimilarity(a, b)
+        }
+        var dot = 0.0
+        var normA = 0.0
+        var normB = 0.0
+        for i in 1..<a.count {
+            dot += a[i] * b[i]
+            normA += a[i] * a[i]
+            normB += b[i] * b[i]
+        }
+        guard normA > 0, normB > 0 else { return 0 }
+        return dot / (sqrt(normA) * sqrt(normB))
     }
 
     private static func cosineSimilarity(_ a: [Double], _ b: [Double]) -> Double {

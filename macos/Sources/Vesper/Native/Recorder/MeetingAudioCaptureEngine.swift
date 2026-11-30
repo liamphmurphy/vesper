@@ -54,6 +54,7 @@ final class MeetingAudioCaptureEngine {
     @ObservationIgnored private let bleedSuppressor = MeetingBleedSuppressor()
     @ObservationIgnored private let channelState = OSAllocatedUnfairLock(initialState: ChannelState())
     @ObservationIgnored private var startedAt: Date?
+    @ObservationIgnored private var startMonotonicNs: UInt64?
     @ObservationIgnored private var timerTask: Task<Void, Never>?
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var micChannel: TranscriptionChannel?
@@ -116,6 +117,7 @@ final class MeetingAudioCaptureEngine {
         let startTime = Date()
         let startMonotonicNs = DispatchTime.now().uptimeNanoseconds
         startedAt = startTime
+        self.startMonotonicNs = startMonotonicNs
 
         // 3. Configure microphone AVAudioEngine + local audio file.
         //    Keep standard AUHAL input (no VoiceProcessingIO): on macOS, AUVoiceIO mutates
@@ -189,8 +191,13 @@ final class MeetingAudioCaptureEngine {
                         analyzer: analyzer,
                         transcriber: transcriber,
                         inputStream: stream,
-                        speakerProvider: {
-                            Self.resolveMicSpeakerLabel(channelState: stateLock, micDiarizer: localMicDiarizer)
+                        speakerProvider: { startMs, endMs in
+                            Self.resolveMicSpeakerLabel(
+                                channelState: stateLock,
+                                micDiarizer: localMicDiarizer,
+                                startMs: startMs,
+                                endMs: endMs
+                            )
                         },
                         gen: gen
                     )
@@ -255,9 +262,12 @@ final class MeetingAudioCaptureEngine {
         micLevel = 0
         partialText = ""
 
-        if let startedAt {
+        if let startMonotonicNs {
+            elapsedMs = max(elapsedMs, Self.elapsedMs(since: startMonotonicNs))
+        } else if let startedAt {
             elapsedMs = max(elapsedMs, Int64(Date().timeIntervalSince(startedAt) * 1000))
         }
+        startMonotonicNs = nil
 
         // Stop microphone tap, reset engine graph, and explicitly close the recording file so its
         // container header (`moov` atom) is flushed before `uploadAudio` reads it.
@@ -354,10 +364,10 @@ final class MeetingAudioCaptureEngine {
 
     /// Processes a microphone PCM buffer through the mic diarizer when mic-only diarization is
     /// active, refreshing `detectedSpeakerClusters` when a new non-`"Me"` voice appears.
-    func processMicBuffer(_ buffer: AVAudioPCMBuffer) {
+    func processMicBuffer(_ buffer: AVAudioPCMBuffer, atMs: Int64? = nil) {
         let shouldDiarize = channelState.withLock { $0.micDiarizationEnabled }
         guard shouldDiarize else { return }
-        _ = micDiarizer.processAudioBuffer(buffer)
+        _ = micDiarizer.processAudioBuffer(buffer, atMs: atMs)
         refreshDetectedSpeakerClusters(gen: generation)
     }
 
@@ -425,7 +435,7 @@ final class MeetingAudioCaptureEngine {
         analyzer: SpeechAnalyzer,
         transcriber: SpeechTranscriber,
         inputStream: AsyncStream<AnalyzerInput>,
-        speakerProvider: @escaping @Sendable () -> String,
+        speakerProvider: @escaping @Sendable (Int64, Int64) -> String,
         gen: Int
     ) -> Task<Void, Never> {
         Task { [weak self] in
@@ -439,9 +449,10 @@ final class MeetingAudioCaptureEngine {
                     if segmentStartMs == nil {
                         segmentStartMs = nowMs
                     }
-                    let speaker = speakerProvider()
+                    let startMs = segmentStartMs ?? nowMs
+                    let endMs = max(startMs, nowMs)
+                    let speaker = speakerProvider(startMs, endMs)
                     if result.isFinal {
-                        let startMs = segmentStartMs ?? nowMs
                         segmentStartMs = nil
                         self?.ingestTranscript(
                             source: source,
@@ -449,7 +460,7 @@ final class MeetingAudioCaptureEngine {
                             text: text,
                             isFinal: true,
                             startMs: startMs,
-                            endMs: max(startMs, nowMs),
+                            endMs: endMs,
                             gen: gen
                         )
                     } else {
@@ -458,8 +469,8 @@ final class MeetingAudioCaptureEngine {
                             speaker: speaker,
                             text: text,
                             isFinal: false,
-                            startMs: segmentStartMs ?? nowMs,
-                            endMs: nowMs,
+                            startMs: startMs,
+                            endMs: endMs,
                             gen: gen
                         )
                     }
@@ -570,7 +581,9 @@ final class MeetingAudioCaptureEngine {
                 analyzer: remoteAnalyzer,
                 transcriber: remoteTranscriber,
                 inputStream: remoteStream,
-                speakerProvider: { diarizer.currentSpeakerLabel() },
+                speakerProvider: { startMs, endMs in
+                    diarizer.dominantSpeakerLabel(from: startMs, to: endMs)
+                },
                 gen: gen
             )
             pendingRemoteFeed = remoteFeed
@@ -669,6 +682,9 @@ final class MeetingAudioCaptureEngine {
     }
 
     private func currentElapsedMs() -> Int64 {
+        if let startMonotonicNs {
+            return Self.elapsedMs(since: startMonotonicNs)
+        }
         guard let startedAt else { return elapsedMs }
         return max(0, Int64(Date().timeIntervalSince(startedAt) * 1000))
     }
@@ -878,10 +894,16 @@ final class MeetingAudioCaptureEngine {
 
     private nonisolated static func resolveMicSpeakerLabel(
         channelState: OSAllocatedUnfairLock<ChannelState>,
-        micDiarizer: OnDeviceSpeakerDiarizer
+        micDiarizer: OnDeviceSpeakerDiarizer,
+        startMs: Int64? = nil,
+        endMs: Int64? = nil
     ) -> String {
         let shouldDiarize = channelState.withLock { $0.micDiarizationEnabled }
-        return shouldDiarize ? micDiarizer.currentSpeakerLabel() : "Me"
+        guard shouldDiarize else { return "Me" }
+        if let startMs, let endMs {
+            return micDiarizer.dominantSpeakerLabel(from: startMs, to: endMs)
+        }
+        return micDiarizer.currentSpeakerLabel()
     }
 
     fileprivate nonisolated static func elapsedMs(since startMonotonicNs: UInt64) -> Int64 {
@@ -911,8 +933,9 @@ final class MeetingAudioCaptureEngine {
             level(rmsLoudness(linearRMS: linearRMS))
             fileWriter.write(buffer)
             let mode = channelState.withLock { $0 }
+            let nowMs = elapsedMs(since: startMonotonicNs)
             if mode.micDiarizationEnabled {
-                _ = micDiarizer.processAudioBuffer(buffer)
+                _ = micDiarizer.processAudioBuffer(buffer, atMs: nowMs)
                 let otherCount = micDiarizer.detectedClusterLabels().reduce(into: 0) { count, label in
                     if label.caseInsensitiveCompare("Me") != .orderedSame {
                         count += 1
@@ -926,7 +949,6 @@ final class MeetingAudioCaptureEngine {
             guard let feed, let targetFormat = conversionBox.value.format else { return }
 
             if mode.systemAudioActive {
-                let nowMs = elapsedMs(since: startMonotonicNs)
                 if bleedSuppressor.shouldGateMicBuffer(rms: linearRMS, atMs: nowMs) {
                     let ratio = buffer.format.sampleRate > 0
                         ? targetFormat.sampleRate / buffer.format.sampleRate
@@ -1021,7 +1043,7 @@ private final class SystemAudioStreamOutput: NSObject, SCStreamOutput, SCStreamD
         let rms = MeetingBleedSuppressor.linearRMS(pcm)
         bleedSuppressor.recordRemoteAudioRMS(rms, atMs: nowMs)
 
-        _ = diarizer.processAudioBuffer(pcm)
+        _ = diarizer.processAudioBuffer(pcm, atMs: nowMs)
         let labels = diarizer.detectedClusterLabels()
         if labels.count != lastClusterCount {
             lastClusterCount = labels.count
