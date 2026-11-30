@@ -16,19 +16,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let dataDir = Self.resolveDataDirectory(env)
         vlog("data dir: \(dataDir.path)")
 
+        // Initialize the bridge (and its per-launch bearer secret) before spawning `vesper app`
+        // so we can pass VESPER_APPLE_FOUNDATION_TOKEN in the supervised backend's environment.
+        let bridge = AppleFoundationBridge.shared
+
         var stack: StackController?
         var dev: Connection?
         if let base = env["VESPER_DEV_BASE_URL"], let token = env["VESPER_DEV_SESSION_TOKEN"], let url = URL(string: base) {
             vlog("dev bypass: using \(base), no stack")
             dev = Connection(baseURL: url, sessionToken: token)
         } else {
-            stack = StackController(dataDirectory: dataDir)
+            var stackEnv = env
+            stackEnv[AppleFoundationBridgeSecurity.tokenEnvName] = bridge.authToken
+            stack = StackController(dataDirectory: dataDir, options: StackOptions(environment: stackEnv))
         }
         app = AppModel(dataDirectory: dataDir, stack: stack, devConnection: dev)
         NSApp.mainMenu = MainMenu.build(delegate: self)
         app.system.start()
         app.aux.start()
-        AppleFoundationBridge.shared.startIfAvailable()
+        bridge.startIfAvailable()
         app.startHidden = app.aux.shouldStartHidden()
 
         if let stack {

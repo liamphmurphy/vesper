@@ -241,3 +241,93 @@ func TestEffectiveLocalOnlyInheritanceAndFailClosed(t *testing.T) {
 		t.Fatalf("expected session lock, got locked=%v reason=%q err=%v", locked, reason, err)
 	}
 }
+
+func TestAppleFoundationTokenAttachmentAndNonLeakage(t *testing.T) {
+	ctx := context.Background()
+	const bridgeSecret = "apple-foundation-per-launch-secret"
+	t.Setenv(AppleFoundationTokenEnv, bridgeSecret)
+
+	var lastAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		lastAuth = r.Header.Get("Authorization")
+		if r.URL.Path == "/v1/models" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":[{"id":"apple-foundation-default","owned_by":"apple","context_window":4096}]}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	f := seedServiceFixture(t, srv.Client())
+
+	// 1. Loopback apple_foundation provider receives VESPER_APPLE_FOUNDATION_TOKEN on probe & resolve.
+	afProv, err := f.svc.UpsertProvider(ctx, f.wsID, UpsertProviderInput{
+		Name:         "Apple Foundation Models",
+		Kind:         KindAppleFoundation,
+		BaseURL:      srv.URL + "/v1",
+		DefaultModel: "apple-foundation-default",
+	})
+	if err != nil {
+		t.Fatalf("UpsertProvider apple_foundation: %v", err)
+	}
+	probed, err := f.svc.ProbeProvider(ctx, f.wsID, afProv.ID)
+	if err != nil {
+		t.Fatalf("ProbeProvider apple_foundation: %v", err)
+	}
+	if probed.LastStatus != "ok" {
+		t.Fatalf("expected probe ok, got %+v", probed)
+	}
+	if lastAuth != "Bearer "+bridgeSecret {
+		t.Fatalf("expected probe Authorization=%q, got %q", "Bearer "+bridgeSecret, lastAuth)
+	}
+	_, _, resolvedKey, err := f.svc.ResolveLocalModel(ctx, f.wsID, "apple-foundation-default")
+	if err != nil {
+		t.Fatalf("ResolveLocalModel apple_foundation: %v", err)
+	}
+	if resolvedKey != bridgeSecret {
+		t.Fatalf("expected ResolveLocalModel key=%q, got %q", bridgeSecret, resolvedKey)
+	}
+
+	// 2. Loopback ollama provider must NEVER receive VESPER_APPLE_FOUNDATION_TOKEN.
+	lastAuth = ""
+	ollamaProv, err := f.svc.UpsertProvider(ctx, f.wsID, UpsertProviderInput{
+		Name:         "Local Ollama",
+		Kind:         KindOllama,
+		BaseURL:      srv.URL + "/v1",
+		DefaultModel: "llama3.2:latest",
+	})
+	if err != nil {
+		t.Fatalf("UpsertProvider ollama: %v", err)
+	}
+	if _, err := f.svc.ProbeProvider(ctx, f.wsID, ollamaProv.ID); err != nil {
+		t.Fatalf("ProbeProvider ollama: %v", err)
+	}
+	if lastAuth != "" {
+		t.Fatalf("ollama probe leaked Authorization header: %q", lastAuth)
+	}
+	_, _, ollamaKey, err := f.svc.ResolveLocalModel(ctx, f.wsID, "llama3.2:latest")
+	if err != nil {
+		t.Fatalf("ResolveLocalModel ollama: %v", err)
+	}
+	if ollamaKey != "" {
+		t.Fatalf("ollama ResolveLocalModel leaked token: %q", ollamaKey)
+	}
+
+	// 3. Remote (non-loopback) apple_foundation provider must NEVER receive VESPER_APPLE_FOUNDATION_TOKEN.
+	if _, err := f.svc.UpsertProvider(ctx, f.wsID, UpsertProviderInput{
+		Name:         "Remote Apple FM",
+		Kind:         KindAppleFoundation,
+		BaseURL:      "https://evil.example.com/v1",
+		DefaultModel: "remote-af-model",
+	}); err != nil {
+		t.Fatalf("UpsertProvider remote apple_foundation: %v", err)
+	}
+	_, _, remoteKey, err := f.svc.ResolveLocalModel(ctx, f.wsID, "remote-af-model")
+	if err != nil {
+		t.Fatalf("ResolveLocalModel remote apple_foundation: %v", err)
+	}
+	if remoteKey != "" {
+		t.Fatalf("remote apple_foundation ResolveLocalModel leaked token: %q", remoteKey)
+	}
+}

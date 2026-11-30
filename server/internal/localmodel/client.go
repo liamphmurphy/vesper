@@ -15,15 +15,17 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"os"
 	"sort"
 	"strings"
 	"time"
 )
 
 const (
-	defaultMaxIterations = 12
-	defaultHTTPTimeout   = 5 * time.Minute
-	discoverHTTPTimeout  = 15 * time.Second
+	defaultMaxIterations    = 12
+	defaultHTTPTimeout      = 5 * time.Minute
+	discoverHTTPTimeout     = 15 * time.Second
+	AppleFoundationTokenEnv = "VESPER_APPLE_FOUNDATION_TOKEN"
 )
 
 // DiscoveredModel describes a model advertised by a local provider.
@@ -222,6 +224,49 @@ func ValidateLocalBaseURL(raw string) error {
 		return nil
 	}
 	return fmt.Errorf("localmodel: plain http host %q must be localhost, host.docker.internal, a private/Tailscale IP, or use https", host)
+}
+
+// IsLoopbackURL reports whether raw is an HTTP(S) URL targeting a strict
+// loopback host (127.0.0.0/8, ::1, or exact "localhost").
+func IsLoopbackURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host == "" {
+		return false
+	}
+	if host == "localhost" {
+		return true
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return addr.Unmap().IsLoopback()
+	}
+	return false
+}
+
+// EffectiveAPIKey returns the bearer token to attach to requests for a provider.
+// If an explicit apiKey is stored on the provider, it is returned as-is.
+// Otherwise, for KindAppleFoundation providers targeting a loopback URL, it
+// returns the per-launch VESPER_APPLE_FOUNDATION_TOKEN from the environment.
+// It NEVER returns VESPER_APPLE_FOUNDATION_TOKEN for non-apple_foundation
+// providers or non-loopback hosts.
+func EffectiveAPIKey(kind, baseURL, configuredAPIKey string) string {
+	if configuredAPIKey != "" {
+		return configuredAPIKey
+	}
+	if strings.TrimSpace(kind) != KindAppleFoundation {
+		return ""
+	}
+	if !IsLoopbackURL(baseURL) {
+		return ""
+	}
+	return strings.TrimSpace(os.Getenv(AppleFoundationTokenEnv))
 }
 
 // normalizeEndpoints returns the OpenAI /v1 base and the root URL (for Ollama /api/tags).

@@ -422,6 +422,7 @@ func (s *Service) ProbeProvider(ctx context.Context, ws, id uuid.UUID) (Provider
 			return Provider{}, err
 		}
 	}
+	apiKey = EffectiveAPIKey(p.Kind, p.BaseURL, apiKey)
 
 	models, probeErr := s.client().DiscoverModels(ctx, p.BaseURL, apiKey)
 	if probeErr != nil {
@@ -678,6 +679,7 @@ func (s *Service) ResolveLocalModel(ctx context.Context, ws uuid.UUID, tier stri
 				return Provider{}, "", "", err
 			}
 		}
+		apiKey = EffectiveAPIKey(pk.p.Kind, pk.p.BaseURL, apiKey)
 		return pk.p, model, apiKey, nil
 	}
 
