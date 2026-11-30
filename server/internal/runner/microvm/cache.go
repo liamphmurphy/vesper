@@ -56,6 +56,28 @@ const (
 	CacheKindOCI   = "oci"
 )
 
+type cacheOfflineOnlyKey struct{}
+
+var errCacheOfflineOnly = errors.New("upstream cache fetch disabled while public egress is denied")
+
+// WithCacheOfflineOnly returns a derived context that restricts CacheStore to
+// local disk cache hits only (blocking all upstream fetches) when offlineOnly
+// is true. Because this uses an in-process context value rather than an HTTP
+// header, guest VMs cannot spoof or override it.
+func WithCacheOfflineOnly(ctx context.Context, offlineOnly bool) context.Context {
+	return context.WithValue(ctx, cacheOfflineOnlyKey{}, offlineOnly)
+}
+
+// IsCacheOfflineOnly reports whether ctx restricts CacheStore to local cache
+// hits only with zero upstream network requests.
+func IsCacheOfflineOnly(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(cacheOfflineOnlyKey{}).(bool)
+	return v
+}
+
 func NewCacheStore(cfg CacheStoreConfig) (*CacheStore, error) {
 	if cfg.Dir == "" {
 		return nil, errors.New("microvm: cache Dir is required")
@@ -167,6 +189,11 @@ func (c *CacheStore) serveCachedOrFetch(w http.ResponseWriter, r *http.Request, 
 			http.ServeFile(w, r, diskPath)
 			return
 		}
+	}
+	if IsCacheOfflineOnly(r.Context()) {
+		w.Header().Set("X-Vesper-Cache", "MISS")
+		http.Error(w, errCacheOfflineOnly.Error(), http.StatusForbidden)
+		return
 	}
 
 	req, err := http.NewRequestWithContext(r.Context(), r.Method, upstreamURL, nil)
@@ -357,6 +384,11 @@ func (c *CacheStore) handleOCI(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		if IsCacheOfflineOnly(r.Context()) {
+			w.Header().Set("X-Vesper-Cache", "MISS")
+			http.Error(w, errCacheOfflineOnly.Error(), http.StatusForbidden)
+			return
+		}
 		upstreamURL := strings.TrimRight(c.cfg.OCIUpstream, "/") + r.URL.Path
 		res, err := c.doOCIUpstream(r.Context(), r.Method, upstreamURL, r.Header.Get("Accept"))
 		if err != nil {
@@ -397,6 +429,11 @@ func (c *CacheStore) handleOCI(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Manifest / tag references proxy through (not cached immutably so tags stay fresh).
+	if IsCacheOfflineOnly(r.Context()) {
+		w.Header().Set("X-Vesper-Cache", "MISS")
+		http.Error(w, errCacheOfflineOnly.Error(), http.StatusForbidden)
+		return
+	}
 	upstreamURL := strings.TrimRight(c.cfg.OCIUpstream, "/") + r.URL.RequestURI()
 	res, err := c.doOCIUpstream(r.Context(), r.Method, upstreamURL, r.Header.Get("Accept"))
 	if err != nil {
@@ -412,6 +449,9 @@ func (c *CacheStore) handleOCI(w http.ResponseWriter, r *http.Request) {
 }
 
 func (c *CacheStore) doOCIUpstream(ctx context.Context, method, rawURL, accept string) (*http.Response, error) {
+	if IsCacheOfflineOnly(ctx) {
+		return nil, errCacheOfflineOnly
+	}
 	makeReq := func(tok string) (*http.Request, error) {
 		req, err := http.NewRequestWithContext(ctx, method, rawURL, nil)
 		if err != nil {
