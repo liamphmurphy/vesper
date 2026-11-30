@@ -934,6 +934,14 @@ var customAppAllowedAPIPrefixes = []string{
 	"/api/v1/health",
 }
 
+// customAppDeniedAPIPrefixes blocks security-sensitive subpaths that live under
+// an otherwise-allowed prefix in customAppAllowedAPIPrefixes (for example,
+// /api/v1/knowledge/folder-syncs mounts arbitrary host directories into Knowledge).
+var customAppDeniedAPIPrefixes = []string{
+	"/api/v1/knowledge/folder-syncs",
+	"/api/v1/knowledge/imports",
+}
+
 func validateCustomAppAPIRequest(method, rawURL string) (cleaned string, isRead bool, err error) {
 	switch method {
 	case http.MethodGet, http.MethodHead:
@@ -944,12 +952,21 @@ func validateCustomAppAPIRequest(method, rawURL string) (cleaned string, isRead 
 		return "", false, apperr.Invalid("method", "unsupported HTTP method %q", method)
 	}
 	u, err := url.Parse(rawURL)
-	if err != nil || u.Scheme != "" || u.Host != "" {
+	if err != nil || u.Scheme != "" || u.Host != "" || u.Opaque != "" || u.User != nil {
 		return "", false, apperr.Invalid("path", "must be a relative path under /api/v1/")
+	}
+	if strings.Contains(u.Path, "\\") {
+		return "", false, apperr.Invalid("path", "invalid path")
 	}
 	cleanPath := path.Clean(u.Path)
 	if !strings.HasPrefix(cleanPath, "/api/v1/") && cleanPath != "/api/v1" {
 		return "", false, apperr.Invalid("path", "path must start with /api/v1/")
+	}
+	lowerClean := strings.ToLower(cleanPath)
+	for _, denied := range customAppDeniedAPIPrefixes {
+		if lowerClean == denied || strings.HasPrefix(lowerClean, denied+"/") {
+			return "", false, apperr.Invalid("path", "access to %s from custom apps is restricted", cleanPath)
+		}
 	}
 	allowed := false
 	for _, prefix := range customAppAllowedAPIPrefixes {
