@@ -50,6 +50,15 @@ func customAppForMCP(ctx context.Context, d Deps, c agents.Caller, rawSlug strin
 		if werr != nil {
 			return app, scope, apperr.ErrNotFound
 		}
+		// Never expose Custom App MCP servers to runs triggered by untrusted
+		// input or web-isolated workflow steps.
+		if wfRun.UntrustedInput {
+			return app, scope, apperr.ErrNotFound
+		}
+		agentRun, rerr := d.Q.GetRun(ctx, store.GetRunParams{ID: *c.RunID, WorkspaceID: wfRun.WorkspaceID})
+		if rerr != nil || workflowStepHasWeb(agentRun) {
+			return app, scope, apperr.ErrNotFound
+		}
 		scope.workspaceID = wfRun.WorkspaceID
 		scope.userID = wfRun.UserID
 	} else {

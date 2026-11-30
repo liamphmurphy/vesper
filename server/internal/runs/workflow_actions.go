@@ -20,6 +20,7 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/mail"
 	"github.com/liamphmurphy/vesper/server/internal/sheets"
 	"github.com/liamphmurphy/vesper/server/internal/store"
+	"github.com/liamphmurphy/vesper/server/internal/usersecrets"
 	"github.com/liamphmurphy/vesper/server/internal/wiki"
 )
 
@@ -162,6 +163,36 @@ func extractJSONDotPath(raw, dotPath string) (string, bool) {
 	}
 }
 
+// isDangerousActionKind reports whether a deterministic action mutates
+// workspace data directly or sends data to an external endpoint without its
+// own approval-staging mechanism.
+func isDangerousActionKind(kind string) bool {
+	switch strings.TrimSpace(kind) {
+	case "export_knowledge", "custom_app_sql", "append_sheet_row", "http_webhook":
+		return true
+	default:
+		return false
+	}
+}
+
+// hasApprovedAncestorGate reports whether nodeID has an ancestor human gate
+// that has completed with an "approved" decision in this run.
+func hasApprovedAncestorGate(g WorkflowGraph, nodeID string, rows []store.LatestWorkflowStepsRow) bool {
+	ancestors := walkWorkflow(workflowParents(g), nodeID)
+	approvedByNode := make(map[string]bool, len(rows))
+	for _, r := range rows {
+		if r.State == "done" && r.Decision == "approved" {
+			approvedByNode[r.NodeID] = true
+		}
+	}
+	for _, o := range g.Nodes {
+		if o.Type == NodeGate && ancestors[o.ID] && approvedByNode[o.ID] {
+			return true
+		}
+	}
+	return false
+}
+
 // executeActionNode runs a deterministic non-LLM cross-app action node.
 func (e *WorkflowEngine) executeActionNode(
 	ctx context.Context,
@@ -172,6 +203,12 @@ func (e *WorkflowEngine) executeActionNode(
 	vars map[string]string,
 	rows []store.LatestWorkflowStepsRow,
 ) (string, string, error) {
+	actionKind := strings.TrimSpace(n.Config.ActionKind)
+	if run.UntrustedInput && isDangerousActionKind(actionKind) && !hasApprovedAncestorGate(g, n.ID, rows) {
+		return "", fmt.Sprintf("Action %q requires an approved human gate on runs triggered by untrusted input.", actionKind), nil
+	}
+	ctx = WithAutomationCausation(ctx, automationCausationForRun(run))
+
 	param := func(key string) string {
 		if n.Config.ActionParams == nil {
 			return ""
@@ -183,7 +220,7 @@ func (e *WorkflowEngine) executeActionNode(
 		parentText = strings.TrimSpace(renderWorkflowTemplate(n.Config.Prompt, vars))
 	}
 
-	switch strings.TrimSpace(n.Config.ActionKind) {
+	switch actionKind {
 	case "create_reminder":
 		title := param("title")
 		if title == "" {
@@ -442,7 +479,19 @@ func (e *WorkflowEngine) executeActionNode(
 		}
 		req.Header.Set("Content-Type", contentType)
 		req.Header.Set("User-Agent", "Vesper-Automations/1.0")
-		client := &http.Client{Timeout: 15 * time.Second}
+		transport := e.WebhookTransport
+		if transport == nil {
+			st := usersecrets.SafeTransport(false, e.WebhookLookupIP)
+			defer st.CloseIdleConnections()
+			transport = st
+		}
+		client := &http.Client{
+			Timeout:   15 * time.Second,
+			Transport: transport,
+			CheckRedirect: func(next *http.Request, via []*http.Request) error {
+				return fmt.Errorf("http_webhook redirects are not allowed")
+			},
+		}
 		resp, err := client.Do(req)
 		if err != nil {
 			return "", "Webhook request failed: " + err.Error(), nil
@@ -574,20 +623,59 @@ func parseActionTime(raw string, base time.Time) (time.Time, bool) {
 
 func validateActionWebhookURL(raw string) error {
 	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return fmt.Errorf("http_webhook url must be a valid http:// or https:// URL")
+	if err != nil || u.Host == "" {
+		return fmt.Errorf("http_webhook url must be a valid https:// URL")
 	}
-	host := u.Hostname()
-	if u.Scheme == "http" {
-		// Allow plain HTTP only on loopback or Tailscale CGNAT (100.64.0.0/10) / .ts.net.
-		ip := net.ParseIP(host)
-		isLoopback := strings.EqualFold(host, "localhost") || (ip != nil && ip.IsLoopback())
-		isTailscale := strings.HasSuffix(strings.ToLower(host), ".ts.net") || (ip != nil && isTailscaleIP(ip))
-		if !isLoopback && !isTailscale {
-			return fmt.Errorf("http_webhook requires https:// for non-local/non-Tailscale hosts")
-		}
+	if u.Scheme != "https" {
+		return fmt.Errorf("http_webhook requires an https:// URL")
+	}
+	if u.User != nil {
+		return fmt.Errorf("http_webhook url must not contain credentials")
+	}
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	if host == "" {
+		return fmt.Errorf("http_webhook url must include a host")
+	}
+	if host == "localhost" ||
+		strings.HasSuffix(host, ".localhost") ||
+		strings.HasSuffix(host, ".local") ||
+		strings.HasSuffix(host, ".internal") ||
+		strings.HasSuffix(host, ".ts.net") ||
+		host == "host.docker.internal" {
+		return fmt.Errorf("http_webhook cannot target local or private host %q", host)
+	}
+	if ip := net.ParseIP(host); ip != nil && isBlockedWebhookIP(ip) {
+		return fmt.Errorf("http_webhook cannot target private, loopback, or reserved IP %q", host)
 	}
 	return nil
+}
+
+func isBlockedWebhookIP(ip net.IP) bool {
+	if ip == nil {
+		return true
+	}
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
+		ip.IsUnspecified() || ip.IsMulticast() || ip.IsInterfaceLocalMulticast() {
+		return true
+	}
+	if isTailscaleIP(ip) {
+		return true
+	}
+	if ip4 := ip.To4(); ip4 != nil {
+		if ip4[0] == 0 { // 0.0.0.0/8
+			return true
+		}
+		if ip4[0] == 192 && ip4[1] == 0 && ip4[2] == 0 { // 192.0.0.0/24
+			return true
+		}
+		if ip4[0] == 198 && (ip4[1] == 18 || ip4[1] == 19) { // 198.18.0.0/15
+			return true
+		}
+		if ip4[0] >= 240 { // 240.0.0.0/4
+			return true
+		}
+	}
+	return false
 }
 
 func isTailscaleIP(ip net.IP) bool {
