@@ -39,6 +39,7 @@ enum KnowledgeDeleteTarget: Equatable {
 enum KnowledgeSheetKind: Identifiable, Equatable {
     case capture
     case vaultImport
+    case folderSync
     case newFolder(parent: String)
     case newBase(folder: String)
     case renamePage(KnowledgePageRow)
@@ -53,6 +54,7 @@ enum KnowledgeSheetKind: Identifiable, Equatable {
         switch self {
         case .capture: return "capture"
         case .vaultImport: return "import"
+        case .folderSync: return "folderSync"
         case .newFolder(let p): return "newFolder:\(p)"
         case .newBase(let f): return "newBase:\(f)"
         case .renamePage(let r): return "renamePage:\(r.id)"
@@ -146,6 +148,7 @@ final class KnowledgeShellController {
     static let bootstrapRequest = API.getBootstrap()
     static let attachmentsRequest = KnowledgeAPI.listAttachments()
     static let basesRequest = KnowledgeBasesAPI.listBases()
+    static let folderSyncsRequest = FolderSyncAPI.list()
 
     var headingsRequest: APIRequest<KnowledgeHeadingsResponse> {
         KnowledgeAPI.listHeadings(includeAgent: viewMode == .agent)
@@ -206,6 +209,10 @@ final class KnowledgeShellController {
 
     func bases(in context: NativeScreenContext) -> [KnowledgeBase] {
         context.store.entry(Self.basesRequest).data?.bases ?? []
+    }
+
+    func folderSyncs(in context: NativeScreenContext) -> [KnowledgeFolderSync] {
+        context.store.entry(Self.folderSyncsRequest).data?.syncs ?? []
     }
 
     func openBase(id: String, in context: NativeScreenContext, newTab: Bool = false) {
@@ -1471,6 +1478,8 @@ struct KnowledgeScreen: View {
             context.store.observe(controller.treeListRequest)
             context.store.observe(KnowledgeShellController.attachmentsRequest)
             context.store.observe(KnowledgeShellController.basesRequest)
+            context.store.observe(KnowledgeShellController.folderSyncsRequest)
+            context.store.load(KnowledgeShellController.folderSyncsRequest)
             installSpaceQuickLookMonitor()
             context.sidebarView = AnyView(KnowledgeSidebarHost(context: context, controller: controller))
             context.inspectorView = { tabId in
@@ -1513,6 +1522,7 @@ struct KnowledgeScreen: View {
             context.store.stopObserving(controller.treeListRequest.key)
             context.store.stopObserving(KnowledgeShellController.attachmentsRequest.key)
             context.store.stopObserving(KnowledgeShellController.basesRequest.key)
+            context.store.stopObserving(KnowledgeShellController.folderSyncsRequest.key)
             context.sidebarView = nil
             context.inspectorView = nil
             context.onCommand = nil
@@ -1617,6 +1627,8 @@ struct KnowledgeScreen: View {
             KnowledgeCaptureSheet(controller: controller)
         case .vaultImport:
             KnowledgeImportSheet(controller: controller)
+        case .folderSync:
+            KnowledgeFolderSyncSheet()
         case .newFolder(let parent):
             KnowledgeNewFolderSheet(controller: controller, parent: parent)
         case .newBase(let folder):

@@ -505,19 +505,56 @@ struct ChatContextChipsView: View {
                         chip(icon: "app.dashed", text: line, palette: p)
                     }
                     ForEach(Array(refs.enumerated()), id: \.offset) { _, ref in
-                        let label = ref.key ?? ref.id ?? ref.kind.rawValue
-                        chip(icon: "link", text: "\(ref.kind.rawValue): \(label)", palette: p)
+                        let kindKey = ref.kind.rawValue
+                        let label = ref.key ?? ref.id ?? kindKey
+                        let icon = RelatedContextLogic.kindIcon(kindKey)
+                        let kindName = RelatedContextLogic.kindDisplayName(kindKey)
+                        let href = contextHref(for: ref)
+                        if let href {
+                            Button {
+                                context.navigate(href)
+                            } label: {
+                                chip(icon: icon, text: "\(kindName): \(label)", tint: kindTint(kindKey, palette: p), palette: p)
+                            }
+                            .buttonStyle(.plain)
+                        } else {
+                            chip(icon: icon, text: "\(kindName): \(label)", tint: kindTint(kindKey, palette: p), palette: p)
+                        }
                     }
                 }
             }
         }
     }
 
-    private func chip(icon: String, text: String, palette p: NativePalette) -> some View {
+    private func contextHref(for ref: API.ChatContextRef) -> String? {
+        guard let id = ref.id, !id.isEmpty else { return nil }
+        switch ref.kind {
+        case .page: return "/knowledge/\(id)"
+        case .recording: return "/recorder?id=\(id)"
+        case .mail: return "/mail?log=\(id)"
+        case .calendar: return "/calendar?event=\(id)"
+        case .annotation: return "/library?annotation=\(id)"
+        case .sheet: return "/sheets/\(id)"
+        default: return nil
+        }
+    }
+
+    private func kindTint(_ kind: String, palette p: NativePalette) -> Color {
+        switch kind {
+        case "recording": return Color.pink
+        case "mail": return theme.swiftUIColor("pill-human-fg", fallback: .orange)
+        case "calendar": return Color.blue
+        case "annotation": return Color.yellow
+        case "sheet": return theme.swiftUIColor("state-done", fallback: .green)
+        default: return p.tertiaryText
+        }
+    }
+
+    private func chip(icon: String, text: String, tint: Color? = nil, palette p: NativePalette) -> some View {
         HStack(spacing: 4) {
             Image(systemName: icon)
                 .imageScale(.small)
-                .foregroundStyle(p.tertiaryText)
+                .foregroundStyle(tint ?? p.tertiaryText)
             Text(text)
                 .font(.system(size: theme.pointSize(.micro)))
                 .foregroundStyle(p.secondaryText)

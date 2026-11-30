@@ -9,7 +9,29 @@ struct ChatCompletionItem: Identifiable, Equatable {
     let subtitle: String?
     let badge: String?
     let personaId: String?
+    let symbol: String?
+    let accentKind: String?
     let applyValue: String
+
+    init(
+        id: String,
+        title: String,
+        subtitle: String?,
+        badge: String?,
+        personaId: String?,
+        symbol: String? = nil,
+        accentKind: String? = nil,
+        applyValue: String
+    ) {
+        self.id = id
+        self.title = title
+        self.subtitle = subtitle
+        self.badge = badge
+        self.personaId = personaId
+        self.symbol = symbol
+        self.accentKind = accentKind
+        self.applyValue = applyValue
+    }
 }
 
 struct ChatComposerCompletionPopover: View {
@@ -49,6 +71,12 @@ struct ChatComposerCompletionPopover: View {
                                 HStack(spacing: 8) {
                                     if let personaId = item.personaId {
                                         WorkPersonaAvatarView(id: personaId, handle: nil, name: item.title, size: 18)
+                                    } else if let symbol = item.symbol {
+                                        Image(systemName: symbol)
+                                            .font(.system(size: 12, weight: .semibold))
+                                            .foregroundStyle(contextKindAccent(item.accentKind, p: p))
+                                            .frame(width: 18, height: 18)
+                                            .background(contextKindAccent(item.accentKind, p: p).opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
                                     }
                                     VStack(alignment: .leading, spacing: 1) {
                                         HStack(spacing: 6) {
@@ -101,6 +129,265 @@ struct ChatComposerCompletionPopover: View {
                 .shadow(color: Color.black.opacity(0.14), radius: 10, y: 4)
         }
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border))
+    }
+
+    private func contextKindAccent(_ kind: String?, p: NativePalette) -> Color {
+        switch kind {
+        case "recording": return Color.pink
+        case "mail": return theme.swiftUIColor("pill-human-fg", fallback: .orange)
+        case "calendar": return Color.blue
+        case "annotation": return Color.yellow
+        case "sheet": return theme.swiftUIColor("state-done", fallback: .green)
+        case "memory": return theme.swiftUIColor("state-done", fallback: .green)
+        case "chat": return Color.indigo
+        case "library": return Color.purple
+        default: return p.accent
+        }
+    }
+}
+
+// MARK: - Multi-Source Context Picker Popover (`+ Context` / `[[`)
+
+struct ChatContextPickerPopover: View {
+    @Environment(NativeScreenContext.self) private var context
+    @Environment(\.vesperTheme) private var theme
+
+    let spaceId: String?
+    let selectedChips: [ChatContextChip]
+    let onToggleChip: (ChatContextChip) -> Void
+    let onDismiss: () -> Void
+
+    @State private var query = ""
+    @State private var selectedKind: String = "all"
+    @State private var results: [SemanticRelatedItem] = []
+    @State private var loading = false
+    @State private var searchTask: Task<Void, Never>?
+    @FocusState private var queryFocused: Bool
+
+    private static let kindFilters: [(id: String, label: String, icon: String)] = [
+        ("all", "All", "sparkles"),
+        ("page", "Pages", "doc.text"),
+        ("recording", "Meetings", "waveform"),
+        ("mail", "Mail", "envelope"),
+        ("calendar", "Calendar", "calendar"),
+        ("annotation", "Highlights", "highlighter"),
+        ("sheet", "Sheets", "tablecells"),
+    ]
+
+    private static let attachableKinds = ["page", "recording", "mail", "calendar", "annotation", "sheet"]
+
+    var body: some View {
+        let p = theme.palette
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 12))
+                    .foregroundStyle(p.tertiaryText)
+                TextField("Pin Knowledge, meetings, mail, calendar, highlights, sheets\u{2026}", text: $query)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: theme.pointSize(.small)))
+                    .focused($queryFocused)
+                if loading {
+                    ProgressView().controlSize(.mini)
+                } else if !query.isEmpty {
+                    Button {
+                        query = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(p.tertiaryText)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+
+            Divider().overlay(p.border)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 5) {
+                    ForEach(Self.kindFilters, id: \.id) { filter in
+                        let active = selectedKind == filter.id
+                        Button {
+                            selectedKind = filter.id
+                            scheduleSearch(immediate: true)
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: filter.icon)
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                Text(filter.label)
+                                    .font(.system(size: theme.pointSize(.micro), weight: active ? .semibold : .medium))
+                            }
+                            .foregroundStyle(active ? p.accent : p.secondaryText)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(
+                                active ? theme.swiftUIColor("accent-soft", fallback: p.selected) : p.surface,
+                                in: Capsule()
+                            )
+                            .overlay(Capsule().stroke(active ? p.accent.opacity(0.45) : p.border))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+            }
+
+            Divider().overlay(p.border)
+
+            if results.isEmpty {
+                VStack(spacing: 6) {
+                    Image(systemName: query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "sparkles" : "magnifyingglass")
+                        .font(.system(size: 18))
+                        .foregroundStyle(p.tertiaryText)
+                    Text(
+                        query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            ? "Type to search across Vesper"
+                            : (loading ? "Searching local vector fabric\u{2026}" : "No matching items found")
+                    )
+                    .font(.system(size: theme.pointSize(.small), weight: .medium))
+                    .foregroundStyle(p.secondaryText)
+                    Text("Tip: type [[ anywhere in chat to pin context inline.")
+                        .font(.system(size: theme.pointSize(.micro)))
+                        .foregroundStyle(p.tertiaryText)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 32)
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 3) {
+                        ForEach(results) { item in
+                            if let chip = ChatComposerContextLogic.chip(from: item) {
+                                let attached = selectedChips.contains(where: { $0.key == chip.key })
+                                Button {
+                                    onToggleChip(chip)
+                                } label: {
+                                    HStack(alignment: .top, spacing: 8) {
+                                        Image(systemName: RelatedContextLogic.kindIcon(item.kind))
+                                            .font(.system(size: 11.5, weight: .semibold))
+                                            .foregroundStyle(tint(for: item.kind, p: p))
+                                            .frame(width: 22, height: 22)
+                                            .background(tint(for: item.kind, p: p).opacity(0.12), in: RoundedRectangle(cornerRadius: 5))
+
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            HStack(spacing: 5) {
+                                                Text(item.title.isEmpty ? "Untitled" : item.title)
+                                                    .font(.system(size: theme.pointSize(.small), weight: .medium))
+                                                    .foregroundStyle(p.text)
+                                                    .lineLimit(1)
+                                                Text(RelatedContextLogic.kindDisplayName(item.kind))
+                                                    .font(.system(size: 9.5, weight: .medium))
+                                                    .foregroundStyle(p.tertiaryText)
+                                                    .padding(.horizontal, 5)
+                                                    .padding(.vertical, 1)
+                                                    .background(p.surface, in: Capsule())
+                                                if item.kind == "mail" {
+                                                    Text("Untrusted")
+                                                        .font(.system(size: 9, weight: .semibold))
+                                                        .foregroundStyle(theme.swiftUIColor("pill-human-fg", fallback: .orange))
+                                                }
+                                            }
+                                            if !item.snippet.isEmpty {
+                                                Text(item.snippet)
+                                                    .font(.system(size: theme.pointSize(.micro)))
+                                                    .foregroundStyle(p.secondaryText)
+                                                    .lineLimit(1)
+                                            } else if let sub = item.subtitle, !sub.isEmpty {
+                                                Text(sub)
+                                                    .font(.system(size: theme.pointSize(.micro), design: .monospaced))
+                                                    .foregroundStyle(p.tertiaryText)
+                                                    .lineLimit(1)
+                                            }
+                                        }
+                                        Spacer(minLength: 4)
+                                        Image(systemName: attached ? "checkmark.circle.fill" : "plus.circle")
+                                            .font(.system(size: 13))
+                                            .foregroundStyle(attached ? p.accent : p.tertiaryText)
+                                    }
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 6)
+                                    .background(attached ? p.selected.opacity(0.75) : Color.clear, in: RoundedRectangle(cornerRadius: 7))
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    .padding(6)
+                }
+                .frame(height: 270)
+            }
+
+            Divider().overlay(p.border)
+
+            HStack {
+                Text("\(selectedChips.count) pinned")
+                    .font(.system(size: theme.pointSize(.micro), design: .monospaced))
+                    .foregroundStyle(p.tertiaryText)
+                Spacer()
+                Button("Done", action: onDismiss)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+        }
+        .frame(width: 410)
+        .onAppear {
+            queryFocused = true
+            scheduleSearch(immediate: true)
+        }
+        .onChange(of: query) { _, _ in
+            scheduleSearch(immediate: false)
+        }
+        .onDisappear {
+            searchTask?.cancel()
+        }
+    }
+
+    private func scheduleSearch(immediate: Bool) {
+        searchTask?.cancel()
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let kinds = selectedKind == "all" ? Self.attachableKinds : [selectedKind]
+        guard let client = context.store.client else { return }
+        searchTask = Task {
+            if !immediate {
+                try? await Task.sleep(for: .milliseconds(160))
+            }
+            guard !Task.isCancelled else { return }
+            loading = true
+            defer { loading = false }
+            let effectiveQuery = q.isEmpty ? "recent" : q
+            do {
+                let res = try await client.send(
+                    SemanticSearchAPI.workspaceSearch(
+                        query: effectiveQuery,
+                        kinds: kinds,
+                        spaceId: spaceId,
+                        limit: 16
+                    )
+                )
+                guard !Task.isCancelled else { return }
+                results = res.items
+            } catch {
+                if !Task.isCancelled {
+                    results = []
+                }
+            }
+        }
+    }
+
+    private func tint(for kind: String, p: NativePalette) -> Color {
+        switch kind {
+        case "recording": return Color.pink
+        case "mail": return theme.swiftUIColor("pill-human-fg", fallback: .orange)
+        case "calendar": return Color.blue
+        case "annotation": return Color.yellow
+        case "sheet": return theme.swiftUIColor("state-done", fallback: .green)
+        default: return p.accent
+        }
     }
 }
 

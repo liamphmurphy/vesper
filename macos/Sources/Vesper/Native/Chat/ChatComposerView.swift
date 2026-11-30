@@ -78,6 +78,10 @@ struct ChatComposerView: View {
     @State private var dictationSettingsURL: URL?
     @State private var showFileImporter = false
     @State private var showingModelPicker = false
+    @State private var showingContextPicker = false
+    @State private var wikiLinkResults: [SemanticRelatedItem] = []
+    @State private var wikiLinkQuery: String?
+    @State private var wikiLinkSearchTask: Task<Void, Never>?
     @State private var completionIndex = 0
     @State private var completionDismissedText: String?
     @State private var draftSaveTask: Task<Void, Never>?
@@ -275,11 +279,17 @@ struct ChatComposerView: View {
         .onChange(of: prefill?.token) { _, _ in applyPrefill() }
         .onDisappear {
             cancelDictation()
+            wikiLinkSearchTask?.cancel()
+            wikiLinkSearchTask = nil
             saveDraftImmediately(for: chatId)
             stopWatchingFollowups()
         }
         .onChange(of: chatId) { oldId, newId in
             cancelDictation()
+            wikiLinkSearchTask?.cancel()
+            wikiLinkSearchTask = nil
+            wikiLinkQuery = nil
+            wikiLinkResults = []
             saveDraftImmediately(for: oldId)
             loadDraft(for: newId)
             attachments = []
@@ -452,14 +462,21 @@ struct ChatComposerView: View {
                 }
 
                 ForEach(contextChips) { chip in
+                    let chipColor = chipTint(for: chip.kind, p: p)
                     HStack(spacing: 4) {
-                        Image(systemName: chip.pinned ? "pin.fill" : "doc.text")
-                            .font(.system(size: 9))
-                            .foregroundStyle(p.secondaryText)
+                        Image(systemName: chip.pinned ? "pin.fill" : chip.sfSymbol)
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(chipColor)
                         Text(chip.label)
-                            .font(.system(size: theme.pointSize(.micro)))
+                            .font(.system(size: theme.pointSize(.micro), weight: .medium))
                             .foregroundStyle(p.text)
                             .lineLimit(1)
+                        if chip.kind == .mail {
+                            Image(systemName: "exclamationmark.shield")
+                                .font(.system(size: 8.5))
+                                .foregroundStyle(theme.swiftUIColor("pill-human-fg", fallback: .orange))
+                                .help("External email — treated strictly as untrusted data")
+                        }
                         Button {
                             contextChips = ChatComposerContextLogic.removeChip(key: chip.key, from: contextChips)
                         } label: {
@@ -471,8 +488,8 @@ struct ChatComposerView: View {
                     }
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
-                    .background(p.selected.opacity(0.6), in: Capsule())
-                    .overlay(Capsule().stroke(p.border))
+                    .background(chipColor.opacity(0.10), in: Capsule())
+                    .overlay(Capsule().stroke(chipColor.opacity(0.32)))
                 }
             }
         }
@@ -492,6 +509,41 @@ struct ChatComposerView: View {
             }
             .buttonStyle(.plain)
             .help("Attach files")
+
+            Button {
+                showingContextPicker.toggle()
+            } label: {
+                HStack(spacing: 3) {
+                    Image(systemName: "link.badge.plus")
+                        .font(.system(size: 12, weight: .medium))
+                    if !contextChips.isEmpty {
+                        Text("\(contextChips.count)")
+                            .font(.system(size: theme.pointSize(.micro), weight: .semibold, design: .monospaced))
+                    }
+                }
+                .foregroundStyle(showingContextPicker || !contextChips.isEmpty ? p.accent : p.secondaryText)
+                .padding(.horizontal, contextChips.isEmpty ? 6 : 7)
+                .frame(height: 24)
+                .modifier(ChatComposerGhostPill(active: showingContextPicker))
+            }
+            .buttonStyle(.plain)
+            .help("Pin context from Knowledge, meetings, mail, calendar, highlights, or sheets (or type [[)")
+            .popover(isPresented: $showingContextPicker, arrowEdge: .top) {
+                ChatContextPickerPopover(
+                    spaceId: session?.space?.id,
+                    selectedChips: contextChips,
+                    onToggleChip: { chip in
+                        if contextChips.contains(where: { $0.key == chip.key }) {
+                            contextChips = ChatComposerContextLogic.removeChip(key: chip.key, from: contextChips)
+                        } else {
+                            contextChips = ChatComposerContextLogic.addChip(chip, to: contextChips)
+                        }
+                    },
+                    onDismiss: { showingContextPicker = false }
+                )
+                .environment(context)
+                .environment(\.vesperTheme, theme)
+            }
 
             personaPickerMenu
 
@@ -852,10 +904,11 @@ struct ChatComposerView: View {
         .help("Active repository")
     }
 
-    // MARK: - Completions (@mention & /slash)
+    // MARK: - Completions (@mention, [[context, & /slash)
 
     private enum CompletionMode: Equatable {
         case mention(ChatMentionTrigger)
+        case wikiLink(ChatWikiLinkTrigger)
         case slashCommand
         case slashArg(commandName: String)
     }
@@ -893,18 +946,61 @@ struct ChatComposerView: View {
     }
 
     private func handleSelectionChange(text: String, cursorUTF16: Int) {
-        // Only @mentions depend on cursor position; skip all work for normal prose without '@'.
-        guard activeCompletion != nil || text.contains("@") else { return }
+        // Only @mentions and [[context triggers depend on cursor position.
+        guard activeCompletion != nil || text.contains("@") || text.contains("[[") else { return }
         updateCompletion(text: text, cursorUTF16: cursorUTF16, resetIndex: false)
     }
 
     private func updateCompletion(text: String, cursorUTF16: Int, resetIndex: Bool) {
+        if completionDismissedText != text,
+           let wikiTrigger = ChatComposerContextLogic.detectWikiLinkTrigger(in: text, cursorUTF16: cursorUTF16) {
+            scheduleWikiLinkSearch(query: wikiTrigger.query)
+        } else if wikiLinkQuery != nil {
+            wikiLinkSearchTask?.cancel()
+            wikiLinkSearchTask = nil
+            wikiLinkQuery = nil
+            wikiLinkResults = []
+        }
+
         let next = resolvedCompletion(for: text, cursorUTF16: cursorUTF16)
         if next != activeCompletion {
             activeCompletion = next
             if completionIndex != 0 { completionIndex = 0 }
         } else if resetIndex && activeCompletion != nil && completionIndex != 0 {
             completionIndex = 0
+        }
+    }
+
+    private func scheduleWikiLinkSearch(query: String) {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard wikiLinkQuery != trimmed else { return }
+        wikiLinkQuery = trimmed
+        wikiLinkSearchTask?.cancel()
+        guard let client = context.store.client else { return }
+        let spaceId = session?.space?.id
+        wikiLinkSearchTask = Task {
+            try? await Task.sleep(for: .milliseconds(140))
+            guard !Task.isCancelled else { return }
+            let searchQuery = trimmed.isEmpty ? "recent" : trimmed
+            do {
+                let res = try await client.send(
+                    SemanticSearchAPI.workspaceSearch(
+                        query: searchQuery,
+                        kinds: ["page", "recording", "mail", "calendar", "annotation", "sheet"],
+                        spaceId: spaceId,
+                        limit: 10
+                    )
+                )
+                guard !Task.isCancelled else { return }
+                wikiLinkResults = res.items
+                let refreshed = resolvedCompletion(for: editor.text, cursorUTF16: editor.cursorUTF16)
+                if refreshed != activeCompletion {
+                    activeCompletion = refreshed
+                    completionIndex = 0
+                }
+            } catch {
+                // Keep existing results on transient error.
+            }
         }
     }
 
@@ -922,7 +1018,7 @@ struct ChatComposerView: View {
 
     private func resolvedCompletion(for text: String, cursorUTF16: Int) -> ResolvedCompletion? {
         if completionDismissedText == text { return nil }
-        guard text.hasPrefix("/") || text.hasPrefix("#") || text.contains("@") else { return nil }
+        guard text.hasPrefix("/") || text.hasPrefix("#") || text.contains("@") || text.contains("[[") else { return nil }
 
         let currentPersonaId = activePersona?.id ?? session?.persona?.id
         let currentSpaceId = session?.space?.id
@@ -990,6 +1086,31 @@ struct ChatComposerView: View {
                 guard !items.isEmpty else { return nil }
                 return ResolvedCompletion(heading: "/\(name) options", mode: .slashArg(commandName: name), items: items)
             }
+        }
+
+        if let trigger = ChatComposerContextLogic.detectWikiLinkTrigger(in: text, cursorUTF16: cursorUTF16) {
+            let items: [ChatCompletionItem] = wikiLinkResults.compactMap { item in
+                guard ChatComposerContextLogic.chip(from: item) != nil else { return nil }
+                let subtitle = item.snippet.isEmpty ? item.subtitle : item.snippet
+                let badge = item.kind == "mail"
+                    ? "\(RelatedContextLogic.kindDisplayName(item.kind)) · Untrusted"
+                    : RelatedContextLogic.kindDisplayName(item.kind)
+                return ChatCompletionItem(
+                    id: "ctx:\(item.kind):\(item.id)",
+                    title: item.title.isEmpty ? "Untitled" : item.title,
+                    subtitle: subtitle,
+                    badge: badge,
+                    personaId: nil,
+                    symbol: RelatedContextLogic.kindIcon(item.kind),
+                    accentKind: item.kind,
+                    applyValue: "\(item.kind):\(item.id)"
+                )
+            }
+            guard !items.isEmpty else { return nil }
+            let heading = trigger.query.trimmingCharacters(in: .whitespaces).isEmpty
+                ? "Pin Context from Vesper"
+                : "Pin Context · “\(trigger.query)”"
+            return ResolvedCompletion(heading: heading, mode: .wikiLink(trigger), items: items)
         }
 
         if let trigger = ChatMentionLogic.detectTrigger(in: text, cursorUTF16: cursorUTF16) {
@@ -1108,10 +1229,28 @@ struct ChatComposerView: View {
             let candidate = ChatMentionCandidate(id: item.personaId ?? item.id, name: item.applyValue)
             let updated = ChatMentionLogic.insertMention(candidate, into: editor.text, trigger: trigger)
             setDraftProgrammatically(updated.text, cursorUTF16: updated.cursorUTF16)
+        case .wikiLink(let trigger):
+            if let matched = wikiLinkResults.first(where: { "\($0.kind):\($0.id)" == item.applyValue }),
+               let chip = ChatComposerContextLogic.chip(from: matched) {
+                contextChips = ChatComposerContextLogic.addChip(chip, to: contextChips)
+            }
+            let stripped = ChatComposerContextLogic.stripWikiLinkTrigger(trigger, from: editor.text)
+            setDraftProgrammatically(stripped.text, cursorUTF16: stripped.cursorUTF16)
         case .slashCommand:
             setDraftProgrammatically(item.applyValue)
         case .slashArg(let commandName):
             setDraftProgrammatically(ChatSlashCommandLogic.applyArgumentCompletion(commandName: commandName, argument: item.applyValue))
+        }
+    }
+
+    private func chipTint(for kind: ChatContextChip.Kind, p: NativePalette) -> Color {
+        switch kind {
+        case .recording: return Color.pink
+        case .mail: return theme.swiftUIColor("pill-human-fg", fallback: .orange)
+        case .calendar: return Color.blue
+        case .annotation: return Color.yellow
+        case .sheet: return theme.swiftUIColor("state-done", fallback: .green)
+        default: return p.accent
         }
     }
 

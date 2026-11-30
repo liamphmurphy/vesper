@@ -745,6 +745,7 @@ struct SpaceScreen: View {
 
         var tabs: [InspectorTab] = [
             InspectorTab(id: "context", label: "Context", icon: "sidebar", kind: .native),
+            InspectorTab(id: "related", label: "Related", icon: "sparkles", kind: .native),
         ]
         let activeBranchesCount = SpacesLogic.activeBranches(branches).count
         if !repos.isEmpty || !branches.isEmpty {
@@ -779,7 +780,16 @@ struct SpaceScreen: View {
         let currentTheme = theme
         let ctx = context
         ctx.inspectorView = { tabId in
-            guard tabId == "context" || tabId == "branches", !currentSpaceId.isEmpty else { return nil }
+            guard !currentSpaceId.isEmpty else { return nil }
+            if tabId == "related" {
+                return AnyView(
+                    RelatedContextInspectorView(kind: "space", sourceId: currentSpaceId)
+                        .id("related:space:\(currentSpaceId)")
+                        .environment(ctx)
+                        .environment(\.vesperTheme, currentTheme)
+                )
+            }
+            guard tabId == "context" || tabId == "branches" else { return nil }
             return AnyView(
                 SpaceContextInspectorView(
                     spaceId: currentSpaceId,

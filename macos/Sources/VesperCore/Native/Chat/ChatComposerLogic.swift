@@ -539,6 +539,11 @@ public struct ChatContextChip: Codable, Sendable, Equatable, Hashable, Identifia
         case section
         case page
         case canvas
+        case recording
+        case mail
+        case calendar
+        case annotation
+        case sheet
         case knowledgePage
         case knowledgeFolder
     }
@@ -578,13 +583,93 @@ public struct ChatContextChip: Codable, Sendable, Equatable, Hashable, Identifia
         case .section: API.ChatContextRef(anchor: anchor, id: refId, kind: .section)
         case .page: API.ChatContextRef(id: refId, kind: .page)
         case .canvas: API.ChatContextRef(id: refId, kind: .canvas)
+        case .recording: API.ChatContextRef(id: refId, kind: .recording)
+        case .mail: API.ChatContextRef(id: refId, kind: .mail)
+        case .calendar: API.ChatContextRef(id: refId, kind: .calendar)
+        case .annotation: API.ChatContextRef(id: refId, kind: .annotation)
+        case .sheet: API.ChatContextRef(id: refId, kind: .sheet)
         case .knowledgePage, .knowledgeFolder: nil
         }
+    }
+
+    public var sfSymbol: String {
+        switch kind {
+        case .page, .knowledgePage: return "doc.text"
+        case .knowledgeFolder: return "folder"
+        case .recording: return "waveform"
+        case .mail: return "envelope"
+        case .calendar: return "calendar"
+        case .annotation: return "highlighter"
+        case .sheet: return "tablecells"
+        case .canvas: return "rectangle.on.rectangle"
+        case .section: return "number"
+        case .artifact: return "doc.richtext"
+        }
+    }
+}
+
+/// Active `[[query` inline context-pinning trigger detected at the composer caret.
+public struct ChatWikiLinkTrigger: Sendable, Equatable {
+    public let startUTF16: Int
+    public let endUTF16: Int
+    public let query: String
+
+    public init(startUTF16: Int, endUTF16: Int, query: String) {
+        self.startUTF16 = startUTF16
+        self.endUTF16 = endUTF16
+        self.query = query
     }
 }
 
 public enum ChatComposerContextLogic {
     public static let maxContextRefs = 20
+
+    /// Detects an open `[[query` token ending at `cursorUTF16` (no closing `]]` or newline).
+    public static func detectWikiLinkTrigger(in text: String, cursorUTF16: Int) -> ChatWikiLinkTrigger? {
+        let ns = text as NSString
+        let clamped = max(0, min(cursorUTF16, ns.length))
+        guard clamped >= 2 else { return nil }
+        let prefix = ns.substring(to: clamped)
+        guard let openRange = prefix.range(of: "[[", options: .backwards) else { return nil }
+        let afterOpen = String(prefix[openRange.upperBound...])
+        if afterOpen.contains("]") || afterOpen.contains("\n") {
+            return nil
+        }
+        let startUTF16 = (prefix[..<openRange.lowerBound] as Substring).utf16.count
+        return ChatWikiLinkTrigger(startUTF16: startUTF16, endUTF16: clamped, query: afterOpen)
+    }
+
+    /// Removes the `[[query` token from `text` after a context chip is selected.
+    public static func stripWikiLinkTrigger(_ trigger: ChatWikiLinkTrigger, from text: String) -> (text: String, cursorUTF16: Int) {
+        let ns = text as NSString
+        let start = max(0, min(trigger.startUTF16, ns.length))
+        let end = max(start, min(trigger.endUTF16, ns.length))
+        let before = ns.substring(to: start)
+        let after = ns.substring(from: end)
+        let combined = before + after
+        return (combined, start)
+    }
+
+    /// Maps a `SemanticRelatedItem` from workspace search into an attachable `ChatContextChip`.
+    public static func chip(from item: SemanticRelatedItem) -> ChatContextChip? {
+        let label = item.title.isEmpty ? RelatedContextLogic.kindDisplayName(item.kind) : item.title
+        switch item.kind {
+        case "page":
+            return ChatContextChip(kind: .page, label: label, refId: item.id, refKey: item.subtitle)
+        case "recording":
+            return ChatContextChip(kind: .recording, label: label, refId: item.id)
+        case "mail":
+            return ChatContextChip(kind: .mail, label: label, refId: item.id)
+        case "calendar":
+            return ChatContextChip(kind: .calendar, label: label, refId: item.id)
+        case "annotation":
+            return ChatContextChip(kind: .annotation, label: label, refId: item.id)
+        case "sheet":
+            return ChatContextChip(kind: .sheet, label: label, refId: item.id)
+        default:
+            return nil
+        }
+    }
 
     public static func addChip(_ chip: ChatContextChip, to chips: [ChatContextChip]) -> [ChatContextChip] {
         guard chips.count < maxContextRefs, !chips.contains(where: { $0.key == chip.key }) else { return chips }

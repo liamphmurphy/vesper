@@ -224,6 +224,12 @@ struct KnowledgeExplorerView: View {
                 Divider()
 
                 Button {
+                    controller.sheet = .folderSync
+                } label: {
+                    Label("Live Folder Sync\u{2026}", systemImage: "arrow.triangle.2.circlepath")
+                }
+
+                Button {
                     controller.sheet = .vaultImport
                 } label: {
                     Label("Import Obsidian Vault\u{2026}", systemImage: "square.and.arrow.up")
@@ -1116,7 +1122,12 @@ struct KnowledgeExplorerView: View {
     }
 
     private var footerQuickActions: some View {
+        let p = theme.palette
         let todayLabel = Date().formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day())
+        let syncs = controller.folderSyncs(in: context)
+        let activeSyncCount = syncs.filter(\.enabled).count
+        let conflictCount = syncs.reduce(0) { $0 + $1.openConflicts }
+
         return VStack(alignment: .leading, spacing: 1) {
             footerButton(title: "Today", symbol: "clock", trailing: todayLabel) {
                 controller.openToday(in: context)
@@ -1124,6 +1135,49 @@ struct KnowledgeExplorerView: View {
             footerButton(title: "Quick capture", symbol: "tray", trailing: "\u{2325}\u{2318}N") {
                 controller.sheet = .capture
             }
+            Button {
+                controller.sheet = .folderSync
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "arrow.triangle.2.circlepath")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(
+                            conflictCount > 0
+                                ? theme.swiftUIColor("pill-human-fg", fallback: .orange)
+                                : (activeSyncCount > 0 ? theme.swiftUIColor("state-done", fallback: .green) : p.secondaryText)
+                        )
+                        .frame(width: 14)
+                    Text("Folder sync")
+                        .font(.system(size: theme.pointSize(.small)))
+                        .foregroundStyle(p.secondaryText)
+                        .lineLimit(1)
+                    Spacer()
+                    if conflictCount > 0 {
+                        Text("\(conflictCount) \(conflictCount == 1 ? "conflict" : "conflicts")")
+                            .font(.system(size: theme.pointSize(.micro), weight: .semibold))
+                            .foregroundStyle(theme.swiftUIColor("pill-human-fg", fallback: .orange))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(
+                                theme.swiftUIColor("pill-human-bg", fallback: Color.orange.opacity(0.14)),
+                                in: Capsule()
+                            )
+                    } else if activeSyncCount > 0 {
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(theme.swiftUIColor("state-done", fallback: .green))
+                                .frame(width: 5.5, height: 5.5)
+                            Text("\(activeSyncCount) live")
+                                .font(.system(size: theme.pointSize(.micro), weight: .medium))
+                                .foregroundStyle(theme.swiftUIColor("state-done", fallback: .green))
+                        }
+                    }
+                }
+                .padding(.horizontal, 6)
+                .frame(height: 22)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
             footerButton(title: "Import Obsidian vault", symbol: "square.and.arrow.up", trailing: nil) {
                 controller.sheet = .vaultImport
             }

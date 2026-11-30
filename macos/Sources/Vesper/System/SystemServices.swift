@@ -22,6 +22,8 @@ final class SystemServices {
     let offlineQueue: OfflineActionQueue
     /// Ephemeral per-chat live token streams and incremental run events from GET /events.
     let chatStreams = ChatStreamStore()
+    /// Live macOS FSEvents watcher for mounted two-way Knowledge local folders.
+    let folderSyncWatcher = FolderSyncWatcher()
     private var client: APIClient?
     private var monitoredConnection: Connection?
 
@@ -149,6 +151,7 @@ final class SystemServices {
         monitoredConnection = connection
         eventStream.stop()
         chatStreams.clearAll()
+        folderSyncWatcher.stop()
         inboxMonitor.stop()
         runMonitor.stop()
         nativeRail.stop()
@@ -173,6 +176,7 @@ final class SystemServices {
         let ns = connection.baseURL.host ?? "local"
         store.setClient(client, namespace: ns == "127.0.0.1" || ns == "localhost" ? "local" : ns)
         eventStream.start(client: client)
+        folderSyncWatcher.start(client: client, store: store)
         Task { @MainActor [weak self] in
             guard let self else { return }
             _ = await self.offlineQueue.flush(using: client)
