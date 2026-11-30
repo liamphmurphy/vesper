@@ -35,7 +35,6 @@ final class MeetingAudioCaptureEngine {
     private(set) var systemAudioEnabled = false
     private(set) var systemAudioPermissionNeeded = false
     private(set) var systemAudioError: String?
-    private(set) var voiceProcessingEnabled = false
     private(set) var downloadingModel = false
     private(set) var liveSegments: [RecordingTranscriptSegment] = []
     private(set) var partialText: String = ""
@@ -59,7 +58,7 @@ final class MeetingAudioCaptureEngine {
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var micChannel: TranscriptionChannel?
     @ObservationIgnored private var remoteChannel: TranscriptionChannel?
-    @ObservationIgnored private var fileBox: RecorderSendableBox<AVAudioFile?>?
+    @ObservationIgnored private var fileWriter: RecorderFileWriter?
     #if canImport(ScreenCaptureKit)
     @ObservationIgnored private var systemStream: SCStream?
     @ObservationIgnored private var systemStreamOutput: SystemAudioStreamOutput?
@@ -82,7 +81,6 @@ final class MeetingAudioCaptureEngine {
         systemAudioPermissionNeeded = false
         systemAudioError = nil
         systemAudioEnabled = false
-        voiceProcessingEnabled = false
         partialText = ""
         liveSegments = []
         detectedSpeakerClusters = []
@@ -120,14 +118,12 @@ final class MeetingAudioCaptureEngine {
         startedAt = startTime
 
         // 3. Configure microphone AVAudioEngine + local audio file.
-        //    For dual-channel calls with Screen Recording permission, enable hardware
-        //    VoiceProcessingIO / AEC best-effort and fall back to standard input if rejected.
-        //    Skip AEC when we already know we're running mic-only so room/speaker voices aren't
-        //    cancelled out before reaching the mic diarizer.
-        let expectSystemAudio = captureSystemAudio && CGPreflightScreenCaptureAccess()
+        //    Keep standard AUHAL input (no VoiceProcessingIO): on macOS, AUVoiceIO mutates
+        //    inputNode to a multi-channel AEC layout and requires a full-duplex output graph,
+        //    which breaks passive tap-only recording alongside ScreenCaptureKit. Cross-channel
+        //    speaker bleed is suppressed in software by `MeetingBleedSuppressor`.
         let startedMic = await startMicPipeline(
             speechSetup: speechSetup,
-            requestVoiceProcessing: expectSystemAudio,
             startMonotonicNs: startMonotonicNs,
             gen: gen
         )
@@ -148,36 +144,26 @@ final class MeetingAudioCaptureEngine {
 
     private func startMicPipeline(
         speechSetup: Locale?,
-        requestVoiceProcessing: Bool,
         startMonotonicNs: UInt64,
         gen: Int
     ) async -> Bool {
         let inputNode = audioEngine.inputNode
-        var vpEnabled = false
-        if requestVoiceProcessing {
-            vpEnabled = Self.enableVoiceProcessingIfAvailable(on: inputNode)
-        } else if inputNode.isVoiceProcessingEnabled {
+        if inputNode.isVoiceProcessingEnabled {
             try? inputNode.setVoiceProcessingEnabled(false)
         }
 
-        var micFormat = inputNode.outputFormat(forBus: 0)
-        if vpEnabled && (micFormat.sampleRate <= 0 || micFormat.channelCount == 0) {
-            try? inputNode.setVoiceProcessingEnabled(false)
-            vpEnabled = false
-            micFormat = inputNode.outputFormat(forBus: 0)
-        }
-        voiceProcessingEnabled = vpEnabled
-
+        let micFormat = inputNode.outputFormat(forBus: 0)
         guard micFormat.sampleRate > 0, micFormat.channelCount > 0 else {
             errorMessage = "No microphone is connected."
             return false
         }
 
-        guard let (fileURL, audioFile) = Self.createRecordingFile(matching: micFormat) else {
-            if vpEnabled {
-                try? inputNode.setVoiceProcessingEnabled(false)
-                voiceProcessingEnabled = false
-            }
+        guard let normalizedFormat = Self.normalizedMicFormat(for: micFormat) else {
+            errorMessage = "Unsupported microphone audio format."
+            return false
+        }
+
+        guard let (fileURL, audioFile) = Self.createRecordingFile(matching: normalizedFormat) else {
             errorMessage = "Couldn't create local recording file."
             return false
         }
@@ -191,9 +177,9 @@ final class MeetingAudioCaptureEngine {
 
         if let locale = speechSetup {
             let transcriber = Self.makeTranscriber(locale)
-            if let bestFormat = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber], considering: micFormat) {
-                let converter: AVAudioConverter? = (micFormat == bestFormat) ? nil : AVAudioConverter(from: micFormat, to: bestFormat)
-                if micFormat == bestFormat || converter != nil {
+            if let bestFormat = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber], considering: normalizedFormat) {
+                let converter: AVAudioConverter? = (normalizedFormat == bestFormat) ? nil : AVAudioConverter(from: normalizedFormat, to: bestFormat)
+                if normalizedFormat == bestFormat || converter != nil {
                     let analyzer = SpeechAnalyzer(modules: [transcriber])
                     let (stream, feed) = AsyncStream<AnalyzerInput>.makeStream()
                     let stateLock = channelState
@@ -216,8 +202,8 @@ final class MeetingAudioCaptureEngine {
             }
         }
 
-        let writableBox = RecorderSendableBox<AVAudioFile?>(value: audioFile)
-        fileBox = writableBox
+        let writer = RecorderFileWriter(file: audioFile)
+        fileWriter = writer
 
         inputNode.removeTap(onBus: 0)
         inputNode.installTap(
@@ -225,7 +211,8 @@ final class MeetingAudioCaptureEngine {
             bufferSize: 4096,
             format: micFormat,
             block: Self.makeMicTap(
-                fileBox: writableBox,
+                normalizedFormat: normalizedFormat,
+                fileWriter: writer,
                 converter: micConverter,
                 to: micAnalyzerFormat,
                 feed: micFeed,
@@ -247,44 +234,14 @@ final class MeetingAudioCaptureEngine {
             return true
         } catch {
             inputNode.removeTap(onBus: 0)
-            fileBox = nil
+            writer.close()
+            fileWriter = nil
             cancelChannel(&micChannel)
             try? FileManager.default.removeItem(at: fileURL)
             recordedFileURL = nil
-
-            if vpEnabled {
-                try? inputNode.setVoiceProcessingEnabled(false)
-                voiceProcessingEnabled = false
-                return await startMicPipeline(
-                    speechSetup: speechSetup,
-                    requestVoiceProcessing: false,
-                    startMonotonicNs: startMonotonicNs,
-                    gen: gen
-                )
-            }
-
             errorMessage = "The microphone didn't start: \(error.localizedDescription)"
             return false
         }
-    }
-
-    private static func enableVoiceProcessingIfAvailable(on inputNode: AVAudioInputNode) -> Bool {
-        do {
-            try inputNode.setVoiceProcessingEnabled(true)
-            if inputNode.isVoiceProcessingEnabled {
-                inputNode.isVoiceProcessingBypassed = false
-                // Keep call audio from other apps audible instead of aggressively ducking it.
-                inputNode.voiceProcessingOtherAudioDuckingConfiguration =
-                    AVAudioVoiceProcessingOtherAudioDuckingConfiguration(
-                        enableAdvancedDucking: false,
-                        duckingLevel: .min
-                    )
-                return true
-            }
-        } catch {
-            try? inputNode.setVoiceProcessingEnabled(false)
-        }
-        return false
     }
 
     /// Stops audio capture, flushes the local audio file, settles active speech analyzers, and
@@ -302,15 +259,13 @@ final class MeetingAudioCaptureEngine {
             elapsedMs = max(elapsedMs, Int64(Date().timeIntervalSince(startedAt) * 1000))
         }
 
-        // Stop microphone tap and close the recording file.
+        // Stop microphone tap, reset engine graph, and explicitly close the recording file so its
+        // container header (`moov` atom) is flushed before `uploadAudio` reads it.
         audioEngine.stop()
         audioEngine.inputNode.removeTap(onBus: 0)
-        if audioEngine.inputNode.isVoiceProcessingEnabled {
-            audioEngine.inputNode.isVoiceProcessingBypassed = false
-            try? audioEngine.inputNode.setVoiceProcessingEnabled(false)
-        }
-        voiceProcessingEnabled = false
-        fileBox = nil
+        audioEngine.reset()
+        fileWriter?.close()
+        fileWriter = nil
 
         // Stop system audio stream if running.
         #if canImport(ScreenCaptureKit)
@@ -430,12 +385,6 @@ final class MeetingAudioCaptureEngine {
         let targetGen = gen ?? generation
         guard targetGen == generation else { return }
         systemAudioEnabled = false
-        if voiceProcessingEnabled {
-            // Bypass hardware AEC dynamically without restarting the live audio engine so
-            // speaker/room voices reach the mic diarizer cleanly during fallback.
-            audioEngine.inputNode.isVoiceProcessingBypassed = true
-            voiceProcessingEnabled = false
-        }
         if permissionNeeded {
             systemAudioPermissionNeeded = true
         }
@@ -825,7 +774,60 @@ final class MeetingAudioCaptureEngine {
         SpeechTranscriber(locale: locale, preset: .progressiveTranscription)
     }
 
-    private static func createRecordingFile(matching micFormat: AVAudioFormat) -> (URL, AVAudioFile)? {
+    nonisolated static func normalizedMicFormat(for micFormat: AVAudioFormat) -> AVAudioFormat? {
+        guard micFormat.sampleRate > 0, micFormat.channelCount > 0 else { return nil }
+        if micFormat.channelCount <= 2,
+           !micFormat.isInterleaved,
+           micFormat.commonFormat == .pcmFormatFloat32
+        {
+            return micFormat
+        }
+        return AVAudioFormat(standardFormatWithSampleRate: micFormat.sampleRate, channels: 1)
+    }
+
+    nonisolated static func normalizeMicBuffer(
+        _ buffer: AVAudioPCMBuffer,
+        to targetFormat: AVAudioFormat
+    ) -> AVAudioPCMBuffer? {
+        if buffer.format == targetFormat {
+            return buffer
+        }
+        let frameCount = buffer.frameLength
+        guard frameCount > 0 else { return nil }
+
+        if buffer.format.commonFormat == .pcmFormatFloat32,
+           targetFormat.commonFormat == .pcmFormatFloat32,
+           !targetFormat.isInterleaved,
+           targetFormat.channelCount == 1,
+           buffer.format.sampleRate == targetFormat.sampleRate,
+           let src = buffer.floatChannelData,
+           let out = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: frameCount),
+           let dst = out.floatChannelData?[0]
+        {
+            out.frameLength = frameCount
+            let frames = Int(frameCount)
+            if !buffer.format.isInterleaved {
+                dst.update(from: src[0], count: frames)
+            } else {
+                let stride = max(1, Int(buffer.format.channelCount))
+                let interleaved = src[0]
+                for i in 0..<frames {
+                    dst[i] = interleaved[i * stride]
+                }
+            }
+            return out
+        }
+
+        guard let converter = AVAudioConverter(from: buffer.format, to: targetFormat) else {
+            return nil
+        }
+        if buffer.format.channelCount > targetFormat.channelCount, targetFormat.channelCount == 1 {
+            converter.channelMap = [0]
+        }
+        return convertBuffer(buffer, with: converter, to: targetFormat)
+    }
+
+    nonisolated static func createRecordingFile(matching format: AVAudioFormat) -> (URL, AVAudioFile)? {
         let dir = FileManager.default.temporaryDirectory
         let baseName = "vesper-recording-\(UUID().uuidString)"
 
@@ -833,16 +835,16 @@ final class MeetingAudioCaptureEngine {
         let m4aURL = dir.appendingPathComponent("\(baseName).m4a")
         let aacSettings: [String: Any] = [
             AVFormatIDKey: kAudioFormatMPEG4AAC,
-            AVSampleRateKey: micFormat.sampleRate,
-            AVNumberOfChannelsKey: Int(min(micFormat.channelCount, 2)),
+            AVSampleRateKey: format.sampleRate,
+            AVNumberOfChannelsKey: Int(min(format.channelCount, 2)),
             AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue,
             AVEncoderBitRateKey: 96_000,
         ]
         if let aacFile = try? AVAudioFile(
             forWriting: m4aURL,
             settings: aacSettings,
-            commonFormat: micFormat.commonFormat,
-            interleaved: micFormat.isInterleaved
+            commonFormat: format.commonFormat,
+            interleaved: format.isInterleaved
         ) {
             return (m4aURL, aacFile)
         }
@@ -851,9 +853,9 @@ final class MeetingAudioCaptureEngine {
         let wavURL = dir.appendingPathComponent("\(baseName).wav")
         if let wavFile = try? AVAudioFile(
             forWriting: wavURL,
-            settings: micFormat.settings,
-            commonFormat: micFormat.commonFormat,
-            interleaved: micFormat.isInterleaved
+            settings: format.settings,
+            commonFormat: format.commonFormat,
+            interleaved: format.isInterleaved
         ) {
             return (wavURL, wavFile)
         }
@@ -889,7 +891,8 @@ final class MeetingAudioCaptureEngine {
     }
 
     private nonisolated static func makeMicTap(
-        fileBox: RecorderSendableBox<AVAudioFile?>,
+        normalizedFormat: AVAudioFormat,
+        fileWriter: RecorderFileWriter,
         converter: AVAudioConverter?,
         to format: AVAudioFormat?,
         feed: AsyncStream<AnalyzerInput>.Continuation?,
@@ -900,14 +903,13 @@ final class MeetingAudioCaptureEngine {
         onClustersUpdated: @escaping @Sendable () -> Void,
         level: @escaping @Sendable (Float) -> Void
     ) -> @Sendable (AVAudioPCMBuffer, AVAudioTime) -> Void {
-        let conversionBox = RecorderSendableBox(value: (converter: converter, format: format))
+        let conversionBox = RecorderSendableBox(value: (normalizedFormat: normalizedFormat, converter: converter, format: format))
         let lastMicClusterCount = RecorderSendableBox(value: 0)
-        return { buffer, _ in
+        return { rawBuffer, _ in
+            guard let buffer = normalizeMicBuffer(rawBuffer, to: conversionBox.value.normalizedFormat) else { return }
             let linearRMS = MeetingBleedSuppressor.linearRMS(buffer)
             level(rmsLoudness(linearRMS: linearRMS))
-            if let file = fileBox.value {
-                try? file.write(from: buffer)
-            }
+            fileWriter.write(buffer)
             let mode = channelState.withLock { $0 }
             if mode.micDiarizationEnabled {
                 _ = micDiarizer.processAudioBuffer(buffer)
@@ -942,7 +944,7 @@ final class MeetingAudioCaptureEngine {
         }
     }
 
-    fileprivate nonisolated static func convertBuffer(
+    nonisolated static func convertBuffer(
         _ buffer: AVAudioPCMBuffer,
         with converter: AVAudioConverter?,
         to format: AVAudioFormat
@@ -1073,6 +1075,30 @@ private final class SystemAudioStreamOutput: NSObject, SCStreamOutput, SCStreamD
 #endif
 
 // MARK: - Concurrency Helpers
+
+private final class RecorderFileWriter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var file: AVAudioFile?
+
+    init(file: AVAudioFile) {
+        self.file = file
+    }
+
+    func write(_ buffer: AVAudioPCMBuffer) {
+        lock.lock()
+        defer { lock.unlock() }
+        if let file {
+            try? file.write(from: buffer)
+        }
+    }
+
+    func close() {
+        lock.lock()
+        defer { lock.unlock() }
+        file?.close()
+        file = nil
+    }
+}
 
 private final class RecorderSendableBox<Value>: @unchecked Sendable {
     var value: Value

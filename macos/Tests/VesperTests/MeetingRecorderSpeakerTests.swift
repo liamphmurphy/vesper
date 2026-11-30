@@ -363,23 +363,97 @@ struct MeetingRecorderSpeakerTests {
         #expect(engine.liveSegments[2].text == "Okay")
     }
 
+    // MARK: - Multi-Channel Mic Normalization, Recording File & Interleaved RMS
+
+    @Test("Multi-channel mic buffers normalize cleanly for AVAudioFile playback and 16kHz speech conversion")
+    func multiChannelMicNormalizesForFileWriteAndSpeechConversion() throws {
+        // Simulate a 9-channel discrete mic format (e.g. aggregate/multi-channel interface).
+        let layout = AVAudioChannelLayout(layoutTag: kAudioChannelLayoutTag_DiscreteInOrder | 9)!
+        let nineChFormat = AVAudioFormat(
+            commonFormat: .pcmFormatFloat32,
+            sampleRate: 48_000,
+            interleaved: false,
+            channelLayout: layout
+        )
+        let normalizedFormat = try #require(MeetingAudioCaptureEngine.normalizedMicFormat(for: nineChFormat))
+        #expect(normalizedFormat.channelCount == 1)
+        #expect(normalizedFormat.sampleRate == 48_000)
+        #expect(!normalizedFormat.isInterleaved)
+
+        let raw = try #require(AVAudioPCMBuffer(pcmFormat: nineChFormat, frameCapacity: 4800))
+        raw.frameLength = 4800
+        let ch0 = raw.floatChannelData![0]
+        for i in 0..<4800 {
+            ch0[i] = 0.25 * Float(sin(2.0 * Double.pi * 440.0 * Double(i) / 48_000.0))
+        }
+
+        let normalized = try #require(MeetingAudioCaptureEngine.normalizeMicBuffer(raw, to: normalizedFormat))
+        #expect(normalized.format.channelCount == 1)
+        #expect(normalized.frameLength == 4800)
+
+        // Writing normalized buffers to the recording file produces playable non-zero-duration audio.
+        let (fileURL, audioFile) = try #require(MeetingAudioCaptureEngine.createRecordingFile(matching: normalizedFormat))
+        defer { try? FileManager.default.removeItem(at: fileURL) }
+        for _ in 0..<5 {
+            try audioFile.write(from: normalized)
+        }
+        audioFile.close()
+
+        let data = try Data(contentsOf: fileURL)
+        #expect(!data.isEmpty)
+        let player = try AVAudioPlayer(data: data)
+        #expect(player.duration > 0.4)
+        #expect(RecorderScreen.validatePlayableAudio(data: data, duration: player.duration) == nil)
+
+        // Converting normalized mono Float32 to 16kHz Int16 (SpeechAnalyzer target) succeeds.
+        let speechFormat = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 1, interleaved: true)!
+        let converter = try #require(AVAudioConverter(from: normalizedFormat, to: speechFormat))
+        let converted = try #require(MeetingAudioCaptureEngine.convertBuffer(normalized, with: converter, to: speechFormat))
+        #expect(converted.frameLength > 0)
+    }
+
+    @Test("MeetingBleedSuppressor.linearRMS handles interleaved multi-channel buffers safely")
+    func linearRMSHandlesInterleavedBuffers() throws {
+        let interleavedFloat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 2, interleaved: true)!
+        let floatBuf = try #require(AVAudioPCMBuffer(pcmFormat: interleavedFloat, frameCapacity: 1024))
+        floatBuf.frameLength = 1024
+        let fPtr = floatBuf.floatChannelData![0]
+        for i in 0..<1024 {
+            fPtr[i * 2] = 0.0        // ch0 silent
+            fPtr[i * 2 + 1] = 0.5    // ch1 constant 0.5
+        }
+        let floatRMS = MeetingBleedSuppressor.linearRMS(floatBuf)
+        #expect(abs(floatRMS - 0.5) < 0.01)
+
+        let interleavedInt16 = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 2, interleaved: true)!
+        let intBuf = try #require(AVAudioPCMBuffer(pcmFormat: interleavedInt16, frameCapacity: 512))
+        intBuf.frameLength = 512
+        let iPtr = intBuf.int16ChannelData![0]
+        for i in 0..<512 {
+            iPtr[i * 2] = Int16(Int32(Int16.max) / 2)
+            iPtr[i * 2 + 1] = 0
+        }
+        let intRMS = MeetingBleedSuppressor.linearRMS(intBuf)
+        #expect(abs(intRMS - 0.5) < 0.01)
+    }
+
     // MARK: - RecorderScreen Status & Permission Banner Helpers
 
     @MainActor
-    @Test("RecorderScreen status labels and permission banner logic reflect capture mode")
+    @Test("RecorderScreen status labels, playback validation, and permission banner logic")
     func recorderScreenStatusAndPermissionHelpers() {
         #expect(
-            RecorderScreen.liveCaptureStatusLabel(systemAudioEnabled: true, voiceProcessingEnabled: true)
-                == "Mic (Me, AEC) + Diarized System Audio"
-        )
-        #expect(
-            RecorderScreen.liveCaptureStatusLabel(systemAudioEnabled: true, voiceProcessingEnabled: false)
+            RecorderScreen.liveCaptureStatusLabel(systemAudioEnabled: true)
                 == "Mic (Me) + Diarized System Audio"
         )
         #expect(
-            RecorderScreen.liveCaptureStatusLabel(systemAudioEnabled: false, voiceProcessingEnabled: false)
+            RecorderScreen.liveCaptureStatusLabel(systemAudioEnabled: false)
                 == "Diarized Microphone"
         )
+
+        #expect(RecorderScreen.validatePlayableAudio(data: Data(), duration: 1.0) != nil)
+        #expect(RecorderScreen.validatePlayableAudio(data: Data([0x01, 0x02]), duration: 0) != nil)
+        #expect(RecorderScreen.validatePlayableAudio(data: Data([0x01, 0x02]), duration: 1.5) == nil)
 
         #expect(RecorderScreen.speakerClusterCountText(count: 1, systemAudioEnabled: true) == "1 remote speaker")
         #expect(RecorderScreen.speakerClusterCountText(count: 2, systemAudioEnabled: true) == "2 remote speakers")
