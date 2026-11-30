@@ -1,12 +1,15 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -711,5 +714,144 @@ func TestDockerGuardPinsBindMountsViaFD(t *testing.T) {
 	mounts := asList(hc["Mounts"])
 	if len(mounts) != 1 || asMap(mounts[0])["Source"] != "/run/vesper-binds/run-pin/1" {
 		t.Fatalf("expected pinned mount source, got %v", mounts)
+	}
+}
+
+func sendRawHTTPRequest(t *testing.T, addr, method, target, body string) int {
+	t.Helper()
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatalf("dial %s: %v", addr, err)
+	}
+	defer conn.Close()
+	raw := fmt.Sprintf("%s %s HTTP/1.1\r\nHost: docker\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
+		method, target, len(body), body)
+	if _, err := io.WriteString(conn, raw); err != nil {
+		t.Fatalf("write request: %v", err)
+	}
+	res, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatalf("read response for %s %s: %v", method, target, err)
+	}
+	_ = res.Body.Close()
+	return res.StatusCode
+}
+
+func TestDockerGuardRejectsPathTraversalAndDotSegments(t *testing.T) {
+	engine := newFakeEngine()
+	c := newGuardClient(t, "run-1", engine)
+	addr := c.srv.Listener.Addr().String()
+
+	cases := []struct {
+		method string
+		target string
+	}{
+		{http.MethodPost, "/v1.45/images/../containers/create"},
+		{http.MethodPost, "/containers/foo/../create"},
+		{http.MethodPost, "/v1.45/./build"},
+		{http.MethodPost, "//containers/create"},
+		{http.MethodPost, "/v1.45//containers/create"},
+		{http.MethodPost, "/v1.45/%2e%2e/containers/create"},
+		{http.MethodPost, "/v1.45/%2E%2E/containers/create"},
+		{http.MethodPost, "/v1.45/images%2f..%2fcontainers/create"},
+		{http.MethodPost, "/v1.45/containers%2Fcreate"},
+		{http.MethodPost, "/v1.45/containers%5ccreate"},
+		{http.MethodPost, "/v1.45/containers/create%00"},
+		{http.MethodGet, "/v1.45/images/postgres/../../containers/json"},
+	}
+	for _, tc := range cases {
+		code := sendRawHTTPRequest(t, addr, tc.method, tc.target, `{"Image":"alpine","HostConfig":{"Privileged":true}}`)
+		if code != http.StatusBadRequest {
+			t.Errorf("%s %s: got %d, want 400", tc.method, tc.target, code)
+		}
+	}
+	if len(engine.seen) != 0 {
+		t.Fatalf("traversal requests reached dockerd: %v", engine.seen)
+	}
+
+	// Legitimate dotted registry image names still work.
+	engine.images["ghcr.io/org/app:1.0"] = map[string]any{"Id": "sha256:123"}
+	if code, _ := c.do(http.MethodGet, "/images/ghcr.io/org/app:1.0/json", nil); code != http.StatusOK {
+		t.Errorf("GET dotted image name: got %d, want 200", code)
+	}
+}
+
+func TestDockerGuardBuildQueryAllowlist(t *testing.T) {
+	engine := newFakeEngine()
+	c := newGuardClient(t, "run-1", engine)
+
+	for _, bad := range []string{
+		"/build?remote=http://169.254.169.254/latest/meta-data",
+		"/build?cgroupparent=/",
+		"/build?securityopt=seccomp=unconfined",
+		"/build?extrahosts=host.docker.internal:127.0.0.1",
+		"/build?outputs=type=local,dest=/etc",
+		"/build?session=abc",
+		"/build?shmsize=67108864",
+		"/build?unknownparam=1",
+		"/build?dockerfile=../../etc/passwd",
+		"/build?dockerfile=/etc/passwd",
+		"/build?dockerfile=foo%5cbar",
+	} {
+		if code, out := c.do(http.MethodPost, bad, nil); code != http.StatusForbidden {
+			t.Errorf("POST %s: got %d %v, want 403", bad, code, out)
+		}
+	}
+	if code, out := c.do(http.MethodPost, "/build?labels=not-json", nil); code != http.StatusBadRequest {
+		t.Errorf("POST /build with invalid labels JSON: got %d %v, want 400", code, out)
+	}
+	if code, out := c.do(http.MethodPost, "/build?t=app:1;remote=http://evil", nil); code != http.StatusBadRequest {
+		t.Errorf("POST /build with semicolon query: got %d %v, want 400", code, out)
+	}
+	if code, out := c.do(http.MethodPost, "/containers/create?unknown=1", map[string]any{"Image": "alpine"}); code != http.StatusForbidden {
+		t.Errorf("POST /containers/create with unknown query param: got %d %v, want 403", code, out)
+	}
+	if code, out := c.do(http.MethodPost, "/images/create?fromImage=alpine&unknown=1", nil); code != http.StatusForbidden {
+		t.Errorf("POST /images/create with unknown query param: got %d %v, want 403", code, out)
+	}
+	if len(engine.seen) != 0 {
+		t.Fatalf("refused query param requests reached dockerd: %v", engine.seen)
+	}
+
+	// Safe build params are forwarded with the turn label stamped and version=1.
+	q := url.Values{
+		"t":           {"app:dev", "app:latest"},
+		"dockerfile":  {"docker/Dockerfile.prod"},
+		"buildargs":   {`{"GO_VERSION":"1.24"}`},
+		"target":      {"builder"},
+		"nocache":     {"1"},
+		"pull":        {"1"},
+		"rm":          {"1"},
+		"forcerm":     {"1"},
+		"q":           {"1"},
+		"labels":      {`{"env":"test"}`},
+		"networkmode": {"bridge"},
+		"memory":      {"536870912"},
+	}
+	if code, out := c.do(http.MethodPost, "/build?"+q.Encode(), nil); code >= 400 {
+		t.Fatalf("POST /build with safe params: got %d %v, want 200", code, out)
+	}
+	if !engine.reached("POST /build?") {
+		t.Fatalf("safe build did not reach dockerd; seen=%v", engine.seen)
+	}
+	gotURL, err := url.Parse(strings.TrimPrefix(engine.seen[len(engine.seen)-1], "POST "))
+	if err != nil {
+		t.Fatalf("parse forwarded build URL: %v", err)
+	}
+	gotQ := gotURL.Query()
+	if gotQ.Get("version") != "1" || gotQ.Get("dockerfile") != "docker/Dockerfile.prod" || gotQ.Get("target") != "builder" {
+		t.Errorf("unexpected forwarded build query: %v", gotQ)
+	}
+	var lbls map[string]string
+	if err := json.Unmarshal([]byte(gotQ.Get("labels")), &lbls); err != nil {
+		t.Fatalf("unmarshal forwarded labels: %v", err)
+	}
+	if lbls["env"] != "test" || lbls[guestproto.DockerGuardLabel] != "run-1" {
+		t.Errorf("forwarded labels = %v, want env=test and turn label", lbls)
+	}
+
+	// Safe container create query params (name, platform) succeed.
+	if code, out := c.do(http.MethodPost, "/containers/create?name=web&platform=linux/amd64", map[string]any{"Image": "alpine"}); code != http.StatusCreated {
+		t.Errorf("POST /containers/create with safe query params: got %d %v, want 201", code, out)
 	}
 }

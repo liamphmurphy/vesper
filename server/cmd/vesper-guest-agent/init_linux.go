@@ -45,6 +45,7 @@ func bootstrapPID1() error {
 	if err := mountCoreFS(); err != nil {
 		return fmt.Errorf("core mounts: %w", err)
 	}
+	applyGuestSysctls("/proc/sys")
 	if err := setupCgroupsV2(); err != nil {
 		return fmt.Errorf("cgroup2 setup: %w", err)
 	}
@@ -347,13 +348,60 @@ func mountPersistentNix(dev string) error {
 	return nil
 }
 
+const (
+	cacheROBaseDir      = "/run/cache-ro"
+	cacheOverlayBaseDir = "/run/vesper-cache-ovl"
+)
+
+// guestHardeningSysctls enables kernel symlink, hardlink, FIFO, and regular
+// file protections in world-writable sticky directories such as /tmp.
+var guestHardeningSysctls = []struct {
+	key string
+	val string
+}{
+	{"fs/protected_hardlinks", "1"},
+	{"fs/protected_symlinks", "1"},
+	{"fs/protected_fifos", "2"},
+	{"fs/protected_regular", "2"},
+}
+
+func writeSysctl(procSysRoot, key, val string) error {
+	p := filepath.Join(procSysRoot, filepath.FromSlash(key))
+	return os.WriteFile(p, []byte(val+"\n"), 0o644)
+}
+
+func applyGuestSysctls(procSysRoot string) {
+	for _, s := range guestHardeningSysctls {
+		if err := writeSysctl(procSysRoot, s.key, s.val); err != nil {
+			fmt.Fprintf(os.Stderr, "vesper-guest-agent: warning: set sysctl %s=%s: %v\n", s.key, s.val, err)
+		}
+	}
+}
+
+func prepareROCacheOverlayDirs(roBase, ovlBase, label string) (lower, upper, work string, err error) {
+	if label == "" || label == "." || label == ".." || filepath.Base(label) != label {
+		return "", "", "", fmt.Errorf("invalid cache label %q", label)
+	}
+	lower = filepath.Join(roBase, label)
+	labelOvl := filepath.Join(ovlBase, label)
+	upper = filepath.Join(labelOvl, "upper")
+	work = filepath.Join(labelOvl, "work")
+	for _, dir := range []string{roBase, lower, ovlBase, labelOvl, upper, work} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return "", "", "", err
+		}
+		if err := os.Chmod(dir, 0o700); err != nil {
+			return "", "", "", err
+		}
+	}
+	return lower, upper, work, nil
+}
+
 func mountROCacheWithOverlay(dev, target, label string) {
-	lower := filepath.Join("/run/cache-ro", label)
-	upper := filepath.Join("/tmp/cache-ovl", label, "upper")
-	work := filepath.Join("/tmp/cache-ovl", label, "work")
-	_ = os.MkdirAll(lower, 0o755)
-	_ = os.MkdirAll(upper, 0o755)
-	_ = os.MkdirAll(work, 0o755)
+	lower, upper, work, err := prepareROCacheOverlayDirs(cacheROBaseDir, cacheOverlayBaseDir, label)
+	if err != nil {
+		return
+	}
 	_ = os.MkdirAll(target, 0o755)
 	if err := unix.Mount(dev, lower, "erofs", unix.MS_RDONLY, ""); err != nil {
 		return

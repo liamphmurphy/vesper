@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -97,8 +98,79 @@ func newDockerGuard(key string, engine http.RoundTripper) *dockerGuard {
 
 var apiVersionRe = regexp.MustCompile(`^/v[0-9]+(\.[0-9]+)?`)
 
+// validateRawGuardPath rejects dot-segment traversals, empty segments (//),
+// backslashes, NUL bytes, and percent-encoded slashes/dots/backslashes/NULs
+// before any route matching or forwarding.
+func validateRawGuardPath(raw string) error {
+	if raw == "" || !strings.HasPrefix(raw, "/") {
+		return errors.New("invalid request path")
+	}
+	if strings.ContainsAny(raw, "\x00\\") {
+		return errors.New("request path contains forbidden character")
+	}
+	if strings.Contains(raw, "//") {
+		return errors.New("request path contains empty segment")
+	}
+	lower := strings.ToLower(raw)
+	for _, enc := range []string{"%2e", "%2f", "%5c", "%00"} {
+		if strings.Contains(lower, enc) {
+			return fmt.Errorf("request path contains forbidden escape %s", enc)
+		}
+	}
+	for _, seg := range strings.Split(raw, "/") {
+		if seg == "." || seg == ".." {
+			return fmt.Errorf("request path contains dot segment %q", seg)
+		}
+	}
+	return nil
+}
+
+// canonicalizeGuardPath validates and canonicalizes r.URL.Path before and after
+// stripping any /vX.Y API version prefix, and rewrites r.URL.Path (clearing
+// r.URL.RawPath) so dockerd receives the exact path the guard validated.
+func canonicalizeGuardPath(r *http.Request) (string, error) {
+	candidates := []string{r.URL.Path}
+	if r.URL.RawPath != "" {
+		candidates = append(candidates, r.URL.RawPath)
+	}
+	if strings.HasPrefix(r.RequestURI, "/") {
+		rawPath, _, _ := strings.Cut(r.RequestURI, "?")
+		candidates = append(candidates, rawPath)
+	}
+	for _, raw := range candidates {
+		if err := validateRawGuardPath(raw); err != nil {
+			return "", err
+		}
+	}
+	cleaned := path.Clean(r.URL.Path)
+	var ver string
+	rest := cleaned
+	if loc := apiVersionRe.FindStringIndex(cleaned); loc != nil && (loc[1] == len(cleaned) || cleaned[loc[1]] == '/') {
+		ver = cleaned[:loc[1]]
+		rest = cleaned[loc[1]:]
+	}
+	if rest == "" {
+		rest = "/"
+	}
+	rest = path.Clean(rest)
+	if err := validateRawGuardPath(rest); err != nil {
+		return "", err
+	}
+	if ver != "" {
+		r.URL.Path = ver + rest
+	} else {
+		r.URL.Path = rest
+	}
+	r.URL.RawPath = ""
+	return rest, nil
+}
+
 func (g *dockerGuard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	p := apiVersionRe.ReplaceAllString(r.URL.Path, "")
+	p, err := canonicalizeGuardPath(r)
+	if err != nil {
+		guardError(w, http.StatusBadRequest, "%v", err)
+		return
+	}
 	parts := strings.Split(strings.Trim(p, "/"), "/")
 	get := r.Method == http.MethodGet || r.Method == http.MethodHead
 	post := r.Method == http.MethodPost
@@ -177,7 +249,11 @@ func (g *dockerGuard) filter() string { return guestproto.DockerGuardLabel + "="
 
 // forwardFiltered lists only what this turn created.
 func (g *dockerGuard) forwardFiltered(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		guardError(w, http.StatusBadRequest, "query: %v", err)
+		return
+	}
 	rawFilters, err := singleQueryParam(q, "filters")
 	if err != nil {
 		guardError(w, http.StatusBadRequest, "%v", err)
@@ -294,7 +370,32 @@ func (g *dockerGuard) exec(w http.ResponseWriter, r *http.Request, id, action st
 	g.fwd.ServeHTTP(w, r)
 }
 
+var allowedCreateContainerParams = map[string]bool{
+	"name":     true,
+	"platform": true,
+}
+
 func (g *dockerGuard) createContainer(w http.ResponseWriter, r *http.Request) {
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		guardError(w, http.StatusBadRequest, "query: %v", err)
+		return
+	}
+	outQ := url.Values{}
+	for k := range q {
+		if !allowedCreateContainerParams[k] {
+			guardError(w, http.StatusForbidden, "container create query parameter %q isn't allowed", k)
+			return
+		}
+		v, err := singleQueryParam(q, k)
+		if err != nil {
+			guardError(w, http.StatusBadRequest, "%v", err)
+			return
+		}
+		outQ.Set(k, v)
+	}
+	r.URL.RawQuery = outQ.Encode()
+
 	body, ok := readGuardJSON(w, r)
 	if !ok {
 		return
@@ -593,30 +694,46 @@ func (g *dockerGuard) imageReplaceable(ctx context.Context, ref string, pull boo
 	return pull && len(info.RepoDigests) > 0
 }
 
+var allowedCreateImageSingleParams = map[string]bool{
+	"fromImage": true,
+	"fromSrc":   true,
+	"repo":      true,
+	"tag":       true,
+	"message":   true,
+	"platform":  true,
+}
+
 // createImage pulls, or imports a tarball the client uploads (docker import).
 // An import is labelled like a build, so it counts as made by a turn.
 func (g *dockerGuard) createImage(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
-	src, err := singleQueryParam(q, "fromSrc")
+	q, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil {
-		guardError(w, http.StatusBadRequest, "%v", err)
+		guardError(w, http.StatusBadRequest, "query: %v", err)
 		return
 	}
-	ref, err := singleQueryParam(q, "fromImage")
-	if err != nil {
-		guardError(w, http.StatusBadRequest, "%v", err)
-		return
+	outQ := url.Values{}
+	for k, vals := range q {
+		if k == "changes" {
+			for _, v := range vals {
+				outQ.Add("changes", v)
+			}
+			continue
+		}
+		if !allowedCreateImageSingleParams[k] {
+			guardError(w, http.StatusForbidden, "image create query parameter %q isn't allowed", k)
+			return
+		}
+		v, err := singleQueryParam(q, k)
+		if err != nil {
+			guardError(w, http.StatusBadRequest, "%v", err)
+			return
+		}
+		outQ.Set(k, v)
 	}
-	repo, err := singleQueryParam(q, "repo")
-	if err != nil {
-		guardError(w, http.StatusBadRequest, "%v", err)
-		return
-	}
-	tag, err := singleQueryParam(q, "tag")
-	if err != nil {
-		guardError(w, http.StatusBadRequest, "%v", err)
-		return
-	}
+	src := outQ.Get("fromSrc")
+	ref := outQ.Get("fromImage")
+	repo := outQ.Get("repo")
+	tag := outQ.Get("tag")
 	if src != "" {
 		ref = repo
 	}
@@ -632,9 +749,9 @@ func (g *dockerGuard) createImage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if src != "" {
-		q.Add("changes", "LABEL "+guestproto.DockerGuardLabel+"="+g.key)
-		r.URL.RawQuery = q.Encode()
+		outQ.Add("changes", "LABEL "+guestproto.DockerGuardLabel+"="+g.key)
 	}
+	r.URL.RawQuery = outQ.Encode()
 	g.fwd.ServeHTTP(w, r)
 }
 
@@ -655,50 +772,103 @@ func (g *dockerGuard) removeImage(w http.ResponseWriter, r *http.Request, ref st
 	g.fwd.ServeHTTP(w, r)
 }
 
+// allowedBuildSingleParams is the strict allowlist of single-valued query
+// parameters forwarded on POST /build. Dangerous parameters such as remote,
+// cgroupparent, securityopt, extrahosts, outputs, and session are refused.
+var allowedBuildSingleParams = map[string]bool{
+	"dockerfile":  true,
+	"q":           true,
+	"nocache":     true,
+	"pull":        true,
+	"rm":          true,
+	"forcerm":     true,
+	"buildargs":   true,
+	"labels":      true,
+	"target":      true,
+	"platform":    true,
+	"squash":      true,
+	"cachefrom":   true,
+	"networkmode": true,
+	"version":     true,
+	"memory":      true,
+	"memswap":     true,
+	"cpushares":   true,
+	"cpuperiod":   true,
+	"cpuquota":    true,
+}
+
+func validateDockerfileParam(df string) error {
+	if strings.ContainsAny(df, "\x00\\") || strings.HasPrefix(df, "/") {
+		return fmt.Errorf("dockerfile path %q isn't allowed", df)
+	}
+	for _, seg := range strings.Split(df, "/") {
+		if seg == ".." {
+			return fmt.Errorf("dockerfile path %q isn't allowed", df)
+		}
+	}
+	return nil
+}
+
 // build runs a classic (non-BuildKit) build: its RUN steps are containers
 // with the daemon's defaults (no privileges, no mounts). BuildKit is refused
 // because its session and gRPC streams carry requests the guard can't read.
 func (g *dockerGuard) build(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
-	v, err := singleQueryParam(q, "version")
+	q, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil {
-		guardError(w, http.StatusBadRequest, "%v", err)
+		guardError(w, http.StatusBadRequest, "query: %v", err)
 		return
 	}
-	if v != "" && v != "1" {
+	outQ := url.Values{}
+	for k, vals := range q {
+		if k == "t" {
+			for _, tag := range vals {
+				if !g.imageReplaceable(r.Context(), tag, false) {
+					guardError(w, http.StatusForbidden, "tag %s names an image a turn didn't make; pick another tag", tag)
+					return
+				}
+				outQ.Add("t", tag)
+			}
+			continue
+		}
+		if !allowedBuildSingleParams[k] {
+			guardError(w, http.StatusForbidden, "build query parameter %q isn't allowed", k)
+			return
+		}
+		v, err := singleQueryParam(q, k)
+		if err != nil {
+			guardError(w, http.StatusBadRequest, "%v", err)
+			return
+		}
+		outQ.Set(k, v)
+	}
+	if v := outQ.Get("version"); v != "" && v != "1" {
 		guardError(w, http.StatusForbidden, "BuildKit isn't available to agents; build with DOCKER_BUILDKIT=0")
 		return
 	}
-	mode, err := singleQueryParam(q, "networkmode")
-	if err != nil {
-		guardError(w, http.StatusBadRequest, "%v", err)
-		return
-	}
-	switch mode {
+	switch mode := outQ.Get("networkmode"); mode {
 	case "", "default", "bridge", "none":
 	default:
 		guardError(w, http.StatusForbidden, "builds run on the default bridge, not %q", mode)
 		return
 	}
-	for _, tag := range q["t"] {
-		if !g.imageReplaceable(r.Context(), tag, false) {
-			guardError(w, http.StatusForbidden, "tag %s names an image a turn didn't make; pick another tag", tag)
+	if df := outQ.Get("dockerfile"); df != "" {
+		if err := validateDockerfileParam(df); err != nil {
+			guardError(w, http.StatusForbidden, "%v", err)
 			return
 		}
 	}
-	rawLabels, err := singleQueryParam(q, "labels")
-	if err != nil {
-		guardError(w, http.StatusBadRequest, "%v", err)
-		return
-	}
 	var own map[string]any
-	if rawLabels != "" {
-		_ = json.Unmarshal([]byte(rawLabels), &own)
+	if rawLabels := outQ.Get("labels"); rawLabels != "" {
+		own, err = decodeStrictJSONObject([]byte(rawLabels))
+		if err != nil {
+			guardError(w, http.StatusBadRequest, "labels: %v", err)
+			return
+		}
 	}
 	b, _ := json.Marshal(g.labels(own))
-	q.Set("labels", string(b))
-	q.Set("version", "1")
-	r.URL.RawQuery = q.Encode()
+	outQ.Set("labels", string(b))
+	outQ.Set("version", "1")
+	r.URL.RawQuery = outQ.Encode()
 	g.fwd.ServeHTTP(w, r)
 }
 
