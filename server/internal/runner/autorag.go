@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/liamphmurphy/vesper/server/internal/agentdef"
 	"github.com/liamphmurphy/vesper/server/internal/memory"
 	"github.com/liamphmurphy/vesper/server/internal/runs"
 	"github.com/liamphmurphy/vesper/server/internal/semantic"
@@ -76,6 +77,7 @@ func (r *Runner) chatAutoRAGPrompt(ctx context.Context, q *store.Queries, c runC
 		SpaceID:                 space,
 		Prompt:                  prompt,
 		AlreadyIndexedMemoryIDs: indexedIDs,
+		IsLocalModel:            c.run.Harness == agentdef.HarnessLocal,
 	})
 	if err != nil {
 		r.Log.Debug("auto-rag recall skipped", "run", c.run.ID, "err", err)

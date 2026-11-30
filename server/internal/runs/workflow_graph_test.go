@@ -15,7 +15,7 @@ func testWorkflow() WorkflowGraph {
 			{ID: "ok", Type: NodeGate, Title: "OK", Config: WorkflowConfig{RetryFrom: "brief", Show: []string{"work"}}},
 			{ID: "page", Type: NodeWiki, Title: "Page", Config: WorkflowConfig{Path: "Notes/Result"}},
 		},
-		Edges: []WorkflowEdge{{"start", "brief"}, {"brief", "work"}, {"work", "ok"}, {"ok", "page"}},
+		Edges: []WorkflowEdge{{From: "start", To: "brief"}, {From: "brief", To: "work"}, {From: "work", To: "ok"}, {From: "ok", To: "page"}},
 	}
 }
 
@@ -34,10 +34,10 @@ func TestValidateWorkflowRejects(t *testing.T) {
 		edit func(*WorkflowGraph)
 		want string
 	}{
-		"cycle": {func(g *WorkflowGraph) { g.Edges = append(g.Edges, WorkflowEdge{"work", "brief"}) }, "cycle"},
+		"cycle": {func(g *WorkflowGraph) { g.Edges = append(g.Edges, WorkflowEdge{From: "work", To: "brief"}) }, "cycle"},
 		"no gate before wiki": {func(g *WorkflowGraph) {
 			g.Nodes = slices.DeleteFunc(g.Nodes, func(n WorkflowNode) bool { return n.Type == NodeGate })
-			g.Edges = []WorkflowEdge{{"start", "brief"}, {"brief", "work"}, {"work", "page"}}
+			g.Edges = []WorkflowEdge{{From: "start", To: "brief"}, {From: "brief", To: "work"}, {From: "work", To: "page"}}
 		}, "human gate"},
 		"unknown variable":    {func(g *WorkflowGraph) { g.Nodes[2].Config.Prompt = "{{ghost.output}}" }, "{{ghost}}"},
 		"downstream variable": {func(g *WorkflowGraph) { g.Nodes[1].Config.Prompt = "{{work.output}}" }, "{{work}}"},
@@ -45,7 +45,7 @@ func TestValidateWorkflowRejects(t *testing.T) {
 			g.Nodes = append(g.Nodes, WorkflowNode{ID: "again", Type: NodeTrigger, Title: "Again"})
 		}, "exactly one trigger"},
 		"retry target after gate": {func(g *WorkflowGraph) { g.Nodes[3].Config.RetryFrom = "page" }, "re-run"},
-		"output has a child":      {func(g *WorkflowGraph) { g.Edges = append(g.Edges, WorkflowEdge{"page", "ok"}) }, "cycle"},
+		"output has a child":      {func(g *WorkflowGraph) { g.Edges = append(g.Edges, WorkflowEdge{From: "page", To: "ok"}) }, "cycle"},
 		"disconnected":            {func(g *WorkflowGraph) { g.Edges = g.Edges[:3] }, "Connect"},
 	}
 	for name, c := range cases {
@@ -116,7 +116,7 @@ func checkedWorkflow() WorkflowGraph {
 			{ID: "approve", Type: NodeGate, Title: "Approve", Config: WorkflowConfig{RetryFrom: "generate", RequiresCheck: "verify"}},
 			{ID: "library", Type: NodeLibrary, Title: "Save", Config: WorkflowConfig{Title: "Map"}},
 		},
-		Edges: []WorkflowEdge{{"start", "generate"}, {"generate", "verify"}, {"verify", "approve"}, {"approve", "library"}},
+		Edges: []WorkflowEdge{{From: "start", To: "generate"}, {From: "generate", To: "verify"}, {From: "verify", To: "approve"}, {From: "approve", To: "library"}},
 	}
 }
 
@@ -138,11 +138,11 @@ func TestValidateWorkflowChecks(t *testing.T) {
 		"tied on an agent":        {func(g *WorkflowGraph) { g.Nodes[1].Config.RequiresCheck = "verify" }, "Only gates"},
 		"tied check isn't a parent": {func(g *WorkflowGraph) {
 			g.Nodes = append(g.Nodes, WorkflowNode{ID: "polish", Type: NodeAgent, Title: "Polish", Config: WorkflowConfig{Prompt: "Polish"}})
-			g.Edges = []WorkflowEdge{{"start", "generate"}, {"generate", "verify"}, {"verify", "polish"}, {"polish", "approve"}, {"approve", "library"}}
+			g.Edges = []WorkflowEdge{{From: "start", To: "generate"}, {From: "generate", To: "verify"}, {From: "verify", To: "polish"}, {From: "polish", To: "approve"}, {From: "approve", To: "library"}}
 		}, "connected directly"},
 		"changes skip the check": {func(g *WorkflowGraph) {
 			g.Nodes = append(g.Nodes, WorkflowNode{ID: "extra", Type: NodeAgent, Title: "Extra", Config: WorkflowConfig{Prompt: "More"}})
-			g.Edges = append(g.Edges, WorkflowEdge{"verify", "extra"}, WorkflowEdge{"extra", "approve"})
+			g.Edges = append(g.Edges, WorkflowEdge{From: "verify", To: "extra"}, WorkflowEdge{From: "extra", To: "approve"})
 			g.Nodes[3].Config.RetryFrom = "extra"
 		}, "could never unlock"},
 	}
@@ -187,7 +187,7 @@ func TestWorkflowReadyHoldsBackAFailedCheck(t *testing.T) {
 	}
 	g = checkedWorkflow()
 	g.Nodes = append(g.Nodes, WorkflowNode{ID: "post", Type: NodeChat, Title: "Post"})
-	g.Edges = append(g.Edges, WorkflowEdge{"verify", "post"})
+	g.Edges = append(g.Edges, WorkflowEdge{From: "verify", To: "post"})
 	if got := ready(g, "failed"); !slices.Equal(got, []string{"approve"}) {
 		t.Fatalf("an output after a failed check ran: %v", got)
 	}

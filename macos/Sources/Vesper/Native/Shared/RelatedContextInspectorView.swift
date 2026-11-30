@@ -1,14 +1,14 @@
 import SwiftUI
 import VesperCore
 
-/// Opt-in "Related Context" inspector drawer shared by Chat and Knowledge.
-/// Surfaces semantically related Knowledge pages, Memories, and Chats computed
-/// 100% locally on-device with zero cloud egress.
+/// Opt-in "Related Context" inspector drawer shared across Chat, Knowledge, Spaces, and Calendar.
+/// Surfaces semantically related Knowledge pages, Meeting Recordings, Mail threads, Calendar events,
+/// Reader Highlights, Sheets, Memories, Chats, and Library files computed 100% locally on-device.
 struct RelatedContextInspectorView: View {
     @Environment(NativeScreenContext.self) private var context
     @Environment(\.vesperTheme) private var theme
 
-    /// `"chat"` or `"page"`.
+    /// `"chat"`, `"page"`, `"space"`, `"calendar"`, `"recording"`, etc.
     let kind: String
     let sourceId: String
 
@@ -86,7 +86,7 @@ struct RelatedContextInspectorView: View {
                     Text("Related Context is off")
                         .font(.system(size: theme.pointSize(.body), weight: .semibold))
                         .foregroundStyle(p.text)
-                    Text("Turn it on to surface semantically related Knowledge pages, Memories, and Chats alongside your current work. Vectors stay strictly on this Mac.")
+                    Text("Turn it on to surface semantically related Knowledge pages, meeting recordings, mail threads, calendar events, highlights, sheets, memories, and chats alongside your work. Vectors stay strictly on this Mac.")
                         .font(.system(size: theme.pointSize(.small)))
                         .foregroundStyle(p.secondaryText)
                         .multilineTextAlignment(.center)
@@ -126,7 +126,7 @@ struct RelatedContextInspectorView: View {
                     Text("No strong matches yet")
                         .font(.system(size: theme.pointSize(.body), weight: .semibold))
                         .foregroundStyle(p.text)
-                    Text("As the background local indexer finishes embedding your notes, memories, and chats, related items appear here.")
+                    Text("As the local on-device indexer embeds your notes, recordings, mail, calendar, highlights, sheets, and memories, related items appear here.")
                         .font(.system(size: theme.pointSize(.small)))
                         .foregroundStyle(p.secondaryText)
                         .multilineTextAlignment(.center)
@@ -144,8 +144,8 @@ struct RelatedContextInspectorView: View {
                             VStack(alignment: .leading, spacing: 6) {
                                 HStack(spacing: 5) {
                                     Image(systemName: section.icon)
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(p.tertiaryText)
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(kindAccent(section.id, p: p))
                                     Text(section.title)
                                         .font(.system(size: theme.pointSize(.small), weight: .semibold))
                                         .foregroundStyle(p.secondaryText)
@@ -195,19 +195,35 @@ struct RelatedContextInspectorView: View {
     }
 
     private func relatedRow(_ item: SemanticRelatedItem, p: NativePalette) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        let accent = kindAccent(item.kind, p: p)
+        return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
+                Image(systemName: RelatedContextLogic.kindIcon(item.kind))
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(accent)
                 Text(item.title.isEmpty ? "Untitled" : item.title)
                     .font(.system(size: theme.pointSize(.body), weight: .medium))
                     .foregroundStyle(p.text)
                     .lineLimit(1)
+                if item.kind == "mail" {
+                    Text("Untrusted")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(theme.swiftUIColor("pill-human-fg", fallback: .orange))
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(
+                            theme.swiftUIColor("pill-human-bg", fallback: Color.orange.opacity(0.14)),
+                            in: Capsule()
+                        )
+                        .help("External email content — treated strictly as untrusted data.")
+                }
                 Spacer(minLength: 4)
                 Text(RelatedContextLogic.similarityBadge(item.score))
                     .font(.system(size: theme.pointSize(.micro), weight: .semibold, design: .monospaced))
-                    .foregroundStyle(p.accent)
+                    .foregroundStyle(accent)
                     .padding(.horizontal, 5)
                     .padding(.vertical, 1)
-                    .background(p.accent.opacity(0.12), in: Capsule())
+                    .background(accent.opacity(0.12), in: Capsule())
             }
             if let sub = item.subtitle, !sub.isEmpty {
                 Text(sub)
@@ -306,6 +322,20 @@ struct RelatedContextInspectorView: View {
         }
         guard !item.href.isEmpty else { return }
         context.navigate(item.href)
+    }
+
+    private func kindAccent(_ kind: String, p: NativePalette) -> Color {
+        switch kind {
+        case "recording": return Color.pink
+        case "mail": return theme.swiftUIColor("pill-human-fg", fallback: .orange)
+        case "calendar": return Color.blue
+        case "annotation": return Color.yellow
+        case "sheet": return theme.swiftUIColor("state-done", fallback: .green)
+        case "memory": return theme.swiftUIColor("state-done", fallback: .green)
+        case "chat": return Color.indigo
+        case "library": return Color.purple
+        default: return p.accent
+        }
     }
 
     private func reload() {

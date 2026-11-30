@@ -10304,8 +10304,8 @@ components:
       required: [kind]
       description: Something attached to a message for the assistant to read. Exactly one of id or key; anything in the workspace, whichever project the chat has attached (a canvas must be this chat's).
       properties:
-        kind: { type: string, enum: [artifact, section, ticket, page, canvas] }
-        id: { type: string, format: uuid, description: "Artifact, wiki page or canvas id" }
+        kind: { type: string, enum: [artifact, section, ticket, page, canvas, recording, mail, calendar, annotation, sheet] }
+        id: { type: string, format: uuid, description: "Artifact, wiki page, canvas, recording, mail log, calendar event, annotation, or sheet workbook id" }
         key: { type: string, description: Ticket key, e.g. PAY-214 }
         anchor: { type: string, description: Section anchor when kind is section }
         selection: { $ref: "#/components/schemas/ChatDesignSelection" }
@@ -10594,7 +10594,7 @@ components:
       required: [id, type, title, config]
       properties:
         id: { type: string }
-        type: { type: string, enum: [trigger, enrich, agent, gate, wiki, library, ticket, chat] }
+        type: { type: string, enum: [trigger, enrich, agent, gate, branch, action, wiki, library, ticket, chat] }
         title: { type: string }
         x: { type: number, format: double }
         "y": { type: number, format: double }
@@ -10615,12 +10615,34 @@ components:
             path: { type: string }
             mode: { type: string }
             title: { type: string }
+            trigger_kind: { type: string, description: "trigger: chat (default), schedule, recording_finished, calendar_upcoming, calendar_ended, mail_matched, pr_event, knowledge_updated, or webhook" }
+            trigger_filter:
+              type: object
+              additionalProperties: { type: string }
+              description: "trigger: event filter fields (e.g. lead_minutes, mail_folder, mail_sender, mail_subject, tag, folder_prefix, repo)"
+            condition_op: { type: string, description: "branch: contains, not_contains, equals, matches, json_field, or check_passed" }
+            condition_field: { type: string, description: "branch: optional JSON dot-path or node id to inspect" }
+            condition_value: { type: string, description: "branch: value or regex pattern to match against" }
+            case_sensitive: { type: boolean, description: "branch: match case-sensitively when true" }
+            action_kind: { type: string, description: "action: create_reminder, append_sheet_row, propose_mail_draft, propose_calendar_event, export_knowledge, custom_app_sql, or http_webhook" }
+            action_params:
+              type: object
+              additionalProperties: { type: string }
+              description: "action: deterministic action parameters supporting {{input}} and {{node.output}} templates"
+            tool_scopes:
+              type: array
+              items: { type: string }
+              description: "agent: opt-in cross-app tool scopes (knowledge, workspace_search, calendar, reminders, mail_read, recordings, sheets, custom_apps, connectors)"
+            harness_override: { type: string, description: "agent: optional harness override (e.g. local, claude, codex, antigravity)" }
+            model_override: { type: string, description: "agent: optional model override (including local provider/model ids)" }
     WorkflowEdge:
       type: object
       required: [from, to]
       properties:
         from: { type: string }
         to: { type: string }
+        condition: { type: string, description: "Optional edge branch condition: true, false, default, or match:<value>" }
+        label: { type: string, description: "Optional human-readable label drawn on the edge" }
     WorkflowGraph:
       type: object
       required: [nodes, edges]
@@ -10677,7 +10699,7 @@ components:
       properties:
         node_id: { type: string }
         attempt: { type: integer }
-        state: { type: string, enum: [running, waiting, done, failed, stale] }
+        state: { type: string, enum: [running, waiting, done, failed, stale, skipped] }
         output: { type: string }
         agent_run_id: { type: string, format: uuid }
         decision: { type: string }

@@ -388,6 +388,130 @@ public struct ResolveMemoryInsightBody: Encodable, Sendable, Equatable {
     }
 }
 
+/// Per-source Auto-RAG recall privacy setting combined with live index counts.
+public struct SemanticSourceSetting: Codable, Sendable, Equatable, Hashable, Identifiable {
+    public var id: String { sourceKind }
+    public var sourceKind: String
+    public var label: String
+    public var description: String
+    public var enabled: Bool
+    public var localOnly: Bool
+    public var excludedFolders: [String]
+    public var docs: Int
+    public var chunks: Int
+    public var updatedAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case sourceKind = "source_kind"
+        case label, description, enabled
+        case localOnly = "local_only"
+        case excludedFolders = "excluded_folders"
+        case docs, chunks
+        case updatedAt = "updated_at"
+    }
+
+    public init(
+        sourceKind: String,
+        label: String = "",
+        description: String = "",
+        enabled: Bool = true,
+        localOnly: Bool = false,
+        excludedFolders: [String] = [],
+        docs: Int = 0,
+        chunks: Int = 0,
+        updatedAt: String? = nil
+    ) {
+        self.sourceKind = sourceKind
+        self.label = label
+        self.description = description
+        self.enabled = enabled
+        self.localOnly = localOnly
+        self.excludedFolders = excludedFolders
+        self.docs = docs
+        self.chunks = chunks
+        self.updatedAt = updatedAt
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        sourceKind = try c.decode(String.self, forKey: .sourceKind)
+        label = try c.decodeIfPresent(String.self, forKey: .label) ?? sourceKind.capitalized
+        description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        localOnly = try c.decodeIfPresent(Bool.self, forKey: .localOnly) ?? false
+        excludedFolders = try c.decodeIfPresent([String].self, forKey: .excludedFolders) ?? []
+        docs = try c.decodeIfPresent(Int.self, forKey: .docs) ?? 0
+        chunks = try c.decodeIfPresent(Int.self, forKey: .chunks) ?? 0
+        updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt)
+    }
+}
+
+public struct SemanticSourceSettingsResponse: Codable, Sendable, Equatable {
+    public var sources: [SemanticSourceSetting]
+
+    public init(sources: [SemanticSourceSetting] = []) {
+        self.sources = sources
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        sources = try c.decodeIfPresent([SemanticSourceSetting].self, forKey: .sources) ?? []
+    }
+
+    enum CodingKeys: String, CodingKey { case sources }
+}
+
+public struct UpdateSemanticSourceSettingBody: Encodable, Sendable, Equatable {
+    public var sourceKind: String
+    public var enabled: Bool
+    public var localOnly: Bool
+    public var excludedFolders: [String]
+
+    enum CodingKeys: String, CodingKey {
+        case sourceKind = "source_kind"
+        case enabled
+        case localOnly = "local_only"
+        case excludedFolders = "excluded_folders"
+    }
+
+    public init(sourceKind: String, enabled: Bool, localOnly: Bool, excludedFolders: [String]) {
+        self.sourceKind = sourceKind
+        self.enabled = enabled
+        self.localOnly = localOnly
+        self.excludedFolders = excludedFolders
+    }
+}
+
+public struct SemanticWorkspaceSearchResponse: Codable, Sendable, Equatable {
+    public var items: [SemanticRelatedItem]
+    public var model: String
+
+    public init(items: [SemanticRelatedItem] = [], model: String = "") {
+        self.items = items
+        self.model = model
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        items = try c.decodeIfPresent([SemanticRelatedItem].self, forKey: .items) ?? []
+        model = try c.decodeIfPresent(String.self, forKey: .model) ?? ""
+    }
+
+    enum CodingKeys: String, CodingKey { case items, model }
+}
+
+public struct SemanticReindexResponse: Codable, Sendable, Equatable {
+    public var embedded: Int
+    public var skipped: Int
+    public var status: SemanticSearchStatus?
+
+    public init(embedded: Int = 0, skipped: Int = 0, status: SemanticSearchStatus? = nil) {
+        self.embedded = embedded
+        self.skipped = skipped
+        self.status = status
+    }
+}
+
 public enum SemanticSearchAPI {
     public static func related(
         kind: String,
@@ -513,6 +637,69 @@ public enum SemanticSearchAPI {
             decode: .json
         )
     }
+
+    public static func workspaceSearch(
+        query: String,
+        kinds: [String] = [],
+        spaceId: String? = nil,
+        limit: Int = 15
+    ) -> APIRequest<SemanticWorkspaceSearchResponse> {
+        var items = [
+            URLQueryItem(name: "q", value: query),
+            URLQueryItem(name: "limit", value: String(limit)),
+        ]
+        if !kinds.isEmpty {
+            items.append(URLQueryItem(name: "kinds", value: kinds.joined(separator: ",")))
+        }
+        if let spaceId, !spaceId.isEmpty {
+            items.append(URLQueryItem(name: "space_id", value: spaceId))
+        }
+        return APIRequest(
+            method: "GET",
+            template: "/search/workspace",
+            path: "/api/v1/search/workspace",
+            query: items,
+            decode: .json
+        )
+    }
+
+    public static func sourceSettings() -> APIRequest<SemanticSourceSettingsResponse> {
+        APIRequest(
+            method: "GET",
+            template: "/search/source-settings",
+            path: "/api/v1/search/source-settings",
+            decode: .json
+        )
+    }
+
+    public static func updateSourceSetting(
+        sourceKind: String,
+        enabled: Bool,
+        localOnly: Bool,
+        excludedFolders: [String]
+    ) -> APIRequest<SemanticSourceSetting> {
+        APIRequest(
+            method: "PUT",
+            template: "/search/source-settings",
+            path: "/api/v1/search/source-settings",
+            body: .json(UpdateSemanticSourceSettingBody(
+                sourceKind: sourceKind,
+                enabled: enabled,
+                localOnly: localOnly,
+                excludedFolders: excludedFolders
+            )),
+            decode: .json
+        )
+    }
+
+    public static func reindex() -> APIRequest<SemanticReindexResponse> {
+        APIRequest(
+            method: "POST",
+            template: "/search/reindex",
+            path: "/api/v1/search/reindex",
+            decode: .json
+        )
+    }
 }
 
 /// Pure grouping and formatting helpers for the opt-in Related Context inspector drawer.
@@ -527,24 +714,57 @@ public enum RelatedContextLogic {
     }
 
     public static func sections(from items: [SemanticRelatedItem]) -> [Section] {
-        let pages = items.filter { $0.kind == "page" }
-        let memories = items.filter { $0.kind == "memory" }
-        let chats = items.filter { $0.kind == "chat" }
-        let library = items.filter { $0.kind == "library" }
+        let orderedKinds: [(kind: String, title: String, icon: String)] = [
+            ("page", "Knowledge Pages", "doc.text"),
+            ("recording", "Meeting Recordings", "waveform"),
+            ("mail", "Mail Threads", "envelope"),
+            ("calendar", "Calendar Events", "calendar"),
+            ("annotation", "Reader Highlights", "highlighter"),
+            ("sheet", "Native Sheets", "tablecells"),
+            ("memory", "Memories", "bookmark"),
+            ("chat", "Related Chats", "bubble.left"),
+            ("library", "Library Files", "doc.richtext"),
+        ]
         var out: [Section] = []
-        if !pages.isEmpty {
-            out.append(Section(id: "page", title: "Knowledge Pages", icon: "doc.text", items: pages))
-        }
-        if !memories.isEmpty {
-            out.append(Section(id: "memory", title: "Memories", icon: "bookmark", items: memories))
-        }
-        if !chats.isEmpty {
-            out.append(Section(id: "chat", title: "Related Chats", icon: "bubble.left", items: chats))
-        }
-        if !library.isEmpty {
-            out.append(Section(id: "library", title: "Library Files", icon: "doc.richtext", items: library))
+        for entry in orderedKinds {
+            let group = items.filter { $0.kind == entry.kind }
+            if !group.isEmpty {
+                out.append(Section(id: entry.kind, title: entry.title, icon: entry.icon, items: group))
+            }
         }
         return out
+    }
+
+    public static func kindDisplayName(_ kind: String) -> String {
+        switch kind {
+        case "page": return "Knowledge"
+        case "memory": return "Memory"
+        case "chat": return "Chat"
+        case "library": return "Library"
+        case "recording": return "Recording"
+        case "mail": return "Mail"
+        case "calendar": return "Calendar"
+        case "annotation": return "Highlight"
+        case "sheet": return "Sheet"
+        case "space": return "Space"
+        default: return kind.capitalized
+        }
+    }
+
+    public static func kindIcon(_ kind: String) -> String {
+        switch kind {
+        case "page": return "doc.text"
+        case "memory": return "bookmark"
+        case "chat": return "bubble.left"
+        case "library": return "doc.richtext"
+        case "recording": return "waveform"
+        case "mail": return "envelope"
+        case "calendar": return "calendar"
+        case "annotation": return "highlighter"
+        case "sheet": return "tablecells"
+        case "space": return "square.grid.2x2"
+        default: return "sparkles"
+        }
     }
 
     public static func similarityBadge(_ score: Double) -> String {

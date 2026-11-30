@@ -19,10 +19,11 @@ import (
 
 func (s *Server) recordingsService() *recordings.Service {
 	return &recordings.Service{
-		Pool:   s.Pool,
-		Blobs:  s.Blobs,
-		Bucket: s.ArtifactBucket,
-		Wiki:   s.Wiki,
+		Pool:             s.Pool,
+		Blobs:            s.Blobs,
+		Bucket:           s.ArtifactBucket,
+		Wiki:             s.Wiki,
+		OnRecordingReady: s.onRecordingReadyHook,
 	}
 }
 

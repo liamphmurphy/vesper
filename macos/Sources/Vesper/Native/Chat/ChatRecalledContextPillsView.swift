@@ -160,6 +160,11 @@ struct ChatRecalledContextPillsView: View {
                                 .foregroundStyle(p.tertiaryText)
                                 .lineLimit(1)
                         }
+                        if item.kind == "mail" {
+                            Text("· Untrusted")
+                                .font(.system(size: theme.pointSize(.micro), weight: .semibold))
+                                .foregroundStyle(theme.swiftUIColor("pill-human-fg", fallback: .orange))
+                        }
                         if let pinScopeLabel {
                             Text("· Pinned (\(pinScopeLabel))")
                                 .font(.system(size: theme.pointSize(.micro), weight: .medium))
@@ -366,29 +371,23 @@ struct ChatRecalledContextPillsView: View {
     }
 
     private func icon(for kind: String) -> String {
-        switch kind {
-        case "page": return "doc.text"
-        case "memory": return "bookmark"
-        case "chat": return "bubble.left"
-        case "library": return "doc.richtext"
-        default: return "sparkles"
-        }
+        RelatedContextLogic.kindIcon(kind)
     }
 
     private func kindLabel(_ kind: String) -> String {
-        switch kind {
-        case "page": return "Knowledge"
-        case "memory": return "Memory"
-        case "chat": return "Past Chat"
-        case "library": return "Library"
-        default: return kind.capitalized
-        }
+        kind == "chat" ? "Past Chat" : RelatedContextLogic.kindDisplayName(kind)
     }
 
     private func tint(for kind: String, palette p: NativePalette) -> Color {
         switch kind {
+        case "recording": return Color.pink
+        case "mail": return theme.swiftUIColor("pill-human-fg", fallback: .orange)
+        case "calendar": return Color.blue
+        case "annotation": return Color.yellow
+        case "sheet": return theme.swiftUIColor("state-done", fallback: .green)
         case "memory": return theme.swiftUIColor("state-done", fallback: .green)
-        case "library": return theme.swiftUIColor("state-progress", fallback: .orange)
+        case "chat": return Color.indigo
+        case "library": return Color.purple
         default: return p.accent
         }
     }

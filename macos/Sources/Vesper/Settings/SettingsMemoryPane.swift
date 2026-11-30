@@ -23,11 +23,17 @@ struct SettingsMemoryPane: View {
     @State private var sleepPassRunning = false
     @State private var resolvingInsightIds: Set<String> = []
     @State private var insightFilter: String = "all"
+    @State private var reindexingFabric = false
+    @State private var savingSourceKinds: Set<String> = []
+    @State private var newExcludedFolderByKind: [String: String] = [:]
+    @State private var showFabricSources = true
     @State private var errorMessage: String?
     @State private var statusMessage: String?
 
     private var store: QueryStore? { aux.store }
     private static let insightsRequest = SemanticSearchAPI.memoryInsights(status: "open")
+    private static let sourceSettingsRequest = SemanticSearchAPI.sourceSettings()
+    private static let semanticStatusRequest = SemanticSearchAPI.status()
 
     private var currentRequest: APIRequest<API.MemoryList> {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -57,12 +63,14 @@ struct SettingsMemoryPane: View {
         let personas = store?.entry(API.listPersonas()).data?.personas ?? []
         let entry = store?.entry(currentRequest)
         let insightsData = store?.entry(Self.insightsRequest).data
+        let sourceSettingsData = store?.entry(Self.sourceSettingsRequest).data
+        let semanticStatus = store?.entry(Self.semanticStatusRequest).data
         let freshnessById = insightsData?.freshness ?? [:]
 
         SettingsScrollContainer {
             SettingsPaneHeader(
-                "Memory",
-                subtitle: "What Vesper remembers about you across chats, plus each persona's own memories."
+                "Memory & Context Fabric",
+                subtitle: "What Vesper remembers about you, plus local on-device Auto-RAG recall and privacy across every app."
             ) {
                 HStack(spacing: 8) {
                     Button(sleepPassRunning ? "Scanning…" : "Run Sleep Pass") {
@@ -84,6 +92,10 @@ struct SettingsMemoryPane: View {
 
             if let insightsData {
                 livingMemoryCard(data: insightsData)
+            }
+
+            if let sources = sourceSettingsData?.sources, !sources.isEmpty {
+                contextFabricCard(sources: sources, status: semanticStatus)
             }
 
             SettingsCard {
@@ -178,6 +190,8 @@ struct SettingsMemoryPane: View {
             store?.load(API.listPersonas())
             store?.load(currentRequest)
             store?.load(Self.insightsRequest)
+            store?.load(Self.sourceSettingsRequest)
+            store?.load(Self.semanticStatusRequest)
         }
         .onChange(of: scope) { _, _ in store?.load(currentRequest) }
         .onChange(of: searchText) { _, _ in store?.load(currentRequest) }
@@ -378,6 +392,298 @@ struct SettingsMemoryPane: View {
         let res = try await store.mutate(API.importMemories(body: API.MemoryImport(memories: entries)))
         statusMessage = "Imported \(res.created) new, updated \(res.updated)\(res.failed.isEmpty ? "" : ", \(res.failed.count) failed")."
         return res
+    }
+
+    // MARK: - Universal Context Fabric & Recall Privacy
+
+    private func contextFabricCard(sources: [SemanticSourceSetting], status: SemanticSearchStatus?) -> some View {
+        let totalDocs = sources.reduce(0) { $0 + $1.docs }
+        let totalChunks = sources.reduce(0) { $0 + $1.chunks }
+        let enabledCount = sources.filter(\.enabled).count
+        let localOnlyCount = sources.filter(\.localOnly).count
+
+        return SettingsCard {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .center, spacing: 10) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(Color.accentColor.opacity(0.12))
+                            .frame(width: 32, height: 32)
+                        Image(systemName: "lock.shield")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(Color.accentColor)
+                    }
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text("Universal Context Fabric")
+                                .font(.headline)
+                            SettingsBadge(label: "\(enabledCount)/\(sources.count) active", tone: .done)
+                            if localOnlyCount > 0 {
+                                SettingsBadge(label: "\(localOnlyCount) Local-Only", tone: .human)
+                            }
+                            if status?.throttled == true {
+                                SettingsBadge(label: "Eco Mode", tone: .neutral)
+                            }
+                        }
+                        HStack(spacing: 6) {
+                            Text(RelatedContextLogic.modelDisplayName(status?.model ?? ""))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Text("\u{00B7} \(totalDocs) docs \u{00B7} \(totalChunks) vectors on-device")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+
+                    Spacer()
+
+                    Button {
+                        runFabricReindex()
+                    } label: {
+                        HStack(spacing: 5) {
+                            if reindexingFabric {
+                                ProgressView().controlSize(.mini)
+                            } else {
+                                Image(systemName: "arrow.clockwise")
+                                    .font(.caption)
+                            }
+                            Text(reindexingFabric ? "Reindexing\u{2026}" : "Reindex Now")
+                        }
+                    }
+                    .controlSize(.small)
+                    .disabled(reindexingFabric)
+
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.16)) {
+                            showFabricSources.toggle()
+                        }
+                    } label: {
+                        Image(systemName: showFabricSources ? "chevron.up" : "chevron.down")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 22, height: 22)
+                    }
+                    .buttonStyle(.plain)
+                    .help(showFabricSources ? "Collapse source controls" : "Expand source controls")
+                }
+
+                if showFabricSources {
+                    Divider()
+
+                    VStack(spacing: 8) {
+                        ForEach(sources) { src in
+                            contextSourceRow(src)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func contextSourceRow(_ src: SemanticSourceSetting) -> some View {
+        let saving = savingSourceKinds.contains(src.sourceKind)
+        let supportsFolders = src.sourceKind == "page" || src.sourceKind == "mail" || !src.excludedFolders.isEmpty
+        let tint = fabricSourceColor(src.sourceKind)
+
+        return VStack(alignment: .leading, spacing: 7) {
+            HStack(alignment: .center, spacing: 10) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(tint.opacity(src.enabled ? 0.14 : 0.06))
+                        .frame(width: 28, height: 28)
+                    Image(systemName: RelatedContextLogic.kindIcon(src.sourceKind))
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(src.enabled ? tint : .secondary)
+                }
+
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(spacing: 6) {
+                        Text(src.label.isEmpty ? RelatedContextLogic.kindDisplayName(src.sourceKind) : src.label)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(src.enabled ? .primary : .secondary)
+                        Text("\(src.docs) docs \u{00B7} \(src.chunks) chunks")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.tertiary)
+                        if src.sourceKind == "mail" {
+                            SettingsBadge(label: "Untrusted framing", tone: .human)
+                        }
+                    }
+                    if !src.description.isEmpty {
+                        Text(src.description)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+
+                Spacer(minLength: 8)
+
+                Button {
+                    updateSourceSetting(src, enabled: src.enabled, localOnly: !src.localOnly, excludedFolders: src.excludedFolders)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: src.localOnly ? "lock.fill" : "lock.open")
+                            .font(.caption2.weight(.semibold))
+                        Text(src.localOnly ? "Local Only" : "Cloud + Local")
+                            .font(.caption2.weight(.semibold))
+                    }
+                    .foregroundStyle(src.localOnly ? Color.orange : Color.secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(
+                        src.localOnly ? Color.orange.opacity(0.14) : Color.primary.opacity(0.05),
+                        in: Capsule()
+                    )
+                    .overlay(
+                        Capsule().stroke(src.localOnly ? Color.orange.opacity(0.4) : Color.primary.opacity(0.1))
+                    )
+                }
+                .buttonStyle(.plain)
+                .disabled(saving || !src.enabled)
+                .help("When Local Only is on, Auto-RAG only injects items from this source when chatting with a local model (MLX, Ollama, or Apple Foundation Models).")
+
+                Toggle(
+                    "",
+                    isOn: Binding(
+                        get: { src.enabled },
+                        set: { next in
+                            updateSourceSetting(src, enabled: next, localOnly: src.localOnly, excludedFolders: src.excludedFolders)
+                        }
+                    )
+                )
+                .toggleStyle(.switch)
+                .labelsHidden()
+                .controlSize(.small)
+                .disabled(saving)
+            }
+
+            if supportsFolders && src.enabled {
+                HStack(spacing: 6) {
+                    Text(src.sourceKind == "mail" ? "Excluded mailboxes:" : "Excluded folders:")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+
+                    ForEach(src.excludedFolders, id: \.self) { folder in
+                        HStack(spacing: 4) {
+                            Text(folder)
+                                .font(.caption2.monospaced())
+                            Button {
+                                let remaining = src.excludedFolders.filter { $0 != folder }
+                                updateSourceSetting(src, enabled: src.enabled, localOnly: src.localOnly, excludedFolders: remaining)
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 8, weight: .bold))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.primary.opacity(0.06), in: Capsule())
+                    }
+
+                    TextField(
+                        src.sourceKind == "mail" ? "Add mailbox\u{2026}" : "Add folder (e.g. Private/)\u{2026}",
+                        text: Binding(
+                            get: { newExcludedFolderByKind[src.sourceKind] ?? "" },
+                            set: { newExcludedFolderByKind[src.sourceKind] = $0 }
+                        )
+                    )
+                    .textFieldStyle(.roundedBorder)
+                    .controlSize(.mini)
+                    .frame(width: 170)
+                    .onSubmit {
+                        addExcludedFolder(for: src)
+                    }
+
+                    Button("Exclude") {
+                        addExcludedFolder(for: src)
+                    }
+                    .controlSize(.mini)
+                    .disabled((newExcludedFolderByKind[src.sourceKind] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || saving)
+
+                    Spacer()
+                }
+                .padding(.leading, 38)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(Color.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.07)))
+    }
+
+    private func fabricSourceColor(_ kind: String) -> Color {
+        switch kind {
+        case "page": return .accentColor
+        case "recording": return .pink
+        case "mail": return .orange
+        case "calendar": return .blue
+        case "annotation": return .yellow
+        case "sheet": return .green
+        case "memory": return .teal
+        case "chat": return .indigo
+        case "library": return .purple
+        default: return .secondary
+        }
+    }
+
+    private func addExcludedFolder(for src: SemanticSourceSetting) {
+        let raw = (newExcludedFolderByKind[src.sourceKind] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return }
+        newExcludedFolderByKind[src.sourceKind] = ""
+        guard !src.excludedFolders.contains(raw) else { return }
+        updateSourceSetting(src, enabled: src.enabled, localOnly: src.localOnly, excludedFolders: src.excludedFolders + [raw])
+    }
+
+    private func updateSourceSetting(
+        _ src: SemanticSourceSetting,
+        enabled: Bool,
+        localOnly: Bool,
+        excludedFolders: [String]
+    ) {
+        guard let store else { return }
+        errorMessage = nil
+        savingSourceKinds.insert(src.sourceKind)
+        Task {
+            defer { savingSourceKinds.remove(src.sourceKind) }
+            do {
+                _ = try await store.mutate(
+                    SemanticSearchAPI.updateSourceSetting(
+                        sourceKind: src.sourceKind,
+                        enabled: enabled,
+                        localOnly: localOnly,
+                        excludedFolders: excludedFolders
+                    ),
+                    invalidating: QueryInvalidation(resources: ["search"])
+                )
+                await store.refetch(Self.sourceSettingsRequest)
+            } catch {
+                errorMessage = settingsErrorText(error)
+            }
+        }
+    }
+
+    private func runFabricReindex() {
+        guard let store, !reindexingFabric else { return }
+        errorMessage = nil
+        reindexingFabric = true
+        Task {
+            defer { reindexingFabric = false }
+            do {
+                let res = try await store.mutate(
+                    SemanticSearchAPI.reindex(),
+                    invalidating: QueryInvalidation(resources: ["search"])
+                )
+                await store.refetch(Self.sourceSettingsRequest)
+                await store.refetch(Self.semanticStatusRequest)
+                statusMessage = res.embedded == 0
+                    ? "Context Fabric is up to date (\(res.skipped) unchanged items)."
+                    : "Reindexed \(res.embedded) updated \(res.embedded == 1 ? "item" : "items") across all Vesper sources."
+            } catch {
+                errorMessage = settingsErrorText(error)
+            }
+        }
     }
 
     // MARK: - Living Memory & Sleep Consolidator

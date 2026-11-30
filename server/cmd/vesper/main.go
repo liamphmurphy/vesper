@@ -214,6 +214,9 @@ func serve(ctx context.Context, log *slog.Logger) error {
 	defer srv.CloseCustomApps()
 	defer srv.CloseMedia()
 	go srv.Wiki.RunVaultWorker(ctx, log)
+	folderSyncSvc := wiki.NewFolderSyncService(srv.Wiki, log)
+	srv.FolderSync = folderSyncSvc
+	go folderSyncSvc.RunLoop(ctx)
 	// In isolated backends (Docker, microVM) the CLIs and logins live inside the
 	// sandbox, so the API queues usage checks for a runner to answer. The fake
 	// backend's stand-in harnesses (config requires RUNNER_*_BIN) answer directly.
@@ -224,7 +227,23 @@ func serve(ctx context.Context, log *slog.Logger) error {
 	}
 	if cfg.PRSyncInterval > 0 {
 		sync := &prsync.Syncer{Pool: pool, Secrets: secretsSvc, Tracker: trackerSvc, Log: log,
-			MinAge: time.Duration(cfg.PRSyncInterval) * time.Second}
+			MinAge: time.Duration(cfg.PRSyncInterval) * time.Second,
+			OnPREvent: func(pctx context.Context, ev prsync.PREvent) {
+				_, _ = srv.Runs.EmitEvent(pctx, runs.AutomationEventInput{
+					WorkspaceID: ev.WorkspaceID,
+					Kind:        runs.TriggerPREvent,
+					DedupKey:    fmt.Sprintf("pr:%s:%d:%s:%s", ev.Repo, ev.PRNumber, ev.EventType, ev.HeadSHA),
+					Summary:     fmt.Sprintf("PR #%d (%s) %s", ev.PRNumber, ev.Repo, ev.EventType),
+					Payload: map[string]any{
+						"event_type": ev.EventType,
+						"repo":       ev.Repo,
+						"pr_number":  ev.PRNumber,
+						"pr_url":     ev.PRURL,
+						"branch":     ev.Branch,
+						"head_sha":   ev.HeadSHA,
+					},
+				})
+			}}
 		srv.SyncSpacePRs = func(ctx context.Context, ws, user, space uuid.UUID) error {
 			_, err := sync.SyncSpace(ctx, ws, user, space)
 			return err
@@ -233,6 +252,7 @@ func serve(ctx context.Context, log *slog.Logger) error {
 		approvals := &githubpr.ApprovalSyncer{Queries: q, Secrets: secretsSvc, GitHub: &githubpr.Service{BaseURL: srv.GitHubAPIURL}, Log: log}
 		go approvals.Run(ctx, time.Duration(cfg.PRSyncInterval)*time.Second)
 	}
+	go srv.Runs.RunAutomationPoller(ctx, log)
 	if cfg.MemoryConsolidateInterval > 0 {
 		go memory.RunConsolidation(ctx, q, log, time.Duration(cfg.MemoryConsolidateInterval)*time.Second)
 	}

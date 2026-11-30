@@ -4215,7 +4215,7 @@ extension API {
     public struct ChatContextRef: Codable, Sendable, Equatable {
         /// Section anchor when kind is section
         public var anchor: Swift.String?
-        /// Artifact, wiki page or canvas id
+        /// Artifact, wiki page, canvas, recording, mail log, calendar event, annotation, or sheet workbook id
         public var id: Swift.String?
         /// Ticket key
         public var key: Swift.String?
@@ -4231,7 +4231,12 @@ extension API {
             public static let ticket = Kind(rawValue: "ticket")
             public static let page = Kind(rawValue: "page")
             public static let canvas = Kind(rawValue: "canvas")
-            public static let allKnown: [Kind] = [artifact, section, ticket, page, canvas]
+            public static let recording = Kind(rawValue: "recording")
+            public static let mail = Kind(rawValue: "mail")
+            public static let calendar = Kind(rawValue: "calendar")
+            public static let annotation = Kind(rawValue: "annotation")
+            public static let sheet = Kind(rawValue: "sheet")
+            public static let allKnown: [Kind] = [artifact, section, ticket, page, canvas, recording, mail, calendar, annotation, sheet]
         }
 
         public init(
@@ -26551,31 +26556,45 @@ extension API {
     }
 
     public struct WorkflowEdge: Codable, Sendable, Equatable {
+        /// Optional edge branch condition: true, false, default, or match:<value>
+        public var condition: Swift.String?
         public var from: Swift.String
+        /// Optional human-readable label drawn on the edge
+        public var label: Swift.String?
         public var to: Swift.String
 
         public init(
+            condition: Swift.String? = nil,
             from: Swift.String,
+            label: Swift.String? = nil,
             to: Swift.String
         ) {
+            self.condition = condition
             self.from = from
+            self.label = label
             self.to = to
         }
 
         enum CodingKeys: Swift.String, CodingKey {
+            case condition
             case from
+            case label
             case to
         }
 
         public init(from decoder: any Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.condition = try c.decodeIfPresent(Swift.String.self, forKey: .condition)
             self.from = try c.decode(Swift.String.self, forKey: .from)
+            self.label = try c.decodeIfPresent(Swift.String.self, forKey: .label)
             self.to = try c.decode(Swift.String.self, forKey: .to)
         }
 
         public func encode(to encoder: any Encoder) throws {
             var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encodeIfPresent(condition, forKey: .condition)
             try c.encode(from, forKey: .from)
+            try c.encodeIfPresent(label, forKey: .label)
             try c.encode(to, forKey: .to)
         }
     }
@@ -26748,15 +26767,31 @@ extension API {
         public var y: Swift.Double?
 
         public struct Config: Codable, Sendable, Equatable {
+            /// action: create_reminder, append_sheet_row, propose_mail_draft, propose_calendar_event, export_knowledge, custom_app_sql, or http_webhook
+            public var actionKind: Swift.String?
+            /// action: deterministic action parameters supporting {{input}} and {{node.output}} templates
+            public var actionParams: [Swift.String: Swift.String]?
             public var agentHandle: Swift.String?
+            /// branch: match case-sensitively when true
+            public var caseSensitive: Swift.Bool?
             /// agent: reports pass or fail, and nothing after it runs unless it passes
             public var check: Swift.Bool?
+            /// branch: optional JSON dot-path or node id to inspect
+            public var conditionField: Swift.String?
+            /// branch: contains, not_contains, equals, matches, json_field, or check_passed
+            public var conditionOp: Swift.String?
+            /// branch: value or regex pattern to match against
+            public var conditionValue: Swift.String?
+            /// agent: optional harness override (e.g. local, claude, codex, antigravity)
+            public var harnessOverride: Swift.String?
             /// agent with images: auto (default; the first connected of Codex, Antigravity, and Gemini API), codex, antigravity, or gemini. Defaults to the persona's, then the workspace's, engine
             public var imageEngine: Swift.String?
             /// agent: generate images. The step runs as a persona allowed to make images, on image_engine
             public var images: Swift.Bool?
             public var maxAttempts: Swift.Int?
             public var mode: Swift.String?
+            /// agent: optional model override (including local provider/model ids)
+            public var modelOverride: Swift.String?
             public var path: Swift.String?
             public var personaId: Swift.String?
             public var prompt: Swift.String?
@@ -26766,15 +26801,29 @@ extension API {
             public var retryFrom: Swift.String?
             public var show: [Swift.String]?
             public var title: Swift.String?
+            /// agent: opt-in cross-app tool scopes (knowledge, workspace_search, calendar, reminders, mail_read, recordings, sheets, custom_apps, connectors)
+            public var toolScopes: [Swift.String]?
+            /// trigger: event filter fields (e.g. lead_minutes, mail_folder, mail_sender, mail_subject, tag, folder_prefix, repo)
+            public var triggerFilter: [Swift.String: Swift.String]?
+            /// trigger: chat (default), schedule, recording_finished, calendar_upcoming, calendar_ended, mail_matched, pr_event, knowledge_updated, or webhook
+            public var triggerKind: Swift.String?
             public var web: Swift.Bool?
 
             public init(
+                actionKind: Swift.String? = nil,
+                actionParams: [Swift.String: Swift.String]? = nil,
                 agentHandle: Swift.String? = nil,
+                caseSensitive: Swift.Bool? = nil,
                 check: Swift.Bool? = nil,
+                conditionField: Swift.String? = nil,
+                conditionOp: Swift.String? = nil,
+                conditionValue: Swift.String? = nil,
+                harnessOverride: Swift.String? = nil,
                 imageEngine: Swift.String? = nil,
                 images: Swift.Bool? = nil,
                 maxAttempts: Swift.Int? = nil,
                 mode: Swift.String? = nil,
+                modelOverride: Swift.String? = nil,
                 path: Swift.String? = nil,
                 personaId: Swift.String? = nil,
                 prompt: Swift.String? = nil,
@@ -26782,14 +26831,25 @@ extension API {
                 retryFrom: Swift.String? = nil,
                 show: [Swift.String]? = nil,
                 title: Swift.String? = nil,
+                toolScopes: [Swift.String]? = nil,
+                triggerFilter: [Swift.String: Swift.String]? = nil,
+                triggerKind: Swift.String? = nil,
                 web: Swift.Bool? = nil
             ) {
+                self.actionKind = actionKind
+                self.actionParams = actionParams
                 self.agentHandle = agentHandle
+                self.caseSensitive = caseSensitive
                 self.check = check
+                self.conditionField = conditionField
+                self.conditionOp = conditionOp
+                self.conditionValue = conditionValue
+                self.harnessOverride = harnessOverride
                 self.imageEngine = imageEngine
                 self.images = images
                 self.maxAttempts = maxAttempts
                 self.mode = mode
+                self.modelOverride = modelOverride
                 self.path = path
                 self.personaId = personaId
                 self.prompt = prompt
@@ -26797,16 +26857,27 @@ extension API {
                 self.retryFrom = retryFrom
                 self.show = show
                 self.title = title
+                self.toolScopes = toolScopes
+                self.triggerFilter = triggerFilter
+                self.triggerKind = triggerKind
                 self.web = web
             }
 
             enum CodingKeys: Swift.String, CodingKey {
+                case actionKind = "action_kind"
+                case actionParams = "action_params"
                 case agentHandle = "agent_handle"
+                case caseSensitive = "case_sensitive"
                 case check
+                case conditionField = "condition_field"
+                case conditionOp = "condition_op"
+                case conditionValue = "condition_value"
+                case harnessOverride = "harness_override"
                 case imageEngine = "image_engine"
                 case images
                 case maxAttempts = "max_attempts"
                 case mode
+                case modelOverride = "model_override"
                 case path
                 case personaId = "persona_id"
                 case prompt
@@ -26814,17 +26885,28 @@ extension API {
                 case retryFrom = "retry_from"
                 case show
                 case title
+                case toolScopes = "tool_scopes"
+                case triggerFilter = "trigger_filter"
+                case triggerKind = "trigger_kind"
                 case web
             }
 
             public init(from decoder: any Decoder) throws {
                 let c = try decoder.container(keyedBy: CodingKeys.self)
+                self.actionKind = try c.decodeIfPresent(Swift.String.self, forKey: .actionKind)
+                self.actionParams = try c.decodeIfPresent([Swift.String: Swift.String].self, forKey: .actionParams)
                 self.agentHandle = try c.decodeIfPresent(Swift.String.self, forKey: .agentHandle)
+                self.caseSensitive = try c.decodeIfPresent(Swift.Bool.self, forKey: .caseSensitive)
                 self.check = try c.decodeIfPresent(Swift.Bool.self, forKey: .check)
+                self.conditionField = try c.decodeIfPresent(Swift.String.self, forKey: .conditionField)
+                self.conditionOp = try c.decodeIfPresent(Swift.String.self, forKey: .conditionOp)
+                self.conditionValue = try c.decodeIfPresent(Swift.String.self, forKey: .conditionValue)
+                self.harnessOverride = try c.decodeIfPresent(Swift.String.self, forKey: .harnessOverride)
                 self.imageEngine = try c.decodeIfPresent(Swift.String.self, forKey: .imageEngine)
                 self.images = try c.decodeIfPresent(Swift.Bool.self, forKey: .images)
                 self.maxAttempts = try c.decodeIfPresent(Swift.Int.self, forKey: .maxAttempts)
                 self.mode = try c.decodeIfPresent(Swift.String.self, forKey: .mode)
+                self.modelOverride = try c.decodeIfPresent(Swift.String.self, forKey: .modelOverride)
                 self.path = try c.decodeIfPresent(Swift.String.self, forKey: .path)
                 self.personaId = try c.decodeIfPresent(Swift.String.self, forKey: .personaId)
                 self.prompt = try c.decodeIfPresent(Swift.String.self, forKey: .prompt)
@@ -26832,17 +26914,28 @@ extension API {
                 self.retryFrom = try c.decodeIfPresent(Swift.String.self, forKey: .retryFrom)
                 self.show = try c.decodeIfPresent([Swift.String].self, forKey: .show)
                 self.title = try c.decodeIfPresent(Swift.String.self, forKey: .title)
+                self.toolScopes = try c.decodeIfPresent([Swift.String].self, forKey: .toolScopes)
+                self.triggerFilter = try c.decodeIfPresent([Swift.String: Swift.String].self, forKey: .triggerFilter)
+                self.triggerKind = try c.decodeIfPresent(Swift.String.self, forKey: .triggerKind)
                 self.web = try c.decodeIfPresent(Swift.Bool.self, forKey: .web)
             }
 
             public func encode(to encoder: any Encoder) throws {
                 var c = encoder.container(keyedBy: CodingKeys.self)
+                try c.encodeIfPresent(actionKind, forKey: .actionKind)
+                try c.encodeIfPresent(actionParams, forKey: .actionParams)
                 try c.encodeIfPresent(agentHandle, forKey: .agentHandle)
+                try c.encodeIfPresent(caseSensitive, forKey: .caseSensitive)
                 try c.encodeIfPresent(check, forKey: .check)
+                try c.encodeIfPresent(conditionField, forKey: .conditionField)
+                try c.encodeIfPresent(conditionOp, forKey: .conditionOp)
+                try c.encodeIfPresent(conditionValue, forKey: .conditionValue)
+                try c.encodeIfPresent(harnessOverride, forKey: .harnessOverride)
                 try c.encodeIfPresent(imageEngine, forKey: .imageEngine)
                 try c.encodeIfPresent(images, forKey: .images)
                 try c.encodeIfPresent(maxAttempts, forKey: .maxAttempts)
                 try c.encodeIfPresent(mode, forKey: .mode)
+                try c.encodeIfPresent(modelOverride, forKey: .modelOverride)
                 try c.encodeIfPresent(path, forKey: .path)
                 try c.encodeIfPresent(personaId, forKey: .personaId)
                 try c.encodeIfPresent(prompt, forKey: .prompt)
@@ -26850,6 +26943,9 @@ extension API {
                 try c.encodeIfPresent(retryFrom, forKey: .retryFrom)
                 try c.encodeIfPresent(show, forKey: .show)
                 try c.encodeIfPresent(title, forKey: .title)
+                try c.encodeIfPresent(toolScopes, forKey: .toolScopes)
+                try c.encodeIfPresent(triggerFilter, forKey: .triggerFilter)
+                try c.encodeIfPresent(triggerKind, forKey: .triggerKind)
                 try c.encodeIfPresent(web, forKey: .web)
             }
         }
@@ -26861,11 +26957,13 @@ extension API {
             public static let enrich = TypeValue(rawValue: "enrich")
             public static let agent = TypeValue(rawValue: "agent")
             public static let gate = TypeValue(rawValue: "gate")
+            public static let branch = TypeValue(rawValue: "branch")
+            public static let action = TypeValue(rawValue: "action")
             public static let wiki = TypeValue(rawValue: "wiki")
             public static let library = TypeValue(rawValue: "library")
             public static let ticket = TypeValue(rawValue: "ticket")
             public static let chat = TypeValue(rawValue: "chat")
-            public static let allKnown: [TypeValue] = [trigger, enrich, agent, gate, wiki, library, ticket, chat]
+            public static let allKnown: [TypeValue] = [trigger, enrich, agent, gate, branch, action, wiki, library, ticket, chat]
         }
 
         public init(
@@ -27198,7 +27296,8 @@ extension API {
             public static let done = State(rawValue: "done")
             public static let failed = State(rawValue: "failed")
             public static let stale = State(rawValue: "stale")
-            public static let allKnown: [State] = [running, waiting, done, failed, stale]
+            public static let skipped = State(rawValue: "skipped")
+            public static let allKnown: [State] = [running, waiting, done, failed, stale, skipped]
         }
 
         public init(

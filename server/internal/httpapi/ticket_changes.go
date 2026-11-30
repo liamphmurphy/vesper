@@ -24,6 +24,7 @@ func (s *Server) agentDeps() agentapi.Deps {
 		Runs:        s.Runs,
 		Tracker:     s.Tracker,
 		Wiki:        s.Wiki,
+		FolderSync:  s.folderSyncService(),
 		Connectors:  s.connectors(),
 		Secrets:     s.userSecrets(),
 		Designs:     s.designs(),

@@ -49,6 +49,7 @@ type Deps struct {
 	Runs        *runs.Service
 	Tracker     *tracker.Service
 	Wiki        *wiki.Service
+	FolderSync  *wiki.FolderSyncService
 	Designs     *designs.Service
 	CustomApps  *customapps.Service
 	Mail        *mail.Service
@@ -1479,6 +1480,13 @@ var Tools = []Tool{
 	define("create_eval_suite", "Create a new Agent Eval benchmark suite with reproducible prompt cases and deterministic or rubric assertions.", createEvalSuiteTool),
 	define("run_eval", "Execute an Agent Eval suite against a chosen harness/model/effort and record pass rate, score, latency, token usage, and estimated cost.", runEvalTool),
 	define("compare_eval_runs", "Compare a candidate Agent Eval run against a baseline run to surface regressions, improvements, and latency/token/cost deltas.", compareEvalRunsTool),
+	define("list_triggers", "List the person's event-driven workflow automation triggers, flagship templates, and optional recent firing/dry-run events.", listTriggersTool),
+	define("propose_trigger", "Create a disabled event-driven automation trigger (recording_finished, calendar_upcoming, calendar_ended, mail_matched, pr_event, knowledge_updated, or webhook) for the person to review and enable in Workflows.", proposeTriggerTool),
+	define("test_trigger", "Dry-run an automation trigger's filter and workflow input formatting against a sample event payload without starting a live run.", testTriggerTool),
+	define("search_workspace", "Unified local semantic + lexical search across Knowledge pages, Memories, Chats, Library, Recordings, Mail, Calendar, Reader Highlights, and Native Sheets, respecting per-source privacy controls.", searchWorkspaceTool),
+	define("recall_context", "Find semantically related cross-app context for an anchor (page, chat, space, recording, mail, calendar, annotation, sheet) or a free-text topic.", recallContextTool),
+	define("list_folder_syncs", "List the person's mounted live two-way local Markdown/Obsidian folder sync bindings, synced file counts, and open conflict counts.", listFolderSyncsTool),
+	define("sync_folder_now", "Run an immediate two-way sync pass on one mounted local folder sync binding and return its pulled/pushed/conflict report.", syncFolderNowTool),
 }
 
 // ByName indexes Tools.

@@ -240,6 +240,7 @@ public struct NodeGraphEdgeModel: Codable, Sendable, Equatable, Identifiable {
     public var id: String
     public var from: String
     public var to: String
+    public var label: String?
     public var tone: NodeGraphTone
     public var isDashed: Bool
     public var points: [GraphPoint]
@@ -248,6 +249,7 @@ public struct NodeGraphEdgeModel: Codable, Sendable, Equatable, Identifiable {
         id: String,
         from: String,
         to: String,
+        label: String? = nil,
         tone: NodeGraphTone = .neutral,
         isDashed: Bool = false,
         points: [GraphPoint] = []
@@ -255,6 +257,7 @@ public struct NodeGraphEdgeModel: Codable, Sendable, Equatable, Identifiable {
         self.id = id
         self.from = from
         self.to = to
+        self.label = label
         self.tone = tone
         self.isDashed = isDashed
         self.points = points

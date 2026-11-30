@@ -286,8 +286,27 @@ func runApp(ctx context.Context, log *slog.Logger, args []string) error {
 	defer srv.CloseCustomApps()
 	defer srv.CloseMedia()
 	go srv.Wiki.RunVaultWorker(ctx, log)
+	folderSyncSvc := wiki.NewFolderSyncService(srv.Wiki, log)
+	srv.FolderSync = folderSyncSvc
+	go folderSyncSvc.RunLoop(ctx)
 	if appCfg.PRSyncInterval > 0 {
-		prSyncer := &prsync.Syncer{Pool: pool, Secrets: secretsSvc, Tracker: trackerSvc, Log: log, MinAge: time.Duration(appCfg.PRSyncInterval) * time.Second}
+		prSyncer := &prsync.Syncer{Pool: pool, Secrets: secretsSvc, Tracker: trackerSvc, Log: log, MinAge: time.Duration(appCfg.PRSyncInterval) * time.Second,
+			OnPREvent: func(pctx context.Context, ev prsync.PREvent) {
+				_, _ = srv.Runs.EmitEvent(pctx, runs.AutomationEventInput{
+					WorkspaceID: ev.WorkspaceID,
+					Kind:        runs.TriggerPREvent,
+					DedupKey:    fmt.Sprintf("pr:%s:%d:%s:%s", ev.Repo, ev.PRNumber, ev.EventType, ev.HeadSHA),
+					Summary:     fmt.Sprintf("PR #%d (%s) %s", ev.PRNumber, ev.Repo, ev.EventType),
+					Payload: map[string]any{
+						"event_type": ev.EventType,
+						"repo":       ev.Repo,
+						"pr_number":  ev.PRNumber,
+						"pr_url":     ev.PRURL,
+						"branch":     ev.Branch,
+						"head_sha":   ev.HeadSHA,
+					},
+				})
+			}}
 		srv.SyncSpacePRs = func(ctx context.Context, ws, user, space uuid.UUID) error {
 			_, err := prSyncer.SyncSpace(ctx, ws, user, space)
 			return err
@@ -296,6 +315,7 @@ func runApp(ctx context.Context, log *slog.Logger, args []string) error {
 		approvals := &githubpr.ApprovalSyncer{Queries: q, Secrets: secretsSvc, GitHub: &githubpr.Service{BaseURL: srv.GitHubAPIURL}, Log: log}
 		go approvals.Run(ctx, time.Duration(appCfg.PRSyncInterval)*time.Second)
 	}
+	go srv.Runs.RunAutomationPoller(ctx, log)
 	if appCfg.MemoryConsolidateInterval > 0 {
 		go memory.RunConsolidation(ctx, q, log, time.Duration(appCfg.MemoryConsolidateInterval)*time.Second)
 	}

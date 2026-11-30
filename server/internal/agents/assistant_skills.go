@@ -33,7 +33,7 @@ var (
 		"Read before making a PDF with render_pdf: page setup, offline HTML and CSS, embedding Knowledge and Library images, visual QA of previews, the pdf card, and placing PDFs in Knowledge.",
 		AssistantPDFSection)
 	SkillWorkflowEditing = assistantSkill("vesper-workflow-editing",
-		"Read before building or changing one of the person's workflows (list_workflows, read_workflow, propose_workflow_edit): node types, references between steps, checks, gates and image steps.",
+		"Read before building or changing one of the person's workflows or event automations (list_workflows, read_workflow, propose_workflow_edit, list_triggers, propose_trigger, test_trigger): node types (including branch and deterministic action nodes), opt-in tool_scopes, local model pinning, checks, gates, and image steps.",
 		AssistantWorkflowBuildSection)
 	SkillSVGImages = assistantSkill("vesper-svg-images",
 		"Read before drawing any SVG in a reply (svg-image or svg-steps blocks, an SVG canvas): required structure, the theme palette, and layout rules for diagrams.",

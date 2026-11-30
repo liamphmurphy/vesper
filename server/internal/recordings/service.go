@@ -51,10 +51,11 @@ var allowedAudioMIME = map[string]string{
 // Service manages meeting recordings, their audio blobs, transcripts, and
 // Knowledge exports.
 type Service struct {
-	Pool   *pgxpool.Pool
-	Blobs  *blob.Store
-	Bucket string
-	Wiki   *wiki.Service
+	Pool             *pgxpool.Pool
+	Blobs            *blob.Store
+	Bucket           string
+	Wiki             *wiki.Service
+	OnRecordingReady func(ctx context.Context, rec Recording)
 }
 
 // TranscriptSegment is one timestamped utterance in a recording transcript.
@@ -337,6 +338,7 @@ func (s *Service) Get(ctx context.Context, ws, user, id uuid.UUID) (Recording, e
 // renames (which deterministically rebuild transcript_text).
 func (s *Service) Update(ctx context.Context, ws, user, id uuid.UUID, in UpdateInput) (Recording, error) {
 	var updated Recording
+	var prevStatus string
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		cur, err := scanRecording(tx.QueryRow(ctx,
 			"SELECT "+recordingColumns+" FROM meeting_recordings WHERE id = $1 AND workspace_id = $2 AND user_id = $3 FOR UPDATE",
@@ -345,6 +347,7 @@ func (s *Service) Update(ctx context.Context, ws, user, id uuid.UUID, in UpdateI
 		if err != nil {
 			return err
 		}
+		prevStatus = cur.Status
 
 		if in.Title != nil {
 			t := strings.TrimSpace(*in.Title)
@@ -471,6 +474,10 @@ func (s *Service) Update(ctx context.Context, ws, user, id uuid.UUID, in UpdateI
 		))
 		return err
 	})
+	if err == nil && prevStatus != StatusReady && updated.Status == StatusReady && s.OnRecordingReady != nil {
+		recCopy := updated
+		go s.OnRecordingReady(context.WithoutCancel(ctx), recCopy)
+	}
 	return updated, err
 }
 

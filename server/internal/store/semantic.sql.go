@@ -7,6 +7,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"github.com/google/uuid"
@@ -114,6 +115,27 @@ WHERE e.workspace_id = $1 AND (
     SELECT 1 FROM library_items l
     WHERE l.id = e.source_id AND l.workspace_id = e.workspace_id
   ))
+  OR (e.source_kind = 'recording' AND NOT EXISTS (
+    SELECT 1 FROM meeting_recordings r
+    WHERE r.id = e.source_id AND r.workspace_id = e.workspace_id
+  ))
+  OR (e.source_kind = 'mail' AND NOT EXISTS (
+    SELECT 1 FROM mail_triage_log l
+    JOIN mail_accounts a ON a.id = l.account_id
+    WHERE l.id = e.source_id AND a.workspace_id = e.workspace_id
+  ))
+  OR (e.source_kind = 'calendar' AND NOT EXISTS (
+    SELECT 1 FROM calendar_events ce
+    WHERE ce.id = e.source_id AND ce.workspace_id = e.workspace_id AND ce.status <> 'cancelled'
+  ))
+  OR (e.source_kind = 'annotation' AND NOT EXISTS (
+    SELECT 1 FROM reader_annotations ra
+    WHERE ra.id = e.source_id AND ra.workspace_id = e.workspace_id
+  ))
+  OR (e.source_kind = 'sheet' AND NOT EXISTS (
+    SELECT 1 FROM sheet_workbooks sw
+    WHERE sw.id = e.source_id AND sw.workspace_id = e.workspace_id
+  ))
 )
 `
 
@@ -158,6 +180,243 @@ func (q *Queries) DeleteSemanticEmbeddingsFromChunk(ctx context.Context, arg Del
 		arg.ChunkIndex,
 	)
 	return err
+}
+
+const getCalendarEventForContext = `-- name: GetCalendarEventForContext :one
+SELECT id, workspace_id, user_id, calendar_name, title, notes, location, url,
+       start_at, end_at, all_day, status, attendees_json, updated_at
+FROM calendar_events
+WHERE id = $1 AND workspace_id = $2
+`
+
+type GetCalendarEventForContextParams struct {
+	ID          uuid.UUID
+	WorkspaceID uuid.UUID
+}
+
+type GetCalendarEventForContextRow struct {
+	ID            uuid.UUID
+	WorkspaceID   uuid.UUID
+	UserID        uuid.UUID
+	CalendarName  string
+	Title         string
+	Notes         string
+	Location      string
+	Url           string
+	StartAt       time.Time
+	EndAt         time.Time
+	AllDay        bool
+	Status        string
+	AttendeesJson json.RawMessage
+	UpdatedAt     time.Time
+}
+
+func (q *Queries) GetCalendarEventForContext(ctx context.Context, arg GetCalendarEventForContextParams) (GetCalendarEventForContextRow, error) {
+	row := q.db.QueryRow(ctx, getCalendarEventForContext, arg.ID, arg.WorkspaceID)
+	var i GetCalendarEventForContextRow
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.UserID,
+		&i.CalendarName,
+		&i.Title,
+		&i.Notes,
+		&i.Location,
+		&i.Url,
+		&i.StartAt,
+		&i.EndAt,
+		&i.AllDay,
+		&i.Status,
+		&i.AttendeesJson,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getMailLogForContext = `-- name: GetMailLogForContext :one
+SELECT l.id, a.workspace_id, a.user_id, l.from_email, l.from_name, l.subject,
+       l.source_folder, l.target_folder, l.action, l.reason,
+       coalesce(q.snippet, '')::text AS snippet,
+       l.created_at
+FROM mail_triage_log l
+JOIN mail_accounts a ON a.id = l.account_id
+LEFT JOIN mail_triage_queue q
+  ON q.account_id = l.account_id
+ AND q.uid_validity = l.uid_validity
+ AND q.imap_uid = l.imap_uid
+WHERE l.id = $1 AND a.workspace_id = $2
+`
+
+type GetMailLogForContextParams struct {
+	ID          uuid.UUID
+	WorkspaceID uuid.UUID
+}
+
+type GetMailLogForContextRow struct {
+	ID           uuid.UUID
+	WorkspaceID  uuid.UUID
+	UserID       uuid.UUID
+	FromEmail    string
+	FromName     string
+	Subject      string
+	SourceFolder string
+	TargetFolder string
+	Action       string
+	Reason       string
+	Snippet      string
+	CreatedAt    time.Time
+}
+
+func (q *Queries) GetMailLogForContext(ctx context.Context, arg GetMailLogForContextParams) (GetMailLogForContextRow, error) {
+	row := q.db.QueryRow(ctx, getMailLogForContext, arg.ID, arg.WorkspaceID)
+	var i GetMailLogForContextRow
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.UserID,
+		&i.FromEmail,
+		&i.FromName,
+		&i.Subject,
+		&i.SourceFolder,
+		&i.TargetFolder,
+		&i.Action,
+		&i.Reason,
+		&i.Snippet,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const getReaderAnnotationForContext = `-- name: GetReaderAnnotationForContext :one
+SELECT id, workspace_id, user_id, source_kind, source_id, source_title, source_url,
+       quote, note, color, locator, updated_at
+FROM reader_annotations
+WHERE id = $1 AND workspace_id = $2
+`
+
+type GetReaderAnnotationForContextParams struct {
+	ID          uuid.UUID
+	WorkspaceID uuid.UUID
+}
+
+type GetReaderAnnotationForContextRow struct {
+	ID          uuid.UUID
+	WorkspaceID uuid.UUID
+	UserID      uuid.UUID
+	SourceKind  string
+	SourceID    string
+	SourceTitle string
+	SourceUrl   string
+	Quote       string
+	Note        string
+	Color       string
+	Locator     json.RawMessage
+	UpdatedAt   time.Time
+}
+
+func (q *Queries) GetReaderAnnotationForContext(ctx context.Context, arg GetReaderAnnotationForContextParams) (GetReaderAnnotationForContextRow, error) {
+	row := q.db.QueryRow(ctx, getReaderAnnotationForContext, arg.ID, arg.WorkspaceID)
+	var i GetReaderAnnotationForContextRow
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.UserID,
+		&i.SourceKind,
+		&i.SourceID,
+		&i.SourceTitle,
+		&i.SourceUrl,
+		&i.Quote,
+		&i.Note,
+		&i.Color,
+		&i.Locator,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getRecordingForContext = `-- name: GetRecordingForContext :one
+SELECT id, workspace_id, user_id, title, source_kind, status, duration_ms,
+       transcript_text, summary_md, action_items_json, started_at, updated_at
+FROM meeting_recordings
+WHERE id = $1 AND workspace_id = $2
+`
+
+type GetRecordingForContextParams struct {
+	ID          uuid.UUID
+	WorkspaceID uuid.UUID
+}
+
+type GetRecordingForContextRow struct {
+	ID              uuid.UUID
+	WorkspaceID     uuid.UUID
+	UserID          uuid.UUID
+	Title           string
+	SourceKind      string
+	Status          string
+	DurationMs      int64
+	TranscriptText  string
+	SummaryMd       string
+	ActionItemsJson json.RawMessage
+	StartedAt       time.Time
+	UpdatedAt       time.Time
+}
+
+func (q *Queries) GetRecordingForContext(ctx context.Context, arg GetRecordingForContextParams) (GetRecordingForContextRow, error) {
+	row := q.db.QueryRow(ctx, getRecordingForContext, arg.ID, arg.WorkspaceID)
+	var i GetRecordingForContextRow
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.UserID,
+		&i.Title,
+		&i.SourceKind,
+		&i.Status,
+		&i.DurationMs,
+		&i.TranscriptText,
+		&i.SummaryMd,
+		&i.ActionItemsJson,
+		&i.StartedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getSheetWorkbookForContext = `-- name: GetSheetWorkbookForContext :one
+SELECT id, workspace_id, user_id, title, description, sheets_json, version, updated_at
+FROM sheet_workbooks
+WHERE id = $1 AND workspace_id = $2
+`
+
+type GetSheetWorkbookForContextParams struct {
+	ID          uuid.UUID
+	WorkspaceID uuid.UUID
+}
+
+type GetSheetWorkbookForContextRow struct {
+	ID          uuid.UUID
+	WorkspaceID uuid.UUID
+	UserID      uuid.UUID
+	Title       string
+	Description string
+	SheetsJson  json.RawMessage
+	Version     int32
+	UpdatedAt   time.Time
+}
+
+func (q *Queries) GetSheetWorkbookForContext(ctx context.Context, arg GetSheetWorkbookForContextParams) (GetSheetWorkbookForContextRow, error) {
+	row := q.db.QueryRow(ctx, getSheetWorkbookForContext, arg.ID, arg.WorkspaceID)
+	var i GetSheetWorkbookForContextRow
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.UserID,
+		&i.Title,
+		&i.Description,
+		&i.SheetsJson,
+		&i.Version,
+		&i.UpdatedAt,
+	)
+	return i, err
 }
 
 const listChatContextPreferences = `-- name: ListChatContextPreferences :many
@@ -239,6 +498,121 @@ func (q *Queries) ListSemanticEmbeddings(ctx context.Context, workspaceID uuid.U
 			&i.Dim,
 			&i.VectorF16,
 			&i.SourceUpdated,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSemanticSourceAnnotations = `-- name: ListSemanticSourceAnnotations :many
+SELECT id, user_id, source_kind, source_id, source_title, source_url,
+       quote, note, color, locator, updated_at
+FROM reader_annotations
+WHERE workspace_id = $1
+ORDER BY updated_at DESC, id DESC
+LIMIT 600
+`
+
+type ListSemanticSourceAnnotationsRow struct {
+	ID          uuid.UUID
+	UserID      uuid.UUID
+	SourceKind  string
+	SourceID    string
+	SourceTitle string
+	SourceUrl   string
+	Quote       string
+	Note        string
+	Color       string
+	Locator     json.RawMessage
+	UpdatedAt   time.Time
+}
+
+func (q *Queries) ListSemanticSourceAnnotations(ctx context.Context, workspaceID uuid.UUID) ([]ListSemanticSourceAnnotationsRow, error) {
+	rows, err := q.db.Query(ctx, listSemanticSourceAnnotations, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListSemanticSourceAnnotationsRow{}
+	for rows.Next() {
+		var i ListSemanticSourceAnnotationsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.UserID,
+			&i.SourceKind,
+			&i.SourceID,
+			&i.SourceTitle,
+			&i.SourceUrl,
+			&i.Quote,
+			&i.Note,
+			&i.Color,
+			&i.Locator,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSemanticSourceCalendarEvents = `-- name: ListSemanticSourceCalendarEvents :many
+SELECT id, user_id, calendar_name, title, notes, location, url,
+       start_at, end_at, all_day, status, attendees_json, updated_at
+FROM calendar_events
+WHERE workspace_id = $1
+  AND status <> 'cancelled'
+ORDER BY start_at DESC, id DESC
+LIMIT 600
+`
+
+type ListSemanticSourceCalendarEventsRow struct {
+	ID            uuid.UUID
+	UserID        uuid.UUID
+	CalendarName  string
+	Title         string
+	Notes         string
+	Location      string
+	Url           string
+	StartAt       time.Time
+	EndAt         time.Time
+	AllDay        bool
+	Status        string
+	AttendeesJson json.RawMessage
+	UpdatedAt     time.Time
+}
+
+func (q *Queries) ListSemanticSourceCalendarEvents(ctx context.Context, workspaceID uuid.UUID) ([]ListSemanticSourceCalendarEventsRow, error) {
+	rows, err := q.db.Query(ctx, listSemanticSourceCalendarEvents, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListSemanticSourceCalendarEventsRow{}
+	for rows.Next() {
+		var i ListSemanticSourceCalendarEventsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.UserID,
+			&i.CalendarName,
+			&i.Title,
+			&i.Notes,
+			&i.Location,
+			&i.Url,
+			&i.StartAt,
+			&i.EndAt,
+			&i.AllDay,
+			&i.Status,
+			&i.AttendeesJson,
 			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
@@ -411,6 +785,72 @@ func (q *Queries) ListSemanticSourceLibraryItems(ctx context.Context, workspaceI
 	return items, nil
 }
 
+const listSemanticSourceMail = `-- name: ListSemanticSourceMail :many
+SELECT l.id, a.user_id, l.account_id, l.imap_uid, l.from_email, l.from_name,
+       l.subject, l.source_folder, l.action, l.target_folder, l.reason,
+       coalesce(q.snippet, '')::text AS snippet,
+       l.created_at
+FROM mail_triage_log l
+JOIN mail_accounts a ON a.id = l.account_id
+LEFT JOIN mail_triage_queue q
+  ON q.account_id = l.account_id
+ AND q.uid_validity = l.uid_validity
+ AND q.imap_uid = l.imap_uid
+WHERE a.workspace_id = $1
+ORDER BY l.created_at DESC, l.id DESC
+LIMIT 600
+`
+
+type ListSemanticSourceMailRow struct {
+	ID           uuid.UUID
+	UserID       uuid.UUID
+	AccountID    uuid.UUID
+	ImapUid      int64
+	FromEmail    string
+	FromName     string
+	Subject      string
+	SourceFolder string
+	Action       string
+	TargetFolder string
+	Reason       string
+	Snippet      string
+	CreatedAt    time.Time
+}
+
+func (q *Queries) ListSemanticSourceMail(ctx context.Context, workspaceID uuid.UUID) ([]ListSemanticSourceMailRow, error) {
+	rows, err := q.db.Query(ctx, listSemanticSourceMail, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListSemanticSourceMailRow{}
+	for rows.Next() {
+		var i ListSemanticSourceMailRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.UserID,
+			&i.AccountID,
+			&i.ImapUid,
+			&i.FromEmail,
+			&i.FromName,
+			&i.Subject,
+			&i.SourceFolder,
+			&i.Action,
+			&i.TargetFolder,
+			&i.Reason,
+			&i.Snippet,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listSemanticSourceMemories = `-- name: ListSemanticSourceMemories :many
 SELECT id, user_id, persona_id, space_id, title, summary, body, tags, type, updated_at
 FROM memories
@@ -499,6 +939,158 @@ func (q *Queries) ListSemanticSourcePages(ctx context.Context, workspaceID uuid.
 			&i.OwnerUserID,
 			&i.ProjectID,
 			&i.BodyMd,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSemanticSourceRecordings = `-- name: ListSemanticSourceRecordings :many
+SELECT id, user_id, space_id, title, source_kind, status, duration_ms,
+       transcript_text, segments_json, summary_md, action_items_json,
+       knowledge_page_path, started_at, updated_at
+FROM meeting_recordings
+WHERE workspace_id = $1
+  AND status IN ('ready', 'transcribing', 'recording')
+  AND (transcript_text <> '' OR summary_md <> '' OR title <> '')
+ORDER BY updated_at DESC, id DESC
+LIMIT 500
+`
+
+type ListSemanticSourceRecordingsRow struct {
+	ID                uuid.UUID
+	UserID            uuid.UUID
+	SpaceID           *uuid.UUID
+	Title             string
+	SourceKind        string
+	Status            string
+	DurationMs        int64
+	TranscriptText    string
+	SegmentsJson      json.RawMessage
+	SummaryMd         string
+	ActionItemsJson   json.RawMessage
+	KnowledgePagePath string
+	StartedAt         time.Time
+	UpdatedAt         time.Time
+}
+
+func (q *Queries) ListSemanticSourceRecordings(ctx context.Context, workspaceID uuid.UUID) ([]ListSemanticSourceRecordingsRow, error) {
+	rows, err := q.db.Query(ctx, listSemanticSourceRecordings, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListSemanticSourceRecordingsRow{}
+	for rows.Next() {
+		var i ListSemanticSourceRecordingsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.UserID,
+			&i.SpaceID,
+			&i.Title,
+			&i.SourceKind,
+			&i.Status,
+			&i.DurationMs,
+			&i.TranscriptText,
+			&i.SegmentsJson,
+			&i.SummaryMd,
+			&i.ActionItemsJson,
+			&i.KnowledgePagePath,
+			&i.StartedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSemanticSourceSettings = `-- name: ListSemanticSourceSettings :many
+SELECT workspace_id, user_id, source_kind, enabled, local_only, excluded_folders, updated_at FROM semantic_source_settings
+WHERE workspace_id = $1
+  AND user_id = $2
+ORDER BY source_kind
+`
+
+type ListSemanticSourceSettingsParams struct {
+	WorkspaceID uuid.UUID
+	UserID      uuid.UUID
+}
+
+func (q *Queries) ListSemanticSourceSettings(ctx context.Context, arg ListSemanticSourceSettingsParams) ([]SemanticSourceSetting, error) {
+	rows, err := q.db.Query(ctx, listSemanticSourceSettings, arg.WorkspaceID, arg.UserID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []SemanticSourceSetting{}
+	for rows.Next() {
+		var i SemanticSourceSetting
+		if err := rows.Scan(
+			&i.WorkspaceID,
+			&i.UserID,
+			&i.SourceKind,
+			&i.Enabled,
+			&i.LocalOnly,
+			&i.ExcludedFolders,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSemanticSourceSheets = `-- name: ListSemanticSourceSheets :many
+SELECT id, user_id, space_id, title, description, sheets_json, version, updated_at
+FROM sheet_workbooks
+WHERE workspace_id = $1
+ORDER BY updated_at DESC, id DESC
+LIMIT 300
+`
+
+type ListSemanticSourceSheetsRow struct {
+	ID          uuid.UUID
+	UserID      uuid.UUID
+	SpaceID     *uuid.UUID
+	Title       string
+	Description string
+	SheetsJson  json.RawMessage
+	Version     int32
+	UpdatedAt   time.Time
+}
+
+func (q *Queries) ListSemanticSourceSheets(ctx context.Context, workspaceID uuid.UUID) ([]ListSemanticSourceSheetsRow, error) {
+	rows, err := q.db.Query(ctx, listSemanticSourceSheets, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListSemanticSourceSheetsRow{}
+	for rows.Next() {
+		var i ListSemanticSourceSheetsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.UserID,
+			&i.SpaceID,
+			&i.Title,
+			&i.Description,
+			&i.SheetsJson,
+			&i.Version,
 			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
@@ -649,4 +1241,47 @@ func (q *Queries) UpsertSemanticEmbedding(ctx context.Context, arg UpsertSemanti
 		arg.SourceUpdated,
 	)
 	return err
+}
+
+const upsertSemanticSourceSetting = `-- name: UpsertSemanticSourceSetting :one
+INSERT INTO semantic_source_settings (workspace_id, user_id, source_kind, enabled, local_only, excluded_folders, updated_at)
+VALUES ($1, $2, $3, $4, $5, $6, now())
+ON CONFLICT (workspace_id, user_id, source_kind)
+DO UPDATE SET
+  enabled = EXCLUDED.enabled,
+  local_only = EXCLUDED.local_only,
+  excluded_folders = EXCLUDED.excluded_folders,
+  updated_at = now()
+RETURNING workspace_id, user_id, source_kind, enabled, local_only, excluded_folders, updated_at
+`
+
+type UpsertSemanticSourceSettingParams struct {
+	WorkspaceID     uuid.UUID
+	UserID          uuid.UUID
+	SourceKind      string
+	Enabled         bool
+	LocalOnly       bool
+	ExcludedFolders []string
+}
+
+func (q *Queries) UpsertSemanticSourceSetting(ctx context.Context, arg UpsertSemanticSourceSettingParams) (SemanticSourceSetting, error) {
+	row := q.db.QueryRow(ctx, upsertSemanticSourceSetting,
+		arg.WorkspaceID,
+		arg.UserID,
+		arg.SourceKind,
+		arg.Enabled,
+		arg.LocalOnly,
+		arg.ExcludedFolders,
+	)
+	var i SemanticSourceSetting
+	err := row.Scan(
+		&i.WorkspaceID,
+		&i.UserID,
+		&i.SourceKind,
+		&i.Enabled,
+		&i.LocalOnly,
+		&i.ExcludedFolders,
+		&i.UpdatedAt,
+	)
+	return i, err
 }

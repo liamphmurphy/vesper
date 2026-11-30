@@ -47,6 +47,7 @@ struct CalendarScreen: View {
 
     @State private var busyProposalIds: Set<String> = []
     @State private var savingFocus = false
+    @State private var relatedContextEventId: String? = nil
 
     private var filteredEvents: [CalendarEvent] {
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -190,6 +191,9 @@ struct CalendarScreen: View {
         }
         .onAppear {
             context.onCommand = { command in handleCommand(command) }
+            if let deepEventId = context.match.query["event"], !deepEventId.isEmpty {
+                relatedContextEventId = deepEventId
+            }
         }
         .task(id: "\(agendaRange.rawValue)|\(Int(anchorDate.timeIntervalSince1970))") {
             if let client = context.store.client {
@@ -594,6 +598,7 @@ struct CalendarScreen: View {
 
     private func eventCard(_ event: CalendarEvent) -> some View {
         let dotColor = Color(cssHex: event.calendarColor) ?? theme.palette.accent
+        let isFocused = context.match.query["event"] == event.id || relatedContextEventId == event.id
 
         return HStack(alignment: .top, spacing: 12) {
             // Color accent bar
@@ -613,6 +618,60 @@ struct CalendarScreen: View {
                     Text(CalendarLogic.formatTimeRange(startISO: event.startAt, endISO: event.endAt, allDay: event.allDay))
                         .font(.system(size: theme.pointSize(.small), design: .monospaced))
                         .foregroundStyle(theme.palette.secondaryText)
+
+                    Button {
+                        relatedContextEventId = relatedContextEventId == event.id ? nil : event.id
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 10, weight: .semibold))
+                            Text("Context")
+                                .font(.system(size: 10.5, weight: .medium))
+                        }
+                        .foregroundStyle(relatedContextEventId == event.id ? theme.palette.accent : theme.palette.secondaryText)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background(
+                            relatedContextEventId == event.id
+                                ? theme.swiftUIColor("accent-soft", fallback: theme.palette.selected)
+                                : theme.swiftUIColor("surface-sunken", fallback: theme.palette.background),
+                            in: Capsule()
+                        )
+                        .overlay(
+                            Capsule().stroke(
+                                relatedContextEventId == event.id ? theme.palette.accent.opacity(0.45) : theme.palette.border
+                            )
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .help("Surface related meetings, mail threads, Knowledge pages, and highlights for this event")
+                    .popover(
+                        isPresented: Binding(
+                            get: { relatedContextEventId == event.id },
+                            set: { open in if !open && relatedContextEventId == event.id { relatedContextEventId = nil } }
+                        ),
+                        arrowEdge: .trailing
+                    ) {
+                        VStack(alignment: .leading, spacing: 0) {
+                            HStack(spacing: 8) {
+                                Circle().fill(dotColor).frame(width: 8, height: 8)
+                                Text(event.title.isEmpty ? "(Untitled)" : event.title)
+                                    .font(.system(size: theme.pointSize(.small), weight: .semibold))
+                                    .foregroundStyle(theme.palette.text)
+                                    .lineLimit(1)
+                                Spacer()
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 9)
+                            .background(theme.swiftUIColor("surface-sunken", fallback: theme.palette.surface))
+                            Divider().overlay(theme.palette.border)
+                            RelatedContextInspectorView(kind: "calendar", sourceId: event.id)
+                                .id("related:calendar:\(event.id)")
+                                .environment(context)
+                                .environment(\.vesperTheme, theme)
+                        }
+                        .frame(width: 360, height: 460)
+                    }
 
                     Button {
                         deleteEvent(event)
@@ -675,7 +734,10 @@ struct CalendarScreen: View {
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(theme.palette.surface, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(theme.palette.border))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(isFocused ? theme.palette.accent : theme.palette.border, lineWidth: isFocused ? 1.5 : 1)
+        )
     }
 
     // MARK: - Right Sidebar: Reminders Checklist

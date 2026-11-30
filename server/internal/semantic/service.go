@@ -323,16 +323,10 @@ func (s *Service) IndexWorkspace(ctx context.Context, ws uuid.UUID, maxEmbeds in
 		return stats, err
 	}
 	existingHash := make(map[chunkKey]string, len(existingRows))
-	existingMaxChunk := make(map[struct {
-		kind string
-		id   uuid.UUID
-	}]int32)
+	existingMaxChunk := make(map[sourceDocKey]int32)
 	for _, r := range existingRows {
 		existingHash[chunkKey{kind: r.SourceKind, id: r.SourceID, chunk: r.ChunkIndex}] = r.ContentHash
-		sk := struct {
-			kind string
-			id   uuid.UUID
-		}{kind: r.SourceKind, id: r.SourceID}
+		sk := sourceDocKey{kind: r.SourceKind, id: r.SourceID}
 		if r.ChunkIndex+1 > existingMaxChunk[sk] {
 			existingMaxChunk[sk] = r.ChunkIndex + 1
 		}
@@ -340,10 +334,6 @@ func (s *Service) IndexWorkspace(ctx context.Context, ws uuid.UUID, maxEmbeds in
 
 	emb, embGen := s.activeEmbedder()
 	model := emb.Model()
-	type pendingChunk struct {
-		params store.UpsertSemanticEmbeddingParams
-		text   string
-	}
 	var queue []pendingChunk
 	budgetHit := func() bool {
 		return maxEmbeds > 0 && len(queue) >= maxEmbeds
@@ -356,10 +346,7 @@ func (s *Service) IndexWorkspace(ctx context.Context, ws uuid.UUID, maxEmbeds in
 	}
 	for _, p := range pages {
 		chunks := ChunkMarkdown(p.Title, p.BodyMd, DefaultChunkChars, DefaultChunkOverlap)
-		sk := struct {
-			kind string
-			id   uuid.UUID
-		}{kind: KindPage, id: p.ID}
+		sk := sourceDocKey{kind: KindPage, id: p.ID}
 		if prevCount := existingMaxChunk[sk]; int32(len(chunks)) < prevCount {
 			_ = s.Q.DeleteSemanticEmbeddingsFromChunk(ctx, store.DeleteSemanticEmbeddingsFromChunkParams{
 				WorkspaceID: ws, SourceKind: KindPage, SourceID: p.ID, ChunkIndex: int32(len(chunks)),
@@ -485,10 +472,7 @@ func (s *Service) IndexWorkspace(ctx context.Context, ws uuid.UUID, maxEmbeds in
 				}
 				chunks = []Chunk{{Index: 0, Text: full, Snippet: snippet}}
 			}
-			sk := struct {
-				kind string
-				id   uuid.UUID
-			}{kind: KindChat, id: c.ID}
+			sk := sourceDocKey{kind: KindChat, id: c.ID}
 			if prevCount := existingMaxChunk[sk]; int32(len(chunks)) < prevCount {
 				_ = s.Q.DeleteSemanticEmbeddingsFromChunk(ctx, store.DeleteSemanticEmbeddingsFromChunkParams{
 					WorkspaceID: ws, SourceKind: KindChat, SourceID: c.ID, ChunkIndex: int32(len(chunks)),
@@ -557,10 +541,7 @@ func (s *Service) IndexWorkspace(ctx context.Context, ws uuid.UUID, maxEmbeds in
 				}
 				chunks = []Chunk{{Index: 0, Text: fallback, Snippet: clipSnippet(fallback, 220)}}
 			}
-			sk := struct {
-				kind string
-				id   uuid.UUID
-			}{kind: KindLibrary, id: item.ID}
+			sk := sourceDocKey{kind: KindLibrary, id: item.ID}
 			if prevCount := existingMaxChunk[sk]; int32(len(chunks)) < prevCount {
 				_ = s.Q.DeleteSemanticEmbeddingsFromChunk(ctx, store.DeleteSemanticEmbeddingsFromChunkParams{
 					WorkspaceID: ws, SourceKind: KindLibrary, SourceID: item.ID, ChunkIndex: int32(len(chunks)),
@@ -595,6 +576,13 @@ func (s *Service) IndexWorkspace(ctx context.Context, ws uuid.UUID, maxEmbeds in
 					},
 				})
 			}
+		}
+	}
+
+	// 5-9. Universal Context Fabric: Recordings, Mail, Calendar, Reader Annotations, and Sheets.
+	if !budgetHit() {
+		if err := s.indexFabricSources(ctx, ws, model, existingHash, existingMaxChunk, &queue, &stats, budgetHit); err != nil {
+			return stats, err
 		}
 	}
 
@@ -1014,39 +1002,43 @@ func (s *Service) Related(ctx context.Context, q RelatedQuery) ([]RelatedItem, e
 		return nil, err
 	}
 
-	// Build anchor vector by averaging the source item's indexed chunks (or embedding on-demand if not yet indexed).
+	// Build anchor vector by averaging the source item's indexed chunks (or Space centroid / on-demand index).
 	model := s.Embedder.Model()
 	var anchorVec []float32
 	var chunkCount int
-	for _, e := range entries {
-		if e.SourceKind == q.Kind && e.SourceID == q.SourceID && e.Model == model {
-			v := DecodeVector(e.VectorF16)
-			if len(anchorVec) == 0 {
-				anchorVec = make([]float32, len(v))
-			}
-			if len(v) == len(anchorVec) {
-				for i := range v {
-					anchorVec[i] += v[i]
+	if q.Kind == KindSpace {
+		anchorVec, chunkCount = s.buildSpaceAnchorVector(ctx, q.WorkspaceID, q.UserID, q.SourceID, model, entries)
+	} else {
+		for _, e := range entries {
+			if e.SourceKind == q.Kind && e.SourceID == q.SourceID && e.Model == model {
+				v := DecodeVector(e.VectorF16)
+				if len(anchorVec) == 0 {
+					anchorVec = make([]float32, len(v))
 				}
-				chunkCount++
+				if len(v) == len(anchorVec) {
+					for i := range v {
+						anchorVec[i] += v[i]
+					}
+					chunkCount++
+				}
 			}
 		}
-	}
-	if chunkCount == 0 {
-		// On-demand fallback: run a targeted incremental pass or embed the anchor directly.
-		if _, err := s.IndexWorkspace(ctx, q.WorkspaceID, 32); err == nil {
-			entries, _ = s.ensureLoaded(ctx, q.WorkspaceID)
-			for _, e := range entries {
-				if e.SourceKind == q.Kind && e.SourceID == q.SourceID && e.Model == model {
-					v := DecodeVector(e.VectorF16)
-					if len(anchorVec) == 0 {
-						anchorVec = make([]float32, len(v))
-					}
-					if len(v) == len(anchorVec) {
-						for i := range v {
-							anchorVec[i] += v[i]
+		if chunkCount == 0 {
+			// On-demand fallback: run a targeted incremental pass to pick up fresh sources.
+			if _, err := s.IndexWorkspace(ctx, q.WorkspaceID, 32); err == nil {
+				entries, _ = s.ensureLoaded(ctx, q.WorkspaceID)
+				for _, e := range entries {
+					if e.SourceKind == q.Kind && e.SourceID == q.SourceID && e.Model == model {
+						v := DecodeVector(e.VectorF16)
+						if len(anchorVec) == 0 {
+							anchorVec = make([]float32, len(v))
 						}
-						chunkCount++
+						if len(v) == len(anchorVec) {
+							for i := range v {
+								anchorVec[i] += v[i]
+							}
+							chunkCount++
+						}
 					}
 				}
 			}
@@ -1073,24 +1065,11 @@ func (s *Service) Related(ctx context.Context, q RelatedQuery) ([]RelatedItem, e
 		if e.SourceKind == q.Kind && e.SourceID == q.SourceID {
 			continue
 		}
-		switch e.SourceKind {
-		case KindPage:
-			if !pageVisible(e, viewer, q.IncludeAgent) {
-				continue
-			}
-		case KindMemory:
-			if !memoryVisible(e, memOwner, "", nil) {
-				continue
-			}
-		case KindChat:
-			if e.OwnerUserID == nil || *e.OwnerUserID != q.UserID {
-				continue
-			}
-		case KindLibrary:
-			if e.OwnerUserID == nil || *e.OwnerUserID != q.UserID {
-				continue
-			}
-		default:
+		if q.Kind == KindSpace && e.SpaceID != nil && *e.SpaceID == q.SourceID {
+			// Skip items already directly inside the anchor Space so we surface external cross-app context.
+			continue
+		}
+		if !entryVisibleToUser(e, q.UserID, viewer, q.IncludeAgent, memOwner) {
 			continue
 		}
 		score := float64(DotF16(anchorVec, e.VectorF16))
@@ -1143,6 +1122,36 @@ func relatedHrefAndSubtitle(e store.SemanticEmbedding) (href, subtitle string) {
 			sub = "Library"
 		}
 		return "/library?item=" + e.SourceID.String(), sub
+	case KindRecording:
+		sub := e.Path
+		if sub == "" {
+			sub = "Recording"
+		}
+		return "/recorder?id=" + e.SourceID.String(), sub
+	case KindMail:
+		sub := e.Path
+		if sub == "" {
+			sub = "Mail"
+		}
+		return "/mail?log=" + e.SourceID.String(), sub
+	case KindCalendar:
+		sub := e.Path
+		if sub == "" {
+			sub = "Calendar"
+		}
+		return "/calendar?event=" + e.SourceID.String(), sub
+	case KindAnnotation:
+		sub := e.Path
+		if sub == "" {
+			sub = "Highlight"
+		}
+		return "/library?annotation=" + e.SourceID.String(), sub
+	case KindSheet:
+		sub := e.Path
+		if sub == "" {
+			sub = "Sheet"
+		}
+		return "/sheets/" + e.SourceID.String(), sub
 	default:
 		return "", ""
 	}

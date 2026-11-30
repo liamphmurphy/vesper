@@ -294,7 +294,7 @@ final class NodeGraphTests: XCTestCase {
 
         let nav = WorkflowsLogic.buildWorkflowPaletteNavModel(disabled: true)
         XCTAssertEqual(nav.id, WorkflowsLogic.paletteNavId)
-        XCTAssertEqual(nav.sections.count, 2)
+        XCTAssertEqual(nav.sections.count, 3)
         XCTAssertEqual(nav.sections[0].items.first?.disabled, true)
 
         let run = API.WorkflowRun(
@@ -373,5 +373,101 @@ final class NodeGraphTests: XCTestCase {
         let editedPublished = makeWorkflow(publishedVersion: 2, unpublishedChanges: true)
         XCTAssertTrue(WorkflowsLogic.canPublish(workflow: editedPublished, publishing: false, preview: false))
         XCTAssertTrue(WorkflowsLogic.publishHelpText(workflow: editedPublished, publishing: false, preview: false).contains("v3"))
+    }
+
+    func testBranchActionNodesEdgeLabelsSkippedStateAndAutomationsAPI() throws {
+        let trigger = API.WorkflowNode(
+            config: .init(triggerKind: "recording_finished"),
+            id: "trigger",
+            title: "Recording done",
+            type: .trigger,
+            x: 0,
+            y: 0
+        )
+        let agent = API.WorkflowNode(
+            config: .init(harnessOverride: "local", toolScopes: ["recordings", "knowledge"]),
+            id: "summarize",
+            title: "Summarize",
+            type: .agent,
+            x: 200,
+            y: 0
+        )
+        let branch = API.WorkflowNode(
+            config: .init(conditionField: "kind", conditionOp: "json_field", conditionValue: "travel"),
+            id: "route",
+            title: "Route",
+            type: .branch,
+            x: 400,
+            y: 0
+        )
+        let action = API.WorkflowNode(
+            config: .init(actionKind: "propose_mail_draft"),
+            id: "draft",
+            title: "Draft email",
+            type: .action,
+            x: 600,
+            y: 0
+        )
+        let graph = API.WorkflowGraph(
+            edges: [
+                .init(from: "trigger", to: "summarize"),
+                .init(from: "summarize", to: "route"),
+                .init(condition: "true", from: "route", label: "Travel", to: "draft"),
+            ],
+            nodes: [trigger, agent, branch, action]
+        )
+
+        XCTAssertEqual(WorkflowsLogic.nodeSummary(trigger), "Recording")
+        XCTAssertEqual(WorkflowsLogic.nodeSummary(agent), "Local · 2 tools")
+        XCTAssertEqual(WorkflowsLogic.nodeSummary(branch), "kind == travel")
+        XCTAssertEqual(WorkflowsLogic.nodeSummary(action), "Stage Mail Draft · gated")
+        XCTAssertTrue(WorkflowsLogic.canConnect(in: graph, from: "draft", to: "route") == false, "cycle")
+
+        let doc = WorkflowsLogic.toNodeGraphDocument(
+            graph: graph,
+            stepStatusByNodeId: ["draft": .skipped]
+        )
+        let draftDoc = try XCTUnwrap(doc.node(id: "draft"))
+        XCTAssertTrue(draftDoc.isDashed)
+        XCTAssertEqual(draftDoc.subtitle, "Skipped · branch not taken")
+
+        let edgeDoc = try XCTUnwrap(doc.edges.first(where: { $0.id == "route->draft" }))
+        XCTAssertEqual(edgeDoc.label, "Travel")
+        XCTAssertEqual(edgeDoc.tone, .done)
+
+        let autoLabel = WorkflowsLogic.edgeDisplayLabel(.init(condition: "match:expense", from: "a", to: "b"))
+        XCTAssertEqual(autoLabel, "= expense")
+
+        let triggerJSON = """
+        {
+          "triggers": [
+            {
+              "id": "tr-1",
+              "workflow_id": "wf-1",
+              "workflow_name": "Post-Meeting Follow-Up",
+              "workflow_published_version": 2,
+              "name": "After Standup",
+              "kind": "recording_finished",
+              "filter": {"min_duration_sec": "60"},
+              "enabled": true,
+              "cooldown_seconds": 30,
+              "max_runs_per_hour": 10,
+              "has_webhook_secret": false,
+              "run_count": 4,
+              "last_error": "",
+              "created_at": "2026-11-30T00:00:00Z",
+              "updated_at": "2026-11-30T00:00:00Z"
+            }
+          ]
+        }
+        """.data(using: .utf8)!
+        let decoded = try JSONDecoder().decode(WorkflowTriggersResponse.self, from: triggerJSON)
+        XCTAssertEqual(decoded.triggers.count, 1)
+        XCTAssertEqual(decoded.triggers[0].kind, "recording_finished")
+        XCTAssertEqual(decoded.triggers[0].runCount, 4)
+
+        let testReq = AutomationsAPI.testTrigger(id: "tr-1", payload: ["title": .string("Sync")], dryRun: true)
+        XCTAssertEqual(testReq.method, "POST")
+        XCTAssertEqual(testReq.path, "/api/v1/automations/triggers/tr-1/test")
     }
 }
