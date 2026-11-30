@@ -187,6 +187,35 @@ struct ShellAndRailPolishTests {
             selectedSuiteId: "ev1",
             activeTab: .cases
         )
+        let warRoomNav = WarRoomNav.navModel(
+            section: .sessions,
+            sessions: [WarRoomSession(id: "wr1", title: "DB choice", prompt: "PG vs SQLite", status: "ready")],
+            selectedSessionId: "wr1",
+            decisions: [WarRoomDecisionEntry(id: "dec1", title: "Use PG", decisionSummary: "Safe", confidencePct: 80, knowledgePath: "Decisions/use-pg", status: "due")],
+            selectedDecisionId: nil
+        )
+        let warRoomLedgerNav = WarRoomNav.navModel(
+            section: .ledger,
+            sessions: [],
+            selectedSessionId: nil,
+            decisions: [WarRoomDecisionEntry(id: "dec1", title: "Use PG", decisionSummary: "Safe", confidencePct: 80, knowledgePath: "Decisions/use-pg", status: "due")],
+            selectedDecisionId: "dec1"
+        )
+        let codeGraphNav = CodeGraphNav.navModel(
+            repos: [CodeGraphRepo(id: "r1", source: "watched", name: "vesper", localPath: "/tmp/vesper", defaultBranch: "main")],
+            selectedRepoId: "r1",
+            mode: .architecture,
+            packages: [CodeGraphPackageNode(id: "server/internal/warroom", name: "warroom", dir: "server/internal/warroom", language: "go", fileCount: 3, symbolCount: 40, inCycle: true)]
+        )
+        let dbStudioNav = DBStudioNav.navModel(
+            connections: [DBConnection(id: "vesper:local", source: "builtin", name: "Vesper Local Postgres", driver: "postgres", readOnlyDefault: true, readOnlyForced: true)],
+            selectedConnectionId: "vesper:local",
+            tables: [DBTableSchema(schema: "public", name: "users", kind: "table", rowEstimate: 10)],
+            selectedTableId: "public.users",
+            savedQueries: [DBSavedQuery(id: "q1", connectionKey: "vesper:local", title: "Count", sqlText: "SELECT 1")],
+            selectedQueryId: nil,
+            activeTab: .sql
+        )
 
         var iconNames: Set<String> = []
         func collectMenu(_ items: [MenuItem]?) {
@@ -215,7 +244,7 @@ struct ShellAndRailPolishTests {
             }
         }
 
-        for nav in [sheetsNav, calNav, recNav, recSearchNav, mailNav, evalsNav] {
+        for nav in [sheetsNav, calNav, recNav, recSearchNav, mailNav, evalsNav, warRoomNav, warRoomLedgerNav, codeGraphNav, dbStudioNav] {
             collect(nav)
         }
         #expect(!iconNames.isEmpty)

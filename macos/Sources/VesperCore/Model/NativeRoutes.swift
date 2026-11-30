@@ -55,6 +55,10 @@ public enum NativeScreen: String, Sendable, CaseIterable {
     case evals
     case prWorkbench
     case prWorkbenchDetail
+    case warRoom
+    case warRoomDetail
+    case codegraph
+    case dbStudio
 
     /// Screens sharing one SwiftUI root host so navigating between them preserves sidebar & chrome state.
     public var hostGroup: NativeScreen {
@@ -63,6 +67,7 @@ public enum NativeScreen: String, Sendable, CaseIterable {
         case .chat, .chatDetail: .chat
         case .sheets, .sheetDetail: .sheets
         case .prWorkbench, .prWorkbenchDetail: .prWorkbench
+        case .warRoom, .warRoomDetail: .warRoom
         default: self
         }
     }
@@ -76,7 +81,7 @@ public enum NativeScreen: String, Sendable, CaseIterable {
         case .knowledge, .knowledgeGraph, .knowledgePage, .docEditor, .slidesEditor, .designEditor: .knowledge
         case .library, .artifactDetail, .artifactReview: .library
         case .browser: .browser
-        case .workflows, .workflowEditor, .workflowRun, .scheduled, .learn, .learnCourse, .reports, .http, .dev, .appsHome, .appsRedirect, .customApp, .sheets, .sheetDetail, .calendar, .recorder, .mail, .evals, .prWorkbench, .prWorkbenchDetail: .apps
+        case .workflows, .workflowEditor, .workflowRun, .scheduled, .learn, .learnCourse, .reports, .http, .dev, .appsHome, .appsRedirect, .customApp, .sheets, .sheetDetail, .calendar, .recorder, .mail, .evals, .prWorkbench, .prWorkbenchDetail, .warRoom, .warRoomDetail, .codegraph, .dbStudio: .apps
         case .inbox, .mission, .pdf, .setup, .agentDetail, .slidesPresent, .designPresent, .printKnowledge, .printArtifact, .debugPlaceholder, .markdownDebug, .scenesDebug, .embedsDebug: nil
         }
     }
@@ -145,6 +150,10 @@ public struct NativeRouteRegistry: Sendable {
         NativeRoute("/evals", .evals),
         NativeRoute("/prs/:owner/:repo/:number", .prWorkbenchDetail),
         NativeRoute("/prs", .prWorkbench),
+        NativeRoute("/war-room/:id", .warRoomDetail),
+        NativeRoute("/war-room", .warRoom),
+        NativeRoute("/codegraph", .codegraph),
+        NativeRoute("/db-studio", .dbStudio),
         // Guided Learning modules and course study/build screens.
         NativeRoute("/learn", .learn),
         NativeRoute("/learn/:id", .learnCourse),

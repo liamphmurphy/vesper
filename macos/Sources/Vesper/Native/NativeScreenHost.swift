@@ -264,6 +264,9 @@ struct NativeScreenRoot: View {
         case .mail: MailScreen()
         case .evals: EvalsScreen()
         case .prWorkbench, .prWorkbenchDetail: PRWorkbenchScreen()
+        case .warRoom, .warRoomDetail: WarRoomScreen()
+        case .codegraph: CodeGraphScreen()
+        case .dbStudio: DBStudioScreen()
         }
     }
 }
