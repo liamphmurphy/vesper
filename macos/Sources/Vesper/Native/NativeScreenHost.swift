@@ -263,6 +263,7 @@ struct NativeScreenRoot: View {
         case .recorder: RecorderScreen()
         case .mail: MailScreen()
         case .evals: EvalsScreen()
+        case .prWorkbench, .prWorkbenchDetail: PRWorkbenchScreen()
         }
     }
 }

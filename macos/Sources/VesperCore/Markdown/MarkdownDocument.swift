@@ -229,11 +229,14 @@ public enum MarkdownViewSegment: Sendable, Equatable {
     case codeBlock(index: Int, info: String, code: String)
     case table(MarkdownTable)
     case baseBlock(spec: String)
+    case sheetRangeBlock(spec: String)
+    case sheetChartBlock(spec: String)
 }
 
 public enum MarkdownViewSegmenter: Sendable {
-    /// Splits top-level code fences, tables, and/or ```base blocks out of `document` while keeping
-    /// exact global code-block indices so Shiki highlights, Copy, and fold toggles line up across all segments.
+    /// Splits top-level code fences, tables, and/or ```base / ```sheet-range / ```sheet-chart blocks
+    /// out of `document` while keeping exact global code-block indices so Shiki highlights, Copy,
+    /// and fold toggles line up across all segments.
     public static func segment(
         _ document: MarkdownDocument,
         extractCodeBlocks: Bool,
@@ -245,7 +248,7 @@ public enum MarkdownViewSegmenter: Sendable {
         }
         let hasExtractable = document.blocks.contains { block in
             switch block {
-            case .code(let info, _): return extractCodeBlocks || (extractBaseBlocks && isBaseFence(info))
+            case .code(let info, _): return extractCodeBlocks || (extractBaseBlocks && (isBaseFence(info) || isSheetRangeFence(info) || isSheetChartFence(info)))
             case .table: return extractTables
             default: return false
             }
@@ -287,6 +290,14 @@ public enum MarkdownViewSegmenter: Sendable {
                 flushRich()
                 segments.append(.baseBlock(spec: code))
                 nextCodeIndex += 1
+            case .code(let info, let code) where extractBaseBlocks && isSheetRangeFence(info):
+                flushRich()
+                segments.append(.sheetRangeBlock(spec: code))
+                nextCodeIndex += 1
+            case .code(let info, let code) where extractBaseBlocks && isSheetChartFence(info):
+                flushRich()
+                segments.append(.sheetChartBlock(spec: code))
+                nextCodeIndex += 1
             case .code(let info, let code) where extractCodeBlocks:
                 flushRich()
                 segments.append(.codeBlock(index: nextCodeIndex, info: info, code: code))
@@ -307,13 +318,24 @@ public enum MarkdownViewSegmenter: Sendable {
         return segments
     }
 
-    private static func isBaseFence(_ info: String) -> Bool {
-        let lang = info
+    private static func fenceLang(_ info: String) -> String? {
+        info
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .split(whereSeparator: \.isWhitespace)
             .first
             .map { String($0).lowercased() }
-        return lang == "base"
+    }
+
+    private static func isBaseFence(_ info: String) -> Bool {
+        fenceLang(info) == "base"
+    }
+
+    private static func isSheetRangeFence(_ info: String) -> Bool {
+        fenceLang(info) == "sheet-range"
+    }
+
+    private static func isSheetChartFence(_ info: String) -> Bool {
+        fenceLang(info) == "sheet-chart"
     }
 
     private static func codeBlockCount(in block: MarkdownBlock) -> Int {
