@@ -361,11 +361,22 @@ final class MeetingBleedSuppressor: Sendable {
 
         if let floatData = buffer.floatChannelData {
             var peakChannelRMS: Float = 0
-            for ch in 0..<channelCount {
-                var rms: Float = 0
-                vDSP_rmsqv(floatData[ch], 1, &rms, vDSP_Length(frameCount))
-                if rms.isFinite, rms > peakChannelRMS {
-                    peakChannelRMS = rms
+            if buffer.format.isInterleaved {
+                let ptr = floatData[0]
+                for ch in 0..<channelCount {
+                    var rms: Float = 0
+                    vDSP_rmsqv(ptr.advanced(by: ch), vDSP_Stride(channelCount), &rms, vDSP_Length(frameCount))
+                    if rms.isFinite, rms > peakChannelRMS {
+                        peakChannelRMS = rms
+                    }
+                }
+            } else {
+                for ch in 0..<channelCount {
+                    var rms: Float = 0
+                    vDSP_rmsqv(floatData[ch], 1, &rms, vDSP_Length(frameCount))
+                    if rms.isFinite, rms > peakChannelRMS {
+                        peakChannelRMS = rms
+                    }
                 }
             }
             return min(1, max(0, peakChannelRMS))
@@ -374,16 +385,31 @@ final class MeetingBleedSuppressor: Sendable {
         if let int16Data = buffer.int16ChannelData {
             let norm: Float = 1.0 / Float(Int16.max)
             var peakChannelRMS: Float = 0
-            for ch in 0..<channelCount {
-                let ptr = int16Data[ch]
-                var sum: Float = 0
-                for i in 0..<frameCount {
-                    let s = Float(ptr[i]) * norm
-                    sum += s * s
+            if buffer.format.isInterleaved {
+                let ptr = int16Data[0]
+                for ch in 0..<channelCount {
+                    var sum: Float = 0
+                    for i in 0..<frameCount {
+                        let s = Float(ptr[i * channelCount + ch]) * norm
+                        sum += s * s
+                    }
+                    let rms = (sum / Float(frameCount)).squareRoot()
+                    if rms.isFinite, rms > peakChannelRMS {
+                        peakChannelRMS = rms
+                    }
                 }
-                let rms = (sum / Float(frameCount)).squareRoot()
-                if rms.isFinite, rms > peakChannelRMS {
-                    peakChannelRMS = rms
+            } else {
+                for ch in 0..<channelCount {
+                    let ptr = int16Data[ch]
+                    var sum: Float = 0
+                    for i in 0..<frameCount {
+                        let s = Float(ptr[i]) * norm
+                        sum += s * s
+                    }
+                    let rms = (sum / Float(frameCount)).squareRoot()
+                    if rms.isFinite, rms > peakChannelRMS {
+                        peakChannelRMS = rms
+                    }
                 }
             }
             return min(1, max(0, peakChannelRMS))

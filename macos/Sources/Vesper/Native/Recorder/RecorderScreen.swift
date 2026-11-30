@@ -590,12 +590,7 @@ struct RecorderScreen: View {
                         .vesperText(.heading, theme)
                         .lineLimit(1)
                     HStack(spacing: 6) {
-                        Text(
-                            Self.liveCaptureStatusLabel(
-                                systemAudioEnabled: engine.systemAudioEnabled,
-                                voiceProcessingEnabled: engine.voiceProcessingEnabled
-                            )
-                        )
+                        Text(Self.liveCaptureStatusLabel(systemAudioEnabled: engine.systemAudioEnabled))
                         .vesperText(.small, theme)
                         .foregroundStyle(theme.palette.secondaryText)
                         if !engine.detectedSpeakerClusters.isEmpty {
@@ -2265,13 +2260,18 @@ struct RecorderScreen: View {
 
     // MARK: - Helpers
 
-    static func liveCaptureStatusLabel(systemAudioEnabled: Bool, voiceProcessingEnabled: Bool) -> String {
-        if systemAudioEnabled {
-            return voiceProcessingEnabled
-                ? "Mic (Me, AEC) + Diarized System Audio"
-                : "Mic (Me) + Diarized System Audio"
+    static func liveCaptureStatusLabel(systemAudioEnabled: Bool) -> String {
+        systemAudioEnabled ? "Mic (Me) + Diarized System Audio" : "Diarized Microphone"
+    }
+
+    nonisolated static func validatePlayableAudio(data: Data, duration: TimeInterval) -> String? {
+        if data.isEmpty {
+            return "This recording has no audio data."
         }
-        return "Diarized Microphone"
+        if !duration.isFinite || duration <= 0 {
+            return "This recording's audio is empty and can't be played."
+        }
+        return nil
     }
 
     static func speakerClusterCountText(count: Int, systemAudioEnabled: Bool) -> String {
@@ -2612,7 +2612,15 @@ private final class RecordingAudioPlayer {
         do {
             let path = "/api/v1/recordings/\(APIPath.escape(recordingId))/audio"
             let data = try await client.fetchRaw(path, accept: "audio/*", timeout: 60)
+            guard !data.isEmpty else {
+                errorMessage = "This recording has no audio data."
+                return
+            }
             let audio = try AVAudioPlayer(data: data)
+            if let validationError = RecorderScreen.validatePlayableAudio(data: data, duration: audio.duration) {
+                errorMessage = validationError
+                return
+            }
             audio.prepareToPlay()
             avPlayer = audio
             loadedRecordingId = recordingId
@@ -2625,6 +2633,8 @@ private final class RecordingAudioPlayer {
             if audio.play() {
                 isPlaying = true
                 startPolling()
+            } else {
+                errorMessage = "Couldn't start audio playback."
             }
         } catch {
             errorMessage = (error as? APIError)?.userMessage ?? "Couldn't load audio: \(error.localizedDescription)"
@@ -2643,8 +2653,11 @@ private final class RecordingAudioPlayer {
                 avPlayer.currentTime = 0
             }
             if avPlayer.play() {
+                errorMessage = nil
                 isPlaying = true
                 startPolling()
+            } else {
+                errorMessage = "Couldn't resume audio playback."
             }
         }
     }
