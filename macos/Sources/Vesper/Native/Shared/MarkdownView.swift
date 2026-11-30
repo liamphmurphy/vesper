@@ -23,6 +23,11 @@ struct MarkdownView: View {
     var anchors = false
     var chat = false
     var hugWidth = false
+    /// When `true`, newly appended text ranges softly fade in via TextKit 2 rendering attributes
+    /// (used by live streaming chat bubbles; off everywhere else).
+    var streamingFade = false
+    /// Controls whether the first non-empty render fades in when `streamingFade` is enabled.
+    var fadeInitialContent = true
     var citations: [Int] = []
     var findRow: Int?
     var onLink: ((MarkdownLinkTarget) -> Bool)?
@@ -165,6 +170,8 @@ struct MarkdownView: View {
                 current: NSColor(palette.accent.opacity(0.35))
             ),
             hugWidth: hugWidth,
+            streamingFade: streamingFade,
+            fadeInitialContent: fadeInitialContent,
             onLink: { target, newTab, anchor in
                 let remapped: MarkdownLinkTarget
                 switch target {
@@ -303,6 +310,8 @@ private struct MarkdownText: NSViewRepresentable {
     let options: MarkdownRenderOptions
     let find: Find
     let hugWidth: Bool
+    let streamingFade: Bool
+    let fadeInitialContent: Bool
     let onLink: (MarkdownLinkTarget, Bool, MarkdownLinkAnchor?) -> Void
     let onSelectionAction: (@MainActor (ChatSelectionAction, String) -> Void)?
 
@@ -314,6 +323,8 @@ private struct MarkdownText: NSViewRepresentable {
         view.onLink = onLink
         view.onSelectionAction = onSelectionAction
         view.selectionTheme = theme
+        view.fadeInitialContent = fadeInitialContent
+        view.streamingFadeEnabled = streamingFade
         let coordinator = context.coordinator
         view.onDeferredReflowSettle = { [weak coordinator, weak view] in
             guard let coordinator, let view else { return }

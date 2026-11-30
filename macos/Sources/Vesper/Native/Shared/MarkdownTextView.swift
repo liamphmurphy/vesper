@@ -1,5 +1,29 @@
 import AppKit
+import QuartzCore
 import VesperCore
+
+extension NSAttributedString.Key {
+    /// Rendering-only alpha scalar `[0, 1]` applied to inline code pills during live streaming fade.
+    static let markdownStreamingFadeAlpha = NSAttributedString.Key("vesper.markdownStreamingFadeAlpha")
+}
+
+/// Breaks the strong reference cycle between `CADisplayLink` and `MarkdownTextView`.
+@MainActor
+private final class StreamingFadeDisplayLinkTrampoline: NSObject {
+    weak var owner: MarkdownTextView?
+
+    init(owner: MarkdownTextView) {
+        self.owner = owner
+    }
+
+    @objc func step(_ link: CADisplayLink) {
+        guard let owner else {
+            link.invalidate()
+            return
+        }
+        owner.handleStreamingFadeTick(link)
+    }
+}
 
 /// Screen-space anchor of a clicked link inside `MarkdownTextView`, used to attach floating
 /// popovers or bubbles directly to the clicked inline badge (e.g. a `[1]` citation pill).
@@ -40,6 +64,26 @@ final class MarkdownTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManage
     private var renderVersion: UInt64 = 0
     private var lastFind: (version: UInt64, query: String, caseSensitive: Bool, isCurrent: Bool)?
 
+    /// When enabled, newly appended character ranges softly fade from 0 → 1 alpha via TextKit 2
+    /// rendering attributes without invalidating layout or mutating `textStorage`.
+    var streamingFadeEnabled: Bool = false {
+        didSet {
+            if !streamingFadeEnabled && (hasAppliedStreamingFade || streamingFade.hasActiveRuns) {
+                clearStreamingFade(resetText: true)
+            }
+        }
+    }
+    /// Controls whether the first non-empty render fades in (`true` for fresh turns, `false` when
+    /// attaching to an already-streaming reply so existing text never replays).
+    var fadeInitialContent: Bool = true
+
+    private var streamingFade = StreamingFadeTimeline()
+    private var hasAppliedStreamingFade = false
+    private var fadeDisplayLink: CADisplayLink?
+
+    var hasActiveStreamingFade: Bool { streamingFade.hasActiveRuns }
+    var hasActiveStreamingFadeDisplayLink: Bool { fadeDisplayLink != nil }
+
     init() {
         let layoutManager = NSTextLayoutManager()
         let container = NSTextContainer(size: CGSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
@@ -75,6 +119,25 @@ final class MarkdownTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManage
             textContainer?.widthTracksTextView = true
             clipsToBounds = false
         }
+        if window == nil {
+            stopStreamingFadeDisplayLink()
+        } else if streamingFade.hasActiveRuns {
+            applyStreamingFade(at: CACurrentMediaTime())
+            syncStreamingFadeDisplayLink()
+        }
+    }
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        stopStreamingFadeDisplayLink()
+    }
+
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        if streamingFade.hasActiveRuns {
+            applyStreamingFade(at: CACurrentMediaTime())
+            syncStreamingFadeDisplayLink()
+        }
     }
 
     var isDeferringSplitReflow: Bool {
@@ -109,7 +172,7 @@ final class MarkdownTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManage
         needsDisplay = true
     }
 
-    func show(_ rendering: MarkdownRendering, renderedWidth: CGFloat? = nil) {
+    func show(_ rendering: MarkdownRendering, renderedWidth: CGFloat? = nil, at now: TimeInterval = CACurrentMediaTime()) {
         self.rendering = rendering
         renderVersion &+= 1
         cachedHeight = nil
@@ -120,6 +183,103 @@ final class MarkdownTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManage
         if !findRanges.isEmpty {
             applyFindHighlights()
         }
+        if streamingFadeEnabled {
+            streamingFade.recordRenderedText(rendering.text.string, at: now, fadeIfInitial: fadeInitialContent)
+            applyStreamingFade(at: now)
+            syncStreamingFadeDisplayLink()
+        } else if hasAppliedStreamingFade || streamingFade.hasActiveRuns {
+            clearStreamingFade(resetText: true)
+        }
+    }
+
+    /// Advances active streaming fade runs to `now` and updates TextKit 2 rendering attributes.
+    /// Exposed internally so tests can verify frame-by-frame opacity deterministically.
+    func stepStreamingFade(at now: TimeInterval = CACurrentMediaTime()) {
+        applyStreamingFade(at: now)
+        syncStreamingFadeDisplayLink()
+    }
+
+    fileprivate func handleStreamingFadeTick(_ link: CADisplayLink) {
+        let now = link.targetTimestamp > 0 ? link.targetTimestamp : CACurrentMediaTime()
+        applyStreamingFade(at: now)
+        syncStreamingFadeDisplayLink()
+    }
+
+    private func applyStreamingFade(at now: TimeInterval) {
+        guard let layoutManager = textLayoutManager, let baseText = rendering?.text else { return }
+        if hasAppliedStreamingFade {
+            layoutManager.removeRenderingAttribute(.foregroundColor, for: layoutManager.documentRange)
+            layoutManager.removeRenderingAttribute(.markdownStreamingFadeAlpha, for: layoutManager.documentRange)
+        }
+
+        let alphas = streamingFade.activeAlphas(at: now)
+        guard !alphas.isEmpty else {
+            hasAppliedStreamingFade = false
+            needsDisplay = true
+            return
+        }
+
+        hasAppliedStreamingFade = true
+        let totalLen = baseText.length
+        for (run, alpha) in alphas {
+            guard run.location < totalLen else { continue }
+            let clampedLen = min(run.length, totalLen - run.location)
+            guard clampedLen > 0 else { continue }
+            let runRange = NSRange(location: run.location, length: clampedLen)
+            let clampedAlpha = CGFloat(min(max(alpha, 0), 1))
+
+            baseText.enumerateAttribute(.foregroundColor, in: runRange, options: []) { value, subRange, _ in
+                guard let subTextRange = textRange(subRange) else { return }
+                let baseColor = (value as? NSColor) ?? NSColor.labelColor
+                let faded = baseColor.withAlphaComponent(baseColor.alphaComponent * clampedAlpha)
+                layoutManager.addRenderingAttribute(.foregroundColor, value: faded, for: subTextRange)
+            }
+            if let runTextRange = textRange(runRange) {
+                layoutManager.addRenderingAttribute(.markdownStreamingFadeAlpha, value: clampedAlpha, for: runTextRange)
+            }
+        }
+        needsDisplay = true
+    }
+
+    private func clearStreamingFade(resetText: Bool) {
+        stopStreamingFadeDisplayLink()
+        streamingFade.clear(resetText: resetText)
+        if hasAppliedStreamingFade, let layoutManager = textLayoutManager {
+            layoutManager.removeRenderingAttribute(.foregroundColor, for: layoutManager.documentRange)
+            layoutManager.removeRenderingAttribute(.markdownStreamingFadeAlpha, for: layoutManager.documentRange)
+            hasAppliedStreamingFade = false
+            needsDisplay = true
+        }
+    }
+
+    private func syncStreamingFadeDisplayLink() {
+        let shouldRun = streamingFadeEnabled && streamingFade.hasActiveRuns && window != nil && !isHidden
+        if shouldRun {
+            if fadeDisplayLink == nil {
+                let trampoline = StreamingFadeDisplayLinkTrampoline(owner: self)
+                let link = self.displayLink(target: trampoline, selector: #selector(StreamingFadeDisplayLinkTrampoline.step(_:)))
+                let profile = AnimationPolicy.displayLinkFrameRate(
+                    working: true,
+                    lowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled
+                )
+                let maxHz = Float(max(30, window?.screen?.maximumFramesPerSecond ?? 60))
+                link.preferredFrameRateRange = CAFrameRateRange(
+                    minimum: min(Float(profile.minimum), maxHz),
+                    maximum: min(Float(profile.maximum), maxHz),
+                    preferred: min(Float(profile.preferred), maxHz)
+                )
+                link.add(to: .main, forMode: .common)
+                fadeDisplayLink = link
+            }
+        } else {
+            stopStreamingFadeDisplayLink()
+        }
+    }
+
+    private func stopStreamingFadeDisplayLink() {
+        guard let link = fadeDisplayLink else { return }
+        fadeDisplayLink = nil
+        link.invalidate()
     }
 
     /// Updates width-dependent right-aligned tab stops (e.g. chat code-fence "Copy" headers)
@@ -455,7 +615,7 @@ final class MarkdownLayoutFragment: NSTextLayoutFragment {
     private struct CachedInlineCodePills {
         var fragmentSize: CGSize
         var lineCount: Int
-        var specs: [(rect: CGRect, style: MarkdownInlineCodeStyle)]
+        var specs: [(rect: CGRect, style: MarkdownInlineCodeStyle, localLocation: Int)]
     }
 
     private var cachedPills: CachedInlineCodePills?
@@ -485,11 +645,13 @@ final class MarkdownLayoutFragment: NSTextLayoutFragment {
     /// span inside this paragraph.
     func inlineCodePillSpecs(at point: CGPoint) -> [(rect: CGRect, style: MarkdownInlineCodeStyle)] {
         let local = cachedLocalInlineCodePillSpecs()
-        guard point != .zero else { return local }
+        if point == .zero {
+            return local.map { ($0.rect, $0.style) }
+        }
         return local.map { ($0.rect.offsetBy(dx: point.x, dy: point.y), $0.style) }
     }
 
-    private func cachedLocalInlineCodePillSpecs() -> [(rect: CGRect, style: MarkdownInlineCodeStyle)] {
+    private func cachedLocalInlineCodePillSpecs() -> [(rect: CGRect, style: MarkdownInlineCodeStyle, localLocation: Int)] {
         guard hasInlineCode else { return [] }
         let size = layoutFragmentFrame.size
         let lineCount = textLineFragments.count
@@ -504,7 +666,7 @@ final class MarkdownLayoutFragment: NSTextLayoutFragment {
         return specs
     }
 
-    private func computeLocalInlineCodePillSpecs() -> [(rect: CGRect, style: MarkdownInlineCodeStyle)] {
+    private func computeLocalInlineCodePillSpecs() -> [(rect: CGRect, style: MarkdownInlineCodeStyle, localLocation: Int)] {
         guard let paragraph = textElement as? NSTextParagraph else { return [] }
         let attr = paragraph.attributedString
         guard attr.length > 0 else { return [] }
@@ -517,7 +679,7 @@ final class MarkdownLayoutFragment: NSTextLayoutFragment {
         }
         guard !runs.isEmpty else { return [] }
 
-        var specs: [(CGRect, MarkdownInlineCodeStyle)] = []
+        var specs: [(CGRect, MarkdownInlineCodeStyle, Int)] = []
         for (runRange, style) in runs {
             for line in textLineFragments {
                 let lineRange = line.characterRange
@@ -538,10 +700,27 @@ final class MarkdownLayoutFragment: NSTextLayoutFragment {
                     width: (maxX - minX) + 5.0,
                     height: max(4, lineHeight - 1.0)
                 )
-                specs.append((rect, style))
+                specs.append((rect, style, inter.location))
             }
         }
         return specs
+    }
+
+    private func streamingFadeAlpha(forLocalLocation localLocation: Int) -> CGFloat {
+        guard let layoutManager = textLayoutManager,
+              let contentManager = layoutManager.textContentManager,
+              let startLoc = textElement?.elementRange?.location,
+              let targetLoc = contentManager.location(startLoc, offsetBy: localLocation) else {
+            return 1
+        }
+        var alpha: CGFloat = 1
+        layoutManager.enumerateRenderingAttributes(from: targetLoc, reverse: false) { _, attrs, range in
+            if range.contains(targetLoc), let value = attrs[.markdownStreamingFadeAlpha] as? CGFloat {
+                alpha = value
+            }
+            return false
+        }
+        return alpha
     }
 
     private func drawInlineCodePills(at point: CGPoint, in context: CGContext) {
@@ -552,17 +731,19 @@ final class MarkdownLayoutFragment: NSTextLayoutFragment {
         if point != .zero {
             context.translateBy(x: point.x, y: point.y)
         }
-        for (rect, style) in specs {
+        for (rect, style, localLocation) in specs {
+            let fadeAlpha = streamingFadeAlpha(forLocalLocation: localLocation)
+            guard fadeAlpha > 0.004 else { continue }
             let radius = min(4.0, rect.height * 0.45)
             let fillPath = CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil)
-            context.setFillColor(style.fill.cgColor)
+            context.setFillColor(style.fill.withAlphaComponent(style.fill.alphaComponent * fadeAlpha).cgColor)
             context.addPath(fillPath)
             context.fillPath()
 
             let strokeRect = rect.insetBy(dx: 0.375, dy: 0.375)
             if strokeRect.width > 0 && strokeRect.height > 0 {
                 let strokePath = CGPath(roundedRect: strokeRect, cornerWidth: radius, cornerHeight: radius, transform: nil)
-                context.setStrokeColor(style.border.cgColor)
+                context.setStrokeColor(style.border.withAlphaComponent(style.border.alphaComponent * fadeAlpha).cgColor)
                 context.setLineWidth(0.75)
                 context.addPath(strokePath)
                 context.strokePath()

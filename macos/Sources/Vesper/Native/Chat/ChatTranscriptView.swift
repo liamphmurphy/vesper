@@ -46,6 +46,7 @@ struct ChatTranscriptView: View {
     @State private var pendingPrependAnchor: String?
     @State private var isNearBottom = true
     @State private var unreadWhileScrolledUp = 0
+    @State private var chatEnteredAt = Date()
 
     private var messagesRequest: APIRequest<API.ListChatMessagesResponse> {
         API.listChatMessages(id: chatId, limit: 200)
@@ -313,6 +314,7 @@ struct ChatTranscriptView: View {
                                     ChatStreamingReplyBubble(
                                         chatId: chatId,
                                         runId: session?.currentRunId,
+                                        chatEnteredAt: chatEnteredAt,
                                         speaker: session?.speaker ?? session?.persona,
                                         fallbackSpeakerName: session?.agent.name ?? "Assistant",
                                         isNearBottom: isNearBottom,
@@ -403,6 +405,9 @@ struct ChatTranscriptView: View {
                         if adjusted != windowState.limit {
                             windowState = (chatId: chatId, limit: adjusted)
                         }
+                    }
+                    .onChange(of: chatId) { _, _ in
+                        chatEnteredAt = Date()
                     }
                     .onChange(of: "\(chatId)|\(isRunning)|\(sessionAuthoritative)|\(session?.currentRunId ?? "")|\(messages.last?.id ?? "")", initial: true) { _, _ in
                         context.chatStreams.reconcile(
@@ -607,24 +612,201 @@ struct ChatTranscriptView: View {
 
 // MARK: - Live Streaming Reply Bubble
 
+/// Drives adaptive cadence pacing for one mounted `ChatStreamingReplyBubble`.
+/// Kept view-local so background/unmounted chats run zero timers, and switching into an
+/// already-streaming chat snaps existing text without replaying before smoothly pacing new deltas.
+@MainActor
+@Observable
+private final class ChatStreamingBubbleController {
+    private(set) var display = StreamingMarkdownDisplay()
+    private(set) var fadeInitialContent = true
+
+    @ObservationIgnored private var pacer = ChatStreamingPacer()
+    @ObservationIgnored private var activeChatId: String?
+    @ObservationIgnored private var syncedTurnId: String?
+    @ObservationIgnored private var syncedSegmentGeneration: Int?
+    @ObservationIgnored private var paceTask: Task<Void, Never>?
+
+    func isSynced(chatId: String, turn: ChatStreamingTurn) -> Bool {
+        activeChatId == chatId
+            && syncedTurnId == turn.turnId
+            && syncedSegmentGeneration == turn.segmentGeneration
+    }
+
+    func sync(chatId: String, turn: ChatStreamingTurn, chatEnteredAt: Date, reduceMotion: Bool) {
+        if activeChatId != chatId {
+            stop()
+            activeChatId = chatId
+            syncedTurnId = nil
+            syncedSegmentGeneration = nil
+            fadeInitialContent = true
+            pacer.reset()
+            display = StreamingMarkdownDisplay()
+        }
+
+        let isNewSegment = syncedTurnId != turn.turnId || syncedSegmentGeneration != turn.segmentGeneration
+        let rawIsEmpty = turn.rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+
+        if rawIsEmpty {
+            stop()
+            syncedTurnId = turn.turnId
+            syncedSegmentGeneration = turn.segmentGeneration
+            fadeInitialContent = true
+            pacer.sync(target: "", isDone: turn.isDone, segmentGeneration: turn.segmentGeneration, snapImmediately: true)
+            if !display.isEmpty {
+                display = StreamingMarkdownDisplay()
+            }
+            return
+        }
+
+        // A segment that started before the person entered this chat is already in progress:
+        // snap its existing text at 100% opacity (no replay), then pace + softly fade new deltas.
+        let joinedMidStream = isNewSegment && Self.wasAlreadyStreaming(turn: turn, chatEnteredAt: chatEnteredAt)
+        let snapNow = reduceMotion || joinedMidStream
+
+        if joinedMidStream {
+            fadeInitialContent = false
+        } else {
+            fadeInitialContent = true
+        }
+
+        syncedTurnId = turn.turnId
+        syncedSegmentGeneration = turn.segmentGeneration
+
+        let changed = pacer.sync(
+            target: turn.rawText,
+            isDone: turn.isDone,
+            segmentGeneration: turn.segmentGeneration,
+            snapImmediately: snapNow
+        )
+        if changed || display.isEmpty {
+            updateDisplayFromPacer()
+        }
+
+        if reduceMotion || !pacer.hasPendingText {
+            stop()
+        } else {
+            startPacingIfNeeded()
+        }
+    }
+
+    static func wasAlreadyStreaming(turn: ChatStreamingTurn, chatEnteredAt: Date) -> Bool {
+        guard let startedAt = turn.segmentStartedAt else { return false }
+        return startedAt < chatEnteredAt
+    }
+
+    static func initialPreview(for turn: ChatStreamingTurn, chatEnteredAt: Date, reduceMotion: Bool) -> (display: StreamingMarkdownDisplay, fadeInitial: Bool) {
+        if reduceMotion || wasAlreadyStreaming(turn: turn, chatEnteredAt: chatEnteredAt) {
+            return (turn.display, false)
+        }
+        var preview = ChatStreamingPacer()
+        preview.sync(
+            target: turn.rawText,
+            isDone: turn.isDone,
+            segmentGeneration: turn.segmentGeneration,
+            snapImmediately: false
+        )
+        return (ChatStreamingMarkdownLogic.prepareForDisplay(preview.revealedText), true)
+    }
+
+    func stop() {
+        paceTask?.cancel()
+        paceTask = nil
+    }
+
+    private func startPacingIfNeeded() {
+        guard paceTask == nil else { return }
+        paceTask = Task { [weak self] in
+            let clock = ContinuousClock()
+            var lastTick = clock.now
+            while !Task.isCancelled {
+                let tickInterval: Duration = ProcessInfo.processInfo.isLowPowerModeEnabled
+                    ? .milliseconds(33)
+                    : .milliseconds(25)
+                try? await Task.sleep(for: tickInterval)
+                guard !Task.isCancelled, let self else { break }
+                let now = clock.now
+                let elapsed = lastTick.duration(to: now)
+                lastTick = now
+                let dt = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
+                if self.pacer.advance(dt: dt) {
+                    self.updateDisplayFromPacer()
+                }
+                if !self.pacer.hasPendingText {
+                    self.paceTask = nil
+                    break
+                }
+            }
+        }
+    }
+
+    private func updateDisplayFromPacer() {
+        let next = ChatStreamingMarkdownLogic.prepareForDisplay(pacer.revealedText)
+        if display != next {
+            display = next
+        }
+    }
+}
+
 /// Renders live tokens pushed over SSE `chat.delta` frames directly beneath the live activity card.
 /// Reads only `context.chatStreams.stream(for: chatId)` so streaming tokens in one chat never
 /// invalidate the transcript array or re-render other chats.
 private struct ChatStreamingReplyBubble: View {
     @Environment(NativeScreenContext.self) private var context
     @Environment(\.vesperTheme) private var theme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let chatId: String
     let runId: String?
+    let chatEnteredAt: Date
     let speaker: API.PersonaSummary?
     let fallbackSpeakerName: String
     let isNearBottom: Bool
     let onScrollToBottom: @MainActor () -> Void
 
+    @State private var controller = ChatStreamingBubbleController()
+
+    private struct StreamSyncKey: Equatable {
+        let chatId: String
+        let turnId: String
+        let segmentGeneration: Int
+        let rawTextRevision: UInt64
+        let isDone: Bool
+        let reduceMotion: Bool
+    }
+
+    private func matchingTurn() -> ChatStreamingTurn? {
+        guard let turn = context.chatStreams.stream(for: chatId) else { return nil }
+        guard runId == nil || runId?.isEmpty == true || turn.runId.isEmpty || turn.runId == runId else {
+            return nil
+        }
+        return turn
+    }
+
     var body: some View {
-        if let turn = context.chatStreams.stream(for: chatId),
-           !turn.display.isEmpty,
-           runId == nil || runId?.isEmpty == true || turn.runId.isEmpty || turn.runId == runId {
+        if let turn = matchingTurn(),
+           !turn.rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let syncKey = StreamSyncKey(
+                chatId: chatId,
+                turnId: turn.turnId,
+                segmentGeneration: turn.segmentGeneration,
+                rawTextRevision: turn.rawTextRevision,
+                isDone: turn.isDone,
+                reduceMotion: reduceMotion
+            )
+            let resolved: (display: StreamingMarkdownDisplay, fadeInitial: Bool) = {
+                if reduceMotion {
+                    return (turn.display, false)
+                }
+                if controller.isSynced(chatId: chatId, turn: turn) {
+                    return (controller.display, controller.fadeInitialContent)
+                }
+                return ChatStreamingBubbleController.initialPreview(
+                    for: turn,
+                    chatEnteredAt: chatEnteredAt,
+                    reduceMotion: reduceMotion
+                )
+            }()
             let p = theme.palette
             let speakerName = speaker?.name ?? fallbackSpeakerName
 
@@ -652,14 +834,16 @@ private struct ChatStreamingReplyBubble: View {
                 }
 
                 VStack(alignment: .leading, spacing: 10) {
-                    if !turn.display.markdown.isEmpty {
+                    if !resolved.display.markdown.isEmpty {
                         MarkdownView(
-                            markdown: turn.display.markdown,
+                            markdown: resolved.display.markdown,
                             textStyle: .chat,
-                            chat: true
+                            chat: true,
+                            streamingFade: !reduceMotion,
+                            fadeInitialContent: resolved.fadeInitial
                         )
                     }
-                    if let pendingKind = turn.display.pendingRichBlockKind {
+                    if let pendingKind = resolved.display.pendingRichBlockKind {
                         HStack(spacing: 8) {
                             ProgressView()
                                 .controlSize(.small)
@@ -677,7 +861,18 @@ private struct ChatStreamingReplyBubble: View {
                 .padding(.leading, 32)
             }
             .id("streaming-reply-\(chatId)")
-            .onChange(of: turn.display.markdown.count) { _, _ in
+            .onAppear {
+                controller.sync(chatId: chatId, turn: turn, chatEnteredAt: chatEnteredAt, reduceMotion: reduceMotion)
+            }
+            .onChange(of: syncKey) { _, _ in
+                if let latest = matchingTurn() {
+                    controller.sync(chatId: chatId, turn: latest, chatEnteredAt: chatEnteredAt, reduceMotion: reduceMotion)
+                }
+            }
+            .onDisappear {
+                controller.stop()
+            }
+            .onChange(of: resolved.display.markdown.count) { _, _ in
                 if isNearBottom {
                     onScrollToBottom()
                 }
