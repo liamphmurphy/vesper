@@ -33,6 +33,7 @@ struct MissionControlScreen: View {
     private static let mailAccountReq = API.getMailAccount()
     private static let mailLogReq = API.listMailTriageLog(limit: 100)
     private static let mailRulesReq = API.listMailRules()
+    private static let dueFollowupsReq = MailClientAPI.listDueFollowups(limit: 20)
 
     var body: some View {
         let p = theme.palette
@@ -45,6 +46,7 @@ struct MissionControlScreen: View {
         let mailAccount = mailAccountResp?.account?.value
         let mailEntries = context.store.entry(Self.mailLogReq).data?.entries ?? []
         let mailRules = context.store.entry(Self.mailRulesReq).data?.rules ?? []
+        let dueFollowups = context.store.entry(Self.dueFollowupsReq).data?.followups ?? []
 
         let fleet = MissionControlLogic.buildFleet(chats: chats, workflowRuns: workflowRuns)
         let queue = MissionControlLogic.buildQueue(
@@ -63,6 +65,10 @@ struct MissionControlScreen: View {
 
         VStack(spacing: 0) {
             fleetStrip(fleet: fleet, p: p)
+            if !dueFollowups.isEmpty {
+                Divider().overlay(p.border)
+                dueFollowupsStrip(dueFollowups, p: p)
+            }
             Divider().overlay(p.border)
             filterBar(counts: queue.counts, mailAccount: mailAccount, mailRulesCount: mailRules.count, p: p)
             if filter == .mail {
@@ -167,6 +173,7 @@ struct MissionControlScreen: View {
         context.store.observe(Self.mailAccountReq)
         context.store.observe(Self.mailLogReq)
         context.store.observe(Self.mailRulesReq)
+        context.store.observe(Self.dueFollowupsReq)
         refreshAll()
     }
 
@@ -179,6 +186,7 @@ struct MissionControlScreen: View {
         context.store.stopObserving(Self.mailAccountReq.key)
         context.store.stopObserving(Self.mailLogReq.key)
         context.store.stopObserving(Self.mailRulesReq.key)
+        context.store.stopObserving(Self.dueFollowupsReq.key)
     }
 
     private func refreshAll() {
@@ -190,6 +198,62 @@ struct MissionControlScreen: View {
         context.store.load(Self.mailAccountReq)
         context.store.load(Self.mailLogReq)
         context.store.load(Self.mailRulesReq)
+        context.store.load(Self.dueFollowupsReq)
+    }
+
+    @ViewBuilder
+    private func dueFollowupsStrip(_ followups: [MailFollowup], p: NativePalette) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "bell.badge.fill")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(theme.swiftUIColor("pill-human-fg", fallback: .orange))
+            Text("Mail Radar (\(followups.count) due)")
+                .font(.system(size: theme.pointSize(.small), weight: .semibold))
+                .foregroundStyle(p.text)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(followups.prefix(6)) { item in
+                        HStack(spacing: 6) {
+                            TonePill(
+                                label: item.kind == "waiting_for" ? "Waiting" : "Snoozed",
+                                tone: "human"
+                            )
+                            Text(item.subject.isEmpty ? "(No subject)" : item.subject)
+                                .font(.system(size: theme.pointSize(.small), weight: .medium))
+                                .foregroundStyle(p.text)
+                                .lineLimit(1)
+                            if !item.counterpartyName.isEmpty || !item.counterpartyEmail.isEmpty {
+                                Text(item.counterpartyName.isEmpty ? item.counterpartyEmail : item.counterpartyName)
+                                    .font(.system(size: theme.pointSize(.micro)))
+                                    .foregroundStyle(p.secondaryText)
+                                    .lineLimit(1)
+                            }
+                            Button("Done") {
+                                Task {
+                                    _ = try? await context.store.mutate(
+                                        MailClientAPI.updateFollowup(id: item.id, MailUpdateFollowupInput(status: "dismissed")),
+                                        invalidating: MailClientAPI.mailInvalidation
+                                    )
+                                }
+                            }
+                            .buttonStyle(.vesper())
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(p.surface, in: RoundedRectangle(cornerRadius: 6))
+                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border))
+                    }
+                }
+            }
+            Spacer(minLength: 4)
+            Button("Open Mail Radar") {
+                context.navigate("/mail")
+            }
+            .buttonStyle(.vesper())
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(theme.swiftUIColor("pill-human-bg", fallback: Color.orange.opacity(0.08)))
     }
 
     // MARK: - Live Fleet Strip

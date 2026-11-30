@@ -2,26 +2,39 @@ import AppKit
 import SwiftUI
 import VesperCore
 
-/// Native `/mail` workbench: sanitized email thread reader with attachment Library saving,
-/// Mail Butler triage browser, gated outbound compose/reply composer, and prominent human-approval
-/// strip for persona-proposed drafts.
+/// Native `/mail` workbench: multi-account synced mail client with live search, filter chips,
+/// keyboard-first triage (`j`/`k`/`e`/`u`/`f`/`r`/`s`/`w`), Waiting-For & Snooze Radar,
+/// Newsletter Digest with RFC 8058 one-click unsubscribe, Sender Screener, sanitized thread
+/// reader with Library attachment saving, and human-gated outbound drafts approval.
 struct MailScreen: View {
     typealias MainMode = MailNav.Selection
 
     @Environment(NativeScreenContext.self) private var context
     @Environment(\.vesperTheme) private var theme
 
-    // Account, SMTP, triage log & drafts state
+    // Multi-account, folders, messages, radar, newsletters, screener & drafts state
     @State private var loading = true
+    @State private var loadingMessages = false
+    @State private var syncing = false
     @State private var errorMessage: String?
-    @State private var mailAccount: API.MailAccount?
-    @State private var mailConfigured = false
+
+    @State private var accounts: [MailAccountSummary] = []
+    @State private var selectedAccountId: String?
+    @State private var providerPresets: [MailProviderPreset] = []
+    @State private var folders: [MailFolderSummary] = []
+    @State private var messages: [MailMessageItem] = []
+    @State private var followups: [MailFollowup] = []
+    @State private var newsletterDigest: MailNewsletterDigest?
+    @State private var screenerMessages: [MailMessageItem] = []
+    @State private var senderDecisions: [MailSenderDecision] = []
     @State private var smtpConfig: MailSMTPConfig?
-    @State private var triageEntries: [API.MailTriageLogEntry] = []
     @State private var drafts: [MailDraft] = []
 
-    // Navigation & selection
+    // Navigation, search & selection
     @State private var mode: MainMode = .mailbox("INBOX")
+    @State private var searchQuery = ""
+    @State private var inboxFilter: MailInboxFilter = .all
+    @State private var selectedMessageId: String?
     @State private var selectedDraftId: String?
 
     // Pending approval strip inline expansion & editing
@@ -36,6 +49,8 @@ struct MailScreen: View {
     @State private var editBody = ""
     @State private var savingDraft = false
     @State private var busyDraftIds: Set<String> = []
+    @State private var busyFollowupIds: Set<String> = []
+    @State private var busySenders: Set<String> = []
 
     // Thread reader state
     @State private var folderInput = "INBOX"
@@ -49,30 +64,17 @@ struct MailScreen: View {
     @State private var composeReplyContext: MailReplySeed?
     @State private var composeSheetPresented = false
     @State private var sendConfirmDraft: MailDraft?
+    @State private var followupSheetSeed: MailFollowupSeed?
+    @State private var addAccountSheetPresented = false
+    @State private var confirmUnsubscribeMessage: MailMessageItem?
 
     private var pendingDrafts: [MailDraft] {
         drafts.filter { $0.draftStatus == .pendingApproval }
     }
 
-    private var mailboxes: [String] {
-        var ordered = ["INBOX", "Drafts", "Sent"]
-        var seen = Set(ordered.map { $0.lowercased() })
-        if let acct = mailAccount {
-            let extras = [acct.defaultFolder] + acct.allowedFolders
-            for folder in extras {
-                let trimmed = folder.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !trimmed.isEmpty else { continue }
-                if seen.insert(trimmed.lowercased()).inserted {
-                    ordered.append(trimmed)
-                }
-            }
-        }
-        return ordered
-    }
-
-    private func filteredDrafts(for status: MailDraftStatus?) -> [MailDraft] {
-        guard let status else { return drafts }
-        return drafts.filter { $0.draftStatus == status }
+    private var selectedMessage: MailMessageItem? {
+        guard let id = selectedMessageId else { return nil }
+        return messages.first { $0.id == id }
     }
 
     private var selectedDraft: MailDraft? {
@@ -80,51 +82,71 @@ struct MailScreen: View {
         return drafts.first { $0.id == id }
     }
 
-    private func filteredTriageEntries(for mailbox: String) -> [API.MailTriageLogEntry] {
-        if mailbox.caseInsensitiveCompare("INBOX") == .orderedSame {
-            return triageEntries
+    private func filteredDrafts(for status: MailDraftStatus?) -> [MailDraft] {
+        guard let status else { return drafts }
+        return drafts.filter { $0.draftStatus == status }
+    }
+
+    private var activeAccount: MailAccountSummary? {
+        if let id = selectedAccountId {
+            return accounts.first { $0.id == id }
         }
-        return triageEntries.filter { entry in
-            entry.targetFolder.caseInsensitiveCompare(mailbox) == .orderedSame
-                || entry.sourceFolder.caseInsensitiveCompare(mailbox) == .orderedSame
-        }
+        return accounts.first(where: { $0.isPrimary }) ?? accounts.first
+    }
+
+    private var overdueFollowupCount: Int {
+        let now = Date()
+        return followups.filter { $0.isOverdue(now: now) }.count
+    }
+
+    private var activeFollowupCount: Int {
+        followups.filter { $0.status == "active" || $0.status == "due" }.count
+    }
+
+    private var uniqueScreenerCount: Int {
+        Set(screenerMessages.map { $0.fromEmail.lowercased() }.filter { !$0.isEmpty }).count
     }
 
     private var currentChrome: NativeChrome {
         let subtitle: String? = {
-            if let email = mailAccount?.email, !email.isEmpty {
-                return pendingDrafts.isEmpty ? email : "\(email) \u{00B7} \(pendingDrafts.count) pending"
+            var parts: [String] = []
+            if let acct = selectedAccountId.flatMap({ id in accounts.first(where: { $0.id == id }) }) {
+                parts.append(acct.email)
+            } else if accounts.count > 1 {
+                parts.append("\(accounts.count) accounts")
+            } else if let first = accounts.first {
+                parts.append(first.email)
+            }
+            if overdueFollowupCount > 0 {
+                parts.append("\(overdueFollowupCount) due")
             }
             if !pendingDrafts.isEmpty {
-                return "\(pendingDrafts.count) pending approval"
+                parts.append("\(pendingDrafts.count) pending")
             }
-            return nil
+            return parts.isEmpty ? nil : parts.joined(separator: " \u{00B7} ")
         }()
-        var countsByFolder: [String: Int] = [:]
-        for folder in mailboxes {
-            countsByFolder[folder] = filteredTriageEntries(for: folder).count
-        }
-        let smtpSummary: String? = smtpConfig.flatMap { cfg in
-            cfg.effectiveHost.isEmpty ? nil : "\(cfg.effectiveHost):\(cfg.effectivePort)"
-        }
+
         return NativeChrome(
             title: "Mail",
             subtitle: subtitle,
             toolbarItems: [
+                ShellToolbarItem(id: "mail.sync", label: syncing ? "Syncing\u{2026}" : "Sync", icon: "sync", kind: .button, accent: false, showsLabel: true),
+                ShellToolbarItem(id: "mail.accounts", label: "Accounts", icon: "users", kind: .button, accent: false, showsLabel: true),
                 ShellToolbarItem(id: "mail.refresh", label: "Refresh", icon: "refresh", kind: .button, accent: false, showsLabel: false),
-                ShellToolbarItem(id: "mail.settings", label: "Settings", icon: "gear", kind: .button, accent: false, showsLabel: true),
+                ShellToolbarItem(id: "mail.settings", label: "Settings", icon: "gear", kind: .button, accent: false, showsLabel: false),
                 ShellToolbarItem(id: "mail.compose", label: "Compose", icon: "compose", kind: .button, accent: true, showsLabel: true),
             ],
             navigator: MailNav.navModel(
-                mailboxes: mailboxes,
-                triageCountsByFolder: countsByFolder,
+                accounts: accounts,
+                selectedAccountId: selectedAccountId,
+                folders: folders,
                 drafts: drafts,
+                overdueFollowupCount: overdueFollowupCount,
+                activeFollowupCount: activeFollowupCount,
+                newsletterCount: newsletterDigest?.totalSenders ?? 0,
+                screenerCount: uniqueScreenerCount,
                 selection: mode,
-                accountEmail: mailAccount?.email,
-                accountEnabled: mailAccount?.enabled ?? false,
-                accountDryRun: mailAccount?.dryRun ?? false,
-                accountConfigured: mailConfigured,
-                smtpSummary: smtpSummary
+                syncing: syncing
             )
         )
     }
@@ -138,7 +160,7 @@ struct MailScreen: View {
                 Divider().overlay(p.border)
             }
 
-            if loading && drafts.isEmpty && triageEntries.isEmpty && mailAccount == nil {
+            if loading && accounts.isEmpty && drafts.isEmpty && messages.isEmpty {
                 VStack(spacing: 12) {
                     SkeletonBar(height: 54)
                     SkeletonBar(height: 180)
@@ -158,6 +180,9 @@ struct MailScreen: View {
             }
         }
         .background(p.background)
+        .onKeyPress(phases: .down) { keyPress in
+            handleKeyPress(keyPress)
+        }
         .onChange(of: currentChrome, initial: true) { _, next in
             context.chrome = next
         }
@@ -174,6 +199,23 @@ struct MailScreen: View {
         .onChange(of: selectedDraftId) { _, _ in
             syncEditorFromSelectedDraft()
         }
+        .onChange(of: inboxFilter) { _, _ in
+            Task { await reloadMessages() }
+        }
+        .onChange(of: selectedAccountId) { _, _ in
+            Task {
+                await reloadFolders()
+                await reloadMessages()
+            }
+        }
+        .task(id: searchQuery) {
+            // Debounce live search queries slightly to avoid flooding the API while typing.
+            if !searchQuery.isEmpty {
+                try? await Task.sleep(for: .milliseconds(200))
+            }
+            guard !Task.isCancelled else { return }
+            await reloadMessages()
+        }
         .sheet(isPresented: $composeSheetPresented) {
             MailComposeSheet(seed: composeReplyContext) { created in
                 drafts.insert(created, at: 0)
@@ -183,6 +225,34 @@ struct MailScreen: View {
                 Task { await reloadDrafts() }
             }
             .environment(context)
+            .environment(\.vesperTheme, theme)
+        }
+        .sheet(item: $followupSheetSeed) { seed in
+            MailFollowupSheet(seed: seed) { kind, dueDate, note in
+                createFollowup(seed: seed, kind: kind, dueDate: dueDate, note: note)
+            }
+            .environment(\.vesperTheme, theme)
+        }
+        .sheet(isPresented: $addAccountSheetPresented) {
+            MailAddAccountSheet(
+                client: context.store.client,
+                presets: providerPresets
+            ) { created in
+                accounts.append(created)
+                selectedAccountId = created.id
+                context.showToast(
+                    ToastItemModel(
+                        id: "mail.acct.added.\(created.id)",
+                        title: "Account connected",
+                        description: created.email,
+                        tone: .success
+                    )
+                )
+                Task {
+                    await reloadAll()
+                    await syncActiveAccount()
+                }
+            }
             .environment(\.vesperTheme, theme)
         }
         .alert(
@@ -207,6 +277,102 @@ struct MailScreen: View {
             } ?? ""
             Text("This will immediately send \"\(draft.subject.isEmpty ? "(No subject)" : draft.subject)\" to \(recipients.isEmpty ? "the listed recipients" : recipients)\(hostDetail). This cannot be undone.")
         }
+        .alert(
+            "Unsubscribe from \(confirmUnsubscribeMessage?.senderDisplayName ?? "sender")?",
+            isPresented: Binding(
+                get: { confirmUnsubscribeMessage != nil },
+                set: { if !$0 { confirmUnsubscribeMessage = nil } }
+            ),
+            presenting: confirmUnsubscribeMessage
+        ) { msg in
+            Button("Cancel", role: .cancel) {
+                confirmUnsubscribeMessage = nil
+            }
+            Button("Unsubscribe Now", role: .destructive) {
+                confirmUnsubscribeMessage = nil
+                executeUnsubscribe(
+                    senderEmail: msg.fromEmail,
+                    url: msg.listUnsubscribeUrl,
+                    postHeader: msg.listUnsubscribePost
+                )
+            }
+        } message: { msg in
+            Text("Vesper will send an unsubscribe request to \(msg.listUnsubscribeUrl) and mark \(msg.fromEmail) as unsubscribed.")
+        }
+    }
+
+    // MARK: - Keyboard-First Triage Shortcuts
+
+    private func handleKeyPress(_ keyPress: KeyPress) -> KeyPress.Result {
+        // Never intercept while typing in a text field, search bar, or text editor.
+        if NSApp.keyWindow?.firstResponder is NSTextView {
+            return .ignored
+        }
+        guard keyPress.modifiers.isEmpty else { return .ignored }
+        guard case .mailbox = mode else { return .ignored }
+
+        switch keyPress.characters.lowercased() {
+        case "j":
+            moveSelection(delta: 1)
+            return .handled
+        case "k":
+            moveSelection(delta: -1)
+            return .handled
+        case "e":
+            if let msg = selectedMessage {
+                archiveMessage(msg)
+                return .handled
+            }
+            return .ignored
+        case "u":
+            if let msg = selectedMessage {
+                toggleRead(msg)
+                return .handled
+            }
+            return .ignored
+        case "f":
+            if let msg = selectedMessage {
+                toggleFlag(msg)
+                return .handled
+            }
+            return .ignored
+        case "r":
+            if let replyTarget = currentThread?.messages.last {
+                openReply(to: replyTarget)
+                return .handled
+            } else if let msg = selectedMessage {
+                openReply(to: msg)
+                return .handled
+            }
+            return .ignored
+        case "s":
+            if let msg = selectedMessage {
+                openFollowupSheet(for: msg, kind: "snooze")
+                return .handled
+            }
+            return .ignored
+        case "w":
+            if let msg = selectedMessage {
+                openFollowupSheet(for: msg, kind: "waiting_for")
+                return .handled
+            }
+            return .ignored
+        default:
+            return .ignored
+        }
+    }
+
+    private func moveSelection(delta: Int) {
+        guard !messages.isEmpty else { return }
+        let nextIndex: Int
+        if let currentId = selectedMessageId,
+           let idx = messages.firstIndex(where: { $0.id == currentId }) {
+            nextIndex = max(0, min(messages.count - 1, idx + delta))
+        } else {
+            nextIndex = delta >= 0 ? 0 : messages.count - 1
+        }
+        let target = messages[nextIndex]
+        selectMessage(target)
     }
 
     // MARK: - Native Shell Commands
@@ -214,6 +380,10 @@ struct MailScreen: View {
     private func handleCommand(_ command: NativeCommand) {
         if case .toolbarAction(let itemId, _) = command {
             switch itemId {
+            case "mail.sync":
+                Task { await syncActiveAccount() }
+            case "mail.accounts":
+                addAccountSheetPresented = true
             case "mail.compose":
                 composeReplyContext = nil
                 composeSheetPresented = true
@@ -233,13 +403,29 @@ struct MailScreen: View {
             composeSheetPresented = true
         case .refresh:
             Task { await reloadAll() }
+        case .syncNow:
+            Task { await syncActiveAccount() }
         case .openSettings:
             context.navigate("/settings?section=mail")
+        case .manageAccounts:
+            addAccountSheetPresented = true
+        case .selectAccount(let accountId):
+            selectedAccountId = accountId
         case .select(let selection):
             switch selection {
             case .mailbox(let folder):
                 mode = .mailbox(folder)
                 folderInput = folder
+                Task { await reloadMessages() }
+            case .radar:
+                mode = .radar
+                Task { await reloadFollowups() }
+            case .newsletters:
+                mode = .newsletters
+                Task { await reloadNewsletters() }
+            case .screener:
+                mode = .screener
+                Task { await reloadScreener() }
             case .drafts(let status):
                 selectDraftsMode(status)
             }
@@ -262,7 +448,7 @@ struct MailScreen: View {
                     .font(.system(size: theme.pointSize(.heading), weight: .semibold))
                     .foregroundStyle(accentFg)
                 Spacer()
-                Text("Personas can only propose drafts — nothing is ever sent without your confirmation.")
+                Text("Personas can only propose drafts \u{2014} nothing is ever sent without your confirmation.")
                     .vesperText(.small, theme)
                     .foregroundStyle(p.secondaryText)
             }
@@ -409,11 +595,377 @@ struct MailScreen: View {
     @ViewBuilder
     private var mainDetailPane: some View {
         switch mode {
+        case .mailbox(let folder):
+            mailboxAndThreadWorkbench(mailbox: folder)
+        case .radar:
+            MailRadarView(
+                followups: followups,
+                busyIds: busyFollowupIds,
+                onOpenThread: { followup in
+                    openThreadFromFollowup(followup)
+                },
+                onReschedule: { followup, newDate in
+                    rescheduleFollowup(followup, to: newDate)
+                },
+                onUpdateStatus: { followup, status in
+                    updateFollowupStatus(followup, status: status)
+                },
+                onRefresh: {
+                    Task { await reloadFollowups() }
+                }
+            )
+        case .newsletters:
+            MailNewslettersView(
+                digest: newsletterDigest,
+                busySenders: busySenders,
+                onOpenMessage: { msg in
+                    openMessageInInbox(msg)
+                },
+                onUnsubscribe: { group in
+                    executeUnsubscribe(
+                        senderEmail: group.senderEmail,
+                        url: group.listUnsubscribeUrl,
+                        postHeader: group.listUnsubscribePost
+                    )
+                },
+                onSetDecision: { email, decision in
+                    setSenderDecision(email: email, decision: decision)
+                },
+                onRefresh: {
+                    Task { await reloadNewsletters() }
+                }
+            )
+        case .screener:
+            MailScreenerView(
+                messages: screenerMessages,
+                decisions: senderDecisions,
+                busySenders: busySenders,
+                onOpenMessage: { msg in
+                    openMessageInInbox(msg)
+                },
+                onDecide: { email, decision in
+                    setSenderDecision(email: email, decision: decision)
+                },
+                onRefresh: {
+                    Task { await reloadScreener() }
+                }
+            )
         case .drafts(let statusFilter):
             draftsWorkbench(statusFilter: statusFilter)
-        case .mailbox(let mailbox):
-            mailboxAndThreadWorkbench(mailbox: mailbox)
         }
+    }
+
+    // MARK: - Mailbox List + Sanitized Thread Reader
+
+    private func mailboxAndThreadWorkbench(mailbox: String) -> some View {
+        let p = theme.palette
+
+        return HStack(spacing: 0) {
+            MailInboxListPane(
+                folderName: mailbox,
+                messages: messages,
+                selectedMessageId: selectedMessageId,
+                loading: loadingMessages,
+                syncing: syncing,
+                searchQuery: $searchQuery,
+                filter: $inboxFilter,
+                folderInput: $folderInput,
+                uidInput: $uidInput,
+                loadingThread: loadingThread,
+                onSelectMessage: { msg in
+                    selectMessage(msg)
+                },
+                onToggleRead: { msg in
+                    toggleRead(msg)
+                },
+                onToggleFlag: { msg in
+                    toggleFlag(msg)
+                },
+                onArchive: { msg in
+                    archiveMessage(msg)
+                },
+                onSnooze: { msg in
+                    openFollowupSheet(for: msg, kind: "snooze")
+                },
+                onWaitForReply: { msg in
+                    openFollowupSheet(for: msg, kind: "waiting_for")
+                },
+                onSyncNow: {
+                    Task { await syncActiveAccount() }
+                },
+                onOpenFolderUid: { folder, uid in
+                    Task { await loadThread(folder: folder, uid: uid) }
+                }
+            )
+            .frame(width: 340)
+            .background(p.background)
+
+            Divider().overlay(p.border)
+
+            threadReaderPane
+        }
+    }
+
+    @ViewBuilder
+    private var threadReaderPane: some View {
+        let p = theme.palette
+        if loadingThread {
+            VStack(spacing: 12) {
+                SkeletonBar(height: 36)
+                SkeletonBar(height: 220)
+            }
+            .padding(24)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        } else if let threadError {
+            QueryErrorView(message: threadError) {
+                if let uid = Int(uidInput.trimmingCharacters(in: .whitespacesAndNewlines)), uid > 0 {
+                    Task { await loadThread(folder: folderInput.isEmpty ? "INBOX" : folderInput, uid: uid) }
+                }
+            }
+            .padding(24)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        } else if let thread = currentThread {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    // Thread header with quick triage actions
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(alignment: .top, spacing: 12) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(thread.subject.isEmpty ? "(No subject)" : thread.subject)
+                                    .vesperText(.title, theme)
+                                HStack(spacing: 8) {
+                                    TonePill(label: thread.folder, tone: "neutral")
+                                    Text("\(thread.messages.count) message\(thread.messages.count == 1 ? "" : "s")")
+                                        .vesperText(.small, theme)
+                                        .foregroundStyle(p.secondaryText)
+                                    Text("UID #\(thread.targetUid)")
+                                        .vesperText(.mono, theme)
+                                        .foregroundStyle(p.tertiaryText)
+                                    if let active = selectedMessage?.activeFollowup {
+                                        TonePill(
+                                            label: "\(active.kindLabel) \u{00B7} \(APIDate.timeline(active.dueAt))",
+                                            tone: active.isOverdue() ? "blocked" : "human"
+                                        )
+                                    }
+                                }
+                            }
+
+                            Spacer()
+
+                            if let replyTarget = thread.messages.last {
+                                Button {
+                                    openReply(to: replyTarget)
+                                } label: {
+                                    Label("Reply", systemImage: "arrowshape.turn.up.left.fill")
+                                }
+                                .buttonStyle(.vesper(.primary))
+                            }
+                        }
+
+                        // Quick thread action bar
+                        HStack(spacing: 6) {
+                            if let msg = selectedMessage {
+                                Button {
+                                    openFollowupSheet(for: msg, kind: "snooze")
+                                } label: {
+                                    Label("Snooze", systemImage: "clock")
+                                }
+                                .buttonStyle(.vesper())
+
+                                Button {
+                                    openFollowupSheet(for: msg, kind: "waiting_for")
+                                } label: {
+                                    Label("Wait for Reply", systemImage: "hourglass")
+                                }
+                                .buttonStyle(.vesper())
+
+                                Button {
+                                    archiveMessage(msg)
+                                } label: {
+                                    Label("Archive", systemImage: "archivebox")
+                                }
+                                .buttonStyle(.vesper())
+
+                                Button {
+                                    toggleFlag(msg)
+                                } label: {
+                                    Label(msg.flagged ? "Unflag" : "Flag", systemImage: msg.flagged ? "star.fill" : "star")
+                                }
+                                .buttonStyle(.vesper())
+
+                                if !msg.listUnsubscribeUrl.isEmpty {
+                                    Button {
+                                        confirmUnsubscribeMessage = msg
+                                    } label: {
+                                        Label("Unsubscribe", systemImage: "xmark.circle")
+                                    }
+                                    .buttonStyle(.vesper(.danger))
+                                }
+                            } else if let lastMsg = thread.messages.last {
+                                Button {
+                                    openFollowupSheet(for: lastMsg, kind: "snooze")
+                                } label: {
+                                    Label("Snooze", systemImage: "clock")
+                                }
+                                .buttonStyle(.vesper())
+
+                                Button {
+                                    openFollowupSheet(for: lastMsg, kind: "waiting_for")
+                                } label: {
+                                    Label("Wait for Reply", systemImage: "hourglass")
+                                }
+                                .buttonStyle(.vesper())
+                            }
+                            Spacer()
+                        }
+                    }
+
+                    ForEach(thread.messages) { msg in
+                        threadMessageCard(msg)
+                    }
+                }
+                .padding(20)
+            }
+        } else {
+            VStack(spacing: 10) {
+                Image(systemName: "envelope.open.fill")
+                    .font(.system(size: 30))
+                    .foregroundStyle(p.tertiaryText)
+                Text("Select a message to read")
+                    .vesperText(.heading, theme)
+                Text("Emails are decoded server-side and rendered as sanitized plain text with safe attachment downloads, Library saving, and one-key triage.")
+                    .vesperText(.body, theme)
+                    .foregroundStyle(p.secondaryText)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 420)
+                if accounts.isEmpty {
+                    Button {
+                        addAccountSheetPresented = true
+                    } label: {
+                        Label("Connect Mail Account", systemImage: "plus")
+                    }
+                    .buttonStyle(.vesper(.primary))
+                    .padding(.top, 4)
+                }
+            }
+            .padding(32)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private func threadMessageCard(_ msg: MailThreadMessage) -> some View {
+        let p = theme.palette
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(msg.from.isEmpty ? "Unknown sender" : msg.from)
+                        .font(.system(size: theme.pointSize(.heading), weight: .semibold))
+                        .foregroundStyle(p.text)
+                    if !msg.to.isEmpty {
+                        Text("To: \(MailComposeLogic.formatAddressList(msg.to))")
+                            .vesperText(.small, theme)
+                            .foregroundStyle(p.secondaryText)
+                    }
+                    if !msg.cc.isEmpty {
+                        Text("Cc: \(MailComposeLogic.formatAddressList(msg.cc))")
+                            .vesperText(.small, theme)
+                            .foregroundStyle(p.secondaryText)
+                    }
+                }
+
+                Spacer()
+
+                VStack(alignment: .trailing, spacing: 4) {
+                    if !msg.date.isEmpty {
+                        Text(APIDate.timeline(msg.date))
+                            .vesperText(.small, theme)
+                            .foregroundStyle(p.tertiaryText)
+                    }
+                    Button {
+                        openReply(to: msg)
+                    } label: {
+                        Label("Reply", systemImage: "arrowshape.turn.up.left")
+                    }
+                    .buttonStyle(.vesper())
+                }
+            }
+
+            Divider().overlay(p.border)
+
+            // Strictly render sanitized plain text — never execute HTML scripts.
+            Text(msg.textBody.isEmpty ? "(No plain-text body available)" : msg.textBody)
+                .vesperText(.reading, theme)
+                .foregroundStyle(msg.textBody.isEmpty ? p.tertiaryText : p.text)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            if !msg.attachments.isEmpty {
+                Divider().overlay(p.border)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("ATTACHMENTS (\(msg.attachments.count))")
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(p.tertiaryText)
+
+                    ForEach(msg.attachments) { att in
+                        attachmentChip(att, folder: msg.folder, uid: msg.uid)
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(p.surface, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border))
+    }
+
+    private func attachmentChip(_ att: MailAttachmentPart, folder: String, uid: Int) -> some View {
+        let p = theme.palette
+        let key = "\(folder)#\(uid)#\(att.partId)"
+        let saving = savingAttachmentKeys.contains(key)
+
+        return HStack(spacing: 10) {
+            Image(systemName: "paperclip")
+                .foregroundStyle(p.accent)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(att.filename.isEmpty ? "attachment-\(att.partId)" : att.filename)
+                    .font(.system(size: theme.pointSize(.body), weight: .medium))
+                    .foregroundStyle(p.text)
+                    .lineLimit(1)
+                Text("\(att.contentType) \u{00B7} \(MailComposeLogic.formatAttachmentSize(att.size))")
+                    .vesperText(.small, theme)
+                    .foregroundStyle(p.tertiaryText)
+            }
+
+            Spacer()
+
+            if let base = context.baseURL() {
+                Button {
+                    let url = MailComposeAPI.attachmentDownloadURL(
+                        baseURL: base,
+                        folder: folder,
+                        uid: uid,
+                        partId: att.partId
+                    )
+                    NSWorkspace.shared.open(url)
+                } label: {
+                    Label("Download", systemImage: "arrow.down.circle")
+                }
+                .buttonStyle(.vesper())
+            }
+
+            Button {
+                saveAttachmentToLibrary(att, folder: folder, uid: uid)
+            } label: {
+                Label(saving ? "Saving\u{2026}" : "Save to Library", systemImage: "books.vertical")
+            }
+            .buttonStyle(.vesper(.primary))
+            .disabled(saving)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(theme.swiftUIColor("surface-sunken", fallback: p.background), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border))
     }
 
     // MARK: - Drafts Workbench
@@ -423,7 +975,6 @@ struct MailScreen: View {
         let items = filteredDrafts(for: statusFilter)
 
         return HStack(spacing: 0) {
-            // Drafts list
             VStack(alignment: .leading, spacing: 0) {
                 HStack {
                     Text(statusFilter?.label ?? "All Drafts")
@@ -476,7 +1027,6 @@ struct MailScreen: View {
 
             Divider().overlay(p.border)
 
-            // Draft editor detail
             if let draft = selectedDraft {
                 draftEditorPane(draft)
             } else {
@@ -670,334 +1220,6 @@ struct MailScreen: View {
         }
     }
 
-    // MARK: - Mailbox Triage & Sanitized Thread Reader
-
-    private func mailboxAndThreadWorkbench(mailbox: String) -> some View {
-        let p = theme.palette
-        let entries = filteredTriageEntries(for: mailbox)
-
-        return HStack(spacing: 0) {
-            // Left list: Folder/UID opener + recent Mail Butler triage entries
-            VStack(alignment: .leading, spacing: 0) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Open Thread by Folder & UID")
-                        .font(.system(size: theme.pointSize(.small), weight: .semibold))
-                        .foregroundStyle(p.secondaryText)
-
-                    HStack(spacing: 6) {
-                        TextField("Folder", text: $folderInput)
-                            .textFieldStyle(.roundedBorder)
-                            .frame(maxWidth: .infinity)
-                        TextField("UID", text: $uidInput)
-                            .textFieldStyle(.roundedBorder)
-                            .frame(width: 78)
-                        Button("Read") {
-                            if let uid = Int(uidInput.trimmingCharacters(in: .whitespacesAndNewlines)), uid > 0 {
-                                let targetFolder = folderInput.trimmingCharacters(in: .whitespacesAndNewlines)
-                                Task { await loadThread(folder: targetFolder.isEmpty ? "INBOX" : targetFolder, uid: uid) }
-                            }
-                        }
-                        .buttonStyle(.vesper(.primary))
-                        .disabled(loadingThread || (Int(uidInput.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0) <= 0)
-                    }
-                }
-                .padding(12)
-                .background(p.surface)
-
-                Divider().overlay(p.border)
-
-                HStack {
-                    Text("Recent Mail (\(mailbox))")
-                        .vesperText(.heading, theme)
-                    Spacer()
-                    Text("\(entries.count)")
-                        .vesperText(.small, theme)
-                        .monospacedDigit()
-                        .foregroundStyle(p.tertiaryText)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-
-                Divider().overlay(p.border)
-
-                if entries.isEmpty {
-                    VStack(spacing: 8) {
-                        Image(systemName: "tray")
-                            .font(.system(size: 22))
-                            .foregroundStyle(p.tertiaryText)
-                        Text("No recent triage entries")
-                            .vesperText(.body, theme)
-                            .foregroundStyle(p.secondaryText)
-                        Text("Enter a folder and IMAP UID above to read any thread directly, or enable Mail Butler in Settings.")
-                            .vesperText(.small, theme)
-                            .foregroundStyle(p.tertiaryText)
-                            .multilineTextAlignment(.center)
-                    }
-                    .padding(20)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 6) {
-                            ForEach(entries, id: \.id) { entry in
-                                triageEntryRow(entry)
-                            }
-                        }
-                        .padding(10)
-                    }
-                }
-            }
-            .frame(width: 330)
-            .background(p.background)
-
-            Divider().overlay(p.border)
-
-            // Right detail: Sanitized Thread Reader
-            threadReaderPane
-        }
-    }
-
-    private func triageEntryRow(_ entry: API.MailTriageLogEntry) -> some View {
-        let p = theme.palette
-        let effectiveFolder = (entry.action == .move && !entry.dryRun && !entry.targetFolder.isEmpty)
-            ? entry.targetFolder
-            : (entry.sourceFolder.isEmpty ? "INBOX" : entry.sourceFolder)
-        let isSelected = currentThread?.targetUid == entry.imapUid
-            && currentThread?.folder.caseInsensitiveCompare(effectiveFolder) == .orderedSame
-        let sender = entry.fromName.isEmpty ? entry.fromEmail : entry.fromName
-
-        return Button {
-            folderInput = effectiveFolder
-            uidInput = String(entry.imapUid)
-            Task { await loadThread(folder: effectiveFolder, uid: entry.imapUid) }
-        } label: {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Text(sender.isEmpty ? "Unknown sender" : sender)
-                        .font(.system(size: theme.pointSize(.body), weight: .semibold))
-                        .foregroundStyle(p.text)
-                        .lineLimit(1)
-                    Spacer()
-                    Text("#\(entry.imapUid)")
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundStyle(p.tertiaryText)
-                }
-                Text(entry.subject.isEmpty ? "(No subject)" : entry.subject)
-                    .vesperText(.small, theme)
-                    .foregroundStyle(p.text)
-                    .lineLimit(1)
-                HStack(spacing: 6) {
-                    TonePill(
-                        label: entry.action == .move ? "Moved \u{2192} \(entry.targetFolder)" : "Kept",
-                        tone: entry.action == .move ? "review" : "done"
-                    )
-                    if entry.dryRun {
-                        TonePill(label: "Dry-Run", tone: "neutral")
-                    }
-                    Spacer()
-                    if !entry.createdAt.isEmpty {
-                        Text(APIDate.timeline(entry.createdAt))
-                            .font(.system(size: 10))
-                            .foregroundStyle(p.tertiaryText)
-                    }
-                }
-            }
-            .padding(10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(isSelected ? p.selected : p.surface, in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(isSelected ? p.accent.opacity(0.6) : p.border))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-
-    @ViewBuilder
-    private var threadReaderPane: some View {
-        let p = theme.palette
-        if loadingThread {
-            VStack(spacing: 12) {
-                SkeletonBar(height: 36)
-                SkeletonBar(height: 220)
-            }
-            .padding(24)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        } else if let threadError {
-            QueryErrorView(message: threadError) {
-                if let uid = Int(uidInput.trimmingCharacters(in: .whitespacesAndNewlines)), uid > 0 {
-                    Task { await loadThread(folder: folderInput.isEmpty ? "INBOX" : folderInput, uid: uid) }
-                }
-            }
-            .padding(24)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        } else if let thread = currentThread {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    // Thread header
-                    HStack(alignment: .top, spacing: 12) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(thread.subject.isEmpty ? "(No subject)" : thread.subject)
-                                .vesperText(.title, theme)
-                            HStack(spacing: 8) {
-                                TonePill(label: thread.folder, tone: "neutral")
-                                Text("\(thread.messages.count) message\(thread.messages.count == 1 ? "" : "s")")
-                                    .vesperText(.small, theme)
-                                    .foregroundStyle(p.secondaryText)
-                                Text("Target UID #\(thread.targetUid)")
-                                    .vesperText(.mono, theme)
-                                    .foregroundStyle(p.tertiaryText)
-                            }
-                        }
-
-                        Spacer()
-
-                        if let replyTarget = thread.messages.last {
-                            Button {
-                                openReply(to: replyTarget)
-                            } label: {
-                                Label("Reply", systemImage: "arrowshape.turn.up.left.fill")
-                            }
-                            .buttonStyle(.vesper(.primary))
-                        }
-                    }
-
-                    ForEach(thread.messages) { msg in
-                        threadMessageCard(msg)
-                    }
-                }
-                .padding(20)
-            }
-        } else {
-            VStack(spacing: 10) {
-                Image(systemName: "envelope.open.fill")
-                    .font(.system(size: 30))
-                    .foregroundStyle(p.tertiaryText)
-                Text("Select a message or enter a Folder & UID")
-                    .vesperText(.heading, theme)
-                Text("Emails are decoded server-side and displayed as sanitized plain text with safe attachment downloads and one-click Library saving.")
-                    .vesperText(.body, theme)
-                    .foregroundStyle(p.secondaryText)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: 420)
-            }
-            .padding(32)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-    }
-
-    private func threadMessageCard(_ msg: MailThreadMessage) -> some View {
-        let p = theme.palette
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top, spacing: 10) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(msg.from.isEmpty ? "Unknown sender" : msg.from)
-                        .font(.system(size: theme.pointSize(.heading), weight: .semibold))
-                        .foregroundStyle(p.text)
-                    if !msg.to.isEmpty {
-                        Text("To: \(MailComposeLogic.formatAddressList(msg.to))")
-                            .vesperText(.small, theme)
-                            .foregroundStyle(p.secondaryText)
-                    }
-                    if !msg.cc.isEmpty {
-                        Text("Cc: \(MailComposeLogic.formatAddressList(msg.cc))")
-                            .vesperText(.small, theme)
-                            .foregroundStyle(p.secondaryText)
-                    }
-                }
-
-                Spacer()
-
-                VStack(alignment: .trailing, spacing: 4) {
-                    if !msg.date.isEmpty {
-                        Text(APIDate.timeline(msg.date))
-                            .vesperText(.small, theme)
-                            .foregroundStyle(p.tertiaryText)
-                    }
-                    Button {
-                        openReply(to: msg)
-                    } label: {
-                        Label("Reply", systemImage: "arrowshape.turn.up.left")
-                    }
-                    .buttonStyle(.vesper())
-                }
-            }
-
-            Divider().overlay(p.border)
-
-            // Strictly render sanitized plain text — never execute HTML scripts.
-            Text(msg.textBody.isEmpty ? "(No plain-text body available)" : msg.textBody)
-                .vesperText(.reading, theme)
-                .foregroundStyle(msg.textBody.isEmpty ? p.tertiaryText : p.text)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-            if !msg.attachments.isEmpty {
-                Divider().overlay(p.border)
-
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("ATTACHMENTS (\(msg.attachments.count))")
-                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(p.tertiaryText)
-
-                    ForEach(msg.attachments) { att in
-                        attachmentChip(att, folder: msg.folder, uid: msg.uid)
-                    }
-                }
-            }
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(p.surface, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border))
-    }
-
-    private func attachmentChip(_ att: MailAttachmentPart, folder: String, uid: Int) -> some View {
-        let p = theme.palette
-        let key = "\(folder)#\(uid)#\(att.partId)"
-        let saving = savingAttachmentKeys.contains(key)
-
-        return HStack(spacing: 10) {
-            Image(systemName: "paperclip")
-                .foregroundStyle(p.accent)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(att.filename.isEmpty ? "attachment-\(att.partId)" : att.filename)
-                    .font(.system(size: theme.pointSize(.body), weight: .medium))
-                    .foregroundStyle(p.text)
-                    .lineLimit(1)
-                Text("\(att.contentType) \u{00B7} \(MailComposeLogic.formatAttachmentSize(att.size))")
-                    .vesperText(.small, theme)
-                    .foregroundStyle(p.tertiaryText)
-            }
-
-            Spacer()
-
-            if let base = context.baseURL() {
-                Button {
-                    let url = MailComposeAPI.attachmentDownloadURL(
-                        baseURL: base,
-                        folder: folder,
-                        uid: uid,
-                        partId: att.partId
-                    )
-                    NSWorkspace.shared.open(url)
-                } label: {
-                    Label("Download", systemImage: "arrow.down.circle")
-                }
-                .buttonStyle(.vesper())
-            }
-
-            Button {
-                saveAttachmentToLibrary(att, folder: folder, uid: uid)
-            } label: {
-                Label(saving ? "Saving\u{2026}" : "Save to Library", systemImage: "books.vertical")
-            }
-            .buttonStyle(.vesper(.primary))
-            .disabled(saving)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(theme.swiftUIColor("surface-sunken", fallback: p.background), in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border))
-    }
-
     // MARK: - Form Helpers
 
     private func labeledField(
@@ -1017,7 +1239,461 @@ struct MailScreen: View {
         }
     }
 
-    // MARK: - Data Loading & Actions
+    // MARK: - Data Loading & Sync
+
+    private func reloadAll() async {
+        loading = true
+        errorMessage = nil
+        guard let client = context.store.client else {
+            errorMessage = APIError.unauthorized.userMessage
+            loading = false
+            return
+        }
+        do {
+            async let acctsReq = client.send(MailClientAPI.listAccounts())
+            async let presetsReq = try? client.send(MailClientAPI.providers())
+            async let foldersReq = try? client.send(MailClientAPI.listFolders(accountId: selectedAccountId))
+            async let draftsReq = client.send(MailComposeAPI.listDrafts(limit: 200))
+            async let followupsReq = try? client.send(MailClientAPI.listFollowups(limit: 100))
+            async let digestReq = try? client.send(MailClientAPI.newsletterDigest(limit: 100))
+            async let screenerReq = try? client.send(MailClientAPI.listMessages(accountId: selectedAccountId, screener: true, limit: 60))
+            async let decisionsReq = try? client.send(MailClientAPI.listSenderDecisions())
+            async let smtpReq = try? client.send(MailComposeAPI.getSMTPConfig())
+
+            let (loadedAccts, loadedPresets, loadedFolders, loadedDrafts, loadedFollowups, loadedDigest, loadedScreener, loadedDecisions, loadedSMTP) = try await (
+                acctsReq, presetsReq, foldersReq, draftsReq, followupsReq, digestReq, screenerReq, decisionsReq, smtpReq
+            )
+
+            accounts = loadedAccts.accounts
+            providerPresets = loadedPresets?.providers ?? []
+            folders = loadedFolders?.folders ?? []
+            drafts = loadedDrafts.drafts
+            followups = loadedFollowups?.followups ?? []
+            newsletterDigest = loadedDigest
+            screenerMessages = loadedScreener?.messages ?? []
+            senderDecisions = loadedDecisions?.senders ?? []
+            smtpConfig = loadedSMTP
+
+            if selectedDraftId == nil {
+                selectedDraftId = loadedDrafts.drafts.first?.id
+            }
+            syncEditorFromSelectedDraft()
+            loading = false
+
+            await reloadMessages()
+        } catch is CancellationError {
+            return
+        } catch {
+            errorMessage = (error as? APIError)?.userMessage ?? error.localizedDescription
+            loading = false
+        }
+    }
+
+    private func reloadFolders() async {
+        guard let client = context.store.client else { return }
+        if let res = try? await client.send(MailClientAPI.listFolders(accountId: selectedAccountId)) {
+            folders = res.folders
+        }
+    }
+
+    private func reloadMessages() async {
+        guard let client = context.store.client else { return }
+        let activeFolder: String? = {
+            if case .mailbox(let folder) = mode { return folder }
+            return nil
+        }()
+        loadingMessages = true
+        defer { loadingMessages = false }
+        let trimmedQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let res = try? await client.send(
+            MailClientAPI.listMessages(
+                accountId: selectedAccountId,
+                folder: activeFolder,
+                query: trimmedQuery.isEmpty ? nil : trimmedQuery,
+                unread: inboxFilter == .unread ? true : nil,
+                flagged: inboxFilter == .flagged ? true : nil,
+                newsletters: inboxFilter == .newsletters ? true : nil,
+                limit: 100
+            )
+        ) {
+            messages = res.messages
+        }
+    }
+
+    private func reloadFollowups() async {
+        guard let client = context.store.client else { return }
+        if let res = try? await client.send(MailClientAPI.listFollowups(limit: 100)) {
+            followups = res.followups
+        }
+    }
+
+    private func reloadNewsletters() async {
+        guard let client = context.store.client else { return }
+        if let res = try? await client.send(MailClientAPI.newsletterDigest(limit: 100)) {
+            newsletterDigest = res
+        }
+    }
+
+    private func reloadScreener() async {
+        guard let client = context.store.client else { return }
+        async let msgs = try? client.send(MailClientAPI.listMessages(accountId: selectedAccountId, screener: true, limit: 60))
+        async let decs = try? client.send(MailClientAPI.listSenderDecisions())
+        let (loadedMsgs, loadedDecs) = await (msgs, decs)
+        if let loadedMsgs { screenerMessages = loadedMsgs.messages }
+        if let loadedDecs { senderDecisions = loadedDecs.senders }
+    }
+
+    private func reloadDrafts() async {
+        guard let client = context.store.client else { return }
+        if let res = try? await client.send(MailComposeAPI.listDrafts(limit: 200)) {
+            drafts = res.drafts
+            if let id = selectedDraftId, !drafts.contains(where: { $0.id == id }) {
+                selectedDraftId = drafts.first?.id
+            }
+            syncEditorFromSelectedDraft()
+        }
+    }
+
+    private func syncActiveAccount() async {
+        guard let client = context.store.client, !syncing else { return }
+        guard let acct = activeAccount else {
+            addAccountSheetPresented = true
+            return
+        }
+        syncing = true
+        defer { syncing = false }
+        do {
+            let res = try await client.send(MailClientAPI.syncAccount(id: acct.id), timeout: 60)
+            let replyNote = res.repliesResolved > 0 ? " \u{00B7} \(res.repliesResolved) waiting-for resolved" : ""
+            context.showToast(
+                ToastItemModel(
+                    id: "mail.sync.ok.\(acct.id)",
+                    title: "Synced \(acct.effectiveDisplayName)",
+                    description: "\(res.messagesSynced) messages across \(res.foldersSynced) folders\(replyNote)",
+                    tone: .success
+                )
+            )
+            await reloadFolders()
+            await reloadMessages()
+            await reloadFollowups()
+            await reloadNewsletters()
+            await reloadScreener()
+        } catch {
+            context.showToast(
+                ToastItemModel(
+                    id: "mail.sync.err",
+                    title: "Mail sync failed",
+                    description: (error as? APIError)?.userMessage ?? error.localizedDescription,
+                    tone: .error
+                )
+            )
+        }
+    }
+
+    // MARK: - Message & Thread Actions
+
+    private func selectMessage(_ msg: MailMessageItem) {
+        selectedMessageId = msg.id
+        folderInput = msg.folder
+        uidInput = String(msg.imapUid)
+        if msg.imapUid > 0 {
+            Task { await loadThread(folder: msg.folder, uid: msg.imapUid) }
+        }
+        if !msg.seen {
+            patchMessageState(msg, patch: MailMessageStatePatch(seen: true))
+        }
+    }
+
+    private func openMessageInInbox(_ msg: MailMessageItem) {
+        mode = .mailbox(msg.folder.isEmpty ? "INBOX" : msg.folder)
+        selectedMessageId = msg.id
+        folderInput = msg.folder
+        uidInput = String(msg.imapUid)
+        Task {
+            await reloadMessages()
+            if msg.imapUid > 0 {
+                await loadThread(folder: msg.folder, uid: msg.imapUid)
+            }
+        }
+    }
+
+    private func openThreadFromFollowup(_ followup: MailFollowup) {
+        let folder = followup.folder.isEmpty ? "INBOX" : followup.folder
+        mode = .mailbox(folder)
+        folderInput = folder
+        uidInput = String(followup.imapUid)
+        Task {
+            await reloadMessages()
+            if followup.imapUid > 0 {
+                await loadThread(folder: folder, uid: followup.imapUid)
+            }
+        }
+    }
+
+    private func toggleRead(_ msg: MailMessageItem) {
+        patchMessageState(msg, patch: MailMessageStatePatch(seen: !msg.seen))
+    }
+
+    private func toggleFlag(_ msg: MailMessageItem) {
+        patchMessageState(msg, patch: MailMessageStatePatch(flagged: !msg.flagged))
+    }
+
+    private func archiveMessage(_ msg: MailMessageItem) {
+        patchMessageState(msg, patch: MailMessageStatePatch(archived: true), removeOnSuccess: true)
+    }
+
+    private func patchMessageState(_ msg: MailMessageItem, patch: MailMessageStatePatch, removeOnSuccess: Bool = false) {
+        guard let client = context.store.client else { return }
+        Task {
+            do {
+                let updated = try await client.send(MailClientAPI.updateMessageState(id: msg.id, patch))
+                if removeOnSuccess {
+                    let removedIdx = messages.firstIndex(where: { $0.id == msg.id })
+                    messages.removeAll { $0.id == msg.id }
+                    if selectedMessageId == msg.id {
+                        if let idx = removedIdx, !messages.isEmpty {
+                            let next = messages[min(idx, messages.count - 1)]
+                            selectMessage(next)
+                        } else {
+                            selectedMessageId = nil
+                            currentThread = nil
+                        }
+                    }
+                    context.showToast(
+                        ToastItemModel(id: "mail.archived.\(msg.id)", title: "Archived", description: msg.subject, tone: .neutral)
+                    )
+                } else if let idx = messages.firstIndex(where: { $0.id == updated.id }) {
+                    messages[idx] = updated
+                }
+            } catch {
+                context.showToast(
+                    ToastItemModel(
+                        id: "mail.state.err",
+                        title: "Couldn\u{2019}t update message",
+                        description: (error as? APIError)?.userMessage ?? error.localizedDescription,
+                        tone: .error
+                    )
+                )
+            }
+        }
+    }
+
+    private func loadThread(folder: String, uid: Int) async {
+        guard let client = context.store.client else { return }
+        loadingThread = true
+        threadError = nil
+        do {
+            let view = try await client.send(MailComposeAPI.readThread(folder: folder, uid: uid))
+            currentThread = view
+            loadingThread = false
+        } catch is CancellationError {
+            return
+        } catch {
+            threadError = (error as? APIError)?.userMessage ?? error.localizedDescription
+            loadingThread = false
+        }
+    }
+
+    // MARK: - Radar (Snooze & Waiting-For) Actions
+
+    private func openFollowupSheet(for msg: MailMessageItem, kind: String) {
+        followupSheetSeed = MailFollowupSeed(
+            kind: kind,
+            accountId: msg.accountId.isEmpty ? nil : msg.accountId,
+            folder: msg.folder,
+            imapUid: msg.imapUid,
+            messageId: msg.messageId,
+            threadKey: msg.threadKey,
+            subject: msg.subject,
+            counterpartyEmail: msg.fromEmail,
+            counterpartyName: msg.fromName
+        )
+    }
+
+    private func openFollowupSheet(for msg: MailThreadMessage, kind: String) {
+        followupSheetSeed = MailFollowupSeed(
+            kind: kind,
+            accountId: activeAccount?.id,
+            folder: msg.folder,
+            imapUid: msg.uid,
+            messageId: msg.messageId,
+            threadKey: "",
+            subject: msg.subject,
+            counterpartyEmail: msg.from,
+            counterpartyName: ""
+        )
+    }
+
+    private func createFollowup(seed: MailFollowupSeed, kind: String, dueDate: Date, note: String) {
+        guard let client = context.store.client else { return }
+        let input = MailCreateFollowupInput(
+            accountId: seed.accountId,
+            kind: kind,
+            dueAt: MailClientDate.iso8601String(from: dueDate),
+            subject: seed.subject,
+            counterpartyEmail: seed.counterpartyEmail,
+            counterpartyName: seed.counterpartyName,
+            folder: seed.folder,
+            imapUid: seed.imapUid,
+            messageId: seed.messageId,
+            threadKey: seed.threadKey,
+            note: note
+        )
+        Task {
+            do {
+                let created = try await client.send(MailClientAPI.createFollowup(input))
+                followups.insert(created, at: 0)
+                context.showToast(
+                    ToastItemModel(
+                        id: "mail.followup.created.\(created.id)",
+                        title: kind == "snooze" ? "Thread snoozed" : "Waiting-For tracker added",
+                        description: created.subject.isEmpty ? nil : created.subject,
+                        tone: .success
+                    )
+                )
+                await reloadMessages()
+            } catch {
+                context.showToast(
+                    ToastItemModel(
+                        id: "mail.followup.err",
+                        title: "Couldn\u{2019}t save reminder",
+                        description: (error as? APIError)?.userMessage ?? error.localizedDescription,
+                        tone: .error
+                    )
+                )
+            }
+        }
+    }
+
+    private func rescheduleFollowup(_ followup: MailFollowup, to newDate: Date) {
+        guard let client = context.store.client else { return }
+        busyFollowupIds.insert(followup.id)
+        let input = MailUpdateFollowupInput(dueAt: MailClientDate.iso8601String(from: newDate))
+        Task {
+            defer { busyFollowupIds.remove(followup.id) }
+            do {
+                let updated = try await client.send(MailClientAPI.updateFollowup(id: followup.id, input))
+                if let idx = followups.firstIndex(where: { $0.id == updated.id }) {
+                    followups[idx] = updated
+                }
+                context.showToast(
+                    ToastItemModel(id: "mail.followup.resched.\(updated.id)", title: "Rescheduled", tone: .success)
+                )
+            } catch {
+                context.showToast(
+                    ToastItemModel(
+                        id: "mail.followup.resched.err",
+                        title: "Couldn\u{2019}t reschedule",
+                        description: (error as? APIError)?.userMessage ?? error.localizedDescription,
+                        tone: .error
+                    )
+                )
+            }
+        }
+    }
+
+    private func updateFollowupStatus(_ followup: MailFollowup, status: String) {
+        guard let client = context.store.client else { return }
+        busyFollowupIds.insert(followup.id)
+        let input = MailUpdateFollowupInput(status: status)
+        Task {
+            defer { busyFollowupIds.remove(followup.id) }
+            do {
+                let updated = try await client.send(MailClientAPI.updateFollowup(id: followup.id, input))
+                if let idx = followups.firstIndex(where: { $0.id == updated.id }) {
+                    followups[idx] = updated
+                }
+                context.showToast(
+                    ToastItemModel(
+                        id: "mail.followup.st.\(updated.id)",
+                        title: status == "replied" ? "Marked replied" : "Dismissed",
+                        tone: .neutral
+                    )
+                )
+                await reloadMessages()
+            } catch {
+                context.showToast(
+                    ToastItemModel(
+                        id: "mail.followup.st.err",
+                        title: "Couldn\u{2019}t update tracker",
+                        description: (error as? APIError)?.userMessage ?? error.localizedDescription,
+                        tone: .error
+                    )
+                )
+            }
+        }
+    }
+
+    // MARK: - Newsletter Unsubscribe & Sender Screener Actions
+
+    private func executeUnsubscribe(senderEmail: String, url: String, postHeader: String) {
+        guard let client = context.store.client else { return }
+        busySenders.insert(senderEmail)
+        Task {
+            defer { busySenders.remove(senderEmail) }
+            do {
+                let res = try await client.send(
+                    MailClientAPI.unsubscribe(
+                        senderEmail: senderEmail,
+                        unsubscribeUrl: url,
+                        unsubscribePost: postHeader,
+                        dryRun: false
+                    )
+                )
+                context.showToast(
+                    ToastItemModel(
+                        id: "mail.unsub.\(senderEmail)",
+                        title: res.executed ? "Unsubscribed (RFC 8058)" : "Unsubscribe recorded",
+                        description: res.note.isEmpty ? senderEmail : res.note,
+                        tone: .success
+                    )
+                )
+                await reloadNewsletters()
+                await reloadScreener()
+            } catch {
+                context.showToast(
+                    ToastItemModel(
+                        id: "mail.unsub.err",
+                        title: "Unsubscribe failed",
+                        description: (error as? APIError)?.userMessage ?? error.localizedDescription,
+                        tone: .error
+                    )
+                )
+            }
+        }
+    }
+
+    private func setSenderDecision(email: String, decision: String) {
+        guard let client = context.store.client else { return }
+        busySenders.insert(email)
+        Task {
+            defer { busySenders.remove(email) }
+            do {
+                _ = try await client.send(MailClientAPI.setSenderDecision(email: email, decision: decision))
+                context.showToast(
+                    ToastItemModel(
+                        id: "mail.sender.\(email)",
+                        title: "Sender updated",
+                        description: "\(email) \u{2192} \(decision.replacingOccurrences(of: "_", with: " "))",
+                        tone: .success
+                    )
+                )
+                await reloadScreener()
+                await reloadNewsletters()
+            } catch {
+                context.showToast(
+                    ToastItemModel(
+                        id: "mail.sender.err",
+                        title: "Couldn\u{2019}t save sender decision",
+                        description: (error as? APIError)?.userMessage ?? error.localizedDescription,
+                        tone: .error
+                    )
+                )
+            }
+        }
+    }
+
+    // MARK: - Drafts & Attachments Actions
 
     private func selectDraftsMode(_ status: MailDraftStatus?) {
         mode = .drafts(status)
@@ -1060,65 +1736,16 @@ struct MailScreen: View {
         composeSheetPresented = true
     }
 
-    private func reloadAll() async {
-        loading = true
-        errorMessage = nil
-        guard let client = context.store.client else {
-            errorMessage = APIError.unauthorized.userMessage
-            loading = false
-            return
-        }
-        do {
-            async let acctResp = client.send(API.getMailAccount())
-            async let draftsResp = client.send(MailComposeAPI.listDrafts(limit: 200))
-            async let logResp = try? client.send(API.listMailTriageLog(limit: 50))
-            async let smtpResp = try? client.send(MailComposeAPI.getSMTPConfig())
-
-            let (loadedAcct, loadedDrafts, loadedLog, loadedSMTP) = try await (acctResp, draftsResp, logResp, smtpResp)
-            mailConfigured = loadedAcct.configured
-            mailAccount = loadedAcct.account?.value
-            drafts = loadedDrafts.drafts
-            triageEntries = loadedLog?.entries ?? []
-            smtpConfig = loadedSMTP
-
-            if selectedDraftId == nil {
-                selectedDraftId = loadedDrafts.drafts.first?.id
-            }
-            syncEditorFromSelectedDraft()
-            loading = false
-        } catch is CancellationError {
-            return
-        } catch {
-            errorMessage = (error as? APIError)?.userMessage ?? error.localizedDescription
-            loading = false
-        }
-    }
-
-    private func reloadDrafts() async {
-        guard let client = context.store.client else { return }
-        if let res = try? await client.send(MailComposeAPI.listDrafts(limit: 200)) {
-            drafts = res.drafts
-            if let id = selectedDraftId, !drafts.contains(where: { $0.id == id }) {
-                selectedDraftId = drafts.first?.id
-            }
-            syncEditorFromSelectedDraft()
-        }
-    }
-
-    private func loadThread(folder: String, uid: Int) async {
-        guard let client = context.store.client else { return }
-        loadingThread = true
-        threadError = nil
-        do {
-            let view = try await client.send(MailComposeAPI.readThread(folder: folder, uid: uid))
-            currentThread = view
-            loadingThread = false
-        } catch is CancellationError {
-            return
-        } catch {
-            threadError = (error as? APIError)?.userMessage ?? error.localizedDescription
-            loadingThread = false
-        }
+    private func openReply(to message: MailMessageItem) {
+        composeReplyContext = MailReplySeed(
+            to: message.fromEmail,
+            subject: MailComposeLogic.replySubject(for: message.subject),
+            inReplyTo: message.messageId,
+            referencesHdr: message.messageId,
+            threadFolder: message.folder,
+            threadUid: message.imapUid
+        )
+        composeSheetPresented = true
     }
 
     private func saveAttachmentToLibrary(_ att: MailAttachmentPart, folder: String, uid: Int) {

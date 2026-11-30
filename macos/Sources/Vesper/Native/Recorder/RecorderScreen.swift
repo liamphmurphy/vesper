@@ -3,10 +3,11 @@ import CoreGraphics
 import SwiftUI
 import VesperCore
 
-/// Bot-Free Local Meeting & Audio Recorder workbench (`/recorder`).
+/// Bot-Free Local Meeting Co-Pilot & Audio Recorder workbench (`/recorder`).
 /// Uses the left native nav bar (`RecorderNav`) for capture entry, transcript search, and
-/// recordings history, giving the full main pane to either capture setup, the live transcript
-/// ticker, or recording playback/transcript/summary detail.
+/// recordings history, giving the main pane a Granola-style Co-Pilot workspace:
+/// Private Scratchpad + Color-Coded Diarized Transcript + collapsible Live Context Whisperer rail,
+/// Speaker & Voiceprint Matcher sheet, and 1-click Commitments → Reminders & Fused Knowledge Export.
 struct RecorderScreen: View {
     @Environment(NativeScreenContext.self) private var context
     @Environment(\.vesperTheme) private var theme
@@ -18,6 +19,9 @@ struct RecorderScreen: View {
     @State private var draftTitle = ""
     @State private var sourceKind: RecordingSourceKind = .meeting
     @State private var captureSystemAudio = true
+    @State private var linkedCalendarEventId: String?
+    @State private var autoDetectedSession = false
+    @State private var handledAutoStartKey: String?
     @State private var activeRecordingId: String?
     @State private var pendingSegments: [RecordingTranscriptSegment] = []
     @State private var savingRecording = false
@@ -37,16 +41,54 @@ struct RecorderScreen: View {
     @State private var highlightedSegmentId: String?
     @State private var pendingHighlightSegmentId: String?
 
+    // Private Scratchpad (Granola-style) state
+    @State private var scratchpadDraft = ""
+    @State private var scratchpadSaveState: ScratchpadSaveState = .idle
+    @State private var scratchpadSaveTask: Task<Void, Never>?
+    @State private var isSyncingScratchpadFromModel = false
+
+    // Live Context Whisperer rail state
+    @State private var showCopilotRail = true
+    @State private var copilotHints: [RecordingCopilotHint] = []
+    @State private var copilotQueryDraft = ""
+    @State private var copilotLoading = false
+    @State private var copilotLastQuery = ""
+    @State private var copilotAutoTask: Task<Void, Never>?
+    @State private var lastCopilotSegmentCount = 0
+
+    // Speaker & Voiceprint Matcher state
+    @State private var showingSpeakerMatcher = false
+    @State private var voiceprints: [SpeakerVoiceprint] = []
+    @State private var loadingVoiceprints = false
+    @State private var matchingSpeakers = false
+    @State private var cachedClustersByRecording: [String: [SpeakerClusterInput]] = [:]
+
     // Detail interaction state
     @State private var renamingSpeaker: String?
     @State private var renameDraft = ""
     @State private var savingRename = false
     @State private var newActionItemText = ""
-    @State private var exportingKnowledge = false
+    @State private var extractingCommitments = false
+    @State private var fusingExport = false
     @State private var exportedPageIds: [String: String] = [:]
+
+    private enum ScratchpadSaveState: Equatable {
+        case idle
+        case saving
+        case saved
+        case error
+    }
 
     private var currentChrome: NativeChrome {
         var toolbar: [ShellToolbarItem] = [
+            ShellToolbarItem(
+                id: "recorder.copilot",
+                label: showCopilotRail ? "Hide Context" : "Context Rail",
+                icon: "sparkles",
+                kind: .button,
+                accent: showCopilotRail,
+                showsLabel: true
+            ),
             ShellToolbarItem(id: "recorder.refresh", label: "Refresh", icon: "refresh", kind: .button, accent: false, showsLabel: false),
         ]
         if !engine.isRecording && !showingCapture && selectedRecording != nil {
@@ -66,10 +108,10 @@ struct RecorderScreen: View {
             )
         )
         return NativeChrome(
-            title: "Meeting Recorder",
+            title: "Meeting Co-Pilot",
             subtitle: engine.isRecording
                 ? "Recording locally \u{00B7} \(RecordingsLogic.formatDuration(ms: engine.elapsedMs))"
-                : "Bot-free local audio & live transcript",
+                : "Private scratchpad, on-device diarization & live context",
             toolbarItems: toolbar,
             navigator: RecorderNav.navModel(
                 recordings: recordings,
@@ -85,6 +127,10 @@ struct RecorderScreen: View {
         )
     }
 
+    private var activeCoPilotRecordingId: String? {
+        engine.isRecording ? activeRecordingId : selectedRecording?.id
+    }
+
     var body: some View {
         rightColumn
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -98,10 +144,16 @@ struct RecorderScreen: View {
                 engine.onFinalSegment = { segment in
                     handleLiveSegment(segment)
                 }
+                applyRouteQueryParams()
             }
             .onDisappear {
+                scratchpadSaveTask?.cancel()
+                copilotAutoTask?.cancel()
                 player.stop()
                 context.onCommand = nil
+            }
+            .onChange(of: context.match.query) { _, _ in
+                applyRouteQueryParams()
             }
             .task {
                 await loadRecordings()
@@ -117,6 +169,8 @@ struct RecorderScreen: View {
                     }
                 } else {
                     pulseActive = false
+                    copilotAutoTask?.cancel()
+                    copilotAutoTask = nil
                 }
             }
             .onChange(of: selectedId) { _, nextId in
@@ -125,15 +179,71 @@ struct RecorderScreen: View {
                 renamingSpeaker = nil
                 renameDraft = ""
                 player.stop()
+                scratchpadSaveTask?.cancel()
                 guard let nextId else {
                     selectedRecording = nil
+                    syncScratchpad(from: "")
+                    copilotHints = []
                     return
                 }
                 if let existing = recordings.first(where: { $0.id == nextId }) {
                     selectedRecording = existing
+                    syncScratchpad(from: existing.notesMd)
+                    copilotHints = existing.copilotContext
                 }
                 Task { await loadRecordingDetail(id: nextId) }
             }
+            .sheet(isPresented: $showingSpeakerMatcher) {
+                if let targetRec = activeRecordingForSheet() {
+                    SpeakerVoiceprintMatcherSheet(
+                        recording: targetRec,
+                        clusters: speakerClustersForSheet(recording: targetRec),
+                        voiceprints: voiceprints,
+                        loadingVoiceprints: loadingVoiceprints,
+                        submitting: matchingSpeakers,
+                        onAutoMatch: { clusters in
+                            Task { await runMatchSpeakers(recording: targetRec, clusters: clusters) }
+                        },
+                        onApplyMatches: { clusters in
+                            Task { await runMatchSpeakers(recording: targetRec, clusters: clusters) }
+                        },
+                        onDeleteVoiceprint: { vpId in
+                            Task { await deleteVoiceprint(id: vpId) }
+                        },
+                        onClose: {
+                            showingSpeakerMatcher = false
+                        }
+                    )
+                    .environment(\.vesperTheme, theme)
+                }
+            }
+    }
+
+    // MARK: - Route Query Params (Auto-Call Detection Deep Link)
+
+    private func applyRouteQueryParams() {
+        let query = context.match.query
+        let autoTitle = query["auto_title"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let calEventId = query["calendar_event_id"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let autoStart = query["auto_start"] == "1"
+
+        guard !autoTitle.isEmpty || !calEventId.isEmpty || autoStart else { return }
+
+        let key = "\(autoTitle)|\(calEventId)|\(autoStart)"
+        if !autoTitle.isEmpty && !engine.isRecording {
+            draftTitle = autoTitle
+            sourceKind = .meeting
+            showingCapture = true
+        }
+        if !calEventId.isEmpty && !engine.isRecording {
+            linkedCalendarEventId = calEventId
+            autoDetectedSession = true
+        }
+        if autoStart && !engine.isRecording && !savingRecording && handledAutoStartKey != key {
+            handledAutoStartKey = key
+            autoDetectedSession = true
+            Task { await startRecording() }
+        }
     }
 
     // MARK: - Native Shell Commands
@@ -146,6 +256,10 @@ struct RecorderScreen: View {
                     Task { await stopRecording() }
                 } else {
                     Task { await startRecording() }
+                }
+            case "recorder.copilot":
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    showCopilotRail.toggle()
                 }
             case "recorder.new":
                 showingCapture = true
@@ -207,6 +321,9 @@ struct RecorderScreen: View {
                     .font(.system(size: theme.pointSize(.body), weight: .semibold))
                     .foregroundStyle(theme.palette.text)
                 Spacer()
+                if linkedCalendarEventId != nil {
+                    pill(text: "Calendar Linked", icon: "calendar.badge.checkmark", accent: true)
+                }
                 if engine.isRecording {
                     Text(RecordingsLogic.formatDuration(ms: engine.elapsedMs))
                         .font(.system(size: theme.pointSize(.body), weight: .semibold, design: .monospaced))
@@ -255,14 +372,14 @@ struct RecorderScreen: View {
             .background(theme.palette.background, in: RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(theme.palette.border))
 
-            // Bot-Free System Audio Toggle
+            // Bot-Free System Audio + On-Device Diarization Toggle
             VStack(alignment: .leading, spacing: 6) {
                 Toggle(isOn: $captureSystemAudio) {
                     VStack(alignment: .leading, spacing: 1) {
-                        Text("Capture System Audio (bot-free)")
+                        Text("Capture System Audio + On-Device Speaker Diarization")
                             .font(.system(size: theme.pointSize(.small), weight: .medium))
                             .foregroundStyle(theme.palette.text)
-                        Text("Transcribes remote speakers locally via ScreenCaptureKit")
+                        Text("Separates remote speakers locally via ScreenCaptureKit + Accelerate")
                             .font(.system(size: 10))
                             .foregroundStyle(theme.palette.tertiaryText)
                     }
@@ -293,32 +410,6 @@ struct RecorderScreen: View {
                     }
                     .padding(8)
                     .background(theme.swiftUIColor("pill-human-bg", fallback: Color.orange.opacity(0.12)), in: RoundedRectangle(cornerRadius: 7))
-                }
-            }
-
-            // Live Mic Level Meter
-            if engine.isRecording {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack {
-                        Text("Mic level")
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundStyle(theme.palette.tertiaryText)
-                        Spacer()
-                        Text(engine.systemAudioEnabled ? "Mic + System Audio" : "Mic Only")
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(engine.systemAudioEnabled ? theme.palette.accent : theme.palette.secondaryText)
-                    }
-                    GeometryReader { geo in
-                        ZStack(alignment: .leading) {
-                            Capsule()
-                                .fill(theme.palette.border.opacity(0.45))
-                            Capsule()
-                                .fill(engine.micLevel > 0.78 ? Color.red : theme.palette.accent)
-                                .frame(width: max(4, geo.size.width * CGFloat(engine.micLevel)))
-                                .animation(.linear(duration: 0.08), value: engine.micLevel)
-                        }
-                    }
-                    .frame(height: 6)
                 }
             }
 
@@ -369,7 +460,7 @@ struct RecorderScreen: View {
                             .fontWeight(.semibold)
                     } else {
                         Image(systemName: "record.circle")
-                        Text("Start Recording")
+                        Text("Start Meeting Co-Pilot")
                             .fontWeight(.semibold)
                     }
                 }
@@ -394,9 +485,9 @@ struct RecorderScreen: View {
     @ViewBuilder
     private var rightColumn: some View {
         if engine.isRecording {
-            liveTranscriptTicker
+            liveCoPilotWorkspace
         } else if !showingCapture, let rec = selectedRecording {
-            recordingDetailView(rec)
+            recordingDetailWorkspace(rec)
         } else {
             captureSetupPane
         }
@@ -412,9 +503,9 @@ struct RecorderScreen: View {
                 }
 
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Bot-Free Local Meeting Recorder")
+                    Text("Bot-Free Live Meeting Co-Pilot")
                         .vesperText(.heading, theme)
-                    Text("Capture microphone and system audio with on-device macOS SpeechAnalyzer transcription. Pick a past recording or search transcripts from the left navigation bar.")
+                    Text("Capture microphone and system audio with on-device speaker diarization, take private Granola-style Markdown notes, and surface live context from your Wiki, Mail, Calendar, and prior meetings.")
                         .vesperText(.body, theme)
                         .foregroundStyle(theme.palette.secondaryText)
                 }
@@ -427,9 +518,37 @@ struct RecorderScreen: View {
         }
     }
 
-    private var liveTranscriptTicker: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            // Live Header
+    // MARK: - Live Meeting Co-Pilot Workspace (Recording Stage)
+
+    private var liveCoPilotWorkspace: some View {
+        HStack(spacing: 0) {
+            // Left/Main Co-Pilot Split: Header + Scratchpad + Live Diarized Transcript
+            VStack(alignment: .leading, spacing: 0) {
+                liveHeaderBar
+
+                Divider().overlay(theme.palette.border)
+
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        privateScratchpadCard(recordingId: activeRecordingId, minHeight: 170)
+
+                        liveTranscriptCard
+                    }
+                    .padding(20)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            if showCopilotRail {
+                Divider().overlay(theme.palette.border)
+                copilotWhispererRail(recordingId: activeRecordingId, isLive: true)
+                    .frame(width: 320)
+            }
+        }
+    }
+
+    private var liveHeaderBar: some View {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
                 HStack(spacing: 6) {
                     Circle()
@@ -447,12 +566,34 @@ struct RecorderScreen: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(draftTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Untitled Recording" : draftTitle)
                         .vesperText(.heading, theme)
-                    Text("On-device SpeechAnalyzer · \(engine.systemAudioEnabled ? "Mic (Me) + System Audio (Remote)" : "Microphone (Me)")")
-                        .vesperText(.small, theme)
-                        .foregroundStyle(theme.palette.secondaryText)
+                        .lineLimit(1)
+                    HStack(spacing: 6) {
+                        Text(engine.systemAudioEnabled ? "Mic (Me) + Diarized System Audio" : "Microphone (Me)")
+                            .vesperText(.small, theme)
+                            .foregroundStyle(theme.palette.secondaryText)
+                        if !engine.detectedSpeakerClusters.isEmpty {
+                            Text("\u{00B7} \(engine.detectedSpeakerClusters.count) remote speaker\(engine.detectedSpeakerClusters.count == 1 ? "" : "s")")
+                                .vesperText(.small, theme)
+                                .foregroundStyle(theme.palette.accent)
+                        }
+                        if linkedCalendarEventId != nil {
+                            Text("\u{00B7} Calendar linked")
+                                .vesperText(.small, theme)
+                                .foregroundStyle(theme.palette.secondaryText)
+                        }
+                    }
                 }
 
                 Spacer()
+
+                if !engine.detectedSpeakerClusters.isEmpty, activeRecordingId != nil {
+                    Button {
+                        openSpeakerMatcher()
+                    } label: {
+                        Label("Match Speakers", systemImage: "person.wave.2")
+                    }
+                    .buttonStyle(.vesper())
+                }
 
                 Text(RecordingsLogic.formatDuration(ms: engine.elapsedMs))
                     .font(.system(size: 18, weight: .semibold, design: .monospaced))
@@ -467,12 +608,10 @@ struct RecorderScreen: View {
                 .buttonStyle(.vesper(.primary))
                 .disabled(savingRecording)
             }
-            .padding(20)
-            .background(theme.palette.surface)
 
             // Live Mic Level Bar
             HStack(spacing: 10) {
-                Text("Mic level")
+                Text("Mic")
                     .font(.system(size: 10, design: .monospaced))
                     .foregroundStyle(theme.palette.tertiaryText)
                 GeometryReader { geo in
@@ -485,53 +624,73 @@ struct RecorderScreen: View {
                             .animation(.linear(duration: 0.08), value: engine.micLevel)
                     }
                 }
-                .frame(height: 6)
+                .frame(height: 5)
             }
-            .padding(.horizontal, 20)
-            .padding(.bottom, 10)
-            .background(theme.palette.surface)
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 14)
+        .background(theme.palette.surface)
+    }
 
-            Divider().overlay(theme.palette.border)
-
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 10) {
-                        if engine.liveSegments.isEmpty && engine.partialText.isEmpty {
-                            VStack(spacing: 8) {
-                                Image(systemName: "waveform")
-                                    .font(.system(size: 28))
-                                    .foregroundStyle(theme.palette.accent)
-                                Text("Listening locally\u{2026}")
-                                    .vesperText(.heading, theme)
-                                Text("Speech stays on this Mac. Segments will appear here as you speak.")
-                                    .vesperText(.small, theme)
-                                    .foregroundStyle(theme.palette.secondaryText)
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 64)
-                        } else {
-                            ForEach(engine.liveSegments) { seg in
-                                transcriptSegmentRow(seg, canSeek: false, highlighted: false)
-                                    .id(seg.id)
-                            }
-                            if !engine.partialText.isEmpty {
-                                HStack(alignment: .top, spacing: 10) {
-                                    Text(RecordingsLogic.formatTimestamp(ms: engine.elapsedMs))
-                                        .font(.system(size: 11, design: .monospaced))
-                                        .foregroundStyle(theme.palette.tertiaryText)
-                                    Text(engine.partialText)
-                                        .vesperText(.body, theme)
-                                        .italic()
-                                        .foregroundStyle(theme.palette.secondaryText)
-                                }
-                                .padding(10)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(theme.palette.surface.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
-                                .id("live-partial")
-                            }
+    private var liveTranscriptCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Label("Live Diarized Transcript", systemImage: "waveform")
+                    .font(.system(size: theme.pointSize(.body), weight: .semibold))
+                    .foregroundStyle(theme.palette.text)
+                Spacer()
+                if !engine.detectedSpeakerClusters.isEmpty {
+                    HStack(spacing: 4) {
+                        ForEach(engine.detectedSpeakerClusters, id: \.self) { label in
+                            let color = speakerColor(label)
+                            Text(label)
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(color)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(color.opacity(0.12), in: Capsule())
                         }
                     }
-                    .padding(20)
+                }
+            }
+
+            ScrollViewReader { proxy in
+                LazyVStack(alignment: .leading, spacing: 8) {
+                    if engine.liveSegments.isEmpty && engine.partialText.isEmpty {
+                        VStack(spacing: 6) {
+                            Image(systemName: "waveform")
+                                .font(.system(size: 24))
+                                .foregroundStyle(theme.palette.accent)
+                            Text("Listening locally\u{2026}")
+                                .vesperText(.body, theme)
+                                .fontWeight(.semibold)
+                            Text("Speech stays on this Mac. Diarized segments appear here as you speak.")
+                                .vesperText(.small, theme)
+                                .foregroundStyle(theme.palette.secondaryText)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 36)
+                    } else {
+                        ForEach(engine.liveSegments) { seg in
+                            transcriptSegmentRow(seg, canSeek: false, highlighted: false)
+                                .id(seg.id)
+                        }
+                        if !engine.partialText.isEmpty {
+                            HStack(alignment: .top, spacing: 10) {
+                                Text(RecordingsLogic.formatTimestamp(ms: engine.elapsedMs))
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundStyle(theme.palette.tertiaryText)
+                                Text(engine.partialText)
+                                    .vesperText(.body, theme)
+                                    .italic()
+                                    .foregroundStyle(theme.palette.secondaryText)
+                            }
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(theme.palette.background.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
+                            .id("live-partial")
+                        }
+                    }
                 }
                 .onChange(of: engine.liveSegments.count) { _, _ in
                     if let last = engine.liveSegments.last {
@@ -547,29 +706,48 @@ struct RecorderScreen: View {
                 }
             }
         }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(theme.palette.surface, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(theme.palette.border))
     }
 
-    private func recordingDetailView(_ rec: MeetingRecording) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                detailHeader(rec)
+    // MARK: - Detail Review Co-Pilot Workspace
 
-                if rec.hasAudio {
-                    audioPlaybackBar(rec)
+    private func recordingDetailWorkspace(_ rec: MeetingRecording) -> some View {
+        HStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    detailHeader(rec)
+
+                    commitmentsAndExportBar(rec)
+
+                    if rec.hasAudio {
+                        audioPlaybackBar(rec)
+                    }
+
+                    let speakers = RecordingsLogic.uniqueSpeakers(in: rec.segments)
+                    if !speakers.isEmpty || !(cachedClustersByRecording[rec.id]?.isEmpty ?? true) {
+                        speakerRenameBar(recording: rec, speakers: speakers)
+                    }
+
+                    privateScratchpadCard(recordingId: rec.id, minHeight: 140)
+
+                    summaryAndActionsSection(rec)
+
+                    transcriptSection(rec)
                 }
-
-                let speakers = RecordingsLogic.uniqueSpeakers(in: rec.segments)
-                if !speakers.isEmpty {
-                    speakerRenameBar(recording: rec, speakers: speakers)
-                }
-
-                summaryAndActionsSection(rec)
-
-                transcriptSection(rec)
+                .padding(24)
+                .frame(maxWidth: 920, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .center)
             }
-            .padding(24)
-            .frame(maxWidth: 920, alignment: .leading)
-            .frame(maxWidth: .infinity, alignment: .center)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            if showCopilotRail {
+                Divider().overlay(theme.palette.border)
+                copilotWhispererRail(recordingId: rec.id, isLive: false)
+                    .frame(width: 320)
+            }
         }
     }
 
@@ -587,6 +765,14 @@ struct RecorderScreen: View {
                         if rec.hasSystemAudio {
                             pill(text: "System Audio", icon: "speaker.wave.2", accent: false)
                         }
+                        if rec.diarizationStatus == "matched" {
+                            pill(text: "Speakers Matched", icon: "person.badge.shield.checkmark", accent: true)
+                        } else if rec.diarizationStatus == "live" {
+                            pill(text: "Diarized", icon: "person.2.wave.2", accent: false)
+                        }
+                        if rec.autoDetected {
+                            pill(text: "Auto-Detected", icon: "bolt.fill", accent: false)
+                        }
                         if !rec.startedAt.isEmpty {
                             Text(APIDate.timeline(rec.startedAt))
                                 .vesperText(.small, theme)
@@ -601,21 +787,9 @@ struct RecorderScreen: View {
                     Button {
                         askPersonaToSummarize(rec)
                     } label: {
-                        Label("Ask Persona to Summarize", systemImage: "sparkles")
-                    }
-                    .buttonStyle(.vesper(.primary))
-
-                    Button {
-                        Task { await exportToKnowledge(rec) }
-                    } label: {
-                        if exportingKnowledge {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Label(rec.knowledgePagePath.isEmpty ? "Export to Knowledge" : "Re-export", systemImage: "doc.text.magnifyingglass")
-                        }
+                        Label("Summarize", systemImage: "sparkles")
                     }
                     .buttonStyle(.vesper())
-                    .disabled(exportingKnowledge)
 
                     Button {
                         Task { await deleteRecording(rec) }
@@ -631,7 +805,7 @@ struct RecorderScreen: View {
                 HStack(spacing: 8) {
                     Image(systemName: "checkmark.circle.fill")
                         .foregroundStyle(theme.swiftUIColor("pill-done-fg", fallback: .green))
-                    Text("Saved to Knowledge: \(rec.knowledgePagePath)")
+                    Text("Fused Knowledge Page: \(rec.knowledgePagePath)")
                         .vesperText(.small, theme)
                         .foregroundStyle(theme.palette.secondaryText)
                         .lineLimit(1)
@@ -653,6 +827,374 @@ struct RecorderScreen: View {
             }
         }
     }
+
+    // MARK: - Commitments & Fused Export Bar
+
+    private func commitmentsAndExportBar(_ rec: MeetingRecording) -> some View {
+        HStack(spacing: 10) {
+            Button {
+                Task { await runExtractCommitments(rec) }
+            } label: {
+                if extractingCommitments {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text("Extracting\u{2026}")
+                    }
+                } else {
+                    Label("Extract Commitments \u{2192} Reminders", systemImage: "checklist.checked")
+                }
+            }
+            .buttonStyle(.vesper())
+            .disabled(extractingCommitments)
+
+            Button {
+                Task { await runFuseExport(rec) }
+            } label: {
+                if fusingExport {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text("Fusing\u{2026}")
+                    }
+                } else {
+                    Label(
+                        rec.knowledgePagePath.isEmpty ? "Fuse & Export to Knowledge" : "Re-Fuse & Export",
+                        systemImage: "doc.text.magnifyingglass"
+                    )
+                }
+            }
+            .buttonStyle(.vesper(.primary))
+            .disabled(fusingExport)
+
+            Spacer()
+
+            Button {
+                openSpeakerMatcher()
+            } label: {
+                Label("Match Speakers", systemImage: "person.wave.2")
+            }
+            .buttonStyle(.vesper())
+        }
+        .padding(12)
+        .background(theme.palette.surface, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(theme.palette.border))
+    }
+
+    // MARK: - Granola-Style Private Scratchpad Card
+
+    private func privateScratchpadCard(recordingId: String?, minHeight: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Label("Private Scratchpad", systemImage: "note.text")
+                    .font(.system(size: theme.pointSize(.body), weight: .semibold))
+                    .foregroundStyle(theme.palette.text)
+                Text("Markdown \u{00B7} Fused with transcript on export")
+                    .font(.system(size: 10))
+                    .foregroundStyle(theme.palette.tertiaryText)
+                Spacer()
+                scratchpadStatusBadge
+            }
+
+            ZStack(alignment: .topLeading) {
+                if scratchpadDraft.isEmpty {
+                    Text("Jot down private bullets, key decisions, or follow-ups\u{2026}\n(e.g. \"- [ ] Send API spec to Julia by Friday\")")
+                        .vesperText(.small, theme)
+                        .foregroundStyle(theme.palette.tertiaryText)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .allowsHitTesting(false)
+                }
+
+                TextEditor(text: $scratchpadDraft)
+                    .font(.system(size: theme.pointSize(.body)))
+                    .foregroundStyle(theme.palette.text)
+                    .scrollContentBackground(.hidden)
+                    .padding(4)
+                    .frame(minHeight: minHeight, maxHeight: 280)
+                    .onChange(of: scratchpadDraft) { _, next in
+                        guard !isSyncingScratchpadFromModel else { return }
+                        scheduleScratchpadSave(recordingId: recordingId, text: next)
+                    }
+            }
+            .background(theme.palette.background, in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(theme.palette.border))
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(theme.palette.surface, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(theme.palette.border))
+    }
+
+    @ViewBuilder
+    private var scratchpadStatusBadge: some View {
+        switch scratchpadSaveState {
+        case .idle:
+            EmptyView()
+        case .saving:
+            HStack(spacing: 4) {
+                ProgressView().controlSize(.mini)
+                Text("Saving\u{2026}")
+                    .font(.system(size: 10))
+                    .foregroundStyle(theme.palette.tertiaryText)
+            }
+        case .saved:
+            HStack(spacing: 4) {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 10))
+                    .foregroundStyle(theme.swiftUIColor("pill-done-fg", fallback: .green))
+                Text("Saved")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(theme.palette.secondaryText)
+            }
+        case .error:
+            Text("Save failed")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(Color.red)
+        }
+    }
+
+    // MARK: - Live Context Fabric Whisperer Right Rail (320pt)
+
+    private func copilotWhispererRail(recordingId: String?, isLive: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            // Rail Header
+            HStack(spacing: 8) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(theme.palette.accent)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Live Context Whisperer")
+                        .font(.system(size: theme.pointSize(.body), weight: .semibold))
+                        .foregroundStyle(theme.palette.text)
+                    Text(isLive ? "Auto-recalling Wiki, Mail, Calendar & Meetings" : "Universal Context Fabric citations")
+                        .font(.system(size: 10))
+                        .foregroundStyle(theme.palette.tertiaryText)
+                }
+                Spacer()
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        showCopilotRail = false
+                    }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(theme.palette.tertiaryText)
+                }
+                .buttonStyle(.plain)
+                .help("Hide Context Rail")
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .background(theme.palette.surface)
+
+            Divider().overlay(theme.palette.border)
+
+            // Manual "Ask / Recall…" box
+            HStack(spacing: 6) {
+                TextField("Ask / Recall context\u{2026}", text: $copilotQueryDraft)
+                    .textFieldStyle(.plain)
+                    .vesperText(.small, theme)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 6)
+                    .background(theme.palette.background, in: RoundedRectangle(cornerRadius: 7))
+                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(theme.palette.border))
+                    .onSubmit {
+                        guard let recId = recordingId else { return }
+                        let q = copilotQueryDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                        Task { await queryCopilotContext(recordingId: recId, explicitQuery: q.isEmpty ? nil : q) }
+                    }
+
+                Button {
+                    guard let recId = recordingId else { return }
+                    let q = copilotQueryDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    Task { await queryCopilotContext(recordingId: recId, explicitQuery: q.isEmpty ? nil : q) }
+                } label: {
+                    if copilotLoading {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                }
+                .buttonStyle(.vesper(.primary))
+                .disabled(recordingId == nil || copilotLoading)
+            }
+            .padding(12)
+            .background(theme.palette.surface.opacity(0.6))
+
+            if !copilotLastQuery.isEmpty {
+                HStack(spacing: 4) {
+                    Text("Topic:")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(theme.palette.tertiaryText)
+                    Text(copilotLastQuery)
+                        .font(.system(size: 10))
+                        .foregroundStyle(theme.palette.secondaryText)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 12)
+                .padding(.bottom, 8)
+            }
+
+            Divider().overlay(theme.palette.border)
+
+            // Citation Cards List
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    if copilotHints.isEmpty {
+                        VStack(spacing: 8) {
+                            Image(systemName: "sparkle.magnifyingglass")
+                                .font(.system(size: 22))
+                                .foregroundStyle(theme.palette.tertiaryText)
+                            Text(isLive ? "Listening for topics\u{2026}" : "No context citations yet")
+                                .vesperText(.small, theme)
+                                .fontWeight(.semibold)
+                                .foregroundStyle(theme.palette.secondaryText)
+                            Text("Relevant Wiki pages, PRs, Mail threads, Calendar events, and prior meetings surface here automatically or on demand.")
+                                .font(.system(size: 11))
+                                .foregroundStyle(theme.palette.tertiaryText)
+                                .multilineTextAlignment(.center)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 40)
+                        .padding(.horizontal, 16)
+                    } else {
+                        ForEach(copilotHints) { hint in
+                            copilotHintCard(hint)
+                        }
+                    }
+                }
+                .padding(12)
+            }
+        }
+        .background(theme.swiftUIColor("surface-sunken", fallback: theme.palette.background))
+    }
+
+    private func copilotHintCard(_ hint: RecordingCopilotHint) -> some View {
+        let isUntrusted = hint.untrusted || hint.sourceKind.lowercased() == "mail"
+        return Button {
+            openCopilotHint(hint)
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Image(systemName: copilotSourceSymbol(hint.sourceKind))
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(theme.palette.accent)
+                    Text(copilotSourceLabel(hint.sourceKind))
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(theme.palette.secondaryText)
+                    Spacer()
+                    if isUntrusted {
+                        Text("Untrusted")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(theme.swiftUIColor("pill-human-fg", fallback: .orange))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(
+                                theme.swiftUIColor("pill-human-bg", fallback: Color.orange.opacity(0.14)),
+                                in: Capsule()
+                            )
+                    }
+                }
+
+                Text(hint.title)
+                    .font(.system(size: theme.pointSize(.small), weight: .semibold))
+                    .foregroundStyle(theme.palette.text)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+
+                if !hint.snippet.isEmpty {
+                    Text(hint.snippet)
+                        .font(.system(size: 11))
+                        .foregroundStyle(theme.palette.secondaryText)
+                        .lineLimit(3)
+                        .multilineTextAlignment(.leading)
+                }
+
+                if !hint.citation.isEmpty {
+                    HStack(spacing: 4) {
+                        Text(hint.citation)
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(theme.palette.tertiaryText)
+                            .lineLimit(1)
+                        Spacer()
+                        Image(systemName: "arrow.up.right")
+                            .font(.system(size: 9))
+                            .foregroundStyle(theme.palette.tertiaryText)
+                    }
+                }
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(theme.palette.surface, in: RoundedRectangle(cornerRadius: 8))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(isUntrusted ? Color.orange.opacity(0.35) : theme.palette.border)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func copilotSourceSymbol(_ kind: String) -> String {
+        switch kind.lowercased() {
+        case "page": return "doc.text"
+        case "recording": return "waveform"
+        case "mail": return "envelope"
+        case "calendar": return "calendar"
+        case "chat": return "bubble.left.and.bubble.right"
+        case "sheet": return "tablecells"
+        case "memory": return "brain"
+        case "library", "artifact": return "books.vertical"
+        default: return "sparkles"
+        }
+    }
+
+    private func copilotSourceLabel(_ kind: String) -> String {
+        switch kind.lowercased() {
+        case "page": return "Wiki"
+        case "recording": return "Meeting"
+        case "mail": return "Mail"
+        case "calendar": return "Calendar"
+        case "chat": return "Chat"
+        case "sheet": return "Sheet"
+        case "memory": return "Memory"
+        case "library": return "Library"
+        default: return kind.isEmpty ? "Context" : kind.capitalized
+        }
+    }
+
+    private func openCopilotHint(_ hint: RecordingCopilotHint) {
+        switch hint.sourceKind.lowercased() {
+        case "page":
+            if !hint.sourceId.isEmpty {
+                context.navigate("/knowledge/\(hint.sourceId)")
+            } else {
+                context.navigate("/knowledge")
+            }
+        case "recording":
+            if !hint.sourceId.isEmpty && !engine.isRecording {
+                showingCapture = false
+                selectedId = hint.sourceId
+            } else {
+                context.navigate("/recorder")
+            }
+        case "mail":
+            context.navigate("/mail")
+        case "calendar":
+            context.navigate("/calendar")
+        case "chat":
+            if !hint.sourceId.isEmpty {
+                context.navigate("/chat/\(hint.sourceId)")
+            } else {
+                context.navigate("/chat")
+            }
+        case "sheet":
+            context.navigate("/sheets")
+        default:
+            context.navigate("/knowledge")
+        }
+    }
+
+    // MARK: - Playback, Speaker Bar, Summary, Transcript
 
     private func audioPlaybackBar(_ rec: MeetingRecording) -> some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -738,6 +1280,13 @@ struct RecorderScreen: View {
                         }
                     }
                 }
+                Spacer()
+                Button {
+                    openSpeakerMatcher()
+                } label: {
+                    Label("Voiceprints", systemImage: "person.wave.2")
+                }
+                .buttonStyle(.vesper())
             }
 
             if let target = renamingSpeaker {
@@ -795,7 +1344,7 @@ struct RecorderScreen: View {
                 }
 
                 if rec.summaryMd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    Text("No summary yet. Click \"Ask Persona to Summarize\" to generate key takeaways and action items.")
+                    Text("No summary yet. Click \"Summarize\" to generate key takeaways and action items.")
                         .vesperText(.small, theme)
                         .foregroundStyle(theme.palette.tertiaryText)
                 } else {
@@ -810,7 +1359,7 @@ struct RecorderScreen: View {
             // Interactive Action Items Checklist
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Text("Action Items")
+                    Text("Action Items & Commitments")
                         .font(.system(size: theme.pointSize(.body), weight: .semibold))
                         .foregroundStyle(theme.palette.text)
                     let doneCount = rec.actionItems.filter(\.done).count
@@ -823,7 +1372,7 @@ struct RecorderScreen: View {
                 }
 
                 if rec.actionItems.isEmpty {
-                    Text("No action items yet.")
+                    Text("No action items yet. Use \"Extract Commitments \u{2192} Reminders\" or add one below.")
                         .vesperText(.small, theme)
                         .foregroundStyle(theme.palette.tertiaryText)
                 } else {
@@ -885,7 +1434,7 @@ struct RecorderScreen: View {
     private func transcriptSection(_ rec: MeetingRecording) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Transcript")
+                Text("Diarized Transcript")
                     .font(.system(size: theme.pointSize(.body), weight: .semibold))
                     .foregroundStyle(theme.palette.text)
                 Spacer()
@@ -987,6 +1536,10 @@ struct RecorderScreen: View {
 
         player.stop()
         pendingSegments = []
+        lastCopilotSegmentCount = 0
+        copilotHints = []
+        copilotLastQuery = ""
+        syncScratchpad(from: "")
 
         let started = await engine.start(captureSystemAudio: captureSystemAudio)
         guard started else { return }
@@ -1002,13 +1555,22 @@ struct RecorderScreen: View {
                 RecordingsAPI.create(
                     title: effectiveTitle,
                     sourceKind: sourceKind.rawValue,
-                    hasSystemAudio: engine.systemAudioEnabled
+                    hasSystemAudio: engine.systemAudioEnabled,
+                    calendarEventId: linkedCalendarEventId,
+                    notesMd: scratchpadDraft.isEmpty ? nil : scratchpadDraft,
+                    autoDetected: autoDetectedSession,
+                    diarizationStatus: engine.systemAudioEnabled ? "live" : "none"
                 )
             )
             activeRecordingId = created.id
             recordings.insert(created, at: 0)
             selectedId = created.id
             selectedRecording = created
+            copilotHints = created.copilotContext
+            // Kick off an initial context fetch if linked to a calendar event or titled meeting.
+            if linkedCalendarEventId != nil || !effectiveTitle.isEmpty {
+                Task { await queryCopilotContext(recordingId: created.id, explicitQuery: nil) }
+            }
         } catch {
             context.showToast(
                 ToastItemModel(
@@ -1025,6 +1587,12 @@ struct RecorderScreen: View {
         savingRecording = true
         defer { savingRecording = false }
 
+        copilotAutoTask?.cancel()
+        copilotAutoTask = nil
+        scratchpadSaveTask?.cancel()
+        scratchpadSaveTask = nil
+
+        let capturedClusters = engine.currentSpeakerClusters()
         let fileURL = await engine.stop()
         let finalDurationMs = engine.elapsedMs
         let allSegments = engine.liveSegments
@@ -1034,8 +1602,21 @@ struct RecorderScreen: View {
         }
         activeRecordingId = nil
 
+        if !capturedClusters.isEmpty {
+            cachedClustersByRecording[recId] = capturedClusters
+        }
+
         do {
-            // 1. Flush all finalized segments
+            // 1. Flush private scratchpad notes if non-empty
+            if !scratchpadDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let withNotes = try await client.send(
+                    RecordingsAPI.upsertNotes(id: recId, notesMd: scratchpadDraft, append: false)
+                )
+                applyUpdatedRecording(withNotes)
+                scratchpadSaveState = .saved
+            }
+
+            // 2. Flush all finalized segments
             if !allSegments.isEmpty {
                 let withSegs = try await client.send(
                     RecordingsAPI.appendSegments(id: recId, segments: allSegments, replace: true)
@@ -1043,14 +1624,14 @@ struct RecorderScreen: View {
                 applyUpdatedRecording(withSegs)
             }
 
-            // 2. Upload local audio file
+            // 3. Upload local audio file
             if let fileURL {
                 let withAudio = try await engine.uploadAudio(fileURL: fileURL, recordingId: recId, client: client)
                 applyUpdatedRecording(withAudio)
                 try? FileManager.default.removeItem(at: fileURL)
             }
 
-            // 3. Mark recording ready with final duration
+            // 4. Mark recording ready with final duration
             let finalized = try await client.send(
                 RecordingsAPI.update(
                     id: recId,
@@ -1061,6 +1642,8 @@ struct RecorderScreen: View {
             applyUpdatedRecording(finalized)
             showingCapture = false
             draftTitle = ""
+            linkedCalendarEventId = nil
+            autoDetectedSession = false
             pendingSegments = []
             context.showToast(
                 ToastItemModel(
@@ -1084,6 +1667,9 @@ struct RecorderScreen: View {
 
     private func handleLiveSegment(_ segment: RecordingTranscriptSegment) {
         pendingSegments.append(segment)
+        if let recId = activeRecordingId {
+            scheduleLiveCopilotRefresh(recordingId: recId)
+        }
         guard pendingSegments.count >= 4,
               let recId = activeRecordingId,
               let client = context.store.client
@@ -1094,6 +1680,292 @@ struct RecorderScreen: View {
             if let updated = try? await client.send(RecordingsAPI.appendSegments(id: recId, segments: batch)) {
                 applyUpdatedRecording(updated)
             }
+        }
+    }
+
+    // MARK: - Private Scratchpad Auto-Save
+
+    private func syncScratchpad(from notesMd: String) {
+        isSyncingScratchpadFromModel = true
+        scratchpadDraft = notesMd
+        scratchpadSaveState = .idle
+        isSyncingScratchpadFromModel = false
+    }
+
+    private func scheduleScratchpadSave(recordingId: String?, text: String) {
+        guard let recId = recordingId else { return }
+        scratchpadSaveTask?.cancel()
+        scratchpadSaveState = .saving
+        scratchpadSaveTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(850))
+            guard !Task.isCancelled else { return }
+            await saveScratchpad(recordingId: recId, text: text)
+        }
+    }
+
+    private func saveScratchpad(recordingId: String, text: String) async {
+        guard let client = context.store.client else {
+            scratchpadSaveState = .error
+            return
+        }
+        do {
+            let updated = try await client.send(
+                RecordingsAPI.upsertNotes(id: recordingId, notesMd: text, append: false)
+            )
+            applyUpdatedRecording(updated)
+            scratchpadSaveState = .saved
+        } catch is CancellationError {
+            return
+        } catch {
+            scratchpadSaveState = .error
+        }
+    }
+
+    // MARK: - Live Context Whisperer Queries
+
+    private func scheduleLiveCopilotRefresh(recordingId: String) {
+        guard copilotAutoTask == nil else { return }
+        copilotAutoTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(12))
+            copilotAutoTask = nil
+            guard !Task.isCancelled, engine.isRecording, activeRecordingId == recordingId else { return }
+            let count = engine.liveSegments.count
+            guard count > lastCopilotSegmentCount else { return }
+            lastCopilotSegmentCount = count
+            let tailText = engine.liveSegments.suffix(4).map(\.text).joined(separator: " ")
+            await queryCopilotContext(recordingId: recordingId, explicitQuery: nil, recentTranscript: tailText)
+        }
+    }
+
+    private func queryCopilotContext(
+        recordingId: String,
+        explicitQuery: String?,
+        recentTranscript: String? = nil
+    ) async {
+        guard let client = context.store.client else { return }
+        copilotLoading = true
+        defer { copilotLoading = false }
+        do {
+            let res = try await client.send(
+                RecordingsAPI.fetchCopilotContext(
+                    id: recordingId,
+                    query: explicitQuery,
+                    recentTranscript: recentTranscript,
+                    limit: 8
+                )
+            )
+            copilotHints = res.hints
+            copilotLastQuery = res.query
+            if var rec = selectedRecording, rec.id == recordingId {
+                rec.copilotContext = res.hints
+                applyUpdatedRecording(rec)
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            if explicitQuery != nil {
+                context.showToast(
+                    ToastItemModel(
+                        id: "recorder.copilot.err",
+                        title: "Couldn't recall context",
+                        description: (error as? APIError)?.userMessage ?? error.localizedDescription,
+                        tone: .error
+                    )
+                )
+            }
+        }
+    }
+
+    // MARK: - Speaker & Voiceprint Matching
+
+    private func openSpeakerMatcher() {
+        showingSpeakerMatcher = true
+        Task { await loadVoiceprints() }
+    }
+
+    private func activeRecordingForSheet() -> MeetingRecording? {
+        if engine.isRecording, let id = activeRecordingId {
+            return recordings.first(where: { $0.id == id }) ?? selectedRecording
+        }
+        return selectedRecording
+    }
+
+    private func speakerClustersForSheet(recording: MeetingRecording) -> [SpeakerClusterInput] {
+        var byLabel: [String: SpeakerClusterInput] = [:]
+        var orderedLabels: [String] = []
+
+        let acousticClusters = engine.isRecording && activeRecordingId == recording.id
+            ? engine.currentSpeakerClusters()
+            : (cachedClustersByRecording[recording.id] ?? [])
+
+        for cluster in acousticClusters {
+            byLabel[cluster.clusterLabel] = cluster
+            orderedLabels.append(cluster.clusterLabel)
+        }
+
+        let segments = (engine.isRecording && activeRecordingId == recording.id)
+            ? engine.liveSegments
+            : recording.segments
+        for speaker in RecordingsLogic.uniqueSpeakers(in: segments) {
+            let trimmed = speaker.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, trimmed.lowercased() != "me" else { continue }
+            if byLabel[trimmed] == nil {
+                byLabel[trimmed] = SpeakerClusterInput(clusterLabel: trimmed)
+                orderedLabels.append(trimmed)
+            }
+        }
+
+        return orderedLabels.compactMap { byLabel[$0] }
+    }
+
+    private func loadVoiceprints() async {
+        guard let client = context.store.client else { return }
+        loadingVoiceprints = true
+        defer { loadingVoiceprints = false }
+        do {
+            let res = try await client.send(RecordingsAPI.listVoiceprints())
+            voiceprints = res.voiceprints
+        } catch {
+            // Keep existing list on transient error.
+        }
+    }
+
+    private func runMatchSpeakers(recording: MeetingRecording, clusters: [SpeakerClusterInput]) async {
+        guard let client = context.store.client, !clusters.isEmpty else { return }
+        matchingSpeakers = true
+        defer { matchingSpeakers = false }
+        do {
+            let res = try await client.send(
+                RecordingsAPI.matchSpeakers(
+                    id: recording.id,
+                    clusters: clusters,
+                    attendeeHints: recording.attendees.isEmpty ? nil : recording.attendees
+                )
+            )
+            applyUpdatedRecording(res.recording)
+            await loadVoiceprints()
+            let matchedCount = res.matches.filter { $0.source != "unmatched" }.count
+            let enrolledCount = res.matches.filter(\.enrolled).count
+            var detail = "\(matchedCount) of \(res.matches.count) speaker\(res.matches.count == 1 ? "" : "s") matched."
+            if enrolledCount > 0 {
+                detail += " Saved \(enrolledCount) voiceprint\(enrolledCount == 1 ? "" : "s")."
+            }
+            context.showToast(
+                ToastItemModel(
+                    id: "recorder.match.\(recording.id)",
+                    title: "Speakers updated",
+                    description: detail,
+                    tone: .success
+                )
+            )
+            showingSpeakerMatcher = false
+        } catch {
+            context.showToast(
+                ToastItemModel(
+                    id: "recorder.match.err",
+                    title: "Couldn't match speakers",
+                    description: (error as? APIError)?.userMessage ?? error.localizedDescription,
+                    tone: .error
+                )
+            )
+        }
+    }
+
+    private func deleteVoiceprint(id: String) async {
+        guard let client = context.store.client else { return }
+        do {
+            _ = try await client.send(RecordingsAPI.deleteVoiceprint(id: id))
+            voiceprints.removeAll { $0.id == id }
+        } catch {
+            context.showToast(
+                ToastItemModel(
+                    id: "recorder.vp.del.err",
+                    title: "Couldn't delete voiceprint",
+                    description: (error as? APIError)?.userMessage,
+                    tone: .error
+                )
+            )
+        }
+    }
+
+    // MARK: - Commitments & Fused Knowledge Export
+
+    private func runExtractCommitments(_ recording: MeetingRecording) async {
+        guard let client = context.store.client else { return }
+        extractingCommitments = true
+        defer { extractingCommitments = false }
+        do {
+            let res = try await client.send(
+                RecordingsAPI.extractCommitments(id: recording.id, createReminders: true)
+            )
+            applyUpdatedRecording(res.recording)
+            let desc: String = {
+                if res.addedCount == 0 {
+                    return "No new commitments found in notes or transcript."
+                }
+                let remText = res.remindersCreated.isEmpty
+                    ? ""
+                    : " Synced \(res.remindersCreated.count) to Reminders."
+                return "Added \(res.addedCount) commitment\(res.addedCount == 1 ? "" : "s").\(remText)"
+            }()
+            context.showToast(
+                ToastItemModel(
+                    id: "recorder.commitments.\(recording.id)",
+                    title: "Commitments extracted",
+                    description: desc,
+                    tone: .success
+                )
+            )
+        } catch {
+            context.showToast(
+                ToastItemModel(
+                    id: "recorder.commitments.err",
+                    title: "Couldn't extract commitments",
+                    description: (error as? APIError)?.userMessage ?? error.localizedDescription,
+                    tone: .error
+                )
+            )
+        }
+    }
+
+    private func runFuseExport(_ recording: MeetingRecording) async {
+        guard let client = context.store.client else { return }
+        fusingExport = true
+        defer { fusingExport = false }
+        do {
+            // Flush any pending scratchpad edits before fusing so notes are included.
+            if scratchpadSaveState == .saving {
+                scratchpadSaveTask?.cancel()
+                await saveScratchpad(recordingId: recording.id, text: scratchpadDraft)
+            }
+            let res = try await client.send(
+                RecordingsAPI.fuseExport(id: recording.id, syncReminders: true)
+            )
+            applyUpdatedRecording(res.recording)
+            if !res.pageId.isEmpty {
+                exportedPageIds[recording.id] = res.pageId
+            }
+            var desc = res.path
+            if !res.remindersCreated.isEmpty {
+                desc += " \u{00B7} \(res.remindersCreated.count) reminder\(res.remindersCreated.count == 1 ? "" : "s") synced"
+            }
+            context.showToast(
+                ToastItemModel(
+                    id: "recorder.fuse.\(recording.id)",
+                    title: res.created ? "Fused & exported to Knowledge" : "Updated fused Knowledge page",
+                    description: desc,
+                    tone: .success
+                )
+            )
+        } catch {
+            context.showToast(
+                ToastItemModel(
+                    id: "recorder.fuse.err",
+                    title: "Couldn't fuse & export to Knowledge",
+                    description: (error as? APIError)?.userMessage ?? error.localizedDescription,
+                    tone: .error
+                )
+            )
         }
     }
 
@@ -1113,6 +1985,8 @@ struct RecorderScreen: View {
             if selectedId == nil, let first = res.recordings.first {
                 selectedId = first.id
                 selectedRecording = first
+                syncScratchpad(from: first.notesMd)
+                copilotHints = first.copilotContext
             }
             loadingList = false
         } catch is CancellationError {
@@ -1129,6 +2003,10 @@ struct RecorderScreen: View {
             let loaded = try await client.send(RecordingsAPI.get(id: id))
             guard selectedId == id else { return }
             applyUpdatedRecording(loaded)
+            if !engine.isRecording {
+                syncScratchpad(from: loaded.notesMd)
+                copilotHints = loaded.copilotContext
+            }
         } catch {
             // Keep list preview if detail refresh fails.
         }
@@ -1173,7 +2051,7 @@ struct RecorderScreen: View {
             renamingSpeaker = nil
             renameDraft = ""
             context.showToast(
-                ToastItemModel(id: "recorder.rename", title: "Renamed \(from) → \(cleanTo)", tone: .success)
+                ToastItemModel(id: "recorder.rename", title: "Renamed \(from) \u{2192} \(cleanTo)", tone: .success)
             )
         } catch {
             context.showToast(
@@ -1222,36 +2100,6 @@ struct RecorderScreen: View {
                     id: "recorder.addaction.err",
                     title: "Couldn't add action item",
                     description: (error as? APIError)?.userMessage,
-                    tone: .error
-                )
-            )
-        }
-    }
-
-    private func exportToKnowledge(_ recording: MeetingRecording) async {
-        guard let client = context.store.client else { return }
-        exportingKnowledge = true
-        defer { exportingKnowledge = false }
-        do {
-            let res = try await client.send(RecordingsAPI.exportToKnowledge(id: recording.id))
-            applyUpdatedRecording(res.recording)
-            if !res.pageId.isEmpty {
-                exportedPageIds[recording.id] = res.pageId
-            }
-            context.showToast(
-                ToastItemModel(
-                    id: "recorder.export.\(recording.id)",
-                    title: res.created ? "Exported to Knowledge" : "Updated Knowledge page",
-                    description: res.path,
-                    tone: .success
-                )
-            )
-        } catch {
-            context.showToast(
-                ToastItemModel(
-                    id: "recorder.export.err",
-                    title: "Couldn't export to Knowledge",
-                    description: (error as? APIError)?.userMessage ?? error.localizedDescription,
                     tone: .error
                 )
             )
@@ -1346,7 +2194,7 @@ struct RecorderScreen: View {
     private func defaultRecordingTitle() -> String {
         let formatter = DateFormatter()
         formatter.dateFormat = "MMM d, HH:mm"
-        return "\(sourceKind.label) · \(formatter.string(from: Date()))"
+        return "\(sourceKind.label) \u{00B7} \(formatter.string(from: Date()))"
     }
 
     private func pill(text: String, icon: String, accent: Bool) -> some View {
@@ -1374,9 +2222,261 @@ struct RecorderScreen: View {
         if normalized == "remote" {
             return .purple
         }
-        let palette: [Color] = [.teal, .orange, .indigo, .pink, .mint, .blue]
-        let hash = normalized.unicodeScalars.reduce(0) { ($0 &* 31) &+ Int($1.value) }
-        return palette[abs(hash) % palette.count]
+        switch normalized {
+        case "speaker 1": return .teal
+        case "speaker 2": return .orange
+        case "speaker 3": return .indigo
+        case "speaker 4": return .pink
+        case "speaker 5": return .mint
+        case "speaker 6": return .blue
+        case "speaker 7": return .purple
+        case "speaker 8": return .brown
+        default:
+            let palette: [Color] = [.teal, .orange, .indigo, .pink, .mint, .blue, .purple]
+            let hash = normalized.unicodeScalars.reduce(0) { ($0 &* 31) &+ Int($1.value) }
+            return palette[abs(hash) % palette.count]
+        }
+    }
+}
+
+// MARK: - Speaker & Voiceprint Matcher Sheet
+
+private struct SpeakerVoiceprintMatcherSheet: View {
+    @Environment(\.vesperTheme) private var theme
+
+    let recording: MeetingRecording
+    let clusters: [SpeakerClusterInput]
+    let voiceprints: [SpeakerVoiceprint]
+    let loadingVoiceprints: Bool
+    let submitting: Bool
+    let onAutoMatch: ([SpeakerClusterInput]) -> Void
+    let onApplyMatches: ([SpeakerClusterInput]) -> Void
+    let onDeleteVoiceprint: (String) -> Void
+    let onClose: () -> Void
+
+    @State private var nameByCluster: [String: String] = [:]
+    @State private var saveVoiceprintByCluster: [String: Bool] = [:]
+
+    private var suggestionNames: [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        for att in recording.attendees {
+            let n = att.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !n.isEmpty, seen.insert(n.lowercased()).inserted {
+                result.append(n)
+            }
+        }
+        for vp in voiceprints {
+            let n = vp.speakerName.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !n.isEmpty, seen.insert(n.lowercased()).inserted {
+                result.append(n)
+            }
+        }
+        return result
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Speaker & Voiceprint Matcher")
+                        .vesperText(.heading, theme)
+                    Text("Bind acoustic clusters to attendees and enroll local voiceprints for future meetings.")
+                        .vesperText(.small, theme)
+                        .foregroundStyle(theme.palette.secondaryText)
+                }
+                Spacer()
+                Button("Close") { onClose() }
+                    .buttonStyle(.vesper())
+            }
+            .padding(16)
+            .background(theme.palette.surface)
+
+            Divider().overlay(theme.palette.border)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    // Detected Speaker Clusters
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("Detected Speaker Clusters")
+                                .font(.system(size: theme.pointSize(.body), weight: .semibold))
+                                .foregroundStyle(theme.palette.text)
+                            Spacer()
+                            if !clusters.isEmpty {
+                                Button {
+                                    let autoClusters = clusters.map { cluster in
+                                        SpeakerClusterInput(
+                                            clusterLabel: cluster.clusterLabel,
+                                            embedding: cluster.embedding,
+                                            explicitName: nil,
+                                            email: nil,
+                                            saveVoiceprint: false
+                                        )
+                                    }
+                                    onAutoMatch(autoClusters)
+                                } label: {
+                                    Label("1-Click Auto-Match", systemImage: "wand.and.stars")
+                                }
+                                .buttonStyle(.vesper())
+                                .disabled(submitting)
+                            }
+                        }
+
+                        if clusters.isEmpty {
+                            Text("No remote speaker clusters detected for this recording yet.")
+                                .vesperText(.small, theme)
+                                .foregroundStyle(theme.palette.tertiaryText)
+                        } else {
+                            ForEach(clusters, id: \.clusterLabel) { cluster in
+                                VStack(alignment: .leading, spacing: 8) {
+                                    HStack(spacing: 8) {
+                                        Text(cluster.clusterLabel)
+                                            .font(.system(size: theme.pointSize(.small), weight: .semibold))
+                                            .foregroundStyle(theme.palette.accent)
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 3)
+                                            .background(theme.palette.accent.opacity(0.12), in: Capsule())
+
+                                        if !cluster.embedding.isEmpty {
+                                            Text("12-D acoustic fingerprint ready")
+                                                .font(.system(size: 10, design: .monospaced))
+                                                .foregroundStyle(theme.palette.tertiaryText)
+                                        }
+                                        Spacer()
+                                    }
+
+                                    HStack(spacing: 8) {
+                                        TextField(
+                                            "Attendee name (e.g. Julia Chen)",
+                                            text: Binding(
+                                                get: { nameByCluster[cluster.clusterLabel] ?? recording.speakerMap[cluster.clusterLabel] ?? "" },
+                                                set: { nameByCluster[cluster.clusterLabel] = $0 }
+                                            )
+                                        )
+                                        .textFieldStyle(.plain)
+                                        .vesperText(.small, theme)
+                                        .padding(.horizontal, 9)
+                                        .padding(.vertical, 6)
+                                        .background(theme.palette.background, in: RoundedRectangle(cornerRadius: 6))
+                                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(theme.palette.border))
+
+                                        if !suggestionNames.isEmpty {
+                                            Menu("Pick") {
+                                                ForEach(suggestionNames, id: \.self) { candidate in
+                                                    Button(candidate) {
+                                                        nameByCluster[cluster.clusterLabel] = candidate
+                                                    }
+                                                }
+                                            }
+                                            .fixedSize()
+                                        }
+
+                                        Toggle(
+                                            "Save voiceprint",
+                                            isOn: Binding(
+                                                get: { saveVoiceprintByCluster[cluster.clusterLabel] ?? !cluster.embedding.isEmpty },
+                                                set: { saveVoiceprintByCluster[cluster.clusterLabel] = $0 }
+                                            )
+                                        )
+                                        .toggleStyle(.checkbox)
+                                        .controlSize(.small)
+                                        .disabled(cluster.embedding.isEmpty)
+                                    }
+                                }
+                                .padding(10)
+                                .background(theme.palette.surface, in: RoundedRectangle(cornerRadius: 8))
+                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(theme.palette.border))
+                            }
+                        }
+                    }
+
+                    // Saved Voiceprints
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("Saved Voiceprints")
+                                .font(.system(size: theme.pointSize(.body), weight: .semibold))
+                                .foregroundStyle(theme.palette.text)
+                            if loadingVoiceprints {
+                                ProgressView().controlSize(.mini)
+                            }
+                            Spacer()
+                        }
+
+                        if voiceprints.isEmpty {
+                            Text("No saved voiceprints yet. Confirm a speaker above with \"Save voiceprint\" enabled to auto-recognize them in future meetings.")
+                                .vesperText(.small, theme)
+                                .foregroundStyle(theme.palette.tertiaryText)
+                        } else {
+                            ForEach(voiceprints) { vp in
+                                HStack(spacing: 10) {
+                                    Image(systemName: "waveform.circle.fill")
+                                        .foregroundStyle(theme.palette.accent)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(vp.speakerName)
+                                            .font(.system(size: theme.pointSize(.small), weight: .semibold))
+                                            .foregroundStyle(theme.palette.text)
+                                        Text("\(vp.sampleCount) sample\(vp.sampleCount == 1 ? "" : "s")" + (vp.email.isEmpty ? "" : " \u{00B7} \(vp.email)"))
+                                            .font(.system(size: 10))
+                                            .foregroundStyle(theme.palette.tertiaryText)
+                                    }
+                                    Spacer()
+                                    Button {
+                                        onDeleteVoiceprint(vp.id)
+                                    } label: {
+                                        Image(systemName: "trash")
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(theme.palette.tertiaryText)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help("Delete voiceprint")
+                                }
+                                .padding(9)
+                                .background(theme.palette.surface, in: RoundedRectangle(cornerRadius: 8))
+                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(theme.palette.border))
+                            }
+                        }
+                    }
+                }
+                .padding(16)
+            }
+
+            Divider().overlay(theme.palette.border)
+
+            HStack {
+                Spacer()
+                Button("Cancel") { onClose() }
+                    .buttonStyle(.vesper())
+                Button {
+                    let payload = clusters.map { cluster -> SpeakerClusterInput in
+                        let rawName = (nameByCluster[cluster.clusterLabel] ?? recording.speakerMap[cluster.clusterLabel] ?? "")
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        let shouldSave = !cluster.embedding.isEmpty
+                            && (saveVoiceprintByCluster[cluster.clusterLabel] ?? !rawName.isEmpty)
+                        return SpeakerClusterInput(
+                            clusterLabel: cluster.clusterLabel,
+                            embedding: cluster.embedding,
+                            explicitName: rawName.isEmpty ? nil : rawName,
+                            email: nil,
+                            saveVoiceprint: shouldSave
+                        )
+                    }
+                    onApplyMatches(payload)
+                } label: {
+                    if submitting {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Text("Apply Speaker Matches")
+                    }
+                }
+                .buttonStyle(.vesper(.primary))
+                .disabled(submitting || clusters.isEmpty)
+            }
+            .padding(14)
+            .background(theme.palette.surface)
+        }
+        .frame(width: 560, height: 520)
+        .background(theme.palette.background)
     }
 }
 
