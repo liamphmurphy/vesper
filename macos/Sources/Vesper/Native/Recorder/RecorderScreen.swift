@@ -1,3 +1,4 @@
+import AppKit
 import AVFoundation
 import CoreGraphics
 import SwiftUI
@@ -19,6 +20,7 @@ struct RecorderScreen: View {
     @State private var draftTitle = ""
     @State private var sourceKind: RecordingSourceKind = .meeting
     @State private var captureSystemAudio = true
+    @State private var screenCaptureAllowed = CGPreflightScreenCaptureAccess()
     @State private var linkedCalendarEventId: String?
     @State private var autoDetectedSession = false
     @State private var handledAutoStartKey: String?
@@ -141,10 +143,17 @@ struct RecorderScreen: View {
             .onAppear {
                 context.chrome = currentChrome
                 context.onCommand = { command in handleCommand(command) }
+                screenCaptureAllowed = CGPreflightScreenCaptureAccess()
                 engine.onFinalSegment = { segment in
                     handleLiveSegment(segment)
                 }
+                engine.onRetractSegments = { ids in
+                    handleRetractedSegments(ids)
+                }
                 applyRouteQueryParams()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                screenCaptureAllowed = CGPreflightScreenCaptureAccess()
             }
             .onDisappear {
                 scratchpadSaveTask?.cancel()
@@ -388,22 +397,35 @@ struct RecorderScreen: View {
                 .controlSize(.small)
                 .disabled(engine.isRecording || savingRecording)
                 .onChange(of: captureSystemAudio) { _, enabled in
-                    if enabled && !CGPreflightScreenCaptureAccess() {
+                    screenCaptureAllowed = CGPreflightScreenCaptureAccess()
+                    if enabled && !screenCaptureAllowed {
                         _ = ScreenRecordingAccess.ensure(what: "capture system audio")
+                        screenCaptureAllowed = CGPreflightScreenCaptureAccess()
                     }
                 }
 
-                if engine.systemAudioPermissionNeeded || (captureSystemAudio && !CGPreflightScreenCaptureAccess()) {
-                    HStack(spacing: 6) {
+                if Self.shouldShowScreenRecordingBanner(
+                    captureSystemAudio: captureSystemAudio,
+                    screenCaptureAllowed: screenCaptureAllowed,
+                    permissionNeeded: engine.systemAudioPermissionNeeded
+                ) {
+                    HStack(alignment: .top, spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .font(.system(size: 11))
                             .foregroundStyle(theme.swiftUIColor("pill-human-fg", fallback: .orange))
-                        Text("Screen Recording permission needed for remote audio.")
-                            .font(.system(size: 11))
-                            .foregroundStyle(theme.palette.secondaryText)
+                            .padding(.top, 2)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Screen Recording permission isn't active for remote audio.")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(theme.palette.text)
+                            Text("Enable Vesper in System Settings \u{2192} Screen & System Audio Recording, then quit & relaunch. If already switched on after a local rebuild, remove with \u{201C}-\u{201D} and re-add Vesper.")
+                                .font(.system(size: 10))
+                                .foregroundStyle(theme.palette.secondaryText)
+                        }
                         Spacer()
                         Button("Grant") {
                             _ = ScreenRecordingAccess.ensure(what: "capture system audio")
+                            screenCaptureAllowed = CGPreflightScreenCaptureAccess()
                         }
                         .buttonStyle(.vesper())
                         .controlSize(.small)
@@ -568,11 +590,16 @@ struct RecorderScreen: View {
                         .vesperText(.heading, theme)
                         .lineLimit(1)
                     HStack(spacing: 6) {
-                        Text(engine.systemAudioEnabled ? "Mic (Me) + Diarized System Audio" : "Microphone (Me)")
-                            .vesperText(.small, theme)
-                            .foregroundStyle(theme.palette.secondaryText)
+                        Text(
+                            Self.liveCaptureStatusLabel(
+                                systemAudioEnabled: engine.systemAudioEnabled,
+                                voiceProcessingEnabled: engine.voiceProcessingEnabled
+                            )
+                        )
+                        .vesperText(.small, theme)
+                        .foregroundStyle(theme.palette.secondaryText)
                         if !engine.detectedSpeakerClusters.isEmpty {
-                            Text("\u{00B7} \(engine.detectedSpeakerClusters.count) remote speaker\(engine.detectedSpeakerClusters.count == 1 ? "" : "s")")
+                            Text("\u{00B7} \(Self.speakerClusterCountText(count: engine.detectedSpeakerClusters.count, systemAudioEnabled: engine.systemAudioEnabled))")
                                 .vesperText(.small, theme)
                                 .foregroundStyle(theme.palette.accent)
                         }
@@ -625,6 +652,41 @@ struct RecorderScreen: View {
                     }
                 }
                 .frame(height: 5)
+            }
+
+            if let sysErr = engine.systemAudioError {
+                HStack(alignment: .center, spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(theme.swiftUIColor("pill-human-fg", fallback: .orange))
+                    Text(sysErr)
+                        .font(.system(size: 11))
+                        .foregroundStyle(theme.palette.secondaryText)
+                        .lineLimit(2)
+                    Spacer()
+                    if engine.systemAudioPermissionNeeded {
+                        Button("Grant") {
+                            _ = ScreenRecordingAccess.ensure(what: "capture system audio")
+                            screenCaptureAllowed = CGPreflightScreenCaptureAccess()
+                        }
+                        .buttonStyle(.vesper())
+                        .controlSize(.small)
+                    }
+                    Button {
+                        engine.clearSystemAudioError()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10))
+                            .foregroundStyle(theme.palette.tertiaryText)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(
+                    theme.swiftUIColor("pill-human-bg", fallback: Color.orange.opacity(0.12)),
+                    in: RoundedRectangle(cornerRadius: 7)
+                )
             }
         }
         .padding(.horizontal, 20)
@@ -1559,7 +1621,7 @@ struct RecorderScreen: View {
                     calendarEventId: linkedCalendarEventId,
                     notesMd: scratchpadDraft.isEmpty ? nil : scratchpadDraft,
                     autoDetected: autoDetectedSession,
-                    diarizationStatus: engine.systemAudioEnabled ? "live" : "none"
+                    diarizationStatus: "live"
                 )
             )
             activeRecordingId = created.id
@@ -1679,6 +1741,29 @@ struct RecorderScreen: View {
         Task {
             if let updated = try? await client.send(RecordingsAPI.appendSegments(id: recId, segments: batch)) {
                 applyUpdatedRecording(updated)
+            }
+        }
+    }
+
+    private func handleRetractedSegments(_ ids: [String]) {
+        guard !ids.isEmpty else { return }
+        let idSet = Set(ids)
+        let beforeCount = pendingSegments.count
+        pendingSegments.removeAll { idSet.contains($0.id) }
+        // If any retracted bleed segment had already been flushed in an earlier batch,
+        // replace the live server snapshot so the in-progress recording stays clean.
+        if beforeCount - pendingSegments.count < ids.count,
+           let recId = activeRecordingId,
+           let client = context.store.client
+        {
+            let snapshot = engine.liveSegments
+            pendingSegments = []
+            Task {
+                if let updated = try? await client.send(
+                    RecordingsAPI.appendSegments(id: recId, segments: snapshot, replace: true)
+                ) {
+                    applyUpdatedRecording(updated)
+                }
             }
         }
     }
@@ -2180,6 +2265,28 @@ struct RecorderScreen: View {
 
     // MARK: - Helpers
 
+    static func liveCaptureStatusLabel(systemAudioEnabled: Bool, voiceProcessingEnabled: Bool) -> String {
+        if systemAudioEnabled {
+            return voiceProcessingEnabled
+                ? "Mic (Me, AEC) + Diarized System Audio"
+                : "Mic (Me) + Diarized System Audio"
+        }
+        return "Diarized Microphone"
+    }
+
+    static func speakerClusterCountText(count: Int, systemAudioEnabled: Bool) -> String {
+        let kind = systemAudioEnabled ? "remote" : "other"
+        return "\(count) \(kind) speaker\(count == 1 ? "" : "s")"
+    }
+
+    static func shouldShowScreenRecordingBanner(
+        captureSystemAudio: Bool,
+        screenCaptureAllowed: Bool,
+        permissionNeeded: Bool
+    ) -> Bool {
+        permissionNeeded || (captureSystemAudio && !screenCaptureAllowed)
+    }
+
     private func applyUpdatedRecording(_ updated: MeetingRecording) {
         if let idx = recordings.firstIndex(where: { $0.id == updated.id }) {
             recordings[idx] = updated
@@ -2324,7 +2431,7 @@ private struct SpeakerVoiceprintMatcherSheet: View {
                         }
 
                         if clusters.isEmpty {
-                            Text("No remote speaker clusters detected for this recording yet.")
+                            Text("No other speaker clusters detected for this recording yet.")
                                 .vesperText(.small, theme)
                                 .foregroundStyle(theme.palette.tertiaryText)
                         } else {

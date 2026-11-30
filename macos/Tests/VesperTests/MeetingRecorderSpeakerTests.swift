@@ -362,4 +362,50 @@ struct MeetingRecorderSpeakerTests {
         #expect(engine.liveSegments.map(\.speaker) == ["Speaker 1", "Me", "Me"])
         #expect(engine.liveSegments[2].text == "Okay")
     }
+
+    // MARK: - RecorderScreen Status & Permission Banner Helpers
+
+    @MainActor
+    @Test("RecorderScreen status labels and permission banner logic reflect capture mode")
+    func recorderScreenStatusAndPermissionHelpers() {
+        #expect(
+            RecorderScreen.liveCaptureStatusLabel(systemAudioEnabled: true, voiceProcessingEnabled: true)
+                == "Mic (Me, AEC) + Diarized System Audio"
+        )
+        #expect(
+            RecorderScreen.liveCaptureStatusLabel(systemAudioEnabled: true, voiceProcessingEnabled: false)
+                == "Mic (Me) + Diarized System Audio"
+        )
+        #expect(
+            RecorderScreen.liveCaptureStatusLabel(systemAudioEnabled: false, voiceProcessingEnabled: false)
+                == "Diarized Microphone"
+        )
+
+        #expect(RecorderScreen.speakerClusterCountText(count: 1, systemAudioEnabled: true) == "1 remote speaker")
+        #expect(RecorderScreen.speakerClusterCountText(count: 2, systemAudioEnabled: true) == "2 remote speakers")
+        #expect(RecorderScreen.speakerClusterCountText(count: 1, systemAudioEnabled: false) == "1 other speaker")
+        #expect(RecorderScreen.speakerClusterCountText(count: 3, systemAudioEnabled: false) == "3 other speakers")
+
+        #expect(
+            RecorderScreen.shouldShowScreenRecordingBanner(
+                captureSystemAudio: true,
+                screenCaptureAllowed: false,
+                permissionNeeded: false
+            )
+        )
+        #expect(
+            !RecorderScreen.shouldShowScreenRecordingBanner(
+                captureSystemAudio: true,
+                screenCaptureAllowed: true,
+                permissionNeeded: false
+            )
+        )
+        #expect(
+            RecorderScreen.shouldShowScreenRecordingBanner(
+                captureSystemAudio: false,
+                screenCaptureAllowed: true,
+                permissionNeeded: true
+            )
+        )
+    }
 }
