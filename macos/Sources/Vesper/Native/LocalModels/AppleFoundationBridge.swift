@@ -30,6 +30,7 @@ final class AppleFoundationBridge {
     }
 
     @ObservationIgnored private var server: LoopbackHTTPServer?
+    @ObservationIgnored private var serverToken = UUID()
 
     init(port: UInt16 = AppleFoundationBridge.defaultPort) {
         self.port = port
@@ -42,17 +43,41 @@ final class AppleFoundationBridge {
         availabilityReason = status.reason
     }
 
+    func startIfAvailable() {
+        refreshAvailability()
+        guard isAvailableOnDevice else { return }
+        start()
+    }
+
+    @discardableResult
+    func startAndWait(timeout: Duration = .seconds(2)) async -> Bool {
+        refreshAvailability()
+        guard isAvailableOnDevice else { return false }
+        if isRunning { return true }
+        start()
+        let deadline = ContinuousClock.now + timeout
+        while !isRunning && lastError == nil && ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        return isRunning
+    }
+
     func start() {
         refreshAvailability()
-        guard !isRunning else { return }
+        guard !isRunning, server == nil else { return }
         lastError = nil
 
+        let token = UUID()
+        serverToken = token
         let httpServer = LoopbackHTTPServer(
             port: port,
             onStateChange: { [weak self] running, errorMessage in
                 Task { @MainActor [weak self] in
-                    guard let self else { return }
+                    guard let self, self.serverToken == token else { return }
                     self.isRunning = running
+                    if !running {
+                        self.server = nil
+                    }
                     if let errorMessage {
                         self.lastError = errorMessage
                     }
@@ -64,6 +89,7 @@ final class AppleFoundationBridge {
     }
 
     func stop() {
+        serverToken = UUID()
         server?.stop()
         server = nil
         isRunning = false

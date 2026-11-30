@@ -169,3 +169,68 @@ func TestAntigravityIsAChatHarnessWithNativePlanLogin(t *testing.T) {
 		t.Fatal("native Antigravity login bundle must count as a plan login")
 	}
 }
+
+func TestLocalModelsIncludedInCatalogAndResolved(t *testing.T) {
+	ws := uuid.New()
+	var local []Model
+	catalog := Catalog{
+		Discover: func(_ context.Context, harness, _ string) ([]Model, error) {
+			return []Model{{ID: harness + "-default", Default: true, Efforts: []string{"low", "high"}}}, nil
+		},
+		LocalModels: func(_ context.Context, gotWS uuid.UUID) ([]Model, error) {
+			if gotWS != ws {
+				t.Fatalf("ws = %v, want %v", gotWS, ws)
+			}
+			return local, nil
+		},
+	}
+
+	// Without local models configured, local is omitted and rejected cleanly.
+	list, err := catalog.List(context.Background(), nil, ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != len(chatHarnesses) {
+		t.Fatalf("expected %d harnesses without local providers, got %d", len(chatHarnesses), len(list))
+	}
+	if _, err := catalog.Resolve(context.Background(), nil, ws, Selection{Harness: agentdef.HarnessClaudeCode, Model: "claude-code-default"}, Selection{Harness: agentdef.HarnessLocal, Model: "apple-foundation-default"}); err == nil || !strings.Contains(err.Error(), "Local is unavailable") {
+		t.Fatalf("expected unavailable error for local without providers, got %v", err)
+	}
+
+	// With local models present, local appears available and resolves cleanly.
+	local = []Model{
+		{ID: "apple-foundation-default", Label: "apple-foundation-default", Default: true, Efforts: []string{}},
+		{ID: "qwen2.5-coder:32b", Label: "qwen2.5-coder:32b", Efforts: []string{}},
+	}
+	list, err = catalog.List(context.Background(), nil, ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != len(chatHarnesses)+1 {
+		t.Fatalf("expected %d harnesses with local providers, got %d", len(chatHarnesses)+1, len(list))
+	}
+	lh := list[len(list)-1]
+	if lh.Harness != agentdef.HarnessLocal || lh.Label != "Local" || !lh.Available || len(lh.Models) != 2 || lh.Models[0].ID != "apple-foundation-default" || !lh.Models[0].Default {
+		t.Fatalf("unexpected local harness entry: %+v", lh)
+	}
+
+	sel, err := catalog.Resolve(context.Background(), nil, ws,
+		Selection{Harness: agentdef.HarnessClaudeCode, Model: "claude-code-default", Effort: "high"},
+		Selection{Harness: agentdef.HarnessLocal, Model: "apple-foundation-default"},
+	)
+	if err != nil {
+		t.Fatalf("Resolve local: %v", err)
+	}
+	if sel.Harness != agentdef.HarnessLocal || sel.Model != "apple-foundation-default" || sel.Effort != "" {
+		t.Fatalf("unexpected resolved selection: %+v", sel)
+	}
+
+	// Switching harness to local with empty model picks its default model.
+	sel, err = catalog.Resolve(context.Background(), nil, ws,
+		Selection{Harness: agentdef.HarnessClaudeCode, Model: "claude-code-default"},
+		Selection{Harness: agentdef.HarnessLocal},
+	)
+	if err != nil || sel.Harness != agentdef.HarnessLocal || sel.Model != "apple-foundation-default" {
+		t.Fatalf("Resolve local default: sel=%+v err=%v", sel, err)
+	}
+}

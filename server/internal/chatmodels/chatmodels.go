@@ -7,14 +7,16 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 
-	"github.com/liamphmurphy/vesper/server/internal/secrets"
-
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/liamphmurphy/vesper/server/internal/agentdef"
 	"github.com/liamphmurphy/vesper/server/internal/apperr"
+	"github.com/liamphmurphy/vesper/server/internal/localmodel"
+	"github.com/liamphmurphy/vesper/server/internal/secrets"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 )
 
@@ -72,10 +74,71 @@ type Harness struct {
 	Models            []Model
 }
 
-var labels = map[string]string{agentdef.HarnessClaudeCode: "Claude Code", agentdef.HarnessCodex: "Codex", agentdef.HarnessAntigravity: "Antigravity"}
+var labels = map[string]string{
+	agentdef.HarnessClaudeCode:  "Claude Code",
+	agentdef.HarnessCodex:       "Codex",
+	agentdef.HarnessAntigravity: "Antigravity",
+	agentdef.HarnessLocal:       "Local",
+}
 
-// chatHarnesses are the harnesses a chat can use, in picker order.
+// chatHarnesses are the cloud/CLI harnesses a chat can use, in picker order.
+// Configured local/offline providers are appended as HarnessLocal when present.
 var chatHarnesses = []string{agentdef.HarnessClaudeCode, agentdef.HarnessCodex, agentdef.HarnessAntigravity}
+
+// LocalModelsFromPool returns a Catalog.LocalModels loader backed by the
+// workspace's enabled local_model_providers rows.
+func LocalModelsFromPool(pool *pgxpool.Pool) func(context.Context, uuid.UUID) ([]Model, error) {
+	if pool == nil {
+		return nil
+	}
+	svc := &localmodel.Service{Pool: pool}
+	return func(ctx context.Context, ws uuid.UUID) ([]Model, error) {
+		items, err := svc.LocalModelsForCatalog(ctx, ws)
+		if err != nil {
+			return nil, err
+		}
+		return localCatalogToModels(items), nil
+	}
+}
+
+func localCatalogToModels(items []localmodel.CatalogModel) []Model {
+	if len(items) == 0 {
+		return nil
+	}
+	out := make([]Model, 0, len(items))
+	seen := make(map[string]int, len(items))
+	defaultIdx := -1
+	for _, item := range items {
+		id := strings.TrimSpace(item.ModelID)
+		if id == "" {
+			continue
+		}
+		isDefault := slices.Contains(item.Tiers, "default")
+		if idx, exists := seen[id]; exists {
+			if isDefault && defaultIdx == -1 {
+				defaultIdx = idx
+			}
+			continue
+		}
+		seen[id] = len(out)
+		if isDefault && defaultIdx == -1 {
+			defaultIdx = len(out)
+		}
+		out = append(out, Model{
+			ID:      id,
+			Label:   id,
+			Efforts: []string{},
+		})
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	if defaultIdx < 0 {
+		defaultIdx = 0
+	}
+	out[defaultIdx].Default = true
+	return out
+}
 
 // Catalog lists and validates chat selections.
 type Catalog struct {
@@ -90,6 +153,10 @@ type Catalog struct {
 	// public-safe. With wait it may block for a runner's answer; without,
 	// it only queues the request. Discover, when set, still takes precedence.
 	PlanModels func(ctx context.Context, ws uuid.UUID, harness string, wait bool) ([]Model, error)
+	// LocalModels lists models from enabled local/offline providers (Ollama,
+	// MLX, OpenAI-compatible, Apple Foundation Models). Omitted from the picker
+	// when nil or empty so workspaces without local providers see no noise.
+	LocalModels func(ctx context.Context, ws uuid.UUID) ([]Model, error)
 }
 
 // List returns live harness models in display order. Credentials stay
@@ -128,6 +195,20 @@ func (c Catalog) list(ctx context.Context, q *store.Queries, ws uuid.UUID, wait 
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
 	}
+	if c.LocalModels != nil {
+		localModels, err := c.LocalModels(ctx, ws)
+		if err != nil {
+			return nil, err
+		}
+		if len(localModels) > 0 {
+			out = append(out, Harness{
+				Harness:   agentdef.HarnessLocal,
+				Label:     labels[agentdef.HarnessLocal],
+				Available: true,
+				Models:    localModels,
+			})
+		}
+	}
 	rememberOffered(ws, out)
 	return out, nil
 }
@@ -135,6 +216,25 @@ func (c Catalog) list(ctx context.Context, q *store.Queries, ws uuid.UUID, wait 
 // Check runs discovery for one harness, waiting like ListWaiting. It is the
 // Welcome Wizard's "Verify": false for a harness chats don't support.
 func (c Catalog) Check(ctx context.Context, q *store.Queries, ws uuid.UUID, name string) (Harness, bool, error) {
+	if name == agentdef.HarnessLocal {
+		h := Harness{Harness: name, Label: labels[name], Models: []Model{}}
+		if c.LocalModels == nil {
+			h.UnavailableReason = "no enabled local model providers configured"
+			return h, true, nil
+		}
+		models, err := c.LocalModels(ctx, ws)
+		if err != nil {
+			return h, true, err
+		}
+		if len(models) == 0 {
+			h.UnavailableReason = "no enabled local model providers configured"
+			return h, true, nil
+		}
+		h.Available = true
+		h.Models = models
+		rememberOffered(ws, []Harness{h})
+		return h, true, nil
+	}
 	if !slices.Contains(chatHarnesses, name) {
 		return Harness{}, false, nil
 	}
@@ -297,6 +397,9 @@ func resolveModel(list []Harness, currentHarness, currentModel, reqHarness, reqM
 		}
 	}
 	if h == nil {
+		if harnessName == agentdef.HarnessLocal {
+			return nil, "", apperr.Invalid("harness", "Local is unavailable: configure an enabled local model provider in Settings → Local & Offline Models")
+		}
 		return nil, "", apperr.Invalid("harness", "unknown harness %q", reqHarness)
 	}
 	if !h.Available {

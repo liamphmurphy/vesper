@@ -223,7 +223,7 @@ func (r *Runner) runChatImageJob(ctx context.Context, c runCtx, turn store.RunTu
 		return finish(label + " isn't set up")
 	}
 	plan = ChatSecretPlan(plan, spec)
-	if key, _ := HarnessKey(spec); r.Cfg.RequireHarnessKey && !hasSecret(plan, key.Secret) {
+	if key, _ := HarnessKey(spec); r.Cfg.RequireHarnessKey && key.Secret != "" && !hasSecret(plan, key.Secret) {
 		return finish(label + " isn't set up")
 	}
 	env, err := SecretEnv(ctx, r.Secrets, c.run.WorkspaceID, &c.project.ID, plan)

@@ -8933,7 +8933,7 @@ components:
       enum: [allowed, requires_approval, denied]
     Harness:
       type: string
-      enum: [claude-code, codex, antigravity]
+      enum: [claude-code, codex, antigravity, local]
     Budget:
       type: object
       properties:
@@ -12245,7 +12245,7 @@ components:
         custom_instructions: { type: string, maxLength: 2000, description: Empty string clears them }
         capabilities: { $ref: "#/components/schemas/PersonaCapabilities" }
         repos: { type: array, maxItems: 10, items: { type: string, maxLength: 500 }, description: Replaces the whole list; existing chats keep their repo }
-        default_harness: { type: string, enum: ["", claude-code, codex, antigravity], description: "Empty string clears default_harness and default_model back to Auto" }
+        default_harness: { type: string, enum: ["", claude-code, codex, antigravity, local], description: "Empty string clears default_harness and default_model back to Auto" }
         default_model: { type: string, maxLength: 100, description: "Empty string or 'auto' clears the default model back to Auto" }
         default_effort: { type: string, enum: ["", default, low, medium, high, xhigh, max], description: "Empty string or 'default' clears reasoning effort back to automatic" }
     CustomAppNavItem:

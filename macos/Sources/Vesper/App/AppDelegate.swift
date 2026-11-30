@@ -28,6 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         NSApp.mainMenu = MainMenu.build(delegate: self)
         app.system.start()
         app.aux.start()
+        AppleFoundationBridge.shared.startIfAvailable()
         app.startHidden = app.aux.shouldStartHidden()
 
         if let stack {
@@ -86,6 +87,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
         app.saveSessionNow()
         app.aux.cleanupQuickLook()
+        AppleFoundationBridge.shared.stop()
         vlog("quit: stopping the stack")
         if let stack = app.stack { await stack.stop() }
         return true

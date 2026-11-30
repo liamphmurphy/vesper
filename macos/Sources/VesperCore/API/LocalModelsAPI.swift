@@ -470,7 +470,10 @@ public struct SetLocalOnlyBody: Codable, Sendable, Equatable {
 // MARK: - API Request Builders
 
 public enum LocalModelsAPI {
-    public static let invalidation = QueryInvalidation(prefixes: [["local-models"]])
+    public static let invalidation = QueryInvalidation(
+        resources: ["chat-models", "bootstrap"],
+        prefixes: [["local-models"]]
+    )
 
     /// GET /api/v1/local-models/providers
     public static func listProviders() -> APIRequest<LocalModelsProvidersResponse> {

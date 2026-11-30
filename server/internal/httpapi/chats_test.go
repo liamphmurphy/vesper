@@ -262,6 +262,80 @@ func TestChatModelsUnavailableWithoutKey(t *testing.T) {
 	}
 }
 
+func TestChatModelsIncludesConfiguredLocalProviders(t *testing.T) {
+	e := newChatEnv(t)
+
+	// Register on-device Apple Foundation Models provider.
+	created := e.want("POST", "/local-models/providers", map[string]any{
+		"name":          "Apple Foundation Models",
+		"kind":          "apple_foundation",
+		"base_url":      "http://127.0.0.1:11439/v1",
+		"default_model": "apple-foundation-default",
+		"fast_model":    "apple-foundation-default",
+		"enabled":       true,
+	}, 201)
+	provID := created["provider"].(map[string]any)["id"].(string)
+
+	// GET /api/v1/chat-models exposes local harness with apple-foundation-default.
+	res, err := http.Get(e.srv.URL + "/api/v1/chat-models")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var list []struct {
+		Harness   string `json:"harness"`
+		Label     string `json:"label"`
+		Available bool   `json:"available"`
+		Models    []struct {
+			ID      string   `json:"id"`
+			Label   string   `json:"label"`
+			Default bool     `json:"default"`
+			Efforts []string `json:"efforts"`
+		} `json:"models"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&list); err != nil || res.StatusCode != 200 {
+		t.Fatalf("GET /chat-models status=%d err=%v", res.StatusCode, err)
+	}
+	if len(list) != 4 || list[3].Harness != "local" || list[3].Label != "Local" || !list[3].Available {
+		t.Fatalf("expected 4th harness to be available local, got %+v", list)
+	}
+	if len(list[3].Models) != 1 || list[3].Models[0].ID != "apple-foundation-default" || !list[3].Models[0].Default || list[3].Models[0].Efforts == nil {
+		t.Fatalf("unexpected local models: %+v", list[3].Models)
+	}
+
+	// Creating a chat on local / apple-foundation-default succeeds.
+	chat := e.want("POST", "/chats", map[string]any{
+		"harness": "local",
+		"model":   "apple-foundation-default",
+	}, 201)
+	if chat["harness"] != "local" || chat["model"] != "apple-foundation-default" {
+		t.Fatalf("unexpected created chat: %+v", chat)
+	}
+
+	// Personas can also default to local / apple-foundation-default.
+	persona := e.want("POST", "/personas", map[string]any{
+		"name":            "Local Helper",
+		"default_harness": "local",
+		"default_model":   "apple-foundation-default",
+	}, 201)
+	if persona["default_harness"] != "local" || persona["default_model"] != "apple-foundation-default" {
+		t.Fatalf("unexpected persona default model: %+v", persona)
+	}
+
+	// Disabling the local provider removes local from GET /chat-models and rejects new local selections.
+	e.want("PATCH", "/local-models/providers/"+provID, map[string]any{"enabled": false}, 200)
+	res2, err := http.Get(e.srv.URL + "/api/v1/chat-models")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res2.Body.Close()
+	list = nil
+	if err := json.NewDecoder(res2.Body).Decode(&list); err != nil || len(list) != 3 {
+		t.Fatalf("expected 3 harnesses after disabling local provider, got %+v err=%v", list, err)
+	}
+	e.invalid("POST", "/chats", map[string]any{"harness": "local", "model": "apple-foundation-default"}, "harness", "")
+}
+
 func TestChatLifecycleAndArchive(t *testing.T) {
 	e := newChatEnv(t)
 	chat := e.newChat(map[string]any{"title": "Planning chat"})
