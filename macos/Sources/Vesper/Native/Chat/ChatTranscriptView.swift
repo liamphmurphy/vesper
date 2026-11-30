@@ -306,19 +306,9 @@ struct ChatTranscriptView: View {
                                         isStopping: isStopping,
                                         pinsPlanBar: pinsPlanBar,
                                         morphId: liveSince.map { "turn-card-\($0)" },
-                                        morphNamespace: activityMorphNamespace
-                                    )
-                                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.985, anchor: .top)))
-                                    .id("live-activity")
-                                    ChatLiveAsidesView(parentChatId: chatId, asides: liveAsides)
-                                    ChatStreamingReplyBubble(
-                                        chatId: chatId,
-                                        runId: session?.currentRunId,
+                                        morphNamespace: activityMorphNamespace,
                                         chatEnteredAt: chatEnteredAt,
-                                        speaker: session?.speaker ?? session?.persona,
-                                        fallbackSpeakerName: session?.agent.name ?? "Assistant",
-                                        isNearBottom: isNearBottom,
-                                        onScrollToBottom: {
+                                        onLiveTextGrowth: {
                                             guard ChatScrollLockLogic.shouldAutoScrollWhileStreaming(
                                                 isNearBottom: isNearBottom,
                                                 isActiveTab: context.isActiveTab
@@ -326,6 +316,9 @@ struct ChatTranscriptView: View {
                                             proxy.scrollTo("transcript-bottom", anchor: .bottom)
                                         }
                                     )
+                                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.985, anchor: .top)))
+                                    .id("live-activity")
+                                    ChatLiveAsidesView(parentChatId: chatId, asides: liveAsides)
                                 }
                             }
                             .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.86), value: isRunning)
@@ -606,141 +599,6 @@ struct ChatTranscriptView: View {
                 _ = await context.store.refetch(API.listChatFollowups(id: chatId))
             }
             _ = await context.store.refetch(asidesRequest)
-        }
-    }
-}
-
-// MARK: - Live Streaming Reply Bubble
-
-/// Renders live tokens pushed over SSE `chat.delta` frames directly beneath the live activity card.
-/// Reads only `context.chatStreams.stream(for: chatId)` so streaming tokens in one chat never
-/// invalidate the transcript array or re-render other chats.
-private struct ChatStreamingReplyBubble: View {
-    @Environment(NativeScreenContext.self) private var context
-    @Environment(\.vesperTheme) private var theme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    let chatId: String
-    let runId: String?
-    let chatEnteredAt: Date
-    let speaker: API.PersonaSummary?
-    let fallbackSpeakerName: String
-    let isNearBottom: Bool
-    let onScrollToBottom: @MainActor () -> Void
-
-    @State private var controller = ChatStreamingTextController()
-
-    private struct StreamSyncKey: Equatable {
-        let chatId: String
-        let turnId: String
-        let segmentGeneration: Int
-        let rawTextRevision: UInt64
-        let isDone: Bool
-        let reduceMotion: Bool
-    }
-
-    private func matchingTurn() -> ChatStreamingTurn? {
-        guard let turn = context.chatStreams.stream(for: chatId) else { return nil }
-        guard runId == nil || runId?.isEmpty == true || turn.runId.isEmpty || turn.runId == runId else {
-            return nil
-        }
-        return turn
-    }
-
-    var body: some View {
-        if let turn = matchingTurn(),
-           !turn.rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            let syncKey = StreamSyncKey(
-                chatId: chatId,
-                turnId: turn.turnId,
-                segmentGeneration: turn.segmentGeneration,
-                rawTextRevision: turn.rawTextRevision,
-                isDone: turn.isDone,
-                reduceMotion: reduceMotion
-            )
-            let resolved: (display: StreamingMarkdownDisplay, fadeInitial: Bool) = {
-                if reduceMotion {
-                    return (turn.display, false)
-                }
-                if controller.isSynced(chatId: chatId, turn: turn) {
-                    return (controller.display, controller.fadeInitialContent)
-                }
-                return ChatStreamingTextController.initialPreview(
-                    for: turn,
-                    chatEnteredAt: chatEnteredAt,
-                    reduceMotion: reduceMotion
-                )
-            }()
-            let p = theme.palette
-            let speakerName = speaker?.name ?? fallbackSpeakerName
-
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) {
-                    WorkPersonaAvatarView(
-                        id: speaker?.id,
-                        handle: nil,
-                        name: speakerName,
-                        size: 24,
-                        preferCharacter: true
-                    )
-                    Text(speakerName)
-                        .font(.system(size: theme.pointSize(.body), weight: .semibold))
-                        .foregroundStyle(p.text)
-                    HStack(spacing: 4) {
-                        ChatPulsingStatusDot(color: p.accent, size: 5, active: !turn.isDone)
-                        Text(turn.isDone ? "Finishing…" : "Streaming")
-                            .font(.system(size: theme.pointSize(.micro), weight: .semibold))
-                            .foregroundStyle(p.accent)
-                    }
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(p.accent.opacity(0.11), in: Capsule())
-                }
-
-                VStack(alignment: .leading, spacing: 10) {
-                    if !resolved.display.markdown.isEmpty {
-                        MarkdownView(
-                            markdown: resolved.display.markdown,
-                            textStyle: .chat,
-                            chat: true,
-                            streamingFade: !reduceMotion,
-                            fadeInitialContent: resolved.fadeInitial
-                        )
-                    }
-                    if let pendingKind = resolved.display.pendingRichBlockKind {
-                        HStack(spacing: 8) {
-                            ProgressView()
-                                .controlSize(.small)
-                            Text(ChatStreamingMarkdownLogic.placeholderLabel(for: pendingKind))
-                                .font(.system(size: theme.pointSize(.small), weight: .medium))
-                                .foregroundStyle(p.secondaryText)
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 10)
-                        .frame(maxWidth: .infinity, minHeight: 42, alignment: .leading)
-                        .background(theme.swiftUIColor("surface-sunken", fallback: p.surface), in: RoundedRectangle(cornerRadius: 10))
-                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border))
-                    }
-                }
-                .padding(.leading, 32)
-            }
-            .id("streaming-reply-\(chatId)")
-            .onAppear {
-                controller.sync(chatId: chatId, turn: turn, chatEnteredAt: chatEnteredAt, reduceMotion: reduceMotion)
-            }
-            .onChange(of: syncKey) { _, _ in
-                if let latest = matchingTurn() {
-                    controller.sync(chatId: chatId, turn: latest, chatEnteredAt: chatEnteredAt, reduceMotion: reduceMotion)
-                }
-            }
-            .onDisappear {
-                controller.stop()
-            }
-            .onChange(of: resolved.display.markdown.count) { _, _ in
-                if isNearBottom {
-                    onScrollToBottom()
-                }
-            }
         }
     }
 }

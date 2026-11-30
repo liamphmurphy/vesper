@@ -194,11 +194,14 @@ private struct ChatTargetTickerView: View {
     }
 }
 
-/// Inline callout pill for persona decision narrations (`New approach:` / `Surprise:`).
-private struct ChatNarrationCalloutView: View {
+/// Inline callout pill for persona decision narrations (`New approach:` / `Surprise:`), and the
+/// working card's live caption (`ChatLiveVoiceSlot`): a line streams in it and settles in place.
+struct ChatNarrationCalloutView: View {
     @Environment(\.vesperTheme) private var theme
 
     let narration: ChatDecisionNarration
+    /// The line is still streaming: its glyph pulses, and the newest words stay in view.
+    var live: Bool = false
 
     var body: some View {
         let p = theme.palette
@@ -222,8 +225,7 @@ private struct ChatNarrationCalloutView: View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             if let tagLabel {
                 HStack(spacing: 3) {
-                    Image(systemName: tagIcon)
-                        .font(.system(size: 9, weight: .semibold))
+                    glyph(tagIcon, color: tagColor)
                     Text(tagLabel)
                         .font(.system(size: theme.pointSize(.micro), weight: .semibold))
                 }
@@ -231,12 +233,16 @@ private struct ChatNarrationCalloutView: View {
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2)
                 .background(tagColor.opacity(0.14), in: Capsule())
+            } else {
+                glyph(tagIcon, color: p.tertiaryText)
             }
-            Text(narration.text)
+            Text(ChatLightweightMarkdownView.inlineAttributed(narration.text, theme: theme))
                 .font(.system(size: theme.pointSize(.small)))
                 .foregroundStyle(p.secondaryText)
-                .lineLimit(2)
+                .lineLimit(4)
+                .truncationMode(live ? .head : .tail)
                 .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
@@ -246,6 +252,22 @@ private struct ChatNarrationCalloutView: View {
             RoundedRectangle(cornerRadius: 7)
                 .stroke(tagColor.opacity(0.22), lineWidth: 1)
         )
+    }
+
+    /// The pulsing dot while the line streams, its icon once said. Both share one fixed frame so
+    /// settling doesn't reflow the text.
+    private func glyph(_ icon: String, color: Color) -> some View {
+        ZStack {
+            if live {
+                ChatPulsingStatusDot(color: color, size: 5)
+            } else {
+                Image(systemName: icon)
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(color)
+            }
+        }
+        .frame(width: 11, height: 11)
+        .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1.5 }
     }
 }
 
@@ -1082,6 +1104,10 @@ struct ChatLiveActivityCardView: View {
     var pinsPlanBar: Bool = false
     var morphId: String? = nil
     var morphNamespace: Namespace.ID? = nil
+    /// When the person opened this chat, so streamed text already in progress shows without replaying.
+    let chatEnteredAt: Date
+    /// Called as the turn's streamed text grows, so the transcript can stay pinned to the bottom.
+    var onLiveTextGrowth: @MainActor () -> Void = {}
 
     @State private var watchedKey: QueryKey?
     @State private var now = Date()
@@ -1197,16 +1223,15 @@ struct ChatLiveActivityCardView: View {
                     ChatRecalledContextPillsView(chatId: chatId, recalled: recalled)
                 }
 
-                // Once confirmed by a tool call, keep the opening line once above the working card
-                // (matching where it lands when persisted) instead of duplicating it inside the card.
-                if let opening = activity.openingLine, !opening.isEmpty {
-                    Text(ChatLightweightMarkdownView.inlineAttributed(opening, theme: theme))
-                        .font(.system(size: theme.pointSize(.body)))
-                        .foregroundStyle(p.text)
-                        .lineSpacing(3)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .textSelection(.enabled)
-                }
+                // The turn's first line streams above the card and stays there, which is where
+                // the finished turn stores it (or renders the reply, for a turn without tools).
+                ChatLiveOpeningSlot(
+                    chatId: chatId,
+                    runId: runId,
+                    chatEnteredAt: chatEnteredAt,
+                    confirmedOpening: activity.openingLine,
+                    onTextGrowth: onLiveTextGrowth
+                )
 
                 let cockpitCard = VStack(alignment: .leading, spacing: 0) {
                     // Main Diorama + Telemetry Split (width-driven so long wrapping text stays side-by-side)
@@ -1289,6 +1314,14 @@ struct ChatLiveActivityCardView: View {
                         thinkingDurationMs: activity.thinkingDurationMs
                     )
                 }
+
+                ChatLiveReplySlot(
+                    chatId: chatId,
+                    runId: runId,
+                    chatEnteredAt: chatEnteredAt,
+                    confirmedOpening: activity.openingLine,
+                    onTextGrowth: onLiveTextGrowth
+                )
             }
             .padding(.leading, 32)
         }
@@ -1336,10 +1369,14 @@ struct ChatLiveActivityCardView: View {
                     .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: target)
             }
 
-            if let narration = activity.latestNarration {
-                ChatNarrationCalloutView(narration: narration)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
-            }
+            ChatLiveVoiceSlot(
+                chatId: chatId,
+                runId: runId,
+                chatEnteredAt: chatEnteredAt,
+                confirmedOpening: activity.openingLine,
+                eventNarration: activity.latestNarration,
+                onTextGrowth: onLiveTextGrowth
+            )
 
             if activity.quiet && !isStopping {
                 HStack(spacing: 5) {
