@@ -388,17 +388,101 @@ private struct NativeMathView: View {
 
 // MARK: - Sandboxed WKWebView for iOS
 
+/// Compiles and caches the WebKit content rule lists for `SandboxedHTMLView` so every app view
+/// attaches its network blocker before `loadHTMLString` runs.
+@MainActor
+private enum SandboxedHTMLContentRules {
+    private static var cdnRuleList: WKContentRuleList?
+    private static var cdnTask: Task<WKContentRuleList?, Never>?
+    private static var offlineRuleList: WKContentRuleList?
+    private static var offlineTask: Task<WKContentRuleList?, Never>?
+
+    private static let offlineRulesJSON: String = {
+        let rules: [[String: Any]] = [
+            ["trigger": ["url-filter": ".*"], "action": ["type": "block"]],
+            ["trigger": ["url-filter": "^data:"], "action": ["type": "ignore-previous-rules"]],
+            ["trigger": ["url-filter": "^blob:"], "action": ["type": "ignore-previous-rules"]],
+            ["trigger": ["url-filter": "^about:"], "action": ["type": "ignore-previous-rules"]],
+        ]
+        let data = (try? JSONSerialization.data(withJSONObject: rules, options: [.sortedKeys])) ?? Data("[]".utf8)
+        return String(decoding: data, as: UTF8.self)
+    }()
+
+    static func rules(allowCDN: Bool) async -> WKContentRuleList? {
+        if allowCDN {
+            if let cdnRuleList { return cdnRuleList }
+            let task = cdnTask ?? Task { @MainActor in
+                try? await WKContentRuleListStore.default().compileContentRuleList(
+                    forIdentifier: "vesper-chat-app-sandbox",
+                    encodedContentRuleList: ChatApp.contentRuleList
+                )
+            }
+            cdnTask = task
+            cdnRuleList = await task.value
+            if cdnRuleList == nil { cdnTask = nil }
+            return cdnRuleList
+        } else {
+            if let offlineRuleList { return offlineRuleList }
+            let task = offlineTask ?? Task { @MainActor in
+                try? await WKContentRuleListStore.default().compileContentRuleList(
+                    forIdentifier: "vesper-chat-app-sandbox-offline",
+                    encodedContentRuleList: offlineRulesJSON
+                )
+            }
+            offlineTask = task
+            offlineRuleList = await task.value
+            if offlineRuleList == nil { offlineTask = nil }
+            return offlineRuleList
+        }
+    }
+}
+
+/// Sandboxed `WKWebView` for ` ```app ` embeds on iOS, matching macOS `AppEmbedView`:
+/// non-persistent data store, `ChatApp.csp` (or stricter offline CSP when `allowCDN == false`),
+/// compiled `WKContentRuleList` attached before `loadHTMLString`, navigation restricted to the
+/// shell's own initial `about:blank` document load, and popups/dialogs/media capture disabled.
 private struct SandboxedHTMLView: UIViewRepresentable {
     let html: String
     var allowCDN: Bool = false
 
-    func makeCoordinator() -> Coordinator { Coordinator(allowCDN: allowCDN) }
+    private static let offlineCSP = [
+        "default-src 'none'",
+        "script-src 'unsafe-inline' 'unsafe-eval'",
+        "style-src 'unsafe-inline'",
+        "font-src data:",
+        "img-src data: blob:",
+        "media-src data: blob:",
+        "connect-src 'none'",
+        "form-action 'none'",
+        "base-uri 'none'",
+    ].joined(separator: "; ")
+
+    private static let offlineBaseStyle = "<style>:root{color-scheme:light}html,body{margin:0;background:#fff;color:#111}body{padding:12px;font:14px/1.45 system-ui,-apple-system,sans-serif}</style>"
+
+    private static func document(for source: String, allowCDN: Bool) -> String {
+        if allowCDN {
+            return ChatApp.document(source)
+        }
+        let body = source.replacingOccurrences(of: "^\\s*<!doctype[^>]*>", with: "", options: [.regularExpression, .caseInsensitive])
+        let escapedCSP = offlineCSP
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "\"", with: "&quot;")
+        return "<!doctype html><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"\(escapedCSP)\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\(offlineBaseStyle)\(body)"
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
+        config.defaultWebpagePreferences.allowsContentJavaScript = true
+        config.preferences.javaScriptCanOpenWindowsAutomatically = false
+        config.mediaTypesRequiringUserActionForPlayback = .all
         let view = WKWebView(frame: .zero, configuration: config)
         view.navigationDelegate = context.coordinator
+        view.uiDelegate = context.coordinator
+        view.allowsBackForwardNavigationGestures = false
+        view.isInspectable = false
         view.isOpaque = false
         view.backgroundColor = .clear
         view.scrollView.backgroundColor = .clear
@@ -406,28 +490,101 @@ private struct SandboxedHTMLView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: WKWebView, context: Context) {
-        if context.coordinator.lastHTML != html {
-            context.coordinator.lastHTML = html
-            uiView.loadHTMLString(html, baseURL: nil)
+        let coordinator = context.coordinator
+        guard coordinator.lastHTML != html || coordinator.lastAllowCDN != allowCDN else { return }
+        coordinator.lastHTML = html
+        coordinator.lastAllowCDN = allowCDN
+        coordinator.loadTask?.cancel()
+
+        let expectedHTML = html
+        let expectedAllowCDN = allowCDN
+        let wrappedDocument = Self.document(for: expectedHTML, allowCDN: expectedAllowCDN)
+
+        coordinator.loadTask = Task { @MainActor [weak uiView, weak coordinator] in
+            // Fail closed: never load untrusted HTML if the network-blocking rule list failed to compile.
+            guard let rules = await SandboxedHTMLContentRules.rules(allowCDN: expectedAllowCDN) else { return }
+            guard !Task.isCancelled,
+                  let uiView,
+                  let coordinator,
+                  coordinator.lastHTML == expectedHTML,
+                  coordinator.lastAllowCDN == expectedAllowCDN else { return }
+
+            if coordinator.installedRuleMode != expectedAllowCDN {
+                let controller = uiView.configuration.userContentController
+                controller.removeAllContentRuleLists()
+                controller.add(rules)
+                coordinator.installedRuleMode = expectedAllowCDN
+            }
+
+            coordinator.allowNextInitialLoad = true
+            uiView.loadHTMLString(wrappedDocument, baseURL: nil)
         }
     }
 
-    final class Coordinator: NSObject, WKNavigationDelegate {
-        let allowCDN: Bool
-        var lastHTML: String = ""
+    static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
+        coordinator.loadTask?.cancel()
+        coordinator.loadTask = nil
+        coordinator.allowNextInitialLoad = false
+        uiView.stopLoading()
+        uiView.navigationDelegate = nil
+        uiView.uiDelegate = nil
+        uiView.loadHTMLString("", baseURL: nil)
+    }
 
-        init(allowCDN: Bool) { self.allowCDN = allowCDN }
+    @MainActor
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+        var lastHTML: String?
+        var lastAllowCDN: Bool?
+        var installedRuleMode: Bool?
+        var allowNextInitialLoad = false
+        var loadTask: Task<Void, Never>?
+
+        func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
+            guard navigationAction.navigationType == .other,
+                  allowNextInitialLoad,
+                  ChatApp.allowsNavigation(
+                      to: navigationAction.request.url,
+                      isMainFrame: navigationAction.targetFrame?.isMainFrame == true,
+                      isUserInitiatedLink: false
+                  ) else {
+                return .cancel
+            }
+            allowNextInitialLoad = false
+            return .allow
+        }
+
+        // No window.open, dialogs, or media capture: mirrors macOS AppEmbedView and the web iframe sandbox.
+        func webView(
+            _ webView: WKWebView,
+            createWebViewWith configuration: WKWebViewConfiguration,
+            for navigationAction: WKNavigationAction,
+            windowFeatures: WKWindowFeatures
+        ) -> WKWebView? { nil }
 
         func webView(
             _ webView: WKWebView,
-            decidePolicyFor navigationAction: WKNavigationAction,
-            decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
-        ) {
-            if navigationAction.navigationType == .other {
-                decisionHandler(.allow)
-                return
-            }
-            decisionHandler(.cancel)
-        }
+            runJavaScriptAlertPanelWithMessage message: String,
+            initiatedByFrame frame: WKFrameInfo
+        ) async {}
+
+        func webView(
+            _ webView: WKWebView,
+            runJavaScriptConfirmPanelWithMessage message: String,
+            initiatedByFrame frame: WKFrameInfo
+        ) async -> Bool { false }
+
+        func webView(
+            _ webView: WKWebView,
+            runJavaScriptTextInputPanelWithPrompt prompt: String,
+            defaultText: String?,
+            initiatedByFrame frame: WKFrameInfo
+        ) async -> String? { nil }
+
+        func webView(
+            _ webView: WKWebView,
+            decideMediaCapturePermissionsFor origin: WKSecurityOrigin,
+            initiatedBy frame: WKFrameInfo,
+            type: WKMediaCaptureType
+        ) async -> WKPermissionDecision { .deny }
     }
 }
