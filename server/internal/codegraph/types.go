@@ -85,6 +85,7 @@ type ParsedFile struct {
 	Path       string
 	Language   string
 	Package    string
+	Imports    []string
 	Symbols    []Symbol
 	References []Reference
 }

@@ -1,7 +1,14 @@
 package codegraph
 
 import (
+	"regexp"
 	"strings"
+)
+
+var (
+	tsImportFromRe    = regexp.MustCompile(`\bfrom\s+['"]([^'"]+)['"]`)
+	tsSideEffectImpRe = regexp.MustCompile(`(?:^|;)\s*import\s+['"]([^'"]+)['"]`)
+	tsRequireRe       = regexp.MustCompile(`\b(?:require|import)\s*\(\s*['"]([^'"]+)['"]\s*\)`)
 )
 
 var tsCallSkip = map[string]bool{
@@ -35,6 +42,7 @@ func parseTSFile(relPath, lang string, content []byte) (pf *ParsedFile) {
 	}()
 
 	rawLines := splitLines(content)
+	pf.Imports = extractTSImports(rawLines)
 	cleanedLines, docByLine := stripTSCommentsAndStrings(rawLines)
 
 	var stack []braceScope
@@ -660,4 +668,84 @@ func stripTSCommentsAndStrings(rawLines []string) ([]string, map[int]string) {
 	}
 
 	return cleaned, docByLine
+}
+
+// extractTSImports extracts module specifiers from ES module imports/re-exports
+// and CommonJS require() calls while ignoring commented-out lines.
+func extractTSImports(rawLines []string) []string {
+	var imports []string
+	seen := make(map[string]struct{})
+	add := func(spec string) {
+		spec = strings.TrimSpace(spec)
+		if spec == "" {
+			return
+		}
+		if _, ok := seen[spec]; ok {
+			return
+		}
+		seen[spec] = struct{}{}
+		imports = append(imports, spec)
+	}
+
+	inBlock := false
+	for _, raw := range rawLines {
+		line := stripTSLineCommentsKeepStrings(raw, &inBlock)
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		for _, m := range tsImportFromRe.FindAllStringSubmatch(line, -1) {
+			add(m[1])
+		}
+		for _, m := range tsSideEffectImpRe.FindAllStringSubmatch(line, -1) {
+			add(m[1])
+		}
+		for _, m := range tsRequireRe.FindAllStringSubmatch(line, -1) {
+			add(m[1])
+		}
+	}
+	return imports
+}
+
+func stripTSLineCommentsKeepStrings(line string, inBlock *bool) string {
+	var out strings.Builder
+	out.Grow(len(line))
+	var quote byte
+	for i := 0; i < len(line); {
+		if *inBlock {
+			end := strings.Index(line[i:], "*/")
+			if end < 0 {
+				return out.String()
+			}
+			*inBlock = false
+			i += end + 2
+			continue
+		}
+		if quote != 0 {
+			out.WriteByte(line[i])
+			if line[i] == '\\' && i+1 < len(line) {
+				out.WriteByte(line[i+1])
+				i += 2
+				continue
+			}
+			if line[i] == quote {
+				quote = 0
+			}
+			i++
+			continue
+		}
+		if i+1 < len(line) && line[i] == '/' && line[i+1] == '/' {
+			break
+		}
+		if i+1 < len(line) && line[i] == '/' && line[i+1] == '*' {
+			*inBlock = true
+			i += 2
+			continue
+		}
+		if line[i] == '\'' || line[i] == '"' {
+			quote = line[i]
+		}
+		out.WriteByte(line[i])
+		i++
+	}
+	return out.String()
 }

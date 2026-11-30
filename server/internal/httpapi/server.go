@@ -27,6 +27,7 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/artifacts"
 	"github.com/liamphmurphy/vesper/server/internal/auth"
 	"github.com/liamphmurphy/vesper/server/internal/blob"
+	"github.com/liamphmurphy/vesper/server/internal/codegraph"
 	"github.com/liamphmurphy/vesper/server/internal/connectors"
 	"github.com/liamphmurphy/vesper/server/internal/customapps"
 	"github.com/liamphmurphy/vesper/server/internal/designs"
@@ -154,10 +155,13 @@ type Server struct {
 	defaultFolderSync *wiki.FolderSyncService
 	folderSyncOnce    sync.Once
 
-	logins       loginLimiter
-	apiOnce      sync.Once
-	apiMux       http.Handler
-	githubPROnce sync.Once
+	logins        loginLimiter
+	apiOnce       sync.Once
+	apiMux        http.Handler
+	githubPROnce  sync.Once
+	CodeGraph     *codegraph.Explorer
+	codeGraphExp  *codegraph.Explorer
+	codeGraphOnce sync.Once
 }
 
 var _ api.StrictServerInterface = (*Server)(nil)
@@ -188,6 +192,8 @@ func (s *Server) mountAPIRoutes(mux *http.ServeMux) {
 	s.automationsRoutes(mux)
 	s.prWorkbenchRoutes(mux)
 	s.warRoomRoutes(mux)
+	s.codeGraphRoutes(mux)
+	s.dbStudioRoutes(mux)
 	strict := api.NewStrictHandlerWithOptions(s, nil, api.StrictHTTPServerOptions{
 		RequestErrorHandlerFunc: func(w http.ResponseWriter, r *http.Request, err error) {
 			writeError(w, http.StatusBadRequest, api.Invalid, err.Error(), "")
