@@ -2,6 +2,7 @@ import AVFoundation
 import CoreGraphics
 import CoreMedia
 import Foundation
+import os
 import Speech
 import VesperCore
 #if canImport(ScreenCaptureKit)
@@ -11,16 +12,30 @@ import ScreenCaptureKit
 /// Dual-channel local meeting recorder: captures microphone audio via `AVAudioEngine` (writing a
 /// local `.m4a` or `.wav` recording file) and optionally captures bot-free system audio via
 /// `ScreenCaptureKit` (`SCStream`), feeding both channels into on-device macOS 26
-/// `SpeechAnalyzer`/`SpeechTranscriber` streams tagged `"Me"` and `"Remote"`.
+/// `SpeechAnalyzer`/`SpeechTranscriber` streams. When system audio isn't active, runs on-device
+/// acoustic diarization on the microphone channel (`"Me"`, `"Speaker 2"`, …) instead of stamping
+/// every voice as `"Me"`.
 @MainActor
 @Observable
 final class MeetingAudioCaptureEngine {
+    enum CaptureChannelSource: Sendable {
+        case mic
+        case remote
+    }
+
+    private struct ChannelState: Sendable {
+        var systemAudioActive = false
+        var micDiarizationEnabled = false
+    }
+
     private(set) var isRecording = false
     private(set) var elapsedMs: Int64 = 0
     /// Normalized microphone input loudness in `0...1`.
     private(set) var micLevel: Float = 0
     private(set) var systemAudioEnabled = false
     private(set) var systemAudioPermissionNeeded = false
+    private(set) var systemAudioError: String?
+    private(set) var voiceProcessingEnabled = false
     private(set) var downloadingModel = false
     private(set) var liveSegments: [RecordingTranscriptSegment] = []
     private(set) var partialText: String = ""
@@ -30,9 +45,15 @@ final class MeetingAudioCaptureEngine {
 
     /// Invoked on the main actor whenever a finalized transcript segment is emitted.
     @ObservationIgnored var onFinalSegment: ((RecordingTranscriptSegment) -> Void)?
+    /// Invoked on the main actor when late-finalizing remote speech retracts premature `"Me"`
+    /// bleed segments that were already emitted.
+    @ObservationIgnored var onRetractSegments: (([String]) -> Void)?
 
     @ObservationIgnored private let audioEngine = AVAudioEngine()
     @ObservationIgnored private let remoteDiarizer = OnDeviceSpeakerDiarizer()
+    @ObservationIgnored private let micDiarizer = OnDeviceSpeakerDiarizer(firstSpeakerLabel: "Me")
+    @ObservationIgnored private let bleedSuppressor = MeetingBleedSuppressor()
+    @ObservationIgnored private let channelState = OSAllocatedUnfairLock(initialState: ChannelState())
     @ObservationIgnored private var startedAt: Date?
     @ObservationIgnored private var timerTask: Task<Void, Never>?
     @ObservationIgnored private var generation = 0
@@ -59,11 +80,19 @@ final class MeetingAudioCaptureEngine {
         guard !isRecording else { return true }
         errorMessage = nil
         systemAudioPermissionNeeded = false
+        systemAudioError = nil
         systemAudioEnabled = false
+        voiceProcessingEnabled = false
         partialText = ""
         liveSegments = []
         detectedSpeakerClusters = []
         remoteDiarizer.reset()
+        micDiarizer.reset()
+        bleedSuppressor.reset()
+        channelState.withLock { st in
+            st.systemAudioActive = false
+            st.micDiarizationEnabled = !captureSystemAudio
+        }
         elapsedMs = 0
         recordedFileURL = nil
 
@@ -84,23 +113,75 @@ final class MeetingAudioCaptureEngine {
         // 2. Prepare on-device SpeechTranscriber model (best-effort: audio still records if unavailable)
         let speechSetup = await prepareSpeechLocale()
 
-        // 3. Configure microphone AVAudioEngine + local audio file
+        generation += 1
+        let gen = generation
+        let startTime = Date()
+        let startMonotonicNs = DispatchTime.now().uptimeNanoseconds
+        startedAt = startTime
+
+        // 3. Configure microphone AVAudioEngine + local audio file.
+        //    For dual-channel calls with Screen Recording permission, enable hardware
+        //    VoiceProcessingIO / AEC best-effort and fall back to standard input if rejected.
+        //    Skip AEC when we already know we're running mic-only so room/speaker voices aren't
+        //    cancelled out before reaching the mic diarizer.
+        let expectSystemAudio = captureSystemAudio && CGPreflightScreenCaptureAccess()
+        let startedMic = await startMicPipeline(
+            speechSetup: speechSetup,
+            requestVoiceProcessing: expectSystemAudio,
+            startMonotonicNs: startMonotonicNs,
+            gen: gen
+        )
+        guard startedMic else {
+            return false
+        }
+
+        isRecording = true
+        startElapsedTimer(gen: gen)
+
+        // 4. Optional bot-free system audio via ScreenCaptureKit
+        if captureSystemAudio {
+            await startSystemAudioCapture(locale: speechSetup, startMonotonicNs: startMonotonicNs, gen: gen)
+        }
+
+        return true
+    }
+
+    private func startMicPipeline(
+        speechSetup: Locale?,
+        requestVoiceProcessing: Bool,
+        startMonotonicNs: UInt64,
+        gen: Int
+    ) async -> Bool {
         let inputNode = audioEngine.inputNode
-        let micFormat = inputNode.outputFormat(forBus: 0)
+        var vpEnabled = false
+        if requestVoiceProcessing {
+            vpEnabled = Self.enableVoiceProcessingIfAvailable(on: inputNode)
+        } else if inputNode.isVoiceProcessingEnabled {
+            try? inputNode.setVoiceProcessingEnabled(false)
+        }
+
+        var micFormat = inputNode.outputFormat(forBus: 0)
+        if vpEnabled && (micFormat.sampleRate <= 0 || micFormat.channelCount == 0) {
+            try? inputNode.setVoiceProcessingEnabled(false)
+            vpEnabled = false
+            micFormat = inputNode.outputFormat(forBus: 0)
+        }
+        voiceProcessingEnabled = vpEnabled
+
         guard micFormat.sampleRate > 0, micFormat.channelCount > 0 else {
             errorMessage = "No microphone is connected."
             return false
         }
 
         guard let (fileURL, audioFile) = Self.createRecordingFile(matching: micFormat) else {
+            if vpEnabled {
+                try? inputNode.setVoiceProcessingEnabled(false)
+                voiceProcessingEnabled = false
+            }
             errorMessage = "Couldn't create local recording file."
             return false
         }
 
-        generation += 1
-        let gen = generation
-        let startTime = Date()
-        startedAt = startTime
         recordedFileURL = fileURL
 
         // Prepare mic SpeechAnalyzer channel if speech recognition is available.
@@ -115,11 +196,16 @@ final class MeetingAudioCaptureEngine {
                 if micFormat == bestFormat || converter != nil {
                     let analyzer = SpeechAnalyzer(modules: [transcriber])
                     let (stream, feed) = AsyncStream<AnalyzerInput>.makeStream()
+                    let stateLock = channelState
+                    let localMicDiarizer = micDiarizer
                     let task = makeResultsTask(
+                        source: .mic,
                         analyzer: analyzer,
                         transcriber: transcriber,
                         inputStream: stream,
-                        speakerProvider: { "Me" },
+                        speakerProvider: {
+                            Self.resolveMicSpeakerLabel(channelState: stateLock, micDiarizer: localMicDiarizer)
+                        },
                         gen: gen
                     )
                     micChannel = TranscriptionChannel(analyzer: analyzer, input: feed, results: task)
@@ -142,7 +228,14 @@ final class MeetingAudioCaptureEngine {
                 fileBox: writableBox,
                 converter: micConverter,
                 to: micAnalyzerFormat,
-                feed: micFeed
+                feed: micFeed,
+                channelState: channelState,
+                micDiarizer: micDiarizer,
+                bleedSuppressor: bleedSuppressor,
+                startMonotonicNs: startMonotonicNs,
+                onClustersUpdated: { [weak self] in
+                    Task { @MainActor in self?.refreshDetectedSpeakerClusters(gen: gen) }
+                }
             ) { [weak self] level in
                 Task { @MainActor in self?.updateMicLevel(level, gen: gen) }
             }
@@ -151,23 +244,47 @@ final class MeetingAudioCaptureEngine {
         audioEngine.prepare()
         do {
             try audioEngine.start()
+            return true
         } catch {
             inputNode.removeTap(onBus: 0)
             fileBox = nil
             cancelChannel(&micChannel)
+            try? FileManager.default.removeItem(at: fileURL)
+            recordedFileURL = nil
+
+            if vpEnabled {
+                try? inputNode.setVoiceProcessingEnabled(false)
+                voiceProcessingEnabled = false
+                return await startMicPipeline(
+                    speechSetup: speechSetup,
+                    requestVoiceProcessing: false,
+                    startMonotonicNs: startMonotonicNs,
+                    gen: gen
+                )
+            }
+
             errorMessage = "The microphone didn't start: \(error.localizedDescription)"
             return false
         }
+    }
 
-        isRecording = true
-        startElapsedTimer(gen: gen)
-
-        // 4. Optional bot-free system audio via ScreenCaptureKit
-        if captureSystemAudio {
-            await startSystemAudioCapture(locale: speechSetup, gen: gen)
+    private static func enableVoiceProcessingIfAvailable(on inputNode: AVAudioInputNode) -> Bool {
+        do {
+            try inputNode.setVoiceProcessingEnabled(true)
+            if inputNode.isVoiceProcessingEnabled {
+                inputNode.isVoiceProcessingBypassed = false
+                // Keep call audio from other apps audible instead of aggressively ducking it.
+                inputNode.voiceProcessingOtherAudioDuckingConfiguration =
+                    AVAudioVoiceProcessingOtherAudioDuckingConfiguration(
+                        enableAdvancedDucking: false,
+                        duckingLevel: .min
+                    )
+                return true
+            }
+        } catch {
+            try? inputNode.setVoiceProcessingEnabled(false)
         }
-
-        return true
+        return false
     }
 
     /// Stops audio capture, flushes the local audio file, settles active speech analyzers, and
@@ -188,6 +305,11 @@ final class MeetingAudioCaptureEngine {
         // Stop microphone tap and close the recording file.
         audioEngine.stop()
         audioEngine.inputNode.removeTap(onBus: 0)
+        if audioEngine.inputNode.isVoiceProcessingEnabled {
+            audioEngine.inputNode.isVoiceProcessingBypassed = false
+            try? audioEngine.inputNode.setVoiceProcessingEnabled(false)
+        }
+        voiceProcessingEnabled = false
         fileBox = nil
 
         // Stop system audio stream if running.
@@ -199,6 +321,10 @@ final class MeetingAudioCaptureEngine {
         }
         #endif
         systemAudioEnabled = false
+        channelState.withLock { st in
+            st.systemAudioActive = false
+            st.micDiarizationEnabled = false
+        }
 
         // Settle both speech channels so trailing words aren't dropped.
         let mic = micChannel
@@ -208,6 +334,7 @@ final class MeetingAudioCaptureEngine {
 
         await settleChannel(mic)
         await settleChannel(remote)
+        bleedSuppressor.reset()
 
         return recordedFileURL
     }
@@ -235,13 +362,91 @@ final class MeetingAudioCaptureEngine {
     }
 
     /// Returns the acoustic speaker clusters collected by the on-device diarizer during the current
-    /// or most recent recording session.
+    /// or most recent recording session. In mic-only mode, excludes `"Me"` so auto-matching binds
+    /// other detected voices (`"Speaker 2"`, …) without relabeling the local speaker.
     func currentSpeakerClusters() -> [SpeakerClusterInput] {
-        remoteDiarizer.clusterEmbeddings()
+        var result: [SpeakerClusterInput] = []
+        var seen = Set<String>()
+
+        for cluster in remoteDiarizer.clusterEmbeddings() {
+            let key = cluster.clusterLabel.lowercased()
+            if seen.insert(key).inserted {
+                result.append(cluster)
+            }
+        }
+        for cluster in micDiarizer.clusterEmbeddings() {
+            let key = cluster.clusterLabel.lowercased()
+            guard key != "me" else { continue }
+            if seen.insert(key).inserted {
+                result.append(cluster)
+            }
+        }
+        return result
     }
 
     func clearError() {
         errorMessage = nil
+    }
+
+    func clearSystemAudioError() {
+        systemAudioError = nil
+    }
+
+    /// Returns the speaker label currently active for the microphone channel.
+    func currentMicSpeakerLabel() -> String {
+        Self.resolveMicSpeakerLabel(channelState: channelState, micDiarizer: micDiarizer)
+    }
+
+    /// Processes a microphone PCM buffer through the mic diarizer when mic-only diarization is
+    /// active, refreshing `detectedSpeakerClusters` when a new non-`"Me"` voice appears.
+    func processMicBuffer(_ buffer: AVAudioPCMBuffer) {
+        let shouldDiarize = channelState.withLock { $0.micDiarizationEnabled }
+        guard shouldDiarize else { return }
+        _ = micDiarizer.processAudioBuffer(buffer)
+        refreshDetectedSpeakerClusters(gen: generation)
+    }
+
+    /// Transitions capture into dual-channel mode (mic as `"Me"` + diarized remote audio with
+    /// cross-channel bleed suppression).
+    func activateDualChannelMode(gen: Int? = nil) {
+        let targetGen = gen ?? generation
+        guard targetGen == generation else { return }
+        systemAudioEnabled = true
+        systemAudioError = nil
+        channelState.withLock { st in
+            st.systemAudioActive = true
+            st.micDiarizationEnabled = false
+        }
+    }
+
+    /// Feeds a remote audio RMS reading into the cross-channel bleed suppressor.
+    func recordRemoteAudioRMS(_ rms: Float, atMs: Int64) {
+        bleedSuppressor.recordRemoteAudioRMS(rms, atMs: atMs)
+    }
+
+    /// Transitions capture into mic-only diarization mode and surfaces the reason when system
+    /// audio capture cannot start or stops unexpectedly.
+    func activateMicOnlyFallback(reason: String? = nil, permissionNeeded: Bool = false, gen: Int? = nil) {
+        let targetGen = gen ?? generation
+        guard targetGen == generation else { return }
+        systemAudioEnabled = false
+        if voiceProcessingEnabled {
+            // Bypass hardware AEC dynamically without restarting the live audio engine so
+            // speaker/room voices reach the mic diarizer cleanly during fallback.
+            audioEngine.inputNode.isVoiceProcessingBypassed = true
+            voiceProcessingEnabled = false
+        }
+        if permissionNeeded {
+            systemAudioPermissionNeeded = true
+        }
+        if let reason, !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            systemAudioError = reason
+        }
+        channelState.withLock { st in
+            st.systemAudioActive = false
+            st.micDiarizationEnabled = true
+        }
+        refreshDetectedSpeakerClusters(gen: targetGen)
     }
 
     // MARK: - Speech Setup & Result Collection
@@ -267,6 +472,7 @@ final class MeetingAudioCaptureEngine {
     }
 
     private func makeResultsTask(
+        source: CaptureChannelSource,
         analyzer: SpeechAnalyzer,
         transcriber: SpeechTranscriber,
         inputStream: AsyncStream<AnalyzerInput>,
@@ -288,9 +494,25 @@ final class MeetingAudioCaptureEngine {
                     if result.isFinal {
                         let startMs = segmentStartMs ?? nowMs
                         segmentStartMs = nil
-                        self?.appendFinalSegment(speaker: speaker, text: text, startMs: startMs, endMs: max(startMs, nowMs), gen: gen)
+                        self?.ingestTranscript(
+                            source: source,
+                            speaker: speaker,
+                            text: text,
+                            isFinal: true,
+                            startMs: startMs,
+                            endMs: max(startMs, nowMs),
+                            gen: gen
+                        )
                     } else {
-                        self?.updatePartial(speaker: speaker, text: text, gen: gen)
+                        self?.ingestTranscript(
+                            source: source,
+                            speaker: speaker,
+                            text: text,
+                            isFinal: false,
+                            startMs: segmentStartMs ?? nowMs,
+                            endMs: nowMs,
+                            gen: gen
+                        )
                     }
                 }
             } catch is CancellationError {
@@ -332,22 +554,37 @@ final class MeetingAudioCaptureEngine {
 
     // MARK: - System Audio (ScreenCaptureKit)
 
-    private func startSystemAudioCapture(locale: Locale?, gen: Int) async {
+    private func startSystemAudioCapture(locale: Locale?, startMonotonicNs: UInt64, gen: Int) async {
         #if canImport(ScreenCaptureKit)
         guard CGPreflightScreenCaptureAccess() else {
-            systemAudioPermissionNeeded = true
-            systemAudioEnabled = false
+            activateMicOnlyFallback(
+                reason: "Screen Recording permission isn't active for this build. Recording with diarized microphone only.",
+                permissionNeeded: true,
+                gen: gen
+            )
             return
         }
         guard let locale else {
-            systemAudioEnabled = false
+            activateMicOnlyFallback(
+                reason: "On-device speech recognition isn't available for system audio. Recording with diarized microphone.",
+                permissionNeeded: false,
+                gen: gen
+            )
             return
         }
+
+        var pendingRemoteFeed: AsyncStream<AnalyzerInput>.Continuation?
+        var pendingRemoteTask: Task<Void, Never>?
+        var pendingRemoteAnalyzer: SpeechAnalyzer?
 
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
             guard let display = content.displays.first else {
-                systemAudioEnabled = false
+                activateMicOnlyFallback(
+                    reason: "No display available for system audio capture. Recording with diarized microphone.",
+                    permissionNeeded: false,
+                    gen: gen
+                )
                 return
             }
 
@@ -368,7 +605,11 @@ final class MeetingAudioCaptureEngine {
                 compatibleWith: [remoteTranscriber],
                 considering: remoteNatural
             ) else {
-                systemAudioEnabled = false
+                activateMicOnlyFallback(
+                    reason: "Couldn't configure system audio transcription format. Recording with diarized microphone.",
+                    permissionNeeded: false,
+                    gen: gen
+                )
                 return
             }
 
@@ -376,22 +617,34 @@ final class MeetingAudioCaptureEngine {
             let (remoteStream, remoteFeed) = AsyncStream<AnalyzerInput>.makeStream()
             let diarizer = remoteDiarizer
             let remoteTask = makeResultsTask(
+                source: .remote,
                 analyzer: remoteAnalyzer,
                 transcriber: remoteTranscriber,
                 inputStream: remoteStream,
                 speakerProvider: { diarizer.currentSpeakerLabel() },
                 gen: gen
             )
+            pendingRemoteFeed = remoteFeed
+            pendingRemoteTask = remoteTask
+            pendingRemoteAnalyzer = remoteAnalyzer
 
             let output = SystemAudioStreamOutput(
                 targetFormat: remoteFormat,
                 feed: remoteFeed,
-                diarizer: diarizer
-            ) { [weak self] clusters in
-                Task { @MainActor in
-                    self?.updateDetectedSpeakerClusters(clusters, gen: gen)
+                diarizer: diarizer,
+                bleedSuppressor: bleedSuppressor,
+                startMonotonicNs: startMonotonicNs,
+                onClustersUpdated: { [weak self] _ in
+                    Task { @MainActor in
+                        self?.refreshDetectedSpeakerClusters(gen: gen)
+                    }
+                },
+                onError: { [weak self] error in
+                    Task { @MainActor in
+                        self?.handleSystemAudioStoppedWithError(error, gen: gen)
+                    }
                 }
-            }
+            )
             let stream = SCStream(filter: filter, configuration: config, delegate: output)
             let queue = DispatchQueue(label: "vesper.recorder.system-audio", qos: .userInitiated)
             try stream.addStreamOutput(output, type: .audio, sampleHandlerQueue: queue)
@@ -408,17 +661,49 @@ final class MeetingAudioCaptureEngine {
             remoteChannel = TranscriptionChannel(analyzer: remoteAnalyzer, input: remoteFeed, results: remoteTask)
             systemStreamOutput = output
             systemStream = stream
-            systemAudioEnabled = true
+            activateDualChannelMode(gen: gen)
         } catch {
-            // Gracefully degrade to mic-only when ScreenCaptureKit isn't permitted or unavailable.
-            systemAudioEnabled = false
-            if !CGPreflightScreenCaptureAccess() {
-                systemAudioPermissionNeeded = true
+            pendingRemoteFeed?.finish()
+            pendingRemoteTask?.cancel()
+            if let analyzer = pendingRemoteAnalyzer {
+                await analyzer.cancelAndFinishNow()
             }
+            let permissionDenied = Self.isScreenCapturePermissionError(error) || !CGPreflightScreenCaptureAccess()
+            let reason = permissionDenied
+                ? "Screen Recording permission was declined or stale (\(error.localizedDescription)). Recording with diarized microphone."
+                : "System audio capture couldn't start: \(error.localizedDescription). Recording with diarized microphone."
+            activateMicOnlyFallback(reason: reason, permissionNeeded: permissionDenied, gen: gen)
         }
         #else
-        systemAudioEnabled = false
+        activateMicOnlyFallback(
+            reason: "System audio capture isn't supported on this platform. Recording with diarized microphone.",
+            permissionNeeded: false,
+            gen: gen
+        )
         #endif
+    }
+
+    func handleSystemAudioStoppedWithError(_ error: any Error, gen: Int? = nil) {
+        let targetGen = gen ?? generation
+        guard targetGen == generation else { return }
+        #if canImport(ScreenCaptureKit)
+        systemStream = nil
+        systemStreamOutput = nil
+        #endif
+        cancelChannel(&remoteChannel)
+        let permissionDenied = Self.isScreenCapturePermissionError(error) || !CGPreflightScreenCaptureAccess()
+        let reason = "System audio stopped: \(error.localizedDescription). Switched to diarized microphone."
+        activateMicOnlyFallback(reason: reason, permissionNeeded: permissionDenied, gen: targetGen)
+    }
+
+    private static func isScreenCapturePermissionError(_ error: any Error) -> Bool {
+        #if canImport(ScreenCaptureKit)
+        let nsError = error as NSError
+        if nsError.domain == SCStreamErrorDomain, nsError.code == SCStreamError.userDeclined.rawValue {
+            return true
+        }
+        #endif
+        return false
     }
 
     // MARK: - State Updates
@@ -444,26 +729,92 @@ final class MeetingAudioCaptureEngine {
         micLevel = max(level, micLevel * 0.78)
     }
 
-    private func updateDetectedSpeakerClusters(_ clusters: [String], gen: Int) {
-        guard gen == generation, isRecording else { return }
-        if detectedSpeakerClusters != clusters {
-            detectedSpeakerClusters = clusters
+    private func refreshDetectedSpeakerClusters(gen: Int) {
+        guard gen == generation else { return }
+        let labels = currentSpeakerClusters().map(\.clusterLabel)
+        if detectedSpeakerClusters != labels {
+            detectedSpeakerClusters = labels
         }
     }
 
-    private func updatePartial(speaker: String, text: String, gen: Int) {
-        guard gen == generation, isRecording else { return }
-        partialText = "\(speaker): \(text)"
-    }
+    /// Ingests a partial or finalized transcript result from either the mic or remote channel,
+    /// applying cross-channel speaker-bleed suppression and premature-bleed retraction when dual
+    /// channel capture is active.
+    func ingestTranscript(
+        source: CaptureChannelSource,
+        speaker: String,
+        text: String,
+        isFinal: Bool,
+        startMs: Int64,
+        endMs: Int64,
+        gen: Int? = nil
+    ) {
+        let targetGen = gen ?? generation
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
 
-    private func appendFinalSegment(speaker: String, text: String, startMs: Int64, endMs: Int64, gen: Int) {
-        guard gen == generation || !isRecording else { return }
+        let normalizedStart = max(0, startMs)
+        let normalizedEnd = max(normalizedStart, endMs)
+        let isDualChannel = channelState.withLock { $0.systemAudioActive }
+
+        if !isFinal {
+            guard targetGen == generation else { return }
+            if isDualChannel {
+                switch source {
+                case .remote:
+                    bleedSuppressor.updateRemotePartial(text: trimmed, atMs: normalizedEnd)
+                case .mic:
+                    if bleedSuppressor.shouldSuppressMicPartial(text: trimmed, atMs: normalizedEnd) {
+                        return
+                    }
+                }
+            }
+            partialText = "\(speaker): \(trimmed)"
+            return
+        }
+
+        // Allow trailing finalized segments flushed by `settleChannel` right after `stop()`.
+        guard targetGen == generation || !isRecording else { return }
+
+        if isDualChannel {
+            switch source {
+            case .mic:
+                if bleedSuppressor.shouldSuppressMicFinal(
+                    text: trimmed,
+                    startMs: normalizedStart,
+                    endMs: normalizedEnd
+                ) {
+                    if partialText.hasPrefix("\(speaker): ") {
+                        partialText = ""
+                    }
+                    return
+                }
+            case .remote:
+                bleedSuppressor.recordRemoteFinal(
+                    text: trimmed,
+                    startMs: normalizedStart,
+                    endMs: normalizedEnd
+                )
+                let retractedIDs = bleedSuppressor.retractableMicSegmentIDs(
+                    forRemoteText: trimmed,
+                    startMs: normalizedStart,
+                    endMs: normalizedEnd,
+                    in: liveSegments
+                )
+                if !retractedIDs.isEmpty {
+                    let idSet = Set(retractedIDs)
+                    liveSegments.removeAll { idSet.contains($0.id) }
+                    onRetractSegments?(retractedIDs)
+                }
+            }
+        }
+
         let segment = RecordingTranscriptSegment(
             id: UUID().uuidString,
-            startMs: max(0, startMs),
-            endMs: max(startMs, endMs),
+            startMs: normalizedStart,
+            endMs: normalizedEnd,
             speaker: speaker,
-            text: text
+            text: trimmed
         )
         liveSegments.append(segment)
         partialText = ""
@@ -523,20 +874,69 @@ final class MeetingAudioCaptureEngine {
 
     // MARK: - Off the Main Actor (Audio Thread Helpers)
 
+    private nonisolated static func resolveMicSpeakerLabel(
+        channelState: OSAllocatedUnfairLock<ChannelState>,
+        micDiarizer: OnDeviceSpeakerDiarizer
+    ) -> String {
+        let shouldDiarize = channelState.withLock { $0.micDiarizationEnabled }
+        return shouldDiarize ? micDiarizer.currentSpeakerLabel() : "Me"
+    }
+
+    fileprivate nonisolated static func elapsedMs(since startMonotonicNs: UInt64) -> Int64 {
+        let now = DispatchTime.now().uptimeNanoseconds
+        guard now >= startMonotonicNs else { return 0 }
+        return Int64((now - startMonotonicNs) / 1_000_000)
+    }
+
     private nonisolated static func makeMicTap(
         fileBox: RecorderSendableBox<AVAudioFile?>,
         converter: AVAudioConverter?,
         to format: AVAudioFormat?,
         feed: AsyncStream<AnalyzerInput>.Continuation?,
+        channelState: OSAllocatedUnfairLock<ChannelState>,
+        micDiarizer: OnDeviceSpeakerDiarizer,
+        bleedSuppressor: MeetingBleedSuppressor,
+        startMonotonicNs: UInt64,
+        onClustersUpdated: @escaping @Sendable () -> Void,
         level: @escaping @Sendable (Float) -> Void
     ) -> @Sendable (AVAudioPCMBuffer, AVAudioTime) -> Void {
         let conversionBox = RecorderSendableBox(value: (converter: converter, format: format))
+        let lastMicClusterCount = RecorderSendableBox(value: 0)
         return { buffer, _ in
-            level(rmsLoudness(buffer))
+            let linearRMS = MeetingBleedSuppressor.linearRMS(buffer)
+            level(rmsLoudness(linearRMS: linearRMS))
             if let file = fileBox.value {
                 try? file.write(from: buffer)
             }
+            let mode = channelState.withLock { $0 }
+            if mode.micDiarizationEnabled {
+                _ = micDiarizer.processAudioBuffer(buffer)
+                let otherCount = micDiarizer.detectedClusterLabels().reduce(into: 0) { count, label in
+                    if label.caseInsensitiveCompare("Me") != .orderedSame {
+                        count += 1
+                    }
+                }
+                if otherCount != lastMicClusterCount.value {
+                    lastMicClusterCount.value = otherCount
+                    onClustersUpdated()
+                }
+            }
             guard let feed, let targetFormat = conversionBox.value.format else { return }
+
+            if mode.systemAudioActive {
+                let nowMs = elapsedMs(since: startMonotonicNs)
+                if bleedSuppressor.shouldGateMicBuffer(rms: linearRMS, atMs: nowMs) {
+                    let ratio = buffer.format.sampleRate > 0
+                        ? targetFormat.sampleRate / buffer.format.sampleRate
+                        : 1.0
+                    let frames = max(1, AVAudioFrameCount((Double(buffer.frameLength) * ratio).rounded()))
+                    if let silence = MeetingBleedSuppressor.makeSilenceBuffer(matching: targetFormat, frameLength: frames) {
+                        feed.yield(AnalyzerInput(buffer: silence))
+                    }
+                    return
+                }
+            }
+
             guard let converted = convertBuffer(buffer, with: conversionBox.value.converter, to: targetFormat) else { return }
             feed.yield(AnalyzerInput(buffer: converted))
         }
@@ -566,15 +966,8 @@ final class MeetingAudioCaptureEngine {
         return out
     }
 
-    /// RMS of the first channel mapped from roughly -50...0 dBFS into 0...1.
-    private nonisolated static func rmsLoudness(_ buffer: AVAudioPCMBuffer) -> Float {
-        guard let samples = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return 0 }
-        let n = Int(buffer.frameLength)
-        var sum: Float = 0
-        for i in 0..<n {
-            sum += samples[i] * samples[i]
-        }
-        let rms = (sum / Float(n)).squareRoot()
+    /// Maps linear RMS amplitude from roughly -50...0 dBFS into 0...1.
+    private nonisolated static func rmsLoudness(linearRMS rms: Float) -> Float {
         guard rms > 0 else { return 0 }
         return min(1, max(0, (20 * log10(rms) + 50) / 50))
     }
@@ -587,7 +980,10 @@ private final class SystemAudioStreamOutput: NSObject, SCStreamOutput, SCStreamD
     private let targetFormat: AVAudioFormat
     private let feed: AsyncStream<AnalyzerInput>.Continuation
     private let diarizer: OnDeviceSpeakerDiarizer
+    private let bleedSuppressor: MeetingBleedSuppressor
+    private let startMonotonicNs: UInt64
     private let onClustersUpdated: @Sendable ([String]) -> Void
+    private let onError: @Sendable (any Error) -> Void
     private var lastClusterCount = 0
     private var converter: AVAudioConverter?
     private var lastSourceFormat: AVAudioFormat?
@@ -596,12 +992,18 @@ private final class SystemAudioStreamOutput: NSObject, SCStreamOutput, SCStreamD
         targetFormat: AVAudioFormat,
         feed: AsyncStream<AnalyzerInput>.Continuation,
         diarizer: OnDeviceSpeakerDiarizer,
-        onClustersUpdated: @escaping @Sendable ([String]) -> Void
+        bleedSuppressor: MeetingBleedSuppressor,
+        startMonotonicNs: UInt64,
+        onClustersUpdated: @escaping @Sendable ([String]) -> Void,
+        onError: @escaping @Sendable (any Error) -> Void
     ) {
         self.targetFormat = targetFormat
         self.feed = feed
         self.diarizer = diarizer
+        self.bleedSuppressor = bleedSuppressor
+        self.startMonotonicNs = startMonotonicNs
         self.onClustersUpdated = onClustersUpdated
+        self.onError = onError
         super.init()
     }
 
@@ -612,6 +1014,10 @@ private final class SystemAudioStreamOutput: NSObject, SCStreamOutput, SCStreamD
     ) {
         guard type == .audio, sampleBuffer.isValid else { return }
         guard let pcm = Self.pcmBuffer(from: sampleBuffer) else { return }
+
+        let nowMs = MeetingAudioCaptureEngine.elapsedMs(since: startMonotonicNs)
+        let rms = MeetingBleedSuppressor.linearRMS(pcm)
+        bleedSuppressor.recordRemoteAudioRMS(rms, atMs: nowMs)
 
         _ = diarizer.processAudioBuffer(pcm)
         let labels = diarizer.detectedClusterLabels()
@@ -638,6 +1044,7 @@ private final class SystemAudioStreamOutput: NSObject, SCStreamOutput, SCStreamD
 
     nonisolated func stream(_ stream: SCStream, didStopWithError error: any Error) {
         feed.finish()
+        onError(error)
     }
 
     private nonisolated static func pcmBuffer(from sampleBuffer: CMSampleBuffer) -> AVAudioPCMBuffer? {
