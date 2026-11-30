@@ -554,6 +554,7 @@ func runAppMicroVMRunner(
 			ID:                    fmt.Sprintf("%s-app-%d", host, os.Getpid()),
 			MaxConcurrent:         cfg.Runner.MaxConcurrent,
 			MCPURL:                "http://" + microvm.InternalAPIHost + "/mcp",
+			HostMCPURL:            baseURL + "/mcp",
 			Grace:                 30 * time.Second,
 			LogBucket:             "run-logs",
 			AttachmentBucket:      artifactBucket,

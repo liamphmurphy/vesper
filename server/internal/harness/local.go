@@ -209,14 +209,14 @@ func (p *localParser) Line(b []byte) []Event {
 		p.res.Usage.InputTokens += ev.Usage.PromptTokens
 		p.res.Usage.OutputTokens += ev.Usage.CompletionTokens
 		p.res.Usage.CostUSD = 0
-		p.res.Usage.CostSource = "local"
+		p.res.Usage.CostSource = "computed"
 		return []Event{{
 			Type: "usage",
 			Payload: map[string]any{
 				"input_tokens":  p.res.Usage.InputTokens,
 				"output_tokens": p.res.Usage.OutputTokens,
 				"cost_usd":      0.0,
-				"cost_source":   "local",
+				"cost_source":   "computed",
 				"cost_known":    true,
 			},
 		}}
@@ -239,7 +239,7 @@ func (p *localParser) Line(b []byte) []Event {
 			}
 		}
 		p.res.Usage.CostUSD = 0
-		p.res.Usage.CostSource = "local"
+		p.res.Usage.CostSource = "computed"
 		var out []Event
 		if finalText != "" {
 			out = append(out, Event{
@@ -256,7 +256,7 @@ func (p *localParser) Line(b []byte) []Event {
 				"input_tokens":  p.res.Usage.InputTokens,
 				"output_tokens": p.res.Usage.OutputTokens,
 				"cost_usd":      0.0,
-				"cost_source":   "local",
+				"cost_source":   "computed",
 				"cost_known":    true,
 			},
 		})

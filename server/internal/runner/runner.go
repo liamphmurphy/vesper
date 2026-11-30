@@ -45,6 +45,7 @@ type Config struct {
 	ID            string        // unique per runner process
 	MaxConcurrent int           // processes at once (RUNNER_MAX_CONCURRENT)
 	MCPURL        string        // Vesper's /mcp as turns reach it
+	HostMCPURL    string        // Vesper's /mcp as host-side turns (e.g. local harness) reach it; falls back to MCPURL when empty
 	GitHubAPIURL  string        // GitHub's REST API for shipping approved pushes; api.github.com when empty (tests point elsewhere)
 	Poll          time.Duration // active/fallback queue poll interval (default 1s)
 	// IdlePoll is the fallback queue poll interval while LISTEN is connected and
@@ -1275,7 +1276,7 @@ func (r *Runner) start(ctx context.Context, run store.Run) {
 		plan = ChatSecretPlan(plan, c.spec)
 	}
 	key, _ := HarnessKey(c.spec)
-	if r.Cfg.RequireHarnessKey && !hasSecret(plan, key.Secret) {
+	if r.Cfg.RequireHarnessKey && key.Secret != "" && !hasSecret(plan, key.Secret) {
 		fail(fmt.Sprintf("No %s secret: add an API key in Settings → Connections & secrets, then dispatch again.", key.Secret))
 		return
 	}
@@ -1386,35 +1387,49 @@ func (r *Runner) start(ctx context.Context, run store.Run) {
 		}
 	}
 	r.event(ctx, run.ID, "lifecycle", map[string]any{"state": "starting", "runner": r.Cfg.ID, "backend": r.Backend.Name(), "branch": branch})
-	proc, err := r.Backend.Start(ctx, run.ID.String(), ExecSpec{
-		Name: "lazyagents-setup-" + run.ID.String(), Argv: []string{"sh", "-c", script}, Env: env,
-	})
-	if err != nil {
-		fail("Couldn't start the workspace setup: " + err.Error())
-		return
+	var (
+		output     string
+		tail       string
+		baseCommit string
+		baseRef    string
+	)
+	if c.spec.Harness == agentdef.HarnessLocal && c.run.Purpose == "chat" && !allowedScope(c.spec, "repo:write") {
+		// Pure conversation local-model chats run in-process on the runner host
+		// and don't need to boot a microVM just to run mkdir.
+		r.addTiming(run.ID, time.Since(setupStart), 0, 0)
+	} else {
+		proc, err := r.Backend.Start(ctx, run.ID.String(), ExecSpec{
+			Name: "lazyagents-setup-" + run.ID.String(), Argv: []string{"sh", "-c", script}, Env: env,
+		})
+		if err != nil {
+			fail("Couldn't start the workspace setup: " + err.Error())
+			return
+		}
+		stop := r.supervise(ctx, c, proc, ScriptTimeout, nil, nil)
+		var code int
+		output, code, err = captureProcess(ctx, proc)
+		expired, _ := stop()
+		if ctx.Err() != nil {
+			return
+		}
+		if c.run.Purpose == "chat" && r.finishStoppedChatSetup(ctx, c) {
+			return
+		}
+		if expired {
+			err = errors.Join(err, errors.New("workspace setup timed out"))
+		}
+		r.addTiming(run.ID, time.Since(setupStart), 0, 0)
+		var testFiles map[string][]byte
+		output, testFiles = takeTestFiles(redact(output, env))
+		output, baseCommit, baseRef = takeBaseCommit(output)
+		output = r.recordEnvironment(ctx, c, output, err != nil || code != 0)
+		tail = lastLines(output, 30)
+		if err != nil || code != 0 {
+			fail(fmt.Sprintf("Workspace setup failed (exit %d):\n%s", code, tail))
+			return
+		}
+		r.inferTestEnv(ctx, c, testRepo, testFiles)
 	}
-	stop := r.supervise(ctx, c, proc, ScriptTimeout, nil, nil)
-	output, code, err := captureProcess(ctx, proc)
-	expired, _ := stop()
-	if ctx.Err() != nil {
-		return
-	}
-	if c.run.Purpose == "chat" && r.finishStoppedChatSetup(ctx, c) {
-		return
-	}
-	if expired {
-		err = errors.Join(err, errors.New("workspace setup timed out"))
-	}
-	r.addTiming(run.ID, time.Since(setupStart), 0, 0)
-	output, testFiles := takeTestFiles(redact(output, env))
-	output, baseCommit, baseRef := takeBaseCommit(output)
-	output = r.recordEnvironment(ctx, c, output, err != nil || code != 0)
-	tail := lastLines(output, 30)
-	if err != nil || code != 0 {
-		fail(fmt.Sprintf("Workspace setup failed (exit %d):\n%s", code, tail))
-		return
-	}
-	r.inferTestEnv(ctx, c, testRepo, testFiles)
 	if checkpoint != "" && strings.Contains(output, checkpointRecovered) {
 		r.event(ctx, run.ID, "lifecycle", map[string]any{"state": "checkpoint_recovered", "branch": checkpoint})
 		if repo != "" {
@@ -1976,6 +1991,10 @@ func (r *Runner) turn(ctx context.Context, turn store.RunTurn) {
 	turnSpec := c.spec
 	if len(skills) > 0 {
 		turnSpec.Skills = append(slices.Clone(c.spec.Skills), skills...)
+	}
+	if c.spec.Harness == agentdef.HarnessLocal {
+		r.finishLocalTurn(ctx, q, c, turn, section, prompt, token, env, maxRuntime-used, turnClaimedAt, queueWaitMS)
+		return
 	}
 	warmEligible := warmSessionEligible(r, c, h, turnSpec, handoff, turn)
 	warmFP := ""

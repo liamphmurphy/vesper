@@ -163,7 +163,7 @@ func TestLocalHarnessParser(t *testing.T) {
 		Type:  "usage",
 		Usage: &localmodel.TokenUsage{PromptTokens: 50, CompletionTokens: 15},
 	})
-	if len(uEvs) != 1 || uEvs[0].Type != "usage" || uEvs[0].Payload["cost_source"] != "local" {
+	if len(uEvs) != 1 || uEvs[0].Type != "usage" || uEvs[0].Payload["cost_source"] != "computed" {
 		t.Fatalf("unexpected usage event: %+v", uEvs)
 	}
 
