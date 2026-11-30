@@ -19,6 +19,7 @@ import (
 // already lapsed: Vesper refreshes it on the way, and the app never sees a
 // token, a refresh token or the client secret.
 func TestOAuthApiSecretSignInAndRefreshThroughAppServer(t *testing.T) {
+	t.Setenv("VESPER_ALLOW_HOST_MCP_WORKER", "1")
 	e := newChatEnvServer(t, nil, func(s *Server) {
 		s.Secrets = &secrets.Service{Q: s.Q, Box: testBox(t)}
 		s.PublicURL = "https://vesper.example.ts.net"

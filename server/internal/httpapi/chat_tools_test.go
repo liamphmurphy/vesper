@@ -157,6 +157,8 @@ func TestChatRunToolAuthorization(t *testing.T) {
 			// Playgrounds need a chat that can run code, and one started.
 			noCapability = noCapability || (tool.Name == "start_playground" && strings.Contains(fmt.Sprint(out["message"]), "can run code"))
 			noCapability = noCapability || strings.Contains(tool.Name, "playground") && strings.Contains(fmt.Sprint(out["message"]), "has no playground yet")
+			// Custom app writes require a persona with coding enabled (SEC-01).
+			noCapability = noCapability || ((tool.Name == "create_custom_app" || tool.Name == "update_custom_app" || tool.Name == "delete_custom_app") && strings.Contains(fmt.Sprint(out["message"]), "coding isn't enabled"))
 			if code == 409 && !noCapability {
 				t.Errorf("%s: %d %v", tool.Name, code, out)
 			}

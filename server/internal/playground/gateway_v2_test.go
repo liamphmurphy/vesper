@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/uuid"
@@ -179,5 +180,61 @@ func TestGatewayExposesTheSpecSourceToVesper(t *testing.T) {
 	rec := request(h, http.MethodGet, "/__vesper/openapi", func(r *http.Request) { signedIn(r); r.Header.Set("Origin", vesperOrigin) })
 	if rec.Header().Get("Access-Control-Allow-Origin") != vesperOrigin || !strings.Contains(rec.Header().Get("Access-Control-Expose-Headers"), "X-Vesper-Spec-Source") {
 		t.Fatalf("CORS headers %v", rec.Header())
+	}
+}
+
+func TestPlaygroundServedDocumentDoesNotFollowRedirects(t *testing.T) {
+	var targetHits atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"openapi":"3.0.3","paths":{"/secret":{}}}`)
+	}))
+	defer target.Close()
+
+	var proxyHits atomic.Int32
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer proxySrv.Close()
+	t.Setenv("HTTP_PROXY", proxySrv.URL)
+
+	var guestHits atomic.Int32
+	guest := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		guestHits.Add(1)
+		w.Header().Set("Location", target.URL+"/openapi.json")
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer guest.Close()
+
+	g := &Gateway{
+		Session: func(_ context.Context, token string) (bool, error) { return token == "good", nil },
+		Origins: []string{vesperOrigin},
+		Backend: &fakeBackend{files: map[string]string{}},
+		Log:     slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+	spec := Spec{Processes: []Process{{Name: "web", Command: "x", Port: 3000}}}
+	if err := spec.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	g.Serve(8091, &Live{
+		ID:    uuid.New(),
+		Spec:  spec,
+		Addrs: map[string]string{"web": strings.TrimPrefix(guest.URL, "http://")},
+	})
+
+	rec := request(g.Handler(8091), http.MethodGet, "/__vesper/openapi", signedIn)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("GET /__vesper/openapi = %d %s, want 404 when guest redirects", rec.Code, rec.Body)
+	}
+	if guestHits.Load() == 0 {
+		t.Fatalf("expected guest to be probed at least once")
+	}
+	if got := targetHits.Load(); got != 0 {
+		t.Fatalf("redirect target received %d requests, want 0 (SSRF)", got)
+	}
+	if got := proxyHits.Load(); got != 0 {
+		t.Fatalf("HTTP_PROXY received %d requests, want 0", got)
 	}
 }

@@ -23,6 +23,15 @@ const TokenPrefix = "vsp_"
 // They still resolve until they expire or are revoked; new ones use TokenPrefix.
 const LegacyTokenPrefix = "la_"
 
+const (
+	TokenKindRun       = "run"
+	TokenKindUnmanaged = "unmanaged"
+	// TokenKindPolicy is a narrowly scoped token accepted only by the
+	// tool-policy check endpoint for subagent hooks, never by /mcp or
+	// agent tool execution endpoints.
+	TokenKindPolicy = "policy"
+)
+
 func hashToken(t string) []byte {
 	h := sha256.Sum256([]byte(t))
 	return h[:]
@@ -47,15 +56,14 @@ func IssueToken(ctx context.Context, q *store.Queries, agentID uuid.UUID, kind, 
 type Caller struct {
 	Agent   store.Agent
 	TokenID uuid.UUID
-	Kind    string     // run | unmanaged
-	RunID   *uuid.UUID // set for managed-run tokens
+	Kind    string     // run | unmanaged | policy
+	RunID   *uuid.UUID // set for managed-run and policy tokens
 }
 
 // ErrBadToken covers unknown, revoked and expired tokens alike.
 var ErrBadToken = errors.New("agents: invalid or revoked token")
 
-// ResolveToken authenticates a bearer token.
-func ResolveToken(ctx context.Context, q *store.Queries, token string) (Caller, error) {
+func resolveToken(ctx context.Context, q *store.Queries, token string) (Caller, error) {
 	if !strings.HasPrefix(token, TokenPrefix) && !strings.HasPrefix(token, LegacyTokenPrefix) {
 		return Caller{}, ErrBadToken
 	}
@@ -70,6 +78,26 @@ func ResolveToken(ctx context.Context, q *store.Queries, token string) (Caller, 
 		_ = q.TouchAgentToken(ctx, row.TokenID)
 	}
 	return Caller{Agent: row.Agent, TokenID: row.TokenID, Kind: row.TokenKind, RunID: row.TokenRunID}, nil
+}
+
+// ResolveToken authenticates a bearer token for MCP and agent tool endpoints.
+// Policy-only tokens are rejected so subagent hooks can never invoke parent
+// MCP or agentapi tools.
+func ResolveToken(ctx context.Context, q *store.Queries, token string) (Caller, error) {
+	c, err := resolveToken(ctx, q, token)
+	if err != nil {
+		return Caller{}, err
+	}
+	if c.Kind == TokenKindPolicy {
+		return Caller{}, ErrBadToken
+	}
+	return c, nil
+}
+
+// ResolvePolicyToken authenticates a bearer token for the tool-policy check
+// endpoint, accepting both full agent tokens and policy-only subagent tokens.
+func ResolvePolicyToken(ctx context.Context, q *store.Queries, token string) (Caller, error) {
+	return resolveToken(ctx, q, token)
 }
 
 // RevokeToken stops a token from working immediately.

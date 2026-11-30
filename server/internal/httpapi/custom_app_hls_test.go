@@ -62,6 +62,7 @@ export default defineServer({
 `
 
 func TestCustomAppHLSRelayEndToEnd(t *testing.T) {
+	t.Setenv("VESPER_ALLOW_HOST_MCP_WORKER", "1")
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/seg") {
 			w.Header().Set("Content-Type", "video/mp2t")

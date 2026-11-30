@@ -17,6 +17,9 @@ import (
 )
 
 func TestLocalChatAppleFoundationEndToEnd(t *testing.T) {
+	const bridgeToken = "test-apple-foundation-bridge-secret"
+	t.Setenv(localmodel.AppleFoundationTokenEnv, bridgeToken)
+
 	e := setup(t)
 	// Mirror vesper app: cloud harnesses require API-key secrets, local must not.
 	e.runner.Cfg.RequireHarnessKey = true
@@ -32,12 +35,17 @@ func TestLocalChatAppleFoundationEndToEnd(t *testing.T) {
 		} `json:"messages"`
 	}
 	var (
-		mu       sync.Mutex
-		requests []capturedReq
+		mu          sync.Mutex
+		requests    []capturedReq
+		authHeaders []string
 	)
 	bridge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/chat/completions" {
 			http.NotFound(w, r)
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer "+bridgeToken {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
 		var req capturedReq
@@ -47,6 +55,7 @@ func TestLocalChatAppleFoundationEndToEnd(t *testing.T) {
 		}
 		mu.Lock()
 		requests = append(requests, req)
+		authHeaders = append(authHeaders, r.Header.Get("Authorization"))
 		turnNum := len(requests)
 		mu.Unlock()
 
@@ -148,6 +157,11 @@ func TestLocalChatAppleFoundationEndToEnd(t *testing.T) {
 	defer mu.Unlock()
 	if len(requests) != 2 {
 		t.Fatalf("expected 2 requests to local bridge, got %d", len(requests))
+	}
+	for i, auth := range authHeaders {
+		if auth != "Bearer "+bridgeToken {
+			t.Fatalf("turn %d Authorization = %q, want %q", i+1, auth, "Bearer "+bridgeToken)
+		}
 	}
 	if requests[0].Model != "apple-foundation-default" || len(requests[0].Tools) != 0 {
 		t.Fatalf("turn 1 req unexpected model/tools: %+v", requests[0])

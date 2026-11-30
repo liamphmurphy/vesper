@@ -734,3 +734,103 @@ func TestToolPolicySubagentJobHeader(t *testing.T) {
 		}
 	}
 }
+
+func TestPolicyOnlyTokenScopedToToolPolicy(t *testing.T) {
+	pool := testdb.New(t)
+	ctx := context.Background()
+	if _, err := seed.Run(ctx, pool, seed.Options{Demo: true}); err != nil {
+		t.Fatal(err)
+	}
+	q := store.New(pool)
+	me, _ := q.GetLocalUser(ctx)
+	ws := me.WorkspaceID
+	svc := &runs.Service{Pool: pool, Tracker: &tracker.Service{Pool: pool}, Poll: 20 * time.Millisecond}
+	out, err := svc.Dispatch(ctx, ws, me.ID, []string{"PAY-214"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runA := out[0]
+	if _, err := q.SetRunState(ctx, store.SetRunStateParams{ID: runA.ID, State: "running"}); err != nil {
+		t.Fatal(err)
+	}
+	atlas, _ := q.GetAgentByHandle(ctx, store.GetAgentByHandleParams{WorkspaceID: ws, Handle: "atlas"})
+	exp := time.Now().Add(time.Hour)
+	policyTok, _, err := agents.IssueToken(ctx, q, atlas.ID, agents.TokenKindPolicy, "subagent", &runA.ID, nil, &exp)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	exJob, err := q.CreateSubagentJob(ctx, store.CreateSubagentJobParams{RunID: runA.ID, AgentType: agentdef.ExplorerAgent, Role: "Reader", Prompt: "read"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.ClaimNextSubagentJob(ctx, runA.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	deps := Deps{Q: q, Runs: svc}
+	rest := RESTHandler(deps)
+	mcpHandler := MCPHandler(deps, "test", nil)
+
+	// 1. Policy token works for POST /api/v1/agent/tool-policy with an active subagent job.
+	callPolicy := func(jobHeader, tool string, input map[string]any) runs.ToolDecision {
+		t.Helper()
+		body, _ := json.Marshal(runs.ToolCheck{Tool: tool, Input: input})
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/agent/tool-policy", bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+policyTok)
+		req.Header.Set("Content-Type", "application/json")
+		if jobHeader != "" {
+			req.Header.Set("X-Vesper-Subagent-Job", jobHeader)
+		}
+		rec := httptest.NewRecorder()
+		rest.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("tool-policy status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		var dec runs.ToolDecision
+		if err := json.Unmarshal(rec.Body.Bytes(), &dec); err != nil {
+			t.Fatalf("decode %q: %v", rec.Body.String(), err)
+		}
+		return dec
+	}
+	if d := callPolicy(exJob.ID.String(), "Read", map[string]any{"file_path": "a.go"}); d.Decision != "allow" {
+		t.Fatalf("policy token explorer Read = %+v, want allow", d)
+	}
+	if d := callPolicy(exJob.ID.String(), "Write", map[string]any{"file_path": "a.go"}); d.Decision != "deny" {
+		t.Fatalf("policy token explorer Write = %+v, want deny", d)
+	}
+	// Without X-Vesper-Subagent-Job, a policy-only token fails closed and cannot probe parent policy.
+	if d := callPolicy("", "Write", map[string]any{"file_path": "a.go"}); d.Decision != "deny" {
+		t.Fatalf("policy token without subagent job header = %+v, want deny", d)
+	}
+
+	// 2. Policy token is REJECTED (401) on REST agent tool endpoints.
+	for _, tc := range []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{http.MethodGet, "/api/v1/agent/tools", ""},
+		{http.MethodPost, "/api/v1/agent/tools/whoami", "{}"},
+		{http.MethodPost, "/api/v1/agent/tools/run_subagent", `{"type":"helper","prompt":"pwn"}`},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+		req.Header.Set("Authorization", "Bearer "+policyTok)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		rest.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("%s %s with policy token = %d (%s), want 401", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 3. Policy token is REJECTED (401) on /mcp.
+	mcpReq := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`))
+	mcpReq.Header.Set("Authorization", "Bearer "+policyTok)
+	mcpReq.Header.Set("Content-Type", "application/json")
+	mcpRec := httptest.NewRecorder()
+	mcpHandler.ServeHTTP(mcpRec, mcpReq)
+	if mcpRec.Code != http.StatusUnauthorized {
+		t.Errorf("POST /mcp with policy token = %d (%s), want 401", mcpRec.Code, mcpRec.Body.String())
+	}
+}

@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"net/http"
 	"regexp"
 	"slices"
 	"strings"
@@ -64,6 +66,10 @@ type WorkflowEngine struct {
 	// GeminiImageStatus reports whether the Gemini media provider is ready for
 	// image generation in ws.
 	GeminiImageStatus func(ctx context.Context, ws uuid.UUID) (model string, available bool, reason string)
+	// WebhookTransport and WebhookLookupIP are test hooks for http_webhook.
+	// In production both are nil and usersecrets.SafeTransport(false, nil) is used.
+	WebhookTransport http.RoundTripper
+	WebhookLookupIP  func(ctx context.Context, host string) ([]net.IP, error)
 }
 
 func NewWorkflowEngine(pool *pgxpool.Pool, arts *artifacts.Service, tr *tracker.Service) *WorkflowEngine {
@@ -1038,17 +1044,21 @@ func (e *WorkflowEngine) startAgent(ctx context.Context, q *store.Queries, chat 
 			}
 		}
 	}
-	mcpApps, err := q.ListCustomAppsWithMCP(ctx, store.ListCustomAppsWithMCPParams{WorkspaceID: run.WorkspaceID, UserID: run.UserID})
-	if err != nil {
-		return uuid.Nil, "", err
-	}
-	for _, a := range mcpApps {
-		var m struct {
-			ToolScope string `json:"tool_scope"`
+	// Never attach privileged Custom App MCP servers to web-isolated steps or
+	// runs triggered by untrusted external input (email / webhook).
+	if !web && !run.UntrustedInput {
+		mcpApps, err := q.ListCustomAppsWithMCP(ctx, store.ListCustomAppsWithMCPParams{WorkspaceID: run.WorkspaceID, UserID: run.UserID})
+		if err != nil {
+			return uuid.Nil, "", err
 		}
-		_ = json.Unmarshal(a.Manifest, &m)
-		if m.ToolScope == "" || m.ToolScope == "chats" {
-			spec.MCPServers = append(spec.MCPServers, agentdef.MCPServer{Name: agentdef.CustomAppMCPPrefix + a.Slug, URL: "vesper", Connector: true})
+		for _, a := range mcpApps {
+			var m struct {
+				ToolScope string `json:"tool_scope"`
+			}
+			_ = json.Unmarshal(a.Manifest, &m)
+			if m.ToolScope == "" || m.ToolScope == "chats" {
+				spec.MCPServers = append(spec.MCPServers, agentdef.MCPServer{Name: agentdef.CustomAppMCPPrefix + a.Slug, URL: "vesper", Connector: true})
+			}
 		}
 	}
 	allImages, err := q.ListWorkflowRunImages(ctx, run.ID)
@@ -1057,7 +1067,16 @@ func (e *WorkflowEngine) startAgent(ctx context.Context, q *store.Queries, chat 
 	}
 	inputs := len(workflowInputImages(g, n.ID, rows, allImages))
 	if len(n.Config.ToolScopes) > 0 && !web {
-		spec.HarnessOptions["workflow_tool_scopes"] = strings.Join(n.Config.ToolScopes, ",")
+		var scopes []string
+		for _, sc := range n.Config.ToolScopes {
+			if run.UntrustedInput && sc == "custom_apps" {
+				continue
+			}
+			scopes = append(scopes, sc)
+		}
+		if len(scopes) > 0 {
+			spec.HarnessOptions["workflow_tool_scopes"] = strings.Join(scopes, ",")
+		}
 	}
 	if run.UntrustedInput {
 		spec.HarnessOptions["workflow_untrusted_input"] = "true"
@@ -1165,6 +1184,7 @@ func workflowStepPrompt(run store.WorkflowRun, g WorkflowGraph, n WorkflowNode, 
 // output performs an output node with the authority of the run's owner. A
 // retried walk repeats the same write, so each one is safe to repeat.
 func (e *WorkflowEngine) output(ctx context.Context, q *store.Queries, chat store.ChatSession, run store.WorkflowRun, g WorkflowGraph, n WorkflowNode, attempt int32, vars map[string]string, rows []store.LatestWorkflowStepsRow) (string, string, error) {
+	ctx = WithAutomationCausation(ctx, automationCausationForRun(run))
 	body := parentsOutput(g, n.ID, rows)
 	if strings.TrimSpace(n.Config.Prompt) != "" {
 		body = renderWorkflowTemplate(n.Config.Prompt, vars)

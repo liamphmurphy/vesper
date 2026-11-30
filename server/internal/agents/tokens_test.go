@@ -82,3 +82,33 @@ func TestLegacyTokenPrefix(t *testing.T) {
 		t.Fatalf("re-prefixed legacy token accepted: %v", err)
 	}
 }
+
+func TestPolicyTokenScope(t *testing.T) {
+	pool := testdb.New(t)
+	ctx := context.Background()
+	if _, err := seed.Run(ctx, pool, seed.Options{Demo: true}); err != nil {
+		t.Fatal(err)
+	}
+	q := store.New(pool)
+	me, _ := q.GetLocalUser(ctx)
+	atlas, _ := q.GetAgentByHandle(ctx, store.GetAgentByHandleParams{WorkspaceID: me.WorkspaceID, Handle: "atlas"})
+
+	exp := time.Now().Add(time.Hour)
+	policyTok, row, err := agents.IssueToken(ctx, q, atlas.ID, agents.TokenKindPolicy, "subagent policy", nil, nil, &exp)
+	if err != nil {
+		t.Fatalf("IssueToken(policy): %v", err)
+	}
+	if _, err := agents.ResolveToken(ctx, q, policyTok); !errors.Is(err, agents.ErrBadToken) {
+		t.Fatalf("ResolveToken accepted policy-only token: err=%v", err)
+	}
+	c, err := agents.ResolvePolicyToken(ctx, q, policyTok)
+	if err != nil || c.Kind != agents.TokenKindPolicy || c.Agent.Handle != "atlas" {
+		t.Fatalf("ResolvePolicyToken = %+v, err=%v", c, err)
+	}
+	if err := agents.RevokeToken(ctx, q, atlas.ID, row.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := agents.ResolvePolicyToken(ctx, q, policyTok); !errors.Is(err, agents.ErrBadToken) {
+		t.Fatalf("revoked policy token still accepted: err=%v", err)
+	}
+}

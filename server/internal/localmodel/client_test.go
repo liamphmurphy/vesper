@@ -292,3 +292,56 @@ func TestRunAgentLoopCancellation(t *testing.T) {
 		t.Fatalf("expected context.Canceled, got %v", err)
 	}
 }
+
+func TestIsLoopbackURLAndEffectiveAPIKey(t *testing.T) {
+	t.Setenv(AppleFoundationTokenEnv, "af-bridge-secret-123")
+
+	loopbackURLs := []string{
+		"http://127.0.0.1:11439/v1",
+		"http://localhost:11439/v1",
+		"http://LOCALHOST:11439/v1",
+		"http://[::1]:11439/v1",
+		"https://127.0.0.1:11439/v1",
+	}
+	for _, u := range loopbackURLs {
+		if !IsLoopbackURL(u) {
+			t.Errorf("IsLoopbackURL(%q) = false, want true", u)
+		}
+		if got := EffectiveAPIKey(KindAppleFoundation, u, ""); got != "af-bridge-secret-123" {
+			t.Errorf("EffectiveAPIKey(apple_foundation, %q, \"\") = %q, want %q", u, got, "af-bridge-secret-123")
+		}
+		// Explicit configured API key takes precedence.
+		if got := EffectiveAPIKey(KindAppleFoundation, u, "explicit-key"); got != "explicit-key" {
+			t.Errorf("EffectiveAPIKey(apple_foundation, %q, explicit) = %q, want explicit-key", u, got)
+		}
+		// Non-apple_foundation providers must NEVER receive VESPER_APPLE_FOUNDATION_TOKEN even on loopback.
+		for _, otherKind := range []string{KindOllama, KindMLX, KindOpenAICompat, ""} {
+			if got := EffectiveAPIKey(otherKind, u, ""); got != "" {
+				t.Errorf("EffectiveAPIKey(%q, %q, \"\") = %q, want empty", otherKind, u, got)
+			}
+		}
+	}
+
+	nonLoopbackURLs := []string{
+		"",
+		"https://attacker.example.com/v1",
+		"https://127.0.0.1.attacker.example.com/v1",
+		"http://foo.localhost:11439/v1",
+		"http://host.docker.internal:11439/v1",
+		"http://192.168.1.10:11439/v1",
+		"http://10.0.0.5:11439/v1",
+		"http://100.64.1.2:11439/v1",
+		"http://mac-studio.local:11439/v1",
+		"http://mac-studio.tail123.ts.net:11439/v1",
+		"file:///etc/passwd",
+	}
+	for _, u := range nonLoopbackURLs {
+		if IsLoopbackURL(u) {
+			t.Errorf("IsLoopbackURL(%q) = true, want false", u)
+		}
+		// Must NEVER leak VESPER_APPLE_FOUNDATION_TOKEN to non-loopback hosts, even for apple_foundation!
+		if got := EffectiveAPIKey(KindAppleFoundation, u, ""); got != "" {
+			t.Errorf("EffectiveAPIKey(apple_foundation, %q, \"\") = %q, want empty (must not leak token)", u, got)
+		}
+	}
+}

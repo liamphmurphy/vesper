@@ -1,6 +1,7 @@
 import Foundation
 import Network
 import Observation
+import VesperCore
 #if canImport(FoundationModels)
 import FoundationModels
 #endif
@@ -20,6 +21,9 @@ final class AppleFoundationBridge {
     nonisolated static let defaultModelID = "apple-foundation-default"
 
     let port: UInt16
+    /// Per-launch cryptographically random bearer secret required on every HTTP request to the bridge.
+    /// Passed to the supervised `vesper app` process via `VESPER_APPLE_FOUNDATION_TOKEN`. Never log it.
+    let authToken: String
     private(set) var isRunning = false
     private(set) var isAvailableOnDevice = false
     private(set) var availabilityReason: String?
@@ -32,8 +36,12 @@ final class AppleFoundationBridge {
     @ObservationIgnored private var server: LoopbackHTTPServer?
     @ObservationIgnored private var serverToken = UUID()
 
-    init(port: UInt16 = AppleFoundationBridge.defaultPort) {
+    init(
+        port: UInt16 = AppleFoundationBridge.defaultPort,
+        authToken: String = AppleFoundationBridgeSecurity.generateAuthToken()
+    ) {
         self.port = port
+        self.authToken = authToken
         refreshAvailability()
     }
 
@@ -71,6 +79,7 @@ final class AppleFoundationBridge {
         serverToken = token
         let httpServer = LoopbackHTTPServer(
             port: port,
+            authToken: authToken,
             onStateChange: { [weak self] running, errorMessage in
                 Task { @MainActor [weak self] in
                     guard let self, self.serverToken == token else { return }
@@ -198,14 +207,20 @@ private enum BridgeError: Error, Sendable {
 
 private final class LoopbackHTTPServer: @unchecked Sendable {
     private let port: UInt16
+    private let authToken: String
     private let queue: DispatchQueue
     private let onStateChange: @Sendable (Bool, String?) -> Void
     private var listener: NWListener?
 
     private static let maxRequestBytes = 2 * 1024 * 1024
 
-    init(port: UInt16, onStateChange: @escaping @Sendable (Bool, String?) -> Void) {
+    init(
+        port: UInt16,
+        authToken: String,
+        onStateChange: @escaping @Sendable (Bool, String?) -> Void
+    ) {
         self.port = port
+        self.authToken = authToken
         self.queue = DispatchQueue(label: "com.vesper.apple-foundation-bridge.\(port)", qos: .userInitiated)
         self.onStateChange = onStateChange
     }
@@ -219,7 +234,7 @@ private final class LoopbackHTTPServer: @unchecked Sendable {
             }
 
             let params = NWParameters.tcp
-            params.allowLocalEndpointReuse = true
+            params.allowLocalEndpointReuse = false
             params.requiredLocalEndpoint = NWEndpoint.hostPort(
                 host: .ipv4(.loopback),
                 port: nwPort
@@ -294,14 +309,38 @@ private final class LoopbackHTTPServer: @unchecked Sendable {
 
             switch Self.parseHTTPRequest(from: accumulated) {
             case .complete(let request):
-                Task {
-                    let response = await Self.route(request)
+                switch AppleFoundationBridgeSecurity.validateRequest(
+                    headers: request.headers,
+                    port: self.port,
+                    expectedToken: self.authToken
+                ) {
+                case .allowed:
+                    Task {
+                        let response = await Self.route(request)
+                        Self.sendResponse(
+                            on: connection,
+                            status: response.status,
+                            reason: response.reason,
+                            contentType: response.contentType,
+                            body: response.body
+                        )
+                    }
+                case .forbidden(let msg):
                     Self.sendResponse(
                         on: connection,
-                        status: response.status,
-                        reason: response.reason,
-                        contentType: response.contentType,
-                        body: response.body
+                        status: 403,
+                        reason: "Forbidden",
+                        contentType: "application/json",
+                        body: Self.errorJSON(msg, type: "forbidden_error")
+                    )
+                case .unauthorized(let msg):
+                    Self.sendResponse(
+                        on: connection,
+                        status: 401,
+                        reason: "Unauthorized",
+                        contentType: "application/json",
+                        body: Self.errorJSON(msg, type: "authentication_error"),
+                        extraHeaders: [("WWW-Authenticate", "Bearer")]
                     )
                 }
             case .incomplete:
@@ -327,12 +366,16 @@ private final class LoopbackHTTPServer: @unchecked Sendable {
         status: Int,
         reason: String,
         contentType: String,
-        body: Data
+        body: Data,
+        extraHeaders: [(String, String)] = []
     ) {
         var header = "HTTP/1.1 \(status) \(reason)\r\n"
         header += "Content-Type: \(contentType)\r\n"
         header += "Content-Length: \(body.count)\r\n"
         header += "Cache-Control: no-store\r\n"
+        for (name, value) in extraHeaders {
+            header += "\(name): \(value)\r\n"
+        }
         header += "Connection: close\r\n"
         header += "\r\n"
 
@@ -349,6 +392,7 @@ private final class LoopbackHTTPServer: @unchecked Sendable {
     private struct HTTPRequest: Sendable {
         let method: String
         let path: String
+        let headers: [(name: String, value: String)]
         let body: Data
     }
 
@@ -389,11 +433,13 @@ private final class LoopbackHTTPServer: @unchecked Sendable {
         let path = rawTarget.split(separator: "?", maxSplits: 1).first.map(String.init) ?? rawTarget
 
         var contentLength = 0
+        var headers: [(name: String, value: String)] = []
         for line in lines.dropFirst() {
             if let colon = line.firstIndex(of: ":") {
                 let name = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+                let rawValue = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+                headers.append((name: name, value: rawValue))
                 if name == "content-length" {
-                    let rawValue = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
                     contentLength = max(0, Int(rawValue) ?? 0)
                 }
             }
@@ -406,7 +452,7 @@ private final class LoopbackHTTPServer: @unchecked Sendable {
         }
 
         let bodySlice = data[bodyStart ..< (bodyStart + contentLength)]
-        return .complete(HTTPRequest(method: method, path: path, body: Data(bodySlice)))
+        return .complete(HTTPRequest(method: method, path: path, headers: headers, body: Data(bodySlice)))
     }
 
     // MARK: - Routing

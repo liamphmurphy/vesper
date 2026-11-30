@@ -11,6 +11,7 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/agents"
 	"github.com/liamphmurphy/vesper/server/internal/apperr"
 	"github.com/liamphmurphy/vesper/server/internal/customapps"
+	"github.com/liamphmurphy/vesper/server/internal/store"
 )
 
 func customAppsService(d Deps) (*customapps.Service, error) {
@@ -18,6 +19,26 @@ func customAppsService(d Deps) (*customapps.Service, error) {
 		return nil, apperr.Conflict("custom apps are unavailable")
 	}
 	return d.CustomApps, nil
+}
+
+// requireCustomAppWritePersona ensures the chat's speaking persona has coding
+// enabled before authoring, modifying, or deleting custom app code.
+func requireCustomAppWritePersona(ctx context.Context, d Deps, c agents.Caller, s *chatScope, action string) error {
+	if s.PersonaID == nil {
+		return apperr.Conflict("This chat has no persona with coding enabled to %s; enable coding in Manage personas.", action)
+	}
+	p, err := d.Q.GetPersona(ctx, store.GetPersonaParams{
+		ID:          *s.PersonaID,
+		WorkspaceID: c.Agent.WorkspaceID,
+		UserID:      s.UserID,
+	})
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !p.CanCode) {
+		return apperr.Conflict("This persona can't %s; tell the person coding isn't enabled in Manage personas.", action)
+	}
+	if err != nil {
+		return err
+	}
+	return nil
 }
 
 type ListCustomAppsIn struct{}
@@ -157,6 +178,9 @@ func createCustomApp(ctx context.Context, d Deps, c agents.Caller, in CreateCust
 	if err != nil {
 		return nil, err
 	}
+	if err := requireCustomAppWritePersona(ctx, d, c, s, "create custom apps"); err != nil {
+		return nil, err
+	}
 	app, err := svc.Create(ctx, c.Agent.WorkspaceID, s.UserID, customapps.CreateInput{
 		Slug:        in.Slug,
 		Name:        in.Name,
@@ -207,6 +231,9 @@ func updateCustomApp(ctx context.Context, d Deps, c agents.Caller, in UpdateCust
 	if err != nil {
 		return nil, err
 	}
+	if err := requireCustomAppWritePersona(ctx, d, c, s, "update custom apps"); err != nil {
+		return nil, err
+	}
 	slug, err := customapps.ValidSlug(in.Slug)
 	if err != nil {
 		return nil, err
@@ -251,6 +278,9 @@ func deleteCustomApp(ctx context.Context, d Deps, c agents.Caller, in DeleteCust
 	}
 	s, err := requireChat(ctx, d, c)
 	if err != nil {
+		return nil, err
+	}
+	if err := requireCustomAppWritePersona(ctx, d, c, s, "delete custom apps"); err != nil {
 		return nil, err
 	}
 	slug, err := customapps.ValidSlug(in.Slug)

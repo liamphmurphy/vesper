@@ -85,6 +85,9 @@ func (s *Server) ClearBackupEncryption(ctx context.Context, _ api.ClearBackupEnc
 // is stored. Once the response has started, a failure can only end it early;
 // the download then fails in the browser, and the cause is in the server log.
 func (s *Server) ExportInstance(ctx context.Context, _ api.ExportInstanceRequestObject) (api.ExportInstanceResponseObject, error) {
+	if isCompanionAuth(ctx) {
+		return companionForbiddenExport{}, nil
+	}
 	if s.Exporter == nil {
 		return nil, apperr.Conflict("this server isn't set up to export")
 	}
@@ -145,4 +148,11 @@ func (e encryptedInstanceArchive) VisitExportInstanceResponse(w http.ResponseWri
 	// An archive of everything must never be cached by a proxy or the browser.
 	w.Header().Set("Cache-Control", "no-store")
 	return e.ExportInstance200ApplicationoctetStreamResponse.VisitExportInstanceResponse(w)
+}
+
+type companionForbiddenExport struct{}
+
+func (companionForbiddenExport) VisitExportInstanceResponse(w http.ResponseWriter) error {
+	writeError(w, http.StatusForbidden, api.Forbidden, "companion devices are not permitted to export instance backups", "")
+	return nil
 }

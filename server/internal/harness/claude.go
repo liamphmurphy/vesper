@@ -76,14 +76,14 @@ func buildClaudeConfig(ws Workspace, t Turn, commandHook bool) (claudeConfig, er
 	} else {
 		env = map[string]string{}
 	}
-	if ws.TokenEnv != "" {
+	noTools := spec.HarnessOptions[agentdef.OptionNoTools] == "true"
+	noMCP := noTools || spec.HarnessOptions[agentdef.OptionNoMCP] == "true"
+	if !noMCP && ws.TokenEnv != "" && ws.Token != "" {
 		env[ws.TokenEnv] = ws.Token
 	}
 	for k, v := range claudePrivacyEnv {
 		env[k] = v
 	}
-	noTools := spec.HarnessOptions[agentdef.OptionNoTools] == "true"
-	noMCP := noTools || spec.HarnessOptions[agentdef.OptionNoMCP] == "true"
 	servers := map[string]mcpEntry{}
 	if !noMCP {
 		// The run token is written into the (git-excluded) config; it's

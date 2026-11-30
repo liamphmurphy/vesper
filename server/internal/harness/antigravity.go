@@ -98,7 +98,9 @@ func buildAgyConfig(ws Workspace, t Turn) (agyConfigBuild, error) {
 			return agyConfigBuild{}, err
 		}
 	}
-	if ws.TokenEnv != "" {
+	tokenEnv := ""
+	if !noMCP && ws.TokenEnv != "" && ws.Token != "" {
+		tokenEnv = ws.TokenEnv
 		env[ws.TokenEnv] = ws.Token
 	}
 
@@ -136,7 +138,7 @@ func buildAgyConfig(ws Workspace, t Turn) (agyConfigBuild, error) {
 	}
 
 	cfg := agyConfig{
-		Install: ws.ContainerSandbox, IsolatedHome: t.ConfigTag != "", TokenEnv: ws.TokenEnv, HookCommand: env["LAZYAGENTS_POLICY_HOOK_COMMAND"], MCPServers: servers,
+		Install: ws.ContainerSandbox, IsolatedHome: t.ConfigTag != "", TokenEnv: tokenEnv, HookCommand: env["LAZYAGENTS_POLICY_HOOK_COMMAND"], MCPServers: servers,
 		Settings: map[string]any{
 			"toolPermission":        "request-review",
 			"agentMode":             "",    // Default mode; agy 1.5.7+ otherwise defaults to "auto" (which forces terminal sandbox)

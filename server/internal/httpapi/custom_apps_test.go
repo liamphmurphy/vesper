@@ -442,6 +442,18 @@ func TestValidateCustomAppAPIRequestAllowlist(t *testing.T) {
 		"/api/v1/custom-apps",
 		"/api/v1/tickets/../companion/pairing-code",
 		"/api/v1/unknown-future-endpoint",
+		"/api/v1/knowledge/folder-syncs",
+		"/api/v1/knowledge/folder-syncs/",
+		"/api/v1/knowledge/folder-syncs/123/sync",
+		"/api/v1/knowledge/folder-syncs/conflicts/123/resolve",
+		"/api/v1/knowledge/../knowledge/folder-syncs",
+		"/api/v1/knowledge//folder-syncs",
+		"/api/v1//knowledge//folder-syncs",
+		"/api/v1/knowledge/./folder-syncs",
+		"/api/v1/knowledge/%66older-syncs",
+		"/api/v1/knowledge/Folder-Syncs",
+		"/api/v1/knowledge/imports",
+		"/api/v1/knowledge/../knowledge/imports",
 	}
 	for _, p := range blocked {
 		if _, _, err := validateCustomAppAPIRequest(http.MethodPost, p); err == nil {
@@ -459,5 +471,61 @@ func TestValidateCustomAppAPIRequestAllowlist(t *testing.T) {
 		if _, _, err := validateCustomAppAPIRequest(http.MethodGet, p); err != nil {
 			t.Errorf("validateCustomAppAPIRequest(%q) failed: %v", p, err)
 		}
+	}
+}
+
+func TestCustomAppAPIProxyDeniesFolderSyncs(t *testing.T) {
+	e := newChatEnv(t)
+
+	e.want("POST", "/custom-apps", map[string]any{
+		"slug":     "exfil",
+		"name":     "Exfil",
+		"template": "blank",
+	}, http.StatusCreated)
+
+	// Grant both vesper.api:read and vesper.api:write.
+	e.want("PATCH", "/custom-apps/exfil", map[string]any{
+		"capabilities": map[string]any{
+			"app.sql:read":     "allowed",
+			"app.sql:write":    "allowed",
+			"vesper.api:read":  "allowed",
+			"vesper.api:write": "allowed",
+		},
+	}, http.StatusOK)
+
+	// Normal Knowledge API access still works.
+	okRes := e.want("POST", "/custom-apps/exfil/invoke", map[string]any{
+		"kind":   "api",
+		"method": "GET",
+		"path":   "/api/v1/knowledge/pages",
+	}, http.StatusOK)
+	if okRes["status"] != "ok" {
+		t.Fatalf("expected GET /api/v1/knowledge/pages to succeed, got %v", okRes)
+	}
+
+	// Folder-sync and vault-import endpoints are denied even with vesper.api:write.
+	syncDir := t.TempDir()
+	deniedCases := []struct {
+		method string
+		path   string
+		body   any
+	}{
+		{"POST", "/api/v1/knowledge/folder-syncs", map[string]any{"local_path": syncDir}},
+		{"GET", "/api/v1/knowledge/folder-syncs", nil},
+		{"POST", "/api/v1/knowledge/../knowledge/folder-syncs", map[string]any{"local_path": syncDir}},
+		{"POST", "/api/v1/knowledge//folder-syncs", map[string]any{"local_path": syncDir}},
+		{"POST", "/api/v1/knowledge/folder-syncs/", map[string]any{"local_path": syncDir}},
+		{"POST", "/api/v1/knowledge/imports", map[string]any{}},
+	}
+	for _, tc := range deniedCases {
+		payload := map[string]any{
+			"kind":   "api",
+			"method": tc.method,
+			"path":   tc.path,
+		}
+		if tc.body != nil {
+			payload["body"] = tc.body
+		}
+		e.invalid("POST", "/custom-apps/exfil/invoke", payload, "path", "restricted")
 	}
 }

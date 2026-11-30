@@ -17,6 +17,8 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/seed"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/testdb"
+	"github.com/liamphmurphy/vesper/server/internal/tracker"
+	"github.com/liamphmurphy/vesper/server/internal/transfer"
 )
 
 func TestCompanionPairingAuthAndRevocation(t *testing.T) {
@@ -151,7 +153,12 @@ func TestCompanionBearerAuthStreamsSSEEvents(t *testing.T) {
 
 	hub := realtime.New()
 	defer hub.Close()
-	srv := &Server{Pool: pool, Q: q, Events: hub}
+	srv := &Server{
+		Pool:      pool,
+		Q:         q,
+		Events:    hub,
+		Companion: &CompanionRuntimeInfo{Enabled: true},
+	}
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
@@ -180,5 +187,193 @@ func TestCompanionBearerAuthStreamsSSEEvents(t *testing.T) {
 	}
 	if line := scanner.Text(); !strings.Contains(line, `"type":"reset"`) {
 		t.Fatalf("first SSE line = %q, want reset event", line)
+	}
+}
+
+func TestCompanionDisabledRejectsExistingTokensAndPairing(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.New(t)
+	q := store.New(pool)
+	if _, err := seed.Run(ctx, pool, seed.Options{UserName: "Liam", UserEmail: "liam@localhost"}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	u, err := q.GetLocalUser(ctx)
+	if err != nil {
+		t.Fatalf("GetLocalUser: %v", err)
+	}
+	code, _, err := companion.NewPairingCode(ctx, q)
+	if err != nil {
+		t.Fatalf("NewPairingCode: %v", err)
+	}
+	_, token, err := companion.RedeemPairingCode(ctx, q, u.ID, code, "Test iPhone", "ios")
+	if err != nil {
+		t.Fatalf("RedeemPairingCode: %v", err)
+	}
+	pendingCode, _, err := companion.NewPairingCode(ctx, q)
+	if err != nil {
+		t.Fatalf("NewPairingCode pending: %v", err)
+	}
+
+	hub := realtime.New()
+	defer hub.Close()
+	srv := &Server{
+		Pool:      pool,
+		Q:         q,
+		Tracker:   &tracker.Service{Pool: pool},
+		Events:    hub,
+		Companion: &CompanionRuntimeInfo{Enabled: true},
+	}
+	handler := srv.Handler()
+
+	// While enabled, the bearer token works on companion-accessible routes.
+	for _, path := range []string{"/api/v1/companion/status", "/api/v1/inbox", "/api/v1/chats"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("enabled GET %s = %d, want 200 (body=%s)", path, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Disable companion access: existing tokens must be rejected immediately.
+	srv.Companion.Enabled = false
+	for _, path := range []string{"/api/v1/companion/status", "/api/v1/inbox", "/api/v1/chats", "/events"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("disabled GET %s = %d, want 403 (body=%s)", path, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Redeeming a previously minted pairing code while disabled must also be refused.
+	pairBody, _ := json.Marshal(companionPairIn{
+		Code:       pendingCode,
+		DeviceName: "Late iPhone",
+		Platform:   "ios",
+	})
+	pairReq := httptest.NewRequest(http.MethodPost, CompanionPairPath, bytes.NewReader(pairBody))
+	pairRec := httptest.NewRecorder()
+	handler.ServeHTTP(pairRec, pairReq)
+	if pairRec.Code != http.StatusConflict {
+		t.Fatalf("disabled POST %s = %d, want 409 (body=%s)", CompanionPairPath, pairRec.Code, pairRec.Body.String())
+	}
+
+	// Nil CompanionRuntimeInfo must also reject bearer tokens.
+	srv.Companion = nil
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/inbox", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("nil Companion GET /api/v1/inbox = %d, want 403", rec.Code)
+	}
+}
+
+func TestCompanionBearerTokenRestrictedFromAdminAndExportRoutes(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.New(t)
+	q := store.New(pool)
+	if _, err := seed.Run(ctx, pool, seed.Options{UserName: "Liam", UserEmail: "liam@localhost"}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	u, err := q.GetLocalUser(ctx)
+	if err != nil {
+		t.Fatalf("GetLocalUser: %v", err)
+	}
+	code, _, err := companion.NewPairingCode(ctx, q)
+	if err != nil {
+		t.Fatalf("NewPairingCode: %v", err)
+	}
+	dev, token, err := companion.RedeemPairingCode(ctx, q, u.ID, code, "Test iPhone", "ios")
+	if err != nil {
+		t.Fatalf("RedeemPairingCode: %v", err)
+	}
+
+	srv := &Server{
+		Pool:      pool,
+		Q:         q,
+		Tracker:   &tracker.Service{Pool: pool},
+		Exporter:  &transfer.Exporter{Pool: pool, Blobs: noBlobs{}, AppVersion: "test"},
+		Companion: &CompanionRuntimeInfo{Enabled: true, Port: 8443},
+	}
+	handler := srv.Handler()
+
+	// 1. Companion bearer token must be rejected (403) on sensitive / desktop-only routes.
+	blocked := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api/v1/instance/export"},
+		{http.MethodGet, "/api/v1/tickets/../instance/export"},
+		{http.MethodGet, "/api/v1/instance/backup-encryption"},
+		{http.MethodPut, "/api/v1/instance/backup-encryption"},
+		{http.MethodDelete, "/api/v1/instance/backup-encryption"},
+		{http.MethodGet, "/api/v1/secrets"},
+		{http.MethodPost, "/api/v1/secrets"},
+		{http.MethodGet, "/api/v1/api-secrets"},
+		{http.MethodPost, "/api/v1/api-secrets"},
+		{http.MethodPost, "/api/v1/api-secret-approvals/00000000-0000-0000-0000-000000000001"},
+		{http.MethodPost, "/api/v1/companion/pairing-code"},
+		{http.MethodGet, "/api/v1/companion/devices"},
+		{http.MethodDelete, "/api/v1/companion/devices/" + dev.ID.String()},
+		{http.MethodGet, "/api/v1/sign-ins"},
+		{http.MethodPost, "/api/v1/browser-extension-token"},
+		{http.MethodPost, "/api/v1/agents/assistant/tokens"},
+		{http.MethodPut, "/api/v1/chats/00000000-0000-0000-0000-000000000001/local-only"},
+		{http.MethodGet, "/api/v1/runner/settings"},
+		{http.MethodGet, "/api/v1/knowledge/folder-syncs"},
+		{http.MethodGet, "/api/v1/wiki/export"},
+		{http.MethodGet, "/api/v1/memories/export"},
+		{http.MethodGet, "/api/v1/connectors"},
+		{http.MethodPost, "/api/v1/connector-approvals/00000000-0000-0000-0000-000000000001"},
+		{http.MethodPost, "/api/v1/connector-proposals/00000000-0000-0000-0000-000000000001"},
+		{http.MethodGet, "/api/v1/chats/00000000-0000-0000-0000-000000000001/connector-approvals"},
+		{http.MethodGet, "/api/v1/db-studio/connections"},
+		{http.MethodPut, "/api/v1/media/providers/gemini/secret"},
+	}
+	for _, tc := range blocked {
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("companion %s %s = %d, want 403 (body=%s)", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 2. Legitimate companion endpoints still succeed with the same token.
+	allowed := []string{
+		"/api/v1/companion/status",
+		"/api/v1/inbox",
+		"/api/v1/chats",
+		"/api/v1/personas",
+	}
+	for _, p := range allowed {
+		req := httptest.NewRequest(http.MethodGet, p, nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Errorf("companion GET %s = %d, want 200 (body=%s)", p, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 3. Normal session-authenticated owner requests still succeed on /api/v1/instance/export.
+	sessionToken, err := auth.NewSession(ctx, q)
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	exportReq := httptest.NewRequest(http.MethodGet, "/api/v1/instance/export", nil)
+	exportReq.AddCookie(&http.Cookie{Name: auth.SessionCookie, Value: sessionToken})
+	exportRec := httptest.NewRecorder()
+	handler.ServeHTTP(exportRec, exportReq)
+	if exportRec.Code != http.StatusOK {
+		t.Fatalf("owner session GET /api/v1/instance/export = %d, want 200 (body=%s)", exportRec.Code, exportRec.Body.String())
+	}
+	if ct := exportRec.Header().Get("Content-Type"); ct != "application/zip" {
+		t.Fatalf("owner session export Content-Type = %q, want application/zip", ct)
 	}
 }

@@ -4,15 +4,18 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/hex"
 	"io"
 	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -560,5 +563,157 @@ func TestEgressDNSRateLimitAndSyntheticTableNoUnexpiredEviction(t *testing.T) {
 	now = now.Add(tbl.ttl + time.Second)
 	if _, ok := tbl.Allocate("three.example", []net.IP{net.IPv4(1, 1, 1, 3)}); !ok {
 		t.Fatal("expected expired slot to be reclaimed")
+	}
+}
+
+func TestEgressCacheOfflineOnlyWhenAllowPublicFalse(t *testing.T) {
+	var upstreamHits atomic.Int32
+	blobData := []byte("egress-cached-oci-blob")
+	blobSum := sha256.Sum256(blobData)
+	cachedDigest := "sha256:" + hex.EncodeToString(blobSum[:])
+	uncachedSum := sha256.Sum256([]byte("egress-uncached-oci-blob"))
+	uncachedDigest := "sha256:" + hex.EncodeToString(uncachedSum[:])
+
+	var upstreamURL string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHits.Add(1)
+		switch r.URL.Path {
+		case "/goproxy/example.com/mod/@v/v1.0.0.info":
+			_, _ = io.WriteString(w, `{"Version":"v1.0.0"}`)
+		case "/goproxy/example.com/mod/@v/v2.0.0.info":
+			_, _ = io.WriteString(w, `{"Version":"v2.0.0"}`)
+		case "/npm/is-odd":
+			_, _ = io.WriteString(w, `{"tarball":"`+upstreamURL+`/npm/is-odd/-/is-odd-3.0.1.tgz"}`)
+		case "/nix/abc.narinfo":
+			_, _ = io.WriteString(w, "StorePath: /nix/store/abc-hello\nNarHash: sha256:0000\nNarSize: 12\n")
+		case "/v2/library/alpine/blobs/" + cachedDigest:
+			_, _ = w.Write(blobData)
+		case "/v2/library/alpine/manifests/latest":
+			_, _ = io.WriteString(w, `{"schemaVersion":2}`)
+		default:
+			_, _ = io.WriteString(w, "upstream-ok")
+		}
+	}))
+	defer upstream.Close()
+	upstreamURL = upstream.URL
+
+	cs, err := NewCacheStore(CacheStoreConfig{
+		Dir:         t.TempDir(),
+		GoUpstream:  upstream.URL + "/goproxy",
+		NPMUpstream: upstream.URL + "/npm",
+		NixUpstream: upstream.URL + "/nix",
+		OCIUpstream: upstream.URL,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var allow atomic.Bool
+	allow.Store(true)
+	eg := NewEgress(EgressConfig{
+		CacheHandler: cs,
+		AllowPublic:  allow.Load,
+	})
+	defer eg.Close()
+
+	hc := &http.Client{
+		Transport: &http.Transport{
+			DialContext: func(context.Context, string, string) (net.Conn, error) {
+				c, s := net.Pipe()
+				go eg.ServeTCPConn(s)
+				_ = guestproto.WriteEgressTCPHeader(c, net.IP(internalCacheIP[:]), 80)
+				return c, nil
+			},
+		},
+	}
+
+	get := func(path string, extraHeaders map[string]string) (int, string, http.Header) {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodGet, "http://"+InternalCacheHost+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for k, v := range extraHeaders {
+			req.Header.Set(k, v)
+		}
+		res, err := hc.Do(req)
+		if err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
+		defer res.Body.Close()
+		b, _ := io.ReadAll(res.Body)
+		return res.StatusCode, string(b), res.Header
+	}
+
+	// 1. With AllowPublic=true, cache misses fetch from upstream and populate disk cache.
+	for _, p := range []string{
+		"/goproxy/example.com/mod/@v/v1.0.0.info",
+		"/npm/is-odd",
+		"/nix/abc.narinfo",
+		"/v2/library/alpine/blobs/" + cachedDigest,
+	} {
+		code, _, h := get(p, nil)
+		if code != http.StatusOK || h.Get("X-Vesper-Cache") != "MISS" {
+			t.Fatalf("online %s: status=%d cache=%q, want 200 MISS", p, code, h.Get("X-Vesper-Cache"))
+		}
+	}
+	if upstreamHits.Load() != 4 {
+		t.Fatalf("expected 4 upstream hits while AllowPublic=true, got %d", upstreamHits.Load())
+	}
+
+	// 2. Flip AllowPublic=false: cache misses on all routes must return 403 with 0 upstream
+	// requests, even if the guest attempts to spoof internal override headers.
+	allow.Store(false)
+	upstreamHits.Store(0)
+	spoofHeaders := map[string]string{
+		"X-Vesper-Cache-Offline-Only": "0",
+		"X-Vesper-Allow-Public":       "1",
+		"X-Vesper-Cache":              "HIT",
+	}
+	for _, p := range []string{
+		"/goproxy/attacker.com/exfil/@v/list",
+		"/npm/@attacker/base64-secret",
+		"/nix/exfil.narinfo",
+		"/v2/attacker.com/exfil/blobs/" + uncachedDigest,
+		"/v2/attacker.com/exfil/manifests/latest",
+	} {
+		code, _, h := get(p, spoofHeaders)
+		if code != http.StatusForbidden {
+			t.Fatalf("offline miss %s: status=%d, want 403", p, code)
+		}
+		if h.Get("X-Vesper-Cache") != "MISS" {
+			t.Fatalf("offline miss %s: X-Vesper-Cache=%q, want MISS", p, h.Get("X-Vesper-Cache"))
+		}
+	}
+	if upstreamHits.Load() != 0 {
+		t.Fatalf("offline cache misses via egress triggered %d upstream requests, want 0", upstreamHits.Load())
+	}
+
+	// 3. While AllowPublic=false, pre-populated local cache hits still work with 0 upstream requests.
+	for _, p := range []string{
+		"/goproxy/example.com/mod/@v/v1.0.0.info",
+		"/npm/is-odd",
+		"/nix/abc.narinfo",
+		"/v2/library/alpine/blobs/" + cachedDigest,
+	} {
+		code, _, h := get(p, nil)
+		if code != http.StatusOK || h.Get("X-Vesper-Cache") != "HIT" {
+			t.Fatalf("offline hit %s: status=%d cache=%q, want 200 HIT", p, code, h.Get("X-Vesper-Cache"))
+		}
+	}
+	if upstreamHits.Load() != 0 {
+		t.Fatalf("offline cache hits via egress triggered %d upstream requests, want 0", upstreamHits.Load())
+	}
+
+	// 4. Flip AllowPublic=true again: cache misses resume fetching from upstream normally.
+	allow.Store(true)
+	if code, body, _ := get("/goproxy/example.com/mod/@v/v2.0.0.info", nil); code != http.StatusOK || !strings.Contains(body, "v2.0.0") {
+		t.Fatalf("re-enabled goproxy miss: status=%d body=%q", code, body)
+	}
+	if code, body, _ := get("/v2/library/alpine/manifests/latest", nil); code != http.StatusOK || !strings.Contains(body, "schemaVersion") {
+		t.Fatalf("re-enabled oci manifest: status=%d body=%q", code, body)
+	}
+	if upstreamHits.Load() != 2 {
+		t.Fatalf("expected 2 upstream hits after re-enabling AllowPublic, got %d", upstreamHits.Load())
 	}
 }

@@ -121,6 +121,54 @@ type AutomationEventInput struct {
 	Payload        map[string]any
 }
 
+// AutomationCausation carries causation depth, origin workflow run, and
+// untrusted taint across action execution so downstream events never reset them.
+type AutomationCausation struct {
+	Depth       int
+	OriginRunID uuid.UUID
+	Untrusted   bool
+}
+
+type automationCausationKey struct{}
+
+// WithAutomationCausation attaches automation causation metadata to ctx,
+// monotonically preserving any higher depth or untrusted taint already on ctx.
+func WithAutomationCausation(ctx context.Context, c AutomationCausation) context.Context {
+	if prev, ok := AutomationCausationFromContext(ctx); ok {
+		if prev.Depth > c.Depth {
+			c.Depth = prev.Depth
+		}
+		if prev.Untrusted {
+			c.Untrusted = true
+		}
+		if c.OriginRunID == uuid.Nil {
+			c.OriginRunID = prev.OriginRunID
+		}
+	}
+	return context.WithValue(ctx, automationCausationKey{}, c)
+}
+
+// AutomationCausationFromContext returns any causation metadata attached to ctx.
+func AutomationCausationFromContext(ctx context.Context) (AutomationCausation, bool) {
+	if ctx == nil {
+		return AutomationCausation{}, false
+	}
+	c, ok := ctx.Value(automationCausationKey{}).(AutomationCausation)
+	return c, ok
+}
+
+func automationCausationForRun(run store.WorkflowRun) AutomationCausation {
+	depth := int(run.CausationDepth)
+	if depth < 1 {
+		depth = 1
+	}
+	return AutomationCausation{
+		Depth:       depth,
+		OriginRunID: run.ID,
+		Untrusted:   run.UntrustedInput,
+	}
+}
+
 // TestTriggerResult reports the outcome of a dry-run or live trigger test.
 type TestTriggerResult struct {
 	Matched        bool       `json:"matched"`
@@ -488,6 +536,21 @@ type triggerMeta struct {
 }
 
 func (s *Service) dispatchTrigger(ctx context.Context, q *store.Queries, t triggerMeta, ev AutomationEventInput, dryRun bool) (TestTriggerResult, error) {
+	// Inherit causation depth, origin run, and untrusted taint from ctx so
+	// downstream events emitted during action/output execution never reset them.
+	if caus, ok := AutomationCausationFromContext(ctx); ok {
+		if ev.CausationDepth < caus.Depth {
+			ev.CausationDepth = caus.Depth
+		}
+		if caus.Untrusted {
+			ev.Untrusted = true
+		}
+		if ev.OriginRunID == nil && caus.OriginRunID != uuid.Nil {
+			id := caus.OriginRunID
+			ev.OriginRunID = &id
+		}
+	}
+
 	payloadBytes, _ := json.Marshal(ev.Payload)
 	if len(payloadBytes) == 0 {
 		payloadBytes = []byte("{}")
@@ -918,7 +981,14 @@ func AutomationTemplates() []AutomationTemplate {
 						},
 					},
 					{
-						ID: "log_expense", Type: NodeAction, Title: "Log expense note", X: 760, Y: 250,
+						ID: "review_expense", Type: NodeGate, Title: "Approve expense note", X: 700, Y: 250,
+						Config: WorkflowConfig{
+							Prompt: "Review the extracted expense from untrusted mail before writing it to Knowledge.",
+							Show:   []string{"extract_json"},
+						},
+					},
+					{
+						ID: "log_expense", Type: NodeAction, Title: "Log expense note", X: 940, Y: 250,
 						Config: WorkflowConfig{
 							ActionKind: "export_knowledge",
 							ActionParams: map[string]string{
@@ -933,7 +1003,8 @@ func AutomationTemplates() []AutomationTemplate {
 					{From: "trigger", To: "extract_json"},
 					{From: "extract_json", To: "route_kind"},
 					{From: "route_kind", To: "propose_trip", Condition: "true", Label: "Travel"},
-					{From: "route_kind", To: "log_expense", Condition: "false", Label: "Expense"},
+					{From: "route_kind", To: "review_expense", Condition: "false", Label: "Expense"},
+					{From: "review_expense", To: "log_expense"},
 				},
 			},
 		},

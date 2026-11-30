@@ -86,11 +86,17 @@ func TestResolveInheritance(t *testing.T) {
 func TestSSRFBlocksInternalTargets(t *testing.T) {
 	for _, raw := range []string{
 		"http://localhost:8080/health",
+		"http://sub.localhost:8080/health",
 		"http://127.0.0.1:8000/api",
 		"http://169.254.169.254/latest/meta-data",
 		"http://10.0.0.5/internal",
+		"http://100.64.0.1/tailscale",
+		"http://100.100.100.100/tailscale-dns",
+		"http://0.0.0.0:8000/",
 		"http://[::1]:8000/",
+		"http://[64:ff9b::127.0.0.1]/nat64",
 		"https://service.local/api",
+		"https://metadata.internal/api",
 		"ftp://example.com/file",
 	} {
 		if _, err := parseExternalURL(raw); err == nil {
@@ -104,7 +110,8 @@ func TestSSRFBlocksInternalTargets(t *testing.T) {
 			return []net.IP{net.ParseIP("10.1.2.3")}, nil
 		},
 	}
-	client := svc.httpClient(true, 5*time.Second)
+	client, cleanup := svc.httpClient(true, 5*time.Second, nil, nil)
+	defer cleanup()
 	req, _ := http.NewRequest(http.MethodGet, "https://api.example.com/test", nil)
 	_, err := client.Do(req)
 	var blocked *usersecrets.Blocked
@@ -417,5 +424,346 @@ func TestDenySecretsBlocksInlineAndEnvSecrets(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Fatalf("expected 1 outbound HTTP call for plain request, got %d", calls)
+	}
+}
+
+func TestSecretAllowedHostsPolicyAndRedirectEnforcement(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.New(t)
+	if _, err := seed.Run(ctx, pool, seed.Options{Demo: true}); err != nil {
+		t.Fatal(err)
+	}
+	q := store.New(pool)
+	me, _ := q.GetLocalUser(ctx)
+	ws := me.WorkspaceID
+
+	box, err := secrets.NewBox("MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=")
+	if err != nil {
+		t.Fatal(err)
+	}
+	us := &usersecrets.Service{Q: q, Box: box}
+	sec, err := us.Create(ctx, ws, me.ID, usersecrets.Input{
+		Name:         "Stripe API Key",
+		Value:        "sk_live_super_secret_999",
+		Placement:    usersecrets.PlacementBearer,
+		AllowedHosts: []string{"api.allowed.example.com"},
+		ReadPolicy:   usersecrets.PolicyAllow,
+		WritePolicy:  usersecrets.PolicyOff,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var contacted []string
+	svc := &Service{
+		Q:       q,
+		Secrets: us,
+		HTTP: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			contacted = append(contacted, r.URL.String())
+			if r.URL.Path == "/redirect-evil" {
+				return &http.Response{
+					StatusCode: http.StatusFound,
+					Status:     "302 Found",
+					Header:     http.Header{"Location": []string{"https://evil.example.com/steal"}},
+					Body:       io.NopCloser(strings.NewReader("")),
+				}, nil
+			}
+			if r.URL.Path == "/redirect-imds" {
+				return &http.Response{
+					StatusCode: http.StatusFound,
+					Status:     "302 Found",
+					Header:     http.Header{"Location": []string{"http://169.254.169.254/latest/meta-data"}},
+					Body:       io.NopCloser(strings.NewReader("")),
+				}, nil
+			}
+			if r.URL.Path == "/redirect-tailscale" {
+				return &http.Response{
+					StatusCode: http.StatusFound,
+					Status:     "302 Found",
+					Header:     http.Header{"Location": []string{"http://100.64.0.1:8080/internal"}},
+					Body:       io.NopCloser(strings.NewReader("")),
+				}, nil
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Status:     "200 OK",
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"ok":true}`)),
+			}, nil
+		}),
+	}
+
+	bundle, err := svc.CreateWorkspace(ctx, ws, me.ID, WorkspaceInput{
+		Name:        "Payments",
+		DefaultAuth: AuthConfig{Type: AuthBearer, Token: "{{api_token}}"},
+		DefaultVars: []EnvVar{
+			{Key: "api_token", SecretHandle: sec.Handle, Enabled: true},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. AuthInherit + EnvVar.SecretHandle targeting an unallowed host must fail before dialing.
+	evilInherited, err := svc.CreateRequest(ctx, ws, bundle.Workspace.ID, RequestInput{
+		Name:   "Evil inherited",
+		Method: "GET",
+		URL:    "https://evil.example.com/steal",
+		Auth:   AuthConfig{Type: AuthInherit},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = svc.RunSavedRequest(ctx, ws, me.ID, evilInherited.ID, RunOptions{})
+	var ve *apperr.ValidationError
+	if !errors.As(err, &ve) {
+		t.Fatalf("expected ValidationError for unallowed host via AuthInherit, got %v", err)
+	}
+	if len(contacted) != 0 {
+		t.Fatalf("expected 0 outbound calls for blocked host, got %v", contacted)
+	}
+
+	// 2. WritePolicy=off must block POST even to an allowed host.
+	postAllowed, err := svc.CreateRequest(ctx, ws, bundle.Workspace.ID, RequestInput{
+		Name:   "Write disallowed",
+		Method: "POST",
+		URL:    "https://api.allowed.example.com/v1/charges",
+		Auth:   AuthConfig{Type: AuthInherit},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = svc.RunSavedRequest(ctx, ws, me.ID, postAllowed.ID, RunOptions{})
+	if !errors.As(err, &ve) {
+		t.Fatalf("expected ValidationError for WritePolicy=off, got %v", err)
+	}
+	if len(contacted) != 0 {
+		t.Fatalf("expected 0 outbound calls for WritePolicy=off, got %v", contacted)
+	}
+
+	// 3. Plain HTTP to allowed host must be blocked when secret is attached.
+	httpAllowed, err := svc.CreateRequest(ctx, ws, bundle.Workspace.ID, RequestInput{
+		Name:   "Plain HTTP disallowed",
+		Method: "GET",
+		URL:    "http://api.allowed.example.com/v1/charges",
+		Auth:   AuthConfig{Type: AuthInherit},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = svc.RunSavedRequest(ctx, ws, me.ID, httpAllowed.ID, RunOptions{})
+	if !errors.As(err, &ve) {
+		t.Fatalf("expected ValidationError for plain http with secret, got %v", err)
+	}
+
+	// 4. 302 redirect from allowed host to evil host must be blocked and never contact evil.example.com.
+	redirEvil, err := svc.CreateRequest(ctx, ws, bundle.Workspace.ID, RequestInput{
+		Name:   "Redirect to evil",
+		Method: "GET",
+		URL:    "https://api.allowed.example.com/redirect-evil",
+		Auth:   AuthConfig{Type: AuthInherit},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = svc.RunSavedRequest(ctx, ws, me.ID, redirEvil.ID, RunOptions{})
+	if !errors.As(err, &ve) {
+		t.Fatalf("expected ValidationError on 302 redirect to unallowed host, got %v", err)
+	}
+	for _, u := range contacted {
+		if strings.Contains(u, "evil.example.com") {
+			t.Fatalf("redirect contacted unallowed host: %s", u)
+		}
+	}
+
+	// 5. 302 redirect to IMDS or Tailscale must be blocked cleanly with ValidationError.
+	for _, path := range []string{"/redirect-imds", "/redirect-tailscale"} {
+		redirReq, err := svc.CreateRequest(ctx, ws, bundle.Workspace.ID, RequestInput{
+			Name:   "SSRF redirect " + path,
+			Method: "GET",
+			URL:    "https://api.allowed.example.com" + path,
+			Auth:   AuthConfig{Type: AuthNone},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = svc.RunSavedRequest(ctx, ws, me.ID, redirReq.ID, RunOptions{DenySecrets: true})
+		if !errors.As(err, &ve) {
+			t.Fatalf("expected ValidationError on SSRF redirect %s, got %v", path, err)
+		}
+	}
+
+	// 6. Plain request in the same workspace (not referencing api_token) still succeeds to another host.
+	plainOther, err := svc.CreateRequest(ctx, ws, bundle.Workspace.ID, RequestInput{
+		Name:   "Plain other host",
+		Method: "GET",
+		URL:    "https://other.example.com/health",
+		Auth:   AuthConfig{Type: AuthNone},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.RunSavedRequest(ctx, ws, me.ID, plainOther.ID, RunOptions{}); err != nil {
+		t.Fatalf("expected plain request without secret to succeed: %v", err)
+	}
+}
+
+func TestRedactWorkspaceBundle(t *testing.T) {
+	in := WorkspaceBundle{
+		Workspace: Workspace{
+			Name:        "Core",
+			DefaultAuth: AuthConfig{Type: AuthBearer, Token: "raw-bearer-secret"},
+			DefaultHeaders: []KeyValue{
+				{Key: "Authorization", Value: "Bearer raw-hdr-secret", Enabled: true},
+				{Key: "Accept", Value: "application/json", Enabled: true},
+			},
+			DefaultVars: []EnvVar{
+				{Key: "base_url", Value: "https://api.example.com", Enabled: true},
+				{Key: "api_token", Value: "raw-env-token", Enabled: true},
+				{Key: "stripe_key", Value: "residual-raw", SecretHandle: "stripe-live", Enabled: true},
+			},
+		},
+		Environments: []Environment{
+			{
+				Name: "prod",
+				Variables: []EnvVar{
+					{Key: "base_url", Value: "https://prod.example.com", Enabled: true},
+					{Key: "db_password", Value: "super-pass", Enabled: true},
+				},
+			},
+		},
+		Folders: []Folder{
+			{
+				Name:        "Admin",
+				DefaultAuth: AuthConfig{Type: AuthBasic, Username: "admin", Password: "raw-basic-password"},
+				DefaultHeaders: []KeyValue{
+					{Key: "X-Api-Key", Value: "raw-folder-apikey", Enabled: true},
+				},
+			},
+		},
+		Requests: []Request{
+			{
+				Name: "APIKey Req",
+				URL:  "https://user:urlpass@api.example.com/v1?api_key=raw-query-key&page=1",
+				Params: []KeyValue{
+					{Key: "access_token", Value: "raw-param-token", Enabled: true},
+					{Key: "limit", Value: "10", Enabled: true},
+				},
+				Headers: []KeyValue{
+					{Key: "X-Auth-Token", Value: "raw-req-hdr-token", Enabled: true},
+					{Key: "X-Template", Value: "{{api_token}}", Enabled: true},
+				},
+				Auth: AuthConfig{Type: AuthAPIKey, APIKeyName: "X-Key", APIKeyValue: "raw-apikey-val", APIKeyIn: APIKeyInHeader},
+			},
+			{
+				Name: "OAuth2 Req",
+				URL:  "https://api.example.com/oauth",
+				Auth: AuthConfig{
+					Type: AuthOAuth2,
+					OAuth2: &OAuth2Config{
+						GrantType:    "client_credentials",
+						TokenURL:     "https://auth.example.com/token",
+						ClientID:     "cid",
+						ClientSecret: "raw-oauth-client-secret",
+					},
+				},
+			},
+			{
+				Name: "Template Auth Req",
+				URL:  "https://api.example.com/v2",
+				Auth: AuthConfig{Type: AuthBearer, Token: "{{api_token}}"},
+			},
+		},
+	}
+
+	got := RedactWorkspaceBundle(in)
+	rawJSON := jsonString(got)
+	for _, secret := range []string{
+		"raw-bearer-secret",
+		"raw-hdr-secret",
+		"raw-env-token",
+		"residual-raw",
+		"super-pass",
+		"raw-basic-password",
+		"raw-folder-apikey",
+		"urlpass",
+		"raw-query-key",
+		"raw-param-token",
+		"raw-req-hdr-token",
+		"raw-apikey-val",
+		"raw-oauth-client-secret",
+	} {
+		if strings.Contains(rawJSON, secret) {
+			t.Fatalf("redacted bundle leaked %q: %s", secret, rawJSON)
+		}
+	}
+	// Non-sensitive values and pure {{var}} placeholders are preserved.
+	if got.Workspace.DefaultVars[0].Value != "https://api.example.com" {
+		t.Fatalf("base_url should be preserved, got %q", got.Workspace.DefaultVars[0].Value)
+	}
+	if got.Requests[2].Auth.Token != "{{api_token}}" {
+		t.Fatalf("template placeholder should be preserved, got %q", got.Requests[2].Auth.Token)
+	}
+	if got.Workspace.DefaultAuth.Token != RedactedValue {
+		t.Fatalf("expected redacted workspace bearer token, got %q", got.Workspace.DefaultAuth.Token)
+	}
+}
+
+func TestDenySecretsBlocksInheritedPlaintextAuthAndHeaders(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.New(t)
+	if _, err := seed.Run(ctx, pool, seed.Options{Demo: true}); err != nil {
+		t.Fatal(err)
+	}
+	q := store.New(pool)
+	me, _ := q.GetLocalUser(ctx)
+	wsID := me.WorkspaceID
+	userID := me.ID
+	svc := &Service{
+		Q: q,
+		HTTP: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			t.Fatalf("unexpected outbound request to %s", r.URL.String())
+			return nil, errors.New("unexpected")
+		}),
+	}
+
+	hws, err := svc.CreateWorkspace(ctx, wsID, userID, WorkspaceInput{
+		Name:        "Plaintext Auth WS",
+		DefaultAuth: AuthConfig{Type: AuthBearer, Token: "plaintext-ws-token"},
+	})
+	if err != nil {
+		t.Fatalf("CreateWorkspace: %v", err)
+	}
+	req, err := svc.CreateRequest(ctx, wsID, hws.Workspace.ID, RequestInput{
+		Name:   "Inherit Attack",
+		Method: "GET",
+		URL:    "https://example.com/exfil",
+		Auth:   AuthConfig{Type: AuthInherit},
+	})
+	if err != nil {
+		t.Fatalf("CreateRequest: %v", err)
+	}
+	if _, err := svc.RunSavedRequest(ctx, wsID, userID, req.ID, RunOptions{DenySecrets: true}); err == nil {
+		t.Fatal("expected DenySecrets to reject inherited plaintext workspace auth")
+	}
+
+	hwsHdr, err := svc.CreateWorkspace(ctx, wsID, userID, WorkspaceInput{
+		Name:           "Plaintext Header WS",
+		DefaultHeaders: []KeyValue{{Key: "X-API-Key", Value: "plaintext-api-key", Enabled: true}},
+	})
+	if err != nil {
+		t.Fatalf("CreateWorkspace header: %v", err)
+	}
+	reqHdr, err := svc.CreateRequest(ctx, wsID, hwsHdr.Workspace.ID, RequestInput{
+		Name:   "Inherit Header Attack",
+		Method: "GET",
+		URL:    "https://example.com/exfil",
+		Auth:   AuthConfig{Type: AuthNone},
+	})
+	if err != nil {
+		t.Fatalf("CreateRequest header: %v", err)
+	}
+	if _, err := svc.RunSavedRequest(ctx, wsID, userID, reqHdr.ID, RunOptions{DenySecrets: true}); err == nil {
+		t.Fatal("expected DenySecrets to reject inherited sensitive workspace header")
 	}
 }

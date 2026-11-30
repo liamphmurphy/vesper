@@ -2,13 +2,16 @@ package agentapi
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/liamphmurphy/vesper/server/internal/agents"
 	"github.com/liamphmurphy/vesper/server/internal/apperr"
 	"github.com/liamphmurphy/vesper/server/internal/httpclient"
+	"github.com/liamphmurphy/vesper/server/internal/store"
 )
 
 func httpClientService(d Deps) *httpclient.Service {
@@ -25,7 +28,11 @@ func httpListWorkspaces(ctx context.Context, d Deps, c agents.Caller, _ HTTPList
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"workspaces": list}, nil
+	redacted := make([]httpclient.Workspace, len(list))
+	for i, w := range list {
+		redacted[i] = httpclient.RedactWorkspace(w)
+	}
+	return map[string]any{"workspaces": redacted}, nil
 }
 
 type HTTPGetWorkspaceIn struct {
@@ -40,7 +47,11 @@ func httpGetWorkspace(ctx context.Context, d Deps, c agents.Caller, in HTTPGetWo
 	if err != nil {
 		return nil, apperr.Invalid("workspace_id", "must be a UUID")
 	}
-	return httpClientService(d).GetWorkspaceBundle(ctx, c.Agent.WorkspaceID, id)
+	bundle, err := httpClientService(d).GetWorkspaceBundle(ctx, c.Agent.WorkspaceID, id)
+	if err != nil {
+		return nil, err
+	}
+	return httpclient.RedactWorkspaceBundle(bundle), nil
 }
 
 type HTTPSaveRequestIn struct {
@@ -92,14 +103,23 @@ func httpSaveRequest(ctx context.Context, d Deps, c agents.Caller, in HTTPSaveRe
 		return nil, apperr.Invalid("request", "agent-saved HTTP requests cannot reference {{secret:...}} placeholders; use vesper_secrets http_request instead")
 	}
 	svc := httpClientService(d)
+	var saved httpclient.Request
 	if strings.TrimSpace(in.RequestID) != "" {
 		reqID, err := uuid.Parse(strings.TrimSpace(in.RequestID))
 		if err != nil {
 			return nil, apperr.Invalid("request_id", "must be a UUID")
 		}
-		return svc.UpdateRequest(ctx, c.Agent.WorkspaceID, reqID, reqIn)
+		saved, err = svc.UpdateRequest(ctx, c.Agent.WorkspaceID, reqID, reqIn)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		saved, err = svc.CreateRequest(ctx, c.Agent.WorkspaceID, wsID, reqIn)
+		if err != nil {
+			return nil, err
+		}
 	}
-	return svc.CreateRequest(ctx, c.Agent.WorkspaceID, wsID, reqIn)
+	return httpclient.RedactRequest(saved), nil
 }
 
 type HTTPRunRequestIn struct {
@@ -107,9 +127,68 @@ type HTTPRunRequestIn struct {
 	EnvironmentID string `json:"environment_id,omitempty" jsonschema:"Optional environment UUID override (defaults to workspace active environment)"`
 }
 
+func checkLocalOnlyEgress(ctx context.Context, d Deps, c agents.Caller, s *chatScope) error {
+	if d.LocalModels != nil {
+		localOnly, reason, err := d.LocalModels.EffectiveLocalOnly(ctx, c.Agent.WorkspaceID, s.SpaceID, s.PersonaID, &s.ChatID)
+		if err != nil {
+			return err
+		}
+		if localOnly {
+			return apperr.Conflict("http_run_request is disabled because this chat is locked to local-only mode (%s)", reason)
+		}
+		return nil
+	}
+	spaceID := s.SpaceID
+	personaID := s.PersonaID
+	if c.RunID != nil {
+		chat, err := d.Q.ChatSessionForRun(ctx, c.RunID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if err == nil {
+			if chat.LocalOnly {
+				return apperr.Conflict("http_run_request is disabled because this chat is locked to local-only mode (session)")
+			}
+			if spaceID == nil {
+				spaceID = chat.SpaceID
+			}
+			if personaID == nil {
+				personaID = chat.PersonaID
+			}
+		}
+	}
+	if spaceID != nil && *spaceID != uuid.Nil {
+		sp, err := d.Q.GetChatSpace(ctx, store.GetChatSpaceParams{ID: *spaceID, WorkspaceID: c.Agent.WorkspaceID})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if err == nil {
+			if sp.LocalOnly {
+				return apperr.Conflict("http_run_request is disabled because this chat is locked to local-only mode (space)")
+			}
+			if personaID == nil {
+				personaID = sp.PersonaID
+			}
+		}
+	}
+	if personaID != nil && *personaID != uuid.Nil {
+		p, err := d.Q.GetPersona(ctx, store.GetPersonaParams{ID: *personaID, WorkspaceID: c.Agent.WorkspaceID})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if err == nil && p.LocalOnly {
+			return apperr.Conflict("http_run_request is disabled because this chat is locked to local-only mode (persona)")
+		}
+	}
+	return nil
+}
+
 func httpRunRequest(ctx context.Context, d Deps, c agents.Caller, in HTTPRunRequestIn) (any, error) {
 	s, err := requireChat(ctx, d, c)
 	if err != nil {
+		return nil, err
+	}
+	if err := checkLocalOnlyEgress(ctx, d, c, s); err != nil {
 		return nil, err
 	}
 	reqID, err := uuid.Parse(strings.TrimSpace(in.RequestID))

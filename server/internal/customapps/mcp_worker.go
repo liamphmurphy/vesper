@@ -25,11 +25,19 @@ import (
 )
 
 const (
-	mcpDiscoveryTimeout = 10 * time.Second
-	mcpCallTimeout      = 2 * time.Minute
-	maxWorkerLineBytes  = 40 << 20 // a 25 MB fetch, base64-encoded, plus the JSON around it
-	maxWorkerStderr     = 32 << 10
+	mcpDiscoveryTimeout   = 10 * time.Second
+	mcpCallTimeout        = 2 * time.Minute
+	maxWorkerLineBytes    = 40 << 20 // a 25 MB fetch, base64-encoded, plus the JSON around it
+	maxWorkerStderr       = 32 << 10
+	allowHostMCPWorkerEnv = "VESPER_ALLOW_HOST_MCP_WORKER"
 )
+
+func hostMCPWorkerAllowed(explicit bool) bool {
+	if explicit {
+		return true
+	}
+	return strings.TrimSpace(os.Getenv(allowHostMCPWorkerEnv)) == "1"
+}
 
 // ApprovalRequiredError indicates an interactive UI MCP call needs explicit
 // user approval for a specific capability before proceeding.
@@ -82,6 +90,10 @@ type MCPCallContext struct {
 	// VM, when non-nil, executes the server.ts Node worker inside the app's
 	// isolated Linux microVM instead of a host Node subprocess.
 	VM VMBackend
+	// AllowHostFallback, when true (or when VESPER_ALLOW_HOST_MCP_WORKER=1),
+	// permits running the Node worker on the host OS when VM is nil.
+	// Never enabled by default in production; CallMCPTool fails closed without a VM.
+	AllowHostFallback bool
 }
 
 func vmSpecForApp(appID uuid.UUID, slug string, mounts Mounts, caps Capabilities) VMAppSpec {
@@ -120,21 +132,65 @@ type workerRPCResult struct {
 	ApprovalRequired *ApprovalRequiredError `json:"approval_required,omitempty"`
 }
 
-// ExtractMCPTools runs a freshly bundled custom app MCP server under Node's
-// permission sandbox with all host RPCs denied to validate and extract its tool list.
+// ExtractMCPToolsOptions configures how ExtractMCPToolsWithOptions executes
+// tool discovery for a bundled custom app MCP server.
+type ExtractMCPToolsOptions struct {
+	NodeBinary        string
+	VM                VMBackend
+	Slug              string
+	AllowHostFallback bool
+}
+
+// ExtractMCPTools validates and extracts a custom app MCP server's tool list.
+// Without a microVM backend (see ExtractMCPToolsWithOptions), it fails closed
+// unless VESPER_ALLOW_HOST_MCP_WORKER=1 is explicitly set.
 func ExtractMCPTools(ctx context.Context, nodeBinary, bundleJS string) ([]MCPToolSpec, error) {
+	return ExtractMCPToolsWithOptions(ctx, ExtractMCPToolsOptions{NodeBinary: nodeBinary}, bundleJS)
+}
+
+// ExtractMCPToolsWithOptions runs a freshly bundled custom app MCP server with
+// all host RPCs denied to validate and extract its tool list. When opts.VM is
+// non-nil, discovery runs inside an ephemeral zero-network, zero-mount microVM
+// (AllowPublic: false) that is deleted on return. When opts.VM is nil, it fails
+// closed unless opts.AllowHostFallback or VESPER_ALLOW_HOST_MCP_WORKER=1 is set.
+func ExtractMCPToolsWithOptions(ctx context.Context, opts ExtractMCPToolsOptions, bundleJS string) ([]MCPToolSpec, error) {
 	if strings.TrimSpace(bundleJS) == "" {
 		return nil, nil
 	}
 	tctx, cancel := context.WithTimeout(ctx, mcpDiscoveryTimeout)
 	defer cancel()
 
-	raw, err := runMCPWorker(tctx, nodeBinary, bundleJS, workerInitMsg{
+	initMsg := workerInitMsg{
 		Type: "init",
 		Op:   "list_tools",
-	}, func(_ context.Context, _ string, _ json.RawMessage) (any, error) {
+	}
+	denyRPC := func(_ context.Context, _ string, _ json.RawMessage) (any, error) {
 		return nil, errors.New("host RPC calls are not permitted during tool discovery")
-	})
+	}
+
+	var raw json.RawMessage
+	var err error
+	if opts.VM != nil {
+		discoveryID := uuid.New()
+		slug := strings.TrimSpace(opts.Slug)
+		if slug == "" {
+			slug = "mcp-discovery"
+		}
+		spec := VMAppSpec{
+			AppID:       discoveryID,
+			Slug:        slug,
+			Mounts:      nil,
+			AllowPublic: false,
+		}
+		defer func() {
+			_ = opts.VM.DeleteAppVM(context.Background(), discoveryID)
+		}()
+		raw, err = runMCPWorkerInVM(tctx, opts.VM, spec, bundleJS, initMsg, denyRPC)
+	} else if hostMCPWorkerAllowed(opts.AllowHostFallback) {
+		raw, err = runMCPWorker(tctx, opts.NodeBinary, bundleJS, initMsg, denyRPC)
+	} else {
+		return nil, apperr.Conflict("custom app MCP tool discovery requires an isolated microVM backend")
+	}
 	if err != nil {
 		return nil, apperr.Invalid("files", "MCP server load error: %v", err)
 	}
@@ -200,8 +256,10 @@ func CallMCPTool(ctx context.Context, mc MCPCallContext, tool string, args map[s
 	var err error
 	if mc.VM != nil && mc.AppID != uuid.Nil {
 		raw, err = runMCPWorkerInVM(tctx, mc.VM, vmSpecForApp(mc.AppID, mc.Slug, mc.Mounts, mc.Capabilities), mc.BundleJS, initMsg, onRPC)
-	} else {
+	} else if hostMCPWorkerAllowed(mc.AllowHostFallback) {
 		raw, err = runMCPWorker(tctx, mc.NodeBinary, mc.BundleJS, initMsg, onRPC)
+	} else {
+		return nil, apperr.Conflict("custom app MCP execution requires an isolated microVM backend")
 	}
 	if err != nil {
 		return nil, err

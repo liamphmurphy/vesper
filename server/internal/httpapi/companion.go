@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"path"
 	"strings"
 	"time"
 
@@ -128,7 +129,11 @@ func (s *Server) handleCompanionStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCompanionPairingCode(w http.ResponseWriter, r *http.Request) {
-	if s.Companion == nil || !s.Companion.Enabled {
+	if isCompanionAuth(r.Context()) {
+		writeError(w, http.StatusForbidden, api.Forbidden, "companion devices are not permitted to mint pairing codes", "")
+		return
+	}
+	if !s.companionEnabled() {
 		writeError(w, http.StatusConflict, api.Conflict, "companion access is disabled; enable it in Settings -> iPhone Companion first", "")
 		return
 	}
@@ -189,6 +194,10 @@ func (s *Server) handleCompanionListDevices(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *Server) handleCompanionRevokeDevice(w http.ResponseWriter, r *http.Request) {
+	if isCompanionAuth(r.Context()) {
+		writeError(w, http.StatusForbidden, api.Forbidden, "companion devices are not permitted to revoke devices", "")
+		return
+	}
 	u, ok := auth.UserFrom(r.Context())
 	if !ok {
 		writeError(w, http.StatusUnauthorized, api.Unauthenticated, signInMessage, "")
@@ -216,6 +225,10 @@ func (s *Server) handleCompanionRevokeDevice(w http.ResponseWriter, r *http.Requ
 func (s *Server) handleCompanionPair(w http.ResponseWriter, r *http.Request) {
 	if crossOriginWrite(r) {
 		writeError(w, http.StatusForbidden, api.Forbidden, "cross-origin writes are refused", "")
+		return
+	}
+	if !s.companionEnabled() {
+		writeError(w, http.StatusConflict, api.Conflict, "companion access is disabled; enable it in Settings -> iPhone Companion first", "")
 		return
 	}
 	u, ok := auth.UserFrom(r.Context())
@@ -249,6 +262,25 @@ func (s *Server) handleCompanionPair(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+type companionAuthCtxKey struct{}
+
+// withCompanionAuth marks ctx as authenticated via a paired mobile companion
+// device bearer token (vcd_...) rather than an owner browser/macOS session.
+func withCompanionAuth(ctx context.Context) context.Context {
+	return context.WithValue(ctx, companionAuthCtxKey{}, true)
+}
+
+// isCompanionAuth reports whether the request was authenticated via a paired
+// companion device bearer token.
+func isCompanionAuth(ctx context.Context) bool {
+	v, _ := ctx.Value(companionAuthCtxKey{}).(bool)
+	return v
+}
+
+func (s *Server) companionEnabled() bool {
+	return s.Companion != nil && s.Companion.Enabled
+}
+
 func companionBearerToken(r *http.Request) string {
 	h := strings.TrimSpace(r.Header.Get("Authorization"))
 	if len(h) > 7 && strings.EqualFold(h[:7], "Bearer ") {
@@ -258,4 +290,81 @@ func companionBearerToken(r *http.Request) string {
 		}
 	}
 	return ""
+}
+
+// companionBlockedPrefixes are high-privilege, exfiltration, credential, or
+// desktop-only administrative surfaces that paired mobile companion tokens
+// must never access (requiring an owner desktop/browser session instead).
+var companionBlockedPrefixes = []string{
+	// Whole-instance backup/export and backup encryption key management.
+	"/api/v1/instance",
+	// Bulk data export/import.
+	"/api/v1/wiki/export",
+	"/api/v1/wiki/import",
+	"/api/v1/memories/export",
+	"/api/v1/memories/import",
+	// Secrets, user API secrets, secret approvals (Touch ID-gated on macOS),
+	// mail account credentials, and MCP connector registration/OAuth.
+	"/api/v1/secrets",
+	"/api/v1/api-secrets",
+	"/api/v1/api-secret-approvals",
+	"/api/v1/api-secret-proposals",
+	"/api/v1/user-secrets",
+	"/api/v1/mail/account",
+	"/api/v1/connectors",
+	"/api/v1/connector-approvals",
+	"/api/v1/connector-proposals",
+	// Companion device pairing/revocation, owner auth/sign-in, extension tokens.
+	"/api/v1/companion/pairing-code",
+	"/api/v1/companion/devices",
+	"/api/v1/sign-in",
+	"/api/v1/sign-ins",
+	"/api/v1/auth",
+	"/api/v1/browser-extension-token",
+	// Desktop/host runner, dev workspace, push policies, local-only privacy
+	// locks, host folder syncs/imports, automations, custom apps, and host browser.
+	"/api/v1/runner",
+	"/api/v1/dev-workspace",
+	"/api/v1/repository-push-policies",
+	"/api/v1/knowledge/folder-syncs",
+	"/api/v1/knowledge/imports",
+	"/api/v1/local-models",
+	"/api/v1/automations/triggers",
+	"/api/v1/custom-apps",
+	"/api/v1/http",
+	"/api/v1/browser-copilot",
+	"/api/v1/db-studio",
+}
+
+func hasPathPrefix(cleanPath, prefix string) bool {
+	return cleanPath == prefix || strings.HasPrefix(cleanPath, prefix+"/")
+}
+
+// companionRouteBlocked reports whether a request authenticated via a mobile
+// companion bearer token must be refused with 403 Forbidden.
+func companionRouteBlocked(_ string, rawPath string) bool {
+	p := strings.ToLower(path.Clean("/" + rawPath))
+	for _, prefix := range companionBlockedPrefixes {
+		if hasPathPrefix(p, prefix) {
+			return true
+		}
+	}
+	// Block nested sensitive sub-resources:
+	// - Agent MCP bearer token management: /api/v1/agents/{handle}/tokens...
+	if hasPathPrefix(p, "/api/v1/agents") && (strings.HasSuffix(p, "/tokens") || strings.Contains(p, "/tokens/")) {
+		return true
+	}
+	// - Media provider API key mutations: /api/v1/media/providers/{id}/secret
+	if hasPathPrefix(p, "/api/v1/media/providers") && (strings.HasSuffix(p, "/secret") || strings.Contains(p, "/secret/")) {
+		return true
+	}
+	// - Chat-scoped API secret & connector management/approvals: /api/v1/chats/{id}/{api-secret*,connector-*}
+	if hasPathPrefix(p, "/api/v1/chats") && (strings.Contains(p, "/api-secrets") || strings.Contains(p, "/api-secret-approvals") || strings.Contains(p, "/api-secret-proposals") || strings.Contains(p, "/connector-approvals") || strings.Contains(p, "/connector-proposals")) {
+		return true
+	}
+	// - Local-only privacy lock toggles: /api/v1/{spaces,personas,chats}/{id}/local-only
+	if strings.HasSuffix(p, "/local-only") {
+		return true
+	}
+	return false
 }

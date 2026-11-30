@@ -54,8 +54,12 @@ func workflowToolsFor(run store.Run) []string {
 		return workflowTools
 	}
 	allowed := slices.Clone(workflowTools)
+	untrusted := spec.HarnessOptions["workflow_untrusted_input"] == "true"
 	for _, sc := range strings.Split(rawScopes, ",") {
 		sc = strings.TrimSpace(sc)
+		if untrusted && sc == "custom_apps" {
+			continue
+		}
 		for _, toolName := range workflowScopeTools[sc] {
 			if !slices.Contains(allowed, toolName) {
 				allowed = append(allowed, toolName)

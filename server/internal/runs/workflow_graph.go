@@ -336,6 +336,9 @@ func ValidateWorkflow(g WorkflowGraph) []WorkflowIssue {
 		return issues
 	}
 	parents, children := workflowParents(g), workflowChildren(g)
+	untrustedTrigger := slices.ContainsFunc(g.Nodes, func(n WorkflowNode) bool {
+		return n.Type == NodeTrigger && (n.Config.TriggerKind == TriggerMailMatched || n.Config.TriggerKind == TriggerWebhook)
+	})
 	for _, n := range g.Nodes {
 		ancestors := walkWorkflow(parents, n.ID)
 		if n.Type != NodeTrigger && len(parents[n.ID]) == 0 {
@@ -442,9 +445,17 @@ func ValidateWorkflow(g WorkflowGraph) []WorkflowIssue {
 					add(n.ID, "Give custom_app_sql both a custom app slug and SQL statement")
 				}
 			case "http_webhook":
-				if strings.TrimSpace(c.ActionParams["url"]) == "" {
+				rawURL := strings.TrimSpace(c.ActionParams["url"])
+				if rawURL == "" {
 					add(n.ID, "Give http_webhook a destination URL")
+				} else if !strings.Contains(rawURL, "{{") {
+					if err := validateActionWebhookURL(rawURL); err != nil {
+						add(n.ID, "%s", err.Error())
+					}
 				}
+			}
+			if untrustedTrigger && isDangerousActionKind(ak) && !slices.ContainsFunc(g.Nodes, func(o WorkflowNode) bool { return o.Type == NodeGate && ancestors[o.ID] }) {
+				add(n.ID, "Action %q on an untrusted trigger needs a human gate before it", ak)
 			}
 		case NodeGate:
 			if c.RetryFrom != "" && !retryable(c.RetryFrom) {

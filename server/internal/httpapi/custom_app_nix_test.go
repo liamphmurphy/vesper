@@ -16,6 +16,7 @@ import (
 )
 
 func TestCustomAppNixApprovalMountsAndMediaImport(t *testing.T) {
+	t.Setenv("VESPER_ALLOW_HOST_MCP_WORKER", "1")
 	pkgDir := t.TempDir()
 	binDir := filepath.Join(pkgDir, "bin")
 	if err := os.MkdirAll(binDir, 0o755); err != nil {

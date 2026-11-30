@@ -250,7 +250,8 @@ type EgressConfig struct {
 	TestUpstreams map[string]string
 	// AllowPublic, when non-nil, gates non-internal outbound DNS queries and
 	// TCP dials. Reserved internal hosts (such as cache.vesper.internal) remain
-	// reachable even when public egress is denied.
+	// reachable even when public egress is denied, with cache.vesper.internal
+	// restricted to local cache hits only (no upstream fetches).
 	AllowPublic func() bool
 	// AllowedPublicPorts restricts outbound public TCP ports; defaults to [80, 443].
 	AllowedPublicPorts []uint16
@@ -352,11 +353,19 @@ func NewEgress(cfg EgressConfig) *Egress {
 		closed:            make(chan struct{}),
 	}
 	e.mountHTTPService(internalAPIIP, blockInternalAPI(cfg.APIHandler))
-	e.mountDynamicHTTPService(internalCacheIP, func() http.Handler {
+	e.mountHTTPService(internalCacheIP, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		e.dynMu.RLock()
-		defer e.dynMu.RUnlock()
-		return e.cacheHandler
-	})
+		h := e.cacheHandler
+		e.dynMu.RUnlock()
+		if h == nil {
+			http.NotFound(w, r)
+			return
+		}
+		if !e.publicAllowed() {
+			r = r.WithContext(WithCacheOfflineOnly(r.Context(), true))
+		}
+		h.ServeHTTP(w, r)
+	}))
 	e.mountDynamicHTTPService(internalGitIP, func() http.Handler {
 		e.dynMu.RLock()
 		defer e.dynMu.RUnlock()

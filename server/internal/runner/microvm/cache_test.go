@@ -118,3 +118,121 @@ func TestCacheStorePullThroughIsStrictlyDownward(t *testing.T) {
 	}
 	_ = context.Background()
 }
+
+func TestCacheStoreOfflineOnlyBlocksUpstreamMissesAndServesLocalHits(t *testing.T) {
+	var upstreamHits atomic.Int32
+	blobData := []byte("cached-oci-layer")
+	blobSum := sha256.Sum256(blobData)
+	cachedDigest := "sha256:" + hex.EncodeToString(blobSum[:])
+	uncachedSum := sha256.Sum256([]byte("uncached-oci-layer"))
+	uncachedDigest := "sha256:" + hex.EncodeToString(uncachedSum[:])
+
+	var upstreamURL string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHits.Add(1)
+		switch {
+		case r.URL.Path == "/goproxy/example.com/mod/@v/v1.0.0.info":
+			_, _ = io.WriteString(w, `{"Version":"v1.0.0"}`)
+		case r.URL.Path == "/npm/is-odd":
+			_, _ = io.WriteString(w, `{"tarball":"`+upstreamURL+`/npm/is-odd/-/is-odd-3.0.1.tgz"}`)
+		case r.URL.Path == "/nix/abc.narinfo":
+			_, _ = io.WriteString(w, "StorePath: /nix/store/abc-hello\nNarHash: sha256:0000\nNarSize: 12\n")
+		case r.URL.Path == "/v2/library/alpine/blobs/"+cachedDigest:
+			_, _ = w.Write(blobData)
+		default:
+			_, _ = io.WriteString(w, "upstream-ok")
+		}
+	}))
+	defer upstream.Close()
+	upstreamURL = upstream.URL
+
+	cs, err := NewCacheStore(CacheStoreConfig{
+		Dir:         t.TempDir(),
+		GoUpstream:  upstream.URL + "/goproxy",
+		NPMUpstream: upstream.URL + "/npm",
+		NixUpstream: upstream.URL + "/nix",
+		OCIUpstream: upstream.URL,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	do := func(ctx context.Context, method, p string) (int, string, http.Header) {
+		req := httptest.NewRequest(method, "http://"+InternalCacheHost+p, nil).WithContext(ctx)
+		rec := httptest.NewRecorder()
+		cs.ServeHTTP(rec, req)
+		return rec.Code, rec.Body.String(), rec.Header()
+	}
+
+	// 1. Pre-populate local cache while online.
+	for _, p := range []string{
+		"/goproxy/example.com/mod/@v/v1.0.0.info",
+		"/npm/is-odd",
+		"/nix/abc.narinfo",
+		"/v2/library/alpine/blobs/" + cachedDigest,
+	} {
+		if code, _, _ := do(context.Background(), http.MethodGet, p); code != http.StatusOK {
+			t.Fatalf("pre-populate %s: status=%d, want 200", p, code)
+		}
+	}
+	if upstreamHits.Load() != 4 {
+		t.Fatalf("expected 4 upstream hits during pre-population, got %d", upstreamHits.Load())
+	}
+
+	// 2. Offline-only mode: every cache miss across goproxy, npm, nix, and OCI
+	// (blobs and manifests, GET and HEAD) must return 403 with 0 upstream requests.
+	upstreamHits.Store(0)
+	offlineCtx := WithCacheOfflineOnly(context.Background(), true)
+	missPaths := []string{
+		"/goproxy/attacker.com/exfil/@v/list",
+		"/npm/@attacker/secret-payload",
+		"/nix/exfil.narinfo",
+		"/v2/attacker.com/exfil/blobs/" + uncachedDigest,
+		"/v2/attacker.com/exfil/manifests/latest",
+	}
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		for _, p := range missPaths {
+			code, _, h := do(offlineCtx, method, p)
+			if code != http.StatusForbidden {
+				t.Fatalf("offline %s %s: status=%d, want 403", method, p, code)
+			}
+			if h.Get("X-Vesper-Cache") != "MISS" {
+				t.Fatalf("offline %s %s: X-Vesper-Cache=%q, want MISS", method, p, h.Get("X-Vesper-Cache"))
+			}
+		}
+	}
+	if upstreamHits.Load() != 0 {
+		t.Fatalf("offline cache misses made %d upstream requests, want 0", upstreamHits.Load())
+	}
+
+	// 3. Offline-only mode: pre-populated local cache hits and static endpoints
+	// still succeed with 0 upstream requests.
+	for _, p := range []string{
+		"/goproxy/example.com/mod/@v/v1.0.0.info",
+		"/npm/is-odd",
+		"/nix/abc.narinfo",
+		"/v2/library/alpine/blobs/" + cachedDigest,
+	} {
+		code, _, h := do(offlineCtx, http.MethodGet, p)
+		if code != http.StatusOK || h.Get("X-Vesper-Cache") != "HIT" {
+			t.Fatalf("offline cached %s: status=%d cache=%q, want 200 HIT", p, code, h.Get("X-Vesper-Cache"))
+		}
+	}
+	for _, p := range []string{"/nix/nix-cache-info", "/v2/"} {
+		if code, _, _ := do(offlineCtx, http.MethodGet, p); code != http.StatusOK {
+			t.Fatalf("offline static %s: status=%d, want 200", p, code)
+		}
+	}
+	if upstreamHits.Load() != 0 {
+		t.Fatalf("offline cache hits made %d upstream requests, want 0", upstreamHits.Load())
+	}
+
+	// 4. Defense-in-depth: doOCIUpstream refuses offline-only contexts directly.
+	if res, err := cs.doOCIUpstream(offlineCtx, http.MethodGet, upstream.URL+"/v2/test/manifests/latest", ""); err == nil {
+		_ = res.Body.Close()
+		t.Fatal("expected doOCIUpstream to fail with offline-only context")
+	}
+	if upstreamHits.Load() != 0 {
+		t.Fatalf("doOCIUpstream offline made %d upstream requests, want 0", upstreamHits.Load())
+	}
+}
