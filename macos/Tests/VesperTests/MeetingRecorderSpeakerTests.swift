@@ -46,17 +46,135 @@ struct MeetingRecorderSpeakerTests {
         ])
     }
 
-    @Test("OnDeviceSpeakerDiarizer separates two distinct synthetic voices")
+    /// Feeds `durationSec` of buffers (in 2048-sample / ~42.7 ms chunks at 48 kHz) into `diarizer`,
+    /// returning the final speaker label.
+    @discardableResult
+    private static func feedVoice(
+        into diarizer: OnDeviceSpeakerDiarizer,
+        buffer: AVAudioPCMBuffer,
+        durationSec: Double,
+        startMs: Int64? = nil
+    ) -> String {
+        let bufSec = Double(buffer.frameLength) / max(buffer.format.sampleRate, 1)
+        let count = max(1, Int(ceil(durationSec / bufSec)))
+        var label = diarizer.currentSpeakerLabel()
+        for idx in 0..<count {
+            let atMs = startMs.map { $0 + Int64(Double(idx) * bufSec * 1000.0) }
+            label = diarizer.processAudioBuffer(buffer, atMs: atMs)
+        }
+        return label
+    }
+
+    /// Generates broadband unvoiced noise (simulating /s/, /sh/, breaths, or keyboard clicks).
+    private static func makeUnvoicedNoiseBuffer(
+        sampleRate: Double = 48_000,
+        frameCount: AVAudioFrameCount = 1024,
+        amplitude: Float = 0.08
+    ) -> AVAudioPCMBuffer {
+        let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1)!
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCount)!
+        buffer.frameLength = frameCount
+        let ptr = buffer.floatChannelData![0]
+        var state: UInt64 = 0x1234_5678_9ABC_DEF0
+        for i in 0..<Int(frameCount) {
+            state = state &* 6364136223846793005 &+ 1442695040888963407
+            let unit = Float(Int32(truncatingIfNeeded: state >> 33)) / Float(Int32.max)
+            ptr[i] = unit * amplitude
+        }
+        return buffer
+    }
+
+    @Test("OnDeviceSpeakerDiarizer separates two distinct sustained voices")
     func diarizerSeparatesDistinctVoices() {
         let diarizer = OnDeviceSpeakerDiarizer()
-        let first = diarizer.processAudioBuffer(Self.voiceABuffer())
+        let first = Self.feedVoice(into: diarizer, buffer: Self.voiceABuffer(), durationSec: 1.0)
         #expect(first == "Speaker 1")
 
-        // Hysteresis requires 2 consecutive frames of a different voice before switching.
-        _ = diarizer.processAudioBuffer(Self.voiceBBuffer())
-        let second = diarizer.processAudioBuffer(Self.voiceBBuffer())
+        // A brief outlier (< confirmation windows) must NOT spawn a new speaker.
+        _ = Self.feedVoice(into: diarizer, buffer: Self.voiceBBuffer(), durationSec: 0.85)
+        #expect(diarizer.currentSpeakerLabel() == "Speaker 1")
+        #expect(diarizer.detectedClusterLabels() == ["Speaker 1"])
+
+        // Sustained speech from a genuinely distinct voice confirms and switches to Speaker 2.
+        let second = Self.feedVoice(into: diarizer, buffer: Self.voiceBBuffer(), durationSec: 1.8)
         #expect(second == "Speaker 2")
         #expect(diarizer.detectedClusterLabels() == ["Speaker 1", "Speaker 2"])
+
+        // Switching back to Speaker 1 requires hysteresis windows.
+        let back = Self.feedVoice(into: diarizer, buffer: Self.voiceABuffer(), durationSec: 1.7)
+        #expect(back == "Speaker 1")
+        #expect(diarizer.detectedClusterLabels() == ["Speaker 1", "Speaker 2"])
+    }
+
+    @Test("OnDeviceSpeakerDiarizer does not fracture a single speaker across loudness swings, fricatives, and vowel shifts")
+    func diarizerStaysSingleSpeakerAcrossNaturalVariation() {
+        let diarizer = OnDeviceSpeakerDiarizer()
+        let noise = Self.makeUnvoicedNoiseBuffer()
+
+        // Natural variation for one person: ~95–135 Hz pitch inflections, vowel formant shifts,
+        // 6x loudness swings (soft to loud), and interspersed unvoiced fricatives/breaths.
+        let variants: [AVAudioPCMBuffer] = [
+            Self.makeSyntheticVoiceBuffer(frameCount: 960, harmonics: [(95, 0.05), (190, 0.03), (285, 0.015)]),
+            Self.makeSyntheticVoiceBuffer(frameCount: 960, harmonics: [(110, 0.28), (220, 0.16), (330, 0.08)]),
+            Self.makeSyntheticVoiceBuffer(frameCount: 960, harmonics: [(125, 0.14), (250, 0.09), (375, 0.04)]),
+            Self.makeSyntheticVoiceBuffer(frameCount: 960, harmonics: [(135, 0.04), (270, 0.025), (405, 0.015)]),
+            Self.makeSyntheticVoiceBuffer(frameCount: 960, harmonics: [(105, 0.22), (210, 0.12), (525, 0.05)]),
+        ]
+
+        // Simulate ~12 seconds of continuous single-speaker speech in 20 ms SCStream-sized packets.
+        for cycle in 0..<24 {
+            let voiced = variants[cycle % variants.count]
+            for _ in 0..<20 {
+                _ = diarizer.processAudioBuffer(voiced)
+            }
+            // Brief unvoiced consonant / breath burst between phrases.
+            for _ in 0..<4 {
+                _ = diarizer.processAudioBuffer(noise)
+            }
+        }
+
+        #expect(diarizer.detectedClusterLabels() == ["Speaker 1"])
+        #expect(diarizer.currentSpeakerLabel() == "Speaker 1")
+    }
+
+    @Test("OnDeviceSpeakerDiarizer timeline attributes late-finalizing segments to the speaker who spoke during the range")
+    func diarizerTimelineAttributesLateFinalizingSegments() {
+        let diarizer = OnDeviceSpeakerDiarizer()
+
+        // Speaker 1 speaks from 0 ms to 3000 ms.
+        _ = Self.feedVoice(into: diarizer, buffer: Self.voiceABuffer(), durationSec: 3.0, startMs: 0)
+        #expect(diarizer.currentSpeakerLabel() == "Speaker 1")
+
+        // Speaker 2 takes over from 3200 ms to 6500 ms.
+        _ = Self.feedVoice(into: diarizer, buffer: Self.voiceBBuffer(), durationSec: 3.3, startMs: 3_200)
+        #expect(diarizer.currentSpeakerLabel() == "Speaker 2")
+
+        // Even though currentSpeakerLabel() is now "Speaker 2", a late-finalizing segment whose
+        // utterance ran 500...2800 ms must still be attributed to Speaker 1.
+        #expect(diarizer.dominantSpeakerLabel(from: 500, to: 2_800) == "Speaker 1")
+        #expect(diarizer.dominantSpeakerLabel(from: 5_200, to: 6_400) == "Speaker 2")
+    }
+
+    @Test("OnDeviceSpeakerDiarizer handles interleaved stereo buffers cleanly")
+    func diarizerHandlesInterleavedStereoBuffers() throws {
+        let format = try #require(
+            AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 2, interleaved: true)
+        )
+        let frameCount: AVAudioFrameCount = 2048
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCount))
+        buffer.frameLength = frameCount
+        let ptr = try #require(buffer.floatChannelData?[0])
+        for i in 0..<Int(frameCount) {
+            let t = Double(i) / 48_000.0
+            let s = Float(0.24 * sin(2.0 * Double.pi * 115.0 * t) + 0.12 * sin(2.0 * Double.pi * 230.0 * t))
+            ptr[i * 2] = s
+            ptr[i * 2 + 1] = s
+        }
+
+        let diarizer = OnDeviceSpeakerDiarizer()
+        let label = Self.feedVoice(into: diarizer, buffer: buffer, durationSec: 1.0)
+        #expect(label == "Speaker 1")
+        #expect(diarizer.detectedClusterLabels() == ["Speaker 1"])
     }
 
     @Test("OnDeviceSpeakerDiarizer supports Me as primary label for mic-only recordings")
@@ -64,11 +182,10 @@ struct MeetingRecorderSpeakerTests {
         let diarizer = OnDeviceSpeakerDiarizer(firstSpeakerLabel: "Me")
         #expect(diarizer.currentSpeakerLabel() == "Me")
 
-        let first = diarizer.processAudioBuffer(Self.voiceABuffer())
+        let first = Self.feedVoice(into: diarizer, buffer: Self.voiceABuffer(), durationSec: 1.0)
         #expect(first == "Me")
 
-        _ = diarizer.processAudioBuffer(Self.voiceBBuffer())
-        let second = diarizer.processAudioBuffer(Self.voiceBBuffer())
+        let second = Self.feedVoice(into: diarizer, buffer: Self.voiceBBuffer(), durationSec: 2.6)
         #expect(second == "Speaker 2")
         #expect(diarizer.detectedClusterLabels() == ["Me", "Speaker 2"])
         #expect(diarizer.clusterEmbeddings().count == 2)
@@ -95,14 +212,19 @@ struct MeetingRecorderSpeakerTests {
         #expect(engine.currentMicSpeakerLabel() == "Me")
 
         // First voice in the room / on speakers starts as "Me"; no matcher clusters yet.
-        engine.processMicBuffer(Self.voiceABuffer())
+        let voiceA = Self.voiceABuffer()
+        for _ in 0..<24 {
+            engine.processMicBuffer(voiceA)
+        }
         #expect(engine.currentMicSpeakerLabel() == "Me")
         #expect(engine.detectedSpeakerClusters.isEmpty)
         #expect(engine.currentSpeakerClusters().isEmpty)
 
-        // Second distinct voice switches to "Speaker 2" and is surfaced for speaker matching.
-        engine.processMicBuffer(Self.voiceBBuffer())
-        engine.processMicBuffer(Self.voiceBBuffer())
+        // Second distinct sustained voice switches to "Speaker 2" and is surfaced for speaker matching.
+        let voiceB = Self.voiceBBuffer()
+        for _ in 0..<60 {
+            engine.processMicBuffer(voiceB)
+        }
         #expect(engine.currentMicSpeakerLabel() == "Speaker 2")
         #expect(engine.detectedSpeakerClusters == ["Speaker 2"])
         let clusters = engine.currentSpeakerClusters()
@@ -128,9 +250,14 @@ struct MeetingRecorderSpeakerTests {
         #expect(!engine.systemAudioEnabled)
         #expect(engine.systemAudioError?.contains("Display configuration changed") == true)
 
-        engine.processMicBuffer(Self.voiceABuffer())
-        engine.processMicBuffer(Self.voiceBBuffer())
-        engine.processMicBuffer(Self.voiceBBuffer())
+        let voiceA = Self.voiceABuffer()
+        for _ in 0..<24 {
+            engine.processMicBuffer(voiceA)
+        }
+        let voiceB = Self.voiceBBuffer()
+        for _ in 0..<60 {
+            engine.processMicBuffer(voiceB)
+        }
         #expect(engine.currentMicSpeakerLabel() == "Speaker 2")
         #expect(engine.detectedSpeakerClusters == ["Speaker 2"])
     }
