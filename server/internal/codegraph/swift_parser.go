@@ -60,6 +60,7 @@ func parseSwiftFile(relPath string, content []byte) (pf *ParsedFile) {
 
 	rawLines := splitLines(content)
 	cleanedLines, docByLine := stripSwiftCommentsAndStrings(rawLines)
+	pf.Imports = extractSwiftImports(cleanedLines)
 
 	var stack []braceScope
 	var pending *pendingBraceScope
@@ -718,4 +719,49 @@ func indexKeyword(s, kw string) int {
 		}
 	}
 	return -1
+}
+
+var swiftImportKinds = map[string]bool{
+	"typealias": true,
+	"struct":    true,
+	"class":     true,
+	"enum":      true,
+	"protocol":  true,
+	"let":       true,
+	"var":       true,
+	"func":      true,
+}
+
+// extractSwiftImports extracts top-level Swift module imports such as
+// `import Foundation`, `@testable import Vesper`, or `public import struct Foo.Bar`.
+func extractSwiftImports(cleanedLines []string) []string {
+	var imports []string
+	seen := make(map[string]struct{})
+	for _, cleaned := range cleanedLines {
+		trimmed := strings.TrimSpace(cleaned)
+		if trimmed == "" {
+			continue
+		}
+		rest, _ := stripSwiftModifiersAndAttrs(trimmed)
+		if rest == "" {
+			continue
+		}
+		kw, after := splitFirstIdent(rest)
+		if kw != "import" {
+			continue
+		}
+		after = strings.TrimSpace(after)
+		mod, rem := splitFirstIdent(after)
+		if swiftImportKinds[mod] {
+			mod, _ = splitFirstIdent(strings.TrimSpace(rem))
+		}
+		if mod == "" {
+			continue
+		}
+		if _, ok := seen[mod]; !ok {
+			seen[mod] = struct{}{}
+			imports = append(imports, mod)
+		}
+	}
+	return imports
 }

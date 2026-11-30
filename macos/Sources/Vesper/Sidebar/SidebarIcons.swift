@@ -27,6 +27,7 @@ enum SidebarIcons {
         "checklist": "checklist", "window": "macwindow.on.rectangle",
         "sparkles": "sparkles", "sync": "arrow.triangle.2.circlepath", "record": "record.circle",
         "stop": "stop.fill", "send": "paperplane", "flask": "flask",
+        "database": "cylinder.split.1x2", "scale": "scalemass", "target": "scope", "git": "arrow.triangle.pull",
     ]
 
     static func symbolName(_ icon: String) -> String { table[icon] ?? "circle" }
