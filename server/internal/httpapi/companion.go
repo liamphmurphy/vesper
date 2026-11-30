@@ -331,6 +331,7 @@ var companionBlockedPrefixes = []string{
 	"/api/v1/custom-apps",
 	"/api/v1/http",
 	"/api/v1/browser-copilot",
+	"/api/v1/db-studio",
 }
 
 func hasPathPrefix(cleanPath, prefix string) bool {
