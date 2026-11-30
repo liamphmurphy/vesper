@@ -195,11 +195,12 @@ export default defineServer({
 
 	// 1. Denied by default.
 	_, err = CallMCPTool(context.Background(), MCPCallContext{
-		AppID:    e.appID,
-		Slug:     "feed",
-		AppName:  "Feed",
-		BundleJS: bundle,
-		Nix:      e.nix,
+		AppID:             e.appID,
+		Slug:              "feed",
+		AppName:           "Feed",
+		BundleJS:          bundle,
+		Nix:               e.nix,
+		AllowHostFallback: true,
 	}, "run_demo", nil)
 	if err == nil || !strings.Contains(err.Error(), "nix:demo") {
 		t.Fatalf("expected nix:demo denial, got %v", err)
@@ -207,14 +208,15 @@ export default defineServer({
 
 	// 2. Requires approval triggers ApprovalRequiredError, including on secondary package.
 	_, err = CallMCPTool(context.Background(), MCPCallContext{
-		AppID:        e.appID,
-		Slug:         "feed",
-		AppName:      "Feed",
-		BundleJS:     bundle,
-		Nix:          e.nix,
-		Capabilities: Capabilities{"nix:demo": agentdef.Allowed, "nix:extra": agentdef.RequiresApproval},
-		Interactive:  true,
-		Approved:     false,
+		AppID:             e.appID,
+		Slug:              "feed",
+		AppName:           "Feed",
+		BundleJS:          bundle,
+		Nix:               e.nix,
+		Capabilities:      Capabilities{"nix:demo": agentdef.Allowed, "nix:extra": agentdef.RequiresApproval},
+		Interactive:       true,
+		Approved:          false,
+		AllowHostFallback: true,
 	}, "start_demo", nil)
 	var appReq *ApprovalRequiredError
 	if !errors.As(err, &appReq) || appReq.Capability != "nix:extra" {
@@ -223,12 +225,13 @@ export default defineServer({
 
 	// 3. Allowed executes successfully.
 	res, err := CallMCPTool(context.Background(), MCPCallContext{
-		AppID:        e.appID,
-		Slug:         "feed",
-		AppName:      "Feed",
-		BundleJS:     bundle,
-		Nix:          e.nix,
-		Capabilities: Capabilities{"nix:demo": agentdef.Allowed},
+		AppID:             e.appID,
+		Slug:              "feed",
+		AppName:           "Feed",
+		BundleJS:          bundle,
+		Nix:               e.nix,
+		Capabilities:      Capabilities{"nix:demo": agentdef.Allowed},
+		AllowHostFallback: true,
 	}, "run_demo", nil)
 	if err != nil {
 		t.Fatalf("run_demo allowed failed: %v", err)
@@ -298,13 +301,14 @@ export default defineServer({
 		t.Fatal(err)
 	}
 	mc := MCPCallContext{
-		AppID:        e.appID,
-		Slug:         "feed",
-		AppName:      "Feed",
-		BundleJS:     bundle,
-		Media:        e.media,
-		Nix:          e.nix,
-		Capabilities: Capabilities{"app.media:download": agentdef.Allowed},
+		AppID:             e.appID,
+		Slug:              "feed",
+		AppName:           "Feed",
+		BundleJS:          bundle,
+		Media:             e.media,
+		Nix:               e.nix,
+		Capabilities:      Capabilities{"app.media:download": agentdef.Allowed},
+		AllowHostFallback: true,
 	}
 
 	if _, err := CallMCPTool(ctx, mc, "import_vid", map[string]any{"jobId": started.ID.String(), "path": "out/fake.mp4"}); err == nil || !strings.Contains(err.Error(), "not a direct video file") {

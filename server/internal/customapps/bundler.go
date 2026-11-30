@@ -954,6 +954,7 @@ export function useBridgeQuery(fn, deps = []) {
 
 const serverRuntimeJS = `
 const realStdoutWrite = process.stdout.write.bind(process.stdout);
+const realExit = process.exit.bind(process);
 process.stdout.write = process.stderr.write.bind(process.stderr);
 console.log = console.error.bind(console);
 console.info = console.error.bind(console);
@@ -971,7 +972,7 @@ function emit(msg) {
 // write larger than the pipe buffer (a ~1 MB tool result) cut the line short, and the host saw
 // truncated JSON.
 function finish(msg) {
-  realStdoutWrite(JSON.stringify(msg) + "\n", () => process.exit(0));
+  realStdoutWrite(JSON.stringify(msg) + "\n", () => realExit(0));
 }
 
 function callHost(method, params) {
@@ -1174,9 +1175,77 @@ function normalizeTools(mod) {
   return out;
 }
 
-export function __hardenAndRun(loadEntry) {
+function disableProp(obj, prop) {
+  if (!obj) return;
+  try {
+    Object.defineProperty(obj, prop, {
+      value: undefined,
+      writable: false,
+      enumerable: false,
+      configurable: false,
+    });
+  } catch {
+    try { delete obj[prop]; } catch {}
+  }
+}
+
+function hardenRuntime() {
   globalThis.fetch = fetch;
   try { delete globalThis.WebSocket; } catch {}
+  try { delete globalThis.require; } catch {}
+
+  const denyModuleLoad = (id) => {
+    throw new Error("Node module loading is disabled in custom app MCP sandbox: " + String(id));
+  };
+  let ModuleCtor = null;
+  try {
+    if (typeof process.getBuiltinModule === "function") {
+      const mod = process.getBuiltinModule("node:module");
+      ModuleCtor = mod && (mod.Module || mod);
+    }
+  } catch {}
+  if (!ModuleCtor && typeof module !== "undefined" && module && module.constructor) {
+    ModuleCtor = module.constructor;
+  }
+  if (ModuleCtor) {
+    for (const fnName of ["_load", "createRequire", "createRequireFromPath", "_resolveFilename", "register"]) {
+      try {
+        Object.defineProperty(ModuleCtor, fnName, {
+          value: denyModuleLoad,
+          writable: false,
+          configurable: false,
+        });
+      } catch {}
+    }
+    if (ModuleCtor.prototype) {
+      try {
+        Object.defineProperty(ModuleCtor.prototype, "require", {
+          value: denyModuleLoad,
+          writable: false,
+          configurable: false,
+        });
+      } catch {}
+    }
+  }
+  if (typeof module !== "undefined" && module) {
+    try {
+      Object.defineProperty(module, "require", {
+        value: denyModuleLoad,
+        writable: false,
+        configurable: false,
+      });
+    } catch {}
+  }
+
+  for (const prop of ["getBuiltinModule", "binding", "_linkedBinding", "dlopen", "mainModule"]) {
+    disableProp(process, prop);
+  }
+}
+
+export function __hardenAndRun(loadEntry) {
+  const stdin = process.stdin;
+  stdin.setEncoding("utf8");
+  hardenRuntime();
 
   let tools = [];
   let loadError = null;
@@ -1188,8 +1257,7 @@ export function __hardenAndRun(loadEntry) {
   }
 
   let buf = "";
-  process.stdin.setEncoding("utf8");
-  process.stdin.on("data", (chunk) => {
+  stdin.on("data", (chunk) => {
     buf += chunk;
     let idx;
     while ((idx = buf.indexOf("\n")) !== -1) {
@@ -1222,7 +1290,7 @@ export function __hardenAndRun(loadEntry) {
       }
     }
   });
-  process.stdin.resume();
+  stdin.resume();
 }
 
 async function handleInit(msg, tools, loadError) {

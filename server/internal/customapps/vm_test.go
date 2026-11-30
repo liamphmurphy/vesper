@@ -297,3 +297,117 @@ func TestNixRunsAndReadsFilesThroughVMBackend(t *testing.T) {
 		t.Fatalf("expected DeleteAppVM(%s), got %+v", app.ID, vm.deleted)
 	}
 }
+
+// SEC-01 regression: ExtractMCPToolsWithOptions and Service.Create/Update with server.ts
+// must route tool discovery through VM with AllowPublic=false and Mounts=nil, and clean up
+// the ephemeral discovery VM afterward.
+func TestExtractMCPToolsRoutesThroughVMWithNoNetwork(t *testing.T) {
+	t.Setenv(allowHostMCPWorkerEnv, "")
+
+	pool := testdb.New(t)
+	ctx := context.Background()
+	if _, err := seed.Run(ctx, pool, seed.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	u, err := store.New(pool).GetLocalUser(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	vm := newFakeVMBackend()
+	vm.onStart = func(req VMExecRequest, stdin *io.PipeReader, stdout, _ *io.PipeWriter, _ <-chan struct{}) int {
+		sc := bufio.NewScanner(stdin)
+		if !sc.Scan() {
+			return 1
+		}
+		var init workerInitMsg
+		if err := json.Unmarshal(sc.Bytes(), &init); err != nil || init.Op != "list_tools" {
+			return 2
+		}
+		doneLine, _ := json.Marshal(map[string]any{
+			"type": "done",
+			"ok":   true,
+			"result": map[string]any{
+				"tools": []map[string]any{{
+					"name":         "hello",
+					"description":  "Say hello",
+					"input_schema": map[string]any{"type": "object", "properties": map[string]any{}},
+				}},
+			},
+		})
+		_, _ = stdout.Write(append(doneLine, '\n'))
+		return 0
+	}
+
+	svc := &Service{Pool: pool}
+	svc.SetVM(vm)
+
+	app, err := svc.Create(ctx, u.WorkspaceID, u.ID, CreateInput{
+		Slug: "vm-discovery",
+		Name: "VM Discovery",
+		Files: map[string]string{
+			"app.tsx": "export default function App() { return null; }",
+			"server.ts": `import { defineServer } from "@vesper/server";
+export default defineServer({
+  tools: {
+    hello: { description: "Say hello", handler: async () => ({ ok: true }) },
+  },
+});`,
+		},
+	})
+	if err != nil {
+		t.Fatalf("Create with VM: %v", err)
+	}
+	if !app.HasMCPServer || len(app.MCPTools) != 1 || app.MCPTools[0].Name != "hello" {
+		t.Fatalf("unexpected MCP tools: has=%v tools=%+v", app.HasMCPServer, app.MCPTools)
+	}
+
+	vm.mu.Lock()
+	defer vm.mu.Unlock()
+	if len(vm.execReqs) != 1 {
+		t.Fatalf("expected 1 VM exec for discovery, got %d", len(vm.execReqs))
+	}
+	req := vm.execReqs[0]
+	if req.App.AllowPublic {
+		t.Fatalf("expected AllowPublic=false during discovery, got %+v", req.App)
+	}
+	if len(req.App.Mounts) != 0 {
+		t.Fatalf("expected no mounts during discovery, got %+v", req.App.Mounts)
+	}
+	if len(vm.deleted) != 1 || vm.deleted[0] != req.App.AppID {
+		t.Fatalf("expected ephemeral discovery VM %s to be deleted, got %+v", req.App.AppID, vm.deleted)
+	}
+}
+
+// SEC-01 regression: Service.Create and Service.Update with server.ts fail closed when VM == nil.
+func TestServiceCreateWithServerTSFailsClosedWithoutVM(t *testing.T) {
+	t.Setenv(allowHostMCPWorkerEnv, "")
+
+	pool := testdb.New(t)
+	ctx := context.Background()
+	if _, err := seed.Run(ctx, pool, seed.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	u, err := store.New(pool).GetLocalUser(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	svc := &Service{Pool: pool}
+	_, err = svc.Create(ctx, u.WorkspaceID, u.ID, CreateInput{
+		Slug: "no-vm-server",
+		Name: "No VM Server",
+		Files: map[string]string{
+			"app.tsx": "export default function App() { return null; }",
+			"server.ts": `import { defineServer } from "@vesper/server";
+export default defineServer({
+  tools: {
+    hello: { description: "Say hello", handler: async () => ({ ok: true }) },
+  },
+});`,
+		},
+	})
+	if err == nil || !strings.Contains(err.Error(), "microVM backend") {
+		t.Fatalf("Create(server.ts) without VM = %v, want microVM backend error", err)
+	}
+}

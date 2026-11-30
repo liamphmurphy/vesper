@@ -22,6 +22,7 @@ import (
 )
 
 func TestCustomAppMCPServerEndToEnd(t *testing.T) {
+	t.Setenv("VESPER_ALLOW_HOST_MCP_WORKER", "1")
 	var apiSrv *Server
 	e := newChatEnvServer(t, nil, func(s *Server) {
 		s.Secrets = &secrets.Service{Q: s.Q, Box: testBox(t)}
@@ -217,6 +218,7 @@ export default defineServer({
 }
 
 func TestScheduledCustomAppToolRun(t *testing.T) {
+	t.Setenv("VESPER_ALLOW_HOST_MCP_WORKER", "1")
 	e := newChatEnv(t)
 	ctx := context.Background()
 

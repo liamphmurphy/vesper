@@ -400,7 +400,7 @@ func (s *Service) Create(ctx context.Context, ws, userID uuid.UUID, in CreateInp
 	if err != nil {
 		return AppDetail{}, err
 	}
-	bundleMCP, mcpToolsJSON, err := s.compileMCPServer(ctx, manifest, files)
+	bundleMCP, mcpToolsJSON, err := s.compileMCPServer(ctx, slug, manifest, files)
 	if err != nil {
 		return AppDetail{}, err
 	}
@@ -662,7 +662,7 @@ func (s *Service) Update(ctx context.Context, ws, userID uuid.UUID, slug string,
 			if err != nil {
 				return err
 			}
-			bundleMCP, mcpToolsJSON, err := s.compileMCPServer(ctx, nextManifest, nextFiles)
+			bundleMCP, mcpToolsJSON, err := s.compileMCPServer(ctx, app.Slug, nextManifest, nextFiles)
 			if err != nil {
 				return err
 			}
@@ -1056,11 +1056,12 @@ func (s *Service) CallMCPTool(ctx context.Context, app MCPServerApp, tool string
 				curApp = fresh
 			}
 			callOpts := MCPCallContext{
-				Interactive: false,
-				PublicFetch: baseOpts.PublicFetch,
-				LookupIP:    baseOpts.LookupIP,
-				APICall:     baseOpts.APICall,
-				NodeBinary:  baseOpts.NodeBinary,
+				Interactive:       false,
+				PublicFetch:       baseOpts.PublicFetch,
+				LookupIP:          baseOpts.LookupIP,
+				APICall:           baseOpts.APICall,
+				NodeBinary:        baseOpts.NodeBinary,
+				AllowHostFallback: baseOpts.AllowHostFallback,
 			}
 			return s.CallMCPTool(rctx, curApp, targetTool, targetArgs, callOpts)
 		}
@@ -1090,7 +1091,7 @@ func (s *Service) CallMCPTool(ctx context.Context, app MCPServerApp, tool string
 	return CallMCPTool(ctx, opts, tool, args)
 }
 
-func (s *Service) compileMCPServer(ctx context.Context, m Manifest, files map[string]string) (string, []byte, error) {
+func (s *Service) compileMCPServer(ctx context.Context, slug string, m Manifest, files map[string]string) (string, []byte, error) {
 	if strings.TrimSpace(m.MCPEntry) == "" {
 		return "", []byte("[]"), nil
 	}
@@ -1098,7 +1099,11 @@ func (s *Service) compileMCPServer(ctx context.Context, m Manifest, files map[st
 	if err != nil {
 		return "", nil, err
 	}
-	tools, err := ExtractMCPTools(ctx, s.NodeBinary, bundleMCP)
+	tools, err := ExtractMCPToolsWithOptions(ctx, ExtractMCPToolsOptions{
+		NodeBinary: s.NodeBinary,
+		VM:         s.VM(),
+		Slug:       slug,
+	}, bundleMCP)
 	if err != nil {
 		return "", nil, err
 	}

@@ -32,6 +32,7 @@ type mediaTestEnv struct {
 
 func newMediaTestEnv(t *testing.T) *mediaTestEnv {
 	t.Helper()
+	t.Setenv("VESPER_ALLOW_HOST_MCP_WORKER", "1")
 	clip := bytes.Repeat([]byte("frame"), 20_000)
 	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {

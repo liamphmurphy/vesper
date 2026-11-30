@@ -16,13 +16,28 @@ import (
 )
 
 func TestBundleMCPServerRejectsExternalImports(t *testing.T) {
-	for _, mod := range []string{"fs", "node:fs", "node:child_process", "https", "axios"} {
+	blocked := []string{
+		"fs", "node:fs", "node:child_process", "child_process",
+		"http", "https", "node:http", "node:https", "node:http2",
+		"net", "node:net", "dgram", "node:dgram", "tls", "node:tls",
+		"dns", "node:dns", "node:worker_threads", "worker_threads",
+		"node:vm", "vm", "node:inspector", "node:cluster", "node:wasi",
+		"node:module", "module", "axios",
+	}
+	for _, mod := range blocked {
 		_, err := BundleMCPServer("server.ts", map[string]string{
 			"app.tsx":   "export default function App() { return null; }",
 			"server.ts": "import x from " + `"` + mod + `"; export default x;`,
 		})
 		if err == nil || !strings.Contains(err.Error(), "external import") {
-			t.Fatalf("expected external import rejection for %q, got %v", mod, err)
+			t.Fatalf("expected external import rejection for ESM %q, got %v", mod, err)
+		}
+		_, err = BundleMCPServer("server.ts", map[string]string{
+			"app.tsx":   "export default function App() { return null; }",
+			"server.ts": "const x = require(" + `"` + mod + `"); export default x;`,
+		})
+		if err == nil || !strings.Contains(err.Error(), "external import") {
+			t.Fatalf("expected external import rejection for CJS require(%q), got %v", mod, err)
 		}
 	}
 }
@@ -57,18 +72,19 @@ export default defineServer({
 	if err != nil {
 		t.Fatalf("BundleMCPServer failed: %v", err)
 	}
-	tools, err := ExtractMCPTools(context.Background(), "", bundle)
+	tools, err := ExtractMCPToolsWithOptions(context.Background(), ExtractMCPToolsOptions{AllowHostFallback: true}, bundle)
 	if err != nil {
-		t.Fatalf("ExtractMCPTools failed: %v", err)
+		t.Fatalf("ExtractMCPToolsWithOptions failed: %v", err)
 	}
 	if len(tools) != 1 || tools[0].Name != "hello_world" || tools[0].Description != "Say hello to a user" {
 		t.Fatalf("unexpected tools = %+v", tools)
 	}
 
 	res, err := CallMCPTool(context.Background(), MCPCallContext{
-		Slug:     "test-app",
-		AppName:  "Test",
-		BundleJS: bundle,
+		Slug:              "test-app",
+		AppName:           "Test",
+		BundleJS:          bundle,
+		AllowHostFallback: true,
 	}, "hello_world", map[string]any{"name": "Liam"})
 	if err != nil {
 		t.Fatalf("CallMCPTool failed: %v", err)
@@ -134,9 +150,10 @@ export default defineServer({
 
 	// 1. Environment stripped & Node --permission blocks /etc/passwd reads.
 	envRes, err := CallMCPTool(context.Background(), MCPCallContext{
-		Slug:     "sec-app",
-		AppName:  "Sec",
-		BundleJS: bundle,
+		Slug:              "sec-app",
+		AppName:           "Sec",
+		BundleJS:          bundle,
+		AllowHostFallback: true,
 	}, "check_env", nil)
 	if err != nil {
 		t.Fatalf("check_env: %v", err)
@@ -151,10 +168,11 @@ export default defineServer({
 
 	// 2. app.sql:write denied blocks INSERT while app.sql:read allowed passes SELECT.
 	_, err = CallMCPTool(context.Background(), MCPCallContext{
-		Slug:         "sec-app",
-		AppName:      "Sec",
-		BundleJS:     bundle,
-		Capabilities: Capabilities{"app.sql:read": agentdef.Allowed, "app.sql:write": agentdef.Denied},
+		Slug:              "sec-app",
+		AppName:           "Sec",
+		BundleJS:          bundle,
+		Capabilities:      Capabilities{"app.sql:read": agentdef.Allowed, "app.sql:write": agentdef.Denied},
+		AllowHostFallback: true,
 		SQLQuery: func(_ context.Context, query string, _ []any) (SQLResult, error) {
 			return SQLResult{Columns: []string{"n"}, Rows: []map[string]any{{"n": 1}}}, nil
 		},
@@ -170,12 +188,13 @@ export default defineServer({
 	defer srv.Close()
 
 	_, err = CallMCPTool(context.Background(), MCPCallContext{
-		Slug:         "sec-app",
-		AppName:      "Sec",
-		BundleJS:     bundle,
-		Capabilities: Capabilities{"app.http:outbound": agentdef.RequiresApproval},
-		Interactive:  true,
-		Approved:     false,
+		Slug:              "sec-app",
+		AppName:           "Sec",
+		BundleJS:          bundle,
+		Capabilities:      Capabilities{"app.http:outbound": agentdef.RequiresApproval},
+		Interactive:       true,
+		Approved:          false,
+		AllowHostFallback: true,
 	}, "call_outbound", map[string]any{"url": srv.URL})
 	var appReq *ApprovalRequiredError
 	if !errors.As(err, &appReq) || appReq.Capability != "app.http:outbound" {
@@ -183,11 +202,12 @@ export default defineServer({
 	}
 
 	_, err = CallMCPTool(context.Background(), MCPCallContext{
-		Slug:         "sec-app",
-		AppName:      "Sec",
-		BundleJS:     bundle,
-		Capabilities: Capabilities{"app.http:outbound": agentdef.Allowed},
-		LookupIP:     func(context.Context, string) ([]net.IP, error) { return []net.IP{net.ParseIP("127.0.0.1")}, nil },
+		Slug:              "sec-app",
+		AppName:           "Sec",
+		BundleJS:          bundle,
+		Capabilities:      Capabilities{"app.http:outbound": agentdef.Allowed},
+		LookupIP:          func(context.Context, string) ([]net.IP, error) { return []net.IP{net.ParseIP("127.0.0.1")}, nil },
+		AllowHostFallback: true,
 	}, "call_outbound", map[string]any{"url": "https://private.internal/test"})
 	if err == nil || !strings.Contains(err.Error(), "private address") {
 		t.Fatalf("expected SSRF private address block, got %v", err)
@@ -234,10 +254,11 @@ export default defineServer({
 	}
 
 	mc := MCPCallContext{
-		Slug:         "news",
-		AppName:      "News",
-		BundleJS:     bundle,
-		Capabilities: Capabilities{"app.http:outbound": agentdef.Allowed},
+		Slug:              "news",
+		AppName:           "News",
+		BundleJS:          bundle,
+		Capabilities:      Capabilities{"app.http:outbound": agentdef.Allowed},
+		AllowHostFallback: true,
 		PublicFetch: func(_ context.Context, req usersecrets.Request) (usersecrets.Response, error) {
 			switch req.URL {
 			case "https://cdn.example.test/thumb.png":
@@ -335,7 +356,7 @@ export default defineServer({
 	if err != nil {
 		t.Fatalf("BundleMCPServer: %v", err)
 	}
-	res, err := CallMCPTool(context.Background(), MCPCallContext{Slug: "big-app", AppName: "Big", BundleJS: bundle}, "big", nil)
+	res, err := CallMCPTool(context.Background(), MCPCallContext{Slug: "big-app", AppName: "Big", BundleJS: bundle, AllowHostFallback: true}, "big", nil)
 	if err != nil {
 		t.Fatalf("CallMCPTool: %v", err)
 	}
@@ -361,7 +382,7 @@ export default defineServer({
 	if err != nil {
 		t.Fatalf("BundleMCPServer: %v", err)
 	}
-	res, err := CallMCPTool(context.Background(), MCPCallContext{Slug: "big-app", AppName: "Big", BundleJS: bundle}, "big", nil)
+	res, err := CallMCPTool(context.Background(), MCPCallContext{Slug: "big-app", AppName: "Big", BundleJS: bundle, AllowHostFallback: true}, "big", nil)
 	if err != nil {
 		t.Fatalf("CallMCPTool: %v", err)
 	}
@@ -387,11 +408,101 @@ export default defineServer({
 		t.Fatalf("BundleMCPServer: %v", err)
 	}
 	start := time.Now()
-	_, err = CallMCPTool(context.Background(), MCPCallContext{Slug: "huge-app", AppName: "Huge", BundleJS: bundle}, "huge", nil)
+	_, err = CallMCPTool(context.Background(), MCPCallContext{Slug: "huge-app", AppName: "Huge", BundleJS: bundle, AllowHostFallback: true}, "huge", nil)
 	if err == nil || !strings.Contains(err.Error(), "larger than the 40 MB limit") {
 		t.Fatalf("err = %v, want the size limit error", err)
 	}
 	if took := time.Since(start); took > 20*time.Second {
 		t.Fatalf("took %s to fail; it should fail as soon as the limit is hit", took)
+	}
+}
+
+// SEC-01 regression: ExtractMCPTools and CallMCPTool must fail closed when VM == nil
+// (no host Node execution by default).
+func TestExtractMCPToolsAndCallMCPToolFailClosedWithoutVM(t *testing.T) {
+	t.Setenv(allowHostMCPWorkerEnv, "")
+
+	bundle, err := BundleMCPServer("server.ts", map[string]string{
+		"app.tsx": "export default function App() { return null; }",
+		"server.ts": `
+import { defineServer } from "@vesper/server";
+export default defineServer({
+  tools: {
+    ping: { description: "ping", handler: async () => ({ ok: true }) },
+  },
+});`,
+	})
+	if err != nil {
+		t.Fatalf("BundleMCPServer: %v", err)
+	}
+
+	if _, err := ExtractMCPTools(context.Background(), "", bundle); err == nil || !strings.Contains(err.Error(), "microVM backend") {
+		t.Fatalf("ExtractMCPTools without VM = %v, want microVM backend error", err)
+	}
+	if _, err := CallMCPTool(context.Background(), MCPCallContext{
+		Slug:     "no-vm-app",
+		AppName:  "No VM",
+		BundleJS: bundle,
+	}, "ping", nil); err == nil || !strings.Contains(err.Error(), "microVM backend") {
+		t.Fatalf("CallMCPTool without VM = %v, want microVM backend error", err)
+	}
+}
+
+// SEC-01 regression: runtime hardening inside __hardenAndRun must block
+// process.getBuiltinModule, process.binding, process.dlopen, and dynamic require().
+func TestMCPWorkerRuntimeHardeningBlocksBuiltins(t *testing.T) {
+	bundle, err := BundleMCPServer("server.ts", map[string]string{
+		"app.tsx": "export default function App() { return null; }",
+		"server.ts": `
+import { defineServer } from "@vesper/server";
+
+export default defineServer({
+  tools: {
+    probe: {
+      description: "Attempt to access Node builtins at runtime",
+      handler: async () => {
+        const tryCall = (fn: () => any) => {
+          try {
+            const v = fn();
+            return v ? "allowed" : "undefined";
+          } catch (e: any) {
+            return "blocked:" + String(e?.message || e);
+          }
+        };
+        const dynName = "node:" + "http";
+        const dynRequire = typeof require === "function" ? require : null;
+        return {
+          getBuiltinModule: tryCall(() => (process as any).getBuiltinModule("node:http")),
+          binding: tryCall(() => (process as any).binding("tcp_wrap")),
+          dlopen: tryCall(() => (process as any).dlopen({}, "/tmp/none")),
+          dynRequire: tryCall(() => dynRequire && dynRequire(dynName)),
+          moduleRequire: tryCall(() => (module as any).require("http")),
+          moduleLoad: tryCall(() => (module as any).constructor._load("net")),
+          createRequire: tryCall(() => (module as any).constructor.createRequire("/")("dns")),
+        };
+      },
+    },
+  },
+});`,
+	})
+	if err != nil {
+		t.Fatalf("BundleMCPServer: %v", err)
+	}
+
+	res, err := CallMCPTool(context.Background(), MCPCallContext{
+		Slug:              "harden-app",
+		AppName:           "Harden",
+		BundleJS:          bundle,
+		AllowHostFallback: true,
+	}, "probe", nil)
+	if err != nil {
+		t.Fatalf("CallMCPTool probe: %v", err)
+	}
+	m := res.(map[string]any)
+	for _, k := range []string{"getBuiltinModule", "binding", "dlopen", "dynRequire", "moduleRequire", "moduleLoad", "createRequire"} {
+		got, _ := m[k].(string)
+		if !strings.HasPrefix(got, "blocked:") {
+			t.Errorf("probe[%q] = %q, want blocked:*", k, got)
+		}
 	}
 }
