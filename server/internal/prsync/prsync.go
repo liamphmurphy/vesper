@@ -26,14 +26,26 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/tracker"
 )
 
+// PREvent is emitted when a tracked pull request merges, closes, or changes review/CI state.
+type PREvent struct {
+	WorkspaceID uuid.UUID
+	EventType   string // merged, closed, ci_failed, review_comment
+	Repo        string
+	PRNumber    int
+	PRURL       string
+	HeadSHA     string
+	Branch      string
+}
+
 type Syncer struct {
-	Pool    *pgxpool.Pool
-	Secrets runner.Revealer
-	Tracker *tracker.Service
-	Log     *slog.Logger
-	BaseURL string        // https://api.github.com (tests point elsewhere)
-	MinAge  time.Duration // don't re-poll a PR more often than this
-	HTTP    *http.Client
+	Pool      *pgxpool.Pool
+	Secrets   runner.Revealer
+	Tracker   *tracker.Service
+	Log       *slog.Logger
+	BaseURL   string        // https://api.github.com (tests point elsewhere)
+	MinAge    time.Duration // don't re-poll a PR more often than this
+	HTTP      *http.Client
+	OnPREvent func(ctx context.Context, ev PREvent)
 }
 
 var prURL = regexp.MustCompile(`^https://github\.com/([^/]+)/([^/]+)/pull/(\d+)`)
@@ -222,6 +234,18 @@ func (s *Syncer) syncPushRequest(ctx context.Context, q *store.Queries, p store.
 		headSHA = res.pr.Head.SHA
 		if err := q.UpdatePushRequestPRSync(ctx, store.UpdatePushRequestPRSyncParams{ID: p.ID, PrState: &res.state}); err != nil {
 			return err
+		}
+		if s.OnPREvent != nil && (res.state == "merged" || res.state == "closed") && derefStr(p.PrState) != res.state {
+			ev := PREvent{
+				WorkspaceID: p.WorkspaceID,
+				EventType:   res.state,
+				Repo:        res.owner + "/" + res.repo,
+				PRNumber:    res.number,
+				PRURL:       *p.PrUrl,
+				HeadSHA:     headSHA,
+				Branch:      p.Branch,
+			}
+			go s.OnPREvent(context.WithoutCancel(ctx), ev)
 		}
 		if (res.state == "open" || res.state == "draft" || res.state == "merged") && res.token != "" && headSHA != "" {
 			gh := &pushreq.GitHub{BaseURL: s.BaseURL, HTTP: s.HTTP, Token: res.token}

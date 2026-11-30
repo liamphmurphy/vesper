@@ -182,6 +182,7 @@ func (s *Server) mountAPIRoutes(mux *http.ServeMux) {
 	s.localModelsRoutes(mux)
 	s.mailComposeRoutes(mux)
 	s.evalsRoutes(mux)
+	s.automationsRoutes(mux)
 	strict := api.NewStrictHandlerWithOptions(s, nil, api.StrictHTTPServerOptions{
 		RequestErrorHandlerFunc: func(w http.ResponseWriter, r *http.Request, err error) {
 			writeError(w, http.StatusBadRequest, api.Invalid, err.Error(), "")
@@ -216,6 +217,7 @@ func (s *Server) Handler() http.Handler {
 			return s.mediaService().ImageProviderStatus(ctx, ws, gemini.ProviderID)
 		}
 	}
+	s.wireAutomationHooks()
 	mux := http.NewServeMux()
 	s.mountAPIRoutes(mux)
 	mux.HandleFunc("GET /api/v1/custom-apps/{slug}/ws", s.handleCustomAppWS)
@@ -264,6 +266,9 @@ func personFacing(path string) bool {
 		return false
 	case strings.HasPrefix(path, browserExtensionPrefix):
 		// The Safari extension: its own bearer token (browserExtensionAuth), not a session.
+		return false
+	case strings.HasPrefix(path, automationWebhookPrefix):
+		// Inbound local/Tailscale automation webhooks authenticate via X-Vesper-Webhook-Secret.
 		return false
 	}
 	return true

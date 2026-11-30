@@ -26,11 +26,24 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/tracker"
 )
 
+// PageSavedEvent is emitted after a Knowledge page is saved by a person.
+type PageSavedEvent struct {
+	WorkspaceID uuid.UUID
+	UserID      uuid.UUID
+	PageID      uuid.UUID
+	VersionID   uuid.UUID
+	Path        string
+	Title       string
+	Tags        []string
+	Note        string
+}
+
 type Service struct {
-	Objects   VaultObjects // optional object storage override for isolated tests
-	Pool      *pgxpool.Pool
-	Artifacts *artifacts.Service
-	Tracker   *tracker.Service
+	Objects     VaultObjects // optional object storage override for isolated tests
+	Pool        *pgxpool.Pool
+	Artifacts   *artifacts.Service
+	Tracker     *tracker.Service
+	OnPageSaved func(ctx context.Context, ev PageSavedEvent)
 }
 
 // Namespace lock precedes row locks for every wiki write. This keeps path
@@ -312,7 +325,29 @@ func (s *Service) SaveAsUser(ctx context.Context, ws, userID uuid.UUID, in Save)
 		res, err = s.write(ctx, q, ws, artifacts.Actor{Type: "user", ID: userID}, in, artifacts.Published)
 		return err
 	})
+	if err == nil && res.Version.ID != uuid.Nil && s.OnPageSaved != nil && !strings.HasPrefix(in.Note, "Automation:") && !strings.HasPrefix(in.Note, "Workflow:") {
+		s.firePageSaved(ctx, ws, userID, res, in.Note)
+	}
 	return res, err
+}
+
+func (s *Service) firePageSaved(ctx context.Context, ws, userID uuid.UUID, res Result, note string) {
+	if s.OnPageSaved == nil || res.Note.Path == nil {
+		return
+	}
+	props := artifacts.DecodeProperties(res.Version.Properties)
+	tags, _ := artifacts.StringList(props["tags"])
+	ev := PageSavedEvent{
+		WorkspaceID: ws,
+		UserID:      userID,
+		PageID:      res.Note.ID,
+		VersionID:   res.Version.ID,
+		Path:        *res.Note.Path,
+		Title:       res.Note.Title,
+		Tags:        tags,
+		Note:        note,
+	}
+	go s.OnPageSaved(context.WithoutCancel(ctx), ev)
 }
 
 // ------------------------------------------------------------ agent writes
@@ -635,6 +670,9 @@ func (s *Service) UpdateAsUser(ctx context.Context, ws, userID, id uuid.UUID, in
 		res, err = s.write(ctx, q, ws, artifacts.Actor{Type: "user", ID: userID}, in, artifacts.Published)
 		return err
 	})
+	if err == nil && res.Version.ID != uuid.Nil && s.OnPageSaved != nil {
+		s.firePageSaved(ctx, ws, userID, res, in.Note)
+	}
 	return res, err
 }
 

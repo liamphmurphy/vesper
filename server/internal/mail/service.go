@@ -24,16 +24,35 @@ const (
 	maxApplyBatch        = 50
 )
 
+// MailTriagedEvent is emitted after Mail Butler records a triage decision.
+type MailTriagedEvent struct {
+	WorkspaceID  uuid.UUID
+	UserID       uuid.UUID
+	AccountID    uuid.UUID
+	LogID        uuid.UUID
+	UID          uint32
+	FromEmail    string
+	FromName     string
+	Subject      string
+	SourceFolder string
+	TargetFolder string
+	Action       string
+	Tier         string
+	Reason       string
+	DryRun       bool
+}
+
 // Service manages Mail Butler accounts, contacts, rules, IMAP operations, and
 // background polling.
 type Service struct {
-	Pool       *pgxpool.Pool
-	Q          *store.Queries
-	Box        *secrets.Box
-	Log        *slog.Logger
-	NewIMAP    func(ctx context.Context, creds AccountCredentials) (Client, error)
-	NewCardDAV func() ContactsFetcher
-	NewSender  func() Sender
+	Pool          *pgxpool.Pool
+	Q             *store.Queries
+	Box           *secrets.Box
+	Log           *slog.Logger
+	NewIMAP       func(ctx context.Context, creds AccountCredentials) (Client, error)
+	NewCardDAV    func() ContactsFetcher
+	NewSender     func() Sender
+	OnMailTriaged func(ctx context.Context, ev MailTriagedEvent)
 }
 
 func (s *Service) queries() *store.Queries {
@@ -775,7 +794,7 @@ func (s *Service) executeDecision(ctx context.Context, ic Client, acct store.Mai
 			return err
 		}
 	}
-	_, err := s.queries().CreateMailTriageLog(ctx, store.CreateMailTriageLogParams{
+	row, err := s.queries().CreateMailTriageLog(ctx, store.CreateMailTriageLogParams{
 		AccountID:    acct.ID,
 		ImapUid:      int64(msg.UID),
 		UidValidity:  int64(msg.UIDValidity),
@@ -790,6 +809,25 @@ func (s *Service) executeDecision(ctx context.Context, ic Client, acct store.Mai
 		Reason:       reason,
 		DryRun:       acct.DryRun,
 	})
+	if err == nil && s.OnMailTriaged != nil {
+		ev := MailTriagedEvent{
+			WorkspaceID:  acct.WorkspaceID,
+			UserID:       acct.UserID,
+			AccountID:    acct.ID,
+			LogID:        row.ID,
+			UID:          msg.UID,
+			FromEmail:    msg.FromEmail,
+			FromName:     msg.FromName,
+			Subject:      msg.Subject,
+			SourceFolder: "INBOX",
+			TargetFolder: targetFolder,
+			Action:       action,
+			Tier:         tier,
+			Reason:       reason,
+			DryRun:       acct.DryRun,
+		}
+		go s.OnMailTriaged(context.WithoutCancel(ctx), ev)
+	}
 	return err
 }
 

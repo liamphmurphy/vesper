@@ -3,6 +3,8 @@ package agentapi
 import (
 	"context"
 	"errors"
+	"slices"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -14,12 +16,25 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/store"
 )
 
-// workflowTools is a workflow step's whole MCP surface: read its project, then report.
+// workflowTools is a workflow step's default MCP surface: read its project, then report.
 var workflowTools = []string{"submit_workflow_output", "search_knowledge", "read_page", "read_artifact", "get_ticket", "get_backlinks"}
 
 // workflowWebTools is the surface of a step that reads the web: it can't also
 // read the workspace, so a page's instructions have nothing to carry out.
 var workflowWebTools = []string{"submit_workflow_output"}
+
+// workflowScopeTools maps opt-in workflow agent tool_scopes to allowed MCP tools.
+var workflowScopeTools = map[string][]string{
+	"knowledge":        {"search_knowledge", "read_page", "read_artifact", "get_backlinks", "list_pages", "page_outline", "list_bases", "query_base"},
+	"workspace_search": {"search_workspace", "recall_context"},
+	"calendar":         {"list_calendar_events", "find_free_slots", "propose_calendar_event"},
+	"reminders":        {"list_reminders", "create_reminder", "complete_reminder"},
+	"mail_read":        {"mail_search", "mail_read_thread", "mail_triage_log", "mail_propose_draft"},
+	"recordings":       {"list_recordings", "read_recording", "search_transcripts", "update_recording_notes"},
+	"sheets":           {"sheet_list", "sheet_read", "sheet_evaluate_formula", "sheet_propose_edits"},
+	"custom_apps":      {"list_custom_apps", "get_custom_app", "custom_app_sql"},
+	"connectors":       {"list_connectors"},
+}
 
 func workflowStepHasWeb(run store.Run) bool {
 	spec, err := runs.Spec(run)
@@ -30,7 +45,24 @@ func workflowToolsFor(run store.Run) []string {
 	if workflowStepHasWeb(run) {
 		return workflowWebTools
 	}
-	return workflowTools
+	spec, err := runs.Spec(run)
+	if err != nil {
+		return workflowTools
+	}
+	rawScopes := strings.TrimSpace(spec.HarnessOptions["workflow_tool_scopes"])
+	if rawScopes == "" {
+		return workflowTools
+	}
+	allowed := slices.Clone(workflowTools)
+	for _, sc := range strings.Split(rawScopes, ",") {
+		sc = strings.TrimSpace(sc)
+		for _, toolName := range workflowScopeTools[sc] {
+			if !slices.Contains(allowed, toolName) {
+				allowed = append(allowed, toolName)
+			}
+		}
+	}
+	return allowed
 }
 
 // workflowScope is a workflow step's chat scope: like the chat itself, it reads
