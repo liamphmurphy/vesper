@@ -424,4 +424,12 @@ final class LiveUpdatesTests: XCTestCase {
         XCTAssertTrue(LiveUpdates.invalidation(for: ServerEvent(type: "learning.updated")).matches(key("/learn/courses/c1", "/learn/courses/{id}")))
         XCTAssertTrue(LiveUpdates.invalidation(for: ServerEvent(type: "run.updated")).matches(key("/learn/courses/c1", "/learn/courses/{id}")))
     }
+
+    func testApprovalHintsInvalidateChatConnectorAndSecretApprovals() {
+        let inv = LiveUpdates.invalidation(for: ServerEvent(type: "approval.updated", ids: ["a1"]))
+        XCTAssertTrue(inv.matches(API.listConnectorApprovals(id: "chat-1").key))
+        XCTAssertTrue(inv.matches(API.listConnectorProposals(id: "chat-1").key))
+        XCTAssertTrue(inv.matches(API.listApiSecretApprovals(id: "chat-1").key))
+        XCTAssertTrue(inv.matches(API.listInbox().key))
+    }
 }

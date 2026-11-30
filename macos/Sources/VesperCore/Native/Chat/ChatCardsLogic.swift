@@ -490,6 +490,36 @@ public enum ChatCardDisplay {
         state == "pending" && avatarState != "pending"
     }
 
+    /// Pretty-prints a non-empty JSON object (such as connector MCP tool arguments) with sorted keys.
+    /// Returns nil when `arguments` is empty so cards omit an empty `{}` block.
+    public static func formattedJSONObject(_ arguments: [String: JSONValue]) -> String? {
+        guard !arguments.isEmpty else { return nil }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        guard let data = try? encoder.encode(arguments),
+              let text = String(data: data, encoding: .utf8) else {
+            return nil
+        }
+        return text
+    }
+
+    /// Matches server `DecideApiSecretApproval`: only read methods (GET/HEAD) may be set to always allow from a card.
+    public static func canAlwaysAllowSecretApproval(method: String) -> Bool {
+        let upper = method.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        return upper == "GET" || upper == "HEAD"
+    }
+
+    /// True when any tool, connector, or API secret approval is waiting for the person in a chat.
+    public static func hasPendingChatApprovals(
+        toolApprovals: [API.Approval],
+        connectorApprovals: [API.ConnectorApproval],
+        secretApprovals: [API.ApiSecretApproval]
+    ) -> Bool {
+        toolApprovals.contains(where: { $0.state == .pending })
+            || !connectorApprovals.isEmpty
+            || !secretApprovals.isEmpty
+    }
+
     public static func ticketChangeLabel(tool: String, ticketKey: String) -> String {
         switch tool {
         case "update_ticket": return "Update \(ticketKey)"

@@ -85,6 +85,23 @@ func parseGoFile(relPath string, content []byte) (pf *ParsedFile) {
 		})
 	}
 
+	if len(file.Imports) > 0 {
+		seenImports := make(map[string]struct{}, len(file.Imports))
+		for _, imp := range file.Imports {
+			if imp == nil || imp.Path == nil {
+				continue
+			}
+			impPath := strings.Trim(imp.Path.Value, "\"`")
+			if impPath == "" {
+				continue
+			}
+			if _, exists := seenImports[impPath]; !exists {
+				seenImports[impPath] = struct{}{}
+				pf.Imports = append(pf.Imports, impPath)
+			}
+		}
+	}
+
 	for _, decl := range file.Decls {
 		switch d := decl.(type) {
 		case *ast.FuncDecl:

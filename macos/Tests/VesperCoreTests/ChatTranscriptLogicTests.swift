@@ -307,6 +307,40 @@ final class ChatTranscriptLogicTests: XCTestCase {
         XCTAssertFalse(ChatCardDisplay.canApprovePersonaProposal(state: "pending", avatarState: "pending"))
         XCTAssertTrue(ChatCardDisplay.canApprovePersonaProposal(state: "pending", avatarState: "ready"))
         XCTAssertEqual(ChatCardDisplay.secretSentAs(placement: "bearer", key: "", handle: "github"), "Authorization: Bearer ‹github›")
+
+        // Connector & secret approval helpers
+        XCTAssertNil(ChatCardDisplay.formattedJSONObject([:]))
+        let formattedArgs = ChatCardDisplay.formattedJSONObject(["b": .int(2), "a": .string("hi")])
+        XCTAssertNotNil(formattedArgs)
+        XCTAssertTrue(formattedArgs!.contains("\"a\" : \"hi\"") || formattedArgs!.contains("\"a\": \"hi\""))
+        XCTAssertTrue(ChatCardDisplay.canAlwaysAllowSecretApproval(method: "GET"))
+        XCTAssertTrue(ChatCardDisplay.canAlwaysAllowSecretApproval(method: "head"))
+        XCTAssertFalse(ChatCardDisplay.canAlwaysAllowSecretApproval(method: "POST"))
+
+        let connectorApproval = API.ConnectorApproval(
+            arguments: ["title": .string("Bug")],
+            connectorId: "conn-1",
+            connectorName: "Linear",
+            createdAt: "2026-11-30T10:00:00Z",
+            id: "ca-1",
+            tool: "create_issue"
+        )
+        let secretApproval = API.ApiSecretApproval(
+            body: "",
+            createdAt: "2026-11-30T10:00:00Z",
+            headers: [:],
+            id: "sa-1",
+            method: "POST",
+            placement: .bearer,
+            placementKey: "",
+            secretHandle: "stripe",
+            secretId: "s-1",
+            secretName: "Stripe",
+            url: "https://api.stripe.com/v1/charges"
+        )
+        XCTAssertFalse(ChatCardDisplay.hasPendingChatApprovals(toolApprovals: [], connectorApprovals: [], secretApprovals: []))
+        XCTAssertTrue(ChatCardDisplay.hasPendingChatApprovals(toolApprovals: [], connectorApprovals: [connectorApproval], secretApprovals: []))
+        XCTAssertTrue(ChatCardDisplay.hasPendingChatApprovals(toolApprovals: [], connectorApprovals: [], secretApprovals: [secretApproval]))
     }
 
     // MARK: - ChatTurnActivity

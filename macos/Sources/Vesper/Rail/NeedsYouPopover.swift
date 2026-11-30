@@ -183,7 +183,7 @@ private struct NeedsYouContent: View {
             case "j": move(1)
             case "k": move(-1)
             default:
-                guard let item = list.first(where: { $0.id == selection }), RailItemActions.canDecide(item) else { return .ignored }
+                guard let item = list.first(where: { $0.id == selection }), RailItemActions.canInlineDecide(item) else { return .ignored }
                 decide(item, approve: press.characters == "a")
             }
             return .handled
@@ -276,6 +276,10 @@ private struct NeedsYouContent: View {
         if let action = RailItemActions.action(item) {
             HStack(spacing: 8) {
                 if RailItemActions.canDecide(item) {
+                    Button("Approve") { decide(item, approve: true) }.buttonStyle(.borderedProminent).tint(.green)
+                    Button("Decline") { decide(item, approve: false) }.buttonStyle(.bordered)
+                } else if RailItemActions.canInlineDecide(item) {
+                    Button(openLabel(action)) { open(item) }.buttonStyle(.bordered)
                     Button("Approve") { decide(item, approve: true) }.buttonStyle(.borderedProminent).tint(.green)
                     Button("Decline") { decide(item, approve: false) }.buttonStyle(.bordered)
                 } else {

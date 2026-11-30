@@ -155,3 +155,109 @@ func TestRunEventsNotificationScopesRunID(t *testing.T) {
 		t.Fatalf("seqs not strictly increasing: %d %d %d", stored[0].Seq, stored[1].Seq, stored[2].Seq)
 	}
 }
+
+func TestConnectorAndSecretApprovalsNotifyRealtime(t *testing.T) {
+	pool := testdb.New(t)
+	ctx := context.Background()
+	if _, err := seed.Run(ctx, pool, seed.Options{Demo: true}); err != nil {
+		t.Fatal(err)
+	}
+	q := store.New(pool)
+	me, err := q.GetLocalUser(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws := me.WorkspaceID
+
+	var agentID uuid.UUID
+	if err := pool.QueryRow(ctx, `SELECT id FROM agents WHERE workspace_id = $1 LIMIT 1`, ws).Scan(&agentID); err != nil {
+		t.Fatal(err)
+	}
+	var chatID uuid.UUID
+	if err := pool.QueryRow(ctx, `INSERT INTO chat_sessions (workspace_id, agent_id, created_by, title, harness, model) VALUES ($1, $2, $3, 'Connector test', 'codex', 'test') RETURNING id`, ws, agentID, me.ID).Scan(&chatID); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := q.CreateConnector(ctx, store.CreateConnectorParams{
+		WorkspaceID: ws, UserID: me.ID, Name: "Linear", Slug: "linear", Url: "https://mcp.linear.app/mcp", AuthKind: "none",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sec, err := q.CreateUserSecret(ctx, store.CreateUserSecretParams{
+		ID: uuid.New(), WorkspaceID: ws, UserID: me.ID, Name: "API Key", Handle: "api-key", Placement: "bearer",
+		PlacementKey: "", AllowedHosts: []string{"api.example.com"}, ReadPolicy: "ask", WritePolicy: "ask",
+		Nonce: []byte("123456789012"), Ciphertext: []byte("ciphertext"), Oauth: []byte(`{}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	listener, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Release()
+	if _, err = listener.Exec(ctx, "LISTEN lazyagents_changes"); err != nil {
+		t.Fatal(err)
+	}
+
+	expectType := func(wantType, wantID string) {
+		t.Helper()
+		wait, stop := context.WithTimeout(ctx, time.Second)
+		defer stop()
+		notification, err := listener.Conn().WaitForNotification(wait)
+		if err != nil {
+			t.Fatalf("expected %s notification for %s: %v", wantType, wantID, err)
+		}
+		var msg struct {
+			Type string   `json:"type"`
+			IDs  []string `json:"ids"`
+		}
+		if err := json.Unmarshal([]byte(notification.Payload), &msg); err != nil {
+			t.Fatal(err)
+		}
+		if msg.Type != wantType || len(msg.IDs) != 1 || msg.IDs[0] != wantID {
+			t.Fatalf("got %+v, want type=%s ids=[%s]", msg, wantType, wantID)
+		}
+	}
+
+	// Creating and deciding a connector approval must notify subscribers immediately.
+	ca, err := q.CreateConnectorApproval(ctx, store.CreateConnectorApprovalParams{
+		WorkspaceID: ws, UserID: me.ID, ConnectorID: conn.ID, ChatID: chatID, Tool: "create_issue", Arguments: []byte(`{"title":"Bug"}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectType("approval.updated", ca.ID.String())
+
+	if _, err := q.DecideConnectorApproval(ctx, store.DecideConnectorApprovalParams{ID: ca.ID, State: "allowed", WorkspaceID: ws, UserID: me.ID}); err != nil {
+		t.Fatal(err)
+	}
+	expectType("approval.updated", ca.ID.String())
+
+	// Zero-row expire after already decided must stay silent.
+	if err := q.ExpireConnectorApproval(ctx, ca.ID); err != nil {
+		t.Fatal(err)
+	}
+	quiet, cancel := context.WithTimeout(ctx, 120*time.Millisecond)
+	if n, err := listener.Conn().WaitForNotification(quiet); !errors.Is(err, context.DeadlineExceeded) {
+		cancel()
+		t.Fatalf("zero-row expire notified: %+v %v", n, err)
+	}
+	cancel()
+
+	// Creating and deciding an API secret approval must also notify subscribers immediately.
+	sa, err := q.CreateUserSecretApproval(ctx, store.CreateUserSecretApprovalParams{
+		WorkspaceID: ws, UserID: me.ID, SecretID: sec.ID, ChatID: chatID, Method: "POST",
+		Url: "https://api.example.com/items", Headers: []byte(`{}`), Body: `{"ok":true}`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectType("approval.updated", sa.ID.String())
+
+	if _, err := q.DecideUserSecretApproval(ctx, store.DecideUserSecretApprovalParams{ID: sa.ID, State: "denied", WorkspaceID: ws, UserID: me.ID}); err != nil {
+		t.Fatal(err)
+	}
+	expectType("approval.updated", sa.ID.String())
+}
