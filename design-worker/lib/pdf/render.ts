@@ -9,6 +9,7 @@ import {
   type PdfRenderOptions,
   type PdfRenderOutput,
 } from "./cdp.ts";
+import { sanitizePrintTemplateHtml } from "./sanitize.ts";
 
 export const PDF_MAX_CONCURRENT = 2;
 export const PDF_TIMEOUT_MS = 30_000;
@@ -215,16 +216,18 @@ export async function handlePdf(req: Request): Promise<Response> {
     }
     const landscape = orientationRaw === "landscape";
     const size = resolvePageSize(o.page_size);
-    const headerHtml = o.header_html === undefined || o.header_html === null ? undefined : String(o.header_html);
-    const footerHtml = o.footer_html === undefined || o.footer_html === null ? undefined : String(o.footer_html);
+    const rawHeaderHtml = o.header_html === undefined || o.header_html === null ? undefined : String(o.header_html);
+    const rawFooterHtml = o.footer_html === undefined || o.footer_html === null ? undefined : String(o.footer_html);
     if (o.header_html !== undefined && o.header_html !== null && typeof o.header_html !== "string") {
       throw new WorkerError(400, "header_html: must be a string");
     }
     if (o.footer_html !== undefined && o.footer_html !== null && typeof o.footer_html !== "string") {
       throw new WorkerError(400, "footer_html: must be a string");
     }
-    if (headerHtml && Buffer.byteLength(headerHtml, "utf8") > MAX_TEMPLATE_BYTES) throw new WorkerError(400, "header_html: is too large");
-    if (footerHtml && Buffer.byteLength(footerHtml, "utf8") > MAX_TEMPLATE_BYTES) throw new WorkerError(400, "footer_html: is too large");
+    if (rawHeaderHtml && Buffer.byteLength(rawHeaderHtml, "utf8") > MAX_TEMPLATE_BYTES) throw new WorkerError(400, "header_html: is too large");
+    if (rawFooterHtml && Buffer.byteLength(rawFooterHtml, "utf8") > MAX_TEMPLATE_BYTES) throw new WorkerError(400, "footer_html: is too large");
+    const headerHtml = rawHeaderHtml !== undefined ? sanitizePrintTemplateHtml(rawHeaderHtml) : undefined;
+    const footerHtml = rawFooterHtml !== undefined ? sanitizePrintTemplateHtml(rawFooterHtml) : undefined;
     const margins = parseMargins(o.margins, Boolean(headerHtml), Boolean(footerHtml));
     const printBackground = o.print_background === undefined ? true : Boolean(o.print_background);
     if (o.print_background !== undefined && typeof o.print_background !== "boolean") {

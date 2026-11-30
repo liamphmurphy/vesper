@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { BrowserUnavailableError, countPdfPagesFallback, findBrowser, FONT_ORIGIN } from "./pdf/cdp.ts";
+import { BrowserUnavailableError, buildBrowserArgs, countPdfPagesFallback, findBrowser, FONT_ORIGIN } from "./pdf/cdp.ts";
 import { buildDocumentHtml, handlePdf, parseDimensionInches, PDF_MAX_CONCURRENT, pdfDeps, resolvePageSize } from "./pdf/render.ts";
+import { sanitizeInlineStyle, sanitizePrintTemplateHtml } from "./pdf/sanitize.ts";
 
 const TOKEN = "pdf-test-token";
 process.env.DESIGN_WORKER_TOKEN = TOKEN;
@@ -197,4 +198,130 @@ test("handlePdf accepts large inlined data: URI images (JPEG, PNG, WebP) above l
   } finally {
     pdfDeps.render = real;
   }
+});
+
+test("sanitizePrintTemplateHtml preserves valid Chromium print headers/footers and safe raster data: images", () => {
+  const valid =
+    `<div style="font-size:9px;width:100%;text-align:center;color:#333" dir="ltr" lang="en-US">` +
+    `Page <span class="pageNumber"></span> of <span class="totalPages"></span> · ` +
+    `<span class="date"></span> · <span class="title"></span> · <span class="url"></span>` +
+    `<img src="data:image/png;base64,iVBORw0KGgo=" alt="Logo" width="24" height="24">` +
+    `<table><thead><tr><th colspan="2"><strong>Summary</strong></th></tr></thead>` +
+    `<tbody><tr><td><em>Left</em></td><td><small>Right</small><br><hr></td></tr></tbody></table>` +
+    `</div>`;
+  const out = sanitizePrintTemplateHtml(valid);
+  assert.ok(out.includes('class="pageNumber"'));
+  assert.ok(out.includes('class="totalPages"'));
+  assert.ok(out.includes('class="date"'));
+  assert.ok(out.includes('class="title"'));
+  assert.ok(out.includes('class="url"'));
+  assert.ok(out.includes('dir="ltr"'));
+  assert.ok(out.includes('lang="en-US"'));
+  assert.ok(out.includes("font-size: 9px"));
+  assert.ok(out.includes("width: 100%"));
+  assert.ok(out.includes("text-align: center"));
+  assert.ok(out.includes('src="data:image/png;base64,iVBORw0KGgo="'));
+  assert.ok(out.includes('alt="Logo"'));
+  assert.ok(out.includes('colspan="2"'));
+  // Idempotent on already-sanitized output.
+  assert.equal(sanitizePrintTemplateHtml(out), out);
+
+  // Also allows jpeg, gif, webp base64 data URIs.
+  for (const mime of ["image/jpeg", "image/gif", "image/webp"]) {
+    const imgOut = sanitizePrintTemplateHtml(`<img src="data:${mime};base64,AAAA">`);
+    assert.equal(imgOut, `<img src="data:${mime};base64,AAAA">`);
+  }
+});
+
+test("sanitizePrintTemplateHtml strips scripts, dangerous tags, event handlers, and external/SVG URLs", () => {
+  const attacks = [
+    `<script>fetch("http://127.0.0.1:8080/secret")</script><span class="pageNumber"></span>`,
+    `<iframe src="http://127.0.0.1:8080/"></iframe>`,
+    `<img src="http://127.0.0.1:11439/ping" onerror="alert(1)">`,
+    `<img src="https://evil.example/leak.png">`,
+    `<img src="file:///etc/passwd">`,
+    `<img src="//127.0.0.1:8080/leak">`,
+    `<img src="&#104;ttp://127.0.0.1:8080/entity">`,
+    `<img src="data:image/svg+xml;base64,PHN2ZyBvbmxvYWQ9YWxlcnQoMSk+PC9zdmc+">`,
+    `<link rel="stylesheet" href="http://127.0.0.1:8080/x.css">`,
+    `<meta http-equiv="refresh" content="0;url=http://127.0.0.1:8080">`,
+    `<base href="http://127.0.0.1:8080/">`,
+    `<object data="http://127.0.0.1:8080/x"></object>`,
+    `<embed src="http://127.0.0.1:8080/x">`,
+    `<form action="http://127.0.0.1:8080/x"><input type="submit"></form>`,
+    `<svg><svg></svg><script>alert(1)</script><image href="http://127.0.0.1:8080/x"/></svg>`,
+    `<math><mtext><script>alert(1)</script></mtext></math>`,
+    `<style>@import url("http://127.0.0.1:8080/s.css"); body { background: url(http://127.0.0.1:8080/b); }</style>`,
+    `<div onload="fetch('http://127.0.0.1:8080')" onclick=alert(1) style="font-size:9px;background:url(http://127.0.0.1:8080/bg);color:#111">Safe</div>`,
+    `<div style="background:u/**/rl(http://127.0.0.1:8080/c)">X</div>`,
+    `<div style="background:\\75\\72\\6c(http://127.0.0.1:8080/e)">X</div>`,
+    `<div style="background:&#117;rl(http://127.0.0.1:8080/h)">X</div>`,
+    `<div style="behavior:url(x.htc);-moz-binding:url(x.xml);width:expression(alert(1))">X</div>`,
+    `<div style="background-image:image-set('http://127.0.0.1:8080/a.png' 1x)">X</div>`,
+  ];
+
+  for (const payload of attacks) {
+    const out = sanitizePrintTemplateHtml(payload);
+    assert.doesNotMatch(out, /<script|<iframe|<link|<meta|<base|<object|<embed|<form|<svg|<math|<style/i, payload);
+    assert.doesNotMatch(out, /\bon[a-z]+\s*=/i, payload);
+    assert.doesNotMatch(out, /127\.0\.0\.1|evil\.example|file:\/\/|javascript:|vbscript:|image\/svg\+xml/i, payload);
+    assert.doesNotMatch(out, /url\s*\(|@import|expression\s*\(|-moz-binding|behavior|image-set\s*\(/i, payload);
+    assert.doesNotMatch(out, /alert\(/i, payload);
+  }
+
+  // Safe declarations on the same element survive while dangerous ones are dropped.
+  const mixed = sanitizePrintTemplateHtml(
+    `<div onload="alert(1)" style="font-size:9px;background:url(http://127.0.0.1:8080/bg);color:#111">Safe</div>`,
+  );
+  assert.equal(mixed, `<div style="font-size: 9px; color: #111">Safe</div>`);
+  assert.equal(sanitizeInlineStyle("font-size: 10px; background: url(http://127.0.0.1)"), "font-size: 10px");
+});
+
+test("handlePdf sanitizes header_html and footer_html before calling the PDF renderer", async () => {
+  const real = pdfDeps.render;
+  let captured = null;
+  pdfDeps.render = async (opts) => {
+    captured = opts;
+    return { pdf: FAKE_PDF, pages: 1, previews: [] };
+  };
+  try {
+    const res = await call({
+      html: "<h1>Report</h1>",
+      header_html: `<script>fetch("http://127.0.0.1:8080")</script><div style="font-size:9px;background:url(http://127.0.0.1:8080/h)">Title</div>`,
+      footer_html: `<div onload="alert(1)" style="font-size:9px"><img src="http://127.0.0.1:8080/x">Page <span class="pageNumber"></span></div>`,
+      preview_pages: [],
+    });
+    assert.equal(res.status, 200);
+    assert.ok(captured);
+    assert.equal(captured.headerHtml, `<div style="font-size: 9px">Title</div>`);
+    assert.equal(captured.footerHtml, `<div style="font-size: 9px">Page <span class="pageNumber"></span></div>`);
+  } finally {
+    pdfDeps.render = real;
+  }
+});
+
+test("buildBrowserArgs enforces loopback proxy bypass blocking and gates --no-sandbox on Linux", () => {
+  const linuxDefault = buildBrowserArgs("/usr/bin/chromium", "/tmp/profile", {}, "linux");
+  assert.ok(linuxDefault.includes("--headless=new"));
+  assert.ok(linuxDefault.includes("--proxy-server=http://127.0.0.1:1"));
+  assert.ok(linuxDefault.includes("--proxy-bypass-list=<-loopback>"));
+  assert.ok(linuxDefault.includes("--disable-background-networking"));
+  assert.ok(!linuxDefault.includes("--no-sandbox"), "Linux must not pass --no-sandbox by default");
+
+  const linuxOptIn = buildBrowserArgs("/usr/bin/chromium", "/tmp/profile", { VESPER_PDF_NO_SANDBOX: "1" }, "linux");
+  assert.ok(linuxOptIn.includes("--no-sandbox"));
+
+  const linuxOptInTrue = buildBrowserArgs("/usr/bin/chromium", "/tmp/profile", { VESPER_PDF_NO_SANDBOX: "true" }, "linux");
+  assert.ok(linuxOptInTrue.includes("--no-sandbox"));
+
+  const linuxOptOut = buildBrowserArgs("/usr/bin/chromium", "/tmp/profile", { VESPER_PDF_NO_SANDBOX: "0" }, "linux");
+  assert.ok(!linuxOptOut.includes("--no-sandbox"));
+
+  const darwinWithEnv = buildBrowserArgs("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/tmp/profile", { VESPER_PDF_NO_SANDBOX: "1" }, "darwin");
+  assert.ok(!darwinWithEnv.includes("--no-sandbox"), "macOS must never pass --no-sandbox");
+  assert.ok(darwinWithEnv.includes("--proxy-bypass-list=<-loopback>"));
+
+  const headlessShell = buildBrowserArgs("/opt/pw/headless_shell", "/tmp/profile", {}, "linux");
+  assert.ok(headlessShell.includes("--headless"));
+  assert.ok(!headlessShell.includes("--headless=new"));
 });

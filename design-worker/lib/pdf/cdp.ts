@@ -2,11 +2,16 @@
 // Uses Node 24's built-in WebSocket with zero external runtime dependencies.
 //
 // Security model:
-// - The browser starts with --proxy-server=http://127.0.0.1:1 and CDP Fetch
-//   interception enabled on every tab.
+// - The browser starts with --proxy-server=http://127.0.0.1:1 and
+//   --proxy-bypass-list=<-loopback> (so even loopback requests cannot bypass the
+//   dead proxy) and CDP Fetch interception enabled on every tab.
+// - On Linux, Chromium's sandbox stays enabled unless explicitly opted out via
+//   VESPER_PDF_NO_SANDBOX=1 (e.g. containers without user namespaces).
 // - Document rendering disables JavaScript execution and only fulfills bundled
 //   local fonts on https://vesper-fonts.local/* from a fixed filename allowlist;
 //   every other URL (http, https, file, ws) is failed with BlockedByClient.
+// - Print header/footer templates are sanitized through a strict HTML allowlist
+//   before being passed to Page.printToPDF.
 // - Page PNG previews rasterize the generated PDF bytes in a separate blank tab
 //   using only the bundled pdfjs-dist files on https://vesper-pdfjs.local/*.
 import { spawn, type ChildProcess } from "node:child_process";
@@ -14,6 +19,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { sanitizePrintTemplateHtml } from "./sanitize.ts";
 
 export const FONT_ORIGIN = "https://vesper-fonts.local";
 const PDFJS_ORIGIN = "https://vesper-pdfjs.local";
@@ -384,12 +390,13 @@ export function closePdfBrowser() {
 
 process.once("exit", () => closePdfBrowser());
 
-async function launchBrowser(signal?: AbortSignal): Promise<PooledBrowser> {
-  const bin = findBrowser();
-  if (!bin) {
-    throw new BrowserUnavailableError("PDF renderer unavailable: no Chromium or Chrome browser found (install Chrome/Chromium or set VESPER_PDF_BROWSER)");
-  }
-  const userDataDir = mkdtempSync(join(tmpdir(), "vesper-pdf-"));
+/** Builds the headless Chromium launch arguments for offline PDF rendering. */
+export function buildBrowserArgs(
+  bin: string,
+  userDataDir: string,
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): string[] {
   const headlessFlag = bin.includes("headless_shell") ? "--headless" : "--headless=new";
   const args = [
     headlessFlag,
@@ -403,11 +410,24 @@ async function launchBrowser(signal?: AbortSignal): Promise<PooledBrowser> {
     "--no-first-run",
     "--mute-audio",
     "--proxy-server=http://127.0.0.1:1",
+    "--proxy-bypass-list=<-loopback>",
     "--remote-debugging-port=0",
     `--user-data-dir=${userDataDir}`,
   ];
-  if (process.platform === "linux") args.push("--no-sandbox");
+  if (platform === "linux" && /^(1|true)$/i.test(env.VESPER_PDF_NO_SANDBOX?.trim() ?? "")) {
+    args.push("--no-sandbox");
+  }
   args.push("about:blank");
+  return args;
+}
+
+async function launchBrowser(signal?: AbortSignal): Promise<PooledBrowser> {
+  const bin = findBrowser();
+  if (!bin) {
+    throw new BrowserUnavailableError("PDF renderer unavailable: no Chromium or Chrome browser found (install Chrome/Chromium or set VESPER_PDF_BROWSER)");
+  }
+  const userDataDir = mkdtempSync(join(tmpdir(), "vesper-pdf-"));
+  const args = buildBrowserArgs(bin, userDataDir);
 
   const proc = spawn(bin, args, { stdio: ["ignore", "pipe", "pipe"] });
   let stderr = "";
@@ -665,14 +685,16 @@ export async function renderHtmlToPdf(opts: PdfRenderOptions, signal?: AbortSign
           )
           .catch(() => {});
 
-        const hasHeaderFooter = Boolean(opts.headerHtml || opts.footerHtml);
+        const safeHeader = opts.headerHtml ? sanitizePrintTemplateHtml(opts.headerHtml) : "";
+        const safeFooter = opts.footerHtml ? sanitizePrintTemplateHtml(opts.footerHtml) : "";
+        const hasHeaderFooter = Boolean(safeHeader || safeFooter);
         const printRes = (await b.cdp.send(
           "Page.printToPDF",
           {
             landscape: opts.landscape,
             displayHeaderFooter: hasHeaderFooter,
-            headerTemplate: opts.headerHtml ?? "<span></span>",
-            footerTemplate: opts.footerHtml ?? "<span></span>",
+            headerTemplate: safeHeader || "<span></span>",
+            footerTemplate: safeFooter || "<span></span>",
             printBackground: opts.printBackground,
             paperWidth: opts.paperWidthIn,
             paperHeight: opts.paperHeightIn,
