@@ -553,6 +553,7 @@ func (s *Syncer) syncFeedback(
 		ciFailedAt = prev.CiFailedAt
 		checksETag = prev.ChecksEtag
 	}
+	emitCIFailed := false
 	if headSHA != "" {
 		res, err := s.fetchCheckRuns(ctx, token, owner, repo, headSHA, checksETag)
 		if err != nil {
@@ -567,10 +568,14 @@ func (s *Syncer) syncFeedback(
 				failedJSON = raw
 			}
 			if ciState == "failing" {
-				if hasPrev && prev.CiState == "failing" && headSHA == prev.HeadSha && sameFailedCheckNames(prev.FailedChecks, res.failed) && prev.CiFailedAt != nil {
+				sameFailure := hasPrev && prev.CiState == "failing" && headSHA == prev.HeadSha && sameFailedCheckNames(prev.FailedChecks, res.failed)
+				if sameFailure && prev.CiFailedAt != nil {
 					ciFailedAt = prev.CiFailedAt
 				} else {
 					ciFailedAt = res.failedAt
+				}
+				if !sameFailure && len(res.failed) > 0 {
+					emitCIFailed = true
 				}
 			} else {
 				ciFailedAt = nil
@@ -588,6 +593,7 @@ func (s *Syncer) syncFeedback(
 		threadsJSON = prev.ReviewThreads
 		reviewUpdatedAt = prev.ReviewUpdatedAt
 	}
+	emitReviewComment := false
 	revRes, err := s.fetchReviewThreads(ctx, token, owner, repo, prNumber, reviewsETag, prNotModified)
 	if err != nil {
 		s.Log.Warn("pr sync review threads", "pr", rawPRURL, "err", err)
@@ -600,6 +606,15 @@ func (s *Syncer) syncFeedback(
 			threadsJSON = raw
 		}
 		reviewUpdatedAt = revRes.updatedAt
+		if len(revRes.threads) > 0 {
+			var prevRaw []byte
+			if hasPrev {
+				prevRaw = prev.ReviewThreads
+			}
+			if hasNewReviewComments(prevRaw, revRes.threads) {
+				emitReviewComment = true
+			}
+		}
 	}
 
 	if _, err := q.UpsertPRFeedback(ctx, store.UpsertPRFeedbackParams{
@@ -618,7 +633,61 @@ func (s *Syncer) syncFeedback(
 		ReviewUpdatedAt:   reviewUpdatedAt,
 	}); err != nil {
 		s.Log.Warn("pr sync upsert feedback", "pr", rawPRURL, "err", err)
+		return
 	}
+
+	if s.OnPREvent != nil {
+		repoFull := owner + "/" + repo
+		if emitCIFailed {
+			ev := PREvent{
+				WorkspaceID: workspaceID,
+				EventType:   "ci_failed",
+				Repo:        repoFull,
+				PRNumber:    prNumber,
+				PRURL:       rawPRURL,
+				HeadSHA:     headSHA,
+			}
+			go s.OnPREvent(context.WithoutCancel(ctx), ev)
+		}
+		if emitReviewComment {
+			ev := PREvent{
+				WorkspaceID: workspaceID,
+				EventType:   "review_comment",
+				Repo:        repoFull,
+				PRNumber:    prNumber,
+				PRURL:       rawPRURL,
+				HeadSHA:     headSHA,
+			}
+			go s.OnPREvent(context.WithoutCancel(ctx), ev)
+		}
+	}
+}
+
+func hasNewReviewComments(prevRaw []byte, next []ReviewThread) bool {
+	if len(next) == 0 {
+		return false
+	}
+	var prev []ReviewThread
+	if len(prevRaw) > 0 {
+		_ = json.Unmarshal(prevRaw, &prev)
+	}
+	prevByID := make(map[string]ReviewThread, len(prev))
+	for _, th := range prev {
+		prevByID[th.ID] = th
+	}
+	for _, th := range next {
+		old, ok := prevByID[th.ID]
+		if !ok {
+			return true
+		}
+		if len(th.Comments) > len(old.Comments) {
+			return true
+		}
+		if !th.UpdatedAt.IsZero() && th.UpdatedAt.After(old.UpdatedAt) {
+			return true
+		}
+	}
+	return false
 }
 
 func sameFailedCheckNames(prevRaw []byte, next []FailedCheck) bool {

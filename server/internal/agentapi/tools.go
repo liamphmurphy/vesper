@@ -25,6 +25,7 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/customapps"
 	"github.com/liamphmurphy/vesper/server/internal/designs"
 	"github.com/liamphmurphy/vesper/server/internal/evals"
+	"github.com/liamphmurphy/vesper/server/internal/githubpr"
 	"github.com/liamphmurphy/vesper/server/internal/links"
 	"github.com/liamphmurphy/vesper/server/internal/localmodel"
 	"github.com/liamphmurphy/vesper/server/internal/mail"
@@ -60,6 +61,8 @@ type Deps struct {
 	Recordings  *recordings.Service
 	LocalModels *localmodel.Service
 	Evals       *evals.Service
+	GitHubPR    *githubpr.Service
+	GitHubToken func(ctx context.Context, ws uuid.UUID) (string, error)
 	Events      *realtime.Hub
 	// AppAPICall forwards vesper.api:* calls from a custom app MCP server for its owning user.
 	AppAPICall func(ctx context.Context, user store.User, method, rawPath string, body any) (any, error)
@@ -1495,6 +1498,10 @@ var Tools = []Tool{
 	define("recall_context", "Find semantically related cross-app context for an anchor (page, chat, space, recording, mail, calendar, annotation, sheet) or a free-text topic.", recallContextTool),
 	define("list_folder_syncs", "List the person's mounted live two-way local Markdown/Obsidian folder sync bindings, synced file counts, and open conflict counts.", listFolderSyncsTool),
 	define("sync_folder_now", "Run an immediate two-way sync pass on one mounted local folder sync binding and return its pulled/pushed/conflict report.", syncFolderNowTool),
+	define("get_pr_diff", "Fetch a GitHub pull request's metadata, commits, changed files with unified diff patches, and existing review threads.", getPRDiffTool),
+	define("list_pr_checks", "Inspect GitHub Actions / check run statuses on a pull request and optionally fetch sanitized log snippets for failing checks.", listPRChecksTool),
+	define("propose_pr_review", "Stage an approval-gated GitHub PR review (Approve / Request Changes / Comment) with inline diff comments in Vesper's PR Workbench; never posts directly to GitHub until the person approves.", proposePRReviewTool),
+	define("draft_pr_thread_reply", "Stage a draft reply to an existing GitHub PR review comment in Vesper's PR Workbench for human review.", draftPRThreadReplyTool),
 }
 
 // ByName indexes Tools.

@@ -37,6 +37,8 @@ func (s *Server) agentDeps() agentapi.Deps {
 		Recordings:  s.recordingsService(),
 		LocalModels: s.localModelsService(),
 		Evals:       s.evalsService(),
+		GitHubPR:    s.githubPRService(),
+		GitHubToken: s.revealGitHubToken,
 		Events:      s.Events,
 		AppAPICall: func(ctx context.Context, user store.User, method, rawPath string, body any) (any, error) {
 			cleaned, _, err := validateCustomAppAPIRequest(method, rawPath)

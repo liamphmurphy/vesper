@@ -1,0 +1,162 @@
+package httpapi
+
+import (
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/liamphmurphy/vesper/server/internal/githubpr"
+	"github.com/liamphmurphy/vesper/server/internal/secrets"
+)
+
+func TestPRWorkbenchHTTPPreReviewGatingAndMCPFlow(t *testing.T) {
+	var submittedReviews atomic.Int32
+	ghServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/graphql":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": map[string]any{
+					"viewer": map[string]any{"login": "liamphmurphy"},
+					"reviewRequested": map[string]any{"nodes": []map[string]any{
+						{
+							"id": "PR_1", "number": 42, "title": "Add token cache",
+							"url": "https://github.com/acme/vesper/pull/42", "isDraft": false,
+							"additions": 30, "deletions": 4, "changedFiles": 1,
+							"headRefName": "feat/token-cache", "baseRefName": "main",
+							"headRefOid": "abc1234567890", "reviewDecision": "REVIEW_REQUIRED",
+							"createdAt": "2026-11-29T10:00:00Z", "updatedAt": "2026-11-30T01:00:00Z",
+							"repository": map[string]any{"nameWithOwner": "acme/vesper"},
+							"author":     map[string]any{"login": "julia"},
+						},
+					}},
+					"authored": map[string]any{"nodes": []any{}},
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/vesper/pulls/42":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"number": 42, "title": "Add token cache", "body": "Caches tokens.", "state": "open",
+				"html_url": "https://github.com/acme/vesper/pull/42", "additions": 30, "deletions": 4, "changed_files": 1,
+				"user": map[string]any{"login": "julia"},
+				"head": map[string]any{"ref": "feat/token-cache", "sha": "abc1234567890"},
+				"base": map[string]any{"ref": "main", "sha": "def0000000000"},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/vesper/pulls/42/commits":
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{"sha": "abc1234567890", "commit": map[string]any{"message": "feat: add cache", "author": map[string]any{"name": "Julia", "date": "2026-11-30T00:00:00Z"}}},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/vesper/pulls/42/files":
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{
+					"filename": "server/auth.go", "status": "modified", "additions": 6, "deletions": 0,
+					"patch": "@@ -10,0 +11,4 @@\n+func queryUser(db DB, name string) {\n+    q := fmt.Sprintf(\"SELECT * FROM users WHERE name = '%s'\", name)\n+    _ = db.Exec(q)\n+}",
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/vesper/commits/abc1234567890/check-runs":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"check_runs": []map[string]any{
+					{"id": 9001, "name": "go test", "status": "completed", "conclusion": "failure", "html_url": "https://github.com/acme/vesper/runs/9001"},
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/vesper/actions/jobs/9001/logs":
+			w.Header().Set("Content-Type", "text/plain")
+			_, _ = w.Write([]byte("FAIL TestAuthCache: expected 200 got 500\n"))
+		case r.Method == http.MethodGet && (r.URL.Path == "/repos/acme/vesper/pulls/42/comments" || r.URL.Path == "/repos/acme/vesper/pulls/42/reviews"):
+			_ = json.NewEncoder(w).Encode([]any{})
+		case r.Method == http.MethodPost && r.URL.Path == "/repos/acme/vesper/pulls/42/reviews":
+			submittedReviews.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": 777, "state": "CHANGES_REQUESTED", "html_url": "https://github.com/acme/vesper/pull/42#pullrequestreview-777"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ghServer.Close()
+
+	rawKey := make([]byte, 32)
+	_, _ = rand.Read(rawKey)
+	box, err := secrets.NewBox(base64.StdEncoding.EncodeToString(rawKey))
+	if err != nil {
+		t.Fatalf("secrets box: %v", err)
+	}
+
+	e := newChatEnvServer(t, nil, func(s *Server) {
+		s.Secrets = &secrets.Service{Q: s.Q, Box: box}
+		s.GitHubAPIURL = ghServer.URL
+		s.GitHubPR = &githubpr.Service{BaseURL: ghServer.URL, HTTP: ghServer.Client()}
+	})
+
+	// Seed workspace git:pat secret.
+	e.want("PUT", "/secrets", map[string]any{
+		"name":  "git:pat",
+		"value": "ghp_testtoken1234567890",
+	}, http.StatusOK)
+
+	// 1. List workbench PRs & open PR detail.
+	listed := e.want("GET", "/github/prs?scope=all&refresh=1", nil, http.StatusOK)
+	if listed["configured"] != true || len(listed["items"].([]any)) != 1 {
+		t.Fatalf("expected 1 workbench PR, got %v", listed)
+	}
+	detail := e.want("GET", "/github/prs/acme/vesper/42", nil, http.StatusOK)
+	if detail["pr"].(map[string]any)["title"] != "Add token cache" {
+		t.Fatalf("unexpected PR detail: %v", detail)
+	}
+
+	// 2. Fetch failing check run log.
+	logResp := e.want("GET", "/github/prs/acme/vesper/42/checks/9001/log", nil, http.StatusOK)
+	if !strings.Contains(logResp["log"].(string), "FAIL TestAuthCache") {
+		t.Fatalf("expected check log content, got %v", logResp)
+	}
+
+	// 3. Run parallel 4-angle pre-review -> SQL interpolation & missing tests flagged.
+	pre := e.want("POST", "/github/prs/acme/vesper/42/prereview", map[string]any{}, http.StatusOK)
+	suggestions := pre["comments"].([]any)
+	if len(suggestions) == 0 {
+		t.Fatalf("expected pinned pre-review suggestions, got %v", pre)
+	}
+	firstID := suggestions[0].(map[string]any)["id"].(string)
+	promoted := e.want("POST", "/github/prs/comments/"+firstID+"/promote", map[string]any{}, http.StatusOK)
+	if promoted["status"] != "promoted" {
+		t.Fatalf("expected promoted status, got %v", promoted)
+	}
+
+	// 4. Persona MCP tools: get_pr_diff, list_pr_checks, propose_pr_review (must NOT submit directly!).
+	chat := e.want("POST", "/chats", map[string]any{"title": "PR review chat"}, http.StatusCreated)
+	token := e.canvasToken(uuid.MustParse(chat["id"].(string)))
+
+	code, diffOut := e.tool(token, "get_pr_diff", map[string]any{"owner": "acme", "repo": "vesper", "number": 42})
+	if code != 200 || len(diffOut["files"].([]any)) != 1 {
+		t.Fatalf("get_pr_diff %d %v", code, diffOut)
+	}
+	code, checksOut := e.tool(token, "list_pr_checks", map[string]any{"owner": "acme", "repo": "vesper", "number": 42, "include_failing_logs": true})
+	if code != 200 || len(checksOut["check_runs"].([]any)) != 1 || len(checksOut["logs"].([]any)) != 1 {
+		t.Fatalf("list_pr_checks %d %v", code, checksOut)
+	}
+	code, propOut := e.tool(token, "propose_pr_review", map[string]any{
+		"owner": "acme", "repo": "vesper", "number": 42,
+		"event": "REQUEST_CHANGES",
+		"body":  "Please parameterize the SQL query before merging.",
+		"comments": []map[string]any{
+			{"path": "server/auth.go", "line": 12, "side": "RIGHT", "body": "SQL injection risk: use bound params."},
+		},
+	})
+	if code != 200 || propOut["status"] != "pending_approval" {
+		t.Fatalf("propose_pr_review %d %v", code, propOut)
+	}
+	if submittedReviews.Load() != 0 {
+		t.Fatalf("propose_pr_review must NEVER submit directly to GitHub")
+	}
+
+	// 5. Human explicitly approves and submits the staged review -> GitHub API called once.
+	reviewID := propOut["review"].(map[string]any)["id"].(string)
+	sub := e.want("POST", "/github/prs/reviews/"+reviewID+"/submit", map[string]any{}, http.StatusOK)
+	if sub["review"].(map[string]any)["status"] != "submitted" || submittedReviews.Load() != 1 {
+		t.Fatalf("expected submitted review with 1 GitHub call, got %v count=%d", sub, submittedReviews.Load())
+	}
+}
