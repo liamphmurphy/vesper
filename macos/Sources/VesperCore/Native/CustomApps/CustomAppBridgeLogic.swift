@@ -13,6 +13,7 @@ public enum CustomAppBridgeLogic: Sendable {
     public static let maxOSClipboardChars = 1_000_000
     public static let maxOSFilePickerTitleChars = 120
     public static let maxOSFilePickerExtensions = 20
+    public static let maxAskDockPromptChars = 4_000
 
     public struct NavSpec: Sendable, Equatable, Identifiable {
         public let id: String
@@ -267,11 +268,13 @@ public enum CustomAppBridgeLogic: Sendable {
         slug: String,
         name: String,
         srcDoc: String,
-        themeVars: [String: String]
+        themeVars: [String: String],
+        bridgeToken: String? = nil
     ) -> String {
         let varsCSS = formatThemeVarsCSS(themeVars)
         let srcDocJSON = encodeJSONString(srcDoc)
         let titleEsc = escapeHTMLAttr(name)
+        let bridgeTokenJSON = bridgeToken.map(encodeJSONString) ?? "null"
         return """
         <!doctype html>
         <html lang="en">
@@ -344,10 +347,16 @@ public enum CustomAppBridgeLogic: Sendable {
           var wsConns = new Map();
           var playerOpen = false, theater = false, sideAvailable = false, sideOpen = true;
           var activeVideoEl = null;
+          var bridgeToken = \(bridgeTokenJSON);
 
           function postSwift(obj) {
             if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.vesperCustomApp) {
-              window.webkit.messageHandlers.vesperCustomApp.postMessage(obj);
+              if (bridgeToken && obj && typeof obj === "object") {
+                var wrapped = Object.assign({}, obj, { bridgeToken: bridgeToken });
+                window.webkit.messageHandlers.vesperCustomApp.postMessage(wrapped);
+              } else {
+                window.webkit.messageHandlers.vesperCustomApp.postMessage(obj);
+              }
             }
           }
           function postToFrame(msg, transfer) {
@@ -738,10 +747,15 @@ public enum CustomAppBridgeLogic: Sendable {
 
     // MARK: - Bridge Message Parsing
 
-    public static func parseBridgeMessage(_ raw: Any) -> BridgeMessage? {
+    public static func parseBridgeMessage(_ raw: Any, expectedToken: String? = nil) -> BridgeMessage? {
         guard let dict = raw as? [String: Any],
               (dict["channel"] as? String) == "vesper:custom-app",
               let type = dict["type"] as? String else { return nil }
+        if let expectedToken {
+            guard !expectedToken.isEmpty,
+                  let actualToken = dict["bridgeToken"] as? String,
+                  actualToken == expectedToken else { return nil }
+        }
         let id = (dict["id"] as? String) ?? ""
         let payload = (dict["payload"] as? [String: Any]) ?? [:]
 
@@ -815,7 +829,8 @@ public enum CustomAppBridgeLogic: Sendable {
             }
             return .setNav(items: items, activeId: payload["activeId"] as? String)
         case "ask-dock":
-            guard let prompt = payload["prompt"] as? String, !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            guard let rawPrompt = payload["prompt"] as? String,
+                  let prompt = sanitizeAskDockPrompt(rawPrompt) else { return nil }
             return .askDock(prompt: prompt)
         case "open-url":
             guard let url = parseSafeExternalURL(payload["url"] as? String) else { return nil }
@@ -856,6 +871,187 @@ public enum CustomAppBridgeLogic: Sendable {
         if let error, !error.isEmpty { parts.append("Latest runtime error in sandbox: \(error)") }
         let suffix = "\n\n<!-- vesper:custom-app-context -->\n" + parts.joined(separator: "\n")
         return body.hasSuffix(suffix) ? body : body + suffix
+    }
+
+    // MARK: - Host WebView Origin, Navigation & Ask-Dock Security Guards
+
+    public struct BridgeOrigin: Sendable, Equatable {
+        public let scheme: String
+        public let host: String
+        public let port: Int
+
+        public init?(url: URL) {
+            guard let rawScheme = url.scheme?.lowercased(),
+                  rawScheme == "http" || rawScheme == "https",
+                  let rawHost = url.host?.lowercased(), !rawHost.isEmpty else {
+                return nil
+            }
+            let effectivePort: Int
+            if let p = url.port, p > 0 {
+                effectivePort = p
+            } else {
+                effectivePort = (rawScheme == "https") ? 443 : 80
+            }
+            self.scheme = rawScheme
+            self.host = rawHost
+            self.port = effectivePort
+        }
+
+        public init?(protocol rawProtocol: String, host rawHost: String, port rawPort: Int) {
+            let scheme = rawProtocol.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let host = rawHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard (scheme == "http" || scheme == "https"), !host.isEmpty else {
+                return nil
+            }
+            let effectivePort: Int
+            if rawPort > 0 {
+                effectivePort = rawPort
+            } else {
+                effectivePort = (scheme == "https") ? 443 : 80
+            }
+            self.scheme = scheme
+            self.host = host
+            self.port = effectivePort
+        }
+    }
+
+    public enum NavigationDecision: Sendable, Equatable {
+        case allow
+        case cancel
+        case openExternally(URL)
+    }
+
+    public enum AskDockDecision: Sendable, Equatable {
+        /// Prompt must be shown to the user for explicit confirmation before sending to chat.
+        case requireUserConfirmation(prompt: String)
+        /// Drop empty prompts or concurrent requests while a confirmation banner is already pending.
+        case ignore
+    }
+
+    private static let trustedEmbedFrameHosts: Set<String> = [
+        "youtube-nocookie.com",
+        "youtube.com",
+        "twitch.tv",
+    ]
+
+    public static func sanitizeAskDockPrompt(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return String(trimmed.prefix(maxAskDockPromptChars))
+    }
+
+    /// Custom Apps must never autonomously submit prompts to a live persona turn.
+    /// Every `ask-dock` bridge message requires explicit user confirmation, and new
+    /// requests are ignored while one is already pending to prevent flooding or TOCTOU swaps.
+    public static func evaluateAskDockBridgeRequest(
+        prompt: String,
+        hasPendingConfirmation: Bool
+    ) -> AskDockDecision {
+        guard !hasPendingConfirmation,
+              let sanitized = sanitizeAskDockPrompt(prompt) else {
+            return .ignore
+        }
+        return .requireUserConfirmation(prompt: sanitized)
+    }
+
+    /// Verifies that an incoming `WKScriptMessage` originates from the trusted main-frame
+    /// Custom App host document at the expected `http`/`https` origin.
+    public static func isTrustedBridgeFrame(
+        isMainFrame: Bool,
+        originProtocol: String,
+        originHost: String,
+        originPort: Int,
+        frameURL: URL?,
+        expectedAppURL: URL?
+    ) -> Bool {
+        guard isMainFrame,
+              let expectedAppURL,
+              let expectedOrigin = BridgeOrigin(url: expectedAppURL),
+              let actualOrigin = BridgeOrigin(protocol: originProtocol, host: originHost, port: originPort),
+              actualOrigin == expectedOrigin else {
+            return false
+        }
+        if let frameURL {
+            guard let frameOrigin = BridgeOrigin(url: frameURL), frameOrigin == expectedOrigin else {
+                return false
+            }
+        }
+        return true
+    }
+
+    /// Navigation policy for the privileged Custom App host `WKWebView`.
+    /// Permits only the initial host document load (exact app host origin & path or `about:blank`),
+    /// sandboxed `srcdoc` / `about:blank` subframes, and trusted HTTPS video embed subframes.
+    /// Blocks all arbitrary top-level navigations; user-activated external links open outside the host WebView.
+    public static func navigationDecision(
+        url: URL?,
+        isMainFrame: Bool,
+        isNewWindow: Bool,
+        isLinkActivated: Bool,
+        expectedAppURL: URL?
+    ) -> NavigationDecision {
+        if isNewWindow {
+            if isLinkActivated,
+               let raw = url?.absoluteString,
+               let safe = parseSafeExternalURL(raw),
+               let safeURL = URL(string: safe) {
+                return .openExternally(safeURL)
+            }
+            return .cancel
+        }
+
+        if isMainFrame {
+            if isLinkActivated {
+                if let raw = url?.absoluteString,
+                   let safe = parseSafeExternalURL(raw),
+                   let safeURL = URL(string: safe) {
+                    return .openExternally(safeURL)
+                }
+                return .cancel
+            }
+            guard let url else { return .cancel }
+            if url.absoluteString.lowercased() == "about:blank" {
+                return .allow
+            }
+            if let expectedAppURL, urlsMatchAppHost(url, expected: expectedAppURL) {
+                return .allow
+            }
+            return .cancel
+        }
+
+        // Subframe navigation
+        guard let url else { return .cancel }
+        let lower = url.absoluteString.lowercased()
+        if lower == "about:srcdoc" || lower == "about:blank" {
+            return .allow
+        }
+        if isTrustedVideoEmbedFrameURL(url) {
+            return .allow
+        }
+        return .cancel
+    }
+
+    private static func normalizedPath(_ path: String) -> String {
+        (path.hasSuffix("/") && path.count > 1) ? String(path.dropLast()) : path
+    }
+
+    private static func urlsMatchAppHost(_ url: URL, expected: URL) -> Bool {
+        guard let actualOrigin = BridgeOrigin(url: url),
+              let expectedOrigin = BridgeOrigin(url: expected),
+              actualOrigin == expectedOrigin else {
+            return false
+        }
+        return normalizedPath(url.path) == normalizedPath(expected.path)
+    }
+
+    private static func isTrustedVideoEmbedFrameURL(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), scheme == "https",
+              let host = url.host?.lowercased(), !host.isEmpty else {
+            return false
+        }
+        return trustedEmbedFrameHosts.contains { allowed in
+            host == allowed || host.hasSuffix(".\(allowed)")
+        }
     }
 }
 

@@ -51,6 +51,8 @@ struct CustomAppRuntimeView: View {
     @State private var activeNav: String?
     @State private var pendingApprovals: [PendingApproval] = []
     @State private var decidingApproval = false
+    @State private var pendingDockPrompt: PendingDockPrompt?
+    @State private var sendingDockPrompt = false
     @State private var activeHlsStreamId: String?
     @State private var activeLocalRelayId: String?
     @State private var hlsRequestSeq = 0
@@ -99,6 +101,12 @@ struct CustomAppRuntimeView: View {
     private var headApproval: PendingApproval? {
         guard let app else { return nil }
         return pendingApprovals.first { $0.seq == app.currentSeq && $0.reload == reloadKey }
+    }
+
+    private var activeDockPrompt: PendingDockPrompt? {
+        guard let app, let pending = pendingDockPrompt,
+              pending.seq == app.currentSeq, pending.reload == reloadKey else { return nil }
+        return pending
     }
 
     var body: some View {
@@ -228,6 +236,11 @@ struct CustomAppRuntimeView: View {
                 Divider().overlay(p.border)
             }
 
+            if let dockPrompt = activeDockPrompt {
+                dockPromptConfirmationBanner(dockPrompt: dockPrompt, app: app, p: p)
+                Divider().overlay(p.border)
+            }
+
             if let err = runtimeError {
                 runtimeErrorBanner(error: err, app: app, p: p)
                 Divider().overlay(p.border)
@@ -317,6 +330,48 @@ struct CustomAppRuntimeView: View {
             .buttonStyle(.vesper(.outline))
             .keyboardShortcut("d", modifiers: [.option])
             .disabled(decidingApproval)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(p.surface)
+    }
+
+    @ViewBuilder
+    private func dockPromptConfirmationBanner(dockPrompt: PendingDockPrompt, app: API.CustomAppDetail, p: NativePalette) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: "bubble.left.and.exclamationmark.bubble.right")
+                .font(.system(size: 14))
+                .foregroundStyle(Color.orange)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("\u{201C}\(app.name)\u{201D} wants to send a message to Vesper chat")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(p.text)
+                Text(dockPrompt.prompt)
+                    .font(.system(size: 12))
+                    .foregroundStyle(p.secondaryText)
+                    .lineLimit(3)
+            }
+            Spacer(minLength: 8)
+            if standalone {
+                Button("Open in Vesper") {
+                    pendingDockPrompt = nil
+                    onOpenInWorkbench?()
+                }
+                .buttonStyle(.vesper(.primary))
+            } else {
+                Button("Send to chat") {
+                    let promptToSend = dockPrompt.prompt
+                    pendingDockPrompt = nil
+                    Task { await askDock(prompt: promptToSend, app: app) }
+                }
+                .buttonStyle(.vesper(.primary))
+                .disabled(sendingDockPrompt)
+            }
+
+            Button("Dismiss") {
+                pendingDockPrompt = nil
+            }
+            .buttonStyle(.vesper(.outline))
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
@@ -478,6 +533,7 @@ struct CustomAppRuntimeView: View {
     private func reloadApp() {
         runtimeErrorState = nil
         pendingApprovals.removeAll()
+        pendingDockPrompt = nil
         hostController.closeAllWS()
         reloadKey += 1
     }
@@ -494,10 +550,12 @@ struct CustomAppRuntimeView: View {
             if let activeId { activeNav = activeId }
 
         case .askDock(let prompt):
-            if standalone {
-                onOpenInWorkbench?()
-            } else {
-                Task { await askDock(prompt: prompt, app: app) }
+            let decision = CustomAppBridgeLogic.evaluateAskDockBridgeRequest(
+                prompt: prompt,
+                hasPendingConfirmation: activeDockPrompt != nil
+            )
+            if case .requireUserConfirmation(let sanitized) = decision {
+                pendingDockPrompt = PendingDockPrompt(seq: app.currentSeq, reload: reloadKey, prompt: sanitized)
             }
 
         case .openURL(let url):
@@ -845,6 +903,9 @@ struct CustomAppRuntimeView: View {
     }
 
     private func askDock(prompt: String, app: API.CustomAppDetail) async {
+        guard !sendingDockPrompt else { return }
+        sendingDockPrompt = true
+        defer { sendingDockPrompt = false }
         selectedInspectorTab = "chat"
         inspectorOpen = true
         let formatted = CustomAppBridgeLogic.withCustomAppContext(
@@ -910,6 +971,13 @@ struct CustomAppRuntimeView: View {
 }
 
 // MARK: - Pending Approval Model
+
+private struct PendingDockPrompt: Identifiable, Equatable {
+    let id = UUID()
+    let seq: Int
+    let reload: Int
+    let prompt: String
+}
 
 private enum PendingApproval: Identifiable {
     case invoke(seq: Int, reload: Int, reqId: String, body: API.CustomAppInvokeRequest, capability: String, summary: String)
@@ -1244,6 +1312,8 @@ final class CustomAppWebHostController: NSObject, WKScriptMessageHandler, WKNavi
 
     fileprivate weak var webView: WKWebView?
     fileprivate var loadedKey: String?
+    fileprivate var expectedAppURL: URL?
+    fileprivate var expectedBridgeToken: String?
     fileprivate var onMessage: ((CustomAppBridgeLogic.BridgeMessage) -> Void)?
 
     func makeWebView() -> WKWebView {
@@ -1269,12 +1339,18 @@ final class CustomAppWebHostController: NSObject, WKScriptMessageHandler, WKNavi
         webView?.uiDelegate = nil
         webView = nil
         loadedKey = nil
+        expectedAppURL = nil
+        expectedBridgeToken = nil
     }
 
     func load(slug: String, name: String, seq: Int, reloadKey: Int, bundleJS: String, bundleCSS: String?, themeVars: [String: String], baseURL: URL) {
         let key = "\(slug):\(seq):\(reloadKey)"
         guard key != loadedKey, let webView else { return }
         loadedKey = key
+        let appOriginURL = baseURL.appendingPathComponent("apps/\(slug)")
+        let bridgeToken = "\(UUID().uuidString)-\(UUID().uuidString)"
+        expectedAppURL = appOriginURL
+        expectedBridgeToken = bridgeToken
         let srcDoc = CustomAppBridgeLogic.buildCustomAppSrcDoc(
             slug: slug,
             seq: seq,
@@ -1286,9 +1362,9 @@ final class CustomAppWebHostController: NSObject, WKScriptMessageHandler, WKNavi
             slug: slug,
             name: name,
             srcDoc: srcDoc,
-            themeVars: themeVars
+            themeVars: themeVars,
+            bridgeToken: bridgeToken
         )
-        let appOriginURL = baseURL.appendingPathComponent("apps/\(slug)")
         webView.loadHTMLString(hostHTML, baseURL: appOriginURL)
     }
 
@@ -1378,15 +1454,47 @@ final class CustomAppWebHostController: NSObject, WKScriptMessageHandler, WKNavi
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard message.name == Self.handlerName, message.frameInfo.isMainFrame,
-              let parsed = CustomAppBridgeLogic.parseBridgeMessage(message.body) else { return }
+        guard message.name == Self.handlerName,
+              let expectedBridgeToken,
+              CustomAppBridgeLogic.isTrustedBridgeFrame(
+                  isMainFrame: message.frameInfo.isMainFrame,
+                  originProtocol: message.frameInfo.securityOrigin.protocol,
+                  originHost: message.frameInfo.securityOrigin.host,
+                  originPort: message.frameInfo.securityOrigin.port,
+                  frameURL: message.frameInfo.request.url,
+                  expectedAppURL: expectedAppURL
+              ),
+              let parsed = CustomAppBridgeLogic.parseBridgeMessage(message.body, expectedToken: expectedBridgeToken) else {
+            return
+        }
         onMessage?(parsed)
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
+        let decision = CustomAppBridgeLogic.navigationDecision(
+            url: navigationAction.request.url,
+            isMainFrame: navigationAction.targetFrame?.isMainFrame ?? false,
+            isNewWindow: navigationAction.targetFrame == nil,
+            isLinkActivated: navigationAction.navigationType == .linkActivated,
+            expectedAppURL: expectedAppURL
+        )
+        switch decision {
+        case .allow:
+            return .allow
+        case .cancel:
+            return .cancel
+        case .openExternally(let externalURL):
+            NSWorkspace.shared.open(externalURL)
+            return .cancel
+        }
     }
 
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-        if let url = navigationAction.request.url,
-           let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
+        if navigationAction.navigationType == .linkActivated,
+           let raw = navigationAction.request.url?.absoluteString,
+           let safe = CustomAppBridgeLogic.parseSafeExternalURL(raw),
+           let url = URL(string: safe) {
             NSWorkspace.shared.open(url)
         }
         return nil
