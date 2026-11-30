@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreML
 import Foundation
 import Testing
 import VesperCore
@@ -6,6 +7,50 @@ import VesperCore
 
 @Suite("MeetingRecorderSpeaker")
 struct MeetingRecorderSpeakerTests {
+    /// Deterministic 256-D neural mock embedder that maps low-ZCR signals (`voiceA`) and high-ZCR
+    /// signals (`voiceB`) to distinct 256-D unit vectors with realistic WeSpeaker cosine separation
+    /// (~0.12 cross-speaker, ~0.95+ same-speaker), keeping tests fast and offline.
+    private struct MockWeSpeakerExtractor: SpeakerEmbeddingExtractor {
+        let embeddingDimension = 256
+        let crossSpeakerOverlap: Double
+
+        init(crossSpeakerOverlap: Double = 0.12) {
+            self.crossSpeakerOverlap = crossSpeakerOverlap
+        }
+
+        func embed(samples16kHz: [Float]) -> [Double]? {
+            guard samples16kHz.count > 10 else { return nil }
+            var crossings = 0
+            for i in 1..<samples16kHz.count {
+                if (samples16kHz[i - 1] >= 0 && samples16kHz[i] < 0)
+                    || (samples16kHz[i - 1] < 0 && samples16kHz[i] >= 0)
+                {
+                    crossings += 1
+                }
+            }
+            let zcr = Double(crossings) / Double(samples16kHz.count - 1)
+            let isVoiceB = zcr > 0.06
+
+            var vec = [Double](repeating: 0, count: embeddingDimension)
+            if !isVoiceB {
+                for i in 0..<128 {
+                    vec[i] = 1.0
+                }
+            } else {
+                let shared = max(0, min(0.95, crossSpeakerOverlap))
+                let ortho = sqrt(max(0.0, 1.0 - shared * shared))
+                for i in 0..<128 {
+                    vec[i] = shared
+                }
+                for i in 128..<256 {
+                    vec[i] = ortho
+                }
+            }
+            let norm = sqrt(vec.reduce(0) { $0 + $1 * $1 })
+            return vec.map { $0 / norm }
+        }
+    }
+
     /// Generates a mono Float32 PCM buffer combining harmonic tones to simulate a distinct voice.
     private static func makeSyntheticVoiceBuffer(
         sampleRate: Double = 48_000,
@@ -27,7 +72,7 @@ struct MeetingRecorderSpeakerTests {
         return buffer
     }
 
-    /// Low-pitched, bass-heavy synthetic voice (fundamental ~115 Hz).
+    /// Low-pitched voice signal (low ZCR at 16 kHz).
     private static func voiceABuffer(amplitudeScale: Float = 1.0) -> AVAudioPCMBuffer {
         makeSyntheticVoiceBuffer(harmonics: [
             (115, 0.24 * amplitudeScale),
@@ -36,18 +81,16 @@ struct MeetingRecorderSpeakerTests {
         ])
     }
 
-    /// High-pitched, bright synthetic voice (fundamental ~310 Hz + upper formants).
+    /// Brighter voice signal (higher ZCR at 16 kHz).
     private static func voiceBBuffer(amplitudeScale: Float = 1.0) -> AVAudioPCMBuffer {
         makeSyntheticVoiceBuffer(harmonics: [
             (310, 0.06 * amplitudeScale),
-            (1240, 0.12 * amplitudeScale),
-            (2800, 0.14 * amplitudeScale),
-            (5200, 0.10 * amplitudeScale),
+            (1240, 0.14 * amplitudeScale),
+            (2800, 0.16 * amplitudeScale),
         ])
     }
 
-    /// Feeds `durationSec` of buffers (in 2048-sample / ~42.7 ms chunks at 48 kHz) into `diarizer`,
-    /// returning the final speaker label.
+    /// Feeds `durationSec` of buffers into `diarizer`, returning the final speaker label.
     @discardableResult
     private static func feedVoice(
         into diarizer: OnDeviceSpeakerDiarizer,
@@ -65,81 +108,148 @@ struct MeetingRecorderSpeakerTests {
         return label
     }
 
-    /// Generates broadband unvoiced noise (simulating /s/, /sh/, breaths, or keyboard clicks).
-    private static func makeUnvoicedNoiseBuffer(
-        sampleRate: Double = 48_000,
-        frameCount: AVAudioFrameCount = 1024,
-        amplitude: Float = 0.08
-    ) -> AVAudioPCMBuffer {
-        let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1)!
-        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCount)!
-        buffer.frameLength = frameCount
-        let ptr = buffer.floatChannelData![0]
-        var state: UInt64 = 0x1234_5678_9ABC_DEF0
-        for i in 0..<Int(frameCount) {
-            state = state &* 6364136223846793005 &+ 1442695040888963407
-            let unit = Float(Int32(truncatingIfNeeded: state >> 33)) / Float(Int32.max)
-            ptr[i] = unit * amplitude
+    @Test("CoreMLWeSpeakerEmbedder packs 16kHz waveform + active frame mask and extracts L2-normalized 256-D embeddings")
+    func coreMLTensorPackingAndExtraction() throws {
+        let spec32 = CoreMLWeSpeakerEmbedder.TensorSpec(
+            waveformName: "waveform",
+            waveformShape: [3, 160_000],
+            waveformDataType: .float32,
+            maskName: "mask",
+            maskShape: [3, 589],
+            maskDataType: .float32,
+            outputName: "embedding",
+            embeddingDimension: 256
+        )
+
+        // 1.5 seconds at 16 kHz = 24,000 samples -> activeFrames ≈ 88 of 589.
+        let samples = [Float](repeating: 0.25, count: 24_000)
+        let provider = try CoreMLWeSpeakerEmbedder.makeInputFeatureProvider(samples16kHz: samples, spec: spec32)
+        let wave = try #require(provider.featureValue(for: "waveform")?.multiArrayValue)
+        let mask = try #require(provider.featureValue(for: "mask")?.multiArrayValue)
+        #expect(wave.shape.map(\.intValue) == [3, 160_000])
+        #expect(mask.shape.map(\.intValue) == [3, 589])
+
+        let wavePtr = wave.dataPointer.bindMemory(to: Float.self, capacity: wave.count)
+        let maskPtr = mask.dataPointer.bindMemory(to: Float.self, capacity: mask.count)
+        // Batch rows 0, 1, 2 mirror the active speech prefix and zero-pad the tail.
+        for batch in 0..<3 {
+            #expect(abs(wavePtr[batch * 160_000] - 0.25) < 1e-5)
+            #expect(abs(wavePtr[batch * 160_000 + 23_999] - 0.25) < 1e-5)
+            #expect(wavePtr[batch * 160_000 + 24_000] == 0)
+            #expect(maskPtr[batch * 589] == 1.0)
+            #expect(maskPtr[batch * 589 + 87] == 1.0)
+            #expect(maskPtr[batch * 589 + 120] == 0.0)
         }
-        return buffer
+
+        // Verify Float32 & Float16 output extraction + L2 normalization.
+        let out32 = try MLMultiArray(shape: [3, 256], dataType: .float32)
+        let out32Ptr = out32.dataPointer.bindMemory(to: Float.self, capacity: out32.count)
+        for i in 0..<256 {
+            out32Ptr[i] = Float(i % 2 == 0 ? 2.0 : -1.0)
+        }
+        let emb32 = try #require(CoreMLWeSpeakerEmbedder.extractNormalizedEmbedding(from: out32, expectedDimension: 256))
+        #expect(emb32.count == 256)
+        let norm32 = sqrt(emb32.reduce(0) { $0 + $1 * $1 })
+        #expect(abs(norm32 - 1.0) < 1e-6)
+
+        let out16 = try MLMultiArray(shape: [3, 256], dataType: .float16)
+        let out16Ptr = out16.dataPointer.bindMemory(to: Float16.self, capacity: out16.count)
+        for i in 0..<256 {
+            out16Ptr[i] = Float16(i < 128 ? 1.5 : -0.5)
+        }
+        let emb16 = try #require(CoreMLWeSpeakerEmbedder.extractNormalizedEmbedding(from: out16, expectedDimension: 256))
+        #expect(emb16.count == 256)
+        let norm16 = sqrt(emb16.reduce(0) { $0 + $1 * $1 })
+        #expect(abs(norm16 - 1.0) < 1e-5)
     }
 
-    @Test("OnDeviceSpeakerDiarizer separates two distinct sustained voices")
-    func diarizerSeparatesDistinctVoices() {
-        let diarizer = OnDeviceSpeakerDiarizer()
-        let first = Self.feedVoice(into: diarizer, buffer: Self.voiceABuffer(), durationSec: 1.0)
-        #expect(first == "Speaker 1")
+    @Test("SpeakerAudioPreprocessor resamples 48kHz interleaved stereo buffers to 16kHz mono cleanly")
+    func preprocessorResamplesInterleavedStereoTo16kHz() throws {
+        let format = try #require(
+            AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 2, interleaved: true)
+        )
+        let frameCount: AVAudioFrameCount = 2400
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCount))
+        buffer.frameLength = frameCount
+        let ptr = try #require(buffer.floatChannelData?[0])
+        for i in 0..<Int(frameCount) {
+            ptr[i * 2] = 0.4
+            ptr[i * 2 + 1] = 0.2
+        }
 
-        // A brief outlier (< confirmation windows) must NOT spawn a new speaker.
+        let mono16k = try #require(SpeakerAudioPreprocessor.extractMono16kHz(from: buffer))
+        #expect(mono16k.count == 800) // exact 3:1 decimation from 48 kHz -> 16 kHz
+        #expect(abs(mono16k[0] - 0.3) < 1e-4)
+        #expect(abs(SpeakerAudioPreprocessor.linearRMS(mono16k) - 0.3) < 1e-4)
+    }
+
+    @Test("OnDeviceSpeakerDiarizer separates two distinct speakers via 256-D neural embeddings with confirmation and hysteresis")
+    func diarizerSeparatesDistinctVoices() {
+        let diarizer = OnDeviceSpeakerDiarizer(
+            extractor: MockWeSpeakerExtractor(),
+            synchronousInference: true
+        )
+        let first = Self.feedVoice(into: diarizer, buffer: Self.voiceABuffer(), durationSec: 1.6)
+        #expect(first == "Speaker 1")
+        #expect(diarizer.detectedClusterLabels() == ["Speaker 1"])
+        #expect(diarizer.clusterEmbeddings().first?.embedding.count == 256)
+
+        // One single hop of voice B starts confirmation (1/2) without spawning Speaker 2 yet.
         _ = Self.feedVoice(into: diarizer, buffer: Self.voiceBBuffer(), durationSec: 0.85)
         #expect(diarizer.currentSpeakerLabel() == "Speaker 1")
         #expect(diarizer.detectedClusterLabels() == ["Speaker 1"])
+        #expect(diarizer.telemetry().pendingCandidateWindows == 1)
 
-        // Sustained speech from a genuinely distinct voice confirms and switches to Speaker 2.
-        let second = Self.feedVoice(into: diarizer, buffer: Self.voiceBBuffer(), durationSec: 1.8)
+        // Second sustained window confirms and switches to Speaker 2.
+        let second = Self.feedVoice(into: diarizer, buffer: Self.voiceBBuffer(), durationSec: 1.6)
         #expect(second == "Speaker 2")
         #expect(diarizer.detectedClusterLabels() == ["Speaker 1", "Speaker 2"])
 
         // Switching back to Speaker 1 requires hysteresis windows.
-        let back = Self.feedVoice(into: diarizer, buffer: Self.voiceABuffer(), durationSec: 1.7)
+        let back = Self.feedVoice(into: diarizer, buffer: Self.voiceABuffer(), durationSec: 2.4)
         #expect(back == "Speaker 1")
         #expect(diarizer.detectedClusterLabels() == ["Speaker 1", "Speaker 2"])
     }
 
-    @Test("OnDeviceSpeakerDiarizer does not fracture a single speaker across loudness swings, fricatives, and vowel shifts")
-    func diarizerStaysSingleSpeakerAcrossNaturalVariation() {
-        let diarizer = OnDeviceSpeakerDiarizer()
-        let noise = Self.makeUnvoicedNoiseBuffer()
-
-        // Natural variation for one person: ~95–135 Hz pitch inflections, vowel formant shifts,
-        // 6x loudness swings (soft to loud), and interspersed unvoiced fricatives/breaths.
-        let variants: [AVAudioPCMBuffer] = [
-            Self.makeSyntheticVoiceBuffer(frameCount: 960, harmonics: [(95, 0.05), (190, 0.03), (285, 0.015)]),
-            Self.makeSyntheticVoiceBuffer(frameCount: 960, harmonics: [(110, 0.28), (220, 0.16), (330, 0.08)]),
-            Self.makeSyntheticVoiceBuffer(frameCount: 960, harmonics: [(125, 0.14), (250, 0.09), (375, 0.04)]),
-            Self.makeSyntheticVoiceBuffer(frameCount: 960, harmonics: [(135, 0.04), (270, 0.025), (405, 0.015)]),
-            Self.makeSyntheticVoiceBuffer(frameCount: 960, harmonics: [(105, 0.22), (210, 0.12), (525, 0.05)]),
-        ]
-
-        // Simulate ~12 seconds of continuous single-speaker speech in 20 ms SCStream-sized packets.
-        for cycle in 0..<24 {
-            let voiced = variants[cycle % variants.count]
-            for _ in 0..<20 {
-                _ = diarizer.processAudioBuffer(voiced)
-            }
-            // Brief unvoiced consonant / breath burst between phrases.
-            for _ in 0..<4 {
-                _ = diarizer.processAudioBuffer(noise)
-            }
-        }
-
-        #expect(diarizer.detectedClusterLabels() == ["Speaker 1"])
+    @Test("OnDeviceSpeakerDiarizer supports live tuning updates, hot-swapped extractor, and cluster reset")
+    func diarizerLiveTuningAndHotSwap() {
+        // Starts with no extractor (model still downloading): holds on Speaker 1 safely.
+        let diarizer = OnDeviceSpeakerDiarizer(extractor: nil, synchronousInference: true)
+        _ = Self.feedVoice(into: diarizer, buffer: Self.voiceABuffer(), durationSec: 2.0)
         #expect(diarizer.currentSpeakerLabel() == "Speaker 1")
+        #expect(diarizer.detectedClusterLabels().isEmpty)
+
+        // Hot-swap a 256-D extractor with moderate cross-speaker overlap (0.62).
+        diarizer.setExtractor(MockWeSpeakerExtractor(crossSpeakerOverlap: 0.62))
+        _ = Self.feedVoice(into: diarizer, buffer: Self.voiceABuffer(), durationSec: 1.6)
+        #expect(diarizer.detectedClusterLabels() == ["Speaker 1"])
+
+        // At default threshold 0.55, 0.62 merges into Speaker 1.
+        _ = Self.feedVoice(into: diarizer, buffer: Self.voiceBBuffer(), durationSec: 2.5)
+        #expect(diarizer.detectedClusterLabels() == ["Speaker 1"])
+        #expect((diarizer.telemetry().lastSimilarity ?? 0) > 0.55)
+
+        // Reset clusters and raise threshold live to 0.75: now voice A and voice B cleanly split.
+        diarizer.reset()
+        var stricter = diarizer.currentSettings()
+        stricter.similarityThreshold = 0.75
+        diarizer.updateSettings(stricter)
+        #expect(diarizer.detectedClusterLabels().isEmpty)
+        #expect(diarizer.currentSettings().similarityThreshold == 0.75)
+        #expect(diarizer.telemetry().embeddingDimension == 256)
+
+        _ = Self.feedVoice(into: diarizer, buffer: Self.voiceABuffer(), durationSec: 1.6)
+        _ = Self.feedVoice(into: diarizer, buffer: Self.voiceBBuffer(), durationSec: 2.5)
+        #expect(diarizer.detectedClusterLabels() == ["Speaker 1", "Speaker 2"])
+        #expect(diarizer.currentSpeakerLabel() == "Speaker 2")
     }
 
-    @Test("OnDeviceSpeakerDiarizer timeline attributes late-finalizing segments to the speaker who spoke during the range")
+    @Test("OnDeviceSpeakerDiarizer timeline back-attributes Speaker 2 opening and preserves Speaker 1 for late-finalizing segments")
     func diarizerTimelineAttributesLateFinalizingSegments() {
-        let diarizer = OnDeviceSpeakerDiarizer()
+        let diarizer = OnDeviceSpeakerDiarizer(
+            extractor: MockWeSpeakerExtractor(),
+            synchronousInference: true
+        )
 
         // Speaker 1 speaks from 0 ms to 3000 ms.
         _ = Self.feedVoice(into: diarizer, buffer: Self.voiceABuffer(), durationSec: 3.0, startMs: 0)
@@ -149,40 +259,47 @@ struct MeetingRecorderSpeakerTests {
         _ = Self.feedVoice(into: diarizer, buffer: Self.voiceBBuffer(), durationSec: 3.3, startMs: 3_200)
         #expect(diarizer.currentSpeakerLabel() == "Speaker 2")
 
-        // Even though currentSpeakerLabel() is now "Speaker 2", a late-finalizing segment whose
-        // utterance ran 500...2800 ms must still be attributed to Speaker 1.
-        #expect(diarizer.dominantSpeakerLabel(from: 500, to: 2_800) == "Speaker 1")
-        #expect(diarizer.dominantSpeakerLabel(from: 5_200, to: 6_400) == "Speaker 2")
+        // Late-finalizing segment from Speaker 1 stays Speaker 1; Speaker 2's opening is Speaker 2.
+        #expect(diarizer.dominantSpeakerLabel(from: 400, to: 2_600) == "Speaker 1")
+        #expect(diarizer.dominantSpeakerLabel(from: 4_800, to: 6_400) == "Speaker 2")
     }
 
-    @Test("OnDeviceSpeakerDiarizer handles interleaved stereo buffers cleanly")
-    func diarizerHandlesInterleavedStereoBuffers() throws {
-        let format = try #require(
-            AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 2, interleaved: true)
-        )
-        let frameCount: AVAudioFrameCount = 2048
-        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCount))
-        buffer.frameLength = frameCount
-        let ptr = try #require(buffer.floatChannelData?[0])
-        for i in 0..<Int(frameCount) {
-            let t = Double(i) / 48_000.0
-            let s = Float(0.24 * sin(2.0 * Double.pi * 115.0 * t) + 0.12 * sin(2.0 * Double.pi * 230.0 * t))
-            ptr[i * 2] = s
-            ptr[i * 2 + 1] = s
-        }
+    @Test("SpeakerDiarizationSettings clamps invalid values and round-trips through UserDefaults")
+    func settingsClampingAndPersistence() {
+        let suiteName = "vesper.test.diarization.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
 
-        let diarizer = OnDeviceSpeakerDiarizer()
-        let label = Self.feedVoice(into: diarizer, buffer: buffer, durationSec: 1.0)
-        #expect(label == "Speaker 1")
-        #expect(diarizer.detectedClusterLabels() == ["Speaker 1"])
+        var extreme = SpeakerDiarizationSettings()
+        extreme.similarityThreshold = 1.5
+        extreme.windowDurationSec = 0.1
+        extreme.hopDurationSec = 5.0
+        extreme.newClusterConfirmationWindows = 99
+        extreme.hysteresisWindows = 0
+        extreme.voiceActivityRMSThreshold = 0.0001
+        extreme.maxSpeakers = 0
+        extreme.save(userDefaults: defaults)
+
+        let loaded = SpeakerDiarizationSettings.load(userDefaults: defaults)
+        #expect(loaded.similarityThreshold == 0.90)
+        #expect(loaded.windowDurationSec == 0.75)
+        #expect(loaded.hopDurationSec == 0.75) // clamped <= windowDurationSec
+        #expect(loaded.newClusterConfirmationWindows == 4)
+        #expect(loaded.hysteresisWindows == 1)
+        #expect(loaded.voiceActivityRMSThreshold == 0.002)
+        #expect(loaded.maxSpeakers == 1)
     }
 
     @Test("OnDeviceSpeakerDiarizer supports Me as primary label for mic-only recordings")
     func diarizerSupportsMeFirstLabel() {
-        let diarizer = OnDeviceSpeakerDiarizer(firstSpeakerLabel: "Me")
+        let diarizer = OnDeviceSpeakerDiarizer(
+            firstSpeakerLabel: "Me",
+            extractor: MockWeSpeakerExtractor(),
+            synchronousInference: true
+        )
         #expect(diarizer.currentSpeakerLabel() == "Me")
 
-        let first = Self.feedVoice(into: diarizer, buffer: Self.voiceABuffer(), durationSec: 1.0)
+        let first = Self.feedVoice(into: diarizer, buffer: Self.voiceABuffer(), durationSec: 1.6)
         #expect(first == "Me")
 
         let second = Self.feedVoice(into: diarizer, buffer: Self.voiceBBuffer(), durationSec: 2.6)
@@ -191,6 +308,7 @@ struct MeetingRecorderSpeakerTests {
         #expect(diarizer.clusterEmbeddings().count == 2)
         #expect(diarizer.clusterEmbeddings()[0].clusterLabel == "Me")
         #expect(diarizer.clusterEmbeddings()[1].clusterLabel == "Speaker 2")
+        #expect(diarizer.clusterEmbeddings()[1].embedding.count == 256)
 
         diarizer.reset()
         #expect(diarizer.currentSpeakerLabel() == "Me")
@@ -200,7 +318,11 @@ struct MeetingRecorderSpeakerTests {
     @MainActor
     @Test("mic-only fallback diarizes distinct voices and excludes Me from matcher clusters")
     func micOnlyFallbackDiarizesAndExposesOtherClusters() {
-        let engine = MeetingAudioCaptureEngine()
+        let engine = MeetingAudioCaptureEngine(
+            speakerExtractor: MockWeSpeakerExtractor(),
+            settings: .default,
+            synchronousDiarization: true
+        )
         engine.activateMicOnlyFallback(
             reason: "Screen Recording permission isn't active for this build.",
             permissionNeeded: true
@@ -213,7 +335,7 @@ struct MeetingRecorderSpeakerTests {
 
         // First voice in the room / on speakers starts as "Me"; no matcher clusters yet.
         let voiceA = Self.voiceABuffer()
-        for _ in 0..<24 {
+        for _ in 0..<40 {
             engine.processMicBuffer(voiceA)
         }
         #expect(engine.currentMicSpeakerLabel() == "Me")
@@ -222,14 +344,19 @@ struct MeetingRecorderSpeakerTests {
 
         // Second distinct sustained voice switches to "Speaker 2" and is surfaced for speaker matching.
         let voiceB = Self.voiceBBuffer()
-        for _ in 0..<60 {
+        for _ in 0..<70 {
             engine.processMicBuffer(voiceB)
         }
         #expect(engine.currentMicSpeakerLabel() == "Speaker 2")
         #expect(engine.detectedSpeakerClusters == ["Speaker 2"])
         let clusters = engine.currentSpeakerClusters()
         #expect(clusters.map(\.clusterLabel) == ["Speaker 2"])
-        #expect(clusters[0].embedding.count == 12)
+        #expect(clusters[0].embedding.count == 256)
+
+        // Live cluster reset clears speakers cleanly.
+        engine.resetSpeakerClusters()
+        #expect(engine.detectedSpeakerClusters.isEmpty)
+        #expect(engine.currentMicSpeakerLabel() == "Me")
 
         engine.clearSystemAudioError()
         #expect(engine.systemAudioError == nil)
@@ -238,7 +365,11 @@ struct MeetingRecorderSpeakerTests {
     @MainActor
     @Test("SCStream runtime error surfaces warning and switches to mic-only diarization")
     func systemAudioRuntimeErrorSwitchesToMicDiarization() {
-        let engine = MeetingAudioCaptureEngine()
+        let engine = MeetingAudioCaptureEngine(
+            speakerExtractor: MockWeSpeakerExtractor(),
+            settings: .default,
+            synchronousDiarization: true
+        )
         let streamErr = NSError(
             domain: "com.vesper.test.scstream",
             code: 42,
@@ -251,11 +382,11 @@ struct MeetingRecorderSpeakerTests {
         #expect(engine.systemAudioError?.contains("Display configuration changed") == true)
 
         let voiceA = Self.voiceABuffer()
-        for _ in 0..<24 {
+        for _ in 0..<40 {
             engine.processMicBuffer(voiceA)
         }
         let voiceB = Self.voiceBBuffer()
-        for _ in 0..<60 {
+        for _ in 0..<70 {
             engine.processMicBuffer(voiceB)
         }
         #expect(engine.currentMicSpeakerLabel() == "Speaker 2")

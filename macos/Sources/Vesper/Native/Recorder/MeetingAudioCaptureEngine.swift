@@ -36,6 +36,9 @@ final class MeetingAudioCaptureEngine {
     private(set) var systemAudioPermissionNeeded = false
     private(set) var systemAudioError: String?
     private(set) var downloadingModel = false
+    private(set) var speakerModelStatus: SpeakerModelStatus = .notDownloaded
+    private(set) var diarizationSettings: SpeakerDiarizationSettings
+    private(set) var diarizationTelemetry: DiarizationTelemetry = DiarizationTelemetry()
     private(set) var liveSegments: [RecordingTranscriptSegment] = []
     private(set) var partialText: String = ""
     private(set) var detectedSpeakerClusters: [String] = []
@@ -49,10 +52,11 @@ final class MeetingAudioCaptureEngine {
     @ObservationIgnored var onRetractSegments: (([String]) -> Void)?
 
     @ObservationIgnored private let audioEngine = AVAudioEngine()
-    @ObservationIgnored private let remoteDiarizer = OnDeviceSpeakerDiarizer()
-    @ObservationIgnored private let micDiarizer = OnDeviceSpeakerDiarizer(firstSpeakerLabel: "Me")
+    @ObservationIgnored private let remoteDiarizer: OnDeviceSpeakerDiarizer
+    @ObservationIgnored private let micDiarizer: OnDeviceSpeakerDiarizer
     @ObservationIgnored private let bleedSuppressor = MeetingBleedSuppressor()
     @ObservationIgnored private let channelState = OSAllocatedUnfairLock(initialState: ChannelState())
+    @ObservationIgnored private var speakerModelLoadTask: Task<Void, Never>?
     @ObservationIgnored private var startedAt: Date?
     @ObservationIgnored private var startMonotonicNs: UInt64?
     @ObservationIgnored private var timerTask: Task<Void, Never>?
@@ -72,6 +76,148 @@ final class MeetingAudioCaptureEngine {
     }
 
     private static let settleLimit: Duration = .seconds(1)
+
+    init(
+        speakerExtractor: (any SpeakerEmbeddingExtractor)? = nil,
+        settings: SpeakerDiarizationSettings? = nil,
+        synchronousDiarization: Bool = false
+    ) {
+        let initialSettings = (settings ?? SpeakerDiarizationSettings.load()).clamped()
+        self.diarizationSettings = initialSettings
+
+        let notifyBox = RecorderSendableBox<(@Sendable () -> Void)?>(value: nil)
+        let onChanged: @Sendable () -> Void = {
+            notifyBox.value?()
+        }
+
+        self.remoteDiarizer = OnDeviceSpeakerDiarizer(
+            firstSpeakerLabel: "Speaker 1",
+            settings: initialSettings,
+            extractor: speakerExtractor,
+            synchronousInference: synchronousDiarization,
+            onStateChanged: onChanged
+        )
+        self.micDiarizer = OnDeviceSpeakerDiarizer(
+            firstSpeakerLabel: "Me",
+            settings: initialSettings,
+            extractor: speakerExtractor,
+            synchronousInference: synchronousDiarization,
+            onStateChanged: onChanged
+        )
+        if let speakerExtractor {
+            self.speakerModelStatus = .ready(
+                modelName: CoreMLSpeakerModelStore.displayName,
+                embeddingDimension: speakerExtractor.embeddingDimension
+            )
+        }
+        self.diarizationTelemetry = remoteDiarizer.telemetry()
+
+        notifyBox.value = { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.refreshDiarizerState()
+            }
+        }
+    }
+
+    /// Loads the CoreML WeSpeaker model from disk if cached, or downloads it on demand from
+    /// Hugging Face (`FluidInference/speaker-diarization-coreml`) when `downloadIfMissing` is true.
+    /// Hot-swaps the loaded neural extractor into both diarizers even while a recording is running.
+    func prepareSpeakerModel(downloadIfMissing: Bool = true) async {
+        if speakerModelStatus.isReady {
+            return
+        }
+        if let existing = speakerModelLoadTask {
+            await existing.value
+            return
+        }
+
+        let modelURL = CoreMLSpeakerModelStore.modelDirectoryURL()
+        let alreadyInstalled = CoreMLSpeakerModelStore.isModelInstalled(at: modelURL)
+        if !alreadyInstalled && !downloadIfMissing {
+            speakerModelStatus = .notDownloaded
+            return
+        }
+
+        let task = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let targetURL: URL
+                if alreadyInstalled {
+                    self.speakerModelStatus = .loading
+                    targetURL = modelURL
+                } else {
+                    self.speakerModelStatus = .downloading(progress: 0.02, detail: "Preparing download\u{2026}")
+                    targetURL = try await CoreMLSpeakerModelStore.downloadModel(to: modelURL) { [weak self] progress, detail in
+                        Task { @MainActor [weak self] in
+                            self?.speakerModelStatus = .downloading(progress: progress, detail: detail)
+                        }
+                    }
+                    self.speakerModelStatus = .loading
+                }
+
+                let embedder = try await Task.detached(priority: .userInitiated) {
+                    try CoreMLWeSpeakerEmbedder(
+                        compiledModelURL: targetURL,
+                        modelName: CoreMLSpeakerModelStore.displayName
+                    )
+                }.value
+
+                self.remoteDiarizer.setExtractor(embedder)
+                self.micDiarizer.setExtractor(embedder)
+                self.speakerModelStatus = .ready(
+                    modelName: embedder.modelName,
+                    embeddingDimension: embedder.embeddingDimension
+                )
+                self.refreshDiarizerState()
+            } catch is CancellationError {
+                self.speakerModelStatus = CoreMLSpeakerModelStore.isModelInstalled(at: modelURL)
+                    ? .notDownloaded
+                    : .notDownloaded
+            } catch {
+                self.speakerModelStatus = .failed(error.localizedDescription)
+            }
+            self.speakerModelLoadTask = nil
+        }
+
+        speakerModelLoadTask = task
+        await task.value
+    }
+
+    /// Deletes the locally cached CoreML WeSpeaker bundle and downloads a fresh copy.
+    func redownloadSpeakerModel() async {
+        speakerModelLoadTask?.cancel()
+        speakerModelLoadTask = nil
+        remoteDiarizer.setExtractor(nil)
+        micDiarizer.setExtractor(nil)
+        try? CoreMLSpeakerModelStore.deleteLocalModel()
+        speakerModelStatus = .notDownloaded
+        await prepareSpeakerModel(downloadIfMissing: true)
+    }
+
+    /// Updates neural diarization parameters live and persists them to `UserDefaults`.
+    func updateDiarizationSettings(_ next: SpeakerDiarizationSettings, persist: Bool = true) {
+        let clamped = next.clamped()
+        diarizationSettings = clamped
+        if persist {
+            clamped.save()
+        }
+        remoteDiarizer.updateSettings(clamped)
+        micDiarizer.updateSettings(clamped)
+        refreshDiarizerState()
+    }
+
+    /// Resets live diarization parameters back to defaults.
+    func resetDiarizationSettings(persist: Bool = true) {
+        updateDiarizationSettings(.default, persist: persist)
+    }
+
+    /// Clears detected speaker clusters on the fly (keeping recording active) so updated tuning
+    /// settings can be evaluated immediately on fresh clusters.
+    func resetSpeakerClusters() {
+        remoteDiarizer.reset()
+        micDiarizer.reset()
+        refreshDiarizerState()
+    }
 
     /// Starts microphone capture (and optional system-audio capture) plus on-device live
     /// transcription. Gracefully degrades to mic-only if Screen Recording permission is missing.
@@ -111,6 +257,14 @@ final class MeetingAudioCaptureEngine {
 
         // 2. Prepare on-device SpeechTranscriber model (best-effort: audio still records if unavailable)
         let speechSetup = await prepareSpeechLocale()
+
+        // Ensure the CoreML WeSpeaker speaker model is loading/downloading in the background so
+        // recording starts with zero delay and neural diarization lights up automatically.
+        if !speakerModelStatus.isReady && !speakerModelStatus.isBusy {
+            Task { [weak self] in
+                await self?.prepareSpeakerModel(downloadIfMissing: true)
+            }
+        }
 
         generation += 1
         let gen = generation
@@ -382,6 +536,7 @@ final class MeetingAudioCaptureEngine {
             st.systemAudioActive = true
             st.micDiarizationEnabled = false
         }
+        refreshDiarizerState()
     }
 
     /// Feeds a remote audio RMS reading into the cross-channel bleed suppressor.
@@ -696,9 +851,18 @@ final class MeetingAudioCaptureEngine {
 
     private func refreshDetectedSpeakerClusters(gen: Int) {
         guard gen == generation else { return }
+        refreshDiarizerState()
+    }
+
+    private func refreshDiarizerState() {
         let labels = currentSpeakerClusters().map(\.clusterLabel)
         if detectedSpeakerClusters != labels {
             detectedSpeakerClusters = labels
+        }
+        let isRemoteActive = channelState.withLock { $0.systemAudioActive }
+        let nextTelemetry = isRemoteActive ? remoteDiarizer.telemetry() : micDiarizer.telemetry()
+        if diarizationTelemetry != nextTelemetry {
+            diarizationTelemetry = nextTelemetry
         }
     }
 
