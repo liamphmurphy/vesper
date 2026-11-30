@@ -157,4 +157,25 @@ final class ChatLiveCaptionTests: XCTestCase {
         XCTAssertEqual(partial?.text, "Surprise:")
         XCTAssertNil(ChatLiveCaptionLogic.captionNarration(" \n "))
     }
+
+    // The server (runner/opening.go) stores a turn's first text as its opening message even
+    // when a tool call came first; the live card has to put it in the same place.
+    func testOpeningLineIsTheFirstTextEvenAfterAnEarlierToolCall() {
+        let events = [
+            ChatRunEvent(seq: 1, type: "tool_call", at: "2026-11-30T01:00:01Z", payload: [
+                "id": .string("t1"), "tool": .string("mcp__lazyagents__set_chat_title"),
+            ]),
+            ChatRunEvent(seq: 2, type: "tool_result", at: "2026-11-30T01:00:01.5Z", payload: ["id": .string("t1")]),
+            ChatRunEvent(seq: 3, type: "message", at: "2026-11-30T01:00:02Z", payload: [
+                "role": .string("assistant"), "text": .string("Let me find the working card."),
+            ]),
+            ChatRunEvent(seq: 4, type: "tool_call", at: "2026-11-30T01:00:03Z", payload: [
+                "id": .string("c1"), "tool": .string("Grep"), "input": .object(["pattern": .string("WorkingCard")]),
+            ]),
+        ]
+        let activity = ChatTurnActivity.fold(events: events, since: "2026-11-30T01:00:00Z", now: APIDate.parse("2026-11-30T01:00:04Z")!)
+        XCTAssertEqual(activity.openingLine, "Let me find the working card.")
+        XCTAssertNil(activity.latestNarration, "The opening line isn't also a narration")
+        XCTAssertTrue(activity.steps.allSatisfy { $0.intent == nil })
+    }
 }
