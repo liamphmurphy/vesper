@@ -8,6 +8,9 @@ import VesperCore
 @Observable
 final class NativeScreenContext {
     private(set) var match: NativeRouteMatch
+    /// Incremented on every navigation routed to this screen, including revisits to the same route
+    /// (e.g. clicking "Review" in the Inbox popover while already viewing the target chat).
+    private(set) var navigationToken = 0
     let store: QueryStore
     let chatStreams: ChatStreamStore
     let find = NativeFindModel()
@@ -173,9 +176,11 @@ final class NativeScreenContext {
         return modifiers
     }
 
-    /// The same screen with new parameters (e.g. another ticket): the screen keeps its state.
+    /// The same screen with new parameters (e.g. another ticket) or a revisit to the same route:
+    /// the screen keeps its state and observes `navigationToken` when it needs to refresh/scroll.
     func update(match: NativeRouteMatch) {
         if match != self.match { self.match = match }
+        navigationToken &+= 1
     }
 }
 

@@ -1949,7 +1949,11 @@ private struct ChatChromeBridge: View {
         }
 
         let hasPendingApprovals = chatId.map { id in
-            context.store.entry(API.listChatToolApprovals(id: id)).data?.approvals.contains(where: { $0.state == .pending }) == true
+            ChatCardDisplay.hasPendingChatApprovals(
+                toolApprovals: context.store.entry(API.listChatToolApprovals(id: id)).data?.approvals ?? [],
+                connectorApprovals: context.store.entry(API.listConnectorApprovals(id: id)).data?.approvals ?? [],
+                secretApprovals: context.store.entry(API.listApiSecretApprovals(id: id)).data?.approvals ?? []
+            )
         } ?? false
         let tabActivity = TabStripLogic.chatTabActivity(
             state: session?.state,
