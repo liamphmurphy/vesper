@@ -189,13 +189,6 @@ public struct BrowserPendingCredentialSave: Sendable, Equatable {
 }
 
 public enum BrowserAutofillLogic {
-    private static let multiPartTLDs: Set<String> = [
-        "co.uk", "org.uk", "ac.uk", "gov.uk",
-        "com.au", "net.au", "org.au",
-        "co.jp", "ne.jp", "or.jp",
-        "co.nz", "co.kr", "com.br", "com.mx", "com.sg", "com.hk",
-    ]
-
     /// AutoFill only activates on HTTPS origins or loopback development servers (localhost / 127.0.0.1 / ::1)
     /// so credentials are never injected into unencrypted remote HTTP pages.
     public static func isSecureAutofillOrigin(_ urlString: String) -> Bool {
@@ -307,41 +300,49 @@ public enum BrowserAutofillLogic {
         return rows
     }
 
-    /// Computes a conservative registrable domain (eTLD+1) for matching subdomains like
-    /// `accounts.github.com` with `github.com`.
+    /// Computes the Public Suffix List registrable domain (eTLD+1) for matching subdomains like
+    /// `accounts.github.com` with `github.com`, while isolating multi-tenant suffixes
+    /// (`alice.github.io` vs `evil.github.io`) and international public suffixes (`bank.co.in` vs `evil.co.in`).
+    /// Returns the full normalized host for IP literals, single-label hosts (`localhost`), and bare public suffixes.
     public static func domainGroup(for rawHost: String) -> String {
-        guard let host = BrowserPageGuard.normalizeHost(rawHost) else { return rawHost.lowercased() }
-        let labels = host.split(separator: ".").map(String.init)
-        guard labels.count >= 2 else { return host }
-        // Keep IP addresses intact.
-        if labels.count == 4, labels.allSatisfy({ UInt8($0) != nil }) {
-            return host
-        }
-        let lastTwo = labels.suffix(2).joined(separator: ".")
-        if labels.count >= 3, multiPartTLDs.contains(lastTwo) {
-            return labels.suffix(3).joined(separator: ".")
-        }
-        return lastTwo
+        PublicSuffixList.domainGroup(for: rawHost)
     }
 
-    /// Returns credentials matching `urlString`, ranking exact-host matches ahead of sibling subdomains.
+    /// Returns credentials matching `urlString`, ranking exact-host matches ahead of sibling subdomains
+    /// within the same PSL registrable domain. Never matches across bare public suffixes, different
+    /// registrable domains, or from an `https://` credential onto an `http://` page.
     public static func matchingCredentials(
         for urlString: String,
         in credentials: [BrowserCredential]
     ) -> [BrowserCredential] {
         guard isSecureAutofillOrigin(urlString),
-              let pageHost = BrowserPageGuard.normalizeHost(urlString)
+              let pageURL = URL(string: urlString),
+              let pageScheme = pageURL.scheme?.lowercased(),
+              let pageHost = PublicSuffixList.normalizeHost(urlString)
         else { return [] }
 
-        let pageGroup = domainGroup(for: pageHost)
+        let pageRegistrable = PublicSuffixList.registrableDomain(for: pageHost)
         var exact: [BrowserCredential] = []
         var related: [BrowserCredential] = []
 
         for cred in credentials {
-            guard let credHost = BrowserPageGuard.normalizeHost(cred.host) else { continue }
+            if cred.host.contains("://") {
+                guard let credURL = URL(string: cred.host.trimmingCharacters(in: .whitespacesAndNewlines)),
+                      let credScheme = credURL.scheme?.lowercased(),
+                      credScheme == "https" || credScheme == "http"
+                else { continue }
+                if credScheme == "https" && pageScheme != "https" {
+                    continue
+                }
+            }
+
+            guard let credHost = PublicSuffixList.normalizeHost(cred.host) else { continue }
             if credHost == pageHost {
                 exact.append(cred)
-            } else if domainGroup(for: credHost) == pageGroup {
+            } else if let pageRegistrable,
+                      let credRegistrable = PublicSuffixList.registrableDomain(for: credHost),
+                      credRegistrable == pageRegistrable
+            {
                 related.append(cred)
             }
         }
