@@ -12690,7 +12690,8 @@ extension API {
         public static let claudeCode = Harness(rawValue: "claude-code")
         public static let codex = Harness(rawValue: "codex")
         public static let antigravity = Harness(rawValue: "antigravity")
-        public static let allKnown: [Harness] = [claudeCode, codex, antigravity]
+        public static let local = Harness(rawValue: "local")
+        public static let allKnown: [Harness] = [claudeCode, codex, antigravity, local]
     }
 
     public struct HarnessActivity: Codable, Sendable, Equatable {
@@ -18510,7 +18511,8 @@ extension API {
             public static let claudeCode = DefaultHarness(rawValue: "claude-code")
             public static let codex = DefaultHarness(rawValue: "codex")
             public static let antigravity = DefaultHarness(rawValue: "antigravity")
-            public static let allKnown: [DefaultHarness] = [empty, claudeCode, codex, antigravity]
+            public static let local = DefaultHarness(rawValue: "local")
+            public static let allKnown: [DefaultHarness] = [empty, claudeCode, codex, antigravity, local]
         }
 
         public init(

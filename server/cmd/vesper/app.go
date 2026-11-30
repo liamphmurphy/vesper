@@ -539,9 +539,10 @@ func runAppMicroVMRunner(
 	arts := &artifacts.Service{Pool: pool, Blobs: blobs, Bucket: artifactBucket}
 	workflows := runs.NewWorkflowEngine(pool, arts, &tracker.Service{Pool: pool})
 	workflows.Catalog = chatmodels.Catalog{
-		RequireKey: true,
-		Secrets:    secretStore,
-		PlanModels: (&chatmodels.QueuedListings{Pool: pool}).Models,
+		RequireKey:  true,
+		Secrets:     secretStore,
+		PlanModels:  (&chatmodels.QueuedListings{Pool: pool}).Models,
+		LocalModels: chatmodels.LocalModelsFromPool(pool),
 	}
 	geminiImageStatus := func(ctx context.Context, ws uuid.UUID) (string, bool, string) {
 		return mediaSvc.ImageProviderStatus(ctx, ws, "gemini")

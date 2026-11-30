@@ -269,6 +269,62 @@ type BrowserSignInCode struct {
 	CreatedAt time.Time
 }
 
+type CalendarEvent struct {
+	ID             uuid.UUID
+	WorkspaceID    uuid.UUID
+	UserID         uuid.UUID
+	SourceID       *uuid.UUID
+	ExternalID     string
+	CalendarName   string
+	CalendarColor  string
+	Title          string
+	Notes          string
+	Location       string
+	Url            string
+	StartAt        time.Time
+	EndAt          time.Time
+	AllDay         bool
+	Timezone       string
+	Status         string
+	AttendeesJson  json.RawMessage
+	RecurrenceRule string
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
+}
+
+type CalendarProposal struct {
+	ID                uuid.UUID
+	WorkspaceID       uuid.UUID
+	UserID            uuid.UUID
+	SessionID         *uuid.UUID
+	PersonaID         *uuid.UUID
+	Kind              string
+	PayloadJson       json.RawMessage
+	Reason            string
+	Status            string
+	AppliedEventID    *uuid.UUID
+	AppliedReminderID *uuid.UUID
+	CreatedAt         time.Time
+	DecidedAt         *time.Time
+}
+
+type CalendarSource struct {
+	ID           uuid.UUID
+	WorkspaceID  uuid.UUID
+	UserID       uuid.UUID
+	Kind         string
+	Name         string
+	CaldavUrl    string
+	Username     string
+	PasswordEnc  []byte
+	Color        string
+	Enabled      bool
+	LastSyncedAt *time.Time
+	LastError    string
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+}
+
 type ChatAttachment struct {
 	ID          uuid.UUID
 	WorkspaceID uuid.UUID
@@ -495,6 +551,7 @@ type ChatSession struct {
 	AutoRolloverTokens  *int64
 	ForkedFromChatID    *uuid.UUID
 	ForkedFromMessageID *uuid.UUID
+	LocalOnly           bool
 }
 
 type ChatSpace struct {
@@ -512,6 +569,7 @@ type ChatSpace struct {
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
 	App          *string
+	LocalOnly    bool
 }
 
 type ChatSpaceKnowledgeLink struct {
@@ -964,6 +1022,62 @@ type EpicCriterion struct {
 	UpdatedAt     time.Time
 }
 
+type EvalCaseResult struct {
+	ID                   uuid.UUID
+	RunID                uuid.UUID
+	CaseID               string
+	CaseName             string
+	OutputText           string
+	Passed               bool
+	Score                float64
+	AssertionResultsJson json.RawMessage
+	LatencyMs            int64
+	InputTokens          int64
+	OutputTokens         int64
+	CacheReadTokens      int64
+	EstCostUsd           float64
+	ErrorText            string
+	CreatedAt            time.Time
+}
+
+type EvalRun struct {
+	ID          uuid.UUID
+	WorkspaceID uuid.UUID
+	UserID      uuid.UUID
+	SuiteID     uuid.UUID
+	Label       string
+	Harness     string
+	Model       string
+	Effort      string
+	PersonaID   *uuid.UUID
+	Status      string
+	SummaryJson json.RawMessage
+	ErrorText   string
+	StartedAt   *time.Time
+	CompletedAt *time.Time
+	CreatedAt   time.Time
+}
+
+type EvalSuite struct {
+	ID          uuid.UUID
+	WorkspaceID uuid.UUID
+	UserID      uuid.UUID
+	Name        string
+	Description string
+	CasesJson   json.RawMessage
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+}
+
+type FocusState struct {
+	WorkspaceID           uuid.UUID
+	UserID                uuid.UUID
+	Mode                  string
+	Active                bool
+	SuppressNotifications bool
+	UpdatedAt             time.Time
+}
+
 type GithubPrApproval struct {
 	ID          uuid.UUID
 	WorkspaceID uuid.UUID
@@ -1319,6 +1433,27 @@ type LinkPreview struct {
 	FetchedAt   time.Time
 }
 
+type LocalModelProvider struct {
+	ID                   uuid.UUID
+	WorkspaceID          uuid.UUID
+	Name                 string
+	Kind                 string
+	BaseUrl              string
+	ApiKeyEnc            []byte
+	DefaultModel         string
+	FastModel            string
+	DeepModel            string
+	Enabled              bool
+	AutoFallback         bool
+	BackgroundTasksLocal bool
+	DiscoveredModelsJson json.RawMessage
+	LastCheckedAt        *time.Time
+	LastStatus           string
+	LastError            string
+	CreatedAt            time.Time
+	UpdatedAt            time.Time
+}
+
 type MailAccount struct {
 	ID                   uuid.UUID
 	WorkspaceID          uuid.UUID
@@ -1343,6 +1478,8 @@ type MailAccount struct {
 	LastError            string
 	CreatedAt            time.Time
 	UpdatedAt            time.Time
+	SmtpHost             string
+	SmtpPort             int32
 }
 
 type MailContact struct {
@@ -1350,6 +1487,29 @@ type MailContact struct {
 	Email       string
 	DisplayName string
 	SyncedAt    time.Time
+}
+
+type MailDraft struct {
+	ID            uuid.UUID
+	WorkspaceID   uuid.UUID
+	UserID        uuid.UUID
+	SessionID     *uuid.UUID
+	PersonaID     *uuid.UUID
+	ToAddrs       json.RawMessage
+	CcAddrs       json.RawMessage
+	BccAddrs      json.RawMessage
+	Subject       string
+	BodyText      string
+	InReplyTo     string
+	ReferencesHdr string
+	ThreadFolder  string
+	ThreadUid     int64
+	Status        string
+	Reason        string
+	ImapDraftUid  *int64
+	SentAt        *time.Time
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
 }
 
 type MailRule struct {
@@ -1418,6 +1578,31 @@ type MediaProviderConfig struct {
 	SecretNonce      []byte
 	SecretCiphertext []byte
 	UpdatedAt        time.Time
+}
+
+type MeetingRecording struct {
+	ID                uuid.UUID
+	WorkspaceID       uuid.UUID
+	UserID            uuid.UUID
+	SpaceID           *uuid.UUID
+	Title             string
+	SourceKind        string
+	Status            string
+	DurationMs        int64
+	AudioBlobKey      string
+	AudioMime         string
+	AudioSize         int64
+	HasSystemAudio    bool
+	TranscriptText    string
+	SegmentsJson      json.RawMessage
+	SummaryMd         string
+	ActionItemsJson   json.RawMessage
+	KnowledgePagePath string
+	CalendarEventID   *uuid.UUID
+	StartedAt         time.Time
+	EndedAt           *time.Time
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
 }
 
 type Memory struct {
@@ -1531,6 +1716,7 @@ type Persona struct {
 	VoiceStyle          string
 	LoopSeconds         int32
 	StateMediaEnabled   bool
+	LocalOnly           bool
 }
 
 type PersonaCharacterProposal struct {
@@ -1772,6 +1958,23 @@ type ReaderProgress struct {
 	SourceID    string
 	Position    json.RawMessage
 	Percent     float64
+	UpdatedAt   time.Time
+}
+
+type Reminder struct {
+	ID          uuid.UUID
+	WorkspaceID uuid.UUID
+	UserID      uuid.UUID
+	SourceID    *uuid.UUID
+	ExternalID  string
+	ListName    string
+	Title       string
+	Notes       string
+	DueAt       *time.Time
+	Priority    int32
+	Completed   bool
+	CompletedAt *time.Time
+	CreatedAt   time.Time
 	UpdatedAt   time.Time
 }
 
@@ -2066,6 +2269,34 @@ type SemanticEmbedding struct {
 	VectorF16     []byte
 	SourceUpdated time.Time
 	UpdatedAt     time.Time
+}
+
+type SheetProposal struct {
+	ID          uuid.UUID
+	WorkspaceID uuid.UUID
+	WorkbookID  uuid.UUID
+	UserID      uuid.UUID
+	SessionID   *uuid.UUID
+	PersonaID   *uuid.UUID
+	Summary     string
+	OpsJson     json.RawMessage
+	Status      string
+	BaseVersion int32
+	CreatedAt   time.Time
+	DecidedAt   *time.Time
+}
+
+type SheetWorkbook struct {
+	ID          uuid.UUID
+	WorkspaceID uuid.UUID
+	UserID      uuid.UUID
+	SpaceID     *uuid.UUID
+	Title       string
+	Description string
+	SheetsJson  json.RawMessage
+	Version     int32
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
 }
 
 type SignIn struct {

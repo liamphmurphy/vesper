@@ -32,6 +32,15 @@ func (s *Server) harnessConnected(ctx context.Context, ws uuid.UUID) (bool, erro
 			return ok, err
 		}
 	}
+	if s.Pool != nil {
+		var hasLocal bool
+		if err := s.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM local_model_providers WHERE workspace_id = $1 AND enabled = true)`, ws).Scan(&hasLocal); err != nil {
+			return false, err
+		}
+		if hasLocal {
+			return true, nil
+		}
+	}
 	return false, nil
 }
 

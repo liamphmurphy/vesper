@@ -454,7 +454,7 @@ func runRunner(ctx context.Context, log *slog.Logger) error {
 		return mediaSvc.ImageProviderStatus(ctx, ws, gemini.ProviderID)
 	}
 	workflows := runs.NewWorkflowEngine(pool, &artifacts.Service{Pool: pool, Blobs: blobs, Bucket: cfg.Blob.ArtifactBucket}, &tracker.Service{Pool: pool})
-	workflows.Catalog = chatmodels.Catalog{RequireKey: config.IsolatesBackend(rc.Backend), Secrets: secretStore, PlanModels: planModels(rc.Backend, pool)}
+	workflows.Catalog = chatmodels.Catalog{RequireKey: config.IsolatesBackend(rc.Backend), Secrets: secretStore, PlanModels: planModels(rc.Backend, pool), LocalModels: chatmodels.LocalModelsFromPool(pool)}
 	workflows.GeminiImageStatus = geminiImageStatus
 	runnerSemantic := semantic.New(store.New(pool), semantic.DefaultEmbedderForDataDir(""), log)
 	runnerSemantic.Blobs = blobs

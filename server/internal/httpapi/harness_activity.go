@@ -13,6 +13,10 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/usage"
 )
 
+// orbHarnesses are the cloud/CLI harnesses shown in the activity orb (the ones
+// with dedicated characters and provider allowance tracking).
+var orbHarnesses = []string{agentdef.HarnessClaudeCode, agentdef.HarnessCodex, agentdef.HarnessAntigravity}
+
 // orbLabels are short: the orb panel has little room.
 var orbLabels = map[string]string{agentdef.HarnessClaudeCode: "Claude", agentdef.HarnessCodex: "Codex", agentdef.HarnessAntigravity: "Antigravity"}
 
@@ -23,8 +27,8 @@ var orbLabels = map[string]string{agentdef.HarnessClaudeCode: "Claude", agentdef
 // stays unavailable. Every harness is listed; connected says which ones can run,
 // so the sidebar can leave out the rest.
 func buildHarnessActivity(connected map[string]bool, running []store.ActiveHarnessRunsRow, limits []store.ActiveProviderLimitsRow, readings map[string]usage.Snapshot, checking map[string]bool) []api.HarnessActivity {
-	out := make([]api.HarnessActivity, 0, len(agentdef.Harnesses))
-	for _, h := range agentdef.Harnesses {
+	out := make([]api.HarnessActivity, 0, len(orbHarnesses))
+	for _, h := range orbHarnesses {
 		a := api.HarnessActivity{Harness: h, Label: orbLabels[h], Connected: connected[h], Windows: []api.UsageWindow{}, UsageChecking: checking[h]}
 		for _, r := range running {
 			if r.Harness == h {
@@ -87,8 +91,8 @@ func (s *Server) harnessActivity(ctx context.Context, ws uuid.UUID) ([]api.Harne
 // connectedHarnesses is harnessConnected per harness: each harness needs its
 // own key secret, unless the runner runs without them.
 func (s *Server) connectedHarnesses(ctx context.Context, ws uuid.UUID) (map[string]bool, error) {
-	out := make(map[string]bool, len(agentdef.Harnesses))
-	for _, h := range agentdef.Harnesses {
+	out := make(map[string]bool, len(orbHarnesses))
+	for _, h := range orbHarnesses {
 		if s.Runs == nil || !s.Runs.RequireHarnessKey {
 			out[h] = true
 			continue

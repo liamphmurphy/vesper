@@ -368,7 +368,7 @@ func (q *Queries) FailMailTriageItem(ctx context.Context, arg FailMailTriageItem
 
 const getMailAccount = `-- name: GetMailAccount :one
 
-SELECT id, workspace_id, user_id, enabled, dry_run, email, imap_host, imap_port, carddav_url, password_nonce, password_ciphertext, default_folder, allowed_folders, triage_policy, pinned_model, poll_interval_seconds, inbox_uid_validity, last_seen_uid, last_synced_at, last_contacts_synced_at, last_error, created_at, updated_at
+SELECT id, workspace_id, user_id, enabled, dry_run, email, imap_host, imap_port, carddav_url, password_nonce, password_ciphertext, default_folder, allowed_folders, triage_policy, pinned_model, poll_interval_seconds, inbox_uid_validity, last_seen_uid, last_synced_at, last_contacts_synced_at, last_error, created_at, updated_at, smtp_host, smtp_port
 FROM mail_accounts
 WHERE workspace_id = $1
   AND user_id = $2
@@ -407,12 +407,14 @@ func (q *Queries) GetMailAccount(ctx context.Context, arg GetMailAccountParams) 
 		&i.LastError,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.SmtpHost,
+		&i.SmtpPort,
 	)
 	return i, err
 }
 
 const getMailAccountByID = `-- name: GetMailAccountByID :one
-SELECT id, workspace_id, user_id, enabled, dry_run, email, imap_host, imap_port, carddav_url, password_nonce, password_ciphertext, default_folder, allowed_folders, triage_policy, pinned_model, poll_interval_seconds, inbox_uid_validity, last_seen_uid, last_synced_at, last_contacts_synced_at, last_error, created_at, updated_at
+SELECT id, workspace_id, user_id, enabled, dry_run, email, imap_host, imap_port, carddav_url, password_nonce, password_ciphertext, default_folder, allowed_folders, triage_policy, pinned_model, poll_interval_seconds, inbox_uid_validity, last_seen_uid, last_synced_at, last_contacts_synced_at, last_error, created_at, updated_at, smtp_host, smtp_port
 FROM mail_accounts
 WHERE id = $1
 `
@@ -444,6 +446,8 @@ func (q *Queries) GetMailAccountByID(ctx context.Context, id uuid.UUID) (MailAcc
 		&i.LastError,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.SmtpHost,
+		&i.SmtpPort,
 	)
 	return i, err
 }
@@ -593,7 +597,7 @@ func (q *Queries) ListDecidedMailTriageItems(ctx context.Context, arg ListDecide
 }
 
 const listEnabledMailAccounts = `-- name: ListEnabledMailAccounts :many
-SELECT id, workspace_id, user_id, enabled, dry_run, email, imap_host, imap_port, carddav_url, password_nonce, password_ciphertext, default_folder, allowed_folders, triage_policy, pinned_model, poll_interval_seconds, inbox_uid_validity, last_seen_uid, last_synced_at, last_contacts_synced_at, last_error, created_at, updated_at
+SELECT id, workspace_id, user_id, enabled, dry_run, email, imap_host, imap_port, carddav_url, password_nonce, password_ciphertext, default_folder, allowed_folders, triage_policy, pinned_model, poll_interval_seconds, inbox_uid_validity, last_seen_uid, last_synced_at, last_contacts_synced_at, last_error, created_at, updated_at, smtp_host, smtp_port
 FROM mail_accounts
 WHERE enabled = true
 ORDER BY last_synced_at ASC NULLS FIRST, id
@@ -632,6 +636,8 @@ func (q *Queries) ListEnabledMailAccounts(ctx context.Context) ([]MailAccount, e
 			&i.LastError,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.SmtpHost,
+			&i.SmtpPort,
 		); err != nil {
 			return nil, err
 		}
@@ -982,7 +988,7 @@ ON CONFLICT (workspace_id, user_id) DO UPDATE SET
   pinned_model          = EXCLUDED.pinned_model,
   poll_interval_seconds = EXCLUDED.poll_interval_seconds,
   updated_at            = now()
-RETURNING id, workspace_id, user_id, enabled, dry_run, email, imap_host, imap_port, carddav_url, password_nonce, password_ciphertext, default_folder, allowed_folders, triage_policy, pinned_model, poll_interval_seconds, inbox_uid_validity, last_seen_uid, last_synced_at, last_contacts_synced_at, last_error, created_at, updated_at
+RETURNING id, workspace_id, user_id, enabled, dry_run, email, imap_host, imap_port, carddav_url, password_nonce, password_ciphertext, default_folder, allowed_folders, triage_policy, pinned_model, poll_interval_seconds, inbox_uid_validity, last_seen_uid, last_synced_at, last_contacts_synced_at, last_error, created_at, updated_at, smtp_host, smtp_port
 `
 
 type UpsertMailAccountParams struct {
@@ -1046,6 +1052,8 @@ func (q *Queries) UpsertMailAccount(ctx context.Context, arg UpsertMailAccountPa
 		&i.LastError,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.SmtpHost,
+		&i.SmtpPort,
 	)
 	return i, err
 }
