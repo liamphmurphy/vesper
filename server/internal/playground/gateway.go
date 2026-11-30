@@ -315,9 +315,18 @@ type routeInfo struct {
 	frame     bool // a page loaded in the Preview tab's frame
 }
 
+// directTransport talks directly to local playground listeners without
+// consulting HTTP_PROXY/HTTPS_PROXY environment variables.
+var directTransport = func() *http.Transport {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.Proxy = nil
+	return t
+}()
+
 func (g *Gateway) proxy(addr string) *httputil.ReverseProxy {
 	target := &url.URL{Scheme: "http", Host: addr}
 	return &httputil.ReverseProxy{
+		Transport: directTransport,
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(target)
 			pr.SetXForwarded()
@@ -486,7 +495,16 @@ func (g *Gateway) servedDocument(ctx context.Context, p *Live) (string, []byte) 
 		paths = []string{p.served.path}
 	}
 	p.served.at, p.served.path = time.Now(), ""
-	client := &http.Client{Timeout: 2 * time.Second}
+	client := &http.Client{
+		Timeout:   2 * time.Second,
+		Transport: directTransport,
+		// Never follow redirects from a guest process: a 3xx Location pointing
+		// at a host, loopback, LAN, or metadata address would cause the host
+		// gateway to issue SSRF requests on the host network.
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 	for _, path := range paths {
 		proc, ok := p.Spec.Route(path)
 		addr := p.Addrs[proc.Name]
@@ -501,9 +519,13 @@ func (g *Gateway) servedDocument(ctx context.Context, p *Live) (string, []byte) 
 		if err != nil {
 			continue
 		}
+		if res.StatusCode != http.StatusOK {
+			res.Body.Close()
+			continue
+		}
 		b, err := io.ReadAll(io.LimitReader(res.Body, MaxSpecBytes+1))
 		res.Body.Close()
-		if err != nil || res.StatusCode != http.StatusOK {
+		if err != nil {
 			continue
 		}
 		doc, err := SpecJSON(b)

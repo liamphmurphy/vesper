@@ -203,6 +203,9 @@ func (b *MicroVM) StartPlayground(ctx context.Context, pg PlaygroundRun, step fu
 					return vm.DialVSock(dctx, guestproto.PortDocker)
 				},
 			},
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
 		}
 		netName := "vesper-pg-" + playgroundKey(pg.ID)
 		if _, err := b.startGuestServices(ctx, client, hc, netName, "pg-"+playgroundKey(pg.ID), pg.Spec.Services); err != nil {
@@ -432,6 +435,20 @@ func servePlaygroundPortForward(ln net.Listener, vm microvm.VM, guestPort uint16
 	}
 }
 
+// playgroundDirectTransport talks directly to local playground listeners
+// without consulting HTTP_PROXY/HTTPS_PROXY environment variables.
+var playgroundDirectTransport = func() *http.Transport {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.Proxy = nil
+	return t
+}()
+
+func newPlaygroundReverseProxy(target *url.URL) *httputil.ReverseProxy {
+	rp := httputil.NewSingleHostReverseProxy(target)
+	rp.Transport = playgroundDirectTransport
+	return rp
+}
+
 func warmUpPlaygroundRoute(ctx context.Context, addr string) {
 	wctx, cancel := context.WithTimeout(ctx, PlaygroundWarmUpTimeout)
 	defer cancel()
@@ -439,7 +456,17 @@ func warmUpPlaygroundRoute(ctx context.Context, addr string) {
 	if err != nil {
 		return
 	}
-	res, err := http.DefaultClient.Do(req)
+	client := &http.Client{
+		Timeout:   PlaygroundWarmUpTimeout,
+		Transport: playgroundDirectTransport,
+		// Never follow redirects from a guest process: a 3xx Location pointing
+		// at a host, loopback, LAN, or metadata address would cause the host
+		// runner to issue SSRF requests on the host network.
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	res, err := client.Do(req)
 	if err != nil {
 		return
 	}
@@ -534,7 +561,7 @@ func (b *MicroVM) attachPlaygroundProxy(spec ExecSpec, env map[string]string, eg
 	if rawURL := env["PLAYGROUND_URL"]; rawURL != "" {
 		if u, err := url.Parse(rawURL); err == nil && strings.EqualFold(u.Hostname(), PlaygroundHost) && u.Port() != "" {
 			target, _ := url.Parse("http://127.0.0.1:" + u.Port())
-			eg.SetPlaygroundHandler(httputil.NewSingleHostReverseProxy(target))
+			eg.SetPlaygroundHandler(newPlaygroundReverseProxy(target))
 			oldBase := u.Scheme + "://" + u.Host
 			newBase := "http://" + microvm.InternalPlaygroundHost
 			env["PLAYGROUND_URL"] = strings.Replace(rawURL, oldBase, newBase, 1)
@@ -577,7 +604,7 @@ func (a *activePlaygroundVM) reverseProxy() http.Handler {
 	for _, rt := range a.spec.Routes {
 		if addr := a.addrs[rt.Process]; addr != "" {
 			if u, err := url.Parse("http://" + addr); err == nil {
-				routes = append(routes, routeProxy{prefix: rt.Path, proxy: httputil.NewSingleHostReverseProxy(u)})
+				routes = append(routes, routeProxy{prefix: rt.Path, proxy: newPlaygroundReverseProxy(u)})
 			}
 		}
 	}
@@ -588,7 +615,7 @@ func (a *activePlaygroundVM) reverseProxy() http.Handler {
 	for _, p := range a.spec.Processes {
 		if addr := a.addrs[p.Name]; addr != "" {
 			if u, err := url.Parse("http://" + addr); err == nil {
-				fallback = httputil.NewSingleHostReverseProxy(u)
+				fallback = newPlaygroundReverseProxy(u)
 				break
 			}
 		}
