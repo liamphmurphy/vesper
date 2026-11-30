@@ -14,12 +14,17 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/liamphmurphy/vesper/server/internal/apperr"
+	"github.com/liamphmurphy/vesper/server/internal/httpclient"
+	"github.com/liamphmurphy/vesper/server/internal/wiki"
 )
 
 // Service provides persistence, mutations, CSV I/O, formula evaluation, and
 // agent edit proposals for Native Sheets workbooks.
 type Service struct {
-	Pool *pgxpool.Pool
+	Pool             *pgxpool.Pool
+	Wiki             *wiki.Service
+	HTTPClient       *httpclient.Service
+	LocalCategorizer func(ctx context.Context, descriptions []string, categories []string) (map[string]string, error)
 }
 
 // SheetOp is a single atomic mutation applied to a workbook's sheets.

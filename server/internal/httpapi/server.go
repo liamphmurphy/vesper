@@ -177,6 +177,7 @@ func (s *Server) mountAPIRoutes(mux *http.ServeMux) {
 	s.companionRoutes(mux)
 	s.readerRetentionRoutes(mux)
 	s.sheetsRoutes(mux)
+	s.sheetsDataRoutes(mux)
 	s.calendarRoutes(mux)
 	s.recordingsRoutes(mux)
 	s.recordingsCopilotRoutes(mux)
