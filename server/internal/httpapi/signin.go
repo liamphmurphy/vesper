@@ -40,6 +40,10 @@ func (s *Server) signedIn(next http.Handler) http.Handler {
 			return
 		}
 		if bearer := companionBearerToken(r); bearer != "" {
+			if !s.companionEnabled() {
+				writeError(w, http.StatusForbidden, api.Forbidden, "companion access is disabled", "")
+				return
+			}
 			ok, err := companion.ValidDeviceToken(r.Context(), s.Q, bearer)
 			if err != nil {
 				s.Log.Error("companion device token lookup", "err", err)
@@ -50,7 +54,11 @@ func (s *Server) signedIn(next http.Handler) http.Handler {
 				writeError(w, http.StatusUnauthorized, api.Unauthenticated, "paired device token is invalid or revoked", "")
 				return
 			}
-			next.ServeHTTP(w, r)
+			if companionRouteBlocked(r.Method, r.URL.Path) {
+				writeError(w, http.StatusForbidden, api.Forbidden, "companion devices are not permitted to access this endpoint", "")
+				return
+			}
+			next.ServeHTTP(w, r.WithContext(withCompanionAuth(r.Context())))
 			return
 		}
 		var token string
