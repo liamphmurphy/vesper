@@ -328,6 +328,10 @@ func TestCompanionBearerTokenRestrictedFromAdminAndExportRoutes(t *testing.T) {
 		{http.MethodGet, "/api/v1/wiki/export"},
 		{http.MethodGet, "/api/v1/memories/export"},
 		{http.MethodGet, "/api/v1/connectors"},
+		{http.MethodPost, "/api/v1/connector-approvals/00000000-0000-0000-0000-000000000001"},
+		{http.MethodPost, "/api/v1/connector-proposals/00000000-0000-0000-0000-000000000001"},
+		{http.MethodGet, "/api/v1/chats/00000000-0000-0000-0000-000000000001/connector-approvals"},
+		{http.MethodGet, "/api/v1/db-studio/connections"},
 		{http.MethodPut, "/api/v1/media/providers/gemini/secret"},
 	}
 	for _, tc := range blocked {

@@ -227,6 +227,27 @@ func (s *Service) execute(ctx context.Context, ws, user, httpWS uuid.UUID, reqID
 	}
 
 	effAuth, effHeaders := ResolveInheritance(hws, folderList, req)
+	if denySecrets {
+		if (req.Auth.Type == "" || req.Auth.Type == AuthInherit) &&
+			effAuth.Type != "" && effAuth.Type != AuthNone && effAuth.Type != AuthInherit {
+			return out, apperr.Conflict("agent HTTP requests cannot inherit workspace or folder credentials; use vesper_secrets http_request instead")
+		}
+		ownHeaders := make(map[string]struct{}, len(req.Headers))
+		for _, h := range req.Headers {
+			if h.Enabled && strings.TrimSpace(h.Key) != "" {
+				ownHeaders[strings.ToLower(strings.TrimSpace(h.Key))] = struct{}{}
+			}
+		}
+		for _, h := range effHeaders {
+			if !h.Enabled || strings.TrimSpace(h.Key) == "" {
+				continue
+			}
+			k := strings.ToLower(strings.TrimSpace(h.Key))
+			if _, isOwn := ownHeaders[k]; !isOwn && isSensitiveHeader(h.Key) {
+				return out, apperr.Conflict("agent HTTP requests cannot inherit sensitive workspace or folder header %q; use vesper_secrets http_request instead", h.Key)
+			}
+		}
+	}
 	vars, err := s.resolveVariables(ctx, ws, user, hws.DefaultVars, activeEnv, denySecrets)
 	if err != nil {
 		return out, err

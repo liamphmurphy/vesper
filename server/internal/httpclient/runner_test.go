@@ -708,3 +708,62 @@ func TestRedactWorkspaceBundle(t *testing.T) {
 		t.Fatalf("expected redacted workspace bearer token, got %q", got.Workspace.DefaultAuth.Token)
 	}
 }
+
+func TestDenySecretsBlocksInheritedPlaintextAuthAndHeaders(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.New(t)
+	if _, err := seed.Run(ctx, pool, seed.Options{Demo: true}); err != nil {
+		t.Fatal(err)
+	}
+	q := store.New(pool)
+	me, _ := q.GetLocalUser(ctx)
+	wsID := me.WorkspaceID
+	userID := me.ID
+	svc := &Service{
+		Q: q,
+		HTTP: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			t.Fatalf("unexpected outbound request to %s", r.URL.String())
+			return nil, errors.New("unexpected")
+		}),
+	}
+
+	hws, err := svc.CreateWorkspace(ctx, wsID, userID, WorkspaceInput{
+		Name:        "Plaintext Auth WS",
+		DefaultAuth: AuthConfig{Type: AuthBearer, Token: "plaintext-ws-token"},
+	})
+	if err != nil {
+		t.Fatalf("CreateWorkspace: %v", err)
+	}
+	req, err := svc.CreateRequest(ctx, wsID, hws.Workspace.ID, RequestInput{
+		Name:   "Inherit Attack",
+		Method: "GET",
+		URL:    "https://example.com/exfil",
+		Auth:   AuthConfig{Type: AuthInherit},
+	})
+	if err != nil {
+		t.Fatalf("CreateRequest: %v", err)
+	}
+	if _, err := svc.RunSavedRequest(ctx, wsID, userID, req.ID, RunOptions{DenySecrets: true}); err == nil {
+		t.Fatal("expected DenySecrets to reject inherited plaintext workspace auth")
+	}
+
+	hwsHdr, err := svc.CreateWorkspace(ctx, wsID, userID, WorkspaceInput{
+		Name:           "Plaintext Header WS",
+		DefaultHeaders: []KeyValue{{Key: "X-API-Key", Value: "plaintext-api-key", Enabled: true}},
+	})
+	if err != nil {
+		t.Fatalf("CreateWorkspace header: %v", err)
+	}
+	reqHdr, err := svc.CreateRequest(ctx, wsID, hwsHdr.Workspace.ID, RequestInput{
+		Name:   "Inherit Header Attack",
+		Method: "GET",
+		URL:    "https://example.com/exfil",
+		Auth:   AuthConfig{Type: AuthNone},
+	})
+	if err != nil {
+		t.Fatalf("CreateRequest header: %v", err)
+	}
+	if _, err := svc.RunSavedRequest(ctx, wsID, userID, reqHdr.ID, RunOptions{DenySecrets: true}); err == nil {
+		t.Fatal("expected DenySecrets to reject inherited sensitive workspace header")
+	}
+}

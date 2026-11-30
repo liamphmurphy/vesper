@@ -312,6 +312,8 @@ var companionBlockedPrefixes = []string{
 	"/api/v1/user-secrets",
 	"/api/v1/mail/account",
 	"/api/v1/connectors",
+	"/api/v1/connector-approvals",
+	"/api/v1/connector-proposals",
 	// Companion device pairing/revocation, owner auth/sign-in, extension tokens.
 	"/api/v1/companion/pairing-code",
 	"/api/v1/companion/devices",
@@ -356,8 +358,8 @@ func companionRouteBlocked(_ string, rawPath string) bool {
 	if hasPathPrefix(p, "/api/v1/media/providers") && (strings.HasSuffix(p, "/secret") || strings.Contains(p, "/secret/")) {
 		return true
 	}
-	// - Chat-scoped API secret management/approvals: /api/v1/chats/{id}/api-secret*
-	if hasPathPrefix(p, "/api/v1/chats") && (strings.Contains(p, "/api-secrets") || strings.Contains(p, "/api-secret-approvals") || strings.Contains(p, "/api-secret-proposals")) {
+	// - Chat-scoped API secret & connector management/approvals: /api/v1/chats/{id}/{api-secret*,connector-*}
+	if hasPathPrefix(p, "/api/v1/chats") && (strings.Contains(p, "/api-secrets") || strings.Contains(p, "/api-secret-approvals") || strings.Contains(p, "/api-secret-proposals") || strings.Contains(p, "/connector-approvals") || strings.Contains(p, "/connector-proposals")) {
 		return true
 	}
 	// - Local-only privacy lock toggles: /api/v1/{spaces,personas,chats}/{id}/local-only
