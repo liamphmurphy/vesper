@@ -148,6 +148,12 @@ func (s *Service) UpsertAccount(ctx context.Context, ws, user uuid.UUID, in Upse
 		return zero, apperr.Invalid("poll_interval_seconds", "must be between 15 and 3600")
 	}
 
+	existing, getErr := s.queries().GetMailAccount(ctx, store.GetMailAccountParams{WorkspaceID: ws, UserID: user})
+	if getErr != nil && !errors.Is(getErr, pgx.ErrNoRows) {
+		return zero, getErr
+	}
+	hasExisting := getErr == nil
+
 	var nonce, ct []byte
 	pw := strings.TrimSpace(in.Password)
 	if pw != "" {
@@ -158,12 +164,31 @@ func (s *Service) UpsertAccount(ctx context.Context, ws, user uuid.UUID, in Upse
 		}
 	} else {
 		// Ensure an account already exists with a stored password.
-		if _, err := s.queries().GetMailAccount(ctx, store.GetMailAccountParams{WorkspaceID: ws, UserID: user}); errors.Is(err, pgx.ErrNoRows) {
+		if !hasExisting {
 			return zero, apperr.Invalid("password", "an iCloud App-Specific Password is required")
-		} else if err != nil {
-			return zero, err
 		}
 		nonce, ct = []byte{}, []byte{}
+	}
+
+	if hasExisting {
+		return s.queries().UpdateMailAccountByID(ctx, store.UpdateMailAccountByIDParams{
+			ID:                  existing.ID,
+			WorkspaceID:         ws,
+			UserID:              user,
+			Enabled:             in.Enabled,
+			DryRun:              in.DryRun,
+			Email:               email,
+			ImapHost:            imapHost,
+			ImapPort:            int32(imapPort),
+			CarddavUrl:          carddavURL,
+			PasswordNonce:       nonce,
+			PasswordCiphertext:  ct,
+			DefaultFolder:       defaultFolder,
+			AllowedFolders:      allowed,
+			TriagePolicy:        strings.TrimSpace(in.TriagePolicy),
+			PinnedModel:         strings.TrimSpace(in.PinnedModel),
+			PollIntervalSeconds: int32(pollSec),
+		})
 	}
 
 	return s.queries().UpsertMailAccount(ctx, store.UpsertMailAccountParams{

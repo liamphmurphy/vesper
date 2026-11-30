@@ -4,7 +4,16 @@
 SELECT *
 FROM mail_accounts
 WHERE workspace_id = @workspace_id
-  AND user_id = @user_id;
+  AND user_id = @user_id
+ORDER BY is_primary DESC, created_at ASC, id ASC
+LIMIT 1;
+
+-- name: ListMailAccounts :many
+SELECT *
+FROM mail_accounts
+WHERE workspace_id = @workspace_id
+  AND user_id = @user_id
+ORDER BY is_primary DESC, created_at ASC, id ASC;
 
 -- name: GetMailAccountByID :one
 SELECT *
@@ -27,10 +36,9 @@ INSERT INTO mail_accounts (
   @password_nonce, @password_ciphertext, @default_folder, @allowed_folders,
   @triage_policy, @pinned_model, @poll_interval_seconds
 )
-ON CONFLICT (workspace_id, user_id) DO UPDATE SET
+ON CONFLICT (workspace_id, user_id, email) DO UPDATE SET
   enabled               = EXCLUDED.enabled,
   dry_run               = EXCLUDED.dry_run,
-  email                 = EXCLUDED.email,
   imap_host             = EXCLUDED.imap_host,
   imap_port             = EXCLUDED.imap_port,
   carddav_url           = EXCLUDED.carddav_url,
@@ -44,9 +52,36 @@ ON CONFLICT (workspace_id, user_id) DO UPDATE SET
   updated_at            = now()
 RETURNING *;
 
+-- name: UpdateMailAccountByID :one
+UPDATE mail_accounts SET
+  enabled               = @enabled,
+  dry_run               = @dry_run,
+  email                 = @email,
+  imap_host             = @imap_host,
+  imap_port             = @imap_port,
+  carddav_url           = @carddav_url,
+  password_nonce        = CASE WHEN length(@password_ciphertext::bytea) > 0 THEN @password_nonce ELSE password_nonce END,
+  password_ciphertext   = CASE WHEN length(@password_ciphertext::bytea) > 0 THEN @password_ciphertext ELSE password_ciphertext END,
+  default_folder        = @default_folder,
+  allowed_folders       = @allowed_folders,
+  triage_policy         = @triage_policy,
+  pinned_model          = @pinned_model,
+  poll_interval_seconds = @poll_interval_seconds,
+  updated_at            = now()
+WHERE id = @id
+  AND workspace_id = @workspace_id
+  AND user_id = @user_id
+RETURNING *;
+
 -- name: DeleteMailAccount :exec
 DELETE FROM mail_accounts
 WHERE workspace_id = @workspace_id
+  AND user_id = @user_id;
+
+-- name: DeleteMailAccountByID :exec
+DELETE FROM mail_accounts
+WHERE id = @id
+  AND workspace_id = @workspace_id
   AND user_id = @user_id;
 
 -- name: UpdateMailAccountSyncState :exec

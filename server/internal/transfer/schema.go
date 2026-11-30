@@ -44,6 +44,8 @@ var excluded = map[string]string{
 	"knowledge_folder_sync_files":     "per-machine disk hash and mtime watermarks for Knowledge folder sync",
 	"knowledge_folder_sync_conflicts": "ephemeral local folder-sync conflict queue tied to paths on this machine",
 	"automation_events":               "ephemeral event-trigger dedup keys and firing history; the target machine starts a fresh log",
+	"mail_folders":                    "cached IMAP/JMAP mailbox counts and UIDVALIDITY synced from the mail provider; refilled on sync",
+	"mail_messages":                   "cached IMAP/JMAP message headers and snippets for fast inbox browsing; refilled on sync",
 }
 
 // excludedPrefixes are table-name prefixes owned by a library with its own

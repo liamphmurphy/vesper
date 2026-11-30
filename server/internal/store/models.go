@@ -1537,6 +1537,13 @@ type MailAccount struct {
 	UpdatedAt            time.Time
 	SmtpHost             string
 	SmtpPort             int32
+	DisplayName          string
+	Provider             string
+	AuthMode             string
+	IsPrimary            bool
+	OauthTokenExpiresAt  *time.Time
+	SignatureMd          string
+	LastInboxSyncAt      *time.Time
 }
 
 type MailContact struct {
@@ -1567,6 +1574,72 @@ type MailDraft struct {
 	SentAt        *time.Time
 	CreatedAt     time.Time
 	UpdatedAt     time.Time
+	AccountID     *uuid.UUID
+}
+
+type MailFolder struct {
+	ID          uuid.UUID
+	WorkspaceID uuid.UUID
+	UserID      uuid.UUID
+	AccountID   uuid.UUID
+	Name        string
+	Delimiter   string
+	TotalCount  int32
+	UnseenCount int32
+	UidValidity int64
+	SyncedAt    time.Time
+}
+
+type MailFollowup struct {
+	ID                uuid.UUID
+	WorkspaceID       uuid.UUID
+	UserID            uuid.UUID
+	AccountID         *uuid.UUID
+	Kind              string
+	Folder            string
+	ImapUid           int64
+	MessageID         string
+	ThreadKey         string
+	Subject           string
+	CounterpartyEmail string
+	CounterpartyName  string
+	Note              string
+	DueAt             time.Time
+	Status            string
+	CalendarEventID   *uuid.UUID
+	ResolvedAt        *time.Time
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
+}
+
+type MailMessage struct {
+	ID                  uuid.UUID
+	WorkspaceID         uuid.UUID
+	UserID              uuid.UUID
+	AccountID           uuid.UUID
+	Folder              string
+	UidValidity         int64
+	ImapUid             int64
+	MessageID           string
+	InReplyTo           string
+	ThreadKey           string
+	FromEmail           string
+	FromName            string
+	ToAddrs             json.RawMessage
+	CcAddrs             json.RawMessage
+	Subject             string
+	Snippet             string
+	DateUtc             time.Time
+	Seen                bool
+	Flagged             bool
+	HasAttachments      bool
+	IsNewsletter        bool
+	ListUnsubscribeUrl  string
+	ListUnsubscribePost string
+	Archived            bool
+	SnoozedUntil        *time.Time
+	RawSize             int64
+	SyncedAt            time.Time
 }
 
 type MailRule struct {
@@ -1581,6 +1654,16 @@ type MailRule struct {
 	Enabled      bool
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
+}
+
+type MailSenderDecision struct {
+	ID          uuid.UUID
+	WorkspaceID uuid.UUID
+	UserID      uuid.UUID
+	SenderEmail string
+	Decision    string
+	Note        string
+	UpdatedAt   time.Time
 }
 
 type MailTriageLog struct {
@@ -1638,28 +1721,34 @@ type MediaProviderConfig struct {
 }
 
 type MeetingRecording struct {
-	ID                uuid.UUID
-	WorkspaceID       uuid.UUID
-	UserID            uuid.UUID
-	SpaceID           *uuid.UUID
-	Title             string
-	SourceKind        string
-	Status            string
-	DurationMs        int64
-	AudioBlobKey      string
-	AudioMime         string
-	AudioSize         int64
-	HasSystemAudio    bool
-	TranscriptText    string
-	SegmentsJson      json.RawMessage
-	SummaryMd         string
-	ActionItemsJson   json.RawMessage
-	KnowledgePagePath string
-	CalendarEventID   *uuid.UUID
-	StartedAt         time.Time
-	EndedAt           *time.Time
-	CreatedAt         time.Time
-	UpdatedAt         time.Time
+	ID                 uuid.UUID
+	WorkspaceID        uuid.UUID
+	UserID             uuid.UUID
+	SpaceID            *uuid.UUID
+	Title              string
+	SourceKind         string
+	Status             string
+	DurationMs         int64
+	AudioBlobKey       string
+	AudioMime          string
+	AudioSize          int64
+	HasSystemAudio     bool
+	TranscriptText     string
+	SegmentsJson       json.RawMessage
+	SummaryMd          string
+	ActionItemsJson    json.RawMessage
+	KnowledgePagePath  string
+	CalendarEventID    *uuid.UUID
+	StartedAt          time.Time
+	EndedAt            *time.Time
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
+	NotesMd            string
+	CopilotContextJson json.RawMessage
+	AttendeesJson      json.RawMessage
+	DiarizationStatus  string
+	SpeakerMapJson     json.RawMessage
+	AutoDetected       bool
 }
 
 type Memory struct {
@@ -1911,6 +2000,63 @@ type PrFeedback struct {
 	CiFailedAt        *time.Time
 	ReviewUpdatedAt   *time.Time
 	UpdatedAt         time.Time
+}
+
+type PrPrereviewRun struct {
+	ID            uuid.UUID
+	WorkspaceID   uuid.UUID
+	UserID        uuid.UUID
+	ReviewID      *uuid.UUID
+	RepoOwner     string
+	RepoName      string
+	PrNumber      int32
+	HeadSha       string
+	Status        string
+	AnglesJson    json.RawMessage
+	SummaryMd     string
+	FindingsCount int32
+	CreatedAt     time.Time
+	FinishedAt    *time.Time
+}
+
+type PrReview struct {
+	ID          uuid.UUID
+	WorkspaceID uuid.UUID
+	UserID      uuid.UUID
+	SessionID   *uuid.UUID
+	PersonaID   *uuid.UUID
+	RepoOwner   string
+	RepoName    string
+	PrNumber    int32
+	PrUrl       string
+	Title       string
+	HeadSha     string
+	BaseSha     string
+	DraftEvent  string
+	DraftBody   string
+	Status      string
+	SubmittedAt *time.Time
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+}
+
+type PrReviewComment struct {
+	ID              uuid.UUID
+	ReviewID        uuid.UUID
+	WorkspaceID     uuid.UUID
+	UserID          uuid.UUID
+	Path            string
+	Line            int32
+	Side            string
+	StartLine       *int32
+	Body            string
+	Source          string
+	Angle           string
+	Severity        string
+	Status          string
+	GithubCommentID *int64
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
 }
 
 type Project struct {
@@ -2338,6 +2484,61 @@ type SemanticSourceSetting struct {
 	UpdatedAt       time.Time
 }
 
+type SheetBaseBinding struct {
+	ID           uuid.UUID
+	WorkspaceID  uuid.UUID
+	UserID       uuid.UUID
+	WorkbookID   uuid.UUID
+	SheetName    string
+	BaseID       *uuid.UUID
+	BaseName     string
+	QueryJson    json.RawMessage
+	ColumnsJson  json.RawMessage
+	TwoWay       bool
+	LastSyncedAt *time.Time
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+}
+
+type SheetChart struct {
+	ID            uuid.UUID
+	WorkspaceID   uuid.UUID
+	UserID        uuid.UUID
+	WorkbookID    uuid.UUID
+	SheetName     string
+	Title         string
+	ChartType     string
+	RangeA1       string
+	CategoryCol   string
+	ValueColsJson json.RawMessage
+	OptionsJson   json.RawMessage
+	Position      int32
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+}
+
+type SheetDataFeed struct {
+	ID                  uuid.UUID
+	WorkspaceID         uuid.UUID
+	UserID              uuid.UUID
+	WorkbookID          uuid.UUID
+	SheetName           string
+	Name                string
+	Kind                string
+	HttpRequestID       *uuid.UUID
+	JsonPath            string
+	DedupColumnsJson    json.RawMessage
+	CategoryRulesJson   json.RawMessage
+	AutoCategorizeLocal bool
+	ScheduleMinutes     int32
+	LastRunAt           *time.Time
+	LastStatus          string
+	LastError           string
+	RowsImported        int32
+	CreatedAt           time.Time
+	UpdatedAt           time.Time
+}
+
 type SheetProposal struct {
 	ID          uuid.UUID
 	WorkspaceID uuid.UUID
@@ -2380,6 +2581,18 @@ type SignIn struct {
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
 	ExpiresAt   time.Time
+}
+
+type SpeakerVoiceprint struct {
+	ID            uuid.UUID
+	WorkspaceID   uuid.UUID
+	UserID        uuid.UUID
+	SpeakerName   string
+	Email         string
+	EmbeddingJson json.RawMessage
+	SampleCount   int32
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
 }
 
 type SubagentJob struct {
