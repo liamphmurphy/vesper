@@ -114,6 +114,13 @@ public final class ChatStreamingTurn {
     public private(set) var display = StreamingMarkdownDisplay()
     public private(set) var isDone = false
     public private(set) var updatedAt = Date()
+    /// Timestamp when the current non-empty stream segment began (used by views to distinguish
+    /// fresh streams from streams already in progress when switching chats).
+    public private(set) var segmentStartedAt: Date?
+    /// Incremented whenever a reset or turn switch begins a new stream segment.
+    public private(set) var segmentGeneration: Int = 0
+    /// Incremented on every delta applied to `rawText` so live pacing views observe arrivals immediately.
+    public private(set) var rawTextRevision: UInt64 = 0
 
     @ObservationIgnored public private(set) var rawText = ""
     @ObservationIgnored public private(set) var lastSeq = 0
@@ -137,6 +144,8 @@ public final class ChatStreamingTurn {
             isDone = false
             runId = delta.runId
             turnId = delta.turnId
+            segmentStartedAt = nil
+            segmentGeneration &+= 1
             if turnChanged {
                 lastSeq = 0
             }
@@ -146,11 +155,15 @@ public final class ChatStreamingTurn {
         }
         let wasEmpty = rawText.isEmpty
         if !delta.delta.isEmpty {
+            if segmentStartedAt == nil {
+                segmentStartedAt = now
+            }
             rawText.append(delta.delta)
         }
         if delta.done {
             isDone = true
         }
+        rawTextRevision &+= 1
         updatedAt = now
 
         // Flush immediately on resets/clears, first chunk, completion, or when throttling is disabled (tests).
