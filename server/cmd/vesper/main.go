@@ -214,6 +214,9 @@ func serve(ctx context.Context, log *slog.Logger) error {
 	defer srv.CloseCustomApps()
 	defer srv.CloseMedia()
 	go srv.Wiki.RunVaultWorker(ctx, log)
+	folderSyncSvc := wiki.NewFolderSyncService(srv.Wiki, log)
+	srv.FolderSync = folderSyncSvc
+	go folderSyncSvc.RunLoop(ctx)
 	// In isolated backends (Docker, microVM) the CLIs and logins live inside the
 	// sandbox, so the API queues usage checks for a runner to answer. The fake
 	// backend's stand-in harnesses (config requires RUNNER_*_BIN) answer directly.

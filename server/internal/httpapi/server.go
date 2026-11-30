@@ -150,6 +150,10 @@ type Server struct {
 	stateMediaRun  *statemedia.Runner
 	stateMediaOnce sync.Once
 
+	FolderSync        *wiki.FolderSyncService
+	defaultFolderSync *wiki.FolderSyncService
+	folderSyncOnce    sync.Once
+
 	logins       loginLimiter
 	apiOnce      sync.Once
 	apiMux       http.Handler
@@ -160,6 +164,7 @@ var _ api.StrictServerInterface = (*Server)(nil)
 
 func (s *Server) mountAPIRoutes(mux *http.ServeMux) {
 	s.knowledgeRoutes(mux)
+	s.folderSyncRoutes(mux)
 	s.knowledgeBaseRoutes(mux)
 	s.missionRoutes(mux)
 	s.semanticRoutes(mux)

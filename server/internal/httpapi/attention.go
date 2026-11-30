@@ -372,4 +372,47 @@ func (s *Server) fuseSemanticPaletteHits(
 			})
 		}
 	}
+	fabricKinds := []struct {
+		kind   string
+		prefix string
+		label  string
+	}{
+		{semantic.KindRecording, "/recorder?id=", "Recording"},
+		{semantic.KindMail, "/mail?log=", "Mail"},
+		{semantic.KindCalendar, "/calendar?event=", "Calendar"},
+		{semantic.KindAnnotation, "/library?annotation=", "Highlight"},
+		{semantic.KindSheet, "/sheets/", "Sheet"},
+	}
+	for _, fk := range fabricKinds {
+		if !want(fk.kind) {
+			continue
+		}
+		matches, err := s.Semantic.SearchWorkspace(ctx, semantic.WorkspaceSearchQuery{
+			WorkspaceID:  ws,
+			UserID:       userID,
+			Query:        query,
+			Kinds:        []string{fk.kind},
+			IncludeAgent: includeAgent,
+			Limit:        perKind,
+		})
+		if err != nil {
+			continue
+		}
+		mergeKind(fk.kind, matches, func(m semantic.Match, score float32) api.SearchHit {
+			id := m.ID
+			href := fk.prefix + id.String()
+			at := m.SourceUpdated
+			detail := m.Path
+			if detail == "" {
+				detail = fk.label
+			}
+			return api.SearchHit{
+				Target:    api.LinkTarget{Kind: api.LinkTargetKind(fk.kind), Id: &id, Title: m.Title, Href: &href},
+				Snippet:   m.Snippet,
+				Score:     score,
+				Detail:    &detail,
+				UpdatedAt: &at,
+			}
+		})
+	}
 }

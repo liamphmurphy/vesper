@@ -286,6 +286,9 @@ func runApp(ctx context.Context, log *slog.Logger, args []string) error {
 	defer srv.CloseCustomApps()
 	defer srv.CloseMedia()
 	go srv.Wiki.RunVaultWorker(ctx, log)
+	folderSyncSvc := wiki.NewFolderSyncService(srv.Wiki, log)
+	srv.FolderSync = folderSyncSvc
+	go folderSyncSvc.RunLoop(ctx)
 	if appCfg.PRSyncInterval > 0 {
 		prSyncer := &prsync.Syncer{Pool: pool, Secrets: secretsSvc, Tracker: trackerSvc, Log: log, MinAge: time.Duration(appCfg.PRSyncInterval) * time.Second}
 		srv.SyncSpacePRs = func(ctx context.Context, ws, user, space uuid.UUID) error {
