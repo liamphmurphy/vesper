@@ -306,7 +306,7 @@ func (q *Queries) GetScheduledTask(ctx context.Context, arg GetScheduledTaskPara
 }
 
 const getWorkflowRunByID = `-- name: GetWorkflowRunByID :one
-SELECT id, workspace_id, user_id, chat_id, project_id, workflow_id, message_id, name, version, graph, input, state, revision_note, error, created_at, finished_at FROM workflow_runs WHERE id = $1
+SELECT id, workspace_id, user_id, chat_id, project_id, workflow_id, message_id, name, version, graph, input, state, revision_note, error, created_at, finished_at, trigger_id, origin_workflow_run_id, causation_depth, untrusted_input FROM workflow_runs WHERE id = $1
 `
 
 func (q *Queries) GetWorkflowRunByID(ctx context.Context, id uuid.UUID) (WorkflowRun, error) {
@@ -329,6 +329,10 @@ func (q *Queries) GetWorkflowRunByID(ctx context.Context, id uuid.UUID) (Workflo
 		&i.Error,
 		&i.CreatedAt,
 		&i.FinishedAt,
+		&i.TriggerID,
+		&i.OriginWorkflowRunID,
+		&i.CausationDepth,
+		&i.UntrustedInput,
 	)
 	return i, err
 }

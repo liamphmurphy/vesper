@@ -181,6 +181,22 @@ type ArtifactVersion struct {
 	WordCount              int32
 }
 
+type AutomationEvent struct {
+	ID             uuid.UUID
+	WorkspaceID    uuid.UUID
+	UserID         uuid.UUID
+	TriggerID      uuid.UUID
+	WorkflowRunID  *uuid.UUID
+	EventKind      string
+	DedupKey       string
+	CausationDepth int32
+	OriginRunID    *uuid.UUID
+	Status         string
+	Detail         string
+	PayloadJson    json.RawMessage
+	CreatedAt      time.Time
+}
+
 type BackupEncryption struct {
 	WorkspaceID uuid.UUID
 	Nonce       []byte
@@ -1233,6 +1249,47 @@ type KnowledgeBasis struct {
 	UpdatedAt   time.Time
 }
 
+type KnowledgeFolderSync struct {
+	ID              uuid.UUID
+	WorkspaceID     uuid.UUID
+	UserID          uuid.UUID
+	LocalPath       string
+	KnowledgePrefix string
+	Direction       string
+	ConflictPolicy  string
+	Enabled         bool
+	FilesSynced     int32
+	LastSyncedAt    *time.Time
+	LastError       string
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+}
+
+type KnowledgeFolderSyncConflict struct {
+	ID           uuid.UUID
+	SyncID       uuid.UUID
+	WorkspaceID  uuid.UUID
+	UserID       uuid.UUID
+	RelPath      string
+	ConflictPath string
+	PageID       *uuid.UUID
+	DiskHash     string
+	VesperHash   string
+	Status       string
+	CreatedAt    time.Time
+	ResolvedAt   *time.Time
+}
+
+type KnowledgeFolderSyncFile struct {
+	SyncID         uuid.UUID
+	RelPath        string
+	PageID         *uuid.UUID
+	LastDiskHash   string
+	LastVesperHash string
+	LastDiskMtime  *time.Time
+	LastSyncedAt   time.Time
+}
+
 type KnowledgeHiddenChatBackfill struct {
 	ChatID uuid.UUID
 }
@@ -2271,6 +2328,16 @@ type SemanticEmbedding struct {
 	UpdatedAt     time.Time
 }
 
+type SemanticSourceSetting struct {
+	WorkspaceID     uuid.UUID
+	UserID          uuid.UUID
+	SourceKind      string
+	Enabled         bool
+	LocalOnly       bool
+	ExcludedFolders []string
+	UpdatedAt       time.Time
+}
+
 type SheetProposal struct {
 	ID          uuid.UUID
 	WorkspaceID uuid.UUID
@@ -2555,22 +2622,26 @@ type WorkflowProposal struct {
 }
 
 type WorkflowRun struct {
-	ID           uuid.UUID
-	WorkspaceID  uuid.UUID
-	UserID       uuid.UUID
-	ChatID       uuid.UUID
-	ProjectID    *uuid.UUID
-	WorkflowID   *uuid.UUID
-	MessageID    *uuid.UUID
-	Name         string
-	Version      int32
-	Graph        json.RawMessage
-	Input        string
-	State        string
-	RevisionNote string
-	Error        string
-	CreatedAt    time.Time
-	FinishedAt   *time.Time
+	ID                  uuid.UUID
+	WorkspaceID         uuid.UUID
+	UserID              uuid.UUID
+	ChatID              uuid.UUID
+	ProjectID           *uuid.UUID
+	WorkflowID          *uuid.UUID
+	MessageID           *uuid.UUID
+	Name                string
+	Version             int32
+	Graph               json.RawMessage
+	Input               string
+	State               string
+	RevisionNote        string
+	Error               string
+	CreatedAt           time.Time
+	FinishedAt          *time.Time
+	TriggerID           *uuid.UUID
+	OriginWorkflowRunID *uuid.UUID
+	CausationDepth      int32
+	UntrustedInput      bool
 }
 
 type WorkflowStep struct {
@@ -2598,6 +2669,26 @@ type WorkflowStepImage struct {
 	SizeBytes   int64
 	BlobKey     string
 	CreatedAt   time.Time
+}
+
+type WorkflowTrigger struct {
+	ID                uuid.UUID
+	WorkspaceID       uuid.UUID
+	UserID            uuid.UUID
+	WorkflowID        uuid.UUID
+	SpaceID           *uuid.UUID
+	Name              string
+	Kind              string
+	FilterJson        json.RawMessage
+	Enabled           bool
+	CooldownSeconds   int32
+	MaxRunsPerHour    int32
+	WebhookSecretHash string
+	LastFiredAt       *time.Time
+	RunCount          int32
+	LastError         string
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
 }
 
 type Workspace struct {
