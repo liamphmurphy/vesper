@@ -261,11 +261,11 @@ func proposePRReviewTool(ctx context.Context, d Deps, c agents.Caller, in Propos
 		return nil, err
 	}
 	return map[string]any{
-		"proposed":       true,
-		"status":         rev.Status,
-		"review":         rev,
-		"comments":       savedComments,
-		"workbench_path": fmt.Sprintf("/prs/%s/%s/%d", owner, repo, in.Number),
+		"proposed":        true,
+		"status":          rev.Status,
+		"review":          rev,
+		"comments":        savedComments,
+		"workbench_path":  fmt.Sprintf("/prs/%s/%s/%d", owner, repo, in.Number),
 		"tell_the_person": "Staged as a pending-approval review in Vesper's PR Workbench. Nothing has been submitted to GitHub; the person must review and approve it first.",
 	}, nil
 }
@@ -328,10 +328,10 @@ func draftPRThreadReplyTool(ctx context.Context, d Deps, c agents.Caller, in Dra
 		return nil, err
 	}
 	return map[string]any{
-		"staged":         true,
-		"review_id":      draft.ID,
-		"comment":        comment,
-		"workbench_path": fmt.Sprintf("/prs/%s/%s/%d", owner, repo, in.Number),
+		"staged":          true,
+		"review_id":       draft.ID,
+		"comment":         comment,
+		"workbench_path":  fmt.Sprintf("/prs/%s/%s/%d", owner, repo, in.Number),
 		"tell_the_person": "Draft reply staged in Vesper's PR Workbench for your approval; nothing was posted to GitHub.",
 	}, nil
 }

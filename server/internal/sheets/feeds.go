@@ -1219,9 +1219,9 @@ func (s *Service) RunHTTPFeed(ctx context.Context, workspaceID, userID, workbook
 
 func scanDataFeed(row bindingRowScanner) (DataFeed, error) {
 	var (
-		f         DataFeed
-		dedupRaw  []byte
-		rulesRaw  []byte
+		f        DataFeed
+		dedupRaw []byte
+		rulesRaw []byte
 	)
 	if err := row.Scan(
 		&f.ID, &f.WorkspaceID, &f.UserID, &f.WorkbookID, &f.SheetName, &f.Name, &f.Kind,

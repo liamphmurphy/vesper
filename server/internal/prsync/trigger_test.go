@@ -60,15 +60,15 @@ func TestOnPREventFiresOnNewCIFailedAndReviewCommentWithoutDuplicates(t *testing
 	}
 
 	var (
-		mu             sync.Mutex
-		failedChecks   = []map[string]any{{
+		mu           sync.Mutex
+		failedChecks = []map[string]any{{
 			"id": 101, "name": "go-test", "status": "completed", "conclusion": "failure",
 			"completed_at": "2026-11-30T05:00:00Z",
 			"output":       map[string]any{"title": "Tests failed", "summary": "FAIL TestFoo"},
 		}}
 		reviewComments = []map[string]any{{
 			"id": 201, "path": "server/main.go", "line": 42, "body": "Please handle nil error",
-			"html_url": "https://github.com/northwind/payments/pull/777#discussion_r201",
+			"html_url":   "https://github.com/northwind/payments/pull/777#discussion_r201",
 			"created_at": "2026-11-30T05:01:00Z",
 			"user":       map[string]any{"login": "reviewer1"},
 		}}
@@ -149,7 +149,7 @@ func TestOnPREventFiresOnNewCIFailedAndReviewCommentWithoutDuplicates(t *testing
 	})
 	reviewComments = append(reviewComments, map[string]any{
 		"id": 202, "path": "server/other.go", "line": 10, "body": "Add a unit test here",
-		"html_url": "https://github.com/northwind/payments/pull/777#discussion_r202",
+		"html_url":   "https://github.com/northwind/payments/pull/777#discussion_r202",
 		"created_at": "2026-11-30T05:06:00Z",
 		"user":       map[string]any{"login": "reviewer2"},
 	})

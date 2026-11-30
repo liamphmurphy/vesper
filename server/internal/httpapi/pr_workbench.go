@@ -409,9 +409,9 @@ func (s *Server) prWorkbenchRoutes(mux *http.ServeMux) {
 			return nil, err
 		}
 		return map[string]any{
-			"review":              updated,
-			"github_review":       submitted,
-			"submitted_comments":  len(submittedIDs),
+			"review":             updated,
+			"github_review":      submitted,
+			"submitted_comments": len(submittedIDs),
 		}, nil
 	})
 
