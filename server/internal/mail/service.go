@@ -725,6 +725,42 @@ func (s *Service) PollAccount(ctx context.Context, acct store.MailAccount) error
 		return err
 	}
 
+	if len(fetched.Messages) > 0 && s.Pool != nil {
+		cached := make([]CachedMessageInput, 0, len(fetched.Messages))
+		for _, m := range fetched.Messages {
+			cached = append(cached, CachedMessageInput{
+				UID:                 m.UID,
+				UIDValidity:         m.UIDValidity,
+				MessageID:           m.MessageID,
+				InReplyTo:           m.InReplyTo,
+				FromEmail:           m.FromEmail,
+				FromName:            m.FromName,
+				ToAddrs:             m.ToAddrs,
+				CcAddrs:             m.CcAddrs,
+				Subject:             m.Subject,
+				Snippet:             m.Snippet,
+				DateUTC:             m.ReceivedAt,
+				Seen:                m.Seen,
+				Flagged:             m.Flagged,
+				HasAttachments:      m.HasAttachments,
+				IsNewsletter:        m.ListUnsubscribe || m.ListID != "" || m.ListUnsubscribeURL != "",
+				ListID:              m.ListID,
+				ListUnsubscribeURL:  m.ListUnsubscribeURL,
+				ListUnsubscribePost: m.ListUnsubscribePost,
+				RawSize:             m.RawSize,
+			})
+		}
+		if _, cacheErr := s.UpsertCachedMessages(ctx, acct.WorkspaceID, acct.UserID, acct.ID, "INBOX", cached); cacheErr != nil {
+			s.logger().Warn("mail cache poll messages failed", "account", acct.ID, "err", cacheErr)
+		}
+		if _, replyErr := s.DetectRepliesForMessages(ctx, acct.WorkspaceID, acct.UserID, acct.ID, fetched.Messages); replyErr != nil {
+			s.logger().Warn("mail radar reply detection failed", "account", acct.ID, "err", replyErr)
+		}
+	}
+	if s.Pool != nil {
+		_, _ = s.RefreshDueFollowups(ctx, acct.WorkspaceID, acct.UserID)
+	}
+
 	rules, err := q.ListMailRules(ctx, acct.ID)
 	if err != nil {
 		return err

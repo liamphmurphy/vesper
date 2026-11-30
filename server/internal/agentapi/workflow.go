@@ -29,7 +29,7 @@ var workflowScopeTools = map[string][]string{
 	"workspace_search": {"search_workspace", "recall_context"},
 	"calendar":         {"list_calendar_events", "find_free_slots", "propose_calendar_event"},
 	"reminders":        {"list_reminders", "create_reminder", "complete_reminder"},
-	"mail_read":        {"mail_search", "mail_read_thread", "mail_triage_log", "mail_propose_draft"},
+	"mail_read":        {"mail_search", "mail_list_messages", "mail_read_thread", "mail_triage_log", "mail_propose_draft"},
 	"recordings":       {"list_recordings", "read_recording", "search_transcripts", "update_recording_notes"},
 	"sheets":           {"sheet_list", "sheet_read", "sheet_evaluate_formula", "sheet_propose_edits"},
 	"custom_apps":      {"list_custom_apps", "get_custom_app", "custom_app_sql"},

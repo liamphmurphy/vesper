@@ -181,6 +181,7 @@ func (s *Server) mountAPIRoutes(mux *http.ServeMux) {
 	s.recordingsRoutes(mux)
 	s.localModelsRoutes(mux)
 	s.mailComposeRoutes(mux)
+	s.mailClientRoutes(mux)
 	s.evalsRoutes(mux)
 	s.automationsRoutes(mux)
 	strict := api.NewStrictHandlerWithOptions(s, nil, api.StrictHTTPServerOptions{
