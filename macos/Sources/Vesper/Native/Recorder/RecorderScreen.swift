@@ -60,6 +60,8 @@ struct RecorderScreen: View {
 
     // Speaker & Voiceprint Matcher state
     @State private var showingSpeakerMatcher = false
+    @State private var showingDiarizationTuning = false
+    @State private var showingPreRecordTuning = false
     @State private var voiceprints: [SpeakerVoiceprint] = []
     @State private var loadingVoiceprints = false
     @State private var matchingSpeakers = false
@@ -165,7 +167,9 @@ struct RecorderScreen: View {
                 applyRouteQueryParams()
             }
             .task {
-                await loadRecordings()
+                async let loadList: Void = loadRecordings()
+                async let loadModel: Void = engine.prepareSpeakerModel(downloadIfMissing: false)
+                _ = await (loadList, loadModel)
             }
             .task(id: searchQuery) {
                 await runSearch()
@@ -388,7 +392,7 @@ struct RecorderScreen: View {
                         Text("Capture System Audio + On-Device Speaker Diarization")
                             .font(.system(size: theme.pointSize(.small), weight: .medium))
                             .foregroundStyle(theme.palette.text)
-                        Text("Separates remote speakers locally via ScreenCaptureKit + Accelerate")
+                        Text("Separates remote speakers locally via ScreenCaptureKit + CoreML WeSpeaker")
                             .font(.system(size: 10))
                             .foregroundStyle(theme.palette.tertiaryText)
                     }
@@ -433,6 +437,9 @@ struct RecorderScreen: View {
                     .padding(8)
                     .background(theme.swiftUIColor("pill-human-bg", fallback: Color.orange.opacity(0.12)), in: RoundedRectangle(cornerRadius: 7))
                 }
+
+                // CoreML WeSpeaker Neural Diarization Model Row + Live Tuning button
+                speakerModelStatusRow
             }
 
             if engine.downloadingModel {
@@ -608,6 +615,16 @@ struct RecorderScreen: View {
 
                 Spacer()
 
+                Button {
+                    showingDiarizationTuning.toggle()
+                } label: {
+                    Label("Tune", systemImage: "slider.horizontal.3")
+                }
+                .buttonStyle(.vesper())
+                .popover(isPresented: $showingDiarizationTuning, arrowEdge: .bottom) {
+                    DiarizationTuningPopover(engine: engine)
+                }
+
                 if !engine.detectedSpeakerClusters.isEmpty, activeRecordingId != nil {
                     Button {
                         openSpeakerMatcher()
@@ -649,6 +666,10 @@ struct RecorderScreen: View {
                 .frame(height: 5)
             }
 
+            if !engine.speakerModelStatus.isReady {
+                speakerModelLiveBanner
+            }
+
             if let sysErr = engine.systemAudioError {
                 HStack(alignment: .center, spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill")
@@ -687,6 +708,142 @@ struct RecorderScreen: View {
         .padding(.horizontal, 20)
         .padding(.vertical, 14)
         .background(theme.palette.surface)
+    }
+
+    private var speakerModelStatusRow: some View {
+        HStack(spacing: 8) {
+            switch engine.speakerModelStatus {
+            case .ready(let name, let dim):
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(theme.swiftUIColor("pill-done-fg", fallback: .green))
+                Text("\(name) \u{00B7} \(dim)-D ready")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(theme.palette.secondaryText)
+                Spacer()
+            case .downloading(let progress, let detail):
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack {
+                        Text(detail)
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(theme.palette.text)
+                            .lineLimit(1)
+                        Spacer()
+                        Text("\(Int((progress * 100).rounded()))%")
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(theme.palette.secondaryText)
+                    }
+                    ProgressView(value: progress)
+                        .controlSize(.small)
+                }
+            case .loading:
+                ProgressView().controlSize(.small)
+                Text("Loading WeSpeaker CoreML model\u{2026}")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(theme.palette.secondaryText)
+                Spacer()
+            case .notDownloaded:
+                Image(systemName: "waveform.badge.magnifyingglass")
+                    .font(.system(size: 11))
+                    .foregroundStyle(theme.palette.accent)
+                Text("WeSpeaker CoreML (~26 MB, auto-downloads on record)")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(theme.palette.secondaryText)
+                    .lineLimit(1)
+                Spacer()
+                Button("Download") {
+                    Task { await engine.prepareSpeakerModel(downloadIfMissing: true) }
+                }
+                .buttonStyle(.vesper())
+                .controlSize(.small)
+            case .failed(let msg):
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(theme.swiftUIColor("pill-human-fg", fallback: .orange))
+                Text(msg)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(theme.palette.secondaryText)
+                    .lineLimit(1)
+                Spacer()
+                Button("Retry") {
+                    Task { await engine.prepareSpeakerModel(downloadIfMissing: true) }
+                }
+                .buttonStyle(.vesper())
+                .controlSize(.small)
+            }
+
+            Button {
+                showingPreRecordTuning.toggle()
+            } label: {
+                Label("Tune", systemImage: "slider.horizontal.3")
+            }
+            .buttonStyle(.vesper())
+            .controlSize(.small)
+            .popover(isPresented: $showingPreRecordTuning, arrowEdge: .bottom) {
+                DiarizationTuningPopover(engine: engine)
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(theme.palette.background, in: RoundedRectangle(cornerRadius: 7))
+        .overlay(RoundedRectangle(cornerRadius: 7).stroke(theme.palette.border))
+    }
+
+    @ViewBuilder
+    private var speakerModelLiveBanner: some View {
+        HStack(spacing: 8) {
+            switch engine.speakerModelStatus {
+            case .downloading(let progress, let detail):
+                ProgressView(value: progress)
+                    .frame(width: 90)
+                    .controlSize(.small)
+                Text("Downloading speaker model: \(detail)")
+                    .font(.system(size: 11))
+                    .foregroundStyle(theme.palette.secondaryText)
+                    .lineLimit(1)
+                Spacer()
+            case .loading:
+                ProgressView().controlSize(.small)
+                Text("Compiling CoreML WeSpeaker model on Neural Engine\u{2026}")
+                    .font(.system(size: 11))
+                    .foregroundStyle(theme.palette.secondaryText)
+                Spacer()
+            case .failed(let msg):
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(theme.swiftUIColor("pill-human-fg", fallback: .orange))
+                Text("Speaker model unavailable: \(msg)")
+                    .font(.system(size: 11))
+                    .foregroundStyle(theme.palette.secondaryText)
+                    .lineLimit(1)
+                Spacer()
+                Button("Retry") {
+                    Task { await engine.prepareSpeakerModel(downloadIfMissing: true) }
+                }
+                .buttonStyle(.vesper())
+                .controlSize(.small)
+            case .notDownloaded:
+                Image(systemName: "arrow.down.circle")
+                    .font(.system(size: 11))
+                    .foregroundStyle(theme.palette.accent)
+                Text("Download WeSpeaker CoreML model to separate multiple speakers live.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(theme.palette.secondaryText)
+                    .lineLimit(1)
+                Spacer()
+                Button("Download") {
+                    Task { await engine.prepareSpeakerModel(downloadIfMissing: true) }
+                }
+                .buttonStyle(.vesper())
+                .controlSize(.small)
+            case .ready:
+                EmptyView()
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(theme.palette.background, in: RoundedRectangle(cornerRadius: 7))
+        .overlay(RoundedRectangle(cornerRadius: 7).stroke(theme.palette.border))
     }
 
     private var liveTranscriptCard: some View {
@@ -1919,7 +2076,8 @@ struct RecorderScreen: View {
                 RecordingsAPI.matchSpeakers(
                     id: recording.id,
                     clusters: clusters,
-                    attendeeHints: recording.attendees.isEmpty ? nil : recording.attendees
+                    attendeeHints: recording.attendees.isEmpty ? nil : recording.attendees,
+                    threshold: engine.diarizationSettings.similarityThreshold
                 )
             )
             applyUpdatedRecording(res.recording)
