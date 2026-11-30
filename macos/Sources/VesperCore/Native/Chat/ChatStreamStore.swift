@@ -121,6 +121,11 @@ public final class ChatStreamingTurn {
     public private(set) var segmentGeneration: Int = 0
     /// Incremented on every delta applied to `rawText` so live pacing views observe arrivals immediately.
     public private(set) var rawTextRevision: UInt64 = 0
+    /// This turn's text segments that a tool call has already closed, oldest first (trimmed).
+    /// A reset clears `rawText`, but the live card keeps showing what was said
+    /// (see `ChatLiveCaptionLogic.voice`), so a closed line never vanishes while its run
+    /// event is still on the way.
+    public private(set) var closedSegments: [String] = []
 
     @ObservationIgnored public private(set) var rawText = ""
     @ObservationIgnored public private(set) var lastSeq = 0
@@ -140,6 +145,14 @@ public final class ChatStreamingTurn {
             return
         }
         if delta.reset || turnChanged {
+            if turnChanged {
+                closedSegments = []
+            } else {
+                let closing = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !closing.isEmpty {
+                    closedSegments.append(closing)
+                }
+            }
             rawText = ""
             isDone = false
             runId = delta.runId
