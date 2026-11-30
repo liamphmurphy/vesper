@@ -85,6 +85,60 @@ struct NativeScreenContextTests {
         context.detach()
         #expect(!context.isActiveTab)
     }
+
+    @Test("update(match:) increments navigationToken even when revisiting the same chat route")
+    func updateIncrementsNavigationTokenOnSameRouteRevisit() {
+        let route = NativeRouteMatch(screen: .chatDetail, path: "/chat/chat-1", params: ["id": "chat-1"])
+        let context = NativeScreenContext(match: route, store: QueryStore(client: nil)) { _, _ in }
+        #expect(context.navigationToken == 0)
+
+        context.update(match: route)
+        #expect(context.navigationToken == 1)
+        #expect(context.match == route)
+
+        let next = NativeRouteMatch(screen: .chatDetail, path: "/chat/chat-2", params: ["id": "chat-2"])
+        context.update(match: next)
+        #expect(context.navigationToken == 2)
+        #expect(context.match == next)
+    }
+
+    @Test("RailItemActions allows inline decisions for connector and secret approvals while keeping Review")
+    func railItemActionsSupportsConnectorAndSecretInlineDecisions() {
+        let approvalId = "6a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+        let connectorItem = InboxItem(
+            id: "connector_approval:\(approvalId)",
+            kind: "connector_approval",
+            title: "Linear",
+            summary: "Wants to use create_issue",
+            href: "/chat/chat-1",
+            createdAt: "2026-11-30T10:00:00Z",
+            needsYou: true
+        )
+        let secretItem = InboxItem(
+            id: "secret_approval:\(approvalId)",
+            kind: "secret_approval",
+            title: "Stripe",
+            summary: "Wants to send POST to api.stripe.com",
+            href: "/chat/chat-1",
+            createdAt: "2026-11-30T10:00:00Z",
+            needsYou: true
+        )
+        let regularApproval = InboxItem(
+            id: "approval:\(approvalId)",
+            kind: "approval",
+            title: "Run approval",
+            href: "/runs/r1",
+            createdAt: "2026-11-30T10:00:00Z",
+            needsYou: true
+        )
+        #expect(RailItemActions.action(connectorItem) == .open(label: "Review"))
+        #expect(!RailItemActions.canDecide(connectorItem))
+        #expect(RailItemActions.canInlineDecide(connectorItem))
+        #expect(RailItemActions.action(secretItem) == .open(label: "Review"))
+        #expect(RailItemActions.canInlineDecide(secretItem))
+        #expect(RailItemActions.canDecide(regularApproval))
+        #expect(RailItemActions.canInlineDecide(regularApproval))
+    }
 }
 
 /// The window's sidebar and inspector draw a screen's custom bodies in their own hosting views, outside

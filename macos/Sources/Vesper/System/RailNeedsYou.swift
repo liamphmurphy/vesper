@@ -35,6 +35,11 @@ enum RailItemActions {
         action(item) == .approve && NotificationLogic.decisionRequest(alert(for: item), .approve) != nil
     }
 
+    /// Connector and secret approvals offer Review (jump to chat with arguments) alongside inline Approve/Decline.
+    static func canInlineDecide(_ item: InboxItem) -> Bool {
+        item.needsYou && NotificationLogic.decisionRequest(alert(for: item), .approve) != nil
+    }
+
     /// A reply field: a question the notification reply can post (a ticket and a named agent).
     static func canReply(_ item: InboxItem) -> Bool {
         action(item) == .reply && NotificationLogic.replyRequest(alert(for: item), "x") != nil

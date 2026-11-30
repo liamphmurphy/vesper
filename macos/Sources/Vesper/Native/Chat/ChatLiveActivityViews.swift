@@ -1104,8 +1104,12 @@ struct ChatLiveActivityCardView: View {
         let speakerName = speaker?.name ?? fallbackSpeakerName
         let folded = ChatTurnActivity.foldSteps(activity.steps)
         let displaySteps = showAllSteps ? activity.steps : folded.shown
-        // Observed by `ChatTranscriptProposalsSlot`; the API lists only pending approvals.
-        let awaiting = !(context.store.entry(API.listChatToolApprovals(id: chatId)).data?.approvals.isEmpty ?? true)
+        // Observed by `ChatTranscriptProposalsSlot`; these endpoints list pending approvals.
+        let awaiting = ChatCardDisplay.hasPendingChatApprovals(
+            toolApprovals: context.store.entry(API.listChatToolApprovals(id: chatId)).data?.approvals ?? [],
+            connectorApprovals: context.store.entry(API.listConnectorApprovals(id: chatId)).data?.approvals ?? [],
+            secretApprovals: context.store.entry(API.listApiSecretApprovals(id: chatId)).data?.approvals ?? []
+        )
         let characterState = CharacterState.forActivity(activity.status.kind, awaiting: awaiting)
         let liveTimerMs = activity.phaseElapsedMs ?? activity.elapsedMs
         let stageTint = resolvedStageTint(

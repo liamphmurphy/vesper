@@ -6,13 +6,17 @@ import VesperCore
 struct ChatProposalsSectionView: View {
     let chatId: String
     let approvals: [API.Approval]
+    var connectorApprovals: [API.ConnectorApproval] = []
+    var secretApprovals: [API.ApiSecretApproval] = []
+    var connectorProposals: [API.ConnectorProposal] = []
     let secretProposals: [API.ApiSecretProposal]
     let personaProposals: [API.PersonaProposal]
     let characterProposals: [API.PersonaCharacterProposal]
     let canvases: [API.ChatCanvasSummary]
 
     private var hasAny: Bool {
-        !approvals.isEmpty || !secretProposals.isEmpty
+        !approvals.isEmpty || !connectorApprovals.isEmpty || !secretApprovals.isEmpty
+            || !connectorProposals.isEmpty || !secretProposals.isEmpty
             || !personaProposals.isEmpty || !characterProposals.isEmpty
             || !canvases.isEmpty
     }
@@ -22,6 +26,15 @@ struct ChatProposalsSectionView: View {
             VStack(alignment: .leading, spacing: 10) {
                 ForEach(approvals, id: \.id) { approval in
                     ChatToolApprovalCardView(approval: approval)
+                }
+                ForEach(connectorApprovals, id: \.id) { approval in
+                    ChatConnectorApprovalCardView(approval: approval)
+                }
+                ForEach(secretApprovals, id: \.id) { approval in
+                    ChatSecretApprovalCardView(approval: approval)
+                }
+                ForEach(connectorProposals, id: \.id) { proposal in
+                    ChatConnectorProposalCardView(proposal: proposal)
                 }
                 ForEach(secretProposals, id: \.id) { proposal in
                     ChatSecretProposalCardView(proposal: proposal)
@@ -117,6 +130,329 @@ struct ChatToolApprovalCardView: View {
                 errorMessage = (error as? APIError)?.userMessage ?? error.localizedDescription
             }
             busy = false
+        }
+    }
+}
+
+// MARK: - Connector MCP Tool Approval Card
+
+struct ChatConnectorApprovalCardView: View {
+    @Environment(NativeScreenContext.self) private var context
+    @Environment(\.vesperTheme) private var theme
+
+    let approval: API.ConnectorApproval
+    @State private var busy = false
+    @State private var errorMessage: String?
+
+    var body: some View {
+        let p = theme.palette
+        let who = approval.persona?.name ?? "Assistant"
+        let formattedArgs = ChatCardDisplay.formattedJSONObject(approval.arguments)
+
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                if let persona = approval.persona {
+                    WorkPersonaAvatarView(id: persona.id, handle: nil, name: persona.name, size: 18)
+                } else {
+                    Image(systemName: "puzzlepiece.extension.fill")
+                        .foregroundStyle(theme.swiftUIColor("state-human", fallback: .orange))
+                }
+                Text("\(who) wants to use \(approval.connectorName)")
+                    .font(.system(size: theme.pointSize(.body), weight: .semibold))
+                    .foregroundStyle(p.text)
+                Spacer(minLength: 8)
+                TonePill(label: "Pending", tone: "human")
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(approval.tool)
+                    .font(.system(size: theme.pointSize(.mono), design: .monospaced))
+                    .foregroundStyle(p.text)
+                    .textSelection(.enabled)
+                if let formattedArgs {
+                    ScrollView {
+                        Text(formattedArgs)
+                            .font(.system(size: theme.pointSize(.mono), design: .monospaced))
+                            .foregroundStyle(p.secondaryText)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .textSelection(.enabled)
+                    }
+                    .frame(maxHeight: 160)
+                }
+            }
+            .padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(p.background, in: RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border.opacity(0.6)))
+
+            HStack(spacing: 8) {
+                Button("Allow once") { decide(.allow) }
+                    .buttonStyle(.vesper(.approve))
+                    .disabled(busy)
+                Button("Always allow") { decide(.always) }
+                    .buttonStyle(.vesper(.approveOutline))
+                    .disabled(busy)
+                Button("Deny") { decide(.deny) }
+                    .buttonStyle(.vesper(.danger))
+                    .disabled(busy)
+            }
+
+            if let errorMessage {
+                Text(errorMessage)
+                    .font(.system(size: theme.pointSize(.small)))
+                    .foregroundStyle(theme.swiftUIColor("pill-blocked-fg", fallback: .red))
+            }
+        }
+        .padding(12)
+        .background(theme.swiftUIColor("surface-sunken", fallback: p.surface), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border))
+    }
+
+    private func decide(_ decision: API.ConnectorApprovalDecision.Decision) {
+        guard !busy else { return }
+        busy = true
+        errorMessage = nil
+        Task {
+            defer { busy = false }
+            if decision != .deny, let system = context.window()?.app.system {
+                guard await system.confirmApproval(scope: .connectorApprovals) else {
+                    errorMessage = "Touch ID wasn\u{2019}t confirmed."
+                    return
+                }
+            }
+            do {
+                _ = try await context.store.mutate(
+                    API.decideConnectorApproval(id: approval.id, body: API.ConnectorApprovalDecision(decision: decision)),
+                    invalidating: QueryInvalidation(resources: ["chats", "connectors", "inbox", "bootstrap"])
+                )
+            } catch {
+                errorMessage = (error as? APIError)?.userMessage ?? error.localizedDescription
+            }
+        }
+    }
+}
+
+// MARK: - API Secret Approval Card
+
+struct ChatSecretApprovalCardView: View {
+    @Environment(NativeScreenContext.self) private var context
+    @Environment(\.vesperTheme) private var theme
+
+    let approval: API.ApiSecretApproval
+    @State private var busy = false
+    @State private var errorMessage: String?
+
+    var body: some View {
+        let p = theme.palette
+        let who = approval.persona?.name ?? "Assistant"
+        let canAlways = ChatCardDisplay.canAlwaysAllowSecretApproval(method: approval.method)
+        let sortedHeaders = approval.headers.keys.sorted()
+
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                if let persona = approval.persona {
+                    WorkPersonaAvatarView(id: persona.id, handle: nil, name: persona.name, size: 18)
+                } else {
+                    Image(systemName: "key.fill")
+                        .foregroundStyle(theme.swiftUIColor("state-human", fallback: .orange))
+                }
+                Text("\(who) wants to use \(approval.secretName)")
+                    .font(.system(size: theme.pointSize(.body), weight: .semibold))
+                    .foregroundStyle(p.text)
+                Spacer(minLength: 8)
+                TonePill(label: "Pending", tone: "human")
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("\(approval.method) \(approval.url)")
+                    .font(.system(size: theme.pointSize(.mono), design: .monospaced))
+                    .foregroundStyle(p.text)
+                    .textSelection(.enabled)
+                Text(ChatCardDisplay.secretSentAs(placement: approval.placement.rawValue, key: approval.placementKey, handle: approval.secretHandle))
+                    .font(.system(size: theme.pointSize(.micro), design: .monospaced))
+                    .foregroundStyle(p.tertiaryText)
+                if !sortedHeaders.isEmpty {
+                    Text(sortedHeaders.map { "\($0): \(approval.headers[$0] ?? "")" }.joined(separator: "\n"))
+                        .font(.system(size: theme.pointSize(.micro), design: .monospaced))
+                        .foregroundStyle(p.secondaryText)
+                        .textSelection(.enabled)
+                }
+                if !approval.body.isEmpty {
+                    ScrollView {
+                        Text(approval.body)
+                            .font(.system(size: theme.pointSize(.mono), design: .monospaced))
+                            .foregroundStyle(p.secondaryText)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .textSelection(.enabled)
+                    }
+                    .frame(maxHeight: 140)
+                }
+            }
+            .padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(p.background, in: RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border.opacity(0.6)))
+
+            HStack(spacing: 8) {
+                Button("Allow once") { decide(.allow) }
+                    .buttonStyle(.vesper(.approve))
+                    .disabled(busy)
+                if canAlways {
+                    Button("Always allow reads") { decide(.always) }
+                        .buttonStyle(.vesper(.approveOutline))
+                        .disabled(busy)
+                }
+                Button("Deny") { decide(.deny) }
+                    .buttonStyle(.vesper(.danger))
+                    .disabled(busy)
+            }
+
+            if let errorMessage {
+                Text(errorMessage)
+                    .font(.system(size: theme.pointSize(.small)))
+                    .foregroundStyle(theme.swiftUIColor("pill-blocked-fg", fallback: .red))
+            }
+        }
+        .padding(12)
+        .background(theme.swiftUIColor("surface-sunken", fallback: p.surface), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border))
+    }
+
+    private func decide(_ decision: API.ConnectorApprovalDecision.Decision) {
+        guard !busy else { return }
+        busy = true
+        errorMessage = nil
+        Task {
+            defer { busy = false }
+            if decision != .deny, let system = context.window()?.app.system {
+                guard await system.confirmApproval(scope: .secretApprovals) else {
+                    errorMessage = "Touch ID wasn\u{2019}t confirmed."
+                    return
+                }
+            }
+            do {
+                _ = try await context.store.mutate(
+                    API.decideApiSecretApproval(id: approval.id, body: API.ConnectorApprovalDecision(decision: decision)),
+                    invalidating: QueryInvalidation(resources: ["chats", "api-secrets", "inbox", "bootstrap"])
+                )
+            } catch {
+                errorMessage = (error as? APIError)?.userMessage ?? error.localizedDescription
+            }
+        }
+    }
+}
+
+// MARK: - Connector Proposal Card
+
+struct ChatConnectorProposalCardView: View {
+    @Environment(NativeScreenContext.self) private var context
+    @Environment(\.vesperTheme) private var theme
+
+    let proposal: API.ConnectorProposal
+    @State private var token = ""
+    @State private var busy = false
+    @State private var errorMessage: String?
+
+    var body: some View {
+        let p = theme.palette
+        let who = proposal.proposedBy?.name ?? "Assistant"
+        let needsToken = proposal.authKind == .token
+
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                if let persona = proposal.proposedBy {
+                    WorkPersonaAvatarView(id: persona.id, handle: nil, name: persona.name, size: 18)
+                } else {
+                    Image(systemName: "puzzlepiece.extension.fill")
+                        .foregroundStyle(theme.swiftUIColor("state-human", fallback: .orange))
+                }
+                Text("\(who) wants to add a connector: \(proposal.name)")
+                    .font(.system(size: theme.pointSize(.body), weight: .semibold))
+                    .foregroundStyle(p.text)
+                Spacer(minLength: 8)
+                TonePill(label: "Pending", tone: "human")
+            }
+
+            Text(proposal.url)
+                .font(.system(size: theme.pointSize(.small), design: .monospaced))
+                .foregroundStyle(p.secondaryText)
+                .textSelection(.enabled)
+
+            if !proposal.reason.isEmpty {
+                Text(proposal.reason)
+                    .font(.system(size: theme.pointSize(.small)))
+                    .foregroundStyle(p.secondaryText)
+            }
+
+            HStack(spacing: 8) {
+                if needsToken {
+                    SecureField("Paste bearer token…", text: $token)
+                        .textFieldStyle(.roundedBorder)
+                        .disabled(busy)
+                }
+                Button(proposal.authKind == .oauth ? "Connect & sign in" : "Connect") { connect() }
+                    .buttonStyle(.vesper(.approve))
+                    .disabled(busy || (needsToken && token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                Button("Decline") { decline() }
+                    .buttonStyle(.vesper(.danger))
+                    .disabled(busy)
+            }
+
+            if let errorMessage {
+                Text(errorMessage)
+                    .font(.system(size: theme.pointSize(.small)))
+                    .foregroundStyle(theme.swiftUIColor("pill-blocked-fg", fallback: .red))
+            }
+        }
+        .padding(12)
+        .background(theme.swiftUIColor("surface-sunken", fallback: p.surface), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border))
+    }
+
+    private func connect() {
+        guard !busy else { return }
+        let trimmedToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        if proposal.authKind == .token && trimmedToken.isEmpty { return }
+        busy = true
+        errorMessage = nil
+        Task {
+            defer { busy = false }
+            do {
+                let body = API.NewConnector(
+                    authKind: API.NewConnector.AuthKind(rawValue: proposal.authKind.rawValue),
+                    name: proposal.name,
+                    proposalId: proposal.id,
+                    token: proposal.authKind == .token ? trimmedToken : nil,
+                    url: proposal.url
+                )
+                let created = try await context.store.mutate(
+                    API.createConnector(body: body),
+                    invalidating: QueryInvalidation(resources: ["chats", "connectors"])
+                )
+                token = ""
+                if let authUrl = created.authorizeUrl, !authUrl.isEmpty {
+                    context.openExternal(authUrl)
+                }
+            } catch {
+                errorMessage = (error as? APIError)?.userMessage ?? error.localizedDescription
+            }
+        }
+    }
+
+    private func decline() {
+        guard !busy else { return }
+        busy = true
+        errorMessage = nil
+        Task {
+            defer { busy = false }
+            do {
+                _ = try await context.store.mutate(
+                    API.declineConnectorProposal(id: proposal.id),
+                    invalidating: QueryInvalidation(resources: ["chats"])
+                )
+            } catch {
+                errorMessage = (error as? APIError)?.userMessage ?? error.localizedDescription
+            }
         }
     }
 }

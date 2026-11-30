@@ -37,6 +37,8 @@ struct InboxDetailPane: View {
                 }
                 switch item.kind.rawValue {
                 case "approval": InboxApprovalPane(item: item, actions: actions)
+                case "connector_approval": InboxConnectorApprovalPane(item: item, actions: actions)
+                case "secret_approval": InboxSecretApprovalPane(item: item, actions: actions)
                 case "blocked", "stalled": InboxRunPane(item: item, actions: actions)
                 case "pr_ci_failed", "pr_review_comments": InboxPRFeedbackPane(item: item, actions: actions)
                 case "mockup": InboxMockupPane(item: item, actions: actions)
@@ -260,6 +262,212 @@ private struct InboxApprovalPane: View {
         let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
         let request = API.decideApproval(id: ap.id, decision: decision, body: .init(note: trimmed.isEmpty ? nil : trimmed))
         decide.run({ try await mutateItem(context.store, request, resources: ["runs", "chats"]) }) { actions.sent(item.id) }
+    }
+}
+
+private struct InboxConnectorApprovalPane: View {
+    @Environment(NativeScreenContext.self) private var context
+    @Environment(\.vesperTheme) private var theme
+    let item: API.InboxItem
+    let actions: InboxActions
+    @State private var decide = PaneAction()
+
+    var body: some View {
+        let chatId = InboxLogic.chatId(fromHref: item.href)
+        let approvalId = InboxLogic.connectorApprovalId(item.id)
+        let listEntry = chatId.map { context.store.entry(API.listConnectorApprovals(id: $0)) }
+        let approval = listEntry?.data?.approvals.first { $0.id == approvalId }
+        let loading = listEntry.map { $0.data == nil && $0.error == nil } ?? false
+        let live = InboxLogic.isOpen(item) && approvalId != nil && (listEntry?.data == nil || approval != nil)
+        let formattedArgs = approval.flatMap { ChatCardDisplay.formattedJSONObject($0.arguments) }
+
+        Group {
+            if loading {
+                SkeletonBar(height: 120)
+            } else {
+                PaneSection(label: "Connector tool call") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        if let persona = approval?.persona {
+                            HStack(spacing: 6) {
+                                WorkPersonaAvatarView(id: persona.id, handle: nil, name: persona.name, size: 18)
+                                Text("\(persona.name) wants to use \(approval?.connectorName ?? item.title)")
+                                    .font(.system(size: theme.pointSize(.small), weight: .medium))
+                                    .foregroundStyle(theme.palette.secondaryText)
+                            }
+                        }
+                        Text(approval?.tool ?? item.summary)
+                            .font(.system(size: theme.pointSize(.mono), design: .monospaced))
+                            .foregroundStyle(theme.palette.text)
+                            .textSelection(.enabled)
+                        if let formattedArgs {
+                            ScrollView {
+                                Text(formattedArgs)
+                                    .font(.system(size: theme.pointSize(.mono), design: .monospaced))
+                                    .textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(10)
+                            }
+                            .frame(maxHeight: 224)
+                            .background(theme.swiftUIColor("surface-sunken", fallback: theme.palette.surface), in: RoundedRectangle(cornerRadius: 6))
+                        }
+                    }
+                    .vesperText(.body, theme)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16).padding(.vertical, 12)
+                    .background(theme.palette.surface, in: RoundedRectangle(cornerRadius: 10))
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(theme.palette.border))
+                }
+                if live, let approvalId {
+                    HStack(spacing: 8) {
+                        DoneButton { actions.markDone([item.id]) }
+                        Spacer()
+                        Button("Open chat \u{2197}") { context.navigate(item.href) }.buttonStyle(.vesper())
+                        Button { send(.deny, id: approvalId) } label: { HStack(spacing: 6) { Text("Deny"); KeyCap(key: "D") } }
+                            .buttonStyle(.vesper(.danger)).disabled(decide.busy)
+                        Button("Always allow") { send(.always, id: approvalId) }
+                            .buttonStyle(.vesper(.approveOutline)).disabled(decide.busy)
+                        Button { send(.allow, id: approvalId) } label: { HStack(spacing: 6) { Text("Allow once"); KeyCap(key: "A") } }
+                            .buttonStyle(.vesper(.approve)).disabled(decide.busy)
+                    }
+                    PaneHint(text: "Allowing lets the persona run this connector tool right away. Always allow updates this tool\u{2019}s policy to Allow.")
+                } else {
+                    HStack(spacing: 8) {
+                        Spacer()
+                        Button("Open chat \u{2197}") { context.navigate(item.href) }.buttonStyle(.vesper(.primary))
+                    }
+                    PaneHint(text: "This connector tool request is no longer waiting.")
+                }
+                PaneFailure(message: decide.error ?? listEntry?.error?.userMessage)
+            }
+        }
+        .task(id: chatId) {
+            if let chatId { context.store.load(API.listConnectorApprovals(id: chatId)) }
+        }
+        .onChange(of: "\(approval?.id ?? "")|\(live)", initial: true) { _, _ in
+            actions.register(InboxPaneActions(
+                approve: live ? { if let approvalId { send(.allow, id: approvalId) } } : nil,
+                deny: live ? { if let approvalId { send(.deny, id: approvalId) } } : nil,
+                done: { actions.markDone([item.id]) }
+            ))
+        }
+    }
+
+    private func send(_ decision: API.ConnectorApprovalDecision.Decision, id: String) {
+        let request = API.decideConnectorApproval(id: id, body: API.ConnectorApprovalDecision(decision: decision))
+        decide.run({
+            if decision != .deny, let system = context.window()?.app.system {
+                guard await system.confirmApproval(scope: .connectorApprovals) else {
+                    throw APIError.http(status: 403, message: "Touch ID wasn\u{2019}t confirmed.")
+                }
+            }
+            try await mutateItem(context.store, request, resources: ["chats", "connectors", "bootstrap"])
+        }) { actions.sent(item.id) }
+    }
+}
+
+private struct InboxSecretApprovalPane: View {
+    @Environment(NativeScreenContext.self) private var context
+    @Environment(\.vesperTheme) private var theme
+    let item: API.InboxItem
+    let actions: InboxActions
+    @State private var decide = PaneAction()
+
+    var body: some View {
+        let chatId = InboxLogic.chatId(fromHref: item.href)
+        let approvalId = InboxLogic.secretApprovalId(item.id)
+        let listEntry = chatId.map { context.store.entry(API.listApiSecretApprovals(id: $0)) }
+        let approval = listEntry?.data?.approvals.first { $0.id == approvalId }
+        let loading = listEntry.map { $0.data == nil && $0.error == nil } ?? false
+        let live = InboxLogic.isOpen(item) && approvalId != nil && (listEntry?.data == nil || approval != nil)
+        let canAlways = approval.map { ChatCardDisplay.canAlwaysAllowSecretApproval(method: $0.method) } ?? false
+
+        Group {
+            if loading {
+                SkeletonBar(height: 120)
+            } else {
+                PaneSection(label: "API request with secret") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        if let persona = approval?.persona {
+                            HStack(spacing: 6) {
+                                WorkPersonaAvatarView(id: persona.id, handle: nil, name: persona.name, size: 18)
+                                Text("\(persona.name) wants to use \(approval?.secretName ?? item.title)")
+                                    .font(.system(size: theme.pointSize(.small), weight: .medium))
+                                    .foregroundStyle(theme.palette.secondaryText)
+                            }
+                        }
+                        Text(approval.map { "\($0.method) \($0.url)" } ?? item.summary)
+                            .font(.system(size: theme.pointSize(.mono), design: .monospaced))
+                            .foregroundStyle(theme.palette.text)
+                            .textSelection(.enabled)
+                        if let approval {
+                            Text(ChatCardDisplay.secretSentAs(placement: approval.placement.rawValue, key: approval.placementKey, handle: approval.secretHandle))
+                                .font(.system(size: theme.pointSize(.micro), design: .monospaced))
+                                .foregroundStyle(theme.palette.tertiaryText)
+                            if !approval.body.isEmpty {
+                                ScrollView {
+                                    Text(approval.body)
+                                        .font(.system(size: theme.pointSize(.mono), design: .monospaced))
+                                        .textSelection(.enabled)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .padding(10)
+                                }
+                                .frame(maxHeight: 200)
+                                .background(theme.swiftUIColor("surface-sunken", fallback: theme.palette.surface), in: RoundedRectangle(cornerRadius: 6))
+                            }
+                        }
+                    }
+                    .vesperText(.body, theme)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16).padding(.vertical, 12)
+                    .background(theme.palette.surface, in: RoundedRectangle(cornerRadius: 10))
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(theme.palette.border))
+                }
+                if live, let approvalId {
+                    HStack(spacing: 8) {
+                        DoneButton { actions.markDone([item.id]) }
+                        Spacer()
+                        Button("Open chat \u{2197}") { context.navigate(item.href) }.buttonStyle(.vesper())
+                        Button { send(.deny, id: approvalId) } label: { HStack(spacing: 6) { Text("Deny"); KeyCap(key: "D") } }
+                            .buttonStyle(.vesper(.danger)).disabled(decide.busy)
+                        if canAlways {
+                            Button("Always allow reads") { send(.always, id: approvalId) }
+                                .buttonStyle(.vesper(.approveOutline)).disabled(decide.busy)
+                        }
+                        Button { send(.allow, id: approvalId) } label: { HStack(spacing: 6) { Text("Allow once"); KeyCap(key: "A") } }
+                            .buttonStyle(.vesper(.approve)).disabled(decide.busy)
+                    }
+                } else {
+                    HStack(spacing: 8) {
+                        Spacer()
+                        Button("Open chat \u{2197}") { context.navigate(item.href) }.buttonStyle(.vesper(.primary))
+                    }
+                    PaneHint(text: "This secret request is no longer waiting.")
+                }
+                PaneFailure(message: decide.error ?? listEntry?.error?.userMessage)
+            }
+        }
+        .task(id: chatId) {
+            if let chatId { context.store.load(API.listApiSecretApprovals(id: chatId)) }
+        }
+        .onChange(of: "\(approval?.id ?? "")|\(live)", initial: true) { _, _ in
+            actions.register(InboxPaneActions(
+                approve: live ? { if let approvalId { send(.allow, id: approvalId) } } : nil,
+                deny: live ? { if let approvalId { send(.deny, id: approvalId) } } : nil,
+                done: { actions.markDone([item.id]) }
+            ))
+        }
+    }
+
+    private func send(_ decision: API.ConnectorApprovalDecision.Decision, id: String) {
+        let request = API.decideApiSecretApproval(id: id, body: API.ConnectorApprovalDecision(decision: decision))
+        decide.run({
+            if decision != .deny, let system = context.window()?.app.system {
+                guard await system.confirmApproval(scope: .secretApprovals) else {
+                    throw APIError.http(status: 403, message: "Touch ID wasn\u{2019}t confirmed.")
+                }
+            }
+            try await mutateItem(context.store, request, resources: ["chats", "api-secrets", "bootstrap"])
+        }) { actions.sent(item.id) }
     }
 }
 

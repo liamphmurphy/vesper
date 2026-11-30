@@ -477,6 +477,19 @@ struct ChatTranscriptView: View {
                             proxy.scrollTo(request.messageId, anchor: .center)
                         }
                     }
+                    .onChange(of: context.navigationToken) { _, _ in
+                        guard context.match.params["id"] == chatId,
+                              (context.match.query["message"] ?? "").isEmpty else { return }
+                        Task {
+                            _ = await context.store.refetch(API.listChatToolApprovals(id: chatId))
+                            _ = await context.store.refetch(API.listConnectorApprovals(id: chatId))
+                            _ = await context.store.refetch(API.listApiSecretApprovals(id: chatId))
+                            _ = await context.store.refetch(API.listConnectorProposals(id: chatId))
+                        }
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            proxy.scrollTo("transcript-bottom", anchor: .bottom)
+                        }
+                    }
                     .onChange(of: visibleMessages.map { "\($0.message.id):\($0.message.bodyMd.count)" }, initial: true) { _, _ in
                         context.find.texts = visibleMessages.map { $0.message.bodyMd }
                     }
@@ -1703,6 +1716,15 @@ private struct ChatTranscriptProposalsSlot: View {
     private var approvalsRequest: APIRequest<API.ChatToolApprovalList> {
         API.listChatToolApprovals(id: chatId)
     }
+    private var connectorApprovalsRequest: APIRequest<API.ConnectorApprovalList> {
+        API.listConnectorApprovals(id: chatId)
+    }
+    private var secretApprovalsRequest: APIRequest<API.ApiSecretApprovalList> {
+        API.listApiSecretApprovals(id: chatId)
+    }
+    private var connectorProposalsRequest: APIRequest<API.ConnectorProposalList> {
+        API.listConnectorProposals(id: chatId)
+    }
     private var secretProposalsRequest: APIRequest<API.ApiSecretProposalList> {
         API.listApiSecretProposals(id: chatId)
     }
@@ -1721,7 +1743,10 @@ private struct ChatTranscriptProposalsSlot: View {
             ChatProposalsSectionView(
                 chatId: chatId,
                 approvals: store.entry(approvalsRequest).data?.approvals ?? [],
-                    secretProposals: store.entry(secretProposalsRequest).data?.proposals ?? [],
+                connectorApprovals: store.entry(connectorApprovalsRequest).data?.approvals ?? [],
+                secretApprovals: store.entry(secretApprovalsRequest).data?.approvals ?? [],
+                connectorProposals: store.entry(connectorProposalsRequest).data?.proposals ?? [],
+                secretProposals: store.entry(secretProposalsRequest).data?.proposals ?? [],
                 personaProposals: store.entry(personaProposalsRequest).data?.proposals ?? [],
                 characterProposals: store.entry(characterProposalsRequest).data?.proposals ?? [],
                 canvases: canvases
@@ -1746,6 +1771,9 @@ private struct ChatTranscriptProposalsSlot: View {
         }
 
         track(approvalsRequest)
+        track(connectorApprovalsRequest)
+        track(secretApprovalsRequest)
+        track(connectorProposalsRequest)
         track(secretProposalsRequest)
         track(personaProposalsRequest)
         track(characterProposalsRequest)

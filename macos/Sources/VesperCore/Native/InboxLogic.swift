@@ -108,6 +108,32 @@ public enum InboxLogic {
         itemId.hasPrefix("approval:") ? String(itemId.dropFirst("approval:".count)) : nil
     }
 
+    /// The connector approval's id from its inbox id ("connector_approval:<uuid>").
+    public static func connectorApprovalId(_ itemId: String) -> String? {
+        let prefix = "connector_approval:"
+        guard itemId.hasPrefix(prefix) else { return nil }
+        let id = String(itemId.dropFirst(prefix.count))
+        return id.isEmpty ? nil : id
+    }
+
+    /// The API secret approval's id from its inbox id ("secret_approval:<uuid>").
+    public static func secretApprovalId(_ itemId: String) -> String? {
+        let prefix = "secret_approval:"
+        guard itemId.hasPrefix(prefix) else { return nil }
+        let id = String(itemId.dropFirst(prefix.count))
+        return id.isEmpty ? nil : id
+    }
+
+    /// Extracts the chat session id from a chat inbox href ("/chat/<id>" with optional query/fragment).
+    public static func chatId(fromHref href: String) -> String? {
+        let clean = href.split(separator: "#", maxSplits: 1).first
+            .flatMap { $0.split(separator: "?", maxSplits: 1).first }
+            .map(String.init) ?? href
+        let parts = clean.split(separator: "/").map(String.init)
+        guard parts.count == 2, parts[0] == "chat", !parts[1].isEmpty else { return nil }
+        return parts[1]
+    }
+
     /// The push request id of a PR feedback item raised on a chat's push ("pr_ci_failed:push:<id>").
     public static func pushRequestId(_ itemId: String) -> String? {
         for prefix in ["pr_ci_failed:push:", "pr_review_comments:push:"] where itemId.hasPrefix(prefix) {
@@ -138,7 +164,7 @@ public enum InboxLogic {
     /// The info pane's link label (detail-pane.tsx OPEN_LABEL).
     public static func openLabel(kind: String) -> String {
         switch kind {
-        case "workflow_gate", "connector_approval": "Review \u{2197}"
+        case "workflow_gate", "connector_approval", "secret_approval": "Review \u{2197}"
         case "scheduled": "Open result \u{2197}"
         case "planning": "Review drafts \u{2197}"
         case "suggestion": "Review wiki edit \u{2197}"
