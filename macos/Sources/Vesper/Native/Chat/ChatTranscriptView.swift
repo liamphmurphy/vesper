@@ -38,6 +38,8 @@ struct ChatTranscriptView: View {
     var onToggleReadAloud: (@MainActor (API.ChatMessage, String?, String, String) -> Void)? = nil
     var onSelectionAction: (@MainActor (API.ChatMessage, String?, ChatSelectionAction, String) -> Void)? = nil
     var onSaveAsTemplate: (@MainActor (String) -> Void)? = nil
+    var onEditSchedulePrompt: (@MainActor () -> Void)? = nil
+    var onMakeRecurring: (@MainActor (String) -> Void)? = nil
 
     @Namespace private var activityMorphNamespace
     @State private var watched: [QueryKey] = []
@@ -48,6 +50,7 @@ struct ChatTranscriptView: View {
     @State private var isNearBottom = true
     @State private var unreadWhileScrolledUp = 0
     @State private var chatEnteredAt = Date()
+    @State private var unreadScheduledTrigger: (chatId: String, messageId: String?) = ("", nil)
 
     private var messagesRequest: APIRequest<API.ListChatMessagesResponse> {
         API.listChatMessages(id: chatId, limit: 200)
@@ -147,6 +150,23 @@ struct ChatTranscriptView: View {
         let visibleMessages = visibleRange.map { idx in (index: idx, message: messages[idx]) }
         let lastUserMessage = messages.last(where: { $0.role == .user })
         let lastAssistantMessage = messages.last(where: { $0.role == .assistant })
+        let latestScheduledTriggerId = messages.last(where: { $0.role == .user && $0.scheduledRun != nil })?.id
+        var scheduledReplyIds: Set<String> = []
+        var activeScheduledTurn = false
+        for msg in messages {
+            if msg.role == .user {
+                activeScheduledTurn = msg.scheduledRun != nil
+            } else if msg.role == .assistant && activeScheduledTurn {
+                scheduledReplyIds.insert(msg.id)
+            }
+        }
+        let latchedUnreadTriggerId = unreadScheduledTrigger.chatId == chatId ? unreadScheduledTrigger.messageId : nil
+        let unreadBoundaryTriggerId: String? = {
+            guard let latest = latestScheduledTriggerId else { return nil }
+            if (session?.unread ?? 0) > 0 { return latest }
+            if latchedUnreadTriggerId == latest { return latest }
+            return nil
+        }()
         let canEditOrRegenerate = !isRunning && session?.archived != true
         let lastAssistantFollowsLastUser = lastUserMessage != nil
             && lastAssistantMessage != nil
@@ -199,8 +219,10 @@ struct ChatTranscriptView: View {
                                 let message = item.message
                                 let nextBody = idx + 1 < messages.count ? messages[idx + 1].bodyMd : nil
                                 let isUser = message.role == .user
-                                let isLastUser = canEditOrRegenerate && message.id == lastUserMessage?.id
-                                let isLastAssistant = canEditOrRegenerate && lastAssistantFollowsLastUser && message.id == lastAssistantMessage?.id
+                                let isLastUser = canEditOrRegenerate && message.id == lastUserMessage?.id && message.scheduledRun == nil
+                                let isLastAssistant = canEditOrRegenerate && lastAssistantFollowsLastUser && lastUserMessage?.scheduledRun == nil && message.id == lastAssistantMessage?.id
+                                let isLatestScheduledBoundary = isUser && message.scheduledRun != nil && message.id == unreadBoundaryTriggerId
+                                let isScheduledReply = message.role == .assistant && scheduledReplyIds.contains(message.id)
                                 let variantState: (items: [ChatReplyVariant], activeIndex: Int)? = {
                                     guard message.role == .assistant,
                                           message.id == lastAssistantMessage?.id,
@@ -257,6 +279,8 @@ struct ChatTranscriptView: View {
                                     actionsPresent: rowActions.present,
                                     editRequestToken: isLastUser ? editLastUserMessageToken : 0,
                                     isReadingAloud: readingMessageId == message.id,
+                                    isLatestScheduledBoundary: isLatestScheduledBoundary,
+                                    isScheduledReply: isScheduledReply,
                                     onScrollToSelf: {
                                         withAnimation(.easeOut(duration: 0.2)) {
                                             proxy.scrollTo(message.id, anchor: .top)
@@ -492,6 +516,20 @@ struct ChatTranscriptView: View {
                     .onChange(of: visibleMessages.map { "\($0.message.id):\($0.message.bodyMd.count)" }, initial: true) { _, _ in
                         context.find.texts = visibleMessages.map { $0.message.bodyMd }
                     }
+                    .onChange(of: "\(chatId)|\(session?.unread ?? 0)|\(latestScheduledTriggerId ?? "")|\(lastUserMessage?.id ?? "")", initial: true) { _, _ in
+                        if unreadScheduledTrigger.chatId != chatId {
+                            unreadScheduledTrigger = (chatId: chatId, messageId: nil)
+                        }
+                        if (session?.unread ?? 0) > 0, let latest = latestScheduledTriggerId {
+                            unreadScheduledTrigger = (chatId: chatId, messageId: latest)
+                        } else if let latest = latestScheduledTriggerId,
+                                  let lastUser = lastUserMessage,
+                                  lastUser.id != latest,
+                                  lastUser.scheduledRun == nil {
+                            // Clear latched NEW pill once the user sends a follow-up after the run.
+                            unreadScheduledTrigger = (chatId: chatId, messageId: nil)
+                        }
+                    }
                     .onChange(of: context.find.current) { _, idx in
                         guard let idx, visibleMessages.indices.contains(idx) else { return }
                         withAnimation(.easeOut(duration: 0.2)) {
@@ -625,6 +663,8 @@ final class ChatTranscriptRowActions {
         static let toggleReadAloud = Present(rawValue: 1 << 8)
         static let selectionAction = Present(rawValue: 1 << 9)
         static let saveAsTemplate = Present(rawValue: 1 << 10)
+        static let editSchedulePrompt = Present(rawValue: 1 << 11)
+        static let makeRecurring = Present(rawValue: 1 << 12)
     }
 
     private var host: ChatTranscriptView?
@@ -646,6 +686,8 @@ final class ChatTranscriptRowActions {
         if host.onToggleReadAloud != nil { present.insert(.toggleReadAloud) }
         if host.onSelectionAction != nil { present.insert(.selectionAction) }
         if host.onSaveAsTemplate != nil { present.insert(.saveAsTemplate) }
+        if host.onEditSchedulePrompt != nil { present.insert(.editSchedulePrompt) }
+        if host.onMakeRecurring != nil { present.insert(.makeRecurring) }
         self.present = present
     }
 
@@ -723,6 +765,18 @@ final class ChatTranscriptRowActions {
             self?.host?.onSaveAsTemplate?(body)
         }
     }
+    var editSchedulePrompt: (@MainActor () -> Void)? {
+        guard present.contains(.editSchedulePrompt) else { return nil }
+        return { [weak self] in
+            self?.host?.onEditSchedulePrompt?()
+        }
+    }
+    var makeRecurring: (@MainActor (String) -> Void)? {
+        guard present.contains(.makeRecurring) else { return nil }
+        return { [weak self] body in
+            self?.host?.onMakeRecurring?(body)
+        }
+    }
 }
 
 private struct ChatMessageRowView: View, Equatable {
@@ -758,6 +812,8 @@ private struct ChatMessageRowView: View, Equatable {
     let actionsPresent: ChatTranscriptRowActions.Present
     var editRequestToken: Int = 0
     let isReadingAloud: Bool
+    let isLatestScheduledBoundary: Bool
+    let isScheduledReply: Bool
     /// Scrolls the transcript's proxy to this row; captures nothing that changes between passes.
     let onScrollToSelf: @MainActor () -> Void
 
@@ -792,6 +848,8 @@ private struct ChatMessageRowView: View, Equatable {
             && lhs.actionsPresent == rhs.actionsPresent
             && lhs.editRequestToken == rhs.editRequestToken
             && lhs.isReadingAloud == rhs.isReadingAloud
+            && lhs.isLatestScheduledBoundary == rhs.isLatestScheduledBoundary
+            && lhs.isScheduledReply == rhs.isScheduledReply
     }
 
     private var onSendReply: @MainActor (String) async -> String? { actions.sendReply }
@@ -817,6 +875,8 @@ private struct ChatMessageRowView: View, Equatable {
     private var onToggleReadAloud: (@MainActor (API.ChatMessage, String?, String, String) -> Void)? { actions.toggleReadAloud }
     private var onSelectionAction: (@MainActor (API.ChatMessage, String?, ChatSelectionAction, String) -> Void)? { actions.selectionAction }
     private var onSaveAsTemplate: (@MainActor (String) -> Void)? { actions.saveAsTemplate }
+    private var onEditSchedulePrompt: (@MainActor () -> Void)? { actions.editSchedulePrompt }
+    private var onMakeRecurring: (@MainActor (String) -> Void)? { actions.makeRecurring }
 
     @State private var togglingBookmark = false
     @State private var isReplyCollapsed = false
@@ -879,7 +939,25 @@ private struct ChatMessageRowView: View, Equatable {
         let p = theme.palette
         let citationNumbers = parsed.sources.compactMap(\.number)
 
-        if message.role == .user {
+        if message.role == .user, let scheduledRun = message.scheduledRun {
+            VStack(alignment: .leading, spacing: 14) {
+                ChatScheduledRunDividerView(
+                    run: scheduledRun,
+                    cleanPrompt: parsed.typedBody,
+                    isLatestFreshBoundary: isLatestScheduledBoundary,
+                    onEditSchedulePrompt: onEditSchedulePrompt
+                )
+
+                if let endedTurn, let runId = message.runId, !runId.isEmpty {
+                    ChatEndedTurnSectionView(
+                        runId: runId,
+                        ended: endedTurn,
+                        personaId: personaId,
+                        speakerName: speakerName
+                    )
+                }
+            }
+        } else if message.role == .user {
             VStack(alignment: .leading, spacing: 14) {
                 VStack(alignment: .trailing, spacing: 6) {
                     HStack(spacing: 6) {
@@ -933,6 +1011,18 @@ private struct ChatMessageRowView: View, Equatable {
                                     }
                                     .buttonStyle(.plain)
                                     .help("Save as reusable prompt template")
+                                }
+
+                                if let onMakeRecurring, !parsed.typedBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                    Button {
+                                        onMakeRecurring(parsed.typedBody)
+                                    } label: {
+                                        Image(systemName: "clock.badge.plus")
+                                            .imageScale(.small)
+                                            .modifier(ChatActionIconPill())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help("Make recurring…")
                                 }
 
                                 if let onForkMessage {
@@ -1077,6 +1167,15 @@ private struct ChatMessageRowView: View, Equatable {
                         Text("· \(cost)")
                             .font(.system(size: theme.pointSize(.micro), design: .monospaced))
                             .foregroundStyle(p.tertiaryText)
+                    }
+                    if isScheduledReply {
+                        Text("Auto-run")
+                            .font(.system(size: theme.pointSize(.micro), weight: .medium))
+                            .foregroundStyle(p.accent)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(p.accent.opacity(theme.mode == .dark ? 0.14 : 0.10), in: Capsule())
+                            .overlay(Capsule().stroke(p.accent.opacity(0.30), lineWidth: 1))
                     }
                     if message.bookmarked == true {
                         TonePill(label: "Pinned", tone: "review")
@@ -1326,7 +1425,24 @@ private struct ChatMessageRowView: View, Equatable {
             .buttonStyle(.plain)
             .help("Copy markdown")
 
+            if isScheduledReply, let onEditSchedulePrompt {
+                Button {
+                    onEditSchedulePrompt()
+                } label: {
+                    Image(systemName: "clock.arrow.circlepath")
+                        .imageScale(.small)
+                        .modifier(ChatActionIconPill())
+                }
+                .buttonStyle(.plain)
+                .help("Edit schedule prompt")
+            }
+
             Menu {
+                if isScheduledReply, let onEditSchedulePrompt {
+                    Button("Edit schedule prompt…") {
+                        onEditSchedulePrompt()
+                    }
+                }
                 if isLastAssistantMessage,
                    let userId = lastUserMessageId,
                    let userBody = lastUserMessageBody,

@@ -6,7 +6,8 @@ public enum ChatContextMarker {
     public static let legacyWork = "\n\n<!-- vesper:work-context -->\n"
     public static let knowledge = "\n\n<!-- vesper:knowledge-context -->\n"
     public static let customApp = "\n\n<!-- vesper:custom-app-context -->\n"
-    static let all = [knowledge, legacyWork, customApp]
+    public static let scheduledPromptNote = "\n\n(Vesper: this is a scheduled task and nobody is watching it run. Don't ask questions: do the work and end with the result, which goes to the person's Inbox.)"
+    static let all = [knowledge, legacyWork, customApp, scheduledPromptNote]
 }
 
 public struct ChatStrippedContext: Sendable, Equatable, Hashable {
@@ -118,25 +119,27 @@ public enum ChatTranscriptLogic {
 
     // MARK: Context Stripping
 
-    /// Splits appended dock context markers (`knowledge-context`, `custom-app-context`, legacy `work-context`) from the user's typed text.
+    /// Splits appended dock context markers (`knowledge-context`, `custom-app-context`, legacy `work-context`)
+    /// and internal scheduled prompt notes from the user's typed text.
     public static func stripContext(_ body: String) -> ChatStrippedContext {
+        let cleaned = body.replacingOccurrences(of: ChatContextMarker.scheduledPromptNote, with: "")
         struct MarkerHit { let kind: String; let range: Range<String.Index> }
         var hits: [MarkerHit] = []
         for (kind, marker) in [("work", ChatContextMarker.legacyWork), ("knowledge", ChatContextMarker.knowledge), ("customApp", ChatContextMarker.customApp)] {
-            if let range = body.range(of: marker) {
+            if let range = cleaned.range(of: marker) {
                 hits.append(MarkerHit(kind: kind, range: range))
             }
         }
-        guard !hits.isEmpty else { return ChatStrippedContext(typedBody: body) }
+        guard !hits.isEmpty else { return ChatStrippedContext(typedBody: cleaned) }
         hits.sort { $0.range.lowerBound < $1.range.lowerBound }
 
-        let typed = String(body[..<hits[0].range.lowerBound])
+        let typed = String(cleaned[..<hits[0].range.lowerBound])
         var knowledge: [String] = []
         var customApp: [String] = []
 
         for (i, hit) in hits.enumerated() {
-            let end = i + 1 < hits.count ? hits[i + 1].range.lowerBound : body.endIndex
-            let lines = body[hit.range.upperBound..<end]
+            let end = i + 1 < hits.count ? hits[i + 1].range.lowerBound : cleaned.endIndex
+            let lines = cleaned[hit.range.upperBound..<end]
                 .split(separator: "\n")
                 .map { $0.trimmingCharacters(in: .whitespaces) }
                 .filter { !$0.isEmpty }

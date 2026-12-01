@@ -47,6 +47,7 @@ final class ChatScreenModel {
     var forceShowCode = false
     var startingPlayground = false
     var stoppingChatId: String? = nil
+    var mutatingScheduleTaskId: String? = nil
     var scrollToMessageRequest: ChatScrollMessageRequest?
     var focusedTurnMessageId: String?
     var contextPopoverToken = 0
@@ -111,6 +112,7 @@ struct ChatScreen: View {
     private static let workflowsRequest = API.listWorkflows()
     private static let repositoriesRequest = API.searchRepositories()
     private static let promptTemplatesRequest = API.listPromptTemplates()
+    private static let scheduledTasksRequest = API.listScheduledTasks()
 
     private var chatId: String? {
         context.match.params["id"]
@@ -134,6 +136,14 @@ struct ChatScreen: View {
             archived: model.viewMode == .archived ? true : nil,
             personaId: ChatNav.listPersonaQuery(model.selectedPersonaId),
             space: model.selectedSpaceId.isEmpty ? nil : model.selectedSpaceId
+        )
+    }
+
+    private var scheduledChatsRequest: APIRequest<API.ListChatsResponse> {
+        API.listChats(
+            personaId: ChatNav.listPersonaQuery(model.selectedPersonaId),
+            space: model.selectedSpaceId.isEmpty ? "all" : model.selectedSpaceId,
+            scheduled: true
         )
     }
 
@@ -657,7 +667,13 @@ struct ChatScreen: View {
             },
             onSaveAsTemplate: { body in
                 model.saveTemplateBody = body
-            }
+            },
+            onEditSchedulePrompt: session?.scheduledTask.map { sched in
+                { @MainActor in openScheduleEditor(taskId: sched.id) }
+            },
+            onMakeRecurring: session?.scheduledTask == nil ? { @MainActor body in
+                openScheduleEditor(taskId: nil, seedPrompt: body)
+            } : nil
         )
     }
 
@@ -742,6 +758,31 @@ struct ChatScreen: View {
                     .help("Temporary chat: no memory reads or writes, excluded from search, auto-deleted after 24h idle.")
                 }
 
+                if let sched = session.scheduledTask {
+                    ChatScheduleHeaderPill(
+                        summary: sched,
+                        isRunning: session.state == .running || sched.lastRunState == .running,
+                        isMutating: model.mutatingScheduleTaskId == sched.id,
+                        onToggleEnabled: { enabled in
+                            toggleScheduledTaskEnabled(taskId: sched.id, enabled: enabled)
+                        },
+                        onRunNow: {
+                            runScheduledTaskNow(taskId: sched.id, name: sched.name)
+                        },
+                        onEditSchedule: {
+                            openScheduleEditor(taskId: sched.id)
+                        },
+                        onOpenAllSchedules: {
+                            context.navigate("/scheduled")
+                        }
+                    )
+                    if let space = session.space {
+                        ChatSpaceHeaderChip(space: space) {
+                            context.navigate("/spaces/\(space.id)")
+                        }
+                    }
+                }
+
                 if personas.count > 1 || participants.count > 1 {
                     ChatParticipantsPopoverView(
                         session: session,
@@ -793,6 +834,16 @@ struct ChatScreen: View {
             }
 
             Spacer(minLength: 8)
+
+            if let session, let sched = session.scheduledTask {
+                ChatFreshContextHeaderBadge(freshPerRun: sched.freshContextPerRun)
+                ChatRunNowHeaderButton(
+                    isRunning: session.state == .running || sched.lastRunState == .running,
+                    disabled: model.mutatingScheduleTaskId == sched.id
+                ) {
+                    runScheduledTaskNow(taskId: sched.id, name: sched.name)
+                }
+            }
 
             if let session {
                 ChatContextMeterView(
@@ -1181,6 +1232,10 @@ struct ChatScreen: View {
                 context.navigate("/chat")
             case .newSpace:
                 context.navigate("/spaces")
+            case .newScheduledChat:
+                openScheduleEditor(taskId: nil)
+            case .openAllSchedules(let newTab):
+                if newTab { context.openInNewTab("/scheduled") } else { context.navigate("/scheduled") }
             case .selectChat(let id, let newTab):
                 let suffix = model.viewMode == .archived ? "?view=archived" : ""
                 let path = "/chat/\(id)\(suffix)"
@@ -1205,7 +1260,8 @@ struct ChatScreen: View {
                 model.searchQuery = query
             case .renameChat(let id):
                 let chats = context.store.entry(chatsRequest).data?.chats ?? []
-                model.renameDraft = chats.first(where: { $0.id == id })?.title ?? ""
+                let schedChats = context.store.entry(scheduledChatsRequest).data?.chats ?? []
+                model.renameDraft = (chats + schedChats).first(where: { $0.id == id })?.title ?? ""
                 model.renameTargetId = id
             case .pinChat(let id, let pinned):
                 model.togglePin(id, pinned: pinned)
@@ -1215,11 +1271,92 @@ struct ChatScreen: View {
                 archiveChat(id: id, archived: false)
             case .deleteChat(let id):
                 model.deleteTargetId = id
+            case .runScheduledNow(let chatId):
+                if let info = scheduledTaskInfo(forChatId: chatId) {
+                    runScheduledTaskNow(taskId: info.id, name: info.name)
+                }
+            case .toggleScheduledEnabled(let chatId):
+                if let info = scheduledTaskInfo(forChatId: chatId) {
+                    toggleScheduledTaskEnabled(taskId: info.id, enabled: !info.enabled)
+                }
+            case .editSchedule(let chatId):
+                openScheduleEditor(taskId: scheduledTaskInfo(forChatId: chatId)?.id)
             }
         }
     }
 
     // MARK: - Actions & Mutations
+
+    private func scheduledTaskInfo(forChatId targetChatId: String) -> (id: String, name: String, enabled: Bool)? {
+        let schedChats = context.store.entry(scheduledChatsRequest).data?.chats ?? []
+        let regularChats = context.store.entry(chatsRequest).data?.chats ?? []
+        if let summary = (schedChats + regularChats).first(where: { $0.id == targetChatId })?.scheduledTask {
+            return (summary.id, summary.name, summary.enabled)
+        }
+        if let task = context.store.entry(Self.scheduledTasksRequest).data?.tasks.first(where: { $0.chatId == targetChatId }) {
+            return (task.id, task.name, task.enabled)
+        }
+        return nil
+    }
+
+    private func openScheduleEditor(taskId: String?, seedPrompt: String? = nil) {
+        if let taskId, !taskId.isEmpty {
+            let encoded = taskId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? taskId
+            context.navigate("/scheduled?id=\(encoded)")
+        } else {
+            context.navigate("/scheduled?new=1")
+        }
+    }
+
+    private func runScheduledTaskNow(taskId: String, name: String) {
+        guard model.mutatingScheduleTaskId == nil else { return }
+        model.mutatingScheduleTaskId = taskId
+        Task {
+            defer { model.mutatingScheduleTaskId = nil }
+            do {
+                _ = try await context.store.mutate(
+                    API.runScheduledTask(id: taskId),
+                    invalidating: QueryInvalidation(resources: ["scheduled-tasks", "chats", "runs"])
+                )
+                context.showToast(ToastItemModel(id: "sched.run.\(taskId)", title: "Running \(name)…", tone: .neutral))
+            } catch {
+                let msg = (error as? APIError)?.userMessage ?? error.localizedDescription
+                context.showToast(ToastItemModel(id: "sched.run.err.\(taskId)", title: msg, tone: .error))
+            }
+        }
+    }
+
+    private func toggleScheduledTaskEnabled(taskId: String, enabled: Bool) {
+        guard model.mutatingScheduleTaskId == nil else { return }
+        model.mutatingScheduleTaskId = taskId
+        Task {
+            defer { model.mutatingScheduleTaskId = nil }
+            var tasks = context.store.entry(Self.scheduledTasksRequest).data?.tasks ?? []
+            if !tasks.contains(where: { $0.id == taskId }) {
+                tasks = (await context.store.refetch(Self.scheduledTasksRequest)).data?.tasks ?? []
+            }
+            guard let task = tasks.first(where: { $0.id == taskId }) else {
+                context.showToast(ToastItemModel(id: "sched.toggle.missing", title: "Scheduled task not found", tone: .error))
+                return
+            }
+            var draft = ScheduledLogic.TaskDraft.from(task)
+            draft.enabled = enabled
+            do {
+                _ = try await context.store.mutate(
+                    API.updateScheduledTask(id: task.id, body: draft.toInput()),
+                    invalidating: QueryInvalidation(resources: ["scheduled-tasks", "chats"])
+                )
+                context.showToast(ToastItemModel(
+                    id: "sched.toggle.\(taskId)",
+                    title: enabled ? "Schedule resumed" : "Schedule paused",
+                    tone: .success
+                ))
+            } catch {
+                let msg = (error as? APIError)?.userMessage ?? error.localizedDescription
+                context.showToast(ToastItemModel(id: "sched.toggle.err.\(taskId)", title: msg, tone: .error))
+            }
+        }
+    }
 
     private func resolvedPersona(session: API.ChatSession?, personas: [API.Persona]) -> API.Persona? {
         if let id = session?.persona?.id, let match = personas.first(where: { $0.id == id }) {
@@ -1761,6 +1898,7 @@ struct ChatScreen: View {
         track(Self.workflowsRequest)
         track(Self.repositoriesRequest)
         track(Self.promptTemplatesRequest)
+        track(Self.scheduledTasksRequest)
         if let sessionRequest { track(sessionRequest) }
         if let messagesRequest { track(messagesRequest) }
         if session?.state == .running, let runId = session?.currentRunId, !runId.isEmpty {
@@ -1789,11 +1927,21 @@ private struct ChatChromeBridge: View {
 
     @State private var watched: [QueryKey] = []
 
+    private static let scheduledTasksRequest = API.listScheduledTasks()
+
     private var chatsRequest: APIRequest<API.ListChatsResponse> {
         API.listChats(
             archived: model.viewMode == .archived ? true : nil,
             personaId: ChatNav.listPersonaQuery(model.selectedPersonaId),
             space: model.selectedSpaceId.isEmpty ? nil : model.selectedSpaceId
+        )
+    }
+
+    private var scheduledChatsRequest: APIRequest<API.ListChatsResponse> {
+        API.listChats(
+            personaId: ChatNav.listPersonaQuery(model.selectedPersonaId),
+            space: model.selectedSpaceId.isEmpty ? "all" : model.selectedSpaceId,
+            scheduled: true
         )
     }
 
@@ -1828,6 +1976,8 @@ private struct ChatChromeBridge: View {
         let store = context.store
         let chatsEntry = store.entry(chatsRequest)
         let chats = chatsEntry.data?.chats ?? []
+        let scheduledChats = store.entry(scheduledChatsRequest).data?.chats ?? []
+        let scheduledTasks = store.entry(Self.scheduledTasksRequest).data?.tasks ?? []
         let searchEntry = searchRequest.map { store.entry($0) }
         let codeReviews = codeReviewRequest.flatMap { store.entry($0).data?.repositories } ?? []
         let playgroundState = playgroundRequest.flatMap { store.entry($0).data }
@@ -1841,6 +1991,8 @@ private struct ChatChromeBridge: View {
                 of: buildChrome(
                     chats: chats,
                     chatsError: chatsEntry.error?.userMessage,
+                    scheduledChats: scheduledChats,
+                    scheduledTasks: scheduledTasks,
                     searchEntry: searchEntry,
                     costs: costs,
                     codeReviews: codeReviews,
@@ -1864,6 +2016,8 @@ private struct ChatChromeBridge: View {
     private func buildChrome(
         chats: [API.ChatSession],
         chatsError: String?,
+        scheduledChats: [API.ChatSession],
+        scheduledTasks: [API.ScheduledTask],
         searchEntry: QueryEntry<API.ChatSearchResults>?,
         costs: API.CostReport?,
         codeReviews: [API.CodeReview],
@@ -1880,6 +2034,8 @@ private struct ChatChromeBridge: View {
         }
         var input = ChatNav.Input()
         input.chats = chats.map { ChatNav.ChatRow($0, pinned: model.pinnedIds.contains($0.id)) }
+        input.scheduledChats = scheduledChats.map { ChatNav.ChatRow($0, pinned: model.pinnedIds.contains($0.id)) }
+        input.activeScheduledTaskCount = scheduledTasks.filter(\.enabled).count
         input.viewedChatId = chatId
         input.spaces = spaces.map(ChatNav.SpaceRow.init)
         input.selectedSpaceId = model.selectedSpaceId
@@ -1932,7 +2088,7 @@ private struct ChatChromeBridge: View {
 
         let navigator: NavModel
         let areaOverride: AreaId?
-        if let spaceId = session?.space?.id {
+        if let spaceId = session?.space?.id, session?.scheduledTask?.isPersistentThread != true {
             let spaceChats = context.store.entry(SpacesLogic.spaceChatsRequest(spaceId: spaceId)).data?.chats ?? []
             navigator = SpacesLogic.navModel(
                 spaces: spaces,
@@ -1983,7 +2139,9 @@ private struct ChatChromeBridge: View {
         }
 
         track(chatsRequest)
-        if let spaceId = session?.space?.id {
+        track(scheduledChatsRequest)
+        track(Self.scheduledTasksRequest)
+        if let spaceId = session?.space?.id, session?.scheduledTask?.isPersistentThread != true {
             track(SpacesLogic.spaceChatsRequest(spaceId: spaceId))
         }
         if let codeReviewRequest { track(codeReviewRequest) }
