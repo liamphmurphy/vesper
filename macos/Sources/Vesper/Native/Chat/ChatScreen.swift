@@ -562,7 +562,7 @@ struct ChatScreen: View {
             isStopping: model.stoppingChatId == chatId,
             pinsPlanBar: true,
             onSendReply: { body in
-                Task { _ = await sendMessage(body, activePersona: activePersona) }
+                await sendMessage(body, activePersona: activePersona)
             },
             onQuoteMessage: { body, mention in
                 let hostName = activePersona?.name ?? session?.persona?.name

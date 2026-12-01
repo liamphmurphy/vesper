@@ -16,8 +16,9 @@ struct ChatRichBlockEnv {
     let isRunning: Bool
     /// The person's message after this one, if any: `ask` reads its answer back from it.
     let nextMessageBody: String?
-    /// Sends a message to the chat as the person, as `choices` does.
-    let onSendReply: @MainActor (String) -> Void
+    /// Sends a message to the chat as the person, as `choices` does. Returns the error to show,
+    /// nil once the message is posted, so a card only marks itself answered when it was.
+    let onSendReply: @MainActor (String) async -> String?
 
     /// The key interactive state is stored under for this block.
     var stateKey: String { "\(messageId)#\(index)" }

@@ -184,6 +184,7 @@ struct ActSectionLabel: View {
 // MARK: - ask
 
 struct ChatAskCardView: View {
+    @Environment(NativeScreenContext.self) private var context
     @Environment(\.vesperTheme) private var theme
 
     let spec: ChatAskSpec
@@ -251,6 +252,24 @@ struct ChatAskCardView: View {
         state.set("ask.\(field.id)", answer?.json)
     }
 
+    /// In the state store rather than @State, so a card rebuilt mid-send can't send twice.
+    private var isSending: Bool { state.bool("ask.sending") }
+
+    /// The card turns answered only once the reply is posted: a failed send keeps the form and
+    /// its drafts so the person can try again.
+    private func send(_ message: String) {
+        state.set("ask.sending", .bool(true))
+        Task {
+            let error = await env.onSendReply(message)
+            state.set("ask.sending", nil)
+            if let error {
+                context.showToast(ToastItemModel(id: "ask.send", title: error, tone: .error))
+            } else {
+                state.set("ask.sent", .string(message))
+            }
+        }
+    }
+
     private var form: some View {
         let p = theme.palette
         let answers = spec.effectiveAnswers(drafts: drafts)
@@ -262,14 +281,12 @@ struct ChatAskCardView: View {
             }
             HStack(spacing: 10) {
                 Button {
-                    let message = spec.replyMessage(answers: answers)
-                    state.set("ask.sent", .string(message))
-                    env.onSendReply(message)
+                    send(spec.replyMessage(answers: answers))
                 } label: {
-                    Label("Send", systemImage: "paperplane.fill")
+                    Label(isSending ? "Sending…" : "Send", systemImage: "paperplane.fill")
                 }
                 .buttonStyle(.vesper(.primary))
-                .disabled(env.isRunning || !canSend)
+                .disabled(env.isRunning || !canSend || isSending)
                 .help(env.isRunning ? "Wait for the reply to finish" : "Send these answers as your reply")
 
                 Group {

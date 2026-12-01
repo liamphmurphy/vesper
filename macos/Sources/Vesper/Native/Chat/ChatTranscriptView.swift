@@ -23,7 +23,8 @@ struct ChatTranscriptView: View {
     var isStopping: Bool = false
     /// The host pins the running turn's plan above its composer (`ChatLivePlanBar`).
     var pinsPlanBar: Bool = false
-    let onSendReply: @MainActor (String) -> Void
+    /// Posts a reply as the person; returns the error to show, nil once it's posted.
+    let onSendReply: @MainActor (String) async -> String?
     var onQuoteMessage: (@MainActor (String, String?) -> Void)? = nil
     var onOpenThread: (@MainActor (String) -> Void)? = nil
     var onForkMessage: (@MainActor (API.ChatMessage) -> Void)? = nil
@@ -648,8 +649,11 @@ final class ChatTranscriptRowActions {
         self.present = present
     }
 
-    var sendReply: @MainActor (String) -> Void {
-        { [weak self] in self?.host?.onSendReply($0) }
+    var sendReply: @MainActor (String) async -> String? {
+        { [weak self] body in
+            guard let host = self?.host else { return "This chat is no longer open." }
+            return await host.onSendReply(body)
+        }
     }
     var quoteMessage: (@MainActor (String, String?) -> Void)? {
         guard present.contains(.quoteMessage) else { return nil }
@@ -790,7 +794,13 @@ private struct ChatMessageRowView: View, Equatable {
             && lhs.isReadingAloud == rhs.isReadingAloud
     }
 
-    private var onSendReply: @MainActor (String) -> Void { actions.sendReply }
+    private var onSendReply: @MainActor (String) async -> String? { actions.sendReply }
+
+    /// For cards that only fire a reply (choices, recommend) and, as before, don't wait on it.
+    private var fireReply: @MainActor (String) -> Void {
+        let send = actions.sendReply
+        return { body in Task { _ = await send(body) } }
+    }
 
     /// Whose interactive rich block state this row shows (`ChatReplyVariant.displayedId`).
     private var richBlockStateOwnerId: String {
@@ -1471,10 +1481,10 @@ private struct ChatMessageRowView: View, Equatable {
                 card: card,
                 chosenOption: card.chosenOption(nextMessageBody: nextMessageBody),
                 disabled: isRunning,
-                onSelect: onSendReply
+                onSelect: fireReply
             )
         case .recommend(let cards):
-            ChatRecommendCardsView(messageId: message.id, cards: cards, onSend: onSendReply)
+            ChatRecommendCardsView(messageId: message.id, cards: cards, onSend: fireReply)
         case .gallery(let spec):
             ChatGalleryCardView(messageId: message.id, spec: spec)
         case .product(let spec):
