@@ -18,6 +18,15 @@ public struct ChatReplyVariant: Sendable, Equatable, Identifiable {
     }
 }
 
+extension ChatReplyVariant {
+    /// The id per-message state belongs to: the variant on screen when a reply has several, else
+    /// the message's own. Rich block cards key their state on it, so regenerated variants of one
+    /// reply don't share ticked sets, form drafts or quiz positions.
+    public static func displayedId(messageId: String, variants: [ChatReplyVariant], activeIndex: Int) -> String {
+        variants.indices.contains(activeIndex) ? variants[activeIndex].id : messageId
+    }
+}
+
 /// Pure in-memory store for regenerated reply variants keyed by `(chatId, userMessageId)`.
 public struct ChatReplyVariantStore: Sendable, Equatable {
     private var archivedByTurn: [String: [ChatReplyVariant]] = [:]

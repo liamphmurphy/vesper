@@ -791,6 +791,11 @@ private struct ChatMessageRowView: View, Equatable {
     }
 
     private var onSendReply: @MainActor (String) -> Void { actions.sendReply }
+
+    /// Whose interactive rich block state this row shows (`ChatReplyVariant.displayedId`).
+    private var richBlockStateOwnerId: String {
+        ChatReplyVariant.displayedId(messageId: message.id, variants: variants, activeIndex: activeVariantIndex)
+    }
     private var onQuoteMessage: (@MainActor (String, String?) -> Void)? { actions.quoteMessage }
     private var onOpenThread: (@MainActor (String) -> Void)? { actions.openThread }
     private var onForkMessage: (@MainActor (API.ChatMessage) -> Void)? { actions.forkMessage }
@@ -1496,7 +1501,7 @@ private struct ChatMessageRowView: View, Equatable {
                 block: block,
                 env: ChatRichBlockEnv(
                     chatId: chatId,
-                    messageId: message.id,
+                    messageId: richBlockStateOwnerId,
                     index: index,
                     source: source,
                     isRunning: isRunning,
