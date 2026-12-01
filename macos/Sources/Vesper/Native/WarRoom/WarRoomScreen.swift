@@ -37,9 +37,16 @@ struct WarRoomScreen: View {
     @State private var actionError: String?
 
     private static let personasQuery = API.listPersonas()
+    private static let modelsQuery = API.listChatModels()
 
     private var availablePersonas: [API.Persona] {
         context.store.entry(Self.personasQuery).data?.personas ?? []
+    }
+
+    private var pollingSessionKey: String? {
+        guard let detail = sessionDetail,
+              WarRoomLogic.isRunningStatus(detail.session.status) else { return nil }
+        return "\(detail.session.id):\(detail.session.status)"
     }
 
     private var selectedSession: WarRoomSession? {
@@ -202,6 +209,7 @@ struct WarRoomScreen: View {
         }
         .task {
             context.store.load(Self.personasQuery)
+            context.store.load(Self.modelsQuery)
             if let routeId = context.match.params["id"], !routeId.isEmpty {
                 selectedSessionId = routeId
                 activeSection = .sessions
@@ -215,6 +223,10 @@ struct WarRoomScreen: View {
         }
         .task(id: selectedSessionId) {
             await loadSelectedSessionDetail()
+        }
+        .task(id: pollingSessionKey) {
+            guard pollingSessionKey != nil, let sessionId = selectedSessionId else { return }
+            await pollRunningSession(id: sessionId)
         }
         .sheet(isPresented: $newSessionSheetOpen) {
             WarRoomNewSessionSheet(personas: availablePersonas) { createdDetail in
@@ -488,6 +500,30 @@ struct WarRoomScreen: View {
             actionError = "Could not load War Room session: \(error.localizedDescription)"
         }
         loadingDetail = false
+    }
+
+    private func pollRunningSession(id: String) async {
+        guard let client = context.store.client else { return }
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .seconds(2))
+            if Task.isCancelled { return }
+            guard selectedSessionId == id else { return }
+            do {
+                let detail = try await client.send(WarRoomAPI.getSession(id: id))
+                guard selectedSessionId == id else { return }
+                let wasRunning = sessionDetail.map { WarRoomLogic.isRunningStatus($0.session.status) } ?? false
+                sessionDetail = detail
+                upsertSessionSummary(detail.session)
+                if !WarRoomLogic.isRunningStatus(detail.session.status) {
+                    if wasRunning {
+                        activePhase = WarRoomLogic.defaultPhase(for: detail)
+                    }
+                    return
+                }
+            } catch {
+                // Keep polling through transient network errors.
+            }
+        }
     }
 
     private func loadDecisions() async {

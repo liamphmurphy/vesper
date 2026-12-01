@@ -362,4 +362,53 @@ struct WarRoomNavAndLogicTests {
         #expect(WarRoomAPI.recordOutcome(decisionId: "d1", body: RecordWarRoomOutcomeRequest(outcome: "succeeded")).path == "/api/v1/war-room/decisions/d1/outcome")
         #expect(WarRoomAPI.getCalibration().path == "/api/v1/war-room/calibration")
     }
+
+    @Test("WarRoomLogic handles queued status and harness:model specs")
+    func queuedStatusAndModelSpecs() throws {
+        #expect(WarRoomLogic.isRunningStatus("queued") == true)
+        #expect(WarRoomLogic.statusLabel(for: "queued") == "Queued")
+        #expect(WarRoomLogic.statusPillTone(for: "queued") == "human")
+
+        #expect(WarRoomLogic.formatModelSpec(harness: "claude_code", model: "claude-sonnet-4-6") == "claude_code:claude-sonnet-4-6")
+        #expect(WarRoomLogic.formatModelSpec(harness: "local", model: "local:qwen") == "local:qwen")
+        #expect(WarRoomLogic.formatModelSpec(harness: "", model: "gpt-5.4") == "")
+
+        let parsed = WarRoomLogic.parseModelSpec("codex:gpt-5.4")
+        #expect(parsed?.harness == "codex")
+        #expect(parsed?.model == "gpt-5.4")
+        #expect(WarRoomLogic.parseModelSpec("") == nil)
+
+        let groups = [
+            API.ChatHarnessModels(
+                available: false,
+                harness: .claudeCode,
+                label: "Claude Code",
+                models: [API.ChatModel(default: true, efforts: [], id: "claude-sonnet-4-6", label: "Sonnet 4.6")]
+            ),
+            API.ChatHarnessModels(
+                available: true,
+                harness: .codex,
+                label: "Codex",
+                models: [
+                    API.ChatModel(default: false, efforts: [], id: "gpt-5.4-mini", label: "GPT-5.4 Mini"),
+                    API.ChatModel(default: true, efforts: [], id: "gpt-5.4", label: "GPT-5.4"),
+                ]
+            ),
+        ]
+        #expect(WarRoomLogic.defaultModelSpec(from: groups) == "codex:gpt-5.4")
+        #expect(WarRoomLogic.modelDisplayLabel(spec: "codex:gpt-5.4", groups: groups) == "Codex \u{00B7} GPT-5.4")
+        #expect(WarRoomLogic.modelDisplayLabel(spec: "", groups: groups, defaultLabel: "Default") == "Default")
+
+        let req = CreateWarRoomSessionRequest(
+            title: "Test",
+            prompt: "Prompt",
+            defaultModel: "codex:gpt-5.4",
+            personaModels: ["p1": "claude_code:claude-sonnet-4-6"],
+            personaIds: ["p1", "p2"]
+        )
+        let data = try JSONEncoder().encode(req)
+        let dict = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        #expect(dict?["default_model"] as? String == "codex:gpt-5.4")
+        #expect((dict?["persona_models"] as? [String: String])?["p1"] == "claude_code:claude-sonnet-4-6")
+    }
 }
