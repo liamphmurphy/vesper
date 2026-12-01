@@ -29,13 +29,17 @@ const (
 	maxSessionLimit     = 200
 )
 
+// PanelSuggester generates a panel of temporary personas for a decision prompt.
+type PanelSuggester func(ctx context.Context, ws, userID uuid.UUID, in SuggestPanelInput) ([]PersonaProfile, string, error)
+
 // Service orchestrates War Room sessions, isolated multi-persona deliberation,
 // and the Calibrated Decision Ledger.
 type Service struct {
-	Pool      *pgxpool.Pool
-	Artifacts *artifacts.Service
-	Calendar  *calendar.Service
-	Runner    PersonaRunner
+	Pool           *pgxpool.Pool
+	Artifacts      *artifacts.Service
+	Calendar       *calendar.Service
+	Runner         PersonaRunner
+	PanelSuggester PanelSuggester
 }
 
 // --- Session CRUD ---
@@ -52,11 +56,16 @@ func (s *Service) CreateSession(ctx context.Context, ws, userID uuid.UUID, in Cr
 		return zero, apperr.Invalid("prompt", "is required")
 	}
 	personaIDs := dedupeUUIDs(in.PersonaIDs)
-	if len(personaIDs) < MinPersonas {
-		return zero, apperr.Invalid("persona_ids", "select at least %d personas", MinPersonas)
+	ephemerals, err := normalizeEphemeralPersonas(in.EphemeralPersonas)
+	if err != nil {
+		return zero, err
 	}
-	if len(personaIDs) > MaxPersonas {
-		return zero, apperr.Invalid("persona_ids", "select at most %d personas", MaxPersonas)
+	totalParticipants := len(personaIDs) + len(ephemerals)
+	if totalParticipants < MinPersonas {
+		return zero, apperr.Invalid("persona_ids", "select or generate at least %d personas", MinPersonas)
+	}
+	if totalParticipants > MaxPersonas {
+		return zero, apperr.Invalid("persona_ids", "select or generate at most %d personas", MaxPersonas)
 	}
 
 	profiles, err := s.loadPersonas(ctx, ws, userID, personaIDs)
@@ -67,26 +76,31 @@ func (s *Service) CreateSession(ctx context.Context, ws, userID uuid.UUID, in Cr
 		return zero, apperr.Invalid("persona_ids", "one or more selected personas were not found")
 	}
 
+	ephemeralsJSON, err := json.Marshal(ephemerals)
+	if err != nil {
+		return zero, err
+	}
+
 	linkedPaths := cleanStringSlice(in.LinkedPaths)
 	row := s.Pool.QueryRow(ctx, `
 		INSERT INTO war_room_sessions (
 			workspace_id, user_id, space_id, title, prompt, context_summary,
-			linked_paths, repo_url, status, persona_ids
+			linked_paths, repo_url, status, persona_ids, ephemeral_personas_json
 		) VALUES (
 			$1, $2, $3, $4, $5, $6,
-			$7, $8, $9, $10
+			$7, $8, $9, $10, $11
 		)
 		RETURNING id, workspace_id, user_id, space_id, title, prompt, context_summary,
-		          linked_paths, repo_url, status, persona_ids, synthesis_json,
-		          error_message, created_at, updated_at`,
+		          linked_paths, repo_url, status, persona_ids, ephemeral_personas_json,
+		          synthesis_json, error_message, created_at, updated_at`,
 		ws, userID, in.SpaceID, title, prompt, strings.TrimSpace(in.ContextSummary),
-		linkedPaths, strings.TrimSpace(in.RepoURL), StatusDraft, personaIDs,
+		linkedPaths, strings.TrimSpace(in.RepoURL), StatusDraft, personaIDs, ephemeralsJSON,
 	)
 	sess, err := scanSession(row)
 	if err != nil {
 		return zero, err
 	}
-	sess.Personas = profiles
+	sess.Personas = combineSessionPersonas(profiles, sess.EphemeralPersonas)
 	return sess, nil
 }
 
@@ -100,8 +114,8 @@ func (s *Service) ListSessions(ctx context.Context, ws, userID uuid.UUID, limit 
 	}
 	rows, err := s.Pool.Query(ctx, `
 		SELECT id, workspace_id, user_id, space_id, title, prompt, context_summary,
-		       linked_paths, repo_url, status, persona_ids, synthesis_json,
-		       error_message, created_at, updated_at
+		       linked_paths, repo_url, status, persona_ids, ephemeral_personas_json,
+		       synthesis_json, error_message, created_at, updated_at
 		FROM war_room_sessions
 		WHERE workspace_id = $1 AND user_id = $2
 		ORDER BY updated_at DESC
@@ -125,24 +139,25 @@ func (s *Service) ListSessions(ctx context.Context, ws, userID uuid.UUID, limit 
 		return nil, err
 	}
 
+	byID := map[uuid.UUID]PersonaProfile{}
 	if len(allPersonaIDs) > 0 {
 		profiles, err := s.loadPersonas(ctx, ws, userID, dedupeUUIDs(allPersonaIDs))
 		if err != nil {
 			return nil, err
 		}
-		byID := make(map[uuid.UUID]PersonaProfile, len(profiles))
+		byID = make(map[uuid.UUID]PersonaProfile, len(profiles))
 		for _, p := range profiles {
 			byID[p.ID] = p
 		}
-		for i := range out {
-			ps := make([]PersonaProfile, 0, len(out[i].PersonaIDs))
-			for _, pid := range out[i].PersonaIDs {
-				if p, ok := byID[pid]; ok {
-					ps = append(ps, p)
-				}
+	}
+	for i := range out {
+		ps := make([]PersonaProfile, 0, len(out[i].PersonaIDs)+len(out[i].EphemeralPersonas))
+		for _, pid := range out[i].PersonaIDs {
+			if p, ok := byID[pid]; ok {
+				ps = append(ps, p)
 			}
-			out[i].Personas = ps
 		}
+		out[i].Personas = combineSessionPersonas(ps, out[i].EphemeralPersonas)
 	}
 	return out, nil
 }
@@ -155,10 +170,11 @@ func (s *Service) GetSession(ctx context.Context, ws, userID, sessionID uuid.UUI
 	if err != nil {
 		return zero, err
 	}
-	profiles, err := s.loadPersonas(ctx, ws, userID, sess.PersonaIDs)
+	savedProfiles, err := s.loadPersonas(ctx, ws, userID, sess.PersonaIDs)
 	if err != nil {
 		return zero, err
 	}
+	profiles := combineSessionPersonas(savedProfiles, sess.EphemeralPersonas)
 	sess.Personas = profiles
 
 	entries, err := s.listEntries(ctx, ws, sessionID, "")
@@ -225,13 +241,14 @@ func (s *Service) RunDeliberation(ctx context.Context, ws, userID, sessionID uui
 	if err != nil {
 		return zero, err
 	}
-	if len(sess.PersonaIDs) < MinPersonas {
+	if len(sess.PersonaIDs)+len(sess.EphemeralPersonas) < MinPersonas {
 		return zero, apperr.Invalid("persona_ids", "session requires at least %d personas", MinPersonas)
 	}
-	profiles, err := s.loadPersonas(ctx, ws, userID, sess.PersonaIDs)
+	savedProfiles, err := s.loadPersonas(ctx, ws, userID, sess.PersonaIDs)
 	if err != nil {
 		return zero, err
 	}
+	profiles := combineSessionPersonas(savedProfiles, sess.EphemeralPersonas)
 	if len(profiles) < MinPersonas {
 		return zero, apperr.Conflict("fewer than %d active personas remain for this session", MinPersonas)
 	}
@@ -411,6 +428,9 @@ func (s *Service) runRedTeamPhase(
 		siblings := make([]Entry, 0, len(blindEntries))
 		for _, e := range blindEntries {
 			if e.PersonaID != nil && *e.PersonaID == p.ID {
+				continue
+			}
+			if p.Ephemeral && e.PersonaID == nil && strings.EqualFold(strings.TrimSpace(e.PersonaName), strings.TrimSpace(p.Name)) {
 				continue
 			}
 			siblings = append(siblings, cloneEntry(e))
@@ -1085,8 +1105,8 @@ func (s *Service) loadPersonas(ctx context.Context, ws, userID uuid.UUID, ids []
 func (s *Service) getSessionRow(ctx context.Context, ws, userID, sessionID uuid.UUID) (Session, error) {
 	row := s.Pool.QueryRow(ctx, `
 		SELECT id, workspace_id, user_id, space_id, title, prompt, context_summary,
-		       linked_paths, repo_url, status, persona_ids, synthesis_json,
-		       error_message, created_at, updated_at
+		       linked_paths, repo_url, status, persona_ids, ephemeral_personas_json,
+		       synthesis_json, error_message, created_at, updated_at
 		FROM war_room_sessions
 		WHERE id = $1 AND workspace_id = $2 AND user_id = $3`,
 		sessionID, ws, userID)
@@ -1140,7 +1160,11 @@ func (s *Service) insertEntry(
 	if color == "" {
 		color = "#6366f1"
 	}
-	pid := profile.ID
+	var personaID *uuid.UUID
+	if !profile.Ephemeral && profile.ID != uuid.Nil {
+		pid := profile.ID
+		personaID = &pid
+	}
 	row := s.Pool.QueryRow(ctx, `
 		INSERT INTO war_room_entries (
 			session_id, workspace_id, persona_id, persona_name, persona_color,
@@ -1157,7 +1181,7 @@ func (s *Service) insertEntry(
 		          persona_role, phase, target_entry_id, target_persona, stance,
 		          confidence_pct, summary, body_markdown, assumptions, risks,
 		          model_used, latency_ms, created_at`,
-		sessionID, ws, &pid, profile.Name, color,
+		sessionID, ws, personaID, profile.Name, color,
 		profile.Role, phase, resp.TargetEntryID, strings.TrimSpace(resp.TargetPersona), strings.TrimSpace(resp.Stance),
 		conf, strings.TrimSpace(resp.Summary), resp.BodyMarkdown, assumptions, risks,
 		modelUsed, latencyMs,
@@ -1337,14 +1361,15 @@ type rowScanner interface {
 
 func scanSession(r rowScanner) (Session, error) {
 	var (
-		sess     Session
-		synthRaw []byte
+		sess         Session
+		ephemeralRaw []byte
+		synthRaw     []byte
 	)
 	err := r.Scan(
 		&sess.ID, &sess.WorkspaceID, &sess.UserID, &sess.SpaceID,
 		&sess.Title, &sess.Prompt, &sess.ContextSummary,
 		&sess.LinkedPaths, &sess.RepoURL, &sess.Status,
-		&sess.PersonaIDs, &synthRaw, &sess.ErrorMessage,
+		&sess.PersonaIDs, &ephemeralRaw, &synthRaw, &sess.ErrorMessage,
 		&sess.CreatedAt, &sess.UpdatedAt,
 	)
 	if err != nil {
@@ -1355,6 +1380,18 @@ func scanSession(r rowScanner) (Session, error) {
 	}
 	if sess.PersonaIDs == nil {
 		sess.PersonaIDs = []uuid.UUID{}
+	}
+	if len(ephemeralRaw) > 0 && string(ephemeralRaw) != "[]" && string(ephemeralRaw) != "null" {
+		var eps []PersonaProfile
+		if err := json.Unmarshal(ephemeralRaw, &eps); err == nil {
+			for i := range eps {
+				eps[i].Ephemeral = true
+				if eps[i].ID == uuid.Nil {
+					eps[i].ID = uuid.New()
+				}
+			}
+			sess.EphemeralPersonas = eps
+		}
 	}
 	if len(synthRaw) > 0 && string(synthRaw) != "{}" && string(synthRaw) != "null" {
 		var syn Synthesis

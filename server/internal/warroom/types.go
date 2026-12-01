@@ -45,6 +45,33 @@ type PersonaProfile struct {
 	Role         string    `json:"role"`
 	Instructions string    `json:"instructions"`
 	Model        string    `json:"model"`
+	Ephemeral    bool      `json:"ephemeral,omitempty"`
+}
+
+// EphemeralPersonaInput defines a session-scoped temporary persona for a War Room.
+type EphemeralPersonaInput struct {
+	ID           *uuid.UUID `json:"id,omitempty"`
+	Name         string     `json:"name"`
+	Role         string     `json:"role,omitempty"`
+	Instructions string     `json:"instructions,omitempty"`
+	Color        string     `json:"color,omitempty"`
+	Model        string     `json:"model,omitempty"`
+}
+
+// SuggestPanelInput requests a generated panel of temporary personas for a decision prompt.
+type SuggestPanelInput struct {
+	Title          string `json:"title"`
+	Prompt         string `json:"prompt"`
+	ContextSummary string `json:"context_summary,omitempty"`
+	Count          int    `json:"count,omitempty"`
+	Preset         string `json:"preset,omitempty"`
+	Model          string `json:"model,omitempty"`
+}
+
+// SuggestPanelResponse returns generated temporary personas for a War Room.
+type SuggestPanelResponse struct {
+	Personas []PersonaProfile `json:"personas"`
+	Source   string           `json:"source"`
 }
 
 // PersonaPromptRequest is passed to a PersonaRunner for one deliberation step.
@@ -122,10 +149,11 @@ type Session struct {
 	ContextSummary string           `json:"context_summary"`
 	LinkedPaths    []string         `json:"linked_paths"`
 	RepoURL        string           `json:"repo_url"`
-	Status         string           `json:"status"`
-	PersonaIDs     []uuid.UUID      `json:"persona_ids"`
-	Personas       []PersonaProfile `json:"personas,omitempty"`
-	Synthesis      *Synthesis       `json:"synthesis,omitempty"`
+	Status            string           `json:"status"`
+	PersonaIDs        []uuid.UUID      `json:"persona_ids"`
+	EphemeralPersonas []PersonaProfile `json:"ephemeral_personas,omitempty"`
+	Personas          []PersonaProfile `json:"personas,omitempty"`
+	Synthesis         *Synthesis       `json:"synthesis,omitempty"`
 	ErrorMessage   string           `json:"error_message,omitempty"`
 	CreatedAt      time.Time        `json:"created_at"`
 	UpdatedAt      time.Time        `json:"updated_at"`
@@ -165,13 +193,14 @@ type SessionDetail struct {
 
 // CreateSessionInput creates a new draft War Room session.
 type CreateSessionInput struct {
-	SpaceID        *uuid.UUID  `json:"space_id,omitempty"`
-	Title          string      `json:"title"`
-	Prompt         string      `json:"prompt"`
-	ContextSummary string      `json:"context_summary,omitempty"`
-	LinkedPaths    []string    `json:"linked_paths,omitempty"`
-	RepoURL        string      `json:"repo_url,omitempty"`
-	PersonaIDs     []uuid.UUID `json:"persona_ids"`
+	SpaceID           *uuid.UUID              `json:"space_id,omitempty"`
+	Title             string                  `json:"title"`
+	Prompt            string                  `json:"prompt"`
+	ContextSummary    string                  `json:"context_summary,omitempty"`
+	LinkedPaths       []string                `json:"linked_paths,omitempty"`
+	RepoURL           string                  `json:"repo_url,omitempty"`
+	PersonaIDs        []uuid.UUID             `json:"persona_ids,omitempty"`
+	EphemeralPersonas []EphemeralPersonaInput `json:"ephemeral_personas,omitempty"`
 }
 
 // DecisionAlternative describes an alternative that was considered and not chosen.
