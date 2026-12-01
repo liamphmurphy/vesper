@@ -62,12 +62,12 @@ public struct ChatOutlineItem: Sendable, Equatable, Identifiable {
 }
 
 public enum ChatOutlineLogic {
-    private static let richNonCodeFences: Set<String> = [
+    private static let richNonCodeFences: Set<String> = Set([
         "recommend", "gallery", "product", "choices", "dispatch", "workflow-run",
         "research-plan", "chart", "stats", "compare", "timeline", "tree", "graph",
         "plot", "datatable", "kv", "json-tree", "http", "tabs", "details",
         "mermaid", "svg-image", "svg-steps", "app", "pdf", "playground", "canvas",
-    ]
+    ] + ChatRichBlockKind.fenceTags)
 
     public static func build(
         messages: [API.ChatMessage],

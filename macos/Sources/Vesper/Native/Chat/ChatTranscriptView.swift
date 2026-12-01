@@ -1491,6 +1491,19 @@ private struct ChatMessageRowView: View, Equatable {
                 checklist: checklist,
                 persistedState: message.checklistState
             )
+        case .richBlock(let block, let source, let index):
+            ChatRichBlockView(
+                block: block,
+                env: ChatRichBlockEnv(
+                    chatId: chatId,
+                    messageId: message.id,
+                    index: index,
+                    source: source,
+                    isRunning: isRunning,
+                    nextMessageBody: nextMessageBody,
+                    onSendReply: onSendReply
+                )
+            )
         case .invalidBlock(let kind, let error, let source):
             ChatInvalidBlockView(kind: kind, error: error, source: source)
         }

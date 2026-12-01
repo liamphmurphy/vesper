@@ -312,6 +312,8 @@ struct MessageRowView: View {
                 persistedState: message.checklistState,
                 client: client
             )
+        case .richBlock(let block, _, _):
+            ChatRichBlockFallbackView(block: block)
         case .invalidBlock(let kind, let error, let source):
             ChatInvalidBlockCardView(kind: kind, error: error, source: source)
         }

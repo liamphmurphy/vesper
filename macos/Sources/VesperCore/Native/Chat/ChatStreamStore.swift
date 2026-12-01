@@ -24,13 +24,13 @@ public struct StreamingMarkdownDisplay: Sendable, Equatable {
 /// visualization fences (`chart`, `diff`, `mermaid`, `app`, etc.) render as a stable placeholder
 /// until their closing delimiter arrives.
 public enum ChatStreamingMarkdownLogic {
-    public static let richFenceLanguages: Set<String> = [
+    public static let richFenceLanguages: Set<String> = Set([
         "chart", "stats", "diff", "compare", "timeline", "tree", "compare-images",
         "graph", "plot", "map", "datatable", "code-group", "kv", "json-tree",
         "http", "tabs", "details", "choices", "recommend", "gallery", "product",
         "workflow-run", "mermaid", "svg-image", "svg-steps", "app", "canvas",
         "pdf", "research-plan",
-    ]
+    ] + ChatRichBlockKind.fenceTags)
 
     public static func prepareForDisplay(_ raw: String) -> StreamingMarkdownDisplay {
         guard !raw.isEmpty else { return StreamingMarkdownDisplay() }
@@ -98,7 +98,9 @@ public enum ChatStreamingMarkdownLogic {
         case "svg-image", "svg-steps": return "Drawing illustration…"
         case "choices": return "Preparing options…"
         case "gallery", "product": return "Preparing cards…"
-        default: return "Preparing \(kind)…"
+        default:
+            if let rich = ChatRichBlockKind(rawValue: kind.lowercased()) { return rich.placeholderLabel }
+            return "Preparing \(kind)…"
         }
     }
 }

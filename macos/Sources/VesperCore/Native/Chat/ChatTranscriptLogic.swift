@@ -73,6 +73,9 @@ public enum ChatMessageSegment: Sendable, Equatable {
     case researchPlan(ChatResearchPlanCard)
     case callout(ChatCalloutBlock)
     case checklist(ChatChecklistBlock)
+    /// One of the newer rich reply blocks (`ChatRichBlockKind`). `index` counts rich blocks in the
+    /// message from 0, so an interactive card can key its state to the message and its position.
+    case richBlock(ChatRichBlock, source: String, index: Int)
     /// A visualization fence whose spec failed validation: shows a visible error banner and raw source.
     case invalidBlock(kind: String, error: String, source: String)
 }
@@ -250,6 +253,7 @@ public enum ChatTranscriptLogic {
         var segments: [ChatMessageSegment] = []
         var mdBuffer: [String] = []
         var embedIndex = 0
+        var richBlockIndex = 0
         var nextChecklistIndex = 0
 
         func flushMarkdown() {
@@ -322,6 +326,18 @@ public enum ChatTranscriptLogic {
                     flushMarkdown()
                     segments.append(.embedded(kind, source: code, info: infoOpt, index: embedIndex))
                     embedIndex += 1
+                    i = nextIndex
+                    continue
+                }
+                if let richKind = ChatRichBlockKind.classify(info: infoOpt) {
+                    flushMarkdown()
+                    switch ChatRichBlock.parse(kind: richKind, source: code) {
+                    case .success(let block):
+                        segments.append(.richBlock(block, source: code, index: richBlockIndex))
+                        richBlockIndex += 1
+                    case .failure(let err):
+                        segments.append(.invalidBlock(kind: richKind.rawValue, error: err.message, source: code))
+                    }
                     i = nextIndex
                     continue
                 }
