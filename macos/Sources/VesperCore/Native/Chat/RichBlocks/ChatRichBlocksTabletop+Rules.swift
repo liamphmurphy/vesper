@@ -540,29 +540,80 @@ public struct TabInitiativeEntry: Sendable, Equatable, Hashable {
     public var roll: Int?
     public var hp: Int?
     public var conditions: [String]
+    /// The other d20 of a roll with Advantage or Disadvantage, the one not kept.
+    public var setAside: Int? = nil
+    /// Added on the card mid-fight rather than written in the block, so the person can remove it.
+    public var isAdded = false
 
     public var id: String { combatant.id }
     public var isDown: Bool { hp == 0 }
+
+    /// How the card got the initiative: "Rolled 14 and 7 with Advantage, kept 14; +3 bonus".
+    /// Nil for an initiative the block gave.
+    public var rollSummary: String? {
+        guard let roll else { return nil }
+        let bonus = "\(TabRules.signed(combatant.initiativeBonus ?? 0)) bonus"
+        guard let setAside else { return "Rolled \(roll) on the d20; \(bonus)" }
+        let mode = combatant.initiativeMode == .disadvantage ? "Disadvantage" : "Advantage"
+        return "Rolled \(roll) and \(setAside) with \(mode), kept \(roll); \(bonus)"
+    }
+}
+
+/// A combatant the person adds to a fight already under way, as the tracker's form fills it in.
+public struct TabNewCombatant: Sendable, Equatable {
+    public var name: String
+    /// A total to place them at; nil rolls d20 + `bonus`.
+    public var initiative: Int?
+    public var bonus: Int
+    public var mode: TabRollMode
+    public var hp: Int?
+    public var ac: Int?
+    public var side: ChatInitiativeSpec.Side
+
+    public init(
+        name: String,
+        initiative: Int? = nil,
+        bonus: Int = 0,
+        mode: TabRollMode = .normal,
+        hp: Int? = nil,
+        ac: Int? = nil,
+        side: ChatInitiativeSpec.Side = .enemy
+    ) {
+        self.name = name
+        self.initiative = initiative
+        self.bonus = bonus
+        self.mode = mode
+        self.hp = hp
+        self.ac = ac
+        self.side = side
+    }
 }
 
 /// The tracker's moving parts: rolled initiatives, hit points, conditions and whose turn it is.
 /// Kept in the state store so they survive the row being recycled.
 public struct TabInitiativeState: Sendable, Equatable, Hashable, Codable {
-    /// The d20 rolled for each bonus-only combatant, by combatant id.
+    /// The kept d20 rolled for each bonus-only combatant, by combatant id.
     public var rolls: [String: Int]
+    /// The d20 each roll with Advantage or Disadvantage didn't keep, by combatant id.
+    public var setAside: [String: Int]
     public var hp: [String: Int]
     public var conditions: [String: [String]]
     public var round: Int
     /// Whose turn it is, by combatant id; nil before the first turn is taken.
     public var current: String?
+    /// Combatants added on the card after the block was written (summons, reinforcements), in the
+    /// order they joined. Their indexes carry on after the block's own.
+    public var added: [ChatInitiativeSpec.Combatant]
 
     /// The block as written, before anything is rolled: what a card draws until its rolls are stored.
     public init(spec: ChatInitiativeSpec) {
         rolls = [:]
+        setAside = [:]
         hp = [:]
         conditions = [:]
         round = spec.round
         current = nil
+        added = []
         reset(spec)
     }
 
@@ -572,18 +623,26 @@ public struct TabInitiativeState: Sendable, Equatable, Hashable, Codable {
         reroll(spec, dice: &dice)
     }
 
+    /// Everyone in the fight: the block's combatants, then those added on the card.
+    public func combatants(_ spec: ChatInitiativeSpec) -> [ChatInitiativeSpec.Combatant] {
+        spec.combatants + added
+    }
+
     /// Combatants by initiative, highest first; ties go to the higher bonus, then by name.
     public func order(_ spec: ChatInitiativeSpec) -> [TabInitiativeEntry] {
-        Self.order(spec: spec, rolls: rolls).map { entry in
+        let addedIDs = Set(added.map(\.id))
+        return Self.order(combatants(spec), rolls: rolls).map { entry in
             var e = entry
+            e.setAside = e.roll == nil ? nil : setAside[e.id]
+            e.isAdded = addedIDs.contains(e.id)
             e.hp = hp[e.id] ?? e.combatant.hp
             e.conditions = conditions[e.id] ?? e.combatant.conditions
             return e
         }
     }
 
-    private static func order(spec: ChatInitiativeSpec, rolls: [String: Int]) -> [TabInitiativeEntry] {
-        let entries = spec.combatants.map { c -> TabInitiativeEntry in
+    private static func order(_ combatants: [ChatInitiativeSpec.Combatant], rolls: [String: Int]) -> [TabInitiativeEntry] {
+        let entries = combatants.map { c -> TabInitiativeEntry in
             let roll = c.initiative == nil ? rolls[c.id] : nil
             let total = c.initiative ?? roll.map { $0 + (c.initiativeBonus ?? 0) }
             return TabInitiativeEntry(combatant: c, total: total, roll: roll, hp: c.hp, conditions: c.conditions)
@@ -602,14 +661,27 @@ public struct TabInitiativeState: Sendable, Equatable, Hashable, Codable {
     /// in the same round: keeping the turn with whoever had it would skip or repeat others' turns
     /// once they move around it.
     public mutating func reroll<S: TabDieSource>(_ spec: ChatInitiativeSpec, dice: inout S) {
-        for c in spec.combatants where c.initiative == nil {
-            rolls[c.id] = dice.roll(sides: 20)
+        for c in combatants(spec) where c.initiative == nil {
+            roll(c, dice: &dice)
         }
         current = firstTurn(spec)
     }
 
-    /// Back to the block as written: its round, hit points and conditions, the first turn. Rolls stay.
+    /// A d20 for `c`'s initiative, two with Advantage or Disadvantage.
+    private mutating func roll<S: TabDieSource>(_ c: ChatInitiativeSpec.Combatant, dice: inout S) {
+        let result = TabDiceExpression.d20(c.initiativeBonus ?? 0).roll(mode: c.initiativeMode, using: &dice)
+        rolls[c.id] = result.natural
+        setAside[c.id] = result.dice.first(where: \.dropped)?.value
+    }
+
+    /// Back to the block as written: its round, hit points and conditions, the first turn, and
+    /// nobody added on the card. Rolls stay.
     public mutating func reset(_ spec: ChatInitiativeSpec) {
+        for c in added {
+            rolls[c.id] = nil
+            setAside[c.id] = nil
+        }
+        added = []
         round = spec.round
         hp = [:]
         conditions = [:]
@@ -618,6 +690,47 @@ public struct TabInitiativeState: Sendable, Equatable, Hashable, Codable {
             conditions[c.id] = c.conditions
         }
         current = firstTurn(spec)
+    }
+
+    /// Adds a combatant to the fight, rolling its initiative unless it comes with one, and returns
+    /// its id (nil for a blank name). The turn stays where it is: a newcomer placed above the
+    /// current turn acts next round, one below it acts when the order gets there.
+    @discardableResult
+    public mutating func add<S: TabDieSource>(_ new: TabNewCombatant, spec: ChatInitiativeSpec, dice: inout S) -> String? {
+        let name = new.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return nil }
+        let hitPoints = new.hp.map { TabRules.clamp($0, to: TabRules.hitPointRange) }
+        let c = ChatInitiativeSpec.Combatant(
+            index: (combatants(spec).map(\.index).max() ?? -1) + 1,
+            name: name,
+            initiative: new.initiative.map { TabRules.clamp($0, to: TabRules.bonusRange) },
+            initiativeBonus: TabRules.clamp(new.bonus, to: TabRules.bonusRange),
+            initiativeMode: new.mode,
+            hp: hitPoints,
+            maxHp: hitPoints,
+            ac: new.ac.map { TabRules.clamp($0, to: TabRules.armorClassRange) },
+            side: new.side,
+            conditions: []
+        )
+        added.append(c)
+        if let h = hitPoints { hp[c.id] = h }
+        conditions[c.id] = []
+        if c.initiative == nil { roll(c, dice: &dice) }
+        if current == nil { current = firstTurn(spec) }
+        return c.id
+    }
+
+    /// Takes out a combatant added on the card; the block's own can't be removed. If it was their
+    /// turn, the turn passes on first.
+    public mutating func remove(_ id: String, spec: ChatInitiativeSpec) {
+        guard added.contains(where: { $0.id == id }) else { return }
+        if current == id { next(spec) }
+        added.removeAll { $0.id == id }
+        rolls[id] = nil
+        setAside[id] = nil
+        hp[id] = nil
+        conditions[id] = nil
+        if current == id { current = firstTurn(spec) }
     }
 
     /// Who acts first: the top of the order, past enemies and neutrals already at 0 HP.
@@ -688,7 +801,7 @@ public struct TabInitiativeState: Sendable, Equatable, Hashable, Codable {
     }
 
     private mutating func adjust(_ id: String, _ delta: Int, spec: ChatInitiativeSpec) {
-        guard let c = spec.combatants.first(where: { $0.id == id }), let now = hp[id] ?? c.hp else { return }
+        guard let c = combatants(spec).first(where: { $0.id == id }), let now = hp[id] ?? c.hp else { return }
         let top = c.maxHp ?? max(now, c.hp ?? now)
         hp[id] = min(top, max(0, now + delta))
     }

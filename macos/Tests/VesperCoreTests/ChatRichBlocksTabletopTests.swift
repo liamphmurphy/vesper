@@ -537,6 +537,104 @@ final class ChatRichBlocksTabletopTests: XCTestCase {
         XCTAssertEqual(error(ChatInitiativeSpec.self, #"{"combatants":[{"initiative":3}]}"#), "Every initiative combatant needs a name.")
     }
 
+    func testInitiativeRollsTwoD20sWithAdvantageOrDisadvantage() throws {
+        let spec = try parsed(ChatInitiativeSpec.self, #"{"combatants":[{"name":"Kelemvor","initiativeBonus":3,"advantage":true},{"name":"Sneak","initiativeBonus":1,"disadvantage":true},{"name":"Both","advantage":true,"disadvantage":true},{"name":"Fixed","initiative":15,"advantage":true}]}"#)
+        XCTAssertEqual(spec.combatants.map(\.initiativeMode), [.advantage, .disadvantage, .normal, .advantage])
+
+        // Kelemvor throws 4 and 17, Sneak 4 and 17, Both a single 9; Fixed isn't rolled.
+        var dice = ScriptedDice([4, 17, 4, 17, 9])
+        var state = TabInitiativeState(spec: spec, dice: &dice)
+        var byName = Dictionary(uniqueKeysWithValues: state.order(spec).map { ($0.combatant.name, $0) })
+        XCTAssertEqual(byName["Kelemvor"]?.roll, 17)
+        XCTAssertEqual(byName["Kelemvor"]?.setAside, 4)
+        XCTAssertEqual(byName["Kelemvor"]?.total, 20)
+        XCTAssertEqual(byName["Kelemvor"]?.rollSummary, "Rolled 17 and 4 with Advantage, kept 17; +3 bonus")
+        XCTAssertEqual(byName["Sneak"]?.total, 5)
+        XCTAssertEqual(byName["Sneak"]?.rollSummary, "Rolled 4 and 17 with Disadvantage, kept 4; +1 bonus")
+        XCTAssertEqual(byName["Both"]?.rollSummary, "Rolled 9 on the d20; +0 bonus", "Advantage and Disadvantage cancel")
+        XCTAssertNil(byName["Fixed"]?.rollSummary)
+        XCTAssertEqual(state.order(spec).map(\.combatant.name), ["Kelemvor", "Fixed", "Both", "Sneak"])
+
+        var reroll = ScriptedDice([18, 2, 2, 18, 11])
+        state.reroll(spec, dice: &reroll)
+        byName = Dictionary(uniqueKeysWithValues: state.order(spec).map { ($0.combatant.name, $0) })
+        XCTAssertEqual([byName["Kelemvor"]?.roll, byName["Sneak"]?.roll, byName["Both"]?.roll], [18, 2, 11])
+
+        let md = spec.markdownFallback
+        XCTAssertTrue(md.contains("| +3 (roll with Advantage) | Kelemvor |"))
+        XCTAssertTrue(md.contains("| +1 (roll with Disadvantage) | Sneak |"))
+        XCTAssertTrue(md.contains("| +0 (roll) | Both |"))
+    }
+
+    func testCombatantsJoinAndLeaveMidFightWithoutMovingTheTurn() throws {
+        let spec = try parsed(ChatInitiativeSpec.self, initiativeJSON)
+        var dice = ScriptedDice([10])
+        var state = TabInitiativeState(spec: spec, dice: &dice)
+        state.next(spec)
+        let wight = try XCTUnwrap(state.current)
+
+        // 13 + 2 puts the first summon above the wight, whose turn it is; the second, at a fixed 5, below.
+        var summon = ScriptedDice([13])
+        let high = try XCTUnwrap(state.add(TabNewCombatant(name: " Bonebound ", bonus: 2, hp: 22, ac: 13), spec: spec, dice: &summon))
+        let low = try XCTUnwrap(state.add(TabNewCombatant(name: "Bonebound", initiative: 5), spec: spec, dice: &summon))
+        XCTAssertNil(state.add(TabNewCombatant(name: "  "), spec: spec, dice: &summon), "a blank name adds nobody")
+        XCTAssertNotEqual(high, low)
+        XCTAssertEqual(state.current, wight, "adding someone doesn't move the turn")
+        let order = state.order(spec)
+        XCTAssertEqual(order.map(\.combatant.name), ["Midnight", "Bonebound", "Lantern-Wight", "Bandit Captain", "Bonebound"])
+        XCTAssertEqual(order.map(\.isAdded), [false, true, false, false, true])
+        XCTAssertEqual(order[1].total, 15)
+        XCTAssertEqual(order[1].hp, 22)
+        XCTAssertEqual(order[1].combatant.ac, 13)
+        XCTAssertEqual(order[1].combatant.side, .enemy)
+
+        state.next(spec)
+        state.next(spec)
+        XCTAssertEqual(state.current, low, "a newcomer below the turn acts this round")
+        XCTAssertEqual(state.round, 1)
+        state.next(spec)
+        state.next(spec)
+        XCTAssertEqual(state.current, high, "one above it waits for the next round")
+        XCTAssertEqual(state.round, 2)
+
+        state.damage(high, 30, spec: spec)
+        XCTAssertEqual(state.hp[high], 0)
+        state.heal(high, 100, spec: spec)
+        XCTAssertEqual(state.hp[high], 22, "healing stops at the hit points it joined with")
+
+        state.remove(high, spec: spec)
+        XCTAssertEqual(state.order(spec).first { $0.id == state.current }?.combatant.name, "Lantern-Wight", "removing whoever's turn it is passes the turn on")
+        XCTAssertEqual(state.round, 2)
+        XCTAssertNil(state.hp[high])
+        state.remove(spec.combatants[0].id, spec: spec)
+        XCTAssertEqual(state.order(spec).count, 4, "the block's own combatants can't be removed")
+
+        let coded = try XCTUnwrap(TabStateCoding.encode(state))
+        XCTAssertEqual(TabStateCoding.decode(coded, as: TabInitiativeState.self), state)
+
+        state.reset(spec)
+        XCTAssertTrue(state.added.isEmpty)
+        XCTAssertEqual(state.order(spec).map(\.combatant.name), ["Midnight", "Lantern-Wight", "Bandit Captain"])
+    }
+
+    func testAddedCombatantsRollWithAdvantageAndNumberOnFromTheBlock() throws {
+        let spec = try parsed(ChatInitiativeSpec.self, initiativeJSON)
+        var dice = ScriptedDice([10])
+        var state = TabInitiativeState(spec: spec, dice: &dice)
+        var stalker = ScriptedDice([3, 16])
+        let id = try XCTUnwrap(state.add(TabNewCombatant(name: "Invisible Stalker", bonus: 4, mode: .advantage, hp: 1_000_000_000, ac: 500), spec: spec, dice: &stalker))
+        XCTAssertEqual(id, "c3")
+        let entry = try XCTUnwrap(state.order(spec).first { $0.id == id })
+        XCTAssertEqual(entry.total, 20)
+        XCTAssertEqual(entry.setAside, 3)
+        XCTAssertEqual(entry.hp, 1_000_000, "hit points clamp like a block's")
+        XCTAssertEqual(entry.combatant.ac, 99)
+
+        state.remove(id, spec: spec)
+        var next = ScriptedDice([5])
+        XCTAssertEqual(state.add(TabNewCombatant(name: "Imp"), spec: spec, dice: &next), "c3", "a removed id is free again")
+    }
+
     // MARK: handout
 
     func testHandoutExampleParses() throws {

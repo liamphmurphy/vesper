@@ -617,6 +617,8 @@ struct ChatInitiativeCardView: View {
 
     private var store: ChatRichBlockStateStore { .shared }
 
+    @State private var isAdding = false
+
     /// The stored tracker, nil until the card first appears and rolls.
     private var stored: TabInitiativeState? {
         TabStateCoding.decode(store.value(env, "tracker"), as: TabInitiativeState.self)
@@ -628,14 +630,23 @@ struct ChatInitiativeCardView: View {
         store.set(env, "tracker", TabStateCoding.encode(state))
     }
 
-    private var hasRolls: Bool { spec.combatants.contains { $0.initiative == nil } }
-
     var body: some View {
         let state = stored ?? TabInitiativeState(spec: spec)
         let order = state.order(spec)
-        ChatVizCard(icon: ChatRichBlockKind.initiative.symbol, title: spec.title ?? ChatRichBlockKind.initiative.displayName, subtitle: "\(spec.combatants.count) combatants") {
+        ChatVizCard(icon: ChatRichBlockKind.initiative.symbol, title: spec.title ?? ChatRichBlockKind.initiative.displayName, subtitle: "\(order.count) combatants") {
             HStack(spacing: 10) {
-                if hasRolls {
+                TabHeaderButton(symbol: "person.badge.plus", help: "Add a combatant to the fight") {
+                    isAdding = true
+                }
+                .popover(isPresented: $isAdding, arrowEdge: .bottom) {
+                    TabAddCombatantForm { new in
+                        update { s in
+                            var dice = TabSystemDice()
+                            s.add(new, spec: spec, dice: &dice)
+                        }
+                    }
+                }
+                if order.contains(where: { $0.combatant.initiative == nil }) {
                     TabHeaderButton(symbol: "dice", help: "Reroll initiative for everyone the card rolled") {
                         update { s in
                             var dice = TabSystemDice()
@@ -643,7 +654,7 @@ struct ChatInitiativeCardView: View {
                         }
                     }
                 }
-                TabHeaderButton(symbol: "arrow.counterclockwise", help: "Reset to the block as written: round, hit points and conditions") {
+                TabHeaderButton(symbol: "arrow.counterclockwise", help: "Reset to the block as written: round, hit points and conditions, without anyone added") {
                     update { $0.reset(spec) }
                 }
             }
@@ -660,7 +671,8 @@ struct ChatInitiativeCardView: View {
                         onDamage: { amount in update { $0.damage(entry.id, amount, spec: spec) } },
                         onHeal: { amount in update { $0.heal(entry.id, amount, spec: spec) } },
                         onAddCondition: { name in update { $0.addCondition(entry.id, name) } },
-                        onRemoveCondition: { name in update { $0.removeCondition(entry.id, name) } }
+                        onRemoveCondition: { name in update { $0.removeCondition(entry.id, name) } },
+                        onRemove: entry.isAdded ? { update { $0.remove(entry.id, spec: spec) } } : nil
                     )
                     if entry.id != order.last?.id {
                         Rectangle().fill(theme.palette.rowBorder).frame(height: 1)
@@ -735,6 +747,8 @@ private struct TabCombatantRow: View {
     let onHeal: (Int) -> Void
     let onAddCondition: (String) -> Void
     let onRemoveCondition: (String) -> Void
+    /// Set for a combatant added on the card, the only kind that can be taken out.
+    let onRemove: (() -> Void)?
 
     @State private var amount = ""
 
@@ -771,14 +785,21 @@ private struct TabCombatantRow: View {
                     .font(.system(size: theme.pointSize(.heading), weight: .bold).monospacedDigit())
                     .foregroundStyle(p.text)
                     .frame(minWidth: 22, alignment: .trailing)
-                if let roll = entry.roll {
+                if let summary = entry.rollSummary {
                     Image(systemName: "dice")
                         .font(.system(size: 10))
                         .foregroundStyle(p.tertiaryText)
-                        .help("Rolled \(roll) on the d20, \(TabRules.signed(c.initiativeBonus ?? 0)) bonus")
+                        .help(summary)
+                        .accessibilityLabel(summary)
                 }
             }
             .frame(minWidth: 40, alignment: .trailing)
+            if entry.roll != nil, c.initiativeMode != .normal {
+                Text(c.initiativeMode == .advantage ? "ADV" : "DIS")
+                    .font(.system(size: theme.pointSize(.micro), weight: .bold))
+                    .foregroundStyle(p.accent)
+                    .help(c.initiativeMode == .advantage ? "Rolls initiative with Advantage" : "Rolls initiative with Disadvantage")
+            }
             VStack(alignment: .leading, spacing: 0) {
                 Text(c.name)
                     .font(.system(size: theme.pointSize(.body), weight: .semibold))
@@ -810,6 +831,16 @@ private struct TabCombatantRow: View {
             }
             if let hp = entry.hp {
                 hpBar(hp, c.maxHp ?? hp)
+            }
+            if let onRemove {
+                Button(action: onRemove) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(p.tertiaryText)
+                }
+                .buttonStyle(.plain)
+                .help("Remove \(c.name) from the fight")
+                .accessibilityLabel("Remove \(c.name) from the fight")
             }
         }
     }
@@ -889,5 +920,111 @@ private struct TabCombatantRow: View {
         guard let n = Int(amount.trimmingCharacters(in: .whitespaces)) else { return }
         action(n)
         amount = ""
+    }
+}
+
+/// The form behind the tracker's "Add a combatant" button. It stays open after adding, with its
+/// fields kept, so a handful of the same summoned creature goes in one after another.
+private struct TabAddCombatantForm: View {
+    @Environment(\.vesperTheme) private var theme
+
+    let onAdd: (TabNewCombatant) -> Void
+
+    @State private var name = ""
+    @State private var side: ChatInitiativeSpec.Side = .enemy
+    @State private var rollsInitiative = true
+    /// The bonus when the card rolls, the total otherwise.
+    @State private var initiative = ""
+    @State private var mode: TabRollMode = .normal
+    @State private var hp = ""
+    @State private var ac = ""
+    @State private var lastAdded: String?
+    @FocusState private var nameFocused: Bool
+
+    private func number(_ text: String) -> Int? {
+        TabRules.leadingInt(text.trimmingCharacters(in: .whitespaces))
+    }
+
+    /// Blank or a number in each numeric field; a fixed total needs its number.
+    private var canAdd: Bool {
+        let trimmedInitiative = initiative.trimmingCharacters(in: .whitespaces)
+        let initiativeOK = trimmedInitiative.isEmpty ? rollsInitiative : number(trimmedInitiative) != nil
+        let optionalOK = [hp, ac].allSatisfy { $0.trimmingCharacters(in: .whitespaces).isEmpty || number($0) != nil }
+        return !name.trimmingCharacters(in: .whitespaces).isEmpty && initiativeOK && optionalOK
+    }
+
+    var body: some View {
+        let p = theme.palette
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Add a combatant")
+                .font(.system(size: theme.pointSize(.body), weight: .semibold))
+                .foregroundStyle(p.text)
+            TextField("Name", text: $name)
+                .textFieldStyle(.roundedBorder)
+                .focused($nameFocused)
+            Picker("Side", selection: $side) {
+                ForEach(ChatInitiativeSpec.Side.allCases, id: \.self) { Text($0.label).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            Picker("Initiative", selection: $rollsInitiative) {
+                Text("Roll").tag(true)
+                Text("Set total").tag(false)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            HStack(spacing: 6) {
+                TextField(rollsInitiative ? "Bonus, e.g. +2" : "Initiative total", text: $initiative)
+                    .textFieldStyle(.roundedBorder)
+                if rollsInitiative {
+                    Picker("Roll", selection: $mode) {
+                        Text("Normal").tag(TabRollMode.normal)
+                        Text("Advantage").tag(TabRollMode.advantage)
+                        Text("Disadvantage").tag(TabRollMode.disadvantage)
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                }
+            }
+            HStack(spacing: 6) {
+                TextField("HP", text: $hp)
+                    .textFieldStyle(.roundedBorder)
+                TextField("AC", text: $ac)
+                    .textFieldStyle(.roundedBorder)
+            }
+            HStack {
+                if let lastAdded {
+                    Text("Added \(lastAdded)")
+                        .font(.system(size: theme.pointSize(.small)))
+                        .foregroundStyle(p.secondaryText)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                Button("Add", action: submit)
+                    .buttonStyle(.vesper(.primary))
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!canAdd)
+            }
+        }
+        .padding(14)
+        .frame(width: 300)
+        .onAppear { nameFocused = true }
+    }
+
+    private func submit() {
+        guard canAdd else { return }
+        let value = number(initiative)
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        onAdd(TabNewCombatant(
+            name: trimmedName,
+            initiative: rollsInitiative ? nil : value,
+            bonus: rollsInitiative ? value ?? 0 : 0,
+            mode: rollsInitiative ? mode : .normal,
+            hp: number(hp),
+            ac: number(ac),
+            side: side
+        ))
+        lastAdded = trimmedName
+        nameFocused = true
     }
 }

@@ -206,7 +206,7 @@ An item takes `category`, `rarity`, `attunement`, `weapon` ({damage, properties,
 
 #### initiative: a combat tracker
 
-Use it to run combat. `combatants` is required; each needs `name` and either `initiative` (the rolled total) or `initiativeBonus` (the card rolls it). `hp`, `maxHp`, `ac`, `side` (party, ally, enemy, neutral) and `conditions` (2024 condition names) are optional. The person tracks turns, hit points and conditions on the card.
+Use it to run combat. `combatants` is required; each needs `name` and either `initiative` (the rolled total) or `initiativeBonus` (the card rolls it). `hp`, `maxHp`, `ac`, `side` (party, ally, enemy, neutral) and `conditions` (2024 condition names) are optional. Set `"advantage": true` (or `"disadvantage": true`) on a combatant that rolls initiative with it, from a feature or a condition; the card rolls two d20s and keeps one. The person tracks turns, hit points and conditions on the card, and adds summons and reinforcements there as they arrive, so list only who's in the fight at the start.
 
 ```initiative
 {"title":"Ambush at the ford","round":1,"combatants":[{"name":"Midnight","initiative":18,"hp":38,"maxHp":38,"ac":15,"side":"party"},{"name":"Lantern-Wight","initiativeBonus":2,"hp":45,"maxHp":45,"ac":14,"side":"enemy"},{"name":"Bandit Captain","initiative":12,"hp":52,"maxHp":65,"ac":15,"side":"enemy","conditions":["Frightened"]}]}
