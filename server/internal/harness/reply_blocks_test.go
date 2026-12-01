@@ -1,6 +1,25 @@
 package harness
 
-import "testing"
+import (
+	"regexp"
+	"testing"
+
+	"github.com/liamphmurphy/vesper/server/internal/agents"
+)
+
+// A persona writing any block from the rich blocks playbook gets its own
+// live status, not a generic "working on it".
+func TestReplyScannerRecognizesEveryPlaybookBlock(t *testing.T) {
+	fences := regexp.MustCompile("(?m)^```([a-z-]+)$").FindAllStringSubmatch(agents.RichBlocksPlaybook, -1)
+	if len(fences) == 0 {
+		t.Fatal("found no fences in the playbook")
+	}
+	for _, m := range fences {
+		if !richReplyBlocks[m[1]] {
+			t.Errorf("the reply scanner doesn't know %q", m[1])
+		}
+	}
+}
 
 func TestReplyScannerRecognizesRicherVisualizationBlocks(t *testing.T) {
 	tags := []string{
