@@ -32,13 +32,19 @@ final class ChatScreenModel {
     var forkTarget: API.ChatMessage?
     var saveWikiTarget: API.ChatMessage?
     var saveWikiBodyOverride: String?
+    struct ScheduleSheetItem: Identifiable {
+        let id = UUID()
+        let mode: ChatScheduleSheet.Mode
+    }
+
     var saveTemplateBody: String?
+    var scheduleSheet: ScheduleSheetItem?
     var composerPrefill: ChatComposerPrefill?
     @ObservationIgnored var prefillToken = 0
     var editLastUserMessageToken = 0
 
     var inspectorOpen = false
-    var inspectorTabId = ChatInspectorLogic.activityTabId
+    var inspectorTabId = ""
     var activeDesignId: String?
     var activeCanvasId: String?
     var designReviewing = false
@@ -59,6 +65,7 @@ final class ChatScreenModel {
     var wizardDismissed = false
 
     func resetInspectorForChatSwitch() {
+        inspectorTabId = ""
         activeDesignId = nil
         activeCanvasId = nil
         designReviewing = false
@@ -284,6 +291,19 @@ struct ChatScreen: View {
                         onOpenOutline: {
                             model.inspectorTabId = ChatInspectorLogic.outlineTabId
                             model.inspectorOpen = true
+                        },
+                        onOpenSchedule: { seed in
+                            if let existing = session?.scheduledTask {
+                                openScheduleEditor(taskId: existing.id)
+                            } else {
+                                openScheduleEditor(
+                                    taskId: nil,
+                                    seedPrompt: seed,
+                                    attachChatId: chatId,
+                                    defaultPersonaId: activePersona?.id ?? session?.persona?.id,
+                                    defaultSpaceId: session?.space?.id
+                                )
+                            }
                         },
                         onStartTemporaryChat: {
                             model.temporaryMode = true
@@ -528,6 +548,36 @@ struct ChatScreen: View {
                 )
             }
         }
+        .sheet(item: $model.scheduleSheet) { item in
+            let tasks = store.entry(Self.scheduledTasksRequest).data?.tasks ?? []
+            ChatScheduleSheet(
+                mode: item.mode,
+                personas: personas,
+                spaces: spaces,
+                tasks: tasks,
+                onSaved: { saved, isNew in
+                    context.showToast(ToastItemModel(
+                        id: "sched.saved.\(saved.id)",
+                        title: isNew ? "Scheduled chat created" : "Schedule updated",
+                        tone: .success
+                    ))
+                    if isNew, let targetChatId = saved.chatId, !targetChatId.isEmpty, targetChatId != chatId {
+                        context.navigate("/chat/\(targetChatId)")
+                    }
+                },
+                onDeleted: { deletedId in
+                    context.showToast(ToastItemModel(
+                        id: "sched.deleted.\(deletedId)",
+                        title: "Schedule deleted",
+                        tone: .neutral
+                    ))
+                },
+                onClose: { model.scheduleSheet = nil }
+            )
+            .environment(context)
+            .environment(\.vesperTheme, theme)
+            .environment(\.colorScheme, colorScheme)
+        }
         .alert(
             "Delete conversation?",
             isPresented: Binding(
@@ -672,7 +722,13 @@ struct ChatScreen: View {
                 { @MainActor in openScheduleEditor(taskId: sched.id) }
             },
             onMakeRecurring: session?.scheduledTask == nil ? { @MainActor body in
-                openScheduleEditor(taskId: nil, seedPrompt: body)
+                openScheduleEditor(
+                    taskId: nil,
+                    seedPrompt: body,
+                    attachChatId: chatId,
+                    defaultPersonaId: activePersona?.id ?? session?.persona?.id,
+                    defaultSpaceId: session?.space?.id
+                )
             } : nil
         )
     }
@@ -1058,6 +1114,7 @@ struct ChatScreen: View {
         }
         if let panel = query["panel"],
            [
+               ChatInspectorLogic.runsTabId,
                ChatInspectorLogic.designTabId,
                ChatInspectorLogic.canvasTabId,
                ChatInspectorLogic.playgroundTabId,
@@ -1092,6 +1149,32 @@ struct ChatScreen: View {
         let model = model
         let context = context
         context.inspectorView = { tabId in
+            if tabId == ChatInspectorLogic.runsTabId,
+               let currentChatId = context.match.params["id"] {
+                return AnyView(
+                    ChatRunsInspectorView(
+                        chatId: currentChatId,
+                        isMutating: model.mutatingScheduleTaskId != nil,
+                        onJumpToMessage: { messageId in
+                            model.scrollToken += 1
+                            model.scrollToMessageRequest = ChatScrollMessageRequest(token: model.scrollToken, messageId: messageId)
+                        },
+                        onRunNow: { taskId, name in
+                            runScheduledTaskNow(taskId: taskId, name: name)
+                        },
+                        onToggleEnabled: { taskId, enabled in
+                            toggleScheduledTaskEnabled(taskId: taskId, enabled: enabled)
+                        },
+                        onEditSchedule: { taskId in
+                            openScheduleEditor(taskId: taskId)
+                        }
+                    )
+                    .id("runs:\(currentChatId)")
+                    .environment(context)
+                    .environment(\.vesperTheme, model.theme)
+                    .environment(\.colorScheme, model.colorScheme)
+                )
+            }
             if tabId == ChatInspectorLogic.codeTabId,
                let currentChatId = context.match.params["id"] {
                 return AnyView(
@@ -1299,12 +1382,32 @@ struct ChatScreen: View {
         return nil
     }
 
-    private func openScheduleEditor(taskId: String?, seedPrompt: String? = nil) {
+    private func openScheduleEditor(
+        taskId: String?,
+        seedPrompt: String? = nil,
+        attachChatId: String? = nil,
+        defaultPersonaId: String? = nil,
+        defaultSpaceId: String? = nil
+    ) {
         if let taskId, !taskId.isEmpty {
-            let encoded = taskId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? taskId
-            context.navigate("/scheduled?id=\(encoded)")
+            let tasks = context.store.entry(Self.scheduledTasksRequest).data?.tasks ?? []
+            if tasks.contains(where: { $0.id == taskId }) {
+                model.scheduleSheet = ChatScreenModel.ScheduleSheetItem(mode: .edit(taskId: taskId))
+            } else {
+                Task {
+                    _ = await context.store.refetch(Self.scheduledTasksRequest)
+                    model.scheduleSheet = ChatScreenModel.ScheduleSheetItem(mode: .edit(taskId: taskId))
+                }
+            }
         } else {
-            context.navigate("/scheduled?new=1")
+            model.scheduleSheet = ChatScreenModel.ScheduleSheetItem(
+                mode: .create(
+                    seedPrompt: seedPrompt,
+                    attachChatId: attachChatId,
+                    defaultPersonaId: defaultPersonaId ?? model.newChatPersonaId,
+                    defaultSpaceId: defaultSpaceId ?? (model.selectedSpaceId.isEmpty ? nil : model.selectedSpaceId)
+                )
+            )
         }
     }
 
@@ -1796,7 +1899,8 @@ struct ChatScreen: View {
                   model.inlineRenamingChatId == nil,
                   model.forkTarget == nil,
                   model.saveWikiTarget == nil,
-                  model.saveTemplateBody == nil else {
+                  model.saveTemplateBody == nil,
+                  model.scheduleSheet == nil else {
                 return event
             }
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
@@ -2066,6 +2170,9 @@ private struct ChatChromeBridge: View {
             }
         }
 
+        let matchedScheduledTask = scheduledTasks.first(where: {
+            $0.id == session?.scheduledTask?.id || (chatId != nil && $0.chatId == chatId)
+        })
         let inspector = ChatInspectorLogic.buildInspectorModel(ChatInspectorLogic.Input(
             chatId: chatId,
             session: session,
@@ -2083,7 +2190,8 @@ private struct ChatChromeBridge: View {
             designReviewing: model.designReviewing,
             threadMessageId: model.threadMessageId,
             forceShowCode: model.forceShowCode,
-            startingPlayground: model.startingPlayground
+            startingPlayground: model.startingPlayground,
+            scheduledTask: matchedScheduledTask
         ))
 
         let navigator: NavModel

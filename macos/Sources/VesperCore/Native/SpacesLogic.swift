@@ -337,9 +337,12 @@ public enum SpacesLogic {
             if isActive {
                 var rows = sortedChats.prefix(5).map { chat in
                     let isRunning = chat.state == .running
+                    let sched = chat.scheduledTask?.isPersistentThread == true ? chat.scheduledTask : nil
                     return NavItem(
                         id: "\(chatPrefix)\(chat.id)",
                         title: chat.title.isEmpty ? "New chat" : chat.title,
+                        subtitle: sched.map { ScheduledLogic.compactCadence($0) },
+                        icon: (!isRunning && sched != nil) ? "clock" : nil,
                         badge: chat.unread > 0 && chat.id != viewedChatId
                             ? NavBadge(text: "\(chat.unread)", tone: .human)
                             : nil,

@@ -37,6 +37,7 @@ public struct ChatSlashCommand: Sendable, Equatable, Hashable, Identifiable {
         ChatSlashCommand(name: "compare", args: "model", hint: "Get a second opinion from another model without switching this chat"),
         ChatSlashCommand(name: "roundtable", args: "personas & topic", hint: "Ask multiple personas for concise sequential takes", free: true),
         ChatSlashCommand(name: "outline", hint: "Open the thread outline (bookmarks, links, checklists, diffs, files)"),
+        ChatSlashCommand(name: "schedule", args: "prompt", hint: "Schedule this conversation or adjust its recurring cadence", free: true, optionalArg: true),
         ChatSlashCommand(name: "thinking", args: "on|off", hint: "Show or hide live thinking blocks inline in the transcript", optionalArg: true),
     ]
 

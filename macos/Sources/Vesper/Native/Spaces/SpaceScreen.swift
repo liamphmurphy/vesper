@@ -642,11 +642,24 @@ struct SpaceScreen: View {
                                         Circle()
                                             .fill(theme.swiftUIColor("state-done", fallback: .green))
                                             .frame(width: 6, height: 6)
+                                    } else if chat.scheduledTask?.isPersistentThread == true {
+                                        Image(systemName: "clock")
+                                            .font(.system(size: 11, weight: .medium))
+                                            .foregroundStyle(p.accent)
                                     }
                                     Text(chat.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Untitled chat" : chat.title)
                                         .font(.system(size: 14))
                                         .foregroundStyle(p.text)
                                         .lineLimit(1)
+                                    if let sched = chat.scheduledTask, sched.isPersistentThread {
+                                        Text(ScheduledLogic.compactCadence(sched))
+                                            .font(.system(size: 11, weight: .medium))
+                                            .foregroundStyle(p.secondaryText)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(p.surface, in: Capsule())
+                                            .overlay(Capsule().stroke(p.border, lineWidth: 1))
+                                    }
                                 }
                                 Text(chat.preview ?? "No replies yet")
                                     .font(.system(size: 12))

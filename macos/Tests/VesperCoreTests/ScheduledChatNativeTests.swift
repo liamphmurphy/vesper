@@ -248,4 +248,181 @@ final class ScheduledChatNativeTests: XCTestCase {
         XCTAssertEqual(stats.totalCostMicros, 80_000)
         XCTAssertEqual(stats.footerLabel, "30d: 2 runs · 50% passed · $0.08 total")
     }
+
+    func testInspectorAddsRunsTabFirstAndDefaultsToRunsOnScheduledChats() {
+        let failedSummary = makeSummary(id: "t-1", name: "Morning Brief", lastRunState: .failed, lastRunError: "Timeout")
+        let schedSession = API.ChatSession(
+            agent: API.AgentRef(colorIndex: 0, handle: "judy", id: "a1", name: "Judy"),
+            archived: false,
+            createdAt: "2026-12-01T08:00:00Z",
+            harness: API.Harness(rawValue: "claude-code"),
+            id: "chat-sched",
+            messageCount: 4,
+            model: "claude-sonnet",
+            revision: 1,
+            scheduledTask: failedSummary,
+            state: .idle,
+            title: "Morning Brief",
+            unread: 0,
+            updatedAt: "2026-12-01T08:01:00Z"
+        )
+        let model = ChatInspectorLogic.buildInspectorModel(ChatInspectorLogic.Input(
+            chatId: "chat-sched",
+            session: schedSession,
+            open: true
+        ))
+        XCTAssertEqual(model.tabs.first?.id, ChatInspectorLogic.runsTabId)
+        XCTAssertEqual(model.activeTabId, ChatInspectorLogic.runsTabId)
+        XCTAssertEqual(model.tabs.first?.badge, NavBadge(text: "!", tone: .danger))
+        XCTAssertNil(model.tabs.first?.busy)
+
+        let runningSession = API.ChatSession(
+            agent: API.AgentRef(colorIndex: 0, handle: "judy", id: "a1", name: "Judy"),
+            archived: false,
+            createdAt: "2026-12-01T08:00:00Z",
+            harness: API.Harness(rawValue: "claude-code"),
+            id: "chat-sched",
+            messageCount: 4,
+            model: "claude-sonnet",
+            revision: 1,
+            scheduledTask: makeSummary(id: "t-1", lastRunState: .running),
+            state: .running,
+            title: "Morning Brief",
+            unread: 0,
+            updatedAt: "2026-12-01T08:01:00Z"
+        )
+        let runningModel = ChatInspectorLogic.buildInspectorModel(ChatInspectorLogic.Input(
+            chatId: "chat-sched",
+            session: runningSession,
+            open: true
+        ))
+        XCTAssertEqual(runningModel.tabs.first?.busy, true)
+        XCTAssertNil(runningModel.tabs.first?.badge)
+    }
+
+    func testScheduleSlashCommandRegisteredAndParsed() {
+        let cmd = ChatSlashCommand.named("schedule")
+        XCTAssertNotNil(cmd)
+        XCTAssertEqual(cmd?.optionalArg, true)
+        XCTAssertEqual(ChatSlashCommandLogic.parseCommand("/schedule"), ChatParsedCommand(name: "schedule", arg: ""))
+        XCTAssertEqual(
+            ChatSlashCommandLogic.parseCommand("/schedule Daily PR review"),
+            ChatParsedCommand(name: "schedule", arg: "Daily PR review")
+        )
+    }
+
+    func testScheduledDraftRoundTripsSpaceChatAndContextFlagsAndNavShowsRunStates() {
+        let task = API.ScheduledTask(
+            atTime: "08:00",
+            chatId: "chat-1",
+            connectorIds: [],
+            cron: "",
+            enabled: true,
+            frequency: .daily,
+            freshChatPerRun: false,
+            freshContextPerRun: true,
+            id: "t-1",
+            instructions: "Daily check",
+            kind: .prompt,
+            monthDay: 1,
+            name: "Daily Brief",
+            nextRunAt: "2026-12-02T08:00:00Z",
+            personaId: "p-1",
+            project: nil,
+            revision: 3,
+            runs: [
+                API.ScheduledRun(
+                    chatId: "chat-1",
+                    costMicros: 20_000,
+                    error: "Boom",
+                    finishedAt: "2026-12-01T16:01:00Z",
+                    freshContext: true,
+                    href: "/chat/chat-1?message=m-1",
+                    id: "r-1",
+                    startedAt: "2026-12-01T16:00:00Z",
+                    state: .failed,
+                    summary: "",
+                    trigger: .schedule,
+                    triggerMessageId: "m-1"
+                )
+            ],
+            spaceId: "sp-personal",
+            timezone: "America/New_York",
+            upcoming: [],
+            weekdays: []
+        )
+
+        var draft = ScheduledLogic.TaskDraft.from(task)
+        XCTAssertEqual(draft.spaceId, "sp-personal")
+        XCTAssertEqual(draft.chatId, "chat-1")
+        XCTAssertEqual(draft.freshChatPerRun, false)
+        XCTAssertEqual(draft.freshContextPerRun, true)
+
+        let persistentInput = draft.toInput()
+        XCTAssertEqual(persistentInput.spaceId, "sp-personal")
+        XCTAssertEqual(persistentInput.chatId, "chat-1")
+        XCTAssertEqual(persistentInput.freshChatPerRun, false)
+        XCTAssertEqual(persistentInput.freshContextPerRun, true)
+
+        draft.freshChatPerRun = true
+        let isolatedInput = draft.toInput()
+        XCTAssertNil(isolatedInput.chatId)
+        XCTAssertEqual(isolatedInput.freshChatPerRun, true)
+
+        let nav = ScheduledLogic.navModel(
+            tasks: [task],
+            filter: .all,
+            selectedId: task.id,
+            now: Self.fixedNow,
+            calendar: Self.utcCalendar
+        )
+        let item = nav.sections.first?.items.first
+        XCTAssertEqual(item?.status, .danger)
+        XCTAssertEqual(item?.badge, NavBadge(text: "!", tone: .danger))
+        XCTAssertTrue(item?.subtitle?.contains("Ran 30m") == true)
+        XCTAssertTrue(item?.subtitle?.contains("Daily 8:00 AM") == true)
+    }
+
+    func testSpacesNavModelMarksPersistentScheduledChatsWithClockAndCadence() {
+        let space = API.ChatSpace(
+            chatCount: 1,
+            color: .blue,
+            connectorIds: [],
+            createdAt: "2026-11-01T00:00:00Z",
+            description: "",
+            id: "sp-1",
+            inlineTokens: 0,
+            instructions: "",
+            memoryCount: 0,
+            name: "Vesper",
+            sourceCount: 0,
+            spaceMemory: false,
+            updatedAt: "2026-12-01T00:00:00Z"
+        )
+        let schedChat = API.ChatSession(
+            agent: API.AgentRef(colorIndex: 0, handle: "judy", id: "a1", name: "Judy"),
+            archived: false,
+            createdAt: "2026-12-01T08:00:00Z",
+            harness: API.Harness(rawValue: "claude-code"),
+            id: "chat-sp-1",
+            lastMessageAt: "2026-12-01T08:01:00Z",
+            messageCount: 2,
+            model: "claude-sonnet",
+            revision: 1,
+            scheduledTask: makeSummary(id: "t-sp", name: "Vesper Brief", atTime: "08:00"),
+            state: .idle,
+            title: "Vesper Brief",
+            unread: 0,
+            updatedAt: "2026-12-01T08:01:00Z"
+        )
+        let nav = SpacesLogic.navModel(
+            spaces: [space],
+            activeSpaceId: "sp-1",
+            chats: [schedChat],
+            viewedChatId: nil
+        )
+        let child = nav.sections.first?.items.first?.children?.first
+        XCTAssertEqual(child?.icon, "clock")
+        XCTAssertEqual(child?.subtitle, "Daily 8:00 AM")
+    }
 }
