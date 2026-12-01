@@ -111,9 +111,7 @@ struct DockedChatView<ContextChips: View>: View {
                         isStopping: stoppingChatId == chatId,
                         pinsPlanBar: true,
                         onSendReply: { reply in
-                            Task {
-                                _ = await sendDirectMessage(reply, chatId: chatId)
-                            }
+                            await sendDirectMessage(reply, chatId: chatId)
                         }
                     )
                     .id(chatId)

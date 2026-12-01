@@ -255,6 +255,19 @@ private struct ChatLiveMarkdownBlock: View {
                 title: "\(checklist.items.count) \(checklist.items.count == 1 ? "item" : "items")",
                 detail: "Interactive once turn finishes…"
             )
+        case .richBlock(let block, let source, let index):
+            ChatRichBlockView(
+                block: block,
+                env: ChatRichBlockEnv(
+                    chatId: chatId,
+                    messageId: streamMessageKey,
+                    index: index,
+                    source: source,
+                    isRunning: live,
+                    nextMessageBody: nil,
+                    onSendReply: { _ in "Wait for the reply to finish." }
+                )
+            )
         case .invalidBlock(let kind, let error, let source):
             ChatInvalidBlockView(kind: kind, error: error, source: source)
         }

@@ -2,6 +2,15 @@ import XCTest
 @testable import VesperCore
 
 final class ChatReplyVariantTests: XCTestCase {
+    func testDisplayedIdFollowsTheVariantOnScreen() {
+        let variants = [ChatReplyVariant(id: "m1", bodyMd: "First"), ChatReplyVariant(id: "m2", bodyMd: "Second")]
+        XCTAssertEqual(ChatReplyVariant.displayedId(messageId: "m2", variants: variants, activeIndex: 0), "m1")
+        XCTAssertEqual(ChatReplyVariant.displayedId(messageId: "m2", variants: variants, activeIndex: 1), "m2")
+        // A reply without variants, or a stale index, keeps the message's own id.
+        XCTAssertEqual(ChatReplyVariant.displayedId(messageId: "m3", variants: [], activeIndex: 0), "m3")
+        XCTAssertEqual(ChatReplyVariant.displayedId(messageId: "m2", variants: variants, activeIndex: 5), "m2")
+    }
+
     func testArchiveAndCycleVariants() {
         var store = ChatReplyVariantStore()
         let v1 = ChatReplyVariant(id: "m1", bodyMd: "First take", model: "opus")

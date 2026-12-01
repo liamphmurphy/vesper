@@ -29,7 +29,7 @@ struct ChatTranscriptSwitchTests {
                 chatId: model.chatId,
                 session: model.session,
                 knownPersonaNames: ["Judy"],
-                onSendReply: { _ in }
+                onSendReply: { _ in nil }
             )
             .environment(context)
             .environment(\.vesperTheme, ThemeTokens(mode: .dark))

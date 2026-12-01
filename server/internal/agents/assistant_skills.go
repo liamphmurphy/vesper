@@ -1,10 +1,18 @@
 package agents
 
 import (
+	_ "embed"
 	"strings"
 
 	"github.com/liamphmurphy/vesper/server/internal/agentdef"
 )
+
+// RichBlocksPlaybook specifies every rich reply block (run, estimate,
+// statblock, …). The macOS parser tests read the same file and parse each of
+// its examples, so the playbook and the app can't drift apart.
+//
+//go:embed rich_blocks_skill.md
+var RichBlocksPlaybook string
 
 // Chat playbooks for features a turn rarely uses go to the harness as skills,
 // not into AGENTS.md: every harness (Claude Code, Codex, agy) lists a skill's
@@ -38,6 +46,9 @@ var (
 	SkillSVGImages = assistantSkill("vesper-svg-images",
 		"Read before drawing any SVG in a reply (svg-image or svg-steps blocks, an SVG canvas): required structure, the theme palette, and layout rules for diagrams.",
 		AssistantSVGSection)
+	SkillRichBlocks = assistantSkill("vesper-rich-blocks",
+		"Read before writing a run, stacktrace, changeset, flame, logs, cron, code-tour, estimate, decision, positions, palette, gauge, annotate, ask, quiz, week, workout, recipe, itinerary, statblock, initiative, handout or scene block in a reply: when each fits, its JSON fields and a working example.",
+		RichBlocksPlaybook)
 	SkillPersonaCharacter = assistantSkill("vesper-persona-character",
 		"Read before designing or iterating on an animated 64x64 SVG character for a persona (propose_persona_character, or character_svg on propose_persona): viewBox rules, currentColor, action-state animations (idle, thinking, reading, coding, creating, needs-you), and layer visibility.",
 		AssistantPersonaCharacterSection)
@@ -52,7 +63,7 @@ func assistantSkill(name, description, section string) agentdef.Skill {
 // it may write and run code, workflows whether its persona may build
 // workflows, svg whether it may draw SVG images.
 func AssistantSkills(coding, workflows, svg bool) []agentdef.Skill {
-	out := []agentdef.Skill{SkillCanvases, SkillCustomApps, SkillPDFs, SkillPersonaCharacter}
+	out := []agentdef.Skill{SkillCanvases, SkillCustomApps, SkillPDFs, SkillPersonaCharacter, SkillRichBlocks}
 	if coding {
 		out = append(out, SkillVideos, SkillAudio, SkillPlayground)
 	}

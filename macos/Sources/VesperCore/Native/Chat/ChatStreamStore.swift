@@ -105,13 +105,13 @@ public struct StreamingMarkdownDisplay: Sendable, Equatable {
 /// visualization fences (`chart`, `diff`, `mermaid`, `app`, etc.) render as a stable placeholder
 /// until their closing delimiter arrives.
 public enum ChatStreamingMarkdownLogic {
-    public static let richFenceLanguages: Set<String> = [
+    public static let richFenceLanguages: Set<String> = Set([
         "chart", "stats", "diff", "compare", "timeline", "waterfall", "tree", "compare-images",
         "graph", "plot", "map", "datatable", "data-table", "code-group", "kv", "json-tree",
         "http", "tabs", "details", "choices", "recommend", "gallery", "product",
         "workflow-run", "mermaid", "svg-image", "svg-steps", "app", "html-app", "canvas",
         "pdf", "research-plan", "mockup", "math", "base", "sheet-range", "sheet-chart",
-    ]
+    ] + ChatRichBlockKind.fenceTags)
 
     public static func prepareForDisplay(_ raw: String) -> StreamingMarkdownDisplay {
         guard !raw.isEmpty else { return StreamingMarkdownDisplay() }
@@ -216,21 +216,24 @@ public enum ChatStreamingMarkdownLogic {
 
     public static func visualCategory(for kind: String) -> StreamingRichBlockVisualCategory {
         switch canonicalKind(for: kind) {
-        case "chart", "plot", "sheet-chart":
+        case "chart", "plot", "sheet-chart", "flame", "gauge":
             return .chart
         case "graph", "mermaid", "tree", "svg-image", "svg-steps":
             return .diagram
-        case "datatable", "compare", "kv", "json-tree", "http", "base", "sheet-range":
+        case "datatable", "compare", "kv", "json-tree", "http", "base", "sheet-range",
+             "positions", "decision", "initiative", "statblock":
             return .table
-        case "stats":
+        case "stats", "estimate":
             return .stats
-        case "timeline":
+        case "timeline", "cron", "week", "itinerary":
             return .timeline
         case "map":
             return .map
-        case "gallery", "product", "compare-images", "recommend", "pdf", "mockup":
+        case "gallery", "product", "compare-images", "recommend", "pdf", "mockup",
+             "palette", "annotate":
             return .media
-        case "diff", "code-group", "app", "math":
+        case "diff", "code-group", "app", "math",
+             "run", "stacktrace", "changeset", "logs", "code-tour":
             return .code
         default:
             return .generic
@@ -285,7 +288,9 @@ public enum ChatStreamingMarkdownLogic {
         case "gallery", "product": return "Preparing cards…"
         case "mockup": return "Rendering mockup…"
         case "math": return "Typesetting math…"
-        default: return "Preparing \(kind)…"
+        default:
+            if let rich = ChatRichBlockKind(rawValue: kind.lowercased()) { return rich.placeholderLabel }
+            return "Preparing \(kind)…"
         }
     }
 
