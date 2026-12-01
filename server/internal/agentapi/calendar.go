@@ -20,23 +20,63 @@ func requireCalendar(d Deps) (*calendar.Service, error) {
 	return d.Calendar, nil
 }
 
-func parseFlexibleTime(field, raw string) (*time.Time, error) {
+// calendarLocation is the zone a bare YYYY-MM-DD is read in: the tool's
+// timezone when given, otherwise UTC, the calendar's own default. Reading a
+// date as UTC midnight puts it on the previous afternoon west of Greenwich.
+func calendarLocation(name string) (*time.Location, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return time.UTC, nil
+	}
+	loc, err := time.LoadLocation(name)
+	if err != nil {
+		return nil, apperr.Invalid("timezone", "must be an IANA time zone, e.g. America/Los_Angeles")
+	}
+	return loc, nil
+}
+
+// parseFlexibleTime reads an RFC3339 timestamp, or a bare date as midnight
+// at the start of that day in loc.
+func parseFlexibleTime(field, raw string, loc *time.Location) (*time.Time, error) {
+	t, _, err := parseFlexible(field, raw, loc)
+	return t, err
+}
+
+// parseFlexibleEnd reads the end of a range or event. A bare date runs
+// through the end of that day, so an end of "2026-12-11" includes the 11th.
+func parseFlexibleEnd(field, raw string, loc *time.Location) (*time.Time, error) {
+	t, dateOnly, err := parseFlexible(field, raw, loc)
+	if err != nil || t == nil || !dateOnly {
+		return t, err
+	}
+	nextMidnight := t.AddDate(0, 0, 1)
+	return &nextMidnight, nil
+}
+
+func parseFlexible(field, raw string, loc *time.Location) (t *time.Time, dateOnly bool, err error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return nil, nil
+		return nil, false, nil
 	}
-	if t, err := time.Parse(time.RFC3339, raw); err == nil {
-		return &t, nil
+	if ts, err := time.Parse(time.RFC3339, raw); err == nil {
+		return &ts, false, nil
 	}
-	if t, err := time.Parse("2006-01-02", raw); err == nil {
-		return &t, nil
+	if day, err := time.ParseInLocation("2006-01-02", raw, loc); err == nil {
+		return &day, true, nil
 	}
-	return nil, apperr.Invalid(field, "must be RFC3339 or YYYY-MM-DD")
+	return nil, false, apperr.Invalid(field, "must be RFC3339 or YYYY-MM-DD")
+}
+
+// startOfToday is midnight today in loc.
+func startOfToday(now time.Time, loc *time.Location) time.Time {
+	y, m, d := now.In(loc).Date()
+	return time.Date(y, m, d, 0, 0, 0, 0, loc)
 }
 
 type ListCalendarEventsIn struct {
 	Start        string `json:"start,omitempty" jsonschema:"Window start (RFC3339 or YYYY-MM-DD); defaults to today"`
-	End          string `json:"end,omitempty" jsonschema:"Window end (RFC3339 or YYYY-MM-DD); defaults to 7 days after start"`
+	End          string `json:"end,omitempty" jsonschema:"Window end (RFC3339 or YYYY-MM-DD, which includes that whole day); defaults to 7 days after start"`
+	Timezone     string `json:"timezone,omitempty" jsonschema:"IANA time zone that dates and 'today' are read in, e.g. America/Los_Angeles; pass the person's zone, default UTC"`
 	CalendarName string `json:"calendar_name,omitempty" jsonschema:"Optional calendar name filter"`
 	Query        string `json:"query,omitempty" jsonschema:"Optional substring filter across title, notes, and location"`
 	Limit        int    `json:"limit,omitempty" jsonschema:"Up to 500, default 100"`
@@ -51,18 +91,22 @@ func listCalendarEventsTool(ctx context.Context, d Deps, c agents.Caller, in Lis
 	if err != nil {
 		return nil, err
 	}
-	start, err := parseFlexibleTime("start", in.Start)
+	loc, err := calendarLocation(in.Timezone)
 	if err != nil {
 		return nil, err
 	}
-	end, err := parseFlexibleTime("end", in.End)
+	start, err := parseFlexibleTime("start", in.Start, loc)
+	if err != nil {
+		return nil, err
+	}
+	end, err := parseFlexibleEnd("end", in.End, loc)
 	if err != nil {
 		return nil, err
 	}
 	if start == nil && end == nil {
-		now := time.Now().UTC().Truncate(24 * time.Hour)
-		until := now.AddDate(0, 0, 7)
-		start, end = &now, &until
+		today := startOfToday(time.Now(), loc)
+		until := today.AddDate(0, 0, 7)
+		start, end = &today, &until
 	}
 	events, err := svc.ListEvents(ctx, c.Agent.WorkspaceID, s.UserID, calendar.EventFilter{
 		Start:        start,
@@ -80,12 +124,12 @@ func listCalendarEventsTool(ctx context.Context, d Deps, c agents.Caller, in Lis
 
 type FindFreeSlotsIn struct {
 	Start         string `json:"start,omitempty" jsonschema:"Range start (RFC3339 or YYYY-MM-DD); defaults to now"`
-	End           string `json:"end,omitempty" jsonschema:"Range end (RFC3339 or YYYY-MM-DD); defaults to 7 days from start"`
+	End           string `json:"end,omitempty" jsonschema:"Range end (RFC3339 or YYYY-MM-DD, which includes that whole day); defaults to 7 days from start"`
 	DurationMins  int    `json:"duration_mins" jsonschema:"Required meeting/block duration in minutes (e.g. 30, 60)"`
 	WorkStartHour int    `json:"work_start_hour,omitempty" jsonschema:"Start of day hour 0–23 (default 9)"`
 	WorkEndHour   int    `json:"work_end_hour,omitempty" jsonschema:"End of day hour 1–24 (default 17)"`
 	BufferMins    int    `json:"buffer_mins,omitempty" jsonschema:"Optional buffer minutes around existing events"`
-	Timezone      string `json:"timezone,omitempty" jsonschema:"Optional IANA timezone, e.g. America/Los_Angeles"`
+	Timezone      string `json:"timezone,omitempty" jsonschema:"IANA time zone for working hours and dates, e.g. America/Los_Angeles; pass the person's zone, default UTC"`
 	MaxSlots      int    `json:"max_slots,omitempty" jsonschema:"Maximum slots to return (default 20)"`
 }
 
@@ -98,11 +142,15 @@ func findFreeSlotsTool(ctx context.Context, d Deps, c agents.Caller, in FindFree
 	if err != nil {
 		return nil, err
 	}
-	startPtr, err := parseFlexibleTime("start", in.Start)
+	loc, err := calendarLocation(in.Timezone)
 	if err != nil {
 		return nil, err
 	}
-	endPtr, err := parseFlexibleTime("end", in.End)
+	startPtr, err := parseFlexibleTime("start", in.Start, loc)
+	if err != nil {
+		return nil, err
+	}
+	endPtr, err := parseFlexibleEnd("end", in.End, loc)
 	if err != nil {
 		return nil, err
 	}
@@ -136,13 +184,13 @@ func findFreeSlotsTool(ctx context.Context, d Deps, c agents.Caller, in FindFree
 
 type ProposeCalendarEventIn struct {
 	Title        string `json:"title" jsonschema:"Event title"`
-	StartAt      string `json:"start_at" jsonschema:"Start timestamp (RFC3339)"`
-	EndAt        string `json:"end_at" jsonschema:"End timestamp (RFC3339)"`
+	StartAt      string `json:"start_at" jsonschema:"Start timestamp (RFC3339), or a YYYY-MM-DD date for an all-day event"`
+	EndAt        string `json:"end_at" jsonschema:"End timestamp (RFC3339), or the event's last YYYY-MM-DD date for an all-day event"`
 	AllDay       bool   `json:"all_day,omitempty" jsonschema:"True for an all-day event"`
 	CalendarName string `json:"calendar_name,omitempty" jsonschema:"Target calendar name (default 'Calendar')"`
 	Location     string `json:"location,omitempty" jsonschema:"Optional location or meeting link"`
 	Notes        string `json:"notes,omitempty" jsonschema:"Optional event notes or agenda"`
-	Timezone     string `json:"timezone,omitempty" jsonschema:"Optional IANA timezone"`
+	Timezone     string `json:"timezone,omitempty" jsonschema:"IANA time zone the event and any dates are in, e.g. America/Los_Angeles; pass the person's zone, default UTC"`
 	Reason       string `json:"reason,omitempty" jsonschema:"Short reason explaining why you are proposing this event"`
 }
 
@@ -155,13 +203,17 @@ func proposeCalendarEventTool(ctx context.Context, d Deps, c agents.Caller, in P
 	if err != nil {
 		return nil, err
 	}
-	startAt, err := parseFlexibleTime("start_at", in.StartAt)
-	if err != nil || startAt == nil {
-		return nil, apperr.Invalid("start_at", "valid RFC3339 start_at is required")
+	loc, err := calendarLocation(in.Timezone)
+	if err != nil {
+		return nil, err
 	}
-	endAt, err := parseFlexibleTime("end_at", in.EndAt)
+	startAt, err := parseFlexibleTime("start_at", in.StartAt, loc)
+	if err != nil || startAt == nil {
+		return nil, apperr.Invalid("start_at", "valid RFC3339 or YYYY-MM-DD start_at is required")
+	}
+	endAt, err := parseFlexibleEnd("end_at", in.EndAt, loc)
 	if err != nil || endAt == nil {
-		return nil, apperr.Invalid("end_at", "valid RFC3339 end_at is required")
+		return nil, apperr.Invalid("end_at", "valid RFC3339 or YYYY-MM-DD end_at is required")
 	}
 	payload, err := json.Marshal(calendar.CreateEventInput{
 		Title:        strings.TrimSpace(in.Title),
@@ -233,6 +285,7 @@ type CreateReminderIn struct {
 	Notes    string `json:"notes,omitempty" jsonschema:"Optional details"`
 	ListName string `json:"list_name,omitempty" jsonschema:"Optional list name (default 'Reminders')"`
 	DueAt    string `json:"due_at,omitempty" jsonschema:"Optional due timestamp (RFC3339 or YYYY-MM-DD)"`
+	Timezone string `json:"timezone,omitempty" jsonschema:"IANA time zone a YYYY-MM-DD due_at is read in, e.g. America/Los_Angeles; pass the person's zone, default UTC"`
 	Priority int    `json:"priority,omitempty" jsonschema:"Optional priority 0 (none) to 9 (1=high, 5=medium, 9=low)"`
 }
 
@@ -245,7 +298,11 @@ func createReminderTool(ctx context.Context, d Deps, c agents.Caller, in CreateR
 	if err != nil {
 		return nil, err
 	}
-	dueAt, err := parseFlexibleTime("due_at", in.DueAt)
+	loc, err := calendarLocation(in.Timezone)
+	if err != nil {
+		return nil, err
+	}
+	dueAt, err := parseFlexibleTime("due_at", in.DueAt, loc)
 	if err != nil {
 		return nil, err
 	}

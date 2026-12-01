@@ -121,7 +121,7 @@ struct ChatPaletteCardView: View {
                             Text("\(ChatContrastLevel.formatRatio(ratio)):1")
                                 .font(.system(size: theme.pointSize(.small), design: .monospaced))
                                 .foregroundStyle(p.secondaryText)
-                            PlanPill(text: level.label, color: ChatVizPalette.toneColor(level.tone, theme: theme))
+                            PlanPill(text: level.label, color: ChatVizPalette.toneTextColor(level.tone, theme: theme))
                         }
                     }
                     .accessibilityElement(children: .combine)
@@ -157,7 +157,7 @@ struct PlanContrastBadge: View {
                 .foregroundStyle(theme.palette.secondaryText)
             Text(level.label)
                 .font(.system(size: theme.pointSize(.micro), weight: .semibold))
-                .foregroundStyle(ChatVizPalette.toneColor(level.tone, theme: theme))
+                .foregroundStyle(ChatVizPalette.toneTextColor(level.tone, theme: theme))
         }
         .fixedSize()
         .help("Contrast against \(chipName): \(ChatContrastLevel.formatRatio(ratio)):1, \(level.label)")

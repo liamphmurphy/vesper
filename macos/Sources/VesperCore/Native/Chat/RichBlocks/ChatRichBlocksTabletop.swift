@@ -454,6 +454,8 @@ public struct ChatInitiativeSpec: ChatRichBlockSpec {
         /// The rolled total, when the block gave one.
         public var initiative: Int?
         public var initiativeBonus: Int?
+        /// Advantage or Disadvantage on the initiative roll (Feral Instinct, the Invisible condition…).
+        public var initiativeMode: TabRollMode
         public var hp: Int?
         public var maxHp: Int?
         public var ac: Int?
@@ -489,6 +491,10 @@ public struct ChatInitiativeSpec: ChatRichBlockSpec {
                     name: name,
                     initiative: initiative,
                     initiativeBonus: bonus,
+                    initiativeMode: Self.rollMode(
+                        advantage: ChatRichBlockJSON.bool(row, "advantage") == true,
+                        disadvantage: ChatRichBlockJSON.bool(row, "disadvantage") == true
+                    ),
                     hp: hp,
                     maxHp: maxHp,
                     ac: ChatRichBlockJSON.int(row, "ac").map { TabRules.clamp($0, to: TabRules.armorClassRange) },
@@ -507,6 +513,15 @@ public struct ChatInitiativeSpec: ChatRichBlockSpec {
         }
     }
 
+    /// Advantage and Disadvantage cancel out, as the 2024 rules have it.
+    static func rollMode(advantage: Bool, disadvantage: Bool) -> TabRollMode {
+        switch (advantage, disadvantage) {
+        case (true, false): .advantage
+        case (false, true): .disadvantage
+        default: .normal
+        }
+    }
+
     public var markdownFallback: String {
         var lines = ["**Round \(round)**", "", "| Init | Name | Side | AC | HP | Conditions |", "|---:|---|---|---:|---|---|"]
         let order = combatants.sorted { a, b in
@@ -514,7 +529,12 @@ public struct ChatInitiativeSpec: ChatRichBlockSpec {
             return at != bt ? at > bt : a.index < b.index
         }
         for c in order {
-            let initiative = c.initiative.map(String.init) ?? "\(TabRules.signed(c.initiativeBonus ?? 0)) (roll)"
+            let roll = switch c.initiativeMode {
+            case .normal: "roll"
+            case .advantage: "roll with Advantage"
+            case .disadvantage: "roll with Disadvantage"
+            }
+            let initiative = c.initiative.map(String.init) ?? "\(TabRules.signed(c.initiativeBonus ?? 0)) (\(roll))"
             let hp = c.hp.map { h in c.maxHp.map { "\(h)/\($0)" } ?? "\(h)" } ?? ""
             let cells = [initiative, c.name, c.side.label, c.ac.map(String.init) ?? "", hp, c.conditions.joined(separator: ", ")]
             lines.append("| " + cells.map { $0.replacingOccurrences(of: "|", with: "\\|") }.joined(separator: " | ") + " |")

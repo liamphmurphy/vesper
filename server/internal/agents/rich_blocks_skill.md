@@ -150,10 +150,10 @@ Use it for recall practice. `cards` is required; each needs `front` and `back` (
 
 #### week: a schedule
 
-Use it to lay out a week (or a few days) with busy time and suggested slots. Look up the person's schedule first (list_calendar_events, find_free_slots). `start` (a date) is required; `days` (1 to 7, default 7), `timezone`, `dayStartHour` and `dayEndHour` are optional. `events` are fixed; `suggestions` are slots the person can add to their calendar from the card. Both need `title`, `start` and `end` (local date-times like 2026-12-08T13:00).
+Use it to lay out a week (or a few days) with busy time and suggested slots. Look up the person's schedule first (list_calendar_events, find_free_slots), passing their `timezone` so dates mean their days. `start` (a date) is required; `days` (1 to 7, default 7), `timezone`, `dayStartHour` and `dayEndHour` are optional. `events` are fixed; `suggestions` are slots the person can add to their calendar from the card. Both need `title`, `start` and `end` (local date-times like 2026-12-08T13:00). For an all-day item, set `"allDay": true` and give dates: `start`, plus `end` (its last day) when it runs several days. It goes in a strip above the hours, so don't write it as midnight to midnight.
 
 ```week
-{"title":"Focus blocks for next week","start":"2026-12-07","days":5,"timezone":"America/Los_Angeles","dayStartHour":8,"dayEndHour":19,"events":[{"title":"Standup","start":"2026-12-07T09:30","end":"2026-12-07T09:45"},{"title":"1:1 with Julia","start":"2026-12-08T11:00","end":"2026-12-08T11:30"}],"suggestions":[{"title":"Deep work: rich blocks","start":"2026-12-08T13:00","end":"2026-12-08T15:00","note":"Longest free stretch that day"},{"title":"Review PRs","start":"2026-12-10T09:00","end":"2026-12-10T10:00"}]}
+{"title":"Focus blocks for next week","start":"2026-12-07","days":5,"timezone":"America/Los_Angeles","dayStartHour":8,"dayEndHour":19,"events":[{"title":"Standup","start":"2026-12-07T09:30","end":"2026-12-07T09:45"},{"title":"1:1 with Julia","start":"2026-12-08T11:00","end":"2026-12-08T11:30"},{"title":"Team offsite","start":"2026-12-11","allDay":true}],"suggestions":[{"title":"Deep work: rich blocks","start":"2026-12-08T13:00","end":"2026-12-08T15:00","note":"Longest free stretch that day"},{"title":"Review PRs","start":"2026-12-10T09:00","end":"2026-12-10T10:00"}]}
 ```
 
 #### workout: sets to tick off
@@ -206,7 +206,7 @@ An item takes `category`, `rarity`, `attunement`, `weapon` ({damage, properties,
 
 #### initiative: a combat tracker
 
-Use it to run combat. `combatants` is required; each needs `name` and either `initiative` (the rolled total) or `initiativeBonus` (the card rolls it). `hp`, `maxHp`, `ac`, `side` (party, ally, enemy, neutral) and `conditions` (2024 condition names) are optional. The person tracks turns, hit points and conditions on the card.
+Use it to run combat. `combatants` is required; each needs `name` and either `initiative` (the rolled total) or `initiativeBonus` (the card rolls it). `hp`, `maxHp`, `ac`, `side` (party, ally, enemy, neutral) and `conditions` (2024 condition names) are optional. Set `"advantage": true` (or `"disadvantage": true`) on a combatant that rolls initiative with it, from a feature or a condition; the card rolls two d20s and keeps one. The person tracks turns, hit points and conditions on the card, and adds summons and reinforcements there as they arrive, so list only who's in the fight at the start.
 
 ```initiative
 {"title":"Ambush at the ford","round":1,"combatants":[{"name":"Midnight","initiative":18,"hp":38,"maxHp":38,"ac":15,"side":"party"},{"name":"Lantern-Wight","initiativeBonus":2,"hp":45,"maxHp":45,"ac":14,"side":"enemy"},{"name":"Bandit Captain","initiative":12,"hp":52,"maxHp":65,"ac":15,"side":"enemy","conditions":["Frightened"]}]}

@@ -634,11 +634,12 @@ struct ChatQuizCardView: View {
         .onAppear { shownAt = Date() }
     }
 
+    /// A rating's label and tally color, readable as text.
     private func ratingColor(_ rating: RetentionRating) -> Color {
         switch rating {
-        case .again: theme.swiftUIColor("pill-blocked-fg", fallback: .red)
-        case .hard: theme.swiftUIColor("state-progress", fallback: .orange)
-        case .good: theme.swiftUIColor("state-done", fallback: .green)
+        case .again: ChatVizPalette.toneTextColor("negative", theme: theme)
+        case .hard: ChatVizPalette.toneTextColor("warning", theme: theme)
+        case .good: ChatVizPalette.toneTextColor("positive", theme: theme)
         case .easy: theme.palette.accent
         }
     }

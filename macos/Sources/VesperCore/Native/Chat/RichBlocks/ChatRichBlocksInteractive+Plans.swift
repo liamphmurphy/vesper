@@ -12,6 +12,17 @@ public struct ChatWeekSpec: ChatRichBlockSpec {
         public var end: Date
         public var note: String?
         public var isSuggestion: Bool
+        /// Drawn in the strip above the hours instead of on them; `start` and `end` are midnights.
+        public var allDay: Bool
+    }
+
+    /// An all-day item's bar in the strip above the hours, across the shown days it covers.
+    public struct AllDayBar: Sendable, Hashable {
+        public var itemIndex: Int
+        public var firstDay: Int
+        public var lastDay: Int
+        /// The bar's row in the strip, so all-day items on the same days stack instead of overlapping.
+        public var lane: Int
     }
 
     /// One item's piece of one day, placed side by side with whatever it overlaps.
@@ -34,8 +45,9 @@ public struct ChatWeekSpec: ChatRichBlockSpec {
     public var dayStartHour: Int
     public var dayEndHour: Int
     public var items: [Item]
-    /// The laid-out blocks, one list per shown day.
+    /// The laid-out timed blocks, one list per shown day.
     public var dayBlocks: [[Block]]
+    public var allDayBars: [AllDayBar]
 
     public var timeZone: TimeZone { TimeZone(identifier: timeZoneID) ?? .current }
     var calendar: Calendar { ActDay.gregorian(timeZone) }
@@ -70,11 +82,13 @@ public struct ChatWeekSpec: ChatRichBlockSpec {
         for (prefix, key, isSuggestion) in [("e", "events", false), ("s", "suggestions", true)] {
             for (i, raw) in ChatRichBlockJSON.objects(obj, key).enumerated() {
                 guard let title = ChatRichBlockJSON.string(raw, "title"),
-                      let s = ChatRichBlockJSON.string(raw, "start").flatMap({ localTime($0, timeZone: zone) }),
-                      let e = ChatRichBlockJSON.string(raw, "end").flatMap({ localTime($0, timeZone: zone) }),
-                      e > s, let lo = bounds.first, let hi = bounds.last, s < hi, e > lo
+                      let span = span(raw, calendar: calendar),
+                      let lo = bounds.first, let hi = bounds.last, span.start < hi, span.end > lo
                 else { continue }
-                items.append(Item(id: "\(prefix)\(i)", title: title, start: s, end: e, note: ChatRichBlockJSON.string(raw, "note"), isSuggestion: isSuggestion))
+                items.append(Item(
+                    id: "\(prefix)\(i)", title: title, start: span.start, end: span.end,
+                    note: ChatRichBlockJSON.string(raw, "note"), isSuggestion: isSuggestion, allDay: span.allDay
+                ))
             }
         }
         return .success(ChatWeekSpec(
@@ -85,8 +99,44 @@ public struct ChatWeekSpec: ChatRichBlockSpec {
             dayStartHour: startHour,
             dayEndHour: endHour,
             items: items,
-            dayBlocks: layout(items: items, dayBounds: bounds, calendar: calendar)
+            dayBlocks: layout(items: items, dayBounds: bounds, calendar: calendar),
+            allDayBars: allDayBars(items: items, dayBounds: bounds)
         ))
+    }
+
+    /// An item's start and end, and whether it's all-day. It's all-day when it says so (`allDay`),
+    /// when its start is a bare date, or when it runs from one midnight to a later one, which is
+    /// how an all-day event reads as times. All-day items cover whole days: a bare end date
+    /// includes that day, and with no end the item is the start's day alone.
+    static func span(_ raw: [String: JSONValue], calendar: Calendar) -> (start: Date, end: Date, allDay: Bool)? {
+        let zone = calendar.timeZone
+        guard let startText = ChatRichBlockJSON.string(raw, "start") else { return nil }
+        let endText = ChatRichBlockJSON.string(raw, "end")
+        let startDay = ActDay.date(startText, calendar: calendar)
+        if startDay != nil || ChatRichBlockJSON.bool(raw, "allDay", "all_day") == true {
+            guard let s = startDay ?? localTime(startText, timeZone: zone).map(calendar.startOfDay(for:)) else { return nil }
+            let end: Date?
+            if let endText {
+                if let endDay = ActDay.date(endText, calendar: calendar) {
+                    end = calendar.date(byAdding: .day, value: 1, to: endDay)
+                } else if let t = localTime(endText, timeZone: zone) {
+                    let midnight = calendar.startOfDay(for: t)
+                    end = t == midnight ? t : calendar.date(byAdding: .day, value: 1, to: midnight)
+                } else {
+                    return nil
+                }
+            } else {
+                end = calendar.date(byAdding: .day, value: 1, to: s)
+            }
+            guard let e = end, e > s else { return nil }
+            return (s, e, true)
+        }
+        guard let s = localTime(startText, timeZone: zone),
+              let e = endText.flatMap({ localTime($0, timeZone: zone) }),
+              e > s
+        else { return nil }
+        let midnightToMidnight = calendar.startOfDay(for: s) == s && calendar.startOfDay(for: e) == e
+        return (s, e, midnightToMidnight)
     }
 
     /// A local date-time ("2026-12-08T13:00", seconds or a space allowed) in `timeZone`; a time
@@ -109,8 +159,9 @@ public struct ChatWeekSpec: ChatRichBlockSpec {
         return nil
     }
 
-    /// Clips each item to the days it touches (an event past midnight continues the next day) and
-    /// sets overlapping blocks side by side.
+    /// Clips each timed item to the days it touches (an event past midnight continues the next day)
+    /// and sets overlapping blocks side by side. All-day items go in `allDayBars` instead, so they
+    /// don't stretch the hours to a full day.
     static func layout(items: [Item], dayBounds: [Date], calendar: Calendar) -> [[Block]] {
         guard dayBounds.count >= 2 else { return [] }
         // The wall clock rather than seconds since midnight: a 23- or 25-hour day would otherwise
@@ -122,6 +173,7 @@ public struct ChatWeekSpec: ChatRichBlockSpec {
         return (0..<(dayBounds.count - 1)).map { day in
             let lo = dayBounds[day], hi = dayBounds[day + 1]
             let blocks = items.enumerated().compactMap { i, item -> Block? in
+                guard !item.allDay else { return nil }
                 let s = max(item.start, lo), e = min(item.end, hi)
                 guard e > s else { return nil }
                 let startMinute = s == lo ? 0 : wallMinute(s)
@@ -165,7 +217,37 @@ public struct ChatWeekSpec: ChatRichBlockSpec {
         return blocks
     }
 
+    /// One bar per all-day item, clipped to the shown days. Each takes the first lane free on all
+    /// of its days, longer bars first.
+    static func allDayBars(items: [Item], dayBounds: [Date]) -> [AllDayBar] {
+        guard dayBounds.count >= 2 else { return [] }
+        let days = 0..<(dayBounds.count - 1)
+        var bars = items.enumerated().compactMap { i, item -> AllDayBar? in
+            guard item.allDay,
+                  let first = days.first(where: { dayBounds[$0 + 1] > item.start }),
+                  let last = days.last(where: { dayBounds[$0] < item.end }),
+                  first <= last
+            else { return nil }
+            return AllDayBar(itemIndex: i, firstDay: first, lastDay: last, lane: 0)
+        }
+        bars.sort { ($0.firstDay, -$0.lastDay, $0.itemIndex) < ($1.firstDay, -$1.lastDay, $1.itemIndex) }
+        var laneLastDays: [Int] = []
+        for i in bars.indices {
+            if let free = laneLastDays.firstIndex(where: { $0 < bars[i].firstDay }) {
+                bars[i].lane = free
+                laneLastDays[free] = bars[i].lastDay
+            } else {
+                bars[i].lane = laneLastDays.count
+                laneLastDays.append(bars[i].lastDay)
+            }
+        }
+        return bars
+    }
+
     // MARK: Derived
+
+    /// Rows in the all-day strip; 0 hides it.
+    public var allDayLaneCount: Int { (allDayBars.map(\.lane).max() ?? -1) + 1 }
 
     /// The hours drawn: the block's day hours, widened to fit every item.
     public var visibleHours: (start: Int, end: Int) {
@@ -203,8 +285,13 @@ public struct ChatWeekSpec: ChatRichBlockSpec {
         return "\(h % 12 == 0 ? 12 : h % 12) \(h < 12 ? "AM" : "PM")"
     }
 
-    /// An item's times in the block's zone: "1:00 PM – 3:00 PM".
+    /// An item's times in the block's zone: "1:00 PM – 3:00 PM", "All day" or "All day, Fri 11 – Sun 13".
     public func timeRange(_ item: Item) -> String {
+        if item.allDay {
+            let lastDay = item.end.addingTimeInterval(-1)
+            if calendar.isDate(item.start, inSameDayAs: lastDay) { return "All day" }
+            return "All day, \(ActDay.format(item.start, "EEE d", timeZone: timeZone)) – \(ActDay.format(lastDay, "EEE d", timeZone: timeZone))"
+        }
         let s = ActDay.format(item.start, "h:mm a", timeZone: timeZone)
         let sameDay = calendar.isDate(item.start, inSameDayAs: item.end)
         let e = ActDay.format(item.end, sameDay ? "h:mm a" : "EEE h:mm a", timeZone: timeZone)
@@ -213,6 +300,11 @@ public struct ChatWeekSpec: ChatRichBlockSpec {
 
     public var markdownFallback: String {
         var sections: [String] = []
+        func line(_ item: Item) -> String {
+            var line = "- \(timeRange(item)) · \(item.isSuggestion ? "_Suggested:_ " : "")\(item.title)"
+            if let note = item.note { line += " (\(note))" }
+            return line
+        }
         for day in 0..<days {
             let firstPieces = dayBlocks.indices.contains(day)
                 ? dayBlocks[day].filter { block in
@@ -220,13 +312,10 @@ public struct ChatWeekSpec: ChatRichBlockSpec {
                     !dayBlocks[..<day].contains { $0.contains { $0.itemIndex == block.itemIndex } }
                 }
                 : []
-            guard !firstPieces.isEmpty else { continue }
-            let lines = firstPieces.sorted { $0.startMinute < $1.startMinute }.map { block -> String in
-                let item = items[block.itemIndex]
-                var line = "- \(timeRange(item)) · \(item.isSuggestion ? "_Suggested:_ " : "")\(item.title)"
-                if let note = item.note { line += " (\(note))" }
-                return line
-            }
+            let allDayLines = allDayBars.filter { $0.firstDay == day }.map { line(items[$0.itemIndex]) }
+            let timedLines = firstPieces.sorted { $0.startMinute < $1.startMinute }.map { line(items[$0.itemIndex]) }
+            let lines = allDayLines + timedLines
+            guard !lines.isEmpty else { continue }
             sections.append("**\(longDayLabel(day))**\n" + lines.joined(separator: "\n"))
         }
         if sections.isEmpty {

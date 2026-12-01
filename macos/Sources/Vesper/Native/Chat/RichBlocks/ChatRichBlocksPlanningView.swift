@@ -218,7 +218,7 @@ struct ChatEstimateCardView: View {
     @ViewBuilder
     private func riskPill(_ risk: ChatEstimateRisk?) -> some View {
         if let risk {
-            PlanPill(text: risk.label, color: ChatVizPalette.toneColor(risk.tone, theme: theme))
+            PlanPill(text: risk.label, color: ChatVizPalette.toneTextColor(risk.tone, theme: theme))
                 .accessibilityLabel("\(risk.label) risk")
         } else {
             Text("—")
@@ -355,7 +355,7 @@ struct ChatDecisionCardView: View {
     }
 
     private func killCriteria(_ text: String) -> some View {
-        let warning = theme.swiftUIColor("state-progress", fallback: .orange)
+        let warning = ChatVizPalette.toneTextColor("warning", theme: theme)
         return HStack(alignment: .top, spacing: 8) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .foregroundStyle(warning)
@@ -531,6 +531,10 @@ struct ChatPositionsCardView: View {
         ChatVizPalette.toneColor(side.tone, theme: theme)
     }
 
+    private func textColor(_ side: ChatStanceSide) -> Color {
+        ChatVizPalette.toneTextColor(side.tone, theme: theme)
+    }
+
     private var tallyStrip: some View {
         let tally = spec.tally
         let total = max(1, tally.reduce(0) { $0 + $1.count })
@@ -556,7 +560,7 @@ struct ChatPositionsCardView: View {
 
     private func row(_ position: ChatPosition) -> some View {
         let p = theme.palette
-        let tint = color(position.stance.side)
+        let tint = textColor(position.stance.side)
         return HStack(alignment: .top, spacing: 10) {
             Text(position.initials)
                 .font(.system(size: theme.pointSize(.micro), weight: .bold))
@@ -573,7 +577,7 @@ struct ChatPositionsCardView: View {
                     PlanPill(text: position.stance.label, color: tint)
                     Spacer(minLength: 8)
                     if let confidence = position.confidence {
-                        PlanMeter(fraction: Double(confidence) / 100, color: tint, height: 4)
+                        PlanMeter(fraction: Double(confidence) / 100, color: color(position.stance.side), height: 4)
                             .frame(width: 60)
                         Text("\(confidence)%")
                             .font(.system(size: theme.pointSize(.micro)).monospacedDigit())
