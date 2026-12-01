@@ -248,8 +248,10 @@ struct ChatAskCardView: View {
         state.value("ask.\(field.id)").flatMap(ChatAskSpec.Answer.init(json:)) ?? spec.initialAnswer(for: field)
     }
 
-    private func setAnswer(_ field: ChatAskSpec.Field, _ answer: ChatAskSpec.Answer?) {
-        state.set("ask.\(field.id)", answer?.json)
+    /// Clearing stores an empty answer rather than removing the draft: without a draft the field
+    /// falls back to its `default`, which would put a deselected pick or cleared date right back.
+    private func setAnswer(_ field: ChatAskSpec.Field, _ answer: ChatAskSpec.Answer) {
+        state.set("ask.\(field.id)", answer.json)
     }
 
     /// In the state store rather than @State, so a card rebuilt mid-send can't send twice.
@@ -350,7 +352,7 @@ struct ChatAskCardView: View {
         case .single where field.options.count > 5:
             Picker(field.label, selection: Binding(
                 get: { picks.first ?? "" },
-                set: { setAnswer(field, $0.isEmpty ? nil : .choices([$0])) }
+                set: { setAnswer(field, .choices($0.isEmpty ? [] : [$0])) }
             )) {
                 Text("Choose…").tag("")
                 ForEach(field.options, id: \.self) { Text($0).tag($0) }
@@ -364,10 +366,10 @@ struct ChatAskCardView: View {
                     let on = picks.contains(option)
                     Button {
                         if field.type == .single {
-                            setAnswer(field, on ? nil : .choices([option]))
+                            setAnswer(field, .choices(on ? [] : [option]))
                         } else {
                             let next = on ? picks.filter { $0 != option } : field.options.filter { picks.contains($0) || $0 == option }
-                            setAnswer(field, next.isEmpty ? .choices([]) : .choices(next))
+                            setAnswer(field, .choices(next))
                         }
                     } label: {
                         ActChip(label: option, symbol: field.type == .multi ? (on ? "checkmark" : "plus") : nil, isOn: on)
@@ -453,7 +455,7 @@ struct ChatAskCardView: View {
                 .labelsHidden()
                 .fixedSize()
                 Button {
-                    setAnswer(field, nil)
+                    setAnswer(field, .date(""))
                 } label: {
                     Image(systemName: "xmark.circle.fill").foregroundStyle(p.tertiaryText)
                 }
@@ -481,13 +483,15 @@ struct ChatQuizCardView: View {
     let spec: ChatQuizSpec
     let env: ChatRichBlockEnv
 
-    @State private var isAdding = false
     @State private var shownAt = Date()
     @FocusState private var focused: Bool
 
     private var state: ActState { ActState(env: env) }
     private var index: Int { min(spec.cards.count, max(0, state.int("quiz.index", default: 0))) }
     private var flipped: Bool { state.bool("quiz.flipped") }
+    /// In the state store rather than @State, so a card rebuilt mid-save can't start a second
+    /// save loop that creates the in-flight card twice.
+    private var isAdding: Bool { state.bool("quiz.adding") }
 
     /// Ratings given so far, by card position.
     private var ratings: [Int: RetentionRating] {
@@ -725,7 +729,7 @@ struct ChatQuizCardView: View {
 
     private func addCards() {
         guard !isAdding, let client = context.store.client else { return }
-        isAdding = true
+        state.set("quiz.adding", .bool(true))
         let cards = spec.unsavedCards
         let deck = spec.deckName
         let source = spec.title ?? ""
@@ -743,7 +747,7 @@ struct ChatQuizCardView: View {
                     break
                 }
             }
-            isAdding = false
+            state.set("quiz.adding", nil)
             if let failure {
                 context.showToast(ToastItemModel(id: "quiz.add.err", title: failure, tone: .error))
             } else {

@@ -96,6 +96,27 @@ final class ChatRichBlocksInteractiveTests: XCTestCase {
         XCTAssertNotNil(ChatAskSpec.parse(#"{"fields":[{"id":"b","label":"B","type":"multi"}]}"#).failureMessage)
     }
 
+    func testAskClearedFieldStaysEmptyOverItsDefault() throws {
+        let spec = try ask(#"{"fields":[{"id":"pick","label":"Pick","type":"single","options":["A","A","B"],"default":"A"},{"id":"when","label":"When","type":"date","default":"2026-12-24"}]}"#)
+        XCTAssertEqual(spec.fields[0].options, ["A", "B"], "duplicate options are dropped")
+        // The card stores a cleared pick or date as an empty answer, which must survive the state
+        // store and win over the field's default.
+        let cleared: [String: ChatAskSpec.Answer] = [
+            "pick": try XCTUnwrap(ChatAskSpec.Answer(json: ChatAskSpec.Answer.choices([]).json)),
+            "when": try XCTUnwrap(ChatAskSpec.Answer(json: ChatAskSpec.Answer.date("").json)),
+        ]
+        let answers = spec.effectiveAnswers(drafts: cleared)
+        XCTAssertTrue(spec.canSend(answers))
+        XCTAssertEqual(spec.replyMessage(answers: answers), "**Pick:** —\n**When:** —")
+    }
+
+    func testAskReplyLabelsDropAsterisksAndLineBreaks() throws {
+        let spec = try ask(#"{"fields":[{"id":"a","label":"**Bold** name","type":"text"},{"id":"b","label":"Two\nlines","type":"text"}]}"#)
+        let reply = spec.replyMessage(answers: ["a": .text("x"), "b": .text("y")])
+        XCTAssertEqual(reply, "**Bold name:** x\n**Two lines:** y")
+        XCTAssertEqual(spec.submittedAnswers(nextMessageBody: reply), ["a": "x", "b": "y"])
+    }
+
     // MARK: - quiz
 
     private let quizExample = #"{"title":"Swift concurrency","deck":"Swift","cards":[{"front":"What does @MainActor guarantee?","back":"The code runs on the main actor, so UI state is touched from one place."},{"front":"When does a Task inherit its actor?","back":"An unstructured `Task { }` inherits the caller's actor; `Task.detached` doesn't."}]}"#
@@ -120,6 +141,11 @@ final class ChatRichBlocksInteractiveTests: XCTestCase {
         let tally = ChatQuizSpec.tally([.good, .again, .good, .easy])
         XCTAssertEqual(tally.map(\.rating), [.again, .hard, .good, .easy])
         XCTAssertEqual(tally.map(\.count), [1, 0, 2, 1])
+
+        // A bare `id` is the persona's own numbering, not a retention card.
+        let numbered = try ChatQuizSpec.parse(#"{"cards":[{"id":"q1","front":"Q","back":"A"}]}"#).get()
+        XCTAssertNil(numbered.cards[0].cardId)
+        XCTAssertEqual(numbered.unsavedCards.count, 1)
 
         XCTAssertEqual(ChatQuizSpec.parse(#"{"deck":"x"}"#).failureMessage, "A quiz block needs a cards list.")
         XCTAssertNotNil(ChatQuizSpec.parse(#"{"cards":[{"front":"Q"}]}"#).failureMessage)
@@ -189,6 +215,18 @@ final class ChatRichBlocksInteractiveTests: XCTestCase {
         XCTAssertEqual(["A", "B", "C"].map { byTitle[$0]?.columnCount }, [2, 2, 2])
         XCTAssertEqual(byTitle["D"]?.column, 0)
         XCTAssertEqual(byTitle["D"]?.columnCount, 1)
+    }
+
+    func testWeekPlacesBlocksByWallClockOnDSTChangeDays() throws {
+        // 2027-03-14 is 23 hours long in Los Angeles, 2026-11-01 is 25.
+        let spring = try ChatWeekSpec.parse(#"{"start":"2027-03-14","days":1,"timezone":"America/Los_Angeles","events":[{"title":"X","start":"2027-03-14T09:00","end":"2027-03-14T10:00"},{"title":"Late","start":"2027-03-14T22:00","end":"2027-03-15T01:00"}]}"#).get()
+        XCTAssertEqual(spring.dayBlocks[0].map(\.startMinute), [540, 1320])
+        XCTAssertEqual(spring.dayBlocks[0].map(\.endMinute), [600, 1440])
+        XCTAssertEqual(spring.visibleHours.end, 24)
+
+        let fall = try ChatWeekSpec.parse(#"{"start":"2026-11-01","days":1,"timezone":"America/Los_Angeles","events":[{"title":"X","start":"2026-11-01T09:00","end":"2026-11-01T10:30"}]}"#).get()
+        XCTAssertEqual(fall.dayBlocks[0].first?.startMinute, 540)
+        XCTAssertEqual(fall.dayBlocks[0].first?.endMinute, 630)
     }
 
     // MARK: - workout
@@ -273,6 +311,14 @@ final class ChatRichBlocksInteractiveTests: XCTestCase {
         XCTAssertEqual(ChatRecipeSpec.formatQuantity(0.74), "¾")
         XCTAssertEqual(ChatRecipeSpec.formatQuantity(1.99), "2")
         XCTAssertEqual(ChatRecipeSpec.formatQuantity(0.1), "0.1")
+        XCTAssertEqual(ChatRecipeSpec.formatQuantity(0.125), "⅛")
+        XCTAssertEqual(ChatRecipeSpec.formatQuantity(1.375), "1⅜")
+        XCTAssertEqual(ChatRecipeSpec.formatQuantity(0.625), "⅝")
+        XCTAssertEqual(ChatRecipeSpec.formatQuantity(0.875), "⅞")
+        XCTAssertEqual(ChatRecipeSpec.formatQuantity(0.6), "0.6")
+        XCTAssertEqual(ChatRecipeSpec.formatQuantity(0.04), "0.04")
+        XCTAssertEqual(ChatRecipeSpec.formatQuantity(0.03125), "0.031")
+        XCTAssertEqual(ChatRecipeSpec.formatQuantity(0.004), "0.004")
         XCTAssertEqual(ChatRecipeSpec.formatQuantity(2.4), "2.4")
         XCTAssertEqual(ChatRecipeSpec.formatQuantity(12.5), "12.5")
         XCTAssertEqual(ChatRecipeSpec.formatQuantity(200), "200")
@@ -288,6 +334,11 @@ final class ChatRichBlocksInteractiveTests: XCTestCase {
         XCTAssertEqual(spec.line(spec.ingredients[0]), "½ cup flour")
         XCTAssertEqual(spec.line(spec.ingredients[1]), "pepper, a pinch")
         XCTAssertEqual(spec.scale(for: 3), 1, "without servings nothing scales")
+
+        let pinch = try ChatRecipeSpec.parse(#"{"servings":4,"tags":["vegetarian","Quick","vegetarian"],"ingredients":[{"item":"cayenne","quantity":0.125,"unit":"tsp"}],"steps":["Mix."]}"#).get()
+        XCTAssertEqual(pinch.tags, ["vegetarian", "Quick"], "a repeated tag would give the chips duplicate ids")
+        XCTAssertEqual(pinch.line(pinch.ingredients[0]), "⅛ tsp cayenne")
+        XCTAssertEqual(pinch.line(pinch.ingredients[0], servings: 1), "0.031 tsp cayenne")
     }
 
     // MARK: - itinerary
@@ -314,7 +365,7 @@ final class ChatRichBlocksInteractiveTests: XCTestCase {
         XCTAssertEqual(spec.days.count, 1)
         XCTAssertEqual(spec.days[0].items[0].kind, .other)
         XCTAssertEqual(spec.days[0].pinned.count, 0, "an out-of-range coordinate isn't pinned")
-        XCTAssertEqual(spec.heading(0), "Day 1")
+        XCTAssertEqual(spec.heading(0), "Day 2", "the dropped first day keeps the second its own number")
         XCTAssertEqual(ChatItinerarySpec.parse(#"{"title":"Trip"}"#).failureMessage, "An itinerary block needs a days list.")
         XCTAssertNotNil(ChatItinerarySpec.parse(#"{"days":[{"items":[]}]}"#).failureMessage)
     }

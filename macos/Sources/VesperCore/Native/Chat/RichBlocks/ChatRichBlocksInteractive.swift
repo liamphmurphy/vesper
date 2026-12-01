@@ -476,7 +476,7 @@ public struct ChatQuizSpec: ChatRichBlockSpec {
             guard let front = ChatRichBlockJSON.string(raw, "front", "question"),
                   let back = ChatRichBlockJSON.string(raw, "back", "answer")
             else { return nil }
-            return Card(front: front, back: back, cardId: ChatRichBlockJSON.string(raw, "cardId", "card_id", "id"))
+            return Card(front: front, back: back, cardId: ChatRichBlockJSON.string(raw, "cardId", "card_id"))
         }
         guard !cards.isEmpty else {
             return .failure(ChatVisualizationError("None of this quiz block's cards has both a front and a back."))

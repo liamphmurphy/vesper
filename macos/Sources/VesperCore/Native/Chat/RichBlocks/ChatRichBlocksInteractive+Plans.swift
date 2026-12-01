@@ -18,7 +18,8 @@ public struct ChatWeekSpec: ChatRichBlockSpec {
     public struct Block: Sendable, Hashable {
         public var itemIndex: Int
         public var day: Int
-        /// Minutes from the day's midnight.
+        /// Wall-clock minutes into the day in the block's zone, so a DST-change day still lines up
+        /// with the hour rows; 1440 for a piece that runs to midnight.
         public var startMinute: Double
         public var endMinute: Double
         public var column: Int
@@ -84,7 +85,7 @@ public struct ChatWeekSpec: ChatRichBlockSpec {
             dayStartHour: startHour,
             dayEndHour: endHour,
             items: items,
-            dayBlocks: layout(items: items, dayBounds: bounds)
+            dayBlocks: layout(items: items, dayBounds: bounds, calendar: calendar)
         ))
     }
 
@@ -110,16 +111,25 @@ public struct ChatWeekSpec: ChatRichBlockSpec {
 
     /// Clips each item to the days it touches (an event past midnight continues the next day) and
     /// sets overlapping blocks side by side.
-    static func layout(items: [Item], dayBounds: [Date]) -> [[Block]] {
+    static func layout(items: [Item], dayBounds: [Date], calendar: Calendar) -> [[Block]] {
         guard dayBounds.count >= 2 else { return [] }
+        // The wall clock rather than seconds since midnight: a 23- or 25-hour day would otherwise
+        // shift every block after the change by an hour against its label.
+        func wallMinute(_ date: Date) -> Double {
+            let c = calendar.dateComponents([.hour, .minute, .second], from: date)
+            return Double((c.hour ?? 0) * 60 + (c.minute ?? 0)) + Double(c.second ?? 0) / 60
+        }
         return (0..<(dayBounds.count - 1)).map { day in
             let lo = dayBounds[day], hi = dayBounds[day + 1]
             let blocks = items.enumerated().compactMap { i, item -> Block? in
                 let s = max(item.start, lo), e = min(item.end, hi)
                 guard e > s else { return nil }
+                let startMinute = s == lo ? 0 : wallMinute(s)
+                // The repeated hour of a fall-back day can put the end's wall clock before the start's.
+                let endMinute = e == hi ? 1440 : max(startMinute, wallMinute(e))
                 return Block(
                     itemIndex: i, day: day,
-                    startMinute: s.timeIntervalSince(lo) / 60, endMinute: e.timeIntervalSince(lo) / 60,
+                    startMinute: startMinute, endMinute: endMinute,
                     column: 0, columnCount: 1
                 )
             }
@@ -297,7 +307,7 @@ public struct ChatRecipeSpec: ChatRichBlockSpec {
             servings: ChatRichBlockJSON.int(obj, "servings").flatMap { $0 > 0 ? $0 : nil },
             prepMinutes: ChatRichBlockJSON.int(obj, "prepMinutes").flatMap { $0 > 0 ? $0 : nil },
             cookMinutes: ChatRichBlockJSON.int(obj, "cookMinutes").flatMap { $0 > 0 ? $0 : nil },
-            tags: ChatRichBlockJSON.strings(obj, "tags"),
+            tags: ActJSON.labels(obj, "tags"),
             ingredients: ingredients,
             steps: steps,
             nutrition: nutrition(obj["nutrition"]?.objectVal ?? [:])
@@ -355,20 +365,30 @@ public struct ChatRecipeSpec: ChatRichBlockSpec {
         return Double(servings) / Double(base)
     }
 
-    /// A quantity as a cook would write it: ¼ ⅓ ½ ⅔ ¾ and mixed numbers like 1½ for small amounts
-    /// close to one, otherwise at most one decimal.
+    /// A quantity as a cook would write it: eighths, thirds and quarters as ⅛ ¼ ⅓ ⅜ ½ ⅝ ⅔ ¾ ⅞ and
+    /// mixed numbers like 1½ for small amounts close to one; otherwise at most one decimal, or two
+    /// significant digits under 1 so a pinch scaled down never reads "0".
     public static func formatQuantity(_ value: Double) -> String {
         guard value.isFinite, value > 0 else { return "0" }
-        let glyphs: [(Double, String)] = [(0.25, "¼"), (1.0 / 3, "⅓"), (0.5, "½"), (2.0 / 3, "⅔"), (0.75, "¾")]
+        let glyphs: [(Double, String)] = [
+            (0.125, "⅛"), (0.25, "¼"), (1.0 / 3, "⅓"), (0.375, "⅜"), (0.5, "½"),
+            (0.625, "⅝"), (2.0 / 3, "⅔"), (0.75, "¾"), (0.875, "⅞"),
+        ]
         let tolerance = 0.03
+        // Tighter than `tolerance`: eighths sit close together, and 0.1 or 2.4 shouldn't snap to one.
+        let glyphTolerance = 0.02
         if value < 10 {
             let whole = value.rounded(.down)
             let fraction = value - whole
-            if fraction < tolerance { return whole == 0 ? ActNumber.format(value, decimals: 2) : ActNumber.format(whole) }
+            if whole > 0, fraction < tolerance { return ActNumber.format(whole) }
             if fraction > 1 - tolerance { return ActNumber.format(whole + 1) }
-            if let glyph = glyphs.first(where: { abs($0.0 - fraction) < tolerance })?.1 {
-                return whole == 0 ? glyph : "\(ActNumber.format(whole))\(glyph)"
+            if let glyph = glyphs.min(by: { abs($0.0 - fraction) < abs($1.0 - fraction) }),
+               abs(glyph.0 - fraction) < glyphTolerance {
+                return whole == 0 ? glyph.1 : "\(ActNumber.format(whole))\(glyph.1)"
             }
+        }
+        if value < 1 {
+            return ActNumber.format(value, decimals: max(2, 1 - Int(log10(value).rounded(.down))))
         }
         return ActNumber.format(value, decimals: 1)
     }
@@ -456,6 +476,9 @@ public struct ChatItinerarySpec: ChatRichBlockSpec {
     }
 
     public struct Day: Sendable, Hashable {
+        /// The day's 1-based position as written, so dropping an empty day doesn't renumber the
+        /// undated ones after it.
+        public var number: Int
         public var date: String?
         public var label: String?
         public var items: [Item]
@@ -477,7 +500,7 @@ public struct ChatItinerarySpec: ChatRichBlockSpec {
         guard !raws.isEmpty else {
             return .failure(ChatVisualizationError("An itinerary block needs a days list."))
         }
-        let days = raws.compactMap { raw -> Day? in
+        let days = raws.enumerated().compactMap { position, raw -> Day? in
             let items = ChatRichBlockJSON.objects(raw, "items").compactMap { o -> Item? in
                 guard let title = ChatRichBlockJSON.string(o, "title") else { return nil }
                 return Item(
@@ -492,7 +515,7 @@ public struct ChatItinerarySpec: ChatRichBlockSpec {
                 )
             }
             guard !items.isEmpty else { return nil }
-            return Day(date: ChatRichBlockJSON.string(raw, "date"), label: ChatRichBlockJSON.string(raw, "label", "title"), items: items)
+            return Day(number: position + 1, date: ChatRichBlockJSON.string(raw, "date"), label: ChatRichBlockJSON.string(raw, "label", "title"), items: items)
         }
         guard !days.isEmpty else {
             return .failure(ChatVisualizationError("None of this itinerary block's days has an item with a title."))
@@ -500,7 +523,8 @@ public struct ChatItinerarySpec: ChatRichBlockSpec {
         return .success(ChatItinerarySpec(title: ChatRichBlockJSON.string(obj, "title"), days: days))
     }
 
-    /// A day's header: "Fri 12 Mar · Arrive", the raw date when it isn't yyyy-MM-dd, or "Day 2".
+    /// A day's header: "Fri 12 Mar · Arrive", the raw date when it isn't yyyy-MM-dd, or "Day 2"
+    /// from its position as written.
     public func heading(_ index: Int) -> String {
         guard days.indices.contains(index) else { return "Day \(index + 1)" }
         let day = days[index]
@@ -509,7 +533,7 @@ public struct ChatItinerarySpec: ChatRichBlockSpec {
             ActDay.date(text, calendar: ActDay.gregorian(utc)).map { ActDay.format($0, "EEE d MMM", timeZone: utc) } ?? text
         }
         let parts = [date, day.label].compactMap { $0 }
-        return parts.isEmpty ? "Day \(index + 1)" : parts.joined(separator: " · ")
+        return parts.isEmpty ? "Day \(day.number)" : parts.joined(separator: " · ")
     }
 
     public var markdownFallback: String {

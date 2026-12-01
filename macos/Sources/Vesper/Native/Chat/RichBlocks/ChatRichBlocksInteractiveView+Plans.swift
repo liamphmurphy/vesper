@@ -12,13 +12,16 @@ struct ChatWeekCardView: View {
     let env: ChatRichBlockEnv
 
     @State private var openSuggestion: String?
-    @State private var addingSuggestion: String?
 
     private static let hourHeight: CGFloat = 36
     private static let gutter: CGFloat = 40
     private static let maxVisibleHours = 12
 
     private var state: ActState { ActState(env: env) }
+
+    /// The suggestion being added, kept in the state store rather than @State so a card rebuilt
+    /// mid-request can't add the same event twice.
+    private var addingSuggestion: String? { state.value("week.adding")?.stringValue }
 
     var body: some View {
         let hours = spec.visibleHours
@@ -199,9 +202,9 @@ struct ChatWeekCardView: View {
 
     private func add(_ item: ChatWeekSpec.Item) {
         guard addingSuggestion == nil, let client = context.store.client else { return }
-        addingSuggestion = item.id
+        state.set("week.adding", .string(item.id))
         Task {
-            defer { addingSuggestion = nil }
+            defer { state.set("week.adding", nil) }
             do {
                 _ = try await client.send(CalendarAPI.createEvent(
                     title: item.title,
