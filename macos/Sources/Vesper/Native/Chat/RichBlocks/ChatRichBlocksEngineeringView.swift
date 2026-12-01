@@ -75,12 +75,15 @@ struct EngHeaderIconButton: View {
     }
 }
 
-/// Theme colors the engineering cards share.
+/// Theme colors the engineering cards share: `pass`, `fail` and `warn` for text and the tinted
+/// chips behind it, the `…Fill` ones for bars.
 @MainActor
 enum EngColors {
-    static func pass(_ theme: ThemeTokens) -> Color { ChatVizPalette.toneColor("success", theme: theme) }
-    static func fail(_ theme: ThemeTokens) -> Color { ChatVizPalette.toneColor("error", theme: theme) }
-    static func warn(_ theme: ThemeTokens) -> Color { ChatVizPalette.toneColor("warning", theme: theme) }
+    static func pass(_ theme: ThemeTokens) -> Color { ChatVizPalette.toneTextColor("success", theme: theme) }
+    static func fail(_ theme: ThemeTokens) -> Color { ChatVizPalette.toneTextColor("error", theme: theme) }
+    static func warn(_ theme: ThemeTokens) -> Color { ChatVizPalette.toneTextColor("warning", theme: theme) }
+    static func passFill(_ theme: ThemeTokens) -> Color { ChatVizPalette.toneColor("success", theme: theme) }
+    static func failFill(_ theme: ThemeTokens) -> Color { ChatVizPalette.toneColor("error", theme: theme) }
 }
 
 // MARK: - run
@@ -266,8 +269,8 @@ private struct EngRunSummaryBar: View {
     var body: some View {
         let p = theme.palette
         let parts: [(Int, Color)] = [
-            (summary.passed, EngColors.pass(theme)),
-            (summary.failed, EngColors.fail(theme)),
+            (summary.passed, EngColors.passFill(theme)),
+            (summary.failed, EngColors.failFill(theme)),
             (summary.skipped, p.tertiaryText.opacity(0.6)),
         ].filter { $0.0 > 0 }
         VStack(alignment: .leading, spacing: 4) {
@@ -577,8 +580,8 @@ struct ChatChangesetCardView: View {
         let addWidth = width * CGFloat(adds) / scale
         let delWidth = width * CGFloat(dels) / scale
         return HStack(spacing: 0) {
-            Rectangle().fill(EngColors.pass(theme)).frame(width: addWidth)
-            Rectangle().fill(EngColors.fail(theme)).frame(width: delWidth)
+            Rectangle().fill(EngColors.passFill(theme)).frame(width: addWidth)
+            Rectangle().fill(EngColors.failFill(theme)).frame(width: delWidth)
             Spacer(minLength: 0)
         }
         .frame(width: width, height: 5)

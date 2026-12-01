@@ -103,19 +103,22 @@ struct ChatVizPalette {
         return seriesColor(at: accentIndex).opacity(alpha)
     }
 
+    /// A tone's fill, for bars, dots, meters and sparklines. Text uses `toneTextColor`.
     static func toneColor(_ tone: String?, theme: ThemeTokens) -> Color {
-        switch tone?.lowercased() {
-        case "positive", "success", "done", "ok", "green":
-            return theme.swiftUIColor("state-done", fallback: .green)
-        case "warning", "progress", "amber", "yellow", "caution":
-            return theme.swiftUIColor("state-progress", fallback: .orange)
-        case "negative", "danger", "error", "blocked", "failed", "red":
-            return theme.swiftUIColor("pill-blocked-fg", fallback: .red)
-        case "accent", "info", "blue":
-            return theme.palette.accent
-        default:
-            return theme.palette.secondaryText
+        let tone = ChatTone(tone)
+        switch tone {
+        case .positive: return theme.swiftUIColor(tone.token, fallback: .green)
+        case .warning: return theme.swiftUIColor(tone.token, fallback: .orange)
+        case .negative: return theme.swiftUIColor(tone.token, fallback: .red)
+        case .accent: return theme.palette.accent
+        case .neutral: return theme.palette.secondaryText
         }
+    }
+
+    /// A tone for text and the tinted pill behind it: the fill, darkened in light mode where it
+    /// wouldn't read at 4.5:1 (`ChatTone.textHex`).
+    static func toneTextColor(_ tone: String?, theme: ThemeTokens) -> Color {
+        ChatTone(tone).textHex(in: theme).flatMap { Color(hex: $0) } ?? toneColor(tone, theme: theme)
     }
 }
 

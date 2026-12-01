@@ -1046,12 +1046,13 @@ struct ChatStatsCardView: View {
                                 .foregroundStyle(p.text)
                                 .lineLimit(1)
                             if let delta = tile.delta, !delta.isEmpty {
+                                let deltaCol = tile.tone != nil ? ChatVizPalette.toneTextColor(tile.tone, theme: theme) : toneCol
                                 Text(delta)
                                     .font(.system(size: theme.pointSize(.micro), weight: .medium, design: .monospaced))
-                                    .foregroundStyle(toneCol)
+                                    .foregroundStyle(deltaCol)
                                     .padding(.horizontal, 5)
                                     .padding(.vertical, 2)
-                                    .background(toneCol.opacity(0.14), in: Capsule())
+                                    .background(deltaCol.opacity(0.14), in: Capsule())
                             }
                         }
                         if tile.sparkline.count >= 2 {

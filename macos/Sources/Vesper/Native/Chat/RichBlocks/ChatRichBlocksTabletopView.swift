@@ -484,8 +484,8 @@ private struct TabRollStrip: View {
 
     private func pill(_ r: TabRollResult) -> some View {
         let micro = theme.pointSize(.micro)
-        let tone: Color? = r.isNatural20 ? theme.swiftUIColor("state-done", fallback: .green)
-            : r.isNatural1 ? theme.swiftUIColor("pill-blocked-fg", fallback: .red) : nil
+        let tone: Color? = r.isNatural20 ? ChatVizPalette.toneTextColor("positive", theme: theme)
+            : r.isNatural1 ? ChatVizPalette.toneTextColor("negative", theme: theme) : nil
         return VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 4) {
                 Text(r.label ?? r.notation)
@@ -656,6 +656,7 @@ struct ChatInitiativeCardView: View {
                         entry: entry,
                         isCurrent: entry.id == state.current,
                         sideColor: sideColor(entry.combatant.side),
+                        sideTextColor: sideColor(entry.combatant.side, forText: true),
                         onDamage: { amount in update { $0.damage(entry.id, amount, spec: spec) } },
                         onHeal: { amount in update { $0.heal(entry.id, amount, spec: spec) } },
                         onAddCondition: { name in update { $0.addCondition(entry.id, name) } },
@@ -709,13 +710,16 @@ struct ChatInitiativeCardView: View {
         .padding(.vertical, 8)
     }
 
-    private func sideColor(_ side: ChatInitiativeSpec.Side) -> Color {
+    /// The side's stripe color, or with `forText` its label's, darkened where the stripe is too faint to read.
+    private func sideColor(_ side: ChatInitiativeSpec.Side, forText: Bool = false) -> Color {
+        let tone: String
         switch side {
-        case .party: theme.palette.accent
-        case .ally: ChatVizPalette.toneColor("done", theme: theme)
-        case .enemy: ChatVizPalette.toneColor("negative", theme: theme)
-        case .neutral: theme.palette.tertiaryText
+        case .party: return theme.palette.accent
+        case .neutral: return theme.palette.tertiaryText
+        case .ally: tone = "done"
+        case .enemy: tone = "negative"
         }
+        return forText ? ChatVizPalette.toneTextColor(tone, theme: theme) : ChatVizPalette.toneColor(tone, theme: theme)
     }
 }
 
@@ -726,6 +730,7 @@ private struct TabCombatantRow: View {
     let entry: TabInitiativeEntry
     let isCurrent: Bool
     let sideColor: Color
+    let sideTextColor: Color
     let onDamage: (Int) -> Void
     let onHeal: (Int) -> Void
     let onAddCondition: (String) -> Void
@@ -781,7 +786,7 @@ private struct TabCombatantRow: View {
                     .lineLimit(1)
                 Text(c.side.label)
                     .font(.system(size: theme.pointSize(.micro), weight: .medium))
-                    .foregroundStyle(sideColor)
+                    .foregroundStyle(sideTextColor)
             }
             if entry.isDown {
                 HStack(spacing: 3) {
@@ -789,7 +794,7 @@ private struct TabCombatantRow: View {
                     Text("Down")
                 }
                 .font(.system(size: theme.pointSize(.micro), weight: .bold))
-                .foregroundStyle(ChatVizPalette.toneColor("negative", theme: theme))
+                .foregroundStyle(ChatVizPalette.toneTextColor("negative", theme: theme))
             }
             Spacer(minLength: 8)
             if let ac = c.ac {
