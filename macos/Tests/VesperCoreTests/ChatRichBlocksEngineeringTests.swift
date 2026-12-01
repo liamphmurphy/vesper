@@ -100,6 +100,28 @@ final class ChatRichBlocksEngineeringTests: XCTestCase {
         XCTAssertEqual(result.durationMs ?? 0, 250, accuracy: 0.001)
     }
 
+    func testXCTestCountsFailedTestsNotFailedAssertions() {
+        let output = """
+        Test Case '-[VesperCoreTests.FooTests testA]' passed (0.001 seconds).
+        /Users/me/Foo/FooTests.swift:42: error: -[VesperCoreTests.FooTests testB] : XCTAssertEqual failed: ("1") is not equal to ("2")
+        /Users/me/Foo/FooTests.swift:43: error: -[VesperCoreTests.FooTests testB] : XCTAssertTrue failed
+        Test Case '-[VesperCoreTests.FooTests testB]' failed (0.002 seconds).
+        Executed 12 tests, with 2 failures (0 unexpected) in 0.250 (0.260) seconds
+        """
+        let result = ChatRunSpec.analyze(output: output)
+        XCTAssertEqual(result.summary, ChatRunSpec.Summary(passed: 11, failed: 1), "two assertions failing in one test are one failed test")
+        XCTAssertEqual(result.failures.count, 1)
+
+        let oneTest = """
+        Test Case '-[S t]' failed (0.002 seconds).
+        Executed 1 test, with 3 failures (0 unexpected) in 0.010 (0.010) seconds
+        """
+        XCTAssertEqual(ChatRunSpec.analyze(output: oneTest).summary, ChatRunSpec.Summary(failed: 1))
+
+        // Without per-test lines the failures count is all there is.
+        XCTAssertEqual(ChatRunSpec.analyze(output: "Executed 5 tests, with 2 failures (0 unexpected) in 0.1 (0.1) seconds").summary, ChatRunSpec.Summary(passed: 3, failed: 2))
+    }
+
     func testPytestSummaryAndShortFailures() {
         let output = """
         ============================= test session starts ==============================
@@ -110,6 +132,14 @@ final class ChatRichBlocksEngineeringTests: XCTestCase {
         XCTAssertEqual(result.summary, ChatRunSpec.Summary(passed: 10, failed: 1, skipped: 2))
         XCTAssertEqual(result.failures, [ChatRunSpec.Failure(name: "test_create", message: "AssertionError: assert 500 == 201", location: "tests/test_api.py")])
         XCTAssertEqual(result.durationMs ?? 0, 420, accuracy: 0.001)
+    }
+
+    func testPytestTotalsWithNothingPassedOrFailed() {
+        let skipped = ChatRunSpec.analyze(output: "==== 3 skipped in 0.02s ====")
+        XCTAssertEqual(skipped.summary, ChatRunSpec.Summary(skipped: 3))
+        XCTAssertEqual(skipped.summary?.text, "3 skipped")
+        XCTAssertEqual(skipped.durationMs ?? 0, 20, accuracy: 0.001)
+        XCTAssertEqual(ChatRunSpec.analyze(output: "==== 2 xfailed, 1 skipped in 0.10s ====").summary, ChatRunSpec.Summary(skipped: 3))
     }
 
     func testJestAndVitestSummaries() {
@@ -158,6 +188,25 @@ final class ChatRichBlocksEngineeringTests: XCTestCase {
         XCTAssertEqual(ChatRunSpec.formatDuration(ms: 2410), "2.41 s")
         XCTAssertEqual(ChatRunSpec.formatDuration(ms: 72_000), "1 m 12 s")
         XCTAssertEqual(ChatRunSpec.formatDuration(ms: 3_840_000), "1 h 4 m")
+    }
+
+    func testRunClampsExtremeNumbersInsteadOfTrapping() throws {
+        for duration in ["1e300", #""inf""#, #""nan""#] {
+            let spec = try ChatRunSpec.parse(#"{"runs":[{"command":"x","durationMs":\#(duration)}]}"#).get()
+            XCTAssertNil(spec.runs[0].durationMs, duration)
+            XCTAssertFalse(spec.markdownFallback.isEmpty)
+        }
+        XCTAssertEqual(try ChatRunSpec.parse(#"{"runs":[{"command":"x","durationMs":1e12}]}"#).get().runs[0].durationText, "277777 h 46 m")
+        XCTAssertEqual(ChatRunSpec.formatDuration(ms: .infinity), "277777 h 46 m")
+
+        let big = try ChatRunSpec.parse(#"{"runs":[{"command":"x","summary":{"passed":9223372036854775807,"failed":1,"skipped":9223372036854775807}}]}"#).get()
+        XCTAssertEqual(big.runs[0].summary, ChatRunSpec.Summary(passed: 1_000_000_000, failed: 1, skipped: 1_000_000_000))
+        XCTAssertEqual(big.runs[0].summary?.total, 2_000_000_001)
+
+        let xctest = ChatRunSpec.analyze(output: "Executed 9223372036854775807 tests, with 9223372036854775807 tests skipped and 9223372036854775807 failures in 99999999999999999999999.5 (1.0) seconds")
+        XCTAssertEqual(xctest.summary, ChatRunSpec.Summary(failed: 1_000_000_000, skipped: 1_000_000_000))
+        XCTAssertNil(xctest.durationMs, "a duration past the limit is dropped")
+        XCTAssertEqual(ChatRunSpec.analyze(output: "test result: ok. 9223372036854775807 passed; 9223372036854775807 failed; 0 ignored").summary?.total, 2_000_000_000)
     }
 
     func testRunErrors() {
@@ -223,6 +272,36 @@ final class ChatRichBlocksEngineeringTests: XCTestCase {
         XCTAssertEqual(spec.frames.map(\.line), [770, 42, 18, 10])
         XCTAssertEqual(spec.frames.map(\.inApp), [false, true, true, true])
         XCTAssertEqual(spec.highlightedFrameIndex, 1)
+    }
+
+    func testStacktraceKeepsRelativeInternalAndGopathCodeInApp() throws {
+        let go = try ChatStacktraceSpec.parse(#"{"frames":[{"function":"runtime.goPanicIndex","file":"/usr/local/go/src/runtime/panic.go","line":115},{"function":"render.parseFence","file":"internal/render/fence.go","line":42}]}"#).get()
+        XCTAssertEqual(go.frames.map(\.inApp), [false, true])
+        XCTAssertEqual(go.highlightedFrameIndex, 1)
+
+        XCTAssertFalse(ChatStacktraceSpec.isLibraryFrame(function: "main.main", file: "/home/me/go/src/github.com/me/app/main.go"))
+        XCTAssertFalse(ChatStacktraceSpec.isLibraryFrame(function: "main.main", file: "/go/src/app/main.go", language: "go"))
+        XCTAssertTrue(ChatStacktraceSpec.isLibraryFrame(function: "fmt.Println", file: "/opt/homebrew/Cellar/go/1.23/libexec/src/fmt/print.go"))
+        XCTAssertTrue(ChatStacktraceSpec.isLibraryFrame(function: "Module._compile", file: "internal/modules/cjs/loader.js", language: "javascript"))
+    }
+
+    func testStacktraceTreatsTrimpathGoStdlibAsLibrary() throws {
+        let source = """
+        panic: boom
+
+        goroutine 7 [running]:
+        runtime.gopanic({0x1234, 0xc0000})
+        \truntime/panic.go:770 +0x132
+        example.com/app/render.parseFence(...)
+        \texample.com/app/render/fence.go:42 +0x1d
+        testing.tRunner(0xc000102000, 0x1)
+        \ttesting/testing.go:1689 +0xfb
+        """
+        let spec = try ChatStacktraceSpec.parse(source).get()
+        XCTAssertEqual(spec.frames.map(\.inApp), [false, true, false])
+        XCTAssertEqual(spec.highlightedFrameIndex, 1)
+        XCTAssertTrue(ChatStacktraceSpec.isLibraryFrame(function: "sync.(*Once).Do", file: "sync/once.go", language: "go"))
+        XCTAssertFalse(ChatStacktraceSpec.isLibraryFrame(function: "runtime.helper", file: "src/runtime.py", language: "python"))
     }
 
     func testStacktraceReadsAPythonTraceback() throws {
@@ -404,6 +483,29 @@ final class ChatRichBlocksEngineeringTests: XCTestCase {
         XCTAssertEqual(spec.files[3].status, .renamed)
     }
 
+    func testChangesetMergesAFileListedByTwoFormats() throws {
+        let spec = try ChatChangesetSpec.parse("""
+         M a.go
+        ?? new.go
+         a.go | 3 ++-
+        5\t0\tnew.go
+        """).get()
+        XCTAssertEqual(spec.files, [
+            ChatChangesetSpec.File(path: "a.go", status: .modified, additions: 2, deletions: 1),
+            ChatChangesetSpec.File(path: "new.go", status: .added, additions: 5, deletions: 0),
+        ])
+        XCTAssertEqual(spec.summaryText, "2 files · +7 −1")
+    }
+
+    func testChangesetClampsHugeLineCounts() throws {
+        let json = try ChatChangesetSpec.parse(#"{"files":[{"path":"a","additions":9223372036854775807,"deletions":1}]}"#).get()
+        XCTAssertEqual(json.files[0].additions, 1_000_000_000)
+        XCTAssertEqual(json.maxChangedLines, 1_000_000_001)
+        let raw = try ChatChangesetSpec.parse("9223372036854775807\t9223372036854775807\ta\n1\t1\tb").get()
+        XCTAssertEqual(raw.totalAdditions, 1_000_000_001)
+        XCTAssertFalse(raw.markdownFallback.isEmpty)
+    }
+
     func testChangesetRenameSplitting() {
         XCTAssertTrue(ChatChangesetSpec.splitRename("src/{ => sub}/a.go", arrow: "=>") == ("src/sub/a.go", "src/a.go"))
         XCTAssertTrue(ChatChangesetSpec.splitRename("{a => b}/x.md", arrow: "=>") == ("b/x.md", "a/x.md"))
@@ -442,6 +544,11 @@ final class ChatRichBlocksEngineeringTests: XCTestCase {
         XCTAssertEqual(spec.root.value, 15)
         XCTAssertEqual(spec.root.children[1].value, 7, "a frame without a value takes its children's")
         XCTAssertEqual(spec.nodes[0].selfValue, 0)
+    }
+
+    func testFlameRootWithOnlyChildrenTakesTheirSum() throws {
+        let spec = try ChatFlameSpec.parse(#"{"root":{"name":"handler","children":[{"name":"parse","value":70},{"name":"render","value":35}]}}"#).get()
+        XCTAssertEqual(spec.total, 105)
     }
 
     func testFlameMergesFoldedStacks() throws {
@@ -581,6 +688,19 @@ final class ChatRichBlocksEngineeringTests: XCTestCase {
         XCTAssertEqual(ChatLogsSpec.parseLine("[2026-12-01 10:00:00] [FATAL] out of memory").time, "2026-12-01 10:00:00")
     }
 
+    func testLogsReadPythonDefaultAndTabSeparatedLevels() {
+        let python = ChatLogsSpec.parseLine("WARNING:root:disk almost full")
+        XCTAssertEqual(python.level, .warn)
+        XCTAssertEqual(python.message, "root:disk almost full")
+
+        let zap = ChatLogsSpec.parseLine("2026-12-01T12:00:01.120Z\tERROR\tapi/server.go:42\tpq: connection refused")
+        XCTAssertEqual(zap.time, "2026-12-01T12:00:01.120Z")
+        XCTAssertEqual(zap.level, .error)
+        XCTAssertEqual(zap.message, "api/server.go:42\tpq: connection refused")
+
+        XCTAssertEqual(ChatLogsSpec.parseLine("ERROR: x").message, "x")
+    }
+
     func testLogsTreatsJSONLogLinesAsRawText() throws {
         let many = try ChatLogsSpec.parse("{\"level\":\"info\",\"msg\":\"a\"}\n{\"level\":\"warn\",\"msg\":\"b\"}").get()
         XCTAssertEqual(many.lines.map(\.message), ["a", "b"])
@@ -697,6 +817,25 @@ final class ChatRichBlocksEngineeringTests: XCTestCase {
         XCTAssertEqual(try runs("0 0 */2 * 5", after: "2026-01-01T00:00:00Z", count: 2), ["2026-01-09T00:00:00Z", "2026-01-23T00:00:00Z"])
     }
 
+    func testCronFullRangeDayFieldWithoutStarMeansEveryDay() throws {
+        for schedule in ["0 9 1-31 * MON", "0 9 15 * 0-6"] {
+            XCTAssertEqual(try ChatCronSpec.Schedule.parse(schedule).get().description, "At 09:00 every day", schedule)
+            // 2026-12-01 is a Tuesday: every day runs, in line with the description.
+            XCTAssertEqual(try runs(schedule, after: "2026-12-01T10:00:00Z", count: 3), [
+                "2026-12-02T09:00:00Z", "2026-12-03T09:00:00Z", "2026-12-04T09:00:00Z",
+            ], schedule)
+        }
+    }
+
+    func testCronNextRunsWalksMinutesInOrderAcrossMidnight() throws {
+        XCTAssertEqual(try runs("* * * * *", after: "2026-12-31T23:57:30Z", count: 4), [
+            "2026-12-31T23:58:00Z", "2026-12-31T23:59:00Z", "2027-01-01T00:00:00Z", "2027-01-01T00:01:00Z",
+        ])
+        XCTAssertEqual(try runs("5,50 3,22 * * *", after: "2026-12-01T03:30:00Z", count: 4, zone: "Asia/Kolkata"), [
+            "2026-12-01T16:35:00Z", "2026-12-01T17:20:00Z", "2026-12-01T21:35:00Z", "2026-12-01T22:20:00Z",
+        ])
+    }
+
     func testCronNextRunsAcrossSpringForwardInLosAngeles() throws {
         // 2026-03-08 02:00 PST jumps to 03:00 PDT (10:00 UTC).
         // A fixed-time job in the skipped hour runs when the clock jumps.
@@ -792,6 +931,13 @@ final class ChatRichBlocksEngineeringTests: XCTestCase {
         XCTAssertEqual(spec.lineCount, 5, "a trailing newline isn't a line")
         XCTAssertEqual(spec.steps.map(\.lines), [10 ... 11, 13 ... 14, 12 ... 12])
         XCTAssertEqual(spec.steps.map(\.note), ["clamped at the top", "clamped at the bottom", "inside"])
+    }
+
+    func testCodeTourClampsAHugeStartLine() throws {
+        let spec = try ChatCodeTourSpec.parse(#"{"code":"a\nb","startLine":"9223372036854775807","steps":[{"lines":"1000000000-1000000001","note":"x"}]}"#).get()
+        XCTAssertEqual(spec.startLine, 1_000_000_000)
+        XCTAssertEqual(spec.endLine, 1_000_000_001)
+        XCTAssertTrue(spec.markdownFallback.contains("1000000001  b"))
     }
 
     func testCodeTourLineRanges() {

@@ -62,6 +62,32 @@ enum EngText {
     static func trimmed(_ s: some StringProtocol) -> String {
         s.trimmingCharacters(in: .whitespaces)
     }
+
+    // MARK: Number limits
+
+    /// Counts, line counts and line numbers a block gives are clamped here: far above any real
+    /// value, yet low enough that summing them or adding a line count can't overflow and trap
+    /// while a card draws.
+    static let countLimit = 1_000_000_000
+
+    /// Durations above this (about 31 years) are dropped: a bigger one is a mistake, and
+    /// formatting it would convert a Double too large for an Int.
+    static let durationLimitMs = 1e12
+
+    static func clamped(_ n: Int) -> Int {
+        min(max(n, 0), countLimit)
+    }
+
+    /// Digits read from text as a clamped count; nil when they don't fit an Int at all.
+    static func clampedCount(_ digits: some StringProtocol) -> Int? {
+        Int(digits).map(clamped)
+    }
+
+    /// The duration when it's finite and below `durationLimitMs`, else nil.
+    static func duration(_ ms: Double?) -> Double? {
+        guard let ms, ms.isFinite, ms <= durationLimitMs else { return nil }
+        return ms
+    }
 }
 
 // MARK: - run
@@ -75,9 +101,9 @@ public struct ChatRunSpec: ChatRichBlockSpec {
         public var skipped: Int
 
         public init(passed: Int = 0, failed: Int = 0, skipped: Int = 0) {
-            self.passed = max(0, passed)
-            self.failed = max(0, failed)
-            self.skipped = max(0, skipped)
+            self.passed = EngText.clamped(passed)
+            self.failed = EngText.clamped(failed)
+            self.skipped = EngText.clamped(skipped)
         }
 
         public var total: Int { passed + failed + skipped }
@@ -207,7 +233,7 @@ public struct ChatRunSpec: ChatRichBlockSpec {
             return Failure(name: label, message: message, location: location)
         }
         var exitCode = ChatRichBlockJSON.int(obj, "exitCode", "exit")
-        var durationMs = ChatRichBlockJSON.number(obj, "durationMs")
+        var durationMs = EngText.duration(ChatRichBlockJSON.number(obj, "durationMs"))
         // A block that gave the output but not what it says fills the gaps from it; what the
         // persona wrote always wins.
         if let output {
@@ -288,7 +314,9 @@ public struct ChatRunSpec: ChatRichBlockSpec {
 
     /// "850 ms", "2.41 s", "1 m 12 s", "1 h 4 m".
     public static func formatDuration(ms: Double) -> String {
-        let ms = max(0, ms)
+        // Parsing drops what's out of range; clamping here too keeps the Int conversion below
+        // from trapping on a value set in code.
+        let ms = min(max(0, ms), EngText.durationLimitMs)
         if ms < 1000 { return "\(Int(ms.rounded())) ms" }
         if ms < 60_000 { return String(format: "%.2f s", ms / 1000) }
         let totalSeconds = Int((ms / 1000).rounded())
@@ -443,7 +471,7 @@ struct EngRunOutputReader {
             return true
         }
         if let m = line.firstMatch(of: /Executed (\d+) tests?, with (?:(\d+) tests? skipped and )?(\d+) failures?(?: \(\d+ unexpected\))?(?: in (\d+(?:\.\d+)?))?/) {
-            xctestTotals = (Int(m.1) ?? 0, m.2.flatMap { Int($0) } ?? 0, Int(m.3) ?? 0, m.4.flatMap { Double($0) })
+            xctestTotals = (EngText.clampedCount(m.1) ?? 0, m.2.flatMap { EngText.clampedCount($0) } ?? 0, EngText.clampedCount(m.3) ?? 0, m.4.flatMap { Double($0) })
             return true
         }
         return false
@@ -459,7 +487,7 @@ struct EngRunOutputReader {
 
     private mutating func readCargo(_ line: String) -> Bool {
         if let m = line.wholeMatch(of: /test result: (?:ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored.*/) {
-            let add = ChatRunSpec.Summary(passed: Int(m.1) ?? 0, failed: Int(m.2) ?? 0, skipped: Int(m.3) ?? 0)
+            let add = ChatRunSpec.Summary(passed: EngText.clampedCount(m.1) ?? 0, failed: EngText.clampedCount(m.2) ?? 0, skipped: EngText.clampedCount(m.3) ?? 0)
             let prior = cargoTotals ?? ChatRunSpec.Summary()
             cargoTotals = ChatRunSpec.Summary(
                 passed: prior.passed + add.passed,
@@ -511,12 +539,12 @@ struct EngRunOutputReader {
         }
         // `==== 1 failed, 10 passed, 2 skipped in 0.12s ====`
         guard line.contains(" in "),
-              line.firstMatch(of: /\d+ (?:passed|failed|errors?)/) != nil,
+              line.firstMatch(of: /\d+ (?:passed|failed|skipped|errors?|xfailed|xpassed)/) != nil,
               let time = line.firstMatch(of: /in (\d+(?:\.\d+)?)s/)
         else { return false }
         var summary = ChatRunSpec.Summary()
         for m in line.matches(of: /(\d+) (passed|failed|skipped|errors?|xfailed|xpassed)/) {
-            let n = Int(m.1) ?? 0
+            let n = EngText.clampedCount(m.1) ?? 0
             switch m.2 {
             case "passed", "xpassed": summary.passed += n
             case "failed", "error", "errors": summary.failed += n
@@ -534,7 +562,7 @@ struct EngRunOutputReader {
         if line.wholeMatch(of: /\s*Tests:?\s+\d+ .*/) != nil {
             var summary = ChatRunSpec.Summary()
             for m in line.matches(of: /(\d+) (passed|failed|skipped|todo|pending)/) {
-                let n = Int(m.1) ?? 0
+                let n = EngText.clampedCount(m.1) ?? 0
                 switch m.2 {
                 case "passed": summary.passed += n
                 case "failed": summary.failed += n
@@ -592,7 +620,10 @@ struct EngRunOutputReader {
         var summary: ChatRunSpec.Summary?
         var seconds: Double?
         if let x = xctestTotals {
-            summary = ChatRunSpec.Summary(passed: x.executed - x.failed - x.skipped, failed: x.failed, skipped: x.skipped)
+            // XCTest's "N failures" counts failed assertions, not tests: one test can fail
+            // several times. The per-test lines, when there are any, give the failed tests.
+            let failed = results.isEmpty ? x.failed : results.filter { $0.status == .failed }.count
+            summary = ChatRunSpec.Summary(passed: x.executed - failed - x.skipped, failed: failed, skipped: x.skipped)
             seconds = x.seconds
         } else if let c = cargoTotals {
             summary = c
@@ -615,7 +646,7 @@ struct EngRunOutputReader {
             summary: summary,
             failures: failures,
             exitCode: exitCode,
-            durationMs: seconds.map { $0 * 1000 }
+            durationMs: EngText.duration(seconds.map { $0 * 1000 })
         )
     }
 }
@@ -729,8 +760,8 @@ public struct ChatChangesetSpec: ChatRichBlockSpec {
                     path: path,
                     status: status,
                     from: from,
-                    additions: ChatRichBlockJSON.int(f, "additions", "added", "insertions"),
-                    deletions: ChatRichBlockJSON.int(f, "deletions", "removed"),
+                    additions: ChatRichBlockJSON.int(f, "additions", "added", "insertions").map(EngText.clamped),
+                    deletions: ChatRichBlockJSON.int(f, "deletions", "removed").map(EngText.clamped),
                     binary: ChatRichBlockJSON.bool(f, "binary") ?? false,
                     note: ChatRichBlockJSON.string(f, "note")
                 )
@@ -747,23 +778,40 @@ public struct ChatChangesetSpec: ChatRichBlockSpec {
     /// of a file already listed.
     private static func parseRaw(_ code: String) -> Result<ChatChangesetSpec, ChatVisualizationError> {
         var files: [File] = []
+        var indexByPath: [String: Int] = [:]
+        /// A file a paste lists twice (`git status` and `--stat`) is one row: the counts from the
+        /// format that has them, the status from whichever says more than "modified".
+        func add(_ file: File) {
+            guard let i = indexByPath[file.path] else {
+                indexByPath[file.path] = files.count
+                files.append(file)
+                return
+            }
+            if file.additions != nil || file.deletions != nil || file.binary {
+                files[i].additions = file.additions
+                files[i].deletions = file.deletions
+                files[i].binary = file.binary
+            }
+            if file.status != .modified { files[i].status = file.status }
+            if let from = file.from { files[i].from = from }
+        }
         for line in EngText.lines(code) where !EngText.isBlank(line) {
             if let m = line.wholeMatch(of: /(\d+|-)\t(\d+|-)\t(.+)/) {
                 let (path, from) = splitRename(String(m.3), arrow: "=>")
                 let binary = m.1 == "-"
-                files.append(File(
+                add(File(
                     path: path,
                     status: from == nil ? .modified : .renamed,
                     from: from,
-                    additions: binary ? nil : Int(m.1),
-                    deletions: binary ? nil : Int(m.2),
+                    additions: binary ? nil : EngText.clampedCount(m.1),
+                    deletions: binary ? nil : EngText.clampedCount(m.2),
                     binary: binary
                 ))
             } else if line.wholeMatch(of: /\s*\d+ files? changed.*/) != nil {
                 continue
             } else if let m = line.wholeMatch(of: /\s*(create|delete) mode \d+ (.+)/) {
                 let path = unquote(EngText.trimmed(m.2))
-                if let i = files.firstIndex(where: { $0.path == path }) {
+                if let i = indexByPath[path] {
                     files[i].status = m.1 == "create" ? .added : .deleted
                 }
             } else if let m = line.wholeMatch(of: /\s*(.+?)\s+\|\s+(.*)/) {
@@ -774,7 +822,7 @@ public struct ChatChangesetSpec: ChatRichBlockSpec {
                     file.binary = true
                     if bin.1 == "0", file.status == .modified { file.status = .added }
                     if bin.2 == "0", file.status == .modified { file.status = .deleted }
-                } else if let counts = rhs.wholeMatch(of: /(\d+)\s*([+-]*)/), let total = Int(counts.1) {
+                } else if let counts = rhs.wholeMatch(of: /(\d+)\s*([+-]*)/), let total = EngText.clampedCount(counts.1) {
                     // The bar is scaled when the change is big, so split the total in its ratio.
                     let plus = counts.2.filter { $0 == "+" }.count
                     let minus = counts.2.count - plus
@@ -784,14 +832,14 @@ public struct ChatChangesetSpec: ChatRichBlockSpec {
                 } else {
                     continue
                 }
-                files.append(file)
+                add(file)
             } else if let m = line.wholeMatch(of: /([ MADRCUT?!])([ MADRCUT?!]) (.+)/) {
                 let xy = "\(m.1)\(m.2)"
                 guard xy != "!!", xy != "  " else { continue }
                 let letter = xy == "??" ? "??" : String(xy.first { $0 != " " } ?? "M")
                 let status = Status(word: letter) ?? .modified
                 let (path, from) = status == .renamed || letter == "C" ? splitRename(String(m.3), arrow: "->") : (unquote(String(m.3)), nil)
-                files.append(File(path: path, status: status, from: letter == "C" ? nil : from))
+                add(File(path: path, status: status, from: letter == "C" ? nil : from))
             }
         }
         guard !files.isEmpty else {

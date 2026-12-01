@@ -298,15 +298,33 @@ extension ChatCronSpec {
                 let day = calendar.dateComponents([.year, .month, .day, .weekday], from: noon)
                 if let y = day.year, let mo = day.month, let d = day.day, let wd = day.weekday,
                    months.contains(mo), dayMatches(day: d, weekday: wd - 1) {
-                    var instants: [Date] = []
-                    for h in hours {
-                        for mi in minutes {
-                            instants += occurrences(year: y, month: mo, day: d, hour: h, minute: mi, calendar: calendar, fixedTime: fixedTime)
+                    let dayStart = calendar.startOfDay(for: noon)
+                    let isDSTDay = calendar.timeZone.nextDaylightSavingTimeTransition(after: dayStart.addingTimeInterval(-1))
+                        .map { $0 < dayStart.addingTimeInterval(26 * 3600) } ?? false
+                    if isDSTDay {
+                        // A gap or a repeated hour can reorder or merge times: build the day whole.
+                        var instants: [Date] = []
+                        for h in hours {
+                            for mi in minutes {
+                                instants += occurrences(year: y, month: mo, day: d, hour: h, minute: mi, calendar: calendar, fixedTime: fixedTime)
+                            }
                         }
-                    }
-                    for instant in Set(instants).sorted() where instant > now && instant != results.last {
-                        results.append(instant)
-                        if results.count == count { return results }
+                        for instant in Set(instants).sorted() where instant > now && instant != results.last {
+                            results.append(instant)
+                            if results.count == count { return results }
+                        }
+                    } else {
+                        // Any other day's times are in order, each an hour's start plus its
+                        // minutes, so the walk stops at the `count`th without building the rest.
+                        for h in hours {
+                            guard let hourStart = calendar.date(from: DateComponents(year: y, month: mo, day: d, hour: h)) else { continue }
+                            for mi in minutes {
+                                let instant = hourStart.addingTimeInterval(TimeInterval(mi * 60))
+                                guard instant > now else { continue }
+                                results.append(instant)
+                                if results.count == count { return results }
+                            }
+                        }
                     }
                 }
                 guard let next = calendar.date(byAdding: .day, value: 1, to: noon) else { break }
@@ -395,8 +413,11 @@ extension ChatCronSpec {
             let (timePhrase, isFixed) = timeDescription
             var text = timePhrase
             let monthShape = Self.shape(months, domain: 1 ... 12)
-            let domRestricted = daysOfMonth.count < 31
-            let dowRestricted = daysOfWeek.count < 7
+            // With both day fields written without `*`, either one matching is enough (see
+            // `dayMatches`), so one that covers its whole range (`1-31`, `0-6`) means every day.
+            let everyDay = !domStar && !dowStar && (daysOfMonth.count == 31 || daysOfWeek.count == 7)
+            let domRestricted = !everyDay && daysOfMonth.count < 31
+            let dowRestricted = !everyDay && daysOfWeek.count < 7
             var monthDone = false
             if domRestricted, dowRestricted {
                 let link = !domStar && !dowStar ? " or " : ", only "

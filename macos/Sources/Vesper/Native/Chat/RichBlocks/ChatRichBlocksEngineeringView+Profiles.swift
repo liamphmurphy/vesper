@@ -297,6 +297,11 @@ private struct EngLogsBody: View {
                         .padding(.vertical, 4)
                 }
                 .frame(height: scrollHeight)
+            } else if scrollHeight == nil {
+                // The lightbox's own scroll view holds these; lazy rows keep a long log quick to
+                // open and to search.
+                LazyVStack(alignment: .leading, spacing: 0) { rows(visible) }
+                    .padding(.vertical, 4)
             } else {
                 VStack(alignment: .leading, spacing: 0) { rows(visible) }
                     .padding(.vertical, 4)
@@ -452,7 +457,10 @@ struct ChatCronCardView: View {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(spec.entries.enumerated()), id: \.offset) { index, entry in
                         if index > 0 { Rectangle().fill(p.rowBorder).frame(height: 1) }
-                        EngCronRow(entry: entry, index: index, env: env, now: timeline.date, zone: zone)
+                        // Computed here, once per tick: the row's body also reruns on every
+                        // write to the shared state store.
+                        let runs = entry.parsed?.nextRuns(after: timeline.date, count: 5, timeZone: zone) ?? []
+                        EngCronRow(entry: entry, index: index, env: env, now: timeline.date, zone: zone, runs: runs)
                     }
                 }
             }
@@ -468,6 +476,8 @@ private struct EngCronRow: View {
     let env: ChatRichBlockEnv
     let now: Date
     let zone: TimeZone
+    /// The schedule's next runs after `now`.
+    let runs: [Date]
 
     var body: some View {
         let p = theme.palette
@@ -515,7 +525,6 @@ private struct EngCronRow: View {
     @ViewBuilder
     private func nextRuns(_ schedule: ChatCronSpec.Schedule) -> some View {
         let p = theme.palette
-        let runs = schedule.nextRuns(after: now, count: 5, timeZone: zone)
         let expanded = ChatRichBlockStateStore.shared.bool(env, "cron.\(index).runs")
         if schedule.isReboot {
             Text("Runs once each time the machine starts.")

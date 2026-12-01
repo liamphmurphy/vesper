@@ -150,14 +150,21 @@ public struct ChatStacktraceSpec: ChatRichBlockSpec {
     /// the Go root, `/usr/`, `node_modules`, `vendor/` or `site-packages` per the playbook, plus
     /// each language's own tells (system images, `java.` packages, Node internals).
     public static func isLibraryFrame(function: String?, file: String?, module: String? = nil, language: String? = nil) -> Bool {
+        let lang = language?.lowercased()
         if let file {
+            // Go's root only (`/usr/local/go/src/` is under `/usr/`; Homebrew's `libexec/src`;
+            // `sdk/go…` from `go install golang.org/dl`): a bare `/go/src/` is also GOPATH-mode
+            // code and the `/go/src/app` workdir of Go's Docker images.
             let markers = [
-                "/usr/", "node_modules", "vendor/", "site-packages", "dist-packages", "/go/src/",
+                "/usr/", "node_modules", "vendor/", "site-packages", "dist-packages",
                 "/libexec/src/", "/pkg/mod/", "/sdk/go", "/lib/python", "<frozen", "/System/Library/",
                 "/Applications/Xcode",
             ]
             if markers.contains(where: { file.contains($0) }) { return true }
-            if file.hasPrefix("node:") || file.hasPrefix("internal/") { return true }
+            if file.hasPrefix("node:") { return true }
+            // Old Node's own `internal/modules/…`; anywhere else `internal/` is the person's
+            // package (Go's convention).
+            if file.hasPrefix("internal/"), let lang, ["javascript", "js", "node", "typescript", "ts"].contains(lang) { return true }
         }
         if let module {
             let m = module.lowercased()
@@ -170,8 +177,10 @@ public struct ChatStacktraceSpec: ChatRichBlockSpec {
                 "junit.", "org.springframework.", "org.apache.", "io.netty.", "android.", "androidx.", "dalvik.",
             ]
             if javaPackages.contains(where: { function.hasPrefix($0) }) { return true }
-            if file == nil, ["runtime.", "testing.", "reflect.", "sync."].contains(where: { function.hasPrefix($0) }),
-               language == nil || language?.lowercased() == "go" {
+            // Go's standard library by name: in a Go trace even with a file, since a `-trimpath`
+            // build prints `runtime/panic.go` with no Go root to recognize.
+            if lang == "go" || (lang == nil && file == nil),
+               ["runtime.", "testing.", "reflect.", "sync."].contains(where: { function.hasPrefix($0) }) {
                 return true
             }
         }

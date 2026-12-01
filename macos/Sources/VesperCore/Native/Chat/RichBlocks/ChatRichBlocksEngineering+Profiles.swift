@@ -73,7 +73,8 @@ public struct ChatFlameSpec: ChatRichBlockSpec {
         case .failure(let error): return .failure(error)
         case .success(let obj):
             let rootObj = obj["root"]?.objectVal ?? (obj["children"] != nil ? obj : nil)
-            guard let rootObj, let root = frame(from: rootObj, depth: 0), root.value > 0 else {
+            // Normalized first: a root that only has children takes its value from them.
+            guard let rootObj, let root = frame(from: rootObj, depth: 0), normalized(root).value > 0 else {
                 return .failure(ChatVisualizationError("A flame block needs a root frame with a name and a value."))
             }
             return .success(ChatFlameSpec(
@@ -532,15 +533,18 @@ public struct ChatLogsSpec: ChatRichBlockSpec {
         var level: Level?
         // The level is a whole word among the first few tokens, bracketed or not. It's cut from
         // the message only when it reads as a label (first, bracketed or in capitals), so
-        // "connection error occurred" keeps its words.
-        let tokens = rest.split(separator: " ", maxSplits: 4, omittingEmptySubsequences: true).prefix(4)
+        // "connection error occurred" keeps its words. Tokens split on any whitespace (zap
+        // separates with tabs), and a token's label ends at its first colon, so Python's default
+        // `WARNING:root:message` reads too.
+        let tokens = rest.split(maxSplits: 4, omittingEmptySubsequences: true, whereSeparator: \.isWhitespace).prefix(4)
         for (position, token) in tokens.enumerated() {
-            let word = token.trimmingCharacters(in: CharacterSet(charactersIn: "[]()<>:|,"))
+            let label = token.prefix { $0 != ":" }
+            let word = label.trimmingCharacters(in: CharacterSet(charactersIn: "[]()<>|,"))
             guard let found = Level.from(word) else { continue }
             level = found
             if position == 0 || token.hasPrefix("[") || word == word.uppercased() {
-                let after = rest[token.endIndex...]
-                rest = (rest[..<token.startIndex] + after.drop(while: \.isWhitespace))[...]
+                let after = rest[label.endIndex...].drop { $0 == ":" || $0.isWhitespace }
+                rest = (rest[..<token.startIndex] + after)[...]
             }
             break
         }
@@ -622,7 +626,7 @@ public struct ChatCodeTourSpec: ChatRichBlockSpec {
             }
             var body = raw.replacingOccurrences(of: "\r\n", with: "\n")
             while body.hasSuffix("\n") { body.removeLast() }
-            let startLine = max(0, ChatRichBlockJSON.int(obj, "startLine", "start") ?? 1)
+            let startLine = EngText.clamped(ChatRichBlockJSON.int(obj, "startLine", "start") ?? 1)
             let endLine = startLine + EngText.lines(body).count - 1
             let rawSteps = ChatRichBlockJSON.objects(obj, "steps")
             guard !rawSteps.isEmpty else {
