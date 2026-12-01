@@ -5,16 +5,34 @@ Native SwiftUI companion app for Vesper on macOS, sharing `VesperCore` directly 
 ## What it does
 - **QR Pairing + Pinned TLS:** Scans the QR code generated in Vesper on Mac (**Settings → iPhone Companion**), exchanges the one-time code for a revocable bearer token stored in the iOS Keychain, and pins the Mac's self-signed TLS certificate (SHA-256).
 - **Automatic Local Wi-Fi ↔ Tailscale Failover:** Discovers the Mac via Bonjour (`_vesper._tcp`) / saved LAN IPs on home Wi-Fi and falls back automatically to Tailscale MagicDNS / Tailscale IP when away.
-- **Companion Tabs:**
-  - **Chat:** Live SSE updates, full desktop chat visualizations (charts, stats, diffs, comparisons, timelines, trees, graphs, math plots, data tables, code groups, JSON/HTTP inspectors, callouts, interactive checklists, choices, Mermaid/SVG/interactive HTML apps), live Persona working & step cards, code change diffs, inline Push Request & Tool Approval cards, plus Camera and Photo Library photo attachments.
-  - **Spaces:** Browse Spaces, their persona chats, context repositories/links, and start new chats in a Space.
-  - **Inbox:** Pending approvals and items waiting on you.
-  - **Capture:** Quick notes to your Knowledge Inbox, plus Camera / Photo Library photo capture directly to your Vesper Library.
-  - **Mac:** Connection status, active LAN/Tailscale route, and pairing management.
+- **Tabs:**
+  - **Chats:** Live SSE updates, full desktop chat visualizations (charts, stats, diffs, timelines, graphs, data tables, Mermaid/SVG/interactive HTML and more), live persona working and step cards, inline Push Request and Tool Approval cards, Camera and Photo Library attachments, plus edit, aside and fork from a message's context menu.
+  - **Needs You:** Pending approvals and questions waiting on you, with a badge count.
+  - **Knowledge:** Your Knowledge pages and Inbox.
+  - **Activity:** Runs and work in progress.
+  - **More:** Spaces, Learn, Library, Quick Capture, and Mac Connection (active LAN/Tailscale route and pairing management).
+- **Share extension:** "Vesper" in any app's share sheet takes a link, text or up to five images and lets you **Save Link** or **Capture Note** (both filed in your Knowledge Inbox), **Upload to Library** (images, resized to at most 2048 px), or **Send to Chat** (a recent chat, or a new chat with a persona; images go along as attachments). It uses the app's pairing and pinned TLS, so pair the app first. It can't queue offline: when the Mac is unreachable it says so and offers a retry.
+- **Shortcuts, Siri and the Action button:** the app's App Shortcuts appear in Shortcuts and Spotlight with no setup:
+  - **Capture to Vesper** (text): saves to your Knowledge Inbox in the background; if the Mac is unreachable it opens the capture sheet with the text so it can be queued.
+  - **Ask a Persona** (persona, prompt): starts a chat with that persona and opens it.
+  - **Open Needs You** and **Open Chat** (one of your recent chats).
+
+  To put one on the Action button: **Settings → Action Button → Shortcut**, then pick the Vesper shortcut.
+- **Links the app opens:**
+  - `vesper://chat/<uuid>`, `vesper://page/<uuid>` (a Knowledge page), `vesper://run/<uuid>`, `vesper://inbox` (Needs You), `vesper://mission` (Activity), `vesper://capture` (the capture sheet). Tickets and epics open Activity.
+  - `vesper-pair://v1?data=…`: the pairing link in the Mac's QR code; scanning it with the Camera app opens Vesper ready to pair.
 
 ## Building & running on your iPhone
 1. Open `ios/VesperCompanion.xcodeproj` in Xcode on your Mac.
-2. Select the **VesperCompanion** target → **Signing & Capabilities** → choose your Apple Development Team and a unique Bundle Identifier if needed.
-3. Connect your iPhone (or select an iOS Simulator) and press **Run** (`⌘R`).
+2. For **both** the **VesperCompanion** and **VesperShare** targets → **Signing & Capabilities**: choose your team (a free Personal Team works). If you change the bundle identifiers, keep the extension's as `<app id>.share`. Both targets have **Keychain Sharing** with the group `com.liamphmurphy.vesper.companion`; keep it identical in both, since that's how the extension reads the pairing.
+3. Connect your iPhone (or select an iOS Simulator) and press **Run** (`⌘R`) with the **VesperCompanion** scheme; the share extension is built and embedded with it.
 4. On your Mac, open **Vesper → Settings → iPhone Companion**, turn on **Allow iPhone Companion access**, restart the stack, and click **Generate Pairing QR Code**.
 5. Scan the QR code (or paste the `vesper-pair://` URI) in the iPhone app.
+
+Pairings made before the share extension existed carry over: the first launch moves the saved Mac details into the shared Keychain.
+
+## Free Apple ID (Personal Team) limits
+- **Apps expire after 7 days.** Re-run from Xcode each week, or sideload with [AltStore](https://altstore.io) / [SideStore](https://sidestore.io), which refresh the signature in the background.
+- **Ten App IDs per week.** The app and its share extension use two.
+- **No push notifications.** Personal Teams can't use the Push Notifications capability, so Needs You updates arrive while the app is open (live over SSE). Push is deferred until a paid developer account.
+- Only capabilities a Personal Team can sign are used: Keychain Sharing, plus App Intents (which need no entitlement). No App Groups, iCloud, Associated Domains or SiriKit extension.
