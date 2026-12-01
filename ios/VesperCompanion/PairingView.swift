@@ -76,6 +76,12 @@ struct PairingView: View {
                 .padding()
             }
             .navigationTitle("Vesper")
+            .onChange(of: AppRouter.shared.pendingPairingURI, initial: true) { _, uri in
+                guard let uri, !pairing else { return }
+                AppRouter.shared.pendingPairingURI = nil
+                manualURI = uri
+                Task { await performPair(uri: uri) }
+            }
             .sheet(isPresented: $showScanner) {
                 QRScannerSheet { scanned in
                     showScanner = false

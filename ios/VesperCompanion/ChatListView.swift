@@ -21,6 +21,7 @@ struct ChatListView: View {
     @State private var errorMessage: String?
     @State private var showNewChat = false
     @State private var createdChatId: String?
+    @State private var navigationPath = NavigationPath()
 
     private var trimmedSearch: String {
         searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -35,7 +36,7 @@ struct ChatListView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $navigationPath) {
             List {
                 if let errorMessage {
                     Text(errorMessage)
@@ -122,6 +123,11 @@ struct ChatListView: View {
                 }
             }
             .refreshable { await load() }
+            .onChange(of: AppRouter.shared.pendingChat, initial: true) { _, target in
+                guard let target else { return }
+                navigationPath = NavigationPath([target])
+                AppRouter.shared.pendingChat = nil
+            }
             .task(id: "\(connection.state)|\(selectedPersonaId)|\(selectedSpaceId)|\(showArchived)") {
                 await load()
             }

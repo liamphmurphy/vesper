@@ -3,30 +3,50 @@ import VesperCore
 
 struct RootTabView: View {
     let connection: CompanionConnectionManager
+    @Bindable var router: AppRouter
 
-    @State private var inboxBadge = 0
+    @State private var needsYouBadge = 0
 
     var body: some View {
         VStack(spacing: 0) {
             ConnectionStatusBanner(connection: connection)
 
-            TabView {
-                ChatListView(connection: connection)
-                    .tabItem { Label("Chat", systemImage: "bubble.left.and.bubble.right") }
+            TabView(selection: $router.tab) {
+                Tab("Chats", systemImage: "bubble.left.and.bubble.right", value: AppTab.chats) {
+                    ChatListView(connection: connection)
+                }
 
-                SpacesView(connection: connection)
-                    .tabItem { Label("Spaces", systemImage: "square.stack.3d.up") }
+                Tab("Needs You", systemImage: "tray", value: AppTab.needsYou) {
+                    NeedsYouView(connection: connection, badgeCount: $needsYouBadge)
+                }
+                .badge(needsYouBadge)
 
-                InboxView(connection: connection, badgeCount: $inboxBadge)
-                    .tabItem { Label("Inbox", systemImage: "tray") }
-                    .badge(inboxBadge)
+                Tab("Knowledge", systemImage: "books.vertical", value: AppTab.knowledge) {
+                    KnowledgeHomeView(connection: connection)
+                }
 
-                QuickCaptureView(connection: connection)
-                    .tabItem { Label("Capture", systemImage: "plus.square.on.square") }
+                Tab("Activity", systemImage: "waveform.path.ecg", value: AppTab.activity) {
+                    ActivityView(connection: connection)
+                }
 
-                CompanionSettingsView(connection: connection)
-                    .tabItem { Label("Mac", systemImage: "desktopcomputer") }
+                Tab("More", systemImage: "ellipsis.circle", value: AppTab.more) {
+                    MoreView(connection: connection)
+                }
             }
+        }
+        .sheet(item: $router.captureRequest) { request in
+            QuickCaptureView(connection: connection, initialText: request.text)
+        }
+        .alert(
+            "Link Not Opened",
+            isPresented: Binding(
+                get: { router.rejectedLinkMessage != nil },
+                set: { if !$0 { router.rejectedLinkMessage = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(router.rejectedLinkMessage ?? "")
         }
     }
 }

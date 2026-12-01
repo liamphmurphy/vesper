@@ -5,6 +5,7 @@ import VesperCore
 
 struct QuickCaptureView: View {
     let connection: CompanionConnectionManager
+    var initialText: String? = nil
 
     // Note capture state
     @State private var text = ""
@@ -142,6 +143,9 @@ struct QuickCaptureView: View {
                 }
             }
             .navigationTitle("Capture")
+            .onAppear {
+                if text.isEmpty, let initialText { text = initialText }
+            }
             .fullScreenCover(isPresented: $showCamera) {
                 CameraCaptureSheet { image in
                     if let prepared = ImageUploadHelper.prepare(image) {
@@ -245,7 +249,7 @@ struct CompanionSettingsView: View {
     @State private var confirmUnpair = false
 
     var body: some View {
-        NavigationStack {
+        Group {
             List {
                 if let host = connection.pairedHost {
                     Section("Paired Mac") {

@@ -3,7 +3,8 @@ import VesperCore
 
 @main
 struct VesperCompanionApp: App {
-    @State private var connection = CompanionConnectionManager()
+    private let connection = CompanionServices.connection
+    @State private var router = AppRouter.shared
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
@@ -12,8 +13,11 @@ struct VesperCompanionApp: App {
                 if connection.state == .unpaired {
                     PairingView(connection: connection)
                 } else {
-                    RootTabView(connection: connection)
+                    RootTabView(connection: connection, router: router)
                 }
+            }
+            .onOpenURL { url in
+                router.open(url: url)
             }
             .task {
                 await connection.start()
