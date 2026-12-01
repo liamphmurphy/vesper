@@ -18,6 +18,12 @@ struct MessageRowView: View {
     let onQuote: (String) -> Void
     let onToggleBookmark: (API.ChatMessage) -> Void
     let onToggleReadAloud: (API.ChatMessage, String) -> Void
+    /// Edit a sent user message (nil hides the action).
+    var onEdit: ((API.ChatMessage) -> Void)? = nil
+    /// Fork the chat from this message into a new chat (nil hides the action).
+    var onFork: ((API.ChatMessage) -> Void)? = nil
+    /// Open or start an aside thread anchored on this message (nil hides the action).
+    var onOpenAside: ((API.ChatMessage) -> Void)? = nil
 
     private var isUser: Bool { message.role.rawValue == "user" }
     private var isSystem: Bool { message.role.rawValue == "system" }
@@ -52,6 +58,27 @@ struct MessageRowView: View {
             onQuote(parsed.typedBody.isEmpty ? message.bodyMd : parsed.typedBody)
         } label: {
             Label("Quote in Reply", systemImage: "arrowshape.turn.up.left")
+        }
+        if isUser, let onEdit {
+            Button {
+                onEdit(message)
+            } label: {
+                Label("Edit", systemImage: "pencil")
+            }
+        }
+        if let onOpenAside {
+            Button {
+                onOpenAside(message)
+            } label: {
+                Label("Aside", systemImage: "text.bubble")
+            }
+        }
+        if let onFork {
+            Button {
+                onFork(message)
+            } label: {
+                Label("Fork from Here", systemImage: "arrow.triangle.branch")
+            }
         }
         Button {
             onToggleBookmark(message)
