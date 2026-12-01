@@ -208,14 +208,15 @@ public struct ChatStatblockSpec: ChatRichBlockSpec {
         }
         var hp = hpText.flatMap(TabRules.leadingInt)
         if hp == nil { hp = hitDice.flatMap(TabDiceExpression.parse)?.average }
+        let bonus = { (n: Int) in TabRules.clamp(n, to: TabRules.bonusRange) }
         let cr = TabRules.crText(obj["cr"] ?? obj["challenge"])
         return Creature(
             size: ChatRichBlockJSON.string(obj, "size"),
             creatureType: ChatRichBlockJSON.string(obj, "creatureType"),
             alignment: ChatRichBlockJSON.string(obj, "alignment"),
             ac: TabJSON.text(obj["ac"] ?? obj["armorClass"]),
-            initiative: TabJSON.text(obj["initiative"]).flatMap(TabRules.leadingInt),
-            hp: hp,
+            initiative: TabJSON.text(obj["initiative"]).flatMap(TabRules.leadingInt).map(bonus),
+            hp: hp.map { TabRules.clamp($0, to: TabRules.hitPointRange) },
             hitDice: hitDice,
             speed: TabJSON.speed(obj["speed"]),
             abilities: TabJSON.abilities(obj["abilities"]),
@@ -228,7 +229,7 @@ public struct ChatStatblockSpec: ChatRichBlockSpec {
             languages: TabJSON.text(obj["languages"]),
             cr: cr,
             xp: ChatRichBlockJSON.int(obj, "xp"),
-            pb: TabJSON.text(obj["pb"]).flatMap(TabRules.leadingInt),
+            pb: TabJSON.text(obj["pb"]).flatMap(TabRules.leadingInt).map(bonus),
             traits: TabJSON.entries(obj["traits"]),
             actions: TabJSON.entries(obj["actions"]),
             bonusActions: TabJSON.entries(obj["bonusActions"]),
@@ -271,7 +272,7 @@ public struct ChatStatblockSpec: ChatRichBlockSpec {
             if properties.isEmpty, let line = ChatRichBlockJSON.string(w, "properties") {
                 properties = line.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
             }
-            weapon = Weapon(damage: ChatRichBlockJSON.string(w, "damage"), properties: properties, mastery: ChatRichBlockJSON.string(w, "mastery"))
+            weapon = Weapon(damage: ChatRichBlockJSON.string(w, "damage"), properties: TabJSON.unique(properties), mastery: ChatRichBlockJSON.string(w, "mastery"))
         }
         var armor: Armor?
         if let a = obj["armor"]?.objectVal {
@@ -387,22 +388,25 @@ public struct ChatStatblockSpec: ChatRichBlockSpec {
 
     // MARK: Knowledge
 
-    /// The Knowledge page path: the block's own, else "NPCs/", "Spells/" or "Items/" plus the name.
+    /// The Knowledge page path: the block's own (a trailing "/" names the folder), else "NPCs/",
+    /// "Spells/" or "Items/" plus the name, every segment made safe for the server.
     public var knowledgePath: String {
-        if let path { return path }
         let folder = switch kind {
         case .creature: "NPCs"
         case .spell: "Spells"
         case .item: "Items"
         }
-        let safe = name.map { "/\\[]#|^".contains($0) ? " " : $0 }
-        return "\(folder)/" + String(safe).split(separator: " ").joined(separator: " ")
+        return ChatRichBlockKnowledgePath.path(explicit: path, defaultFolder: folder, name: name)
     }
 
-    /// The page "Save to Knowledge" creates. A creature follows the NPC template's sections (the
-    /// create API would replace the body with the bare template, so they're written out here) with
-    /// the stat block after them; the properties make the pages filterable.
-    public var knowledgePage: KnowledgePageInput {
+    /// The page "Save to Knowledge" creates at `knowledgePath`.
+    public var knowledgePage: KnowledgePageInput { knowledgePage(at: knowledgePath) }
+
+    /// The page "Save to Knowledge" creates, at `path` (the saver moves on to "Name 2" when the
+    /// first is taken). A creature follows the NPC template's sections (the create API would
+    /// replace the body with the bare template, so they're written out here) with the stat block
+    /// after them; the properties make the pages filterable.
+    public func knowledgePage(at path: String) -> KnowledgePageInput {
         var body = "# \(name)\n\n"
         var properties: [String: JSONValue] = ["source": .string("statblock")]
         switch kind {
@@ -429,7 +433,7 @@ public struct ChatStatblockSpec: ChatRichBlockSpec {
             }
             body += markdownBody + "\n"
         }
-        return KnowledgePageInput(title: name, path: knowledgePath, bodyMd: body, properties: properties)
+        return KnowledgePageInput(title: name, path: path, bodyMd: body, properties: properties)
     }
 }
 
@@ -472,12 +476,12 @@ public struct ChatInitiativeSpec: ChatRichBlockSpec {
             var combatants: [Combatant] = []
             for row in rows {
                 guard let name = ChatRichBlockJSON.string(row, "name") else { continue }
-                let initiative = TabJSON.text(row["initiative"]).flatMap(TabRules.leadingInt)
-                var bonus = TabJSON.text(row["initiativeBonus"] ?? row["bonus"]).flatMap(TabRules.leadingInt)
+                let initiative = TabJSON.text(row["initiative"]).flatMap(TabRules.leadingInt).map { TabRules.clamp($0, to: TabRules.bonusRange) }
+                var bonus = TabJSON.text(row["initiativeBonus"] ?? row["bonus"]).flatMap(TabRules.leadingInt).map { TabRules.clamp($0, to: TabRules.bonusRange) }
                 // A combatant with neither gets rolled with no bonus rather than dropped.
                 if initiative == nil, bonus == nil { bonus = 0 }
-                var hp = ChatRichBlockJSON.int(row, "hp")
-                var maxHp = ChatRichBlockJSON.int(row, "maxHp")
+                var hp = ChatRichBlockJSON.int(row, "hp").map { TabRules.clamp($0, to: TabRules.hitPointRange) }
+                var maxHp = ChatRichBlockJSON.int(row, "maxHp").map { TabRules.clamp($0, to: TabRules.hitPointRange) }
                 if hp == nil { hp = maxHp }
                 if let h = hp { maxHp = max(maxHp ?? h, h) }
                 combatants.append(Combatant(
@@ -485,11 +489,11 @@ public struct ChatInitiativeSpec: ChatRichBlockSpec {
                     name: name,
                     initiative: initiative,
                     initiativeBonus: bonus,
-                    hp: hp.map { max(0, $0) },
+                    hp: hp,
                     maxHp: maxHp,
-                    ac: ChatRichBlockJSON.int(row, "ac"),
+                    ac: ChatRichBlockJSON.int(row, "ac").map { TabRules.clamp($0, to: TabRules.armorClassRange) },
                     side: ChatRichBlockJSON.string(row, "side").flatMap { Side(rawValue: $0.lowercased()) } ?? .neutral,
-                    conditions: ChatRichBlockJSON.strings(row, "conditions").map(TabRules.condition)
+                    conditions: TabJSON.unique(ChatRichBlockJSON.strings(row, "conditions").map(TabRules.condition))
                 ))
             }
             guard !combatants.isEmpty else {
@@ -497,7 +501,7 @@ public struct ChatInitiativeSpec: ChatRichBlockSpec {
             }
             return .success(ChatInitiativeSpec(
                 title: ChatRichBlockJSON.string(obj, "title"),
-                round: max(1, ChatRichBlockJSON.int(obj, "round") ?? 1),
+                round: TabRules.clamp(ChatRichBlockJSON.int(obj, "round") ?? 1, to: 1...TabRules.hitPointRange.upperBound),
                 combatants: combatants
             ))
         }
@@ -625,7 +629,7 @@ public struct ChatSceneSpec: ChatRichBlockSpec {
     }
 
     private static let speakerRegex = try! NSRegularExpression(
-        pattern: #"^(?:\*\*)?([A-Z][\w'’.\-]*(?:\s+[A-Z0-9][\w'’.\-]*){0,2})\s*(?:\(([^)]*)\))?\s*(?::\*\*|\*\*:|:)\s*(.+)$"#
+        pattern: #"^(?:\*\*)?([A-Z][\w'’.\-]*(?:\s+[A-Z0-9][\w'’.\-]*){0,2})\s*(?:\(([^)]*)\))?\s*(?::\*\*|\*\*:|:(?!\d))\s*(.+)$"#
     )
 
     /// The raw text form: one beat per line. "Name: line" (up to three capitalized words, with an
@@ -735,7 +739,7 @@ private enum TabJSON {
             let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
             return t.isEmpty ? nil : t
         case .int(let n)?: return String(n)
-        case .double(let d)?: return d.rounded() == d ? String(Int(d)) : String(d)
+        case .double(let d)?: return d.rounded() == d && abs(d) < 1e15 ? String(Int(d)) : String(d)
         case .array(let items)?:
             let parts = items.compactMap { text($0, signedNumbers: signedNumbers) }
             return parts.isEmpty ? nil : parts.joined(separator: ", ")
@@ -743,7 +747,7 @@ private enum TabJSON {
             let parts = obj.keys.sorted().compactMap { key -> String? in
                 guard let v = obj[key] else { return nil }
                 let label = key.prefix(1).uppercased() + key.dropFirst()
-                if signedNumbers, let n = ChatRichBlockJSON.int(obj, key) { return "\(label) \(TabRules.signed(n))" }
+                if signedNumbers, let n = ChatRichBlockJSON.int(obj, key) { return "\(label) \(TabRules.signed(TabRules.clamp(n, to: TabRules.bonusRange)))" }
                 return text(v).map { "\(label) \($0)" }
             }
             return parts.isEmpty ? nil : parts.joined(separator: ", ")
@@ -773,11 +777,13 @@ private enum TabJSON {
         switch value {
         case .object(let obj)?:
             for key in obj.keys {
-                if let ability = TabAbility.named(key), let score = text(obj[key]).flatMap(TabRules.leadingInt) { out[ability] = score }
+                if let ability = TabAbility.named(key), let score = text(obj[key]).flatMap(TabRules.leadingInt) {
+                    out[ability] = TabRules.clamp(score, to: TabRules.scoreRange)
+                }
             }
         case .array(let items)? where items.count == 6:
             for (ability, item) in zip(TabAbility.allCases, items) {
-                if let score = text(item).flatMap(TabRules.leadingInt) { out[ability] = score }
+                if let score = text(item).flatMap(TabRules.leadingInt) { out[ability] = TabRules.clamp(score, to: TabRules.scoreRange) }
             }
         default: break
         }
@@ -792,19 +798,28 @@ private enum TabJSON {
         switch value {
         case .object(let obj)?:
             for key in obj.keys {
-                if let ability = TabAbility.named(key), let bonus = text(obj[key]).flatMap(TabRules.leadingInt) { out[ability] = bonus }
+                if let ability = TabAbility.named(key), let bonus = text(obj[key]).flatMap(TabRules.leadingInt) {
+                    out[ability] = TabRules.clamp(bonus, to: TabRules.bonusRange)
+                }
             }
         case .string(let line)?:
             let ns = line as NSString
             for m in saveRegex.matches(in: line, range: NSRange(location: 0, length: ns.length)) {
                 if let ability = TabAbility.named(ns.substring(with: m.range(at: 1))),
                    let bonus = TabRules.leadingInt(ns.substring(with: m.range(at: 2)).replacingOccurrences(of: " ", with: "")) {
-                    out[ability] = bonus
+                    out[ability] = TabRules.clamp(bonus, to: TabRules.bonusRange)
                 }
             }
         default: break
         }
         return out
+    }
+
+    /// The items without case-insensitive repeats, first spelling kept: the cards key chips by
+    /// their text, and removing one condition removes every spelling of it.
+    static func unique(_ items: [String]) -> [String] {
+        var seen: Set<String> = []
+        return items.filter { seen.insert($0.lowercased()).inserted }
     }
 
     /// {name, text} entries (or bare strings), skipping any with no text.

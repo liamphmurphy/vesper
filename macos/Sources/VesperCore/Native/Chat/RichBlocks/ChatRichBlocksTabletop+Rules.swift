@@ -39,7 +39,21 @@ public enum TabRules {
 
     /// A modifier as a stat block prints it: "+2", "-1", "+0".
     public static func signed(_ n: Int) -> String {
-        n < 0 ? "-\(-n)" : "+\(n)"
+        n < 0 ? "\(n)" : "+\(n)"
+    }
+
+    // MARK: Limits
+
+    /// The ranges numbers from a block are clamped to when parsed, so the card's arithmetic on them
+    /// (modifiers, 10 + initiative, healing) can't overflow on a persona's typo or a hostile block.
+    public static let scoreRange = 0...99
+    public static let bonusRange = -99...99
+    public static let armorClassRange = 0...99
+    public static let hitPointRange = 0...1_000_000
+
+    /// `n` pulled into `range`.
+    public static func clamp(_ n: Int, to range: ClosedRange<Int>) -> Int {
+        min(max(n, range.lowerBound), range.upperBound)
     }
 
     /// A Challenge Rating's value: "1/2" → 0.5, "3" → 3.
@@ -66,7 +80,7 @@ public enum TabRules {
         case "¼", "0.25": return "1/4"
         case "½", "0.5": return "1/2"
         default:
-            if let d = Double(lead), d.rounded() == d { return String(Int(d)) }
+            if let d = Double(lead), d.rounded() == d, abs(d) < 1e15 { return String(Int(d)) }
             return lead
         }
     }
@@ -86,7 +100,7 @@ public enum TabRules {
         case 0.25: return 50
         case 0.5: return 100
         default:
-            guard v.rounded() == v, let row = xpTable[Int(v)] else { return nil }
+            guard v.rounded() == v, (0...30).contains(v), let row = xpTable[Int(v)] else { return nil }
             return row
         }
     }
@@ -133,7 +147,7 @@ public enum TabRules {
         "Ammunition": "Needs ammunition to make a ranged attack; you can recover half of what you spent after a fight.",
         "Finesse": "Use Strength or Dexterity for the attack and damage rolls.",
         "Heavy": "Disadvantage on attacks if your Strength (melee) or Dexterity (ranged) is below 13.",
-        "Light": "After attacking with it, you can make one extra attack with a different Light weapon as a Bonus Action.",
+        "Light": "After attacking with it, you can make one extra attack with a different Light weapon as a Bonus Action; that attack adds no ability modifier to its damage unless the modifier is negative.",
         "Loading": "Fires only one piece of ammunition per action, bonus action or reaction.",
         "Range": "Ranged attacks: normal range, then long range at Disadvantage.",
         "Reach": "Adds 5 feet to your reach when you attack with it.",
@@ -425,6 +439,16 @@ public enum TabRollText {
         }.joined()
     }
 
+    /// What names the roll at `index` on a line of bare bonuses: the words since the last comma,
+    /// semicolon or bold label before it, so "**Skills** Perception +4, Stealth +6" names its rolls
+    /// "Perception" and "Stealth" rather than both "Skills". Nil when nothing precedes it.
+    public static func leadIn(_ segments: [TabRollSegment], before index: Int) -> String? {
+        guard index > 0, segments.indices.contains(index), case .text(let prior) = segments[index - 1] else { return nil }
+        let tail = prior.split(omittingEmptySubsequences: false) { ",;".contains($0) }.last ?? ""
+        let words = (tail.components(separatedBy: "**").last ?? "").trimmingCharacters(in: .whitespaces.union(.punctuationCharacters))
+        return words.isEmpty ? nil : words
+    }
+
     /// The segment index a roll link points at.
     public static func rollIndex(_ url: URL) -> Int? {
         guard url.scheme == linkScheme else { return nil }
@@ -546,7 +570,6 @@ public struct TabInitiativeState: Sendable, Equatable, Hashable, Codable {
     public init<S: TabDieSource>(spec: ChatInitiativeSpec, dice: inout S) {
         self.init(spec: spec)
         reroll(spec, dice: &dice)
-        current = order(spec).first?.id
     }
 
     /// Combatants by initiative, highest first; ties go to the higher bonus, then by name.
@@ -575,11 +598,14 @@ public struct TabInitiativeState: Sendable, Equatable, Hashable, Codable {
         }
     }
 
-    /// Rolls (again) for every bonus-only combatant; the turn stays with whoever had it.
+    /// Rolls (again) for every bonus-only combatant. The new order restarts the turns from its top
+    /// in the same round: keeping the turn with whoever had it would skip or repeat others' turns
+    /// once they move around it.
     public mutating func reroll<S: TabDieSource>(_ spec: ChatInitiativeSpec, dice: inout S) {
         for c in spec.combatants where c.initiative == nil {
             rolls[c.id] = dice.roll(sides: 20)
         }
+        current = firstTurn(spec)
     }
 
     /// Back to the block as written: its round, hit points and conditions, the first turn. Rolls stay.
@@ -591,7 +617,13 @@ public struct TabInitiativeState: Sendable, Equatable, Hashable, Codable {
             if let h = c.hp { hp[c.id] = h }
             conditions[c.id] = c.conditions
         }
-        current = order(spec).first?.id
+        current = firstTurn(spec)
+    }
+
+    /// Who acts first: the top of the order, past enemies and neutrals already at 0 HP.
+    public func firstTurn(_ spec: ChatInitiativeSpec) -> String? {
+        let list = order(spec)
+        return (list.first { !Self.skips($0) } ?? list.first)?.id
     }
 
     /// The index of the current turn in `order(spec)`.
@@ -613,11 +645,13 @@ public struct TabInitiativeState: Sendable, Equatable, Hashable, Codable {
         current = list[i].id
     }
 
-    /// Takes the turn back, unwinding into the previous round (never before round 1).
+    /// Takes the turn back, unwinding into the previous round (never before round 1). With no
+    /// earlier turn that isn't skipped, the turn stays where it was.
     public mutating func previous(_ spec: ChatInitiativeSpec) {
         let list = order(spec)
         guard !list.isEmpty else { return }
-        var i = currentIndex(spec) ?? 0
+        let start = (index: currentIndex(spec) ?? 0, round: round)
+        var i = start.index
         for _ in 0..<list.count {
             if i == 0 {
                 guard round > 1 else { break }
@@ -628,6 +662,7 @@ public struct TabInitiativeState: Sendable, Equatable, Hashable, Codable {
             }
             if !Self.skips(list[i]) { break }
         }
+        if Self.skips(list[i]) { (i, round) = start }
         current = list[i].id
     }
 
@@ -635,14 +670,21 @@ public struct TabInitiativeState: Sendable, Equatable, Hashable, Codable {
         entry.isDown && (entry.combatant.side == .enemy || entry.combatant.side == .neutral)
     }
 
-    /// Deals damage, never below 0.
+    /// Deals damage, never below 0. The sign of `amount` is ignored.
     public mutating func damage(_ id: String, _ amount: Int, spec: ChatInitiativeSpec) {
-        adjust(id, -abs(amount), spec: spec)
+        adjust(id, -Self.magnitude(amount), spec: spec)
     }
 
-    /// Restores hit points, never above the maximum.
+    /// Restores hit points, never above the maximum. The sign of `amount` is ignored.
     public mutating func heal(_ id: String, _ amount: Int, spec: ChatInitiativeSpec) {
-        adjust(id, abs(amount), spec: spec)
+        adjust(id, Self.magnitude(amount), spec: spec)
+    }
+
+    /// A typed amount's size within the hit point range; clamping before `abs` keeps Int.min from
+    /// trapping, and the cap keeps `now + delta` from overflowing.
+    private static func magnitude(_ amount: Int) -> Int {
+        let cap = TabRules.hitPointRange.upperBound
+        return abs(TabRules.clamp(amount, to: -cap...cap))
     }
 
     private mutating func adjust(_ id: String, _ delta: Int, spec: ChatInitiativeSpec) {

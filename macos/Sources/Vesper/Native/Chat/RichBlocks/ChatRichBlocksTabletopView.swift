@@ -59,8 +59,6 @@ struct ChatStatblockCardView: View {
     let spec: ChatStatblockSpec
     let env: ChatRichBlockEnv
 
-    @State private var saving = false
-
     private var store: ChatRichBlockStateStore { .shared }
 
     private var recent: [TabRollResult] {
@@ -69,6 +67,12 @@ struct ChatStatblockCardView: View {
 
     private var saved: Bool {
         if case .bool(true)? = store.value(env, "saved") { return true }
+        return false
+    }
+
+    /// In the store rather than `@State`, so a card rebuilt mid-save can't send a second create.
+    private var saving: Bool {
+        if case .bool(true)? = store.value(env, "saving") { return true }
         return false
     }
 
@@ -120,18 +124,17 @@ struct ChatStatblockCardView: View {
 
     private func save() {
         guard !saving, !saved else { return }
-        guard let client = context.store.client else {
+        guard context.store.client != nil else {
             context.showToast(ToastItemModel(id: "statblock.knowledge", title: "Couldn’t save to Knowledge", tone: .error))
             return
         }
-        saving = true
-        let page = spec.knowledgePage
+        store.set(env, "saving", .bool(true))
+        let spec = spec, env = env, store = store
         Task {
-            defer { saving = false }
+            defer { store.set(env, "saving", nil) }
             do {
-                _ = try await client.send(KnowledgeAPI.createPage(page))
+                let page = try await ChatRichBlockKnowledgeSaver.create(store: context.store, path: spec.knowledgePath) { spec.knowledgePage(at: $0) }
                 store.set(env, "saved", .bool(true))
-                context.store.invalidate(KnowledgeAPI.invalidation)
                 context.showToast(ToastItemModel(id: "statblock.knowledge", title: "Saved to Knowledge", description: page.path, tone: .success))
             } catch {
                 context.showToast(ToastItemModel(
@@ -151,9 +154,11 @@ struct ChatStatblockCardView: View {
         store.set(env, "rolls", TabStateCoding.encode(Array(([result] + recent).prefix(3))))
     }
 
+    /// Text whose rolls are labelled `label`, except on a line of bare bonuses, where each roll is
+    /// its own check and takes the words before it ("Perception").
     private func rollable(_ text: String, label: String, ink: TabStatblockInk, bareBonuses: Bool = false) -> some View {
-        TabRollableText(text: text, bareBonuses: bareBonuses, size: theme.pointSize(.body), ink: ink) { expression, display in
-            roll(expression, label.isEmpty ? display : label)
+        TabRollableText(text: text, bareBonuses: bareBonuses, size: theme.pointSize(.body), ink: ink) { expression, display, leadIn in
+            roll(expression, bareBonuses ? leadIn ?? display : label.isEmpty ? display : label)
         }
     }
 
@@ -394,7 +399,8 @@ private struct TabRollableText: View {
     var bareBonuses = false
     let size: Double
     let ink: TabStatblockInk
-    let onRoll: (TabDiceExpression, String) -> Void
+    /// The roll, its text as written, and the words before it.
+    let onRoll: (TabDiceExpression, String, String?) -> Void
 
     var body: some View {
         let segments = TabRollText.segments(text, bareBonuses: bareBonuses)
@@ -407,7 +413,7 @@ private struct TabRollableText: View {
             .environment(\.openURL, OpenURLAction { url in
                 guard let index = TabRollText.rollIndex(url), segments.indices.contains(index),
                       case .roll(let display, let expression) = segments[index] else { return .systemAction }
-                onRoll(expression, display)
+                onRoll(expression, display, TabRollText.leadIn(segments, before: index))
                 return .handled
             })
             .help(segments.contains { if case .roll = $0 { true } else { false } } ? tabRollHelp : "")
@@ -690,7 +696,7 @@ struct ChatInitiativeCardView: View {
             }
             .buttonStyle(.vesper(.outline))
             .help("Previous turn")
-            .disabled(state.round <= 1 && state.current == order.first?.id)
+            .disabled(state.round <= 1 && state.current == state.firstTurn(spec))
             Button {
                 update { $0.next(spec) }
             } label: {
@@ -874,8 +880,9 @@ private struct TabCombatantRow: View {
     }
 
     private func apply(_ action: (Int) -> Void) {
+        // The tracker takes the size of the amount and clamps it, so even Int.min is safe here.
         guard let n = Int(amount.trimmingCharacters(in: .whitespaces)) else { return }
-        action(abs(n))
+        action(n)
         amount = ""
     }
 }

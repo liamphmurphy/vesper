@@ -170,18 +170,53 @@ final class ChatRichBlocksTabletopTests: XCTestCase {
         let custom = try parsed(ChatStatblockSpec.self, #"{"name":"Mara/Guild","path":"Campaign/NPCs/Mara"}"#)
         XCTAssertEqual(custom.knowledgePage.path, "Campaign/NPCs/Mara")
         XCTAssertEqual(try parsed(ChatStatblockSpec.self, #"{"name":"Mara/Guild"}"#).knowledgePath, "NPCs/Mara Guild")
+
+        let folder = try parsed(ChatStatblockSpec.self, #"{"name":"Mara","path":"Campaign/NPCs/"}"#)
+        XCTAssertEqual(folder.knowledgePath, "Campaign/NPCs/Mara", "a trailing slash names the folder")
+        XCTAssertEqual(folder.knowledgePage.path, "Campaign/NPCs/Mara")
+        XCTAssertEqual(folder.knowledgePage(at: "Campaign/NPCs/Mara 2").path, "Campaign/NPCs/Mara 2")
+        XCTAssertEqual(try parsed(ChatStatblockSpec.self, #"{"name":"Mara","path":"Campaign/#1 [NPCs]/Mara"}"#).knowledgePath, "Campaign/1 NPCs/Mara")
     }
 
     // MARK: Rules
 
     func testAbilityModifiers() {
-        let expected = [1: -5, 8: -1, 10: 0, 11: 0, 20: 5, 30: 10]
+        let expected = [1: -5, 7: -2, 8: -1, 9: -1, 10: 0, 11: 0, 20: 5, 30: 10]
         for (score, mod) in expected {
             XCTAssertEqual(TabRules.modifier(score: score), mod, "score \(score)")
         }
         XCTAssertEqual(TabRules.signed(2), "+2")
         XCTAssertEqual(TabRules.signed(0), "+0")
         XCTAssertEqual(TabRules.signed(-1), "-1")
+        XCTAssertEqual(TabRules.signed(Int.min), "\(Int.min)")
+    }
+
+    func testHugeNumbersAreClampedWhenParsed() throws {
+        let creature = try XCTUnwrap(parsed(ChatStatblockSpec.self, #"""
+        {"name":"Typo","initiative":9223372036854775807,"hp":9223372036854775807,"pb":-9223372036854775808,"abilities":{"str":-9223372036854775808,"dex":9223372036854775807},"saves":{"con":9223372036854775807},"skills":{"perception":-9223372036854775808}}
+        """#).creature)
+        XCTAssertEqual(creature.initiative, 99)
+        XCTAssertEqual(creature.hp, 1_000_000)
+        XCTAssertEqual(creature.pb, -99)
+        XCTAssertEqual(creature.abilities[.str], 0)
+        XCTAssertEqual(creature.abilities[.dex], 99)
+        XCTAssertEqual(creature.saves[.con], 99)
+        XCTAssertEqual(creature.skills, "Perception -99")
+        XCTAssertTrue(try parsed(ChatStatblockSpec.self, #"{"name":"Typo","initiative":9223372036854775807}"#).markdownFallback.contains("+99 (109)"))
+        let floaty = try XCTUnwrap(parsed(ChatStatblockSpec.self, #"{"name":"Typo","hp":1e300,"cr":1e300,"abilities":{"str":1e300}}"#).creature)
+        XCTAssertEqual(floaty.cr, "1e+300", "a double past Int's range is kept as text, not converted")
+        XCTAssertNil(floaty.experience)
+        XCTAssertTrue(TabRules.scoreRange.contains(try XCTUnwrap(floaty.abilities[.str])))
+
+        let fight = try parsed(ChatInitiativeSpec.self, #"""
+        {"round":9223372036854775807,"combatants":[{"name":"Huge","initiative":9223372036854775807,"initiativeBonus":-9223372036854775808,"hp":9223372036854775807,"maxHp":-5,"ac":-9223372036854775808}]}
+        """#)
+        let c = fight.combatants[0]
+        XCTAssertEqual([c.initiative, c.initiativeBonus, c.hp, c.maxHp, c.ac], [99, -99, 1_000_000, 1_000_000, 0])
+        XCTAssertEqual(fight.round, 1_000_000)
+        var state = TabInitiativeState(spec: fight)
+        state.next(fight)
+        XCTAssertEqual(state.round, 1_000_001)
     }
 
     func testProficiencyBonusAndXPFromCR() {
@@ -312,6 +347,16 @@ final class ChatRichBlocksTabletopTests: XCTestCase {
         XCTAssertEqual(TabRollText.segments("reach 5 ft., damage"), [.text("reach 5 ft., damage")])
     }
 
+    func testBareBonusRollsAreNamedByTheWordsBeforeThem() {
+        let skills = TabRollText.segments("**Skills** Perception +4, Sleight of Hand +6; Stealth +4", bareBonuses: true)
+        let names = skills.indices.compactMap { i -> String? in
+            guard case .roll = skills[i] else { return nil }
+            return TabRollText.leadIn(skills, before: i)
+        }
+        XCTAssertEqual(names, ["Perception", "Sleight of Hand", "Stealth"])
+        XCTAssertNil(TabRollText.leadIn(TabRollText.segments("+4", bareBonuses: true), before: 0))
+    }
+
     // MARK: initiative
 
     func testInitiativeExampleParses() throws {
@@ -386,6 +431,80 @@ final class ChatRichBlocksTabletopTests: XCTestCase {
         XCTAssertEqual(state.round, 1)
         XCTAssertEqual(state.current, ids[0])
         XCTAssertEqual(state.hp[ids[1]], 45)
+    }
+
+    func testRerollMidRoundRestartsTheTurnsInTheSameRound() throws {
+        let spec = try parsed(ChatInitiativeSpec.self, initiativeJSON)
+        var dice = ScriptedDice([10])
+        var state = TabInitiativeState(spec: spec, dice: &dice)
+        state.next(spec)
+        XCTAssertEqual(state.order(spec).first { $0.id == state.current }?.combatant.name, "Lantern-Wight")
+
+        var low = ScriptedDice([1])
+        state.reroll(spec, dice: &low)
+        XCTAssertEqual(state.order(spec).first { $0.id == state.current }?.combatant.name, "Midnight", "the new order starts from its top")
+        XCTAssertEqual(state.round, 1)
+        state.next(spec)
+        XCTAssertEqual(state.order(spec).first { $0.id == state.current }?.combatant.name, "Bandit Captain", "nobody's turn is skipped")
+        XCTAssertEqual(state.round, 1)
+    }
+
+    func testTurnsNeverStartOrStepBackOntoADownedEnemy() throws {
+        let spec = try parsed(ChatInitiativeSpec.self, #"{"combatants":[{"name":"Goblin","initiative":20,"hp":0,"maxHp":7,"side":"enemy"},{"name":"Midnight","initiative":10,"hp":38,"side":"party"}]}"#)
+        let ids = spec.combatants.map(\.id)
+        var dice = ScriptedDice([10])
+        var state = TabInitiativeState(spec: spec, dice: &dice)
+        XCTAssertEqual(state.current, ids[1], "a block whose top combatant starts down begins with the next")
+        XCTAssertEqual(TabInitiativeState(spec: spec).current, ids[1])
+        XCTAssertEqual(state.firstTurn(spec), ids[1])
+
+        state.previous(spec)
+        XCTAssertEqual(state.current, ids[1], "there's no live turn before it in round 1")
+        XCTAssertEqual(state.round, 1)
+
+        state.next(spec)
+        XCTAssertEqual(state.current, ids[1])
+        XCTAssertEqual(state.round, 2)
+        state.previous(spec)
+        XCTAssertEqual(state.current, ids[1])
+        XCTAssertEqual(state.round, 1)
+
+        state.next(spec)
+        state.reset(spec)
+        XCTAssertEqual(state.current, ids[1])
+        XCTAssertEqual(state.round, 1)
+    }
+
+    func testHugeDamageAndHealingAmountsClamp() throws {
+        let spec = try parsed(ChatInitiativeSpec.self, initiativeJSON)
+        var dice = ScriptedDice([10])
+        var state = TabInitiativeState(spec: spec, dice: &dice)
+        let captain = spec.combatants[2].id
+
+        state.heal(captain, Int.max, spec: spec)
+        XCTAssertEqual(state.hp[captain], 65)
+        state.damage(captain, Int.min, spec: spec)
+        XCTAssertEqual(state.hp[captain], 0)
+        state.heal(captain, Int.min, spec: spec)
+        XCTAssertEqual(state.hp[captain], 65)
+        state.damage(captain, Int.max, spec: spec)
+        XCTAssertEqual(state.hp[captain], 0)
+
+        let huge = try parsed(ChatInitiativeSpec.self, #"{"combatants":[{"name":"Tarrasque","initiative":1,"hp":9223372036854775807}]}"#)
+        var big = TabInitiativeState(spec: huge)
+        big.heal(huge.combatants[0].id, Int.max, spec: huge)
+        XCTAssertEqual(big.hp[huge.combatants[0].id], 1_000_000)
+    }
+
+    func testDuplicateConditionsAndPropertiesAreDropped() throws {
+        let spec = try parsed(ChatInitiativeSpec.self, #"{"combatants":[{"name":"Bandit","initiative":5,"conditions":["Prone","prone","Exhaustion 2","exhaustion 2"]}]}"#)
+        XCTAssertEqual(spec.combatants[0].conditions, ["Prone", "Exhaustion 2"])
+        var state = TabInitiativeState(spec: spec)
+        state.reset(spec)
+        XCTAssertEqual(state.conditions[spec.combatants[0].id], ["Prone", "Exhaustion 2"])
+
+        let item = try parsed(ChatStatblockSpec.self, #"{"type":"item","name":"Dagger","weapon":{"properties":["Light","light","Finesse"]}}"#)
+        XCTAssertEqual(item.item?.weapon?.properties, ["Light", "Finesse"])
     }
 
     func testHitPointsClampAndConditionsToggle() throws {
@@ -482,6 +601,8 @@ final class ChatRichBlocksTabletopTests: XCTestCase {
         > Snacks are here
         **Bold narration** with a colon: still narration
         A long sentence that happens to contain: a colon.
+        At 3:00 the bell rang.
+        By 9:30 the ford was empty.
         """
         let spec = try parsed(ChatSceneSpec.self, raw)
         XCTAssertEqual(spec.setting, "Rain on the river stones.")
@@ -497,6 +618,8 @@ final class ChatRichBlocksTabletopTests: XCTestCase {
             .init(type: .aside, text: "Snacks are here"),
             .init(type: .narration, text: "**Bold narration** with a colon: still narration"),
             .init(type: .narration, text: "A long sentence that happens to contain: a colon."),
+            .init(type: .narration, text: "At 3:00 the bell rang."),
+            .init(type: .narration, text: "By 9:30 the ford was empty."),
         ])
     }
 
