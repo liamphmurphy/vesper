@@ -256,6 +256,7 @@ public enum RailLogic {
         pathname: String,
         review: ReviewInput,
         needsYou: Int,
+        unreadUpdates: Int = 0,
         settingsNeedYou: Bool
     ) -> RailModel {
         let settings = RailItem(
@@ -265,11 +266,23 @@ public enum RailLogic {
             badge: settingsNeedYou ? AreaBadge(tone: .human) : nil,
             active: isPathActive(pathname, href: "/settings")
         )
+        let needsLabel: String
+        let needsBadge: AreaBadge?
+        if needsYou > 0 {
+            needsLabel = "Needs you, \(needsYou) waiting"
+            needsBadge = AreaBadge(text: badgeCount(needsYou), tone: .human)
+        } else if unreadUpdates > 0 {
+            needsLabel = "Updates, \(unreadUpdates) unread"
+            needsBadge = AreaBadge(tone: .accent)
+        } else {
+            needsLabel = "Needs you"
+            needsBadge = nil
+        }
         let needsItem = RailItem(
             id: needsYouItemId,
-            label: needsYou > 0 ? "Needs you, \(needsYou) waiting" : "Needs you",
+            label: needsLabel,
             icon: "inbox",
-            badge: needsYou > 0 ? AreaBadge(text: badgeCount(needsYou), tone: .human) : nil,
+            badge: needsBadge,
             kind: .needsYou
         )
         let middle: [RailItem] = [reviewItem(review), needsItem]

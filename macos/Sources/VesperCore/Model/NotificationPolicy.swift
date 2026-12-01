@@ -61,7 +61,7 @@ public enum NotificationLogic {
         if type == "reset" { return true }
         if type == RunLogic.streamedEventsHint { return false }
         let entity = type.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? ""
-        return ["inbox", "run", "approval", "ticket", "workflow", "pr_feedback"].contains(entity)
+        return ["inbox", "run", "approval", "ticket", "workflow", "pr_feedback", "scheduled"].contains(entity)
     }
 
     // MARK: Quiet hours, grouping, actions
@@ -86,6 +86,7 @@ public enum NotificationLogic {
         if !policy.enabled { return false }
         if isWithinQuietHours(now, policy.quietHours, calendar: calendar) { return false }
         if alert.kind == "run_finished" { return policy.runFinished }
+        if alert.kind == "scheduled" { return policy.runFinished && policy.kinds["scheduled"] != false }
         return policy.kinds[alert.kind] != false
     }
 

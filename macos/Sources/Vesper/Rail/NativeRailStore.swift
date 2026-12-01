@@ -102,6 +102,7 @@ final class NativeRailStore {
         let secretsData = store.entry(Self.secretsRequest).data
 
         let needsYou = railInbox.tray.needs.count
+        let unreadUpdates = railInbox.tray.unread.count
         let approved = railInbox.items.reduce(0) { partial, item in
             partial + (item.kind == "pr_approved" && InboxTray.isOpen(item) ? 1 : 0)
         }
@@ -118,6 +119,7 @@ final class NativeRailStore {
             pathname: pathname,
             review: review,
             needsYou: needsYou,
+            unreadUpdates: unreadUpdates,
             settingsNeedYou: settingsNeedYou
         )
     }
