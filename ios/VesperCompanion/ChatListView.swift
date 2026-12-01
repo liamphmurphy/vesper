@@ -1,4 +1,3 @@
-import PhotosUI
 import SwiftUI
 import UIKit
 import VesperCore
@@ -8,20 +7,47 @@ import VesperCore
 struct ChatListView: View {
     let connection: CompanionConnectionManager
 
-    @State private var chats: [API.ChatSession] = []
-    @State private var personas: [API.Persona] = []
-    @State private var spaces: [API.ChatSpace] = []
+    @AppStorage(CompanionChatActionsLogic.pinnedDefaultsKey) private var pinsRaw = ""
     @State private var selectedPersonaId = ""
     @State private var selectedSpaceId = ""
     @State private var showArchived = false
     @State private var searchQuery = ""
     @State private var searchHits: [API.ChatSearchHit] = []
     @State private var searching = false
-    @State private var loading = false
     @State private var errorMessage: String?
     @State private var showNewChat = false
     @State private var createdChatId: String?
     @State private var navigationPath = NavigationPath()
+    @State private var watchedListKey: QueryKey?
+    @State private var renameTarget: API.ChatSession?
+    @State private var renameDraft = ""
+
+    private static let personasRequest = API.listPersonas()
+    private static let spacesRequest = API.listChatSpaces()
+
+    private var listRequest: APIRequest<API.ListChatsResponse> {
+        CompanionChatFilterLogic.listRequest(
+            archived: showArchived,
+            personaId: selectedPersonaId,
+            spaceId: selectedSpaceId
+        )
+    }
+
+    private var chats: [API.ChatSession] {
+        connection.queryStore.entry(listRequest).data?.chats ?? []
+    }
+
+    private var personas: [API.Persona] {
+        connection.queryStore.entry(Self.personasRequest).data?.personas ?? []
+    }
+
+    private var spaces: [API.ChatSpace] {
+        connection.queryStore.entry(Self.spacesRequest).data?.spaces ?? []
+    }
+
+    private var pins: Set<String> {
+        CompanionChatActionsLogic.decodePins(pinsRaw)
+    }
 
     private var trimmedSearch: String {
         searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -72,25 +98,36 @@ struct ChatListView: View {
                     }
                 }
 
-                Section(trimmedSearch.count >= 2 ? "Chats" : "") {
-                    if displayedChats.isEmpty && !loading {
-                        ContentUnavailableView(
-                            hasActiveFilters || !trimmedSearch.isEmpty ? "No Matching Chats" : "No Chats Yet",
-                            systemImage: "bubble.left.and.bubble.right",
-                            description: Text(
-                                hasActiveFilters || !trimmedSearch.isEmpty
-                                    ? "Try clearing a filter or searching for something else."
-                                    : "Tap + to start a conversation with one of your personas."
+                let listEntry = connection.queryStore.entry(listRequest)
+                let split = CompanionChatActionsLogic.partitionPinned(displayedChats, pins: pins)
+                if !split.pinned.isEmpty {
+                    Section("Pinned") {
+                        ForEach(split.pinned, id: \.id) { chat in
+                            chatLink(chat, pinned: true)
+                        }
+                    }
+                }
+
+                Section(trimmedSearch.count >= 2 || !split.pinned.isEmpty ? "Chats" : "") {
+                    if displayedChats.isEmpty && !listEntry.isFetching {
+                        if let error = listEntry.error, listEntry.data == nil {
+                            Text(error.userMessage)
+                                .font(.callout)
+                                .foregroundStyle(.red)
+                        } else {
+                            ContentUnavailableView(
+                                hasActiveFilters || !trimmedSearch.isEmpty ? "No Matching Chats" : "No Chats Yet",
+                                systemImage: "bubble.left.and.bubble.right",
+                                description: Text(
+                                    hasActiveFilters || !trimmedSearch.isEmpty
+                                        ? "Try clearing a filter or searching for something else."
+                                        : "Tap + to start a conversation with one of your personas."
+                                )
                             )
-                        )
+                        }
                     } else {
-                        ForEach(displayedChats, id: \.id) { chat in
-                            NavigationLink(value: CompanionChatFilterLogic.NavigationTarget(
-                                chatId: chat.id,
-                                initialTitle: chat.title.isEmpty ? "Chat" : chat.title
-                            )) {
-                                ChatRow(chat: chat)
-                            }
+                        ForEach(split.others, id: \.id) { chat in
+                            chatLink(chat, pinned: false)
                         }
                     }
                 }
@@ -122,20 +159,32 @@ struct ChatListView: View {
                     .disabled(connection.apiClient == nil)
                 }
             }
-            .refreshable { await load() }
+            .refreshable { await refresh() }
             .onChange(of: AppRouter.shared.pendingChat, initial: true) { _, target in
                 guard let target else { return }
                 navigationPath = NavigationPath([target])
                 AppRouter.shared.pendingChat = nil
             }
-            .task(id: "\(connection.state)|\(selectedPersonaId)|\(selectedSpaceId)|\(showArchived)") {
-                await load()
+            .task(id: listRequest.key) { watchList() }
+            .onDisappear {
+                if let watchedListKey { connection.queryStore.stopObserving(watchedListKey) }
+                watchedListKey = nil
             }
             .task(id: trimmedSearch) {
                 await runSearch(query: trimmedSearch)
             }
-            .onChange(of: connection.eventVersion) { _, _ in
-                Task { await load(silent: true) }
+            .alert("Rename Chat", isPresented: Binding(
+                get: { renameTarget != nil },
+                set: { if !$0 { renameTarget = nil } }
+            )) {
+                TextField("Title", text: $renameDraft)
+                Button("Cancel", role: .cancel) { renameTarget = nil }
+                Button("Save") {
+                    if let target = renameTarget {
+                        Task { await rename(target, to: renameDraft) }
+                    }
+                    renameTarget = nil
+                }
             }
             .sheet(isPresented: $showNewChat) {
                 NewChatSheet(
@@ -145,7 +194,7 @@ struct ChatListView: View {
                 ) { chat in
                     showNewChat = false
                     createdChatId = chat.id
-                    Task { await load(silent: true) }
+                    connection.queryStore.invalidate(QueryInvalidation(resources: ["chats"]))
                 }
             }
             .navigationDestination(item: $createdChatId) { chatId in
@@ -252,38 +301,119 @@ struct ChatListView: View {
         )
     }
 
-    private func load(silent: Bool = false) async {
-        let listReq = CompanionChatFilterLogic.listRequest(
-            archived: showArchived,
-            personaId: selectedPersonaId,
-            spaceId: selectedSpaceId
-        )
-        if chats.isEmpty, let cached = connection.queryStore.entry(listReq).data {
-            chats = cached.chats
+    @ViewBuilder
+    private func chatLink(_ chat: API.ChatSession, pinned: Bool) -> some View {
+        NavigationLink(value: CompanionChatFilterLogic.NavigationTarget(
+            chatId: chat.id,
+            initialTitle: chat.title.isEmpty ? "Chat" : chat.title
+        )) {
+            ChatRow(chat: chat, pinned: pinned)
         }
-        if personas.isEmpty, let cachedPersonas = connection.queryStore.entry(API.listPersonas()).data {
-            personas = cachedPersonas.personas
+        .swipeActions(edge: .leading) {
+            Button {
+                togglePin(chat.id)
+            } label: {
+                Label(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin")
+            }
+            .tint(.orange)
         }
-        if spaces.isEmpty, let cachedSpaces = connection.queryStore.entry(API.listChatSpaces()).data {
-            spaces = cachedSpaces.spaces
+        .swipeActions(edge: .trailing) {
+            Button {
+                Task { await setArchived(chat, archived: !chat.archived) }
+            } label: {
+                Label(chat.archived ? "Unarchive" : "Archive", systemImage: chat.archived ? "tray.and.arrow.up" : "archivebox")
+            }
+            .tint(chat.archived ? .blue : .indigo)
         }
-        guard connection.apiClient != nil else { return }
-        if !silent { loading = true }
-        defer { loading = false }
+        .contextMenu {
+            Button {
+                togglePin(chat.id)
+            } label: {
+                Label(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin")
+            }
+            Button {
+                renameDraft = chat.title
+                renameTarget = chat
+            } label: {
+                Label("Rename…", systemImage: "pencil")
+            }
+            .disabled(connection.apiClient == nil)
+            Button {
+                Task { await setArchived(chat, archived: !chat.archived) }
+            } label: {
+                Label(chat.archived ? "Unarchive" : "Archive", systemImage: chat.archived ? "tray.and.arrow.up" : "archivebox")
+            }
+            .disabled(connection.apiClient == nil)
+        }
+    }
 
-        async let chatsEntry = connection.queryStore.refetch(listReq)
-        async let personasEntry = personas.isEmpty ? connection.queryStore.refetch(API.listPersonas()) : nil
-        async let spacesEntry = spaces.isEmpty ? connection.queryStore.refetch(API.listChatSpaces()) : nil
+    /// Observing the list makes it refetch on every chat hint from `/events`; until the first
+    /// answer it shows the local snapshot, so the list paints instantly and works offline.
+    private func watchList() {
+        let store = connection.queryStore
+        if let watchedListKey { store.stopObserving(watchedListKey) }
+        store.observe(listRequest)
+        store.load(listRequest)
+        watchedListKey = listRequest.key
+        store.load(Self.personasRequest)
+        store.load(Self.spacesRequest)
+    }
 
-        let (loadedChats, loadedPersonas, loadedSpaces) = await (chatsEntry, personasEntry, spacesEntry)
-        if let data = loadedChats.data {
-            chats = data.chats
+    private func refresh() async {
+        let store = connection.queryStore
+        async let list = store.refetch(listRequest)
+        async let personas = store.refetch(Self.personasRequest)
+        async let spaces = store.refetch(Self.spacesRequest)
+        _ = await (list, personas, spaces)
+    }
+
+    private func togglePin(_ chatId: String) {
+        var next = pins
+        if next.contains(chatId) { next.remove(chatId) } else { next.insert(chatId) }
+        pinsRaw = CompanionChatActionsLogic.encodePins(next)
+    }
+
+    private func setArchived(_ chat: API.ChatSession, archived: Bool) async {
+        await updateChat(chat, patch: API.ChatPatch(archived: archived, revision: chat.revision)) { list in
+            list.chats.removeAll { $0.id == chat.id }
+        }
+    }
+
+    private func rename(_ chat: API.ChatSession, to draft: String) async {
+        guard let title = CompanionChatActionsLogic.renamedTitle(draft: draft, current: chat.title) else { return }
+        await updateChat(chat, patch: API.ChatPatch(revision: chat.revision, title: title)) { list in
+            if let idx = list.chats.firstIndex(where: { $0.id == chat.id }) {
+                list.chats[idx].title = title
+            }
+        }
+    }
+
+    /// Applies `optimistic` to the visible list, sends the patch, and puts the list back if it fails.
+    private func updateChat(
+        _ chat: API.ChatSession,
+        patch: API.ChatPatch,
+        optimistic: (inout API.ListChatsResponse) -> Void
+    ) async {
+        guard let client = connection.apiClient else {
+            errorMessage = APIError.unreachable.userMessage
+            return
+        }
+        let store = connection.queryStore
+        let request = listRequest
+        let previous = store.entry(request).data
+        if var updated = previous {
+            optimistic(&updated)
+            store.setData(updated, for: request)
+        }
+        do {
+            let saved = try await client.send(API.updateChat(id: chat.id, body: patch))
+            store.setData(saved, for: CompanionChatQueries.chat(chat.id))
+            store.invalidate(QueryInvalidation(resources: ["chats"]))
             errorMessage = nil
-        } else if !silent, let err = loadedChats.error {
-            errorMessage = err.userMessage
+        } catch {
+            if let previous { store.setData(previous, for: request) }
+            errorMessage = (error as? APIError)?.userMessage ?? error.localizedDescription
         }
-        if let pData = loadedPersonas?.data { personas = pData.personas }
-        if let sData = loadedSpaces?.data { spaces = sData.spaces }
     }
 
     private func runSearch(query: String) async {
@@ -331,6 +461,7 @@ private struct SearchHitRow: View {
 
 struct ChatRow: View {
     let chat: API.ChatSession
+    var pinned = false
 
     var body: some View {
         HStack(spacing: 10) {
@@ -339,6 +470,12 @@ struct ChatRow: View {
                     Text(chat.title.isEmpty ? "Untitled chat" : chat.title)
                         .font(.body.weight(chat.unread > 0 ? .semibold : .regular))
                         .lineLimit(1)
+                    if pinned {
+                        Image(systemName: "pin.fill")
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                            .accessibilityLabel("Pinned")
+                    }
                     if chat.temporary == true {
                         Image(systemName: "eye.slash")
                             .font(.caption2)

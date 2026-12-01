@@ -1,6 +1,4 @@
-import PhotosUI
 import SwiftUI
-import UIKit
 import VesperCore
 
 // MARK: - New Chat Sheet
@@ -12,7 +10,6 @@ struct NewChatSheet: View {
     let onCreated: (API.ChatSession) -> Void
 
     @Environment(\.dismiss) private var dismiss
-    @State private var personas: [API.Persona] = []
     @State private var selectedPersonaId: String = ""
     @State private var temporaryMode = false
     @State private var messageText = ""
@@ -30,6 +27,10 @@ struct NewChatSheet: View {
         self.defaultPersonaId = defaultPersonaId
         self.onCreated = onCreated
         _selectedPersonaId = State(initialValue: defaultPersonaId ?? "")
+    }
+
+    private var personas: [API.Persona] {
+        connection.queryStore.entry(CompanionChatQueries.personas).data?.personas ?? []
     }
 
     var body: some View {
@@ -75,19 +76,15 @@ struct NewChatSheet: View {
                     .disabled(creating || messageText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
-            .task { await loadPersonas() }
-        }
-    }
-
-    private func loadPersonas() async {
-        guard let client = connection.apiClient else { return }
-        if let list = try? await client.get("/api/v1/personas", as: API.PersonaList.self) {
-            personas = list.personas
+            .task { connection.queryStore.load(CompanionChatQueries.personas) }
         }
     }
 
     private func create() async {
-        guard let client = connection.apiClient else { return }
+        guard let client = connection.apiClient else {
+            errorMessage = APIError.unreachable.userMessage
+            return
+        }
         let text = messageText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         creating = true
@@ -99,8 +96,8 @@ struct NewChatSheet: View {
                 spaceId: spaceId,
                 temporary: temporaryMode ? true : nil
             )
-            let data = try await client.request("POST", "/api/v1/chats", body: try JSONEncoder().encode(payload))
-            let created = try JSONDecoder().decode(API.ChatSession.self, from: data)
+            let created = try await client.send(API.createChat(body: payload))
+            connection.queryStore.setData(created, for: CompanionChatQueries.chat(created.id))
             onCreated(created)
         } catch {
             errorMessage = (error as? APIError)?.userMessage ?? error.localizedDescription

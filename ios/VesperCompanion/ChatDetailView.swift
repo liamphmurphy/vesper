@@ -1,9 +1,23 @@
-import PhotosUI
 import SwiftUI
 import UIKit
 import VesperCore
 
-// MARK: - Chat Detail (Full Desktop Parity: Live Steps, Visualizations, Cards, Photo Uploads)
+// MARK: - Queries
+
+/// The chat screen's requests, shared with the composer and sheets so every write lands in the
+/// entries the screen reads (and the local snapshot cache serves offline).
+enum CompanionChatQueries {
+    static func chat(_ id: String) -> APIRequest<API.ChatSession> { API.getChat(id: id) }
+    static func messages(_ id: String) -> APIRequest<API.ListChatMessagesResponse> { API.listChatMessages(id: id, limit: 100) }
+    static func threadMessages(_ id: String) -> APIRequest<API.ListChatMessagesResponse> { API.listChatMessages(id: id, limit: 50) }
+    static func followups(_ id: String) -> APIRequest<API.ChatFollowupList> { API.listChatFollowups(id: id) }
+    static func pushRequests(_ id: String) -> APIRequest<API.PushRequestList> { API.listPushRequests(id: id) }
+    static func toolApprovals(_ id: String) -> APIRequest<API.ChatToolApprovalList> { API.listChatToolApprovals(id: id) }
+    static func asides(_ id: String) -> APIRequest<API.ChatAsideList> { API.listChatAsides(id: id) }
+    static let personas = API.listPersonas()
+}
+
+// MARK: - Chat Detail
 
 struct ChatDetailView: View {
     let connection: CompanionConnectionManager
@@ -11,29 +25,31 @@ struct ChatDetailView: View {
     let initialTitle: String
     var initialMessageId: String? = nil
 
-    @State private var title: String
-    @State private var session: API.ChatSession?
-    @State private var messages: [API.ChatMessage] = []
-    @State private var followups: [API.ChatFollowup] = []
-    @State private var runEventsByRunId: [String: [API.RunEvent]] = [:]
-    @State private var liveRunEvents: [API.RunEvent] = []
-    @State private var pushRequests: [API.PushRequest] = []
-    @State private var toolApprovals: [API.Approval] = []
-    @State private var parseCache = ChatParsedMessageCache()
+    private struct ThreadTarget: Identifiable {
+        let id: String
+    }
 
+    private struct MessageTarget: Identifiable {
+        let message: API.ChatMessage
+        var id: String { message.id }
+    }
+
+    @State private var parseCache = ChatParsedMessageCache()
     @State private var draft = ""
-    @State private var midTurnMode: CompanionChatFilterLogic.MidTurnSendMode = .queue
-    @State private var pendingPhotos: [ImageUploadHelper.PreparedPhoto] = []
-    @State private var showCamera = false
-    @State private var selectedPhotoItem: PhotosPickerItem?
-    @State private var sending = false
     @State private var stopping = false
     @State private var errorMessage: String?
     @State private var toastText: String?
     @State private var jumpTargetMessageId: String?
     @State private var didApplyInitialJump = false
     @State private var voiceReader = IOSChatVoiceReader()
-    @State private var dictation = IOSDictationController()
+    @State private var watchedKeys: [QueryKey] = []
+    @State private var editTarget: MessageTarget?
+    @State private var forkTarget: MessageTarget?
+    @State private var threadTarget: ThreadTarget?
+    @State private var showParticipants = false
+    @State private var showLiveVoice = false
+
+    private static let liveBottomId = "live-activity-card"
 
     init(
         connection: CompanionConnectionManager,
@@ -45,98 +61,34 @@ struct ChatDetailView: View {
         self.chatId = chatId
         self.initialTitle = initialTitle
         self.initialMessageId = initialMessageId
-        _title = State(initialValue: initialTitle)
     }
 
-    private var isRunning: Bool { session?.state == .running }
+    private var store: QueryStore { connection.queryStore }
 
     var body: some View {
-        let turnWindows = ChatTurnActivity.turnWindows(for: messages)
-        let endedTurns = ChatTurnActivity.endedTurns(for: messages, running: isRunning)
-        let liveSince = ChatTurnActivity.runningSince(for: messages)
-        let placedPushes = ChatPushPlacement.place(
-            pushRequests,
-            messages: messages,
-            running: isRunning,
-            currentRunId: session?.currentRunId,
-            hasMore: false
-        )
+        let chatEntry = store.entry(CompanionChatQueries.chat(chatId))
+        let messagesEntry = store.entry(CompanionChatQueries.messages(chatId))
+        let session = chatEntry.data
+        let messages = messagesEntry.data?.messages ?? []
+        let followups = store.entry(CompanionChatQueries.followups(chatId)).data?.followups ?? []
+        let pushRequests = store.entry(CompanionChatQueries.pushRequests(chatId)).data?.requests ?? []
+        let toolApprovals = (store.entry(CompanionChatQueries.toolApprovals(chatId)).data?.approvals ?? [])
+            .filter { $0.state == .pending }
+        let asides = store.entry(CompanionChatQueries.asides(chatId)).data?.asides ?? []
+        let personas = store.entry(CompanionChatQueries.personas).data?.personas ?? []
+        let isRunning = session?.state == .running
+        let title = session.map { $0.title.isEmpty ? initialTitle : $0.title } ?? initialTitle
+        let loadError = (session == nil && messages.isEmpty) ? (chatEntry.error ?? messagesEntry.error)?.userMessage : nil
 
         VStack(spacing: 0) {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 14) {
-                        ForEach(placedPushes.leading, id: \.id) { req in
-                            ChatPushRequestCardView(request: req, client: connection.apiClient) {
-                                Task { await refresh() }
-                            }
-                        }
-
-                        ForEach(Array(messages.enumerated()), id: \.element.id) { idx, msg in
-                            messageItemView(
-                                msg: msg,
-                                nextBody: idx + 1 < messages.count ? messages[idx + 1].bodyMd : nil,
-                                turnWindows: turnWindows,
-                                endedTurns: endedTurns,
-                                placedPushes: placedPushes
-                            )
-                            .id(msg.id)
-                        }
-
-                        ForEach(placedPushes.trailing, id: \.id) { req in
-                            ChatPushRequestCardView(request: req, client: connection.apiClient) {
-                                Task { await refresh() }
-                            }
-                        }
-
-                        // Pending tool approvals
-                        ForEach(toolApprovals, id: \.id) { approval in
-                            ChatToolApprovalCardView(approval: approval, client: connection.apiClient) {
-                                Task { await refresh() }
-                            }
-                        }
-
-                        // Live working / steps card while persona is working
-                        if isRunning {
-                            let liveEvents = liveRunEvents.isEmpty
-                                ? ((session?.currentRunId).flatMap { runEventsByRunId[$0] } ?? [])
-                                : liveRunEvents
-                            ChatLiveActivityCardView(
-                                speakerName: session?.persona?.name ?? session?.agent.name ?? "Persona",
-                                events: liveEvents,
-                                since: liveSince,
-                                awaitingApproval: !toolApprovals.isEmpty,
-                                onStop: { Task { await stopTurn() } }
-                            )
-                            .id("live-activity-card")
-
-                            ForEach(placedPushes.live, id: \.id) { req in
-                                ChatPushRequestCardView(request: req, client: connection.apiClient) {
-                                    Task { await refresh() }
-                                }
-                            }
-                        }
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
-                }
-                .onChange(of: messages.count) { _, _ in
-                    if !didApplyInitialJump, let target = initialMessageId, messages.contains(where: { $0.id == target }) {
-                        didApplyInitialJump = true
-                        withAnimation { proxy.scrollTo(target, anchor: .center) }
-                    } else {
-                        scrollToBottom(proxy)
-                    }
-                }
-                .onChange(of: jumpTargetMessageId) { _, target in
-                    guard let target else { return }
-                    withAnimation { proxy.scrollTo(target, anchor: .center) }
-                    jumpTargetMessageId = nil
-                }
-                .onChange(of: isRunning) { _, running in
-                    if running { scrollToBottom(proxy) }
-                }
-            }
+            transcript(
+                session: session,
+                messages: messages,
+                pushRequests: pushRequests,
+                toolApprovals: toolApprovals,
+                asides: asides,
+                personas: personas
+            )
 
             if let toastText {
                 Text(toastText)
@@ -155,10 +107,10 @@ struct ChatDetailView: View {
             }
 
             if !followups.isEmpty {
-                followupsTray
+                followupsTray(followups)
             }
 
-            if let err = errorMessage ?? dictation.errorMessage {
+            if let err = errorMessage ?? loadError {
                 Text(err)
                     .font(.caption)
                     .foregroundStyle(.red)
@@ -166,63 +118,259 @@ struct ChatDetailView: View {
                     .padding(.vertical, 4)
             }
 
-            composerBar
+            ChatComposerView(
+                connection: connection,
+                chatId: chatId,
+                session: session,
+                personas: personas,
+                draft: $draft,
+                stopping: stopping,
+                onOutcome: handle,
+                onError: { errorMessage = $0 },
+                onStop: { Task { await stopTurn() } },
+                onSetSpeaker: { personaId in Task { await setSpeaker(personaId) } },
+                onManageParticipants: { showParticipants = true }
+            )
         }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button {
+                    showParticipants = true
+                } label: {
+                    Image(systemName: CompanionChatActionsLogic.participants(session).count > 1 ? "person.2.fill" : "person.2")
+                }
+                .accessibilityLabel("Personas in this chat")
+                .disabled(session == nil)
+
+                Button {
+                    showLiveVoice = true
+                } label: {
+                    Image(systemName: "waveform")
+                }
+                .accessibilityLabel("Live voice")
+                .disabled(connection.apiClient == nil)
+            }
+        }
+        .onAppear(perform: watch)
         .onDisappear {
+            unwatch()
             voiceReader.stop()
-            dictation.stop()
         }
-        .task(id: chatId) {
-            await refresh()
+        .task(id: connection.eventStream.map { ObjectIdentifier($0) }) {
+            CompanionChatStreamTap.shared.attach(to: connection.eventStream)
         }
-        .onChange(of: connection.eventVersion) { _, _ in
-            Task { await refresh(silent: true) }
+        .task(id: runEventsKey(session: session, messages: messages)) {
+            loadRunEvents(session: session, messages: messages)
         }
-        // Fallback poll while running so live steps & final reply always arrive even if SSE reconnects on cellular
+        .onChange(of: reconcileKey(session: session, messages: messages), initial: true) { _, _ in
+            CompanionChatStreamTap.shared.store.reconcile(
+                chatId: chatId,
+                runId: session?.currentRunId,
+                isRunning: isRunning,
+                messages: messages,
+                isAuthoritative: !chatEntry.isFromCache
+            )
+        }
+        .onChange(of: isRunning) { wasRunning, running in
+            if wasRunning, !running, let runId = session?.currentRunId, !runId.isEmpty {
+                Task { _ = await store.refetch(API.listRunEvents(id: runId)) }
+            }
+        }
+        .task(id: session?.messageCount) {
+            await markReadIfNeeded(session)
+        }
+        // The event stream drives every update. Poll only while a turn runs and the stream is
+        // missing or has gone quiet (e.g. a cellular drop the connection hasn't noticed yet).
         .task(id: isRunning) {
             guard isRunning else { return }
-            while !Task.isCancelled && isRunning {
-                try? await Task.sleep(for: .seconds(2))
-                if Task.isCancelled { break }
-                await refresh(silent: true)
-            }
-        }
-        .fullScreenCover(isPresented: $showCamera) {
-            CameraCaptureSheet { image in
-                if let prepared = ImageUploadHelper.prepare(image) {
-                    pendingPhotos.append(prepared)
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(CompanionChatLiveLogic.quietInterval))
+                if Task.isCancelled { return }
+                let tap = CompanionChatStreamTap.shared
+                if CompanionChatLiveLogic.needsFallbackRefresh(
+                    isRunning: true,
+                    streamAttached: connection.eventStream != nil && tap.isAttached,
+                    lastEventAt: tap.lastEventAt,
+                    now: Date()
+                ) {
+                    await refreshAll()
                 }
             }
-            .ignoresSafeArea()
         }
-        .onChange(of: selectedPhotoItem) { _, newItem in
-            guard let newItem else { return }
-            Task { await loadPickedPhoto(newItem) }
+        .sheet(item: $editTarget) { target in
+            ChatEditMessageSheet(connection: connection, chatId: chatId, message: target.message) {
+                showToast("Edited — asking again")
+            }
+        }
+        .sheet(item: $forkTarget) { target in
+            ChatForkSheet(connection: connection, chatId: chatId, session: session, message: target.message) { created in
+                AppRouter.shared.pendingChat = CompanionChatFilterLogic.NavigationTarget(
+                    chatId: created.id,
+                    initialTitle: created.title.isEmpty ? "Chat" : created.title
+                )
+            }
+        }
+        .sheet(item: $threadTarget) { target in
+            ChatAsideThreadSheet(connection: connection, chatId: chatId, messageId: target.id)
+                .presentationDetents([.medium, .large])
+        }
+        .sheet(isPresented: $showParticipants) {
+            ChatParticipantsSheet(connection: connection, chatId: chatId)
+                .presentationDetents([.medium, .large])
+        }
+        .sheet(isPresented: $showLiveVoice) {
+            LiveVoiceSheet(
+                connection: connection,
+                chatId: chatId,
+                personaName: CompanionChatActionsLogic.speakerName(session)
+            )
         }
     }
 
-    // MARK: - Message Item Builder
+    // MARK: - Transcript
+
+    @ViewBuilder
+    private func transcript(
+        session: API.ChatSession?,
+        messages: [API.ChatMessage],
+        pushRequests: [API.PushRequest],
+        toolApprovals: [API.Approval],
+        asides: [API.ChatSession],
+        personas: [API.Persona]
+    ) -> some View {
+        let isRunning = session?.state == .running
+        let turnWindows = ChatTurnActivity.turnWindows(for: messages)
+        let endedTurns = ChatTurnActivity.endedTurns(for: messages, running: isRunning)
+        let liveSince = ChatTurnActivity.runningSince(for: messages)
+        let placedPushes = ChatPushPlacement.place(
+            pushRequests,
+            messages: messages,
+            running: isRunning,
+            currentRunId: session?.currentRunId,
+            hasMore: false
+        )
+        let editableId = CompanionChatActionsLogic.editableMessageId(
+            messages: messages,
+            isRunning: isRunning,
+            archived: session?.archived ?? false
+        )
+        let asidesByReply = ChatAsideLogic.asidesByReply(
+            asides,
+            turnWindows: turnWindows,
+            running: isRunning,
+            runningSince: liveSince
+        )
+        let liveAsides = isRunning ? ChatAsideLogic.asidesInWindow(asides, since: liveSince, until: nil) : []
+        let queuedDrafts = CompanionChatActionsLogic.queuedDrafts(connection.offlineQueue.items, chatId: chatId)
+        let knownNames = personas.map(\.name)
+
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 14) {
+                    ForEach(placedPushes.leading, id: \.id) { req in
+                        pushCard(req)
+                    }
+
+                    ForEach(Array(messages.enumerated()), id: \.element.id) { idx, msg in
+                        messageItemView(
+                            msg: msg,
+                            session: session,
+                            nextBody: idx + 1 < messages.count ? messages[idx + 1].bodyMd : nil,
+                            knownNames: knownNames,
+                            editable: msg.id == editableId,
+                            thread: CompanionChatActionsLogic.thread(for: msg.id, asides: asides),
+                            replyAsides: asidesByReply[msg.id] ?? [],
+                            turnWindows: turnWindows,
+                            endedTurns: endedTurns,
+                            placedPushes: placedPushes
+                        )
+                        .id(msg.id)
+                    }
+
+                    ForEach(queuedDrafts, id: \.id) { queued in
+                        queuedDraftBubble(id: queued.id, body: queued.body)
+                    }
+
+                    ForEach(placedPushes.trailing, id: \.id) { req in
+                        pushCard(req)
+                    }
+
+                    ForEach(toolApprovals, id: \.id) { approval in
+                        ChatToolApprovalCardView(approval: approval, client: connection.apiClient) {
+                            Task { _ = await store.refetch(CompanionChatQueries.toolApprovals(chatId)) }
+                        }
+                    }
+
+                    if isRunning, let session {
+                        ChatLiveTurnSection(
+                            chatId: chatId,
+                            session: session,
+                            store: store,
+                            since: liveSince,
+                            messagesLoaded: !messages.isEmpty || session.messageCount == 0,
+                            awaitingApproval: !toolApprovals.isEmpty,
+                            onStop: { Task { await stopTurn() } }
+                        )
+                        .id(Self.liveBottomId)
+
+                        if !liveAsides.isEmpty {
+                            ChatAsideCardsView(connection: connection, parentChatId: chatId, asides: liveAsides, live: true)
+                        }
+
+                        ForEach(placedPushes.live, id: \.id) { req in
+                            pushCard(req)
+                        }
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+            }
+            .refreshable { await refreshAll() }
+            .onChange(of: messages.count) { _, _ in
+                if !didApplyInitialJump, let target = initialMessageId, messages.contains(where: { $0.id == target }) {
+                    didApplyInitialJump = true
+                    withAnimation { proxy.scrollTo(target, anchor: .center) }
+                } else {
+                    scrollToBottom(proxy, running: isRunning, lastId: messages.last?.id)
+                }
+            }
+            .onChange(of: jumpTargetMessageId) { _, target in
+                guard let target else { return }
+                withAnimation { proxy.scrollTo(target, anchor: .center) }
+                jumpTargetMessageId = nil
+            }
+            .onChange(of: isRunning) { _, running in
+                if running { scrollToBottom(proxy, running: true, lastId: messages.last?.id) }
+            }
+        }
+    }
 
     @ViewBuilder
     private func messageItemView(
         msg: API.ChatMessage,
+        session: API.ChatSession?,
         nextBody: String?,
+        knownNames: [String],
+        editable: Bool,
+        thread: API.ChatSession?,
+        replyAsides: [API.ChatSession],
         turnWindows: [String: ChatTurnWindow],
         endedTurns: [String: ChatEndedTurn],
         placedPushes: ChatPlacedPushRequests<API.PushRequest>
     ) -> some View {
-        let isUser = msg.role.rawValue == "user"
+        let isUser = msg.role == .user
+        let isRunning = session?.state == .running
         let parsed = parseCache.parsed(
             messageId: msg.id,
             bodyMd: msg.bodyMd,
             extractSources: !isUser,
-            knownPersonaNames: []
+            knownPersonaNames: knownNames
         )
 
         VStack(alignment: .leading, spacing: 8) {
-            if !isUser, let runId = msg.runId, let events = runEventsByRunId[runId] {
+            if !isUser, let runId = msg.runId, let events = runEvents(runId) {
                 let win = turnWindows[msg.id]
                 ChatTurnStepsCardView(
                     events: events,
@@ -242,7 +390,7 @@ struct ChatDetailView: View {
                 isReadingAloud: voiceReader.isReading(messageId: msg.id),
                 client: connection.apiClient,
                 onSendReply: { reply in
-                    Task { await sendMessage(overrideText: reply) }
+                    Task { await sendReply(reply) }
                 },
                 onCopy: { text in
                     UIPasteboard.general.string = text
@@ -263,12 +411,19 @@ struct ChatDetailView: View {
                         bodyMd: target.bodyMd,
                         client: connection.apiClient
                     )
-                }
+                },
+                onEdit: editable ? { editTarget = MessageTarget(message: $0) } : nil,
+                onFork: msg.role == .system ? nil : { forkTarget = MessageTarget(message: $0) },
+                onOpenAside: msg.role == .system ? nil : { threadTarget = ThreadTarget(id: $0.id) }
             )
+
+            if let thread {
+                threadChip(thread, messageId: msg.id, alignTrailing: isUser)
+            }
 
             if let ended = endedTurns[msg.id],
                let runId = msg.runId ?? session?.currentRunId,
-               let events = runEventsByRunId[runId] {
+               let events = runEvents(runId) {
                 ChatTurnStepsCardView(
                     events: events,
                     outcome: ended.outcome,
@@ -278,33 +433,86 @@ struct ChatDetailView: View {
                 )
             }
 
+            if !replyAsides.isEmpty {
+                ChatAsideCardsView(
+                    connection: connection,
+                    parentChatId: chatId,
+                    asides: replyAsides,
+                    live: false,
+                    speakerName: msg.persona?.name ?? CompanionChatActionsLogic.speakerName(session)
+                )
+            }
+
             if let changes = msg.codeChanges, !changes.isEmpty {
                 ChatCodeChangesCardView(changes: changes, branch: msg.gitBranch)
             }
 
             ForEach(placedPushes.byMessage[msg.id] ?? [], id: \.id) { req in
-                ChatPushRequestCardView(request: req, client: connection.apiClient) {
-                    Task { await refresh() }
-                }
+                pushCard(req)
             }
             ForEach(placedPushes.afterMessage[msg.id] ?? [], id: \.id) { req in
-                ChatPushRequestCardView(request: req, client: connection.apiClient) {
-                    Task { await refresh() }
-                }
+                pushCard(req)
             }
         }
     }
 
-    // MARK: - Follow-ups Tray & Composer
+    private func pushCard(_ request: API.PushRequest) -> some View {
+        ChatPushRequestCardView(request: request, client: connection.apiClient) {
+            Task { _ = await store.refetch(CompanionChatQueries.pushRequests(chatId)) }
+        }
+    }
 
-    private var followupsTray: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Label("Queued (\(followups.count))", systemImage: "text.badge.plus")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                Spacer()
+    private func threadChip(_ thread: API.ChatSession, messageId: String, alignTrailing: Bool) -> some View {
+        HStack {
+            if alignTrailing { Spacer() }
+            Button {
+                threadTarget = ThreadTarget(id: messageId)
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "text.bubble")
+                    Text(thread.messageCount == 1 ? "1 message in thread" : "\(thread.messageCount) messages in thread")
+                    if thread.state == .running {
+                        ProgressView()
+                            .controlSize(.mini)
+                    }
+                }
+                .font(.caption.weight(.medium))
+                .foregroundStyle(Color.accentColor)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(Color.accentColor.opacity(0.1), in: Capsule())
             }
+            .buttonStyle(.plain)
+            if !alignTrailing { Spacer() }
+        }
+    }
+
+    private func queuedDraftBubble(id: UUID, body: String) -> some View {
+        HStack {
+            Spacer(minLength: 44)
+            VStack(alignment: .trailing, spacing: 4) {
+                Text(body)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                    .foregroundStyle(.white)
+                    .background(Color.accentColor.opacity(0.55), in: RoundedRectangle(cornerRadius: 16))
+                HStack(spacing: 6) {
+                    Label("Sends when your Mac is reachable", systemImage: "clock")
+                    Button("Cancel") {
+                        connection.offlineQueue.remove(id: id)
+                    }
+                }
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func followupsTray(_ followups: [API.ChatFollowup]) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label("Queued (\(followups.count))", systemImage: "text.badge.plus")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.secondary)
             ForEach(followups, id: \.id) { item in
                 HStack(spacing: 8) {
                     Text(item.body)
@@ -319,6 +527,7 @@ struct ChatDetailView: View {
                             .foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("Remove queued follow-up")
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
@@ -331,286 +540,114 @@ struct ChatDetailView: View {
         .overlay(alignment: .top) { Divider() }
     }
 
-    private var composerBar: some View {
-        VStack(spacing: 0) {
-            Divider()
-
-            if isRunning {
-                HStack(spacing: 8) {
-                    Picker("Mid-turn mode", selection: $midTurnMode) {
-                        ForEach(CompanionChatFilterLogic.MidTurnSendMode.allCases) { mode in
-                            Text(mode.label).tag(mode)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(maxWidth: 160)
-
-                    Spacer()
-
-                    Button(role: .destructive) {
-                        Task { await stopTurn() }
-                    } label: {
-                        Label(stopping ? "Stopping…" : "Stop", systemImage: "stop.circle.fill")
-                            .font(.caption.weight(.semibold))
-                    }
-                    .buttonStyle(.bordered)
-                    .tint(.red)
-                    .controlSize(.small)
-                    .disabled(stopping)
-                }
-                .padding(.horizontal, 12)
-                .padding(.top, 8)
-            }
-
-            if !pendingPhotos.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(pendingPhotos) { photo in
-                            ZStack(alignment: .topTrailing) {
-                                Image(uiImage: photo.thumbnail)
-                                    .resizable()
-                                    .scaledToFill()
-                                    .frame(width: 58, height: 58)
-                                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                                Button {
-                                    pendingPhotos.removeAll { $0.id == photo.id }
-                                } label: {
-                                    Image(systemName: "xmark.circle.fill")
-                                        .font(.caption)
-                                        .foregroundStyle(.white, .black.opacity(0.7))
-                                }
-                                .offset(x: 4, y: -4)
-                            }
-                        }
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.top, 8)
-                }
-            }
-
-            HStack(alignment: .bottom, spacing: 8) {
-                Menu {
-                    if CameraCaptureSheet.isCameraAvailable {
-                        Button {
-                            showCamera = true
-                        } label: {
-                            Label("Take Photo", systemImage: "camera")
-                        }
-                    }
-                    PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
-                        Label("Choose Photo", systemImage: "photo.on.rectangle")
-                    }
-                } label: {
-                    Image(systemName: "plus.circle.fill")
-                        .font(.system(size: 28))
-                        .foregroundStyle(.secondary)
-                }
-                .disabled(sending || isRunning || connection.apiClient == nil)
-
-                TextField(
-                    isRunning ? midTurnMode.placeholder : "Message…",
-                    text: $draft,
-                    axis: .vertical
-                )
-                    .lineLimit(1...5)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 18))
-
-                Button {
-                    dictation.toggle(currentDraft: draft) { updated in
-                        draft = updated
-                    }
-                } label: {
-                    Image(systemName: dictation.isListening ? "stop.circle.fill" : "mic.circle.fill")
-                        .font(.system(size: 28))
-                        .foregroundStyle(dictation.isListening ? Color.red : Color.secondary)
-                }
-                .disabled(sending)
-
-                Button {
-                    Task { await sendMessage() }
-                } label: {
-                    if sending {
-                        ProgressView()
-                            .frame(width: 30, height: 30)
-                    } else {
-                        Image(systemName: isRunning && midTurnMode == .steer ? "arrow.turn.up.right.circle.fill" : "arrow.up.circle.fill")
-                            .font(.system(size: 30))
-                    }
-                }
-                .disabled(sending || (draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && pendingPhotos.isEmpty) || (connection.apiClient == nil && !pendingPhotos.isEmpty))
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background(.bar)
+    private func scrollToBottom(_ proxy: ScrollViewProxy, running: Bool, lastId: String?) {
+        if running {
+            withAnimation { proxy.scrollTo(Self.liveBottomId, anchor: .bottom) }
+        } else if let lastId {
+            withAnimation { proxy.scrollTo(lastId, anchor: .bottom) }
         }
     }
 
-    private func scrollToBottom(_ proxy: ScrollViewProxy) {
-        if isRunning {
-            withAnimation { proxy.scrollTo("live-activity-card", anchor: .bottom) }
-        } else if let last = messages.last {
-            withAnimation { proxy.scrollTo(last.id, anchor: .bottom) }
-        }
+    // MARK: - Cache
+
+    private func runEvents(_ runId: String) -> [API.RunEvent]? {
+        store.entry(API.listRunEvents(id: runId)).data?.events
     }
 
-    // MARK: - Networking
-
-    private func refresh(silent: Bool = false) async {
-        let chatRequest = API.getChat(id: chatId)
-        let messagesRequest = API.listChatMessages(id: chatId, limit: 100)
-        if session == nil, let cachedChat = connection.queryStore.entry(chatRequest).data {
-            session = cachedChat
-            title = cachedChat.title.isEmpty ? initialTitle : cachedChat.title
+    /// Observed entries refetch as soon as an `/events` hint invalidates them, so the screen
+    /// follows the Mac without polling; until then they show the local snapshot.
+    private func watch() {
+        unwatch()
+        func observe<T: Sendable>(_ request: APIRequest<T>) {
+            store.observe(request)
+            store.load(request)
+            watchedKeys.append(request.key)
         }
-        if messages.isEmpty, let cachedMessages = connection.queryStore.entry(messagesRequest).data {
-            messages = cachedMessages.messages
-        }
-        guard let client = connection.apiClient else { return }
-
-        async let chatEntry = connection.queryStore.refetch(chatRequest)
-        async let msgEntry = connection.queryStore.refetch(messagesRequest)
-        async let pushReq: API.PushRequestList? = try? await client.send(API.listPushRequests(id: chatId))
-        async let approvalReq: API.ChatToolApprovalList? = try? await client.send(API.listChatToolApprovals(id: chatId))
-        async let followupsReq: API.ChatFollowupList? = try? await client.send(API.listChatFollowups(id: chatId))
-
-        let (chatRes, msgRes, pushes, approvals, loadedFollowups) = await (chatEntry, msgEntry, pushReq, approvalReq, followupsReq)
-        if let chat = chatRes.data, let msgResp = msgRes.data {
-            session = chat
-            title = chat.title.isEmpty ? initialTitle : chat.title
-            messages = msgResp.messages
-            pushRequests = pushes?.requests ?? []
-            toolApprovals = approvals?.approvals.filter { $0.state == .pending } ?? []
-            followups = loadedFollowups?.followups ?? []
-            errorMessage = nil
-
-            await refreshRunEvents(client: client, chat: chat, messages: msgResp.messages)
-        } else if !silent, let err = chatRes.error ?? msgRes.error {
-            errorMessage = err.userMessage
-        }
+        observe(CompanionChatQueries.chat(chatId))
+        observe(CompanionChatQueries.messages(chatId))
+        observe(CompanionChatQueries.followups(chatId))
+        observe(CompanionChatQueries.pushRequests(chatId))
+        observe(CompanionChatQueries.toolApprovals(chatId))
+        observe(CompanionChatQueries.asides(chatId))
+        store.load(CompanionChatQueries.personas)
     }
 
-    private func refreshRunEvents(client: APIClient, chat: API.ChatSession, messages: [API.ChatMessage]) async {
-        var idsToFetch: Set<String> = []
-        let liveSince = ChatTurnActivity.runningSince(for: messages)
-        if chat.state == .running, let activeRunId = chat.currentRunId, !activeRunId.isEmpty {
-            if let list = try? await client.send(ChatTurnActivity.liveEventsRequest(runId: activeRunId, since: liveSince)) {
-                liveRunEvents = list.events
-            }
-            if runEventsByRunId[activeRunId] == nil {
-                idsToFetch.insert(activeRunId)
-            }
-        } else {
-            liveRunEvents = []
-            if let activeRunId = chat.currentRunId, !activeRunId.isEmpty {
-                idsToFetch.insert(activeRunId)
-            }
-        }
-        let turnWindows = ChatTurnActivity.turnWindows(for: messages)
-        let endedTurns = ChatTurnActivity.endedTurns(for: messages, running: chat.state == .running)
-        let historical = ChatTurnActivity.historicalRunIds(
+    private func unwatch() {
+        for key in watchedKeys { store.stopObserving(key) }
+        watchedKeys = []
+    }
+
+    private func runEventsKey(session: API.ChatSession?, messages: [API.ChatMessage]) -> String {
+        "\(session?.state.rawValue ?? "")|\(session?.currentRunId ?? "")|\(messages.count)|\(messages.last?.id ?? "")"
+    }
+
+    private func reconcileKey(session: API.ChatSession?, messages: [API.ChatMessage]) -> String {
+        runEventsKey(session: session, messages: messages) + "|\(messages.last?.bodyMd.count ?? 0)"
+    }
+
+    /// Finished turns' steps never change, so each run's events load once and then come from the cache.
+    private func loadRunEvents(session: API.ChatSession?, messages: [API.ChatMessage]) {
+        let running = session?.state == .running
+        var ids = Set(ChatTurnActivity.historicalRunIds(
             for: messages,
-            turnWindows: turnWindows,
-            endedTurns: endedTurns
-        )
-        for id in historical where runEventsByRunId[id] == nil {
-            idsToFetch.insert(id)
+            turnWindows: ChatTurnActivity.turnWindows(for: messages),
+            endedTurns: ChatTurnActivity.endedTurns(for: messages, running: running)
+        ))
+        if let current = session?.currentRunId, !current.isEmpty {
+            ids.insert(current)
         }
-        for runId in idsToFetch {
-            if let list = try? await client.send(API.listRunEvents(id: runId)) {
-                runEventsByRunId[runId] = list.events
-            }
+        for id in ids {
+            store.load(API.listRunEvents(id: id))
         }
     }
 
-    private func loadPickedPhoto(_ item: PhotosPickerItem) async {
-        defer { selectedPhotoItem = nil }
+    private func refreshAll() async {
+        async let chat = store.refetch(CompanionChatQueries.chat(chatId))
+        async let messages = store.refetch(CompanionChatQueries.messages(chatId))
+        async let followups = store.refetch(CompanionChatQueries.followups(chatId))
+        async let approvals = store.refetch(CompanionChatQueries.toolApprovals(chatId))
+        async let pushes = store.refetch(CompanionChatQueries.pushRequests(chatId))
+        async let asides = store.refetch(CompanionChatQueries.asides(chatId))
+        _ = await (chat, messages, followups, approvals, pushes, asides)
+        let session = store.entry(CompanionChatQueries.chat(chatId)).data
+        if session?.state == .running, let runId = session?.currentRunId, !runId.isEmpty {
+            let since = ChatTurnActivity.runningSince(for: store.entry(CompanionChatQueries.messages(chatId)).data?.messages ?? [])
+            _ = await store.refetch(ChatTurnActivity.liveEventsRequest(runId: runId, since: since))
+        }
+    }
+
+    // MARK: - Actions
+
+    private func handle(_ outcome: ChatComposerSender.Outcome) {
+        switch outcome {
+        case .sent: break
+        case .queuedOffline: showToast("Queued — sends when your Mac is reachable")
+        case .queuedFollowup: showToast("Queued follow-up")
+        case .steered: showToast("Steered current turn")
+        }
+    }
+
+    private func sendReply(_ text: String) async {
         do {
-            guard let data = try await item.loadTransferable(type: Data.self),
-                  let image = UIImage(data: data),
-                  let prepared = ImageUploadHelper.prepare(image) else {
-                errorMessage = "Could not load selected photo."
-                return
-            }
-            pendingPhotos.append(prepared)
+            handle(try await ChatComposerSender(connection: connection, chatId: chatId).send(body: text))
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = (error as? APIError)?.userMessage ?? error.localizedDescription
         }
     }
 
-    private func sendMessage(overrideText: String? = nil) async {
-        if dictation.isListening { dictation.stop() }
-        let rawText = (overrideText ?? draft).trimmingCharacters(in: .whitespacesAndNewlines)
-        let photosToUpload = overrideText == nil ? pendingPhotos : []
-        guard !rawText.isEmpty || !photosToUpload.isEmpty else { return }
+    private func setSpeaker(_ personaId: String) async {
         guard let client = connection.apiClient else {
-            guard photosToUpload.isEmpty else {
-                errorMessage = "Photos require a live connection to your Mac."
-                return
-            }
-            if connection.offlineQueue.enqueueChatDraft(chatId: chatId, body: rawText) != nil {
-                if overrideText == nil { draft = "" }
-                showToast("Queued offline — will send when Mac connects")
-            }
+            errorMessage = APIError.unreachable.userMessage
             return
         }
-
-        sending = true
-        if overrideText == nil {
-            draft = ""
-            pendingPhotos = []
-        }
-        errorMessage = nil
-        defer { sending = false }
-
         do {
-            if isRunning && overrideText == nil {
-                guard photosToUpload.isEmpty else {
-                    errorMessage = "Attachments can't be sent mid-turn; wait for the reply or stop it."
-                    draft = rawText
-                    pendingPhotos = photosToUpload
-                    return
-                }
-                switch midTurnMode {
-                case .queue:
-                    let queued = try await client.send(
-                        API.queueChatFollowup(id: chatId, body: API.ChatMessageEdit(body: rawText))
-                    )
-                    followups.append(queued)
-                    showToast("Queued follow-up")
-                case .steer:
-                    _ = try await client.send(
-                        API.steerChat(id: chatId, body: API.ChatMessageEdit(body: rawText))
-                    )
-                    showToast("Steered current turn")
-                }
-                await refresh(silent: true)
-                return
-            }
-
-            var attachmentIds: [String] = []
-            for photo in photosToUpload {
-                let id = try await client.uploadAttachment(
-                    fileName: photo.fileName,
-                    mime: photo.mime,
-                    data: photo.data
-                )
-                attachmentIds.append(id)
-            }
-            let bodyText = rawText.isEmpty ? "Attached photo." : rawText
-            let payload = API.NewChatMessage(
-                attachmentIds: attachmentIds.isEmpty ? nil : attachmentIds,
-                body: bodyText
-            )
-            let body = try JSONEncoder().encode(payload)
-            _ = try await client.request("POST", "/api/v1/chats/\(chatId)/messages", body: body)
-            await refresh()
+            let updated = try await client.send(API.setChatSpeaker(
+                id: chatId,
+                body: API.ChatSpeakerUpdate(personaId: .value(personaId))
+            ))
+            store.setData(updated, for: CompanionChatQueries.chat(chatId))
+            showToast("\(CompanionChatActionsLogic.speakerName(updated)) answers next")
         } catch {
-            if overrideText == nil {
-                draft = rawText
-                pendingPhotos = photosToUpload
-            }
             errorMessage = (error as? APIError)?.userMessage ?? error.localizedDescription
         }
     }
@@ -627,7 +664,7 @@ struct ChatDetailView: View {
                 )
             )
             showToast(next ? "Bookmarked" : "Removed bookmark")
-            await refresh(silent: true)
+            _ = await store.refetch(CompanionChatQueries.messages(chatId))
         } catch {
             errorMessage = (error as? APIError)?.userMessage ?? error.localizedDescription
         }
@@ -635,16 +672,34 @@ struct ChatDetailView: View {
 
     private func deleteFollowup(_ followupId: String) async {
         guard let client = connection.apiClient else { return }
-        followups.removeAll { $0.id == followupId }
-        _ = try? await client.send(API.deleteChatFollowup(id: chatId, followupId: followupId))
+        let request = CompanionChatQueries.followups(chatId)
+        if let existing = store.entry(request).data {
+            store.setData(API.ChatFollowupList(followups: existing.followups.filter { $0.id != followupId }), for: request)
+        }
+        do {
+            _ = try await client.send(API.deleteChatFollowup(id: chatId, followupId: followupId))
+        } catch {
+            errorMessage = (error as? APIError)?.userMessage ?? error.localizedDescription
+            _ = await store.refetch(request)
+        }
     }
 
     private func stopTurn() async {
         guard let client = connection.apiClient, !stopping else { return }
         stopping = true
         defer { stopping = false }
-        _ = try? await client.request("POST", "/api/v1/chats/\(chatId)/stop")
-        await refresh(silent: true)
+        do {
+            let updated = try await client.send(API.cancelChatTurn(id: chatId))
+            store.setData(updated, for: CompanionChatQueries.chat(chatId))
+        } catch {
+            errorMessage = (error as? APIError)?.userMessage ?? error.localizedDescription
+        }
+    }
+
+    private func markReadIfNeeded(_ session: API.ChatSession?) async {
+        guard let session, session.unread > 0, session.messageCount > 0, let client = connection.apiClient else { return }
+        _ = try? await client.send(API.markChatRead(id: chatId, body: API.MarkChatReadBody(seq: session.messageCount)))
+        store.invalidate(QueryInvalidation(resources: ["chats"]))
     }
 
     private func showToast(_ text: String) {
@@ -655,5 +710,138 @@ struct ChatDetailView: View {
                 withAnimation { toastText = nil }
             }
         }
+    }
+}
+
+// MARK: - Live Turn
+
+/// The running turn: its working card fed by fetched and pushed run events, plus the text the
+/// persona is saying right now, placed by `ChatLiveCaptionLogic` (desktop PR #768): the first line
+/// above the card, later short lines as the card's caption, longer ones under it. It reads the
+/// live events and the token stream itself so a frame redraws only this section, not the transcript.
+private struct ChatLiveTurnSection: View {
+    let chatId: String
+    let session: API.ChatSession
+    let store: QueryStore
+    let since: String?
+    let messagesLoaded: Bool
+    let awaitingApproval: Bool
+    let onStop: () -> Void
+
+    @State private var watchedKey: QueryKey?
+
+    private var runId: String { session.currentRunId ?? "" }
+
+    private var request: APIRequest<API.RunEventList> {
+        ChatTurnActivity.liveEventsRequest(runId: runId, since: since)
+    }
+
+    var body: some View {
+        let streams = CompanionChatStreamTap.shared.store
+        let persisted = messagesLoaded ? (store.entry(request).data?.events ?? []) : []
+        let events = CompanionChatLiveLogic.liveEvents(persisted: persisted, runId: runId, streams: streams)
+        let activity = ChatTurnActivity.fold(events: events.map(ChatRunEvent.init), since: since)
+        let stream = streams.stream(for: chatId)
+        // Reading the revision subscribes this section to every delta; `rawText` isn't observed.
+        let _ = stream?.rawTextRevision
+        let voice = CompanionChatLiveLogic.voice(stream: stream, runId: runId, confirmedOpening: activity.openingLine)
+        let liveDisplay = stream?.display ?? StreamingMarkdownDisplay()
+
+        VStack(alignment: .leading, spacing: 10) {
+            // The card shows the opening line once the run events have it; until then it streams here.
+            if activity.openingLine == nil {
+                if voice.live == .opening {
+                    liveMarkdown(liveDisplay)
+                } else if let opening = voice.settledOpening {
+                    ChatRichMarkdownView(markdown: opening)
+                }
+            }
+
+            ChatLiveActivityCardView(
+                speakerName: CompanionChatActionsLogic.speakerName(session),
+                events: events,
+                since: since,
+                awaitingApproval: awaitingApproval,
+                onStop: onStop
+            )
+
+            if let caption = caption(voice: voice, display: liveDisplay, fallback: activity.latestNarration) {
+                captionView(caption, live: voice.live == .caption)
+            }
+
+            ForEach(Array(voice.settledReplies.enumerated()), id: \.offset) { _, reply in
+                ChatRichMarkdownView(markdown: reply)
+            }
+            if voice.live == .reply {
+                liveMarkdown(liveDisplay)
+            }
+        }
+        .task(id: request.key) { observe() }
+        .onDisappear(perform: stopObserving)
+    }
+
+    private func caption(voice: ChatLiveVoice, display: StreamingMarkdownDisplay, fallback: ChatDecisionNarration?) -> ChatDecisionNarration? {
+        if voice.live == .caption {
+            return ChatLiveCaptionLogic.captionNarration(display.markdown)
+        }
+        return voice.settledCaption.flatMap(ChatLiveCaptionLogic.captionNarration) ?? fallback
+    }
+
+    private func captionView(_ narration: ChatDecisionNarration, live: Bool) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "quote.bubble.fill")
+                .font(.caption)
+                .foregroundStyle(Color.accentColor)
+                .symbolEffect(.pulse, isActive: live)
+            VStack(alignment: .leading, spacing: 2) {
+                if let tag = narration.tag {
+                    Text(tag.rawValue.capitalized)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+                Text(narration.text)
+                    .font(.callout)
+                    .foregroundStyle(.primary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(10)
+        .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+        .animation(.easeOut(duration: 0.15), value: narration.text)
+    }
+
+    @ViewBuilder
+    private func liveMarkdown(_ display: StreamingMarkdownDisplay) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if !display.markdown.isEmpty {
+                ChatRichMarkdownView(markdown: display.markdown)
+            }
+            if let pending = display.pendingRichBlockKind {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text(ChatStreamingMarkdownLogic.placeholderLabel(for: pending))
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .frame(maxWidth: .infinity, minHeight: 42, alignment: .leading)
+                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
+            }
+        }
+    }
+
+    private func observe() {
+        stopObserving()
+        guard !runId.isEmpty else { return }
+        store.observe(request)
+        store.load(request)
+        watchedKey = request.key
+    }
+
+    private func stopObserving() {
+        if let watchedKey { store.stopObserving(watchedKey) }
+        watchedKey = nil
     }
 }
