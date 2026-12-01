@@ -16,11 +16,49 @@ struct RecorderScreen: View {
     @State private var engine = MeetingAudioCaptureEngine()
     @State private var player = RecordingAudioPlayer()
 
+    enum CaptureMode: String, CaseIterable, Identifiable {
+        case callWithSystemAudio
+        case inPersonMicOnly
+
+        var id: String { rawValue }
+
+        var capturesSystemAudio: Bool {
+            self == .callWithSystemAudio
+        }
+
+        var label: String {
+            switch self {
+            case .callWithSystemAudio: return "Call / Desktop"
+            case .inPersonMicOnly: return "In-Person / Mic Only"
+            }
+        }
+
+        var symbolName: String {
+            switch self {
+            case .callWithSystemAudio: return "headphones"
+            case .inPersonMicOnly: return "mic.fill"
+            }
+        }
+
+        var subtitle: String {
+            switch self {
+            case .callWithSystemAudio:
+                return "Mic as Me + System Audio diarized locally into Speaker 1, 2\u{2026}"
+            case .inPersonMicOnly:
+                return "Single room mic diarized locally into Speaker 1, 2, 3\u{2026} (all match voiceprints)"
+            }
+        }
+    }
+
     // Capture form state
     @State private var draftTitle = ""
     @State private var sourceKind: RecordingSourceKind = .meeting
-    @State private var captureSystemAudio = true
+    @State private var captureMode: CaptureMode = .callWithSystemAudio
     @State private var screenCaptureAllowed = CGPreflightScreenCaptureAccess()
+
+    private var captureSystemAudio: Bool {
+        captureMode.capturesSystemAudio
+    }
     @State private var linkedCalendarEventId: String?
     @State private var autoDetectedSession = false
     @State private var handledAutoStartKey: String?
@@ -388,28 +426,46 @@ struct RecorderScreen: View {
             .background(theme.palette.background, in: RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(theme.palette.border))
 
-            // Bot-Free System Audio + On-Device Diarization Toggle
+            // Audio Capture Mode Picker (Call/Desktop vs In-Person Room Mic)
             VStack(alignment: .leading, spacing: 6) {
-                Toggle(isOn: $captureSystemAudio) {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("Capture System Audio + On-Device Speaker Diarization")
-                            .font(.system(size: theme.pointSize(.small), weight: .medium))
-                            .foregroundStyle(theme.palette.text)
-                        Text("Separates remote speakers locally via ScreenCaptureKit + CoreML WeSpeaker")
-                            .font(.system(size: 10))
-                            .foregroundStyle(theme.palette.tertiaryText)
+                HStack(spacing: 4) {
+                    ForEach(CaptureMode.allCases) { mode in
+                        let selected = captureMode == mode
+                        Button {
+                            captureMode = mode
+                            screenCaptureAllowed = CGPreflightScreenCaptureAccess()
+                            if mode.capturesSystemAudio && !screenCaptureAllowed {
+                                _ = ScreenRecordingAccess.ensure(what: "capture system audio")
+                                screenCaptureAllowed = CGPreflightScreenCaptureAccess()
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: mode.symbolName)
+                                    .font(.system(size: 10))
+                                Text(mode.label)
+                                    .font(.system(size: theme.pointSize(.small), weight: selected ? .semibold : .regular))
+                                    .lineLimit(1)
+                            }
+                            .foregroundStyle(selected ? theme.palette.accent : theme.palette.secondaryText)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .frame(maxWidth: .infinity)
+                            .background(
+                                selected ? theme.swiftUIColor("accent-soft", fallback: theme.palette.selected) : Color.clear,
+                                in: RoundedRectangle(cornerRadius: 6)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(engine.isRecording || savingRecording)
                     }
                 }
-                .toggleStyle(.switch)
-                .controlSize(.small)
-                .disabled(engine.isRecording || savingRecording)
-                .onChange(of: captureSystemAudio) { _, enabled in
-                    screenCaptureAllowed = CGPreflightScreenCaptureAccess()
-                    if enabled && !screenCaptureAllowed {
-                        _ = ScreenRecordingAccess.ensure(what: "capture system audio")
-                        screenCaptureAllowed = CGPreflightScreenCaptureAccess()
-                    }
-                }
+                .padding(3)
+                .background(theme.palette.background, in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(theme.palette.border))
+
+                Text(captureMode.subtitle)
+                    .font(.system(size: 10))
+                    .foregroundStyle(theme.palette.tertiaryText)
 
                 if Self.shouldShowScreenRecordingBanner(
                     captureSystemAudio: captureSystemAudio,
@@ -2484,7 +2540,7 @@ struct RecorderScreen: View {
     // MARK: - Helpers
 
     static func liveCaptureStatusLabel(systemAudioEnabled: Bool) -> String {
-        systemAudioEnabled ? "Mic (Me) + Diarized System Audio" : "Diarized Microphone"
+        systemAudioEnabled ? "Mic (Me) + Diarized System Audio" : "In-Person \u{00B7} Diarized Mic"
     }
 
     nonisolated static func validatePlayableAudio(data: Data, duration: TimeInterval) -> String? {
@@ -2498,8 +2554,10 @@ struct RecorderScreen: View {
     }
 
     static func speakerClusterCountText(count: Int, systemAudioEnabled: Bool) -> String {
-        let kind = systemAudioEnabled ? "remote" : "other"
-        return "\(count) \(kind) speaker\(count == 1 ? "" : "s")"
+        if systemAudioEnabled {
+            return "\(count) remote speaker\(count == 1 ? "" : "s")"
+        }
+        return "\(count) speaker\(count == 1 ? "" : "s")"
     }
 
     static func shouldShowScreenRecordingBanner(
