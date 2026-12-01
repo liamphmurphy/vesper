@@ -103,40 +103,160 @@ private struct ChatLiveStreamPacing: ViewModifier {
 }
 
 /// Streamed or settled reply-style text, rendered like a saved reply so settling never restyles it.
+/// Closed rich fences render natively mid-stream instead of flashing raw JSON code blocks while
+/// trailing prose continues, and unclosed rich fences display the hybrid blueprint placeholder.
 private struct ChatLiveMarkdownBlock: View {
     @Environment(\.vesperTheme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    let chatId: String
+    let runId: String?
     let display: StreamingMarkdownDisplay
     let live: Bool
     let fadeInitial: Bool
 
+    private var streamMessageKey: String {
+        let suffix = (runId?.isEmpty == false ? runId! : chatId)
+        return "stream-\(suffix)"
+    }
+
+    private static func mayContainRichSegments(_ markdown: String) -> Bool {
+        markdown.contains("```")
+            || markdown.contains("~~~")
+            || markdown.contains("$$")
+            || markdown.contains("> [!")
+    }
+
     var body: some View {
-        let p = theme.palette
         VStack(alignment: .leading, spacing: 10) {
             if !display.markdown.isEmpty {
-                MarkdownView(
-                    markdown: display.markdown,
-                    textStyle: .chat,
-                    chat: true,
-                    streamingFade: live && !reduceMotion,
-                    fadeInitialContent: fadeInitial
-                )
-            }
-            if live, let pendingKind = display.pendingRichBlockKind {
-                HStack(spacing: 8) {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text(ChatStreamingMarkdownLogic.placeholderLabel(for: pendingKind))
-                        .font(.system(size: theme.pointSize(.small), weight: .medium))
-                        .foregroundStyle(p.secondaryText)
+                if Self.mayContainRichSegments(display.markdown) {
+                    let segments = ChatTranscriptLogic.parseSegments(display.markdown)
+                    let lastMarkdownIndex = segments.lastIndex {
+                        if case .markdown = $0 { return true }
+                        return false
+                    }
+                    ForEach(Array(segments.enumerated()), id: \.offset) { idx, segment in
+                        liveSegmentView(
+                            segment,
+                            fadeTail: live && !reduceMotion && display.pendingRichBlock == nil && idx == lastMarkdownIndex
+                        )
+                    }
+                } else {
+                    MarkdownView(
+                        markdown: display.markdown,
+                        textStyle: .chat,
+                        chat: true,
+                        streamingFade: live && !reduceMotion,
+                        fadeInitialContent: fadeInitial
+                    )
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-                .frame(maxWidth: .infinity, minHeight: 42, alignment: .leading)
-                .background(theme.swiftUIColor("surface-sunken", fallback: p.surface), in: RoundedRectangle(cornerRadius: 10))
-                .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border))
             }
+            if live, let pending = display.pendingRichBlock {
+                ChatStreamingRichBlockPlaceholderView(pending: pending)
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: display.pendingRichBlock?.kind)
+    }
+
+    @ViewBuilder
+    private func liveSegmentView(_ segment: ChatMessageSegment, fadeTail: Bool) -> some View {
+        switch segment {
+        case .markdown(let text):
+            MarkdownView(
+                markdown: text,
+                textStyle: .chat,
+                chat: true,
+                streamingFade: fadeTail,
+                fadeInitialContent: fadeInitial
+            )
+        case .embedded(let kind, let source, let info, let index):
+            EmbeddedBlockView(kind: kind, source: source, messageID: streamMessageKey, info: info, index: index)
+        case .chart(let spec):
+            ChatChartCardView(spec: spec)
+        case .stats(let spec):
+            ChatStatsCardView(spec: spec)
+        case .diff(let spec):
+            ChatDiffCardView(spec: spec)
+        case .compare(let spec):
+            ChatCompareCardView(spec: spec)
+        case .timeline(let spec):
+            ChatTimelineCardView(spec: spec)
+        case .tree(let spec):
+            ChatTreeCardView(spec: spec)
+        case .compareImages(let spec):
+            ChatCompareImagesCardView(spec: spec)
+        case .graph(let spec):
+            ChatGraphCardView(spec: spec)
+        case .plot(let spec):
+            ChatPlotCardView(spec: spec)
+        case .map(let spec):
+            ChatMapCardView(spec: spec)
+        case .dataTable(let spec):
+            ChatDataTableCardView(spec: spec)
+        case .codeGroup(let spec):
+            ChatCodeGroupCardView(spec: spec)
+        case .kv(let spec):
+            ChatKVCardView(spec: spec)
+        case .jsonTree(let spec):
+            ChatJSONTreeCardView(spec: spec)
+        case .http(let spec):
+            ChatHTTPCardView(spec: spec)
+        case .tabs(let spec):
+            ChatTabsCardView(spec: spec)
+        case .details(let spec):
+            ChatDetailsCardView(spec: spec)
+        case .choices(let card):
+            ChatChoicesCardView(card: card, chosenOption: nil, disabled: true, onSelect: { _ in })
+        case .pdf(let id):
+            ChatPDFCardView(itemId: id)
+        case .callout(let callout):
+            ChatCalloutView(callout: callout)
+        case .recommend(let cards):
+            ChatStreamingSettlingCardView(
+                badge: "LINKS",
+                title: cards.count == 1 ? (cards[0].note.isEmpty ? cards[0].url : cards[0].note) : "\(cards.count) recommendations",
+                detail: "Finishing turn to load previews…"
+            )
+        case .gallery(let spec):
+            ChatStreamingSettlingCardView(
+                badge: "GALLERY",
+                title: spec.title?.isEmpty == false ? spec.title! : "Image gallery",
+                detail: "\(spec.items.count) \(spec.items.count == 1 ? "image" : "images") ready"
+            )
+        case .product(let spec):
+            ChatStreamingSettlingCardView(
+                badge: "PRODUCTS",
+                title: spec.title?.isEmpty == false ? spec.title! : "Product comparison",
+                detail: "\(spec.items.count) \(spec.items.count == 1 ? "item" : "items") ready"
+            )
+        case .workflowRun(let card):
+            ChatStreamingSettlingCardView(
+                badge: "WORKFLOW",
+                title: card.input.isEmpty ? "Workflow ready" : card.input,
+                detail: "Finishing turn…"
+            )
+        case .canvas(let id):
+            ChatStreamingSettlingCardView(
+                badge: "CANVAS",
+                title: "Canvas ready",
+                detail: id
+            )
+        case .researchPlan(let plan):
+            ChatStreamingSettlingCardView(
+                badge: "PLAN",
+                title: plan.title.isEmpty ? "Research plan" : plan.title,
+                detail: "Finishing turn…"
+            )
+        case .checklist(let checklist):
+            ChatStreamingSettlingCardView(
+                badge: "CHECKLIST",
+                title: "\(checklist.items.count) \(checklist.items.count == 1 ? "item" : "items")",
+                detail: "Interactive once turn finishes…"
+            )
+        case .invalidBlock(let kind, let error, let source):
+            ChatInvalidBlockView(kind: kind, error: error, source: source)
         }
     }
 }
@@ -171,7 +291,13 @@ struct ChatLiveOpeningSlot: View {
         }()
 
         if let shown, !shown.display.isEmpty {
-            ChatLiveMarkdownBlock(display: shown.display, live: isLive, fadeInitial: shown.fadeInitial)
+            ChatLiveMarkdownBlock(
+                chatId: chatId,
+                runId: runId,
+                display: shown.display,
+                live: isLive,
+                fadeInitial: shown.fadeInitial
+            )
                 .modifier(ChatLiveStreamPacing(
                     controller: controller,
                     key: key,
@@ -269,7 +395,13 @@ struct ChatLiveReplySlot: View {
         if !blocks.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
                 ForEach(blocks) { block in
-                    ChatLiveMarkdownBlock(display: block.display, live: block.live, fadeInitial: block.fadeInitial)
+                    ChatLiveMarkdownBlock(
+                        chatId: chatId,
+                        runId: runId,
+                        display: block.display,
+                        live: block.live,
+                        fadeInitial: block.fadeInitial
+                    )
                 }
             }
             .modifier(ChatLiveStreamPacing(

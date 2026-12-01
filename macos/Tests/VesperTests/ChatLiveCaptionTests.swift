@@ -209,4 +209,38 @@ struct ChatLiveCaptionTests {
         await settle(view)
         #expect(sameFrame(frames["reply"], replyStreaming), "The graduated line stays under the card through its reset")
     }
+
+    @Test("streaming a rich chart fence never flashes raw JSON while open or after closing mid-stream")
+    func streamingRichChartRendersPlaceholderThenNativeCardWithoutRawJSON() async {
+        let streams = ChatStreamStore(throttleInterval: .zero)
+        let route = NativeRouteMatch(screen: .chatDetail, path: "/chat/c1", params: ["id": "c1"], query: [:])
+        let context = NativeScreenContext(match: route, store: QueryStore(), chatStreams: streams) { _, _ in }
+        let model = ChatLiveCaptionProbeModel()
+        var frames: [String: CGRect] = [:]
+        let (view, window) = await host(SlotsHost(model: model, context: context) { frames = $0 }, width: 520, height: 640)
+        defer { window.close() }
+
+        // 1. Stream prose + incomplete rich chart JSON (unclosed fence).
+        let openChart = """
+        Here is quarterly revenue:
+
+        ```chart
+        {"type":"bar","title":"Q4 Revenue","categories":["Oct","Nov","Dec"],"series":[{"name":"ARR","values":[12,15
+        """
+        streams.handle(delta(1, openChart, reset: true))
+        await eventually(view) { (frames["opening"]?.height ?? 0) >= 200 }
+        await settle(view)
+
+        #expect(textViews(containing: "Here is quarterly revenue:", in: view).count == 1)
+        #expect(textViews(containing: "\"categories\"", in: view).isEmpty, "Unclosed chart JSON must never render in MarkdownTextView")
+        #expect((frames["opening"]?.height ?? 0) >= 200, "Blueprint placeholder should reserve visual height upfront")
+
+        // 2. Close the chart fence and keep streaming trailing prose in the same live turn.
+        streams.handle(delta(2, ",19]}]}\n```\n\nRevenue climbed every month.", reset: false))
+        await eventually(view) { !textViews(containing: "Revenue climbed every month.", in: view).isEmpty }
+        await settle(view)
+
+        #expect(textViews(containing: "Revenue climbed every month.", in: view).count == 1)
+        #expect(textViews(containing: "\"categories\"", in: view).isEmpty, "Closed chart block must render natively mid-stream, never as raw JSON")
+    }
 }
