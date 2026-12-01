@@ -12,12 +12,49 @@ protocol SpeakerEmbeddingExtractor: Sendable {
     func embed(samples16kHz: [Float]) -> [Double]?
 }
 
-/// Lifecycle state of the on-device CoreML WeSpeaker model.
+/// Frame-level speaker activity and overlap classification produced by a powerset segmentation model
+/// (e.g. `pyannote_segmentation.mlmodelc`, ~17 ms per frame at 16 kHz).
+struct SpeakerSegmentationFrame: Equatable, Sendable {
+    /// Probability of non-speech / silence in `0...1`.
+    let silenceProbability: Double
+    /// Probability of two or more speakers talking simultaneously in `0...1`.
+    let overlapProbability: Double
+    /// Solo local speaker index (`0..<3`) when exactly one speaker is active without overlap,
+    /// otherwise `nil` (silence or overlap).
+    let soloLocalSpeaker: Int?
+    /// Confidence of `soloLocalSpeaker` in `0...1` (0 when silence or overlap).
+    let soloConfidence: Double
+    /// Number of simultaneously active local speakers estimated in this frame (`0`, `1`, or `>= 2`).
+    let activeSpeakerCount: Int
+
+    var isSpeech: Bool { (1.0 - silenceProbability) >= 0.5 }
+    var isOverlap: Bool { isSpeech && activeSpeakerCount >= 2 }
+}
+
+/// Result of running frame-level speaker segmentation over a continuous 16 kHz mono audio buffer.
+struct SpeakerSegmentationResult: Equatable, Sendable {
+    /// Active frames covering the real audio prefix (excluding right-padded silence tail).
+    let frames: [SpeakerSegmentationFrame]
+    /// Number of 16 kHz audio samples represented by each segmentation frame (~271.65 samples / ~17 ms).
+    let samplesPerFrame: Double
+}
+
+/// Abstracts neural frame-level VAD + overlap + local-speaker segmentation so
+/// `OnDeviceSpeakerDiarizer` can run `pyannote_segmentation.mlmodelc` on Apple Silicon and
+/// deterministic mock segmenters in unit tests.
+protocol SpeakerActivitySegmenter: Sendable {
+    /// Maximum 16 kHz mono samples accepted per chunk (160,000 = 10 s for Pyannote 3.0).
+    var maxChunkSamples: Int { get }
+    /// Segments a continuous 16 kHz mono audio chunk into per-frame speech / solo-speaker / overlap states.
+    func segment(samples16kHz: [Float]) -> SpeakerSegmentationResult?
+}
+
+/// Lifecycle state of the on-device CoreML diarization models (WeSpeaker + Pyannote segmentation).
 enum SpeakerModelStatus: Equatable, Sendable {
     case notDownloaded
     case downloading(progress: Double, detail: String)
     case loading
-    case ready(modelName: String, embeddingDimension: Int)
+    case ready(modelName: String, embeddingDimension: Int, segmentationActive: Bool = false)
     case failed(String)
 
     var isReady: Bool {
@@ -429,7 +466,7 @@ final class CoreMLWeSpeakerEmbedder: SpeakerEmbeddingExtractor, @unchecked Senda
         return raw.map { $0 * invNorm }
     }
 
-    private static func storageSpan(of array: MLMultiArray) -> Int {
+    static func storageSpan(of array: MLMultiArray) -> Int {
         guard !array.shape.isEmpty, array.shape.count == array.strides.count else {
             return array.count
         }
@@ -444,7 +481,7 @@ final class CoreMLWeSpeakerEmbedder: SpeakerEmbeddingExtractor, @unchecked Senda
         return max(array.count, maxIndex + 1)
     }
 
-    private static func resolvedShape(from constraint: MLMultiArrayConstraint, fallback: [Int]) -> [Int] {
+    static func resolvedShape(from constraint: MLMultiArrayConstraint, fallback: [Int]) -> [Int] {
         let raw = constraint.shape.map(\.intValue)
         if !raw.isEmpty, raw.allSatisfy({ $0 > 0 }) {
             return raw
@@ -458,7 +495,7 @@ final class CoreMLWeSpeakerEmbedder: SpeakerEmbeddingExtractor, @unchecked Senda
         return fallback
     }
 
-    private static func fillZero(_ array: MLMultiArray) {
+    static func fillZero(_ array: MLMultiArray) {
         let span = storageSpan(of: array)
         guard span > 0 else { return }
         switch array.dataType {
@@ -475,7 +512,7 @@ final class CoreMLWeSpeakerEmbedder: SpeakerEmbeddingExtractor, @unchecked Senda
         }
     }
 
-    private static func writeRow(_ source: [Float], into array: MLMultiArray, batch: Int) {
+    static func writeRow(_ source: [Float], into array: MLMultiArray, batch: Int) {
         let count = source.count
         guard count > 0 else { return }
         let strides = array.strides.map(\.intValue)
@@ -516,12 +553,385 @@ final class CoreMLWeSpeakerEmbedder: SpeakerEmbeddingExtractor, @unchecked Senda
     }
 }
 
-/// Manages local caching and on-demand Hugging Face download of the compiled CoreML WeSpeaker
-/// model (`wespeaker_v2.mlmodelc` from `FluidInference/speaker-diarization-coreml`).
+/// CoreML wrapper for Pyannote 3.0 powerset speaker segmentation (`pyannote_segmentation.mlmodelc`
+/// from `FluidInference/speaker-diarization-coreml`).
+///
+/// Processes up to 10 seconds (160,000 samples at 16 kHz mono) and emits 589 frame-level
+/// powerset classifications (~17 ms/frame) across 7 classes:
+/// - `0`: silence / non-speech
+/// - `1...3`: solo local speaker 0, 1, or 2
+/// - `4...6`: overlapping speech pairs (0+1, 0+2, 1+2)
+///
+/// Unlike WeSpeaker (which requires repeat-padding for utterance CMN), Pyannote's SincNet + BiLSTM
+/// natively models silence, so shorter audio is right-zero-padded and only the active audio frame
+/// prefix is returned.
+final class CoreMLPyannoteSegmenter: SpeakerActivitySegmenter, @unchecked Sendable {
+    struct TensorSpec: Sendable, Equatable {
+        let waveformName: String
+        let waveformShape: [Int]
+        let waveformDataType: MLMultiArrayDataType
+        let outputName: String
+        let outputShape: [Int]
+
+        var batchSize: Int {
+            waveformShape.count >= 2 ? max(1, waveformShape[0]) : 1
+        }
+
+        var maxSamples: Int {
+            waveformShape.last.map { max(1, $0) } ?? 160_000
+        }
+
+        var totalFrames: Int {
+            if outputShape.count >= 3 {
+                return max(1, outputShape[1])
+            }
+            if outputShape.count == 2 {
+                return max(1, outputShape[0])
+            }
+            return 589
+        }
+
+        var classCount: Int {
+            outputShape.last.map { max(1, $0) } ?? 7
+        }
+    }
+
+    enum SegmenterError: LocalizedError {
+        case incompatibleModel(String)
+
+        var errorDescription: String? {
+            switch self {
+            case .incompatibleModel(let detail):
+                return "Segmentation model has an unexpected CoreML schema: \(detail)"
+            }
+        }
+    }
+
+    let modelName: String
+    let spec: TensorSpec
+    var maxChunkSamples: Int { spec.maxSamples }
+
+    private let model: MLModel
+    private let predictionLock = NSLock()
+
+    init(compiledModelURL: URL, modelName: String = "Pyannote Segmentation 3.0") throws {
+        let config = MLModelConfiguration()
+        config.computeUnits = .all
+        let loaded = try MLModel(contentsOf: compiledModelURL, configuration: config)
+        self.spec = try Self.inspectSpec(from: loaded.modelDescription)
+        self.model = loaded
+        self.modelName = modelName
+    }
+
+    static func inspectSpec(from description: MLModelDescription) throws -> TensorSpec {
+        let inputs = description.inputDescriptionsByName
+        let outputs = description.outputDescriptionsByName
+
+        guard let waveformDesc = inputs["audio"]
+            ?? inputs["waveform"]
+            ?? inputs.values.first(where: { $0.name.localizedCaseInsensitiveContains("audio") || $0.name.localizedCaseInsensitiveContains("wave") })
+            ?? inputs.values.first(where: { ($0.multiArrayConstraint?.shape.last?.intValue ?? 0) >= 16_000 }),
+              let waveformConstraint = waveformDesc.multiArrayConstraint
+        else {
+            throw SegmenterError.incompatibleModel("missing audio/waveform input tensor")
+        }
+
+        let waveformShape = CoreMLWeSpeakerEmbedder.resolvedShape(from: waveformConstraint, fallback: [1, 160_000])
+
+        guard let outputDesc = outputs["segments"]
+            ?? outputs["logits"]
+            ?? outputs["output"]
+            ?? outputs.values.first(where: { $0.multiArrayConstraint != nil }),
+              let outputConstraint = outputDesc.multiArrayConstraint
+        else {
+            throw SegmenterError.incompatibleModel("missing segmentation output tensor")
+        }
+
+        let outputShape = CoreMLWeSpeakerEmbedder.resolvedShape(from: outputConstraint, fallback: [1, 589, 7])
+        return TensorSpec(
+            waveformName: waveformDesc.name,
+            waveformShape: waveformShape,
+            waveformDataType: waveformConstraint.dataType,
+            outputName: outputDesc.name,
+            outputShape: outputShape
+        )
+    }
+
+    func segment(samples16kHz: [Float]) -> SpeakerSegmentationResult? {
+        guard !samples16kHz.isEmpty else { return nil }
+        do {
+            let activeSamples = samples16kHz.count > spec.maxSamples
+                ? Array(samples16kHz.suffix(spec.maxSamples))
+                : samples16kHz
+            let provider = try Self.makeInputFeatureProvider(samples16kHz: activeSamples, spec: spec)
+            let output: MLFeatureProvider = try predictionLock.withLock {
+                try model.prediction(from: provider)
+            }
+            guard let array = output.featureValue(for: spec.outputName)?.multiArrayValue else {
+                return nil
+            }
+            return Self.decodeSegmentationOutput(
+                from: array,
+                activeSampleCount: activeSamples.count,
+                maxSamples: spec.maxSamples
+            )
+        } catch {
+            return nil
+        }
+    }
+
+    /// Packs a continuous 16 kHz mono audio buffer into the segmentation input tensor,
+    /// right-zero-padding shorter buffers cleanly up to `spec.maxSamples`.
+    static func makeInputFeatureProvider(
+        samples16kHz: [Float],
+        spec: TensorSpec
+    ) throws -> MLDictionaryFeatureProvider {
+        let maxSamples = spec.maxSamples
+        let slice = samples16kHz.count > maxSamples
+            ? Array(samples16kHz.suffix(maxSamples))
+            : samples16kHz
+
+        let waveformArray = try MLMultiArray(
+            shape: spec.waveformShape.map { NSNumber(value: $0) },
+            dataType: spec.waveformDataType
+        )
+        CoreMLWeSpeakerEmbedder.fillZero(waveformArray)
+        for batch in 0..<spec.batchSize {
+            CoreMLWeSpeakerEmbedder.writeRow(slice, into: waveformArray, batch: batch)
+        }
+        return try MLDictionaryFeatureProvider(dictionary: [
+            spec.waveformName: MLFeatureValue(multiArray: waveformArray),
+        ])
+    }
+
+    /// Decodes a stride-aware `[1, frames, classes]` or `[frames, classes]` segmentation tensor
+    /// into per-frame speech, solo-speaker, and overlap classifications covering only the active
+    /// audio prefix (`activeSampleCount` out of `maxSamples`).
+    static func decodeSegmentationOutput(
+        from array: MLMultiArray,
+        activeSampleCount: Int,
+        maxSamples: Int
+    ) -> SpeakerSegmentationResult? {
+        let shape = array.shape.map(\.intValue)
+        let strides = array.strides.map(\.intValue)
+        guard shape.count == strides.count, shape.count >= 2 else { return nil }
+
+        let totalFrames: Int
+        let classCount: Int
+        let frameStride: Int
+        let classStride: Int
+
+        if shape.count >= 3 {
+            totalFrames = shape[shape.count - 2]
+            classCount = shape[shape.count - 1]
+            frameStride = max(1, strides[strides.count - 2])
+            classStride = max(1, strides[strides.count - 1])
+        } else {
+            totalFrames = shape[0]
+            classCount = shape[1]
+            frameStride = max(1, strides[0])
+            classStride = max(1, strides[1])
+        }
+
+        guard totalFrames > 0, classCount >= 3, maxSamples > 0, activeSampleCount > 0 else {
+            return nil
+        }
+
+        let span = CoreMLWeSpeakerEmbedder.storageSpan(of: array)
+        let activeFraction = min(1.0, Double(activeSampleCount) / Double(maxSamples))
+        let activeFrames = max(1, min(totalFrames, Int((activeFraction * Double(totalFrames)).rounded(.up))))
+        let samplesPerFrame = Double(maxSamples) / Double(totalFrames)
+
+        var frames: [SpeakerSegmentationFrame] = []
+        frames.reserveCapacity(activeFrames)
+        var row = [Double](repeating: 0, count: classCount)
+
+        for frameIdx in 0..<activeFrames {
+            let base = frameIdx * frameStride
+            guard base + (classCount - 1) * classStride < span else { break }
+
+            switch array.dataType {
+            case .float32:
+                let ptr = array.dataPointer.bindMemory(to: Float.self, capacity: span)
+                for c in 0..<classCount {
+                    row[c] = Double(ptr[base + c * classStride])
+                }
+            case .float16:
+                let ptr = array.dataPointer.bindMemory(to: Float16.self, capacity: span)
+                for c in 0..<classCount {
+                    row[c] = Double(ptr[base + c * classStride])
+                }
+            case .double:
+                let ptr = array.dataPointer.bindMemory(to: Double.self, capacity: span)
+                for c in 0..<classCount {
+                    row[c] = ptr[base + c * classStride]
+                }
+            default:
+                for c in 0..<classCount {
+                    row[c] = array[base + c * classStride].doubleValue
+                }
+            }
+
+            if classCount >= 7 {
+                frames.append(decodePowersetFrame(row))
+            } else {
+                frames.append(decodeMultiLabelFrame(row))
+            }
+        }
+
+        guard !frames.isEmpty else { return nil }
+        return SpeakerSegmentationResult(frames: frames, samplesPerFrame: samplesPerFrame)
+    }
+
+    /// Decodes a 7-class Pyannote powerset frame (`0`: silence, `1...3`: solo speakers 0..2,
+    /// `4...6`: overlapping pairs 0+1, 0+2, 1+2). Handles log-probabilities, raw logits, and
+    /// pre-normalized probabilities identically.
+    static func decodePowersetFrame(_ rawValues: [Double]) -> SpeakerSegmentationFrame {
+        guard rawValues.count >= 7, rawValues.allSatisfy(\.isFinite) else {
+            return SpeakerSegmentationFrame(
+                silenceProbability: 1.0,
+                overlapProbability: 0.0,
+                soloLocalSpeaker: nil,
+                soloConfidence: 0.0,
+                activeSpeakerCount: 0
+            )
+        }
+
+        let probs = normalizedProbabilities(rawValues)
+        let silenceProb = min(1.0, max(0.0, probs[0]))
+        let overlapProb = min(1.0, max(0.0, probs[4] + probs[5] + probs[6]))
+
+        var bestClass = 0
+        var bestProb = probs[0]
+        for idx in 1..<probs.count where probs[idx] > bestProb {
+            bestProb = probs[idx]
+            bestClass = idx
+        }
+
+        let isSpeech = (1.0 - silenceProb) >= 0.5
+        guard isSpeech else {
+            return SpeakerSegmentationFrame(
+                silenceProbability: silenceProb,
+                overlapProbability: overlapProb,
+                soloLocalSpeaker: nil,
+                soloConfidence: 0.0,
+                activeSpeakerCount: 0
+            )
+        }
+
+        if bestClass >= 4 || overlapProb >= 0.35 {
+            return SpeakerSegmentationFrame(
+                silenceProbability: silenceProb,
+                overlapProbability: overlapProb,
+                soloLocalSpeaker: nil,
+                soloConfidence: 0.0,
+                activeSpeakerCount: 2
+            )
+        }
+
+        var bestSolo = 0
+        var bestSoloProb = probs[1]
+        for speaker in 1..<3 where probs[1 + speaker] > bestSoloProb {
+            bestSoloProb = probs[1 + speaker]
+            bestSolo = speaker
+        }
+
+        return SpeakerSegmentationFrame(
+            silenceProbability: silenceProb,
+            overlapProbability: overlapProb,
+            soloLocalSpeaker: bestSoloProb >= 0.30 ? bestSolo : nil,
+            soloConfidence: bestSoloProb,
+            activeSpeakerCount: 1
+        )
+    }
+
+    /// Decodes a 3-speaker multi-label frame (sigmoid/probabilities per local speaker) as a
+    /// compatibility fallback if a custom multi-label CoreML segmentation model is loaded.
+    static func decodeMultiLabelFrame(_ rawValues: [Double]) -> SpeakerSegmentationFrame {
+        guard !rawValues.isEmpty, rawValues.allSatisfy(\.isFinite) else {
+            return SpeakerSegmentationFrame(
+                silenceProbability: 1.0,
+                overlapProbability: 0.0,
+                soloLocalSpeaker: nil,
+                soloConfidence: 0.0,
+                activeSpeakerCount: 0
+            )
+        }
+
+        let alreadyProbs = rawValues.allSatisfy { $0 >= 0.0 && $0 <= 1.0 }
+        let probs = alreadyProbs ? rawValues : rawValues.map { 1.0 / (1.0 + exp(-max(-30.0, min(30.0, $0)))) }
+
+        var activeSpeakers: [(Int, Double)] = []
+        var maxProb = 0.0
+        for (idx, p) in probs.enumerated() {
+            if p > maxProb { maxProb = p }
+            if p >= 0.5 {
+                activeSpeakers.append((idx, p))
+            }
+        }
+
+        let silenceProb = max(0.0, min(1.0, 1.0 - maxProb))
+        if activeSpeakers.isEmpty {
+            return SpeakerSegmentationFrame(
+                silenceProbability: silenceProb,
+                overlapProbability: 0.0,
+                soloLocalSpeaker: nil,
+                soloConfidence: 0.0,
+                activeSpeakerCount: 0
+            )
+        }
+        if activeSpeakers.count >= 2 {
+            let sorted = probs.sorted(by: >)
+            let overlapProb = sorted.count >= 2 ? sorted[1] : 0.5
+            return SpeakerSegmentationFrame(
+                silenceProbability: silenceProb,
+                overlapProbability: overlapProb,
+                soloLocalSpeaker: nil,
+                soloConfidence: 0.0,
+                activeSpeakerCount: activeSpeakers.count
+            )
+        }
+        let solo = activeSpeakers[0]
+        return SpeakerSegmentationFrame(
+            silenceProbability: silenceProb,
+            overlapProbability: 0.0,
+            soloLocalSpeaker: solo.0,
+            soloConfidence: solo.1,
+            activeSpeakerCount: 1
+        )
+    }
+
+    private static func normalizedProbabilities(_ values: [Double]) -> [Double] {
+        let sum = values.reduce(0.0, +)
+        if values.allSatisfy({ $0 >= -1e-4 && $0 <= 1.0001 }), abs(sum - 1.0) <= 0.02 {
+            return values.map { min(1.0, max(0.0, $0)) }
+        }
+        // Softmax works identically on raw logits and log-probabilities (since log-probs differ
+        // from logits only by an additive constant per frame).
+        let maxVal = values.max() ?? 0.0
+        var exps = [Double](repeating: 0, count: values.count)
+        var expSum = 0.0
+        for i in 0..<values.count {
+            let e = exp(values[i] - maxVal)
+            exps[i] = e
+            expSum += e
+        }
+        guard expSum > 0 else {
+            return [Double](repeating: 1.0 / Double(values.count), count: values.count)
+        }
+        return exps.map { $0 / expSum }
+    }
+}
+
+/// Manages local caching and on-demand Hugging Face download of the compiled CoreML diarization
+/// pipeline (`wespeaker_v2.mlmodelc` + `pyannote_segmentation.mlmodelc` from
+/// `FluidInference/speaker-diarization-coreml`).
 enum CoreMLSpeakerModelStore {
     static let repoID = "FluidInference/speaker-diarization-coreml"
     static let modelFolderName = "wespeaker_v2.mlmodelc"
-    static let displayName = "WeSpeaker ResNet34 (CoreML)"
+    static let segmentationFolderName = "pyannote_segmentation.mlmodelc"
+    static let displayName = "WeSpeaker + Pyannote (CoreML)"
+    static let embedderOnlyDisplayName = "WeSpeaker ResNet34 (CoreML)"
 
     private struct HFTreeEntry: Decodable {
         let type: String
@@ -532,7 +942,7 @@ enum CoreMLSpeakerModelStore {
     enum StoreError: LocalizedError {
         case invalidURL
         case httpStatus(Int, String)
-        case emptyModelTree
+        case emptyModelTree(String)
 
         var errorDescription: String? {
             switch self {
@@ -540,10 +950,28 @@ enum CoreMLSpeakerModelStore {
                 return "Invalid Hugging Face model URL."
             case .httpStatus(let code, let path):
                 return "Download failed (HTTP \(code)) for \(path)."
-            case .emptyModelTree:
-                return "No files found in \(repoID)/\(modelFolderName)."
+            case .emptyModelTree(let folder):
+                return "No files found in \(repoID)/\(folder)."
             }
         }
+    }
+
+    /// Returns the base directory where CoreML speaker models are cached.
+    static func modelsRootDirectoryURL(environment: [String: String] = ProcessInfo.processInfo.environment) -> URL {
+        if let custom = environment["VESPER_SPEAKER_MODEL_DIR"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !custom.isEmpty
+        {
+            let url = URL(fileURLWithPath: custom)
+            if url.lastPathComponent.hasSuffix(".mlmodelc") {
+                return url.deletingLastPathComponent()
+            }
+            return url
+        }
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support", isDirectory: true)
+        return appSupport
+            .appendingPathComponent("Vesper", isDirectory: true)
+            .appendingPathComponent("Models", isDirectory: true)
     }
 
     /// Returns the local directory where `wespeaker_v2.mlmodelc` is stored.
@@ -557,14 +985,15 @@ enum CoreMLSpeakerModelStore {
             if url.lastPathComponent.hasSuffix(".mlmodelc") {
                 return url
             }
-            return url.appendingPathComponent(modelFolderName, isDirectory: true)
         }
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support", isDirectory: true)
-        return appSupport
-            .appendingPathComponent("Vesper", isDirectory: true)
-            .appendingPathComponent("Models", isDirectory: true)
+        return modelsRootDirectoryURL(environment: environment)
             .appendingPathComponent(modelFolderName, isDirectory: true)
+    }
+
+    /// Returns the local directory where `pyannote_segmentation.mlmodelc` is stored.
+    static func segmentationModelDirectoryURL(environment: [String: String] = ProcessInfo.processInfo.environment) -> URL {
+        modelsRootDirectoryURL(environment: environment)
+            .appendingPathComponent(segmentationFolderName, isDirectory: true)
     }
 
     /// Returns `true` when a complete compiled `.mlmodelc` bundle is already cached locally.
@@ -576,11 +1005,28 @@ enum CoreMLSpeakerModelStore {
         return fm.fileExists(atPath: metadata) && (fm.fileExists(atPath: coremlData) || fm.fileExists(atPath: modelMil))
     }
 
-    /// Removes the locally cached CoreML model bundle.
+    /// Returns `true` when `pyannote_segmentation.mlmodelc` is cached locally.
+    static func isSegmentationModelInstalled(at url: URL = segmentationModelDirectoryURL()) -> Bool {
+        isModelInstalled(at: url)
+    }
+
+    /// Returns `true` when both WeSpeaker and Pyannote segmentation bundles are cached locally.
+    static func areAllModelsInstalled(environment: [String: String] = ProcessInfo.processInfo.environment) -> Bool {
+        isModelInstalled(at: modelDirectoryURL(environment: environment))
+            && isSegmentationModelInstalled(at: segmentationModelDirectoryURL(environment: environment))
+    }
+
+    /// Removes the locally cached WeSpeaker CoreML bundle.
     static func deleteLocalModel(at url: URL = modelDirectoryURL()) throws {
         if FileManager.default.fileExists(atPath: url.path) {
             try FileManager.default.removeItem(at: url)
         }
+    }
+
+    /// Removes both WeSpeaker and Pyannote segmentation local bundles.
+    static func deleteLocalModels(environment: [String: String] = ProcessInfo.processInfo.environment) throws {
+        try deleteLocalModel(at: modelDirectoryURL(environment: environment))
+        try deleteLocalModel(at: segmentationModelDirectoryURL(environment: environment))
     }
 
     /// Downloads `wespeaker_v2.mlmodelc` from Hugging Face into a staging directory and atomically
@@ -590,34 +1036,108 @@ enum CoreMLSpeakerModelStore {
         session: URLSession = .shared,
         onProgress: @escaping @Sendable (Double, String) -> Void
     ) async throws -> URL {
+        try await downloadBundle(
+            folderName: modelFolderName,
+            label: "WeSpeaker",
+            to: destinationURL,
+            session: session,
+            onProgress: onProgress
+        )
+    }
+
+    /// Downloads `pyannote_segmentation.mlmodelc` from Hugging Face into a staging directory and
+    /// atomically moves it to `destinationURL`, reporting progress in `0...1`.
+    static func downloadSegmentationModel(
+        to destinationURL: URL = segmentationModelDirectoryURL(),
+        session: URLSession = .shared,
+        onProgress: @escaping @Sendable (Double, String) -> Void
+    ) async throws -> URL {
+        try await downloadBundle(
+            folderName: segmentationFolderName,
+            label: "Pyannote Overlap",
+            to: destinationURL,
+            session: session,
+            onProgress: onProgress
+        )
+    }
+
+    /// Downloads whichever of `wespeaker_v2.mlmodelc` and `pyannote_segmentation.mlmodelc` are not
+    /// yet cached locally, reporting unified progress in `0...1`.
+    static func downloadAllModels(
+        embedderDestination: URL = modelDirectoryURL(),
+        segmentationDestination: URL = segmentationModelDirectoryURL(),
+        session: URLSession = .shared,
+        onProgress: @escaping @Sendable (Double, String) -> Void
+    ) async throws -> (embedderURL: URL, segmentationURL: URL) {
+        let needEmbedder = !isModelInstalled(at: embedderDestination)
+        let needSegmentation = !isModelInstalled(at: segmentationDestination)
+
+        if !needEmbedder && !needSegmentation {
+            onProgress(1.0, "Ready")
+            return (embedderDestination, segmentationDestination)
+        }
+
+        // Approximate relative download weights (~26 MB WeSpeaker vs ~5.8 MB Pyannote).
+        let embedWeight = needEmbedder ? (needSegmentation ? 0.80 : 1.0) : 0.0
+        let segWeight = needSegmentation ? (needEmbedder ? 0.20 : 1.0) : 0.0
+
+        let embedURL: URL
+        if needEmbedder {
+            embedURL = try await downloadModel(to: embedderDestination, session: session) { frac, detail in
+                onProgress(min(0.99, frac * embedWeight), detail)
+            }
+        } else {
+            embedURL = embedderDestination
+        }
+
+        let segURL: URL
+        if needSegmentation {
+            segURL = try await downloadSegmentationModel(to: segmentationDestination, session: session) { frac, detail in
+                onProgress(min(0.99, embedWeight + frac * segWeight), detail)
+            }
+        } else {
+            segURL = segmentationDestination
+        }
+
+        onProgress(1.0, "Compiling for Apple Neural Engine\u{2026}")
+        return (embedURL, segURL)
+    }
+
+    private static func downloadBundle(
+        folderName: String,
+        label: String,
+        to destinationURL: URL,
+        session: URLSession,
+        onProgress: @escaping @Sendable (Double, String) -> Void
+    ) async throws -> URL {
         if isModelInstalled(at: destinationURL) {
             onProgress(1.0, "Ready")
             return destinationURL
         }
 
         guard let treeURL = URL(
-            string: "https://huggingface.co/api/models/\(repoID)/tree/main/\(modelFolderName)?recursive=true"
+            string: "https://huggingface.co/api/models/\(repoID)/tree/main/\(folderName)?recursive=true"
         ) else {
             throw StoreError.invalidURL
         }
 
-        onProgress(0.02, "Fetching model manifest\u{2026}")
+        onProgress(0.02, "Fetching \(label) manifest\u{2026}")
         let (treeData, treeResp) = try await session.data(from: treeURL)
         if let http = treeResp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-            throw StoreError.httpStatus(http.statusCode, modelFolderName)
+            throw StoreError.httpStatus(http.statusCode, folderName)
         }
 
         let entries = try JSONDecoder().decode([HFTreeEntry].self, from: treeData)
-        let files = entries.filter { $0.type == "file" && $0.path.hasPrefix("\(modelFolderName)/") }
+        let files = entries.filter { $0.type == "file" && $0.path.hasPrefix("\(folderName)/") }
         guard !files.isEmpty else {
-            throw StoreError.emptyModelTree
+            throw StoreError.emptyModelTree(folderName)
         }
 
         let totalBytes = max(1, files.reduce(Int64(0)) { $0 + max($1.size ?? 0, 1) })
         let parentDir = destinationURL.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: parentDir, withIntermediateDirectories: true)
 
-        let stagingURL = parentDir.appendingPathComponent(".\(modelFolderName).download-\(UUID().uuidString)", isDirectory: true)
+        let stagingURL = parentDir.appendingPathComponent(".\(folderName).download-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: stagingURL, withIntermediateDirectories: true)
         defer {
             try? FileManager.default.removeItem(at: stagingURL)
@@ -626,7 +1146,7 @@ enum CoreMLSpeakerModelStore {
         var downloadedBytes: Int64 = 0
         for (idx, entry) in files.enumerated() {
             try Task.checkCancellation()
-            let relativePath = String(entry.path.dropFirst("\(modelFolderName)/".count))
+            let relativePath = String(entry.path.dropFirst("\(folderName)/".count))
             let encodedPath = entry.path
                 .split(separator: "/")
                 .map { segment in
@@ -643,7 +1163,7 @@ enum CoreMLSpeakerModelStore {
 
             let fileLabel = targetFile.lastPathComponent
             let baseProgress = min(0.95, Double(downloadedBytes) / Double(totalBytes))
-            onProgress(max(0.05, baseProgress), "Downloading \(fileLabel) (\(idx + 1)/\(files.count))\u{2026}")
+            onProgress(max(0.05, baseProgress), "\(label): \(fileLabel) (\(idx + 1)/\(files.count))\u{2026}")
 
             let (tempFile, resp) = try await session.download(from: fileURL)
             if let http = resp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
@@ -657,14 +1177,14 @@ enum CoreMLSpeakerModelStore {
 
             downloadedBytes += max(entry.size ?? 0, 1)
             let progress = min(0.98, Double(downloadedBytes) / Double(totalBytes))
-            onProgress(progress, "Downloaded \(fileLabel) (\(idx + 1)/\(files.count))")
+            onProgress(progress, "\(label): \(fileLabel) (\(idx + 1)/\(files.count))")
         }
 
         if FileManager.default.fileExists(atPath: destinationURL.path) {
             try FileManager.default.removeItem(at: destinationURL)
         }
         try FileManager.default.moveItem(at: stagingURL, to: destinationURL)
-        onProgress(1.0, "Compiling for Apple Neural Engine\u{2026}")
+        onProgress(1.0, "\(label) downloaded")
         return destinationURL
     }
 }

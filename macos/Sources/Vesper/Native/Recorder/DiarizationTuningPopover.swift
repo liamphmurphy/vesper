@@ -1,9 +1,9 @@
 import SwiftUI
 import VesperCore
 
-/// Live on-the-fly tuning popover for CoreML WeSpeaker speaker diarization.
-/// Displays real-time cosine similarity telemetry against the active threshold so the user can
-/// dial in sensitivity, windowing, confirmation, and speech gating mid-recording without restarting.
+/// Live on-the-fly tuning popover for the CoreML Pyannote 3.0 + WeSpeaker neural diarization engine.
+/// Displays real-time cosine similarity and powerset overlap telemetry so the user can tune match
+/// sensitivity, crosstalk detection, windowing, and party size mid-recording without restarting.
 struct DiarizationTuningPopover: View {
     @Environment(\.vesperTheme) private var theme
     let engine: MeetingAudioCaptureEngine
@@ -17,7 +17,7 @@ struct DiarizationTuningPopover: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 11) {
             // Header
             HStack(spacing: 8) {
                 Label("Speaker Diarization Tuning", systemImage: "slider.horizontal.3")
@@ -34,16 +34,16 @@ struct DiarizationTuningPopover: View {
                 }
             }
 
-            // CoreML Model Status Row
+            // CoreML Model Status Row (WeSpeaker + Pyannote Overlap)
             modelStatusSection
 
-            // Live Telemetry & Similarity Meter
+            // Live Telemetry: Similarity Meter + Crosstalk/Overlap Meter
             telemetrySection
 
             Divider()
 
-            // Live Sliders
-            VStack(alignment: .leading, spacing: 10) {
+            // Live Sliders & Toggles
+            VStack(alignment: .leading, spacing: 9) {
                 sliderRow(
                     title: "Match Threshold",
                     valueText: String(format: "%.2f", settings.similarityThreshold),
@@ -60,37 +60,71 @@ struct DiarizationTuningPopover: View {
                     step: 0.01
                 )
 
-                sliderRow(
-                    title: "Voice Window",
-                    valueText: String(format: "%.2fs", settings.windowDurationSec),
-                    hint: "Speech duration embedded per voiceprint",
-                    value: Binding(
-                        get: { settings.windowDurationSec },
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle(isOn: Binding(
+                        get: { settings.labelCrosstalkAsMultiple },
                         set: { next in
                             var copy = settings
-                            copy.windowDurationSec = (next * 20).rounded() / 20
+                            copy.labelCrosstalkAsMultiple = next
                             engine.updateDiarizationSettings(copy)
                         }
-                    ),
-                    range: 0.75...3.0,
-                    step: 0.25
-                )
+                    )) {
+                        Text("Label Crosstalk as \u{201C}Multiple\u{201D}")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(theme.palette.text)
+                    }
+                    .toggleStyle(.checkbox)
 
-                sliderRow(
-                    title: "Update Hop",
-                    valueText: String(format: "%.2fs", settings.hopDurationSec),
-                    hint: "How frequently speaker ID re-evaluates",
-                    value: Binding(
-                        get: { settings.hopDurationSec },
-                        set: { next in
-                            var copy = settings
-                            copy.hopDurationSec = (next * 20).rounded() / 20
-                            engine.updateDiarizationSettings(copy)
-                        }
-                    ),
-                    range: 0.35...1.5,
-                    step: 0.05
-                )
+                    sliderRow(
+                        title: "Overlap Cutoff",
+                        valueText: "\(Int((settings.overlapThreshold * 100).rounded()))%",
+                        hint: "Overlap frames above this suppress clustering & mark Multiple",
+                        value: Binding(
+                            get: { settings.overlapThreshold },
+                            set: { next in
+                                var copy = settings
+                                copy.overlapThreshold = (next * 20).rounded() / 20
+                                engine.updateDiarizationSettings(copy)
+                            }
+                        ),
+                        range: 0.15...0.75,
+                        step: 0.05
+                    )
+                }
+
+                HStack(spacing: 10) {
+                    sliderRow(
+                        title: "Voice Window",
+                        valueText: String(format: "%.2fs", settings.windowDurationSec),
+                        hint: "Evaluation span",
+                        value: Binding(
+                            get: { settings.windowDurationSec },
+                            set: { next in
+                                var copy = settings
+                                copy.windowDurationSec = (next * 20).rounded() / 20
+                                engine.updateDiarizationSettings(copy)
+                            }
+                        ),
+                        range: 0.75...3.0,
+                        step: 0.25
+                    )
+
+                    sliderRow(
+                        title: "Update Hop",
+                        valueText: String(format: "%.2fs", settings.hopDurationSec),
+                        hint: "Re-eval interval",
+                        value: Binding(
+                            get: { settings.hopDurationSec },
+                            set: { next in
+                                var copy = settings
+                                copy.hopDurationSec = (next * 20).rounded() / 20
+                                engine.updateDiarizationSettings(copy)
+                            }
+                        ),
+                        range: 0.35...1.5,
+                        step: 0.05
+                    )
+                }
 
                 sliderRow(
                     title: "Speech Gate (RMS)",
@@ -108,9 +142,9 @@ struct DiarizationTuningPopover: View {
                     step: 0.002
                 )
 
-                HStack(spacing: 12) {
+                HStack(spacing: 8) {
                     stepperControl(
-                        title: "Confirm New",
+                        title: "Confirm",
                         value: Binding(
                             get: { settings.newClusterConfirmationWindows },
                             set: { next in
@@ -124,7 +158,7 @@ struct DiarizationTuningPopover: View {
                     )
 
                     stepperControl(
-                        title: "Switch Hold",
+                        title: "Switch",
                         value: Binding(
                             get: { settings.hysteresisWindows },
                             set: { next in
@@ -135,6 +169,20 @@ struct DiarizationTuningPopover: View {
                         ),
                         suffix: "win",
                         range: 1...4
+                    )
+
+                    stepperControl(
+                        title: "Max Spk",
+                        value: Binding(
+                            get: { settings.maxSpeakers },
+                            set: { next in
+                                var copy = settings
+                                copy.maxSpeakers = next
+                                engine.updateDiarizationSettings(copy)
+                            }
+                        ),
+                        suffix: "max",
+                        range: 2...12
                     )
                 }
             }
@@ -163,7 +211,7 @@ struct DiarizationTuningPopover: View {
             }
         }
         .padding(14)
-        .frame(width: 356)
+        .frame(width: 376)
         .background(theme.palette.surface)
     }
 
@@ -171,7 +219,7 @@ struct DiarizationTuningPopover: View {
     private var modelStatusSection: some View {
         HStack(spacing: 8) {
             switch engine.speakerModelStatus {
-            case .ready(let name, let dim):
+            case .ready(let name, let dim, let segActive):
                 Image(systemName: "checkmark.circle.fill")
                     .font(.system(size: 11))
                     .foregroundStyle(theme.swiftUIColor("pill-done-fg", fallback: .green))
@@ -179,17 +227,29 @@ struct DiarizationTuningPopover: View {
                     Text(name)
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(theme.palette.text)
-                    Text("\(dim)-D neural embeddings on Apple Neural Engine")
-                        .font(.system(size: 10))
-                        .foregroundStyle(theme.palette.tertiaryText)
+                    Text(
+                        segActive
+                            ? "\(dim)-D WeSpeaker + Pyannote overlap on Neural Engine"
+                            : "\(dim)-D WeSpeaker active \u{00B7} Pyannote overlap not downloaded"
+                    )
+                    .font(.system(size: 10))
+                    .foregroundStyle(theme.palette.tertiaryText)
                 }
                 Spacer()
-                Button("Re-download") {
-                    Task { await engine.redownloadSpeakerModel() }
+                if !segActive {
+                    Button("Add Overlap") {
+                        Task { await engine.prepareSpeakerModel(downloadIfMissing: true) }
+                    }
+                    .buttonStyle(.vesper(.primary))
+                    .controlSize(.small)
+                } else {
+                    Button("Re-download") {
+                        Task { await engine.redownloadSpeakerModel() }
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 10))
+                    .foregroundStyle(theme.palette.secondaryText)
                 }
-                .buttonStyle(.plain)
-                .font(.system(size: 10))
-                .foregroundStyle(theme.palette.secondaryText)
 
             case .downloading(let progress, let detail):
                 VStack(alignment: .leading, spacing: 4) {
@@ -209,7 +269,7 @@ struct DiarizationTuningPopover: View {
 
             case .loading:
                 ProgressView().controlSize(.small)
-                Text("Loading WeSpeaker CoreML model\u{2026}")
+                Text("Compiling CoreML speaker models\u{2026}")
                     .font(.system(size: 11))
                     .foregroundStyle(theme.palette.secondaryText)
                 Spacer()
@@ -219,10 +279,10 @@ struct DiarizationTuningPopover: View {
                     .font(.system(size: 11))
                     .foregroundStyle(theme.palette.accent)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("WeSpeaker CoreML not downloaded")
+                    Text("CoreML diarization models not downloaded")
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(theme.palette.text)
-                    Text("One-time ~26 MB download for neural speaker ID")
+                    Text("One-time ~32 MB download (WeSpeaker + Pyannote overlap)")
                         .font(.system(size: 10))
                         .foregroundStyle(theme.palette.tertiaryText)
                 }
@@ -238,7 +298,7 @@ struct DiarizationTuningPopover: View {
                     .font(.system(size: 11))
                     .foregroundStyle(theme.swiftUIColor("pill-human-fg", fallback: .orange))
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("Speaker model failed to load")
+                    Text("Speaker models failed to load")
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(theme.palette.text)
                     Text(msg)
@@ -260,17 +320,28 @@ struct DiarizationTuningPopover: View {
     }
 
     private var telemetrySection: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let isMultiple = OnDeviceSpeakerDiarizer.isOverlapLabel(telemetry.activeSpeakerLabel) || telemetry.isOverlapActive
+        let activeColor: Color = isMultiple
+            ? theme.swiftUIColor("pill-human-fg", fallback: .orange)
+            : theme.palette.accent
+
+        return VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {
                 Text("Active:")
                     .font(.system(size: 10))
                     .foregroundStyle(theme.palette.tertiaryText)
-                Text(telemetry.activeSpeakerLabel)
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(theme.palette.accent)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 1)
-                    .background(theme.palette.accent.opacity(0.12), in: Capsule())
+                HStack(spacing: 3) {
+                    if isMultiple {
+                        Image(systemName: "person.2.fill")
+                            .font(.system(size: 9))
+                    }
+                    Text(telemetry.activeSpeakerLabel)
+                        .font(.system(size: 10, weight: .semibold))
+                }
+                .foregroundStyle(activeColor)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 1)
+                .background(activeColor.opacity(0.14), in: Capsule())
 
                 Spacer()
 
@@ -278,7 +349,8 @@ struct DiarizationTuningPopover: View {
                     .font(.system(size: 10, design: .monospaced))
                     .foregroundStyle(theme.palette.secondaryText)
                 if let ms = telemetry.inferenceMs {
-                    Text("\u{00B7} \(String(format: "%.1fms", ms))")
+                    let segSuffix = telemetry.segmentationMs.map { String(format: "+%.0f", $0) } ?? ""
+                    Text("\u{00B7} \(String(format: "%.0f", ms))\(segSuffix)ms")
                         .font(.system(size: 10, design: .monospaced))
                         .foregroundStyle(theme.palette.tertiaryText)
                 }
@@ -327,11 +399,60 @@ struct DiarizationTuningPopover: View {
                         }
                         Rectangle()
                             .fill(theme.palette.text)
-                            .frame(width: 2, height: 11)
+                            .frame(width: 2, height: 10)
                             .offset(x: thresholdX)
                     }
                 }
-                .frame(height: 11)
+                .frame(height: 10)
+            }
+
+            // Live Crosstalk / Overlap meter
+            VStack(alignment: .leading, spacing: 3) {
+                HStack {
+                    let pct = Int((telemetry.overlapRatio * 100).rounded())
+                    Text(
+                        telemetry.isOverlapActive
+                            ? "Crosstalk \(pct)% \u{00B7} clustering paused"
+                            : (telemetry.segmentationActive
+                                ? "Overlap \(pct)% \u{00B7} Pyannote active"
+                                : "Overlap \(pct)% \u{00B7} subspace guard")
+                    )
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    .foregroundStyle(
+                        telemetry.isOverlapActive
+                            ? theme.swiftUIColor("pill-human-fg", fallback: .orange)
+                            : theme.palette.secondaryText
+                    )
+                    Spacer()
+                    Text("\(telemetry.overlapWindowsDetected) blocked")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(theme.palette.tertiaryText)
+                }
+
+                GeometryReader { geo in
+                    let width = max(1, geo.size.width)
+                    let clampedOverlap = max(0, min(1, telemetry.overlapRatio))
+                    let cutoffX = max(0, min(width - 2, width * settings.overlapThreshold))
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(theme.palette.border.opacity(0.45))
+                        if telemetry.overlapRatio > 0.01 {
+                            Capsule()
+                                .fill(
+                                    telemetry.isOverlapActive
+                                        ? theme.swiftUIColor("pill-human-fg", fallback: .orange)
+                                        : theme.palette.accent.opacity(0.65)
+                                )
+                                .frame(width: max(4, width * clampedOverlap))
+                                .animation(.easeOut(duration: 0.15), value: clampedOverlap)
+                        }
+                        Rectangle()
+                            .fill(theme.palette.text)
+                            .frame(width: 2, height: 8)
+                            .offset(x: cutoffX)
+                    }
+                }
+                .frame(height: 8)
 
                 if telemetry.pendingCandidateWindows > 0 {
                     Text("Confirming new speaker: \(telemetry.pendingCandidateWindows)/\(telemetry.confirmationRequiredWindows) windows")
@@ -369,6 +490,7 @@ struct DiarizationTuningPopover: View {
             Text(hint)
                 .font(.system(size: 9.5))
                 .foregroundStyle(theme.palette.tertiaryText)
+                .lineLimit(1)
         }
     }
 
@@ -378,21 +500,23 @@ struct DiarizationTuningPopover: View {
         suffix: String,
         range: ClosedRange<Int>
     ) -> some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 4) {
             VStack(alignment: .leading, spacing: 1) {
                 Text(title)
-                    .font(.system(size: 10.5, weight: .medium))
+                    .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(theme.palette.text)
+                    .lineLimit(1)
                 Text("\(value.wrappedValue) \(suffix)")
-                    .font(.system(size: 10, design: .monospaced))
+                    .font(.system(size: 9.5, design: .monospaced))
                     .foregroundStyle(theme.palette.accent)
+                    .lineLimit(1)
             }
-            Spacer(minLength: 4)
+            Spacer(minLength: 2)
             Stepper("", value: value, in: range)
                 .labelsHidden()
                 .controlSize(.small)
         }
-        .padding(.horizontal, 8)
+        .padding(.horizontal, 6)
         .padding(.vertical, 5)
         .background(theme.palette.background, in: RoundedRectangle(cornerRadius: 7))
         .overlay(RoundedRectangle(cornerRadius: 7).stroke(theme.palette.border))
