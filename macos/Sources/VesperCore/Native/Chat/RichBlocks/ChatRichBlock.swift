@@ -291,6 +291,57 @@ public enum ChatRichBlock: Sendable, Equatable, Hashable {
     public var markdownFallback: String { spec.markdownFallback }
 }
 
+// MARK: - Saving to Knowledge
+
+/// Page paths for cards that save themselves to Knowledge (decision, statblock). It follows the
+/// server's rules (artifacts.NoteSegment, ValidNotePath), so a title with `#` or `[` in it saves
+/// instead of being refused.
+public enum ChatRichBlockKnowledgePath {
+    /// The server allows nine levels.
+    static let maxSegments = 9
+
+    /// One path segment: `[ ] # | ^`, slashes and control characters become spaces, whitespace
+    /// collapses, a trailing ".md" goes, and a blank or dot-only name becomes `fallback`.
+    public static func segment(_ raw: String, fallback: String = "Untitled") -> String {
+        let unsafe = Set("[]#|^/\\".unicodeScalars)
+        var scalars = String.UnicodeScalarView()
+        for scalar in raw.unicodeScalars {
+            scalars.append(unsafe.contains(scalar) || scalar.value < 32 ? " " : scalar)
+        }
+        var base = String(scalars).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        while base.hasSuffix(".md") {
+            base = String(base.dropLast(3)).trimmingCharacters(in: .whitespaces)
+        }
+        return base.isEmpty || base == "." || base == ".." ? fallback : base
+    }
+
+    /// Where a block saves: its own `path` when it gave one, where a trailing "/" names the folder
+    /// the page goes in, else `defaultFolder/name`. Every segment is made safe.
+    public static func path(explicit: String?, defaultFolder: String, name: String) -> String {
+        let leaf = segment(name)
+        let given = explicit?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !given.isEmpty else { return "\(segment(defaultFolder))/\(leaf)" }
+        var parts = given.split(separator: "/").map { segment(String($0)) }
+        if given.hasSuffix("/") || parts.isEmpty { parts.append(leaf) }
+        if parts.count > maxSegments {
+            parts = Array(parts.prefix(maxSegments - 1)) + [parts[parts.count - 1]]
+        }
+        return parts.joined(separator: "/")
+    }
+
+    /// The path to try on the given attempt when the first is taken: "Decisions/Name 2", " 3"…
+    public static func candidate(_ path: String, attempt: Int) -> String {
+        attempt <= 1 ? path : "\(path) \(attempt)"
+    }
+
+    /// Whether a create failed only because a page already has that path, so the next candidate
+    /// may work.
+    public static func isPathTaken(_ error: Error) -> Bool {
+        guard case APIError.http(let status, let message)? = error as? APIError else { return false }
+        return (status == 400 || status == 409) && message.contains("already exists")
+    }
+}
+
 // MARK: - Shared parsing helpers
 
 /// JSON plumbing every rich block parser shares, so each reports the same errors.

@@ -71,6 +71,30 @@ final class ChatRichBlockStateStore {
     }
 }
 
+// MARK: - Saving to Knowledge
+
+/// Creates a card's Knowledge page, moving on to "Name 2", "Name 3"… while the path is taken, so a
+/// second decision or creature with the same name saves rather than failing on every retry.
+@MainActor
+enum ChatRichBlockKnowledgeSaver {
+    static func create(
+        store: QueryStore,
+        path: String,
+        attempts: Int = 9,
+        input: (_ path: String) -> KnowledgePageInput
+    ) async throws -> KnowledgePage {
+        var attempt = 1
+        while true {
+            let candidate = ChatRichBlockKnowledgePath.candidate(path, attempt: attempt)
+            do {
+                return try await store.mutate(KnowledgeAPI.createPage(input(candidate)), invalidating: KnowledgeAPI.invalidation)
+            } catch where attempt < attempts && ChatRichBlockKnowledgePath.isPathTaken(error) {
+                attempt += 1
+            }
+        }
+    }
+}
+
 // MARK: - Dispatcher
 
 /// Draws one rich block with its kind's card.

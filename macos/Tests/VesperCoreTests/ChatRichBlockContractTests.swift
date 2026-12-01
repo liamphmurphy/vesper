@@ -66,4 +66,26 @@ final class ChatRichBlockContractTests: XCTestCase {
         guard case .failure(let empty) = ChatRichBlockJSON.object("  ", kind: .gauge) else { return XCTFail() }
         XCTAssertTrue(empty.message.contains("empty"))
     }
+
+    func testKnowledgePathsFollowTheServersRules() {
+        XCTAssertEqual(ChatRichBlockKnowledgePath.segment("Adopt C# for [[links]] | now^"), "Adopt C for links now")
+        XCTAssertEqual(ChatRichBlockKnowledgePath.segment("a/b\\c\tnote.md"), "a b c note")
+        XCTAssertEqual(ChatRichBlockKnowledgePath.segment("  ..  "), "Untitled")
+        XCTAssertEqual(ChatRichBlockKnowledgePath.path(explicit: nil, defaultFolder: "Decisions", name: "Use C#"), "Decisions/Use C")
+        // A trailing slash names a folder; otherwise the path names the page.
+        XCTAssertEqual(ChatRichBlockKnowledgePath.path(explicit: "Umbra/NPCs/", defaultFolder: "NPCs", name: "Wight"), "Umbra/NPCs/Wight")
+        XCTAssertEqual(ChatRichBlockKnowledgePath.path(explicit: "Umbra/The #1 Wight", defaultFolder: "NPCs", name: "Wight"), "Umbra/The 1 Wight")
+        XCTAssertEqual(ChatRichBlockKnowledgePath.path(explicit: "  ", defaultFolder: "Items", name: ""), "Items/Untitled")
+        let deep = (1...12).map { "f\($0)" }.joined(separator: "/")
+        XCTAssertEqual(ChatRichBlockKnowledgePath.path(explicit: deep, defaultFolder: "x", name: "y").split(separator: "/").count, 9)
+        XCTAssertEqual(ChatRichBlockKnowledgePath.candidate("Decisions/X", attempt: 1), "Decisions/X")
+        XCTAssertEqual(ChatRichBlockKnowledgePath.candidate("Decisions/X", attempt: 3), "Decisions/X 3")
+    }
+
+    func testOnlyATakenPathIsRetried() {
+        let taken = APIError.http(status: 400, message: "path: a page called \"Decisions/X\" already exists; use mode replace or append")
+        XCTAssertTrue(ChatRichBlockKnowledgePath.isPathTaken(taken))
+        XCTAssertFalse(ChatRichBlockKnowledgePath.isPathTaken(APIError.http(status: 400, message: "path can't contain [ ] # | or ^")))
+        XCTAssertFalse(ChatRichBlockKnowledgePath.isPathTaken(APIError.timeout))
+    }
 }
