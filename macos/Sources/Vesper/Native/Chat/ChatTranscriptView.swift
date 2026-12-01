@@ -46,6 +46,7 @@ struct ChatTranscriptView: View {
     @State private var pendingPrependAnchor: String?
     @State private var isNearBottom = true
     @State private var unreadWhileScrolledUp = 0
+    @State private var chatEnteredAt = Date()
 
     private var messagesRequest: APIRequest<API.ListChatMessagesResponse> {
         API.listChatMessages(id: chatId, limit: 200)
@@ -305,18 +306,9 @@ struct ChatTranscriptView: View {
                                         isStopping: isStopping,
                                         pinsPlanBar: pinsPlanBar,
                                         morphId: liveSince.map { "turn-card-\($0)" },
-                                        morphNamespace: activityMorphNamespace
-                                    )
-                                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.985, anchor: .top)))
-                                    .id("live-activity")
-                                    ChatLiveAsidesView(parentChatId: chatId, asides: liveAsides)
-                                    ChatStreamingReplyBubble(
-                                        chatId: chatId,
-                                        runId: session?.currentRunId,
-                                        speaker: session?.speaker ?? session?.persona,
-                                        fallbackSpeakerName: session?.agent.name ?? "Assistant",
-                                        isNearBottom: isNearBottom,
-                                        onScrollToBottom: {
+                                        morphNamespace: activityMorphNamespace,
+                                        chatEnteredAt: chatEnteredAt,
+                                        onLiveTextGrowth: {
                                             guard ChatScrollLockLogic.shouldAutoScrollWhileStreaming(
                                                 isNearBottom: isNearBottom,
                                                 isActiveTab: context.isActiveTab
@@ -324,6 +316,9 @@ struct ChatTranscriptView: View {
                                             proxy.scrollTo("transcript-bottom", anchor: .bottom)
                                         }
                                     )
+                                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.985, anchor: .top)))
+                                    .id("live-activity")
+                                    ChatLiveAsidesView(parentChatId: chatId, asides: liveAsides)
                                 }
                             }
                             .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.86), value: isRunning)
@@ -403,6 +398,9 @@ struct ChatTranscriptView: View {
                         if adjusted != windowState.limit {
                             windowState = (chatId: chatId, limit: adjusted)
                         }
+                    }
+                    .onChange(of: chatId) { _, _ in
+                        chatEnteredAt = Date()
                     }
                     .onChange(of: "\(chatId)|\(isRunning)|\(sessionAuthoritative)|\(session?.currentRunId ?? "")|\(messages.last?.id ?? "")", initial: true) { _, _ in
                         context.chatStreams.reconcile(
@@ -601,87 +599,6 @@ struct ChatTranscriptView: View {
                 _ = await context.store.refetch(API.listChatFollowups(id: chatId))
             }
             _ = await context.store.refetch(asidesRequest)
-        }
-    }
-}
-
-// MARK: - Live Streaming Reply Bubble
-
-/// Renders live tokens pushed over SSE `chat.delta` frames directly beneath the live activity card.
-/// Reads only `context.chatStreams.stream(for: chatId)` so streaming tokens in one chat never
-/// invalidate the transcript array or re-render other chats.
-private struct ChatStreamingReplyBubble: View {
-    @Environment(NativeScreenContext.self) private var context
-    @Environment(\.vesperTheme) private var theme
-
-    let chatId: String
-    let runId: String?
-    let speaker: API.PersonaSummary?
-    let fallbackSpeakerName: String
-    let isNearBottom: Bool
-    let onScrollToBottom: @MainActor () -> Void
-
-    var body: some View {
-        if let turn = context.chatStreams.stream(for: chatId),
-           !turn.display.isEmpty,
-           runId == nil || runId?.isEmpty == true || turn.runId.isEmpty || turn.runId == runId {
-            let p = theme.palette
-            let speakerName = speaker?.name ?? fallbackSpeakerName
-
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) {
-                    WorkPersonaAvatarView(
-                        id: speaker?.id,
-                        handle: nil,
-                        name: speakerName,
-                        size: 24,
-                        preferCharacter: true
-                    )
-                    Text(speakerName)
-                        .font(.system(size: theme.pointSize(.body), weight: .semibold))
-                        .foregroundStyle(p.text)
-                    HStack(spacing: 4) {
-                        ChatPulsingStatusDot(color: p.accent, size: 5, active: !turn.isDone)
-                        Text(turn.isDone ? "Finishing…" : "Streaming")
-                            .font(.system(size: theme.pointSize(.micro), weight: .semibold))
-                            .foregroundStyle(p.accent)
-                    }
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(p.accent.opacity(0.11), in: Capsule())
-                }
-
-                VStack(alignment: .leading, spacing: 10) {
-                    if !turn.display.markdown.isEmpty {
-                        MarkdownView(
-                            markdown: turn.display.markdown,
-                            textStyle: .chat,
-                            chat: true
-                        )
-                    }
-                    if let pendingKind = turn.display.pendingRichBlockKind {
-                        HStack(spacing: 8) {
-                            ProgressView()
-                                .controlSize(.small)
-                            Text(ChatStreamingMarkdownLogic.placeholderLabel(for: pendingKind))
-                                .font(.system(size: theme.pointSize(.small), weight: .medium))
-                                .foregroundStyle(p.secondaryText)
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 10)
-                        .frame(maxWidth: .infinity, minHeight: 42, alignment: .leading)
-                        .background(theme.swiftUIColor("surface-sunken", fallback: p.surface), in: RoundedRectangle(cornerRadius: 10))
-                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border))
-                    }
-                }
-                .padding(.leading, 32)
-            }
-            .id("streaming-reply-\(chatId)")
-            .onChange(of: turn.display.markdown.count) { _, _ in
-                if isNearBottom {
-                    onScrollToBottom()
-                }
-            }
         }
     }
 }

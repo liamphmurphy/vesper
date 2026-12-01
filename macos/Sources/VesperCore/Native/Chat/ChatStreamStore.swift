@@ -114,6 +114,18 @@ public final class ChatStreamingTurn {
     public private(set) var display = StreamingMarkdownDisplay()
     public private(set) var isDone = false
     public private(set) var updatedAt = Date()
+    /// Timestamp when the current non-empty stream segment began (used by views to distinguish
+    /// fresh streams from streams already in progress when switching chats).
+    public private(set) var segmentStartedAt: Date?
+    /// Incremented whenever a reset or turn switch begins a new stream segment.
+    public private(set) var segmentGeneration: Int = 0
+    /// Incremented on every delta applied to `rawText` so live pacing views observe arrivals immediately.
+    public private(set) var rawTextRevision: UInt64 = 0
+    /// This turn's text segments that a tool call has already closed, oldest first (trimmed).
+    /// A reset clears `rawText`, but the live card keeps showing what was said
+    /// (see `ChatLiveCaptionLogic.voice`), so a closed line never vanishes while its run
+    /// event is still on the way.
+    public private(set) var closedSegments: [String] = []
 
     @ObservationIgnored public private(set) var rawText = ""
     @ObservationIgnored public private(set) var lastSeq = 0
@@ -133,10 +145,20 @@ public final class ChatStreamingTurn {
             return
         }
         if delta.reset || turnChanged {
+            if turnChanged {
+                closedSegments = []
+            } else {
+                let closing = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !closing.isEmpty {
+                    closedSegments.append(closing)
+                }
+            }
             rawText = ""
             isDone = false
             runId = delta.runId
             turnId = delta.turnId
+            segmentStartedAt = nil
+            segmentGeneration &+= 1
             if turnChanged {
                 lastSeq = 0
             }
@@ -146,11 +168,15 @@ public final class ChatStreamingTurn {
         }
         let wasEmpty = rawText.isEmpty
         if !delta.delta.isEmpty {
+            if segmentStartedAt == nil {
+                segmentStartedAt = now
+            }
             rawText.append(delta.delta)
         }
         if delta.done {
             isDone = true
         }
+        rawTextRevision &+= 1
         updatedAt = now
 
         // Flush immediately on resets/clears, first chunk, completion, or when throttling is disabled (tests).

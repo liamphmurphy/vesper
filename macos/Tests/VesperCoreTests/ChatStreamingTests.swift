@@ -420,4 +420,161 @@ final class ChatStreamingTests: XCTestCase {
         store.beginNewTurn(chatId: "c1")
         XCTAssertFalse(store.wasStreamed(chatId: "c1", message: finalMsg))
     }
+
+    func testChatStreamingPacerSmoothsBurstsOnWordBoundariesAndSpeedsUpOnBacklog() {
+        var pacer = ChatStreamingPacer()
+        let burst = "Adaptive pacing turns jagged forty millisecond server chunks into a calm continuous flow without making fast models feel sluggish or delayed."
+
+        let seeded = pacer.sync(target: burst, isDone: false, segmentGeneration: 1, snapImmediately: false)
+        XCTAssertTrue(seeded)
+        XCTAssertFalse(pacer.revealedText.isEmpty, "First chunk should seed immediately for instant TTFT")
+        XCTAssertLessThan(pacer.revealedText.count, burst.count, "Large burst should pace over multiple frames instead of snapping all at once")
+        XCTAssertTrue(pacer.revealedText.hasSuffix(" "), "Initial seed should snap to a word boundary")
+        XCTAssertTrue(pacer.hasPendingText)
+
+        var frames = 0
+        var lastLen = pacer.revealedText.count
+        while pacer.hasPendingText && frames < 30 {
+            frames += 1
+            if pacer.advance(dt: 0.025) {
+                XCTAssertGreaterThan(pacer.revealedText.count, lastLen)
+                if pacer.hasPendingText {
+                    let lastChar = pacer.revealedText.last!
+                    XCTAssertTrue(lastChar.isWhitespace || lastChar.isNewline, "Mid-stream reveal '\(pacer.revealedText)' should land on word boundary")
+                }
+                lastLen = pacer.revealedText.count
+            }
+        }
+        XCTAssertFalse(pacer.hasPendingText, "Queue-adaptive catch-up should drain a 140-char burst well under 750ms")
+        XCTAssertEqual(pacer.revealedText, burst)
+        XCTAssertGreaterThan(frames, 2, "Burst should glide across multiple frames rather than popping in one step")
+
+        // Reduce Motion / mid-stream join snaps immediately.
+        var snapped = ChatStreamingPacer()
+        snapped.sync(target: burst, isDone: false, segmentGeneration: 1, snapImmediately: true)
+        XCTAssertEqual(snapped.revealedText, burst)
+        XCTAssertFalse(snapped.hasPendingText)
+
+        // Segment reset clears revealed text cleanly.
+        let resetChanged = pacer.sync(target: "", isDone: false, segmentGeneration: 2, snapImmediately: false)
+        XCTAssertTrue(resetChanged)
+        XCTAssertEqual(pacer.revealedText, "")
+        XCTAssertFalse(pacer.hasPendingText)
+    }
+
+    func testChatStreamingPacerSnapsMarkdownFenceLinesCleanly() {
+        var pacer = ChatStreamingPacer()
+        let markdown = """
+        Revenue summary:
+
+        ```chart
+        {"type":"bar","title":"Q4 Revenue","categories":["Oct","Nov","Dec"],"series":[{"name":"ARR","values":[12,15,19]}]}
+        ```
+        All set.
+        """
+        pacer.sync(target: markdown, isDone: false, segmentGeneration: 1, snapImmediately: false)
+
+        var sawPendingChart = false
+        var steps = 0
+        while pacer.hasPendingText && steps < 60 {
+            let display = ChatStreamingMarkdownLogic.prepareForDisplay(pacer.revealedText)
+            if display.pendingRichBlockKind == "chart" {
+                sawPendingChart = true
+            }
+            let hasClosedFence = pacer.revealedText.contains("\n```\n")
+            if !hasClosedFence {
+                XCTAssertFalse(display.markdown.contains("```"), "Unclosed rich fence opener must never flash raw backticks in display markdown: \(display.markdown)")
+            }
+            _ = pacer.advance(dt: 0.025)
+            steps += 1
+        }
+        XCTAssertTrue(sawPendingChart, "Rich fence should transition cleanly into pendingRichBlockKind while streaming")
+        XCTAssertEqual(pacer.revealedText, markdown)
+    }
+
+    func testStreamingFadeTimelinePreservesInFlightPrefixAndHandlesRewrites() {
+        var timeline = StreamingFadeTimeline(fadeDuration: 0.20)
+
+        // Fresh initial render fades 0 -> 1.
+        timeline.recordRenderedText("Hello ", at: 1.0, fadeIfInitial: true)
+        var alphas = timeline.activeAlphas(at: 1.0)
+        XCTAssertEqual(alphas.count, 1)
+        XCTAssertEqual(alphas[0].run.nsRange, NSRange(location: 0, length: 6))
+        XCTAssertEqual(alphas[0].alpha, 0.0, accuracy: 0.001)
+
+        // Appending at t=1.10 preserves the prefix run's in-flight alpha and starts only the new range at 0.
+        timeline.recordRenderedText("Hello world", at: 1.10, fadeIfInitial: true)
+        alphas = timeline.activeAlphas(at: 1.10)
+        XCTAssertEqual(alphas.count, 2)
+        XCTAssertEqual(alphas[0].run.nsRange, NSRange(location: 0, length: 6))
+        XCTAssertEqual(alphas[0].alpha, StreamingFadeTimeline.easeOutCubic(0.5), accuracy: 0.001)
+        XCTAssertEqual(alphas[1].run.nsRange, NSRange(location: 6, length: 5))
+        XCTAssertEqual(alphas[1].alpha, 0.0, accuracy: 0.001)
+
+        // Markdown rewrite on the tail clips past the unchanged prefix without touching earlier text.
+        timeline.recordRenderedText("Hello bold", at: 1.15, fadeIfInitial: true)
+        alphas = timeline.activeAlphas(at: 1.15)
+        XCTAssertEqual(alphas.count, 2)
+        XCTAssertEqual(alphas[0].run.nsRange, NSRange(location: 0, length: 6))
+        XCTAssertEqual(alphas[1].run.nsRange, NSRange(location: 6, length: 4))
+        XCTAssertEqual(alphas[1].alpha, 0.0, accuracy: 0.001)
+
+        // Once duration elapses, all runs prune cleanly.
+        alphas = timeline.activeAlphas(at: 1.50)
+        XCTAssertTrue(alphas.isEmpty)
+        XCTAssertFalse(timeline.hasActiveRuns)
+
+        // Mid-stream seed (`fadeIfInitial: false`) leaves existing text crisp and only fades later appends.
+        var seeded = StreamingFadeTimeline(fadeDuration: 0.20)
+        seeded.recordRenderedText("Already streamed", at: 5.0, fadeIfInitial: false)
+        XCTAssertFalse(seeded.hasActiveRuns)
+        seeded.recordRenderedText("Already streamed more", at: 5.1, fadeIfInitial: true)
+        let seededAlphas = seeded.activeAlphas(at: 5.1)
+        XCTAssertEqual(seededAlphas.count, 1)
+        XCTAssertEqual(seededAlphas[0].run.nsRange, NSRange(location: 16, length: 5))
+    }
+
+    func testChatStreamingTurnTracksSegmentMetadataAcrossResets() {
+        var clock = Date(timeIntervalSince1970: 1_000)
+        let store = ChatStreamStore(throttleInterval: .zero, now: { clock })
+
+        store.handle(ServerEvent(
+            type: "chat.delta",
+            ids: ["c1"],
+            chatDelta: ChatDeltaPayload(chatId: "c1", runId: "r1", turnId: "t1", seq: 1, delta: "Opening", reset: true)
+        ))
+        let turn = store.stream(for: "c1")
+        XCTAssertEqual(turn?.segmentGeneration, 1)
+        XCTAssertEqual(turn?.rawTextRevision, 1)
+        XCTAssertEqual(turn?.segmentStartedAt, Date(timeIntervalSince1970: 1_000))
+
+        clock = Date(timeIntervalSince1970: 1_002)
+        store.handle(ServerEvent(
+            type: "chat.delta",
+            ids: ["c1"],
+            chatDelta: ChatDeltaPayload(chatId: "c1", runId: "r1", turnId: "t1", seq: 2, delta: " line", reset: false)
+        ))
+        XCTAssertEqual(turn?.segmentGeneration, 1)
+        XCTAssertEqual(turn?.rawTextRevision, 2)
+        XCTAssertEqual(turn?.segmentStartedAt, Date(timeIntervalSince1970: 1_000), "Appending keeps original segment start time")
+
+        // Tool-start empty reset clears segmentStartedAt and advances segmentGeneration.
+        clock = Date(timeIntervalSince1970: 1_005)
+        store.handle(ServerEvent(
+            type: "chat.delta",
+            ids: ["c1"],
+            chatDelta: ChatDeltaPayload(chatId: "c1", runId: "r1", turnId: "t1", seq: 3, delta: "", reset: true)
+        ))
+        XCTAssertEqual(turn?.segmentGeneration, 2)
+        XCTAssertNil(turn?.segmentStartedAt)
+
+        clock = Date(timeIntervalSince1970: 1_008)
+        store.handle(ServerEvent(
+            type: "chat.delta",
+            ids: ["c1"],
+            chatDelta: ChatDeltaPayload(chatId: "c1", runId: "r1", turnId: "t1", seq: 4, delta: "Final reply", reset: false)
+        ))
+        XCTAssertEqual(turn?.segmentGeneration, 2)
+        XCTAssertEqual(turn?.segmentStartedAt, Date(timeIntervalSince1970: 1_008))
+    }
 }

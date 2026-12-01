@@ -1462,7 +1462,10 @@ public struct ChatTurnActivity: Sendable, Equatable {
                 } else if role == "assistant" && kind.isEmpty {
                     activePhase = nil
                     if !text.isEmpty {
-                        if firstAssistantText == nil && calls.isEmpty {
+                        // Like the server's `openingLine` (runner/opening.go), the turn's first text
+                        // is its opening line even after earlier tool calls (e.g. set_chat_title),
+                        // so the live card shows it where the finished turn stores it.
+                        if firstAssistantText == nil {
                             firstAssistantText = text
                         } else if let parsed = parseNarration(text) {
                             let openingNorm = (openingLine ?? firstAssistantText)?

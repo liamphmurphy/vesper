@@ -408,4 +408,98 @@ struct ChatTranscriptPolishTests {
         #expect(handledWithCompletion)
         #expect(editTriggers == 1)
     }
+
+    @Test("streaming fade softly animates only newly appended TextKit 2 ranges without resetting prefix opacity")
+    func streamingFadeAnimatesOnlyNewlyAppendedRanges() throws {
+        let theme = ThemeTokens(mode: .dark)
+        let options = MarkdownRenderOptions(textStyle: .chat)
+        let view = MarkdownTextView()
+        view.streamingFadeEnabled = true
+        view.fadeInitialContent = true
+
+        func renderingForegroundAlpha(at utf16Offset: Int) -> CGFloat? {
+            guard let lm = view.textLayoutManager,
+                  let cm = lm.textContentManager,
+                  let loc = cm.location(cm.documentRange.location, offsetBy: utf16Offset) else {
+                return nil
+            }
+            var result: CGFloat?
+            lm.enumerateRenderingAttributes(from: loc, reverse: false) { _, attrs, range in
+                if range.contains(loc), let color = attrs[.foregroundColor] as? NSColor {
+                    result = color.alphaComponent
+                }
+                return false
+            }
+            return result
+        }
+
+        func renderingFadeScalar(at utf16Offset: Int) -> CGFloat? {
+            guard let lm = view.textLayoutManager,
+                  let cm = lm.textContentManager,
+                  let loc = cm.location(cm.documentRange.location, offsetBy: utf16Offset) else {
+                return nil
+            }
+            var result: CGFloat?
+            lm.enumerateRenderingAttributes(from: loc, reverse: false) { _, attrs, range in
+                if range.contains(loc), let scalar = attrs[.markdownStreamingFadeAlpha] as? CGFloat {
+                    result = scalar
+                }
+                return false
+            }
+            return result
+        }
+
+        let r1 = MarkdownRenderer.render(MarkdownParser.parse("Hello `foo`", chat: true), theme: theme, options: options)
+        view.show(r1, at: 10.0)
+        #expect(view.hasActiveStreamingFade)
+        #expect(try #require(renderingForegroundAlpha(at: 0)) < 0.05)
+        let codeOffset = (r1.text.string as NSString).range(of: "foo").location
+        #expect(codeOffset != NSNotFound)
+        #expect(try #require(renderingFadeScalar(at: codeOffset)) < 0.05)
+
+        // Halfway through the 210ms cubic ease-out fade, existing text is ~87.5% opaque.
+        view.stepStreamingFade(at: 10.105)
+        let midPrefixAlpha = try #require(renderingForegroundAlpha(at: 0))
+        #expect(midPrefixAlpha > 0.6 && midPrefixAlpha < 0.96)
+
+        // Appending more text must keep the prefix's in-flight alpha and start only the tail at 0.
+        let r2 = MarkdownRenderer.render(MarkdownParser.parse("Hello `foo` and more words", chat: true), theme: theme, options: options)
+        view.show(r2, at: 10.105)
+        let preservedPrefixAlpha = try #require(renderingForegroundAlpha(at: 0))
+        #expect(abs(preservedPrefixAlpha - midPrefixAlpha) < 0.02)
+        let tailOffset = (r2.text.string as NSString).range(of: "more").location
+        #expect(tailOffset != NSNotFound)
+        #expect(try #require(renderingForegroundAlpha(at: tailOffset)) < 0.05)
+
+        // After the fade settles, all rendering attribute overrides are removed cleanly.
+        view.stepStreamingFade(at: 10.5)
+        #expect(!view.hasActiveStreamingFade)
+        #expect(renderingForegroundAlpha(at: 0) == nil)
+        #expect(renderingForegroundAlpha(at: tailOffset) == nil)
+        #expect(renderingFadeScalar(at: codeOffset) == nil)
+    }
+
+    @Test("mid-stream seed skips initial fade and disabling streamingFade immediately restores full opacity")
+    func streamingFadeMidStreamSeedAndReduceMotionDisable() throws {
+        let theme = ThemeTokens(mode: .dark)
+        let options = MarkdownRenderOptions(textStyle: .chat)
+        let view = MarkdownTextView()
+        view.streamingFadeEnabled = true
+        view.fadeInitialContent = false
+
+        let r1 = MarkdownRenderer.render(MarkdownParser.parse("Already visible text", chat: true), theme: theme, options: options)
+        view.show(r1, at: 20.0)
+        #expect(!view.hasActiveStreamingFade)
+
+        // Subsequent append fades only the newly added tail.
+        view.fadeInitialContent = true
+        let r2 = MarkdownRenderer.render(MarkdownParser.parse("Already visible text plus new tokens", chat: true), theme: theme, options: options)
+        view.show(r2, at: 20.1)
+        #expect(view.hasActiveStreamingFade)
+
+        // Disabling streamingFade (e.g. Reduce Motion toggled on) clears all overrides immediately.
+        view.streamingFadeEnabled = false
+        #expect(!view.hasActiveStreamingFade)
+        #expect(!view.hasActiveStreamingFadeDisplayLink)
+    }
 }
