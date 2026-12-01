@@ -12,6 +12,8 @@ struct ChatEmbeddedBlockView: View {
     let kind: EmbeddedBlockKind
     let source: String
     let info: String?
+    /// Needed by blocks that load from the API (mockup cards); nil leaves them read-only.
+    var client: APIClient? = nil
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var showCode = false
@@ -35,7 +37,7 @@ struct ChatEmbeddedBlockView: View {
         case .math:
             mathCard
         case .mockup:
-            mockupCard
+            ChatMockupReviewCardView(source: source, client: client)
         }
     }
 
@@ -254,24 +256,6 @@ struct ChatEmbeddedBlockView: View {
         return drawn
     }
 
-    // MARK: - Mockup
-
-    /// A mockup a persona made in the chat. Reviewing needs the Mac's native editor and snapshot, so
-    /// the companion names it and points there rather than offering a review it can't record.
-    private var mockupCard: some View {
-        let card = ChatMockupCard.parse(source)
-        return VStack(alignment: .leading, spacing: 6) {
-            Label(card.map { $0.title.isEmpty ? "Mockup" : $0.title } ?? "Mockup", systemImage: "rectangle.on.rectangle")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-            Text(card == nil ? "This mockup card couldn\u{2019}t be read." : "Review this mockup in Vesper on your Mac.")
-                .font(.callout)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(10)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
-    }
-
     // MARK: - Chrome Helpers
 
     private func cardHeader(icon: String, title: String, canExpand: Bool) -> some View {
@@ -349,7 +333,7 @@ struct ChatEmbeddedBlockView: View {
 // MARK: - Native drawing
 
 /// A compiled SVG drawn by VesperCore's mockup renderer, scaled to fit and redrawn at every size.
-private struct NativeSVGView: View {
+struct NativeSVGView: View {
     let document: MockupSVGDocument
     let background: Color
 
