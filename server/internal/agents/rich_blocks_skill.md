@@ -150,10 +150,10 @@ Use it for recall practice. `cards` is required; each needs `front` and `back` (
 
 #### week: a schedule
 
-Use it to lay out a week (or a few days) with busy time and suggested slots. Look up the person's schedule first (list_calendar_events, find_free_slots). `start` (a date) is required; `days` (1 to 7, default 7), `timezone`, `dayStartHour` and `dayEndHour` are optional. `events` are fixed; `suggestions` are slots the person can add to their calendar from the card. Both need `title`, `start` and `end` (local date-times like 2026-12-08T13:00).
+Use it to lay out a week (or a few days) with busy time and suggested slots. Look up the person's schedule first (list_calendar_events, find_free_slots), passing their `timezone` so dates mean their days. `start` (a date) is required; `days` (1 to 7, default 7), `timezone`, `dayStartHour` and `dayEndHour` are optional. `events` are fixed; `suggestions` are slots the person can add to their calendar from the card. Both need `title`, `start` and `end` (local date-times like 2026-12-08T13:00). For an all-day item, set `"allDay": true` and give dates: `start`, plus `end` (its last day) when it runs several days. It goes in a strip above the hours, so don't write it as midnight to midnight.
 
 ```week
-{"title":"Focus blocks for next week","start":"2026-12-07","days":5,"timezone":"America/Los_Angeles","dayStartHour":8,"dayEndHour":19,"events":[{"title":"Standup","start":"2026-12-07T09:30","end":"2026-12-07T09:45"},{"title":"1:1 with Julia","start":"2026-12-08T11:00","end":"2026-12-08T11:30"}],"suggestions":[{"title":"Deep work: rich blocks","start":"2026-12-08T13:00","end":"2026-12-08T15:00","note":"Longest free stretch that day"},{"title":"Review PRs","start":"2026-12-10T09:00","end":"2026-12-10T10:00"}]}
+{"title":"Focus blocks for next week","start":"2026-12-07","days":5,"timezone":"America/Los_Angeles","dayStartHour":8,"dayEndHour":19,"events":[{"title":"Standup","start":"2026-12-07T09:30","end":"2026-12-07T09:45"},{"title":"1:1 with Julia","start":"2026-12-08T11:00","end":"2026-12-08T11:30"},{"title":"Team offsite","start":"2026-12-11","allDay":true}],"suggestions":[{"title":"Deep work: rich blocks","start":"2026-12-08T13:00","end":"2026-12-08T15:00","note":"Longest free stretch that day"},{"title":"Review PRs","start":"2026-12-10T09:00","end":"2026-12-10T10:00"}]}
 ```
 
 #### workout: sets to tick off

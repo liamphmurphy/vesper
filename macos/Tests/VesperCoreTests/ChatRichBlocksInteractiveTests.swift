@@ -153,7 +153,7 @@ final class ChatRichBlocksInteractiveTests: XCTestCase {
 
     // MARK: - week
 
-    private let weekExample = #"{"title":"Focus blocks for next week","start":"2026-12-07","days":5,"timezone":"America/Los_Angeles","dayStartHour":8,"dayEndHour":19,"events":[{"title":"Standup","start":"2026-12-07T09:30","end":"2026-12-07T09:45"},{"title":"1:1 with Julia","start":"2026-12-08T11:00","end":"2026-12-08T11:30"}],"suggestions":[{"title":"Deep work: rich blocks","start":"2026-12-08T13:00","end":"2026-12-08T15:00","note":"Longest free stretch that day"},{"title":"Review PRs","start":"2026-12-10T09:00","end":"2026-12-10T10:00"}]}"#
+    private let weekExample = #"{"title":"Focus blocks for next week","start":"2026-12-07","days":5,"timezone":"America/Los_Angeles","dayStartHour":8,"dayEndHour":19,"events":[{"title":"Standup","start":"2026-12-07T09:30","end":"2026-12-07T09:45"},{"title":"1:1 with Julia","start":"2026-12-08T11:00","end":"2026-12-08T11:30"},{"title":"Team offsite","start":"2026-12-11","allDay":true}],"suggestions":[{"title":"Deep work: rich blocks","start":"2026-12-08T13:00","end":"2026-12-08T15:00","note":"Longest free stretch that day"},{"title":"Review PRs","start":"2026-12-10T09:00","end":"2026-12-10T10:00"}]}"#
 
     private func utc(_ text: String) -> Date {
         let f = ISO8601DateFormatter()
@@ -165,23 +165,25 @@ final class ChatRichBlocksInteractiveTests: XCTestCase {
         let spec = try ChatWeekSpec.parse(weekExample).get()
         XCTAssertEqual(spec.days, 5)
         XCTAssertEqual(spec.timeZoneID, "America/Los_Angeles")
-        XCTAssertEqual(spec.items.map(\.title), ["Standup", "1:1 with Julia", "Deep work: rich blocks", "Review PRs"])
-        XCTAssertEqual(spec.items.map(\.isSuggestion), [false, false, true, true])
+        XCTAssertEqual(spec.items.map(\.title), ["Standup", "1:1 with Julia", "Team offsite", "Deep work: rich blocks", "Review PRs"])
+        XCTAssertEqual(spec.items.map(\.isSuggestion), [false, false, false, true, true])
+        XCTAssertEqual(spec.items.map(\.allDay), [false, false, true, false, false])
+        XCTAssertEqual(spec.allDayBars.map(\.firstDay), [4])
         // 09:30 in Los Angeles in December is 17:30 UTC.
         XCTAssertEqual(spec.items[0].start, utc("2026-12-07T17:30:00Z"))
-        XCTAssertEqual(spec.items[2].end, utc("2026-12-08T23:00:00Z"))
-        XCTAssertEqual(spec.items[2].note, "Longest free stretch that day")
+        XCTAssertEqual(spec.items[3].end, utc("2026-12-08T23:00:00Z"))
+        XCTAssertEqual(spec.items[3].note, "Longest free stretch that day")
         XCTAssertEqual(spec.dayBlocks.count, 5)
         XCTAssertEqual(spec.dayBlocks[0].first?.startMinute, 570)
         XCTAssertEqual(spec.dayBlocks[0].first?.endMinute, 585)
         XCTAssertEqual(spec.dayBlocks[1].count, 2)
-        XCTAssertEqual(spec.dayBlocks[3].first?.itemIndex, 3)
+        XCTAssertEqual(spec.dayBlocks[3].first?.itemIndex, 4)
         XCTAssertEqual(spec.visibleHours.start, 8)
         XCTAssertEqual(spec.visibleHours.end, 19)
         XCTAssertEqual(spec.dayLabel(0), "Mon 7")
         XCTAssertEqual(spec.dayIndex(containing: utc("2026-12-08T20:00:00Z")), 1)
         XCTAssertNil(spec.dayIndex(containing: utc("2026-12-20T20:00:00Z")))
-        XCTAssertEqual(spec.timeRange(spec.items[2]), "1:00 PM – 3:00 PM")
+        XCTAssertEqual(spec.timeRange(spec.items[3]), "1:00 PM – 3:00 PM")
         XCTAssertTrue(spec.markdownFallback.contains("Standup"))
         XCTAssertTrue(spec.markdownFallback.contains("_Suggested:_ Deep work: rich blocks"))
         XCTAssertTrue(spec.markdownFallback.contains("Tue 8 Dec"))
@@ -227,6 +229,47 @@ final class ChatRichBlocksInteractiveTests: XCTestCase {
         let fall = try ChatWeekSpec.parse(#"{"start":"2026-11-01","days":1,"timezone":"America/Los_Angeles","events":[{"title":"X","start":"2026-11-01T09:00","end":"2026-11-01T10:30"}]}"#).get()
         XCTAssertEqual(fall.dayBlocks[0].first?.startMinute, 540)
         XCTAssertEqual(fall.dayBlocks[0].first?.endMinute, 630)
+    }
+
+    func testWeekKeepsAllDayEventsOffTheHourGrid() throws {
+        // An all-day event written as midnight to midnight used to stretch these evening hours to
+        // 0–24, so the card opened scrolled to midnight.
+        let spec = try ChatWeekSpec.parse(#"{"start":"2026-12-07","days":5,"timezone":"America/Los_Angeles","dayStartHour":16,"dayEndHour":22,"events":[{"title":"Birthday","start":"2026-12-11T00:00","end":"2026-12-12T00:00"},{"title":"Offsite","start":"2026-12-09","end":"2026-12-10"},{"title":"Flagged","allDay":true,"start":"2026-12-08T09:00"}],"suggestions":[{"title":"Strength","start":"2026-12-08T17:30","end":"2026-12-08T18:30"},{"title":"Day off","start":"2026-12-07","allDay":true}]}"#).get()
+        XCTAssertEqual(spec.items.map(\.title), ["Birthday", "Offsite", "Flagged", "Strength", "Day off"])
+        XCTAssertEqual(spec.items.map(\.allDay), [true, true, true, false, true])
+        XCTAssertEqual(spec.visibleHours.start, 16)
+        XCTAssertEqual(spec.visibleHours.end, 22)
+        XCTAssertEqual(spec.dayBlocks.flatMap { $0 }.map(\.itemIndex), [3])
+
+        // A flagged item with a time covers its whole day; with no end, that day alone.
+        XCTAssertEqual(spec.items[2].start, utc("2026-12-08T08:00:00Z"))
+        XCTAssertEqual(spec.items[2].end, utc("2026-12-09T08:00:00Z"))
+        // A bare end date includes that day.
+        XCTAssertEqual(spec.items[1].end, utc("2026-12-11T08:00:00Z"))
+
+        let bars = Dictionary(uniqueKeysWithValues: spec.allDayBars.map { (spec.items[$0.itemIndex].title, $0) })
+        XCTAssertEqual(bars["Birthday"].map { [$0.firstDay, $0.lastDay] }, [4, 4])
+        XCTAssertEqual(bars["Offsite"].map { [$0.firstDay, $0.lastDay] }, [2, 3])
+        XCTAssertEqual(bars["Flagged"].map { [$0.firstDay, $0.lastDay] }, [1, 1])
+        XCTAssertEqual(bars["Day off"].map { [$0.firstDay, $0.lastDay] }, [0, 0])
+        XCTAssertEqual(spec.allDayLaneCount, 1)
+
+        XCTAssertEqual(spec.timeRange(spec.items[0]), "All day")
+        XCTAssertEqual(spec.timeRange(spec.items[1]), "All day, Wed 9 – Thu 10")
+        XCTAssertTrue(spec.markdownFallback.contains("**Fri 11 Dec**\n- All day · Birthday"))
+        XCTAssertTrue(spec.markdownFallback.contains("**Tue 8 Dec**\n- All day · Flagged\n- 5:30 PM – 6:30 PM · _Suggested:_ Strength"))
+        XCTAssertTrue(spec.markdownFallback.contains("- All day · _Suggested:_ Day off"))
+    }
+
+    func testWeekStacksOverlappingAllDayBarsAndClipsThemToTheRange() throws {
+        let spec = try ChatWeekSpec.parse(#"{"start":"2026-12-07","days":4,"timezone":"UTC","events":[{"title":"A","start":"2026-12-07","end":"2026-12-09"},{"title":"B","start":"2026-12-08"},{"title":"C","start":"2026-12-10","end":"2026-12-10T12:00","allDay":true},{"title":"D","start":"2026-12-05","end":"2026-12-07"},{"title":"Gone","start":"2026-12-01","end":"2026-12-03"},{"title":"Backwards","start":"2026-12-09","end":"2026-12-08"}]}"#).get()
+        XCTAssertEqual(spec.items.map(\.title), ["A", "B", "C", "D"])
+        let bars = Dictionary(uniqueKeysWithValues: spec.allDayBars.map { (spec.items[$0.itemIndex].title, $0) })
+        XCTAssertEqual(bars["A"].map { [$0.firstDay, $0.lastDay, $0.lane] }, [0, 2, 0])
+        XCTAssertEqual(bars["D"].map { [$0.firstDay, $0.lastDay, $0.lane] }, [0, 0, 1], "D started before the range, so it's clipped to Monday")
+        XCTAssertEqual(bars["B"].map { [$0.firstDay, $0.lastDay, $0.lane] }, [1, 1, 1], "Tuesday is free in D's lane")
+        XCTAssertEqual(bars["C"].map { [$0.firstDay, $0.lastDay, $0.lane] }, [3, 3, 0], "an end partway through a day rounds up to its midnight")
+        XCTAssertEqual(spec.allDayLaneCount, 2)
     }
 
     // MARK: - workout

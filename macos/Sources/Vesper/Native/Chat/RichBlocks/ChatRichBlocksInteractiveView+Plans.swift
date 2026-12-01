@@ -14,6 +14,7 @@ struct ChatWeekCardView: View {
     @State private var openSuggestion: String?
 
     private static let hourHeight: CGFloat = 36
+    private static let allDayBarHeight: CGFloat = 22
     private static let gutter: CGFloat = 40
     private static let maxVisibleHours = 12
 
@@ -35,6 +36,10 @@ struct ChatWeekCardView: View {
             VStack(spacing: 0) {
                 dayHeaders(today: today)
                 Rectangle().fill(theme.palette.rowBorder).frame(height: 1)
+                if spec.allDayLaneCount > 0 {
+                    allDayStrip
+                    Rectangle().fill(theme.palette.rowBorder).frame(height: 1)
+                }
                 if hourCount > Self.maxVisibleHours {
                     ScrollView(.vertical) {
                         grid(hours: hours, today: today)
@@ -62,6 +67,32 @@ struct ChatWeekCardView: View {
                     .accessibilityAddTraits(isToday ? .isSelected : [])
             }
         }
+    }
+
+    /// All-day items as bars across the days they cover, lined up with the grid's columns.
+    private var allDayStrip: some View {
+        let rowHeight = Self.allDayBarHeight + 2
+        return HStack(alignment: .top, spacing: 0) {
+            Text("all-day")
+                .font(.system(size: theme.pointSize(.micro)))
+                .foregroundStyle(theme.palette.tertiaryText)
+                .frame(width: Self.gutter - 6, alignment: .trailing)
+                .frame(width: Self.gutter, alignment: .leading)
+            GeometryReader { geo in
+                let dayWidth = geo.size.width / CGFloat(max(1, spec.days))
+                ZStack(alignment: .topLeading) {
+                    ForEach(spec.allDayBars, id: \.self) { bar in
+                        let dayCount = CGFloat(bar.lastDay - bar.firstDay + 1)
+                        blockView(spec.items[bar.itemIndex])
+                            .frame(width: max(8, dayCount * dayWidth - 3), height: Self.allDayBarHeight)
+                            .offset(x: CGFloat(bar.firstDay) * dayWidth + 2, y: CGFloat(bar.lane) * rowHeight)
+                    }
+                }
+            }
+            .frame(height: CGFloat(spec.allDayLaneCount) * rowHeight)
+        }
+        .padding(.vertical, 4)
+        .padding(.trailing, 6)
     }
 
     private func grid(hours: (start: Int, end: Int), today: Int?) -> some View {
@@ -210,6 +241,7 @@ struct ChatWeekCardView: View {
                     title: item.title,
                     startAt: CalendarLogic.isoString(from: item.start),
                     endAt: CalendarLogic.isoString(from: item.end),
+                    allDay: item.allDay,
                     notes: item.note,
                     timezone: spec.timeZoneID
                 ))
