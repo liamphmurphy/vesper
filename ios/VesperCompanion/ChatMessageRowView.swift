@@ -30,20 +30,32 @@ struct MessageRowView: View {
     private var speakerName: String { message.persona?.name ?? "Assistant" }
 
     var body: some View {
-        if isUser {
-            userBubble
-                .contextMenu { messageContextMenu(includeReadAloud: false) }
-        } else if isSystem {
-            Text(parsed.typedBody)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .frame(maxWidth: .infinity, alignment: .center)
-                .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
-        } else {
-            assistantMessage
-                .contextMenu { messageContextMenu(includeReadAloud: true) }
+        Group {
+            if isUser {
+                userBubble
+                    .contextMenu { messageContextMenu(includeReadAloud: false) }
+            } else if isSystem {
+                // Generated audio and video can hang off a system message (a tool posts it).
+                VStack(spacing: 8) {
+                    ChatMessageMediaView(chatId: chatId, messageId: message.id, client: client)
+                    Text(parsed.typedBody)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+                }
+            } else {
+                assistantMessage
+                    .contextMenu { messageContextMenu(includeReadAloud: true) }
+            }
+        }
+        // On the row, not the media view: a view with nothing to show never appears, so its own
+        // task would never fetch the media that would give it something to show.
+        .task(id: message.id) {
+            guard !isUser else { return }
+            await ChatMediaStore.shared.watch(chatId: chatId, messageId: message.id, client: client)
         }
     }
 
@@ -188,20 +200,9 @@ struct MessageRowView: View {
                 segmentView(segment)
             }
 
-            if !parsed.entityRefs.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(parsed.entityRefs) { ref in
-                            Label(ref.displayLabel, systemImage: entityIcon(ref))
-                                .font(.caption2.weight(.medium))
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(Color.accentColor.opacity(0.12), in: Capsule())
-                                .foregroundStyle(Color.accentColor)
-                        }
-                    }
-                }
-            }
+            ChatMessageMediaView(chatId: chatId, messageId: message.id, client: client)
+
+            ChatEntityCardsStripView(refs: parsed.entityRefs, client: client)
 
             if !parsed.sources.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
@@ -234,28 +235,7 @@ struct MessageRowView: View {
     private func attachmentsView(_ attachments: [API.ChatAttachment]) -> some View {
         VStack(alignment: isUser ? .trailing : .leading, spacing: 6) {
             ForEach(attachments, id: \.id) { att in
-                if ChatCardDisplay.isImageAttachment(contentType: att.contentType) {
-                    AuthenticatedRemoteImage(
-                        client: client,
-                        path: "/api/v1/chat-attachments/\(att.id)/content",
-                        maxHeight: 220
-                    )
-                } else {
-                    HStack(spacing: 6) {
-                        Image(systemName: "doc.fill")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Text(att.filename)
-                            .font(.caption)
-                            .lineLimit(1)
-                        Text(ChatCardDisplay.formattedFileSize(att.sizeBytes))
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
-                }
+                ChatAttachmentCardView(attachment: att, client: client)
             }
         }
     }
@@ -266,7 +246,7 @@ struct MessageRowView: View {
         case .markdown(let text):
             ChatRichMarkdownView(markdown: text)
         case .embedded(let kind, let source, let info, _):
-            ChatEmbeddedBlockView(kind: kind, source: source, info: info)
+            ChatEmbeddedBlockView(kind: kind, source: source, info: info, client: client)
         case .chart(let spec):
             ChatChartCardView(spec: spec)
         case .stats(let spec):
@@ -315,33 +295,13 @@ struct MessageRowView: View {
         case .product(let spec):
             ChatProductCardView(spec: spec)
         case .workflowRun(let card):
-            ChatSimpleActionCardView(
-                icon: "flowchart.fill",
-                tint: .purple,
-                title: "Workflow",
-                subtitle: card.input
-            )
+            ChatWorkflowRunCardView(chatId: chatId, messageId: message.id, card: card, client: client)
         case .canvas(let id):
-            ChatSimpleActionCardView(
-                icon: "rectangle.and.pencil.and.ellipsis",
-                tint: .indigo,
-                title: "Canvas",
-                subtitle: "Open on Mac (\(id.prefix(8))…)"
-            )
+            ChatCanvasRefCardView(chatId: chatId, canvasId: id, client: client)
         case .pdf(let id):
-            ChatSimpleActionCardView(
-                icon: "doc.richtext.fill",
-                tint: .red,
-                title: "PDF Document",
-                subtitle: "Saved in Library (\(id.prefix(8))…)"
-            )
+            ChatPDFCardView(itemId: id, client: client)
         case .researchPlan(let plan):
-            ChatSimpleActionCardView(
-                icon: "doc.text.magnifyingglass",
-                tint: .teal,
-                title: plan.title.isEmpty ? "Research Plan" : plan.title,
-                subtitle: plan.questions.map(\.question).joined(separator: " · ")
-            )
+            ChatResearchPlanCardView(chatId: chatId, messageId: message.id, plan: plan, client: client)
         case .callout(let callout):
             ChatCalloutCardView(callout: callout)
         case .checklist(let checklist):
@@ -354,12 +314,6 @@ struct MessageRowView: View {
             )
         case .invalidBlock(let kind, let error, let source):
             ChatInvalidBlockCardView(kind: kind, error: error, source: source)
-        }
-    }
-
-    private func entityIcon(_ ref: ChatEntityRef) -> String {
-        switch ref {
-        case .page: "doc.text"
         }
     }
 }
