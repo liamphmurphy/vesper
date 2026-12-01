@@ -921,15 +921,40 @@ struct WarRoomLauncherForm: View {
     @State private var prompt = ""
     @State private var contextSummary = ""
     @State private var selectedPersonaIds: [String] = []
+    @State private var ephemeralPersonas: [WarRoomEphemeralPersonaInput] = []
+    @State private var panelPreset = "auto"
+    @State private var panelCount = 4
+    @State private var generatingPanel = false
     @State private var launching = false
     @State private var errorMessage: String?
+
+    private static let ephemeralPalette = [
+        "#6366f1", "#ec4899", "#14b8a6", "#f59e0b", "#8b5cf6", "#0ea5e9",
+    ]
+
+    private var totalSelectedCount: Int {
+        selectedPersonaIds.count + ephemeralPersonas.count
+    }
+
+    private var hasValidEphemerals: Bool {
+        ephemeralPersonas.allSatisfy { !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+
+    private var canGeneratePanel: Bool {
+        (!title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            && !generatingPanel
+            && !launching
+    }
 
     private var canLaunch: Bool {
         !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && selectedPersonaIds.count >= WarRoomLogic.minPersonas
-            && selectedPersonaIds.count <= WarRoomLogic.maxPersonas
+            && totalSelectedCount >= WarRoomLogic.minPersonas
+            && totalSelectedCount <= WarRoomLogic.maxPersonas
+            && hasValidEphemerals
             && !launching
+            && !generatingPanel
     }
 
     var body: some View {
@@ -966,27 +991,133 @@ struct WarRoomLauncherForm: View {
                     .overlay(RoundedRectangle(cornerRadius: 8).stroke(theme.palette.border))
             }
 
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Text("Select Personas (\(selectedPersonaIds.count)/\(WarRoomLogic.maxPersonas) \u{00B7} min \(WarRoomLogic.minPersonas))")
+                    Text("Panel (\(totalSelectedCount)/\(WarRoomLogic.maxPersonas) \u{00B7} min \(WarRoomLogic.minPersonas))")
                         .vesperText(.small, theme)
                         .foregroundStyle(theme.palette.secondaryText)
                     Spacer()
-                    if selectedPersonaIds.count < WarRoomLogic.minPersonas {
-                        Text("Pick at least \(WarRoomLogic.minPersonas)")
+                    if totalSelectedCount < WarRoomLogic.minPersonas {
+                        Text("Pick or generate at least \(WarRoomLogic.minPersonas)")
                             .vesperText(.small, theme)
                             .foregroundStyle(theme.swiftUIColor("state-human", fallback: .orange))
+                    } else if totalSelectedCount > WarRoomLogic.maxPersonas {
+                        Text("Max \(WarRoomLogic.maxPersonas) panelists")
+                            .vesperText(.small, theme)
+                            .foregroundStyle(theme.swiftUIColor("pill-blocked-fg", fallback: .red))
                     }
                 }
 
-                if personas.isEmpty {
-                    Text("No personas loaded yet. Create at least two personas in Settings to launch a War Room.")
-                        .vesperText(.small, theme)
+                // Temporary persona generator bar
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        Label("Temporary Panel", systemImage: "sparkles")
+                            .font(.system(size: theme.pointSize(.small), weight: .semibold))
+                            .foregroundStyle(theme.palette.text)
+                        Spacer()
+                        Picker("Preset", selection: $panelPreset) {
+                            Text("Auto").tag("auto")
+                            Text("Architecture").tag("architecture")
+                            Text("Product").tag("product")
+                            Text("Red-Team").tag("red_team")
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                        .controlSize(.small)
+
+                        Picker("Count", selection: $panelCount) {
+                            ForEach(WarRoomLogic.minPersonas...WarRoomLogic.maxPersonas, id: \.self) { n in
+                                Text("\(n) personas").tag(n)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                        .controlSize(.small)
+
+                        Button {
+                            Task { await generateTemporaryPanel() }
+                        } label: {
+                            HStack(spacing: 4) {
+                                if generatingPanel {
+                                    ProgressView().controlSize(.mini)
+                                } else {
+                                    Image(systemName: "wand.and.stars")
+                                }
+                                Text(generatingPanel ? "Generating\u{2026}" : "Generate")
+                            }
+                        }
+                        .buttonStyle(.vesper())
+                        .controlSize(.small)
+                        .disabled(!canGeneratePanel)
+
+                        Button {
+                            addBlankEphemeralPersona()
+                        } label: {
+                            Image(systemName: "plus")
+                        }
+                        .buttonStyle(.vesper())
+                        .controlSize(.small)
+                        .help("Add a custom temporary persona")
+                        .disabled(totalSelectedCount >= WarRoomLogic.maxPersonas)
+                    }
+
+                    if !ephemeralPersonas.isEmpty {
+                        VStack(spacing: 8) {
+                            ForEach($ephemeralPersonas) { $ep in
+                                let epColor = Color(cssHex: ep.color) ?? theme.palette.accent
+                                VStack(alignment: .leading, spacing: 6) {
+                                    HStack(spacing: 8) {
+                                        Circle()
+                                            .fill(epColor)
+                                            .frame(width: 8, height: 8)
+                                        TextField("Persona name", text: $ep.name)
+                                            .textFieldStyle(.roundedBorder)
+                                            .font(.system(size: theme.pointSize(.small), weight: .semibold))
+                                        TextField("Role / lens", text: $ep.role)
+                                            .textFieldStyle(.roundedBorder)
+                                            .frame(width: 120)
+                                            .font(.system(size: 11))
+                                        Text("TEMP")
+                                            .font(.system(size: 9, weight: .bold))
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 2)
+                                            .background(epColor.opacity(0.16), in: Capsule())
+                                            .foregroundStyle(epColor)
+                                        Button {
+                                            ephemeralPersonas.removeAll { $0.id == ep.id }
+                                        } label: {
+                                            Image(systemName: "xmark")
+                                                .font(.system(size: 10, weight: .semibold))
+                                                .foregroundStyle(theme.palette.tertiaryText)
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                    TextField("Perspective & instructions (optional)", text: $ep.instructions)
+                                        .textFieldStyle(.roundedBorder)
+                                        .font(.system(size: 11))
+                                }
+                                .padding(10)
+                                .background(epColor.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8)
+                                        .stroke(epColor.opacity(0.35), lineWidth: 1)
+                                )
+                            }
+                        }
+                    } else {
+                        Text("Generate a tailored set of one-off personas for this decision, or mix them with your saved personas below.")
+                            .vesperText(.small, theme)
+                            .foregroundStyle(theme.palette.tertiaryText)
+                    }
+                }
+                .padding(10)
+                .background(theme.palette.surface, in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(theme.palette.border))
+
+                if !personas.isEmpty {
+                    Text("Saved Personas (optional)")
+                        .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(theme.palette.tertiaryText)
-                        .padding(12)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(theme.palette.surface, in: RoundedRectangle(cornerRadius: 8))
-                } else {
                     LazyVGrid(
                         columns: [GridItem(.adaptive(minimum: 168, maximum: 260), spacing: 8)],
                         alignment: .leading,
@@ -1084,16 +1215,55 @@ struct WarRoomLauncherForm: View {
     }
 
     private func preselectIfEmpty() {
-        guard selectedPersonaIds.isEmpty, personas.count >= WarRoomLogic.minPersonas else { return }
+        guard selectedPersonaIds.isEmpty, ephemeralPersonas.isEmpty, personas.count >= WarRoomLogic.minPersonas else { return }
         selectedPersonaIds = Array(personas.prefix(min(3, personas.count)).map(\.id))
     }
 
     private func togglePersona(_ id: String) {
         if let idx = selectedPersonaIds.firstIndex(of: id) {
             selectedPersonaIds.remove(at: idx)
-        } else if selectedPersonaIds.count < WarRoomLogic.maxPersonas {
+        } else if totalSelectedCount < WarRoomLogic.maxPersonas {
             selectedPersonaIds.append(id)
         }
+    }
+
+    private func addBlankEphemeralPersona() {
+        guard totalSelectedCount < WarRoomLogic.maxPersonas else { return }
+        let idx = ephemeralPersonas.count
+        ephemeralPersonas.append(
+            WarRoomEphemeralPersonaInput(
+                name: "Panelist \(idx + 1)",
+                role: "analyst",
+                instructions: "",
+                color: Self.ephemeralPalette[idx % Self.ephemeralPalette.count]
+            )
+        )
+    }
+
+    private func generateTemporaryPanel() async {
+        guard let client = context.store.client, canGeneratePanel else { return }
+        generatingPanel = true
+        errorMessage = nil
+        do {
+            let trimmedContext = contextSummary.trimmingCharacters(in: .whitespacesAndNewlines)
+            let req = SuggestWarRoomPanelRequest(
+                title: title.trimmingCharacters(in: .whitespacesAndNewlines),
+                prompt: prompt.trimmingCharacters(in: .whitespacesAndNewlines),
+                contextSummary: trimmedContext.isEmpty ? nil : trimmedContext,
+                count: panelCount,
+                preset: panelPreset == "auto" ? nil : panelPreset
+            )
+            let resp = try await client.send(WarRoomAPI.suggestPanel(req))
+            // Replace temporary panel and trim saved selections if needed so total <= maxPersonas.
+            ephemeralPersonas = resp.personas.map { WarRoomEphemeralPersonaInput(from: $0) }
+            let remainingSlots = max(0, WarRoomLogic.maxPersonas - ephemeralPersonas.count)
+            if selectedPersonaIds.count > remainingSlots {
+                selectedPersonaIds = Array(selectedPersonaIds.prefix(remainingSlots))
+            }
+        } catch {
+            errorMessage = "Could not generate temporary panel: \(error.localizedDescription)"
+        }
+        generatingPanel = false
     }
 
     private func launch() async {
@@ -1107,6 +1277,7 @@ struct WarRoomLauncherForm: View {
                 prompt: prompt.trimmingCharacters(in: .whitespacesAndNewlines),
                 contextSummary: trimmedContext.isEmpty ? nil : trimmedContext,
                 personaIds: selectedPersonaIds,
+                ephemeralPersonas: ephemeralPersonas.isEmpty ? nil : ephemeralPersonas,
                 autoRun: true
             )
             let detail = try await client.send(WarRoomAPI.createSession(req))
