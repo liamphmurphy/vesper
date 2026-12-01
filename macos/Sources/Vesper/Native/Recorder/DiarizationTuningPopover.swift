@@ -25,6 +25,13 @@ struct DiarizationTuningPopover: View {
                     .foregroundStyle(theme.palette.text)
                 Spacer()
                 if engine.isRecording {
+                    Text(engine.systemAudioEnabled ? "System Audio" : "Room Mic")
+                        .font(.system(size: 9, weight: .medium))
+                        .foregroundStyle(theme.palette.secondaryText)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(theme.palette.background, in: Capsule())
+                        .overlay(Capsule().stroke(theme.palette.border))
                     Text("LIVE")
                         .font(.system(size: 9, weight: .bold, design: .monospaced))
                         .foregroundStyle(Color.red)

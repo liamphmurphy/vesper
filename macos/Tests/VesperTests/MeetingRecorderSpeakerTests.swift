@@ -422,8 +422,8 @@ struct MeetingRecorderSpeakerTests {
     }
 
     @MainActor
-    @Test("mic-only fallback diarizes distinct voices and excludes Me from matcher clusters")
-    func micOnlyFallbackDiarizesAndExposesOtherClusters() {
+    @Test("in-person mic-only mode diarizes all room speakers as Speaker 1/2 and exposes every cluster for voiceprint matching")
+    func micOnlyFallbackDiarizesAndExposesAllRoomClusters() {
         let engine = MeetingAudioCaptureEngine(
             speakerExtractor: MockWeSpeakerExtractor(),
             settings: .default,
@@ -437,32 +437,50 @@ struct MeetingRecorderSpeakerTests {
         #expect(!engine.systemAudioEnabled)
         #expect(engine.systemAudioPermissionNeeded)
         #expect(engine.systemAudioError?.contains("Screen Recording") == true)
-        #expect(engine.currentMicSpeakerLabel() == "Me")
+        #expect(engine.currentMicSpeakerLabel() == "Speaker 1")
 
-        // First voice in the room / on speakers starts as "Me"; no matcher clusters yet.
+        // First voice in the room becomes "Speaker 1" and is exposed for voiceprint matching.
         let voiceA = Self.voiceABuffer()
-        for _ in 0..<40 {
-            engine.processMicBuffer(voiceA)
+        for i in 0..<40 {
+            engine.processMicBuffer(voiceA, atMs: Int64(i * 50))
         }
-        #expect(engine.currentMicSpeakerLabel() == "Me")
-        #expect(engine.detectedSpeakerClusters.isEmpty)
-        #expect(engine.currentSpeakerClusters().isEmpty)
+        #expect(engine.currentMicSpeakerLabel() == "Speaker 1")
+        #expect(engine.detectedSpeakerClusters == ["Speaker 1"])
+        #expect(engine.currentSpeakerClusters().map(\.clusterLabel) == ["Speaker 1"])
+        #expect(engine.diarizationTelemetry.activeSpeakerLabel == "Speaker 1")
+        #expect(engine.diarizationTelemetry.embeddingsEvaluated > 0)
 
-        // Second distinct sustained voice switches to "Speaker 2" and is surfaced for speaker matching.
+        // Opening line from Speaker 2 finalizing before cluster confirmation gets retroactively relabeled.
+        engine.ingestTranscript(
+            source: .mic,
+            speaker: "Speaker 1",
+            text: "Roll for initiative!",
+            isFinal: true,
+            startMs: 2_100,
+            endMs: 3_400
+        )
+
+        // Second distinct sustained voice switches to "Speaker 2"; both clusters are exposed.
         let voiceB = Self.voiceBBuffer()
-        for _ in 0..<70 {
-            engine.processMicBuffer(voiceB)
+        for i in 0..<70 {
+            engine.processMicBuffer(voiceB, atMs: Int64(2_000 + i * 50))
         }
         #expect(engine.currentMicSpeakerLabel() == "Speaker 2")
-        #expect(engine.detectedSpeakerClusters == ["Speaker 2"])
+        #expect(engine.detectedSpeakerClusters == ["Speaker 1", "Speaker 2"])
         let clusters = engine.currentSpeakerClusters()
-        #expect(clusters.map(\.clusterLabel) == ["Speaker 2"])
+        #expect(clusters.map(\.clusterLabel) == ["Speaker 1", "Speaker 2"])
         #expect(clusters[0].embedding.count == 256)
+        #expect(clusters[1].embedding.count == 256)
+        #expect(engine.diarizationTelemetry.activeSpeakerLabel == "Speaker 2")
 
-        // Live cluster reset clears speakers cleanly.
+        // Retroactive mic relabeling updates Speaker 2's opening line cleanly.
+        engine.relabelSegments(source: .mic, fromMs: 2_100, toMs: 3_400, newLabel: "Speaker 2")
+        #expect(engine.liveSegments.first?.speaker == "Speaker 2")
+
+        // Live cluster reset clears speakers cleanly back to Speaker 1.
         engine.resetSpeakerClusters()
         #expect(engine.detectedSpeakerClusters.isEmpty)
-        #expect(engine.currentMicSpeakerLabel() == "Me")
+        #expect(engine.currentMicSpeakerLabel() == "Speaker 1")
 
         engine.clearSystemAudioError()
         #expect(engine.systemAudioError == nil)
@@ -496,7 +514,7 @@ struct MeetingRecorderSpeakerTests {
             engine.processMicBuffer(voiceB)
         }
         #expect(engine.currentMicSpeakerLabel() == "Speaker 2")
-        #expect(engine.detectedSpeakerClusters == ["Speaker 2"])
+        #expect(engine.detectedSpeakerClusters == ["Speaker 1", "Speaker 2"])
     }
 
     // MARK: - Audio-Level Bleed Gating
@@ -812,8 +830,10 @@ struct MeetingRecorderSpeakerTests {
         )
         #expect(
             RecorderScreen.liveCaptureStatusLabel(systemAudioEnabled: false)
-                == "Diarized Microphone"
+                == "In-Person \u{00B7} Diarized Mic"
         )
+        #expect(RecorderScreen.CaptureMode.callWithSystemAudio.capturesSystemAudio)
+        #expect(!RecorderScreen.CaptureMode.inPersonMicOnly.capturesSystemAudio)
 
         #expect(RecorderScreen.validatePlayableAudio(data: Data(), duration: 1.0) != nil)
         #expect(RecorderScreen.validatePlayableAudio(data: Data([0x01, 0x02]), duration: 0) != nil)
@@ -821,8 +841,8 @@ struct MeetingRecorderSpeakerTests {
 
         #expect(RecorderScreen.speakerClusterCountText(count: 1, systemAudioEnabled: true) == "1 remote speaker")
         #expect(RecorderScreen.speakerClusterCountText(count: 2, systemAudioEnabled: true) == "2 remote speakers")
-        #expect(RecorderScreen.speakerClusterCountText(count: 1, systemAudioEnabled: false) == "1 other speaker")
-        #expect(RecorderScreen.speakerClusterCountText(count: 3, systemAudioEnabled: false) == "3 other speakers")
+        #expect(RecorderScreen.speakerClusterCountText(count: 1, systemAudioEnabled: false) == "1 speaker")
+        #expect(RecorderScreen.speakerClusterCountText(count: 3, systemAudioEnabled: false) == "3 speakers")
 
         #expect(
             RecorderScreen.shouldShowScreenRecordingBanner(

@@ -12,9 +12,10 @@ import ScreenCaptureKit
 /// Dual-channel local meeting recorder: captures microphone audio via `AVAudioEngine` (writing a
 /// local `.m4a` or `.wav` recording file) and optionally captures bot-free system audio via
 /// `ScreenCaptureKit` (`SCStream`), feeding both channels into on-device macOS 26
-/// `SpeechAnalyzer`/`SpeechTranscriber` streams. When system audio isn't active, runs on-device
-/// acoustic diarization on the microphone channel (`"Me"`, `"Speaker 2"`, …) instead of stamping
-/// every voice as `"Me"`.
+/// `SpeechAnalyzer`/`SpeechTranscriber` streams. In Call/Desktop mode, the microphone is labeled
+/// `"Me"` and remote system audio is diarized (`"Speaker 1"`, `"Speaker 2"`, …). In In-Person /
+/// Mic-Only mode (or fallback), the single microphone is diarized into `"Speaker 1"`, `"Speaker 2"`,
+/// … so every voice in the room can be matched to saved voiceprints.
 @MainActor
 @Observable
 final class MeetingAudioCaptureEngine {
@@ -109,7 +110,7 @@ final class MeetingAudioCaptureEngine {
             }
         )
         self.micDiarizer = OnDeviceSpeakerDiarizer(
-            firstSpeakerLabel: "Me",
+            firstSpeakerLabel: "Speaker 1",
             settings: initialSettings,
             extractor: speakerExtractor,
             segmenter: speakerSegmenter,
@@ -294,6 +295,7 @@ final class MeetingAudioCaptureEngine {
             st.systemAudioActive = false
             st.micDiarizationEnabled = !captureSystemAudio
         }
+        refreshDiarizerState()
         elapsedMs = 0
         recordedFileURL = nil
 
@@ -543,8 +545,8 @@ final class MeetingAudioCaptureEngine {
     }
 
     /// Returns the acoustic speaker clusters collected by the on-device diarizer during the current
-    /// or most recent recording session. In mic-only mode, excludes `"Me"` so auto-matching binds
-    /// other detected voices (`"Speaker 2"`, …) without relabeling the local speaker.
+    /// or most recent recording session. In In-Person / mic-only mode, includes every detected room
+    /// speaker (`"Speaker 1"`, `"Speaker 2"`, …) so all participants match against saved voiceprints.
     func currentSpeakerClusters() -> [SpeakerClusterInput] {
         var result: [SpeakerClusterInput] = []
         var seen = Set<String>()
@@ -557,7 +559,6 @@ final class MeetingAudioCaptureEngine {
         }
         for cluster in micDiarizer.clusterEmbeddings() {
             let key = cluster.clusterLabel.lowercased()
-            guard key != "me" else { continue }
             if seen.insert(key).inserted {
                 result.append(cluster)
             }
@@ -579,7 +580,8 @@ final class MeetingAudioCaptureEngine {
     }
 
     /// Processes a microphone PCM buffer through the mic diarizer when mic-only diarization is
-    /// active, refreshing `detectedSpeakerClusters` when a new non-`"Me"` voice appears.
+    /// active, refreshing `detectedSpeakerClusters` as speakers (`"Speaker 1"`, `"Speaker 2"`, …)
+    /// are detected.
     func processMicBuffer(_ buffer: AVAudioPCMBuffer, atMs: Int64? = nil) {
         let shouldDiarize = channelState.withLock { $0.micDiarizationEnabled }
         guard shouldDiarize else { return }
@@ -1215,13 +1217,9 @@ final class MeetingAudioCaptureEngine {
             let nowMs = elapsedMs(since: startMonotonicNs)
             if mode.micDiarizationEnabled {
                 _ = micDiarizer.processAudioBuffer(buffer, atMs: nowMs)
-                let otherCount = micDiarizer.detectedClusterLabels().reduce(into: 0) { count, label in
-                    if label.caseInsensitiveCompare("Me") != .orderedSame {
-                        count += 1
-                    }
-                }
-                if otherCount != lastMicClusterCount.value {
-                    lastMicClusterCount.value = otherCount
+                let clusterCount = micDiarizer.detectedClusterLabels().count
+                if clusterCount != lastMicClusterCount.value {
+                    lastMicClusterCount.value = clusterCount
                     onClustersUpdated()
                 }
             }
