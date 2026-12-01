@@ -46,11 +46,15 @@ func (s *Server) ListInbox(ctx context.Context, req api.ListInboxRequestObject) 
 
 // inboxNeedsYou sorts an inbox item into the tray's Needs you tab (true, and
 // counted on the sidebar badge) or its Updates tab (false): news that asks the
-// person nothing. A mention is news unless it asks a question, because a
-// comment that asks "@you can you check X?" is a question like any await_human.
+// person nothing. Failed scheduled runs elevate to Needs you so broken jobs
+// light up the Dock badge and rail; successful scheduled runs stay calm Updates.
+// A mention is news unless it asks a question, because a comment that asks
+// "@you can you check X?" is a question like any await_human.
 func inboxNeedsYou(kind, body string) bool {
 	switch kind {
-	case "scheduled", "merged", "pr_approved":
+	case "scheduled":
+		return strings.HasPrefix(body, "Failed: ")
+	case "merged", "pr_approved":
 		return false
 	case "mention":
 		return asksQuestion(body)

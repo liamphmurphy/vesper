@@ -36,7 +36,10 @@ type chatScheduledTask struct {
 	Enabled       bool       `json:"enabled"`
 	NextRunAt     *time.Time `json:"next_run_at,omitempty"`
 	Project       string     `json:"project,omitempty"`
+	SpaceID       *uuid.UUID `json:"space_id,omitempty"`
 	Space         string     `json:"space,omitempty"`
+	ChatID        *uuid.UUID `json:"chat_id,omitempty"`
+	Href          string     `json:"href,omitempty"`
 	Revision      int32      `json:"revision"`
 	LastRun       *lastRun   `json:"last_run,omitempty"`
 }
@@ -48,8 +51,16 @@ type lastRun struct {
 }
 
 func toChatScheduledTask(t store.ScheduledTask, project, space, customAppSlug string) chatScheduledTask {
-	out := chatScheduledTask{ID: t.ID, Name: t.Name, Kind: t.Kind, Instructions: t.Instructions, CustomAppSlug: customAppSlug, Frequency: t.Frequency, Timezone: t.Timezone, Enabled: t.Enabled,
-		NextRunAt: t.NextRunAt, Project: project, Space: space, Revision: t.Revision}
+	href := "/scheduled"
+	if t.ChatID != nil {
+		href = "/chat/" + t.ChatID.String()
+	}
+	out := chatScheduledTask{
+		ID: t.ID, Name: t.Name, Kind: t.Kind, Instructions: t.Instructions, CustomAppSlug: customAppSlug,
+		Frequency: t.Frequency, Timezone: t.Timezone, Enabled: t.Enabled,
+		NextRunAt: t.NextRunAt, Project: project, SpaceID: t.SpaceID, Space: space, ChatID: t.ChatID, Href: href,
+		Revision: t.Revision,
+	}
 	if t.Kind == "custom_app" {
 		out.CustomAppTool = t.CustomAppTool
 	}
@@ -66,17 +77,17 @@ func toChatScheduledTask(t store.ScheduledTask, project, space, customAppSlug st
 	return out
 }
 
-// resolveScheduledSpace maps a space name, project key, or space UUID to an
-// active project's (key, name). An empty string explicitly leaves the task
-// without a space.
-func resolveScheduledSpace(ctx context.Context, d Deps, ws, user uuid.UUID, raw string) (key, name string, err error) {
+// resolveScheduledSpace maps a space name, project key, or space UUID to
+// (spaceID, projectKey, displayName). Any of the caller's Spaces (personal or
+// work-tracking) is accepted. An empty string explicitly clears the space.
+func resolveScheduledSpace(ctx context.Context, d Deps, ws, user uuid.UUID, raw string) (spaceID *uuid.UUID, key, name string, err error) {
 	ref := strings.TrimSpace(raw)
 	if ref == "" {
-		return "", "", nil
+		return nil, "", "", nil
 	}
 	projects, err := d.Q.ListProjects(ctx, ws)
 	if err != nil {
-		return "", "", err
+		return nil, "", "", err
 	}
 	activeByID := make(map[uuid.UUID]store.Project, len(projects))
 	activeBySpace := make(map[uuid.UUID]store.Project, len(projects))
@@ -94,22 +105,22 @@ func resolveScheduledSpace(ctx context.Context, d Deps, ws, user uuid.UUID, raw 
 			activeBySpace[*p.SpaceID] = p
 		}
 		if strings.EqualFold(p.Key, ref) {
-			return p.Key, p.Name, nil
+			return p.SpaceID, p.Key, p.Name, nil
 		}
 		if strings.EqualFold(p.Name, ref) {
 			byName = append(byName, p)
 		}
 	}
 	if len(byName) == 1 {
-		return byName[0].Key, byName[0].Name, nil
+		return byName[0].SpaceID, byName[0].Key, byName[0].Name, nil
 	}
 	if len(byName) > 1 {
-		return "", "", apperr.Invalid("space", "ambiguous space %q; pass its project key instead", ref)
+		return nil, "", "", apperr.Invalid("space", "ambiguous space %q; pass its project key instead", ref)
 	}
 
 	spaces, err := d.Q.ListChatSpaces(ctx, store.ListChatSpacesParams{WorkspaceID: ws, UserID: user})
 	if err != nil {
-		return "", "", err
+		return nil, "", "", err
 	}
 	refID, isUUID := uuid.Parse(ref)
 	var matchedSpaces []store.ChatSpace
@@ -123,64 +134,77 @@ func resolveScheduledSpace(ctx context.Context, d Deps, ws, user uuid.UUID, raw 
 		}
 	}
 	if len(matchedSpaces) > 1 {
-		return "", "", apperr.Invalid("space", "ambiguous space %q; pass its project key instead", ref)
+		return nil, "", "", apperr.Invalid("space", "ambiguous space %q; pass its space id instead", ref)
 	}
 	if len(matchedSpaces) == 1 {
 		sp := matchedSpaces[0]
+		sid := sp.ID
 		if p, ok := activeBySpace[sp.ID]; ok {
-			return p.Key, p.Name, nil
+			return &sid, p.Key, p.Name, nil
 		}
 		if sp.ProjectID != nil {
 			if p, ok := activeByID[*sp.ProjectID]; ok {
-				return p.Key, p.Name, nil
+				return &sid, p.Key, p.Name, nil
 			}
 		}
-		return "", "", apperr.Invalid("space", "space %q does not track a project; scheduled tasks attach to spaces that track work", sp.Name)
+		// Personal space without a project: attach directly via space_id.
+		return &sid, "", sp.Name, nil
 	}
 	if archivedMatch {
-		return "", "", apperr.Invalid("space", "space %q is archived", ref)
+		return nil, "", "", apperr.Invalid("space", "space %q is archived", ref)
 	}
-	return "", "", apperr.Invalid("space", "no space or project %q", ref)
+	return nil, "", "", apperr.Invalid("space", "no space or project %q", ref)
 }
 
-// defaultScheduledProject picks the chat's active project when create_scheduled_task
-// omits space: the chat's own project first, else the project tracked by its space.
-func defaultScheduledProject(ctx context.Context, d Deps, ws uuid.UUID, s *chatScope) (key, name string, err error) {
+// defaultScheduledSpace picks the chat's active space and/or project when
+// create_scheduled_task omits space.
+func defaultScheduledSpace(ctx context.Context, d Deps, ws uuid.UUID, s *chatScope) (spaceID *uuid.UUID, key, name string, err error) {
+	if s.SpaceID != nil {
+		sp, err := d.Q.GetChatSpace(ctx, store.GetChatSpaceParams{ID: *s.SpaceID, WorkspaceID: ws, UserID: s.UserID})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, "", "", err
+		}
+		if err == nil && sp.App == nil {
+			sid := sp.ID
+			spaceID = &sid
+			name = sp.Name
+			if p, perr := d.Q.GetProjectBySpace(ctx, &sid); perr == nil && !p.Archived {
+				return spaceID, p.Key, p.Name, nil
+			} else if perr != nil && !errors.Is(perr, pgx.ErrNoRows) {
+				return nil, "", "", perr
+			}
+			if sp.ProjectID != nil {
+				p, perr := runs.OptionalProject(ctx, d.Q, ws, sp.ProjectID)
+				if perr != nil {
+					return nil, "", "", perr
+				}
+				if p.Key != "" && !p.Archived {
+					return spaceID, p.Key, p.Name, nil
+				}
+			}
+			if s.ProjectKey != "" {
+				p, perr := d.Q.GetProjectByKey(ctx, store.GetProjectByKeyParams{WorkspaceID: ws, Key: s.ProjectKey})
+				if perr == nil && !p.Archived {
+					return spaceID, p.Key, p.Name, nil
+				}
+			}
+			return spaceID, "", name, nil
+		}
+	}
 	if s.ProjectKey != "" {
 		p, err := d.Q.GetProjectByKey(ctx, store.GetProjectByKeyParams{WorkspaceID: ws, Key: s.ProjectKey})
 		if errors.Is(err, pgx.ErrNoRows) {
-			return s.ProjectKey, "", nil
+			return nil, s.ProjectKey, "", nil
 		}
 		if err != nil {
-			return "", "", err
+			return nil, "", "", err
 		}
 		if p.Archived {
-			return "", "", nil
+			return nil, "", "", nil
 		}
-		return p.Key, p.Name, nil
+		return p.SpaceID, p.Key, p.Name, nil
 	}
-	if s.SpaceID == nil {
-		return "", "", nil
-	}
-	if p, err := d.Q.GetProjectBySpace(ctx, s.SpaceID); err == nil {
-		if !p.Archived {
-			return p.Key, p.Name, nil
-		}
-	} else if !errors.Is(err, pgx.ErrNoRows) {
-		return "", "", err
-	}
-	sp, err := d.Q.GetChatSpace(ctx, store.GetChatSpaceParams{ID: *s.SpaceID, WorkspaceID: ws, UserID: s.UserID})
-	if errors.Is(err, pgx.ErrNoRows) || sp.ProjectID == nil {
-		return "", "", nil
-	}
-	if err != nil {
-		return "", "", err
-	}
-	p, err := runs.OptionalProject(ctx, d.Q, ws, sp.ProjectID)
-	if err != nil || p.Key == "" || p.Archived {
-		return "", "", err
-	}
-	return p.Key, p.Name, nil
+	return nil, "", "", nil
 }
 
 func listScheduledTasks(ctx context.Context, d Deps, c agents.Caller, _ Empty) (any, error) {
@@ -205,6 +229,14 @@ func listScheduledTasks(ctx context.Context, d Deps, c agents.Caller, _ Empty) (
 	for _, p := range projects {
 		projByID[p.ID] = p
 	}
+	spaces, err := d.Q.ListChatSpaces(ctx, store.ListChatSpacesParams{WorkspaceID: ws, UserID: s.UserID})
+	if err != nil {
+		return nil, err
+	}
+	spaceByID := make(map[uuid.UUID]store.ChatSpace, len(spaces))
+	for _, sp := range spaces {
+		spaceByID[sp.ID] = sp
+	}
 	apps, err := d.Q.ListCustomApps(ctx, store.ListCustomAppsParams{WorkspaceID: ws, UserID: s.UserID})
 	if err != nil {
 		return nil, err
@@ -219,6 +251,11 @@ func listScheduledTasks(ctx context.Context, d Deps, c agents.Caller, _ Empty) (
 		if t.ProjectID != nil {
 			if p, ok := projByID[*t.ProjectID]; ok {
 				project, space = p.Key, p.Name
+			}
+		}
+		if space == "" && t.SpaceID != nil {
+			if sp, ok := spaceByID[*t.SpaceID]; ok {
+				space = sp.Name
 			}
 		}
 		appSlug := ""
@@ -277,11 +314,17 @@ func updateScheduledTask(ctx context.Context, d Deps, c agents.Caller, in Update
 		return nil, err
 	}
 	projectKey, spaceName := project.Key, project.Name
+	spaceID := t.SpaceID
+	if spaceName == "" && spaceID != nil {
+		if sp, serr := d.Q.GetChatSpace(ctx, store.GetChatSpaceParams{ID: *spaceID, WorkspaceID: ws, UserID: s.UserID}); serr == nil {
+			spaceName = sp.Name
+		}
+	}
 	if in.Space != nil {
 		if t.Kind == "custom_app" && strings.TrimSpace(*in.Space) != "" {
 			return nil, apperr.Invalid("space", "custom_app tasks do not run in a space")
 		}
-		projectKey, spaceName, err = resolveScheduledSpace(ctx, d, ws, s.UserID, *in.Space)
+		spaceID, projectKey, spaceName, err = resolveScheduledSpace(ctx, d, ws, s.UserID, *in.Space)
 		if err != nil {
 			return nil, err
 		}
@@ -300,10 +343,15 @@ func updateScheduledTask(ctx context.Context, d Deps, c agents.Caller, in Update
 			_ = json.Unmarshal(t.CustomAppArgs, &appArgs)
 		}
 	}
-	next := runs.ScheduledTaskInput{Revision: in.Revision, Name: t.Name, Kind: t.Kind, Instructions: t.Instructions, WorkflowID: t.WorkflowID, PersonaID: t.PersonaID, Project: projectKey,
+	freshCtx := t.FreshContextPerRun
+	next := runs.ScheduledTaskInput{
+		Revision: in.Revision, Name: t.Name, Kind: t.Kind, Instructions: t.Instructions,
+		WorkflowID: t.WorkflowID, PersonaID: t.PersonaID, Project: projectKey, SpaceID: spaceID,
 		ConnectorIDs: t.ConnectorIds, CustomAppSlug: appSlug, CustomAppTool: t.CustomAppTool, CustomAppArgs: appArgs,
-		Enabled: t.Enabled, MaxMinutes: t.MaxMinutes, MaxCostMicros: t.MaxCostMicros,
-		Schedule: runs.Schedule{Frequency: t.Frequency, Weekdays: t.Weekdays, MonthDay: t.MonthDay, AtTime: t.AtTime, Timezone: t.Timezone, Cron: t.Cron}}
+		Enabled: t.Enabled, FreshChatPerRun: t.FreshChatPerRun, FreshContextPerRun: &freshCtx,
+		MaxMinutes: t.MaxMinutes, MaxCostMicros: t.MaxCostMicros,
+		Schedule: runs.Schedule{Frequency: t.Frequency, Weekdays: t.Weekdays, MonthDay: t.MonthDay, AtTime: t.AtTime, Timezone: t.Timezone, Cron: t.Cron},
+	}
 	set := func(dst *string, v *string) {
 		if v != nil {
 			*dst = *v
@@ -328,8 +376,15 @@ func updateScheduledTask(ctx context.Context, d Deps, c agents.Caller, in Update
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"task": toChatScheduledTask(updated, projectKey, spaceName, appSlug), "href": "/scheduled",
-		"tell_the_person": "Changed. Say what's different and when it next runs; they can review it in [Scheduled](/scheduled)."}, nil
+	href := "/scheduled"
+	if updated.ChatID != nil {
+		href = "/chat/" + updated.ChatID.String()
+	}
+	return map[string]any{
+		"task":            toChatScheduledTask(updated, projectKey, spaceName, appSlug),
+		"href":            href,
+		"tell_the_person": "Changed. Say what's different and when it next runs; they can review it in [Scheduled](/scheduled).",
+	}, nil
 }
 
 type DeleteScheduledTaskIn struct {

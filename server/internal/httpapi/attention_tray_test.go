@@ -32,6 +32,7 @@ func TestInboxNeedsYou(t *testing.T) {
 		{"suggestion", "Fix a typo", true},
 		{"workflow_gate", "A workflow step is waiting for your approval", true},
 		{"scheduled", "Daily digest: 3 PRs merged. Anything else?", false},
+		{"scheduled", "Failed: Connector token expired", true},
 		{"merged", "Pull request #12 merged", false},
 		{"mention", "@liam FYI the deploy finished.", false},
 		{"mention", "@liam can you confirm the retry cap?", true},

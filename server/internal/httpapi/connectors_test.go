@@ -231,10 +231,16 @@ func TestScheduledTaskCatchesUpOnce(t *testing.T) {
 		t.Fatalf("next = %v", task.NextRunAt)
 	}
 
-	// When the reply ends, the run is done and lands in the Inbox.
+	// Prompt tasks default to a persistent visible recurring chat thread.
 	chat, _ := q.GetChatSession(ctx, store.GetChatSessionParams{ID: *recent[0].ChatID, WorkspaceID: ws})
-	if !chat.Hidden {
-		t.Fatal("a scheduled run's chat should stay out of the history")
+	if chat.Hidden {
+		t.Fatal("a persistent scheduled prompt task's chat should be visible in Chat")
+	}
+	if task.ChatID == nil || *task.ChatID != chat.ID {
+		t.Fatalf("task.ChatID = %v, want %v", task.ChatID, chat.ID)
+	}
+	if recent[0].TriggerMessageID == nil {
+		t.Fatalf("expected trigger_message_id on scheduled run: %+v", recent[0])
 	}
 	if _, err := pool.Exec(ctx, `UPDATE chat_sessions SET state = 'idle' WHERE id = $1`, chat.ID); err != nil {
 		t.Fatal(err)

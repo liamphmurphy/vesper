@@ -726,6 +726,19 @@ type CodegraphQuery struct {
 	CompletedAt *time.Time
 }
 
+type CodegraphWatchedRepo struct {
+	ID            uuid.UUID
+	WorkspaceID   uuid.UUID
+	UserID        uuid.UUID
+	Name          string
+	LocalPath     string
+	DefaultBranch string
+	LastCommit    string
+	LastIndexedAt *time.Time
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+}
+
 type Comment struct {
 	ID              uuid.UUID
 	WorkspaceID     uuid.UUID
@@ -887,6 +900,67 @@ type CustomAppVersion struct {
 	CreatedAt   time.Time
 	BundleMcpJs string
 	McpTools    json.RawMessage
+}
+
+type DbStudioConnection struct {
+	ID              uuid.UUID
+	WorkspaceID     uuid.UUID
+	UserID          uuid.UUID
+	Name            string
+	Driver          string
+	HostLabel       string
+	DatabaseName    string
+	ReadOnlyDefault bool
+	DsnNonce        []byte
+	DsnCiphertext   []byte
+	SqlitePath      string
+	Color           string
+	LastConnectedAt *time.Time
+	LastError       string
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+}
+
+type DbStudioSavedQuery struct {
+	ID            uuid.UUID
+	WorkspaceID   uuid.UUID
+	UserID        uuid.UUID
+	ConnectionKey string
+	Title         string
+	Description   string
+	SqlText       string
+	LastRunMs     int32
+	LastRowCount  int32
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+}
+
+type DecisionLedgerEntry struct {
+	ID                  uuid.UUID
+	WorkspaceID         uuid.UUID
+	UserID              uuid.UUID
+	WarRoomSessionID    *uuid.UUID
+	SpaceID             *uuid.UUID
+	Title               string
+	DecisionSummary     string
+	ChosenOption        string
+	AlternativesJson    json.RawMessage
+	ConfidencePct       int32
+	KillCriteria        string
+	DissentSummary      string
+	KnowledgeArtifactID *uuid.UUID
+	KnowledgePath       string
+	ReminderID          *uuid.UUID
+	ReviewIntervalDays  int32
+	ReviewDueAt         time.Time
+	Status              string
+	Outcome             string
+	OutcomeScore        *float64
+	OutcomeNotes        string
+	PrescientPersonaIds []uuid.UUID
+	ReviewedAt          *time.Time
+	CreatedAt           time.Time
+	UpdatedAt           time.Time
 }
 
 type DeckAsset struct {
@@ -2396,46 +2470,52 @@ type SavedView struct {
 }
 
 type ScheduledTask struct {
-	ID            uuid.UUID
-	WorkspaceID   uuid.UUID
-	UserID        uuid.UUID
-	Name          string
-	Kind          string
-	Instructions  string
-	WorkflowID    *uuid.UUID
-	PersonaID     *uuid.UUID
-	ProjectID     *uuid.UUID
-	ConnectorIds  []uuid.UUID
-	Frequency     string
-	Weekdays      []int32
-	MonthDay      int32
-	AtTime        string
-	Timezone      string
-	Cron          string
-	Enabled       bool
-	MaxMinutes    *int32
-	MaxCostMicros *int64
-	NextRunAt     *time.Time
-	Revision      int32
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
-	CustomAppID   *uuid.UUID
-	CustomAppTool string
-	CustomAppArgs json.RawMessage
+	ID                 uuid.UUID
+	WorkspaceID        uuid.UUID
+	UserID             uuid.UUID
+	Name               string
+	Kind               string
+	Instructions       string
+	WorkflowID         *uuid.UUID
+	PersonaID          *uuid.UUID
+	ProjectID          *uuid.UUID
+	ConnectorIds       []uuid.UUID
+	Frequency          string
+	Weekdays           []int32
+	MonthDay           int32
+	AtTime             string
+	Timezone           string
+	Cron               string
+	Enabled            bool
+	MaxMinutes         *int32
+	MaxCostMicros      *int64
+	NextRunAt          *time.Time
+	Revision           int32
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
+	CustomAppID        *uuid.UUID
+	CustomAppTool      string
+	CustomAppArgs      json.RawMessage
+	SpaceID            *uuid.UUID
+	ChatID             *uuid.UUID
+	FreshChatPerRun    bool
+	FreshContextPerRun bool
 }
 
 type ScheduledTaskRun struct {
-	ID            uuid.UUID
-	TaskID        uuid.UUID
-	ChatID        *uuid.UUID
-	WorkflowRunID *uuid.UUID
-	Trigger       string
-	State         string
-	Summary       string
-	Error         string
-	CostMicros    int64
-	StartedAt     time.Time
-	FinishedAt    *time.Time
+	ID               uuid.UUID
+	TaskID           uuid.UUID
+	ChatID           *uuid.UUID
+	WorkflowRunID    *uuid.UUID
+	Trigger          string
+	State            string
+	Summary          string
+	Error            string
+	CostMicros       int64
+	StartedAt        time.Time
+	FinishedAt       *time.Time
+	TriggerMessageID *uuid.UUID
+	FreshContext     bool
 }
 
 type Secret struct {
@@ -2808,6 +2888,46 @@ type UserSecretProposal struct {
 	SecretID     *uuid.UUID
 	CreatedAt    time.Time
 	DecidedAt    *time.Time
+}
+
+type WarRoomEntry struct {
+	ID            uuid.UUID
+	SessionID     uuid.UUID
+	WorkspaceID   uuid.UUID
+	PersonaID     *uuid.UUID
+	PersonaName   string
+	PersonaColor  string
+	PersonaRole   string
+	Phase         string
+	TargetEntryID *uuid.UUID
+	TargetPersona string
+	Stance        string
+	ConfidencePct int32
+	Summary       string
+	BodyMarkdown  string
+	Assumptions   []string
+	Risks         []string
+	ModelUsed     string
+	LatencyMs     int32
+	CreatedAt     time.Time
+}
+
+type WarRoomSession struct {
+	ID             uuid.UUID
+	WorkspaceID    uuid.UUID
+	UserID         uuid.UUID
+	SpaceID        *uuid.UUID
+	Title          string
+	Prompt         string
+	ContextSummary string
+	LinkedPaths    []string
+	RepoUrl        string
+	Status         string
+	PersonaIds     []uuid.UUID
+	SynthesisJson  json.RawMessage
+	ErrorMessage   string
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
 }
 
 type Workflow struct {

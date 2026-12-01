@@ -2656,6 +2656,7 @@ paths:
             unknown id. App conversations are returned only for an explicit
             app space id, keeping them out of normal history.
           schema: { type: string, pattern: "^(all|none|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$" }
+        - { name: scheduled, in: query, description: "true lists only persistent recurring scheduled chats", schema: { type: boolean, default: false } }
         - { name: offset, in: query, schema: { type: integer, minimum: 0, maximum: 100000, default: 0 } }
       responses:
         "200":
@@ -10390,6 +10391,43 @@ components:
         context_tokens: { type: integer, format: int64, description: "Current segment's last reported context window size in tokens" }
         forked_from_chat_id: { type: string, format: uuid, nullable: true, description: "Source chat this conversation was forked from" }
         forked_from_message_id: { type: string, format: uuid, nullable: true, description: "Fork anchor message in the source chat" }
+        scheduled_task: { $ref: "#/components/schemas/ChatScheduledTaskSummary" }
+    ChatScheduledTaskSummary:
+      type: object
+      description: "Scheduled task attached to this chat (either as its persistent recurring thread or as the task that spawned a per-run chat)"
+      required: [id, name, enabled, frequency, weekdays, month_day, at_time, timezone, cron, fresh_chat_per_run, fresh_context_per_run, revision, is_persistent_thread]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        enabled: { type: boolean }
+        frequency: { type: string, enum: [daily, weekly, monthly, cron] }
+        weekdays: { type: array, items: { type: integer } }
+        month_day: { type: integer }
+        at_time: { type: string }
+        timezone: { type: string }
+        cron: { type: string }
+        next_run_at: { type: string, format: date-time }
+        fresh_chat_per_run: { type: boolean }
+        fresh_context_per_run: { type: boolean }
+        revision: { type: integer }
+        is_persistent_thread: { type: boolean }
+        last_run_state: { type: string, enum: [running, waiting, done, failed] }
+        last_run_at: { type: string, format: date-time }
+        last_run_error: { type: string }
+    ChatMessageScheduledRun:
+      type: object
+      description: "Scheduled run triggered by this message in a recurring or scheduled chat"
+      required: [id, task_id, trigger, state, fresh_context, started_at, cost_micros]
+      properties:
+        id: { type: string, format: uuid }
+        task_id: { type: string, format: uuid }
+        trigger: { type: string, enum: [schedule, manual, catchup] }
+        state: { type: string, enum: [running, waiting, done, failed] }
+        fresh_context: { type: boolean }
+        started_at: { type: string, format: date-time }
+        finished_at: { type: string, format: date-time }
+        cost_micros: { type: integer, format: int64 }
+        error: { type: string }
     CompactChatRequest:
       type: object
       properties:
@@ -11382,6 +11420,7 @@ components:
           description: "Persisted ticked state for markdown task-list items in an assistant message, keyed by 0-based task index"
         bookmarked: { type: boolean, description: "Whether the person bookmarked this message in the thread" }
         bookmarked_at: { type: string, format: date-time, description: "When the message was bookmarked" }
+        scheduled_run: { $ref: "#/components/schemas/ChatMessageScheduledRun" }
         created_at: { type: string, format: date-time }
     ChatBookmarkUpdate:
       type: object
@@ -11894,6 +11933,8 @@ components:
         workflow_id: { type: string, format: uuid }
         persona_id: { type: string, format: uuid }
         project: { type: string, description: "Project key to attach; omit for none" }
+        space_id: { type: string, format: uuid, description: "Space id to attach (personal or work-tracking); omit for none" }
+        chat_id: { type: string, format: uuid, description: "Existing chat to convert into this task's persistent recurring thread (on create)" }
         connector_ids: { type: array, items: { type: string, format: uuid } }
         custom_app_slug: { type: string }
         custom_app_tool: { type: string }
@@ -11905,6 +11946,8 @@ components:
         timezone: { type: string, description: IANA name }
         cron: { type: string, description: "Five fields, in timezone; cron only" }
         enabled: { type: boolean }
+        fresh_chat_per_run: { type: boolean, description: "When true, start a new isolated chat for each run instead of appending to a persistent recurring thread (default false)" }
+        fresh_context_per_run: { type: boolean, description: "When true on a persistent recurring thread, reset the harness context window on each scheduled firing while preserving the transcript (default true)" }
         max_minutes: { type: integer, minimum: 1, maximum: 240, description: "Optional per-run time limit in minutes; omit for unlimited" }
         max_cost_micros: { type: integer, format: int64, minimum: 1, description: "Optional per-run cost limit in micro-USD; omit for unlimited" }
     ScheduledRun:
@@ -11917,6 +11960,9 @@ components:
         summary: { type: string }
         error: { type: string }
         cost_micros: { type: integer, format: int64 }
+        chat_id: { type: string, format: uuid }
+        trigger_message_id: { type: string, format: uuid }
+        fresh_context: { type: boolean }
         href: { type: string }
         started_at: { type: string, format: date-time }
         finished_at: { type: string, format: date-time }
@@ -11931,6 +11977,10 @@ components:
         workflow_id: { type: string, format: uuid }
         persona_id: { type: string, format: uuid }
         project: { type: string }
+        space_id: { type: string, format: uuid }
+        space_name: { type: string }
+        space_color: { type: string }
+        chat_id: { type: string, format: uuid }
         connector_ids: { type: array, items: { type: string, format: uuid } }
         custom_app_slug: { type: string }
         custom_app_tool: { type: string }
@@ -11942,12 +11992,14 @@ components:
         timezone: { type: string }
         cron: { type: string }
         enabled: { type: boolean }
+        fresh_chat_per_run: { type: boolean }
+        fresh_context_per_run: { type: boolean }
         max_minutes: { type: integer, description: "Per-run time limit in minutes; omitted when unlimited" }
         max_cost_micros: { type: integer, format: int64, description: "Per-run cost limit in micro-USD; omitted when unlimited" }
         next_run_at: { type: string, format: date-time }
         upcoming: { type: array, items: { type: string, format: date-time }, description: "The next two run times" }
         revision: { type: integer }
-        runs: { type: array, items: { $ref: "#/components/schemas/ScheduledRun" }, description: "Newest first, at most 10" }
+        runs: { type: array, items: { $ref: "#/components/schemas/ScheduledRun" }, description: "Newest first, at most 25" }
     ScheduledTaskList:
       type: object
       required: [tasks]

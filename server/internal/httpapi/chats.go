@@ -157,6 +157,44 @@ func (s *Server) toChats(ctx context.Context, chats []store.ChatSession) ([]api.
 	for _, r := range repositoryRows {
 		repositoriesByChat[r.ChatID] = append(repositoriesByChat[r.ChatID], api.ChatRepository{RepoUrl: r.RepoUrl, Directory: r.Directory, WorkBranches: r.WorkBranches})
 	}
+	scheduledRows, err := s.Q.ScheduledTasksForChats(ctx, store.ScheduledTasksForChatsParams{WorkspaceID: ws, UserID: u.ID, ChatIds: ids})
+	if err != nil {
+		return nil, err
+	}
+	scheduledByChat := make(map[uuid.UUID]api.ChatScheduledTaskSummary, len(scheduledRows))
+	for _, sr := range scheduledRows {
+		weekdays := make([]int, len(sr.Weekdays))
+		for j, d := range sr.Weekdays {
+			weekdays[j] = int(d)
+		}
+		sum := api.ChatScheduledTaskSummary{
+			Id:                 sr.ID,
+			Name:               sr.Name,
+			Enabled:            sr.Enabled,
+			Frequency:          api.ChatScheduledTaskSummaryFrequency(sr.Frequency),
+			Weekdays:           weekdays,
+			MonthDay:           int(sr.MonthDay),
+			AtTime:             sr.AtTime,
+			Timezone:           sr.Timezone,
+			Cron:               sr.Cron,
+			NextRunAt:          sr.NextRunAt,
+			FreshChatPerRun:    sr.FreshChatPerRun,
+			FreshContextPerRun: sr.FreshContextPerRun,
+			Revision:           int(sr.Revision),
+			IsPersistentThread: sr.IsPersistentThread,
+		}
+		if sr.LastRunState != "" {
+			st := api.ChatScheduledTaskSummaryLastRunState(sr.LastRunState)
+			sum.LastRunState = &st
+			at := sr.LastRunAt
+			sum.LastRunAt = &at
+		}
+		if sr.LastRunError != "" {
+			e := sr.LastRunError
+			sum.LastRunError = &e
+		}
+		scheduledByChat[sr.ChatID] = sum
+	}
 	for _, c := range chats {
 		item := api.ChatSession{
 			Id: c.ID, Title: c.Title, Harness: api.Harness(c.Harness), Model: c.Model, State: api.ChatState(c.State),
@@ -258,6 +296,10 @@ func (s *Server) toChats(ctx context.Context, chats []store.ChatSession) ([]api.
 				item.Space = &sp
 			}
 		}
+		if st, ok := scheduledByChat[c.ID]; ok {
+			copy := st
+			item.ScheduledTask = &copy
+		}
 		out = append(out, item)
 	}
 	return out, nil
@@ -292,6 +334,37 @@ func (s *Server) toMessages(ctx context.Context, msgs []store.ChatMessage) ([]ap
 	files, err := s.messageAttachments(ctx, msgs)
 	if err != nil {
 		return nil, err
+	}
+	msgIDs := make([]uuid.UUID, len(msgs))
+	for i, m := range msgs {
+		msgIDs[i] = m.ID
+	}
+	scheduledRunsByMsg := map[uuid.UUID]api.ChatMessageScheduledRun{}
+	if len(msgIDs) > 0 {
+		sRuns, err := s.Q.ScheduledRunsForMessages(ctx, msgIDs)
+		if err != nil {
+			return nil, err
+		}
+		for _, sr := range sRuns {
+			if sr.TriggerMessageID == nil {
+				continue
+			}
+			item := api.ChatMessageScheduledRun{
+				Id:           sr.ID,
+				TaskId:       sr.TaskID,
+				Trigger:      api.ChatMessageScheduledRunTrigger(sr.Trigger),
+				State:        api.ChatMessageScheduledRunState(sr.State),
+				FreshContext: sr.FreshContext,
+				StartedAt:    sr.StartedAt,
+				FinishedAt:   sr.FinishedAt,
+				CostMicros:   sr.CostMicros,
+			}
+			if sr.Error != "" {
+				e := sr.Error
+				item.Error = &e
+			}
+			scheduledRunsByMsg[*sr.TriggerMessageID] = item
+		}
 	}
 	var personaIDs []uuid.UUID
 	for _, m := range msgs {
@@ -350,6 +423,10 @@ func (s *Server) toMessages(ctx context.Context, msgs []store.ChatMessage) ([]ap
 			b := true
 			item.Bookmarked = &b
 			item.BookmarkedAt = m.BookmarkedAt
+		}
+		if sr, ok := scheduledRunsByMsg[m.ID]; ok {
+			copy := sr
+			item.ScheduledRun = &copy
 		}
 		// Which persona wrote a reply; absent is the chat's host.
 		if p, ok := authors[deref(m.PersonaID)]; ok && m.Role == "assistant" {
@@ -459,7 +536,7 @@ func (s *Server) ListChats(ctx context.Context, req api.ListChatsRequestObject) 
 		return nil, err
 	}
 	chats, err := s.Q.ListChatsForUser(ctx, store.ListChatsForUserParams{
-		WorkspaceID: ws, CreatedBy: u.ID, Archived: deref(req.Params.Archived), ProjectKey: req.Params.Project,
+		WorkspaceID: ws, CreatedBy: u.ID, Archived: deref(req.Params.Archived), ScheduledOnly: deref(req.Params.Scheduled), ProjectKey: req.Params.Project,
 		PersonaFilter: filter, PersonaID: personaID, SpaceFilter: spaceFilter, SpaceID: spaceID, RowOffset: int32(offset), RowLimit: chatPageSize + 1,
 	})
 	if err != nil {

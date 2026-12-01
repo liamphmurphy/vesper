@@ -130,9 +130,11 @@ ORDER BY m.seq DESC LIMIT sqlc.arg(row_limit);
 SELECT count(*)::bigint FROM chat_messages WHERE session_id = $1 AND role IN ('user', 'assistant');
 
 -- name: ListChatsForUser :many
--- One page of a person's chats: archived or not, optionally one project.
+-- One page of a person's chats: archived or not, optionally one project, or only
+-- persistent scheduled chats when scheduled_only is true.
 SELECT c.* FROM chat_sessions c LEFT JOIN projects p ON p.id = c.project_id
 WHERE c.workspace_id = $1 AND c.created_by = $2 AND c.archived = sqlc.arg(archived) AND NOT c.hidden
+  AND (NOT sqlc.arg(scheduled_only)::bool OR EXISTS (SELECT 1 FROM scheduled_tasks st WHERE st.chat_id = c.id))
   AND (sqlc.narg(project_key)::text IS NULL OR p.key = sqlc.narg(project_key)::text)
   -- persona_filter: 'all', 'none' (chats without a persona) or 'id': chats
   -- the persona hosts or joined (chat_participants).
@@ -149,6 +151,17 @@ WHERE c.workspace_id = $1 AND c.created_by = $2 AND c.archived = sqlc.arg(archiv
     ELSE NOT EXISTS (SELECT 1 FROM chat_spaces sp WHERE sp.id = c.space_id AND sp.app IS NOT NULL) END
 ORDER BY COALESCE(c.last_message_at, c.created_at) DESC, c.id DESC
 LIMIT sqlc.arg(row_limit) OFFSET sqlc.arg(row_offset);
+
+-- name: UnhideChatSession :one
+UPDATE chat_sessions SET hidden = false, updated_at = now()
+WHERE id = $1 RETURNING *;
+
+-- name: UnarchiveChatSession :one
+UPDATE chat_sessions SET archived = false, revision = revision + 1, updated_at = now()
+WHERE id = $1 RETURNING *;
+
+-- name: IsScheduledRunChat :one
+SELECT EXISTS (SELECT 1 FROM scheduled_task_runs WHERE chat_id = $1)::bool;
 
 -- name: ChatMessageCounts :many
 -- n: every message; unread: assistant replies past the person's read position.

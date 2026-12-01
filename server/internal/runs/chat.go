@@ -458,6 +458,20 @@ type ChatMessageInput struct {
 	// preamble goes ahead of Body in the turn's prompt only; the stored
 	// message is what the person wrote. Set by Vesper, never by a request.
 	preamble string
+	// suffix goes after Body in the turn's prompt only (e.g. scheduledPromptNote);
+	// the stored message stays clean. Set by Vesper, never by a request.
+	suffix string
+	// freshContext starts a fresh harness segment without prior-turn handoff or
+	// first-turn auto-titling (used by scheduled firings on persistent threads).
+	freshContext bool
+	// skipFirstTurnNote suppresses the auto-titling note when the chat already
+	// carries a fixed title (e.g. a scheduled task's name).
+	skipFirstTurnNote bool
+}
+
+type chatTurnOptions struct {
+	freshContext      bool
+	skipFirstTurnNote bool
 }
 
 // ChatCatalog is the harness/model catalog chats validate against.
@@ -494,7 +508,13 @@ func (s *Service) StartChat(ctx context.Context, ws, user uuid.UUID, in ChatInpu
 }
 
 func (s *Service) startChat(ctx context.Context, q *store.Queries, ws, user uuid.UUID, in ChatInput) (store.ChatSession, error) {
+	out, _, err := s.startChatWithMessage(ctx, q, ws, user, in)
+	return out, err
+}
+
+func (s *Service) startChatWithMessage(ctx context.Context, q *store.Queries, ws, user uuid.UUID, in ChatInput) (store.ChatSession, *store.ChatMessage, error) {
 	var out store.ChatSession
+	var firstMsg *store.ChatMessage
 	err := func() error {
 		space, err := chatSpace(ctx, q, ws, user, &in)
 		if err != nil {
@@ -662,11 +682,15 @@ func (s *Service) startChat(ctx context.Context, q *store.Queries, ws, user uuid
 			}
 		}
 		if in.Message != nil {
-			out, _, err = postChatMessageWithRollover(ctx, q, s.ChatCatalog(), out, *in.Message, s.HandoffChars, s.RolloverContextTokens)
+			var msg store.ChatMessage
+			out, msg, err = postChatMessageWithRollover(ctx, q, s.ChatCatalog(), out, *in.Message, s.HandoffChars, s.RolloverContextTokens)
+			if err == nil {
+				firstMsg = &msg
+			}
 		}
 		return err
 	}()
-	return out, err
+	return out, firstMsg, err
 }
 
 // chatRepo picks the repository a new chat works in: the requested one, which
@@ -696,6 +720,16 @@ func (s *Service) PostChatMessage(ctx context.Context, ws, user, id uuid.UUID, i
 		chat, err := lockChat(ctx, q, ws, user, id)
 		if err != nil {
 			return err
+		}
+		// Replying to a one-off hidden scheduled run chat promotes it into normal Chats.
+		if chat.Hidden {
+			if isSched, err := q.IsScheduledRunChat(ctx, &chat.ID); err != nil {
+				return err
+			} else if isSched {
+				if chat, err = q.UnhideChatSession(ctx, chat.ID); err != nil {
+					return err
+				}
+			}
 		}
 
 		_, out, err = postChatMessageWithRollover(ctx, q, s.ChatCatalog(), chat, in, s.HandoffChars, s.RolloverContextTokens)
@@ -811,7 +845,7 @@ func postChatMessageWithRollover(ctx context.Context, q *store.Queries, cat chat
 			}
 		}
 	}
-	prompt := in.preamble + body
+	prompt := in.preamble + body + in.suffix
 	if interrupt {
 		var stopped bool
 		var dropped *store.RunTurn
@@ -860,10 +894,11 @@ func postChatMessageWithRollover(ctx context.Context, q *store.Queries, cat chat
 	}
 	var run store.Run
 	var turn store.RunTurn
+	opts := chatTurnOptions{freshContext: in.freshContext, skipFirstTurnNote: in.skipFirstTurnNote}
 	if in.Research {
-		chat, run, turn, err = startChatTurnWithRollover(ctx, q, chat, p.Key, prompt, "xhigh", false, handoffChars, autoRolloverDefault)
+		chat, run, turn, err = startChatTurnWithOptions(ctx, q, chat, p.Key, prompt, "xhigh", false, handoffChars, autoRolloverDefault, opts)
 	} else {
-		chat, run, turn, err = startClassifiedChatTurnWithRollover(ctx, q, chat, p.Key, prompt, body, interrupt, false, in.Voice, handoffChars, autoRolloverDefault)
+		chat, run, turn, err = startClassifiedChatTurnWithOptions(ctx, q, chat, p.Key, prompt, body, interrupt, false, in.Voice, handoffChars, autoRolloverDefault, opts)
 	}
 	if err != nil {
 		return chat, msg, err
@@ -904,11 +939,22 @@ func startChatTurn(ctx context.Context, q *store.Queries, chat store.ChatSession
 }
 
 func startChatTurnWithRollover(ctx context.Context, q *store.Queries, chat store.ChatSession, project, body, level string, relay bool, handoffChars int, autoRolloverDefault int64) (store.ChatSession, store.Run, store.RunTurn, error) {
+	return startChatTurnWithOptions(ctx, q, chat, project, body, level, relay, handoffChars, autoRolloverDefault, chatTurnOptions{})
+}
+
+func startChatTurnWithOptions(ctx context.Context, q *store.Queries, chat store.ChatSession, project, body, level string, relay bool, handoffChars int, autoRolloverDefault int64, opts chatTurnOptions) (store.ChatSession, store.Run, store.RunTurn, error) {
 	var run store.Run
 	var turn store.RunTurn
 	if id := ChatSpeakerID(chat); id != nil {
 		// Recency orders the persona list and picks the successor when the default is deleted.
 		if err := q.TouchPersonaUsed(ctx, *id); err != nil {
+			return chat, run, turn, err
+		}
+	}
+	if opts.freshContext && chat.CurrentRunID != nil {
+		var err error
+		chat, err = endChatSegment(ctx, q, chat, "Scheduled run started a fresh context window.")
+		if err != nil {
 			return chat, run, turn, err
 		}
 	}
@@ -1144,11 +1190,11 @@ func startChatTurnWithRollover(ctx context.Context, q *store.Queries, chat store
 		if err != nil {
 			return chat, run, turn, err
 		}
-		// An aside is named for its question and never retitled.
-		if total == 0 && !relay && chat.ParentChatID == nil {
+		// An aside is named for its question and never retitled; scheduled chats keep their task name.
+		if total == 0 && !relay && chat.ParentChatID == nil && !opts.skipFirstTurnNote {
 			prompt += firstTurnNote
 		}
-		if total > 0 {
+		if total > 0 && !opts.freshContext {
 			footer := handoffFooter
 			if relay {
 				footer = relayFooter

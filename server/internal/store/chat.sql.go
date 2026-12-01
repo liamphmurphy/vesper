@@ -1886,6 +1886,17 @@ func (q *Queries) InterruptedTurnEvents(ctx context.Context, arg InterruptedTurn
 	return items, nil
 }
 
+const isScheduledRunChat = `-- name: IsScheduledRunChat :one
+SELECT EXISTS (SELECT 1 FROM scheduled_task_runs WHERE chat_id = $1)::bool
+`
+
+func (q *Queries) IsScheduledRunChat(ctx context.Context, chatID *uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, isScheduledRunChat, chatID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const lastChatUserMessage = `-- name: LastChatUserMessage :one
 SELECT id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at FROM chat_messages WHERE session_id = $1 AND role = 'user' ORDER BY seq DESC LIMIT 1
 `
@@ -2319,28 +2330,30 @@ func (q *Queries) ListChatTicketRuns(ctx context.Context, chatID uuid.UUID) ([]L
 const listChatsForUser = `-- name: ListChatsForUser :many
 SELECT c.id, c.workspace_id, c.project_id, c.title, c.created_by, c.agent_id, c.harness, c.model, c.current_run_id, c.state, c.archived, c.revision, c.created_at, c.updated_at, c.last_message_at, c.persona_id, c.repo_url, c.effort, c.speaker_persona_id, c.queued_persona_ids, c.relay_turns, c.relay_limit, c.interrupt_message_id, c.last_read_seq, c.hidden, c.connector_ids, c.space_id, c.work_branches, c.commit_email, c.secret_ids, c.temporary, c.pending_repo_url, c.parent_chat_id, c.auto_model, c.anchor_message_id, c.second_opinion, c.last_assistant_seq, c.compact_pending, c.compact_focus, c.auto_rollover_tokens, c.forked_from_chat_id, c.forked_from_message_id, c.local_only FROM chat_sessions c LEFT JOIN projects p ON p.id = c.project_id
 WHERE c.workspace_id = $1 AND c.created_by = $2 AND c.archived = $3 AND NOT c.hidden
-  AND ($4::text IS NULL OR p.key = $4::text)
+  AND (NOT $4::bool OR EXISTS (SELECT 1 FROM scheduled_tasks st WHERE st.chat_id = c.id))
+  AND ($5::text IS NULL OR p.key = $5::text)
   -- persona_filter: 'all', 'none' (chats without a persona) or 'id': chats
   -- the persona hosts or joined (chat_participants).
-  AND CASE $5::text
+  AND CASE $6::text
     WHEN 'all' THEN true
     WHEN 'none' THEN c.persona_id IS NULL
-    ELSE c.persona_id = $6::uuid
-      OR EXISTS (SELECT 1 FROM chat_participants cp WHERE cp.chat_id = c.id AND cp.persona_id = $6::uuid) END
+    ELSE c.persona_id = $7::uuid
+      OR EXISTS (SELECT 1 FROM chat_participants cp WHERE cp.chat_id = c.id AND cp.persona_id = $7::uuid) END
   -- App conversations are listed only by their app's explicit space id.
   -- space_filter: 'none' (outside any space), 'id' (space_id), else all personal chats.
-  AND CASE $7::text
+  AND CASE $8::text
     WHEN 'none' THEN c.space_id IS NULL
-    WHEN 'id' THEN c.space_id = $8::uuid
+    WHEN 'id' THEN c.space_id = $9::uuid
     ELSE NOT EXISTS (SELECT 1 FROM chat_spaces sp WHERE sp.id = c.space_id AND sp.app IS NOT NULL) END
 ORDER BY COALESCE(c.last_message_at, c.created_at) DESC, c.id DESC
-LIMIT $10 OFFSET $9
+LIMIT $11 OFFSET $10
 `
 
 type ListChatsForUserParams struct {
 	WorkspaceID   uuid.UUID
 	CreatedBy     uuid.UUID
 	Archived      bool
+	ScheduledOnly bool
 	ProjectKey    *string
 	PersonaFilter string
 	PersonaID     *uuid.UUID
@@ -2350,12 +2363,14 @@ type ListChatsForUserParams struct {
 	RowLimit      int32
 }
 
-// One page of a person's chats: archived or not, optionally one project.
+// One page of a person's chats: archived or not, optionally one project, or only
+// persistent scheduled chats when scheduled_only is true.
 func (q *Queries) ListChatsForUser(ctx context.Context, arg ListChatsForUserParams) ([]ChatSession, error) {
 	rows, err := q.db.Query(ctx, listChatsForUser,
 		arg.WorkspaceID,
 		arg.CreatedBy,
 		arg.Archived,
+		arg.ScheduledOnly,
 		arg.ProjectKey,
 		arg.PersonaFilter,
 		arg.PersonaID,
@@ -4463,6 +4478,118 @@ func (q *Queries) TakeNextPendingChatSteer(ctx context.Context, runID uuid.UUID)
 		&i.State,
 		&i.CreatedAt,
 		&i.DeliveredAt,
+	)
+	return i, err
+}
+
+const unarchiveChatSession = `-- name: UnarchiveChatSession :one
+UPDATE chat_sessions SET archived = false, revision = revision + 1, updated_at = now()
+WHERE id = $1 RETURNING id, workspace_id, project_id, title, created_by, agent_id, harness, model, current_run_id, state, archived, revision, created_at, updated_at, last_message_at, persona_id, repo_url, effort, speaker_persona_id, queued_persona_ids, relay_turns, relay_limit, interrupt_message_id, last_read_seq, hidden, connector_ids, space_id, work_branches, commit_email, secret_ids, temporary, pending_repo_url, parent_chat_id, auto_model, anchor_message_id, second_opinion, last_assistant_seq, compact_pending, compact_focus, auto_rollover_tokens, forked_from_chat_id, forked_from_message_id, local_only
+`
+
+func (q *Queries) UnarchiveChatSession(ctx context.Context, id uuid.UUID) (ChatSession, error) {
+	row := q.db.QueryRow(ctx, unarchiveChatSession, id)
+	var i ChatSession
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.ProjectID,
+		&i.Title,
+		&i.CreatedBy,
+		&i.AgentID,
+		&i.Harness,
+		&i.Model,
+		&i.CurrentRunID,
+		&i.State,
+		&i.Archived,
+		&i.Revision,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.LastMessageAt,
+		&i.PersonaID,
+		&i.RepoUrl,
+		&i.Effort,
+		&i.SpeakerPersonaID,
+		&i.QueuedPersonaIds,
+		&i.RelayTurns,
+		&i.RelayLimit,
+		&i.InterruptMessageID,
+		&i.LastReadSeq,
+		&i.Hidden,
+		&i.ConnectorIds,
+		&i.SpaceID,
+		&i.WorkBranches,
+		&i.CommitEmail,
+		&i.SecretIds,
+		&i.Temporary,
+		&i.PendingRepoUrl,
+		&i.ParentChatID,
+		&i.AutoModel,
+		&i.AnchorMessageID,
+		&i.SecondOpinion,
+		&i.LastAssistantSeq,
+		&i.CompactPending,
+		&i.CompactFocus,
+		&i.AutoRolloverTokens,
+		&i.ForkedFromChatID,
+		&i.ForkedFromMessageID,
+		&i.LocalOnly,
+	)
+	return i, err
+}
+
+const unhideChatSession = `-- name: UnhideChatSession :one
+UPDATE chat_sessions SET hidden = false, updated_at = now()
+WHERE id = $1 RETURNING id, workspace_id, project_id, title, created_by, agent_id, harness, model, current_run_id, state, archived, revision, created_at, updated_at, last_message_at, persona_id, repo_url, effort, speaker_persona_id, queued_persona_ids, relay_turns, relay_limit, interrupt_message_id, last_read_seq, hidden, connector_ids, space_id, work_branches, commit_email, secret_ids, temporary, pending_repo_url, parent_chat_id, auto_model, anchor_message_id, second_opinion, last_assistant_seq, compact_pending, compact_focus, auto_rollover_tokens, forked_from_chat_id, forked_from_message_id, local_only
+`
+
+func (q *Queries) UnhideChatSession(ctx context.Context, id uuid.UUID) (ChatSession, error) {
+	row := q.db.QueryRow(ctx, unhideChatSession, id)
+	var i ChatSession
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.ProjectID,
+		&i.Title,
+		&i.CreatedBy,
+		&i.AgentID,
+		&i.Harness,
+		&i.Model,
+		&i.CurrentRunID,
+		&i.State,
+		&i.Archived,
+		&i.Revision,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.LastMessageAt,
+		&i.PersonaID,
+		&i.RepoUrl,
+		&i.Effort,
+		&i.SpeakerPersonaID,
+		&i.QueuedPersonaIds,
+		&i.RelayTurns,
+		&i.RelayLimit,
+		&i.InterruptMessageID,
+		&i.LastReadSeq,
+		&i.Hidden,
+		&i.ConnectorIds,
+		&i.SpaceID,
+		&i.WorkBranches,
+		&i.CommitEmail,
+		&i.SecretIds,
+		&i.Temporary,
+		&i.PendingRepoUrl,
+		&i.ParentChatID,
+		&i.AutoModel,
+		&i.AnchorMessageID,
+		&i.SecondOpinion,
+		&i.LastAssistantSeq,
+		&i.CompactPending,
+		&i.CompactFocus,
+		&i.AutoRolloverTokens,
+		&i.ForkedFromChatID,
+		&i.ForkedFromMessageID,
+		&i.LocalOnly,
 	)
 	return i, err
 }

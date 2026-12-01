@@ -14,27 +14,30 @@ import (
 )
 
 const activeScheduledRuns = `-- name: ActiveScheduledRuns :many
-SELECT r.id, r.task_id, r.chat_id, r.workflow_run_id, r.trigger, r.state, r.summary, r.error, r.cost_micros, r.started_at, r.finished_at, t.workspace_id, t.user_id, t.kind, t.max_minutes, t.max_cost_micros FROM scheduled_task_runs r JOIN scheduled_tasks t ON t.id = r.task_id
+SELECT r.id, r.task_id, r.chat_id, r.workflow_run_id, r.trigger, r.state, r.summary, r.error, r.cost_micros, r.started_at, r.finished_at, r.trigger_message_id, r.fresh_context, t.workspace_id, t.user_id, t.kind, t.max_minutes, t.max_cost_micros
+FROM scheduled_task_runs r JOIN scheduled_tasks t ON t.id = r.task_id
 WHERE r.state IN ('running', 'waiting') ORDER BY r.started_at LIMIT 200
 `
 
 type ActiveScheduledRunsRow struct {
-	ID            uuid.UUID
-	TaskID        uuid.UUID
-	ChatID        *uuid.UUID
-	WorkflowRunID *uuid.UUID
-	Trigger       string
-	State         string
-	Summary       string
-	Error         string
-	CostMicros    int64
-	StartedAt     time.Time
-	FinishedAt    *time.Time
-	WorkspaceID   uuid.UUID
-	UserID        uuid.UUID
-	Kind          string
-	MaxMinutes    *int32
-	MaxCostMicros *int64
+	ID               uuid.UUID
+	TaskID           uuid.UUID
+	ChatID           *uuid.UUID
+	WorkflowRunID    *uuid.UUID
+	Trigger          string
+	State            string
+	Summary          string
+	Error            string
+	CostMicros       int64
+	StartedAt        time.Time
+	FinishedAt       *time.Time
+	TriggerMessageID *uuid.UUID
+	FreshContext     bool
+	WorkspaceID      uuid.UUID
+	UserID           uuid.UUID
+	Kind             string
+	MaxMinutes       *int32
+	MaxCostMicros    *int64
 }
 
 func (q *Queries) ActiveScheduledRuns(ctx context.Context) ([]ActiveScheduledRunsRow, error) {
@@ -58,6 +61,8 @@ func (q *Queries) ActiveScheduledRuns(ctx context.Context) ([]ActiveScheduledRun
 			&i.CostMicros,
 			&i.StartedAt,
 			&i.FinishedAt,
+			&i.TriggerMessageID,
+			&i.FreshContext,
 			&i.WorkspaceID,
 			&i.UserID,
 			&i.Kind,
@@ -89,22 +94,32 @@ func (q *Queries) AdvanceScheduledTask(ctx context.Context, arg AdvanceScheduled
 }
 
 const attachScheduledRun = `-- name: AttachScheduledRun :exec
-UPDATE scheduled_task_runs SET chat_id = $2, workflow_run_id = $3 WHERE id = $1
+UPDATE scheduled_task_runs
+SET chat_id = $2, workflow_run_id = $3, trigger_message_id = $4, fresh_context = $5
+WHERE id = $1
 `
 
 type AttachScheduledRunParams struct {
-	ID            uuid.UUID
-	ChatID        *uuid.UUID
-	WorkflowRunID *uuid.UUID
+	ID               uuid.UUID
+	ChatID           *uuid.UUID
+	WorkflowRunID    *uuid.UUID
+	TriggerMessageID *uuid.UUID
+	FreshContext     bool
 }
 
 func (q *Queries) AttachScheduledRun(ctx context.Context, arg AttachScheduledRunParams) error {
-	_, err := q.db.Exec(ctx, attachScheduledRun, arg.ID, arg.ChatID, arg.WorkflowRunID)
+	_, err := q.db.Exec(ctx, attachScheduledRun,
+		arg.ID,
+		arg.ChatID,
+		arg.WorkflowRunID,
+		arg.TriggerMessageID,
+		arg.FreshContext,
+	)
 	return err
 }
 
 const createScheduledRun = `-- name: CreateScheduledRun :one
-INSERT INTO scheduled_task_runs (task_id, trigger) VALUES ($1, $2) RETURNING id, task_id, chat_id, workflow_run_id, trigger, state, summary, error, cost_micros, started_at, finished_at
+INSERT INTO scheduled_task_runs (task_id, trigger) VALUES ($1, $2) RETURNING id, task_id, chat_id, workflow_run_id, trigger, state, summary, error, cost_micros, started_at, finished_at, trigger_message_id, fresh_context
 `
 
 type CreateScheduledRunParams struct {
@@ -127,39 +142,55 @@ func (q *Queries) CreateScheduledRun(ctx context.Context, arg CreateScheduledRun
 		&i.CostMicros,
 		&i.StartedAt,
 		&i.FinishedAt,
+		&i.TriggerMessageID,
+		&i.FreshContext,
 	)
 	return i, err
 }
 
 const createScheduledTask = `-- name: CreateScheduledTask :one
 
-INSERT INTO scheduled_tasks (workspace_id, user_id, name, kind, instructions, workflow_id, persona_id, project_id, connector_ids, custom_app_id, custom_app_tool, custom_app_args, frequency, weekdays, month_day, at_time, timezone, cron, enabled, max_minutes, max_cost_micros, next_run_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22) RETURNING id, workspace_id, user_id, name, kind, instructions, workflow_id, persona_id, project_id, connector_ids, frequency, weekdays, month_day, at_time, timezone, cron, enabled, max_minutes, max_cost_micros, next_run_at, revision, created_at, updated_at, custom_app_id, custom_app_tool, custom_app_args
+INSERT INTO scheduled_tasks (
+  workspace_id, user_id, name, kind, instructions, workflow_id, persona_id, project_id, space_id, chat_id,
+  connector_ids, custom_app_id, custom_app_tool, custom_app_args,
+  frequency, weekdays, month_day, at_time, timezone, cron, enabled,
+  fresh_chat_per_run, fresh_context_per_run, max_minutes, max_cost_micros, next_run_at
+)
+VALUES (
+  $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
+  $11, $12, $13, $14,
+  $15, $16, $17, $18, $19, $20, $21,
+  $22, $23, $24, $25, $26
+) RETURNING id, workspace_id, user_id, name, kind, instructions, workflow_id, persona_id, project_id, connector_ids, frequency, weekdays, month_day, at_time, timezone, cron, enabled, max_minutes, max_cost_micros, next_run_at, revision, created_at, updated_at, custom_app_id, custom_app_tool, custom_app_args, space_id, chat_id, fresh_chat_per_run, fresh_context_per_run
 `
 
 type CreateScheduledTaskParams struct {
-	WorkspaceID   uuid.UUID
-	UserID        uuid.UUID
-	Name          string
-	Kind          string
-	Instructions  string
-	WorkflowID    *uuid.UUID
-	PersonaID     *uuid.UUID
-	ProjectID     *uuid.UUID
-	ConnectorIds  []uuid.UUID
-	CustomAppID   *uuid.UUID
-	CustomAppTool string
-	CustomAppArgs json.RawMessage
-	Frequency     string
-	Weekdays      []int32
-	MonthDay      int32
-	AtTime        string
-	Timezone      string
-	Cron          string
-	Enabled       bool
-	MaxMinutes    *int32
-	MaxCostMicros *int64
-	NextRunAt     *time.Time
+	WorkspaceID        uuid.UUID
+	UserID             uuid.UUID
+	Name               string
+	Kind               string
+	Instructions       string
+	WorkflowID         *uuid.UUID
+	PersonaID          *uuid.UUID
+	ProjectID          *uuid.UUID
+	SpaceID            *uuid.UUID
+	ChatID             *uuid.UUID
+	ConnectorIds       []uuid.UUID
+	CustomAppID        *uuid.UUID
+	CustomAppTool      string
+	CustomAppArgs      json.RawMessage
+	Frequency          string
+	Weekdays           []int32
+	MonthDay           int32
+	AtTime             string
+	Timezone           string
+	Cron               string
+	Enabled            bool
+	FreshChatPerRun    bool
+	FreshContextPerRun bool
+	MaxMinutes         *int32
+	MaxCostMicros      *int64
+	NextRunAt          *time.Time
 }
 
 // Scheduled tasks are private to one person.
@@ -173,6 +204,8 @@ func (q *Queries) CreateScheduledTask(ctx context.Context, arg CreateScheduledTa
 		arg.WorkflowID,
 		arg.PersonaID,
 		arg.ProjectID,
+		arg.SpaceID,
+		arg.ChatID,
 		arg.ConnectorIds,
 		arg.CustomAppID,
 		arg.CustomAppTool,
@@ -184,6 +217,8 @@ func (q *Queries) CreateScheduledTask(ctx context.Context, arg CreateScheduledTa
 		arg.Timezone,
 		arg.Cron,
 		arg.Enabled,
+		arg.FreshChatPerRun,
+		arg.FreshContextPerRun,
 		arg.MaxMinutes,
 		arg.MaxCostMicros,
 		arg.NextRunAt,
@@ -216,6 +251,10 @@ func (q *Queries) CreateScheduledTask(ctx context.Context, arg CreateScheduledTa
 		&i.CustomAppID,
 		&i.CustomAppTool,
 		&i.CustomAppArgs,
+		&i.SpaceID,
+		&i.ChatID,
+		&i.FreshChatPerRun,
+		&i.FreshContextPerRun,
 	)
 	return i, err
 }
@@ -262,7 +301,7 @@ func (q *Queries) FinishScheduledRun(ctx context.Context, arg FinishScheduledRun
 }
 
 const getScheduledTask = `-- name: GetScheduledTask :one
-SELECT id, workspace_id, user_id, name, kind, instructions, workflow_id, persona_id, project_id, connector_ids, frequency, weekdays, month_day, at_time, timezone, cron, enabled, max_minutes, max_cost_micros, next_run_at, revision, created_at, updated_at, custom_app_id, custom_app_tool, custom_app_args FROM scheduled_tasks WHERE id = $1 AND workspace_id = $2 AND user_id = $3
+SELECT id, workspace_id, user_id, name, kind, instructions, workflow_id, persona_id, project_id, connector_ids, frequency, weekdays, month_day, at_time, timezone, cron, enabled, max_minutes, max_cost_micros, next_run_at, revision, created_at, updated_at, custom_app_id, custom_app_tool, custom_app_args, space_id, chat_id, fresh_chat_per_run, fresh_context_per_run FROM scheduled_tasks WHERE id = $1 AND workspace_id = $2 AND user_id = $3
 `
 
 type GetScheduledTaskParams struct {
@@ -301,6 +340,58 @@ func (q *Queries) GetScheduledTask(ctx context.Context, arg GetScheduledTaskPara
 		&i.CustomAppID,
 		&i.CustomAppTool,
 		&i.CustomAppArgs,
+		&i.SpaceID,
+		&i.ChatID,
+		&i.FreshChatPerRun,
+		&i.FreshContextPerRun,
+	)
+	return i, err
+}
+
+const getScheduledTaskByChat = `-- name: GetScheduledTaskByChat :one
+SELECT id, workspace_id, user_id, name, kind, instructions, workflow_id, persona_id, project_id, connector_ids, frequency, weekdays, month_day, at_time, timezone, cron, enabled, max_minutes, max_cost_micros, next_run_at, revision, created_at, updated_at, custom_app_id, custom_app_tool, custom_app_args, space_id, chat_id, fresh_chat_per_run, fresh_context_per_run FROM scheduled_tasks WHERE chat_id = $1 AND workspace_id = $2 AND user_id = $3
+`
+
+type GetScheduledTaskByChatParams struct {
+	ChatID      *uuid.UUID
+	WorkspaceID uuid.UUID
+	UserID      uuid.UUID
+}
+
+func (q *Queries) GetScheduledTaskByChat(ctx context.Context, arg GetScheduledTaskByChatParams) (ScheduledTask, error) {
+	row := q.db.QueryRow(ctx, getScheduledTaskByChat, arg.ChatID, arg.WorkspaceID, arg.UserID)
+	var i ScheduledTask
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.UserID,
+		&i.Name,
+		&i.Kind,
+		&i.Instructions,
+		&i.WorkflowID,
+		&i.PersonaID,
+		&i.ProjectID,
+		&i.ConnectorIds,
+		&i.Frequency,
+		&i.Weekdays,
+		&i.MonthDay,
+		&i.AtTime,
+		&i.Timezone,
+		&i.Cron,
+		&i.Enabled,
+		&i.MaxMinutes,
+		&i.MaxCostMicros,
+		&i.NextRunAt,
+		&i.Revision,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.CustomAppID,
+		&i.CustomAppTool,
+		&i.CustomAppArgs,
+		&i.SpaceID,
+		&i.ChatID,
+		&i.FreshChatPerRun,
+		&i.FreshContextPerRun,
 	)
 	return i, err
 }
@@ -338,9 +429,18 @@ func (q *Queries) GetWorkflowRunByID(ctx context.Context, id uuid.UUID) (Workflo
 }
 
 const hasActiveScheduledRun = `-- name: HasActiveScheduledRun :one
-SELECT EXISTS (SELECT 1 FROM scheduled_task_runs WHERE task_id = $1 AND state IN ('running', 'waiting'))::bool
+SELECT (
+  EXISTS (SELECT 1 FROM scheduled_task_runs WHERE task_id = $1 AND state IN ('running', 'waiting'))
+  OR EXISTS (
+    SELECT 1 FROM scheduled_tasks t
+    JOIN chat_sessions c ON c.id = t.chat_id
+    WHERE t.id = $1 AND NOT t.fresh_chat_per_run AND c.state = 'running'
+  )
+)::bool
 `
 
+// True when this task already has a run in flight OR its persistent chat is
+// actively answering the person (never collide with a live conversation).
 func (q *Queries) HasActiveScheduledRun(ctx context.Context, taskID uuid.UUID) (bool, error) {
 	row := q.db.QueryRow(ctx, hasActiveScheduledRun, taskID)
 	var column_1 bool
@@ -359,8 +459,51 @@ func (q *Queries) LastAssistantBody(ctx context.Context, sessionID uuid.UUID) (s
 	return body_md, err
 }
 
+const lastAssistantReplyAfterMessage = `-- name: LastAssistantReplyAfterMessage :one
+WITH trig AS (
+  SELECT cm.seq AS trig_seq
+  FROM chat_messages cm
+  WHERE cm.id = $2::uuid
+    AND cm.session_id = $1::uuid
+), next_user AS (
+  SELECT min(u.seq) AS next_seq
+  FROM chat_messages u
+  JOIN trig ON u.seq > trig.trig_seq
+  WHERE u.session_id = $1::uuid
+    AND u.role = 'user'
+)
+SELECT m.body_md, m.usage
+FROM chat_messages m
+JOIN trig ON m.seq > trig.trig_seq
+LEFT JOIN next_user ON true
+WHERE m.session_id = $1::uuid
+  AND m.role = 'assistant'
+  AND (next_user.next_seq IS NULL OR m.seq < next_user.next_seq)
+ORDER BY m.seq DESC
+LIMIT 1
+`
+
+type LastAssistantReplyAfterMessageParams struct {
+	SessionID        uuid.UUID
+	TriggerMessageID uuid.UUID
+}
+
+type LastAssistantReplyAfterMessageRow struct {
+	BodyMd string
+	Usage  []byte
+}
+
+// Assistant reply produced for a specific trigger message in a persistent recurring chat:
+// searches messages strictly after the trigger and before any subsequent user message.
+func (q *Queries) LastAssistantReplyAfterMessage(ctx context.Context, arg LastAssistantReplyAfterMessageParams) (LastAssistantReplyAfterMessageRow, error) {
+	row := q.db.QueryRow(ctx, lastAssistantReplyAfterMessage, arg.SessionID, arg.TriggerMessageID)
+	var i LastAssistantReplyAfterMessageRow
+	err := row.Scan(&i.BodyMd, &i.Usage)
+	return i, err
+}
+
 const listScheduledTasks = `-- name: ListScheduledTasks :many
-SELECT id, workspace_id, user_id, name, kind, instructions, workflow_id, persona_id, project_id, connector_ids, frequency, weekdays, month_day, at_time, timezone, cron, enabled, max_minutes, max_cost_micros, next_run_at, revision, created_at, updated_at, custom_app_id, custom_app_tool, custom_app_args FROM scheduled_tasks WHERE workspace_id = $1 AND user_id = $2 ORDER BY created_at, id
+SELECT id, workspace_id, user_id, name, kind, instructions, workflow_id, persona_id, project_id, connector_ids, frequency, weekdays, month_day, at_time, timezone, cron, enabled, max_minutes, max_cost_micros, next_run_at, revision, created_at, updated_at, custom_app_id, custom_app_tool, custom_app_args, space_id, chat_id, fresh_chat_per_run, fresh_context_per_run FROM scheduled_tasks WHERE workspace_id = $1 AND user_id = $2 ORDER BY created_at, id
 `
 
 type ListScheduledTasksParams struct {
@@ -404,6 +547,10 @@ func (q *Queries) ListScheduledTasks(ctx context.Context, arg ListScheduledTasks
 			&i.CustomAppID,
 			&i.CustomAppTool,
 			&i.CustomAppArgs,
+			&i.SpaceID,
+			&i.ChatID,
+			&i.FreshChatPerRun,
+			&i.FreshContextPerRun,
 		); err != nil {
 			return nil, err
 		}
@@ -416,7 +563,7 @@ func (q *Queries) ListScheduledTasks(ctx context.Context, arg ListScheduledTasks
 }
 
 const nextDueScheduledTask = `-- name: NextDueScheduledTask :one
-SELECT id, workspace_id, user_id, name, kind, instructions, workflow_id, persona_id, project_id, connector_ids, frequency, weekdays, month_day, at_time, timezone, cron, enabled, max_minutes, max_cost_micros, next_run_at, revision, created_at, updated_at, custom_app_id, custom_app_tool, custom_app_args FROM scheduled_tasks WHERE enabled AND next_run_at <= now() ORDER BY next_run_at LIMIT 1 FOR UPDATE SKIP LOCKED
+SELECT id, workspace_id, user_id, name, kind, instructions, workflow_id, persona_id, project_id, connector_ids, frequency, weekdays, month_day, at_time, timezone, cron, enabled, max_minutes, max_cost_micros, next_run_at, revision, created_at, updated_at, custom_app_id, custom_app_tool, custom_app_args, space_id, chat_id, fresh_chat_per_run, fresh_context_per_run FROM scheduled_tasks WHERE enabled AND next_run_at <= now() ORDER BY next_run_at LIMIT 1 FOR UPDATE SKIP LOCKED
 `
 
 // However many times a task came due while Vesper was off, it is claimed once:
@@ -451,16 +598,20 @@ func (q *Queries) NextDueScheduledTask(ctx context.Context) (ScheduledTask, erro
 		&i.CustomAppID,
 		&i.CustomAppTool,
 		&i.CustomAppArgs,
+		&i.SpaceID,
+		&i.ChatID,
+		&i.FreshChatPerRun,
+		&i.FreshContextPerRun,
 	)
 	return i, err
 }
 
 const recentScheduledRuns = `-- name: RecentScheduledRuns :many
-SELECT id, task_id, chat_id, workflow_run_id, trigger, state, summary, error, cost_micros, started_at, finished_at, n FROM (
-  SELECT r.id, r.task_id, r.chat_id, r.workflow_run_id, r.trigger, r.state, r.summary, r.error, r.cost_micros, r.started_at, r.finished_at, row_number() OVER (PARTITION BY r.task_id ORDER BY r.started_at DESC, r.id DESC) AS n
+SELECT id, task_id, chat_id, workflow_run_id, trigger, state, summary, error, cost_micros, started_at, finished_at, trigger_message_id, fresh_context, n FROM (
+  SELECT r.id, r.task_id, r.chat_id, r.workflow_run_id, r.trigger, r.state, r.summary, r.error, r.cost_micros, r.started_at, r.finished_at, r.trigger_message_id, r.fresh_context, row_number() OVER (PARTITION BY r.task_id ORDER BY r.started_at DESC, r.id DESC) AS n
   FROM scheduled_task_runs r JOIN scheduled_tasks t ON t.id = r.task_id
   WHERE t.workspace_id = $1 AND t.user_id = $2
-) ranked WHERE n <= 10 ORDER BY started_at DESC, id DESC
+) ranked WHERE n <= 25 ORDER BY started_at DESC, id DESC
 `
 
 type RecentScheduledRunsParams struct {
@@ -469,21 +620,23 @@ type RecentScheduledRunsParams struct {
 }
 
 type RecentScheduledRunsRow struct {
-	ID            uuid.UUID
-	TaskID        uuid.UUID
-	ChatID        *uuid.UUID
-	WorkflowRunID *uuid.UUID
-	Trigger       string
-	State         string
-	Summary       string
-	Error         string
-	CostMicros    int64
-	StartedAt     time.Time
-	FinishedAt    *time.Time
-	N             int64
+	ID               uuid.UUID
+	TaskID           uuid.UUID
+	ChatID           *uuid.UUID
+	WorkflowRunID    *uuid.UUID
+	Trigger          string
+	State            string
+	Summary          string
+	Error            string
+	CostMicros       int64
+	StartedAt        time.Time
+	FinishedAt       *time.Time
+	TriggerMessageID *uuid.UUID
+	FreshContext     bool
+	N                int64
 }
 
-// Each of the person's tasks' latest runs, newest first.
+// Each of the person's tasks' latest runs, newest first (up to 25 per task for 30d inspector stats).
 func (q *Queries) RecentScheduledRuns(ctx context.Context, arg RecentScheduledRunsParams) ([]RecentScheduledRunsRow, error) {
 	rows, err := q.db.Query(ctx, recentScheduledRuns, arg.WorkspaceID, arg.UserID)
 	if err != nil {
@@ -505,7 +658,159 @@ func (q *Queries) RecentScheduledRuns(ctx context.Context, arg RecentScheduledRu
 			&i.CostMicros,
 			&i.StartedAt,
 			&i.FinishedAt,
+			&i.TriggerMessageID,
+			&i.FreshContext,
 			&i.N,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const scheduledRunsForMessages = `-- name: ScheduledRunsForMessages :many
+SELECT id, task_id, trigger_message_id, trigger, state, fresh_context, started_at, finished_at, cost_micros, error
+FROM scheduled_task_runs
+WHERE trigger_message_id = ANY($1::uuid[])
+`
+
+type ScheduledRunsForMessagesRow struct {
+	ID               uuid.UUID
+	TaskID           uuid.UUID
+	TriggerMessageID *uuid.UUID
+	Trigger          string
+	State            string
+	FreshContext     bool
+	StartedAt        time.Time
+	FinishedAt       *time.Time
+	CostMicros       int64
+	Error            string
+}
+
+func (q *Queries) ScheduledRunsForMessages(ctx context.Context, messageIds []uuid.UUID) ([]ScheduledRunsForMessagesRow, error) {
+	rows, err := q.db.Query(ctx, scheduledRunsForMessages, messageIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ScheduledRunsForMessagesRow{}
+	for rows.Next() {
+		var i ScheduledRunsForMessagesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.TaskID,
+			&i.TriggerMessageID,
+			&i.Trigger,
+			&i.State,
+			&i.FreshContext,
+			&i.StartedAt,
+			&i.FinishedAt,
+			&i.CostMicros,
+			&i.Error,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const scheduledTasksForChats = `-- name: ScheduledTasksForChats :many
+SELECT
+  c.id AS chat_id,
+  coalesce(t.chat_id = c.id, false)::bool AS is_persistent_thread,
+  t.id, t.name, t.enabled, t.frequency, t.weekdays, t.month_day, t.at_time, t.timezone, t.cron,
+  t.next_run_at, t.fresh_chat_per_run, t.fresh_context_per_run, t.revision,
+  coalesce(lr.state, '')::text AS last_run_state,
+  coalesce(lr.started_at, to_timestamp(0))::timestamptz AS last_run_at,
+  coalesce(lr.error, '')::text AS last_run_error
+FROM chat_sessions c
+JOIN LATERAL (
+  SELECT st.id, st.workspace_id, st.user_id, st.name, st.kind, st.instructions, st.workflow_id, st.persona_id, st.project_id, st.connector_ids, st.frequency, st.weekdays, st.month_day, st.at_time, st.timezone, st.cron, st.enabled, st.max_minutes, st.max_cost_micros, st.next_run_at, st.revision, st.created_at, st.updated_at, st.custom_app_id, st.custom_app_tool, st.custom_app_args, st.space_id, st.chat_id, st.fresh_chat_per_run, st.fresh_context_per_run
+  FROM scheduled_tasks st
+  WHERE st.workspace_id = $1
+    AND st.user_id = $2
+    AND (
+      st.chat_id = c.id
+      OR EXISTS (SELECT 1 FROM scheduled_task_runs sr WHERE sr.task_id = st.id AND sr.chat_id = c.id)
+    )
+  ORDER BY coalesce(st.chat_id = c.id, false) DESC, st.updated_at DESC
+  LIMIT 1
+) t ON true
+LEFT JOIN LATERAL (
+  SELECT r.id, r.state, r.started_at, r.error
+  FROM scheduled_task_runs r
+  WHERE r.task_id = t.id
+  ORDER BY r.started_at DESC, r.id DESC
+  LIMIT 1
+) lr ON true
+WHERE c.id = ANY($3::uuid[])
+`
+
+type ScheduledTasksForChatsParams struct {
+	WorkspaceID uuid.UUID
+	UserID      uuid.UUID
+	ChatIds     []uuid.UUID
+}
+
+type ScheduledTasksForChatsRow struct {
+	ChatID             uuid.UUID
+	IsPersistentThread bool
+	ID                 uuid.UUID
+	Name               string
+	Enabled            bool
+	Frequency          string
+	Weekdays           []int32
+	MonthDay           int32
+	AtTime             string
+	Timezone           string
+	Cron               string
+	NextRunAt          *time.Time
+	FreshChatPerRun    bool
+	FreshContextPerRun bool
+	Revision           int32
+	LastRunState       string
+	LastRunAt          time.Time
+	LastRunError       string
+}
+
+// Batch lookup of scheduled task metadata for a set of chats: either the task that
+// owns the chat as its persistent thread, or the task whose run spawned a per-run chat.
+func (q *Queries) ScheduledTasksForChats(ctx context.Context, arg ScheduledTasksForChatsParams) ([]ScheduledTasksForChatsRow, error) {
+	rows, err := q.db.Query(ctx, scheduledTasksForChats, arg.WorkspaceID, arg.UserID, arg.ChatIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ScheduledTasksForChatsRow{}
+	for rows.Next() {
+		var i ScheduledTasksForChatsRow
+		if err := rows.Scan(
+			&i.ChatID,
+			&i.IsPersistentThread,
+			&i.ID,
+			&i.Name,
+			&i.Enabled,
+			&i.Frequency,
+			&i.Weekdays,
+			&i.MonthDay,
+			&i.AtTime,
+			&i.Timezone,
+			&i.Cron,
+			&i.NextRunAt,
+			&i.FreshChatPerRun,
+			&i.FreshContextPerRun,
+			&i.Revision,
+			&i.LastRunState,
+			&i.LastRunAt,
+			&i.LastRunError,
 		); err != nil {
 			return nil, err
 		}
@@ -531,35 +836,91 @@ func (q *Queries) SetScheduledRunState(ctx context.Context, arg SetScheduledRunS
 	return err
 }
 
+const setScheduledTaskChat = `-- name: SetScheduledTaskChat :one
+UPDATE scheduled_tasks SET chat_id = $2, updated_at = now() WHERE id = $1 RETURNING id, workspace_id, user_id, name, kind, instructions, workflow_id, persona_id, project_id, connector_ids, frequency, weekdays, month_day, at_time, timezone, cron, enabled, max_minutes, max_cost_micros, next_run_at, revision, created_at, updated_at, custom_app_id, custom_app_tool, custom_app_args, space_id, chat_id, fresh_chat_per_run, fresh_context_per_run
+`
+
+type SetScheduledTaskChatParams struct {
+	ID     uuid.UUID
+	ChatID *uuid.UUID
+}
+
+func (q *Queries) SetScheduledTaskChat(ctx context.Context, arg SetScheduledTaskChatParams) (ScheduledTask, error) {
+	row := q.db.QueryRow(ctx, setScheduledTaskChat, arg.ID, arg.ChatID)
+	var i ScheduledTask
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.UserID,
+		&i.Name,
+		&i.Kind,
+		&i.Instructions,
+		&i.WorkflowID,
+		&i.PersonaID,
+		&i.ProjectID,
+		&i.ConnectorIds,
+		&i.Frequency,
+		&i.Weekdays,
+		&i.MonthDay,
+		&i.AtTime,
+		&i.Timezone,
+		&i.Cron,
+		&i.Enabled,
+		&i.MaxMinutes,
+		&i.MaxCostMicros,
+		&i.NextRunAt,
+		&i.Revision,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.CustomAppID,
+		&i.CustomAppTool,
+		&i.CustomAppArgs,
+		&i.SpaceID,
+		&i.ChatID,
+		&i.FreshChatPerRun,
+		&i.FreshContextPerRun,
+	)
+	return i, err
+}
+
 const updateScheduledTask = `-- name: UpdateScheduledTask :one
-UPDATE scheduled_tasks SET name = $4, kind = $5, instructions = $6, workflow_id = $7, persona_id = $8, project_id = $9, connector_ids = $10, custom_app_id = $11, custom_app_tool = $12, custom_app_args = $13, frequency = $14, weekdays = $15, month_day = $16, at_time = $17, timezone = $18, cron = $19, enabled = $20, max_minutes = $21, max_cost_micros = $22, next_run_at = $23, revision = revision + 1, updated_at = now()
-WHERE id = $1 AND workspace_id = $2 AND revision = $3 RETURNING id, workspace_id, user_id, name, kind, instructions, workflow_id, persona_id, project_id, connector_ids, frequency, weekdays, month_day, at_time, timezone, cron, enabled, max_minutes, max_cost_micros, next_run_at, revision, created_at, updated_at, custom_app_id, custom_app_tool, custom_app_args
+UPDATE scheduled_tasks
+SET name = $4, kind = $5, instructions = $6, workflow_id = $7, persona_id = $8, project_id = $9, space_id = $10, chat_id = $11,
+    connector_ids = $12, custom_app_id = $13, custom_app_tool = $14, custom_app_args = $15,
+    frequency = $16, weekdays = $17, month_day = $18, at_time = $19, timezone = $20, cron = $21, enabled = $22,
+    fresh_chat_per_run = $23, fresh_context_per_run = $24, max_minutes = $25, max_cost_micros = $26, next_run_at = $27,
+    revision = revision + 1, updated_at = now()
+WHERE id = $1 AND workspace_id = $2 AND revision = $3 RETURNING id, workspace_id, user_id, name, kind, instructions, workflow_id, persona_id, project_id, connector_ids, frequency, weekdays, month_day, at_time, timezone, cron, enabled, max_minutes, max_cost_micros, next_run_at, revision, created_at, updated_at, custom_app_id, custom_app_tool, custom_app_args, space_id, chat_id, fresh_chat_per_run, fresh_context_per_run
 `
 
 type UpdateScheduledTaskParams struct {
-	ID            uuid.UUID
-	WorkspaceID   uuid.UUID
-	Revision      int32
-	Name          string
-	Kind          string
-	Instructions  string
-	WorkflowID    *uuid.UUID
-	PersonaID     *uuid.UUID
-	ProjectID     *uuid.UUID
-	ConnectorIds  []uuid.UUID
-	CustomAppID   *uuid.UUID
-	CustomAppTool string
-	CustomAppArgs json.RawMessage
-	Frequency     string
-	Weekdays      []int32
-	MonthDay      int32
-	AtTime        string
-	Timezone      string
-	Cron          string
-	Enabled       bool
-	MaxMinutes    *int32
-	MaxCostMicros *int64
-	NextRunAt     *time.Time
+	ID                 uuid.UUID
+	WorkspaceID        uuid.UUID
+	Revision           int32
+	Name               string
+	Kind               string
+	Instructions       string
+	WorkflowID         *uuid.UUID
+	PersonaID          *uuid.UUID
+	ProjectID          *uuid.UUID
+	SpaceID            *uuid.UUID
+	ChatID             *uuid.UUID
+	ConnectorIds       []uuid.UUID
+	CustomAppID        *uuid.UUID
+	CustomAppTool      string
+	CustomAppArgs      json.RawMessage
+	Frequency          string
+	Weekdays           []int32
+	MonthDay           int32
+	AtTime             string
+	Timezone           string
+	Cron               string
+	Enabled            bool
+	FreshChatPerRun    bool
+	FreshContextPerRun bool
+	MaxMinutes         *int32
+	MaxCostMicros      *int64
+	NextRunAt          *time.Time
 }
 
 // Returns no row when the revision is stale.
@@ -574,6 +935,8 @@ func (q *Queries) UpdateScheduledTask(ctx context.Context, arg UpdateScheduledTa
 		arg.WorkflowID,
 		arg.PersonaID,
 		arg.ProjectID,
+		arg.SpaceID,
+		arg.ChatID,
 		arg.ConnectorIds,
 		arg.CustomAppID,
 		arg.CustomAppTool,
@@ -585,6 +948,8 @@ func (q *Queries) UpdateScheduledTask(ctx context.Context, arg UpdateScheduledTa
 		arg.Timezone,
 		arg.Cron,
 		arg.Enabled,
+		arg.FreshChatPerRun,
+		arg.FreshContextPerRun,
 		arg.MaxMinutes,
 		arg.MaxCostMicros,
 		arg.NextRunAt,
@@ -617,6 +982,10 @@ func (q *Queries) UpdateScheduledTask(ctx context.Context, arg UpdateScheduledTa
 		&i.CustomAppID,
 		&i.CustomAppTool,
 		&i.CustomAppArgs,
+		&i.SpaceID,
+		&i.ChatID,
+		&i.FreshChatPerRun,
+		&i.FreshContextPerRun,
 	)
 	return i, err
 }

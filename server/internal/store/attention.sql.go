@@ -149,7 +149,7 @@ WITH items AS (
  -- Workflow gates are private to the person who started the run.
  -- A scheduled task's result, and a connector tool waiting for a yes or no; both private.
  SELECT 'scheduled:'||r.id,'scheduled',st.name,CASE WHEN r.state='failed' THEN 'Failed: '||r.error ELSE left(r.summary,240) END,
- coalesce(CASE WHEN st.kind='custom_app' THEN coalesce('/apps/'||ca.slug,'/scheduled') WHEN r.workflow_run_id IS NOT NULL THEN '/workflows/runs/'||r.workflow_run_id ELSE '/chat/'||r.chat_id END,'/scheduled'),coalesce(p.key,''),'',r.finished_at,false,NULL,NULL,NULL
+ coalesce(CASE WHEN st.kind='custom_app' THEN coalesce('/apps/'||ca.slug,'/scheduled') WHEN r.workflow_run_id IS NOT NULL THEN '/workflows/runs/'||r.workflow_run_id WHEN r.chat_id IS NOT NULL AND r.trigger_message_id IS NOT NULL THEN '/chat/'||r.chat_id||'?message='||r.trigger_message_id ELSE '/chat/'||r.chat_id END,'/scheduled'),coalesce(p.key,''),'',r.finished_at,false,NULL,NULL,NULL
  FROM scheduled_task_runs r JOIN scheduled_tasks st ON st.id=r.task_id LEFT JOIN projects p ON p.id=st.project_id LEFT JOIN custom_apps ca ON ca.id=st.custom_app_id
  WHERE st.workspace_id=$3 AND st.user_id=$1 AND r.finished_at IS NOT NULL
  AND ((st.kind='custom_app' AND r.state='failed') OR (st.kind<>'custom_app' AND r.state IN ('done','failed')))
@@ -181,7 +181,7 @@ FROM items LEFT JOIN inbox_reads rd ON rd.user_id=$1 AND rd.item_id=items.id
 LEFT JOIN agents ag ON ag.id=items.agent_id
 WHERE ($2::text IS NULL OR items.project=$2)
 ORDER BY items.resolved, (rd.read_at IS NOT NULL AND rd.read_at>=items.created_at),
- CASE WHEN items.kind IN ('scheduled','merged','pr_approved') THEN 2 WHEN items.kind='mention' THEN 1 ELSE 0 END,
+ CASE WHEN items.kind IN ('merged','pr_approved') OR (items.kind='scheduled' AND items.summary NOT LIKE 'Failed: %') THEN 2 WHEN items.kind='mention' THEN 1 ELSE 0 END,
  items.created_at DESC,items.id LIMIT 500
 `
 
@@ -213,8 +213,8 @@ type ListInboxRow struct {
 
 // Every human gate in one list. agent_id, run_id and artifact_id let the
 // Inbox act on an item (reply, retry, cancel, review) without another lookup.
-// Open items to act on first, then mentions (which may ask), then news: plenty of unread
-// merged PRs or scheduled results must never push a pending approval past the limit.
+// Open items to act on first (including failed scheduled runs), then mentions (which may ask), then news: plenty of unread
+// merged PRs or successful scheduled results must never push a pending approval or failure past the limit.
 func (q *Queries) ListInbox(ctx context.Context, arg ListInboxParams) ([]ListInboxRow, error) {
 	rows, err := q.db.Query(ctx, listInbox, arg.UserID, arg.Project, arg.WorkspaceID)
 	if err != nil {
@@ -319,7 +319,7 @@ FROM needle CROSS JOIN LATERAL (
  SELECT 'course',lc.id,lc.topic,'/learn/'||lc.id,lc.state,lc.goal,coalesce(lc.ready_at,lc.created_at),lc.topic
  FROM learning_courses lc WHERE lc.workspace_id=$1 AND lc.user_id=$3
  UNION ALL
- SELECT 'scheduled',st.id,st.name,'/scheduled','',st.frequency,st.updated_at,st.name
+ SELECT 'scheduled',st.id,st.name,coalesce('/chat/'||st.chat_id,'/scheduled'),'',st.frequency,st.updated_at,st.name
  FROM scheduled_tasks st WHERE st.workspace_id=$1 AND st.user_id=$3
  UNION ALL
  -- Text and SVG canvases live in their chat; decks and designs are pages already.
