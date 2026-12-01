@@ -278,9 +278,9 @@ func (r *Runner) runWarRoomHarnessTurn(ctx context.Context, wsID uuid.UUID, hNam
 		env[k] = v
 	}
 	proc, err := r.Backend.Start(ctx, workspace, ExecSpec{
-		Name: "lazyagents-" + workspace,
-		Argv: append(append([]string{}, TurnWrapper...), inv.Argv...),
-		Env:  env,
+		Name:  "lazyagents-" + workspace,
+		Argv:  append(append([]string{}, TurnWrapper...), inv.Argv...),
+		Env:   env,
 		Files: files,
 	})
 	if err != nil {
