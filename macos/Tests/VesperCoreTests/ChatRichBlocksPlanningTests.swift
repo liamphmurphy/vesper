@@ -31,7 +31,9 @@ final class ChatRichBlocksPlanningTests: XCTestCase {
 
         let md = spec.markdownFallback
         XCTAssertTrue(md.contains("| Task | Agent time | Tokens | Cost | Risk | Your review |"))
-        XCTAssertTrue(md.contains("| **Total** | 23–37 min | 450k | $4.50 | Medium | 20 min |"))
+        // Only the second task gives a cost, so its total is marked as a lower bound.
+        XCTAssertEqual(totals.partial, ChatEstimateColumns(agentTime: false, tokens: false, cost: true, risk: false, review: false))
+        XCTAssertTrue(md.contains("| **Total** | 23–37 min | 450k | ≥ $4.50 | Medium | 20 min |"))
         XCTAssertTrue(md.contains("Spec parsers and tests"))
         XCTAssertTrue(md.contains("Assumes the macOS VM is warm."))
     }
@@ -70,6 +72,37 @@ final class ChatRichBlocksPlanningTests: XCTestCase {
         XCTAssertEqual(ChatEstimateSpec.formatCost(4.5), "$4.50")
         XCTAssertEqual(ChatEstimateSpec.formatCost(1234), "$1,234.00")
         XCTAssertEqual(ChatEstimateSpec.formatCost(0.001), "<$0.01")
+    }
+
+    func testEstimatePartialTotalsAreMarked() throws {
+        let spec = try ChatEstimateSpec.parse("""
+        {"items":[{"task":"A","agentMinutes":10,"tokens":1000,"reviewMinutes":5},{"task":"B","tokens":500}]}
+        """).get()
+        let totals = spec.totals
+        XCTAssertEqual(totals.partial, ChatEstimateColumns(agentTime: true, tokens: false, cost: false, risk: false, review: true))
+        XCTAssertEqual(ChatEstimateTotals.text("10 min", partial: totals.partial.agentTime), "≥ 10 min")
+        XCTAssertEqual(ChatEstimateTotals.text("1.5k", partial: totals.partial.tokens), "1.5k")
+        XCTAssertNil(ChatEstimateTotals.text(nil, partial: true))
+        XCTAssertTrue(spec.markdownFallback.contains("| **Total** | ≥ 10 min | 1.5k | ≥ 5 min |"))
+    }
+
+    func testEstimateDropsNonFiniteAndHugeNumbers() throws {
+        let spec = try ChatEstimateSpec.parse("""
+        {"items":[{"task":"x","tokens":1e30,"costUsd":"inf","agentMinutes":"1e999","reviewMinutes":[60,1e25]},{"task":"y","agentMinutes":["nan",5],"tokens":"-inf"}]}
+        """).get()
+        XCTAssertNil(spec.items[0].tokens)
+        XCTAssertNil(spec.items[0].costUsd)
+        XCTAssertNil(spec.items[0].agentMinutes)
+        XCTAssertEqual(spec.items[0].reviewMinutes, ChatEstimateRange(60))
+        XCTAssertEqual(spec.items[1].agentMinutes, ChatEstimateRange(5))
+        XCTAssertNil(spec.items[1].tokens)
+        XCTAssertFalse(spec.markdownFallback.isEmpty)
+
+        // Ranges built in code skip the parser; formatting still mustn't trap.
+        XCTAssertEqual(ChatEstimateSpec.formatMinutes(.nan), "0 min")
+        XCTAssertFalse(ChatEstimateSpec.formatMinutes(ChatEstimateRange(low: 60, high: .infinity)).isEmpty)
+        XCTAssertFalse(ChatEstimateSpec.formatTokens(1e30).isEmpty)
+        XCTAssertFalse(ChatEstimateSpec.formatTokens(.infinity).isEmpty)
     }
 
     func testEstimateErrors() {
@@ -148,12 +181,44 @@ final class ChatRichBlocksPlanningTests: XCTestCase {
 
         let several = try ChatDecisionSpec.parse(#"{"title":"A/B","options":[{"name":"A"},{"name":"B","chosen":true},{"name":"C","chosen":true}],"confidence":100,"path":"Team/ADRs/"}"#).get()
         XCTAssertEqual(several.chosenIndex, 1)
+        XCTAssertEqual(several.confidence, 99)
         XCTAssertEqual(several.ledgerRequest?.confidencePct, 99)
         XCTAssertEqual(several.ledgerRequest?.reviewIntervalDays, 90)
-        XCTAssertEqual(several.knowledgePath, "Team/ADRs/A-B")
+        XCTAssertEqual(several.knowledgePath, "Team/ADRs/A B")
 
         let explicit = try ChatDecisionSpec.parse(#"{"title":"T","options":[{"name":"A"},{"name":"B"}],"path":"/Notes/Mine"}"#).get()
         XCTAssertEqual(explicit.knowledgePath, "Notes/Mine")
+    }
+
+    func testDecisionPathIsSafeForTheServer() throws {
+        func path(_ title: String) throws -> String {
+            let json = #"{"title":""# + title + #"","options":[{"name":"A"},{"name":"B"}]}"#
+            return try ChatDecisionSpec.parse(json).get().knowledgePath
+        }
+        XCTAssertEqual(try path("Adopt C# for the bridge"), "Decisions/Adopt C for the bridge")
+        XCTAssertEqual(try path("Use [[links]] in ADRs"), "Decisions/Use links in ADRs")
+        XCTAssertEqual(try path(#"a|b^c\\d"#), "Decisions/a b c d")
+
+        let untitled = try ChatDecisionSpec.parse(#"{"options":[{"name":"A"},{"name":"B"}]}"#).get()
+        XCTAssertEqual(untitled.knowledgePath, "Decisions/Decision")
+        let input = untitled.knowledgePageInput(path: "Decisions/Decision 2", savedOn: savedOn, timeZone: utc)
+        XCTAssertEqual(input.path, "Decisions/Decision 2")
+    }
+
+    func testDecisionReviewIntervalAndConfidenceMatchTheLedger() throws {
+        let defaulted = try ChatDecisionSpec.parse(#"{"title":"T","options":[{"name":"A","chosen":true},{"name":"B"}],"confidence":0}"#).get()
+        XCTAssertEqual(defaulted.confidence, 1)
+        XCTAssertEqual(defaulted.reviewDays, 90)
+        XCTAssertEqual(defaulted.reviewLabel, "Review in 90 days")
+        XCTAssertEqual(defaulted.ledgerRequest?.reviewIntervalDays, 90)
+        XCTAssertTrue(defaulted.knowledgePageMarkdown(savedOn: savedOn, timeZone: utc).contains("- **Review by:** 2027-03-01"))
+        XCTAssertEqual(defaulted.knowledgeProperties(savedOn: savedOn, timeZone: utc)["review_date"], .string("2027-03-01"))
+
+        let long = try ChatDecisionSpec.parse(#"{"title":"T","options":[{"name":"A","chosen":true},{"name":"B"}],"reviewInDays":5000}"#).get()
+        XCTAssertEqual(long.reviewDays, 3650)
+        XCTAssertEqual(long.ledgerRequest?.reviewIntervalDays, 3650)
+        XCTAssertEqual(long.reviewLabel, "Review in 3650 days")
+        XCTAssertEqual(long.knowledgeProperties(savedOn: savedOn, timeZone: utc)["review_date"], .string("2036-11-28"))
     }
 
     func testDecisionErrors() {

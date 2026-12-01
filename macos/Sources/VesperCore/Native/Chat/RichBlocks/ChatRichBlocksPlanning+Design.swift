@@ -37,7 +37,7 @@ public struct ChatPaletteRGB: Sendable, Equatable, Hashable {
 
     /// "#RRGGBB", uppercase.
     public var hex: String {
-        func byte(_ c: Double) -> Int { Int((min(1, max(0, c)) * 255).rounded()) }
+        func byte(_ c: Double) -> Int { PlanParse.whole(min(1, max(0, c)) * 255) }
         return String(format: "#%02X%02X%02X", byte(red), byte(green), byte(blue))
     }
 
@@ -94,7 +94,7 @@ public enum ChatContrastLevel: Sendable, Equatable, Hashable {
     /// that misses AA ("21", "4.5", "4.4").
     public static func formatRatio(_ ratio: Double) -> String {
         let floored = (ratio * 10).rounded(.down) / 10
-        return floored == floored.rounded() ? String(Int(floored)) : String(format: "%.1f", floored)
+        return floored == floored.rounded() ? String(PlanParse.whole(floored)) : String(format: "%.1f", floored)
     }
 }
 
@@ -308,7 +308,7 @@ public struct ChatGaugeItem: Sendable, Equatable, Hashable {
     public var met: Bool { lowerIsBetter ? value <= target : value >= target }
 
     /// "77% complete".
-    public var percentText: String { "\(Int((fraction * 100).rounded(.down)))% complete" }
+    public var percentText: String { "\(PlanParse.whole((fraction * 100).rounded(.down)))% complete" }
 
     /// A value in the item's format and unit.
     public func formatted(_ amount: Double) -> String {
@@ -483,7 +483,7 @@ public struct ChatAnnotateSpec: ChatRichBlockSpec {
         if let title { lines += ["**\(title)**", ""] }
         lines += ["Image: `\(image)`", ""]
         for (i, mark) in marks.enumerated() {
-            let position = "at \(Int((mark.x * 100).rounded()))%, \(Int((mark.y * 100).rounded()))%"
+            let position = "at \(PlanParse.whole(mark.x * 100))%, \(PlanParse.whole(mark.y * 100))%"
             let tag = mark.label.map { "**\($0)** " } ?? ""
             lines.append("\(i + 1). \(tag)\(mark.note) _(\(position))_")
         }

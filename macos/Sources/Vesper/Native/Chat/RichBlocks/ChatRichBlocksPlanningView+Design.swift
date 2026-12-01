@@ -339,19 +339,24 @@ struct ChatAnnotateCardView: View {
     }
 }
 
-/// A mark's number (or label) in a filled accent capsule. White on the accent fill reads on any
-/// image and in either appearance.
+/// A mark's number (or label) in a filled accent capsule, with white or near-black text by the
+/// accent's lightness as the command palette picks it: white fails on yellow or pastel accents.
 struct PlanMarkTag: View {
     @Environment(\.vesperTheme) private var theme
     let text: String
     var highlighted = false
     var compact = false
 
+    private var textColor: Color {
+        let hex = theme.colors["accent"] ?? (theme.mode == .dark ? "#0a84ff" : "#007aff")
+        return CommandPaletteLogic.prefersLightText(onAccentHex: hex) ? .white : Color(red: 0.08, green: 0.08, blue: 0.10)
+    }
+
     var body: some View {
         let size: CGFloat = compact ? 18 : 22
         Text(text)
             .font(.system(size: compact ? 10 : 11, weight: .bold).monospacedDigit())
-            .foregroundStyle(Color.white)
+            .foregroundStyle(textColor)
             .lineLimit(1)
             .padding(.horizontal, text.count > 1 ? 5 : 0)
             .frame(minWidth: size, minHeight: size)
@@ -376,6 +381,10 @@ struct PlanAnnotatedImage: View {
 
     /// A bare UUID may be a Library item or an attachment: try the Library first.
     @State private var useFallback = false
+    /// The marks the pointer is inside, in the order it entered them. A pin inside a box gets the
+    /// hover while the box gets no fresh enter when the pointer leaves the pin, so the highlight
+    /// falls back to whichever mark the pointer is still in.
+    @State private var pointerInside: [Int] = []
 
     var body: some View {
         if let ref = spec.imageRef {
@@ -428,7 +437,11 @@ struct PlanAnnotatedImage: View {
         ZStack(alignment: .topLeading) {
             ForEach(Array(spec.marks.enumerated()), id: \.offset) { i, mark in
                 markView(mark, index: i, in: size)
-                    .onHover { onHover($0 ? i : nil) }
+                    .onHover { inside in
+                        pointerInside.removeAll { $0 == i }
+                        if inside { pointerInside.append(i) }
+                        onHover(pointerInside.last)
+                    }
                     .onTapGesture { onSelect(i) }
                     .help(mark.note)
                     .accessibilityElement(children: .ignore)

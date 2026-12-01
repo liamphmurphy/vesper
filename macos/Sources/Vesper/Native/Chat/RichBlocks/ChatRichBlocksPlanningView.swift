@@ -130,8 +130,9 @@ struct ChatEstimateCardView: View {
     /// "2 tasks · 23–37 min agent time".
     private var subtitle: String {
         var parts = ["\(spec.items.count) \(spec.items.count == 1 ? "task" : "tasks")"]
-        if let agent = spec.totals.agentMinutes {
-            parts.append("\(ChatEstimateSpec.formatMinutes(agent)) agent time")
+        let totals = spec.totals
+        if let agent = ChatEstimateTotals.text(totals.agentMinutes.map(ChatEstimateSpec.formatMinutes), partial: totals.partial.agentTime) {
+            parts.append("\(agent) agent time")
         }
         return parts.joined(separator: " · ")
     }
@@ -179,11 +180,11 @@ struct ChatEstimateCardView: View {
                 Text("Total")
                     .font(.system(size: theme.pointSize(.small), weight: .bold))
                     .foregroundStyle(p.text)
-                if cols.agentTime { figure(totals.agentMinutes.map(ChatEstimateSpec.formatMinutes), bold: true) }
-                if cols.tokens { figure(totals.tokens.map(ChatEstimateSpec.formatTokens), bold: true) }
-                if cols.cost { figure(totals.costUsd.map(ChatEstimateSpec.formatCost), bold: true) }
+                if cols.agentTime { total(totals.agentMinutes.map(ChatEstimateSpec.formatMinutes), partial: totals.partial.agentTime) }
+                if cols.tokens { total(totals.tokens.map(ChatEstimateSpec.formatTokens), partial: totals.partial.tokens) }
+                if cols.cost { total(totals.costUsd.map(ChatEstimateSpec.formatCost), partial: totals.partial.cost) }
                 if cols.risk { riskPill(totals.risk) }
-                if cols.review { figure(totals.reviewMinutes.map(ChatEstimateSpec.formatMinutes), bold: true) }
+                if cols.review { total(totals.reviewMinutes.map(ChatEstimateSpec.formatMinutes), partial: totals.partial.review) }
             }
             .padding(.vertical, 6)
         }
@@ -206,6 +207,12 @@ struct ChatEstimateCardView: View {
             .lineLimit(1)
             .fixedSize()
             .accessibilityLabel(text ?? "none")
+    }
+
+    /// A footer figure; "≥" when some rows gave none, with a tooltip saying so.
+    private func total(_ text: String?, partial: Bool) -> some View {
+        figure(ChatEstimateTotals.text(text, partial: partial), bold: true)
+            .help(partial ? "Some tasks don't give this figure, so the total is at least this" : "")
     }
 
     @ViewBuilder
@@ -232,6 +239,8 @@ struct ChatDecisionCardView: View {
 
     private static let knowledgeField = "knowledge"
     private static let ledgerField = "ledger"
+    /// Where the page or the ledger's note landed, for the other button's help once it's disabled.
+    private static let savedPathField = "savedPath"
 
     var body: some View {
         ChatVizCard(
@@ -305,7 +314,7 @@ struct ChatDecisionCardView: View {
         .background(chosen ? p.accent.opacity(0.07) : p.surface.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(chosen ? p.accent : p.border, lineWidth: chosen ? 1.5 : 1))
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(chosen ? "\(option.name), chosen" : option.name)
+        .accessibilityAddTraits(chosen ? .isSelected : [])
     }
 
     private func bullet(_ sign: String, _ text: String, color: Color) -> some View {
@@ -323,30 +332,25 @@ struct ChatDecisionCardView: View {
 
     // MARK: Facts
 
-    @ViewBuilder
     private var facts: some View {
-        if spec.confidence != nil || spec.reviewLabel != nil {
-            HStack(alignment: .center, spacing: 16) {
-                if let confidence = spec.confidence {
-                    HStack(spacing: 8) {
-                        Text("Confidence")
-                            .font(.system(size: theme.pointSize(.small)))
-                            .foregroundStyle(theme.palette.secondaryText)
-                        PlanMeter(fraction: Double(confidence) / 100, color: theme.palette.accent)
-                            .frame(maxWidth: 160)
-                        Text("\(confidence)%")
-                            .font(.system(size: theme.pointSize(.small), weight: .semibold).monospacedDigit())
-                            .foregroundStyle(theme.palette.text)
-                    }
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("Confidence \(confidence) percent")
-                }
-                if let review = spec.reviewLabel {
-                    Label(review, systemImage: "calendar.badge.clock")
+        HStack(alignment: .center, spacing: 16) {
+            if let confidence = spec.confidence {
+                HStack(spacing: 8) {
+                    Text("Confidence")
                         .font(.system(size: theme.pointSize(.small)))
                         .foregroundStyle(theme.palette.secondaryText)
+                    PlanMeter(fraction: Double(confidence) / 100, color: theme.palette.accent)
+                        .frame(maxWidth: 160)
+                    Text("\(confidence)%")
+                        .font(.system(size: theme.pointSize(.small), weight: .semibold).monospacedDigit())
+                        .foregroundStyle(theme.palette.text)
                 }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Confidence \(confidence) percent")
             }
+            Label(spec.reviewLabel, systemImage: "calendar.badge.clock")
+                .font(.system(size: theme.pointSize(.small)))
+                .foregroundStyle(theme.palette.secondaryText)
         }
     }
 
@@ -383,23 +387,29 @@ struct ChatDecisionCardView: View {
 
     // MARK: Actions
 
+    /// Tracking also saves a note under Decisions/, so once either action has run (or while it
+    /// runs) the other is off: one decision, one Knowledge record.
     private var actions: some View {
         let knowledge = PlanActionPhase.read(env, Self.knowledgeField)
         let ledger = PlanActionPhase.read(env, Self.ledgerField)
+        let savedPath = savedPath
         let canTrack = spec.ledgerRequest != nil
+        let trackHelp: String = switch (ledger, knowledge) {
+        case (.done, _): savedPath.map { "Tracked in the Decision Ledger, with its note at \($0)" } ?? "Tracked in the Decision Ledger"
+        case (_, .done): "Already saved as a page at \(savedPath ?? spec.knowledgePath); tracking would save a second note"
+        case (_, .working): "Saving the page…"
+        default: canTrack
+            ? "Log it in the Decision Ledger with a review reminder in \(spec.reviewDays == 1 ? "1 day" : "\(spec.reviewDays) days"); this also saves a note under Decisions/ in Knowledge"
+            : "Mark an option as chosen to track it in the Decision Ledger"
+        }
+        let saveHelp: String = switch (knowledge, ledger) {
+        case (.done, _): "Saved at \(savedPath ?? spec.knowledgePath)"
+        case (_, .done): savedPath.map { "The Decision Ledger already saved this decision to Knowledge at \($0)" }
+            ?? "The Decision Ledger already saved this decision to Knowledge under Decisions/"
+        case (_, .working): "Tracking in the Decision Ledger…"
+        default: "Save only a Knowledge page at \(spec.knowledgePath), without tracking it in the ledger"
+        }
         return HStack(spacing: 8) {
-            Button {
-                saveToKnowledge()
-            } label: {
-                Label(
-                    knowledge == .done ? "Saved" : knowledge == .working ? "Saving…" : "Save to Knowledge",
-                    systemImage: knowledge == .done ? "checkmark" : "book.closed"
-                )
-            }
-            .buttonStyle(.vesper(.primary))
-            .disabled(knowledge != .idle)
-            .help("Save as a decision record at \(spec.knowledgePath)")
-
             Button {
                 trackInLedger()
             } label: {
@@ -408,9 +418,21 @@ struct ChatDecisionCardView: View {
                     systemImage: ledger == .done ? "checkmark" : "scalemass"
                 )
             }
+            .buttonStyle(.vesper(.primary))
+            .disabled(ledger != .idle || knowledge != .idle || !canTrack)
+            .help(trackHelp)
+
+            Button {
+                saveToKnowledge()
+            } label: {
+                Label(
+                    knowledge == .done ? "Saved" : knowledge == .working ? "Saving…" : "Save as page only",
+                    systemImage: knowledge == .done ? "checkmark" : "book.closed"
+                )
+            }
             .buttonStyle(.vesper())
-            .disabled(ledger != .idle || !canTrack)
-            .help(canTrack ? "Log it in the Decision Ledger to review later" : "Mark an option as chosen to track it in the Decision Ledger")
+            .disabled(knowledge != .idle || ledger != .idle)
+            .help(saveHelp)
 
             if !canTrack {
                 Text("No option is chosen yet, so there's nothing to track.")
@@ -420,15 +442,32 @@ struct ChatDecisionCardView: View {
         }
     }
 
+    private var savedPath: String? {
+        if case .string(let path)? = ChatRichBlockStateStore.shared.value(env, Self.savedPathField), !path.isEmpty {
+            return path
+        }
+        return nil
+    }
+
+    /// Whether neither action has started, read from the state store so a rebuilt card can't
+    /// submit twice.
+    private var bothIdle: Bool {
+        PlanActionPhase.read(env, Self.knowledgeField) == .idle && PlanActionPhase.read(env, Self.ledgerField) == .idle
+    }
+
     private func saveToKnowledge() {
-        guard PlanActionPhase.read(env, Self.knowledgeField) == .idle, context.store.client != nil else { return }
+        guard bothIdle, context.store.client != nil else { return }
         PlanActionPhase.write(env, Self.knowledgeField, .working)
-        let input = spec.knowledgePageInput(savedOn: Date())
+        let savedOn = Date()
         Task {
             do {
-                _ = try await context.store.mutate(KnowledgeAPI.createPage(input), invalidating: KnowledgeAPI.invalidation)
+                let page = try await ChatRichBlockKnowledgeSaver.create(store: context.store, path: spec.knowledgePath) {
+                    spec.knowledgePageInput(path: $0, savedOn: savedOn)
+                }
+                let path = page.path ?? spec.knowledgePath
+                ChatRichBlockStateStore.shared.set(env, Self.savedPathField, .string(path))
                 PlanActionPhase.write(env, Self.knowledgeField, .done)
-                context.showToast(ToastItemModel(id: "decision.knowledge", title: "Saved to \(input.path ?? "Knowledge")", tone: .success))
+                context.showToast(ToastItemModel(id: "decision.knowledge", title: "Saved to \(path)", tone: .success))
             } catch {
                 PlanActionPhase.write(env, Self.knowledgeField, .idle)
                 context.showToast(ToastItemModel(
@@ -441,14 +480,13 @@ struct ChatDecisionCardView: View {
     }
 
     private func trackInLedger() {
-        guard PlanActionPhase.read(env, Self.ledgerField) == .idle,
-              let body = spec.ledgerRequest,
-              context.store.client != nil
-        else { return }
+        guard bothIdle, let body = spec.ledgerRequest, context.store.client != nil else { return }
         PlanActionPhase.write(env, Self.ledgerField, .working)
         Task {
             do {
-                _ = try await context.store.mutate(WarRoomAPI.createStandaloneDecision(body), invalidating: WarRoomAPI.decisionsInvalidation)
+                let entry = try await context.store.mutate(WarRoomAPI.createStandaloneDecision(body), invalidating: WarRoomAPI.decisionsInvalidation)
+                let path = entry.knowledgePath.trimmingCharacters(in: .whitespacesAndNewlines)
+                ChatRichBlockStateStore.shared.set(env, Self.savedPathField, path.isEmpty ? nil : .string(path))
                 PlanActionPhase.write(env, Self.ledgerField, .done)
                 context.showToast(ToastItemModel(id: "decision.ledger", title: "Tracked in the Decision Ledger", tone: .success))
             } catch {

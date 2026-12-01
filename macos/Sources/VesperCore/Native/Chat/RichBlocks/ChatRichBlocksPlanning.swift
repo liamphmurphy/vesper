@@ -18,9 +18,25 @@ enum PlanParse {
 
     /// A 0–100 confidence, clamped; a 0–1 fraction is read as a probability.
     static func confidence(_ obj: [String: JSONValue]) -> Int? {
-        guard let raw = ChatRichBlockJSON.number(obj, "confidence") else { return nil }
+        guard let raw = ChatRichBlockJSON.number(obj, "confidence"), raw.isFinite else { return nil }
         let pct = raw > 0 && raw < 1 ? raw * 100 : raw
-        return Int(min(100, max(0, pct)).rounded())
+        return whole(min(100, max(0, pct)))
+    }
+
+    /// Below this a figure still fits an `Int` once scaled and summed; anything larger is a typo
+    /// or an attack, not an estimate.
+    static let saneLimit = 1e12
+
+    /// A figure the cards can format: finite, not negative and below `saneLimit`, else nil.
+    /// `Double("inf")` and `1e30` both parse, and `Int(_:)` traps on them.
+    static func sane(_ value: Double?) -> Double? {
+        guard let value, value.isFinite, value >= 0, value < saneLimit else { return nil }
+        return value
+    }
+
+    /// `value` rounded to an `Int`, clamped so the conversion can never trap; NaN reads 0.
+    static func whole(_ value: Double) -> Int {
+        value.isNaN ? 0 : Int(min(9e18, max(-9e18, value.rounded())))
     }
 
     /// A raw JSON array, for lists whose entries may be objects or plain values.
@@ -59,7 +75,7 @@ enum PlanParse {
     /// One decimal place, dropped when it's zero ("1.2", "150").
     static func oneDecimal(_ value: Double) -> String {
         let rounded = (value * 10).rounded() / 10
-        return rounded == rounded.rounded() ? String(Int(rounded)) : String(format: "%.1f", rounded)
+        return rounded == rounded.rounded() ? String(whole(rounded)) : String(format: "%.1f", rounded)
     }
 }
 
@@ -79,15 +95,16 @@ public struct ChatEstimateRange: Sendable, Equatable, Hashable {
         self.init(low: value, high: value)
     }
 
-    /// A number, a numeric string, or a [low, high] array; nil for anything else or negatives.
+    /// A number, a numeric string, or a [low, high] array; nil for anything else, negatives,
+    /// infinities and absurdly large values (see `PlanParse.sane`).
     static func parse(_ value: JSONValue?) -> ChatEstimateRange? {
         guard let value else { return nil }
         if let arr = value.arrayVal {
-            let numbers = arr.compactMap { PlanParse.number($0) }.filter { $0 >= 0 }
+            let numbers = arr.compactMap { PlanParse.sane(PlanParse.number($0)) }
             guard let first = numbers.first else { return nil }
             return ChatEstimateRange(low: first, high: numbers.count > 1 ? numbers[1] : first)
         }
-        guard let n = PlanParse.number(value), n >= 0 else { return nil }
+        guard let n = PlanParse.sane(PlanParse.number(value)) else { return nil }
         return ChatEstimateRange(n)
     }
 }
@@ -163,6 +180,14 @@ public struct ChatEstimateTotals: Sendable, Equatable, Hashable {
     public var costUsd: Double?
     /// The highest risk any item carries.
     public var risk: ChatEstimateRisk?
+    /// The sums some rows left out of, so the footer can mark them "≥" rather than pass a partial
+    /// sum off as the whole. Risk is a maximum, not a sum, so it's never partial.
+    public var partial: ChatEstimateColumns
+
+    /// A total as the footer shows it: "≥ $4.50" when some rows gave no figure.
+    public static func text(_ figure: String?, partial: Bool) -> String? {
+        figure.map { partial ? "≥ \($0)" : $0 }
+    }
 }
 
 /// Which optional columns have data in at least one row; the others are hidden.
@@ -197,8 +222,8 @@ public struct ChatEstimateSpec: ChatRichBlockSpec {
                     task: task,
                     agentMinutes: ChatEstimateRange.parse(item["agentMinutes"]),
                     reviewMinutes: ChatEstimateRange.parse(item["reviewMinutes"]),
-                    tokens: ChatRichBlockJSON.number(item, "tokens").flatMap { $0 >= 0 ? $0 : nil },
-                    costUsd: ChatRichBlockJSON.number(item, "costUsd", "cost").flatMap { $0 >= 0 ? $0 : nil },
+                    tokens: PlanParse.sane(ChatRichBlockJSON.number(item, "tokens")),
+                    costUsd: PlanParse.sane(ChatRichBlockJSON.number(item, "costUsd", "cost")),
                     risk: ChatEstimateRisk(loose: ChatRichBlockJSON.string(item, "risk")),
                     note: ChatRichBlockJSON.string(item, "note")
                 )
@@ -224,12 +249,22 @@ public struct ChatEstimateSpec: ChatRichBlockSpec {
         func sum(_ values: [Double]) -> Double? {
             values.isEmpty ? nil : values.reduce(0, +)
         }
+        func partial(_ given: (ChatEstimateItem) -> Bool) -> Bool {
+            items.contains(where: given) && !items.allSatisfy(given)
+        }
         return ChatEstimateTotals(
             agentMinutes: sum(items.compactMap(\.agentMinutes)),
             reviewMinutes: sum(items.compactMap(\.reviewMinutes)),
             tokens: sum(items.compactMap(\.tokens)),
             costUsd: sum(items.compactMap(\.costUsd)),
-            risk: items.compactMap(\.risk).max()
+            risk: items.compactMap(\.risk).max(),
+            partial: ChatEstimateColumns(
+                agentTime: partial { $0.agentMinutes != nil },
+                tokens: partial { $0.tokens != nil },
+                cost: partial { $0.costUsd != nil },
+                risk: false,
+                review: partial { $0.reviewMinutes != nil }
+            )
         )
     }
 
@@ -250,7 +285,7 @@ public struct ChatEstimateSpec: ChatRichBlockSpec {
         let low = range.low.rounded()
         let high = range.high.rounded()
         if low == high { return formatMinutes(range.low) }
-        if high < 60 { return "\(Int(low))–\(Int(high)) min" }
+        if high < 60 { return "\(PlanParse.whole(low))–\(PlanParse.whole(high)) min" }
         if low >= 60 { return "\(PlanParse.oneDecimal(low / 60))–\(PlanParse.oneDecimal(high / 60)) h" }
         return "\(formatMinutes(low))–\(formatMinutes(high))"
     }
@@ -258,7 +293,7 @@ public struct ChatEstimateSpec: ChatRichBlockSpec {
     /// "8 min", "1 h 20 min", "2 h"; under half a minute reads "<1 min".
     public static func formatMinutes(_ minutes: Double) -> String {
         if minutes > 0 && minutes < 0.5 { return "<1 min" }
-        let total = Int(minutes.rounded())
+        let total = PlanParse.whole(minutes)
         guard total >= 60 else { return "\(total) min" }
         let hours = total / 60
         let rest = total % 60
@@ -268,11 +303,11 @@ public struct ChatEstimateSpec: ChatRichBlockSpec {
     /// "850", "1.5k", "150k", "1.2M".
     public static func formatTokens(_ tokens: Double) -> String {
         func compact(_ scaled: Double, _ suffix: String) -> String {
-            (scaled < 10 ? PlanParse.oneDecimal(scaled) : String(Int(scaled.rounded()))) + suffix
+            (scaled < 10 ? PlanParse.oneDecimal(scaled) : String(PlanParse.whole(scaled))) + suffix
         }
         if tokens >= 999_500 { return compact(tokens / 1_000_000, "M") }
         if tokens >= 1000 { return compact(tokens / 1000, "k") }
-        return String(Int(tokens.rounded()))
+        return String(PlanParse.whole(tokens))
     }
 
     /// "$4.50", "$1,234.00"; a fraction of a cent reads "<$0.01".
@@ -296,13 +331,19 @@ public struct ChatEstimateSpec: ChatRichBlockSpec {
         if cols.risk { header.append("Risk") }
         if cols.review { header.append("Your review") }
 
-        func row(task: String, agent: ChatEstimateRange?, tokens: Double?, cost: Double?, risk: ChatEstimateRisk?, review: ChatEstimateRange?) -> String {
+        func row(
+            task: String, agent: ChatEstimateRange?, tokens: Double?, cost: Double?, risk: ChatEstimateRisk?,
+            review: ChatEstimateRange?, partial: ChatEstimateColumns? = nil
+        ) -> String {
+            func cell(_ figure: String?, _ isPartial: Bool?) -> String {
+                ChatEstimateTotals.text(figure, partial: isPartial ?? false) ?? ""
+            }
             var cells = [task]
-            if cols.agentTime { cells.append(agent.map(Self.formatMinutes) ?? "") }
-            if cols.tokens { cells.append(tokens.map(Self.formatTokens) ?? "") }
-            if cols.cost { cells.append(cost.map(Self.formatCost) ?? "") }
+            if cols.agentTime { cells.append(cell(agent.map(Self.formatMinutes), partial?.agentTime)) }
+            if cols.tokens { cells.append(cell(tokens.map(Self.formatTokens), partial?.tokens)) }
+            if cols.cost { cells.append(cell(cost.map(Self.formatCost), partial?.cost)) }
             if cols.risk { cells.append(risk?.label ?? "") }
-            if cols.review { cells.append(review.map(Self.formatMinutes) ?? "") }
+            if cols.review { cells.append(cell(review.map(Self.formatMinutes), partial?.review)) }
             return "| " + cells.joined(separator: " | ") + " |"
         }
 
@@ -316,7 +357,10 @@ public struct ChatEstimateSpec: ChatRichBlockSpec {
             lines.append(row(task: task, agent: item.agentMinutes, tokens: item.tokens, cost: item.costUsd, risk: item.risk, review: item.reviewMinutes))
         }
         let t = totals
-        lines.append(row(task: "**Total**", agent: t.agentMinutes, tokens: t.tokens, cost: t.costUsd, risk: t.risk, review: t.reviewMinutes))
+        lines.append(row(
+            task: "**Total**", agent: t.agentMinutes, tokens: t.tokens, cost: t.costUsd, risk: t.risk,
+            review: t.reviewMinutes, partial: t.partial
+        ))
         if let notes { lines += ["", notes] }
         return lines.joined(separator: "\n")
     }
@@ -343,11 +387,12 @@ public struct ChatDecisionSpec: ChatRichBlockSpec {
     public var question: String?
     public var options: [ChatDecisionOption]
     public var rationale: String?
-    /// 0–100.
+    /// 1–99, the Decision Ledger's calibration range, so the card, the page and the ledger agree.
     public var confidence: Int?
+    /// As the block gave it; `reviewDays` is what's used.
     public var reviewInDays: Int?
     public var killCriteria: String?
-    /// Where "Save to Knowledge" puts the page; `Decisions/<title>` when nil.
+    /// Where "Save as page only" puts the page; `Decisions/<title>` when nil.
     public var path: String?
 
     public init(
@@ -393,7 +438,7 @@ public struct ChatDecisionSpec: ChatRichBlockSpec {
                 question: ChatRichBlockJSON.string(obj, "question"),
                 options: options,
                 rationale: ChatRichBlockJSON.string(obj, "rationale"),
-                confidence: PlanParse.confidence(obj),
+                confidence: PlanParse.confidence(obj).map { min(99, max(1, $0)) },
                 reviewInDays: ChatRichBlockJSON.int(obj, "reviewInDays").flatMap { $0 > 0 ? $0 : nil },
                 killCriteria: ChatRichBlockJSON.string(obj, "killCriteria"),
                 path: ChatRichBlockJSON.string(obj, "path")
@@ -413,28 +458,26 @@ public struct ChatDecisionSpec: ChatRichBlockSpec {
         title ?? question ?? chosenOption.map { "Chose \($0.name)" } ?? "Decision"
     }
 
-    /// "Review in 30 days", "Review tomorrow"; nil without `reviewInDays`.
-    public var reviewLabel: String? {
-        guard let days = reviewInDays else { return nil }
-        return days == 1 ? "Review tomorrow" : "Review in \(days) days"
+    /// The review interval the card, the page and the ledger all use: `reviewInDays`, 90 by
+    /// default as the ledger does, capped at the ledger's 3650.
+    public var reviewDays: Int { min(3650, max(1, reviewInDays ?? 90)) }
+
+    /// "Review in 30 days", "Review tomorrow".
+    public var reviewLabel: String {
+        reviewDays == 1 ? "Review tomorrow" : "Review in \(reviewDays) days"
     }
 
     /// The Knowledge page path: `path` as given (a trailing slash means a folder to put the
-    /// title in), else `Decisions/<title>`. Slashes in the title become dashes so it stays one page.
+    /// title in), else `Decisions/<title>`, made safe for the server.
     public var knowledgePath: String {
-        let name = recordTitle.replacingOccurrences(of: "/", with: "-")
-        guard let path else { return "Decisions/\(name)" }
-        let trimmed = path.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
-        if trimmed.isEmpty { return "Decisions/\(name)" }
-        return path.hasSuffix("/") ? "\(trimmed)/\(name)" : trimmed
+        ChatRichBlockKnowledgePath.path(explicit: path, defaultFolder: "Decisions", name: recordTitle)
     }
 
     /// The day the decision should be reviewed, counted from `savedOn`.
     public func reviewDate(savedOn: Date, timeZone: TimeZone = .current) -> Date? {
-        guard let days = reviewInDays else { return nil }
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone
-        return calendar.date(byAdding: .day, value: days, to: savedOn)
+        return calendar.date(byAdding: .day, value: reviewDays, to: savedOn)
     }
 
     static func isoDay(_ date: Date, timeZone: TimeZone) -> String {
@@ -488,11 +531,12 @@ public struct ChatDecisionSpec: ChatRichBlockSpec {
         return props
     }
 
-    /// The request that creates the Knowledge page.
-    public func knowledgePageInput(savedOn: Date, timeZone: TimeZone = .current) -> KnowledgePageInput {
+    /// The request that creates the Knowledge page at `path` (`knowledgePath` by default; the
+    /// card passes "Name 2"… when that's taken).
+    public func knowledgePageInput(path: String? = nil, savedOn: Date, timeZone: TimeZone = .current) -> KnowledgePageInput {
         KnowledgePageInput(
             title: recordTitle,
-            path: knowledgePath,
+            path: path ?? knowledgePath,
             bodyMd: knowledgePageMarkdown(savedOn: savedOn, timeZone: timeZone),
             properties: knowledgeProperties(savedOn: savedOn, timeZone: timeZone)
         )
@@ -514,7 +558,7 @@ public struct ChatDecisionSpec: ChatRichBlockSpec {
             alternatives: alternatives.isEmpty ? nil : alternatives,
             confidencePct: min(99, max(1, confidence ?? 50)),
             killCriteria: killCriteria,
-            reviewIntervalDays: reviewInDays ?? 90
+            reviewIntervalDays: reviewDays
         )
     }
 
@@ -532,7 +576,7 @@ public struct ChatDecisionSpec: ChatRichBlockSpec {
         lines += ["", "**Decision:** \(chosenOption?.name ?? "Undecided")"]
         if let rationale { lines += ["", "**Rationale:** \(rationale)"] }
         if let confidence { lines += ["", "**Confidence:** \(confidence)%"] }
-        if let reviewLabel { lines += ["", "**\(reviewLabel).**"] }
+        lines += ["", "**\(reviewLabel).**"]
         if let killCriteria { lines += ["", "**Kill criteria:** \(killCriteria)"] }
         return lines.joined(separator: "\n")
     }
