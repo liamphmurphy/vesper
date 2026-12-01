@@ -26,9 +26,17 @@ final class ToolbarController: NSObject, NSToolbarDelegate {
     private var subtitleField: NSTextField?
     private var generation = 0
 
+    /// A new identifier for each window's toolbar. AppKit links toolbars that share an identifier and
+    /// replays every insert and remove on the others by index, but each window's items differ (its
+    /// page's items, separators only where it has a sidebar or inspector), so a page switch in one tab
+    /// removed the wrong items in the others, or threw when the index was past their end.
+    static func makeToolbarIdentifier(compact: Bool) -> NSToolbar.Identifier {
+        "vesper.\(compact ? "compact" : "main").\(UUID().uuidString)"
+    }
+
     init(owner: MainWindowController) {
         self.owner = owner
-        toolbar = NSToolbar(identifier: owner.compact ? "vesper.compact" : "vesper.main")
+        toolbar = NSToolbar(identifier: Self.makeToolbarIdentifier(compact: owner.compact))
         super.init()
         toolbar.delegate = self
         toolbar.displayMode = .iconOnly
