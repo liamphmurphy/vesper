@@ -3,43 +3,37 @@
 	archiveVersion = 1;
 	classes = {
 	};
-	objectVersion = 60;
+	objectVersion = 77;
 	objects = {
 
 /* Begin PBXBuildFile section */
-		AA0000010000000000000001 /* VesperCompanionApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000010000000000000001 /* VesperCompanionApp.swift */; };
-		AA0000020000000000000002 /* PairingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000020000000000000002 /* PairingView.swift */; };
-		AA0000030000000000000003 /* RootTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000030000000000000003 /* RootTabView.swift */; };
-		AA0000040000000000000004 /* ChatViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000040000000000000004 /* ChatViews.swift */; };
-		AA0000050000000000000005 /* InboxView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000050000000000000005 /* InboxView.swift */; };
-		AA0000060000000000000006 /* SpacesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000060000000000000006 /* SpacesView.swift */; };
-		AA0000070000000000000007 /* QuickCaptureView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000070000000000000007 /* QuickCaptureView.swift */; };
 		AA0000080000000000000008 /* VesperCore in Frameworks */ = {isa = PBXBuildFile; productRef = DD0000020000000000000002 /* VesperCore */; };
-		AA0000090000000000000009 /* CameraImagePicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000090000000000000009 /* CameraImagePicker.swift */; };
-		AA0000100000000000000010 /* ChatActivityViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000100000000000000010 /* ChatActivityViews.swift */; };
-		AA0000110000000000000011 /* ChatEmbeddedBlockView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000110000000000000011 /* ChatEmbeddedBlockView.swift */; };
-		AA0000120000000000000012 /* ChatChartAndGraphViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000120000000000000012 /* ChatChartAndGraphViews.swift */; };
-		AA0000130000000000000013 /* ChatRichBlocksView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000130000000000000013 /* ChatRichBlocksView.swift */; };
-		AA0000140000000000000014 /* ChatVoiceControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000140000000000000014 /* ChatVoiceControls.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
-		BB0000010000000000000001 /* VesperCompanionApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VesperCompanionApp.swift; sourceTree = "<group>"; };
-		BB0000020000000000000002 /* PairingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingView.swift; sourceTree = "<group>"; };
-		BB0000030000000000000003 /* RootTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootTabView.swift; sourceTree = "<group>"; };
-		BB0000040000000000000004 /* ChatViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatViews.swift; sourceTree = "<group>"; };
-		BB0000050000000000000005 /* InboxView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InboxView.swift; sourceTree = "<group>"; };
-		BB0000060000000000000006 /* SpacesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpacesView.swift; sourceTree = "<group>"; };
-		BB0000070000000000000007 /* QuickCaptureView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickCaptureView.swift; sourceTree = "<group>"; };
-		BB0000080000000000000008 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
-		BB0000090000000000000009 /* CameraImagePicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraImagePicker.swift; sourceTree = "<group>"; };
-		BB0000100000000000000010 /* ChatActivityViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatActivityViews.swift; sourceTree = "<group>"; };
-		BB0000110000000000000011 /* ChatEmbeddedBlockView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatEmbeddedBlockView.swift; sourceTree = "<group>"; };
-		BB0000120000000000000012 /* ChatChartAndGraphViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatChartAndGraphViews.swift; sourceTree = "<group>"; };
-		BB0000130000000000000013 /* ChatRichBlocksView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatRichBlocksView.swift; sourceTree = "<group>"; };
-		BB0000140000000000000014 /* ChatVoiceControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatVoiceControls.swift; sourceTree = "<group>"; };
 		BB0000990000000000000099 /* VesperCompanion.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = VesperCompanion.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		EF0000010000000000000001 /* Exceptions for "VesperCompanion" folder in "VesperCompanion" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = FF0000010000000000000001 /* VesperCompanion */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		EE0000020000000000000002 /* VesperCompanion */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				EF0000010000000000000001 /* Exceptions for "VesperCompanion" folder in "VesperCompanion" target */,
+			);
+			path = VesperCompanion;
+			sourceTree = "<group>";
+		};
+/* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
 		CC0000010000000000000001 /* Frameworks */ = {
@@ -59,27 +53,6 @@
 				EE0000020000000000000002 /* VesperCompanion */,
 				EE0000030000000000000003 /* Products */,
 			);
-			sourceTree = "<group>";
-		};
-		EE0000020000000000000002 /* VesperCompanion */ = {
-			isa = PBXGroup;
-			children = (
-				BB0000010000000000000001 /* VesperCompanionApp.swift */,
-				BB0000020000000000000002 /* PairingView.swift */,
-				BB0000030000000000000003 /* RootTabView.swift */,
-				BB0000040000000000000004 /* ChatViews.swift */,
-				BB0000050000000000000005 /* InboxView.swift */,
-				BB0000060000000000000006 /* SpacesView.swift */,
-				BB0000070000000000000007 /* QuickCaptureView.swift */,
-				BB0000090000000000000009 /* CameraImagePicker.swift */,
-				BB0000100000000000000010 /* ChatActivityViews.swift */,
-				BB0000110000000000000011 /* ChatEmbeddedBlockView.swift */,
-				BB0000120000000000000012 /* ChatChartAndGraphViews.swift */,
-				BB0000130000000000000013 /* ChatRichBlocksView.swift */,
-				BB0000140000000000000014 /* ChatVoiceControls.swift */,
-				BB0000080000000000000008 /* Info.plist */,
-			);
-			path = VesperCompanion;
 			sourceTree = "<group>";
 		};
 		EE0000030000000000000003 /* Products */ = {
@@ -105,6 +78,9 @@
 			);
 			dependencies = (
 			);
+			fileSystemSynchronizedGroups = (
+				EE0000020000000000000002 /* VesperCompanion */,
+			);
 			name = VesperCompanion;
 			packageProductDependencies = (
 				DD0000020000000000000002 /* VesperCore */,
@@ -124,7 +100,6 @@
 				LastUpgradeCheck = 1600;
 			};
 			buildConfigurationList = 110000010000000000000001 /* Build configuration list for PBXProject "VesperCompanion" */;
-			compatibilityVersion = "Xcode 14.0";
 			developmentRegion = en;
 			hasScannedForEncodings = 0;
 			knownRegions = (
@@ -132,6 +107,7 @@
 				Base,
 			);
 			mainGroup = EE0000010000000000000001;
+			preferredProjectObjectVersion = 77;
 			packageReferences = (
 				DD0000010000000000000001 /* XCLocalSwiftPackageReference "../macos" */,
 			);
@@ -159,19 +135,6 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				AA0000010000000000000001 /* VesperCompanionApp.swift in Sources */,
-				AA0000020000000000000002 /* PairingView.swift in Sources */,
-				AA0000030000000000000003 /* RootTabView.swift in Sources */,
-				AA0000040000000000000004 /* ChatViews.swift in Sources */,
-				AA0000050000000000000005 /* InboxView.swift in Sources */,
-				AA0000060000000000000006 /* SpacesView.swift in Sources */,
-				AA0000070000000000000007 /* QuickCaptureView.swift in Sources */,
-				AA0000090000000000000009 /* CameraImagePicker.swift in Sources */,
-				AA0000100000000000000010 /* ChatActivityViews.swift in Sources */,
-				AA0000110000000000000011 /* ChatEmbeddedBlockView.swift in Sources */,
-				AA0000120000000000000012 /* ChatChartAndGraphViews.swift in Sources */,
-				AA0000130000000000000013 /* ChatRichBlocksView.swift in Sources */,
-				AA0000140000000000000014 /* ChatVoiceControls.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
