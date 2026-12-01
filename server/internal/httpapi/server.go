@@ -46,6 +46,7 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/tracker"
 	"github.com/liamphmurphy/vesper/server/internal/transfer"
 	"github.com/liamphmurphy/vesper/server/internal/usage"
+	"github.com/liamphmurphy/vesper/server/internal/warroom"
 	"github.com/liamphmurphy/vesper/server/internal/wiki"
 )
 
@@ -92,6 +93,9 @@ type Server struct {
 	// Tests only: agent containers can reach the API, so a real server must
 	// never trust a request just because it arrived.
 	AnonymousAPI bool
+	// WarRoomRunner overrides War Room deliberation execution synchronously in
+	// tests; nil queues deliberations for vesper runner to execute on real harnesses.
+	WarRoomRunner warroom.PersonaRunner
 	// CustomAppImageTransport overrides outbound transport for custom app image
 	// proxying in tests; nil uses usersecrets.SafeTransport.
 	CustomAppImageTransport http.RoundTripper

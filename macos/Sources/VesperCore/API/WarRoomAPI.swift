@@ -283,6 +283,8 @@ public struct WarRoomSession: Codable, Sendable, Equatable, Hashable, Identifiab
     public var linkedPaths: [String]
     public var repoUrl: String
     public var status: String
+    public var defaultModel: String
+    public var personaModels: [String: String]
     public var personaIds: [String]
     public var personas: [WarRoomPersonaProfile]
     public var synthesis: WarRoomSynthesis?
@@ -300,6 +302,8 @@ public struct WarRoomSession: Codable, Sendable, Equatable, Hashable, Identifiab
         case linkedPaths = "linked_paths"
         case repoUrl = "repo_url"
         case status
+        case defaultModel = "default_model"
+        case personaModels = "persona_models"
         case personaIds = "persona_ids"
         case personas, synthesis
         case errorMessage = "error_message"
@@ -318,6 +322,8 @@ public struct WarRoomSession: Codable, Sendable, Equatable, Hashable, Identifiab
         linkedPaths: [String] = [],
         repoUrl: String = "",
         status: String = "draft",
+        defaultModel: String = "",
+        personaModels: [String: String] = [:],
         personaIds: [String] = [],
         personas: [WarRoomPersonaProfile] = [],
         synthesis: WarRoomSynthesis? = nil,
@@ -335,6 +341,8 @@ public struct WarRoomSession: Codable, Sendable, Equatable, Hashable, Identifiab
         self.linkedPaths = linkedPaths
         self.repoUrl = repoUrl
         self.status = status
+        self.defaultModel = defaultModel
+        self.personaModels = personaModels
         self.personaIds = personaIds
         self.personas = personas
         self.synthesis = synthesis
@@ -355,6 +363,8 @@ public struct WarRoomSession: Codable, Sendable, Equatable, Hashable, Identifiab
         linkedPaths = try c.decodeIfPresent([String].self, forKey: .linkedPaths) ?? []
         repoUrl = try c.decodeIfPresent(String.self, forKey: .repoUrl) ?? ""
         status = try c.decodeIfPresent(String.self, forKey: .status) ?? "draft"
+        defaultModel = try c.decodeIfPresent(String.self, forKey: .defaultModel) ?? ""
+        personaModels = try c.decodeIfPresent([String: String].self, forKey: .personaModels) ?? [:]
         personaIds = try c.decodeIfPresent([String].self, forKey: .personaIds) ?? []
         personas = try c.decodeIfPresent([WarRoomPersonaProfile].self, forKey: .personas) ?? []
         synthesis = try c.decodeIfPresent(WarRoomSynthesis.self, forKey: .synthesis)
@@ -869,6 +879,8 @@ public struct CreateWarRoomSessionRequest: Codable, Sendable, Equatable {
     public var contextSummary: String?
     public var linkedPaths: [String]?
     public var repoUrl: String?
+    public var defaultModel: String?
+    public var personaModels: [String: String]?
     public var personaIds: [String]
     public var ephemeralPersonas: [WarRoomEphemeralPersonaInput]?
     public var autoRun: Bool?
@@ -879,6 +891,8 @@ public struct CreateWarRoomSessionRequest: Codable, Sendable, Equatable {
         case contextSummary = "context_summary"
         case linkedPaths = "linked_paths"
         case repoUrl = "repo_url"
+        case defaultModel = "default_model"
+        case personaModels = "persona_models"
         case personaIds = "persona_ids"
         case ephemeralPersonas = "ephemeral_personas"
         case autoRun = "auto_run"
@@ -891,6 +905,8 @@ public struct CreateWarRoomSessionRequest: Codable, Sendable, Equatable {
         contextSummary: String? = nil,
         linkedPaths: [String]? = nil,
         repoUrl: String? = nil,
+        defaultModel: String? = nil,
+        personaModels: [String: String]? = nil,
         personaIds: [String] = [],
         ephemeralPersonas: [WarRoomEphemeralPersonaInput]? = nil,
         autoRun: Bool? = true
@@ -901,6 +917,8 @@ public struct CreateWarRoomSessionRequest: Codable, Sendable, Equatable {
         self.contextSummary = contextSummary
         self.linkedPaths = linkedPaths
         self.repoUrl = repoUrl
+        self.defaultModel = defaultModel
+        self.personaModels = personaModels
         self.personaIds = personaIds
         self.ephemeralPersonas = ephemeralPersonas
         self.autoRun = autoRun

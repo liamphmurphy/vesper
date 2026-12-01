@@ -151,7 +151,7 @@ public enum WarRoomLogic: Sendable {
 
     public static func isRunningStatus(_ status: String) -> Bool {
         switch status {
-        case "blind_running", "red_team_running", "synthesizing":
+        case "queued", "blind_running", "red_team_running", "synthesizing":
             return true
         default:
             return false
@@ -161,6 +161,7 @@ public enum WarRoomLogic: Sendable {
     public static func statusLabel(for status: String) -> String {
         switch status {
         case "draft": return "Draft"
+        case "queued": return "Queued"
         case "blind_running": return "Running Blind"
         case "red_team_running": return "Red-Teaming"
         case "synthesizing": return "Synthesizing"
@@ -177,7 +178,7 @@ public enum WarRoomLogic: Sendable {
         switch status {
         case "decided": return .done
         case "ready": return .accent
-        case "blind_running", "red_team_running", "synthesizing": return .blocked
+        case "queued", "blind_running", "red_team_running", "synthesizing": return .blocked
         case "failed": return .danger
         default: return .neutral
         }
@@ -188,10 +189,60 @@ public enum WarRoomLogic: Sendable {
         switch status {
         case "decided": return "done"
         case "ready": return "review"
-        case "blind_running", "red_team_running", "synthesizing": return "human"
+        case "queued", "blind_running", "red_team_running", "synthesizing": return "human"
         case "failed": return "blocked"
         default: return "neutral"
         }
+    }
+
+    // MARK: - Model Selection Specs
+
+    /// Formats a `(harness, model)` pair as `"harness:model"`.
+    public static func formatModelSpec(harness: String, model: String) -> String {
+        let h = harness.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let m = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !h.isEmpty, !m.isEmpty else { return "" }
+        if m.lowercased().hasPrefix("\(h):") { return m }
+        return "\(h):\(m)"
+    }
+
+    /// Splits a `"harness:model"` spec into its harness and model IDs.
+    public static func parseModelSpec(_ spec: String) -> (harness: String, model: String)? {
+        let trimmed = spec.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let idx = trimmed.firstIndex(of: ":") else { return nil }
+        let harness = String(trimmed[..<idx]).lowercased()
+        let model = String(trimmed[trimmed.index(after: idx)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !harness.isEmpty, !model.isEmpty else { return nil }
+        return (harness, model)
+    }
+
+    /// Picks the default available `"harness:model"` from `GET /chat-models`.
+    public static func defaultModelSpec(from groups: [API.ChatHarnessModels]) -> String? {
+        for group in groups where group.available && !group.models.isEmpty {
+            if let def = group.models.first(where: { $0.default }) {
+                return formatModelSpec(harness: group.harness.rawValue, model: def.id)
+            }
+            if let first = group.models.first {
+                return formatModelSpec(harness: group.harness.rawValue, model: first.id)
+            }
+        }
+        return nil
+    }
+
+    /// Human-readable label for a `"harness:model"` spec (or `defaultLabel` when empty).
+    public static func modelDisplayLabel(
+        spec: String,
+        groups: [API.ChatHarnessModels],
+        defaultLabel: String = "Default"
+    ) -> String {
+        let trimmed = spec.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return defaultLabel }
+        guard let parsed = parseModelSpec(trimmed) else { return trimmed }
+        if let group = groups.first(where: { $0.harness.rawValue == parsed.harness }) {
+            let modelName = group.models.first(where: { $0.id == parsed.model })?.label ?? parsed.model
+            return "\(group.label) \u{00B7} \(modelName)"
+        }
+        return "\(parsed.harness) \u{00B7} \(parsed.model)"
     }
 
     /// Default phase to display when opening a session detail.

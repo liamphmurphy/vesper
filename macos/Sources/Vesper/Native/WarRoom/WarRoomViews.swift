@@ -920,6 +920,8 @@ struct WarRoomLauncherForm: View {
     @State private var title = ""
     @State private var prompt = ""
     @State private var contextSummary = ""
+    @State private var defaultModel = ""
+    @State private var personaModels: [String: String] = [:]
     @State private var selectedPersonaIds: [String] = []
     @State private var ephemeralPersonas: [WarRoomEphemeralPersonaInput] = []
     @State private var panelPreset = "auto"
@@ -927,6 +929,20 @@ struct WarRoomLauncherForm: View {
     @State private var generatingPanel = false
     @State private var launching = false
     @State private var errorMessage: String?
+
+    private static let modelsRequest = API.listChatModels()
+
+    private var modelGroups: [API.ChatHarnessModels] {
+        context.store.entry(Self.modelsRequest).data ?? []
+    }
+
+    private var defaultSessionModelLabel: String {
+        if let resolved = WarRoomLogic.defaultModelSpec(from: modelGroups) {
+            let label = WarRoomLogic.modelDisplayLabel(spec: resolved, groups: modelGroups)
+            return "Default (\(label))"
+        }
+        return "Default"
+    }
 
     private static let ephemeralPalette = [
         "#6366f1", "#ec4899", "#14b8a6", "#f59e0b", "#8b5cf6", "#0ea5e9",
@@ -989,6 +1005,21 @@ struct WarRoomLauncherForm: View {
                     .padding(6)
                     .background(theme.palette.surface, in: RoundedRectangle(cornerRadius: 8))
                     .overlay(RoundedRectangle(cornerRadius: 8).stroke(theme.palette.border))
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Default Model")
+                            .vesperText(.small, theme)
+                            .foregroundStyle(theme.palette.secondaryText)
+                        Text("Used for personas left on Default and for Phase 3 synthesis.")
+                            .font(.system(size: 10))
+                            .foregroundStyle(theme.palette.tertiaryText)
+                    }
+                    Spacer()
+                    modelPickerMenu(selection: $defaultModel, defaultLabel: defaultSessionModelLabel, compact: false)
+                }
             }
 
             VStack(alignment: .leading, spacing: 10) {
@@ -1092,9 +1123,12 @@ struct WarRoomLauncherForm: View {
                                         }
                                         .buttonStyle(.plain)
                                     }
-                                    TextField("Perspective & instructions (optional)", text: $ep.instructions)
-                                        .textFieldStyle(.roundedBorder)
-                                        .font(.system(size: 11))
+                                    HStack(spacing: 8) {
+                                        TextField("Perspective & instructions (optional)", text: $ep.instructions)
+                                            .textFieldStyle(.roundedBorder)
+                                            .font(.system(size: 11))
+                                        modelPickerMenu(selection: $ep.model, defaultLabel: "Default", compact: true)
+                                    }
                                 }
                                 .padding(10)
                                 .background(epColor.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
@@ -1126,43 +1160,60 @@ struct WarRoomLauncherForm: View {
                         ForEach(personas, id: \.id) { persona in
                             let isSelected = selectedPersonaIds.contains(persona.id)
                             let pColor = Color(cssHex: persona.color) ?? theme.palette.accent
-                            Button {
-                                togglePersona(persona.id)
-                            } label: {
-                                HStack(spacing: 8) {
-                                    WorkPersonaAvatarView(
-                                        id: persona.id,
-                                        handle: persona.handle,
-                                        name: persona.name,
-                                        size: 24,
-                                        preferCharacter: true
-                                    )
-                                    VStack(alignment: .leading, spacing: 1) {
-                                        Text(persona.name)
-                                            .font(.system(size: theme.pointSize(.small), weight: .semibold))
-                                            .foregroundStyle(theme.palette.text)
-                                            .lineLimit(1)
-                                        Text(persona.tone.rawValue)
-                                            .font(.system(size: 10))
-                                            .foregroundStyle(theme.palette.tertiaryText)
-                                            .lineLimit(1)
+                            VStack(alignment: .leading, spacing: 6) {
+                                Button {
+                                    togglePersona(persona.id)
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        WorkPersonaAvatarView(
+                                            id: persona.id,
+                                            handle: persona.handle,
+                                            name: persona.name,
+                                            size: 24,
+                                            preferCharacter: true
+                                        )
+                                        VStack(alignment: .leading, spacing: 1) {
+                                            Text(persona.name)
+                                                .font(.system(size: theme.pointSize(.small), weight: .semibold))
+                                                .foregroundStyle(theme.palette.text)
+                                                .lineLimit(1)
+                                            Text(persona.tone.rawValue)
+                                                .font(.system(size: 10))
+                                                .foregroundStyle(theme.palette.tertiaryText)
+                                                .lineLimit(1)
+                                        }
+                                        Spacer()
+                                        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                            .foregroundStyle(isSelected ? pColor : theme.palette.tertiaryText)
                                     }
-                                    Spacer()
-                                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                                        .foregroundStyle(isSelected ? pColor : theme.palette.tertiaryText)
+                                    .contentShape(Rectangle())
                                 }
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 8)
-                                .background(
-                                    isSelected ? pColor.opacity(0.14) : theme.palette.surface,
-                                    in: RoundedRectangle(cornerRadius: 8)
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 8)
-                                        .stroke(isSelected ? pColor : theme.palette.border, lineWidth: isSelected ? 1.5 : 1)
-                                )
+                                .buttonStyle(.plain)
+
+                                if isSelected {
+                                    HStack(spacing: 6) {
+                                        Text("Model")
+                                            .font(.system(size: 10, weight: .medium))
+                                            .foregroundStyle(theme.palette.tertiaryText)
+                                        Spacer()
+                                        modelPickerMenu(
+                                            selection: personaModelBinding(for: persona.id),
+                                            defaultLabel: "Default",
+                                            compact: true
+                                        )
+                                    }
+                                }
                             }
-                            .buttonStyle(.plain)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                            .background(
+                                isSelected ? pColor.opacity(0.14) : theme.palette.surface,
+                                in: RoundedRectangle(cornerRadius: 8)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8)
+                                    .stroke(isSelected ? pColor : theme.palette.border, lineWidth: isSelected ? 1.5 : 1)
+                            )
                         }
                     }
                 }
@@ -1207,11 +1258,80 @@ struct WarRoomLauncherForm: View {
             }
         )
         .onAppear {
+            context.store.load(Self.modelsRequest)
             preselectIfEmpty()
         }
         .onChange(of: personas.count) { _, _ in
             preselectIfEmpty()
         }
+    }
+
+    private func personaModelBinding(for personaId: String) -> Binding<String> {
+        Binding(
+            get: { personaModels[personaId] ?? "" },
+            set: { next in
+                let trimmed = next.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.isEmpty {
+                    personaModels.removeValue(forKey: personaId)
+                } else {
+                    personaModels[personaId] = trimmed
+                }
+            }
+        )
+    }
+
+    @ViewBuilder
+    private func modelPickerMenu(selection: Binding<String>, defaultLabel: String, compact: Bool) -> some View {
+        let current = selection.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let labelText = WarRoomLogic.modelDisplayLabel(
+            spec: current,
+            groups: modelGroups,
+            defaultLabel: defaultLabel
+        )
+        Menu {
+            Button {
+                selection.wrappedValue = ""
+            } label: {
+                if current.isEmpty {
+                    Label(defaultLabel, systemImage: "checkmark")
+                } else {
+                    Text(defaultLabel)
+                }
+            }
+            if !modelGroups.isEmpty {
+                Divider()
+                ForEach(modelGroups, id: \.harness.rawValue) { group in
+                    Section(group.label) {
+                        if !group.available {
+                            let msg = group.checking == true
+                                ? "Checking available models\u{2026}"
+                                : (group.unavailableReason ?? "Unavailable")
+                            Text(msg)
+                        }
+                        ForEach(group.models, id: \.id) { model in
+                            let spec = WarRoomLogic.formatModelSpec(harness: group.harness.rawValue, model: model.id)
+                            Button {
+                                selection.wrappedValue = spec
+                            } label: {
+                                if current == spec {
+                                    Label(model.label, systemImage: "checkmark")
+                                } else {
+                                    Text(model.label)
+                                }
+                            }
+                            .disabled(!group.available)
+                        }
+                    }
+                }
+            }
+        } label: {
+            Text(labelText)
+                .font(.system(size: compact ? 10 : theme.pointSize(.small)))
+                .lineLimit(1)
+        }
+        .menuStyle(.borderedButton)
+        .controlSize(compact ? .mini : .small)
+        .fixedSize()
     }
 
     private func preselectIfEmpty() {
@@ -1272,10 +1392,19 @@ struct WarRoomLauncherForm: View {
         errorMessage = nil
         do {
             let trimmedContext = contextSummary.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedDefaultModel = defaultModel.trimmingCharacters(in: .whitespacesAndNewlines)
+            var overrides: [String: String] = [:]
+            for id in selectedPersonaIds {
+                if let spec = personaModels[id]?.trimmingCharacters(in: .whitespacesAndNewlines), !spec.isEmpty {
+                    overrides[id] = spec
+                }
+            }
             let req = CreateWarRoomSessionRequest(
                 title: title.trimmingCharacters(in: .whitespacesAndNewlines),
                 prompt: prompt.trimmingCharacters(in: .whitespacesAndNewlines),
                 contextSummary: trimmedContext.isEmpty ? nil : trimmedContext,
+                defaultModel: trimmedDefaultModel.isEmpty ? nil : trimmedDefaultModel,
+                personaModels: overrides.isEmpty ? nil : overrides,
                 personaIds: selectedPersonaIds,
                 ephemeralPersonas: ephemeralPersonas.isEmpty ? nil : ephemeralPersonas,
                 autoRun: true
@@ -1305,18 +1434,21 @@ struct WarRoomNewSessionSheet: View {
                     .vesperText(.small, theme)
                     .foregroundStyle(theme.palette.secondaryText)
             }
-            WarRoomLauncherForm(
-                personas: personas,
-                isSheet: true,
-                onCancel: { dismiss() },
-                onCreated: { detail in
-                    onCreated(detail)
-                    dismiss()
-                }
-            )
+            ScrollView {
+                WarRoomLauncherForm(
+                    personas: personas,
+                    isSheet: true,
+                    onCancel: { dismiss() },
+                    onCreated: { detail in
+                        onCreated(detail)
+                        dismiss()
+                    }
+                )
+            }
         }
         .padding(22)
-        .frame(width: 620)
+        .frame(width: 660)
+        .frame(maxHeight: 720)
         .background(theme.palette.background)
     }
 }

@@ -38,6 +38,7 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/speech"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/tracker"
+	"github.com/liamphmurphy/vesper/server/internal/warroom"
 )
 
 // Config tunes a runner.
@@ -126,6 +127,8 @@ type Runner struct {
 	listings atomic.Int32
 	// usageChecks counts the usage checks in flight (capped by tickUsageChecks).
 	usageChecks atomic.Int32
+	// warRooms counts War Room deliberations in flight (capped by tickWarRooms).
+	warRooms atomic.Int32
 	// otherBackend are ended runs whose workspace is on the other backend, so
 	// they don't crowd this runner's sweeps. Only Sweep touches it.
 	otherBackend []uuid.UUID
@@ -233,7 +236,7 @@ func (r *Runner) nextPollInterval(activePoll, idlePoll time.Duration) time.Durat
 	r.mu.Lock()
 	busy := r.active > 0
 	r.mu.Unlock()
-	if busy || r.listings.Load() > 0 || r.usageChecks.Load() > 0 {
+	if busy || r.listings.Load() > 0 || r.usageChecks.Load() > 0 || r.warRooms.Load() > 0 {
 		return activePoll
 	}
 	return idlePoll
@@ -397,7 +400,7 @@ func (r *Runner) listenOnce(ctx context.Context, wake, scheduleWake, slotLimitWa
 func classifyRunnerNotify(channel, payload string) (wakeTick, wakeSchedule, wakeSlotLimit bool) {
 	if channel == "vesper_work" {
 		switch payload {
-		case "sign_in", "model_listing", "usage_check", "dev_workspace":
+		case "sign_in", "model_listing", "usage_check", "dev_workspace", "war_room":
 			return true, false, false
 		case "scheduled_task":
 			return false, true, false
@@ -432,6 +435,11 @@ func shouldWakeRunner(payload string) bool {
 func (r *Runner) Recover(ctx context.Context) error {
 	if err := r.Backend.Cleanup(ctx); err != nil {
 		r.Log.Warn("runner cleanup", "err", err)
+	}
+	if r.Pool != nil {
+		if err := (&warroom.Service{Pool: r.Pool}).RecoverStuckSessions(ctx); err != nil {
+			r.Log.Warn("recover war room sessions", "err", err)
+		}
 	}
 	return r.reconcile(ctx)
 }
@@ -584,6 +592,7 @@ func (r *Runner) Tick(ctx context.Context) {
 	r.tickPlaygrounds(ctx)
 	r.tickDevWorkspace(ctx)
 	r.tickChecks(ctx)
+	r.tickWarRooms(ctx)
 	for r.slot() {
 		token, expires := uuid.New(), time.Now().Add(executionTTL)
 		claimCtx, cancel := context.WithTimeout(ctx, controlTimeout)
