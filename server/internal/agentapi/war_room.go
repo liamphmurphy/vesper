@@ -102,14 +102,18 @@ func resolveWarRoomPersonaIDs(ctx context.Context, d Deps, ws, userID uuid.UUID,
 // ---- start_war_room ----
 
 type StartWarRoomIn struct {
-	Title          string   `json:"title" jsonschema:"Short decision title"`
-	Prompt         string   `json:"prompt" jsonschema:"The architectural, product, or personal decision question to deliberate"`
-	ContextSummary string   `json:"context_summary,omitempty" jsonschema:"Shared facts, constraints, and goals visible to all personas"`
-	PersonaIDs     []string `json:"persona_ids,omitempty" jsonschema:"Optional 2-6 persona UUIDs to participate"`
-	PersonaNames   []string `json:"persona_names,omitempty" jsonschema:"Optional 2-6 persona names (e.g. Judy, Tech Lead, Mastermind); defaults to up to 3 personas"`
-	LinkedPaths    []string `json:"linked_paths,omitempty" jsonschema:"Optional Knowledge page paths for reference"`
-	RepoURL        string   `json:"repo_url,omitempty" jsonschema:"Optional GitHub repository URL"`
-	SpaceID        string   `json:"space_id,omitempty" jsonschema:"Optional Space UUID"`
+	Title             string                          `json:"title" jsonschema:"Short decision title"`
+	Prompt            string                          `json:"prompt" jsonschema:"The architectural, product, or personal decision question to deliberate"`
+	ContextSummary    string                          `json:"context_summary,omitempty" jsonschema:"Shared facts, constraints, and goals visible to all personas"`
+	PersonaIDs        []string                        `json:"persona_ids,omitempty" jsonschema:"Optional saved persona UUIDs to participate (can be combined with ephemeral_personas)"`
+	PersonaNames      []string                        `json:"persona_names,omitempty" jsonschema:"Optional saved persona names (e.g. Judy, Tech Lead, Mastermind)"`
+	EphemeralPersonas []warroom.EphemeralPersonaInput `json:"ephemeral_personas,omitempty" jsonschema:"Optional session-scoped temporary personas (name, role, instructions) created just for this War Room"`
+	AutoGeneratePanel bool                            `json:"auto_generate_panel,omitempty" jsonschema:"When true, automatically generate a tailored panel of temporary personas for this prompt"`
+	PanelCount        int                             `json:"panel_count,omitempty" jsonschema:"Number of temporary personas to generate when auto_generate_panel is true (2-6, default 4)"`
+	PanelPreset       string                          `json:"panel_preset,omitempty" jsonschema:"Optional preset for auto_generate_panel: general, architecture, product, or red_team"`
+	LinkedPaths       []string                        `json:"linked_paths,omitempty" jsonschema:"Optional Knowledge page paths for reference"`
+	RepoURL           string                          `json:"repo_url,omitempty" jsonschema:"Optional GitHub repository URL"`
+	SpaceID           string                          `json:"space_id,omitempty" jsonschema:"Optional Space UUID"`
 }
 
 func startWarRoomTool(ctx context.Context, d Deps, c agents.Caller, in StartWarRoomIn) (any, error) {
@@ -121,9 +125,62 @@ func startWarRoomTool(ctx context.Context, d Deps, c agents.Caller, in StartWarR
 	if err != nil {
 		return nil, err
 	}
-	pids, err := resolveWarRoomPersonaIDs(ctx, d, c.Agent.WorkspaceID, scope.UserID, in.PersonaIDs, in.PersonaNames)
-	if err != nil {
-		return nil, err
+	ephemerals := append([]warroom.EphemeralPersonaInput(nil), in.EphemeralPersonas...)
+	if in.AutoGeneratePanel && len(ephemerals) == 0 {
+		suggested, serr := svc.SuggestPanel(ctx, c.Agent.WorkspaceID, scope.UserID, warroom.SuggestPanelInput{
+			Title:          in.Title,
+			Prompt:         in.Prompt,
+			ContextSummary: in.ContextSummary,
+			Count:          in.PanelCount,
+			Preset:         in.PanelPreset,
+		})
+		if serr != nil {
+			return nil, serr
+		}
+		for _, p := range suggested.Personas {
+			id := p.ID
+			ephemerals = append(ephemerals, warroom.EphemeralPersonaInput{
+				ID:           &id,
+				Name:         p.Name,
+				Role:         p.Role,
+				Instructions: p.Instructions,
+				Color:        p.Color,
+				Model:        p.Model,
+			})
+		}
+	}
+	var pids []uuid.UUID
+	if len(in.PersonaIDs) > 0 || len(in.PersonaNames) > 0 || len(ephemerals) == 0 {
+		pids, err = resolveWarRoomPersonaIDs(ctx, d, c.Agent.WorkspaceID, scope.UserID, in.PersonaIDs, in.PersonaNames)
+		if err != nil {
+			// If explicit personas were requested, return the error; if none were
+			// specified and the user has fewer than MinPersonas saved personas,
+			// fall back to generating a temporary panel automatically.
+			if len(in.PersonaIDs) > 0 || len(in.PersonaNames) > 0 {
+				return nil, err
+			}
+			suggested, serr := svc.SuggestPanel(ctx, c.Agent.WorkspaceID, scope.UserID, warroom.SuggestPanelInput{
+				Title:          in.Title,
+				Prompt:         in.Prompt,
+				ContextSummary: in.ContextSummary,
+				Count:          in.PanelCount,
+				Preset:         in.PanelPreset,
+			})
+			if serr != nil {
+				return nil, err
+			}
+			for _, p := range suggested.Personas {
+				id := p.ID
+				ephemerals = append(ephemerals, warroom.EphemeralPersonaInput{
+					ID:           &id,
+					Name:         p.Name,
+					Role:         p.Role,
+					Instructions: p.Instructions,
+					Color:        p.Color,
+					Model:        p.Model,
+				})
+			}
+		}
 	}
 	var spaceID *uuid.UUID
 	if strings.TrimSpace(in.SpaceID) != "" {
@@ -136,13 +193,14 @@ func startWarRoomTool(ctx context.Context, d Deps, c agents.Caller, in StartWarR
 		spaceID = scope.SpaceID
 	}
 	sess, err := svc.CreateSession(ctx, c.Agent.WorkspaceID, scope.UserID, warroom.CreateSessionInput{
-		SpaceID:        spaceID,
-		Title:          in.Title,
-		Prompt:         in.Prompt,
-		ContextSummary: in.ContextSummary,
-		LinkedPaths:    in.LinkedPaths,
-		RepoURL:        in.RepoURL,
-		PersonaIDs:     pids,
+		SpaceID:           spaceID,
+		Title:             in.Title,
+		Prompt:            in.Prompt,
+		ContextSummary:    in.ContextSummary,
+		LinkedPaths:       in.LinkedPaths,
+		RepoURL:           in.RepoURL,
+		PersonaIDs:        pids,
+		EphemeralPersonas: ephemerals,
 	})
 	if err != nil {
 		return nil, err

@@ -86,6 +86,77 @@ func (s *Server) warRoomService() *warroom.Service {
 		}
 		return parsed, nil
 	}
+	svc.PanelSuggester = func(ctx context.Context, ws, userID uuid.UUID, in warroom.SuggestPanelInput) ([]warroom.PersonaProfile, string, error) {
+		modelSpec := strings.TrimSpace(in.Model)
+		if !strings.HasPrefix(strings.ToLower(modelSpec), "local:") {
+			return nil, "", errors.New("no local model selected")
+		}
+		prov, modelName, apiKey, err := lm.ResolveLocalModel(ctx, ws, modelSpec)
+		if err != nil {
+			return nil, "", err
+		}
+		sysPrompt := fmt.Sprintf(
+			"Design a panel of %d distinct, orthogonally-incentivized temporary personas to debate a decision in a blind war room. "+
+				"Avoid overlapping generic experts; give each persona a sharp, distinct lens and clear adversarial priorities.\n"+
+				"Return ONLY valid JSON with shape: {\"personas\":[{\"name\":\"...\",\"role\":\"...\",\"instructions\":\"...\"}]}.",
+			in.Count,
+		)
+		var userPrompt strings.Builder
+		fmt.Fprintf(&userPrompt, "Decision: %s\nQuestion: %s\n", in.Title, in.Prompt)
+		if in.ContextSummary != "" {
+			fmt.Fprintf(&userPrompt, "Context: %s\n", in.ContextSummary)
+		}
+		if in.Preset != "" {
+			fmt.Fprintf(&userPrompt, "Panel preset: %s\n", in.Preset)
+		}
+		res, err := localmodel.NewClient(nil).ChatCompletionStream(ctx, localmodel.ChatCompletionRequest{
+			BaseURL: prov.BaseURL,
+			APIKey:  apiKey,
+			Model:   modelName,
+			Messages: []localmodel.ChatMessage{
+				{Role: "system", Content: sysPrompt},
+				{Role: "user", Content: userPrompt.String()},
+			},
+		}, nil)
+		if err != nil {
+			return nil, "", err
+		}
+		raw := strings.TrimSpace(res.Content)
+		if start := strings.Index(raw, "{"); start >= 0 {
+			if end := strings.LastIndex(raw, "}"); end > start {
+				raw = raw[start : end+1]
+			}
+		}
+		var parsed struct {
+			Personas []struct {
+				Name         string `json:"name"`
+				Role         string `json:"role"`
+				Instructions string `json:"instructions"`
+			} `json:"personas"`
+		}
+		if err := json.Unmarshal([]byte(raw), &parsed); err != nil || len(parsed.Personas) < warroom.MinPersonas {
+			return nil, "", errors.New("invalid panel JSON")
+		}
+		out := make([]warroom.PersonaProfile, 0, len(parsed.Personas))
+		for _, p := range parsed.Personas {
+			name := strings.TrimSpace(p.Name)
+			if name == "" {
+				continue
+			}
+			out = append(out, warroom.PersonaProfile{
+				ID:           uuid.New(),
+				Name:         name,
+				Role:         strings.TrimSpace(p.Role),
+				Instructions: strings.TrimSpace(p.Instructions),
+				Model:        modelSpec,
+				Ephemeral:    true,
+			})
+		}
+		if len(out) < warroom.MinPersonas {
+			return nil, "", errors.New("too few valid personas returned")
+		}
+		return out, "llm", nil
+	}
 	return svc
 }
 
@@ -294,5 +365,15 @@ func (s *Server) warRoomRoutes(mux *http.ServeMux) {
 	handle("GET /api/v1/war-room/calibration", http.StatusOK, func(r *http.Request) (any, error) {
 		u, _, ws := me(r.Context())
 		return s.warRoomService().GetCalibrationStats(r.Context(), ws, u.ID)
+	})
+
+	// 12. Suggest a temporary (ephemeral) persona panel tailored to a decision prompt
+	handle("POST /api/v1/war-room/suggest-panel", http.StatusOK, func(r *http.Request) (any, error) {
+		u, _, ws := me(r.Context())
+		var body warroom.SuggestPanelInput
+		if err := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20)).Decode(&body); err != nil {
+			return nil, apperr.Invalid("body", "invalid JSON")
+		}
+		return s.warRoomService().SuggestPanel(r.Context(), ws, u.ID, body)
 	})
 }

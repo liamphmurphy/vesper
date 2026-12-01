@@ -10,9 +10,10 @@ public struct WarRoomPersonaProfile: Codable, Sendable, Equatable, Hashable, Ide
     public var role: String
     public var instructions: String
     public var model: String
+    public var ephemeral: Bool
 
     enum CodingKeys: String, CodingKey {
-        case id, name, color, role, instructions, model
+        case id, name, color, role, instructions, model, ephemeral
     }
 
     public init(
@@ -21,7 +22,8 @@ public struct WarRoomPersonaProfile: Codable, Sendable, Equatable, Hashable, Ide
         color: String = "",
         role: String = "",
         instructions: String = "",
-        model: String = ""
+        model: String = "",
+        ephemeral: Bool = false
     ) {
         self.id = id
         self.name = name
@@ -29,6 +31,7 @@ public struct WarRoomPersonaProfile: Codable, Sendable, Equatable, Hashable, Ide
         self.role = role
         self.instructions = instructions
         self.model = model
+        self.ephemeral = ephemeral
     }
 
     public init(from decoder: any Decoder) throws {
@@ -39,6 +42,95 @@ public struct WarRoomPersonaProfile: Codable, Sendable, Equatable, Hashable, Ide
         role = try c.decodeIfPresent(String.self, forKey: .role) ?? ""
         instructions = try c.decodeIfPresent(String.self, forKey: .instructions) ?? ""
         model = try c.decodeIfPresent(String.self, forKey: .model) ?? ""
+        ephemeral = try c.decodeIfPresent(Bool.self, forKey: .ephemeral) ?? false
+    }
+}
+
+/// Input payload for a session-scoped temporary persona created just for one War Room.
+public struct WarRoomEphemeralPersonaInput: Codable, Sendable, Equatable, Hashable, Identifiable {
+    public var id: String
+    public var name: String
+    public var role: String
+    public var instructions: String
+    public var color: String
+    public var model: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, role, instructions, color, model
+    }
+
+    public init(
+        id: String = UUID().uuidString.lowercased(),
+        name: String,
+        role: String = "",
+        instructions: String = "",
+        color: String = "",
+        model: String = ""
+    ) {
+        self.id = id
+        self.name = name
+        self.role = role
+        self.instructions = instructions
+        self.color = color
+        self.model = model
+    }
+
+    public init(from profile: WarRoomPersonaProfile) {
+        self.id = profile.id.isEmpty ? UUID().uuidString.lowercased() : profile.id
+        self.name = profile.name
+        self.role = profile.role
+        self.instructions = profile.instructions
+        self.color = profile.color
+        self.model = profile.model
+    }
+}
+
+public struct SuggestWarRoomPanelRequest: Codable, Sendable, Equatable {
+    public var title: String
+    public var prompt: String
+    public var contextSummary: String?
+    public var count: Int?
+    public var preset: String?
+    public var model: String?
+
+    enum CodingKeys: String, CodingKey {
+        case title, prompt
+        case contextSummary = "context_summary"
+        case count, preset, model
+    }
+
+    public init(
+        title: String,
+        prompt: String,
+        contextSummary: String? = nil,
+        count: Int? = 4,
+        preset: String? = nil,
+        model: String? = nil
+    ) {
+        self.title = title
+        self.prompt = prompt
+        self.contextSummary = contextSummary
+        self.count = count
+        self.preset = preset
+        self.model = model
+    }
+}
+
+public struct SuggestWarRoomPanelResponse: Codable, Sendable, Equatable {
+    public var personas: [WarRoomPersonaProfile]
+    public var source: String
+
+    enum CodingKeys: String, CodingKey { case personas, source }
+
+    public init(personas: [WarRoomPersonaProfile] = [], source: String = "heuristic") {
+        self.personas = personas
+        self.source = source
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        personas = try c.decodeIfPresent([WarRoomPersonaProfile].self, forKey: .personas) ?? []
+        source = try c.decodeIfPresent(String.self, forKey: .source) ?? "heuristic"
     }
 }
 
@@ -778,6 +870,7 @@ public struct CreateWarRoomSessionRequest: Codable, Sendable, Equatable {
     public var linkedPaths: [String]?
     public var repoUrl: String?
     public var personaIds: [String]
+    public var ephemeralPersonas: [WarRoomEphemeralPersonaInput]?
     public var autoRun: Bool?
 
     enum CodingKeys: String, CodingKey {
@@ -787,6 +880,7 @@ public struct CreateWarRoomSessionRequest: Codable, Sendable, Equatable {
         case linkedPaths = "linked_paths"
         case repoUrl = "repo_url"
         case personaIds = "persona_ids"
+        case ephemeralPersonas = "ephemeral_personas"
         case autoRun = "auto_run"
     }
 
@@ -797,7 +891,8 @@ public struct CreateWarRoomSessionRequest: Codable, Sendable, Equatable {
         contextSummary: String? = nil,
         linkedPaths: [String]? = nil,
         repoUrl: String? = nil,
-        personaIds: [String],
+        personaIds: [String] = [],
+        ephemeralPersonas: [WarRoomEphemeralPersonaInput]? = nil,
         autoRun: Bool? = true
     ) {
         self.spaceId = spaceId
@@ -807,6 +902,7 @@ public struct CreateWarRoomSessionRequest: Codable, Sendable, Equatable {
         self.linkedPaths = linkedPaths
         self.repoUrl = repoUrl
         self.personaIds = personaIds
+        self.ephemeralPersonas = ephemeralPersonas
         self.autoRun = autoRun
     }
 }
@@ -1020,6 +1116,17 @@ public enum WarRoomAPI {
             method: "GET",
             template: "/war-room/calibration",
             path: "/api/v1/war-room/calibration",
+            decode: .json
+        )
+    }
+
+    /// 12. `POST /api/v1/war-room/suggest-panel`
+    public static func suggestPanel(_ body: SuggestWarRoomPanelRequest) -> APIRequest<SuggestWarRoomPanelResponse> {
+        APIRequest(
+            method: "POST",
+            template: "/war-room/suggest-panel",
+            path: "/api/v1/war-room/suggest-panel",
+            body: .json(body),
             decode: .json
         )
     }

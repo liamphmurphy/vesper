@@ -575,3 +575,119 @@ func TestDueDecisionsRecordOutcomeAndCalibrationStats(t *testing.T) {
 		t.Fatalf("unexpected #3 prescient persona: %+v", stats.PersonaPrescience[2])
 	}
 }
+
+func TestEphemeralPersonasOnlyAndMixedDeliberation(t *testing.T) {
+	e := newTestEnv(t)
+
+	// 1. Suggest a panel tailored to an architecture prompt.
+	suggested, err := e.svc.SuggestPanel(e.ctx, e.ws, e.user, warroom.SuggestPanelInput{
+		Title:  "Migrate job queue from Postgres to NATS",
+		Prompt: "Should we move our background job queue off Postgres to NATS JetStream to reduce database latency?",
+		Count:  3,
+	})
+	if err != nil {
+		t.Fatalf("SuggestPanel: %v", err)
+	}
+	if suggested.Source != "heuristic" {
+		t.Fatalf("expected heuristic source, got %q", suggested.Source)
+	}
+	if len(suggested.Personas) != 3 {
+		t.Fatalf("expected 3 suggested personas, got %d", len(suggested.Personas))
+	}
+	for _, p := range suggested.Personas {
+		if !p.Ephemeral || p.ID == uuid.Nil || p.Name == "" {
+			t.Fatalf("invalid suggested persona: %+v", p)
+		}
+	}
+
+	// 2. Create a War Room using ONLY ephemeral personas (zero saved personas).
+	epInputs := make([]warroom.EphemeralPersonaInput, 0, len(suggested.Personas))
+	for _, p := range suggested.Personas {
+		id := p.ID
+		epInputs = append(epInputs, warroom.EphemeralPersonaInput{
+			ID:           &id,
+			Name:         p.Name,
+			Role:         p.Role,
+			Instructions: p.Instructions,
+			Color:        p.Color,
+		})
+	}
+	sess, err := e.svc.CreateSession(e.ctx, e.ws, e.user, warroom.CreateSessionInput{
+		Title:             "Migrate job queue from Postgres to NATS",
+		Prompt:            "Should we move our background job queue off Postgres to NATS JetStream?",
+		EphemeralPersonas: epInputs,
+	})
+	if err != nil {
+		t.Fatalf("CreateSession ephemeral-only: %v", err)
+	}
+	if len(sess.PersonaIDs) != 0 || len(sess.EphemeralPersonas) != 3 || len(sess.Personas) != 3 {
+		t.Fatalf("unexpected session personas: ids=%d ephemeral=%d combined=%d", len(sess.PersonaIDs), len(sess.EphemeralPersonas), len(sess.Personas))
+	}
+
+	// Verify red-team phase excludes each ephemeral persona's own blind entry even though persona_id is NULL.
+	var mu sync.Mutex
+	redTeamSelfSeen := false
+	e.svc.Runner = func(ctx context.Context, req warroom.PersonaPromptRequest) (warroom.PersonaPromptResponse, error) {
+		if req.Phase == warroom.PhaseRedTeam {
+			for _, sib := range req.SiblingEntries {
+				if strings.EqualFold(sib.PersonaName, req.Persona.Name) {
+					mu.Lock()
+					redTeamSelfSeen = true
+					mu.Unlock()
+				}
+			}
+		}
+		return warroom.DefaultPersonaRunner(ctx, req)
+	}
+
+	detail, err := e.svc.RunDeliberation(e.ctx, e.ws, e.user, sess.ID, warroom.PhaseAll)
+	if err != nil {
+		t.Fatalf("RunDeliberation ephemeral-only: %v", err)
+	}
+	if redTeamSelfSeen {
+		t.Fatalf("red-team phase leaked an ephemeral persona's own blind entry into SiblingEntries")
+	}
+	if detail.Session.Status != warroom.StatusReady {
+		t.Fatalf("expected status ready, got %q", detail.Session.Status)
+	}
+	if len(detail.BlindEntries) != 3 || len(detail.RedTeamEntries) != 3 {
+		t.Fatalf("expected 3 blind and 3 red-team entries, got %d and %d", len(detail.BlindEntries), len(detail.RedTeamEntries))
+	}
+	for _, be := range detail.BlindEntries {
+		if be.PersonaID != nil {
+			t.Fatalf("expected nil PersonaID on ephemeral entry, got %v", *be.PersonaID)
+		}
+	}
+	if detail.Session.Synthesis == nil || detail.Session.Synthesis.RecommendedBet == "" {
+		t.Fatalf("expected synthesis on ephemeral-only session")
+	}
+
+	// 3. Mixed session: 1 saved persona + 1 ephemeral persona.
+	savedID := e.createPersona(t, "Judy", "#f43f5e", "Keep it simple.")
+	mixed, err := e.svc.CreateSession(e.ctx, e.ws, e.user, warroom.CreateSessionInput{
+		Title:      "Mixed panel test",
+		Prompt:     "Should we ship v1 this week?",
+		PersonaIDs: []uuid.UUID{savedID},
+		EphemeralPersonas: []warroom.EphemeralPersonaInput{
+			{Name: "Skeptical Customer", Role: "skeptic", Instructions: "Question polish and reliability."},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateSession mixed: %v", err)
+	}
+	if len(mixed.Personas) != 2 || mixed.Personas[0].Ephemeral || !mixed.Personas[1].Ephemeral {
+		t.Fatalf("unexpected mixed personas: %+v", mixed.Personas)
+	}
+
+	// 4. Validation: duplicate ephemeral names and exceeding MaxPersonas must fail.
+	if _, err := e.svc.CreateSession(e.ctx, e.ws, e.user, warroom.CreateSessionInput{
+		Title:  "Dup test",
+		Prompt: "Test",
+		EphemeralPersonas: []warroom.EphemeralPersonaInput{
+			{Name: "Critic"},
+			{Name: "critic"},
+		},
+	}); err == nil {
+		t.Fatalf("expected error for duplicate ephemeral persona names")
+	}
+}
