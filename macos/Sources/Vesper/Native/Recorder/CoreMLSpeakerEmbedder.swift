@@ -266,7 +266,9 @@ final class CoreMLWeSpeakerEmbedder: SpeakerEmbeddingExtractor, @unchecked Senda
     func embed(samples16kHz: [Float]) -> [Double]? {
         guard !samples16kHz.isEmpty else { return nil }
         do {
-            let provider = try Self.makeInputFeatureProvider(samples16kHz: samples16kHz, spec: spec)
+            guard let provider = try Self.makeInputFeatureProvider(samples16kHz: samples16kHz, spec: spec) else {
+                return nil
+            }
             let output: MLFeatureProvider = try predictionLock.withLock {
                 try model.prediction(from: provider)
             }
@@ -279,25 +281,82 @@ final class CoreMLWeSpeakerEmbedder: SpeakerEmbeddingExtractor, @unchecked Senda
         }
     }
 
-    /// Packs a 16 kHz mono audio window into `waveform` (zero-padded to `maxSamples`, mirrored
-    /// across batch rows so unused slots stay numerically well-defined) and `mask` (`1.0` over the
-    /// active speech prefix, `0.0` over the zero-padded tail).
+    /// Strips exact digital-silence frames (25 ms / 400 samples at 16 kHz) and repeat-pads (loops)
+    /// active speech to fill `targetCount` samples (160,000 = 10 s for `wespeaker_v2.mlmodelc`).
+    ///
+    /// Why repeat-pad instead of zero-pad: `wespeaker_v2.mlmodelc` fuses Kaldi FBank + per-utterance
+    /// CMN (`mel - reduce_mean(mel, all_frames)`) over the full 10 s input before mask pooling.
+    /// Zero-padding 8.5 s of silence fills 85% of the frames with the `-15.9` log floor, shifting
+    /// every real speech frame by ~`+13.5` and collapsing all voices onto the same embedding.
+    /// Repeat-padding matches FluidAudio's `EmbeddingExtractor.fillWaveformBuffer` so CMN computes
+    /// the true mean of the speaker's voice across all frames.
+    static func repeatPadWaveform(_ samples16kHz: [Float], targetCount: Int) -> [Float]? {
+        guard targetCount > 0, !samples16kHz.isEmpty else { return nil }
+
+        // Remove exact digital-silence 25 ms frames so log(0 + eps) never contaminates FBank CMN.
+        let frameLength = 400
+        let silenceFloor: Float = 1e-6
+        var active: [Float] = []
+        active.reserveCapacity(samples16kHz.count)
+
+        var idx = 0
+        while idx < samples16kHz.count {
+            let end = min(idx + frameLength, samples16kHz.count)
+            var peak: Float = 0
+            for j in idx..<end {
+                let a = abs(samples16kHz[j])
+                if a > peak { peak = a }
+            }
+            if peak >= silenceFloor {
+                active.append(contentsOf: samples16kHz[idx..<end])
+            }
+            idx = end
+        }
+
+        guard !active.isEmpty else { return nil }
+        if active.count >= targetCount {
+            return Array(active.suffix(targetCount))
+        }
+
+        // Loop (doubling copy) until the full 10 s waveform buffer is filled with active speech.
+        var padded = [Float](repeating: 0, count: targetCount)
+        padded.withUnsafeMutableBufferPointer { dst in
+            guard let base = dst.baseAddress else { return }
+            active.withUnsafeBufferPointer { src in
+                guard let srcBase = src.baseAddress else { return }
+                base.update(from: srcBase, count: active.count)
+            }
+            var filled = active.count
+            while filled < targetCount {
+                let copyCount = min(filled, targetCount - filled)
+                base.advanced(by: filled).update(from: base, count: copyCount)
+                filled += copyCount
+            }
+        }
+        return padded
+    }
+
+    /// Packs a 16 kHz mono speech window into `waveform` (repeat-padded across all `maxSamples` with
+    /// zero digital silence) and `mask` (`1.0` across all `maskFrames`, matching the repeat-padded
+    /// waveform), honoring `MLMultiArray.strides` for ANE-padded layouts.
     static func makeInputFeatureProvider(
         samples16kHz: [Float],
         spec: TensorSpec
-    ) throws -> MLDictionaryFeatureProvider {
+    ) throws -> MLDictionaryFeatureProvider? {
+        let maxSamples = spec.maxSamples
+        guard let paddedWaveform = repeatPadWaveform(samples16kHz, targetCount: maxSamples) else {
+            return nil
+        }
+
         let waveformArray = try MLMultiArray(
             shape: spec.waveformShape.map { NSNumber(value: $0) },
             dataType: spec.waveformDataType
         )
         let batchSize = spec.batchSize
-        let maxSamples = spec.maxSamples
-        let usedSamples = min(samples16kHz.count, maxSamples)
 
         fillZero(waveformArray)
         for batch in 0..<batchSize {
-            let rowOffset = batch * maxSamples
-            writeSlice(samples16kHz, count: usedSamples, into: waveformArray, offset: rowOffset)
+            writeRow(paddedWaveform, into: waveformArray, batch: batch)
         }
 
         var features: [String: MLFeatureValue] = [
@@ -314,15 +373,11 @@ final class CoreMLWeSpeakerEmbedder: SpeakerEmbeddingExtractor, @unchecked Senda
             )
             let maskBatch = maskShape.count >= 2 ? max(1, maskShape[0]) : 1
             let totalFrames = spec.maskFrames
-            let activeFrames = max(
-                1,
-                min(totalFrames, Int((Double(usedSamples) / Double(maxSamples) * Double(totalFrames)).rounded()))
-            )
+            let ones = [Float](repeating: 1.0, count: totalFrames)
 
             fillZero(maskArray)
-            let ones = [Float](repeating: 1.0, count: activeFrames)
             for batch in 0..<maskBatch {
-                writeSlice(ones, count: activeFrames, into: maskArray, offset: batch * totalFrames)
+                writeRow(ones, into: maskArray, batch: batch)
             }
             features[maskName] = MLFeatureValue(multiArray: maskArray)
         }
@@ -330,33 +385,37 @@ final class CoreMLWeSpeakerEmbedder: SpeakerEmbeddingExtractor, @unchecked Senda
         return try MLDictionaryFeatureProvider(dictionary: features)
     }
 
-    /// Reads the first batch row of the output `MLMultiArray` and returns an L2-normalized
-    /// `[Double]` embedding vector.
+    /// Reads the first batch row of the output `MLMultiArray` (honoring `strides`) and returns an
+    /// L2-normalized `[Double]` embedding vector.
     static func extractNormalizedEmbedding(from array: MLMultiArray, expectedDimension: Int) -> [Double]? {
         let shape = array.shape.map(\.intValue)
         let dim = shape.last ?? expectedDimension
         guard dim > 0, array.count >= dim else { return nil }
 
+        let colStride = max(1, array.strides.last?.intValue ?? 1)
+        let storageCount = storageSpan(of: array)
+        guard (dim - 1) * colStride < storageCount else { return nil }
+
         var raw = [Double](repeating: 0, count: dim)
         switch array.dataType {
         case .float32:
-            let ptr = array.dataPointer.bindMemory(to: Float.self, capacity: array.count)
+            let ptr = array.dataPointer.bindMemory(to: Float.self, capacity: storageCount)
             for i in 0..<dim {
-                raw[i] = Double(ptr[i])
+                raw[i] = Double(ptr[i * colStride])
             }
         case .float16:
-            let ptr = array.dataPointer.bindMemory(to: Float16.self, capacity: array.count)
+            let ptr = array.dataPointer.bindMemory(to: Float16.self, capacity: storageCount)
             for i in 0..<dim {
-                raw[i] = Double(ptr[i])
+                raw[i] = Double(ptr[i * colStride])
             }
         case .double:
-            let ptr = array.dataPointer.bindMemory(to: Double.self, capacity: array.count)
+            let ptr = array.dataPointer.bindMemory(to: Double.self, capacity: storageCount)
             for i in 0..<dim {
-                raw[i] = ptr[i]
+                raw[i] = ptr[i * colStride]
             }
         default:
             for i in 0..<dim {
-                raw[i] = array[i].doubleValue
+                raw[i] = array[i * colStride].doubleValue
             }
         }
 
@@ -368,6 +427,21 @@ final class CoreMLWeSpeakerEmbedder: SpeakerEmbeddingExtractor, @unchecked Senda
         guard normSq > 1e-12 else { return nil }
         let invNorm = 1.0 / sqrt(normSq)
         return raw.map { $0 * invNorm }
+    }
+
+    private static func storageSpan(of array: MLMultiArray) -> Int {
+        guard !array.shape.isEmpty, array.shape.count == array.strides.count else {
+            return array.count
+        }
+        var maxIndex = 0
+        for (dim, stride) in zip(array.shape, array.strides) {
+            let d = dim.intValue
+            let s = stride.intValue
+            if d > 1 && s > 0 {
+                maxIndex += (d - 1) * s
+            }
+        }
+        return max(array.count, maxIndex + 1)
     }
 
     private static func resolvedShape(from constraint: MLMultiArrayConstraint, fallback: [Int]) -> [Int] {
@@ -385,44 +459,58 @@ final class CoreMLWeSpeakerEmbedder: SpeakerEmbeddingExtractor, @unchecked Senda
     }
 
     private static func fillZero(_ array: MLMultiArray) {
-        let count = array.count
-        guard count > 0 else { return }
+        let span = storageSpan(of: array)
+        guard span > 0 else { return }
         switch array.dataType {
         case .float32:
-            memset(array.dataPointer, 0, count * MemoryLayout<Float>.stride)
+            memset(array.dataPointer, 0, span * MemoryLayout<Float>.stride)
         case .float16:
-            memset(array.dataPointer, 0, count * MemoryLayout<Float16>.stride)
+            memset(array.dataPointer, 0, span * MemoryLayout<Float16>.stride)
         case .double:
-            memset(array.dataPointer, 0, count * MemoryLayout<Double>.stride)
+            memset(array.dataPointer, 0, span * MemoryLayout<Double>.stride)
         default:
-            for i in 0..<count {
+            for i in 0..<array.count {
                 array[i] = 0
             }
         }
     }
 
-    private static func writeSlice(_ source: [Float], count: Int, into array: MLMultiArray, offset: Int) {
-        guard count > 0, offset + count <= array.count else { return }
+    private static func writeRow(_ source: [Float], into array: MLMultiArray, batch: Int) {
+        let count = source.count
+        guard count > 0 else { return }
+        let strides = array.strides.map(\.intValue)
+        let rowStride = strides.count >= 2 ? max(0, strides[0]) : 0
+        let colStride = max(1, strides.last ?? 1)
+        let rowStart = batch * rowStride
+        let span = storageSpan(of: array)
+        guard rowStart >= 0, rowStart + (count - 1) * colStride < span else { return }
+
         switch array.dataType {
         case .float32:
-            let dst = array.dataPointer.bindMemory(to: Float.self, capacity: array.count)
-            source.withUnsafeBufferPointer { buf in
-                guard let base = buf.baseAddress else { return }
-                dst.advanced(by: offset).update(from: base, count: count)
+            let dst = array.dataPointer.bindMemory(to: Float.self, capacity: span)
+            if colStride == 1 {
+                source.withUnsafeBufferPointer { buf in
+                    guard let base = buf.baseAddress else { return }
+                    dst.advanced(by: rowStart).update(from: base, count: count)
+                }
+            } else {
+                for i in 0..<count {
+                    dst[rowStart + i * colStride] = source[i]
+                }
             }
         case .float16:
-            let dst = array.dataPointer.bindMemory(to: Float16.self, capacity: array.count)
+            let dst = array.dataPointer.bindMemory(to: Float16.self, capacity: span)
             for i in 0..<count {
-                dst[offset + i] = Float16(source[i])
+                dst[rowStart + i * colStride] = Float16(source[i])
             }
         case .double:
-            let dst = array.dataPointer.bindMemory(to: Double.self, capacity: array.count)
+            let dst = array.dataPointer.bindMemory(to: Double.self, capacity: span)
             for i in 0..<count {
-                dst[offset + i] = Double(source[i])
+                dst[rowStart + i * colStride] = Double(source[i])
             }
         default:
             for i in 0..<count {
-                array[offset + i] = NSNumber(value: source[i])
+                array[rowStart + i * colStride] = NSNumber(value: source[i])
             }
         }
     }

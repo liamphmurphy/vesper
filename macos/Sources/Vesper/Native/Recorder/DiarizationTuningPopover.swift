@@ -56,7 +56,7 @@ struct DiarizationTuningPopover: View {
                             engine.updateDiarizationSettings(copy)
                         }
                     ),
-                    range: 0.25...0.90,
+                    range: 0.15...0.90,
                     step: 0.01
                 )
 
@@ -301,9 +301,15 @@ struct DiarizationTuningPopover: View {
                             .foregroundStyle(theme.palette.tertiaryText)
                     }
                     Spacer()
-                    Text("#\(telemetry.embeddingsEvaluated)")
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundStyle(theme.palette.tertiaryText)
+                    if let minSim = telemetry.minSimilarity, let maxSim = telemetry.maxSimilarity {
+                        Text(String(format: "%.2f\u{2013}%.2f \u{00B7} #%d", minSim, maxSim, telemetry.embeddingsEvaluated))
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(theme.palette.tertiaryText)
+                    } else {
+                        Text("#\(telemetry.embeddingsEvaluated)")
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(theme.palette.tertiaryText)
+                    }
                 }
 
                 GeometryReader { geo in

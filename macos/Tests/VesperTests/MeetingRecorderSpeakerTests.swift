@@ -108,7 +108,7 @@ struct MeetingRecorderSpeakerTests {
         return label
     }
 
-    @Test("CoreMLWeSpeakerEmbedder packs 16kHz waveform + active frame mask and extracts L2-normalized 256-D embeddings")
+    @Test("CoreMLWeSpeakerEmbedder repeat-pads active speech (no digital silence), sets full mask, and respects strides")
     func coreMLTensorPackingAndExtraction() throws {
         let spec32 = CoreMLWeSpeakerEmbedder.TensorSpec(
             waveformName: "waveform",
@@ -121,24 +121,48 @@ struct MeetingRecorderSpeakerTests {
             embeddingDimension: 256
         )
 
-        // 1.5 seconds at 16 kHz = 24,000 samples -> activeFrames ≈ 88 of 589.
-        let samples = [Float](repeating: 0.25, count: 24_000)
-        let provider = try CoreMLWeSpeakerEmbedder.makeInputFeatureProvider(samples16kHz: samples, spec: spec32)
+        // All-silence input must be skipped so log(0 + eps) never runs through FBank CMN.
+        let pureSilence = [Float](repeating: 0, count: 24_000)
+        #expect(try CoreMLWeSpeakerEmbedder.makeInputFeatureProvider(samples16kHz: pureSilence, spec: spec32) == nil)
+
+        // 1.5 seconds of active speech with an embedded 25 ms (400-sample) digital-silence gap.
+        var samples = [Float]()
+        samples.reserveCapacity(24_400)
+        for i in 0..<12_000 {
+            samples.append(0.25 + 0.05 * Float(i % 7))
+        }
+        samples.append(contentsOf: [Float](repeating: 0, count: 400))
+        for i in 0..<12_000 {
+            samples.append(0.30 + 0.04 * Float(i % 5))
+        }
+
+        let maybeProvider = try CoreMLWeSpeakerEmbedder.makeInputFeatureProvider(samples16kHz: samples, spec: spec32)
+        let provider = try #require(maybeProvider)
         let wave = try #require(provider.featureValue(for: "waveform")?.multiArrayValue)
         let mask = try #require(provider.featureValue(for: "mask")?.multiArrayValue)
         #expect(wave.shape.map(\.intValue) == [3, 160_000])
         #expect(mask.shape.map(\.intValue) == [3, 589])
 
-        let wavePtr = wave.dataPointer.bindMemory(to: Float.self, capacity: wave.count)
-        let maskPtr = mask.dataPointer.bindMemory(to: Float.self, capacity: mask.count)
-        // Batch rows 0, 1, 2 mirror the active speech prefix and zero-pad the tail.
+        let waveRowStride = wave.strides[0].intValue
+        let maskRowStride = mask.strides[0].intValue
+        let wavePtr = wave.dataPointer.bindMemory(to: Float.self, capacity: waveRowStride * 3)
+        let maskPtr = mask.dataPointer.bindMemory(to: Float.self, capacity: maskRowStride * 3)
+
+        // Every batch row must be repeat-padded across all 160,000 samples with ZERO digital-silence
+        // frames and all 589 mask frames set to 1.0 (matching FluidAudio's WeSpeaker CMN contract).
         for batch in 0..<3 {
-            #expect(abs(wavePtr[batch * 160_000] - 0.25) < 1e-5)
-            #expect(abs(wavePtr[batch * 160_000 + 23_999] - 0.25) < 1e-5)
-            #expect(wavePtr[batch * 160_000 + 24_000] == 0)
-            #expect(maskPtr[batch * 589] == 1.0)
-            #expect(maskPtr[batch * 589 + 87] == 1.0)
-            #expect(maskPtr[batch * 589 + 120] == 0.0)
+            let rowBase = batch * waveRowStride
+            #expect(abs(wavePtr[rowBase] - 0.25) < 1e-5)
+            // Digital silence gap at 12_000..12_400 was stripped, so index 12_000 is the second half.
+            #expect(abs(wavePtr[rowBase + 12_000] - 0.30) < 1e-5)
+            // Repeat-pad wraps cleanly at active count (24_000) all the way to the end of 160_000.
+            #expect(abs(wavePtr[rowBase + 24_000] - 0.25) < 1e-5)
+            #expect(abs(wavePtr[rowBase + 159_999]) >= 0.24)
+
+            let maskBase = batch * maskRowStride
+            #expect(maskPtr[maskBase] == 1.0)
+            #expect(maskPtr[maskBase + 294] == 1.0)
+            #expect(maskPtr[maskBase + 588] == 1.0)
         }
 
         // Verify Float32 & Float16 output extraction + L2 normalization.
@@ -161,6 +185,26 @@ struct MeetingRecorderSpeakerTests {
         #expect(emb16.count == 256)
         let norm16 = sqrt(emb16.reduce(0) { $0 + $1 * $1 })
         #expect(abs(norm16 - 1.0) < 1e-5)
+
+        // Verify strided output tensor extraction (non-contiguous element stride).
+        var backing = [Float](repeating: -999, count: 512)
+        for i in 0..<256 {
+            backing[i * 2] = Float(i % 2 == 0 ? 3.0 : -1.0)
+        }
+        let stridedEmb: [Double]? = try backing.withUnsafeMutableBufferPointer { buf in
+            let stridedArray = try MLMultiArray(
+                dataPointer: buf.baseAddress!,
+                shape: [1, 256],
+                dataType: .float32,
+                strides: [512, 2],
+                deallocator: nil
+            )
+            return CoreMLWeSpeakerEmbedder.extractNormalizedEmbedding(from: stridedArray, expectedDimension: 256)
+        }
+        let embStrided = try #require(stridedEmb)
+        #expect(embStrided.count == 256)
+        #expect(embStrided[0] > 0 && embStrided[1] < 0)
+        #expect(abs(sqrt(embStrided.reduce(0) { $0 + $1 * $1 }) - 1.0) < 1e-6)
     }
 
     @Test("SpeakerAudioPreprocessor resamples 48kHz interleaved stereo buffers to 16kHz mono cleanly")
@@ -229,8 +273,10 @@ struct MeetingRecorderSpeakerTests {
         #expect(diarizer.detectedClusterLabels() == ["Speaker 1"])
         #expect((diarizer.telemetry().lastSimilarity ?? 0) > 0.55)
 
-        // Reset clusters and raise threshold live to 0.75: now voice A and voice B cleanly split.
+        // Live cluster reset clears speakers cleanly.
         diarizer.reset()
+        #expect(diarizer.telemetry().minSimilarity == nil)
+        #expect(diarizer.telemetry().maxSimilarity == nil)
         var stricter = diarizer.currentSettings()
         stricter.similarityThreshold = 0.75
         diarizer.updateSettings(stricter)
@@ -240,6 +286,55 @@ struct MeetingRecorderSpeakerTests {
 
         _ = Self.feedVoice(into: diarizer, buffer: Self.voiceABuffer(), durationSec: 1.6)
         _ = Self.feedVoice(into: diarizer, buffer: Self.voiceBBuffer(), durationSec: 2.5)
+        #expect(diarizer.detectedClusterLabels() == ["Speaker 1", "Speaker 2"])
+        #expect(diarizer.currentSpeakerLabel() == "Speaker 2")
+        #expect((diarizer.telemetry().minSimilarity ?? 1.0) < 0.70)
+        #expect((diarizer.telemetry().maxSimilarity ?? 0.0) > 0.60)
+    }
+
+    @Test("OnDeviceSpeakerDiarizer still confirms a new speaker at high similarityThreshold (0.80) with natural window variance")
+    func diarizerConfirmsNewSpeakerAtHighThresholdWithWindowVariance() {
+        /// Emits a scripted sequence of 256-D embeddings: Speaker 1, then two consecutive windows
+        /// of Speaker 2 whose self-similarity is ~0.62 (realistic WeSpeaker variance, previously
+        /// starved when `pendingMatchThreshold` tracked `0.80 - 0.05 = 0.75`).
+        final class ScriptedExtractor: SpeakerEmbeddingExtractor, @unchecked Sendable {
+            let embeddingDimension = 256
+            private var callCount = 0
+
+            func embed(samples16kHz: [Float]) -> [Double]? {
+                callCount += 1
+                var vec = [Double](repeating: 0, count: embeddingDimension)
+                switch callCount {
+                case 1:
+                    // Speaker 1 along dims 0..<64
+                    for i in 0..<64 { vec[i] = 1.0 }
+                case 2:
+                    // Speaker 2 window 1 (transition): dims 64..<128 + 128..<192
+                    for i in 64..<128 { vec[i] = 0.80 }
+                    for i in 128..<192 { vec[i] = 0.60 }
+                default:
+                    // Speaker 2 window 2 (pure): dims 64..<128 + 192..<256 -> cos sim with win 1 = 0.64
+                    for i in 64..<128 { vec[i] = 0.80 }
+                    for i in 192..<256 { vec[i] = 0.60 }
+                }
+                let norm = sqrt(vec.reduce(0) { $0 + $1 * $1 })
+                return vec.map { $0 / norm }
+            }
+        }
+
+        var settings = SpeakerDiarizationSettings.default
+        settings.similarityThreshold = 0.80
+        settings.newClusterConfirmationWindows = 2
+        let diarizer = OnDeviceSpeakerDiarizer(
+            settings: settings,
+            extractor: ScriptedExtractor(),
+            synchronousInference: true
+        )
+
+        _ = Self.feedVoice(into: diarizer, buffer: Self.voiceABuffer(), durationSec: 1.6)
+        #expect(diarizer.detectedClusterLabels() == ["Speaker 1"])
+
+        _ = Self.feedVoice(into: diarizer, buffer: Self.voiceBBuffer(), durationSec: 1.8)
         #expect(diarizer.detectedClusterLabels() == ["Speaker 1", "Speaker 2"])
         #expect(diarizer.currentSpeakerLabel() == "Speaker 2")
     }
