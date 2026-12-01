@@ -156,14 +156,13 @@ public struct ChatStreamingPacer: Sendable, Equatable {
         }
         let linePrefix = targetText[lineStart..<candidate].drop(while: { $0 == " " || $0 == "\t" })
         guard let first = linePrefix.first, first == "`" || first == "~" else { return candidate }
-        let leadingFenceChars = linePrefix.prefix(while: { $0 == first }).count
-        guard leadingFenceChars >= 2 else { return candidate }
+        let fullLineTrimmed = targetText[lineStart...].drop(while: { $0 == " " || $0 == "\t" })
+        let fullFenceRun = fullLineTrimmed.prefix(while: { $0 == first }).count
+        guard fullFenceRun >= 3 else { return candidate }
         // Advance through the end of the fence line if its newline has already arrived.
         if let lineEnd = targetText[candidate...].firstIndex(of: "\n") {
             return targetText.index(after: lineEnd)
         }
-        // If we are still on the first two backticks of a potential fence opener, hold until either
-        // the newline arrives or more text lands, unless we'd stall with zero progress on a non-fence.
         return candidate
     }
 

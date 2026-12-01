@@ -120,6 +120,139 @@ final class ChatStreamingTests: XCTestCase {
         XCTAssertNil(codeDisplay.pendingRichBlockKind)
     }
 
+    func testStreamingMarkdownHoldsPartialRichFenceOpenersWithoutFlashingCodeBlocks() {
+        for partialOpener in [
+            "Here is the chart:\n\n`",
+            "Here is the chart:\n\n``",
+            "Here is the chart:\n\n```",
+            "Here is the chart:\n\n```c",
+            "Here is the chart:\n\n```ch",
+            "Here is the chart:\n\n```mer",
+            "Here is the chart:\n\n```data-",
+        ] {
+            let display = ChatStreamingMarkdownLogic.prepareForDisplay(partialOpener)
+            XCTAssertEqual(
+                display.markdown,
+                "Here is the chart:",
+                "Partial fence opener '\(partialOpener)' must not flash backticks or an empty code card"
+            )
+            XCTAssertNil(display.pendingRichBlockKind)
+        }
+
+        // Complete rich tag even before trailing newline should enter pending state immediately.
+        let completeTagNoNewline = ChatStreamingMarkdownLogic.prepareForDisplay("Here is the chart:\n\n```chart")
+        XCTAssertEqual(completeTagNoNewline.markdown, "Here is the chart:")
+        XCTAssertEqual(completeTagNoNewline.pendingRichBlockKind, "chart")
+
+        // Inline backtick mid-sentence must NOT be stripped.
+        let inlineCode = ChatStreamingMarkdownLogic.prepareForDisplay("Check `ChatStreamStore")
+        XCTAssertEqual(inlineCode.markdown, "Check `ChatStreamStore")
+        XCTAssertNil(inlineCode.pendingRichBlockKind)
+    }
+
+    func testStreamingMarkdownExtractsPendingMetadataAndChipsIncrementally() {
+        let partialChart = """
+        Breakdown:
+
+        ```chart
+        {
+          "type": "bar",
+          "title": "Q4 \\"Net\\" Revenue",
+          "categories": ["Oct", "Nov"],
+          "series": [{"name": "ARR", "values": [12, 15
+        """
+        let chartDisplay = ChatStreamingMarkdownLogic.prepareForDisplay(partialChart)
+        XCTAssertEqual(chartDisplay.markdown, "Breakdown:")
+        guard let pendingChart = chartDisplay.pendingRichBlock else {
+            return XCTFail("Expected pendingRichBlock for streaming chart")
+        }
+        XCTAssertEqual(pendingChart.kind, "chart")
+        XCTAssertEqual(pendingChart.title, "Q4 \"Net\" Revenue")
+        XCTAssertEqual(pendingChart.subtype, "bar")
+        XCTAssertGreaterThan(pendingChart.byteCount, 50)
+        XCTAssertEqual(pendingChart.lineCount, 5)
+        XCTAssertTrue(pendingChart.rawBody.contains("\"type\": \"bar\""))
+        XCTAssertTrue(pendingChart.chips.contains { $0.id == "type" && $0.label == "type: bar" && $0.isParsed })
+        XCTAssertTrue(pendingChart.chips.contains { $0.id == "title" && $0.isParsed })
+        XCTAssertTrue(pendingChart.chips.contains { $0.id == "data" && $0.isParsed })
+        XCTAssertTrue(pendingChart.chips.contains { $0.id == "series" && $0.isParsed })
+
+        // Unclosed JSON title string must wait for its closing quote rather than showing gibberish.
+        let partialTitle = "Intro:\n```chart\n{\"title\":\"Halfway"
+        let partialTitleDisplay = ChatStreamingMarkdownLogic.prepareForDisplay(partialTitle)
+        XCTAssertNil(partialTitleDisplay.pendingRichBlock?.title)
+
+        // Graph live node & edge counters.
+        let partialGraph = """
+        Pipeline:
+        ```graph
+        {"title":"Sync Flow","nodes":[{"id":"a"},{"id":"b"},{"id":"c"}],"edges":[{"from":"a","to":"b"
+        """
+        let graphDisplay = ChatStreamingMarkdownLogic.prepareForDisplay(partialGraph)
+        XCTAssertEqual(graphDisplay.pendingRichBlock?.title, "Sync Flow")
+        XCTAssertTrue(graphDisplay.pendingRichBlock?.chips.contains { $0.id == "nodes" && $0.label == "nodes (3)" && $0.isParsed } == true)
+        XCTAssertTrue(graphDisplay.pendingRichBlock?.chips.contains { $0.id == "edges" && $0.label == "edges (1)" && $0.isParsed } == true)
+
+        // Mermaid diagram header + %% title comment.
+        let partialMermaid = """
+        Diagram:
+        ```mermaid
+        flowchart LR
+          %% title: Token Pipeline
+          A[SSE] --> B[Pacer]
+        """
+        let mermaidDisplay = ChatStreamingMarkdownLogic.prepareForDisplay(partialMermaid)
+        XCTAssertEqual(mermaidDisplay.pendingRichBlock?.title, "Token Pipeline")
+        XCTAssertEqual(mermaidDisplay.pendingRichBlock?.subtype, "flowchart")
+        XCTAssertTrue(mermaidDisplay.pendingRichBlock?.chips.contains { $0.id == "edges" && $0.isParsed } == true)
+    }
+
+    func testStreamingMarkdownCoversAllRichFenceAliases() {
+        let aliases = [
+            "data-table", "waterfall", "html-app", "mockup", "math",
+            "base", "sheet-range", "sheet-chart",
+        ]
+        for alias in aliases {
+            let raw = "Summary:\n\n```\(alias)\n{\"title\":\"Test\""
+            let display = ChatStreamingMarkdownLogic.prepareForDisplay(raw)
+            XCTAssertEqual(display.markdown, "Summary:", "Alias '\(alias)' should suppress raw payload while streaming")
+            XCTAssertEqual(display.pendingRichBlockKind, alias)
+        }
+    }
+
+    func testStreamingCharacterByCharacterNeverFlashesRawRichBlockSyntax() {
+        let full = "Look at this:\n\n```chart\n{\"type\":\"bar\",\"title\":\"Q4\",\"categories\":[\"A\"],\"series\":[{\"name\":\"S\",\"values\":[1]}]}\n```\nAll done."
+        var prefix = ""
+        var sawPending = false
+        var sawRenderedChartMidStream = false
+        for ch in full {
+            prefix.append(ch)
+            let isClosed = prefix.hasSuffix("\n```") || prefix.contains("\n```\n")
+            let display = ChatStreamingMarkdownLogic.prepareForDisplay(prefix)
+            if !isClosed {
+                if display.pendingRichBlockKind == "chart" {
+                    sawPending = true
+                }
+                XCTAssertFalse(
+                    display.markdown.contains("```"),
+                    "Must never flash raw backticks before rich block closes (at prefix: \(prefix))"
+                )
+                XCTAssertFalse(
+                    display.markdown.contains("{\"type\""),
+                    "Must never leak raw JSON before rich block closes (at prefix: \(prefix))"
+                )
+            } else {
+                XCTAssertNil(display.pendingRichBlock)
+                let segments = ChatTranscriptLogic.parseSegments(display.markdown)
+                if segments.contains(where: { if case .chart = $0 { return true }; return false }) {
+                    sawRenderedChartMidStream = true
+                }
+            }
+        }
+        XCTAssertTrue(sawPending, "Should enter pending rich block state while streaming chart payload")
+        XCTAssertTrue(sawRenderedChartMidStream, "Closed chart block should parse into a native .chart segment immediately mid-stream")
+    }
+
     func testChatStreamStoreAccumulatesResetsAndMergesRunEvents() {
         let store = ChatStreamStore(throttleInterval: .zero)
         store.handle(ServerEvent(

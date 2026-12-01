@@ -816,18 +816,50 @@ private struct ChatLiveTurnSection: View {
             if !display.markdown.isEmpty {
                 ChatRichMarkdownView(markdown: display.markdown)
             }
-            if let pending = display.pendingRichBlockKind {
-                HStack(spacing: 8) {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text(ChatStreamingMarkdownLogic.placeholderLabel(for: pending))
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
+            if let pending = display.pendingRichBlock {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        Text(ChatStreamingMarkdownLogic.badgeLabel(for: pending.kind))
+                            .font(.caption2.weight(.semibold).monospaced())
+                            .foregroundStyle(Color.accentColor)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.accentColor.opacity(0.14), in: RoundedRectangle(cornerRadius: 5))
+                        Text(pending.title ?? ChatStreamingMarkdownLogic.placeholderLabel(for: pending.kind))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(pending.title == nil ? .secondary : .primary)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        ProgressView()
+                            .controlSize(.small)
+                    }
+                    if !pending.chips.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(pending.chips) { chip in
+                                    HStack(spacing: 3) {
+                                        Image(systemName: chip.isParsed ? "checkmark" : "circle.dotted")
+                                            .font(.system(size: 9, weight: .semibold))
+                                        Text(chip.label)
+                                            .font(.caption2.monospaced())
+                                    }
+                                    .foregroundStyle(chip.isParsed ? Color.green : .secondary)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(
+                                        (chip.isParsed ? Color.green.opacity(0.14) : Color(.tertiarySystemBackground)),
+                                        in: RoundedRectangle(cornerRadius: 5)
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
-                .frame(maxWidth: .infinity, minHeight: 42, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.accentColor.opacity(0.28), lineWidth: 1))
             }
         }
     }
