@@ -373,6 +373,8 @@ struct MeetingRecorderSpeakerTests {
         extreme.hysteresisWindows = 0
         extreme.voiceActivityRMSThreshold = 0.0001
         extreme.maxSpeakers = 0
+        extreme.overlapThreshold = 0.99
+        extreme.labelCrosstalkAsMultiple = false
         extreme.save(userDefaults: defaults)
 
         let loaded = SpeakerDiarizationSettings.load(userDefaults: defaults)
@@ -383,6 +385,15 @@ struct MeetingRecorderSpeakerTests {
         #expect(loaded.hysteresisWindows == 1)
         #expect(loaded.voiceActivityRMSThreshold == 0.002)
         #expect(loaded.maxSpeakers == 1)
+        #expect(loaded.overlapThreshold == 0.75)
+        #expect(loaded.labelCrosstalkAsMultiple == false)
+
+        // Backwards-compatible decoding when older UserDefaults JSON lacks overlap fields.
+        let legacyJSON = #"{"similarityThreshold":0.52,"windowDurationSec":1.5,"hopDurationSec":0.75,"newClusterConfirmationWindows":2,"hysteresisWindows":2,"voiceActivityRMSThreshold":0.01,"maxSpeakers":6}"#
+        let legacy = try? JSONDecoder().decode(SpeakerDiarizationSettings.self, from: Data(legacyJSON.utf8))
+        #expect(legacy?.overlapThreshold == 0.35)
+        #expect(legacy?.labelCrosstalkAsMultiple == true)
+        #expect(legacy?.maxSpeakers == 6)
     }
 
     @Test("OnDeviceSpeakerDiarizer supports Me as primary label for mic-only recordings")
@@ -834,5 +845,297 @@ struct MeetingRecorderSpeakerTests {
                 permissionNeeded: true
             )
         )
+    }
+
+    // MARK: - Pyannote Powerset Segmentation, Crosstalk & Dual-Channel Mixing
+
+    @Test("CoreMLPyannoteSegmenter decodes 7-class powerset log-probs/logits/probs, slices active prefix, and handles 3-class fallback")
+    func pyannotePowersetAndMultiLabelDecoding() throws {
+        // 1. Log-probabilities (pyannote/segmentation-3.0 native output): solo speaker 1 (class 2).
+        let soloLogProbs = [-8.0, -7.5, -0.05, -8.0, -7.0, -8.0, -8.0]
+        let soloFrame = CoreMLPyannoteSegmenter.decodePowersetFrame(soloLogProbs)
+        #expect(soloFrame.isSpeech)
+        #expect(!soloFrame.isOverlap)
+        #expect(soloFrame.soloLocalSpeaker == 1)
+        #expect(soloFrame.activeSpeakerCount == 1)
+
+        // 2. Raw logits: overlap pair 0+1 (class 4).
+        let overlapLogits = [-2.0, -1.0, -1.0, -3.0, 4.2, -1.5, -1.5]
+        let overlapFrame = CoreMLPyannoteSegmenter.decodePowersetFrame(overlapLogits)
+        #expect(overlapFrame.isSpeech)
+        #expect(overlapFrame.isOverlap)
+        #expect(overlapFrame.soloLocalSpeaker == nil)
+        #expect(overlapFrame.activeSpeakerCount == 2)
+        #expect(overlapFrame.overlapProbability > 0.90)
+
+        // 3. Pre-normalized probabilities: silence (class 0).
+        let silenceProbs = [0.92, 0.02, 0.02, 0.01, 0.01, 0.01, 0.01]
+        let silenceFrame = CoreMLPyannoteSegmenter.decodePowersetFrame(silenceProbs)
+        #expect(!silenceFrame.isSpeech)
+        #expect(!silenceFrame.isOverlap)
+        #expect(silenceFrame.soloLocalSpeaker == nil)
+        #expect(silenceFrame.activeSpeakerCount == 0)
+
+        // 4. Full tensor decode slices ONLY the active prefix (2.5 s out of 10 s -> ~148 of 589 frames).
+        let tensor = try MLMultiArray(shape: [1, 589, 7], dataType: .float32)
+        let frameStride = tensor.strides[1].intValue
+        let classStride = tensor.strides[2].intValue
+        let ptr = tensor.dataPointer.bindMemory(to: Float.self, capacity: CoreMLWeSpeakerEmbedder.storageSpan(of: tensor))
+        for f in 0..<589 {
+            let base = f * frameStride
+            for c in 0..<7 {
+                // First 100 frames = solo speaker 0 (class 1); frames 100..<150 = overlap (class 4); tail = silence.
+                let isTarget: Bool
+                if f < 100 {
+                    isTarget = (c == 1)
+                } else if f < 150 {
+                    isTarget = (c == 4)
+                } else {
+                    isTarget = (c == 0)
+                }
+                ptr[base + c * classStride] = isTarget ? -0.02 : -9.0
+            }
+        }
+        let decoded = try #require(
+            CoreMLPyannoteSegmenter.decodeSegmentationOutput(
+                from: tensor,
+                activeSampleCount: 40_000, // 2.5 s at 16 kHz
+                maxSamples: 160_000
+            )
+        )
+        #expect(decoded.frames.count == 148)
+        #expect(decoded.frames[10].soloLocalSpeaker == 0)
+        #expect(decoded.frames[120].isOverlap)
+
+        // 5. 3-class multi-label fallback (two speakers >= 0.5 -> overlap).
+        let multiOverlap = CoreMLPyannoteSegmenter.decodeMultiLabelFrame([0.85, 0.72, 0.05])
+        #expect(multiOverlap.isOverlap)
+        #expect(multiOverlap.activeSpeakerCount == 2)
+        let multiSolo = CoreMLPyannoteSegmenter.decodeMultiLabelFrame([0.05, 0.90, 0.02])
+        #expect(multiSolo.isSpeech && !multiSolo.isOverlap && multiSolo.soloLocalSpeaker == 1)
+    }
+
+    @Test("extractCleanSoloSamples isolates one local speaker's pure frames and strips overlap + other speakers")
+    func cleanSoloSampleExtractionStripsOverlapAndOtherSpeaker() {
+        // 30 frames of 100 samples each = 3000 samples:
+        // frames 0..<10 = speaker 0 (value 0.1), frames 10..<20 = overlap (value 0.5), frames 20..<30 = speaker 1 (value 0.9)
+        var samples = [Float]()
+        samples.append(contentsOf: [Float](repeating: 0.1, count: 1000))
+        samples.append(contentsOf: [Float](repeating: 0.5, count: 1000))
+        samples.append(contentsOf: [Float](repeating: 0.9, count: 1000))
+
+        var frames: [SpeakerSegmentationFrame] = []
+        for _ in 0..<10 {
+            frames.append(SpeakerSegmentationFrame(silenceProbability: 0.01, overlapProbability: 0.01, soloLocalSpeaker: 0, soloConfidence: 0.98, activeSpeakerCount: 1))
+        }
+        for _ in 0..<10 {
+            frames.append(SpeakerSegmentationFrame(silenceProbability: 0.01, overlapProbability: 0.95, soloLocalSpeaker: nil, soloConfidence: 0.0, activeSpeakerCount: 2))
+        }
+        for _ in 0..<10 {
+            frames.append(SpeakerSegmentationFrame(silenceProbability: 0.01, overlapProbability: 0.01, soloLocalSpeaker: 1, soloConfidence: 0.98, activeSpeakerCount: 1))
+        }
+
+        let seg = SpeakerSegmentationResult(frames: frames, samplesPerFrame: 100.0)
+        let solo1 = OnDeviceSpeakerDiarizer.extractCleanSoloSamples(
+            from: samples,
+            segmentation: seg,
+            localSpeaker: 1,
+            maxSamples: 2000
+        )
+        #expect(solo1.count == 1000)
+        #expect(solo1.allSatisfy { abs($0 - 0.9) < 1e-5 })
+
+        let solo0 = OnDeviceSpeakerDiarizer.extractCleanSoloSamples(
+            from: samples,
+            segmentation: seg,
+            localSpeaker: 0,
+            maxSamples: 500
+        )
+        #expect(solo0.count == 500)
+        #expect(solo0.allSatisfy { abs($0 - 0.1) < 1e-5 })
+    }
+
+    @Test("Pyannote segmentation masks crosstalk as Multiple without spawning phantom speakers and recovers immediately on clean speech")
+    func segmentationSuppressesCrosstalkAndRecoversCleanly() {
+        final class ControlledSegmenter: SpeakerActivitySegmenter, @unchecked Sendable {
+            let maxChunkSamples = 160_000
+            var mode: Mode = .solo(0)
+
+            enum Mode {
+                case solo(Int)
+                case overlap
+            }
+
+            func segment(samples16kHz: [Float]) -> SpeakerSegmentationResult? {
+                let spf = 272.0
+                let count = max(1, Int((Double(samples16kHz.count) / spf).rounded(.up)))
+                let frame: SpeakerSegmentationFrame
+                switch mode {
+                case .solo(let speaker):
+                    frame = SpeakerSegmentationFrame(
+                        silenceProbability: 0.01,
+                        overlapProbability: 0.01,
+                        soloLocalSpeaker: speaker,
+                        soloConfidence: 0.98,
+                        activeSpeakerCount: 1
+                    )
+                case .overlap:
+                    frame = SpeakerSegmentationFrame(
+                        silenceProbability: 0.01,
+                        overlapProbability: 0.92,
+                        soloLocalSpeaker: nil,
+                        soloConfidence: 0.0,
+                        activeSpeakerCount: 2
+                    )
+                }
+                return SpeakerSegmentationResult(
+                    frames: [SpeakerSegmentationFrame](repeating: frame, count: count),
+                    samplesPerFrame: spf
+                )
+            }
+        }
+
+        let segmenter = ControlledSegmenter()
+        let diarizer = OnDeviceSpeakerDiarizer(
+            extractor: MockWeSpeakerExtractor(),
+            segmenter: segmenter,
+            synchronousInference: true
+        )
+
+        // 1. Speaker 1 speaks cleanly (0...2000 ms).
+        segmenter.mode = .solo(0)
+        _ = Self.feedVoice(into: diarizer, buffer: Self.voiceABuffer(), durationSec: 2.0, startMs: 0)
+        #expect(diarizer.currentSpeakerLabel() == "Speaker 1")
+        #expect(diarizer.detectedClusterLabels() == ["Speaker 1"])
+
+        // 2. Speaker 2 speaks cleanly (2200...5000 ms).
+        segmenter.mode = .solo(1)
+        _ = Self.feedVoice(into: diarizer, buffer: Self.voiceBBuffer(), durationSec: 2.8, startMs: 2_200)
+        #expect(diarizer.currentSpeakerLabel() == "Speaker 2")
+        #expect(diarizer.detectedClusterLabels() == ["Speaker 1", "Speaker 2"])
+
+        // 3. Heavy crosstalk (5200...8200 ms): must emit "Multiple" and NEVER create "Speaker 3".
+        segmenter.mode = .overlap
+        _ = Self.feedVoice(into: diarizer, buffer: Self.voiceABuffer(), durationSec: 3.0, startMs: 5_200)
+        #expect(diarizer.currentSpeakerLabel() == OnDeviceSpeakerDiarizer.overlapSpeakerLabel)
+        #expect(diarizer.dominantSpeakerLabel(from: 5_400, to: 8_000) == OnDeviceSpeakerDiarizer.overlapSpeakerLabel)
+        #expect(diarizer.detectedClusterLabels() == ["Speaker 1", "Speaker 2"])
+        #expect(diarizer.clusterEmbeddings().count == 2)
+        #expect(diarizer.telemetry().isOverlapActive)
+        #expect(diarizer.telemetry().overlapWindowsDetected >= 1)
+
+        // 4. Clean Speaker 1 resumes (8400...9400 ms): exits "Multiple" immediately without waiting
+        //    for full switch hysteresis.
+        segmenter.mode = .solo(0)
+        _ = Self.feedVoice(into: diarizer, buffer: Self.voiceABuffer(), durationSec: 1.0, startMs: 8_400)
+        #expect(diarizer.currentSpeakerLabel() == "Speaker 1")
+        #expect(!diarizer.telemetry().isOverlapActive)
+        #expect(diarizer.detectedClusterLabels() == ["Speaker 1", "Speaker 2"])
+    }
+
+    @Test("Subspace overlap guard suppresses 2-known-speaker mixtures when segmentation is unavailable while still confirming a true 3rd speaker")
+    func subspaceFallbackGuardCatchesMixtureWithoutBlockingThirdSpeaker() {
+        final class ThreeSpeakerAndBlendExtractor: SpeakerEmbeddingExtractor, @unchecked Sendable {
+            let embeddingDimension = 256
+            var currentSpeaker: Int = 1 // 1, 2, 12 (blend), 3
+
+            func embed(samples16kHz: [Float]) -> [Double]? {
+                var vec = [Double](repeating: 0, count: embeddingDimension)
+                switch currentSpeaker {
+                case 1:
+                    for i in 0..<64 { vec[i] = 1.0 }
+                case 2:
+                    for i in 64..<128 { vec[i] = 1.0 }
+                case 12:
+                    // 50/50 mixture of Speaker 1 + Speaker 2: sim to each = 0.707, subspace energy = 1.0
+                    for i in 0..<64 { vec[i] = 1.0 }
+                    for i in 64..<128 { vec[i] = 1.0 }
+                default:
+                    // Orthogonal true Speaker 3
+                    for i in 128..<192 { vec[i] = 1.0 }
+                }
+                let norm = sqrt(vec.reduce(0) { $0 + $1 * $1 })
+                return vec.map { $0 / norm }
+            }
+        }
+
+        let extractor = ThreeSpeakerAndBlendExtractor()
+        var settings = SpeakerDiarizationSettings.default
+        settings.similarityThreshold = 0.75
+        let diarizer = OnDeviceSpeakerDiarizer(
+            settings: settings,
+            extractor: extractor,
+            segmenter: nil,
+            synchronousInference: true
+        )
+
+        extractor.currentSpeaker = 1
+        _ = Self.feedVoice(into: diarizer, buffer: Self.voiceABuffer(), durationSec: 1.6, startMs: 0)
+        extractor.currentSpeaker = 2
+        _ = Self.feedVoice(into: diarizer, buffer: Self.voiceBBuffer(), durationSec: 2.0, startMs: 1_800)
+        #expect(diarizer.detectedClusterLabels() == ["Speaker 1", "Speaker 2"])
+
+        // 50/50 mixture of Speaker 1 + Speaker 2 must be labeled "Multiple", NOT "Speaker 3".
+        extractor.currentSpeaker = 12
+        _ = Self.feedVoice(into: diarizer, buffer: Self.voiceABuffer(), durationSec: 2.4, startMs: 4_000)
+        #expect(diarizer.currentSpeakerLabel() == OnDeviceSpeakerDiarizer.overlapSpeakerLabel)
+        #expect(diarizer.detectedClusterLabels() == ["Speaker 1", "Speaker 2"])
+
+        // True orthogonal 3rd speaker still confirms cleanly as "Speaker 3".
+        extractor.currentSpeaker = 3
+        _ = Self.feedVoice(into: diarizer, buffer: Self.voiceBBuffer(), durationSec: 2.4, startMs: 6_600)
+        #expect(diarizer.currentSpeakerLabel() == "Speaker 3")
+        #expect(diarizer.detectedClusterLabels() == ["Speaker 1", "Speaker 2", "Speaker 3"])
+    }
+
+    @MainActor
+    @Test("MeetingAudioCaptureEngine retroactively relabels opening utterances when a new speaker confirms without touching Me or Multiple")
+    func retroactiveRelabelingUpdatesOpeningUtterance() {
+        let engine = MeetingAudioCaptureEngine()
+        engine.activateDualChannelMode()
+
+        var relabeledSnapshots: [[RecordingTranscriptSegment]] = []
+        engine.onRelabelSegments = { snapshot in
+            relabeledSnapshots.append(snapshot)
+        }
+
+        // Speaker 1 line, followed by Speaker 2's opening line emitted prematurely as Speaker 1,
+        // a local "Me" line, and a "Multiple" crosstalk line.
+        engine.ingestTranscript(source: .remote, speaker: "Speaker 1", text: "Welcome everyone.", isFinal: true, startMs: 0, endMs: 2_000)
+        engine.ingestTranscript(source: .remote, speaker: "Speaker 1", text: "Wait, roll for initiative!", isFinal: true, startMs: 3_100, endMs: 4_400)
+        engine.ingestTranscript(source: .mic, speaker: "Me", text: "Got a natural twenty!", isFinal: true, startMs: 3_500, endMs: 4_200)
+        engine.ingestTranscript(source: .remote, speaker: OnDeviceSpeakerDiarizer.overlapSpeakerLabel, text: "Everyone cheers at once", isFinal: true, startMs: 3_800, endMs: 4_600)
+
+        engine.relabelSegments(source: .remote, fromMs: 3_000, toMs: 4_500, newLabel: "Speaker 2")
+
+        #expect(relabeledSnapshots.count == 1)
+        #expect(engine.liveSegments[0].speaker == "Speaker 1")
+        #expect(engine.liveSegments[1].speaker == "Speaker 2")
+        #expect(engine.liveSegments[2].speaker == "Me")
+        #expect(engine.liveSegments[3].speaker == OnDeviceSpeakerDiarizer.overlapSpeakerLabel)
+    }
+
+    @Test("DualChannelAudioFileMixer mixes mic and remote audio cleanly including muted-mic playback and soft peak limiting")
+    func dualChannelAudioFileMixerMixesWithSoftLimiting() throws {
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
+        let micBuf = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4))
+        micBuf.frameLength = 4
+        let micPtr = try #require(micBuf.floatChannelData?[0])
+        // Frame 0: muted mic + remote voice, Frame 1: normal sum, Frame 2: loud simultaneous peak, Frame 3: mic only (no remote)
+        micPtr[0] = 0.0
+        micPtr[1] = 0.30
+        micPtr[2] = 0.85
+        micPtr[3] = 0.40
+
+        let remote: [Float] = [0.45, 0.25, 0.85]
+        let mixed = try #require(DualChannelAudioFileMixer.mix(micBuffer: micBuf, remoteMono: remote))
+        let out = try #require(mixed.floatChannelData?[0])
+
+        #expect(abs(out[0] - 0.45) < 1e-5) // Muted mic still records remote audio cleanly
+        #expect(abs(out[1] - 0.55) < 1e-5) // Linear sum below soft-limit knee
+        #expect(out[2] > 0.90 && out[2] < 1.0) // Soft-limited smoothly without harsh clipping
+        #expect(abs(out[3] - 0.40) < 1e-5) // Tail beyond remote slice keeps mic audio
+        // Original mic buffer is untouched.
+        #expect(abs(micPtr[0]) < 1e-6)
     }
 }

@@ -50,12 +50,16 @@ final class MeetingAudioCaptureEngine {
     /// Invoked on the main actor when late-finalizing remote speech retracts premature `"Me"`
     /// bleed segments that were already emitted.
     @ObservationIgnored var onRetractSegments: (([String]) -> Void)?
+    /// Invoked on the main actor when newly confirmed speaker clusters retroactively relabel
+    /// earlier opening segments in `liveSegments`.
+    @ObservationIgnored var onRelabelSegments: (([RecordingTranscriptSegment]) -> Void)?
 
     @ObservationIgnored private let audioEngine = AVAudioEngine()
     @ObservationIgnored private let remoteDiarizer: OnDeviceSpeakerDiarizer
     @ObservationIgnored private let micDiarizer: OnDeviceSpeakerDiarizer
     @ObservationIgnored private let bleedSuppressor = MeetingBleedSuppressor()
     @ObservationIgnored private let channelState = OSAllocatedUnfairLock(initialState: ChannelState())
+    @ObservationIgnored private var segmentSources: [String: CaptureChannelSource] = [:]
     @ObservationIgnored private var speakerModelLoadTask: Task<Void, Never>?
     @ObservationIgnored private var startedAt: Date?
     @ObservationIgnored private var startMonotonicNs: UInt64?
@@ -63,7 +67,7 @@ final class MeetingAudioCaptureEngine {
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var micChannel: TranscriptionChannel?
     @ObservationIgnored private var remoteChannel: TranscriptionChannel?
-    @ObservationIgnored private var fileWriter: RecorderFileWriter?
+    @ObservationIgnored private var fileWriter: DualChannelAudioFileMixer?
     #if canImport(ScreenCaptureKit)
     @ObservationIgnored private var systemStream: SCStream?
     @ObservationIgnored private var systemStreamOutput: SystemAudioStreamOutput?
@@ -79,6 +83,7 @@ final class MeetingAudioCaptureEngine {
 
     init(
         speakerExtractor: (any SpeakerEmbeddingExtractor)? = nil,
+        speakerSegmenter: (any SpeakerActivitySegmenter)? = nil,
         settings: SpeakerDiarizationSettings? = nil,
         synchronousDiarization: Bool = false
     ) {
@@ -89,25 +94,37 @@ final class MeetingAudioCaptureEngine {
         let onChanged: @Sendable () -> Void = {
             notifyBox.value?()
         }
+        let remoteRelabelBox = RecorderSendableBox<(@Sendable (Int64, Int64, String) -> Void)?>(value: nil)
+        let micRelabelBox = RecorderSendableBox<(@Sendable (Int64, Int64, String) -> Void)?>(value: nil)
 
         self.remoteDiarizer = OnDeviceSpeakerDiarizer(
             firstSpeakerLabel: "Speaker 1",
             settings: initialSettings,
             extractor: speakerExtractor,
+            segmenter: speakerSegmenter,
             synchronousInference: synchronousDiarization,
-            onStateChanged: onChanged
+            onStateChanged: onChanged,
+            onTimelineRelabeled: { fromMs, toMs, label in
+                remoteRelabelBox.value?(fromMs, toMs, label)
+            }
         )
         self.micDiarizer = OnDeviceSpeakerDiarizer(
             firstSpeakerLabel: "Me",
             settings: initialSettings,
             extractor: speakerExtractor,
+            segmenter: speakerSegmenter,
             synchronousInference: synchronousDiarization,
-            onStateChanged: onChanged
+            onStateChanged: onChanged,
+            onTimelineRelabeled: { fromMs, toMs, label in
+                micRelabelBox.value?(fromMs, toMs, label)
+            }
         )
         if let speakerExtractor {
+            let hasSeg = speakerSegmenter != nil
             self.speakerModelStatus = .ready(
-                modelName: CoreMLSpeakerModelStore.displayName,
-                embeddingDimension: speakerExtractor.embeddingDimension
+                modelName: hasSeg ? CoreMLSpeakerModelStore.displayName : CoreMLSpeakerModelStore.embedderOnlyDisplayName,
+                embeddingDimension: speakerExtractor.embeddingDimension,
+                segmentationActive: hasSeg
             )
         }
         self.diarizationTelemetry = remoteDiarizer.telemetry()
@@ -117,23 +134,38 @@ final class MeetingAudioCaptureEngine {
                 self?.refreshDiarizerState()
             }
         }
+        remoteRelabelBox.value = { [weak self] fromMs, toMs, newLabel in
+            Task { @MainActor [weak self] in
+                self?.relabelSegments(source: .remote, fromMs: fromMs, toMs: toMs, newLabel: newLabel)
+            }
+        }
+        micRelabelBox.value = { [weak self] fromMs, toMs, newLabel in
+            Task { @MainActor [weak self] in
+                self?.relabelSegments(source: .mic, fromMs: fromMs, toMs: toMs, newLabel: newLabel)
+            }
+        }
     }
 
-    /// Loads the CoreML WeSpeaker model from disk if cached, or downloads it on demand from
-    /// Hugging Face (`FluidInference/speaker-diarization-coreml`) when `downloadIfMissing` is true.
-    /// Hot-swaps the loaded neural extractor into both diarizers even while a recording is running.
+    /// Loads the CoreML WeSpeaker + Pyannote segmentation models from disk if cached, or downloads
+    /// whichever bundle is missing from Hugging Face (`FluidInference/speaker-diarization-coreml`)
+    /// when `downloadIfMissing` is true. Hot-swaps loaded models into both diarizers mid-recording.
     func prepareSpeakerModel(downloadIfMissing: Bool = true) async {
-        if speakerModelStatus.isReady {
-            return
+        if case .ready(_, _, let segActive) = speakerModelStatus {
+            if segActive || !downloadIfMissing {
+                return
+            }
         }
         if let existing = speakerModelLoadTask {
             await existing.value
             return
         }
 
-        let modelURL = CoreMLSpeakerModelStore.modelDirectoryURL()
-        let alreadyInstalled = CoreMLSpeakerModelStore.isModelInstalled(at: modelURL)
-        if !alreadyInstalled && !downloadIfMissing {
+        let embedURL = CoreMLSpeakerModelStore.modelDirectoryURL()
+        let segURL = CoreMLSpeakerModelStore.segmentationModelDirectoryURL()
+        let embedInstalled = CoreMLSpeakerModelStore.isModelInstalled(at: embedURL)
+        let segInstalled = CoreMLSpeakerModelStore.isSegmentationModelInstalled(at: segURL)
+
+        if !embedInstalled && !downloadIfMissing {
             speakerModelStatus = .notDownloaded
             return
         }
@@ -141,38 +173,59 @@ final class MeetingAudioCaptureEngine {
         let task = Task { [weak self] in
             guard let self else { return }
             do {
-                let targetURL: URL
-                if alreadyInstalled {
+                let targetEmbedURL: URL
+                let targetSegURL: URL?
+
+                if embedInstalled && (segInstalled || !downloadIfMissing) {
                     self.speakerModelStatus = .loading
-                    targetURL = modelURL
+                    targetEmbedURL = embedURL
+                    targetSegURL = segInstalled ? segURL : nil
                 } else {
-                    self.speakerModelStatus = .downloading(progress: 0.02, detail: "Preparing download\u{2026}")
-                    targetURL = try await CoreMLSpeakerModelStore.downloadModel(to: modelURL) { [weak self] progress, detail in
+                    self.speakerModelStatus = .downloading(progress: 0.02, detail: "Preparing CoreML models\u{2026}")
+                    let (downloadedEmbed, downloadedSeg) = try await CoreMLSpeakerModelStore.downloadAllModels(
+                        embedderDestination: embedURL,
+                        segmentationDestination: segURL
+                    ) { [weak self] progress, detail in
                         Task { @MainActor [weak self] in
                             self?.speakerModelStatus = .downloading(progress: progress, detail: detail)
                         }
                     }
                     self.speakerModelStatus = .loading
+                    targetEmbedURL = downloadedEmbed
+                    targetSegURL = downloadedSeg
                 }
 
-                let embedder = try await Task.detached(priority: .userInitiated) {
-                    try CoreMLWeSpeakerEmbedder(
-                        compiledModelURL: targetURL,
-                        modelName: CoreMLSpeakerModelStore.displayName
+                let loaded: (CoreMLWeSpeakerEmbedder, CoreMLPyannoteSegmenter?) = try await Task.detached(priority: .userInitiated) {
+                    let embedder = try CoreMLWeSpeakerEmbedder(
+                        compiledModelURL: targetEmbedURL,
+                        modelName: CoreMLSpeakerModelStore.embedderOnlyDisplayName
                     )
+                    // Segmentation enhances crosstalk & turn-boundary accuracy; keep WeSpeaker
+                    // active with subspace overlap fallback even if segmentation fails to load.
+                    let segmenter: CoreMLPyannoteSegmenter?
+                    if let segPath = targetSegURL, CoreMLSpeakerModelStore.isSegmentationModelInstalled(at: segPath) {
+                        segmenter = try? CoreMLPyannoteSegmenter(compiledModelURL: segPath)
+                    } else {
+                        segmenter = nil
+                    }
+                    return (embedder, segmenter)
                 }.value
 
+                let (embedder, segmenter) = loaded
                 self.remoteDiarizer.setExtractor(embedder)
                 self.micDiarizer.setExtractor(embedder)
+                self.remoteDiarizer.setSegmenter(segmenter)
+                self.micDiarizer.setSegmenter(segmenter)
+
+                let segActive = segmenter != nil
                 self.speakerModelStatus = .ready(
-                    modelName: embedder.modelName,
-                    embeddingDimension: embedder.embeddingDimension
+                    modelName: segActive ? CoreMLSpeakerModelStore.displayName : embedder.modelName,
+                    embeddingDimension: embedder.embeddingDimension,
+                    segmentationActive: segActive
                 )
                 self.refreshDiarizerState()
             } catch is CancellationError {
-                self.speakerModelStatus = CoreMLSpeakerModelStore.isModelInstalled(at: modelURL)
-                    ? .notDownloaded
-                    : .notDownloaded
+                self.speakerModelStatus = .notDownloaded
             } catch {
                 self.speakerModelStatus = .failed(error.localizedDescription)
             }
@@ -183,13 +236,15 @@ final class MeetingAudioCaptureEngine {
         await task.value
     }
 
-    /// Deletes the locally cached CoreML WeSpeaker bundle and downloads a fresh copy.
+    /// Deletes the locally cached CoreML WeSpeaker + Pyannote bundles and downloads fresh copies.
     func redownloadSpeakerModel() async {
         speakerModelLoadTask?.cancel()
         speakerModelLoadTask = nil
         remoteDiarizer.setExtractor(nil)
         micDiarizer.setExtractor(nil)
-        try? CoreMLSpeakerModelStore.deleteLocalModel()
+        remoteDiarizer.setSegmenter(nil)
+        micDiarizer.setSegmenter(nil)
+        try? CoreMLSpeakerModelStore.deleteLocalModels()
         speakerModelStatus = .notDownloaded
         await prepareSpeakerModel(downloadIfMissing: true)
     }
@@ -230,6 +285,7 @@ final class MeetingAudioCaptureEngine {
         systemAudioEnabled = false
         partialText = ""
         liveSegments = []
+        segmentSources = [:]
         detectedSpeakerClusters = []
         remoteDiarizer.reset()
         micDiarizer.reset()
@@ -258,9 +314,15 @@ final class MeetingAudioCaptureEngine {
         // 2. Prepare on-device SpeechTranscriber model (best-effort: audio still records if unavailable)
         let speechSetup = await prepareSpeechLocale()
 
-        // Ensure the CoreML WeSpeaker speaker model is loading/downloading in the background so
-        // recording starts with zero delay and neural diarization lights up automatically.
-        if !speakerModelStatus.isReady && !speakerModelStatus.isBusy {
+        // Ensure both CoreML WeSpeaker + Pyannote overlap models are loading/downloading in the
+        // background so recording starts with zero delay and full neural diarization lights up.
+        let fullyReady: Bool
+        if case .ready(_, _, true) = speakerModelStatus {
+            fullyReady = true
+        } else {
+            fullyReady = false
+        }
+        if !fullyReady && !speakerModelStatus.isBusy {
             Task { [weak self] in
                 await self?.prepareSpeakerModel(downloadIfMissing: true)
             }
@@ -363,7 +425,7 @@ final class MeetingAudioCaptureEngine {
             }
         }
 
-        let writer = RecorderFileWriter(file: audioFile)
+        let writer = DualChannelAudioFileMixer(file: audioFile, format: normalizedFormat)
         fileWriter = writer
 
         inputNode.removeTap(onBus: 0)
@@ -748,6 +810,7 @@ final class MeetingAudioCaptureEngine {
             let output = SystemAudioStreamOutput(
                 targetFormat: remoteFormat,
                 feed: remoteFeed,
+                fileWriter: fileWriter,
                 diarizer: diarizer,
                 bleedSuppressor: bleedSuppressor,
                 startMonotonicNs: startMonotonicNs,
@@ -866,6 +929,54 @@ final class MeetingAudioCaptureEngine {
         }
     }
 
+    /// Processes a remote/system audio PCM buffer through the remote diarizer and refreshes live
+    /// clusters/telemetry (also used directly in unit tests).
+    func processRemoteBuffer(_ buffer: AVAudioPCMBuffer, atMs: Int64? = nil) {
+        _ = remoteDiarizer.processAudioBuffer(buffer, atMs: atMs)
+        refreshDetectedSpeakerClusters(gen: generation)
+    }
+
+    /// Retroactively updates finalized transcript segments in `[fromMs, toMs]` on `source` when a
+    /// new speaker cluster confirms after the speaker's opening sentence already finalized.
+    func relabelSegments(
+        source: CaptureChannelSource,
+        fromMs: Int64,
+        toMs: Int64,
+        newLabel: String
+    ) {
+        let padMs: Int64 = 250
+        let low = min(fromMs, toMs) - padMs
+        let high = max(fromMs, toMs) + padMs
+        var changed = false
+
+        for idx in liveSegments.indices {
+            let seg = liveSegments[idx]
+            if let recordedSource = segmentSources[seg.id], recordedSource != source {
+                continue
+            }
+            if source == .remote, seg.speaker.caseInsensitiveCompare("Me") == .orderedSame {
+                continue
+            }
+            if OnDeviceSpeakerDiarizer.isOverlapLabel(seg.speaker) {
+                continue
+            }
+            guard seg.endMs >= low && seg.startMs <= high else { continue }
+            guard seg.speaker != newLabel else { continue }
+            liveSegments[idx] = RecordingTranscriptSegment(
+                id: seg.id,
+                startMs: seg.startMs,
+                endMs: seg.endMs,
+                speaker: newLabel,
+                text: seg.text
+            )
+            changed = true
+        }
+
+        if changed {
+            onRelabelSegments?(liveSegments)
+        }
+    }
+
     /// Ingests a partial or finalized transcript result from either the mic or remote channel,
     /// applying cross-channel speaker-bleed suppression and premature-bleed retraction when dual
     /// channel capture is active.
@@ -933,6 +1044,9 @@ final class MeetingAudioCaptureEngine {
                 if !retractedIDs.isEmpty {
                     let idSet = Set(retractedIDs)
                     liveSegments.removeAll { idSet.contains($0.id) }
+                    for id in retractedIDs {
+                        segmentSources.removeValue(forKey: id)
+                    }
                     onRetractSegments?(retractedIDs)
                 }
             }
@@ -945,6 +1059,7 @@ final class MeetingAudioCaptureEngine {
             speaker: speaker,
             text: trimmed
         )
+        segmentSources[segment.id] = source
         liveSegments.append(segment)
         partialText = ""
         onFinalSegment?(segment)
@@ -1078,7 +1193,7 @@ final class MeetingAudioCaptureEngine {
 
     private nonisolated static func makeMicTap(
         normalizedFormat: AVAudioFormat,
-        fileWriter: RecorderFileWriter,
+        fileWriter: DualChannelAudioFileMixer,
         converter: AVAudioConverter?,
         to format: AVAudioFormat?,
         feed: AsyncStream<AnalyzerInput>.Continuation?,
@@ -1095,7 +1210,7 @@ final class MeetingAudioCaptureEngine {
             guard let buffer = normalizeMicBuffer(rawBuffer, to: conversionBox.value.normalizedFormat) else { return }
             let linearRMS = MeetingBleedSuppressor.linearRMS(buffer)
             level(rmsLoudness(linearRMS: linearRMS))
-            fileWriter.write(buffer)
+            fileWriter.writeMicBuffer(buffer)
             let mode = channelState.withLock { $0 }
             let nowMs = elapsedMs(since: startMonotonicNs)
             if mode.micDiarizationEnabled {
@@ -1167,6 +1282,7 @@ final class MeetingAudioCaptureEngine {
 private final class SystemAudioStreamOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     private let targetFormat: AVAudioFormat
     private let feed: AsyncStream<AnalyzerInput>.Continuation
+    private let fileWriter: DualChannelAudioFileMixer?
     private let diarizer: OnDeviceSpeakerDiarizer
     private let bleedSuppressor: MeetingBleedSuppressor
     private let startMonotonicNs: UInt64
@@ -1179,6 +1295,7 @@ private final class SystemAudioStreamOutput: NSObject, SCStreamOutput, SCStreamD
     init(
         targetFormat: AVAudioFormat,
         feed: AsyncStream<AnalyzerInput>.Continuation,
+        fileWriter: DualChannelAudioFileMixer?,
         diarizer: OnDeviceSpeakerDiarizer,
         bleedSuppressor: MeetingBleedSuppressor,
         startMonotonicNs: UInt64,
@@ -1187,6 +1304,7 @@ private final class SystemAudioStreamOutput: NSObject, SCStreamOutput, SCStreamD
     ) {
         self.targetFormat = targetFormat
         self.feed = feed
+        self.fileWriter = fileWriter
         self.diarizer = diarizer
         self.bleedSuppressor = bleedSuppressor
         self.startMonotonicNs = startMonotonicNs
@@ -1206,6 +1324,7 @@ private final class SystemAudioStreamOutput: NSObject, SCStreamOutput, SCStreamD
         let nowMs = MeetingAudioCaptureEngine.elapsedMs(since: startMonotonicNs)
         let rms = MeetingBleedSuppressor.linearRMS(pcm)
         bleedSuppressor.recordRemoteAudioRMS(rms, atMs: nowMs)
+        fileWriter?.appendRemoteAudio(pcm)
 
         _ = diarizer.processAudioBuffer(pcm, atMs: nowMs)
         let labels = diarizer.detectedClusterLabels()
@@ -1260,22 +1379,118 @@ private final class SystemAudioStreamOutput: NSObject, SCStreamOutput, SCStreamD
 }
 #endif
 
-// MARK: - Concurrency Helpers
+// MARK: - Dual-Channel Audio File Mixer & Concurrency Helpers
 
-private final class RecorderFileWriter: @unchecked Sendable {
+/// Thread-safe audio file writer that mixes microphone audio and ScreenCaptureKit system audio
+/// into a single local recording file (`.m4a` / `.wav`) driven by the mic tap's clock.
+///
+/// Remote samples are resampled to the recording file's sample rate into a bounded FIFO so even
+/// recordings with a muted mic capture crisp desktop audio playback with zero clipping.
+final class DualChannelAudioFileMixer: @unchecked Sendable {
     private let lock = NSLock()
     private var file: AVAudioFile?
+    private let targetSampleRate: Double
+    private let maxQueuedRemoteSamples: Int
+    private var remoteQueue: [Float] = []
+    private var remoteReadOffset: Int = 0
 
-    init(file: AVAudioFile) {
+    init(file: AVAudioFile, format: AVAudioFormat) {
         self.file = file
+        let rate = format.sampleRate > 0 ? format.sampleRate : 48_000
+        self.targetSampleRate = rate
+        // Keep at most ~2 seconds of queued remote audio to prevent drift or unbounded growth.
+        self.maxQueuedRemoteSamples = max(16_000, Int((rate * 2.0).rounded()))
     }
 
-    func write(_ buffer: AVAudioPCMBuffer) {
+    /// Queues a ScreenCaptureKit system audio buffer to be mixed into the recorded file.
+    func appendRemoteAudio(_ buffer: AVAudioPCMBuffer) {
+        guard let mono = SpeakerAudioPreprocessor.extractMonoSamples(from: buffer), !mono.isEmpty else {
+            return
+        }
+        let sourceRate = buffer.format.sampleRate > 0 ? buffer.format.sampleRate : targetSampleRate
+        let resampled = SpeakerAudioPreprocessor.resample(
+            mono,
+            fromSampleRate: sourceRate,
+            toSampleRate: targetSampleRate
+        )
+        guard !resampled.isEmpty else { return }
+
         lock.lock()
         defer { lock.unlock() }
-        if let file {
-            try? file.write(from: buffer)
+        guard file != nil else { return }
+        remoteQueue.append(contentsOf: resampled)
+        let unread = remoteQueue.count - remoteReadOffset
+        if unread > maxQueuedRemoteSamples {
+            let excess = unread - maxQueuedRemoteSamples
+            remoteReadOffset += excess
         }
+        compactQueueIfNeeded()
+    }
+
+    /// Mixes any queued remote samples into `micBuffer` (without mutating the caller's buffer) and
+    /// writes the result to the output `AVAudioFile`.
+    func writeMicBuffer(_ micBuffer: AVAudioPCMBuffer) {
+        let frameCount = Int(micBuffer.frameLength)
+        guard frameCount > 0 else { return }
+
+        lock.lock()
+        defer { lock.unlock() }
+        guard let file else { return }
+
+        let unread = remoteQueue.count - remoteReadOffset
+        guard unread > 0 else {
+            try? file.write(from: micBuffer)
+            return
+        }
+
+        let takeCount = min(frameCount, unread)
+        let remoteSlice = Array(remoteQueue[remoteReadOffset..<(remoteReadOffset + takeCount)])
+        remoteReadOffset += takeCount
+        compactQueueIfNeeded()
+
+        guard let mixed = Self.mix(micBuffer: micBuffer, remoteMono: remoteSlice) else {
+            try? file.write(from: micBuffer)
+            return
+        }
+        try? file.write(from: mixed)
+    }
+
+    /// Pure mixing helper: sums `micBuffer` with `remoteMono` (applying soft limiting only above
+    /// `0.95` full scale so loud simultaneous speech never digitally clips).
+    static func mix(micBuffer: AVAudioPCMBuffer, remoteMono: [Float]) -> AVAudioPCMBuffer? {
+        let frameCount = Int(micBuffer.frameLength)
+        let channelCount = Int(micBuffer.format.channelCount)
+        guard frameCount > 0, channelCount > 0,
+              micBuffer.format.commonFormat == .pcmFormatFloat32,
+              !micBuffer.format.isInterleaved,
+              let srcChannels = micBuffer.floatChannelData,
+              let out = AVAudioPCMBuffer(pcmFormat: micBuffer.format, frameCapacity: micBuffer.frameLength),
+              let dstChannels = out.floatChannelData
+        else {
+            return nil
+        }
+
+        out.frameLength = micBuffer.frameLength
+        let mixCount = min(frameCount, remoteMono.count)
+        for ch in 0..<channelCount {
+            let src = srcChannels[ch]
+            let dst = dstChannels[ch]
+            for i in 0..<mixCount {
+                dst[i] = softLimit(src[i] + remoteMono[i])
+            }
+            if mixCount < frameCount {
+                dst.advanced(by: mixCount).update(from: src.advanced(by: mixCount), count: frameCount - mixCount)
+            }
+        }
+        return out
+    }
+
+    static func softLimit(_ sample: Float) -> Float {
+        let absVal = abs(sample)
+        if absVal <= 0.95 {
+            return sample
+        }
+        return tanh(sample)
     }
 
     func close() {
@@ -1283,6 +1498,18 @@ private final class RecorderFileWriter: @unchecked Sendable {
         defer { lock.unlock() }
         file?.close()
         file = nil
+        remoteQueue.removeAll(keepingCapacity: false)
+        remoteReadOffset = 0
+    }
+
+    private func compactQueueIfNeeded() {
+        if remoteReadOffset == remoteQueue.count {
+            remoteQueue.removeAll(keepingCapacity: true)
+            remoteReadOffset = 0
+        } else if remoteReadOffset >= 32_768 && remoteReadOffset * 2 >= remoteQueue.count {
+            remoteQueue.removeFirst(remoteReadOffset)
+            remoteReadOffset = 0
+        }
     }
 }
 
