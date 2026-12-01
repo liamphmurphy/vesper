@@ -9,6 +9,7 @@ import (
 
 const (
 	StatusDraft          = "draft"
+	StatusQueued         = "queued"
 	StatusBlindRunning   = "blind_running"
 	StatusRedTeamRunning = "red_team_running"
 	StatusSynthesizing   = "synthesizing"
@@ -93,15 +94,18 @@ type PersonaPromptRequest struct {
 
 // PersonaPromptResponse is the structured analytical output returned by a PersonaRunner.
 type PersonaPromptResponse struct {
-	Stance        string     `json:"stance"`
-	ConfidencePct int        `json:"confidence_pct"`
-	Summary       string     `json:"summary"`
-	BodyMarkdown  string     `json:"body_markdown"`
-	Assumptions   []string   `json:"assumptions"`
-	Risks         []string   `json:"risks"`
-	TargetEntryID *uuid.UUID `json:"target_entry_id,omitempty"`
-	TargetPersona string     `json:"target_persona,omitempty"`
-	ModelUsed     string     `json:"model_used,omitempty"`
+	Stance                string        `json:"stance"`
+	ConfidencePct         int           `json:"confidence_pct"`
+	Summary               string        `json:"summary"`
+	BodyMarkdown          string        `json:"body_markdown"`
+	Assumptions           []string      `json:"assumptions"`
+	Risks                 []string      `json:"risks"`
+	TargetEntryID         *uuid.UUID    `json:"target_entry_id,omitempty"`
+	TargetPersona         string        `json:"target_persona,omitempty"`
+	ModelUsed             string        `json:"model_used,omitempty"`
+	ConsensusPoints       []string      `json:"consensus_points,omitempty"`
+	TradeoffMatrix        []TradeoffRow `json:"tradeoff_matrix,omitempty"`
+	SuggestedKillCriteria []string      `json:"suggested_kill_criteria,omitempty"`
 }
 
 // PersonaRunner executes one persona turn for blind, red_team, or synthesize phases.
@@ -140,23 +144,26 @@ type Synthesis struct {
 
 // Session represents a War Room deliberation session.
 type Session struct {
-	ID             uuid.UUID        `json:"id"`
-	WorkspaceID    uuid.UUID        `json:"workspace_id"`
-	UserID         uuid.UUID        `json:"user_id"`
-	SpaceID        *uuid.UUID       `json:"space_id,omitempty"`
-	Title          string           `json:"title"`
-	Prompt         string           `json:"prompt"`
-	ContextSummary string           `json:"context_summary"`
-	LinkedPaths    []string         `json:"linked_paths"`
-	RepoURL        string           `json:"repo_url"`
-	Status            string           `json:"status"`
-	PersonaIDs        []uuid.UUID      `json:"persona_ids"`
-	EphemeralPersonas []PersonaProfile `json:"ephemeral_personas,omitempty"`
-	Personas          []PersonaProfile `json:"personas,omitempty"`
-	Synthesis         *Synthesis       `json:"synthesis,omitempty"`
-	ErrorMessage   string           `json:"error_message,omitempty"`
-	CreatedAt      time.Time        `json:"created_at"`
-	UpdatedAt      time.Time        `json:"updated_at"`
+	ID                uuid.UUID         `json:"id"`
+	WorkspaceID       uuid.UUID         `json:"workspace_id"`
+	UserID            uuid.UUID         `json:"user_id"`
+	SpaceID           *uuid.UUID        `json:"space_id,omitempty"`
+	Title             string            `json:"title"`
+	Prompt            string            `json:"prompt"`
+	ContextSummary    string            `json:"context_summary"`
+	LinkedPaths       []string          `json:"linked_paths"`
+	RepoURL           string            `json:"repo_url"`
+	Status            string            `json:"status"`
+	RequestedPhase    string            `json:"requested_phase,omitempty"`
+	DefaultModel      string            `json:"default_model,omitempty"`
+	PersonaModels     map[string]string `json:"persona_models,omitempty"`
+	PersonaIDs        []uuid.UUID       `json:"persona_ids"`
+	EphemeralPersonas []PersonaProfile  `json:"ephemeral_personas,omitempty"`
+	Personas          []PersonaProfile  `json:"personas,omitempty"`
+	Synthesis         *Synthesis        `json:"synthesis,omitempty"`
+	ErrorMessage      string            `json:"error_message,omitempty"`
+	CreatedAt         time.Time         `json:"created_at"`
+	UpdatedAt         time.Time         `json:"updated_at"`
 }
 
 // Entry represents a single blind position paper or red-team critique.
@@ -199,6 +206,8 @@ type CreateSessionInput struct {
 	ContextSummary    string                  `json:"context_summary,omitempty"`
 	LinkedPaths       []string                `json:"linked_paths,omitempty"`
 	RepoURL           string                  `json:"repo_url,omitempty"`
+	DefaultModel      string                  `json:"default_model,omitempty"`
+	PersonaModels     map[string]string       `json:"persona_models,omitempty"`
 	PersonaIDs        []uuid.UUID             `json:"persona_ids,omitempty"`
 	EphemeralPersonas []EphemeralPersonaInput `json:"ephemeral_personas,omitempty"`
 }

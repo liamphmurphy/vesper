@@ -13,8 +13,76 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/warroom"
 )
 
-func TestWarRoomHTTPAndMCPEndToEnd(t *testing.T) {
+func TestWarRoomHTTPQueuesForRunnerAndPersistsModels(t *testing.T) {
 	e := newChatEnv(t)
+	ctx := t.Context()
+
+	pSvc := &personas.Service{Pool: e.pool}
+	owner := personas.Owner{WorkspaceID: e.me.WorkspaceID, UserID: e.me.ID}
+	c1, i1 := "#6366f1", "Focus on shipping cleanly."
+	rec1, err := pSvc.Create(ctx, owner, personas.NewInput{Name: "Judy", Color: &c1, Instructions: &i1})
+	if err != nil {
+		t.Fatalf("seed persona 1: %v", err)
+	}
+	c2, i2 := "#f59e0b", "Stress-test failure modes."
+	rec2, err := pSvc.Create(ctx, owner, personas.NewInput{Name: "Tech Lead", Color: &c2, Instructions: &i2})
+	if err != nil {
+		t.Fatalf("seed persona 2: %v", err)
+	}
+
+	var buf bytes.Buffer
+	_ = json.NewEncoder(&buf).Encode(map[string]any{
+		"title":         "Migrate job queue from Postgres to NATS JetStream?",
+		"prompt":        "Should we migrate our Postgres job queue to NATS JetStream?",
+		"default_model": "claude_code:claude-sonnet-4-6",
+		"persona_models": map[string]string{
+			rec2.ID.String(): "codex:gpt-5.4",
+		},
+		"persona_ids": []string{rec1.ID.String(), rec2.ID.String()},
+	})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.srv.URL+"/api/v1/war-room/sessions", &buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST /war-room/sessions = %d, want 201", resp.StatusCode)
+	}
+	var detail warroom.SessionDetail
+	if err := json.NewDecoder(resp.Body).Decode(&detail); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	// Production path (WarRoomRunner == nil) MUST queue for vesper runner, never silently run the offline stub.
+	if detail.Session.Status != warroom.StatusQueued {
+		t.Fatalf("status = %q, want %q", detail.Session.Status, warroom.StatusQueued)
+	}
+	if len(detail.BlindEntries) != 0 || len(detail.RedTeamEntries) != 0 {
+		t.Fatalf("expected 0 entries while queued, got %d blind / %d red_team", len(detail.BlindEntries), len(detail.RedTeamEntries))
+	}
+	if detail.Session.DefaultModel != "claude_code:claude-sonnet-4-6" {
+		t.Fatalf("default_model = %q, want claude_code:claude-sonnet-4-6", detail.Session.DefaultModel)
+	}
+	modelsByID := map[uuid.UUID]string{}
+	for _, p := range detail.Personas {
+		modelsByID[p.ID] = p.Model
+	}
+	if modelsByID[rec1.ID] != "claude_code:claude-sonnet-4-6" {
+		t.Fatalf("persona 1 model = %q, want session default claude_code:claude-sonnet-4-6", modelsByID[rec1.ID])
+	}
+	if modelsByID[rec2.ID] != "codex:gpt-5.4" {
+		t.Fatalf("persona 2 model = %q, want override codex:gpt-5.4", modelsByID[rec2.ID])
+	}
+}
+
+func TestWarRoomHTTPAndMCPEndToEnd(t *testing.T) {
+	e := newChatEnvServer(t, nil, func(s *Server) {
+		s.WarRoomRunner = warroom.DefaultPersonaRunner
+	})
 	ctx := t.Context()
 
 	// Seed two distinct personas for the local user via personas.Service.

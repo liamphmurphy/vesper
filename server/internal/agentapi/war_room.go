@@ -114,6 +114,8 @@ type StartWarRoomIn struct {
 	LinkedPaths       []string                        `json:"linked_paths,omitempty" jsonschema:"Optional Knowledge page paths for reference"`
 	RepoURL           string                          `json:"repo_url,omitempty" jsonschema:"Optional GitHub repository URL"`
 	SpaceID           string                          `json:"space_id,omitempty" jsonschema:"Optional Space UUID"`
+	DefaultModel      string                          `json:"default_model,omitempty" jsonschema:"Optional default harness:model spec for the panel and synthesizer (e.g. claude_code:claude-sonnet-4-6)"`
+	PersonaModels     map[string]string               `json:"persona_models,omitempty" jsonschema:"Optional map of saved persona UUID to harness:model override"`
 }
 
 func startWarRoomTool(ctx context.Context, d Deps, c agents.Caller, in StartWarRoomIn) (any, error) {
@@ -199,13 +201,20 @@ func startWarRoomTool(ctx context.Context, d Deps, c agents.Caller, in StartWarR
 		ContextSummary:    in.ContextSummary,
 		LinkedPaths:       in.LinkedPaths,
 		RepoURL:           in.RepoURL,
+		DefaultModel:      in.DefaultModel,
+		PersonaModels:     in.PersonaModels,
 		PersonaIDs:        pids,
 		EphemeralPersonas: ephemerals,
 	})
 	if err != nil {
 		return nil, err
 	}
-	detail, err := svc.RunDeliberation(ctx, c.Agent.WorkspaceID, scope.UserID, sess.ID, warroom.PhaseAll)
+	var detail warroom.SessionDetail
+	if svc.Runner != nil {
+		detail, err = svc.RunDeliberation(ctx, c.Agent.WorkspaceID, scope.UserID, sess.ID, warroom.PhaseAll)
+	} else {
+		detail, err = svc.EnqueueDeliberation(ctx, c.Agent.WorkspaceID, scope.UserID, sess.ID, warroom.PhaseAll)
+	}
 	if err != nil {
 		return nil, err
 	}

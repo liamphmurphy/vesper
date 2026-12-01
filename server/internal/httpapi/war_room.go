@@ -21,71 +21,9 @@ func (s *Server) warRoomService() *warroom.Service {
 		Pool:      s.Pool,
 		Artifacts: s.Artifacts,
 		Calendar:  s.calendarService(),
+		Runner:    s.WarRoomRunner,
 	}
 	lm := s.localModelsService()
-	svc.Runner = func(ctx context.Context, req warroom.PersonaPromptRequest) (warroom.PersonaPromptResponse, error) {
-		modelSpec := strings.TrimSpace(req.Persona.Model)
-		if !strings.HasPrefix(strings.ToLower(modelSpec), "local:") {
-			return warroom.DefaultPersonaRunner(ctx, req)
-		}
-		prov, modelName, apiKey, err := lm.ResolveLocalModel(ctx, req.WorkspaceID, modelSpec)
-		if err != nil {
-			return warroom.DefaultPersonaRunner(ctx, req)
-		}
-		sysPrompt := fmt.Sprintf(
-			"You are %s (%s). %s\nReturn ONLY valid JSON with keys: stance (string), confidence_pct (int 1-99), summary (string), body_markdown (string), assumptions (array of strings), risks (array of strings), target_persona (string, optional).",
-			req.Persona.Name, req.Persona.Role, req.Persona.Instructions,
-		)
-		var userPrompt strings.Builder
-		fmt.Fprintf(&userPrompt, "Phase: %s\nDecision: %s\nQuestion: %s\n", req.Phase, req.Title, req.Prompt)
-		if strings.TrimSpace(req.ContextSummary) != "" {
-			fmt.Fprintf(&userPrompt, "Context: %s\n", req.ContextSummary)
-		}
-		if req.Phase == warroom.PhaseRedTeam && len(req.SiblingEntries) > 0 {
-			userPrompt.WriteString("\nSibling blind position papers to red-team (attack weakest assumptions):\n")
-			for _, e := range req.SiblingEntries {
-				fmt.Fprintf(&userPrompt, "- %s (%s, %d%%): %s\n  Assumptions: %s\n  Risks: %s\n",
-					e.PersonaName, e.Stance, e.ConfidencePct, e.Summary,
-					strings.Join(e.Assumptions, "; "), strings.Join(e.Risks, "; "))
-			}
-		}
-		res, err := localmodel.NewClient(nil).ChatCompletionStream(ctx, localmodel.ChatCompletionRequest{
-			BaseURL: prov.BaseURL,
-			APIKey:  apiKey,
-			Model:   modelName,
-			Messages: []localmodel.ChatMessage{
-				{Role: "system", Content: sysPrompt},
-				{Role: "user", Content: userPrompt.String()},
-			},
-		}, nil)
-		if err != nil {
-			return warroom.DefaultPersonaRunner(ctx, req)
-		}
-		raw := strings.TrimSpace(res.Content)
-		if start := strings.Index(raw, "{"); start >= 0 {
-			if end := strings.LastIndex(raw, "}"); end > start {
-				raw = raw[start : end+1]
-			}
-		}
-		var parsed warroom.PersonaPromptResponse
-		if err := json.Unmarshal([]byte(raw), &parsed); err != nil || strings.TrimSpace(parsed.Summary) == "" {
-			return warroom.DefaultPersonaRunner(ctx, req)
-		}
-		parsed.ModelUsed = modelSpec
-		if req.Phase == warroom.PhaseRedTeam && len(req.SiblingEntries) > 0 && parsed.TargetEntryID == nil {
-			target := req.SiblingEntries[0]
-			for _, sib := range req.SiblingEntries {
-				if strings.EqualFold(strings.TrimSpace(parsed.TargetPersona), sib.PersonaName) {
-					target = sib
-					break
-				}
-			}
-			id := target.ID
-			parsed.TargetEntryID = &id
-			parsed.TargetPersona = target.PersonaName
-		}
-		return parsed, nil
-	}
 	svc.PanelSuggester = func(ctx context.Context, ws, userID uuid.UUID, in warroom.SuggestPanelInput) ([]warroom.PersonaProfile, string, error) {
 		modelSpec := strings.TrimSpace(in.Model)
 		if !strings.HasPrefix(strings.ToLower(modelSpec), "local:") {
@@ -225,7 +163,11 @@ func (s *Server) warRoomRoutes(mux *http.ServeMux) {
 		}
 		var detail warroom.SessionDetail
 		if autoRun {
-			detail, err = svc.RunDeliberation(r.Context(), ws, u.ID, sess.ID, warroom.PhaseAll)
+			if svc.Runner != nil {
+				detail, err = svc.RunDeliberation(r.Context(), ws, u.ID, sess.ID, warroom.PhaseAll)
+			} else {
+				detail, err = svc.EnqueueDeliberation(r.Context(), ws, u.ID, sess.ID, warroom.PhaseAll)
+			}
 			if err != nil {
 				return nil, err
 			}
@@ -276,9 +218,18 @@ func (s *Server) warRoomRoutes(mux *http.ServeMux) {
 		if r.Body != nil {
 			_ = json.NewDecoder(http.MaxBytesReader(nil, r.Body, 256<<10)).Decode(&body)
 		}
-		detail, err := s.warRoomService().RunDeliberation(r.Context(), ws, u.ID, id, body.Phase)
-		if err != nil {
-			return nil, err
+		svc := s.warRoomService()
+		var (
+			detail warroom.SessionDetail
+			runErr error
+		)
+		if svc.Runner != nil {
+			detail, runErr = svc.RunDeliberation(r.Context(), ws, u.ID, id, body.Phase)
+		} else {
+			detail, runErr = svc.EnqueueDeliberation(r.Context(), ws, u.ID, id, body.Phase)
+		}
+		if runErr != nil {
+			return nil, runErr
 		}
 		s.publishWarRoomEvent(map[string]any{"session_id": id.String(), "status": detail.Session.Status})
 		return detail, nil

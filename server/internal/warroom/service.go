@@ -27,7 +27,78 @@ import (
 const (
 	defaultSessionLimit = 50
 	maxSessionLimit     = 200
+
+	sessionSelectCols = `id, workspace_id, user_id, space_id, title, prompt, context_summary,
+		linked_paths, repo_url, status, requested_phase, default_model, persona_models_json,
+		persona_ids, ephemeral_personas_json, synthesis_json, error_message, created_at, updated_at`
 )
+
+// ParseModelSpec splits a War Room model spec ("harness:model", e.g.
+// "claude_code:claude-sonnet-4-6", "codex:gpt-5.4", "antigravity:gemini-2.5-pro",
+// "local:qwen2.5-coder-32b-mlx") into its harness and model ID. Empty, "default",
+// or "auto" return ("", ""). A bare model name without a known harness prefix
+// returns ("", trimmed).
+func ParseModelSpec(raw string) (harnessName, modelID string) {
+	s := strings.TrimSpace(raw)
+	if s == "" || strings.EqualFold(s, "default") || strings.EqualFold(s, "auto") {
+		return "", ""
+	}
+	if idx := strings.IndexByte(s, ':'); idx > 0 {
+		prefix := strings.ToLower(strings.TrimSpace(s[:idx]))
+		rest := strings.TrimSpace(s[idx+1:])
+		switch prefix {
+		case "claude_code", "codex", "antigravity", "local":
+			return prefix, rest
+		}
+	}
+	return "", s
+}
+
+// FormatModelSpec formats a (harness, model) pair as "harness:model".
+func FormatModelSpec(harnessName, modelID string) string {
+	h := strings.ToLower(strings.TrimSpace(harnessName))
+	m := strings.TrimSpace(modelID)
+	if h == "" || m == "" || strings.EqualFold(m, "auto") || strings.EqualFold(m, "default") {
+		return ""
+	}
+	if strings.HasPrefix(strings.ToLower(m), h+":") {
+		return m
+	}
+	return h + ":" + m
+}
+
+func cleanPersonaModels(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return map[string]string{}
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		id := strings.TrimSpace(k)
+		spec := strings.TrimSpace(v)
+		if id == "" || spec == "" || strings.EqualFold(spec, "default") || strings.EqualFold(spec, "auto") {
+			continue
+		}
+		out[id] = spec
+	}
+	return out
+}
+
+func applySessionModels(sess Session, profiles []PersonaProfile) []PersonaProfile {
+	out := make([]PersonaProfile, len(profiles))
+	defaultModel := strings.TrimSpace(sess.DefaultModel)
+	for i, p := range profiles {
+		if !p.Ephemeral && len(sess.PersonaModels) > 0 {
+			if override := strings.TrimSpace(sess.PersonaModels[p.ID.String()]); override != "" {
+				p.Model = override
+			}
+		}
+		if strings.TrimSpace(p.Model) == "" && defaultModel != "" {
+			p.Model = defaultModel
+		}
+		out[i] = p
+	}
+	return out
+}
 
 // PanelSuggester generates a panel of temporary personas for a decision prompt.
 type PanelSuggester func(ctx context.Context, ws, userID uuid.UUID, in SuggestPanelInput) ([]PersonaProfile, string, error)
@@ -80,27 +151,37 @@ func (s *Service) CreateSession(ctx context.Context, ws, userID uuid.UUID, in Cr
 	if err != nil {
 		return zero, err
 	}
+	personaModels := cleanPersonaModels(in.PersonaModels)
+	personaModelsJSON, err := json.Marshal(personaModels)
+	if err != nil {
+		return zero, err
+	}
+	defaultModel := strings.TrimSpace(in.DefaultModel)
+	if strings.EqualFold(defaultModel, "default") || strings.EqualFold(defaultModel, "auto") {
+		defaultModel = ""
+	}
 
 	linkedPaths := cleanStringSlice(in.LinkedPaths)
 	row := s.Pool.QueryRow(ctx, `
 		INSERT INTO war_room_sessions (
 			workspace_id, user_id, space_id, title, prompt, context_summary,
-			linked_paths, repo_url, status, persona_ids, ephemeral_personas_json
+			linked_paths, repo_url, status, requested_phase, default_model, persona_models_json,
+			persona_ids, ephemeral_personas_json
 		) VALUES (
 			$1, $2, $3, $4, $5, $6,
-			$7, $8, $9, $10, $11
+			$7, $8, $9, '', $10, $11,
+			$12, $13
 		)
-		RETURNING id, workspace_id, user_id, space_id, title, prompt, context_summary,
-		          linked_paths, repo_url, status, persona_ids, ephemeral_personas_json,
-		          synthesis_json, error_message, created_at, updated_at`,
+		RETURNING `+sessionSelectCols,
 		ws, userID, in.SpaceID, title, prompt, strings.TrimSpace(in.ContextSummary),
-		linkedPaths, strings.TrimSpace(in.RepoURL), StatusDraft, personaIDs, ephemeralsJSON,
+		linkedPaths, strings.TrimSpace(in.RepoURL), StatusDraft, defaultModel, personaModelsJSON,
+		personaIDs, ephemeralsJSON,
 	)
 	sess, err := scanSession(row)
 	if err != nil {
 		return zero, err
 	}
-	sess.Personas = combineSessionPersonas(profiles, sess.EphemeralPersonas)
+	sess.Personas = applySessionModels(sess, combineSessionPersonas(profiles, sess.EphemeralPersonas))
 	return sess, nil
 }
 
@@ -113,9 +194,7 @@ func (s *Service) ListSessions(ctx context.Context, ws, userID uuid.UUID, limit 
 		limit = maxSessionLimit
 	}
 	rows, err := s.Pool.Query(ctx, `
-		SELECT id, workspace_id, user_id, space_id, title, prompt, context_summary,
-		       linked_paths, repo_url, status, persona_ids, ephemeral_personas_json,
-		       synthesis_json, error_message, created_at, updated_at
+		SELECT `+sessionSelectCols+`
 		FROM war_room_sessions
 		WHERE workspace_id = $1 AND user_id = $2
 		ORDER BY updated_at DESC
@@ -157,7 +236,7 @@ func (s *Service) ListSessions(ctx context.Context, ws, userID uuid.UUID, limit 
 				ps = append(ps, p)
 			}
 		}
-		out[i].Personas = combineSessionPersonas(ps, out[i].EphemeralPersonas)
+		out[i].Personas = applySessionModels(out[i], combineSessionPersonas(ps, out[i].EphemeralPersonas))
 	}
 	return out, nil
 }
@@ -174,7 +253,7 @@ func (s *Service) GetSession(ctx context.Context, ws, userID, sessionID uuid.UUI
 	if err != nil {
 		return zero, err
 	}
-	profiles := combineSessionPersonas(savedProfiles, sess.EphemeralPersonas)
+	profiles := applySessionModels(sess, combineSessionPersonas(savedProfiles, sess.EphemeralPersonas))
 	sess.Personas = profiles
 
 	entries, err := s.listEntries(ctx, ws, sessionID, "")
@@ -223,6 +302,111 @@ func (s *Service) DeleteSession(ctx context.Context, ws, userID, sessionID uuid.
 
 // --- Deliberation Engine ---
 
+// EnqueueDeliberation validates the session and marks it queued for the runner
+// to execute the requested phase ("", "all", "blind", "red_team", "synthesize").
+func (s *Service) EnqueueDeliberation(ctx context.Context, ws, userID, sessionID uuid.UUID, phase string) (SessionDetail, error) {
+	var zero SessionDetail
+	normPhase := strings.ToLower(strings.TrimSpace(phase))
+	if normPhase == "" {
+		normPhase = PhaseAll
+	}
+	switch normPhase {
+	case PhaseAll, PhaseBlind, PhaseRedTeam, PhaseSynthesize:
+	default:
+		return zero, apperr.Invalid("phase", "must be all, blind, red_team, or synthesize")
+	}
+
+	sess, err := s.getSessionRow(ctx, ws, userID, sessionID)
+	if err != nil {
+		return zero, err
+	}
+	if len(sess.PersonaIDs)+len(sess.EphemeralPersonas) < MinPersonas {
+		return zero, apperr.Invalid("persona_ids", "session requires at least %d personas", MinPersonas)
+	}
+	if normPhase == PhaseRedTeam || normPhase == PhaseSynthesize {
+		blindEntries, err := s.listEntries(ctx, ws, sess.ID, PhaseBlind)
+		if err != nil {
+			return zero, err
+		}
+		if normPhase == PhaseRedTeam && len(blindEntries) < MinPersonas {
+			return zero, apperr.Conflict("run the blind phase first; at least %d blind entries are required for red-team cross-examination", MinPersonas)
+		}
+		if normPhase == PhaseSynthesize && len(blindEntries) == 0 {
+			return zero, apperr.Conflict("run the blind phase before synthesizing")
+		}
+	}
+
+	_, err = s.Pool.Exec(ctx, `
+		UPDATE war_room_sessions
+		SET status = $4, requested_phase = $5, error_message = '', updated_at = now()
+		WHERE id = $1 AND workspace_id = $2 AND user_id = $3`,
+		sessionID, ws, userID, StatusQueued, normPhase)
+	if err != nil {
+		return zero, err
+	}
+	return s.GetSession(ctx, ws, userID, sessionID)
+}
+
+// ClaimQueuedSession atomically claims the oldest queued War Room session for
+// runner execution, transitioning its status to the initial phase running state.
+// Returns pgx.ErrNoRows when no queued session exists.
+func (s *Service) ClaimQueuedSession(ctx context.Context) (Session, string, error) {
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		return Session{}, "", err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	row := tx.QueryRow(ctx, `
+		SELECT `+sessionSelectCols+`
+		FROM war_room_sessions
+		WHERE status = $1
+		ORDER BY updated_at ASC
+		LIMIT 1
+		FOR UPDATE SKIP LOCKED`, StatusQueued)
+	sess, err := scanSession(row)
+	if err != nil {
+		return Session{}, "", err
+	}
+	phase := strings.ToLower(strings.TrimSpace(sess.RequestedPhase))
+	if phase == "" {
+		phase = PhaseAll
+	}
+	nextStatus := StatusBlindRunning
+	switch phase {
+	case PhaseRedTeam:
+		nextStatus = StatusRedTeamRunning
+	case PhaseSynthesize:
+		nextStatus = StatusSynthesizing
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE war_room_sessions
+		SET status = $2, requested_phase = '', error_message = '', updated_at = now()
+		WHERE id = $1`, sess.ID, nextStatus); err != nil {
+		return Session{}, "", err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Session{}, "", err
+	}
+	sess.Status = nextStatus
+	sess.RequestedPhase = ""
+	return sess, phase, nil
+}
+
+// RecoverStuckSessions marks in-flight sessions left behind by a crashed or
+// restarted runner as failed so the user can inspect and re-run them.
+func (s *Service) RecoverStuckSessions(ctx context.Context) error {
+	_, err := s.Pool.Exec(ctx, `
+		UPDATE war_room_sessions
+		SET status = $1,
+		    requested_phase = '',
+		    error_message = 'Runner restarted while deliberation was in progress. Re-run to continue.',
+		    updated_at = now()
+		WHERE status IN ($2, $3, $4)`,
+		StatusFailed, StatusBlindRunning, StatusRedTeamRunning, StatusSynthesizing)
+	return err
+}
+
 // RunDeliberation runs one or all phases ("", "all", "blind", "red_team", "synthesize")
 // of a War Room session while enforcing strict blind isolation in Phase 1.
 func (s *Service) RunDeliberation(ctx context.Context, ws, userID, sessionID uuid.UUID, phase string) (SessionDetail, error) {
@@ -248,7 +432,7 @@ func (s *Service) RunDeliberation(ctx context.Context, ws, userID, sessionID uui
 	if err != nil {
 		return zero, err
 	}
-	profiles := combineSessionPersonas(savedProfiles, sess.EphemeralPersonas)
+	profiles := applySessionModels(sess, combineSessionPersonas(savedProfiles, sess.EphemeralPersonas))
 	if len(profiles) < MinPersonas {
 		return zero, apperr.Conflict("fewer than %d active personas remain for this session", MinPersonas)
 	}
@@ -541,12 +725,21 @@ func (s *Service) runSynthesizePhase(
 
 	var synthResp *PersonaPromptResponse
 	if runner != nil {
+		synthModel := strings.TrimSpace(sess.DefaultModel)
+		if synthModel == "" {
+			for _, p := range profiles {
+				if m := strings.TrimSpace(p.Model); m != "" {
+					synthModel = m
+					break
+				}
+			}
+		}
 		synthReq := PersonaPromptRequest{
 			WorkspaceID:       ws,
 			UserID:            userID,
 			SessionID:         sess.ID,
 			Phase:             PhaseSynthesize,
-			Persona:           PersonaProfile{Name: "War Room Moderator", Color: "#6366f1", Role: "Synthesizer"},
+			Persona:           PersonaProfile{Name: "War Room Moderator", Color: "#6366f1", Role: "Synthesizer", Model: synthModel},
 			Title:             sess.Title,
 			Prompt:            sess.Prompt,
 			ContextSummary:    sess.ContextSummary,
@@ -1071,6 +1264,7 @@ func (s *Service) loadPersonas(ctx context.Context, ws, userID uuid.UUID, ids []
 		SELECT p.id, p.name, p.color,
 		       COALESCE(NULLIF(a.role, ''), p.tone, ''),
 		       COALESCE(p.custom_instructions, ''),
+		       COALESCE(p.default_harness, ''),
 		       COALESCE(p.default_model, '')
 		FROM personas p
 		LEFT JOIN agents a ON a.id = p.id AND a.workspace_id = p.workspace_id
@@ -1083,9 +1277,18 @@ func (s *Service) loadPersonas(ctx context.Context, ws, userID uuid.UUID, ids []
 
 	byID := make(map[uuid.UUID]PersonaProfile, len(ids))
 	for rows.Next() {
-		var p PersonaProfile
-		if err := rows.Scan(&p.ID, &p.Name, &p.Color, &p.Role, &p.Instructions, &p.Model); err != nil {
+		var (
+			p          PersonaProfile
+			defHarness string
+			defModel   string
+		)
+		if err := rows.Scan(&p.ID, &p.Name, &p.Color, &p.Role, &p.Instructions, &defHarness, &defModel); err != nil {
 			return nil, err
+		}
+		if spec := FormatModelSpec(defHarness, defModel); spec != "" {
+			p.Model = spec
+		} else if h, m := ParseModelSpec(defModel); h != "" && m != "" {
+			p.Model = FormatModelSpec(h, m)
 		}
 		byID[p.ID] = p
 	}
@@ -1104,9 +1307,7 @@ func (s *Service) loadPersonas(ctx context.Context, ws, userID uuid.UUID, ids []
 
 func (s *Service) getSessionRow(ctx context.Context, ws, userID, sessionID uuid.UUID) (Session, error) {
 	row := s.Pool.QueryRow(ctx, `
-		SELECT id, workspace_id, user_id, space_id, title, prompt, context_summary,
-		       linked_paths, repo_url, status, persona_ids, ephemeral_personas_json,
-		       synthesis_json, error_message, created_at, updated_at
+		SELECT `+sessionSelectCols+`
 		FROM war_room_sessions
 		WHERE id = $1 AND workspace_id = $2 AND user_id = $3`,
 		sessionID, ws, userID)
@@ -1361,14 +1562,16 @@ type rowScanner interface {
 
 func scanSession(r rowScanner) (Session, error) {
 	var (
-		sess         Session
-		ephemeralRaw []byte
-		synthRaw     []byte
+		sess             Session
+		personaModelsRaw []byte
+		ephemeralRaw     []byte
+		synthRaw         []byte
 	)
 	err := r.Scan(
 		&sess.ID, &sess.WorkspaceID, &sess.UserID, &sess.SpaceID,
 		&sess.Title, &sess.Prompt, &sess.ContextSummary,
-		&sess.LinkedPaths, &sess.RepoURL, &sess.Status,
+		&sess.LinkedPaths, &sess.RepoURL, &sess.Status, &sess.RequestedPhase,
+		&sess.DefaultModel, &personaModelsRaw,
 		&sess.PersonaIDs, &ephemeralRaw, &synthRaw, &sess.ErrorMessage,
 		&sess.CreatedAt, &sess.UpdatedAt,
 	)
@@ -1380,6 +1583,12 @@ func scanSession(r rowScanner) (Session, error) {
 	}
 	if sess.PersonaIDs == nil {
 		sess.PersonaIDs = []uuid.UUID{}
+	}
+	if len(personaModelsRaw) > 0 && string(personaModelsRaw) != "{}" && string(personaModelsRaw) != "null" {
+		var pm map[string]string
+		if err := json.Unmarshal(personaModelsRaw, &pm); err == nil && len(pm) > 0 {
+			sess.PersonaModels = cleanPersonaModels(pm)
+		}
 	}
 	if len(ephemeralRaw) > 0 && string(ephemeralRaw) != "[]" && string(ephemeralRaw) != "null" {
 		var eps []PersonaProfile
@@ -1542,10 +1751,7 @@ func defaultPersonaRunner(ctx context.Context, req PersonaPromptRequest) (Person
 		return PersonaPromptResponse{}, err
 	}
 	lens := selectLens(req.Persona)
-	modelUsed := req.Persona.Model
-	if modelUsed == "" {
-		modelUsed = "deterministic-warroom-v1"
-	}
+	const modelUsed = "deterministic-warroom-v1"
 
 	switch req.Phase {
 	case PhaseBlind:
@@ -1706,33 +1912,50 @@ func buildSynthesis(
 		avgConf = synthResp.ConfidencePct
 	}
 
-	consensus := []string{
-		fmt.Sprintf("All %d personas independently evaluated %q before cross-examination.", len(blindEntries), sess.Title),
+	var consensus []string
+	if synthResp != nil {
+		consensus = cleanStringSlice(synthResp.ConsensusPoints)
 	}
-	if len(blindEntries) > 0 {
-		consensus = append(consensus, "Reversible staging and explicit observability reduce downside exposure.")
-	}
-	if len(redTeamEntries) > 0 {
-		consensus = append(consensus, fmt.Sprintf("%d adversarial red-team critiques surfaced concrete pre-commit kill criteria.", len(redTeamEntries)))
+	if len(consensus) == 0 {
+		consensus = []string{
+			fmt.Sprintf("All %d personas independently evaluated %q before cross-examination.", len(blindEntries), sess.Title),
+		}
+		if len(blindEntries) > 0 {
+			consensus = append(consensus, "Reversible staging and explicit observability reduce downside exposure.")
+		}
+		if len(redTeamEntries) > 0 {
+			consensus = append(consensus, fmt.Sprintf("%d adversarial red-team critiques surfaced concrete pre-commit kill criteria.", len(redTeamEntries)))
+		}
 	}
 
-	tradeoffs := make([]TradeoffRow, 0, len(sortedBlind))
-	for i, e := range sortedBlind {
-		downside := "Execution and coordination risk."
-		if len(e.Risks) > 0 {
-			downside = e.Risks[0]
+	var tradeoffs []TradeoffRow
+	if synthResp != nil && len(synthResp.TradeoffMatrix) > 0 {
+		for _, row := range synthResp.TradeoffMatrix {
+			if strings.TrimSpace(row.Option) == "" {
+				continue
+			}
+			tradeoffs = append(tradeoffs, row)
 		}
-		upside := e.Summary
-		if upside == "" {
-			upside = e.Stance
+	}
+	if len(tradeoffs) == 0 {
+		tradeoffs = make([]TradeoffRow, 0, len(sortedBlind))
+		for i, e := range sortedBlind {
+			downside := "Execution and coordination risk."
+			if len(e.Risks) > 0 {
+				downside = e.Risks[0]
+			}
+			upside := e.Summary
+			if upside == "" {
+				upside = e.Stance
+			}
+			tradeoffs = append(tradeoffs, TradeoffRow{
+				Option:       fmt.Sprintf("%s's proposal: %s", e.PersonaName, e.Stance),
+				Upside:       upside,
+				Downside:     downside,
+				Reversible:   i == 0 || strings.Contains(strings.ToLower(e.Stance), "reversible") || strings.Contains(strings.ToLower(e.Stance), "incremental") || strings.Contains(strings.ToLower(e.Stance), "pilot"),
+				TimeToSignal: "2–4 weeks",
+			})
 		}
-		tradeoffs = append(tradeoffs, TradeoffRow{
-			Option:       fmt.Sprintf("%s's proposal: %s", e.PersonaName, e.Stance),
-			Upside:       upside,
-			Downside:     downside,
-			Reversible:   i == 0 || strings.Contains(strings.ToLower(e.Stance), "reversible") || strings.Contains(strings.ToLower(e.Stance), "incremental") || strings.Contains(strings.ToLower(e.Stance), "pilot"),
-			TimeToSignal: "2–4 weeks",
-		})
 	}
 
 	dissent := make([]DissentItem, 0, len(redTeamEntries))
@@ -1768,22 +1991,28 @@ func buildSynthesis(
 		})
 	}
 
-	killCriteria := []string{}
-	seenKill := map[string]bool{}
-	for _, rt := range redTeamEntries {
-		for _, r := range rt.Risks {
-			if r != "" && !seenKill[r] && len(killCriteria) < 4 {
-				seenKill[r] = true
-				killCriteria = append(killCriteria, "Abort or roll back if: "+r)
-			}
-		}
+	var killCriteria []string
+	if synthResp != nil {
+		killCriteria = cleanStringSlice(synthResp.SuggestedKillCriteria)
 	}
 	if len(killCriteria) == 0 {
-		for _, b := range blindEntries {
-			for _, r := range b.Risks {
-				if r != "" && !seenKill[r] && len(killCriteria) < 3 {
+		killCriteria = []string{}
+		seenKill := map[string]bool{}
+		for _, rt := range redTeamEntries {
+			for _, r := range rt.Risks {
+				if r != "" && !seenKill[r] && len(killCriteria) < 4 {
 					seenKill[r] = true
 					killCriteria = append(killCriteria, "Abort or roll back if: "+r)
+				}
+			}
+		}
+		if len(killCriteria) == 0 {
+			for _, b := range blindEntries {
+				for _, r := range b.Risks {
+					if r != "" && !seenKill[r] && len(killCriteria) < 3 {
+						seenKill[r] = true
+						killCriteria = append(killCriteria, "Abort or roll back if: "+r)
+					}
 				}
 			}
 		}
