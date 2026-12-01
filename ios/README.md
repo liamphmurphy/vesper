@@ -8,9 +8,9 @@ Native SwiftUI companion app for Vesper on macOS, sharing `VesperCore` directly 
 - **Tabs:**
   - **Chats:** Live SSE updates, full desktop chat visualizations (charts, stats, diffs, timelines, graphs, data tables, Mermaid/SVG/interactive HTML and more), live persona working and step cards, inline Push Request and Tool Approval cards, Camera and Photo Library attachments, plus edit, aside and fork from a message's context menu.
   - **Needs You:** Pending approvals and questions waiting on you, with a badge count.
-  - **Knowledge:** Your Knowledge pages and Inbox.
+  - **Knowledge:** Search and browse pages by folder, open today's daily note, read pages with tappable `[[wikilinks]]` and backlinks, edit in plain Markdown (a stale save is refused instead of overwriting the Mac's newer version; review-first pages turn the edit into a suggestion), and file Inbox captures into a folder.
   - **Activity:** Runs and work in progress.
-  - **More:** Spaces, Learn, Library, Quick Capture, and Mac Connection (active LAN/Tailscale route and pairing management).
+  - **More:** Spaces, **Learn** (review due flashcards by deck: reveal, then rate Again/Hard/Good/Easy), **Library** (images, files, videos and saved links, with previews, share and read/unread for links), Quick Capture, and Mac Connection (active LAN/Tailscale route and pairing management).
 - **Share extension:** "Vesper" in any app's share sheet takes a link, text or up to five images and lets you **Save Link** or **Capture Note** (both filed in your Knowledge Inbox), **Upload to Library** (images, resized to at most 2048 px), or **Send to Chat** (a recent chat, or a new chat with a persona; images go along as attachments). It uses the app's pairing and pinned TLS, so pair the app first. It can't queue offline: when the Mac is unreachable it says so and offers a retry.
 - **Shortcuts, Siri and the Action button:** the app's App Shortcuts appear in Shortcuts and Spotlight with no setup:
   - **Capture to Vesper** (text): saves to your Knowledge Inbox in the background; if the Mac is unreachable it opens the capture sheet with the text so it can be queued.
