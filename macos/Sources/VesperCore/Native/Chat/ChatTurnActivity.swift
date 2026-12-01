@@ -1878,7 +1878,9 @@ public struct ChatTurnActivity: Sendable, Equatable {
         case "http": return ChatStatusInfo(kind: .http, phrase: "formatting an HTTP exchange")
         case "tabs": return ChatStatusInfo(kind: .wiki, phrase: "organizing tabbed sections")
         case "details": return ChatStatusInfo(kind: .wiki, phrase: "formatting collapsible details")
-        default: return ChatStatusInfo(kind: .thinking, phrase: "working on it")
+        default:
+            if let rich = ChatRichBlockKind(rawValue: kind) { return rich.status }
+            return ChatStatusInfo(kind: .thinking, phrase: "working on it")
         }
     }
 }

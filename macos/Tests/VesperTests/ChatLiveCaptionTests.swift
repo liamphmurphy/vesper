@@ -58,7 +58,7 @@ struct ChatLiveCaptionTests {
         let context: NativeScreenContext
 
         var body: some View {
-            ChatTranscriptView(chatId: "c1", session: session, knownPersonaNames: ["Judy"], onSendReply: { _ in })
+            ChatTranscriptView(chatId: "c1", session: session, knownPersonaNames: ["Judy"], onSendReply: { _ in nil })
                 .environment(context)
                 .environment(\.vesperTheme, ThemeTokens(mode: .dark))
         }

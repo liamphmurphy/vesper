@@ -274,6 +274,7 @@ private struct KnowledgeSegmentView: View {
         case .product(let spec): ChatProductCardView(spec: spec)
         case .pdf(let id): ChatPDFCardView(itemId: id, client: client)
         case .callout(let callout): ChatCalloutCardView(callout: callout)
+        case .richBlock(let block, _, _): ChatRichBlockFallbackView(block: block)
         case .invalidBlock(let kind, let error, let source): ChatInvalidBlockCardView(kind: kind, error: error, source: source)
         case .choices, .workflowRun, .canvas, .researchPlan, .checklist: EmptyView()
         }
