@@ -863,7 +863,7 @@ struct ChatChecklistCardView: View {
     }
 }
 
-// MARK: - Interactive Choices, Recommend, Gallery, Product, Dispatch, Workflow, Canvas, PDF, Research Plan
+// MARK: - Interactive Choices, Recommend, Gallery, Product
 
 struct ChatChoicesCardView: View {
     let card: ChatChoicesCard
@@ -1031,33 +1031,6 @@ struct ChatProductCardView: View {
                 .padding(10)
                 .background(Color(.tertiarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
             }
-        }
-        .padding(12)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
-    }
-}
-
-struct ChatSimpleActionCardView: View {
-    let icon: String
-    let tint: Color
-    let title: String
-    let subtitle: String
-
-    var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: icon)
-                .font(.title3)
-                .foregroundStyle(tint)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.subheadline.weight(.semibold))
-                if !subtitle.isEmpty {
-                    Text(subtitle)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(3)
-                }
-            }
-            Spacer()
         }
         .padding(12)
         .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))

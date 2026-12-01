@@ -1,0 +1,107 @@
+import Observation
+import SwiftUI
+import VesperCore
+
+/// The companion's top-level tabs.
+enum AppTab: Hashable {
+    case chats, needsYou, knowledge, activity, more
+}
+
+/// What a request to open the capture sheet carries, so a Shortcut, share or deep link can prefill it.
+struct CaptureRequest: Identifiable, Equatable {
+    let id = UUID()
+    var text: String?
+}
+
+/// What a request to start a chat carries (App Intents and Shortcuts use it).
+struct NewChatRequest: Identifiable, Equatable {
+    let id = UUID()
+    var personaId: String?
+    var prompt: String?
+}
+
+/// One connection and router for the whole process. App Intents run in the app process and must
+/// reach the same paired connection as the UI, so it can't live in a view's @State.
+@MainActor
+enum CompanionServices {
+    static let connection = CompanionConnectionManager()
+}
+
+/// Routes `vesper://` links (the desktop's format, parsed by `DeepLinks`) and in-app requests to a
+/// tab plus a pending destination. Each tab owns its own NavigationStack and consumes (clears) the
+/// pending value that belongs to it.
+@MainActor
+@Observable
+final class AppRouter {
+    static let shared = AppRouter()
+
+    var tab: AppTab = .chats
+
+    var pendingChat: CompanionChatFilterLogic.NavigationTarget?
+    var pendingKnowledgePageId: String?
+    var pendingRunId: String?
+    var captureRequest: CaptureRequest?
+    var newChatRequest: NewChatRequest?
+    /// Pairing link opened from outside the app (e.g. the Camera app scanning the Mac's QR code).
+    var pendingPairingURI: String?
+    /// A link we refused, shown once so a bad link isn't silently ignored.
+    var rejectedLinkMessage: String?
+
+    /// Opens a URL handed to the app. Returns false when it isn't ours or fails validation.
+    @discardableResult
+    func open(url: URL) -> Bool {
+        let raw = url.absoluteString
+        if raw.lowercased().hasPrefix("vesper-pair://") {
+            pendingPairingURI = raw
+            return true
+        }
+        switch DeepLinks.parse(raw) {
+        case .rejected(let reason):
+            rejectedLinkMessage = "Couldn't open that Vesper link (\(reason))."
+            return false
+        case .ok(.capture):
+            captureRequest = CaptureRequest()
+            return true
+        case .ok(.navigate(let path)):
+            return navigate(path: path)
+        }
+    }
+
+    func openChat(id: String, title: String = "Chat", messageId: String? = nil) {
+        tab = .chats
+        pendingChat = .init(chatId: id, initialTitle: title, focusMessageId: messageId)
+    }
+
+    func openKnowledgePage(id: String) {
+        tab = .knowledge
+        pendingKnowledgePageId = id
+    }
+
+    func openRun(id: String) {
+        tab = .activity
+        pendingRunId = id
+    }
+
+    private func navigate(path: String) -> Bool {
+        let parts = path.split(separator: "/").map(String.init)
+        switch (parts.first, parts.count) {
+        case ("inbox", 1):
+            tab = .needsYou
+        case ("mission", 1):
+            tab = .activity
+        case ("chat", 2):
+            openChat(id: parts[1])
+        case ("knowledge", 2):
+            openKnowledgePage(id: parts[1])
+        case ("runs", 2):
+            openRun(id: parts[1])
+        case ("tickets", 2), ("epics", 2):
+            // Tickets and epics have no phone screen; Activity is the closest view of that work.
+            tab = .activity
+        default:
+            rejectedLinkMessage = "That Vesper link has no screen on iPhone."
+            return false
+        }
+        return true
+    }
+}

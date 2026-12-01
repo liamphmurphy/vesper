@@ -18,6 +18,20 @@
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
 	<string>1.0</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>CFBundleURLName</key>
+			<string>com.liamphmurphy.vesper.companion.links</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>vesper</string>
+				<string>vesper-pair</string>
+			</array>
+		</dict>
+	</array>
 	<key>CFBundleVersion</key>
 	<string>1</string>
 	<key>LSRequiresIPhoneOS</key>
@@ -36,6 +50,10 @@
 	<string>Vesper accesses your photo library so you can attach photos to chats and upload them to your Library.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Vesper discovers and connects to your Mac over your local Wi-Fi network.</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>audio</string>
+	</array>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UISupportedInterfaceOrientations</key>

@@ -3,6 +3,8 @@ import VesperCore
 
 // MARK: - Activity Scene Icon Mapping
 
+/// Small glyphs for places too tight for the animated scene (the live card's target ticker,
+/// compact rows); anywhere with room shows `ActivitySceneView` instead.
 extension ActivitySceneKind {
     var sfSymbol: String {
         switch self {
@@ -77,18 +79,29 @@ extension ActivitySceneKind {
 
 // MARK: - Live Working / Thinking Card (Matches Desktop ChatLiveActivityCardView)
 
+/// The running turn, laid out like the desktop's live cockpit: the speaker's animated character
+/// with a phase pill and live timer, then one card holding the tool's animated diorama scene beside
+/// (or, at phone width, above) the headline and the target in flight, then the plan and steps.
 struct ChatLiveActivityCardView: View {
     let speakerName: String
     let events: [API.RunEvent]
     let since: String?
     let awaitingApproval: Bool
     let onStop: (() -> Void)?
+    /// The chat's persona and harness pick the header character; without either it shows an initial.
+    var persona: API.PersonaSummary? = nil
+    var harness: API.Harness? = nil
+    /// Fetches the persona's character SVG, which chat sessions don't carry.
+    var client: APIClient? = nil
+    /// The stop request is in flight: the scene winds down and the character goes still.
+    var isStopping: Bool = false
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var now = Date()
     @State private var showAllSteps = false
     @State private var showThinking = false
 
-    private let timer = Timer.publish(every: 1.5, on: .main, in: .common).autoconnect()
+    private let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     var body: some View {
         let activity = ChatTurnActivity.fold(
@@ -100,58 +113,46 @@ struct ChatLiveActivityCardView: View {
         let displaySteps = showAllSteps ? activity.steps : folded.shown
         let planProgress = ChatTurnActivity.planProgress(steps: activity.steps, planned: activity.planned)
         let liveTimerMs = activity.phaseElapsedMs ?? activity.elapsedMs
-        let secondaryTimingLine: String? = {
-            var parts: [String] = []
-            if let total = activity.elapsedMs, let phase = activity.phaseElapsedMs, total - phase >= 1000 {
-                parts.append("Total \(ChatTurnActivity.formatSpan(ms: total))")
-            }
-            if activity.thinkingDurationMs >= 1000 {
-                let same = activity.timingPhase == .thinking
-                    && activity.phaseElapsedMs.map { abs(activity.thinkingDurationMs - $0) < 1000 } == true
-                if !same {
-                    parts.append("Thought for \(ChatTurnActivity.formatSpan(ms: activity.thinkingDurationMs))")
-                }
-            }
-            return parts.isEmpty ? nil : parts.joined(separator: " · ")
-        }()
+        let characterState = CharacterState.forActivity(activity.status.kind, awaiting: awaitingApproval, stopping: isStopping)
+        let stageTint = stageTint(activity: activity)
         let activeThinkingDetail: String? = {
             if case .thinking(let detail) = activity.activePhase { return detail }
             return nil
         }()
 
-        VStack(alignment: .leading, spacing: 10) {
-            // Header row: animated activity badge + status phrase + live timer + stop
-            HStack(alignment: .center, spacing: 10) {
-                ZStack {
-                    Circle()
-                        .fill(activity.status.kind.tintColor.opacity(0.16))
-                        .frame(width: 34, height: 34)
-                    Image(systemName: awaitingApproval ? "hand.raised.fill" : activity.status.kind.sfSymbol)
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(awaitingApproval ? .orange : activity.status.kind.tintColor)
-                        .symbolEffect(.pulse, isActive: true)
+        VStack(alignment: .leading, spacing: 8) {
+            // Speaker header: animated character, phase pill, live timer, stop
+            HStack(spacing: 8) {
+                PersonaCharacterAvatarView(
+                    name: speakerName,
+                    persona: persona,
+                    harness: harness,
+                    client: client,
+                    state: characterState,
+                    size: 26,
+                    active: !isStopping
+                )
+                Text(speakerName)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+
+                HStack(spacing: 4) {
+                    LivePulseDot(color: stageTint, size: 5, active: !isStopping)
+                    Text(phaseBadge(activity: activity))
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(stageTint)
+                }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(stageTint.opacity(0.12), in: Capsule())
+
+                if let liveTimerMs {
+                    Text(ChatTurnActivity.formatSpan(ms: liveTimerMs))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
                 }
 
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text(awaitingApproval
-                             ? "\(speakerName) is waiting for your approval"
-                             : "\(speakerName) is \(activity.status.phrase)…")
-                            .font(.subheadline.weight(.semibold))
-                            .lineLimit(2)
-                        Spacer(minLength: 4)
-                        if let liveTimerMs {
-                            Text(ChatTurnActivity.formatSpan(ms: liveTimerMs))
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    if let secondaryTimingLine {
-                        Text(secondaryTimingLine)
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-                }
+                Spacer(minLength: 4)
 
                 if let onStop {
                     Button(role: .destructive, action: onStop) {
@@ -159,6 +160,7 @@ struct ChatLiveActivityCardView: View {
                             .font(.title3)
                     }
                     .buttonStyle(.plain)
+                    .disabled(isStopping)
                     .accessibilityLabel("Stop turn")
                 }
             }
@@ -170,45 +172,75 @@ struct ChatLiveActivityCardView: View {
                     .foregroundStyle(.secondary)
             }
 
-            // Plan checklist progress bar (when set_plan / TodoWrite was used)
-            if let plan = planProgress {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack {
-                        Label("Plan", systemImage: "list.bullet.clipboard")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Text(plan.progressLabel)
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-                    ProgressView(value: Double(plan.completed), total: Double(max(1, plan.total)))
-                        .tint(plan.failed > 0 ? .orange : .accentColor)
+            VStack(alignment: .leading, spacing: 0) {
+                ActivitySceneStageSplitLayout {
+                    ActivitySceneView(
+                        kind: activity.status.kind,
+                        stopping: isStopping,
+                        width: 136,
+                        height: 76,
+                        stageStyle: .diorama(tint: stageTint, ambientPulse: !isStopping, fillWidth: true)
+                    )
+                    Rectangle()
+                        .fill(Color.secondary.opacity(0.18))
+                    telemetry(activity: activity)
                 }
-                .padding(.vertical, 2)
-            }
 
-            // Steps list
-            if !displaySteps.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    if !showAllSteps && folded.earlier > 0 {
-                        Button("Show \(folded.earlier) earlier step\(folded.earlier == 1 ? "" : "s")") {
-                            withAnimation(.easeInOut(duration: 0.2)) { showAllSteps = true }
+                // Plan checklist progress bar (when set_plan / TodoWrite was used)
+                if let plan = planProgress {
+                    Divider()
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Label("Plan", systemImage: "list.bullet.clipboard")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Text(plan.progressLabel)
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.secondary)
                         }
-                        .font(.caption.weight(.medium))
+                        ProgressView(value: Double(plan.completed), total: Double(max(1, plan.total)))
+                            .tint(plan.failed > 0 ? .orange : .accentColor)
                     }
-                    ForEach(displaySteps, id: \.key) { step in
-                        ChatTurnStepRowView(step: step)
-                    }
-                    if !showAllSteps && folded.later > 0 {
-                        Text("+\(folded.later) planned")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .padding(.leading, 22)
-                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
                 }
-                .padding(.top, 2)
+
+                if !displaySteps.isEmpty {
+                    Divider()
+                    VStack(alignment: .leading, spacing: 6) {
+                        if !showAllSteps && folded.earlier > 0 {
+                            Button("Show \(folded.earlier) earlier step\(folded.earlier == 1 ? "" : "s")") {
+                                withAnimation(.easeInOut(duration: 0.2)) { showAllSteps = true }
+                            }
+                            .font(.caption.weight(.medium))
+                        }
+                        ForEach(displaySteps, id: \.key) { step in
+                            ChatTurnStepRowView(step: step, live: !isStopping)
+                        }
+                        if !showAllSteps && folded.later > 0 {
+                            Text("+\(folded.later) planned")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .padding(.leading, 22)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                }
             }
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .background {
+                // The shadow sits on the static backdrop, not the container: shadowing the
+                // container would re-render the animated stage offscreen every frame.
+                RoundedRectangle(cornerRadius: 12)
+                    .fill(Color(.secondarySystemBackground))
+                    .shadow(color: isStopping ? .clear : stageTint.opacity(0.08), radius: 10, y: 2)
+            }
+            .overlay(
+                RoundedRectangle(cornerRadius: 12)
+                    .stroke(isStopping ? Color.secondary.opacity(0.25) : stageTint.opacity(0.28), lineWidth: 1)
+            )
 
             // Collapsible live thinking blocks
             if !activity.thinkingBlocks.isEmpty || activeThinkingDetail != nil {
@@ -246,17 +278,141 @@ struct ChatLiveActivityCardView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+                .padding(.horizontal, 4)
             }
         }
-        .padding(12)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14)
-                .stroke(Color.accentColor.opacity(0.25), lineWidth: 1)
-        )
         .onReceive(timer) { tick in
             now = tick
         }
+    }
+
+    private func telemetry(activity: ChatTurnActivity) -> some View {
+        let headline: String = {
+            if isStopping { return "Stopping turn…" }
+            if awaitingApproval { return "Waiting for your approval" }
+            let raw = activity.status.phrase
+            guard !raw.isEmpty else { return "Working on it…" }
+            return raw.prefix(1).uppercased() + raw.dropFirst() + "…"
+        }()
+
+        return VStack(alignment: .leading, spacing: 6) {
+            Text(headline)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(isStopping ? .secondary : .primary)
+                .lineLimit(2)
+
+            if !isStopping, let target = activity.activeTarget, !target.isEmpty {
+                HStack(spacing: 5) {
+                    Image(systemName: activity.status.kind.sfSymbol)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(activity.status.kind.tintColor)
+                    Text(target)
+                        .font(.caption2.monospaced().weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(Color(.tertiarySystemBackground), in: RoundedRectangle(cornerRadius: 5))
+                .id(target)
+                .transition(
+                    reduceMotion
+                        ? .opacity
+                        : .asymmetric(
+                            insertion: .move(edge: .bottom).combined(with: .opacity),
+                            removal: .move(edge: .top).combined(with: .opacity)
+                        )
+                )
+            }
+
+            if let line = secondaryTimingLine(activity: activity) {
+                Text(line)
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+            }
+
+            if activity.quiet && !isStopping {
+                Label("Still working — no new events for a bit.", systemImage: "hourglass")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.orange)
+            }
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: activity.activeTarget)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func secondaryTimingLine(activity: ChatTurnActivity) -> String? {
+        var parts: [String] = []
+        if let total = activity.elapsedMs, let phase = activity.phaseElapsedMs, total - phase >= 1000 {
+            parts.append("Total \(ChatTurnActivity.formatSpan(ms: total))")
+        }
+        if activity.thinkingDurationMs >= 1000 {
+            let same = activity.timingPhase == .thinking
+                && activity.phaseElapsedMs.map { abs(activity.thinkingDurationMs - $0) < 1000 } == true
+            if !same {
+                parts.append("Thought \(ChatTurnActivity.formatSpan(ms: activity.thinkingDurationMs))")
+            }
+        }
+        if activity.toolCallCount > 0 {
+            parts.append("\(activity.toolCallCount) \(activity.toolCallCount == 1 ? "tool" : "tools")")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    /// The desktop's stage tint: amber when the turn needs the person or has gone quiet, green
+    /// for tests and builds, else the persona's colour.
+    private func stageTint(activity: ChatTurnActivity) -> Color {
+        if isStopping { return .secondary }
+        if awaitingApproval || activity.quiet { return .orange }
+        switch activity.status.kind {
+        case .tests, .build: return .green
+        default: break
+        }
+        return persona.map { Color(personaHex: $0.color) } ?? .accentColor
+    }
+
+    private func phaseBadge(activity: ChatTurnActivity) -> String {
+        if isStopping { return "Stopping" }
+        if awaitingApproval { return "Needs you" }
+        switch activity.timingPhase {
+        case .thinking: return "Thinking"
+        case .tool: return "Working"
+        case .writingReply: return "Drafting"
+        }
+    }
+}
+
+/// A calm sonar dot for live phases and the active step; Reduce Motion leaves it still.
+private struct LivePulseDot: View {
+    let color: Color
+    var size: CGFloat = 6
+    var active: Bool = true
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var pulsing = false
+
+    var body: some View {
+        let shouldPulse = active && !reduceMotion
+        ZStack {
+            if shouldPulse {
+                Circle()
+                    .fill(color.opacity(pulsing ? 0 : 0.42))
+                    .frame(width: size, height: size)
+                    .scaleEffect(pulsing ? 2.2 : 0.9)
+                    .animation(.easeOut(duration: 1.5).repeatForever(autoreverses: false), value: pulsing)
+            }
+            Circle()
+                .fill(color)
+                .frame(width: size, height: size)
+        }
+        .frame(width: size + 6, height: size + 6)
+        .onAppear { if shouldPulse { pulsing = true } }
+        .onChange(of: shouldPulse) { _, live in pulsing = live }
+        .accessibilityHidden(true)
     }
 }
 
@@ -408,13 +564,23 @@ struct ChatTurnStepsCardView: View {
 
 struct ChatTurnStepRowView: View {
     let step: ChatTurnStep
+    /// A step in a running turn: its active step pulses, as on the desktop.
+    var live: Bool = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Image(systemName: stepIcon(step.state))
-                    .font(.caption)
-                    .foregroundStyle(stepColor(step.state))
+                Group {
+                    if step.state == .active && live {
+                        LivePulseDot(color: .accentColor, size: 6)
+                            .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
+                    } else {
+                        Image(systemName: stepIcon(step.state))
+                            .font(.caption)
+                            .foregroundStyle(stepColor(step.state))
+                    }
+                }
+                .frame(width: 14)
 
                 Text(step.title)
                     .font(.caption)

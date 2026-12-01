@@ -9,7 +9,7 @@ struct SpacesView: View {
     @State private var errorMessage: String?
 
     var body: some View {
-        NavigationStack {
+        Group {
             List {
                 if let errorMessage {
                     Text(errorMessage)
