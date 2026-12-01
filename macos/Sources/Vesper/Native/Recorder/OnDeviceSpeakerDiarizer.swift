@@ -8,9 +8,9 @@ import VesperCore
 struct SpeakerDiarizationSettings: Codable, Equatable, Sendable {
     static let defaultsKey = "vesper.recorder.diarizationSettings.v2"
 
-    /// Minimum cosine similarity (`0.25...0.90`) between a 256-D WeSpeaker embedding and an
+    /// Minimum cosine similarity (`0.15...0.90`) between a 256-D WeSpeaker embedding and an
     /// existing speaker centroid to count as the same speaker. Lower merges more; higher splits more.
-    var similarityThreshold: Double = 0.55
+    var similarityThreshold: Double = 0.50
     /// Seconds of voiced speech (`0.75...3.0`) fed to WeSpeaker per embedding evaluation.
     var windowDurationSec: Double = 1.5
     /// Seconds of new voiced speech (`0.35...1.5`) before sliding the window and re-evaluating.
@@ -28,7 +28,7 @@ struct SpeakerDiarizationSettings: Codable, Equatable, Sendable {
 
     func clamped() -> SpeakerDiarizationSettings {
         var copy = self
-        copy.similarityThreshold = min(0.90, max(0.25, copy.similarityThreshold))
+        copy.similarityThreshold = min(0.90, max(0.15, copy.similarityThreshold))
         copy.windowDurationSec = min(3.0, max(0.75, copy.windowDurationSec))
         copy.hopDurationSec = min(copy.windowDurationSec, min(1.5, max(0.35, copy.hopDurationSec)))
         copy.newClusterConfirmationWindows = min(4, max(1, copy.newClusterConfirmationWindows))
@@ -58,6 +58,8 @@ struct SpeakerDiarizationSettings: Codable, Equatable, Sendable {
 struct DiarizationTelemetry: Equatable, Sendable {
     var activeSpeakerLabel: String = "Speaker 1"
     var lastSimilarity: Double?
+    var minSimilarity: Double?
+    var maxSimilarity: Double?
     var closestClusterLabel: String?
     var clusterCount: Int = 0
     var embeddingDimension: Int = 0
@@ -352,15 +354,21 @@ final class OnDeviceSpeakerDiarizer: @unchecked Sendable {
         }
 
         st.telemetry.lastSimilarity = bestSim
+        st.telemetry.minSimilarity = st.telemetry.minSimilarity.map { min($0, bestSim) } ?? bestSim
+        st.telemetry.maxSimilarity = st.telemetry.maxSimilarity.map { max($0, bestSim) } ?? bestSim
         st.telemetry.closestClusterLabel = st.clusters[bestIdx].label
 
         if bestSim >= settings.similarityThreshold || st.clusters.count >= settings.maxSpeakers {
             st.pendingNewCluster = nil
             st.telemetry.pendingCandidateWindows = 0
 
-            // Only update the matched centroid when similarity actually passed the threshold so
-            // maxSpeakers saturation doesn't corrupt an existing voiceprint.
-            if bestSim >= settings.similarityThreshold {
+            // Update the matched centroid only on confident matches (or while seeding an early
+            // cluster) so borderline transition windows spanning two speakers don't pull the
+            // cluster's voiceprint toward the next speaker.
+            let centroidUpdateFloor = min(0.85, settings.similarityThreshold + 0.04)
+            let shouldUpdateCentroid = bestSim >= settings.similarityThreshold
+                && (st.clusters[bestIdx].sampleCount < 3 || bestSim >= centroidUpdateFloor)
+            if shouldUpdateCentroid {
                 let oldCount = min(st.clusters[bestIdx].sampleCount, 120)
                 let newCount = oldCount + 1
                 let wOld = Double(oldCount)
@@ -404,10 +412,12 @@ final class OnDeviceSpeakerDiarizer: @unchecked Sendable {
 
         // Below similarity threshold: confirm a consistent new speaker across
         // `newClusterConfirmationWindows` before spawning `"Speaker N"`.
+        // Cap self-consistency at 0.45 so raising `similarityThreshold` (e.g. to 0.75-0.80)
+        // never prevents two consecutive windows of a real new speaker from confirming.
         st.pendingLabel = nil
         st.pendingStreak = 0
 
-        let pendingMatchThreshold = max(0.35, settings.similarityThreshold - 0.05)
+        let pendingMatchThreshold = min(settings.similarityThreshold, 0.45)
         if var pending = st.pendingNewCluster,
            cosineSimilarity(vector, pending.centroid) >= pendingMatchThreshold
         {
