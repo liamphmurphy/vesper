@@ -152,6 +152,9 @@ struct RecorderScreen: View {
                 engine.onRetractSegments = { ids in
                     handleRetractedSegments(ids)
                 }
+                engine.onRelabelSegments = { snapshot in
+                    handleRelabeledSegments(snapshot)
+                }
                 applyRouteQueryParams()
             }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -666,7 +669,9 @@ struct RecorderScreen: View {
                 .frame(height: 5)
             }
 
-            if !engine.speakerModelStatus.isReady {
+            if case .ready(_, _, true) = engine.speakerModelStatus {
+                // Both WeSpeaker and Pyannote overlap models are active.
+            } else {
                 speakerModelLiveBanner
             }
 
@@ -713,14 +718,22 @@ struct RecorderScreen: View {
     private var speakerModelStatusRow: some View {
         HStack(spacing: 8) {
             switch engine.speakerModelStatus {
-            case .ready(let name, let dim):
+            case .ready(let name, let dim, let segActive):
                 Image(systemName: "checkmark.circle.fill")
                     .font(.system(size: 11))
                     .foregroundStyle(theme.swiftUIColor("pill-done-fg", fallback: .green))
-                Text("\(name) \u{00B7} \(dim)-D ready")
+                Text(segActive ? "\(name) \u{00B7} \(dim)-D + overlap ready" : "\(name) \u{00B7} \(dim)-D ready")
                     .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(theme.palette.secondaryText)
+                    .lineLimit(1)
                 Spacer()
+                if !segActive {
+                    Button("Add Overlap") {
+                        Task { await engine.prepareSpeakerModel(downloadIfMissing: true) }
+                    }
+                    .buttonStyle(.vesper())
+                    .controlSize(.small)
+                }
             case .downloading(let progress, let detail):
                 VStack(alignment: .leading, spacing: 3) {
                     HStack {
@@ -738,7 +751,7 @@ struct RecorderScreen: View {
                 }
             case .loading:
                 ProgressView().controlSize(.small)
-                Text("Loading WeSpeaker CoreML model\u{2026}")
+                Text("Loading CoreML speaker models\u{2026}")
                     .font(.system(size: 10.5))
                     .foregroundStyle(theme.palette.secondaryText)
                 Spacer()
@@ -746,7 +759,7 @@ struct RecorderScreen: View {
                 Image(systemName: "waveform.badge.magnifyingglass")
                     .font(.system(size: 11))
                     .foregroundStyle(theme.palette.accent)
-                Text("WeSpeaker CoreML (~26 MB, auto-downloads on record)")
+                Text("WeSpeaker + Pyannote CoreML (~32 MB, auto-downloads on record)")
                     .font(.system(size: 10.5))
                     .foregroundStyle(theme.palette.secondaryText)
                     .lineLimit(1)
@@ -797,14 +810,14 @@ struct RecorderScreen: View {
                 ProgressView(value: progress)
                     .frame(width: 90)
                     .controlSize(.small)
-                Text("Downloading speaker model: \(detail)")
+                Text("Downloading speaker models: \(detail)")
                     .font(.system(size: 11))
                     .foregroundStyle(theme.palette.secondaryText)
                     .lineLimit(1)
                 Spacer()
             case .loading:
                 ProgressView().controlSize(.small)
-                Text("Compiling CoreML WeSpeaker model on Neural Engine\u{2026}")
+                Text("Compiling CoreML WeSpeaker + Pyannote models on Neural Engine\u{2026}")
                     .font(.system(size: 11))
                     .foregroundStyle(theme.palette.secondaryText)
                 Spacer()
@@ -812,7 +825,7 @@ struct RecorderScreen: View {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .font(.system(size: 11))
                     .foregroundStyle(theme.swiftUIColor("pill-human-fg", fallback: .orange))
-                Text("Speaker model unavailable: \(msg)")
+                Text("Speaker models unavailable: \(msg)")
                     .font(.system(size: 11))
                     .foregroundStyle(theme.palette.secondaryText)
                     .lineLimit(1)
@@ -826,7 +839,7 @@ struct RecorderScreen: View {
                 Image(systemName: "arrow.down.circle")
                     .font(.system(size: 11))
                     .foregroundStyle(theme.palette.accent)
-                Text("Download WeSpeaker CoreML model to separate multiple speakers live.")
+                Text("Download WeSpeaker + Pyannote CoreML models to separate speakers and detect crosstalk live.")
                     .font(.system(size: 11))
                     .foregroundStyle(theme.palette.secondaryText)
                     .lineLimit(1)
@@ -836,7 +849,21 @@ struct RecorderScreen: View {
                 }
                 .buttonStyle(.vesper())
                 .controlSize(.small)
-            case .ready:
+            case .ready(_, _, false):
+                Image(systemName: "person.2.wave.2")
+                    .font(.system(size: 11))
+                    .foregroundStyle(theme.palette.accent)
+                Text("Add the ~6 MB Pyannote overlap model for automatic crosstalk detection.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(theme.palette.secondaryText)
+                    .lineLimit(1)
+                Spacer()
+                Button("Download") {
+                    Task { await engine.prepareSpeakerModel(downloadIfMissing: true) }
+                }
+                .buttonStyle(.vesper())
+                .controlSize(.small)
+            case .ready(_, _, true):
                 EmptyView()
             }
         }
@@ -941,6 +968,7 @@ struct RecorderScreen: View {
                     }
 
                     let speakers = RecordingsLogic.uniqueSpeakers(in: rec.segments)
+                        .filter { !OnDeviceSpeakerDiarizer.isOverlapLabel($0) }
                     if !speakers.isEmpty || !(cachedClustersByRecording[rec.id]?.isEmpty ?? true) {
                         speakerRenameBar(recording: rec, speakers: speakers)
                     }
@@ -1702,6 +1730,7 @@ struct RecorderScreen: View {
         onSeek: (() -> Void)? = nil
     ) -> some View {
         let color = speakerColor(segment.speaker)
+        let isMultiple = OnDeviceSpeakerDiarizer.isOverlapLabel(segment.speaker)
         return HStack(alignment: .top, spacing: 10) {
             Button {
                 onSeek?()
@@ -1715,12 +1744,18 @@ struct RecorderScreen: View {
             .disabled(!canSeek)
             .frame(width: 56, alignment: .leading)
 
-            Text(segment.speaker.isEmpty ? "Speaker" : segment.speaker)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(color)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 2)
-                .background(color.opacity(0.12), in: Capsule())
+            HStack(spacing: 4) {
+                if isMultiple {
+                    Image(systemName: "person.2.fill")
+                        .font(.system(size: 9))
+                }
+                Text(segment.speaker.isEmpty ? "Speaker" : segment.speaker)
+                    .font(.system(size: 11, weight: .semibold))
+            }
+            .foregroundStyle(color)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(color.opacity(0.12), in: Capsule())
 
             Text(segment.text)
                 .vesperText(.body, theme)
@@ -1806,8 +1841,8 @@ struct RecorderScreen: View {
         scratchpadSaveTask?.cancel()
         scratchpadSaveTask = nil
 
-        let capturedClusters = engine.currentSpeakerClusters()
         let fileURL = await engine.stop()
+        let capturedClusters = engine.currentSpeakerClusters()
         let finalDurationMs = engine.elapsedMs
         let allSegments = engine.liveSegments
 
@@ -1916,6 +1951,33 @@ struct RecorderScreen: View {
                 ) {
                     applyUpdatedRecording(updated)
                 }
+            }
+        }
+    }
+
+    private func handleRelabeledSegments(_ snapshot: [RecordingTranscriptSegment]) {
+        guard !snapshot.isEmpty else { return }
+        let byID = Dictionary(uniqueKeysWithValues: snapshot.map { ($0.id, $0) })
+        var updatedPendingOnly = true
+        for idx in pendingSegments.indices {
+            if let updated = byID[pendingSegments[idx].id] {
+                pendingSegments[idx] = updated
+            }
+        }
+        let pendingIDs = Set(pendingSegments.map(\.id))
+        if snapshot.contains(where: { !pendingIDs.contains($0.id) }) {
+            updatedPendingOnly = false
+        }
+        guard !updatedPendingOnly,
+              let recId = activeRecordingId,
+              let client = context.store.client
+        else { return }
+        pendingSegments = []
+        Task {
+            if let updated = try? await client.send(
+                RecordingsAPI.appendSegments(id: recId, segments: snapshot, replace: true)
+            ) {
+                applyUpdatedRecording(updated)
             }
         }
     }
@@ -2045,7 +2107,10 @@ struct RecorderScreen: View {
             : recording.segments
         for speaker in RecordingsLogic.uniqueSpeakers(in: segments) {
             let trimmed = speaker.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, trimmed.lowercased() != "me" else { continue }
+            guard !trimmed.isEmpty,
+                  trimmed.lowercased() != "me",
+                  !OnDeviceSpeakerDiarizer.isOverlapLabel(trimmed)
+            else { continue }
             if byLabel[trimmed] == nil {
                 byLabel[trimmed] = SpeakerClusterInput(clusterLabel: trimmed)
                 orderedLabels.append(trimmed)
@@ -2483,6 +2548,9 @@ struct RecorderScreen: View {
         let normalized = speaker.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if normalized == "me" {
             return theme.palette.accent
+        }
+        if OnDeviceSpeakerDiarizer.isOverlapLabel(normalized) {
+            return theme.swiftUIColor("pill-human-fg", fallback: .orange)
         }
         if normalized == "remote" {
             return .purple
