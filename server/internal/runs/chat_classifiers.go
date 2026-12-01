@@ -250,6 +250,10 @@ func startClassifiedChatTurn(ctx context.Context, q *store.Queries, chat store.C
 }
 
 func startClassifiedChatTurnWithRollover(ctx context.Context, q *store.Queries, chat store.ChatSession, project, prompt, body string, interrupted, edited, voice bool, handoffChars int, autoRolloverDefault int64) (store.ChatSession, store.Run, store.RunTurn, error) {
+	return startClassifiedChatTurnWithOptions(ctx, q, chat, project, prompt, body, interrupted, edited, voice, handoffChars, autoRolloverDefault, chatTurnOptions{})
+}
+
+func startClassifiedChatTurnWithOptions(ctx context.Context, q *store.Queries, chat store.ChatSession, project, prompt, body string, interrupted, edited, voice bool, handoffChars int, autoRolloverDefault int64, opts chatTurnOptions) (store.ChatSession, store.Run, store.RunTurn, error) {
 	d, err := classifyChatTurn(ctx, q, chat, body, interrupted, edited)
 	if err != nil {
 		return chat, store.Run{}, store.RunTurn{}, err
@@ -257,7 +261,7 @@ func startClassifiedChatTurnWithRollover(ctx context.Context, q *store.Queries, 
 	if voice {
 		d.spoken()
 	}
-	chat, run, turn, err := startChatTurnWithRollover(ctx, q, chat, project, d.prompt(prompt), d.Level, false, handoffChars, autoRolloverDefault)
+	chat, run, turn, err := startChatTurnWithOptions(ctx, q, chat, project, d.prompt(prompt), d.Level, false, handoffChars, autoRolloverDefault, opts)
 	if err == nil && voice {
 		if err = q.MarkTurnSpoken(ctx, turn.ID); err != nil {
 			return chat, run, turn, err

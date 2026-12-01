@@ -162,8 +162,9 @@ private struct NeedsYouContent: View {
         .focused($listFocused)
         .focusEffectDisabled()
         .onAppear {
+            tab = InboxTray.defaultTab(for: inbox.tray)
             listFocused = true
-            if selection == nil { selection = list.first?.id }
+            selection = list.first?.id
         }
         .onChange(of: list.map(\.id)) { _, ids in
             if let selection, !ids.contains(selection) { self.selection = ids.first }

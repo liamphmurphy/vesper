@@ -31,6 +31,7 @@ struct ChatComposerSlot: View {
     /// Opens Live Voice, talking with the persona out loud.
     let onStartLiveVoice: @MainActor () -> Void
     var onOpenOutline: (@MainActor () -> Void)? = nil
+    var onOpenSchedule: (@MainActor (String?) -> Void)? = nil
     var onStartTemporaryChat: (@MainActor () -> Void)? = nil
     var onEditLastUserMessage: (@MainActor () -> Bool)? = nil
     var prefill: ChatComposerPrefill? = nil
@@ -66,6 +67,7 @@ struct ChatComposerSlot: View {
             onCompare: onCompare,
             onStartLiveVoice: onStartLiveVoice,
             onOpenOutline: onOpenOutline,
+            onOpenSchedule: onOpenSchedule,
             onStartTemporaryChat: onStartTemporaryChat,
             onEditLastUserMessage: onEditLastUserMessage,
             prefill: prefill,

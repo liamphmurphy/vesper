@@ -75,9 +75,14 @@ public enum InboxTray {
             "workflow_gate": "Review", "connector_approval": "Review", "secret_approval": "Review",
             "secret_expiring": "Replace", "pr_approved": "Open on GitHub",
             "pr_ci_failed": "Fix CI", "pr_review_comments": "Address comments",
-            "blocked": "Open run", "stalled": "Open run",
+            "blocked": "Open run", "stalled": "Open run", "scheduled": "Open chat",
         ]
         return .open(label: labels[kind] ?? "Open")
+    }
+
+    /// Opens directly onto Updates when nothing needs action and there are unread updates (e.g. finished scheduled runs).
+    public static func defaultTab(for tray: InboxTrayItems) -> InboxTrayTab {
+        tray.needs.isEmpty && !tray.unread.isEmpty ? .updates : .needs
     }
 
     /// An item's href is an app route, except a GitHub pull request's, which is a full URL.

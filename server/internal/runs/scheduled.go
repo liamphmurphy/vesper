@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -37,21 +38,32 @@ const (
 
 // ScheduledTaskInput creates or replaces a task.
 type ScheduledTaskInput struct {
-	Revision      int32
-	Name          string
-	Kind          string
-	Instructions  string
-	WorkflowID    *uuid.UUID
-	PersonaID     *uuid.UUID
-	Project       string
-	ConnectorIDs  []uuid.UUID
-	CustomAppSlug string
-	CustomAppTool string
-	CustomAppArgs map[string]any
-	Schedule      Schedule
-	Enabled       bool
-	MaxMinutes    *int32
-	MaxCostMicros *int64
+	Revision           int32
+	Name               string
+	Kind               string
+	Instructions       string
+	WorkflowID         *uuid.UUID
+	PersonaID          *uuid.UUID
+	Project            string
+	SpaceID            *uuid.UUID
+	ChatID             *uuid.UUID
+	ConnectorIDs       []uuid.UUID
+	CustomAppSlug      string
+	CustomAppTool      string
+	CustomAppArgs      map[string]any
+	Schedule           Schedule
+	Enabled            bool
+	FreshChatPerRun    bool
+	FreshContextPerRun *bool
+	MaxMinutes         *int32
+	MaxCostMicros      *int64
+}
+
+func (in ScheduledTaskInput) effectiveFreshContext() bool {
+	if in.FreshContextPerRun == nil {
+		return true
+	}
+	return *in.FreshContextPerRun
 }
 
 func (s *Service) customApps() *customapps.Service {
@@ -65,23 +77,39 @@ func (s *Service) customApps() *customapps.Service {
 	return &customapps.Service{Pool: s.Pool, Secrets: sec}
 }
 
-func (s *Service) scheduledFields(ctx context.Context, q *store.Queries, ws, user uuid.UUID, in *ScheduledTaskInput) (project *uuid.UUID, customAppID *uuid.UUID, customAppTool string, customAppArgs []byte, next *time.Time, err error) {
-	customAppArgs = []byte("{}")
+type resolvedScheduledFields struct {
+	project       *uuid.UUID
+	projectKey    string
+	spaceID       *uuid.UUID
+	customAppID   *uuid.UUID
+	customAppTool string
+	customAppArgs []byte
+	next          *time.Time
+	freshChat     bool
+	freshContext  bool
+}
+
+func (s *Service) scheduledFields(ctx context.Context, q *store.Queries, ws, user uuid.UUID, in *ScheduledTaskInput) (resolvedScheduledFields, error) {
+	out := resolvedScheduledFields{
+		customAppArgs: []byte("{}"),
+		freshChat:     in.FreshChatPerRun,
+		freshContext:  in.effectiveFreshContext(),
+	}
 	in.Name = strings.TrimSpace(in.Name)
 	if in.Name == "" || utf8.RuneCountInString(in.Name) > 120 {
-		return nil, nil, "", nil, nil, apperr.Invalid("name", "must be 1–120 characters")
+		return out, apperr.Invalid("name", "must be 1–120 characters")
 	}
 	if in.MaxMinutes != nil && (*in.MaxMinutes < 1 || *in.MaxMinutes > 240) {
-		return nil, nil, "", nil, nil, apperr.Invalid("max_minutes", "must be 1–240")
+		return out, apperr.Invalid("max_minutes", "must be 1–240")
 	}
 	if in.MaxCostMicros != nil && *in.MaxCostMicros < 1 {
-		return nil, nil, "", nil, nil, apperr.Invalid("max_cost_micros", "must be positive")
+		return out, apperr.Invalid("max_cost_micros", "must be positive")
 	}
 	switch in.Kind {
 	case "prompt":
 		in.Instructions = strings.TrimSpace(in.Instructions)
 		if in.Instructions == "" || utf8.RuneCountInString(in.Instructions) > 20000 {
-			return nil, nil, "", nil, nil, apperr.Invalid("instructions", "provide 1–20000 characters")
+			return out, apperr.Invalid("instructions", "provide 1–20000 characters")
 		}
 		in.WorkflowID = nil
 		in.CustomAppSlug = ""
@@ -89,105 +117,212 @@ func (s *Service) scheduledFields(ctx context.Context, q *store.Queries, ws, use
 		in.CustomAppArgs = nil
 	case "workflow":
 		if in.WorkflowID == nil {
-			return nil, nil, "", nil, nil, apperr.Invalid("workflow_id", "choose a workflow")
+			return out, apperr.Invalid("workflow_id", "choose a workflow")
 		}
 		w, err := q.GetWorkflow(ctx, store.GetWorkflowParams{ID: *in.WorkflowID, WorkspaceID: ws, UserID: user})
 		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, nil, "", nil, nil, apperr.Invalid("workflow_id", "no such workflow")
+			return out, apperr.Invalid("workflow_id", "no such workflow")
 		}
 		if err != nil {
-			return nil, nil, "", nil, nil, err
+			return out, err
 		}
 		if w.Published == nil {
-			return nil, nil, "", nil, nil, apperr.Invalid("workflow_id", "publish this workflow first")
+			return out, apperr.Invalid("workflow_id", "publish this workflow first")
 		}
 		in.ConnectorIDs = nil // Workflow steps don't use connectors yet.
 		in.CustomAppSlug = ""
 		in.CustomAppTool = ""
 		in.CustomAppArgs = nil
+		out.freshChat = true
+		out.freshContext = true
 	case "custom_app":
 		slug, err := customapps.ValidSlug(in.CustomAppSlug)
 		if err != nil {
-			return nil, nil, "", nil, nil, apperr.Invalid("custom_app_slug", "choose a custom app with an MCP server")
+			return out, apperr.Invalid("custom_app_slug", "choose a custom app with an MCP server")
 		}
 		app, err := q.GetCustomAppWithMCPBySlug(ctx, store.GetCustomAppWithMCPBySlugParams{WorkspaceID: ws, UserID: user, Slug: slug})
 		if errors.Is(err, pgx.ErrNoRows) || (err == nil && strings.TrimSpace(app.BundleMcpJs) == "") {
-			return nil, nil, "", nil, nil, apperr.Invalid("custom_app_slug", "choose a custom app with an MCP server")
+			return out, apperr.Invalid("custom_app_slug", "choose a custom app with an MCP server")
 		}
 		if err != nil {
-			return nil, nil, "", nil, nil, err
+			return out, err
 		}
 		var tools []customapps.MCPToolSpec
 		_ = json.Unmarshal(app.McpTools, &tools)
 		toolName := strings.TrimSpace(in.CustomAppTool)
 		if toolName == "" || !slices.ContainsFunc(tools, func(t customapps.MCPToolSpec) bool { return t.Name == toolName }) {
-			return nil, nil, "", nil, nil, apperr.Invalid("custom_app_tool", "choose one of this app's MCP tools")
+			return out, apperr.Invalid("custom_app_tool", "choose one of this app's MCP tools")
 		}
 		if in.CustomAppArgs != nil {
 			raw, err := json.Marshal(in.CustomAppArgs)
 			if err != nil {
-				return nil, nil, "", nil, nil, apperr.Invalid("custom_app_args", "arguments must be valid JSON")
+				return out, apperr.Invalid("custom_app_args", "arguments must be valid JSON")
 			}
 			if len(raw) > 16<<10 {
-				return nil, nil, "", nil, nil, apperr.Invalid("custom_app_args", "arguments must be at most 16 KB")
+				return out, apperr.Invalid("custom_app_args", "arguments must be at most 16 KB")
 			}
-			customAppArgs = raw
+			out.customAppArgs = raw
 		}
 		in.Instructions = ""
 		in.WorkflowID = nil
 		in.PersonaID = nil
 		in.Project = ""
+		in.SpaceID = nil
+		in.ChatID = nil
 		in.ConnectorIDs = nil
 		in.MaxCostMicros = nil
-		customAppID = &app.ID
-		customAppTool = toolName
+		out.freshChat = false
+		out.freshContext = true
+		out.customAppID = &app.ID
+		out.customAppTool = toolName
 	default:
-		return nil, nil, "", nil, nil, apperr.Invalid("kind", "must be prompt, workflow, or custom_app")
+		return out, apperr.Invalid("kind", "must be prompt, workflow, or custom_app")
 	}
 	if in.ConnectorIDs == nil {
 		in.ConnectorIDs = []uuid.UUID{}
 	}
 	if in.PersonaID != nil {
 		if _, err := q.GetPersona(ctx, store.GetPersonaParams{ID: *in.PersonaID, WorkspaceID: ws, UserID: user}); errors.Is(err, pgx.ErrNoRows) {
-			return nil, nil, "", nil, nil, apperr.Invalid("persona_id", "unknown persona")
+			return out, apperr.Invalid("persona_id", "unknown persona")
 		} else if err != nil {
-			return nil, nil, "", nil, nil, err
+			return out, err
 		}
 	}
 	for _, id := range in.ConnectorIDs {
 		if _, err := q.GetConnector(ctx, store.GetConnectorParams{ID: id, WorkspaceID: ws, UserID: user}); errors.Is(err, pgx.ErrNoRows) {
-			return nil, nil, "", nil, nil, apperr.Invalid("connector_ids", "unknown connector")
+			return out, apperr.Invalid("connector_ids", "unknown connector")
 		} else if err != nil {
-			return nil, nil, "", nil, nil, err
+			return out, err
+		}
+	}
+	// Resolve Space and Project cleanly: any Space (personal or work-tracking) may own a task.
+	if in.SpaceID != nil {
+		sp, err := q.GetChatSpace(ctx, store.GetChatSpaceParams{ID: *in.SpaceID, WorkspaceID: ws, UserID: user})
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && sp.App != nil) {
+			return out, apperr.Invalid("space_id", "unknown space")
+		}
+		if err != nil {
+			return out, err
+		}
+		out.spaceID = &sp.ID
+		if in.Project == "" {
+			if p, err := q.GetProjectBySpace(ctx, &sp.ID); err == nil && !p.Archived {
+				out.project = &p.ID
+				out.projectKey = p.Key
+			} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return out, err
+			} else if sp.ProjectID != nil {
+				p, err := OptionalProject(ctx, q, ws, sp.ProjectID)
+				if err != nil {
+					return out, err
+				}
+				if p.Key != "" && !p.Archived {
+					out.project = &p.ID
+					out.projectKey = p.Key
+				}
+			}
 		}
 	}
 	if in.Project != "" {
 		p, err := lockAttachableProject(ctx, q, ws, in.Project)
 		if err != nil {
-			return nil, nil, "", nil, nil, err
+			return out, err
 		}
-		project = &p.ID
+		out.project = &p.ID
+		out.projectKey = p.Key
+		if out.spaceID == nil && p.SpaceID != nil {
+			if sp, err := q.GetChatSpace(ctx, store.GetChatSpaceParams{ID: *p.SpaceID, WorkspaceID: ws, UserID: user}); err == nil && sp.App == nil {
+				out.spaceID = p.SpaceID
+			} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return out, err
+			}
+		}
 	}
 	nextAt, err := in.Schedule.Next(time.Now())
 	if err != nil {
-		return nil, nil, "", nil, nil, err
+		return out, err
 	}
-	if !in.Enabled {
-		return project, customAppID, customAppTool, customAppArgs, nil, nil
+	if in.Enabled {
+		out.next = &nextAt
 	}
-	return project, customAppID, customAppTool, customAppArgs, &nextAt, nil
+	return out, nil
 }
 
 func (s *Service) CreateScheduledTask(ctx context.Context, ws, user uuid.UUID, in ScheduledTaskInput) (store.ScheduledTask, error) {
 	var out store.ScheduledTask
 	err := s.tx(ctx, func(q *store.Queries) error {
-		project, appID, appTool, appArgs, next, err := s.scheduledFields(ctx, q, ws, user, &in)
+		f, err := s.scheduledFields(ctx, q, ws, user, &in)
 		if err != nil {
 			return err
 		}
-		out, err = q.CreateScheduledTask(ctx, store.CreateScheduledTaskParams{WorkspaceID: ws, UserID: user, Name: in.Name, Kind: in.Kind, Instructions: in.Instructions, WorkflowID: in.WorkflowID, PersonaID: in.PersonaID, ProjectID: project, ConnectorIds: in.ConnectorIDs,
-			CustomAppID: appID, CustomAppTool: appTool, CustomAppArgs: appArgs,
-			Frequency: in.Schedule.Frequency, Weekdays: in.Schedule.Weekdays, MonthDay: in.Schedule.MonthDay, AtTime: in.Schedule.AtTime, Timezone: in.Schedule.Timezone, Cron: in.Schedule.Cron, Enabled: in.Enabled, MaxMinutes: in.MaxMinutes, MaxCostMicros: in.MaxCostMicros, NextRunAt: next})
+		var chatID *uuid.UUID
+		if in.Kind == "prompt" && !f.freshChat {
+			if in.ChatID != nil {
+				chat, err := lockChat(ctx, q, ws, user, *in.ChatID)
+				if err != nil {
+					return apperr.Invalid("chat_id", "unknown conversation")
+				}
+				if chat.Archived || chat.Temporary || chat.Hidden || chat.ParentChatID != nil {
+					return apperr.Invalid("chat_id", "choose an active, non-temporary conversation")
+				}
+				if _, err := q.GetScheduledTaskByChat(ctx, store.GetScheduledTaskByChatParams{ChatID: &chat.ID, WorkspaceID: ws, UserID: user}); err == nil {
+					return apperr.Conflict("this conversation already has a schedule")
+				} else if !errors.Is(err, pgx.ErrNoRows) {
+					return err
+				}
+				if in.PersonaID == nil {
+					in.PersonaID = chat.PersonaID
+				}
+				if f.spaceID == nil && chat.SpaceID != nil {
+					f.spaceID = chat.SpaceID
+				}
+				if f.project == nil && chat.ProjectID != nil {
+					f.project = chat.ProjectID
+				}
+				chatID = &chat.ID
+			} else {
+				chat, err := s.startChat(ctx, q, ws, user, ChatInput{
+					Project:      f.projectKey,
+					SpaceID:      f.spaceID,
+					Title:        in.Name,
+					PersonaID:    in.PersonaID,
+					ConnectorIDs: in.ConnectorIDs,
+					Hidden:       false,
+				})
+				if err != nil {
+					return err
+				}
+				chatID = &chat.ID
+			}
+		}
+		out, err = q.CreateScheduledTask(ctx, store.CreateScheduledTaskParams{
+			WorkspaceID:        ws,
+			UserID:             user,
+			Name:               in.Name,
+			Kind:               in.Kind,
+			Instructions:       in.Instructions,
+			WorkflowID:         in.WorkflowID,
+			PersonaID:          in.PersonaID,
+			ProjectID:          f.project,
+			SpaceID:            f.spaceID,
+			ChatID:             chatID,
+			ConnectorIds:       in.ConnectorIDs,
+			CustomAppID:        f.customAppID,
+			CustomAppTool:      f.customAppTool,
+			CustomAppArgs:      f.customAppArgs,
+			Frequency:          in.Schedule.Frequency,
+			Weekdays:           in.Schedule.Weekdays,
+			MonthDay:           in.Schedule.MonthDay,
+			AtTime:             in.Schedule.AtTime,
+			Timezone:           in.Schedule.Timezone,
+			Cron:               in.Schedule.Cron,
+			Enabled:            in.Enabled,
+			FreshChatPerRun:    f.freshChat,
+			FreshContextPerRun: f.freshContext,
+			MaxMinutes:         in.MaxMinutes,
+			MaxCostMicros:      in.MaxCostMicros,
+			NextRunAt:          f.next,
+		})
 		return err
 	})
 	return out, err
@@ -196,18 +331,91 @@ func (s *Service) CreateScheduledTask(ctx context.Context, ws, user uuid.UUID, i
 func (s *Service) UpdateScheduledTask(ctx context.Context, ws, user, id uuid.UUID, in ScheduledTaskInput) (store.ScheduledTask, error) {
 	var out store.ScheduledTask
 	err := s.tx(ctx, func(q *store.Queries) error {
-		if _, err := q.GetScheduledTask(ctx, store.GetScheduledTaskParams{ID: id, WorkspaceID: ws, UserID: user}); errors.Is(err, pgx.ErrNoRows) {
+		existing, err := q.GetScheduledTask(ctx, store.GetScheduledTaskParams{ID: id, WorkspaceID: ws, UserID: user})
+		if errors.Is(err, pgx.ErrNoRows) {
 			return apperr.ErrNotFound
 		} else if err != nil {
 			return err
 		}
-		project, appID, appTool, appArgs, next, err := s.scheduledFields(ctx, q, ws, user, &in)
+		f, err := s.scheduledFields(ctx, q, ws, user, &in)
 		if err != nil {
 			return err
 		}
-		out, err = q.UpdateScheduledTask(ctx, store.UpdateScheduledTaskParams{ID: id, WorkspaceID: ws, Revision: in.Revision, Name: in.Name, Kind: in.Kind, Instructions: in.Instructions, WorkflowID: in.WorkflowID, PersonaID: in.PersonaID, ProjectID: project, ConnectorIds: in.ConnectorIDs,
-			CustomAppID: appID, CustomAppTool: appTool, CustomAppArgs: appArgs,
-			Frequency: in.Schedule.Frequency, Weekdays: in.Schedule.Weekdays, MonthDay: in.Schedule.MonthDay, AtTime: in.Schedule.AtTime, Timezone: in.Schedule.Timezone, Cron: in.Schedule.Cron, Enabled: in.Enabled, MaxMinutes: in.MaxMinutes, MaxCostMicros: in.MaxCostMicros, NextRunAt: next})
+		chatID := existing.ChatID
+		if in.Kind != "prompt" || f.freshChat {
+			// Switching away from persistent mode detaches the chat without deleting its history.
+			chatID = nil
+		} else if chatID == nil {
+			chat, err := s.startChat(ctx, q, ws, user, ChatInput{
+				Project:      f.projectKey,
+				SpaceID:      f.spaceID,
+				Title:        in.Name,
+				PersonaID:    in.PersonaID,
+				ConnectorIDs: in.ConnectorIDs,
+				Hidden:       false,
+			})
+			if err != nil {
+				return err
+			}
+			chatID = &chat.ID
+		} else {
+			// Keep the persistent chat's title, space, project, and connectors in step.
+			if chat, err := q.LockChatSession(ctx, store.LockChatSessionParams{ID: *chatID, WorkspaceID: ws}); err == nil {
+				if chat.Title == existing.Name && in.Name != existing.Name {
+					if chat, err = q.SetChatTitle(ctx, store.SetChatTitleParams{ID: chat.ID, Title: in.Name}); err != nil {
+						return err
+					}
+				}
+				if !slices.Equal(chat.ConnectorIds, in.ConnectorIDs) {
+					if chat, err = q.SetChatConnectors(ctx, store.SetChatConnectorsParams{ID: chat.ID, ConnectorIds: in.ConnectorIDs}); err != nil {
+						return err
+					}
+				}
+				if chat.State != "running" {
+					if !uuidPtrEqual(chat.SpaceID, f.spaceID) {
+						if chat, err = q.SetChatSpace(ctx, store.SetChatSpaceParams{ID: chat.ID, SpaceID: f.spaceID}); err != nil {
+							return err
+						}
+					}
+					if !uuidPtrEqual(chat.ProjectID, f.project) {
+						if _, err = q.SetChatProject(ctx, store.SetChatProjectParams{ID: chat.ID, WorkspaceID: ws, ProjectID: f.project, Revision: chat.Revision}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+							return err
+						}
+					}
+				}
+			} else if !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+		}
+		out, err = q.UpdateScheduledTask(ctx, store.UpdateScheduledTaskParams{
+			ID:                 id,
+			WorkspaceID:        ws,
+			Revision:           in.Revision,
+			Name:               in.Name,
+			Kind:               in.Kind,
+			Instructions:       in.Instructions,
+			WorkflowID:         in.WorkflowID,
+			PersonaID:          in.PersonaID,
+			ProjectID:          f.project,
+			SpaceID:            f.spaceID,
+			ChatID:             chatID,
+			ConnectorIds:       in.ConnectorIDs,
+			CustomAppID:        f.customAppID,
+			CustomAppTool:      f.customAppTool,
+			CustomAppArgs:      f.customAppArgs,
+			Frequency:          in.Schedule.Frequency,
+			Weekdays:           in.Schedule.Weekdays,
+			MonthDay:           in.Schedule.MonthDay,
+			AtTime:             in.Schedule.AtTime,
+			Timezone:           in.Schedule.Timezone,
+			Cron:               in.Schedule.Cron,
+			Enabled:            in.Enabled,
+			FreshChatPerRun:    f.freshChat,
+			FreshContextPerRun: f.freshContext,
+			MaxMinutes:         in.MaxMinutes,
+			MaxCostMicros:      in.MaxCostMicros,
+			NextRunAt:          f.next,
+		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return apperr.Conflict("the task changed; reload and try again")
 		}
@@ -216,40 +424,178 @@ func (s *Service) UpdateScheduledTask(ctx context.Context, ws, user, id uuid.UUI
 	return out, err
 }
 
-// launchScheduled opens the hidden chat a run lives in and starts its work.
-func (s *Service) launchScheduled(ctx context.Context, q *store.Queries, t store.ScheduledTask, run store.ScheduledTaskRun) error {
+func uuidPtrEqual(a, b *uuid.UUID) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return *a == *b
+}
+
+func (s *Service) resolveTaskSpaceAndProject(ctx context.Context, q *store.Queries, t store.ScheduledTask) (projectKey string, spaceID *uuid.UUID, err error) {
 	p, err := OptionalProject(ctx, q, t.WorkspaceID, t.ProjectID)
 	if err != nil {
-		return err
+		return "", nil, err
 	}
-	var spaceID *uuid.UUID
-	if p.SpaceID != nil {
-		// Only attach the project's space when this user owns it; chatSpace rejects
-		// spaces belonging to another user.
-		if _, err := q.GetChatSpace(ctx, store.GetChatSpaceParams{ID: *p.SpaceID, WorkspaceID: t.WorkspaceID, UserID: t.UserID}); err == nil {
-			spaceID = p.SpaceID
-		} else if !errors.Is(err, pgx.ErrNoRows) {
-			return err
+	projectKey = p.Key
+	if t.SpaceID != nil {
+		if sp, err := q.GetChatSpace(ctx, store.GetChatSpaceParams{ID: *t.SpaceID, WorkspaceID: t.WorkspaceID, UserID: t.UserID}); err == nil && sp.App == nil {
+			spaceID = t.SpaceID
+		} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return "", nil, err
 		}
 	}
-	in := ChatInput{Project: p.Key, SpaceID: spaceID, Title: t.Name, PersonaID: t.PersonaID, Hidden: true}
-	if t.Kind == "prompt" {
-		in.ConnectorIDs = t.ConnectorIds
-		in.Message = &ChatMessageInput{Body: t.Instructions + scheduledPromptNote}
+	if spaceID == nil && p.SpaceID != nil {
+		// Only attach the project's space when this user owns it; chatSpace rejects
+		// spaces belonging to another user.
+		if sp, err := q.GetChatSpace(ctx, store.GetChatSpaceParams{ID: *p.SpaceID, WorkspaceID: t.WorkspaceID, UserID: t.UserID}); err == nil && sp.App == nil {
+			spaceID = p.SpaceID
+		} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return "", nil, err
+		}
 	}
-	chat, err := s.StartChat(ctx, t.WorkspaceID, t.UserID, in)
-	if err != nil {
-		return err
-	}
-	var workflowRun *uuid.UUID
-	if t.Kind == "workflow" {
-		wf, err := s.StartWorkflow(ctx, t.WorkspaceID, t.UserID, chat.ID, WorkflowStart{WorkflowID: *t.WorkflowID, Input: t.Instructions})
+	return projectKey, spaceID, nil
+}
+
+// launchScheduled triggers a scheduled run:
+//   - prompt (persistent thread, default): appends a fresh-context (or continuous) turn
+//     onto the task's visible recurring chat so all briefings live in one native Chat thread.
+//   - prompt (fresh_chat_per_run): spawns a hidden one-off chat (unhidden automatically if
+//     the person replies to it).
+//   - workflow: spawns a hidden container chat and starts the workflow run.
+func (s *Service) launchScheduled(ctx context.Context, t store.ScheduledTask, run store.ScheduledTaskRun) error {
+	return s.tx(ctx, func(q *store.Queries) error {
+		projectKey, spaceID, err := s.resolveTaskSpaceAndProject(ctx, q, t)
 		if err != nil {
 			return err
 		}
-		workflowRun = &wf.ID
+		if t.Kind == "prompt" && !t.FreshChatPerRun {
+			return s.launchPersistentPromptScheduled(ctx, q, t, run, projectKey, spaceID)
+		}
+		in := ChatInput{Project: projectKey, SpaceID: spaceID, Title: t.Name, PersonaID: t.PersonaID, Hidden: true}
+		if t.Kind == "prompt" {
+			in.ConnectorIDs = t.ConnectorIds
+			in.Message = &ChatMessageInput{
+				Body:              t.Instructions,
+				suffix:            scheduledPromptNote,
+				freshContext:      true,
+				skipFirstTurnNote: true,
+			}
+		}
+		chat, triggerMsg, err := s.startChatWithMessage(ctx, q, t.WorkspaceID, t.UserID, in)
+		if err != nil {
+			return err
+		}
+		var workflowRun *uuid.UUID
+		if t.Kind == "workflow" {
+			wf, err := s.StartWorkflow(ctx, t.WorkspaceID, t.UserID, chat.ID, WorkflowStart{WorkflowID: *t.WorkflowID, Input: t.Instructions})
+			if err != nil {
+				return err
+			}
+			workflowRun = &wf.ID
+		}
+		var triggerMsgID *uuid.UUID
+		if triggerMsg != nil {
+			triggerMsgID = &triggerMsg.ID
+		}
+		return q.AttachScheduledRun(ctx, store.AttachScheduledRunParams{
+			ID:               run.ID,
+			ChatID:           &chat.ID,
+			WorkflowRunID:    workflowRun,
+			TriggerMessageID: triggerMsgID,
+			FreshContext:     true,
+		})
+	})
+}
+
+func (s *Service) launchPersistentPromptScheduled(ctx context.Context, q *store.Queries, t store.ScheduledTask, run store.ScheduledTaskRun, projectKey string, spaceID *uuid.UUID) error {
+	var chat store.ChatSession
+	var found bool
+	if t.ChatID != nil {
+		if existing, err := q.LockChatSession(ctx, store.LockChatSessionParams{ID: *t.ChatID, WorkspaceID: t.WorkspaceID}); err == nil && existing.CreatedBy == t.UserID {
+			chat = existing
+			found = true
+		} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
 	}
-	return q.AttachScheduledRun(ctx, store.AttachScheduledRunParams{ID: run.ID, ChatID: &chat.ID, WorkflowRunID: workflowRun})
+	msgIn := ChatMessageInput{
+		Body:              t.Instructions,
+		suffix:            scheduledPromptNote,
+		freshContext:      t.FreshContextPerRun,
+		skipFirstTurnNote: true,
+	}
+	if !found {
+		var triggerMsg *store.ChatMessage
+		var err error
+		chat, triggerMsg, err = s.startChatWithMessage(ctx, q, t.WorkspaceID, t.UserID, ChatInput{
+			Project:      projectKey,
+			SpaceID:      spaceID,
+			Title:        t.Name,
+			PersonaID:    t.PersonaID,
+			ConnectorIDs: t.ConnectorIds,
+			Hidden:       false,
+			Message:      &msgIn,
+		})
+		if err != nil {
+			return err
+		}
+		if _, err := q.SetScheduledTaskChat(ctx, store.SetScheduledTaskChatParams{ID: t.ID, ChatID: &chat.ID}); err != nil {
+			return err
+		}
+		var triggerMsgID *uuid.UUID
+		if triggerMsg != nil {
+			triggerMsgID = &triggerMsg.ID
+		}
+		return q.AttachScheduledRun(ctx, store.AttachScheduledRunParams{
+			ID:               run.ID,
+			ChatID:           &chat.ID,
+			TriggerMessageID: triggerMsgID,
+			FreshContext:     t.FreshContextPerRun,
+		})
+	}
+	if chat.State == "running" {
+		return apperr.Conflict("the scheduled conversation is currently busy")
+	}
+	var err error
+	if chat.Archived {
+		if chat, err = q.UnarchiveChatSession(ctx, chat.ID); err != nil {
+			return err
+		}
+	}
+	if chat.Hidden {
+		if chat, err = q.UnhideChatSession(ctx, chat.ID); err != nil {
+			return err
+		}
+	}
+	if !slices.Equal(chat.ConnectorIds, t.ConnectorIds) {
+		if chat, err = q.SetChatConnectors(ctx, store.SetChatConnectorsParams{ID: chat.ID, ConnectorIds: t.ConnectorIds}); err != nil {
+			return err
+		}
+	}
+	// If continuous context is enabled but the previous run ended terminally (e.g. failed),
+	// detach it so the next turn starts cleanly instead of conflicting on run.State != waiting.
+	if !t.FreshContextPerRun && chat.CurrentRunID != nil {
+		if prevRun, rerr := q.LockRun(ctx, *chat.CurrentRunID); rerr == nil && slices.Contains(Terminal, prevRun.State) {
+			if chat, err = endChatSegment(ctx, q, chat, "Scheduled run resumed after ended segment."); err != nil {
+				return err
+			}
+		} else if rerr != nil && !errors.Is(rerr, pgx.ErrNoRows) {
+			return rerr
+		}
+	}
+	chat, triggerMsg, err := postChatMessageWithRollover(ctx, q, s.ChatCatalog(), chat, msgIn, s.HandoffChars, s.RolloverContextTokens)
+	if err != nil {
+		return err
+	}
+	return q.AttachScheduledRun(ctx, store.AttachScheduledRunParams{
+		ID:               run.ID,
+		ChatID:           &chat.ID,
+		TriggerMessageID: &triggerMsg.ID,
+		FreshContext:     t.FreshContextPerRun,
+	})
 }
 
 func (s *Service) startScheduled(ctx context.Context, t store.ScheduledTask, run store.ScheduledTaskRun) {
@@ -258,7 +604,7 @@ func (s *Service) startScheduled(ctx context.Context, t store.ScheduledTask, run
 		s.runCustomAppScheduled(ctx, q, t, run)
 		return
 	}
-	if err := s.launchScheduled(ctx, q, t, run); err != nil {
+	if err := s.launchScheduled(ctx, t, run); err != nil {
 		slog.Warn("scheduled task didn't start", "task", t.ID, "err", err)
 		_ = q.FinishScheduledRun(context.WithoutCancel(ctx), store.FinishScheduledRunParams{ID: run.ID, State: "failed", Error: "It couldn't start: " + err.Error()})
 	}
@@ -474,10 +820,36 @@ func (s *Service) settleScheduled(ctx context.Context, q *store.Queries, r store
 		}
 		cost = run.CostUsdMicros
 	}
+	// If this run is anchored to a trigger message and the assistant already replied to it
+	// (even if the person immediately sent a follow-up that set chat.State back to running),
+	// settle this scheduled run cleanly against its own reply.
+	if r.TriggerMessageID != nil {
+		reply, rerr := q.LastAssistantReplyAfterMessage(ctx, store.LastAssistantReplyAfterMessageParams{
+			SessionID:        chat.ID,
+			TriggerMessageID: *r.TriggerMessageID,
+		})
+		if rerr == nil {
+			replyCost := cost
+			if !r.FreshContext && len(reply.Usage) > 0 {
+				var u struct {
+					CostUSD float64 `json:"cost_usd"`
+				}
+				if json.Unmarshal(reply.Usage, &u) == nil && u.CostUSD > 0 {
+					replyCost = int64(math.Round(u.CostUSD * 1e6))
+				}
+			}
+			return finish("done", reply.BodyMd, "", replyCost)
+		} else if !errors.Is(rerr, pgx.ErrNoRows) {
+			return rerr
+		}
+	}
 	switch chat.State {
 	case "failed":
 		return finish("failed", "", "The reply failed. Open the conversation for details.", cost)
 	case "idle":
+		if r.TriggerMessageID != nil {
+			return finish("failed", "", "It ended without a result.", cost)
+		}
 		body, err := q.LastAssistantBody(ctx, chat.ID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return finish("failed", "", "It ended without a result.", cost)

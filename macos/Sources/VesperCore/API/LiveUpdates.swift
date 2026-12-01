@@ -116,6 +116,7 @@ public enum LiveUpdates {
         "http": ["http"],
         "mail": ["mail"],
         "workflow_run": ["workflow-runs", "workflows"],
+        "scheduled": ["scheduled-tasks", "chats", "inbox", "bootstrap"],
     ]
 
     /// Hints that change one narrow thing, so they don't also refresh the dashboards.

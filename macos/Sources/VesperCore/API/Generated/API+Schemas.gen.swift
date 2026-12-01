@@ -4532,6 +4532,8 @@ extension API {
         /// system: switches, handoffs, cancels and errors, shown inline
         public var role: Role
         public var runId: Swift.String?
+        /// Scheduled run triggered by this message in a recurring or scheduled chat
+        public var scheduledRun: ChatMessageScheduledRun?
         /// 1-based, monotonic per chat
         public var seq: Swift.Int
         /// The run turn that produced an assistant message, or that a system message ended (the turn failed)
@@ -4596,6 +4598,7 @@ extension API {
             persona: PersonaSummary? = nil,
             role: Role,
             runId: Swift.String? = nil,
+            scheduledRun: ChatMessageScheduledRun? = nil,
             seq: Swift.Int,
             turnSeq: Swift.Int? = nil,
             uncachedInputTokens: Swift.Int? = nil,
@@ -4626,6 +4629,7 @@ extension API {
             self.persona = persona
             self.role = role
             self.runId = runId
+            self.scheduledRun = scheduledRun
             self.seq = seq
             self.turnSeq = turnSeq
             self.uncachedInputTokens = uncachedInputTokens
@@ -4658,6 +4662,7 @@ extension API {
             case persona
             case role
             case runId = "run_id"
+            case scheduledRun = "scheduled_run"
             case seq
             case turnSeq = "turn_seq"
             case uncachedInputTokens = "uncached_input_tokens"
@@ -4691,6 +4696,7 @@ extension API {
             self.persona = try c.decodeIfPresent(PersonaSummary.self, forKey: .persona)
             self.role = try c.decode(Role.self, forKey: .role)
             self.runId = try c.decodeIfPresent(Swift.String.self, forKey: .runId)
+            self.scheduledRun = try c.decodeIfPresent(ChatMessageScheduledRun.self, forKey: .scheduledRun)
             self.seq = try c.decode(Swift.Int.self, forKey: .seq)
             self.turnSeq = try c.decodeIfPresent(Swift.Int.self, forKey: .turnSeq)
             self.uncachedInputTokens = try c.decodeIfPresent(Swift.Int.self, forKey: .uncachedInputTokens)
@@ -4724,6 +4730,7 @@ extension API {
             try c.encodeIfPresent(persona, forKey: .persona)
             try c.encode(role, forKey: .role)
             try c.encodeIfPresent(runId, forKey: .runId)
+            try c.encodeIfPresent(scheduledRun, forKey: .scheduledRun)
             try c.encode(seq, forKey: .seq)
             try c.encodeIfPresent(turnSeq, forKey: .turnSeq)
             try c.encodeIfPresent(uncachedInputTokens, forKey: .uncachedInputTokens)
@@ -4772,6 +4779,98 @@ extension API {
             try c.encodeIfPresent(effort, forKey: .effort)
             try c.encodeIfPresent(harness, forKey: .harness)
             try c.encodeIfPresent(model, forKey: .model)
+        }
+    }
+
+    /// Scheduled run triggered by this message in a recurring or scheduled chat
+    public struct ChatMessageScheduledRun: Codable, Sendable, Equatable {
+        public var costMicros: Swift.Int
+        public var error: Swift.String?
+        public var finishedAt: Swift.String?
+        public var freshContext: Swift.Bool
+        public var id: Swift.String
+        public var startedAt: Swift.String
+        public var state: State
+        public var taskId: Swift.String
+        public var trigger: Trigger
+
+        public struct State: APIStringEnum {
+            public let rawValue: Swift.String
+            public init(rawValue: Swift.String) { self.rawValue = rawValue }
+            public static let running = State(rawValue: "running")
+            public static let waiting = State(rawValue: "waiting")
+            public static let done = State(rawValue: "done")
+            public static let failed = State(rawValue: "failed")
+            public static let allKnown: [State] = [running, waiting, done, failed]
+        }
+
+        public struct Trigger: APIStringEnum {
+            public let rawValue: Swift.String
+            public init(rawValue: Swift.String) { self.rawValue = rawValue }
+            public static let schedule = Trigger(rawValue: "schedule")
+            public static let manual = Trigger(rawValue: "manual")
+            public static let catchup = Trigger(rawValue: "catchup")
+            public static let allKnown: [Trigger] = [schedule, manual, catchup]
+        }
+
+        public init(
+            costMicros: Swift.Int,
+            error: Swift.String? = nil,
+            finishedAt: Swift.String? = nil,
+            freshContext: Swift.Bool,
+            id: Swift.String,
+            startedAt: Swift.String,
+            state: State,
+            taskId: Swift.String,
+            trigger: Trigger
+        ) {
+            self.costMicros = costMicros
+            self.error = error
+            self.finishedAt = finishedAt
+            self.freshContext = freshContext
+            self.id = id
+            self.startedAt = startedAt
+            self.state = state
+            self.taskId = taskId
+            self.trigger = trigger
+        }
+
+        enum CodingKeys: Swift.String, CodingKey {
+            case costMicros = "cost_micros"
+            case error
+            case finishedAt = "finished_at"
+            case freshContext = "fresh_context"
+            case id
+            case startedAt = "started_at"
+            case state
+            case taskId = "task_id"
+            case trigger
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.costMicros = try c.decode(Swift.Int.self, forKey: .costMicros)
+            self.error = try c.decodeIfPresent(Swift.String.self, forKey: .error)
+            self.finishedAt = try c.decodeIfPresent(Swift.String.self, forKey: .finishedAt)
+            self.freshContext = try c.decode(Swift.Bool.self, forKey: .freshContext)
+            self.id = try c.decode(Swift.String.self, forKey: .id)
+            self.startedAt = try c.decode(Swift.String.self, forKey: .startedAt)
+            self.state = try c.decode(State.self, forKey: .state)
+            self.taskId = try c.decode(Swift.String.self, forKey: .taskId)
+            self.trigger = try c.decode(Trigger.self, forKey: .trigger)
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(costMicros, forKey: .costMicros)
+            try c.encodeIfPresent(error, forKey: .error)
+            try c.encodeIfPresent(finishedAt, forKey: .finishedAt)
+            try c.encode(freshContext, forKey: .freshContext)
+            try c.encode(id, forKey: .id)
+            try c.encode(startedAt, forKey: .startedAt)
+            try c.encode(state, forKey: .state)
+            try c.encode(taskId, forKey: .taskId)
+            try c.encode(trigger, forKey: .trigger)
         }
     }
 
@@ -4976,6 +5075,147 @@ extension API {
         }
     }
 
+    /// Scheduled task attached to this chat (either as its persistent recurring thread or as the task that spawned a per-run chat)
+    public struct ChatScheduledTaskSummary: Codable, Sendable, Equatable {
+        public var atTime: Swift.String
+        public var cron: Swift.String
+        public var enabled: Swift.Bool
+        public var frequency: Frequency
+        public var freshChatPerRun: Swift.Bool
+        public var freshContextPerRun: Swift.Bool
+        public var id: Swift.String
+        public var isPersistentThread: Swift.Bool
+        public var lastRunAt: Swift.String?
+        public var lastRunError: Swift.String?
+        public var lastRunState: LastRunState?
+        public var monthDay: Swift.Int
+        public var name: Swift.String
+        public var nextRunAt: Swift.String?
+        public var revision: Swift.Int
+        public var timezone: Swift.String
+        public var weekdays: [Swift.Int]
+
+        public struct Frequency: APIStringEnum {
+            public let rawValue: Swift.String
+            public init(rawValue: Swift.String) { self.rawValue = rawValue }
+            public static let daily = Frequency(rawValue: "daily")
+            public static let weekly = Frequency(rawValue: "weekly")
+            public static let monthly = Frequency(rawValue: "monthly")
+            public static let cron = Frequency(rawValue: "cron")
+            public static let allKnown: [Frequency] = [daily, weekly, monthly, cron]
+        }
+
+        public struct LastRunState: APIStringEnum {
+            public let rawValue: Swift.String
+            public init(rawValue: Swift.String) { self.rawValue = rawValue }
+            public static let running = LastRunState(rawValue: "running")
+            public static let waiting = LastRunState(rawValue: "waiting")
+            public static let done = LastRunState(rawValue: "done")
+            public static let failed = LastRunState(rawValue: "failed")
+            public static let allKnown: [LastRunState] = [running, waiting, done, failed]
+        }
+
+        public init(
+            atTime: Swift.String,
+            cron: Swift.String,
+            enabled: Swift.Bool,
+            frequency: Frequency,
+            freshChatPerRun: Swift.Bool,
+            freshContextPerRun: Swift.Bool,
+            id: Swift.String,
+            isPersistentThread: Swift.Bool,
+            lastRunAt: Swift.String? = nil,
+            lastRunError: Swift.String? = nil,
+            lastRunState: LastRunState? = nil,
+            monthDay: Swift.Int,
+            name: Swift.String,
+            nextRunAt: Swift.String? = nil,
+            revision: Swift.Int,
+            timezone: Swift.String,
+            weekdays: [Swift.Int]
+        ) {
+            self.atTime = atTime
+            self.cron = cron
+            self.enabled = enabled
+            self.frequency = frequency
+            self.freshChatPerRun = freshChatPerRun
+            self.freshContextPerRun = freshContextPerRun
+            self.id = id
+            self.isPersistentThread = isPersistentThread
+            self.lastRunAt = lastRunAt
+            self.lastRunError = lastRunError
+            self.lastRunState = lastRunState
+            self.monthDay = monthDay
+            self.name = name
+            self.nextRunAt = nextRunAt
+            self.revision = revision
+            self.timezone = timezone
+            self.weekdays = weekdays
+        }
+
+        enum CodingKeys: Swift.String, CodingKey {
+            case atTime = "at_time"
+            case cron
+            case enabled
+            case frequency
+            case freshChatPerRun = "fresh_chat_per_run"
+            case freshContextPerRun = "fresh_context_per_run"
+            case id
+            case isPersistentThread = "is_persistent_thread"
+            case lastRunAt = "last_run_at"
+            case lastRunError = "last_run_error"
+            case lastRunState = "last_run_state"
+            case monthDay = "month_day"
+            case name
+            case nextRunAt = "next_run_at"
+            case revision
+            case timezone
+            case weekdays
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.atTime = try c.decode(Swift.String.self, forKey: .atTime)
+            self.cron = try c.decode(Swift.String.self, forKey: .cron)
+            self.enabled = try c.decode(Swift.Bool.self, forKey: .enabled)
+            self.frequency = try c.decode(Frequency.self, forKey: .frequency)
+            self.freshChatPerRun = try c.decode(Swift.Bool.self, forKey: .freshChatPerRun)
+            self.freshContextPerRun = try c.decode(Swift.Bool.self, forKey: .freshContextPerRun)
+            self.id = try c.decode(Swift.String.self, forKey: .id)
+            self.isPersistentThread = try c.decode(Swift.Bool.self, forKey: .isPersistentThread)
+            self.lastRunAt = try c.decodeIfPresent(Swift.String.self, forKey: .lastRunAt)
+            self.lastRunError = try c.decodeIfPresent(Swift.String.self, forKey: .lastRunError)
+            self.lastRunState = try c.decodeIfPresent(LastRunState.self, forKey: .lastRunState)
+            self.monthDay = try c.decode(Swift.Int.self, forKey: .monthDay)
+            self.name = try c.decode(Swift.String.self, forKey: .name)
+            self.nextRunAt = try c.decodeIfPresent(Swift.String.self, forKey: .nextRunAt)
+            self.revision = try c.decode(Swift.Int.self, forKey: .revision)
+            self.timezone = try c.decode(Swift.String.self, forKey: .timezone)
+            self.weekdays = try c.decodeIfPresent([Swift.Int].self, forKey: .weekdays) ?? []
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(atTime, forKey: .atTime)
+            try c.encode(cron, forKey: .cron)
+            try c.encode(enabled, forKey: .enabled)
+            try c.encode(frequency, forKey: .frequency)
+            try c.encode(freshChatPerRun, forKey: .freshChatPerRun)
+            try c.encode(freshContextPerRun, forKey: .freshContextPerRun)
+            try c.encode(id, forKey: .id)
+            try c.encode(isPersistentThread, forKey: .isPersistentThread)
+            try c.encodeIfPresent(lastRunAt, forKey: .lastRunAt)
+            try c.encodeIfPresent(lastRunError, forKey: .lastRunError)
+            try c.encodeIfPresent(lastRunState, forKey: .lastRunState)
+            try c.encode(monthDay, forKey: .monthDay)
+            try c.encode(name, forKey: .name)
+            try c.encodeIfPresent(nextRunAt, forKey: .nextRunAt)
+            try c.encode(revision, forKey: .revision)
+            try c.encode(timezone, forKey: .timezone)
+            try c.encode(weekdays, forKey: .weekdays)
+        }
+    }
+
     public struct ChatSearchHit: Codable, Sendable, Equatable {
         public var archived: Swift.Bool
         public var chatId: Swift.String
@@ -5133,6 +5373,8 @@ extension API {
         public var repoUrl: Swift.String?
         public var repositories: [ChatRepository]?
         public var revision: Swift.Int
+        /// Scheduled task attached to this chat (either as its persistent recurring thread or as the task that spawned a per-run chat)
+        public var scheduledTask: ChatScheduledTaskSummary?
         /// Set on a second-opinion aside: a read-only critique on a chosen harness/model with the conversation and branch diff snapshot
         public var secondOpinion: Swift.Bool?
         /// The space a chat is in, as the chat shows it
@@ -5184,6 +5426,7 @@ extension API {
             repoUrl: Swift.String? = nil,
             repositories: [ChatRepository]? = nil,
             revision: Swift.Int,
+            scheduledTask: ChatScheduledTaskSummary? = nil,
             secondOpinion: Swift.Bool? = nil,
             space: ChatSpaceRef? = nil,
             speaker: PersonaSummary? = nil,
@@ -5225,6 +5468,7 @@ extension API {
             self.repoUrl = repoUrl
             self.repositories = repositories
             self.revision = revision
+            self.scheduledTask = scheduledTask
             self.secondOpinion = secondOpinion
             self.space = space
             self.speaker = speaker
@@ -5268,6 +5512,7 @@ extension API {
             case repoUrl = "repo_url"
             case repositories
             case revision
+            case scheduledTask = "scheduled_task"
             case secondOpinion = "second_opinion"
             case space
             case speaker
@@ -5312,6 +5557,7 @@ extension API {
             self.repoUrl = try c.decodeIfPresent(Swift.String.self, forKey: .repoUrl)
             self.repositories = try c.decodeIfPresent([ChatRepository].self, forKey: .repositories)
             self.revision = try c.decode(Swift.Int.self, forKey: .revision)
+            self.scheduledTask = try c.decodeIfPresent(ChatScheduledTaskSummary.self, forKey: .scheduledTask)
             self.secondOpinion = try c.decodeIfPresent(Swift.Bool.self, forKey: .secondOpinion)
             self.space = try c.decodeIfPresent(ChatSpaceRef.self, forKey: .space)
             self.speaker = try c.decodeIfPresent(PersonaSummary.self, forKey: .speaker)
@@ -5356,6 +5602,7 @@ extension API {
             try c.encodeIfPresent(repoUrl, forKey: .repoUrl)
             try c.encodeIfPresent(repositories, forKey: .repositories)
             try c.encode(revision, forKey: .revision)
+            try c.encodeIfPresent(scheduledTask, forKey: .scheduledTask)
             try c.encodeIfPresent(secondOpinion, forKey: .secondOpinion)
             try c.encodeIfPresent(space, forKey: .space)
             try c.encodeIfPresent(speaker, forKey: .speaker)
@@ -22477,15 +22724,18 @@ extension API {
     }
 
     public struct ScheduledRun: Codable, Sendable, Equatable {
+        public var chatId: Swift.String?
         public var costMicros: Swift.Int
         public var error: Swift.String
         public var finishedAt: Swift.String?
+        public var freshContext: Swift.Bool?
         public var href: Swift.String?
         public var id: Swift.String
         public var startedAt: Swift.String
         public var state: State
         public var summary: Swift.String
         public var trigger: Trigger
+        public var triggerMessageId: Swift.String?
 
         public struct State: APIStringEnum {
             public let rawValue: Swift.String
@@ -22507,68 +22757,84 @@ extension API {
         }
 
         public init(
+            chatId: Swift.String? = nil,
             costMicros: Swift.Int,
             error: Swift.String,
             finishedAt: Swift.String? = nil,
+            freshContext: Swift.Bool? = nil,
             href: Swift.String? = nil,
             id: Swift.String,
             startedAt: Swift.String,
             state: State,
             summary: Swift.String,
-            trigger: Trigger
+            trigger: Trigger,
+            triggerMessageId: Swift.String? = nil
         ) {
+            self.chatId = chatId
             self.costMicros = costMicros
             self.error = error
             self.finishedAt = finishedAt
+            self.freshContext = freshContext
             self.href = href
             self.id = id
             self.startedAt = startedAt
             self.state = state
             self.summary = summary
             self.trigger = trigger
+            self.triggerMessageId = triggerMessageId
         }
 
         enum CodingKeys: Swift.String, CodingKey {
+            case chatId = "chat_id"
             case costMicros = "cost_micros"
             case error
             case finishedAt = "finished_at"
+            case freshContext = "fresh_context"
             case href
             case id
             case startedAt = "started_at"
             case state
             case summary
             case trigger
+            case triggerMessageId = "trigger_message_id"
         }
 
         public init(from decoder: any Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.chatId = try c.decodeIfPresent(Swift.String.self, forKey: .chatId)
             self.costMicros = try c.decode(Swift.Int.self, forKey: .costMicros)
             self.error = try c.decode(Swift.String.self, forKey: .error)
             self.finishedAt = try c.decodeIfPresent(Swift.String.self, forKey: .finishedAt)
+            self.freshContext = try c.decodeIfPresent(Swift.Bool.self, forKey: .freshContext)
             self.href = try c.decodeIfPresent(Swift.String.self, forKey: .href)
             self.id = try c.decode(Swift.String.self, forKey: .id)
             self.startedAt = try c.decode(Swift.String.self, forKey: .startedAt)
             self.state = try c.decode(State.self, forKey: .state)
             self.summary = try c.decode(Swift.String.self, forKey: .summary)
             self.trigger = try c.decode(Trigger.self, forKey: .trigger)
+            self.triggerMessageId = try c.decodeIfPresent(Swift.String.self, forKey: .triggerMessageId)
         }
 
         public func encode(to encoder: any Encoder) throws {
             var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encodeIfPresent(chatId, forKey: .chatId)
             try c.encode(costMicros, forKey: .costMicros)
             try c.encode(error, forKey: .error)
             try c.encodeIfPresent(finishedAt, forKey: .finishedAt)
+            try c.encodeIfPresent(freshContext, forKey: .freshContext)
             try c.encodeIfPresent(href, forKey: .href)
             try c.encode(id, forKey: .id)
             try c.encode(startedAt, forKey: .startedAt)
             try c.encode(state, forKey: .state)
             try c.encode(summary, forKey: .summary)
             try c.encode(trigger, forKey: .trigger)
+            try c.encodeIfPresent(triggerMessageId, forKey: .triggerMessageId)
         }
     }
 
     public struct ScheduledTask: Codable, Sendable, Equatable {
         public var atTime: Swift.String
+        public var chatId: Swift.String?
         public var connectorIds: [Swift.String]
         public var cron: Swift.String
         public var customAppArgs: [Swift.String: JSONValue]?
@@ -22576,6 +22842,8 @@ extension API {
         public var customAppTool: Swift.String?
         public var enabled: Swift.Bool
         public var frequency: Frequency
+        public var freshChatPerRun: Swift.Bool?
+        public var freshContextPerRun: Swift.Bool?
         public var id: Swift.String
         public var instructions: Swift.String
         public var kind: Kind
@@ -22589,8 +22857,11 @@ extension API {
         public var personaId: Swift.String?
         public var project: Swift.String?
         public var revision: Swift.Int
-        /// Newest first, at most 10
+        /// Newest first, at most 25
         public var runs: [ScheduledRun]
+        public var spaceColor: Swift.String?
+        public var spaceId: Swift.String?
+        public var spaceName: Swift.String?
         public var timezone: Swift.String
         /// The next two run times
         public var upcoming: [Swift.String]
@@ -22618,6 +22889,7 @@ extension API {
 
         public init(
             atTime: Swift.String,
+            chatId: Swift.String? = nil,
             connectorIds: [Swift.String],
             cron: Swift.String,
             customAppArgs: [Swift.String: JSONValue]? = nil,
@@ -22625,6 +22897,8 @@ extension API {
             customAppTool: Swift.String? = nil,
             enabled: Swift.Bool,
             frequency: Frequency,
+            freshChatPerRun: Swift.Bool? = nil,
+            freshContextPerRun: Swift.Bool? = nil,
             id: Swift.String,
             instructions: Swift.String,
             kind: Kind,
@@ -22637,12 +22911,16 @@ extension API {
             project: Swift.String? = nil,
             revision: Swift.Int,
             runs: [ScheduledRun],
+            spaceColor: Swift.String? = nil,
+            spaceId: Swift.String? = nil,
+            spaceName: Swift.String? = nil,
             timezone: Swift.String,
             upcoming: [Swift.String],
             weekdays: [Swift.Int],
             workflowId: Swift.String? = nil
         ) {
             self.atTime = atTime
+            self.chatId = chatId
             self.connectorIds = connectorIds
             self.cron = cron
             self.customAppArgs = customAppArgs
@@ -22650,6 +22928,8 @@ extension API {
             self.customAppTool = customAppTool
             self.enabled = enabled
             self.frequency = frequency
+            self.freshChatPerRun = freshChatPerRun
+            self.freshContextPerRun = freshContextPerRun
             self.id = id
             self.instructions = instructions
             self.kind = kind
@@ -22662,6 +22942,9 @@ extension API {
             self.project = project
             self.revision = revision
             self.runs = runs
+            self.spaceColor = spaceColor
+            self.spaceId = spaceId
+            self.spaceName = spaceName
             self.timezone = timezone
             self.upcoming = upcoming
             self.weekdays = weekdays
@@ -22670,6 +22953,7 @@ extension API {
 
         enum CodingKeys: Swift.String, CodingKey {
             case atTime = "at_time"
+            case chatId = "chat_id"
             case connectorIds = "connector_ids"
             case cron
             case customAppArgs = "custom_app_args"
@@ -22677,6 +22961,8 @@ extension API {
             case customAppTool = "custom_app_tool"
             case enabled
             case frequency
+            case freshChatPerRun = "fresh_chat_per_run"
+            case freshContextPerRun = "fresh_context_per_run"
             case id
             case instructions
             case kind
@@ -22689,6 +22975,9 @@ extension API {
             case project
             case revision
             case runs
+            case spaceColor = "space_color"
+            case spaceId = "space_id"
+            case spaceName = "space_name"
             case timezone
             case upcoming
             case weekdays
@@ -22698,6 +22987,7 @@ extension API {
         public init(from decoder: any Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             self.atTime = try c.decode(Swift.String.self, forKey: .atTime)
+            self.chatId = try c.decodeIfPresent(Swift.String.self, forKey: .chatId)
             self.connectorIds = try c.decodeIfPresent([Swift.String].self, forKey: .connectorIds) ?? []
             self.cron = try c.decode(Swift.String.self, forKey: .cron)
             self.customAppArgs = try c.decodeIfPresent([Swift.String: JSONValue].self, forKey: .customAppArgs)
@@ -22705,6 +22995,8 @@ extension API {
             self.customAppTool = try c.decodeIfPresent(Swift.String.self, forKey: .customAppTool)
             self.enabled = try c.decode(Swift.Bool.self, forKey: .enabled)
             self.frequency = try c.decode(Frequency.self, forKey: .frequency)
+            self.freshChatPerRun = try c.decodeIfPresent(Swift.Bool.self, forKey: .freshChatPerRun)
+            self.freshContextPerRun = try c.decodeIfPresent(Swift.Bool.self, forKey: .freshContextPerRun)
             self.id = try c.decode(Swift.String.self, forKey: .id)
             self.instructions = try c.decode(Swift.String.self, forKey: .instructions)
             self.kind = try c.decode(Kind.self, forKey: .kind)
@@ -22717,6 +23009,9 @@ extension API {
             self.project = try c.decodeIfPresent(Swift.String.self, forKey: .project)
             self.revision = try c.decode(Swift.Int.self, forKey: .revision)
             self.runs = try c.decodeIfPresent([ScheduledRun].self, forKey: .runs) ?? []
+            self.spaceColor = try c.decodeIfPresent(Swift.String.self, forKey: .spaceColor)
+            self.spaceId = try c.decodeIfPresent(Swift.String.self, forKey: .spaceId)
+            self.spaceName = try c.decodeIfPresent(Swift.String.self, forKey: .spaceName)
             self.timezone = try c.decode(Swift.String.self, forKey: .timezone)
             self.upcoming = try c.decodeIfPresent([Swift.String].self, forKey: .upcoming) ?? []
             self.weekdays = try c.decodeIfPresent([Swift.Int].self, forKey: .weekdays) ?? []
@@ -22726,6 +23021,7 @@ extension API {
         public func encode(to encoder: any Encoder) throws {
             var c = encoder.container(keyedBy: CodingKeys.self)
             try c.encode(atTime, forKey: .atTime)
+            try c.encodeIfPresent(chatId, forKey: .chatId)
             try c.encode(connectorIds, forKey: .connectorIds)
             try c.encode(cron, forKey: .cron)
             try c.encodeIfPresent(customAppArgs, forKey: .customAppArgs)
@@ -22733,6 +23029,8 @@ extension API {
             try c.encodeIfPresent(customAppTool, forKey: .customAppTool)
             try c.encode(enabled, forKey: .enabled)
             try c.encode(frequency, forKey: .frequency)
+            try c.encodeIfPresent(freshChatPerRun, forKey: .freshChatPerRun)
+            try c.encodeIfPresent(freshContextPerRun, forKey: .freshContextPerRun)
             try c.encode(id, forKey: .id)
             try c.encode(instructions, forKey: .instructions)
             try c.encode(kind, forKey: .kind)
@@ -22745,6 +23043,9 @@ extension API {
             try c.encodeIfPresent(project, forKey: .project)
             try c.encode(revision, forKey: .revision)
             try c.encode(runs, forKey: .runs)
+            try c.encodeIfPresent(spaceColor, forKey: .spaceColor)
+            try c.encodeIfPresent(spaceId, forKey: .spaceId)
+            try c.encodeIfPresent(spaceName, forKey: .spaceName)
             try c.encode(timezone, forKey: .timezone)
             try c.encode(upcoming, forKey: .upcoming)
             try c.encode(weekdays, forKey: .weekdays)
@@ -22754,6 +23055,8 @@ extension API {
 
     public struct ScheduledTaskInput: Codable, Sendable, Equatable {
         public var atTime: Swift.String
+        /// Existing chat to convert into this task's persistent recurring thread (on create)
+        public var chatId: Swift.String?
         public var connectorIds: [Swift.String]?
         /// Five fields, in timezone; cron only
         public var cron: Swift.String?
@@ -22762,6 +23065,10 @@ extension API {
         public var customAppTool: Swift.String?
         public var enabled: Swift.Bool
         public var frequency: Frequency
+        /// When true, start a new isolated chat for each run instead of appending to a persistent recurring thread (default false)
+        public var freshChatPerRun: Swift.Bool?
+        /// When true on a persistent recurring thread, reset the harness context window on each scheduled firing while preserving the transcript (default true)
+        public var freshContextPerRun: Swift.Bool?
         public var instructions: Swift.String?
         public var kind: Kind
         /// Optional per-run cost limit in micro-USD; omit for unlimited
@@ -22776,6 +23083,8 @@ extension API {
         public var project: Swift.String?
         /// Required when updating
         public var revision: Swift.Int?
+        /// Space id to attach (personal or work-tracking); omit for none
+        public var spaceId: Swift.String?
         /// IANA name
         public var timezone: Swift.String
         /// 0 is Sunday; weekly only
@@ -22803,6 +23112,7 @@ extension API {
 
         public init(
             atTime: Swift.String,
+            chatId: Swift.String? = nil,
             connectorIds: [Swift.String]? = nil,
             cron: Swift.String? = nil,
             customAppArgs: [Swift.String: JSONValue]? = nil,
@@ -22810,6 +23120,8 @@ extension API {
             customAppTool: Swift.String? = nil,
             enabled: Swift.Bool,
             frequency: Frequency,
+            freshChatPerRun: Swift.Bool? = nil,
+            freshContextPerRun: Swift.Bool? = nil,
             instructions: Swift.String? = nil,
             kind: Kind,
             maxCostMicros: Swift.Int? = nil,
@@ -22819,11 +23131,13 @@ extension API {
             personaId: Swift.String? = nil,
             project: Swift.String? = nil,
             revision: Swift.Int? = nil,
+            spaceId: Swift.String? = nil,
             timezone: Swift.String,
             weekdays: [Swift.Int]? = nil,
             workflowId: Swift.String? = nil
         ) {
             self.atTime = atTime
+            self.chatId = chatId
             self.connectorIds = connectorIds
             self.cron = cron
             self.customAppArgs = customAppArgs
@@ -22831,6 +23145,8 @@ extension API {
             self.customAppTool = customAppTool
             self.enabled = enabled
             self.frequency = frequency
+            self.freshChatPerRun = freshChatPerRun
+            self.freshContextPerRun = freshContextPerRun
             self.instructions = instructions
             self.kind = kind
             self.maxCostMicros = maxCostMicros
@@ -22840,6 +23156,7 @@ extension API {
             self.personaId = personaId
             self.project = project
             self.revision = revision
+            self.spaceId = spaceId
             self.timezone = timezone
             self.weekdays = weekdays
             self.workflowId = workflowId
@@ -22847,6 +23164,7 @@ extension API {
 
         enum CodingKeys: Swift.String, CodingKey {
             case atTime = "at_time"
+            case chatId = "chat_id"
             case connectorIds = "connector_ids"
             case cron
             case customAppArgs = "custom_app_args"
@@ -22854,6 +23172,8 @@ extension API {
             case customAppTool = "custom_app_tool"
             case enabled
             case frequency
+            case freshChatPerRun = "fresh_chat_per_run"
+            case freshContextPerRun = "fresh_context_per_run"
             case instructions
             case kind
             case maxCostMicros = "max_cost_micros"
@@ -22863,6 +23183,7 @@ extension API {
             case personaId = "persona_id"
             case project
             case revision
+            case spaceId = "space_id"
             case timezone
             case weekdays
             case workflowId = "workflow_id"
@@ -22871,6 +23192,7 @@ extension API {
         public init(from decoder: any Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             self.atTime = try c.decode(Swift.String.self, forKey: .atTime)
+            self.chatId = try c.decodeIfPresent(Swift.String.self, forKey: .chatId)
             self.connectorIds = try c.decodeIfPresent([Swift.String].self, forKey: .connectorIds)
             self.cron = try c.decodeIfPresent(Swift.String.self, forKey: .cron)
             self.customAppArgs = try c.decodeIfPresent([Swift.String: JSONValue].self, forKey: .customAppArgs)
@@ -22878,6 +23200,8 @@ extension API {
             self.customAppTool = try c.decodeIfPresent(Swift.String.self, forKey: .customAppTool)
             self.enabled = try c.decode(Swift.Bool.self, forKey: .enabled)
             self.frequency = try c.decode(Frequency.self, forKey: .frequency)
+            self.freshChatPerRun = try c.decodeIfPresent(Swift.Bool.self, forKey: .freshChatPerRun)
+            self.freshContextPerRun = try c.decodeIfPresent(Swift.Bool.self, forKey: .freshContextPerRun)
             self.instructions = try c.decodeIfPresent(Swift.String.self, forKey: .instructions)
             self.kind = try c.decode(Kind.self, forKey: .kind)
             self.maxCostMicros = try c.decodeIfPresent(Swift.Int.self, forKey: .maxCostMicros)
@@ -22887,6 +23211,7 @@ extension API {
             self.personaId = try c.decodeIfPresent(Swift.String.self, forKey: .personaId)
             self.project = try c.decodeIfPresent(Swift.String.self, forKey: .project)
             self.revision = try c.decodeIfPresent(Swift.Int.self, forKey: .revision)
+            self.spaceId = try c.decodeIfPresent(Swift.String.self, forKey: .spaceId)
             self.timezone = try c.decode(Swift.String.self, forKey: .timezone)
             self.weekdays = try c.decodeIfPresent([Swift.Int].self, forKey: .weekdays)
             self.workflowId = try c.decodeIfPresent(Swift.String.self, forKey: .workflowId)
@@ -22895,6 +23220,7 @@ extension API {
         public func encode(to encoder: any Encoder) throws {
             var c = encoder.container(keyedBy: CodingKeys.self)
             try c.encode(atTime, forKey: .atTime)
+            try c.encodeIfPresent(chatId, forKey: .chatId)
             try c.encodeIfPresent(connectorIds, forKey: .connectorIds)
             try c.encodeIfPresent(cron, forKey: .cron)
             try c.encodeIfPresent(customAppArgs, forKey: .customAppArgs)
@@ -22902,6 +23228,8 @@ extension API {
             try c.encodeIfPresent(customAppTool, forKey: .customAppTool)
             try c.encode(enabled, forKey: .enabled)
             try c.encode(frequency, forKey: .frequency)
+            try c.encodeIfPresent(freshChatPerRun, forKey: .freshChatPerRun)
+            try c.encodeIfPresent(freshContextPerRun, forKey: .freshContextPerRun)
             try c.encodeIfPresent(instructions, forKey: .instructions)
             try c.encode(kind, forKey: .kind)
             try c.encodeIfPresent(maxCostMicros, forKey: .maxCostMicros)
@@ -22911,6 +23239,7 @@ extension API {
             try c.encodeIfPresent(personaId, forKey: .personaId)
             try c.encodeIfPresent(project, forKey: .project)
             try c.encodeIfPresent(revision, forKey: .revision)
+            try c.encodeIfPresent(spaceId, forKey: .spaceId)
             try c.encode(timezone, forKey: .timezone)
             try c.encodeIfPresent(weekdays, forKey: .weekdays)
             try c.encodeIfPresent(workflowId, forKey: .workflowId)

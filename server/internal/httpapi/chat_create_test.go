@@ -239,9 +239,10 @@ func TestChatScheduledTaskSpace(t *testing.T) {
 		t.Fatalf("create by space uuid = %d %v", code, out)
 	}
 
-	// 4. Reject non-project space, unknown space, and space on custom_app.
-	if code, out := call(token, "create_scheduled_task", base("No proj", map[string]any{"space": personalSpaceName})); code != 422 {
-		t.Fatalf("non-project space = %d %v, want 422", code, out)
+	// 4. Personal space without a project attaches directly via space_id; unknown space and space on custom_app still return 422.
+	code, out = call(token, "create_scheduled_task", base("Personal space task", map[string]any{"space": personalSpaceName}))
+	if code != 200 || out["space"] != personalSpaceName || out["space_id"] == nil || out["project"] != nil {
+		t.Fatalf("personal space = %d %v, want 200 with space_id and no project", code, out)
 	}
 	if code, out := call(token, "create_scheduled_task", base("Unknown", map[string]any{"space": "DoesNotExist"})); code != 422 {
 		t.Fatalf("unknown space = %d %v, want 422", code, out)

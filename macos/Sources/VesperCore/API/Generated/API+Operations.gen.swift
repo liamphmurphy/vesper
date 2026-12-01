@@ -743,12 +743,13 @@ extension API {
     /// The local user's chats, most recently active first
     ///
     /// `GET /chats`
-    public static func listChats(project: Swift.String? = nil, archived: Swift.Bool? = nil, personaId: Swift.String? = nil, space: Swift.String? = nil, offset: Swift.Int? = nil) -> APIRequest<ListChatsResponse> {
+    public static func listChats(project: Swift.String? = nil, archived: Swift.Bool? = nil, personaId: Swift.String? = nil, space: Swift.String? = nil, scheduled: Swift.Bool? = nil, offset: Swift.Int? = nil) -> APIRequest<ListChatsResponse> {
         var _query: [URLQueryItem] = []
         APIQuery.append(&_query, "project", project)
         APIQuery.append(&_query, "archived", archived)
         APIQuery.append(&_query, "persona_id", personaId)
         APIQuery.append(&_query, "space", space)
+        APIQuery.append(&_query, "scheduled", scheduled)
         APIQuery.append(&_query, "offset", offset)
         return APIRequest(
             method: "GET", template: "/chats",

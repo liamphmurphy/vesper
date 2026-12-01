@@ -45,6 +45,7 @@ struct ChatComposerView: View {
     /// Opens Live Voice, talking with the persona out loud.
     let onStartLiveVoice: @MainActor () -> Void
     var onOpenOutline: (@MainActor () -> Void)? = nil
+    var onOpenSchedule: (@MainActor (String?) -> Void)? = nil
     var onStartTemporaryChat: (@MainActor () -> Void)? = nil
     var onEditLastUserMessage: (@MainActor () -> Bool)? = nil
     /// Text to draft without sending; `onPrefillApplied` gets its token once it is in the composer.
@@ -174,7 +175,12 @@ struct ChatComposerView: View {
                 ChatComposerTextView(
                     controller: editor,
                     measuredHeight: $editorHeight,
-                    placeholder: placeholderOverride ?? (isRunning ? sendModeWhileRunning : .send).placeholder(personaName: personaName),
+                    placeholder: placeholderOverride
+                        ?? (isRunning
+                            ? sendModeWhileRunning.placeholder(personaName: personaName)
+                            : (session?.scheduledTask != nil
+                                ? "Follow up on today\u{2019}s brief, or type /schedule to adjust cadence\u{2026}"
+                                : ChatSendMode.send.placeholder(personaName: personaName))),
                     fontSize: theme.pointSize(.chat),
                     textColor: p.text,
                     placeholderColor: p.tertiaryText,
@@ -1316,6 +1322,14 @@ struct ChatComposerView: View {
         case "outline":
             clearComposer()
             onOpenOutline?()
+        case "schedule":
+            let seed = cmd.arg.trimmingCharacters(in: .whitespacesAndNewlines)
+            clearComposer()
+            if let onOpenSchedule {
+                onOpenSchedule(seed.isEmpty ? nil : seed)
+            } else {
+                context.navigate("/scheduled")
+            }
         case "roundtable":
             let allNames = personas.map(\.name)
             let partNames = (session?.participants ?? []).map(\.name)

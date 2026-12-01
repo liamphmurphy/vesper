@@ -18,7 +18,7 @@ struct ScheduledScreen: View {
 
     private static let tasksRequest = API.listScheduledTasks()
     private static let personasRequest = API.listPersonas()
-    private static let bootstrapRequest = API.getBootstrap()
+    private static let spacesRequest = API.listChatSpaces()
     private static let workflowsRequest = API.listWorkflows()
 
     var body: some View {
@@ -26,7 +26,7 @@ struct ScheduledScreen: View {
         let tasksEntry = store.entry(Self.tasksRequest)
         let tasks = tasksEntry.data?.tasks ?? []
         let personas = store.entry(Self.personasRequest).data?.personas ?? []
-        let projects = (store.entry(Self.bootstrapRequest).data?.projects ?? []).filter { !$0.archived }
+        let spaces = store.entry(Self.spacesRequest).data?.spaces ?? []
         let workflows = (store.entry(Self.workflowsRequest).data?.workflows ?? []).filter { $0.publishedVersion > 0 }
         let selectedTask = isCreating ? nil : tasks.first(where: { $0.id == selectedId }) ?? tasks.first
 
@@ -53,7 +53,7 @@ struct ScheduledScreen: View {
                         if let saveError {
                             errorBanner(saveError)
                         }
-                        formBody(personas: personas, projects: projects, workflows: workflows)
+                        formBody(personas: personas, spaces: spaces, workflows: workflows)
                         if let task = selectedTask {
                             upcomingAndRuns(task: task)
                         }
@@ -69,22 +69,24 @@ struct ScheduledScreen: View {
         }
         .onChange(of: selectedTask?.id) { _, _ in
             if !isCreating, let task = selectedTask {
-                draft = ScheduledLogic.TaskDraft.from(task)
+                draft = resolvedDraft(from: task, spaces: spaces)
                 validationErrors = []
                 saveError = nil
             }
         }
         .task(id: context.match) {
-            if let qId = context.match.query["id"], !qId.isEmpty {
+            if context.match.query["new"] == "1" {
+                beginNewTask()
+            } else if let qId = context.match.query["id"], !qId.isEmpty {
                 isCreating = false
                 selectedId = qId
             }
             watch()
         }
         .onAppear {
-            context.onCommand = { command in handle(command, tasks: tasks) }
+            context.onCommand = { command in handle(command, tasks: tasks, spaces: spaces) }
             if !isCreating, let task = selectedTask {
-                draft = ScheduledLogic.TaskDraft.from(task)
+                draft = resolvedDraft(from: task, spaces: spaces)
             }
         }
         .onDisappear {
@@ -130,6 +132,14 @@ struct ScheduledScreen: View {
             }
             Spacer()
             if let task {
+                if let chatId = task.chatId, !chatId.isEmpty {
+                    Button {
+                        context.navigate("/chat/\(chatId)")
+                    } label: {
+                        Label("Open chat", systemImage: "bubble.left.and.bubble.right")
+                    }
+                    .buttonStyle(.vesper())
+                }
                 Button("Run now") { Task { await runNow(task) } }
                     .buttonStyle(.vesper())
                     .disabled(isSaving)
@@ -153,7 +163,7 @@ struct ScheduledScreen: View {
     }
 
     @ViewBuilder
-    private func formBody(personas: [API.Persona], projects: [API.Project], workflows: [API.Workflow]) -> some View {
+    private func formBody(personas: [API.Persona], spaces: [API.ChatSpace], workflows: [API.Workflow]) -> some View {
         let p = theme.palette
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 12) {
@@ -205,10 +215,29 @@ struct ScheduledScreen: View {
                             Text(person.name).tag(person.id)
                         }
                     }
-                    Picker("Space", selection: Binding(get: { draft.project ?? "" }, set: { draft.project = $0.isEmpty ? nil : $0 })) {
-                        Text("None").tag("")
-                        ForEach(projects, id: \.key) { proj in
-                            Text(proj.name).tag(proj.key)
+                    Picker("Space", selection: Binding(
+                        get: {
+                            if let spId = draft.spaceId, !spId.isEmpty { return spId }
+                            if let proj = draft.project, !proj.isEmpty,
+                               let matched = spaces.first(where: { $0.work?.key == proj || $0.project == proj }) {
+                                return matched.id
+                            }
+                            return ""
+                        },
+                        set: { next in
+                            if next.isEmpty {
+                                draft.spaceId = nil
+                                draft.project = nil
+                            } else {
+                                draft.spaceId = next
+                                let sp = spaces.first(where: { $0.id == next })
+                                draft.project = sp?.work?.key ?? sp?.project
+                            }
+                        }
+                    )) {
+                        Text("Personal (no Space)").tag("")
+                        ForEach(spaces, id: \.id) { sp in
+                            Text(sp.name).tag(sp.id)
                         }
                     }
                 }
@@ -217,6 +246,17 @@ struct ScheduledScreen: View {
                     TextEditor(text: $draft.instructions)
                         .frame(minHeight: 96)
                         .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border))
+                }
+                if draft.kind == .prompt {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Toggle("Fresh session context each run (keep one recurring chat transcript)", isOn: $draft.freshContextPerRun)
+                            .toggleStyle(.checkbox)
+                            .disabled(draft.freshChatPerRun)
+                            .opacity(draft.freshChatPerRun ? 0.55 : 1)
+                        Toggle("Start a separate hidden chat per run (legacy isolated chats)", isOn: $draft.freshChatPerRun)
+                            .toggleStyle(.checkbox)
+                    }
+                    .font(.callout)
                 }
             }
 
@@ -329,16 +369,45 @@ struct ScheduledScreen: View {
             } else {
                 VStack(spacing: 6) {
                     ForEach(task.runs, id: \.id) { run in
-                        HStack(spacing: 10) {
-                            TonePill(label: ScheduledLogic.runStateLabel(run.state), tone: ScheduledLogic.runStateTone(run.state))
-                            Text(run.summary.isEmpty ? APIDate.timeline(run.startedAt) : run.summary)
-                                .lineLimit(1)
-                            Spacer()
-                            if run.costMicros > 0 {
-                                Text(ScheduledLogic.moneyLabel(micros: run.costMicros))
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundStyle(p.secondaryText)
+                        let dur = ScheduledLogic.runDurationLabel(startedAt: run.startedAt, finishedAt: run.finishedAt)
+                        let detailText: String = {
+                            if run.state == .failed && !run.error.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                return run.error
                             }
+                            return run.summary
+                        }()
+                        HStack(alignment: .top, spacing: 10) {
+                            TonePill(label: ScheduledLogic.runStateLabel(run.state), tone: ScheduledLogic.runStateTone(run.state))
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 6) {
+                                    Text(ScheduledLogic.runTimestampLabel(run.startedAt, separator: " · "))
+                                        .font(.callout.weight(.medium))
+                                    Text(ScheduledLogic.triggerLabel(run.trigger.rawValue))
+                                        .font(.caption2.weight(.medium))
+                                        .foregroundStyle(p.secondaryText)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(p.background, in: Capsule())
+                                        .overlay(Capsule().stroke(p.border))
+                                    if let dur {
+                                        Text(dur)
+                                            .font(.caption.monospacedDigit())
+                                            .foregroundStyle(p.tertiaryText)
+                                    }
+                                    if run.costMicros > 0 {
+                                        Text(ScheduledLogic.moneyLabel(micros: run.costMicros))
+                                            .font(.caption.monospacedDigit())
+                                            .foregroundStyle(p.tertiaryText)
+                                    }
+                                }
+                                if !detailText.isEmpty {
+                                    Text(detailText)
+                                        .font(.callout)
+                                        .foregroundStyle(run.state == .failed ? Tone.danger.color : p.secondaryText)
+                                        .lineLimit(2)
+                                }
+                            }
+                            Spacer()
                             if let href = run.href, !href.isEmpty {
                                 Button("Open") { context.navigate(href) }
                                     .buttonStyle(.vesper())
@@ -371,7 +440,16 @@ struct ScheduledScreen: View {
             store.load(req)
             return req.key
         }
-        watched = [start(Self.tasksRequest), start(Self.personasRequest), start(Self.bootstrapRequest), start(Self.workflowsRequest)]
+        watched = [start(Self.tasksRequest), start(Self.personasRequest), start(Self.spacesRequest), start(Self.workflowsRequest)]
+    }
+
+    private func resolvedDraft(from task: API.ScheduledTask, spaces: [API.ChatSpace]) -> ScheduledLogic.TaskDraft {
+        var next = ScheduledLogic.TaskDraft.from(task)
+        if next.spaceId == nil, let proj = next.project, !proj.isEmpty,
+           let matched = spaces.first(where: { $0.work?.key == proj || $0.project == proj }) {
+            next.spaceId = matched.id
+        }
+        return next
     }
 
     private func beginNewTask() {
@@ -382,7 +460,7 @@ struct ScheduledScreen: View {
         saveError = nil
     }
 
-    private func handle(_ command: NativeCommand, tasks: [API.ScheduledTask]) {
+    private func handle(_ command: NativeCommand, tasks: [API.ScheduledTask], spaces: [API.ChatSpace]) {
         if case .toolbarAction(itemId: "scheduled.new", _) = command {
             beginNewTask()
             return
@@ -395,7 +473,7 @@ struct ScheduledScreen: View {
             isCreating = false
             selectedId = id
             if let task = tasks.first(where: { $0.id == id }) {
-                draft = ScheduledLogic.TaskDraft.from(task)
+                draft = resolvedDraft(from: task, spaces: spaces)
             }
         case .filter(let next):
             filter = next
@@ -415,12 +493,12 @@ struct ScheduledScreen: View {
             if let existing, !isCreating {
                 saved = try await context.store.mutate(
                     API.updateScheduledTask(id: existing.id, body: input),
-                    invalidating: QueryInvalidation(resources: ["scheduled-tasks"])
+                    invalidating: QueryInvalidation(resources: ["scheduled-tasks", "chats"])
                 )
             } else {
                 saved = try await context.store.mutate(
                     API.createScheduledTask(body: input),
-                    invalidating: QueryInvalidation(resources: ["scheduled-tasks"])
+                    invalidating: QueryInvalidation(resources: ["scheduled-tasks", "chats"])
                 )
             }
             isCreating = false
@@ -436,11 +514,23 @@ struct ScheduledScreen: View {
         isSaving = true
         defer { isSaving = false }
         do {
-            _ = try await context.store.mutate(
+            let updated = try await context.store.mutate(
                 API.runScheduledTask(id: task.id),
-                invalidating: QueryInvalidation(resources: ["scheduled-tasks", "runs"])
+                invalidating: QueryInvalidation(resources: ["scheduled-tasks", "chats", "runs"])
             )
-            context.showToast(ToastItemModel(id: "scheduled.run", title: "Triggered \(task.name)", tone: .neutral))
+            let href = updated.runs.first?.href ?? updated.chatId.map { "/chat/\($0)" }
+            context.showToast(
+                ToastItemModel(
+                    id: "scheduled.run",
+                    title: "Triggered \(task.name)",
+                    tone: .neutral,
+                    actionLabel: href != nil ? "Open chat" : nil
+                )
+            ) { event in
+                if event == .action, let href {
+                    context.navigate(href)
+                }
+            }
         } catch {
             saveError = (error as? APIError)?.userMessage ?? error.localizedDescription
         }
@@ -452,7 +542,7 @@ struct ScheduledScreen: View {
         do {
             _ = try await context.store.mutate(
                 API.deleteScheduledTask(id: task.id),
-                invalidating: QueryInvalidation(resources: ["scheduled-tasks"])
+                invalidating: QueryInvalidation(resources: ["scheduled-tasks", "chats"])
             )
             selectedId = nil
             context.showToast(ToastItemModel(id: "scheduled.deleted", title: "Deleted \(task.name)", tone: .neutral))

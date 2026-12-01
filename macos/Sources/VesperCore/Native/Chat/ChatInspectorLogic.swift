@@ -4,6 +4,7 @@ import Foundation
 public enum ChatInspectorLogic {
     public static let modelId = "chat"
     public static let landingModelId = "chat-landing"
+    public static let runsTabId = "runs"
     public static let designTabId = "design"
     public static let canvasTabId = "canvas"
     public static let playgroundTabId = "playground"
@@ -35,6 +36,7 @@ public enum ChatInspectorLogic {
         public var threadMessageId: String?
         public var forceShowCode: Bool
         public var startingPlayground: Bool
+        public var scheduledTask: API.ScheduledTask?
 
         public init(
             chatId: String?,
@@ -47,13 +49,14 @@ public enum ChatInspectorLogic {
             canvases: [API.ChatCanvasSummary] = [],
             liveActivity: ChatTurnActivity? = nil,
             open: Bool = false,
-            activeTabId: String = ChatInspectorLogic.activityTabId,
+            activeTabId: String = "",
             activeDesignId: String? = nil,
             activeCanvasId: String? = nil,
             designReviewing: Bool = false,
             threadMessageId: String? = nil,
             forceShowCode: Bool = false,
-            startingPlayground: Bool = false
+            startingPlayground: Bool = false,
+            scheduledTask: API.ScheduledTask? = nil
         ) {
             self.chatId = chatId
             self.session = session
@@ -72,6 +75,7 @@ public enum ChatInspectorLogic {
             self.threadMessageId = threadMessageId
             self.forceShowCode = forceShowCode
             self.startingPlayground = startingPlayground
+            self.scheduledTask = scheduledTask
         }
     }
 
@@ -311,7 +315,27 @@ public enum ChatInspectorLogic {
             }
         }()
 
+        let hasRuns = input.scheduledTask != nil || input.session?.scheduledTask != nil
         var tabs: [InspectorTab] = []
+
+        if hasRuns {
+            let runsBusy = isRunning
+                || input.session?.scheduledTask?.lastRunState == .running
+                || input.scheduledTask?.runs.first?.state == .running
+            let latestFailed = !runsBusy && (
+                input.session?.scheduledTask?.lastRunState == .failed
+                    || input.scheduledTask?.runs.first?.state == .failed
+            )
+            tabs.append(InspectorTab(
+                id: runsTabId,
+                label: "Runs",
+                icon: "clock",
+                kind: .native,
+                width: .regular,
+                busy: runsBusy ? true : nil,
+                badge: latestFailed ? NavBadge(text: "!", tone: .danger) : nil
+            ))
+        }
 
         if let designId = effectiveDesignId {
             let props: [String: JSONValue] = [
@@ -445,9 +469,10 @@ public enum ChatInspectorLogic {
             sections: activitySections
         ))
 
+        let defaultTabId = hasRuns ? runsTabId : activityTabId
         let resolvedActiveId = tabs.contains(where: { $0.id == input.activeTabId })
             ? input.activeTabId
-            : activityTabId
+            : defaultTabId
 
         return InspectorModel(
             id: modelId,

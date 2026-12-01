@@ -141,7 +141,8 @@ func createScheduledTask(ctx context.Context, d Deps, c agents.Caller, in Create
 	}
 	var taskIn runs.ScheduledTaskInput
 	var projectKey, spaceName string
-	tell := "Scheduled. It runs on its own with no time or cost cap unless configured, and each result goes to their Inbox; they can pause, set limits, change or delete it in [Scheduled](/scheduled)."
+	var spaceID *uuid.UUID
+	tell := "Scheduled. It runs on its own with no time or cost cap unless configured, in a dedicated recurring chat in their Scheduled sidebar; they can follow up, pause, change or delete it right there or in [Scheduled](/scheduled)."
 	if strings.TrimSpace(in.CustomAppSlug) != "" || strings.TrimSpace(in.CustomAppTool) != "" {
 		if in.Space != nil && strings.TrimSpace(*in.Space) != "" {
 			return nil, apperr.Invalid("space", "custom_app tasks do not run in a space")
@@ -159,9 +160,9 @@ func createScheduledTask(ctx context.Context, d Deps, c agents.Caller, in Create
 		tell = "Scheduled. It runs the Custom App tool directly without an LLM turn and only posts to their Inbox if a run fails; they can pause, change or delete it in [Scheduled](/scheduled)."
 	} else {
 		if in.Space != nil {
-			projectKey, spaceName, err = resolveScheduledSpace(ctx, d, c.Agent.WorkspaceID, s.UserID, *in.Space)
+			spaceID, projectKey, spaceName, err = resolveScheduledSpace(ctx, d, c.Agent.WorkspaceID, s.UserID, *in.Space)
 		} else {
-			projectKey, spaceName, err = defaultScheduledProject(ctx, d, c.Agent.WorkspaceID, s)
+			spaceID, projectKey, spaceName, err = defaultScheduledSpace(ctx, d, c.Agent.WorkspaceID, s)
 		}
 		if err != nil {
 			return nil, err
@@ -174,6 +175,7 @@ func createScheduledTask(ctx context.Context, d Deps, c agents.Caller, in Create
 			Instructions:  in.Instructions,
 			PersonaID:     s.PersonaID,
 			Project:       projectKey,
+			SpaceID:       spaceID,
 			Schedule:      sc,
 			Enabled:       true,
 			MaxMinutes:    in.MaxMinutes,
@@ -184,9 +186,20 @@ func createScheduledTask(ctx context.Context, d Deps, c agents.Caller, in Create
 	if err != nil {
 		return nil, err
 	}
-	out := map[string]any{"task_id": t.ID, "name": t.Name, "href": "/scheduled", "tell_the_person": tell}
+	href := "/scheduled"
+	if t.ChatID != nil {
+		href = "/chat/" + t.ChatID.String()
+		tell = "Scheduled. Its recurring chat is ready at [" + t.Name + "](" + href + ") in their Scheduled sidebar; they can follow up, run now, or adjust its schedule there or in [Scheduled](/scheduled)."
+	}
+	out := map[string]any{"task_id": t.ID, "name": t.Name, "href": href, "tell_the_person": tell}
+	if t.ChatID != nil {
+		out["chat_id"] = *t.ChatID
+	}
 	if projectKey != "" {
 		out["project"] = projectKey
+	}
+	if t.SpaceID != nil {
+		out["space_id"] = *t.SpaceID
 	}
 	if spaceName != "" {
 		out["space"] = spaceName
