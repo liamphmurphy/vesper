@@ -128,13 +128,17 @@ type HTTPRunRequestIn struct {
 }
 
 func checkLocalOnlyEgress(ctx context.Context, d Deps, c agents.Caller, s *chatScope) error {
+	return checkLocalOnlyEgressFor(ctx, d, c, s, "http_run_request")
+}
+
+func checkLocalOnlyEgressFor(ctx context.Context, d Deps, c agents.Caller, s *chatScope, toolName string) error {
 	if d.LocalModels != nil {
 		localOnly, reason, err := d.LocalModels.EffectiveLocalOnly(ctx, c.Agent.WorkspaceID, s.SpaceID, s.PersonaID, &s.ChatID)
 		if err != nil {
 			return err
 		}
 		if localOnly {
-			return apperr.Conflict("http_run_request is disabled because this chat is locked to local-only mode (%s)", reason)
+			return apperr.Conflict("%s is disabled because this chat is locked to local-only mode (%s)", toolName, reason)
 		}
 		return nil
 	}
@@ -147,7 +151,7 @@ func checkLocalOnlyEgress(ctx context.Context, d Deps, c agents.Caller, s *chatS
 		}
 		if err == nil {
 			if chat.LocalOnly {
-				return apperr.Conflict("http_run_request is disabled because this chat is locked to local-only mode (session)")
+				return apperr.Conflict("%s is disabled because this chat is locked to local-only mode (session)", toolName)
 			}
 			if spaceID == nil {
 				spaceID = chat.SpaceID
@@ -164,7 +168,7 @@ func checkLocalOnlyEgress(ctx context.Context, d Deps, c agents.Caller, s *chatS
 		}
 		if err == nil {
 			if sp.LocalOnly {
-				return apperr.Conflict("http_run_request is disabled because this chat is locked to local-only mode (space)")
+				return apperr.Conflict("%s is disabled because this chat is locked to local-only mode (space)", toolName)
 			}
 			if personaID == nil {
 				personaID = sp.PersonaID
@@ -177,7 +181,7 @@ func checkLocalOnlyEgress(ctx context.Context, d Deps, c agents.Caller, s *chatS
 			return err
 		}
 		if err == nil && p.LocalOnly {
-			return apperr.Conflict("http_run_request is disabled because this chat is locked to local-only mode (persona)")
+			return apperr.Conflict("%s is disabled because this chat is locked to local-only mode (persona)", toolName)
 		}
 	}
 	return nil

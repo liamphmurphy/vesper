@@ -538,7 +538,7 @@ public struct ChatTurnActivity: Sendable, Equatable {
             return ChatStatusInfo(kind: .chatHistory, phrase: "looking back through your past chats")
         case "WebSearch", "web_search", "websearch":
             return ChatStatusInfo(kind: .web, phrase: "searching the web")
-        case "WebFetch", "webfetch", "browser_snapshot":
+        case "WebFetch", "webfetch", "browser_snapshot", "fetch_url":
             return ChatStatusInfo(kind: .webPage, phrase: "reading a page")
         case "get_video_transcript":
             return ChatStatusInfo(kind: .video, phrase: "watching a video")
@@ -623,7 +623,7 @@ public struct ChatTurnActivity: Sendable, Equatable {
         case "WebSearch", "web_search", "websearch":
             let q = input["query"]?.stringValue ?? input["q"]?.stringValue
             return q.flatMap { trimmedSingleLine($0, maxLength: 48) }
-        case "WebFetch", "webfetch", "browser_snapshot":
+        case "WebFetch", "webfetch", "browser_snapshot", "fetch_url":
             guard let raw = input["url"]?.stringValue,
                   let trimmed = trimmedSingleLine(raw, maxLength: 120) else { return nil }
             if let url = URL(string: trimmed), let host = url.host, !host.isEmpty {

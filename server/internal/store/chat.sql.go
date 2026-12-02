@@ -409,7 +409,8 @@ func (q *Queries) ChatGeneratedImageBytes(ctx context.Context, arg ChatGenerated
 const chatHistorySession = `-- name: ChatHistorySession :one
 SELECT c.id, c.workspace_id, c.project_id, c.title, c.created_by, c.agent_id, c.harness, c.model, c.current_run_id, c.state, c.archived, c.revision, c.created_at, c.updated_at, c.last_message_at, c.persona_id, c.repo_url, c.effort, c.speaker_persona_id, c.queued_persona_ids, c.relay_turns, c.relay_limit, c.interrupt_message_id, c.last_read_seq, c.hidden, c.connector_ids, c.space_id, c.work_branches, c.commit_email, c.secret_ids, c.temporary, c.pending_repo_url, c.parent_chat_id, c.auto_model, c.anchor_message_id, c.second_opinion, c.last_assistant_seq, c.compact_pending, c.compact_focus, c.auto_rollover_tokens, c.forked_from_chat_id, c.forked_from_message_id, c.local_only FROM chat_sessions c
 WHERE c.id = $1 AND c.workspace_id = $2 AND c.created_by = $3
-  AND NOT c.hidden AND NOT c.temporary
+  AND (NOT c.hidden OR EXISTS (SELECT 1 FROM scheduled_task_runs sr WHERE sr.chat_id = c.id AND sr.workflow_run_id IS NULL))
+  AND NOT c.temporary
   AND ($4::bool
     OR c.persona_id IS NOT DISTINCT FROM $5::uuid
     OR EXISTS (SELECT 1 FROM chat_messages pm WHERE pm.session_id = c.id AND pm.persona_id = $5::uuid))
@@ -2441,6 +2442,40 @@ func (q *Queries) ListChatsForUser(ctx context.Context, arg ListChatsForUserPara
 	return items, nil
 }
 
+const listMatchingChatUserMessages = `-- name: ListMatchingChatUserMessages :many
+SELECT m.body_md FROM chat_messages m
+WHERE m.role = 'user' AND strpos(m.body_md, $1::text) > 0
+  AND m.session_id = $2
+ORDER BY m.seq DESC
+LIMIT 25
+`
+
+type ListMatchingChatUserMessagesParams struct {
+	Text      string
+	SessionID uuid.UUID
+}
+
+// User messages in a chat containing text, for exact URL or template boundary checks.
+func (q *Queries) ListMatchingChatUserMessages(ctx context.Context, arg ListMatchingChatUserMessagesParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, listMatchingChatUserMessages, arg.Text, arg.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var body_md string
+		if err := rows.Scan(&body_md); err != nil {
+			return nil, err
+		}
+		items = append(items, body_md)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPersonaCharacterProposals = `-- name: ListPersonaCharacterProposals :many
 SELECT id, chat_id, run_id, proposed_by, target_persona_id, character_svg, summary, state, created_at, decided_at FROM persona_character_proposals WHERE chat_id = $1 ORDER BY created_at, id
 `
@@ -3321,7 +3356,9 @@ hits AS (
   JOIN chat_sessions c ON c.id = m.session_id
   CROSS JOIN q
   WHERE c.workspace_id = $3 AND c.created_by = $4
-    AND c.id <> $5 AND NOT c.hidden AND NOT c.temporary
+    AND c.id <> $5
+    AND (NOT c.hidden OR EXISTS (SELECT 1 FROM scheduled_task_runs sr WHERE sr.chat_id = c.id AND sr.workflow_run_id IS NULL))
+    AND NOT c.temporary
     AND ($6::bool
       OR c.persona_id IS NOT DISTINCT FROM $7::uuid
       OR EXISTS (SELECT 1 FROM chat_messages pm WHERE pm.session_id = c.id AND pm.persona_id = $7::uuid))
@@ -3361,10 +3398,12 @@ type SearchChatHistoryRow struct {
 }
 
 // Past chats a chat's persona may look back on, best match first: the
-// person's own chats other than this one, never hidden or temporary ones, and
-// unless any_persona only the chats this persona hosted or spoke in (a chat
-// without a persona sees only chats without one). One row per chat, its best
-// matching message, with the snippet marked like SearchChatMessages.
+// person's own chats other than this one, never temporary ones and never
+// internal hidden chats (asides, workflow containers) except one-off prompt
+// scheduled runs whose results appear in the Inbox, and unless any_persona
+// only the chats this persona hosted or spoke in (a chat without a persona
+// sees only chats without one). One row per chat, its best matching message,
+// with the snippet marked like SearchChatMessages.
 func (q *Queries) SearchChatHistory(ctx context.Context, arg SearchChatHistoryParams) ([]SearchChatHistoryRow, error) {
 	rows, err := q.db.Query(ctx, searchChatHistory,
 		arg.RowLimit,

@@ -310,6 +310,14 @@ SELECT EXISTS (
     AND m.session_id IN (SELECT c.session_id FROM chat_messages c WHERE c.run_id = sqlc.arg(run_id))
 ) AS mentioned;
 
+-- name: ListMatchingChatUserMessages :many
+-- User messages in a chat containing text, for exact URL or template boundary checks.
+SELECT m.body_md FROM chat_messages m
+WHERE m.role = 'user' AND strpos(m.body_md, sqlc.arg(text)::text) > 0
+  AND m.session_id = sqlc.arg(session_id)
+ORDER BY m.seq DESC
+LIMIT 25;
+
 -- name: RunWebSearchEvents :many
 -- A run's WebSearch calls and results, for the WebFetch allowlist.
 SELECT type, payload FROM run_events
@@ -591,10 +599,12 @@ SELECT * FROM approval_requests WHERE run_id = $1 AND state = 'pending' ORDER BY
 
 -- name: SearchChatHistory :many
 -- Past chats a chat's persona may look back on, best match first: the
--- person's own chats other than this one, never hidden or temporary ones, and
--- unless any_persona only the chats this persona hosted or spoke in (a chat
--- without a persona sees only chats without one). One row per chat, its best
--- matching message, with the snippet marked like SearchChatMessages.
+-- person's own chats other than this one, never temporary ones and never
+-- internal hidden chats (asides, workflow containers) except one-off prompt
+-- scheduled runs whose results appear in the Inbox, and unless any_persona
+-- only the chats this persona hosted or spoke in (a chat without a persona
+-- sees only chats without one). One row per chat, its best matching message,
+-- with the snippet marked like SearchChatMessages.
 WITH q AS (SELECT websearch_to_tsquery('english', sqlc.arg(query)::text) AS tsq),
 hits AS (
   SELECT DISTINCT ON (m.session_id) m.session_id, m.seq, m.role, m.body_md, m.created_at, m.persona_id,
@@ -603,7 +613,9 @@ hits AS (
   JOIN chat_sessions c ON c.id = m.session_id
   CROSS JOIN q
   WHERE c.workspace_id = sqlc.arg(workspace_id) AND c.created_by = sqlc.arg(user_id)
-    AND c.id <> sqlc.arg(current_chat_id) AND NOT c.hidden AND NOT c.temporary
+    AND c.id <> sqlc.arg(current_chat_id)
+    AND (NOT c.hidden OR EXISTS (SELECT 1 FROM scheduled_task_runs sr WHERE sr.chat_id = c.id AND sr.workflow_run_id IS NULL))
+    AND NOT c.temporary
     AND (sqlc.arg(any_persona)::bool
       OR c.persona_id IS NOT DISTINCT FROM sqlc.narg(persona_id)::uuid
       OR EXISTS (SELECT 1 FROM chat_messages pm WHERE pm.session_id = c.id AND pm.persona_id = sqlc.narg(persona_id)::uuid))
@@ -625,7 +637,8 @@ LIMIT sqlc.arg(row_limit);
 -- chat's persona may not read it.
 SELECT c.* FROM chat_sessions c
 WHERE c.id = sqlc.arg(id) AND c.workspace_id = sqlc.arg(workspace_id) AND c.created_by = sqlc.arg(user_id)
-  AND NOT c.hidden AND NOT c.temporary
+  AND (NOT c.hidden OR EXISTS (SELECT 1 FROM scheduled_task_runs sr WHERE sr.chat_id = c.id AND sr.workflow_run_id IS NULL))
+  AND NOT c.temporary
   AND (sqlc.arg(any_persona)::bool
     OR c.persona_id IS NOT DISTINCT FROM sqlc.narg(persona_id)::uuid
     OR EXISTS (SELECT 1 FROM chat_messages pm WHERE pm.session_id = c.id AND pm.persona_id = sqlc.narg(persona_id)::uuid));
