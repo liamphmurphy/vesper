@@ -1919,6 +1919,28 @@ extension API {
         )
     }
 
+    /// Inspect an app's pre-materialized Nix profile status (approved vs pending packages)
+    ///
+    /// `GET /custom-apps/{slug}/nix/profile`
+    public static func getCustomAppNixProfile(slug: Swift.String) -> APIRequest<CustomAppNixProfileStatus> {
+        return APIRequest(
+            method: "GET", template: "/custom-apps/{slug}/nix/profile",
+            path: "/api/v1/custom-apps/\(APIPath.escape(slug))/nix/profile",
+            query: [], headers: [:], body: nil, decode: .json
+        )
+    }
+
+    /// Pre-materialize approved manifest nix_packages into the app's persistent microVM profile
+    ///
+    /// `POST /custom-apps/{slug}/nix/sync`
+    public static func syncCustomAppNixProfile(slug: Swift.String) -> APIRequest<CustomAppNixProfileStatus> {
+        return APIRequest(
+            method: "POST", template: "/custom-apps/{slug}/nix/sync",
+            path: "/api/v1/custom-apps/\(APIPath.escape(slug))/nix/sync",
+            query: [], headers: [:], body: nil, decode: .json
+        )
+    }
+
     /// Fetch a specific historical version of a custom app
     ///
     /// `GET /custom-apps/{slug}/versions/{seq}`

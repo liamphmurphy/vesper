@@ -58,6 +58,7 @@ public enum CustomAppBridgeLogic: Sendable {
 
     public enum BridgeMessage: Sendable, Equatable {
         case sql(id: String, query: String, params: [JSONValue])
+        case sqlBatch(id: String, statements: [API.CustomAppSQLStatement])
         case api(id: String, method: String, path: String, body: JSONValue?)
         case mcp(id: String, connector: String, tool: String, arguments: [String: JSONValue])
         case image(id: String, url: String)
@@ -117,7 +118,7 @@ public enum CustomAppBridgeLogic: Sendable {
     }
 
     public static func isValidNixPackage(_ name: String) -> Bool {
-        guard name != ".", name != ".." else { return false }
+        guard name != ".", name != "..", !name.contains("..") else { return false }
         return name.range(of: #"^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$"#, options: .regularExpression) != nil
     }
 
@@ -764,6 +765,16 @@ public enum CustomAppBridgeLogic: Sendable {
             guard !id.isEmpty, let query = payload["query"] as? String else { return nil }
             let params = (payload["params"] as? [Any])?.map(JSONValue.fromAny) ?? []
             return .sql(id: id, query: query, params: params)
+        case "sql-batch":
+            guard !id.isEmpty, let rawStmts = payload["statements"] as? [[String: Any]], !rawStmts.isEmpty else { return nil }
+            var stmts: [API.CustomAppSQLStatement] = []
+            stmts.reserveCapacity(rawStmts.count)
+            for item in rawStmts {
+                guard let query = item["query"] as? String else { return nil }
+                let params = (item["params"] as? [Any])?.map(JSONValue.fromAny)
+                stmts.append(API.CustomAppSQLStatement(params: params, query: query))
+            }
+            return .sqlBatch(id: id, statements: stmts)
         case "api":
             guard !id.isEmpty, let path = payload["path"] as? String else { return nil }
             let method = ((payload["method"] as? String).flatMap { $0.isEmpty ? nil : $0.uppercased() }) ?? "GET"

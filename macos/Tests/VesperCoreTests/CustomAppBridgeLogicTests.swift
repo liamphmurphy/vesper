@@ -88,6 +88,33 @@ struct CustomAppBridgeLogicTests {
             "payload": ["multiple": true, "extensions": [".PNG", "jpg", "../bad"]],
         ])
         #expect(osPick == .osFilePick(id: "r4", multiple: true, extensions: ["png", "jpg"], title: nil))
+
+        let sqlBatch = CustomAppBridgeLogic.parseBridgeMessage([
+            "channel": "vesper:custom-app",
+            "id": "r5",
+            "type": "sql-batch",
+            "payload": [
+                "statements": [
+                    ["query": "INSERT INTO t VALUES (?)", "params": [42]],
+                    ["query": "SELECT * FROM t"],
+                ]
+            ],
+        ])
+        #expect(sqlBatch == .sqlBatch(id: "r5", statements: [
+            API.CustomAppSQLStatement(params: [.int(42)], query: "INSERT INTO t VALUES (?)"),
+            API.CustomAppSQLStatement(params: nil, query: "SELECT * FROM t"),
+        ]))
+
+        let emptyBatch = CustomAppBridgeLogic.parseBridgeMessage([
+            "channel": "vesper:custom-app",
+            "id": "r6",
+            "type": "sql-batch",
+            "payload": ["statements": []],
+        ])
+        #expect(emptyBatch == nil)
+
+        #expect(CustomAppBridgeLogic.isValidNixPackage("python3Packages.pandas"))
+        #expect(!CustomAppBridgeLogic.isValidNixPackage("python3..bad"))
     }
 
     @Test func customAppRouteResolvesWithoutShadowingEditors() {

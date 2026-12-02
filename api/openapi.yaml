@@ -7477,6 +7477,37 @@ paths:
         "204": { description: Stopped }
         "404": { $ref: "#/components/responses/Error" }
         default: { $ref: "#/components/responses/Error" }
+  /custom-apps/{slug}/nix/profile:
+    parameters:
+      - { name: slug, in: path, required: true, schema: { type: string } }
+    get:
+      tags: [custom-apps]
+      operationId: getCustomAppNixProfile
+      summary: Inspect an app's pre-materialized Nix profile status (approved vs pending packages)
+      responses:
+        "200":
+          description: Nix profile status
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CustomAppNixProfileStatus" }
+        "404": { $ref: "#/components/responses/Error" }
+        default: { $ref: "#/components/responses/Error" }
+  /custom-apps/{slug}/nix/sync:
+    parameters:
+      - { name: slug, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [custom-apps]
+      operationId: syncCustomAppNixProfile
+      summary: Pre-materialize approved manifest nix_packages into the app's persistent microVM profile
+      responses:
+        "200":
+          description: Updated Nix profile status
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CustomAppNixProfileStatus" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        default: { $ref: "#/components/responses/Error" }
 
 components:
   parameters:
@@ -12360,6 +12391,8 @@ components:
         tool_scope: { type: string, enum: [chats, app_only] }
         instructions: { type: string }
         nav: { type: array, items: { $ref: "#/components/schemas/CustomAppNavItem" } }
+        dependencies: { type: object, additionalProperties: { type: string } }
+        nix_packages: { type: array, items: { type: string } }
         requested_capabilities: { $ref: "#/components/schemas/CustomAppCapabilities" }
         requested_mounts: { type: array, items: { $ref: "#/components/schemas/CustomAppMountRequest" } }
     CustomAppSummary:
@@ -12460,13 +12493,29 @@ components:
         mounts: { $ref: "#/components/schemas/CustomAppMounts" }
         note: { type: string }
         restore_seq: { type: integer }
+    CustomAppSQLStatement:
+      type: object
+      required: [query]
+      properties:
+        query: { type: string }
+        params: { type: array, items: {} }
+    CustomAppNixProfileStatus:
+      type: object
+      required: [materialized, packages, pending_approval]
+      properties:
+        materialized: { type: boolean }
+        packages: { type: array, items: { type: string } }
+        pending_approval: { type: array, items: { type: string } }
+        profile_hash: { type: string }
+        message: { type: string }
     CustomAppInvokeRequest:
       type: object
       required: [kind]
       properties:
-        kind: { type: string, enum: [sql, api, mcp] }
+        kind: { type: string, enum: [sql, sql_batch, api, mcp] }
         query: { type: string }
         params: { type: array, items: {} }
+        statements: { type: array, items: { $ref: "#/components/schemas/CustomAppSQLStatement" } }
         method: { type: string }
         path: { type: string }
         body: {}
