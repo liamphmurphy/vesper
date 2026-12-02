@@ -58,6 +58,14 @@ func listCustomApps(ctx context.Context, d Deps, c agents.Caller, _ ListCustomAp
 	}
 	items := make([]map[string]any, len(apps))
 	for i, a := range apps {
+		deps := a.Manifest.Dependencies
+		if deps == nil {
+			deps = map[string]string{}
+		}
+		nixPkgs := a.Manifest.NixPackages
+		if nixPkgs == nil {
+			nixPkgs = []string{}
+		}
 		items[i] = map[string]any{
 			"slug":              a.Slug,
 			"name":              a.Name,
@@ -67,6 +75,8 @@ func listCustomApps(ctx context.Context, d Deps, c agents.Caller, _ ListCustomAp
 			"tool_scope":        a.Manifest.ToolScope,
 			"has_mcp_server":    a.HasMCPServer,
 			"mcp_tools":         a.MCPTools,
+			"dependencies":      deps,
+			"nix_packages":      nixPkgs,
 			"capabilities":      a.Capabilities,
 			"configured_mounts": configuredMounts(a.Mounts),
 			"db_size_bytes":     a.DBSizeBytes,
@@ -107,6 +117,14 @@ func getCustomApp(ctx context.Context, d Deps, c agents.Caller, in GetCustomAppI
 	if err != nil {
 		return nil, err
 	}
+	nixProfile, err := svc.NixProfileStatus(ctx, c.Agent.WorkspaceID, s.UserID, slug)
+	if err != nil {
+		return nil, err
+	}
+	vmStatus, err := svc.AppVMStatus(ctx, c.Agent.WorkspaceID, s.UserID, slug)
+	if err != nil {
+		return nil, err
+	}
 	return map[string]any{
 		"slug":              app.Slug,
 		"name":              app.Name,
@@ -114,8 +132,11 @@ func getCustomApp(ctx context.Context, d Deps, c agents.Caller, in GetCustomAppI
 		"icon":              app.Icon,
 		"version":           app.CurrentSeq,
 		"manifest":          app.Manifest,
+		"builtin_packages":  customapps.BuiltinPackages(),
 		"capabilities":      app.Capabilities,
 		"configured_mounts": configuredMounts(app.Mounts),
+		"nix_profile":       nixProfile,
+		"vm_status":         vmStatus,
 		"has_mcp_server":    app.HasMCPServer,
 		"mcp_tools":         app.MCPTools,
 		"db_size_bytes":     app.DBSizeBytes,
@@ -164,8 +185,8 @@ type CreateCustomAppIn struct {
 	Description string               `json:"description,omitempty" jsonschema:"Short summary shown in Apps menu and launcher"`
 	Icon        string               `json:"icon,omitempty" jsonschema:"Vesper icon name (e.g. dashboard, chart, check, tickets, clock)"`
 	Template    string               `json:"template,omitempty" jsonschema:"Starter template when files are omitted: blank, tracker, or ledger"`
-	Manifest    *customapps.Manifest `json:"manifest,omitempty" jsonschema:"App manifest (entry, mcp_entry e.g. server.ts, tool_scope chats|app_only, instructions, nav, requested_capabilities, requested_mounts)"`
-	Files       map[string]string    `json:"files,omitempty" jsonschema:"Source files keyed by path (e.g. app.tsx, server.ts, styles.css, schema.sql). UI compiles with React 19 + @vesper/bridge; optional server.ts compiles with @vesper/server (defineServer, sql, secretFetch, fetch, api, media, nix) and runs as a sandboxed MCP server."`
+	Manifest    *customapps.Manifest `json:"manifest,omitempty" jsonschema:"App manifest (entry, mcp_entry e.g. server.ts, tool_scope chats|app_only, instructions, nav, dependencies, nix_packages, requested_capabilities, requested_mounts)"`
+	Files       map[string]string    `json:"files,omitempty" jsonschema:"Up to 100 source files keyed by relative path (e.g. app.tsx, server.ts, styles.css, schema.sql, workers/sync.py). UI compiles with real React 19, built-in fast-tier packages (recharts, @tanstack/react-table, lucide-react, clsx), optional manifest.dependencies, and @vesper/bridge (sql, sqlBatch, api, mcp, server, ...). Optional server.ts compiles with @vesper/server (defineServer, sql + sql.batch, secretFetch, fetch, api, media, nix) and runs as a sandboxed MCP server; non-JS files are staged read-only at .app/ inside Nix jobs."`
 	Note        string               `json:"note,omitempty" jsonschema:"Short version note"`
 }
 
@@ -201,6 +222,8 @@ func createCustomApp(ctx context.Context, d Deps, c agents.Caller, in CreateCust
 		"name":           app.Name,
 		"version":        app.CurrentSeq,
 		"capabilities":   app.Capabilities,
+		"dependencies":   nonNilStringMap(app.Manifest.Dependencies),
+		"nix_packages":   nonNilStrings(app.Manifest.NixPackages),
 		"has_mcp_server": app.HasMCPServer,
 		"mcp_tools":      app.MCPTools,
 		"schema":         app.Schema,
@@ -208,13 +231,27 @@ func createCustomApp(ctx context.Context, d Deps, c agents.Caller, in CreateCust
 	}, nil
 }
 
+func nonNilStringMap(m map[string]string) map[string]string {
+	if m == nil {
+		return map[string]string{}
+	}
+	return m
+}
+
+func nonNilStrings(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
+}
+
 type UpdateCustomAppIn struct {
 	Slug         string                `json:"slug" jsonschema:"Custom app slug to update"`
 	Name         *string               `json:"name,omitempty"`
 	Description  *string               `json:"description,omitempty"`
 	Icon         *string               `json:"icon,omitempty"`
-	Manifest     *customapps.Manifest  `json:"manifest,omitempty"`
-	Files        map[string]string     `json:"files,omitempty" jsonschema:"Files to add or overwrite (merged with existing unless replace_files is true)"`
+	Manifest     *customapps.Manifest  `json:"manifest,omitempty" jsonschema:"Updated manifest (entry, mcp_entry, tool_scope, instructions, nav, dependencies, nix_packages, requested_capabilities, requested_mounts)"`
+	Files        map[string]string     `json:"files,omitempty" jsonschema:"Files to add or overwrite (merged with existing unless replace_files is true; up to 100 files total, including .tsx/.ts/.css/.sql and polyglot backend files like .py/.go/.rs/.sh)"`
 	ReplaceFiles bool                  `json:"replace_files,omitempty" jsonschema:"Replace all source files with the passed files map"`
 	RemoveFiles  []string              `json:"remove_files,omitempty" jsonschema:"Relative file paths to delete"`
 	Edits        []customapps.FileEdit `json:"edits,omitempty" jsonschema:"Find/replace edits to existing files, applied in order after files and remove_files. Prefer these over resending whole files for small changes."`
@@ -260,10 +297,46 @@ func updateCustomApp(ctx context.Context, d Deps, c agents.Caller, in UpdateCust
 		"name":           app.Name,
 		"version":        app.CurrentSeq,
 		"capabilities":   app.Capabilities,
+		"dependencies":   nonNilStringMap(app.Manifest.Dependencies),
+		"nix_packages":   nonNilStrings(app.Manifest.NixPackages),
 		"has_mcp_server": app.HasMCPServer,
 		"mcp_tools":      app.MCPTools,
 		"schema":         app.Schema,
 		"url":            "/apps/" + app.Slug,
+	}, nil
+}
+
+type SyncCustomAppNixProfileIn struct {
+	Slug string `json:"slug" jsonschema:"Custom app slug whose approved manifest.nix_packages should be pre-materialized into its persistent microVM profile"`
+}
+
+func syncCustomAppNixProfile(ctx context.Context, d Deps, c agents.Caller, in SyncCustomAppNixProfileIn) (any, error) {
+	svc, err := customAppsService(d)
+	if err != nil {
+		return nil, err
+	}
+	s, err := requireChat(ctx, d, c)
+	if err != nil {
+		return nil, err
+	}
+	if err := requireCustomAppWritePersona(ctx, d, c, s, "sync custom app Nix profiles"); err != nil {
+		return nil, err
+	}
+	slug, err := customapps.ValidSlug(in.Slug)
+	if err != nil {
+		return nil, err
+	}
+	status, err := svc.SyncNixProfile(ctx, c.Agent.WorkspaceID, s.UserID, slug)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"slug":             slug,
+		"materialized":     status.Materialized,
+		"packages":         nonNilStrings(status.Packages),
+		"pending_approval": nonNilStrings(status.PendingApproval),
+		"profile_hash":     status.ProfileHash,
+		"message":          status.Message,
 	}, nil
 }
 
@@ -294,9 +367,10 @@ func deleteCustomApp(ctx context.Context, d Deps, c agents.Caller, in DeleteCust
 }
 
 type CustomAppSQLIn struct {
-	Slug   string `json:"slug" jsonschema:"Custom app slug"`
-	Query  string `json:"query" jsonschema:"Parameterized SQLite query (SELECT/INSERT/UPDATE/DELETE/CREATE/ALTER). Use ? placeholders for params."`
-	Params []any  `json:"params,omitempty" jsonschema:"Positional ? parameters matching the SQL query"`
+	Slug       string                    `json:"slug" jsonschema:"Custom app slug"`
+	Query      string                    `json:"query,omitempty" jsonschema:"Single parameterized SQLite query (SELECT/INSERT/UPDATE/DELETE/CREATE/ALTER). Use ? placeholders for params. Omit when using statements."`
+	Params     []any                     `json:"params,omitempty" jsonschema:"Positional ? parameters matching query"`
+	Statements []customapps.SQLStatement `json:"statements,omitempty" jsonschema:"1-100 parameterized SQLite statements executed atomically in a single transaction (all succeed or all roll back). Omit query/params when using statements."`
 }
 
 func customAppSQL(ctx context.Context, d Deps, c agents.Caller, in CustomAppSQLIn) (any, error) {
@@ -342,8 +416,30 @@ func customAppSQL(ctx context.Context, d Deps, c agents.Caller, in CustomAppSQLI
 			return nil, notHere
 		}
 	}
-	if strings.TrimSpace(in.Query) == "" {
-		return nil, apperr.Invalid("query", "SQL query is required")
+	isBatch, err := validateCustomAppSQLInput(in)
+	if err != nil {
+		return nil, err
+	}
+	if isBatch {
+		return svc.BatchSQL(ctx, c.Agent.WorkspaceID, s.UserID, app.Slug, in.Statements)
 	}
 	return svc.QuerySQL(ctx, c.Agent.WorkspaceID, s.UserID, app.Slug, in.Query, in.Params)
+}
+
+func validateCustomAppSQLInput(in CustomAppSQLIn) (isBatch bool, err error) {
+	hasQuery := strings.TrimSpace(in.Query) != ""
+	hasStmts := len(in.Statements) > 0
+	if hasQuery && hasStmts {
+		return false, apperr.Invalid("statements", "pass either query or statements, not both")
+	}
+	if hasStmts {
+		if len(in.Params) > 0 {
+			return false, apperr.Invalid("params", "params apply only to query; pass per-statement params inside statements")
+		}
+		return true, nil
+	}
+	if !hasQuery {
+		return false, apperr.Invalid("query", "SQL query or statements is required")
+	}
+	return false, nil
 }

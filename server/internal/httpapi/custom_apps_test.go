@@ -529,3 +529,174 @@ func TestCustomAppAPIProxyDeniesFolderSyncs(t *testing.T) {
 		e.invalid("POST", "/custom-apps/exfil/invoke", payload, "path", "restricted")
 	}
 }
+
+func TestCustomAppMCPBatchSQLAndNixProfileSync(t *testing.T) {
+	e := newChatEnvServer(t, nil, func(s *Server) {
+		s.CustomAppNixResolve = func(_ context.Context, pkg string) (string, error) {
+			return t.TempDir(), nil
+		}
+	})
+
+	generalChat := uuid.MustParse(e.newChat(nil)["id"].(string))
+	generalToken := e.canvasToken(generalChat)
+
+	// Create an app with fast-tier dependencies, manifest nix_packages, and app_only tool_scope.
+	code, created := e.tool(generalToken, "create_custom_app", map[string]any{
+		"slug": "vault-ledger",
+		"name": "Vault Ledger",
+		"manifest": map[string]any{
+			"entry":        "app.tsx",
+			"tool_scope":   "app_only",
+			"dependencies": map[string]string{"recharts": "^3.0.0", "lucide-react": "^1.0.0"},
+			"nix_packages": []string{"python3", "duckdb"},
+		},
+		"files": map[string]string{
+			"app.tsx": `import { Wallet } from "lucide-react"; export default function App() { return <Wallet />; }`,
+			"schema.sql": `CREATE TABLE wallets (
+				name TEXT PRIMARY KEY,
+				cents INTEGER NOT NULL CHECK (cents >= 0)
+			);
+			INSERT INTO wallets (name, cents) VALUES ('checking', 500), ('savings', 200);`,
+		},
+	})
+	if code != http.StatusOK || created["slug"] != "vault-ledger" {
+		t.Fatalf("create_custom_app = %d %v", code, created)
+	}
+
+	// list_custom_apps exposes dependencies and nix_packages.
+	code, listed := e.tool(generalToken, "list_custom_apps", map[string]any{})
+	if code != http.StatusOK {
+		t.Fatalf("list_custom_apps = %d %v", code, listed)
+	}
+	apps := listed["apps"].([]any)
+	if len(apps) != 1 {
+		t.Fatalf("list_custom_apps count = %d, want 1", len(apps))
+	}
+	appItem := apps[0].(map[string]any)
+	if deps, _ := appItem["dependencies"].(map[string]any); deps["recharts"] != "^3.0.0" {
+		t.Fatalf("list_custom_apps dependencies = %v", appItem["dependencies"])
+	}
+	if nixPkgs, _ := appItem["nix_packages"].([]any); len(nixPkgs) != 2 {
+		t.Fatalf("list_custom_apps nix_packages = %v", appItem["nix_packages"])
+	}
+
+	// get_custom_app exposes builtin_packages, nix_profile, and vm_status.
+	code, got := e.tool(generalToken, "get_custom_app", map[string]any{"slug": "vault-ledger", "omit_files": true})
+	if code != http.StatusOK {
+		t.Fatalf("get_custom_app = %d %v", code, got)
+	}
+	builtins, _ := got["builtin_packages"].(map[string]any)
+	for _, pkg := range []string{"react", "recharts", "@tanstack/react-table", "lucide-react", "clsx"} {
+		if builtins[pkg] == nil {
+			t.Errorf("builtin_packages missing %q: %v", pkg, builtins)
+		}
+	}
+	nixProf, _ := got["nix_profile"].(map[string]any)
+	if nixProf["materialized"] != false || len(nixProf["pending_approval"].([]any)) != 2 {
+		t.Fatalf("unexpected initial nix_profile: %v", nixProf)
+	}
+	if got["vm_status"] == nil {
+		t.Fatalf("get_custom_app missing vm_status")
+	}
+
+	// app_only tool_scope blocks custom_app_sql batches from general chats too.
+	code, out := e.tool(generalToken, "custom_app_sql", map[string]any{
+		"slug": "vault-ledger",
+		"statements": []map[string]any{
+			{"query": "SELECT name, cents FROM wallets ORDER BY name"},
+		},
+	})
+	if code != http.StatusConflict || !strings.Contains(out["message"].(string), "app's own dock chat") {
+		t.Fatalf("out-of-scope batch custom_app_sql = %d %v, want 409", code, out)
+	}
+
+	// Open the app's own dock chat to run custom_app_sql batches.
+	detail := e.want("GET", "/custom-apps/vault-ledger", nil, http.StatusOK)
+	dockChat := uuid.MustParse(e.newChat(map[string]any{"space_id": detail["space_id"].(string), "hidden": true})["id"].(string))
+	dockToken := e.canvasToken(dockChat)
+
+	// Passing both query and statements, or neither, is rejected with 422.
+	code, out = e.tool(dockToken, "custom_app_sql", map[string]any{
+		"slug":       "vault-ledger",
+		"query":      "SELECT 1",
+		"statements": []map[string]any{{"query": "SELECT 1"}},
+	})
+	if code != http.StatusUnprocessableEntity {
+		t.Fatalf("both query and statements = %d %v, want 422", code, out)
+	}
+	code, out = e.tool(dockToken, "custom_app_sql", map[string]any{"slug": "vault-ledger"})
+	if code != http.StatusUnprocessableEntity {
+		t.Fatalf("neither query nor statements = %d %v, want 422", code, out)
+	}
+
+	// Atomic transfer batch commits all statements together.
+	code, batchRes := e.tool(dockToken, "custom_app_sql", map[string]any{
+		"slug": "vault-ledger",
+		"statements": []map[string]any{
+			{"query": "UPDATE wallets SET cents = cents - ? WHERE name = ?", "params": []any{150, "checking"}},
+			{"query": "UPDATE wallets SET cents = cents + ? WHERE name = ?", "params": []any{150, "savings"}},
+			{"query": "SELECT name, cents FROM wallets ORDER BY name"},
+		},
+	})
+	if code != http.StatusOK || batchRes["readOnly"] != false {
+		t.Fatalf("batch commit = %d %v", code, batchRes)
+	}
+	results := batchRes["results"].([]any)
+	rows := results[2].(map[string]any)["rows"].([]any)
+	if rows[0].(map[string]any)["cents"] != float64(350) || rows[1].(map[string]any)["cents"] != float64(350) {
+		t.Fatalf("unexpected post-transfer rows: %v", rows)
+	}
+
+	// Atomic rollback: second statement violates CHECK(cents >= 0), so first update rolls back.
+	code, _ = e.tool(dockToken, "custom_app_sql", map[string]any{
+		"slug": "vault-ledger",
+		"statements": []map[string]any{
+			{"query": "UPDATE wallets SET cents = cents + ? WHERE name = ?", "params": []any{999, "savings"}},
+			{"query": "UPDATE wallets SET cents = cents - ? WHERE name = ?", "params": []any{999, "checking"}},
+		},
+	})
+	if code == http.StatusOK {
+		t.Fatalf("expected CHECK failure to reject batch")
+	}
+	code, verifyRes := e.tool(dockToken, "custom_app_sql", map[string]any{
+		"slug":   "vault-ledger",
+		"query":  "SELECT cents FROM wallets WHERE name = ?",
+		"params": []any{"savings"},
+	})
+	if code != http.StatusOK {
+		t.Fatalf("verify rollback query = %d %v", code, verifyRes)
+	}
+	if verifyRes["rows"].([]any)[0].(map[string]any)["cents"] != float64(350) {
+		t.Fatalf("savings changed despite batch rollback: %v", verifyRes)
+	}
+
+	// sync_custom_app_nix_profile before approval keeps both packages pending.
+	code, syncBefore := e.tool(generalToken, "sync_custom_app_nix_profile", map[string]any{"slug": "vault-ledger"})
+	if code != http.StatusOK || syncBefore["materialized"] != false || len(syncBefore["pending_approval"].([]any)) != 2 {
+		t.Fatalf("sync before approval = %d %v", code, syncBefore)
+	}
+
+	// Approve python3 (leaving duckdb requires_approval) and sync via MCP tool.
+	e.want("PATCH", "/custom-apps/vault-ledger", map[string]any{
+		"capabilities": map[string]string{
+			"app.sql:read":  "allowed",
+			"app.sql:write": "allowed",
+			"nix:python3":   "allowed",
+			"nix:duckdb":    "requires_approval",
+		},
+	}, http.StatusOK)
+
+	code, syncAfter := e.tool(generalToken, "sync_custom_app_nix_profile", map[string]any{"slug": "vault-ledger"})
+	if code != http.StatusOK {
+		t.Fatalf("sync after approval = %d %v", code, syncAfter)
+	}
+	if syncAfter["materialized"] != true || syncAfter["profile_hash"] == "" {
+		t.Fatalf("expected materialized profile, got %v", syncAfter)
+	}
+	if pkgs := syncAfter["packages"].([]any); len(pkgs) != 1 || pkgs[0] != "python3" {
+		t.Fatalf("synced packages = %v, want [python3]", pkgs)
+	}
+	if pending := syncAfter["pending_approval"].([]any); len(pending) != 1 || pending[0] != "duckdb" {
+		t.Fatalf("synced pending = %v, want [duckdb]", pending)
+	}
+}

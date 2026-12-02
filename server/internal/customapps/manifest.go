@@ -87,8 +87,8 @@ type Manifest struct {
 	ToolScope             string            `json:"tool_scope"`
 	Instructions          string            `json:"instructions,omitempty"`
 	Nav                   []NavItem         `json:"nav,omitempty"`
-	Dependencies          map[string]string `json:"dependencies,omitempty"`
-	NixPackages           []string          `json:"nix_packages,omitempty"`
+	Dependencies          map[string]string `json:"dependencies,omitempty" jsonschema:"Optional npm packages (name -> semver range, up to 40) beyond the pre-bundled fast tier (react, react-dom, recharts, @tanstack/react-table, lucide-react, clsx)"`
+	NixPackages           []string          `json:"nix_packages,omitempty" jsonschema:"Optional Nixpkgs attribute names (up to 32, e.g. python3, python3Packages.numpy, duckdb) to pre-materialize into the app's persistent microVM profile once approved in Permissions"`
 	RequestedCapabilities Capabilities      `json:"requested_capabilities,omitempty"`
 	RequestedMounts       []MountRequest    `json:"requested_mounts,omitempty"`
 }
