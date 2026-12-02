@@ -18,6 +18,7 @@ const (
 	MaxTotalFileBytes        = 10 << 20
 	MaxBundleBytes           = 20 << 20
 	MaxDependencies          = 40
+	MaxNixPackages           = 32
 	MaxSQLiteBytes           = 100 << 20
 	MaxNameRunes             = 80
 	MaxDescriptionRunes      = 500
@@ -87,6 +88,7 @@ type Manifest struct {
 	Instructions          string            `json:"instructions,omitempty"`
 	Nav                   []NavItem         `json:"nav,omitempty"`
 	Dependencies          map[string]string `json:"dependencies,omitempty"`
+	NixPackages           []string          `json:"nix_packages,omitempty"`
 	RequestedCapabilities Capabilities      `json:"requested_capabilities,omitempty"`
 	RequestedMounts       []MountRequest    `json:"requested_mounts,omitempty"`
 }
@@ -445,6 +447,39 @@ func NormalizeManifest(m Manifest, files map[string]string) (Manifest, error) {
 		m.Dependencies = normDeps
 	} else {
 		m.Dependencies = nil
+	}
+	if len(m.NixPackages) > 0 {
+		if len(m.NixPackages) > MaxNixPackages {
+			return Manifest{}, apperr.Invalid("nix_packages", "at most %d Nix packages allowed", MaxNixPackages)
+		}
+		seenNix := make(map[string]struct{}, len(m.NixPackages))
+		cleanNix := make([]string, 0, len(m.NixPackages))
+		for _, raw := range m.NixPackages {
+			pkg, err := ValidNixPackage(raw)
+			if err != nil {
+				return Manifest{}, err
+			}
+			if _, dup := seenNix[pkg]; dup {
+				continue
+			}
+			seenNix[pkg] = struct{}{}
+			cleanNix = append(cleanNix, pkg)
+		}
+		m.NixPackages = cleanNix
+		// Ensure every declared manifest nix_package is surfaced in
+		// requested_capabilities as requires_approval so the person explicitly
+		// enables it in Permissions before execution or profile materialization.
+		if m.RequestedCapabilities == nil {
+			m.RequestedCapabilities = Capabilities{}
+		}
+		for _, pkg := range cleanNix {
+			capKey := "nix:" + pkg
+			if _, exists := m.RequestedCapabilities[capKey]; !exists {
+				m.RequestedCapabilities[capKey] = agentdef.RequiresApproval
+			}
+		}
+	} else {
+		m.NixPackages = nil
 	}
 	if m.RequestedCapabilities != nil {
 		for k, v := range m.RequestedCapabilities {

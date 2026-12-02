@@ -100,6 +100,7 @@ type MCPServerApp struct {
 	Manifest     Manifest
 	Capabilities Capabilities
 	Mounts       Mounts
+	Files        map[string]string
 	CurrentSeq   int32
 	BundleMCPJS  string
 	Tools        []MCPToolSpec
@@ -368,6 +369,9 @@ func (s *Service) Create(ctx context.Context, ws, userID uuid.UUID, in CreateInp
 			}
 			if len(in.Manifest.Dependencies) > 0 {
 				manifest.Dependencies = in.Manifest.Dependencies
+			}
+			if len(in.Manifest.NixPackages) > 0 {
+				manifest.NixPackages = in.Manifest.NixPackages
 			}
 			if len(in.Manifest.RequestedCapabilities) > 0 {
 				manifest.RequestedCapabilities = in.Manifest.RequestedCapabilities
@@ -743,7 +747,8 @@ func (s *Service) Update(ctx context.Context, ws, userID uuid.UUID, slug string,
 			codeChanged := !maps.Equal(snapFiles, nextFiles) ||
 				nextManifest.Entry != snapManifest.Entry ||
 				nextManifest.MCPEntry != snapManifest.MCPEntry ||
-				!maps.Equal(snapManifest.Dependencies, nextManifest.Dependencies)
+				!maps.Equal(snapManifest.Dependencies, nextManifest.Dependencies) ||
+				!slicesEqualStrings(snapManifest.NixPackages, nextManifest.NixPackages)
 			if codeChanged {
 				if downgraded, changed := downgradePrivilegedCapabilities(curCaps); changed {
 					curCaps = downgraded
@@ -895,6 +900,9 @@ func (s *Service) Delete(ctx context.Context, ws, userID uuid.UUID, slug string)
 	// removing downloads and scratch dirs is best effort rather than failing the delete.
 	s.Media.forget(ctx, media)
 	s.Nix.forget(ctx, nixJobs)
+	if s.Nix != nil {
+		s.Nix.recordProfileHash(deletedAppID, "")
+	}
 	s.evictSQLiteCache(deletedAppID)
 	if vm := s.VM(); vm != nil && deletedAppID != uuid.Nil {
 		_ = vm.DeleteAppVM(ctx, deletedAppID)
@@ -980,6 +988,41 @@ func (s *Service) NotifyAppWindowClosed(ctx context.Context, ws, userID uuid.UUI
 	return nil
 }
 
+// NixProfileStatus returns the non-blocking pre-materialized Nix profile state
+// for a custom app (which manifest nix_packages are approved/materialized vs pending).
+func (s *Service) NixProfileStatus(ctx context.Context, ws, userID uuid.UUID, slug string) (NixProfileStatus, error) {
+	row, err := store.New(s.Pool).GetCustomAppBySlug(ctx, store.GetCustomAppBySlugParams{
+		WorkspaceID: ws, UserID: userID, Slug: slug,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return NixProfileStatus{}, apperr.ErrNotFound
+	}
+	if err != nil {
+		return NixProfileStatus{}, err
+	}
+	manifest := decodeManifest(row.Manifest)
+	caps := decodeCapabilities(row.Capabilities)
+	return s.Nix.ProfileStatus(ctx, row.ID, caps, manifest.NixPackages), nil
+}
+
+// SyncNixProfile pre-materializes a custom app's approved manifest nix_packages
+// into its persistent microVM profile.
+func (s *Service) SyncNixProfile(ctx context.Context, ws, userID uuid.UUID, slug string) (NixProfileStatus, error) {
+	row, err := store.New(s.Pool).GetCustomAppBySlug(ctx, store.GetCustomAppBySlugParams{
+		WorkspaceID: ws, UserID: userID, Slug: slug,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return NixProfileStatus{}, apperr.ErrNotFound
+	}
+	if err != nil {
+		return NixProfileStatus{}, err
+	}
+	manifest := decodeManifest(row.Manifest)
+	caps := decodeCapabilities(row.Capabilities)
+	mounts := decodeMounts(row.Mounts)
+	return s.Nix.SyncProfile(ctx, row.ID, row.Slug, mounts, caps, manifest.NixPackages)
+}
+
 func (s *Service) ListMCPServers(ctx context.Context, ws, userID uuid.UUID) ([]MCPServerApp, error) {
 	rows, err := store.New(s.Pool).ListCustomAppsWithMCP(ctx, store.ListCustomAppsWithMCPParams{WorkspaceID: ws, UserID: userID})
 	if err != nil {
@@ -987,20 +1030,7 @@ func (s *Service) ListMCPServers(ctx context.Context, ws, userID uuid.UUID) ([]M
 	}
 	out := make([]MCPServerApp, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, MCPServerApp{
-			ID:           r.ID,
-			WorkspaceID:  ws,
-			UserID:       userID,
-			Slug:         r.Slug,
-			Name:         r.Name,
-			Description:  r.Description,
-			Manifest:     decodeManifest(r.Manifest),
-			Capabilities: decodeCapabilities(r.Capabilities),
-			Mounts:       decodeMounts(r.Mounts),
-			CurrentSeq:   r.CurrentSeq,
-			BundleMCPJS:  r.BundleMcpJs,
-			Tools:        decodeMCPTools(r.McpTools),
-		})
+		out = append(out, mcpServerFromRow(r.ID, ws, userID, r.Slug, r.Name, r.Description, r.Manifest, r.Capabilities, r.Mounts, r.Files, r.CurrentSeq, r.BundleMcpJs, r.McpTools))
 	}
 	return out, nil
 }
@@ -1017,7 +1047,7 @@ func (s *Service) GetMCPServer(ctx context.Context, ws, userID uuid.UUID, slug s
 	if err != nil {
 		return MCPServerApp{}, err
 	}
-	return mcpServerFromRow(row.ID, row.WorkspaceID, row.UserID, row.Slug, row.Name, row.Description, row.Manifest, row.Capabilities, row.Mounts, row.CurrentSeq, row.BundleMcpJs, row.McpTools), nil
+	return mcpServerFromRow(row.ID, row.WorkspaceID, row.UserID, row.Slug, row.Name, row.Description, row.Manifest, row.Capabilities, row.Mounts, row.Files, row.CurrentSeq, row.BundleMcpJs, row.McpTools), nil
 }
 
 func (s *Service) GetMCPServerByID(ctx context.Context, ws, userID, id uuid.UUID) (MCPServerApp, error) {
@@ -1032,10 +1062,14 @@ func (s *Service) GetMCPServerByID(ctx context.Context, ws, userID, id uuid.UUID
 	if err != nil {
 		return MCPServerApp{}, err
 	}
-	return mcpServerFromRow(row.ID, row.WorkspaceID, row.UserID, row.Slug, row.Name, row.Description, row.Manifest, row.Capabilities, row.Mounts, row.CurrentSeq, row.BundleMcpJs, row.McpTools), nil
+	return mcpServerFromRow(row.ID, row.WorkspaceID, row.UserID, row.Slug, row.Name, row.Description, row.Manifest, row.Capabilities, row.Mounts, row.Files, row.CurrentSeq, row.BundleMcpJs, row.McpTools), nil
 }
 
-func mcpServerFromRow(id, ws, userID uuid.UUID, slug, name, desc string, manifest, caps, mounts json.RawMessage, seq int32, bundle string, tools json.RawMessage) MCPServerApp {
+func mcpServerFromRow(id, ws, userID uuid.UUID, slug, name, desc string, manifest, caps, mounts, rawFiles json.RawMessage, seq int32, bundle string, tools json.RawMessage) MCPServerApp {
+	files := map[string]string{}
+	if len(rawFiles) > 0 {
+		_ = json.Unmarshal(rawFiles, &files)
+	}
 	return MCPServerApp{
 		ID:           id,
 		WorkspaceID:  ws,
@@ -1046,6 +1080,7 @@ func mcpServerFromRow(id, ws, userID uuid.UUID, slug, name, desc string, manifes
 		Manifest:     decodeManifest(manifest),
 		Capabilities: decodeCapabilities(caps),
 		Mounts:       decodeMounts(mounts),
+		Files:        files,
 		CurrentSeq:   seq,
 		BundleMCPJS:  bundle,
 		Tools:        decodeMCPTools(tools),
@@ -1062,6 +1097,8 @@ func (s *Service) CallMCPTool(ctx context.Context, app MCPServerApp, tool string
 	opts.AppName = app.Name
 	opts.Capabilities = app.Capabilities
 	opts.Mounts = app.Mounts
+	opts.AppFiles = app.Files
+	opts.ManifestNixPackages = app.Manifest.NixPackages
 	opts.BundleJS = app.BundleMCPJS
 	if opts.Q == nil && s.Pool != nil {
 		opts.Q = store.New(s.Pool)

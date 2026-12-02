@@ -785,6 +785,12 @@ export const nix = {
     const enc = typeof opts === "string" ? opts : (opts && typeof opts === "object" ? opts.encoding : "");
     return callHost("nix_read_file", { id: String(id), path: String(path), encoding: String(enc || "utf8") });
   },
+  profileStatus() {
+    return callHost("nix_profile_status", {});
+  },
+  syncProfile() {
+    return callHost("nix_sync_profile", {});
+  },
 };
 
 export async function fetch(url, init = {}) {

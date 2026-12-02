@@ -20,20 +20,20 @@ LEFT JOIN custom_app_versions v ON v.app_id = a.id AND v.seq = a.current_seq
 WHERE a.workspace_id = $1 AND a.user_id = $2 AND a.slug = $3;
 
 -- name: ListCustomAppsWithMCP :many
-SELECT a.id, a.slug, a.name, a.description, a.manifest, a.capabilities, a.mounts, a.current_seq, v.bundle_mcp_js, v.mcp_tools
+SELECT a.id, a.slug, a.name, a.description, a.manifest, a.capabilities, a.mounts, a.current_seq, v.files, v.bundle_mcp_js, v.mcp_tools
 FROM custom_apps a
 JOIN custom_app_versions v ON v.app_id = a.id AND v.seq = a.current_seq
 WHERE a.workspace_id = $1 AND a.user_id = $2 AND v.bundle_mcp_js <> ''
 ORDER BY lower(a.name), a.id;
 
 -- name: GetCustomAppWithMCPBySlug :one
-SELECT a.id, a.workspace_id, a.user_id, a.slug, a.name, a.description, a.manifest, a.capabilities, a.mounts, a.current_seq, v.bundle_mcp_js, v.mcp_tools
+SELECT a.id, a.workspace_id, a.user_id, a.slug, a.name, a.description, a.manifest, a.capabilities, a.mounts, a.current_seq, v.files, v.bundle_mcp_js, v.mcp_tools
 FROM custom_apps a
 JOIN custom_app_versions v ON v.app_id = a.id AND v.seq = a.current_seq
 WHERE a.workspace_id = $1 AND a.user_id = $2 AND a.slug = $3;
 
 -- name: GetCustomAppWithMCPByID :one
-SELECT a.id, a.workspace_id, a.user_id, a.slug, a.name, a.description, a.manifest, a.capabilities, a.mounts, a.current_seq, v.bundle_mcp_js, v.mcp_tools
+SELECT a.id, a.workspace_id, a.user_id, a.slug, a.name, a.description, a.manifest, a.capabilities, a.mounts, a.current_seq, v.files, v.bundle_mcp_js, v.mcp_tools
 FROM custom_apps a
 JOIN custom_app_versions v ON v.app_id = a.id AND v.seq = a.current_seq
 WHERE a.workspace_id = $1 AND a.user_id = $2 AND a.id = $3;

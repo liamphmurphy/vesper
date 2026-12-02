@@ -440,7 +440,7 @@ func (q *Queries) GetCustomAppVersion(ctx context.Context, arg GetCustomAppVersi
 }
 
 const getCustomAppWithMCPByID = `-- name: GetCustomAppWithMCPByID :one
-SELECT a.id, a.workspace_id, a.user_id, a.slug, a.name, a.description, a.manifest, a.capabilities, a.mounts, a.current_seq, v.bundle_mcp_js, v.mcp_tools
+SELECT a.id, a.workspace_id, a.user_id, a.slug, a.name, a.description, a.manifest, a.capabilities, a.mounts, a.current_seq, v.files, v.bundle_mcp_js, v.mcp_tools
 FROM custom_apps a
 JOIN custom_app_versions v ON v.app_id = a.id AND v.seq = a.current_seq
 WHERE a.workspace_id = $1 AND a.user_id = $2 AND a.id = $3
@@ -463,6 +463,7 @@ type GetCustomAppWithMCPByIDRow struct {
 	Capabilities json.RawMessage
 	Mounts       json.RawMessage
 	CurrentSeq   int32
+	Files        json.RawMessage
 	BundleMcpJs  string
 	McpTools     json.RawMessage
 }
@@ -481,6 +482,7 @@ func (q *Queries) GetCustomAppWithMCPByID(ctx context.Context, arg GetCustomAppW
 		&i.Capabilities,
 		&i.Mounts,
 		&i.CurrentSeq,
+		&i.Files,
 		&i.BundleMcpJs,
 		&i.McpTools,
 	)
@@ -488,7 +490,7 @@ func (q *Queries) GetCustomAppWithMCPByID(ctx context.Context, arg GetCustomAppW
 }
 
 const getCustomAppWithMCPBySlug = `-- name: GetCustomAppWithMCPBySlug :one
-SELECT a.id, a.workspace_id, a.user_id, a.slug, a.name, a.description, a.manifest, a.capabilities, a.mounts, a.current_seq, v.bundle_mcp_js, v.mcp_tools
+SELECT a.id, a.workspace_id, a.user_id, a.slug, a.name, a.description, a.manifest, a.capabilities, a.mounts, a.current_seq, v.files, v.bundle_mcp_js, v.mcp_tools
 FROM custom_apps a
 JOIN custom_app_versions v ON v.app_id = a.id AND v.seq = a.current_seq
 WHERE a.workspace_id = $1 AND a.user_id = $2 AND a.slug = $3
@@ -511,6 +513,7 @@ type GetCustomAppWithMCPBySlugRow struct {
 	Capabilities json.RawMessage
 	Mounts       json.RawMessage
 	CurrentSeq   int32
+	Files        json.RawMessage
 	BundleMcpJs  string
 	McpTools     json.RawMessage
 }
@@ -529,6 +532,7 @@ func (q *Queries) GetCustomAppWithMCPBySlug(ctx context.Context, arg GetCustomAp
 		&i.Capabilities,
 		&i.Mounts,
 		&i.CurrentSeq,
+		&i.Files,
 		&i.BundleMcpJs,
 		&i.McpTools,
 	)
@@ -940,7 +944,7 @@ func (q *Queries) ListCustomApps(ctx context.Context, arg ListCustomAppsParams) 
 }
 
 const listCustomAppsWithMCP = `-- name: ListCustomAppsWithMCP :many
-SELECT a.id, a.slug, a.name, a.description, a.manifest, a.capabilities, a.mounts, a.current_seq, v.bundle_mcp_js, v.mcp_tools
+SELECT a.id, a.slug, a.name, a.description, a.manifest, a.capabilities, a.mounts, a.current_seq, v.files, v.bundle_mcp_js, v.mcp_tools
 FROM custom_apps a
 JOIN custom_app_versions v ON v.app_id = a.id AND v.seq = a.current_seq
 WHERE a.workspace_id = $1 AND a.user_id = $2 AND v.bundle_mcp_js <> ''
@@ -961,6 +965,7 @@ type ListCustomAppsWithMCPRow struct {
 	Capabilities json.RawMessage
 	Mounts       json.RawMessage
 	CurrentSeq   int32
+	Files        json.RawMessage
 	BundleMcpJs  string
 	McpTools     json.RawMessage
 }
@@ -983,6 +988,7 @@ func (q *Queries) ListCustomAppsWithMCP(ctx context.Context, arg ListCustomAppsW
 			&i.Capabilities,
 			&i.Mounts,
 			&i.CurrentSeq,
+			&i.Files,
 			&i.BundleMcpJs,
 			&i.McpTools,
 		); err != nil {
