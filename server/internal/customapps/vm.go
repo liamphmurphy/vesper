@@ -31,10 +31,11 @@ type VMStatus struct {
 
 // VMAppSpec describes the isolation policy and host mounts for a Custom App VM.
 type VMAppSpec struct {
-	AppID       uuid.UUID
-	Slug        string
-	Mounts      Mounts
-	AllowPublic bool
+	AppID              uuid.UUID
+	Slug               string
+	Mounts             Mounts
+	AllowPublic        bool
+	AllowCacheUpstream bool
 }
 
 // VMFileWrite writes a file inside the Custom App's microVM before exec.

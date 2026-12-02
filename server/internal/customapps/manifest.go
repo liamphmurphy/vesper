@@ -16,6 +16,8 @@ import (
 const (
 	MaxFiles                 = 100
 	MaxTotalFileBytes        = 10 << 20
+	MaxBundleBytes           = 20 << 20
+	MaxDependencies          = 40
 	MaxSQLiteBytes           = 100 << 20
 	MaxNameRunes             = 80
 	MaxDescriptionRunes      = 500
@@ -43,6 +45,8 @@ var (
 	secretCap    = regexp.MustCompile(`^secret:(\*|[a-z0-9][a-z0-9-]{0,35})$`)
 	nixPkgNameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$`)
 	nixCap       = regexp.MustCompile(`^nix:([A-Za-z0-9][A-Za-z0-9._+-]{0,63})$`)
+	npmPkgNameRE = regexp.MustCompile(`^(@[a-z0-9][a-z0-9._-]{0,63}/)?[a-z0-9][a-z0-9._-]{0,63}$`)
+	npmVersionRE = regexp.MustCompile(`^[0-9A-Za-z.^~>=<|*+ _-]{1,64}$`)
 	mountNameRE  = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,47}$`)
 	toolRe       = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,128}$`)
 )
@@ -77,13 +81,14 @@ type MountRequest struct {
 type Mounts map[string]string
 
 type Manifest struct {
-	Entry                 string         `json:"entry"`
-	MCPEntry              string         `json:"mcp_entry,omitempty"`
-	ToolScope             string         `json:"tool_scope"`
-	Instructions          string         `json:"instructions,omitempty"`
-	Nav                   []NavItem      `json:"nav,omitempty"`
-	RequestedCapabilities Capabilities   `json:"requested_capabilities,omitempty"`
-	RequestedMounts       []MountRequest `json:"requested_mounts,omitempty"`
+	Entry                 string            `json:"entry"`
+	MCPEntry              string            `json:"mcp_entry,omitempty"`
+	ToolScope             string            `json:"tool_scope"`
+	Instructions          string            `json:"instructions,omitempty"`
+	Nav                   []NavItem         `json:"nav,omitempty"`
+	Dependencies          map[string]string `json:"dependencies,omitempty"`
+	RequestedCapabilities Capabilities      `json:"requested_capabilities,omitempty"`
+	RequestedMounts       []MountRequest    `json:"requested_mounts,omitempty"`
 }
 
 func ValidSlug(slug string) (string, error) {
@@ -127,10 +132,46 @@ func ValidateIcon(icon string) (string, error) {
 
 func ValidNixPackage(name string) (string, error) {
 	s := strings.TrimSpace(name)
-	if s == "." || s == ".." || !nixPkgNameRE.MatchString(s) {
+	if s == "." || s == ".." || strings.Contains(s, "..") || !nixPkgNameRE.MatchString(s) {
 		return "", apperr.Invalid("packages", "invalid nix package name %q", name)
 	}
 	return s, nil
+}
+
+// ValidNPMDependency validates a registry npm package name and semver version
+// range for manifest.dependencies. Direct URLs, file:, git+, and @vesper/*
+// virtual specifiers are rejected so builds pull only through Vesper's npm cache.
+func ValidNPMDependency(name, version string) (string, string, error) {
+	pkg := strings.TrimSpace(name)
+	if !npmPkgNameRE.MatchString(pkg) || strings.Contains(pkg, "..") || strings.HasPrefix(pkg, "@vesper/") {
+		return "", "", apperr.Invalid("dependencies", "invalid npm package name %q", name)
+	}
+	ver := strings.TrimSpace(version)
+	if ver == "" || !npmVersionRE.MatchString(ver) || strings.ContainsAny(ver, ":/\\@") || strings.Contains(ver, "..") {
+		return "", "", apperr.Invalid("dependencies", "invalid version range %q for %q (use semver or registry dist-tag, not URLs or file paths)", version, pkg)
+	}
+	return pkg, ver, nil
+}
+
+func NormalizeDependencies(deps map[string]string) (map[string]string, error) {
+	if len(deps) == 0 {
+		return nil, nil
+	}
+	if len(deps) > MaxDependencies {
+		return nil, apperr.Invalid("dependencies", "at most %d npm dependencies allowed", MaxDependencies)
+	}
+	out := make(map[string]string, len(deps))
+	for rawName, rawVer := range deps {
+		pkg, ver, err := ValidNPMDependency(rawName, rawVer)
+		if err != nil {
+			return nil, err
+		}
+		if _, dup := out[pkg]; dup {
+			return nil, apperr.Invalid("dependencies", "duplicate dependency %q", pkg)
+		}
+		out[pkg] = ver
+	}
+	return out, nil
 }
 
 func ValidMountName(name string) (string, error) {
@@ -395,6 +436,15 @@ func NormalizeManifest(m Manifest, files map[string]string) (Manifest, error) {
 			return Manifest{}, apperr.Invalid("manifest", "duplicate nav id %q", m.Nav[i].ID)
 		}
 		seenNav[m.Nav[i].ID] = struct{}{}
+	}
+	if len(m.Dependencies) > 0 {
+		normDeps, err := NormalizeDependencies(m.Dependencies)
+		if err != nil {
+			return Manifest{}, err
+		}
+		m.Dependencies = normDeps
+	} else {
+		m.Dependencies = nil
 	}
 	if m.RequestedCapabilities != nil {
 		for k, v := range m.RequestedCapabilities {

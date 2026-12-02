@@ -717,3 +717,75 @@ func TestEgressCacheOfflineOnlyWhenAllowPublicFalse(t *testing.T) {
 		t.Fatalf("expected 2 upstream hits after re-enabling AllowPublic, got %d", upstreamHits.Load())
 	}
 }
+
+func TestEgressAllowCacheUpstreamWhilePublicDenied(t *testing.T) {
+	var upstreamHits atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHits.Add(1)
+		switch r.URL.Path {
+		case "/npm/date-fns":
+			_, _ = io.WriteString(w, `{"name":"date-fns"}`)
+		case "/nix/pkg.narinfo":
+			_, _ = io.WriteString(w, "StorePath: /nix/store/pkg-python\nNarHash: sha256:0000\nNarSize: 12\n")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	cs, err := NewCacheStore(CacheStoreConfig{
+		Dir:         t.TempDir(),
+		NPMUpstream: upstream.URL + "/npm",
+		NixUpstream: upstream.URL + "/nix",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var resolvedPublic atomic.Int32
+	eg := NewEgress(EgressConfig{
+		CacheHandler: cs,
+		Resolver: func(context.Context, string) ([]net.IP, error) {
+			resolvedPublic.Add(1)
+			return []net.IP{net.ParseIP("93.184.216.34")}, nil
+		},
+		AllowPublic:        func() bool { return false },
+		AllowCacheUpstream: func() bool { return true },
+	})
+	defer eg.Close()
+
+	// 1. Arbitrary public DNS is still refused while AllowPublic is false.
+	resp, err := eg.HandleDNSPacket(context.Background(), makeDNSQuery(t, "example.com", dnsmessage.TypeA))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hdr, ips := parseDNSResponse(t, resp); hdr.RCode != dnsmessage.RCodeRefused || len(ips) != 0 || resolvedPublic.Load() != 0 {
+		t.Fatalf("public DNS while AllowPublic=false: rcode=%v ips=%v resolved=%d, want Refused/0", hdr.RCode, ips, resolvedPublic.Load())
+	}
+
+	// 2. cache.vesper.internal CAN pull upstream npm & nix entries because AllowCacheUpstream is true.
+	hc := &http.Client{
+		Transport: &http.Transport{
+			DialContext: func(context.Context, string, string) (net.Conn, error) {
+				c, s := net.Pipe()
+				go eg.ServeTCPConn(s)
+				_ = guestproto.WriteEgressTCPHeader(c, net.IP(internalCacheIP[:]), 80)
+				return c, nil
+			},
+		},
+	}
+	for _, p := range []string{"/npm/date-fns", "/nix/pkg.narinfo"} {
+		res, err := hc.Get("http://" + InternalCacheHost + p)
+		if err != nil {
+			t.Fatalf("GET %s: %v", p, err)
+		}
+		_, _ = io.ReadAll(res.Body)
+		res.Body.Close()
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s: status=%d, want 200", p, res.StatusCode)
+		}
+	}
+	if upstreamHits.Load() != 2 {
+		t.Fatalf("expected 2 upstream hits with AllowCacheUpstream=true, got %d", upstreamHits.Load())
+	}
+}

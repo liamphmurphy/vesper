@@ -251,8 +251,13 @@ type EgressConfig struct {
 	// AllowPublic, when non-nil, gates non-internal outbound DNS queries and
 	// TCP dials. Reserved internal hosts (such as cache.vesper.internal) remain
 	// reachable even when public egress is denied, with cache.vesper.internal
-	// restricted to local cache hits only (no upstream fetches).
+	// restricted to local cache hits only (no upstream fetches) unless
+	// AllowCacheUpstream returns true.
 	AllowPublic func() bool
+	// AllowCacheUpstream, when non-nil and returning true, permits cache.vesper.internal
+	// to pull through from upstream registries even while AllowPublic is false.
+	// Used strictly for zero-data build VMs and Nix profile materialization.
+	AllowCacheUpstream func() bool
 	// AllowedPublicPorts restricts outbound public TCP ports; defaults to [80, 443].
 	AllowedPublicPorts []uint16
 	// DNSRatePerSec and DNSBurst throttle uncached public DNS lookups per VM
@@ -311,12 +316,13 @@ type Egress struct {
 	allowedPorts []uint16
 	dnsLimiter   *dnsRateLimiter
 
-	dynMu             sync.RWMutex
-	cacheHandler      http.Handler
-	gitHandler        http.Handler
-	playgroundHandler http.Handler
-	macHandler        http.Handler
-	allowPublic       func() bool
+	dynMu              sync.RWMutex
+	cacheHandler       http.Handler
+	gitHandler         http.Handler
+	playgroundHandler  http.Handler
+	macHandler         http.Handler
+	allowPublic        func() bool
+	allowCacheUpstream func() bool
 
 	servers   []*http.Server
 	listeners []*memListener
@@ -341,16 +347,17 @@ func NewEgress(cfg EgressConfig) *Egress {
 		allowedPorts = []uint16{80, 443}
 	}
 	e := &Egress{
-		cfg:               cfg,
-		table:             NewSyntheticTable(),
-		log:               cfg.Log,
-		allowedPorts:      append([]uint16(nil), allowedPorts...),
-		dnsLimiter:        newDNSRateLimiter(cfg.DNSRatePerSec, cfg.DNSBurst),
-		cacheHandler:      cfg.CacheHandler,
-		gitHandler:        cfg.GitHandler,
-		playgroundHandler: cfg.PlaygroundHandler,
-		allowPublic:       cfg.AllowPublic,
-		closed:            make(chan struct{}),
+		cfg:                cfg,
+		table:              NewSyntheticTable(),
+		log:                cfg.Log,
+		allowedPorts:       append([]uint16(nil), allowedPorts...),
+		dnsLimiter:         newDNSRateLimiter(cfg.DNSRatePerSec, cfg.DNSBurst),
+		cacheHandler:       cfg.CacheHandler,
+		gitHandler:         cfg.GitHandler,
+		playgroundHandler:  cfg.PlaygroundHandler,
+		allowPublic:        cfg.AllowPublic,
+		allowCacheUpstream: cfg.AllowCacheUpstream,
+		closed:             make(chan struct{}),
 	}
 	e.mountHTTPService(internalAPIIP, blockInternalAPI(cfg.APIHandler))
 	e.mountHTTPService(internalCacheIP, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -361,7 +368,7 @@ func NewEgress(cfg EgressConfig) *Egress {
 			http.NotFound(w, r)
 			return
 		}
-		if !e.publicAllowed() {
+		if !e.publicAllowed() && !e.cacheUpstreamAllowed() {
 			r = r.WithContext(WithCacheOfflineOnly(r.Context(), true))
 		}
 		h.ServeHTTP(w, r)
@@ -410,6 +417,21 @@ func (e *Egress) SetAllowPublic(fn func() bool) {
 	e.dynMu.Lock()
 	e.allowPublic = fn
 	e.dynMu.Unlock()
+}
+
+// SetAllowCacheUpstream updates whether cache.vesper.internal may fetch
+// upstream cache misses while public egress is denied.
+func (e *Egress) SetAllowCacheUpstream(fn func() bool) {
+	e.dynMu.Lock()
+	e.allowCacheUpstream = fn
+	e.dynMu.Unlock()
+}
+
+func (e *Egress) cacheUpstreamAllowed() bool {
+	e.dynMu.RLock()
+	fn := e.allowCacheUpstream
+	e.dynMu.RUnlock()
+	return fn != nil && fn()
 }
 
 func (e *Egress) publicAllowed() bool {
