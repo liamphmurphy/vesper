@@ -705,6 +705,34 @@ final class KnowledgeShellController {
         }
     }
 
+    func createSheet(
+        title: String = "Untitled sheet",
+        description: String = "",
+        in context: NativeScreenContext
+    ) {
+        guard !isWorking else { return }
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalTitle = cleanTitle.isEmpty ? "Untitled sheet" : cleanTitle
+        let cleanDescription = description.trimmingCharacters(in: .whitespacesAndNewlines)
+        isWorking = true
+        let invalidation = QueryInvalidation(
+            resources: ["knowledge", "wiki", "artifacts", "sheets"],
+            prefixes: [["knowledge"], ["wiki"], ["artifacts"], ["sheets"]]
+        )
+        Task {
+            defer { isWorking = false }
+            do {
+                let created = try await context.store.mutate(
+                    SheetsAPI.createWorkbook(title: finalTitle, description: cleanDescription),
+                    invalidating: invalidation
+                )
+                context.navigate("/sheets/\(created.workbook.id)")
+            } catch {
+                showErrorToast(id: "knowledge.sheet", title: "Couldn\u{2019}t make the sheet", error: error, in: context)
+            }
+        }
+    }
+
     func createFolder(parent: String, name: String, in context: NativeScreenContext) async throws {
         let folder = KnowledgeShellLogic.joinPath(parent, name)
         let page = try await context.store.mutate(
@@ -1132,6 +1160,7 @@ final class KnowledgeShellController {
         case .start(let kind):
             let title = switch kind {
             case .document: "Documents"
+            case .sheet: "Sheets"
             case .deck: "Decks"
             case .design: "Designs"
             }

@@ -460,14 +460,14 @@ public enum CommandPaletteLogic {
     }
 
     public static func stepKnowledgeKind(_ current: KnowledgePageKind?, back: Bool = false) -> KnowledgePageKind? {
-        let order: [KnowledgePageKind?] = [nil, .document, .deck, .design]
+        let order: [KnowledgePageKind?] = [nil, .document, .sheet, .deck, .design]
         let idx = order.firstIndex(of: current) ?? 0
         return order[(idx + (back ? order.count - 1 : 1)) % order.count]
     }
 
     // MARK: - Scope & Page Context
 
-    private static let knowledgePrefixes = ["/knowledge", "/wiki", "/apps/docs", "/apps/slides", "/apps/designs"]
+    private static let knowledgePrefixes = ["/knowledge", "/wiki", "/sheets", "/apps/docs", "/apps/slides", "/apps/designs", "/apps/sheets"]
 
     private static let typeScopePrefixes: [(String, CommandPaletteType)] = [
         ("/chat", .chat),

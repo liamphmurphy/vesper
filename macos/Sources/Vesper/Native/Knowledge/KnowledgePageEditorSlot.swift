@@ -4,6 +4,7 @@ import VesperCore
 /// Editor content slot for a Knowledge page.
 ///
 /// Switches on `KnowledgeShellLogic.editorTarget(for:query:)` and renders:
+/// - `.sheet` -> redirects to full-screen `/sheets/<workbookId>`
 /// - `.deck` -> redirects to full-screen `/apps/slides/<canvasId>`
 /// - `.design` -> redirects to full-screen `/apps/designs/<canvasId>`
 /// - standalone PDF page -> native `PDFViewerView`
@@ -26,6 +27,8 @@ struct KnowledgePageEditorSlot: View {
     var body: some View {
         let target = KnowledgeShellLogic.editorTarget(for: page, query: query)
         switch target {
+        case .sheet(_, let hostedPath):
+            canvasRedirectView(label: "Opening sheet\u{2026}", destination: hostedPath)
         case .deck(_, let hostedPath):
             canvasRedirectView(label: "Opening presentation\u{2026}", destination: hostedPath)
         case .design(_, let hostedPath):

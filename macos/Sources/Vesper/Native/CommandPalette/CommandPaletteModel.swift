@@ -1097,7 +1097,6 @@ final class CommandPaletteModel {
             AppJump(label: "Workflows", href: "/workflows", aliases: "automations", kind: "app", sfSymbol: "point.3.connected.trianglepath.dotted"),
             AppJump(label: "Scheduled", href: "/scheduled", aliases: "cron tasks", kind: "app", sfSymbol: "clock"),
             AppJump(label: "HTTP Client", href: "/http", aliases: "bruno api curl rest requests", kind: "tool", sfSymbol: "network"),
-            AppJump(label: "Sheets", href: "/sheets", aliases: "spreadsheet excel tables formulas csv budget", kind: "app", sfSymbol: "tablecells"),
             AppJump(label: "Calendar & Reminders", href: "/calendar", aliases: "schedule events focus eventkit caldav", kind: "app", sfSymbol: "calendar"),
             AppJump(label: "Meeting Recorder", href: "/recorder", aliases: "audio voice memo transcript recording", kind: "app", sfSymbol: "mic"),
             AppJump(label: "Mail & Drafts", href: "/mail", aliases: "email inbox compose reply smtp imap radar snooze newsletters", kind: "app", sfSymbol: "envelope"),
@@ -1108,6 +1107,7 @@ final class CommandPaletteModel {
             AppJump(label: "Eval Lab", href: "/evals", aliases: "benchmark replay regression harness compare", kind: "tool", sfSymbol: "rectangle.split.2x1"),
             AppJump(label: "Local & Offline Models", href: "/settings?section=local-models", aliases: "ollama mlx apple intelligence foundation models privacy lock", kind: "settings", sfSymbol: "cpu"),
             AppJump(label: "Documents", href: "/knowledge?kind=document", aliases: "docs", kind: "in Knowledge", sfSymbol: "doc.text"),
+            AppJump(label: "Sheets", href: "/knowledge?kind=sheet", aliases: "spreadsheet excel tables formulas csv budget", kind: "in Knowledge", sfSymbol: "tablecells"),
             AppJump(label: "Slides", href: "/knowledge?kind=deck", aliases: "decks presentations", kind: "in Knowledge", sfSymbol: "rectangle.stack"),
             AppJump(label: "Designs", href: "/knowledge?kind=design", aliases: "mockups wireframes", kind: "in Knowledge", sfSymbol: "square.on.circle"),
         ]
@@ -1338,6 +1338,7 @@ final class CommandPaletteModel {
             let title = row.title.isEmpty ? "Untitled" : row.title
             let folder = CommandPaletteLogic.knowledgeFolder(row.path)
             let kindLabel: String? = switch row.kind {
+            case .sheet: "Sheet"
             case .deck: "Deck"
             case .design: "Design"
             case .document: nil
@@ -1354,6 +1355,7 @@ final class CommandPaletteModel {
             let sub = ([folder, kindLabel, audLabel].compactMap { $0 } + tags).joined(separator: " · ")
             let href = CommandPaletteLogic.knowledgePageHref(id: row.id)
             let symbol: String = switch row.kind {
+            case .sheet: "tablecells"
             case .deck: "rectangle.stack"
             case .design: "square.on.circle"
             case .document: "doc.text"

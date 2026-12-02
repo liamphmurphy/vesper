@@ -210,6 +210,9 @@ struct CommandPaletteView: View {
                 chipButton(label: "Pages", active: model.knowledgeKind == .document) {
                     model.pickKnowledgeKind(.document)
                 }
+                chipButton(label: "Sheets", active: model.knowledgeKind == .sheet) {
+                    model.pickKnowledgeKind(.sheet)
+                }
                 chipButton(label: "Decks", active: model.knowledgeKind == .deck) {
                     model.pickKnowledgeKind(.deck)
                 }

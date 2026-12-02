@@ -162,6 +162,7 @@ struct CommandPalettePreviewView: View {
         let kindLabel: String = {
             let k = kpage?.kind ?? rowData?.kind
             switch k {
+            case .sheet: return "SHEET"
             case .deck: return "DECK"
             case .design: return "DESIGN"
             default: return "PAGE"

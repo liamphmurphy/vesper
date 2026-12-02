@@ -1,7 +1,7 @@
 import SwiftUI
 import VesperCore
 
-/// Knowledge Home (`/knowledge`) and Kind Start View (`/knowledge?kind=document|deck|design`).
+/// Knowledge Home (`/knowledge`) and Kind Start View (`/knowledge?kind=document|sheet|deck|design`).
 struct KnowledgeHomeView: View {
     @Environment(NativeScreenContext.self) private var context
     @Environment(\.vesperTheme) private var theme
@@ -169,6 +169,7 @@ struct KnowledgeHomeView: View {
         let p = theme.palette
         let items: [(kind: KnowledgePageKind, label: String, plural: String, detail: String)] = [
             (.document, "Document", "Documents", "Notes, specs, writing"),
+            (.sheet, "Sheet", "Sheets", "Tables, formulas, feeds"),
             (.deck, "Deck", "Decks", "Slides you present"),
             (.design, "Design", "Designs", "Flows and diagrams"),
         ]
@@ -206,6 +207,7 @@ struct KnowledgeHomeView: View {
                             Button("+ New") {
                                 switch item.kind {
                                 case .document: controller.createDocument(in: context)
+                                case .sheet: controller.createSheet(in: context)
                                 case .deck: controller.createDeck(in: context)
                                 case .design: controller.createDesign(in: context)
                                 }
@@ -607,7 +609,7 @@ struct KnowledgeHomeView: View {
     }
 }
 
-// MARK: - Kind Start View (/knowledge?kind=document|deck|design)
+// MARK: - Kind Start View (/knowledge?kind=document|sheet|deck|design)
 
 struct KnowledgeKindStartView: View {
     @Environment(NativeScreenContext.self) private var context
@@ -616,6 +618,8 @@ struct KnowledgeKindStartView: View {
     let kind: KnowledgePageKind
 
     @State private var docTitle = ""
+    @State private var sheetTitle = ""
+    @State private var sheetDescription = ""
     @State private var deckTitle = ""
     @State private var deckTheme: API.CreateDeckBody.Theme = .light
     @State private var deckFrom = "blank"
@@ -639,6 +643,7 @@ struct KnowledgeKindStartView: View {
     private var pluralLabel: String {
         switch kind {
         case .document: "Documents"
+        case .sheet: "Sheets"
         case .deck: "Decks"
         case .design: "Designs"
         }
@@ -647,6 +652,7 @@ struct KnowledgeKindStartView: View {
     private var descriptionText: String {
         switch kind {
         case .document: "Notes, specs and writing. Each is a page, filed in whatever folder you put it in."
+        case .sheet: "Spreadsheets with live formulas, charts, Base sync and data feeds. Each sheet is a page in Knowledge."
         case .deck: "Slides you build and present with a persona. Each deck is a page, so it lives in whatever folder you put it in."
         case .design: "App flows, diagrams and wireframes you build with your personas. Each design is a page in Knowledge."
         }
@@ -663,6 +669,7 @@ struct KnowledgeKindStartView: View {
 
                 switch kind {
                 case .document: documentStarter
+                case .sheet: sheetStarter
                 case .deck: deckStarter
                 case .design: designStarter
                 }
@@ -774,12 +781,13 @@ struct KnowledgeKindStartView: View {
                     .foregroundStyle(p.text)
                 Picker("Kinds", selection: kindBinding) {
                     Text("Documents").tag(KnowledgePageKind.document)
+                    Text("Sheets").tag(KnowledgePageKind.sheet)
                     Text("Decks").tag(KnowledgePageKind.deck)
                     Text("Designs").tag(KnowledgePageKind.design)
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(maxWidth: 280)
+                .frame(maxWidth: 360)
                 Spacer()
                 Button("Home") { controller.openHome(in: context) }
                     .buttonStyle(.vesper())
@@ -787,6 +795,36 @@ struct KnowledgeKindStartView: View {
             Text(descriptionText)
                 .vesperText(.reading, theme)
                 .foregroundStyle(p.secondaryText)
+        }
+    }
+
+    private var sheetStarter: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                TextField("Give it a title\u{2026}", text: $sheetTitle)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit {
+                        controller.createSheet(title: sheetTitle, description: sheetDescription, in: context)
+                    }
+                Button("New sheet") {
+                    controller.createSheet(title: sheetTitle, description: sheetDescription, in: context)
+                }
+                .buttonStyle(.vesper(.primary))
+                .disabled(controller.isWorking)
+            }
+
+            HStack(spacing: 8) {
+                TextField("Description (optional)", text: $sheetDescription)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit {
+                        controller.createSheet(title: sheetTitle, description: sheetDescription, in: context)
+                    }
+                Button("Blank") {
+                    controller.createSheet(title: sheetTitle, description: sheetDescription, in: context)
+                }
+                .buttonStyle(.vesper())
+                .disabled(controller.isWorking)
+            }
         }
     }
 

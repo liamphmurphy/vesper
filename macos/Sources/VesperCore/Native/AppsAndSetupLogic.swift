@@ -18,7 +18,7 @@ public enum AppsHomeLogic {
         "briefcase", "server", "clock", "tickets", "gamepad", "dice",
     ]
 
-    public static let reservedSlugs: Set<String> = ["new", "api", "slides", "designs", "docs"]
+    public static let reservedSlugs: Set<String> = ["new", "api", "slides", "designs", "docs", "sheets"]
 
     public static let starters: [StarterSpec] = [
         StarterSpec(
@@ -76,6 +76,7 @@ public enum AppsHomeLogic {
         case "/apps/docs": return "/knowledge?kind=document"
         case "/apps/slides": return "/knowledge?kind=deck"
         case "/apps/designs": return "/knowledge?kind=design"
+        case "/sheets", "/apps/sheets": return "/knowledge?kind=sheet"
         default: return nil
         }
     }
@@ -109,7 +110,6 @@ public enum AppsHomeLogic {
             ToolEntry(href: "/prs", label: "PR Review Workbench", icon: "git"),
             ToolEntry(href: "/codegraph", label: "CodeGraph", icon: "graph"),
             ToolEntry(href: "/db-studio", label: "Database Studio", icon: "database"),
-            ToolEntry(href: "/sheets", label: "Sheets", icon: "table"),
             ToolEntry(href: "/calendar", label: "Calendar & Reminders", icon: "calendar"),
             ToolEntry(href: "/recorder", label: "Meeting Recorder", icon: "mic"),
             ToolEntry(href: "/mail", label: "Mail & Drafts", icon: "mail"),
