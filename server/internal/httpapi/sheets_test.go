@@ -116,3 +116,57 @@ func TestSheetsHTTPAndMCPFlow(t *testing.T) {
 	// 5. Delete workbook.
 	e.want("DELETE", "/sheets/"+wbID, nil, http.StatusNoContent)
 }
+
+func TestSheetKnowledgePageIntegration(t *testing.T) {
+	e := newChatEnvServer(t, nil, nil)
+
+	created := e.want("POST", "/sheets", map[string]any{
+		"title":       "Headcount Plan",
+		"description": "2026 hiring plan",
+	}, http.StatusCreated)
+	wbID := created["workbook"].(map[string]any)["id"].(string)
+
+	// Knowledge query with kind=sheet surfaces the workbook's page with sheet_workbook_id.
+	listed := e.want("GET", "/knowledge/pages?kind=sheet", nil, http.StatusOK)
+	rows := listed["rows"].([]any)
+	if len(rows) != 1 {
+		t.Fatalf("expected 1 sheet page in Knowledge, got %d (%v)", len(rows), rows)
+	}
+	row := rows[0].(map[string]any)
+	pageID := row["id"].(string)
+	if row["kind"] != "sheet" || row["sheet_workbook_id"] != wbID || row["path"] != "Sheets/Headcount Plan" {
+		t.Fatalf("unexpected sheet row: %v", row)
+	}
+
+	// Opening the Knowledge page detail returns kind=sheet and sheet_workbook_id.
+	detail := e.want("GET", "/knowledge/pages/"+pageID, nil, http.StatusOK)
+	if detail["kind"] != "sheet" || detail["sheet_workbook_id"] != wbID {
+		t.Fatalf("unexpected page detail: %v", detail)
+	}
+
+	// Wiki tree endpoint also reports kind=sheet and sheet_workbook_id.
+	tree := e.want("GET", "/wiki/pages", nil, http.StatusOK)
+	foundInTree := false
+	for _, raw := range tree["pages"].([]any) {
+		p := raw.(map[string]any)
+		if p["id"] == pageID && p["kind"] == "sheet" && p["sheet_workbook_id"] == wbID {
+			foundInTree = true
+		}
+	}
+	if !foundInTree {
+		t.Fatalf("wiki/pages tree missing sheet page %s (%v)", pageID, tree["pages"])
+	}
+
+	// Agent read_page refuses to read a sheet page as markdown and points to sheet_read.
+	chat := e.want("POST", "/chats", map[string]any{"title": "Hiring check"}, http.StatusCreated)
+	chatID := uuid.MustParse(chat["id"].(string))
+	token := e.canvasToken(chatID)
+	code, res := e.tool(token, "read_page", map[string]any{"ref": "Sheets/Headcount Plan"})
+	if code != http.StatusUnprocessableEntity {
+		t.Fatalf("expected read_page on sheet to return 422, got %d (%v)", code, res)
+	}
+
+	// Deleting the Knowledge page also removes the underlying workbook.
+	e.want("DELETE", "/knowledge/pages/"+pageID, nil, http.StatusOK)
+	e.want("GET", "/sheets/"+wbID, nil, http.StatusNotFound)
+}

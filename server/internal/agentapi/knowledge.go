@@ -145,9 +145,12 @@ func patchPage(ctx context.Context, d Deps, c agents.Caller, in PatchPageIn) (an
 	return pageWriteSummary(result), nil
 }
 
-// canvasPageBody refuses to read or patch a deck's or design's page as text: its page body is
-// empty, and the deck or design itself is the canvas it links to (LAZYAGENTS-212).
+// canvasPageBody refuses to read or patch a sheet's, deck's, or design's page as text: its page
+// body is empty, and the workbook or canvas it links to holds the real content.
 func canvasPageBody(ctx context.Context, d Deps, a store.Artifact) error {
+	if a.SheetWorkbookID != nil {
+		return apperr.Invalid("ref", "%s is a spreadsheet, not text: it is workbook %s, which sheet_read and sheet_propose_edits open", a.Title, a.SheetWorkbookID)
+	}
 	if a.CanvasID == nil {
 		return nil
 	}

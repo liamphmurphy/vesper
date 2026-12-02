@@ -49,19 +49,23 @@ func (s *Server) ListWikiPages(ctx context.Context, req api.ListWikiPagesRequest
 	}
 	out := api.ListWikiPages200JSONResponse{Pages: make([]api.WikiPageSummary, 0, len(rows))}
 	for _, r := range rows {
-		kind := pageKind(r.CanvasKind)
+		kind := pageKind(r.CanvasKind, r.SheetWorkbookID != nil)
 		out.Pages = append(out.Pages, api.WikiPageSummary{
 			Audience: &r.Audience, Id: r.ID, Path: deref(r.Path), Title: r.Title, Author: dir.actor(r.AuthorType, &r.AuthorID),
 			ProjectId: r.ProjectID, UpdatedAt: r.UpdatedAt, Published: r.Published, Suggestions: int(r.Suggestions),
-			Kind: &kind, CanvasId: r.CanvasID,
+			Kind: &kind, CanvasId: r.CanvasID, SheetWorkbookId: r.SheetWorkbookID,
 		})
 		out.Suggestions += int(r.Suggestions)
 	}
 	return out, nil
 }
 
-// pageKind is what a page holds: a deck or design page's body is its canvas (LAZYAGENTS-212).
-func pageKind(canvasKind string) api.PageKind {
+// pageKind is what a page holds: a sheet page's body is its workbook, and a deck or design page's
+// body is its canvas (LAZYAGENTS-212).
+func pageKind(canvasKind string, hasSheet bool) api.PageKind {
+	if hasSheet {
+		return api.PageKindSheet
+	}
 	switch canvasKind {
 	case "deck":
 		return api.PageKindDeck

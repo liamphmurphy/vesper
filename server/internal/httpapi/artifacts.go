@@ -159,12 +159,15 @@ func (s *Server) artifactDetail(ctx context.Context, ws uuid.UUID, a store.Artif
 		CreatedAt: a.CreatedAt, UpdatedAt: a.UpdatedAt,
 		Outline: []api.OutlineSection{}, ReadBy: []api.ArtifactReader{}, Versions: []api.ArtifactVersion{}, Tickets: []api.LinkedTicket{},
 	}
-	if a.CanvasID != nil {
+	if a.SheetWorkbookID != nil {
+		kind := api.PageKindSheet
+		out.Kind, out.SheetWorkbookId = &kind, a.SheetWorkbookID
+	} else if a.CanvasID != nil {
 		ck, err := s.Q.CanvasKind(ctx, *a.CanvasID)
 		if err != nil {
 			return api.Artifact{}, err
 		}
-		kind := pageKind(ck)
+		kind := pageKind(ck, false)
 		out.Kind, out.CanvasId = &kind, a.CanvasID
 	} else if a.Type == "note" {
 		kind := api.PageKindDocument
