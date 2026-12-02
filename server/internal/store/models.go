@@ -121,6 +121,7 @@ type Artifact struct {
 	PersonaPaused    bool
 	ChatSessionID    *uuid.UUID
 	CanvasID         *uuid.UUID
+	SheetWorkbookID  *uuid.UUID
 }
 
 type ArtifactAlias struct {

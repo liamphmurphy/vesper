@@ -528,9 +528,10 @@ components:
         audience: { $ref: "#/components/schemas/Audience" }
         kind:
           type: string
-          enum: [document, deck, design]
-          description: What the page holds. A deck or design page's body is its canvas (canvas_id), edited in its editor inside Knowledge (LAZYAGENTS-212); query rows carry the same two fields.
+          enum: [document, sheet, deck, design]
+          description: What the page holds. A sheet page's body is its workbook (sheet_workbook_id) and a deck or design page's body is its canvas (canvas_id), edited in their editors inside Knowledge; query rows carry the same fields.
         canvas_id: { type: string, format: uuid, nullable: true }
+        sheet_workbook_id: { type: string, format: uuid, nullable: true }
         body_md: { type: string }
         word_count: { type: integer, description: "Prose word count of the current version" }
         version_id: { type: string, format: uuid }

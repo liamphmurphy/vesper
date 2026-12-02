@@ -8912,6 +8912,7 @@ components:
         path: { type: string, description: "Notes: Payments/Ledger/Rollback runbook" }
         kind: { $ref: "#/components/schemas/PageKind" }
         canvas_id: { type: string, format: uuid, description: The deck or design this page is (kind deck or design) }
+        sheet_workbook_id: { type: string, format: uuid, description: The sheet workbook this page is (kind sheet) }
         suggestions: { type: integer, description: Pending agent suggestions (notes) }
         epic: { $ref: "#/components/schemas/EpicRef" }
         author: { $ref: "#/components/schemas/Actor" }
@@ -9656,10 +9657,11 @@ components:
         suggestions: { type: integer }
         kind: { $ref: "#/components/schemas/PageKind" }
         canvas_id: { type: string, format: uuid, description: The deck or design this page is (kind deck or design) }
+        sheet_workbook_id: { type: string, format: uuid, description: The sheet workbook this page is (kind sheet) }
     PageKind:
       type: string
-      enum: [document, deck, design]
-      description: What the page holds. A deck or design page's body is its canvas, edited in Slides' or Designs' editor inside Knowledge.
+      enum: [document, sheet, deck, design]
+      description: What the page holds. A sheet page's body is its workbook, and a deck or design page's body is its canvas, edited in their editors inside Knowledge.
     CanvasPageRef:
       type: object
       required: [id, path, title]

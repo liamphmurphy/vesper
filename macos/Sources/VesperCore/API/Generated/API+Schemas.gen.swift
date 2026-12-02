@@ -1922,7 +1922,7 @@ extension API {
         public var displayId: Swift.String?
         public var epic: EpicRef?
         public var id: Swift.String
-        /// What the page holds. A deck or design page's body is its canvas, edited in Slides' or Designs' editor inside Knowledge.
+        /// What the page holds. A sheet page's body is its workbook, and a deck or design page's body is its canvas, edited in their editors inside Knowledge.
         public var kind: PageKind?
         public var outline: [OutlineSection]
         /// Notes: Payments/Ledger/Rollback runbook
@@ -1931,6 +1931,8 @@ extension API {
         /// Versioned frontmatter. Values are text, number, checkbox (boolean), list of strings, date (YYYY-MM-DD string), or link ([[path]] string). Omitted metadata is inherited; provided maps and arrays replace their field. Only published metadata is indexed. Invalid types or alias collisions return 422. Metadata inherits the page audience.
         public var properties: PageProperties?
         public var readBy: [ArtifactReader]
+        /// The sheet workbook this page is (kind sheet)
+        public var sheetWorkbookId: Swift.String?
         /// Pending agent suggestions (notes)
         public var suggestions: Swift.Int
         public var summary: Swift.String
@@ -1959,6 +1961,7 @@ extension API {
             project: Project? = nil,
             properties: PageProperties? = nil,
             readBy: [ArtifactReader],
+            sheetWorkbookId: Swift.String? = nil,
             suggestions: Swift.Int,
             summary: Swift.String,
             tags: [Swift.String]? = nil,
@@ -1984,6 +1987,7 @@ extension API {
             self.project = project
             self.properties = properties
             self.readBy = readBy
+            self.sheetWorkbookId = sheetWorkbookId
             self.suggestions = suggestions
             self.summary = summary
             self.tags = tags
@@ -2011,6 +2015,7 @@ extension API {
             case project
             case properties
             case readBy = "read_by"
+            case sheetWorkbookId = "sheet_workbook_id"
             case suggestions
             case summary
             case tags
@@ -2039,6 +2044,7 @@ extension API {
             self.project = try c.decodeIfPresent(Project.self, forKey: .project)
             self.properties = try c.decodeIfPresent(PageProperties.self, forKey: .properties)
             self.readBy = try c.decodeIfPresent([ArtifactReader].self, forKey: .readBy) ?? []
+            self.sheetWorkbookId = try c.decodeIfPresent(Swift.String.self, forKey: .sheetWorkbookId)
             self.suggestions = try c.decode(Swift.Int.self, forKey: .suggestions)
             self.summary = try c.decode(Swift.String.self, forKey: .summary)
             self.tags = try c.decodeIfPresent([Swift.String].self, forKey: .tags)
@@ -2067,6 +2073,7 @@ extension API {
             try c.encodeIfPresent(project, forKey: .project)
             try c.encodeIfPresent(properties, forKey: .properties)
             try c.encode(readBy, forKey: .readBy)
+            try c.encodeIfPresent(sheetWorkbookId, forKey: .sheetWorkbookId)
             try c.encode(suggestions, forKey: .suggestions)
             try c.encode(summary, forKey: .summary)
             try c.encodeIfPresent(tags, forKey: .tags)
@@ -18132,14 +18139,15 @@ extension API {
         }
     }
 
-    /// What the page holds. A deck or design page's body is its canvas, edited in Slides' or Designs' editor inside Knowledge.
+    /// What the page holds. A sheet page's body is its workbook, and a deck or design page's body is its canvas, edited in their editors inside Knowledge.
     public struct PageKind: APIStringEnum {
         public let rawValue: Swift.String
         public init(rawValue: Swift.String) { self.rawValue = rawValue }
         public static let document = PageKind(rawValue: "document")
+        public static let sheet = PageKind(rawValue: "sheet")
         public static let deck = PageKind(rawValue: "deck")
         public static let design = PageKind(rawValue: "design")
-        public static let allKnown: [PageKind] = [document, deck, design]
+        public static let allKnown: [PageKind] = [document, sheet, deck, design]
     }
 
     /// Versioned frontmatter. Values are text, number, checkbox (boolean), list of strings, date (YYYY-MM-DD string), or link ([[path]] string). Omitted metadata is inherited; provided maps and arrays replace their field. Only published metadata is indexed. Invalid types or alias collisions return 422. Metadata inherits the page audience.
@@ -26488,12 +26496,14 @@ extension API {
         /// The deck or design this page is (kind deck or design)
         public var canvasId: Swift.String?
         public var id: Swift.String
-        /// What the page holds. A deck or design page's body is its canvas, edited in Slides' or Designs' editor inside Knowledge.
+        /// What the page holds. A sheet page's body is its workbook, and a deck or design page's body is its canvas, edited in their editors inside Knowledge.
         public var kind: PageKind?
         public var path: Swift.String
         public var projectId: Swift.String?
         /// False while the page only exists as an agent's suggestion
         public var published: Swift.Bool
+        /// The sheet workbook this page is (kind sheet)
+        public var sheetWorkbookId: Swift.String?
         public var suggestions: Swift.Int
         public var title: Swift.String
         public var updatedAt: Swift.String
@@ -26507,6 +26517,7 @@ extension API {
             path: Swift.String,
             projectId: Swift.String? = nil,
             published: Swift.Bool,
+            sheetWorkbookId: Swift.String? = nil,
             suggestions: Swift.Int,
             title: Swift.String,
             updatedAt: Swift.String
@@ -26519,6 +26530,7 @@ extension API {
             self.path = path
             self.projectId = projectId
             self.published = published
+            self.sheetWorkbookId = sheetWorkbookId
             self.suggestions = suggestions
             self.title = title
             self.updatedAt = updatedAt
@@ -26533,6 +26545,7 @@ extension API {
             case path
             case projectId = "project_id"
             case published
+            case sheetWorkbookId = "sheet_workbook_id"
             case suggestions
             case title
             case updatedAt = "updated_at"
@@ -26548,6 +26561,7 @@ extension API {
             self.path = try c.decode(Swift.String.self, forKey: .path)
             self.projectId = try c.decodeIfPresent(Swift.String.self, forKey: .projectId)
             self.published = try c.decode(Swift.Bool.self, forKey: .published)
+            self.sheetWorkbookId = try c.decodeIfPresent(Swift.String.self, forKey: .sheetWorkbookId)
             self.suggestions = try c.decode(Swift.Int.self, forKey: .suggestions)
             self.title = try c.decode(Swift.String.self, forKey: .title)
             self.updatedAt = try c.decode(Swift.String.self, forKey: .updatedAt)
@@ -26563,6 +26577,7 @@ extension API {
             try c.encode(path, forKey: .path)
             try c.encodeIfPresent(projectId, forKey: .projectId)
             try c.encode(published, forKey: .published)
+            try c.encodeIfPresent(sheetWorkbookId, forKey: .sheetWorkbookId)
             try c.encode(suggestions, forKey: .suggestions)
             try c.encode(title, forKey: .title)
             try c.encode(updatedAt, forKey: .updatedAt)
