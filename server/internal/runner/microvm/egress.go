@@ -30,6 +30,8 @@ const (
 	InternalPlaygroundHost = "playground.vesper.internal"
 	// InternalMacHost is the run's macOS guest broker, behind `mac`.
 	InternalMacHost = "mac.vesper.internal"
+	// InternalAppRPCHost is the host-mediated RPC bridge for Custom App VMs.
+	InternalAppRPCHost = "app-rpc.vesper.internal"
 )
 
 var (
@@ -38,6 +40,7 @@ var (
 	internalGitIP        = [4]byte{198, 18, 0, 3}
 	internalPlaygroundIP = [4]byte{198, 18, 0, 4}
 	internalMacIP        = [4]byte{198, 18, 0, 5}
+	internalAppRPCIP     = [4]byte{198, 18, 0, 6}
 )
 
 var reservedHostToIP = map[string][4]byte{
@@ -46,6 +49,7 @@ var reservedHostToIP = map[string][4]byte{
 	InternalGitHost:        internalGitIP,
 	InternalPlaygroundHost: internalPlaygroundIP,
 	InternalMacHost:        internalMacIP,
+	InternalAppRPCHost:     internalAppRPCIP,
 }
 
 var reservedIPToHost = map[[4]byte]string{
@@ -54,6 +58,7 @@ var reservedIPToHost = map[[4]byte]string{
 	internalGitIP:        InternalGitHost,
 	internalPlaygroundIP: InternalPlaygroundHost,
 	internalMacIP:        InternalMacHost,
+	internalAppRPCIP:     InternalAppRPCHost,
 }
 
 var deniedIPv4CIDRs = mustParseCIDRs(
@@ -244,6 +249,7 @@ type EgressConfig struct {
 	CacheHandler      http.Handler
 	GitHandler        http.Handler
 	PlaygroundHandler http.Handler
+	AppRPCHandler     http.Handler
 	Resolver          func(ctx context.Context, host string) ([]net.IP, error)
 	DialTimeout       time.Duration
 	// Optional static host -> host:port overrides used only in tests.
@@ -251,8 +257,13 @@ type EgressConfig struct {
 	// AllowPublic, when non-nil, gates non-internal outbound DNS queries and
 	// TCP dials. Reserved internal hosts (such as cache.vesper.internal) remain
 	// reachable even when public egress is denied, with cache.vesper.internal
-	// restricted to local cache hits only (no upstream fetches).
+	// restricted to local cache hits only (no upstream fetches) unless
+	// AllowCacheUpstream returns true.
 	AllowPublic func() bool
+	// AllowCacheUpstream, when non-nil and returning true, permits cache.vesper.internal
+	// to pull through from upstream registries even while AllowPublic is false.
+	// Used strictly for zero-data build VMs and Nix profile materialization.
+	AllowCacheUpstream func() bool
 	// AllowedPublicPorts restricts outbound public TCP ports; defaults to [80, 443].
 	AllowedPublicPorts []uint16
 	// DNSRatePerSec and DNSBurst throttle uncached public DNS lookups per VM
@@ -311,12 +322,14 @@ type Egress struct {
 	allowedPorts []uint16
 	dnsLimiter   *dnsRateLimiter
 
-	dynMu             sync.RWMutex
-	cacheHandler      http.Handler
-	gitHandler        http.Handler
-	playgroundHandler http.Handler
-	macHandler        http.Handler
-	allowPublic       func() bool
+	dynMu              sync.RWMutex
+	cacheHandler       http.Handler
+	gitHandler         http.Handler
+	playgroundHandler  http.Handler
+	macHandler         http.Handler
+	appRPCHandler      http.Handler
+	allowPublic        func() bool
+	allowCacheUpstream func() bool
 
 	servers   []*http.Server
 	listeners []*memListener
@@ -341,16 +354,18 @@ func NewEgress(cfg EgressConfig) *Egress {
 		allowedPorts = []uint16{80, 443}
 	}
 	e := &Egress{
-		cfg:               cfg,
-		table:             NewSyntheticTable(),
-		log:               cfg.Log,
-		allowedPorts:      append([]uint16(nil), allowedPorts...),
-		dnsLimiter:        newDNSRateLimiter(cfg.DNSRatePerSec, cfg.DNSBurst),
-		cacheHandler:      cfg.CacheHandler,
-		gitHandler:        cfg.GitHandler,
-		playgroundHandler: cfg.PlaygroundHandler,
-		allowPublic:       cfg.AllowPublic,
-		closed:            make(chan struct{}),
+		cfg:                cfg,
+		table:              NewSyntheticTable(),
+		log:                cfg.Log,
+		allowedPorts:       append([]uint16(nil), allowedPorts...),
+		dnsLimiter:         newDNSRateLimiter(cfg.DNSRatePerSec, cfg.DNSBurst),
+		cacheHandler:       cfg.CacheHandler,
+		gitHandler:         cfg.GitHandler,
+		playgroundHandler:  cfg.PlaygroundHandler,
+		appRPCHandler:      cfg.AppRPCHandler,
+		allowPublic:        cfg.AllowPublic,
+		allowCacheUpstream: cfg.AllowCacheUpstream,
+		closed:             make(chan struct{}),
 	}
 	e.mountHTTPService(internalAPIIP, blockInternalAPI(cfg.APIHandler))
 	e.mountHTTPService(internalCacheIP, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -361,7 +376,7 @@ func NewEgress(cfg EgressConfig) *Egress {
 			http.NotFound(w, r)
 			return
 		}
-		if !e.publicAllowed() {
+		if !e.publicAllowed() && !e.cacheUpstreamAllowed() {
 			r = r.WithContext(WithCacheOfflineOnly(r.Context(), true))
 		}
 		h.ServeHTTP(w, r)
@@ -380,6 +395,11 @@ func NewEgress(cfg EgressConfig) *Egress {
 		e.dynMu.RLock()
 		defer e.dynMu.RUnlock()
 		return e.macHandler
+	})
+	e.mountDynamicHTTPService(internalAppRPCIP, func() http.Handler {
+		e.dynMu.RLock()
+		defer e.dynMu.RUnlock()
+		return e.appRPCHandler
 	})
 	return e
 }
@@ -404,12 +424,35 @@ func (e *Egress) SetMacHandler(h http.Handler) {
 	e.dynMu.Unlock()
 }
 
+// SetAppRPCHandler serves app-rpc.vesper.internal for Custom App microVMs;
+// nil answers 404 on non-custom-app VMs.
+func (e *Egress) SetAppRPCHandler(h http.Handler) {
+	e.dynMu.Lock()
+	e.appRPCHandler = h
+	e.dynMu.Unlock()
+}
+
 // SetAllowPublic updates the public-egress gate dynamically. Passing nil
 // allows all public destinations subject to IsAllowedPublicIP.
 func (e *Egress) SetAllowPublic(fn func() bool) {
 	e.dynMu.Lock()
 	e.allowPublic = fn
 	e.dynMu.Unlock()
+}
+
+// SetAllowCacheUpstream updates whether cache.vesper.internal may fetch
+// upstream cache misses while public egress is denied.
+func (e *Egress) SetAllowCacheUpstream(fn func() bool) {
+	e.dynMu.Lock()
+	e.allowCacheUpstream = fn
+	e.dynMu.Unlock()
+}
+
+func (e *Egress) cacheUpstreamAllowed() bool {
+	e.dynMu.RLock()
+	fn := e.allowCacheUpstream
+	e.dynMu.RUnlock()
+	return fn != nil && fn()
 }
 
 func (e *Egress) publicAllowed() bool {
@@ -703,6 +746,8 @@ func (e *Egress) handleInternalTCP(conn net.Conn, ip [4]byte, port uint16) bool 
 		idx = 3
 	case internalMacIP:
 		idx = 4
+	case internalAppRPCIP:
+		idx = 5
 	default:
 		return false
 	}

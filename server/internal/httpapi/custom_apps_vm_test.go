@@ -57,6 +57,7 @@ func (s *stubCustomAppVM) NotifyAppWindowClosed(id uuid.UUID) {
 	s.lastAppID = id
 	s.windowClosed++
 }
+func (s *stubCustomAppVM) SetAppRPCHandler(http.Handler) {}
 
 func TestCustomAppVMEndpoints(t *testing.T) {
 	pool := testdb.New(t)

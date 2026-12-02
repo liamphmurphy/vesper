@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path"
@@ -42,11 +43,13 @@ const (
 	nixDefaultMaxReadBytes        = 10 << 20
 	nixDefaultMaxConcurrentPerApp = 4
 	nixDefaultMaxMountCopyBytes   = 16 << 20
-	nixMaxPackages                = 16
+	nixMaxPackages                = MaxNixPackages
 	nixMaxArgs                    = 256
 	nixMaxArgsBytes               = 64 << 10
 	nixMaxStdinBytes              = 1 << 20
 	nixMaxEnvVars                 = 32
+	nixMaxInlineFiles             = 20
+	nixMaxInlineFileBytes         = 1 << 20
 	nixMaxWorkFiles               = 200
 	nixResolveTTL                 = 1 * time.Hour
 	nixResolveTimeout             = 10 * time.Minute
@@ -82,15 +85,31 @@ type Nix struct {
 	MaxConcurrentPerApp int
 	MaxMountCopyBytes   int64
 
-	mu       sync.Mutex
-	vmBackend VMBackend
-	active   map[uuid.UUID]*activeNixJob
-	cache    map[string]cachedNixPkg
-	inflight map[string]*resolveFlight
-	wg       sync.WaitGroup
+	mu            sync.Mutex
+	vmBackend     VMBackend
+	rpcBroker     *AppRPCBroker
+	active        map[uuid.UUID]*activeNixJob
+	cache         map[string]cachedNixPkg
+	inflight      map[string]*resolveFlight
+	profileHashes map[uuid.UUID]string
+	wg            sync.WaitGroup
 }
 
 const vmWorkDirPrefix = "vm:"
+
+// RPCBroker returns the host-side HTTP RPC broker used to authenticate
+// capability-gated SQL/API/secretFetch calls from polyglot Nix processes.
+func (n *Nix) RPCBroker() *AppRPCBroker {
+	if n == nil {
+		return nil
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.rpcBroker == nil {
+		n.rpcBroker = &AppRPCBroker{}
+	}
+	return n.rpcBroker
+}
 
 // SetVM attaches or clears the Custom App microVM backend used to run Nix jobs.
 func (n *Nix) SetVM(vm VMBackend) {
@@ -99,7 +118,14 @@ func (n *Nix) SetVM(vm VMBackend) {
 	}
 	n.mu.Lock()
 	n.vmBackend = vm
+	if vm != nil && n.rpcBroker == nil {
+		n.rpcBroker = &AppRPCBroker{}
+	}
+	broker := n.rpcBroker
 	n.mu.Unlock()
+	if vm != nil && broker != nil {
+		vm.SetAppRPCHandler(broker)
+	}
 }
 
 func (n *Nix) vm() VMBackend {
@@ -138,9 +164,12 @@ type NixStartInput struct {
 	Stdin       string            `json:"stdin"`
 	Env         map[string]string `json:"env"`
 	Mounts      []string          `json:"mounts"`
+	Files       map[string]string `json:"files,omitempty"`
 	TimeoutSec  int               `json:"timeout_sec"`
 	KeepFiles   bool              `json:"keep_files"`
 	AllowPublic bool              `json:"-"`
+	AppFiles    map[string]string `json:"-"`
+	RPCHandler  AppRPCHandler     `json:"-"`
 }
 
 // NixFile is one output file produced inside a job's working directory.
@@ -171,6 +200,8 @@ type validatedNixInput struct {
 	Stdin    string
 	Env      map[string]string
 	Mounts   []resolvedMount
+	Files    map[string]string
+	AppFiles map[string]string
 }
 
 type resolvedMount struct {
@@ -372,6 +403,12 @@ func validateNixInput(slug string, appMounts Mounts, in NixStartInput) (validate
 		mounts = append(mounts, resolvedMount{Name: name, HostPath: realPath, Info: info})
 	}
 
+	cleanFiles, err := validateNixInlineFiles(in.Files)
+	if err != nil {
+		return validatedNixInput{}, err
+	}
+	cleanAppFiles := sanitizeNixAppFiles(in.AppFiles)
+
 	return validatedNixInput{
 		Packages: pkgs,
 		Command:  cmdName,
@@ -379,7 +416,56 @@ func validateNixInput(slug string, appMounts Mounts, in NixStartInput) (validate
 		Stdin:    in.Stdin,
 		Env:      cleanEnv,
 		Mounts:   mounts,
+		Files:    cleanFiles,
+		AppFiles: cleanAppFiles,
 	}, nil
+}
+
+func validateNixInlineFiles(files map[string]string) (map[string]string, error) {
+	if len(files) == 0 {
+		return nil, nil
+	}
+	if len(files) > nixMaxInlineFiles {
+		return nil, apperr.Invalid("files", "at most %d inline job files allowed", nixMaxInlineFiles)
+	}
+	out := make(map[string]string, len(files))
+	total := 0
+	for rawName, content := range files {
+		if strings.ContainsRune(rawName, 0) || strings.ContainsRune(rawName, '\\') {
+			return nil, apperr.Invalid("files", "invalid filename %q", rawName)
+		}
+		clean := path.Clean(strings.TrimPrefix(strings.TrimSpace(rawName), "/"))
+		if clean == "" || clean == "." || clean == ".." || strings.HasPrefix(clean, "../") || strings.Contains(clean, "/../") {
+			return nil, apperr.Invalid("files", "invalid relative path %q", rawName)
+		}
+		if clean == ".mounts" || strings.HasPrefix(clean, ".mounts/") || clean == ".app" || strings.HasPrefix(clean, ".app/") {
+			return nil, apperr.Invalid("files", "inline file %q cannot target reserved directory", rawName)
+		}
+		total += len(content)
+		if total > nixMaxInlineFileBytes {
+			return nil, apperr.Invalid("files", "inline job files exceed %d MB limit", nixMaxInlineFileBytes>>20)
+		}
+		out[clean] = content
+	}
+	return out, nil
+}
+
+func sanitizeNixAppFiles(files map[string]string) map[string]string {
+	if len(files) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(files))
+	for rawName, content := range files {
+		if strings.ContainsRune(rawName, 0) || strings.ContainsRune(rawName, '\\') {
+			continue
+		}
+		clean := path.Clean(strings.TrimPrefix(strings.TrimSpace(rawName), "/"))
+		if clean == "" || clean == "." || clean == ".." || strings.HasPrefix(clean, "../") || strings.Contains(clean, "/../") {
+			continue
+		}
+		out[clean] = content
+	}
+	return out
 }
 
 // Start launches a Nix command asynchronously in a per-job scratch directory.
@@ -466,6 +552,18 @@ func (n *Nix) start(ctx context.Context, appID uuid.UUID, slug string, appMounts
 	}
 
 	if vm := n.vm(); vm != nil {
+		var rpcEnv map[string]string
+		revokeRPC := func() {}
+		if in.RPCHandler != nil {
+			broker := n.RPCBroker()
+			tok, rev := broker.Register(in.RPCHandler)
+			revokeRPC = rev
+			rpcEnv = map[string]string{
+				"VESPER_RPC_URL":   InternalAppRPCURL,
+				"VESPER_RPC_TOKEN": tok,
+			}
+		}
+
 		guestJobRoot := "/workspace/nix/" + row.ID.String()
 		guestWorkDir := guestJobRoot + "/work"
 		jobCtx, cancel := context.WithTimeout(context.Background(), timeout)
@@ -493,12 +591,13 @@ func (n *Nix) start(ctx context.Context, appID uuid.UUID, slug string, appMounts
 			defer n.wg.Done()
 			defer close(aj.done)
 			defer cancel()
+			defer revokeRPC()
 			defer func() {
 				n.mu.Lock()
 				delete(n.active, row.ID)
 				n.mu.Unlock()
 			}()
-			n.runJobInVM(jobCtx, vm, aj, row, spec, guestJobRoot, guestWorkDir, v, timeout)
+			n.runJobInVM(jobCtx, vm, aj, row, spec, guestJobRoot, guestWorkDir, v, rpcEnv, timeout)
 		}()
 		return nixJobFromRow(row, []NixFile{}), aj, nil
 	}
@@ -531,6 +630,32 @@ func (n *Nix) start(ctx context.Context, appID uuid.UUID, slug string, appMounts
 		cleanupOnErr()
 		return NixJob{}, nil, err
 	}
+	if err := stageHostNixFiles(workDir, v.Files, v.AppFiles); err != nil {
+		cleanupOnErr()
+		return NixJob{}, nil, err
+	}
+	if len(v.AppFiles) > 0 {
+		if mountEnv == nil {
+			mountEnv = map[string]string{}
+		}
+		mountEnv["VESPER_APP_DIR"] = filepath.Join(workDir, ".app")
+	}
+	revokeRPC := func() {}
+	if in.RPCHandler != nil {
+		broker := n.RPCBroker()
+		rpcURL, rerr := broker.LoopbackURL()
+		if rerr != nil {
+			cleanupOnErr()
+			return NixJob{}, nil, rerr
+		}
+		tok, rev := broker.Register(in.RPCHandler)
+		revokeRPC = rev
+		if mountEnv == nil {
+			mountEnv = map[string]string{}
+		}
+		mountEnv["VESPER_RPC_URL"] = rpcURL
+		mountEnv["VESPER_RPC_TOKEN"] = tok
+	}
 
 	jobCtx, cancel := context.WithTimeout(context.Background(), timeout)
 	aj := &activeNixJob{
@@ -552,6 +677,7 @@ func (n *Nix) start(ctx context.Context, appID uuid.UUID, slug string, appMounts
 		defer n.wg.Done()
 		defer close(aj.done)
 		defer cancel()
+		defer revokeRPC()
 		defer func() {
 			n.mu.Lock()
 			delete(n.active, row.ID)
@@ -561,6 +687,31 @@ func (n *Nix) start(ctx context.Context, appID uuid.UUID, slug string, appMounts
 	}()
 
 	return nixJobFromRow(row, []NixFile{}), aj, nil
+}
+
+func stageHostNixFiles(workDir string, inlineFiles, appFiles map[string]string) error {
+	for rel, content := range inlineFiles {
+		dst := filepath.Join(workDir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+			return err
+		}
+		if err := os.WriteFile(dst, []byte(content), 0o600); err != nil {
+			return err
+		}
+	}
+	if len(appFiles) > 0 {
+		appDir := filepath.Join(workDir, ".app")
+		for rel, content := range appFiles {
+			dst := filepath.Join(appDir, filepath.FromSlash(rel))
+			if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+				return err
+			}
+			if err := os.WriteFile(dst, []byte(content), 0o444); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (n *Nix) prepareMounts(workDir string, mounts []resolvedMount) (map[string]string, []string, error) {
@@ -802,6 +953,7 @@ func (n *Nix) runJobInVM(
 	spec VMAppSpec,
 	guestJobRoot, guestWorkDir string,
 	v validatedNixInput,
+	rpcEnv map[string]string,
 	timeout time.Duration,
 ) {
 	q := store.New(n.Pool)
@@ -841,6 +993,9 @@ func (n *Nix) runJobInVM(
 	for k, val := range v.Env {
 		envMap[k] = val
 	}
+	for k, val := range rpcEnv {
+		envMap[k] = val
+	}
 
 	var script strings.Builder
 	script.WriteString("set -e\n")
@@ -859,25 +1014,46 @@ func (n *Nix) runJobInVM(
 			fmt.Fprintf(&script, "ln -sfn %s %s\n", shellQuote(guestMount), shellQuote(guestWorkDir+"/.mounts/"+m.Name))
 		}
 	}
+	var vmFiles []VMFileWrite
+	if len(v.Files) > 0 {
+		names := make([]string, 0, len(v.Files))
+		for k := range v.Files {
+			names = append(names, k)
+		}
+		sort.Strings(names)
+		for _, rel := range names {
+			vmFiles = append(vmFiles, VMFileWrite{
+				Path: guestWorkDir + "/" + rel,
+				Data: []byte(v.Files[rel]),
+				Mode: 0o600,
+			})
+		}
+	}
+	if len(v.AppFiles) > 0 {
+		envMap["VESPER_APP_DIR"] = guestWorkDir + "/.app"
+		names := make([]string, 0, len(v.AppFiles))
+		for k := range v.AppFiles {
+			names = append(names, k)
+		}
+		sort.Strings(names)
+		for _, rel := range names {
+			vmFiles = append(vmFiles, VMFileWrite{
+				Path: guestWorkDir + "/.app/" + rel,
+				Data: []byte(v.AppFiles[rel]),
+				Mode: 0o444,
+			})
+		}
+	}
+
 	fmt.Fprintf(&script, "cd %s\n", shellQuote(guestWorkDir))
-	script.WriteString("exec nix --extra-experimental-features 'nix-command flakes' shell")
-	for _, pkg := range v.Packages {
-		script.WriteByte(' ')
-		script.WriteString(shellQuote(flakeRef + "#" + pkg))
-	}
-	script.WriteString(" --command ")
-	script.WriteString(shellQuote(v.Command))
-	for _, arg := range v.Args {
-		script.WriteByte(' ')
-		script.WriteString(shellQuote(arg))
-	}
-	script.WriteByte('\n')
+	script.WriteString(buildVMNixExecScript(flakeRef, v.Packages, v.Command, v.Args))
 
 	proc, err := vm.StartAppVMProcess(ctx, VMExecRequest{
-		App:  spec,
-		Argv: []string{"/bin/sh", "-c", script.String()},
-		Dir:  "/workspace",
-		Env:  envMap,
+		App:   spec,
+		Argv:  []string{"/bin/sh", "-c", script.String()},
+		Dir:   "/workspace",
+		Env:   envMap,
+		Files: vmFiles,
 	})
 	if err != nil {
 		if aj.canceled.Load() {
@@ -1545,7 +1721,8 @@ func (n *Nix) forget(_ context.Context, rows []store.ListCustomAppNixJobWorkDirs
 	}
 }
 
-// Close cancels running Nix jobs and waits for them to clean up.
+// Close cancels running Nix jobs, waits for them to clean up, and closes the
+// host RPC broker.
 func (n *Nix) Close() {
 	if n == nil {
 		return
@@ -1555,8 +1732,12 @@ func (n *Nix) Close() {
 		aj.canceled.Store(true)
 		aj.cancel()
 	}
+	broker := n.rpcBroker
 	n.mu.Unlock()
 	n.wg.Wait()
+	if broker != nil {
+		broker.Close()
+	}
 }
 
 func (n *Nix) isActive(id uuid.UUID) bool {
@@ -1609,7 +1790,7 @@ func listWorkFiles(workDir string) []NixFile {
 			return nil
 		}
 		slashed := filepath.ToSlash(rel)
-		if slashed == ".mounts" || strings.HasPrefix(slashed, ".mounts/") {
+		if slashed == ".mounts" || strings.HasPrefix(slashed, ".mounts/") || slashed == ".app" || strings.HasPrefix(slashed, ".app/") {
 			if d.IsDir() {
 				return filepath.SkipDir
 			}
@@ -1696,6 +1877,9 @@ func handleNixRPC(ctx context.Context, mc *MCPCallContext, method string, raw js
 		if err := json.Unmarshal(raw, &in); err != nil {
 			return nil, err
 		}
+		if len(in.Packages) == 0 && len(mc.ManifestNixPackages) > 0 {
+			in.Packages = append([]string(nil), mc.ManifestNixPackages...)
+		}
 		pkgs, cmdName, err := validateNixPackagesAndCommand(in.Packages, in.Command)
 		if err != nil {
 			return nil, err
@@ -1706,10 +1890,32 @@ func handleNixRPC(ctx context.Context, mc *MCPCallContext, method string, raw js
 			}
 		}
 		in.AllowPublic = ModeFor(mc.Capabilities, "app.http:outbound") == agentdef.Allowed
+		in.AppFiles = mc.AppFiles
+		// Clone a race-free MCPCallContext snapshot for the polyglot RPC bridge
+		// so Python/Go/Rust/shell scripts can invoke sql, sql_batch, api,
+		// http_fetch, and host-side secret_fetch through the exact same
+		// capability gate without secrets ever entering the VM.
+		rpcMC := *mc
+		rpcMC.Capabilities = maps.Clone(mc.Capabilities)
+		rpcMC.AlwaysAllow = false
+		rpcMC.OnGrantCapability = nil
+		if method == "nix_start" {
+			rpcMC.Interactive = false
+			rpcMC.Approved = false
+		}
+		in.RPCHandler = func(rctx context.Context, rpcMethod string, rpcParams json.RawMessage) (any, error) {
+			return handleWorkerRPC(rctx, &rpcMC, rpcMethod, rpcParams)
+		}
 		if method == "nix_start" {
 			return mc.Nix.Start(ctx, mc.AppID, mc.Slug, mc.Mounts, in)
 		}
 		return mc.Nix.Run(ctx, mc.AppID, mc.Slug, mc.Mounts, in)
+
+	case "nix_profile_status":
+		return mc.Nix.ProfileStatus(ctx, mc.AppID, mc.Capabilities, mc.ManifestNixPackages), nil
+
+	case "nix_sync_profile":
+		return mc.Nix.SyncProfile(ctx, mc.AppID, mc.Slug, mc.Mounts, mc.Capabilities, mc.ManifestNixPackages)
 
 	case "nix_status", "nix_cancel", "nix_delete":
 		var in struct {

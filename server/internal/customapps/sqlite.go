@@ -5,9 +5,11 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -20,10 +22,17 @@ import (
 )
 
 const (
-	MaxSQLRows   = 1000
-	sqlTimeout   = 3 * time.Second
-	sqliteDriver = "sqlite"
+	MaxSQLRows         = 5000
+	MaxBatchStatements = 100
+	sqlTimeout         = 10 * time.Second
+	sqlBatchTimeout    = 15 * time.Second
+	sqliteDriver       = "sqlite"
 )
+
+type SQLStatement struct {
+	Query  string `json:"query" jsonschema:"Parameterized SQLite statement (SELECT/INSERT/UPDATE/DELETE/CREATE/ALTER). Use ? placeholders for params."`
+	Params []any  `json:"params,omitempty" jsonschema:"Positional ? parameters matching the SQL statement"`
+}
 
 type SQLResult struct {
 	Columns         []string         `json:"columns"`
@@ -32,6 +41,11 @@ type SQLResult struct {
 	LastInsertRowID int64            `json:"lastInsertRowId"`
 	Truncated       bool             `json:"truncated,omitempty"`
 	ReadOnly        bool             `json:"readOnly"`
+}
+
+type SQLBatchResult struct {
+	Results  []SQLResult `json:"results"`
+	ReadOnly bool        `json:"readOnly"`
 }
 
 type SchemaObject struct {
@@ -99,6 +113,33 @@ func ClassifySQL(query string) (readOnly bool, err error) {
 	}
 }
 
+// ClassifySQLBatch validates a slice of SQL statements and reports whether the
+// whole batch is read-only alongside each statement's read-only flag.
+func ClassifySQLBatch(stmts []SQLStatement) (allReadOnly bool, perStmtReadOnly []bool, err error) {
+	if len(stmts) == 0 {
+		return false, nil, apperr.Invalid("statements", "at least one SQL statement is required")
+	}
+	if len(stmts) > MaxBatchStatements {
+		return false, nil, apperr.Invalid("statements", "at most %d SQL statements allowed per batch", MaxBatchStatements)
+	}
+	allReadOnly = true
+	perStmtReadOnly = make([]bool, len(stmts))
+	for i, st := range stmts {
+		if strings.TrimSpace(st.Query) == "" {
+			return false, nil, apperr.Invalid("statements", "statement %d: SQL query is required", i+1)
+		}
+		ro, cerr := ClassifySQL(st.Query)
+		if cerr != nil {
+			return false, nil, apperr.Invalid("statements", "statement %d: %v", i+1, cerr)
+		}
+		perStmtReadOnly[i] = ro
+		if !ro {
+			allReadOnly = false
+		}
+	}
+	return allReadOnly, perStmtReadOnly, nil
+}
+
 // tokenizeSQL extracts uppercase identifier/keyword tokens outside literals and
 // comments so keywords inside string values don't trigger false positives.
 func tokenizeSQL(s string) (tokens []string, hasAssign bool) {
@@ -155,6 +196,235 @@ func tokenizeSQL(s string) (tokens []string, hasAssign bool) {
 	return tokens, hasAssign
 }
 
+type sqliteQuerier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+func runSingleSQLStmt(ctx context.Context, q sqliteQuerier, query string, params []any, readOnly, allowMulti bool) (SQLResult, error) {
+	out := SQLResult{
+		ReadOnly: readOnly,
+		Columns:  []string{},
+		Rows:     []map[string]any{},
+	}
+
+	if allowMulti && !readOnly && len(params) == 0 {
+		res, err := q.ExecContext(ctx, query)
+		if err != nil {
+			return SQLResult{}, apperr.Invalid("query", "sqlite: %v", err)
+		}
+		out.Changes, _ = res.RowsAffected()
+		out.LastInsertRowID, _ = res.LastInsertId()
+		return out, nil
+	}
+
+	if readOnly || queryReturnsRows(query) {
+		rows, err := q.QueryContext(ctx, query, params...)
+		if err != nil {
+			return SQLResult{}, apperr.Invalid("query", "sqlite: %v", err)
+		}
+		defer rows.Close()
+		cols, err := rows.Columns()
+		if err != nil {
+			return SQLResult{}, err
+		}
+		out.Columns = cols
+		for rows.Next() {
+			if len(out.Rows) >= MaxSQLRows {
+				out.Truncated = true
+				break
+			}
+			dest := make([]any, len(cols))
+			ptrs := make([]any, len(cols))
+			for i := range dest {
+				ptrs[i] = &dest[i]
+			}
+			if err := rows.Scan(ptrs...); err != nil {
+				return SQLResult{}, err
+			}
+			rowMap := make(map[string]any, len(cols))
+			for i, col := range cols {
+				if b, ok := dest[i].([]byte); ok {
+					rowMap[col] = string(b)
+				} else {
+					rowMap[col] = dest[i]
+				}
+			}
+			out.Rows = append(out.Rows, rowMap)
+		}
+		if err := rows.Err(); err != nil {
+			return SQLResult{}, apperr.Invalid("query", "sqlite: %v", err)
+		}
+		return out, nil
+	}
+
+	res, err := q.ExecContext(ctx, query, params...)
+	if err != nil {
+		return SQLResult{}, apperr.Invalid("query", "sqlite: %v", err)
+	}
+	out.Changes, _ = res.RowsAffected()
+	out.LastInsertRowID, _ = res.LastInsertId()
+	return out, nil
+}
+
+// sqliteCache holds per-app local WAL SQLite handles keyed by app ID and
+// tracked against custom_app_databases.revision so concurrent read-only queries
+// execute in parallel without Postgres FOR UPDATE locks or /tmp file copies.
+type sqliteCache struct {
+	mu      sync.Mutex
+	entries map[uuid.UUID]*sqliteCacheEntry
+}
+
+type sqliteCacheEntry struct {
+	mu       sync.RWMutex
+	dir      string
+	dbPath   string
+	db       *sql.DB
+	revision int64
+	loaded   bool
+}
+
+func (s *Service) sqliteEntry(appID uuid.UUID) *sqliteCacheEntry {
+	s.sqlCache.mu.Lock()
+	defer s.sqlCache.mu.Unlock()
+	if s.sqlCache.entries == nil {
+		s.sqlCache.entries = make(map[uuid.UUID]*sqliteCacheEntry)
+	}
+	e, ok := s.sqlCache.entries[appID]
+	if !ok {
+		e = &sqliteCacheEntry{}
+		s.sqlCache.entries[appID] = e
+	}
+	return e
+}
+
+func (s *Service) evictSQLiteCache(appID uuid.UUID) {
+	if s == nil || appID == uuid.Nil {
+		return
+	}
+	s.sqlCache.mu.Lock()
+	e := s.sqlCache.entries[appID]
+	delete(s.sqlCache.entries, appID)
+	s.sqlCache.mu.Unlock()
+	if e != nil {
+		e.mu.Lock()
+		e.closeAndRemoveLocked()
+		e.mu.Unlock()
+	}
+}
+
+// closeSQLiteCache closes every cached local WAL SQLite handle and removes its
+// temporary directory.
+func (s *Service) closeSQLiteCache() {
+	if s == nil {
+		return
+	}
+	s.sqlCache.mu.Lock()
+	entries := s.sqlCache.entries
+	s.sqlCache.entries = nil
+	s.sqlCache.mu.Unlock()
+	for _, e := range entries {
+		e.mu.Lock()
+		e.closeAndRemoveLocked()
+		e.mu.Unlock()
+	}
+}
+
+func openWALSQLite(ctx context.Context, dbPath string) (*sql.DB, error) {
+	u := &url.URL{
+		Scheme:   "file",
+		Path:     dbPath,
+		RawQuery: "_pragma=foreign_keys(1)&_pragma=busy_timeout(3000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)",
+	}
+	db, err := sql.Open(sqliteDriver, u.String())
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(4)
+	db.SetMaxIdleConns(2)
+	if err := db.PingContext(ctx); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return db, nil
+}
+
+func (e *sqliteCacheEntry) closeHandleLocked() {
+	if e.db != nil {
+		_ = e.db.Close()
+		e.db = nil
+	}
+	e.loaded = false
+}
+
+func (e *sqliteCacheEntry) closeAndRemoveLocked() {
+	e.closeHandleLocked()
+	if e.dir != "" {
+		_ = os.RemoveAll(e.dir)
+		e.dir = ""
+		e.dbPath = ""
+	}
+}
+
+func (e *sqliteCacheEntry) hydrateLocked(ctx context.Context, dbBytes []byte, revision int64) error {
+	e.closeHandleLocked()
+	if e.dir == "" {
+		dir, err := os.MkdirTemp("", "vesper-app-wal-*")
+		if err != nil {
+			return err
+		}
+		e.dir = dir
+		e.dbPath = filepath.Join(dir, "app.db")
+	}
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		_ = os.Remove(e.dbPath + suffix)
+	}
+	if len(dbBytes) > 0 {
+		if err := os.WriteFile(e.dbPath, dbBytes, 0o600); err != nil {
+			return err
+		}
+	}
+	db, err := openWALSQLite(ctx, e.dbPath)
+	if err != nil {
+		return err
+	}
+	e.db = db
+	e.revision = revision
+	e.loaded = true
+	return nil
+}
+
+// snapshotLocked checkpoints the WAL cleanly into app.db and returns the
+// self-contained SQLite file bytes. Caller must hold e.mu.Lock().
+func (e *sqliteCacheEntry) snapshotLocked(ctx context.Context) ([]byte, error) {
+	if e.db == nil {
+		return nil, nil
+	}
+	var busy, logPages, checkpointed int
+	err := e.db.QueryRowContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &logPages, &checkpointed)
+	if err != nil || busy != 0 {
+		// Fall back to closing and reopening so all WAL pages flush into app.db.
+		_ = e.db.Close()
+		e.db = nil
+		e.loaded = false
+		b, rerr := os.ReadFile(e.dbPath)
+		if rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+			return nil, rerr
+		}
+		reopened, oerr := openWALSQLite(ctx, e.dbPath)
+		if oerr == nil {
+			e.db = reopened
+			e.loaded = true
+		}
+		return b, nil
+	}
+	b, err := os.ReadFile(e.dbPath)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	return b, nil
+}
+
 func execSQLiteBytes(ctx context.Context, dbBytes []byte, query string, params []any, allowMulti bool) (SQLResult, []byte, error) {
 	readOnly, err := ClassifySQL(query)
 	if err != nil {
@@ -195,62 +465,9 @@ func execSQLiteBytes(ctx context.Context, dbBytes []byte, query string, params [
 		return SQLResult{}, nil, apperr.Invalid("query", "sqlite init: %v", err)
 	}
 
-	var out SQLResult
-	out.ReadOnly = readOnly
-	out.Columns = []string{}
-	out.Rows = []map[string]any{}
-
-	if allowMulti && !readOnly && len(params) == 0 {
-		res, err := db.ExecContext(qctx, query)
-		if err != nil {
-			return SQLResult{}, nil, apperr.Invalid("query", "sqlite: %v", err)
-		}
-		out.Changes, _ = res.RowsAffected()
-		out.LastInsertRowID, _ = res.LastInsertId()
-	} else if readOnly || queryReturnsRows(query) {
-		rows, err := db.QueryContext(qctx, query, params...)
-		if err != nil {
-			return SQLResult{}, nil, apperr.Invalid("query", "sqlite: %v", err)
-		}
-		defer rows.Close()
-		cols, err := rows.Columns()
-		if err != nil {
-			return SQLResult{}, nil, err
-		}
-		out.Columns = cols
-		for rows.Next() {
-			if len(out.Rows) >= MaxSQLRows {
-				out.Truncated = true
-				break
-			}
-			dest := make([]any, len(cols))
-			ptrs := make([]any, len(cols))
-			for i := range dest {
-				ptrs[i] = &dest[i]
-			}
-			if err := rows.Scan(ptrs...); err != nil {
-				return SQLResult{}, nil, err
-			}
-			rowMap := make(map[string]any, len(cols))
-			for i, col := range cols {
-				if b, ok := dest[i].([]byte); ok {
-					rowMap[col] = string(b)
-				} else {
-					rowMap[col] = dest[i]
-				}
-			}
-			out.Rows = append(out.Rows, rowMap)
-		}
-		if err := rows.Err(); err != nil {
-			return SQLResult{}, nil, apperr.Invalid("query", "sqlite: %v", err)
-		}
-	} else {
-		res, err := db.ExecContext(qctx, query, params...)
-		if err != nil {
-			return SQLResult{}, nil, apperr.Invalid("query", "sqlite: %v", err)
-		}
-		out.Changes, _ = res.RowsAffected()
-		out.LastInsertRowID, _ = res.LastInsertId()
+	out, err := runSingleSQLStmt(qctx, db, query, params, readOnly, allowMulti)
+	if err != nil {
+		return SQLResult{}, nil, err
 	}
 
 	if err := closeDB(); err != nil {
@@ -298,7 +515,7 @@ func (s *Service) runSQLTx(ctx context.Context, q *store.Queries, appID uuid.UUI
 		return SQLResult{}, err
 	}
 	if updated != nil {
-		if err := q.UpdateCustomAppDatabase(ctx, store.UpdateCustomAppDatabaseParams{
+		if _, err := q.UpdateCustomAppDatabase(ctx, store.UpdateCustomAppDatabaseParams{
 			AppID:       appID,
 			SqliteBytes: updated,
 			SizeBytes:   int32(len(updated)),
@@ -328,26 +545,212 @@ func schemaSummaryTx(ctx context.Context, dbBytes []byte) ([]SchemaObject, error
 	return objs, nil
 }
 
-func (s *Service) QuerySQL(ctx context.Context, ws, userID uuid.UUID, slug, query string, params []any) (SQLResult, error) {
-	if _, err := ClassifySQL(query); err != nil {
-		return SQLResult{}, err
+func (s *Service) lookupAppIDForSQL(ctx context.Context, ws, userID uuid.UUID, slug string) (uuid.UUID, error) {
+	app, err := store.New(s.Pool).GetCustomAppBySlug(ctx, store.GetCustomAppBySlugParams{
+		WorkspaceID: ws,
+		UserID:      userID,
+		Slug:        slug,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return uuid.Nil, apperr.ErrNotFound
 	}
-	var out SQLResult
+	if err != nil {
+		return uuid.Nil, err
+	}
+	return app.ID, nil
+}
+
+func (s *Service) runReadBatch(ctx context.Context, appID uuid.UUID, stmts []SQLStatement) (SQLBatchResult, error) {
+	q := store.New(s.Pool)
+	meta, err := q.GetCustomAppDatabaseMeta(ctx, appID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		if err := q.EnsureCustomAppDatabase(ctx, appID); err != nil {
+			return SQLBatchResult{}, err
+		}
+		meta, err = q.GetCustomAppDatabaseMeta(ctx, appID)
+	}
+	if err != nil {
+		return SQLBatchResult{}, err
+	}
+
+	timeout := sqlTimeout
+	if len(stmts) > 1 {
+		timeout = sqlBatchTimeout
+	}
+	qctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	entry := s.sqliteEntry(appID)
+
+	execReads := func(db *sql.DB) (SQLBatchResult, error) {
+		results := make([]SQLResult, len(stmts))
+		if len(stmts) == 1 {
+			res, err := runSingleSQLStmt(qctx, db, stmts[0].Query, stmts[0].Params, true, false)
+			if err != nil {
+				return SQLBatchResult{}, err
+			}
+			results[0] = res
+			return SQLBatchResult{Results: results, ReadOnly: true}, nil
+		}
+		tx, err := db.BeginTx(qctx, &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			return SQLBatchResult{}, err
+		}
+		defer tx.Rollback()
+		for i, st := range stmts {
+			res, err := runSingleSQLStmt(qctx, tx, st.Query, st.Params, true, false)
+			if err != nil {
+				return SQLBatchResult{}, err
+			}
+			results[i] = res
+		}
+		return SQLBatchResult{Results: results, ReadOnly: true}, nil
+	}
+
+	// Fast path: concurrent WAL readers without taking a Postgres row lock.
+	entry.mu.RLock()
+	if entry.loaded && entry.revision == meta.Revision && entry.db != nil {
+		res, err := execReads(entry.db)
+		entry.mu.RUnlock()
+		return res, err
+	}
+	entry.mu.RUnlock()
+
+	// Cache miss or stale revision: hydrate under write lock, still without FOR UPDATE.
+	entry.mu.Lock()
+	defer entry.mu.Unlock()
+	if !entry.loaded || entry.revision != meta.Revision || entry.db == nil {
+		row, err := q.GetCustomAppDatabase(ctx, appID)
+		if err != nil {
+			return SQLBatchResult{}, err
+		}
+		if err := entry.hydrateLocked(qctx, row.SqliteBytes, row.Revision); err != nil {
+			return SQLBatchResult{}, err
+		}
+	}
+	return execReads(entry.db)
+}
+
+func (s *Service) runWriteBatch(ctx context.Context, appID uuid.UUID, stmts []SQLStatement, perStmtReadOnly []bool) (SQLBatchResult, error) {
+	timeout := sqlTimeout
+	if len(stmts) > 1 {
+		timeout = sqlBatchTimeout
+	}
+	qctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	entry := s.sqliteEntry(appID)
+	entry.mu.Lock()
+	defer entry.mu.Unlock()
+
+	var out SQLBatchResult
+	var newRev int64
+	sqliteCommitted := false
+
 	err := pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
 		q := store.New(tx)
-		app, err := q.GetCustomAppBySlug(ctx, store.GetCustomAppBySlugParams{WorkspaceID: ws, UserID: userID, Slug: slug})
-		if errors.Is(err, pgx.ErrNoRows) {
-			return apperr.ErrNotFound
+		if err := q.EnsureCustomAppDatabase(ctx, appID); err != nil {
+			return err
 		}
+		row, err := q.GetCustomAppDatabaseForUpdate(ctx, appID)
 		if err != nil {
 			return err
 		}
-		res, err := s.runSQLTx(ctx, q, app.ID, query, params, false)
+		if !entry.loaded || entry.revision != row.Revision || entry.db == nil {
+			if err := entry.hydrateLocked(qctx, row.SqliteBytes, row.Revision); err != nil {
+				return err
+			}
+		}
+
+		sqlTx, err := entry.db.BeginTx(qctx, nil)
 		if err != nil {
 			return err
 		}
-		out = res
+		results := make([]SQLResult, len(stmts))
+		for i, st := range stmts {
+			res, err := runSingleSQLStmt(qctx, sqlTx, st.Query, st.Params, perStmtReadOnly[i], false)
+			if err != nil {
+				_ = sqlTx.Rollback()
+				return err
+			}
+			results[i] = res
+		}
+		if err := sqlTx.Commit(); err != nil {
+			_ = sqlTx.Rollback()
+			return apperr.Invalid("query", "sqlite commit: %v", err)
+		}
+		sqliteCommitted = true
+
+		updated, err := entry.snapshotLocked(qctx)
+		if err != nil {
+			return err
+		}
+		if len(updated) > MaxSQLiteBytes {
+			return apperr.Invalid("query", "app database exceeds %d MB limit", MaxSQLiteBytes>>20)
+		}
+		rev, err := q.UpdateCustomAppDatabase(ctx, store.UpdateCustomAppDatabaseParams{
+			AppID:       appID,
+			SqliteBytes: updated,
+			SizeBytes:   int32(len(updated)),
+		})
+		if err != nil {
+			return err
+		}
+		newRev = rev
+		out = SQLBatchResult{Results: results, ReadOnly: false}
 		return nil
 	})
-	return out, err
+	if err != nil {
+		// If SQLite committed locally before Postgres rolled back (e.g. size cap
+		// or commit error), discard the local cache so the next call re-hydrates
+		// cleanly from Postgres.
+		if sqliteCommitted {
+			entry.closeHandleLocked()
+		}
+		return SQLBatchResult{}, err
+	}
+	entry.revision = newRev
+	return out, nil
+}
+
+func (s *Service) QuerySQL(ctx context.Context, ws, userID uuid.UUID, slug, query string, params []any) (SQLResult, error) {
+	readOnly, err := ClassifySQL(query)
+	if err != nil {
+		return SQLResult{}, err
+	}
+	appID, err := s.lookupAppIDForSQL(ctx, ws, userID, slug)
+	if err != nil {
+		return SQLResult{}, err
+	}
+	stmts := []SQLStatement{{Query: query, Params: params}}
+	if readOnly {
+		batch, err := s.runReadBatch(ctx, appID, stmts)
+		if err != nil {
+			return SQLResult{}, err
+		}
+		return batch.Results[0], nil
+	}
+	batch, err := s.runWriteBatch(ctx, appID, stmts, []bool{false})
+	if err != nil {
+		return SQLResult{}, err
+	}
+	return batch.Results[0], nil
+}
+
+// BatchSQL executes 1–MaxBatchStatements parameterized SQLite statements inside
+// one atomic transaction (read-only snapshot when every statement is read-only;
+// atomic BEGIN/COMMIT with full rollback on error when any statement writes).
+func (s *Service) BatchSQL(ctx context.Context, ws, userID uuid.UUID, slug string, stmts []SQLStatement) (SQLBatchResult, error) {
+	allReadOnly, perStmtReadOnly, err := ClassifySQLBatch(stmts)
+	if err != nil {
+		return SQLBatchResult{}, err
+	}
+	appID, err := s.lookupAppIDForSQL(ctx, ws, userID, slug)
+	if err != nil {
+		return SQLBatchResult{}, err
+	}
+	if allReadOnly {
+		return s.runReadBatch(ctx, appID, stmts)
+	}
+	return s.runWriteBatch(ctx, appID, stmts, perStmtReadOnly)
 }

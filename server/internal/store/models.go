@@ -855,6 +855,7 @@ type CustomAppDatabase struct {
 	SqliteBytes []byte
 	SizeBytes   int32
 	UpdatedAt   time.Time
+	Revision    int64
 }
 
 type CustomAppMedium struct {
@@ -2913,21 +2914,25 @@ type WarRoomEntry struct {
 }
 
 type WarRoomSession struct {
-	ID             uuid.UUID
-	WorkspaceID    uuid.UUID
-	UserID         uuid.UUID
-	SpaceID        *uuid.UUID
-	Title          string
-	Prompt         string
-	ContextSummary string
-	LinkedPaths    []string
-	RepoUrl        string
-	Status         string
-	PersonaIds     []uuid.UUID
-	SynthesisJson  json.RawMessage
-	ErrorMessage   string
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
+	ID                    uuid.UUID
+	WorkspaceID           uuid.UUID
+	UserID                uuid.UUID
+	SpaceID               *uuid.UUID
+	Title                 string
+	Prompt                string
+	ContextSummary        string
+	LinkedPaths           []string
+	RepoUrl               string
+	Status                string
+	PersonaIds            []uuid.UUID
+	SynthesisJson         json.RawMessage
+	ErrorMessage          string
+	CreatedAt             time.Time
+	UpdatedAt             time.Time
+	EphemeralPersonasJson json.RawMessage
+	DefaultModel          string
+	PersonaModelsJson     json.RawMessage
+	RequestedPhase        string
 }
 
 type Workflow struct {

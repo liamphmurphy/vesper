@@ -35,7 +35,7 @@ var (
 		"Read before creating or changing a canvas, design or mockup (canvas_create, canvas_patch, canvas_comment, design_create, design_patch, create_mockup): drafts the person revises with you, mockups for them to approve, wireframes, flows and diagrams, and answering their comments.",
 		AssistantCanvasSection)
 	SkillCustomApps = assistantSkill("vesper-custom-apps",
-		"Read before building, changing or querying a Custom App, a persistent app at /apps/<slug> with its own SQLite database (list_custom_apps, get_custom_app, create_custom_app, update_custom_app, custom_app_sql, delete_custom_app).",
+		"Read before building, changing or querying a Custom App, a persistent app at /apps/<slug> with its own SQLite database, real React 19 UI, and optional Nix/polyglot backend (list_custom_apps, get_custom_app, create_custom_app, update_custom_app, custom_app_sql, sync_custom_app_nix_profile, delete_custom_app).",
 		AssistantCustomAppsSection)
 	SkillPDFs = assistantSkill("vesper-pdfs",
 		"Read before making a PDF with render_pdf: page setup, offline HTML and CSS, embedding Knowledge and Library images, visual QA of previews, the pdf card, and placing PDFs in Knowledge.",

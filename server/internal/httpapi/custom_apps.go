@@ -73,6 +73,9 @@ func (s *Server) CustomApps() *customapps.Service {
 // streams, or Nix package jobs created for custom apps and waits for them to
 // record their final state.
 func (s *Server) CloseCustomApps() {
+	if s.customAppSvc != nil {
+		s.customAppSvc.Close()
+	}
 	if s.customAppMedia != nil {
 		s.customAppMedia.Close()
 	}
@@ -154,6 +157,14 @@ func customAppManifestOut(m customapps.Manifest) api.CustomAppManifest {
 		}
 		out.Nav = &nav
 	}
+	if len(m.Dependencies) > 0 {
+		deps := maps.Clone(m.Dependencies)
+		out.Dependencies = &deps
+	}
+	if len(m.NixPackages) > 0 {
+		pkgs := append([]string(nil), m.NixPackages...)
+		out.NixPackages = &pkgs
+	}
 	if len(m.RequestedCapabilities) > 0 {
 		caps := customAppCapsOut(m.RequestedCapabilities)
 		out.RequestedCapabilities = &caps
@@ -194,6 +205,12 @@ func customAppManifestIn(in *api.CustomAppManifest) *customapps.Manifest {
 				m.Nav[i].Icon = *n.Icon
 			}
 		}
+	}
+	if in.Dependencies != nil {
+		m.Dependencies = maps.Clone(*in.Dependencies)
+	}
+	if in.NixPackages != nil {
+		m.NixPackages = append([]string(nil), *in.NixPackages...)
 	}
 	if in.RequestedCapabilities != nil {
 		m.RequestedCapabilities = customAppCapsIn(in.RequestedCapabilities)
@@ -466,6 +483,7 @@ func (s *Server) InvokeCustomApp(ctx context.Context, req api.InvokeCustomAppReq
 	var capKey string
 	var summary string
 	var apiMethod, apiPath string
+	var batchStmts []customapps.SQLStatement
 	var isOwnMCP bool
 
 	switch b.Kind {
@@ -483,6 +501,29 @@ func (s *Server) InvokeCustomApp(ctx context.Context, req api.InvokeCustomAppReq
 		} else {
 			capKey = "app.sql:write"
 			summary = fmt.Sprintf("Run SQLite write query in %s", app.Name)
+		}
+	case api.SqlBatch:
+		if b.Statements == nil || len(*b.Statements) == 0 {
+			return nil, apperr.Invalid("statements", "at least one SQL statement is required")
+		}
+		batchStmts = make([]customapps.SQLStatement, len(*b.Statements))
+		for i, st := range *b.Statements {
+			var params []any
+			if st.Params != nil {
+				params = *st.Params
+			}
+			batchStmts[i] = customapps.SQLStatement{Query: st.Query, Params: params}
+		}
+		allRO, _, err := customapps.ClassifySQLBatch(batchStmts)
+		if err != nil {
+			return nil, err
+		}
+		if allRO {
+			capKey = "app.sql:read"
+			summary = fmt.Sprintf("Run read-only SQLite batch (%d statements) in %s", len(batchStmts), app.Name)
+		} else {
+			capKey = "app.sql:write"
+			summary = fmt.Sprintf("Run atomic SQLite write batch (%d statements) in %s", len(batchStmts), app.Name)
 		}
 	case api.Api:
 		method := http.MethodGet
@@ -574,6 +615,16 @@ func (s *Server) InvokeCustomApp(ctx context.Context, req api.InvokeCustomAppReq
 			params = *b.Params
 		}
 		res, err := s.customApps().QuerySQL(ctx, ws, u.ID, app.Slug, *b.Query, params)
+		if err != nil {
+			return nil, err
+		}
+		return api.InvokeCustomApp200JSONResponse{
+			Status:     api.CustomAppInvokeResponseStatusOk,
+			Capability: capKey,
+			Result:     res,
+		}, nil
+	case api.SqlBatch:
+		res, err := s.customApps().BatchSQL(ctx, ws, u.ID, app.Slug, batchStmts)
 		if err != nil {
 			return nil, err
 		}
@@ -1046,6 +1097,47 @@ func writeCustomAppVMError(w http.ResponseWriter, err error) {
 		"code":    code,
 		"message": err.Error(),
 	})
+}
+
+func customAppNixProfileOut(st customapps.NixProfileStatus) api.CustomAppNixProfileStatus {
+	out := api.CustomAppNixProfileStatus{
+		Materialized:    st.Materialized,
+		Packages:        st.Packages,
+		PendingApproval: st.PendingApproval,
+	}
+	if out.Packages == nil {
+		out.Packages = []string{}
+	}
+	if out.PendingApproval == nil {
+		out.PendingApproval = []string{}
+	}
+	if st.ProfileHash != "" {
+		h := st.ProfileHash
+		out.ProfileHash = &h
+	}
+	if st.Message != "" {
+		m := st.Message
+		out.Message = &m
+	}
+	return out
+}
+
+func (s *Server) GetCustomAppNixProfile(ctx context.Context, req api.GetCustomAppNixProfileRequestObject) (api.GetCustomAppNixProfileResponseObject, error) {
+	u, _, ws := me(ctx)
+	st, err := s.customApps().NixProfileStatus(ctx, ws, u.ID, req.Slug)
+	if err != nil {
+		return nil, err
+	}
+	return api.GetCustomAppNixProfile200JSONResponse(customAppNixProfileOut(st)), nil
+}
+
+func (s *Server) SyncCustomAppNixProfile(ctx context.Context, req api.SyncCustomAppNixProfileRequestObject) (api.SyncCustomAppNixProfileResponseObject, error) {
+	u, _, ws := me(ctx)
+	st, err := s.customApps().SyncNixProfile(ctx, ws, u.ID, req.Slug)
+	if err != nil {
+		return nil, err
+	}
+	return api.SyncCustomAppNixProfile200JSONResponse(customAppNixProfileOut(st)), nil
 }
 
 func (s *Server) handleGetCustomAppVM(w http.ResponseWriter, r *http.Request) {

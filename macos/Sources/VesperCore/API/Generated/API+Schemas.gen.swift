@@ -9919,15 +9919,17 @@ extension API {
         public var params: [JSONValue]?
         public var path: Swift.String?
         public var query: Swift.String?
+        public var statements: [CustomAppSQLStatement]?
         public var tool: Swift.String?
 
         public struct Kind: APIStringEnum {
             public let rawValue: Swift.String
             public init(rawValue: Swift.String) { self.rawValue = rawValue }
             public static let sql = Kind(rawValue: "sql")
+            public static let sqlBatch = Kind(rawValue: "sql_batch")
             public static let api = Kind(rawValue: "api")
             public static let mcp = Kind(rawValue: "mcp")
-            public static let allKnown: [Kind] = [sql, api, mcp]
+            public static let allKnown: [Kind] = [sql, sqlBatch, api, mcp]
         }
 
         public init(
@@ -9941,6 +9943,7 @@ extension API {
             params: [JSONValue]? = nil,
             path: Swift.String? = nil,
             query: Swift.String? = nil,
+            statements: [CustomAppSQLStatement]? = nil,
             tool: Swift.String? = nil
         ) {
             self.alwaysAllow = alwaysAllow
@@ -9953,6 +9956,7 @@ extension API {
             self.params = params
             self.path = path
             self.query = query
+            self.statements = statements
             self.tool = tool
         }
 
@@ -9967,6 +9971,7 @@ extension API {
             case params
             case path
             case query
+            case statements
             case tool
         }
 
@@ -9982,6 +9987,7 @@ extension API {
             self.params = try c.decodeIfPresent([JSONValue].self, forKey: .params)
             self.path = try c.decodeIfPresent(Swift.String.self, forKey: .path)
             self.query = try c.decodeIfPresent(Swift.String.self, forKey: .query)
+            self.statements = try c.decodeIfPresent([CustomAppSQLStatement].self, forKey: .statements)
             self.tool = try c.decodeIfPresent(Swift.String.self, forKey: .tool)
         }
 
@@ -9997,6 +10003,7 @@ extension API {
             try c.encodeIfPresent(params, forKey: .params)
             try c.encodeIfPresent(path, forKey: .path)
             try c.encodeIfPresent(query, forKey: .query)
+            try c.encodeIfPresent(statements, forKey: .statements)
             try c.encodeIfPresent(tool, forKey: .tool)
         }
     }
@@ -10088,10 +10095,12 @@ extension API {
     }
 
     public struct CustomAppManifest: Codable, Sendable, Equatable {
+        public var dependencies: [Swift.String: Swift.String]?
         public var entry: Swift.String
         public var instructions: Swift.String?
         public var mcpEntry: Swift.String?
         public var nav: [CustomAppNavItem]?
+        public var nixPackages: [Swift.String]?
         public var requestedCapabilities: CustomAppCapabilities?
         public var requestedMounts: [CustomAppMountRequest]?
         public var toolScope: ToolScope
@@ -10105,28 +10114,34 @@ extension API {
         }
 
         public init(
+            dependencies: [Swift.String: Swift.String]? = nil,
             entry: Swift.String,
             instructions: Swift.String? = nil,
             mcpEntry: Swift.String? = nil,
             nav: [CustomAppNavItem]? = nil,
+            nixPackages: [Swift.String]? = nil,
             requestedCapabilities: CustomAppCapabilities? = nil,
             requestedMounts: [CustomAppMountRequest]? = nil,
             toolScope: ToolScope
         ) {
+            self.dependencies = dependencies
             self.entry = entry
             self.instructions = instructions
             self.mcpEntry = mcpEntry
             self.nav = nav
+            self.nixPackages = nixPackages
             self.requestedCapabilities = requestedCapabilities
             self.requestedMounts = requestedMounts
             self.toolScope = toolScope
         }
 
         enum CodingKeys: Swift.String, CodingKey {
+            case dependencies
             case entry
             case instructions
             case mcpEntry = "mcp_entry"
             case nav
+            case nixPackages = "nix_packages"
             case requestedCapabilities = "requested_capabilities"
             case requestedMounts = "requested_mounts"
             case toolScope = "tool_scope"
@@ -10134,10 +10149,12 @@ extension API {
 
         public init(from decoder: any Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.dependencies = try c.decodeIfPresent([Swift.String: Swift.String].self, forKey: .dependencies)
             self.entry = try c.decode(Swift.String.self, forKey: .entry)
             self.instructions = try c.decodeIfPresent(Swift.String.self, forKey: .instructions)
             self.mcpEntry = try c.decodeIfPresent(Swift.String.self, forKey: .mcpEntry)
             self.nav = try c.decodeIfPresent([CustomAppNavItem].self, forKey: .nav)
+            self.nixPackages = try c.decodeIfPresent([Swift.String].self, forKey: .nixPackages)
             self.requestedCapabilities = try c.decodeIfPresent(CustomAppCapabilities.self, forKey: .requestedCapabilities)
             self.requestedMounts = try c.decodeIfPresent([CustomAppMountRequest].self, forKey: .requestedMounts)
             self.toolScope = try c.decode(ToolScope.self, forKey: .toolScope)
@@ -10145,10 +10162,12 @@ extension API {
 
         public func encode(to encoder: any Encoder) throws {
             var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encodeIfPresent(dependencies, forKey: .dependencies)
             try c.encode(entry, forKey: .entry)
             try c.encodeIfPresent(instructions, forKey: .instructions)
             try c.encodeIfPresent(mcpEntry, forKey: .mcpEntry)
             try c.encodeIfPresent(nav, forKey: .nav)
+            try c.encodeIfPresent(nixPackages, forKey: .nixPackages)
             try c.encodeIfPresent(requestedCapabilities, forKey: .requestedCapabilities)
             try c.encodeIfPresent(requestedMounts, forKey: .requestedMounts)
             try c.encode(toolScope, forKey: .toolScope)
@@ -10274,6 +10293,84 @@ extension API {
             try c.encodeIfPresent(icon, forKey: .icon)
             try c.encode(id, forKey: .id)
             try c.encode(label, forKey: .label)
+        }
+    }
+
+    public struct CustomAppNixProfileStatus: Codable, Sendable, Equatable {
+        public var materialized: Swift.Bool
+        public var message: Swift.String?
+        public var packages: [Swift.String]
+        public var pendingApproval: [Swift.String]
+        public var profileHash: Swift.String?
+
+        public init(
+            materialized: Swift.Bool,
+            message: Swift.String? = nil,
+            packages: [Swift.String],
+            pendingApproval: [Swift.String],
+            profileHash: Swift.String? = nil
+        ) {
+            self.materialized = materialized
+            self.message = message
+            self.packages = packages
+            self.pendingApproval = pendingApproval
+            self.profileHash = profileHash
+        }
+
+        enum CodingKeys: Swift.String, CodingKey {
+            case materialized
+            case message
+            case packages
+            case pendingApproval = "pending_approval"
+            case profileHash = "profile_hash"
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.materialized = try c.decode(Swift.Bool.self, forKey: .materialized)
+            self.message = try c.decodeIfPresent(Swift.String.self, forKey: .message)
+            self.packages = try c.decodeIfPresent([Swift.String].self, forKey: .packages) ?? []
+            self.pendingApproval = try c.decodeIfPresent([Swift.String].self, forKey: .pendingApproval) ?? []
+            self.profileHash = try c.decodeIfPresent(Swift.String.self, forKey: .profileHash)
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(materialized, forKey: .materialized)
+            try c.encodeIfPresent(message, forKey: .message)
+            try c.encode(packages, forKey: .packages)
+            try c.encode(pendingApproval, forKey: .pendingApproval)
+            try c.encodeIfPresent(profileHash, forKey: .profileHash)
+        }
+    }
+
+    public struct CustomAppSQLStatement: Codable, Sendable, Equatable {
+        public var params: [JSONValue]?
+        public var query: Swift.String
+
+        public init(
+            params: [JSONValue]? = nil,
+            query: Swift.String
+        ) {
+            self.params = params
+            self.query = query
+        }
+
+        enum CodingKeys: Swift.String, CodingKey {
+            case params
+            case query
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.params = try c.decodeIfPresent([JSONValue].self, forKey: .params)
+            self.query = try c.decode(Swift.String.self, forKey: .query)
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encodeIfPresent(params, forKey: .params)
+            try c.encode(query, forKey: .query)
         }
     }
 

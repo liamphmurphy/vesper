@@ -56,27 +56,30 @@ func (e *ApprovalRequiredError) Error() string {
 // MCPCallContext supplies host-side dependencies and capability policy for one
 // custom app MCP server invocation.
 type MCPCallContext struct {
-	WorkspaceID       uuid.UUID
-	UserID            uuid.UUID
-	AppID             uuid.UUID
-	Slug              string
-	AppName           string
-	Capabilities      Capabilities
-	Mounts            Mounts
-	BundleJS          string
-	Interactive       bool
-	Approved          bool
-	AlwaysAllow       bool
-	OnGrantCapability func(ctx context.Context, capKey string) error
-	Q                 *store.Queries
-	Secrets           *usersecrets.Service
-	SecretApprover    func(ctx context.Context, sec store.UserSecret, ck usersecrets.Checked, req usersecrets.Request) error
-	SecretLogger      func(ctx context.Context, sec store.UserSecret, ck usersecrets.Checked, req usersecrets.Request, decision string, status *int32, msg string, redactions int, took time.Duration)
-	SQLQuery          func(ctx context.Context, query string, params []any) (SQLResult, error)
-	APICall           func(ctx context.Context, method, rawPath string, body any) (any, error)
-	LookupIP          func(ctx context.Context, host string) ([]net.IP, error)
-	PublicFetch       func(ctx context.Context, req usersecrets.Request) (usersecrets.Response, error)
-	NodeBinary        string
+	WorkspaceID         uuid.UUID
+	UserID              uuid.UUID
+	AppID               uuid.UUID
+	Slug                string
+	AppName             string
+	Capabilities        Capabilities
+	Mounts              Mounts
+	AppFiles            map[string]string
+	ManifestNixPackages []string
+	BundleJS            string
+	Interactive         bool
+	Approved            bool
+	AlwaysAllow         bool
+	OnGrantCapability   func(ctx context.Context, capKey string) error
+	Q                   *store.Queries
+	Secrets             *usersecrets.Service
+	SecretApprover      func(ctx context.Context, sec store.UserSecret, ck usersecrets.Checked, req usersecrets.Request) error
+	SecretLogger        func(ctx context.Context, sec store.UserSecret, ck usersecrets.Checked, req usersecrets.Request, decision string, status *int32, msg string, redactions int, took time.Duration)
+	SQLQuery            func(ctx context.Context, query string, params []any) (SQLResult, error)
+	SQLBatch            func(ctx context.Context, stmts []SQLStatement) (SQLBatchResult, error)
+	APICall             func(ctx context.Context, method, rawPath string, body any) (any, error)
+	LookupIP            func(ctx context.Context, host string) ([]net.IP, error)
+	PublicFetch         func(ctx context.Context, req usersecrets.Request) (usersecrets.Response, error)
+	NodeBinary          string
 
 	// Media serves media.download/import/status/delete; nil reports them unavailable.
 	Media *Media
@@ -584,6 +587,31 @@ func handleWorkerRPC(ctx context.Context, mc *MCPCallContext, method string, raw
 		}
 		return mc.SQLQuery(ctx, in.Query, in.Params)
 
+	case "sql_batch":
+		var in struct {
+			Statements []SQLStatement `json:"statements"`
+		}
+		if err := json.Unmarshal(raw, &in); err != nil {
+			return nil, err
+		}
+		allRO, _, err := ClassifySQLBatch(in.Statements)
+		if err != nil {
+			return nil, err
+		}
+		capKey := "app.sql:write"
+		summary := fmt.Sprintf("Run atomic SQLite write batch (%d statements) in %s", len(in.Statements), mc.AppName)
+		if allRO {
+			capKey = "app.sql:read"
+			summary = fmt.Sprintf("Run read-only SQLite batch (%d statements) in %s", len(in.Statements), mc.AppName)
+		}
+		if err := checkWorkerCapability(ctx, mc, capKey, summary); err != nil {
+			return nil, err
+		}
+		if mc.SQLBatch == nil {
+			return nil, errors.New("SQL database batch execution is unavailable")
+		}
+		return mc.SQLBatch(ctx, in.Statements)
+
 	case "api":
 		var in struct {
 			Method string `json:"method"`
@@ -615,7 +643,7 @@ func handleWorkerRPC(ctx context.Context, mc *MCPCallContext, method string, raw
 	case "media_relay_hls", "media_stop_relay":
 		return handleHLSRelayRPC(ctx, mc, method, raw)
 
-	case "nix_start", "nix_run", "nix_status", "nix_cancel", "nix_delete", "nix_read_file":
+	case "nix_start", "nix_run", "nix_status", "nix_cancel", "nix_delete", "nix_read_file", "nix_profile_status", "nix_sync_profile":
 		return handleNixRPC(ctx, mc, method, raw)
 
 	case "http_fetch":

@@ -20,20 +20,20 @@ LEFT JOIN custom_app_versions v ON v.app_id = a.id AND v.seq = a.current_seq
 WHERE a.workspace_id = $1 AND a.user_id = $2 AND a.slug = $3;
 
 -- name: ListCustomAppsWithMCP :many
-SELECT a.id, a.slug, a.name, a.description, a.manifest, a.capabilities, a.mounts, a.current_seq, v.bundle_mcp_js, v.mcp_tools
+SELECT a.id, a.slug, a.name, a.description, a.manifest, a.capabilities, a.mounts, a.current_seq, v.files, v.bundle_mcp_js, v.mcp_tools
 FROM custom_apps a
 JOIN custom_app_versions v ON v.app_id = a.id AND v.seq = a.current_seq
 WHERE a.workspace_id = $1 AND a.user_id = $2 AND v.bundle_mcp_js <> ''
 ORDER BY lower(a.name), a.id;
 
 -- name: GetCustomAppWithMCPBySlug :one
-SELECT a.id, a.workspace_id, a.user_id, a.slug, a.name, a.description, a.manifest, a.capabilities, a.mounts, a.current_seq, v.bundle_mcp_js, v.mcp_tools
+SELECT a.id, a.workspace_id, a.user_id, a.slug, a.name, a.description, a.manifest, a.capabilities, a.mounts, a.current_seq, v.files, v.bundle_mcp_js, v.mcp_tools
 FROM custom_apps a
 JOIN custom_app_versions v ON v.app_id = a.id AND v.seq = a.current_seq
 WHERE a.workspace_id = $1 AND a.user_id = $2 AND a.slug = $3;
 
 -- name: GetCustomAppWithMCPByID :one
-SELECT a.id, a.workspace_id, a.user_id, a.slug, a.name, a.description, a.manifest, a.capabilities, a.mounts, a.current_seq, v.bundle_mcp_js, v.mcp_tools
+SELECT a.id, a.workspace_id, a.user_id, a.slug, a.name, a.description, a.manifest, a.capabilities, a.mounts, a.current_seq, v.files, v.bundle_mcp_js, v.mcp_tools
 FROM custom_apps a
 JOIN custom_app_versions v ON v.app_id = a.id AND v.seq = a.current_seq
 WHERE a.workspace_id = $1 AND a.user_id = $2 AND a.id = $3;
@@ -96,21 +96,27 @@ INSERT INTO custom_app_databases (app_id)
 VALUES ($1)
 ON CONFLICT (app_id) DO NOTHING;
 
+-- name: GetCustomAppDatabaseMeta :one
+SELECT app_id, size_bytes, revision, updated_at
+FROM custom_app_databases
+WHERE app_id = $1;
+
 -- name: GetCustomAppDatabase :one
-SELECT app_id, sqlite_bytes, size_bytes, updated_at
+SELECT app_id, sqlite_bytes, size_bytes, revision, updated_at
 FROM custom_app_databases
 WHERE app_id = $1;
 
 -- name: GetCustomAppDatabaseForUpdate :one
-SELECT app_id, sqlite_bytes, size_bytes, updated_at
+SELECT app_id, sqlite_bytes, size_bytes, revision, updated_at
 FROM custom_app_databases
 WHERE app_id = $1
 FOR UPDATE;
 
--- name: UpdateCustomAppDatabase :exec
+-- name: UpdateCustomAppDatabase :one
 UPDATE custom_app_databases
-SET sqlite_bytes = $2, size_bytes = $3, updated_at = now()
-WHERE app_id = $1;
+SET sqlite_bytes = $2, size_bytes = $3, revision = revision + 1, updated_at = now()
+WHERE app_id = $1
+RETURNING revision;
 
 -- name: SyncAppSpaceMeta :exec
 UPDATE chat_spaces

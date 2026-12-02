@@ -121,19 +121,20 @@ type MicroVM struct {
 	CustomAppIdlePauseDelay time.Duration
 	CustomAppIdleStopTTL    time.Duration
 
-	tmplMu      sync.Mutex
-	runsMu      sync.Mutex
-	locks       map[string]*sync.Mutex
-	vms         map[string]*runVM
-	pgMu        sync.Mutex
-	playgrounds map[uuid.UUID]*activePlaygroundVM
-	devMu       sync.Mutex
-	devVMs      map[uuid.UUID]*devWorkspaceVM
-	customAppMu sync.Mutex
-	customApps  map[uuid.UUID]*customAppVM
-	semOnce     sync.Once
-	listSem     chan struct{}
-	usageSem    chan struct{}
+	tmplMu       sync.Mutex
+	runsMu       sync.Mutex
+	locks        map[string]*sync.Mutex
+	vms          map[string]*runVM
+	pgMu         sync.Mutex
+	playgrounds  map[uuid.UUID]*activePlaygroundVM
+	devMu        sync.Mutex
+	devVMs       map[uuid.UUID]*devWorkspaceVM
+	customAppMu  sync.Mutex
+	customApps   map[uuid.UUID]*customAppVM
+	customAppRPC http.Handler
+	semOnce      sync.Once
+	listSem      chan struct{}
+	usageSem     chan struct{}
 
 	spareMu       sync.Mutex
 	spares        []*spareVM

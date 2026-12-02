@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
@@ -54,6 +55,7 @@ type fakeVMBackend struct {
 	synced      []VMAppSpec
 	deleted     []uuid.UUID
 	windowClose []uuid.UUID
+	rpcHandler  http.Handler
 	files       map[string][]byte
 	onStart     func(req VMExecRequest, stdin *io.PipeReader, stdout, stderr *io.PipeWriter, killed <-chan struct{}) int
 }
@@ -124,8 +126,8 @@ func (f *fakeVMBackend) SyncAppVMPolicy(_ context.Context, app VMAppSpec) error 
 func (f *fakeVMBackend) AppVMStatus(uuid.UUID) VMStatus {
 	return VMStatus{Available: true, State: VMStateRunning}
 }
-func (f *fakeVMBackend) StopAppVM(context.Context, uuid.UUID) error          { return nil }
-func (f *fakeVMBackend) RestartAppVM(context.Context, VMAppSpec) error       { return nil }
+func (f *fakeVMBackend) StopAppVM(context.Context, uuid.UUID) error    { return nil }
+func (f *fakeVMBackend) RestartAppVM(context.Context, VMAppSpec) error { return nil }
 func (f *fakeVMBackend) NotifyAppWindowClosed(appID uuid.UUID) {
 	f.mu.Lock()
 	f.windowClose = append(f.windowClose, appID)
@@ -136,6 +138,11 @@ func (f *fakeVMBackend) DeleteAppVM(_ context.Context, appID uuid.UUID) error {
 	defer f.mu.Unlock()
 	f.deleted = append(f.deleted, appID)
 	return nil
+}
+func (f *fakeVMBackend) SetAppRPCHandler(h http.Handler) {
+	f.mu.Lock()
+	f.rpcHandler = h
+	f.mu.Unlock()
 }
 
 func TestCallMCPToolRoutesThroughVMBackend(t *testing.T) {

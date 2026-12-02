@@ -3,6 +3,7 @@ package customapps
 import (
 	"context"
 	"io"
+	"net/http"
 	"time"
 
 	"github.com/google/uuid"
@@ -31,10 +32,11 @@ type VMStatus struct {
 
 // VMAppSpec describes the isolation policy and host mounts for a Custom App VM.
 type VMAppSpec struct {
-	AppID       uuid.UUID
-	Slug        string
-	Mounts      Mounts
-	AllowPublic bool
+	AppID              uuid.UUID
+	Slug               string
+	Mounts             Mounts
+	AllowPublic        bool
+	AllowCacheUpstream bool
 }
 
 // VMFileWrite writes a file inside the Custom App's microVM before exec.
@@ -98,4 +100,8 @@ type VMBackend interface {
 	// NotifyAppWindowClosed hints that the user closed the app's window,
 	// accelerating idle pause once active calls complete.
 	NotifyAppWindowClosed(appID uuid.UUID)
+
+	// SetAppRPCHandler attaches the host-side HTTP RPC broker served to Custom App
+	// microVMs at http://app-rpc.vesper.internal/rpc over AF_VSOCK.
+	SetAppRPCHandler(h http.Handler)
 }

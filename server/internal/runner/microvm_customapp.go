@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
@@ -38,20 +39,21 @@ type customAppVM struct {
 	appID uuid.UUID
 	slug  string
 
-	mu              sync.Mutex
-	vm              microvm.VM
-	egress          *microvm.Egress
-	vmGen           uint64
-	activeCalls     int
-	mountHash       string
-	mountCount      int
-	allowPublic     atomic.Bool
-	bootedAt        time.Time
-	lastUsedAt      time.Time
-	pausedAt        time.Time
-	idlePauseTimer  *time.Timer
-	pauseSettleTmr  *time.Timer
-	idleStopTimer   *time.Timer
+	mu                 sync.Mutex
+	vm                 microvm.VM
+	egress             *microvm.Egress
+	vmGen              uint64
+	activeCalls        int
+	mountHash          string
+	mountCount         int
+	allowPublic        atomic.Bool
+	allowCacheUpstream atomic.Bool
+	bootedAt           time.Time
+	lastUsedAt         time.Time
+	pausedAt           time.Time
+	idlePauseTimer     *time.Timer
+	pauseSettleTmr     *time.Timer
+	idleStopTimer      *time.Timer
 }
 
 func (b *MicroVM) customAppCPUs() int {
@@ -183,6 +185,7 @@ func (b *MicroVM) acquireCustomAppVM(ctx context.Context, spec customapps.VMAppS
 
 	avm := b.getOrCreateCustomAppEntry(spec.AppID, spec.Slug)
 	avm.allowPublic.Store(spec.AllowPublic)
+	avm.allowCacheUpstream.Store(spec.AllowCacheUpstream)
 
 	avm.mu.Lock()
 	avm.cancelTimersLocked()
@@ -345,11 +348,13 @@ func (b *MicroVM) bootCustomAppVM(ctx context.Context, avm *customAppVM, shares 
 	}
 
 	eg := microvm.NewEgress(microvm.EgressConfig{
-		Log:           b.logger(),
-		CacheHandler:  b.cacheHandler(),
-		Resolver:      b.Resolver,
-		TestUpstreams: b.TestUpstreams,
-		AllowPublic:   avm.allowPublic.Load,
+		Log:                b.logger(),
+		CacheHandler:       b.cacheHandler(),
+		AppRPCHandler:      b.getCustomAppRPCHandler(),
+		Resolver:           b.Resolver,
+		TestUpstreams:      b.TestUpstreams,
+		AllowPublic:        avm.allowPublic.Load,
+		AllowCacheUpstream: avm.allowCacheUpstream.Load,
 	})
 
 	vm, err := b.Driver.Start(ctx, microvm.VMConfig{
@@ -676,6 +681,7 @@ func (b *MicroVM) SyncAppVMPolicy(ctx context.Context, app customapps.VMAppSpec)
 		return nil
 	}
 	avm.allowPublic.Store(app.AllowPublic)
+	avm.allowCacheUpstream.Store(app.AllowCacheUpstream)
 
 	_, mountHash, err := resolveCustomAppMounts(app.Mounts)
 	if err != nil {
@@ -781,6 +787,31 @@ func (b *MicroVM) NotifyAppWindowClosed(appID uuid.UUID) {
 		delay = d
 	}
 	b.scheduleCustomAppIdlePauseLocked(avm, delay)
+}
+
+func (b *MicroVM) SetAppRPCHandler(h http.Handler) {
+	b.customAppMu.Lock()
+	b.customAppRPC = h
+	vms := make([]*customAppVM, 0, len(b.customApps))
+	for _, avm := range b.customApps {
+		vms = append(vms, avm)
+	}
+	b.customAppMu.Unlock()
+
+	for _, avm := range vms {
+		avm.mu.Lock()
+		eg := avm.egress
+		avm.mu.Unlock()
+		if eg != nil {
+			eg.SetAppRPCHandler(h)
+		}
+	}
+}
+
+func (b *MicroVM) getCustomAppRPCHandler() http.Handler {
+	b.customAppMu.Lock()
+	defer b.customAppMu.Unlock()
+	return b.customAppRPC
 }
 
 func (b *MicroVM) cleanupCustomApps(ctx context.Context) {

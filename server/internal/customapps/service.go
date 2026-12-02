@@ -33,8 +33,17 @@ type Service struct {
 	// Nix runs approved Nix packages for apps with nix:<pkg>; nil disables it.
 	Nix *Nix
 
-	vmMu sync.RWMutex
-	vm   VMBackend
+	vmMu     sync.RWMutex
+	vm       VMBackend
+	sqlCache sqliteCache
+}
+
+// Close releases cached per-app WAL SQLite handles and temporary directories.
+func (s *Service) Close() {
+	if s == nil {
+		return
+	}
+	s.closeSQLiteCache()
 }
 
 // SetVM attaches or clears the Custom App microVM backend on this service and
@@ -91,6 +100,7 @@ type MCPServerApp struct {
 	Manifest     Manifest
 	Capabilities Capabilities
 	Mounts       Mounts
+	Files        map[string]string
 	CurrentSeq   int32
 	BundleMCPJS  string
 	Tools        []MCPToolSpec
@@ -357,6 +367,12 @@ func (s *Service) Create(ctx context.Context, ws, userID uuid.UUID, in CreateInp
 			if len(in.Manifest.Nav) > 0 {
 				manifest.Nav = in.Manifest.Nav
 			}
+			if len(in.Manifest.Dependencies) > 0 {
+				manifest.Dependencies = in.Manifest.Dependencies
+			}
+			if len(in.Manifest.NixPackages) > 0 {
+				manifest.NixPackages = in.Manifest.NixPackages
+			}
 			if len(in.Manifest.RequestedCapabilities) > 0 {
 				manifest.RequestedCapabilities = in.Manifest.RequestedCapabilities
 			}
@@ -396,7 +412,7 @@ func (s *Service) Create(ctx context.Context, ws, userID uuid.UUID, in CreateInp
 		note = "Initial version"
 	}
 
-	bundleJS, bundleCSS, err := Bundle(manifest.Entry, files)
+	bundleJS, bundleCSS, err := s.bundleUI(ctx, slug, manifest, files)
 	if err != nil {
 		return AppDetail{}, err
 	}
@@ -516,8 +532,116 @@ func (s *Service) Update(ctx context.Context, ws, userID uuid.UUID, slug string,
 		return AppDetail{}, apperr.Invalid("edits", "edits can't be combined with restore_seq")
 	}
 
+	// Prepare and compile any new version BEFORE acquiring the Postgres FOR UPDATE
+	// row lock so slow build-VM npm installs or MCP tool discovery never block
+	// concurrent reads or hold a database transaction open.
+	readQ := store.New(s.Pool)
+	snapApp, err := readQ.GetCustomAppBySlug(ctx, store.GetCustomAppBySlugParams{WorkspaceID: ws, UserID: userID, Slug: slug})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return AppDetail{}, apperr.ErrNotFound
+	}
+	if err != nil {
+		return AppDetail{}, err
+	}
+	snapVer, err := readQ.GetCustomAppVersion(ctx, store.GetCustomAppVersionParams{AppID: snapApp.ID, Seq: snapApp.CurrentSeq})
+	if err != nil {
+		return AppDetail{}, err
+	}
+	snapFiles := map[string]string{}
+	if err := json.Unmarshal(snapVer.Files, &snapFiles); err != nil {
+		return AppDetail{}, err
+	}
+	snapManifest := decodeManifest(snapApp.Manifest)
+
+	createVersion := false
+	nextFiles := snapFiles
+	nextManifest := snapManifest
+	runSchema := false
+	note := strings.TrimSpace(in.Note)
+
+	if in.RestoreSeq != nil {
+		target, err := readQ.GetCustomAppVersion(ctx, store.GetCustomAppVersionParams{AppID: snapApp.ID, Seq: *in.RestoreSeq})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return AppDetail{}, apperr.Invalid("restore_seq", "version %d not found", *in.RestoreSeq)
+		}
+		if err != nil {
+			return AppDetail{}, err
+		}
+		nextFiles = map[string]string{}
+		if err := json.Unmarshal(target.Files, &nextFiles); err != nil {
+			return AppDetail{}, err
+		}
+		nextManifest = decodeManifest(target.Manifest)
+		createVersion = true
+		if note == "" {
+			note = fmt.Sprintf("Restored from v%d", *in.RestoreSeq)
+		}
+	} else {
+		if len(in.Files) > 0 || len(in.RemoveFiles) > 0 || len(in.Edits) > 0 {
+			if in.ReplaceFiles && len(in.Files) > 0 {
+				nextFiles = make(map[string]string, len(in.Files))
+				for k, v := range in.Files {
+					nextFiles[k] = v
+				}
+			} else {
+				nextFiles = make(map[string]string, len(snapFiles)+len(in.Files))
+				for k, v := range snapFiles {
+					nextFiles[k] = v
+				}
+				for _, rm := range in.RemoveFiles {
+					delete(nextFiles, rm)
+					if nextManifest.MCPEntry == rm && in.Manifest == nil {
+						nextManifest.MCPEntry = ""
+					}
+				}
+				for k, v := range in.Files {
+					nextFiles[k] = v
+				}
+			}
+			if in.ReplaceFiles && in.Manifest == nil {
+				if _, ok := nextFiles[nextManifest.MCPEntry]; !ok {
+					nextManifest.MCPEntry = ""
+				}
+			}
+			if len(in.Edits) > 0 {
+				if nextFiles, err = ApplyEdits(nextFiles, in.Edits); err != nil {
+					return AppDetail{}, err
+				}
+			}
+			createVersion = true
+			if nextFiles["schema.sql"] != snapFiles["schema.sql"] && hasSQLTokens(nextFiles["schema.sql"]) {
+				runSchema = true
+			}
+		}
+		if in.Manifest != nil {
+			nextManifest = *in.Manifest
+			createVersion = true
+		}
+	}
+
+	var compiledJS, compiledCSS, compiledMCP string
+	var compiledMCPTools []byte
+	if createVersion {
+		nextFiles, err = NormalizeFiles(nextFiles)
+		if err != nil {
+			return AppDetail{}, err
+		}
+		nextManifest, err = NormalizeManifest(nextManifest, nextFiles)
+		if err != nil {
+			return AppDetail{}, err
+		}
+		compiledJS, compiledCSS, err = s.bundleUI(ctx, snapApp.Slug, nextManifest, nextFiles)
+		if err != nil {
+			return AppDetail{}, err
+		}
+		compiledMCP, compiledMCPTools, err = s.compileMCPServer(ctx, snapApp.Slug, nextManifest, nextFiles)
+		if err != nil {
+			return AppDetail{}, err
+		}
+	}
+
 	var syncVM *VMAppSpec
-	err := pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+	err = pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
 		q := store.New(tx)
 		app, err := q.GetCustomAppForUpdate(ctx, store.GetCustomAppForUpdateParams{WorkspaceID: ws, UserID: userID, Slug: slug})
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -526,15 +650,9 @@ func (s *Service) Update(ctx context.Context, ws, userID uuid.UUID, slug string,
 		if err != nil {
 			return err
 		}
-		curVer, err := q.GetCustomAppVersion(ctx, store.GetCustomAppVersionParams{AppID: app.ID, Seq: app.CurrentSeq})
-		if err != nil {
-			return err
+		if createVersion && app.CurrentSeq != snapApp.CurrentSeq {
+			return apperr.Conflict("custom app %q was modified concurrently; retry update", slug)
 		}
-		curFiles := map[string]string{}
-		if err := json.Unmarshal(curVer.Files, &curFiles); err != nil {
-			return err
-		}
-		curManifest := decodeManifest(app.Manifest)
 		curCaps := decodeCapabilities(app.Capabilities)
 
 		name := app.Name
@@ -584,88 +702,10 @@ func (s *Service) Update(ctx context.Context, ws, userID uuid.UUID, slug string,
 		}
 
 		nextSeq := app.CurrentSeq
-		createVersion := false
-		nextFiles := curFiles
-		nextManifest := curManifest
-		runSchema := false
-
-		if in.RestoreSeq != nil {
-			target, err := q.GetCustomAppVersion(ctx, store.GetCustomAppVersionParams{AppID: app.ID, Seq: *in.RestoreSeq})
-			if errors.Is(err, pgx.ErrNoRows) {
-				return apperr.Invalid("restore_seq", "version %d not found", *in.RestoreSeq)
-			}
-			if err != nil {
-				return err
-			}
-			nextFiles = map[string]string{}
-			if err := json.Unmarshal(target.Files, &nextFiles); err != nil {
-				return err
-			}
-			nextManifest = decodeManifest(target.Manifest)
-			createVersion = true
-			if in.Note == "" {
-				in.Note = fmt.Sprintf("Restored from v%d", *in.RestoreSeq)
-			}
-		} else {
-			if len(in.Files) > 0 || len(in.RemoveFiles) > 0 || len(in.Edits) > 0 {
-				if in.ReplaceFiles && len(in.Files) > 0 {
-					nextFiles = make(map[string]string, len(in.Files))
-					for k, v := range in.Files {
-						nextFiles[k] = v
-					}
-				} else {
-					nextFiles = make(map[string]string, len(curFiles)+len(in.Files))
-					for k, v := range curFiles {
-						nextFiles[k] = v
-					}
-					for _, rm := range in.RemoveFiles {
-						delete(nextFiles, rm)
-						if nextManifest.MCPEntry == rm && in.Manifest == nil {
-							nextManifest.MCPEntry = ""
-						}
-					}
-					for k, v := range in.Files {
-						nextFiles[k] = v
-					}
-				}
-				if in.ReplaceFiles && in.Manifest == nil {
-					if _, ok := nextFiles[nextManifest.MCPEntry]; !ok {
-						nextManifest.MCPEntry = ""
-					}
-				}
-				if len(in.Edits) > 0 {
-					if nextFiles, err = ApplyEdits(nextFiles, in.Edits); err != nil {
-						return err
-					}
-				}
-				createVersion = true
-				if nextFiles["schema.sql"] != curFiles["schema.sql"] && hasSQLTokens(nextFiles["schema.sql"]) {
-					runSchema = true
-				}
-			}
-			if in.Manifest != nil {
-				nextManifest = *in.Manifest
-				createVersion = true
-			}
-		}
+		finalManifest := decodeManifest(app.Manifest)
 
 		if createVersion {
-			nextFiles, err = NormalizeFiles(nextFiles)
-			if err != nil {
-				return err
-			}
-			nextManifest, err = NormalizeManifest(nextManifest, nextFiles)
-			if err != nil {
-				return err
-			}
-			bundleJS, bundleCSS, err := Bundle(nextManifest.Entry, nextFiles)
-			if err != nil {
-				return err
-			}
-			bundleMCP, mcpToolsJSON, err := s.compileMCPServer(ctx, app.Slug, nextManifest, nextFiles)
-			if err != nil {
-				return err
-			}
+			finalManifest = nextManifest
 			nextSeq = app.CurrentSeq + 1
 			mJSON, err := json.Marshal(nextManifest)
 			if err != nil {
@@ -675,7 +715,6 @@ func (s *Service) Update(ctx context.Context, ws, userID uuid.UUID, slug string,
 			if err != nil {
 				return err
 			}
-			note := strings.TrimSpace(in.Note)
 			if _, err := q.InsertCustomAppVersion(ctx, store.InsertCustomAppVersionParams{
 				AppID:       app.ID,
 				Seq:         nextSeq,
@@ -684,10 +723,10 @@ func (s *Service) Update(ctx context.Context, ws, userID uuid.UUID, slug string,
 				AgentID:     in.AgentID,
 				Manifest:    mJSON,
 				Files:       fJSON,
-				BundleJs:    bundleJS,
-				BundleCss:   bundleCSS,
-				BundleMcpJs: bundleMCP,
-				McpTools:    mcpToolsJSON,
+				BundleJs:    compiledJS,
+				BundleCss:   compiledCSS,
+				BundleMcpJs: compiledMCP,
+				McpTools:    compiledMCPTools,
 			}); err != nil {
 				return err
 			}
@@ -705,9 +744,11 @@ func (s *Service) Update(ctx context.Context, ws, userID uuid.UUID, slug string,
 		}
 
 		if authorType == "persona" && createVersion {
-			codeChanged := !maps.Equal(curFiles, nextFiles) ||
-				nextManifest.Entry != curManifest.Entry ||
-				nextManifest.MCPEntry != curManifest.MCPEntry
+			codeChanged := !maps.Equal(snapFiles, nextFiles) ||
+				nextManifest.Entry != snapManifest.Entry ||
+				nextManifest.MCPEntry != snapManifest.MCPEntry ||
+				!maps.Equal(snapManifest.Dependencies, nextManifest.Dependencies) ||
+				!slicesEqualStrings(snapManifest.NixPackages, nextManifest.NixPackages)
 			if codeChanged {
 				if downgraded, changed := downgradePrivilegedCapabilities(curCaps); changed {
 					curCaps = downgraded
@@ -717,7 +758,7 @@ func (s *Service) Update(ctx context.Context, ws, userID uuid.UUID, slug string,
 			}
 		}
 
-		manifestJSON, err := json.Marshal(nextManifest)
+		manifestJSON, err := json.Marshal(finalManifest)
 		if err != nil {
 			return err
 		}
@@ -740,7 +781,7 @@ func (s *Service) Update(ctx context.Context, ws, userID uuid.UUID, slug string,
 			if err := q.SyncAppSpaceMeta(ctx, store.SyncAppSpaceMetaParams{
 				ID:           *app.SpaceID,
 				Name:         name,
-				Instructions: nextManifest.Instructions,
+				Instructions: finalManifest.Instructions,
 			}); err != nil {
 				return err
 			}
@@ -859,6 +900,10 @@ func (s *Service) Delete(ctx context.Context, ws, userID uuid.UUID, slug string)
 	// removing downloads and scratch dirs is best effort rather than failing the delete.
 	s.Media.forget(ctx, media)
 	s.Nix.forget(ctx, nixJobs)
+	if s.Nix != nil {
+		s.Nix.recordProfileHash(deletedAppID, "")
+	}
+	s.evictSQLiteCache(deletedAppID)
 	if vm := s.VM(); vm != nil && deletedAppID != uuid.Nil {
 		_ = vm.DeleteAppVM(ctx, deletedAppID)
 	}
@@ -943,6 +988,41 @@ func (s *Service) NotifyAppWindowClosed(ctx context.Context, ws, userID uuid.UUI
 	return nil
 }
 
+// NixProfileStatus returns the non-blocking pre-materialized Nix profile state
+// for a custom app (which manifest nix_packages are approved/materialized vs pending).
+func (s *Service) NixProfileStatus(ctx context.Context, ws, userID uuid.UUID, slug string) (NixProfileStatus, error) {
+	row, err := store.New(s.Pool).GetCustomAppBySlug(ctx, store.GetCustomAppBySlugParams{
+		WorkspaceID: ws, UserID: userID, Slug: slug,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return NixProfileStatus{}, apperr.ErrNotFound
+	}
+	if err != nil {
+		return NixProfileStatus{}, err
+	}
+	manifest := decodeManifest(row.Manifest)
+	caps := decodeCapabilities(row.Capabilities)
+	return s.Nix.ProfileStatus(ctx, row.ID, caps, manifest.NixPackages), nil
+}
+
+// SyncNixProfile pre-materializes a custom app's approved manifest nix_packages
+// into its persistent microVM profile.
+func (s *Service) SyncNixProfile(ctx context.Context, ws, userID uuid.UUID, slug string) (NixProfileStatus, error) {
+	row, err := store.New(s.Pool).GetCustomAppBySlug(ctx, store.GetCustomAppBySlugParams{
+		WorkspaceID: ws, UserID: userID, Slug: slug,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return NixProfileStatus{}, apperr.ErrNotFound
+	}
+	if err != nil {
+		return NixProfileStatus{}, err
+	}
+	manifest := decodeManifest(row.Manifest)
+	caps := decodeCapabilities(row.Capabilities)
+	mounts := decodeMounts(row.Mounts)
+	return s.Nix.SyncProfile(ctx, row.ID, row.Slug, mounts, caps, manifest.NixPackages)
+}
+
 func (s *Service) ListMCPServers(ctx context.Context, ws, userID uuid.UUID) ([]MCPServerApp, error) {
 	rows, err := store.New(s.Pool).ListCustomAppsWithMCP(ctx, store.ListCustomAppsWithMCPParams{WorkspaceID: ws, UserID: userID})
 	if err != nil {
@@ -950,20 +1030,7 @@ func (s *Service) ListMCPServers(ctx context.Context, ws, userID uuid.UUID) ([]M
 	}
 	out := make([]MCPServerApp, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, MCPServerApp{
-			ID:           r.ID,
-			WorkspaceID:  ws,
-			UserID:       userID,
-			Slug:         r.Slug,
-			Name:         r.Name,
-			Description:  r.Description,
-			Manifest:     decodeManifest(r.Manifest),
-			Capabilities: decodeCapabilities(r.Capabilities),
-			Mounts:       decodeMounts(r.Mounts),
-			CurrentSeq:   r.CurrentSeq,
-			BundleMCPJS:  r.BundleMcpJs,
-			Tools:        decodeMCPTools(r.McpTools),
-		})
+		out = append(out, mcpServerFromRow(r.ID, ws, userID, r.Slug, r.Name, r.Description, r.Manifest, r.Capabilities, r.Mounts, r.Files, r.CurrentSeq, r.BundleMcpJs, r.McpTools))
 	}
 	return out, nil
 }
@@ -980,7 +1047,7 @@ func (s *Service) GetMCPServer(ctx context.Context, ws, userID uuid.UUID, slug s
 	if err != nil {
 		return MCPServerApp{}, err
 	}
-	return mcpServerFromRow(row.ID, row.WorkspaceID, row.UserID, row.Slug, row.Name, row.Description, row.Manifest, row.Capabilities, row.Mounts, row.CurrentSeq, row.BundleMcpJs, row.McpTools), nil
+	return mcpServerFromRow(row.ID, row.WorkspaceID, row.UserID, row.Slug, row.Name, row.Description, row.Manifest, row.Capabilities, row.Mounts, row.Files, row.CurrentSeq, row.BundleMcpJs, row.McpTools), nil
 }
 
 func (s *Service) GetMCPServerByID(ctx context.Context, ws, userID, id uuid.UUID) (MCPServerApp, error) {
@@ -995,10 +1062,14 @@ func (s *Service) GetMCPServerByID(ctx context.Context, ws, userID, id uuid.UUID
 	if err != nil {
 		return MCPServerApp{}, err
 	}
-	return mcpServerFromRow(row.ID, row.WorkspaceID, row.UserID, row.Slug, row.Name, row.Description, row.Manifest, row.Capabilities, row.Mounts, row.CurrentSeq, row.BundleMcpJs, row.McpTools), nil
+	return mcpServerFromRow(row.ID, row.WorkspaceID, row.UserID, row.Slug, row.Name, row.Description, row.Manifest, row.Capabilities, row.Mounts, row.Files, row.CurrentSeq, row.BundleMcpJs, row.McpTools), nil
 }
 
-func mcpServerFromRow(id, ws, userID uuid.UUID, slug, name, desc string, manifest, caps, mounts json.RawMessage, seq int32, bundle string, tools json.RawMessage) MCPServerApp {
+func mcpServerFromRow(id, ws, userID uuid.UUID, slug, name, desc string, manifest, caps, mounts, rawFiles json.RawMessage, seq int32, bundle string, tools json.RawMessage) MCPServerApp {
+	files := map[string]string{}
+	if len(rawFiles) > 0 {
+		_ = json.Unmarshal(rawFiles, &files)
+	}
 	return MCPServerApp{
 		ID:           id,
 		WorkspaceID:  ws,
@@ -1009,6 +1080,7 @@ func mcpServerFromRow(id, ws, userID uuid.UUID, slug, name, desc string, manifes
 		Manifest:     decodeManifest(manifest),
 		Capabilities: decodeCapabilities(caps),
 		Mounts:       decodeMounts(mounts),
+		Files:        files,
 		CurrentSeq:   seq,
 		BundleMCPJS:  bundle,
 		Tools:        decodeMCPTools(tools),
@@ -1025,6 +1097,8 @@ func (s *Service) CallMCPTool(ctx context.Context, app MCPServerApp, tool string
 	opts.AppName = app.Name
 	opts.Capabilities = app.Capabilities
 	opts.Mounts = app.Mounts
+	opts.AppFiles = app.Files
+	opts.ManifestNixPackages = app.Manifest.NixPackages
 	opts.BundleJS = app.BundleMCPJS
 	if opts.Q == nil && s.Pool != nil {
 		opts.Q = store.New(s.Pool)
@@ -1077,6 +1151,11 @@ func (s *Service) CallMCPTool(ctx context.Context, app MCPServerApp, tool string
 			return s.QuerySQL(qctx, app.WorkspaceID, app.UserID, app.Slug, query, params)
 		}
 	}
+	if opts.SQLBatch == nil {
+		opts.SQLBatch = func(qctx context.Context, stmts []SQLStatement) (SQLBatchResult, error) {
+			return s.BatchSQL(qctx, app.WorkspaceID, app.UserID, app.Slug, stmts)
+		}
+	}
 	if opts.OnGrantCapability == nil && opts.Interactive && opts.AlwaysAllow && s.Pool != nil {
 		opts.OnGrantCapability = func(gctx context.Context, capKey string) error {
 			nextCaps := make(Capabilities, len(app.Capabilities)+1)
@@ -1089,6 +1168,14 @@ func (s *Service) CallMCPTool(ctx context.Context, app MCPServerApp, tool string
 		}
 	}
 	return CallMCPTool(ctx, opts, tool, args)
+}
+
+func (s *Service) bundleUI(ctx context.Context, slug string, m Manifest, files map[string]string) (string, string, error) {
+	return BundleUI(ctx, BundleUIOptions{
+		VM:         s.VM(),
+		Slug:       slug,
+		NodeBinary: s.NodeBinary,
+	}, m.Entry, m.Dependencies, files)
 }
 
 func (s *Service) compileMCPServer(ctx context.Context, slug string, m Manifest, files map[string]string) (string, []byte, error) {

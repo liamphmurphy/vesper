@@ -618,6 +618,10 @@ struct CustomAppRuntimeView: View {
             let body = API.CustomAppInvokeRequest(kind: .sql, params: params, query: query)
             Task { await executeInvoke(reqId: reqId, body: body, app: app) }
 
+        case .sqlBatch(let reqId, let statements):
+            let body = API.CustomAppInvokeRequest(kind: .sqlBatch, statements: statements)
+            Task { await executeInvoke(reqId: reqId, body: body, app: app) }
+
         case .api(let reqId, let method, let path, let reqBody):
             let body = API.CustomAppInvokeRequest(body: reqBody, kind: .api, method: method, path: path)
             Task { await executeInvoke(reqId: reqId, body: body, app: app) }
@@ -646,7 +650,7 @@ struct CustomAppRuntimeView: View {
                 ))
                 return
             }
-            if body.kind == .sql, let q = body.query, q.range(of: #"\b(create|alter|drop)\b"#, options: [.regularExpression, .caseInsensitive]) != nil {
+            if shouldRefetchSchema(for: body) {
                 _ = await context.store.refetch(appRequest)
             }
             hostController.postResponse(id: reqId, ok: true, data: res.result)
@@ -654,6 +658,17 @@ struct CustomAppRuntimeView: View {
             let msg = (error as? APIError)?.userMessage ?? error.localizedDescription
             hostController.postResponse(id: reqId, ok: false, error: msg)
         }
+    }
+
+    private func shouldRefetchSchema(for body: API.CustomAppInvokeRequest) -> Bool {
+        let ddlPattern = #"\b(create|alter|drop)\b"#
+        if body.kind == .sql, let q = body.query {
+            return q.range(of: ddlPattern, options: [.regularExpression, .caseInsensitive]) != nil
+        }
+        if body.kind == .sqlBatch, let stmts = body.statements {
+            return stmts.contains { $0.query.range(of: ddlPattern, options: [.regularExpression, .caseInsensitive]) != nil }
+        }
+        return false
     }
 
     private func executeOSAction(_ msg: CustomAppBridgeLogic.BridgeMessage, app: API.CustomAppDetail) async {
@@ -787,7 +802,7 @@ struct CustomAppRuntimeView: View {
                 body.approved = true
                 body.alwaysAllow = (decision == .always) ? true : nil
                 let res = try await context.store.mutate(API.invokeCustomApp(slug: app.slug, body: body))
-                if body.kind == .sql, let q = body.query, q.range(of: #"\b(create|alter|drop)\b"#, options: [.regularExpression, .caseInsensitive]) != nil {
+                if shouldRefetchSchema(for: body) {
                     _ = await context.store.refetch(appRequest)
                 }
                 hostController.postResponse(id: reqId, ok: true, data: res.result)
@@ -1081,6 +1096,8 @@ private struct CustomAppPermissionsInspectorView: View {
     @State private var nixInput = ""
     @State private var mountInput = ""
     @State private var updating = false
+    @State private var syncingNix = false
+    @State private var nixSyncMessage: String?
     @State private var errorText: String?
 
     private var appRequest: APIRequest<API.CustomAppDetail> {
@@ -1111,16 +1128,49 @@ private struct CustomAppPermissionsInspectorView: View {
 
                     // Nix packages
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("Add Nix package")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(p.tertiaryText)
+                        HStack {
+                            Text("Nix Packages & Profile")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(p.tertiaryText)
+                            Spacer(minLength: 0)
+                            if !(app.manifest.nixPackages ?? []).isEmpty {
+                                Button(syncingNix ? "Syncing\u{2026}" : "Sync Profile") { syncNixProfile() }
+                                    .buttonStyle(.vesper(.outline))
+                                    .disabled(updating || syncingNix)
+                            }
+                        }
+                        if let nixSyncMessage {
+                            Text(nixSyncMessage)
+                                .font(.system(size: 11))
+                                .foregroundStyle(p.secondaryText)
+                        }
                         HStack(spacing: 6) {
-                            TextField("e.g. yt-dlp, ffmpeg", text: $nixInput)
+                            TextField("e.g. yt-dlp, ffmpeg, python3", text: $nixInput)
                                 .textFieldStyle(.roundedBorder)
                                 .font(.system(size: 12, design: .monospaced))
                             Button("Add") { addNixPackages(app: app) }
                                 .buttonStyle(.vesper(.outline))
                                 .disabled(updating || nixInput.trimmingCharacters(in: .whitespaces).isEmpty)
+                        }
+                    }
+
+                    // Declared npm dependencies (built in isolated zero-data VM)
+                    if let deps = app.manifest.dependencies, !deps.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Frontend npm Packages")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(p.tertiaryText)
+                            ForEach(deps.keys.sorted(), id: \.self) { pkg in
+                                HStack(spacing: 6) {
+                                    Text(pkg)
+                                        .font(.system(size: 12, design: .monospaced))
+                                        .foregroundStyle(p.text)
+                                    Spacer(minLength: 0)
+                                    Text(deps[pkg] ?? "")
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .foregroundStyle(p.secondaryText)
+                                }
+                            }
                         }
                     }
 
@@ -1284,6 +1334,28 @@ private struct CustomAppPermissionsInspectorView: View {
 
     private func restoreVersion(_ seq: Int, app: API.CustomAppDetail) {
         mutate(API.UpdateCustomApp(note: "Restored v\(seq)", restoreSeq: seq))
+    }
+
+    private func syncNixProfile() {
+        guard !syncingNix else { return }
+        syncingNix = true
+        errorText = nil
+        nixSyncMessage = nil
+        Task {
+            defer { syncingNix = false }
+            do {
+                let status = try await context.store.mutate(API.syncCustomAppNixProfile(slug: slug))
+                if status.materialized {
+                    nixSyncMessage = "Materialized \(status.packages.count) package(s)"
+                } else if !status.pendingApproval.isEmpty {
+                    nixSyncMessage = "\(status.pendingApproval.count) package(s) awaiting approval"
+                } else {
+                    nixSyncMessage = status.message ?? "Profile up to date"
+                }
+            } catch {
+                errorText = (error as? APIError)?.userMessage ?? error.localizedDescription
+            }
+        }
     }
 
     private func mutate(_ body: API.UpdateCustomApp) {
