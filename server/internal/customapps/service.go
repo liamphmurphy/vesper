@@ -33,8 +33,17 @@ type Service struct {
 	// Nix runs approved Nix packages for apps with nix:<pkg>; nil disables it.
 	Nix *Nix
 
-	vmMu sync.RWMutex
-	vm   VMBackend
+	vmMu     sync.RWMutex
+	vm       VMBackend
+	sqlCache sqliteCache
+}
+
+// Close releases cached per-app WAL SQLite handles and temporary directories.
+func (s *Service) Close() {
+	if s == nil {
+		return
+	}
+	s.closeSQLiteCache()
 }
 
 // SetVM attaches or clears the Custom App microVM backend on this service and
@@ -859,6 +868,7 @@ func (s *Service) Delete(ctx context.Context, ws, userID uuid.UUID, slug string)
 	// removing downloads and scratch dirs is best effort rather than failing the delete.
 	s.Media.forget(ctx, media)
 	s.Nix.forget(ctx, nixJobs)
+	s.evictSQLiteCache(deletedAppID)
 	if vm := s.VM(); vm != nil && deletedAppID != uuid.Nil {
 		_ = vm.DeleteAppVM(ctx, deletedAppID)
 	}
@@ -1075,6 +1085,11 @@ func (s *Service) CallMCPTool(ctx context.Context, app MCPServerApp, tool string
 	if opts.SQLQuery == nil {
 		opts.SQLQuery = func(qctx context.Context, query string, params []any) (SQLResult, error) {
 			return s.QuerySQL(qctx, app.WorkspaceID, app.UserID, app.Slug, query, params)
+		}
+	}
+	if opts.SQLBatch == nil {
+		opts.SQLBatch = func(qctx context.Context, stmts []SQLStatement) (SQLBatchResult, error) {
+			return s.BatchSQL(qctx, app.WorkspaceID, app.UserID, app.Slug, stmts)
 		}
 	}
 	if opts.OnGrantCapability == nil && opts.Interactive && opts.AlwaysAllow && s.Pool != nil {

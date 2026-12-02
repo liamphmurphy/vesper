@@ -14,9 +14,9 @@ import (
 )
 
 const (
-	MaxFiles                 = 20
+	MaxFiles                 = 100
 	MaxTotalFileBytes        = 10 << 20
-	MaxSQLiteBytes           = 25 << 20
+	MaxSQLiteBytes           = 100 << 20
 	MaxNameRunes             = 80
 	MaxDescriptionRunes      = 500
 	MaxInstructions          = 4000
@@ -50,7 +50,10 @@ var (
 // reservedSlugs protects built-in workbench routes; "finance" is explicitly allowed.
 var reservedSlugs = []string{"docs", "slides", "designs", "new"}
 
-var allowedExts = []string{".tsx", ".ts", ".jsx", ".js", ".css", ".sql", ".json"}
+var allowedExts = []string{
+	".tsx", ".ts", ".jsx", ".js", ".mjs", ".cjs", ".css", ".sql", ".json",
+	".py", ".go", ".rs", ".sh", ".rb", ".toml", ".yaml", ".yml", ".txt", ".md", ".svg",
+}
 
 type NavItem struct {
 	ID    string `json:"id"`

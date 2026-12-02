@@ -96,21 +96,27 @@ INSERT INTO custom_app_databases (app_id)
 VALUES ($1)
 ON CONFLICT (app_id) DO NOTHING;
 
+-- name: GetCustomAppDatabaseMeta :one
+SELECT app_id, size_bytes, revision, updated_at
+FROM custom_app_databases
+WHERE app_id = $1;
+
 -- name: GetCustomAppDatabase :one
-SELECT app_id, sqlite_bytes, size_bytes, updated_at
+SELECT app_id, sqlite_bytes, size_bytes, revision, updated_at
 FROM custom_app_databases
 WHERE app_id = $1;
 
 -- name: GetCustomAppDatabaseForUpdate :one
-SELECT app_id, sqlite_bytes, size_bytes, updated_at
+SELECT app_id, sqlite_bytes, size_bytes, revision, updated_at
 FROM custom_app_databases
 WHERE app_id = $1
 FOR UPDATE;
 
--- name: UpdateCustomAppDatabase :exec
+-- name: UpdateCustomAppDatabase :one
 UPDATE custom_app_databases
-SET sqlite_bytes = $2, size_bytes = $3, updated_at = now()
-WHERE app_id = $1;
+SET sqlite_bytes = $2, size_bytes = $3, revision = revision + 1, updated_at = now()
+WHERE app_id = $1
+RETURNING revision;
 
 -- name: SyncAppSpaceMeta :exec
 UPDATE chat_spaces

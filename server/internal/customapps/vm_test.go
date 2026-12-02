@@ -124,8 +124,8 @@ func (f *fakeVMBackend) SyncAppVMPolicy(_ context.Context, app VMAppSpec) error 
 func (f *fakeVMBackend) AppVMStatus(uuid.UUID) VMStatus {
 	return VMStatus{Available: true, State: VMStateRunning}
 }
-func (f *fakeVMBackend) StopAppVM(context.Context, uuid.UUID) error          { return nil }
-func (f *fakeVMBackend) RestartAppVM(context.Context, VMAppSpec) error       { return nil }
+func (f *fakeVMBackend) StopAppVM(context.Context, uuid.UUID) error    { return nil }
+func (f *fakeVMBackend) RestartAppVM(context.Context, VMAppSpec) error { return nil }
 func (f *fakeVMBackend) NotifyAppWindowClosed(appID uuid.UUID) {
 	f.mu.Lock()
 	f.windowClose = append(f.windowClose, appID)

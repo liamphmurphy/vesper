@@ -73,6 +73,9 @@ func (s *Server) CustomApps() *customapps.Service {
 // streams, or Nix package jobs created for custom apps and waits for them to
 // record their final state.
 func (s *Server) CloseCustomApps() {
+	if s.customAppSvc != nil {
+		s.customAppSvc.Close()
+	}
 	if s.customAppMedia != nil {
 		s.customAppMedia.Close()
 	}

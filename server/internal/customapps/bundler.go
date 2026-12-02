@@ -688,6 +688,11 @@ export function sql(query, params = []) {
   return callHost("sql", { query, params });
 }
 
+export function sqlBatch(statements) {
+  return callHost("sql-batch", { statements: Array.isArray(statements) ? statements : [] });
+}
+sql.batch = sqlBatch;
+
 export function api(method, path, body) {
   return callHost("api", { method, path, body });
 }
@@ -1061,6 +1066,11 @@ export function defineServer(def) {
 export function sql(query, params = []) {
   return callHost("sql", { query, params });
 }
+
+export function sqlBatch(statements) {
+  return callHost("sql_batch", { statements: Array.isArray(statements) ? statements : [] });
+}
+sql.batch = sqlBatch;
 
 export function api(method, path, body) {
   return callHost("api", { method, path, body });

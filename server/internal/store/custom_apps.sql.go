@@ -238,37 +238,80 @@ func (q *Queries) GetCustomAppBySlug(ctx context.Context, arg GetCustomAppBySlug
 }
 
 const getCustomAppDatabase = `-- name: GetCustomAppDatabase :one
-SELECT app_id, sqlite_bytes, size_bytes, updated_at
+SELECT app_id, sqlite_bytes, size_bytes, revision, updated_at
 FROM custom_app_databases
 WHERE app_id = $1
 `
 
-func (q *Queries) GetCustomAppDatabase(ctx context.Context, appID uuid.UUID) (CustomAppDatabase, error) {
+type GetCustomAppDatabaseRow struct {
+	AppID       uuid.UUID
+	SqliteBytes []byte
+	SizeBytes   int32
+	Revision    int64
+	UpdatedAt   time.Time
+}
+
+func (q *Queries) GetCustomAppDatabase(ctx context.Context, appID uuid.UUID) (GetCustomAppDatabaseRow, error) {
 	row := q.db.QueryRow(ctx, getCustomAppDatabase, appID)
-	var i CustomAppDatabase
+	var i GetCustomAppDatabaseRow
 	err := row.Scan(
 		&i.AppID,
 		&i.SqliteBytes,
 		&i.SizeBytes,
+		&i.Revision,
 		&i.UpdatedAt,
 	)
 	return i, err
 }
 
 const getCustomAppDatabaseForUpdate = `-- name: GetCustomAppDatabaseForUpdate :one
-SELECT app_id, sqlite_bytes, size_bytes, updated_at
+SELECT app_id, sqlite_bytes, size_bytes, revision, updated_at
 FROM custom_app_databases
 WHERE app_id = $1
 FOR UPDATE
 `
 
-func (q *Queries) GetCustomAppDatabaseForUpdate(ctx context.Context, appID uuid.UUID) (CustomAppDatabase, error) {
+type GetCustomAppDatabaseForUpdateRow struct {
+	AppID       uuid.UUID
+	SqliteBytes []byte
+	SizeBytes   int32
+	Revision    int64
+	UpdatedAt   time.Time
+}
+
+func (q *Queries) GetCustomAppDatabaseForUpdate(ctx context.Context, appID uuid.UUID) (GetCustomAppDatabaseForUpdateRow, error) {
 	row := q.db.QueryRow(ctx, getCustomAppDatabaseForUpdate, appID)
-	var i CustomAppDatabase
+	var i GetCustomAppDatabaseForUpdateRow
 	err := row.Scan(
 		&i.AppID,
 		&i.SqliteBytes,
 		&i.SizeBytes,
+		&i.Revision,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getCustomAppDatabaseMeta = `-- name: GetCustomAppDatabaseMeta :one
+SELECT app_id, size_bytes, revision, updated_at
+FROM custom_app_databases
+WHERE app_id = $1
+`
+
+type GetCustomAppDatabaseMetaRow struct {
+	AppID     uuid.UUID
+	SizeBytes int32
+	Revision  int64
+	UpdatedAt time.Time
+}
+
+func (q *Queries) GetCustomAppDatabaseMeta(ctx context.Context, appID uuid.UUID) (GetCustomAppDatabaseMetaRow, error) {
+	row := q.db.QueryRow(ctx, getCustomAppDatabaseMeta, appID)
+	var i GetCustomAppDatabaseMetaRow
+	err := row.Scan(
+		&i.AppID,
+		&i.SizeBytes,
+		&i.Revision,
 		&i.UpdatedAt,
 	)
 	return i, err
@@ -1058,10 +1101,11 @@ func (q *Queries) UpdateCustomAppCapabilities(ctx context.Context, arg UpdateCus
 	return i, err
 }
 
-const updateCustomAppDatabase = `-- name: UpdateCustomAppDatabase :exec
+const updateCustomAppDatabase = `-- name: UpdateCustomAppDatabase :one
 UPDATE custom_app_databases
-SET sqlite_bytes = $2, size_bytes = $3, updated_at = now()
+SET sqlite_bytes = $2, size_bytes = $3, revision = revision + 1, updated_at = now()
 WHERE app_id = $1
+RETURNING revision
 `
 
 type UpdateCustomAppDatabaseParams struct {
@@ -1070,9 +1114,11 @@ type UpdateCustomAppDatabaseParams struct {
 	SizeBytes   int32
 }
 
-func (q *Queries) UpdateCustomAppDatabase(ctx context.Context, arg UpdateCustomAppDatabaseParams) error {
-	_, err := q.db.Exec(ctx, updateCustomAppDatabase, arg.AppID, arg.SqliteBytes, arg.SizeBytes)
-	return err
+func (q *Queries) UpdateCustomAppDatabase(ctx context.Context, arg UpdateCustomAppDatabaseParams) (int64, error) {
+	row := q.db.QueryRow(ctx, updateCustomAppDatabase, arg.AppID, arg.SqliteBytes, arg.SizeBytes)
+	var revision int64
+	err := row.Scan(&revision)
+	return revision, err
 }
 
 const updateCustomAppHead = `-- name: UpdateCustomAppHead :one
