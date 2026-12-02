@@ -50,9 +50,11 @@ func (s *Server) agentDeps() agentapi.Deps {
 			}
 			return s.dispatchCustomAppAPI(ctx, user, method, cleaned, body)
 		},
-		Files: s,
-		PDF:   s.DesignWorker,
-		Music: s.musicRunner(),
+		Files:                 s,
+		PDF:                   s.DesignWorker,
+		Music:                 s.musicRunner(),
+		WebFetchTransport:     s.WebFetchTransport,
+		WebFetchAllowInsecure: s.WebFetchAllowInsecure,
 		DiscardPush: func(ctx context.Context, r store.PushRequest) {
 			if s.Secrets == nil || r.StagingRef == nil || *r.StagingRef == "" {
 				return

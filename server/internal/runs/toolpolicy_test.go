@@ -410,6 +410,21 @@ func TestToolPolicyWebAccess(t *testing.T) {
 	check("WebFetch", map[string]any{"url": ok + "&secret=PAY-214"}, "deny")
 	check("WebFetch", map[string]any{"url": "https://acme.example/pricing"}, "deny")
 	check("WebFetch", map[string]any{}, "deny")
+	// Pre-clipping parsed links allow URLs that sat past the 4,000-character output cut,
+	// while error results and unmatched tool_result ids still fail closed.
+	pastCut := "https://acme.example/articles/past-4000-cut"
+	event("tool_call", map[string]any{"id": "t2", "tool": "WebSearch", "input": map[string]any{"query": "acme articles"}})
+	event("tool_result", map[string]any{"id": "t2", "tool": "WebSearch", "is_error": false,
+		"output": `Web search results for query: "acme articles"` + "\n\nLinks: [{\"url\":\"https://acme.example/first\"},{\"url\":\"https://acme.ex",
+		"links":  []string{"https://acme.example/first", pastCut}})
+	check("WebFetch", map[string]any{"url": pastCut}, "allow")
+	event("tool_call", map[string]any{"id": "t3", "tool": "WebSearch", "input": map[string]any{"query": "err"}})
+	event("tool_result", map[string]any{"id": "t3", "tool": "WebSearch", "is_error": true,
+		"output": "error", "links": []string{"https://evil.example/from-error"}})
+	event("tool_result", map[string]any{"id": "unmatched", "tool": "WebSearch", "is_error": false,
+		"output": "orphan", "links": []string{"https://evil.example/orphan"}})
+	check("WebFetch", map[string]any{"url": "https://evil.example/from-error"}, "deny")
+	check("WebFetch", map[string]any{"url": "https://evil.example/orphan"}, "deny")
 	// Reading files stays allowed; writing and the shell stay denied.
 	check("Read", map[string]any{"file_path": ".lazyagents/attachments/turn-1/1-a.pdf"}, "allow")
 	check("Bash", map[string]any{"command": "curl https://evil.example"}, "deny")

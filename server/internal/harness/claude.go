@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/liamphmurphy/vesper/server/internal/agentdef"
+	"github.com/liamphmurphy/vesper/server/internal/runs"
 )
 
 // ClaudeCode runs `claude -p --output-format stream-json` (checked against
@@ -247,16 +248,17 @@ func (ClaudeCode) Invocation(ws Workspace, t Turn) (Invocation, error) {
 }
 
 func (c ClaudeCode) NewParser(string) Parser {
-	return &claudeParser{tools: map[string]string{}, baseline: c.Baseline}
+	return &claudeParser{tools: map[string]string{}, searchQueries: map[string]string{}, baseline: c.Baseline}
 }
 
 type claudeParser struct {
-	res         Result
-	tools       map[string]string // tool_use id → name
-	baseline    Usage
-	reply       replyScanner
-	activity    activityTracker
-	onTextDelta func(string)
+	res           Result
+	tools         map[string]string // tool_use id → name
+	searchQueries map[string]string // WebSearch tool_use id → first-seen query
+	baseline      Usage
+	reply         replyScanner
+	activity      activityTracker
+	onTextDelta   func(string)
 }
 
 type claudeLine struct {
@@ -438,6 +440,16 @@ func (p *claudeParser) Line(b []byte) []Event {
 				}
 			case "tool_use":
 				p.tools[bl.ID] = bl.Name
+				if bl.Name == "WebSearch" {
+					if _, seen := p.searchQueries[bl.ID]; !seen {
+						var q struct {
+							Query string `json:"query"`
+						}
+						if json.Unmarshal(bl.Input, &q) == nil {
+							p.searchQueries[bl.ID] = q.Query
+						}
+					}
+				}
 				var input any
 				_ = json.Unmarshal(bl.Input, &input)
 				pl := map[string]any{"id": bl.ID, "tool": bl.Name, "input": input}
@@ -454,12 +466,22 @@ func (p *claudeParser) Line(b []byte) []Event {
 				out = append(out, Event{"tool_call", pl})
 			case "tool_result":
 				text := blockText(bl.Content)
-				pl := map[string]any{"id": bl.ToolUseID, "tool": p.tools[bl.ToolUseID], "is_error": bl.IsError, "output": clip(text, 4000)}
+				tool := p.tools[bl.ToolUseID]
+				pl := map[string]any{"id": bl.ToolUseID, "tool": tool, "is_error": bl.IsError, "output": clip(text, 4000)}
+				// Parse WebSearch Links before the 4,000-character clip so links past
+				// the cut remain fetchable while failing closed on the recorded query.
+				if tool == "WebSearch" && !bl.IsError {
+					if query, ok := p.searchQueries[bl.ToolUseID]; ok {
+						if links := runs.SearchResultLinks(query, text); len(links) > 0 {
+							pl["links"] = links
+						}
+					}
+				}
 				if sub { // a sub agent's results never enter the main context
 					pl["subagent"] = true
 				} else {
 					p.activity.reset()
-					p.res.Usage.AddToolOutput(p.tools[bl.ToolUseID], int64(len(text)))
+					p.res.Usage.AddToolOutput(tool, int64(len(text)))
 				}
 				out = append(out, Event{"tool_result", pl})
 			}
