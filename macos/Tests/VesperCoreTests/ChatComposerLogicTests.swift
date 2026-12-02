@@ -495,4 +495,106 @@ final class ChatComposerLogicTests: XCTestCase {
         XCTAssertNil(localPick.effort)
         XCTAssertTrue(localPick.shouldDismiss)
     }
+
+    // MARK: - Responsive Composer Controls Layout
+
+    private func sampleControlsItems(includeRunningMode: Bool = false, repoWidth: Double = 148) -> [ChatComposerControlsLayoutLogic.Item] {
+        var items: [ChatComposerControlsLayoutLogic.Item] = [
+            .init(group: .leadingTool, width: 24, height: 24),      // attach
+            .init(group: .leadingTool, width: 24, height: 24),      // context
+            .init(group: .leadingPicker, width: 72, height: 24),    // persona
+            .init(group: .leadingPicker, width: repoWidth, height: 24), // repo
+            .init(group: .leadingTool, width: 26, height: 24),      // research
+            .init(group: .trailingPicker, width: 86, height: 24),   // model
+            .init(group: .usage, width: 54, height: 24),            // usage
+        ]
+        if includeRunningMode {
+            items.append(.init(group: .runningMode, width: 106, height: 26))
+        }
+        items.append(contentsOf: [
+            .init(group: .trailingAction, width: 26, height: 22),   // mic
+            .init(group: .trailingAction, width: 26, height: 22),   // voice
+            .init(group: .trailingAction, width: 72, height: 28),   // send/stop
+        ])
+        return items
+    }
+
+    private func assertWithinBoundsAndNonOverlapping(
+        _ result: ChatComposerControlsLayoutLogic.Result,
+        maxWidth: Double,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        XCTAssertLessThanOrEqual(result.width, maxWidth + 0.5, file: file, line: line)
+        XCTAssertGreaterThan(result.height, 0, file: file, line: line)
+        for (i, frame) in result.frames.enumerated() {
+            XCTAssertGreaterThanOrEqual(frame.x, -0.01, "Item \(i) overflowed left", file: file, line: line)
+            XCTAssertLessThanOrEqual(frame.maxX, maxWidth + 0.5, "Item \(i) overflowed right (maxX=\(frame.maxX), maxWidth=\(maxWidth))", file: file, line: line)
+            XCTAssertGreaterThanOrEqual(frame.y, -0.01, "Item \(i) negative y", file: file, line: line)
+            XCTAssertLessThanOrEqual(frame.maxY, result.height + 0.5, "Item \(i) exceeded height", file: file, line: line)
+            for j in (i + 1)..<result.frames.count {
+                let other = result.frames[j]
+                let overlapX = frame.x < other.maxX - 0.1 && frame.maxX > other.x + 0.1
+                let overlapY = frame.y < other.maxY - 0.1 && frame.maxY > other.y + 0.1
+                XCTAssertFalse(overlapX && overlapY, "Items \(i) and \(j) overlap: \(frame) vs \(other)", file: file, line: line)
+            }
+        }
+    }
+
+    func testControlsLayoutKeepsSingleRowAtWideChatWidth() {
+        let items = sampleControlsItems()
+        let result = ChatComposerControlsLayoutLogic.layout(items: items, availableWidth: 800)
+
+        XCTAssertFalse(result.isCompact)
+        XCTAssertEqual(result.width, 800, accuracy: 0.5)
+        XCTAssertEqual(result.height, 28, accuracy: 0.5)
+        assertWithinBoundsAndNonOverlapping(result, maxWidth: 800)
+        // Leading attach starts at 0; trailing Send ends at 800.
+        XCTAssertEqual(result.frames[0].x, 0, accuracy: 0.5)
+        XCTAssertEqual(result.frames.last!.maxX, 800, accuracy: 0.5)
+    }
+
+    func testControlsLayoutPacksCleanTwoRowsAtDefaultRightRailWidth() {
+        let items = sampleControlsItems()
+        // 360pt drawer - 20pt outer padding - 20pt card padding = 320pt inner controls width.
+        let result = ChatComposerControlsLayoutLogic.layout(items: items, availableWidth: 320)
+
+        XCTAssertTrue(result.isCompact)
+        assertWithinBoundsAndNonOverlapping(result, maxWidth: 320)
+        // Persona, repo, and model fit on Row 1; tools + usage + actions fit on Row 2 -> 2 rows total.
+        XCTAssertEqual(result.frames[2].y, result.frames[3].y, accuracy: 0.5)
+        XCTAssertEqual(result.frames[3].y, result.frames[5].y, accuracy: 0.5)
+        // Bottom row: attach tool sits left, Send button sits right, usage shares the bottom row.
+        let sendFrame = result.frames.last!
+        let attachFrame = result.frames[0]
+        let usageFrame = result.frames[6]
+        XCTAssertGreaterThan(attachFrame.y, result.frames[2].maxY)
+        XCTAssertEqual(attachFrame.x, 0, accuracy: 0.5)
+        XCTAssertEqual(sendFrame.maxX, 320, accuracy: 0.5)
+        XCTAssertGreaterThan(usageFrame.y, result.frames[2].maxY)
+        XCTAssertLessThan(result.height, 65)
+    }
+
+    func testControlsLayoutWrapsAndClampsAtMinimumInspectorWidthAndOversizedRepo() {
+        let items = sampleControlsItems(includeRunningMode: true, repoWidth: 380)
+        // 280pt min inspector - 20pt outer - 20pt card = 240pt inner width.
+        let result = ChatComposerControlsLayoutLogic.layout(items: items, availableWidth: 240)
+
+        XCTAssertTrue(result.isCompact)
+        assertWithinBoundsAndNonOverlapping(result, maxWidth: 240)
+        // Oversized 380pt repo pill is clamped strictly to 240pt.
+        XCTAssertEqual(result.frames[3].width, 240, accuracy: 0.5)
+    }
+
+    func testControlsLayoutHandlesUltraNarrowAndZeroWidthProposals() {
+        let items = sampleControlsItems()
+        let ultraNarrow = ChatComposerControlsLayoutLogic.layout(items: items, availableWidth: 160)
+        XCTAssertTrue(ultraNarrow.isCompact)
+        assertWithinBoundsAndNonOverlapping(ultraNarrow, maxWidth: 160)
+        // Trailing Send button stays anchored to the right edge.
+        XCTAssertEqual(ultraNarrow.frames.last!.maxX, 160, accuracy: 0.5)
+
+        let zero = ChatComposerControlsLayoutLogic.layout(items: items, availableWidth: 0)
+        XCTAssertEqual(zero.width, 0)
+    }
 }
