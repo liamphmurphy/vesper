@@ -56,6 +56,9 @@ struct ChatComposerView: View {
     /// When true, omits the bottom-docked bar chrome (outer padding, background, and top divider)
     /// so the composer can sit inline inside a scrollable screen such as a Space hub.
     var inline: Bool = false
+    /// When true, tightens outer/card chrome and drops the floating fade scrim for narrow
+    /// docked side-chat columns (`DockedChatView`).
+    var docked: Bool = false
     /// When true (and not inline), focuses the editor automatically on appear and chat switch.
     var autoFocusOnSwitch: Bool = true
     /// Optional placeholder override for inline contexts (e.g. "New chat in Vesper").
@@ -214,12 +217,13 @@ struct ChatComposerView: View {
                     onDragHoverChange: { targeted in isDragTargeted = targeted },
                     onEditLastUserMessage: onEditLastUserMessage
                 )
+                .frame(minWidth: 0, maxWidth: .infinity)
                 .frame(height: editorHeight)
 
                 controlsBar
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
+            .padding(.horizontal, docked ? 10 : 12)
+            .padding(.vertical, docked ? 8 : 10)
             .background {
                 // Shadow belongs on the static opaque backdrop shape, not the VStack (which holds
                 // the text view and animated harness canvas) and not `.ultraThinMaterial` (whose
@@ -246,11 +250,11 @@ struct ChatComposerView: View {
         }
         .frame(maxWidth: inline ? .infinity : 860, alignment: .leading)
         .frame(maxWidth: .infinity)
-        .padding(.horizontal, inline ? 0 : 24)
-        .padding(.top, inline ? 0 : 12)
-        .padding(.bottom, inline ? 0 : 14)
+        .padding(.horizontal, inline ? 0 : (docked ? 10 : 24))
+        .padding(.top, inline || docked ? 0 : 12)
+        .padding(.bottom, inline ? 0 : (docked ? 10 : 14))
         .background {
-            if !inline {
+            if !inline && !docked {
                 // Soft fade scrim so transcript content glides behind the floating composer.
                 LinearGradient(
                     stops: [
@@ -503,7 +507,7 @@ struct ChatComposerView: View {
 
     private var controlsBar: some View {
         let p = theme.palette
-        return HStack(spacing: 6) {
+        return ChatComposerControlsLayout(spacing: 6, rowSpacing: 6, minGap: 8) {
             Button {
                 showFileImporter = true
             } label: {
@@ -515,6 +519,7 @@ struct ChatComposerView: View {
             }
             .buttonStyle(.plain)
             .help("Attach files")
+            .layoutValue(key: ChatComposerControlGroupKey.self, value: .leadingTool)
 
             Button {
                 showingContextPicker.toggle()
@@ -550,11 +555,14 @@ struct ChatComposerView: View {
                 .environment(context)
                 .environment(\.vesperTheme, theme)
             }
+            .layoutValue(key: ChatComposerControlGroupKey.self, value: .leadingTool)
 
             personaPickerMenu
+                .layoutValue(key: ChatComposerControlGroupKey.self, value: .leadingPicker)
 
             if canCode {
                 repositoryPickerMenu
+                    .layoutValue(key: ChatComposerControlGroupKey.self, value: .leadingPicker)
             }
 
             Button {
@@ -569,22 +577,25 @@ struct ChatComposerView: View {
             }
             .buttonStyle(.plain)
             .help("Research mode (plan before answering)")
-
-            Spacer(minLength: 4)
+            .layoutValue(key: ChatComposerControlGroupKey.self, value: .leadingTool)
 
             modelAndEffortMenu
+                .layoutValue(key: ChatComposerControlGroupKey.self, value: .trailingPicker)
 
             ChatHarnessUsageButton(
                 activeHarnessId: activeHarnessId,
                 harnesses: harnesses,
                 isWorking: isRunning
             )
+            .layoutValue(key: ChatComposerControlGroupKey.self, value: .usage)
 
             if isRunning {
                 sendModeSwitcher
+                    .layoutValue(key: ChatComposerControlGroupKey.self, value: .runningMode)
             }
 
             dictateButton
+                .layoutValue(key: ChatComposerControlGroupKey.self, value: .trailingAction)
 
             Button {
                 cancelDictation()
@@ -599,6 +610,7 @@ struct ChatComposerView: View {
             .buttonStyle(.plain)
             .help("Live Voice: talk with \(personaName) out loud")
             .accessibilityLabel("Start Live Voice")
+            .layoutValue(key: ChatComposerControlGroupKey.self, value: .trailingAction)
 
             if isRunning && !hasDraftText && attachments.isEmpty {
                 Button(action: cancelTurn) {
@@ -606,6 +618,7 @@ struct ChatComposerView: View {
                 }
                 .buttonStyle(.vesper(.danger))
                 .disabled(isCancelling)
+                .layoutValue(key: ChatComposerControlGroupKey.self, value: .trailingAction)
             } else {
                 let resolvedMode = ChatComposerSendLogic.resolveSendMode(
                     isRunning: isRunning,
@@ -619,6 +632,7 @@ struct ChatComposerView: View {
                 .disabled(!canSubmit)
                 .help(resolvedMode.hint)
                 .keyboardShortcut(.return, modifiers: [.command])
+                .layoutValue(key: ChatComposerControlGroupKey.self, value: .trailingAction)
             }
         }
     }
@@ -789,6 +803,7 @@ struct ChatComposerView: View {
                     .font(.system(size: theme.pointSize(.small), weight: .medium))
                     .foregroundStyle(p.secondaryText)
                     .lineLimit(1)
+                    .truncationMode(.tail)
                 if participants.count > 1 {
                     Text("+\(participants.count - 1)")
                         .font(.system(size: theme.pointSize(.micro), weight: .semibold))
@@ -805,7 +820,7 @@ struct ChatComposerView: View {
         .menuStyle(.button)
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
-        .fixedSize()
+        .fixedSize(horizontal: false, vertical: true)
         .help(chatId == nil ? "Choose persona" : "Mention or add personas")
     }
 
@@ -829,6 +844,7 @@ struct ChatComposerView: View {
                     .imageScale(.small)
                 Text(state.pillLabel)
                     .lineLimit(1)
+                    .truncationMode(.tail)
                 Image(systemName: "chevron.down")
                     .font(.system(size: 8, weight: .semibold))
                     .foregroundStyle(p.tertiaryText)
@@ -840,7 +856,7 @@ struct ChatComposerView: View {
             .modifier(ChatComposerGhostPill(active: showingModelPicker))
         }
         .buttonStyle(.plain)
-        .fixedSize()
+        .fixedSize(horizontal: false, vertical: true)
         .help("Model & reasoning effort")
         .popover(isPresented: $showingModelPicker, arrowEdge: .top) {
             ChatModelEffortPickerPopover(
@@ -893,6 +909,7 @@ struct ChatComposerView: View {
                     .imageScale(.small)
                 Text(shortName)
                     .lineLimit(1)
+                    .truncationMode(.middle)
                 Image(systemName: "chevron.down")
                     .font(.system(size: 8, weight: .semibold))
                     .foregroundStyle(p.tertiaryText)
@@ -906,7 +923,7 @@ struct ChatComposerView: View {
         .menuStyle(.button)
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
-        .fixedSize()
+        .fixedSize(horizontal: false, vertical: true)
         .help("Active repository")
     }
 
@@ -1822,6 +1839,67 @@ struct ChatComposerView: View {
         let parts = trimmed.split(separator: "/")
         if parts.count >= 2 { return "\(parts[parts.count - 2])/\(parts[parts.count - 1])" }
         return trimmed
+    }
+}
+
+/// Layout role tag for each control in `ChatComposerView.controlsBar`.
+private struct ChatComposerControlGroupKey: LayoutValueKey {
+    static let defaultValue: ChatComposerControlsLayoutLogic.ControlGroup = .leadingTool
+}
+
+/// Width-aware toolbar layout for `ChatComposerView.controlsBar`.
+/// Keeps a single left/right split row at wide chat widths and wraps into semantic rows
+/// strictly within the proposed width for narrow right-rail side chats and popped-out panels.
+private struct ChatComposerControlsLayout: Layout {
+    var spacing: CGFloat = 6
+    var rowSpacing: CGFloat = 6
+    var minGap: CGFloat = 8
+
+    func sizeThatFits(
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout ()
+    ) -> CGSize {
+        let result = compute(proposal: proposal, subviews: subviews)
+        return CGSize(width: result.width, height: result.height)
+    }
+
+    func placeSubviews(
+        in bounds: CGRect,
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout ()
+    ) {
+        let result = compute(
+            proposal: ProposedViewSize(width: bounds.width, height: bounds.height),
+            subviews: subviews
+        )
+        for (idx, subview) in subviews.enumerated() where idx < result.frames.count {
+            let f = result.frames[idx]
+            subview.place(
+                at: CGPoint(x: bounds.minX + f.x, y: bounds.minY + f.y),
+                anchor: .topLeading,
+                proposal: ProposedViewSize(width: f.width, height: f.height)
+            )
+        }
+    }
+
+    private func compute(proposal: ProposedViewSize, subviews: Subviews) -> ChatComposerControlsLayoutLogic.Result {
+        let items = subviews.map { subview -> ChatComposerControlsLayoutLogic.Item in
+            let ideal = subview.sizeThatFits(.unspecified)
+            return ChatComposerControlsLayoutLogic.Item(
+                group: subview[ChatComposerControlGroupKey.self],
+                width: Double(ideal.width),
+                height: Double(ideal.height)
+            )
+        }
+        return ChatComposerControlsLayoutLogic.layout(
+            items: items,
+            availableWidth: proposal.width.map(Double.init),
+            spacing: Double(spacing),
+            rowSpacing: Double(rowSpacing),
+            minGap: Double(minGap)
+        )
     }
 }
 

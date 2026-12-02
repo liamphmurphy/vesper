@@ -160,7 +160,8 @@ struct DockedChatView<ContextChips: View>: View {
                         },
                         prefill: composerPrefill,
                         onPrefillApplied: onComposerPrefillApplied,
-                        livePlan: livePlan
+                        livePlan: livePlan,
+                        docked: true
                     )
                 }
                 .padding(.top, 4)
