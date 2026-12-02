@@ -453,17 +453,40 @@ final class ComposerNSTextView: NSTextView {
         return super.performDragOperation(sender)
     }
 
+    override func setFrameSize(_ newSize: NSSize) {
+        let widthChanged = abs(frame.size.width - newSize.width) > 0.5
+        super.setFrameSize(newSize)
+        if widthChanged {
+            coordinator?.recalculateHeight()
+            if string.isEmpty {
+                needsDisplay = true
+            }
+        }
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         guard string.isEmpty, !placeholderText.isEmpty else { return }
+        let linePadding = textContainer?.lineFragmentPadding ?? 2
+        let origin = NSPoint(
+            x: textContainerOrigin.x + linePadding,
+            y: textContainerOrigin.y
+        )
+        let availableWidth = max(0, bounds.width - origin.x - textContainerInset.width - linePadding)
+        let availableHeight = max(0, bounds.height - origin.y - textContainerInset.height)
+        guard availableWidth > 0, availableHeight > 0 else { return }
+
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = .byTruncatingTail
         let attrs: [NSAttributedString.Key: Any] = [
             .font: font ?? NSFont.systemFont(ofSize: 13.5),
             .foregroundColor: placeholderColor,
+            .paragraphStyle: paragraph,
         ]
-        let origin = NSPoint(
-            x: textContainerOrigin.x + (textContainer?.lineFragmentPadding ?? 2),
-            y: textContainerOrigin.y
+        (placeholderText as NSString).draw(
+            with: NSRect(x: origin.x, y: origin.y, width: availableWidth, height: availableHeight),
+            options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
+            attributes: attrs
         )
-        (placeholderText as NSString).draw(at: origin, withAttributes: attrs)
     }
 }

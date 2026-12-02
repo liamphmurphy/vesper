@@ -38,6 +38,7 @@ struct ChatComposerSlot: View {
     var onPrefillApplied: (@MainActor (Int) -> Void)? = nil
     var livePlan: ChatLivePlanSource? = nil
     var inline: Bool = false
+    var docked: Bool = false
     var autoFocusOnSwitch: Bool = true
     var placeholderOverride: String? = nil
 
@@ -74,6 +75,7 @@ struct ChatComposerSlot: View {
             onPrefillApplied: onPrefillApplied,
             livePlan: livePlan,
             inline: inline,
+            docked: docked,
             autoFocusOnSwitch: autoFocusOnSwitch,
             placeholderOverride: placeholderOverride
         )

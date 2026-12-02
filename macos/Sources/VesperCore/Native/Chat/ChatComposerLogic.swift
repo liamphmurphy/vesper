@@ -1269,3 +1269,267 @@ public enum ChatModelEffortPickerLogic {
         )
     }
 }
+
+// MARK: - Responsive Composer Controls Layout
+
+/// Pure width-aware layout solver for `ChatComposerView.controlsBar`.
+///
+/// Keeps all controls on one left/right-split row whenever they fit (preserving the wide
+/// `ChatScreen` layout), and switches to semantic wrapped rows when the container is narrower
+/// (right-rail side chats, popped-out inspectors, or narrow windows) so controls never clip or
+/// push the composer wider than its column.
+public enum ChatComposerControlsLayoutLogic {
+    public enum ControlGroup: Sendable, Equatable {
+        case leadingTool
+        case leadingPicker
+        case trailingPicker
+        case usage
+        case runningMode
+        case trailingAction
+    }
+
+    public struct Item: Sendable, Equatable {
+        public let group: ControlGroup
+        public let width: Double
+        public let height: Double
+
+        public init(group: ControlGroup, width: Double, height: Double) {
+            self.group = group
+            self.width = max(0, width)
+            self.height = max(0, height)
+        }
+    }
+
+    public struct Frame: Sendable, Equatable {
+        public let x: Double
+        public let y: Double
+        public let width: Double
+        public let height: Double
+
+        public init(x: Double, y: Double, width: Double, height: Double) {
+            self.x = x
+            self.y = y
+            self.width = width
+            self.height = height
+        }
+
+        public var maxX: Double { x + width }
+        public var maxY: Double { y + height }
+    }
+
+    public struct Result: Sendable, Equatable {
+        public let width: Double
+        public let height: Double
+        public let frames: [Frame]
+        public let isCompact: Bool
+
+        public init(width: Double, height: Double, frames: [Frame], isCompact: Bool) {
+            self.width = width
+            self.height = height
+            self.frames = frames
+            self.isCompact = isCompact
+        }
+    }
+
+    public static func layout(
+        items: [Item],
+        availableWidth: Double?,
+        spacing: Double = 6,
+        rowSpacing: Double = 6,
+        minGap: Double = 8
+    ) -> Result {
+        guard !items.isEmpty else {
+            return Result(width: availableWidth.flatMap { $0.isFinite ? max(0, $0) : nil } ?? 0, height: 0, frames: [], isCompact: false)
+        }
+
+        if let availableWidth, availableWidth.isFinite, availableWidth <= 0 {
+            let zeroFrames = items.map { Frame(x: 0, y: 0, width: 0, height: $0.height) }
+            let h = items.map(\.height).max() ?? 0
+            return Result(width: 0, height: h, frames: zeroFrames, isCompact: true)
+        }
+
+        let finiteWidth: Double? = availableWidth.flatMap { ($0.isFinite && $0 > 0) ? $0 : nil }
+
+        let wideLeft = items.indices.filter { items[$0].group == .leadingTool || items[$0].group == .leadingPicker }
+        let wideRight = items.indices.filter {
+            items[$0].group == .trailingPicker || items[$0].group == .usage || items[$0].group == .runningMode || items[$0].group == .trailingAction
+        }
+
+        let leftWidth = rowNaturalWidth(wideLeft, items: items, spacing: spacing)
+        let rightWidth = rowNaturalWidth(wideRight, items: items, spacing: spacing)
+        let middleGap = (!wideLeft.isEmpty && !wideRight.isEmpty) ? minGap : 0
+        let singleRowMinWidth = leftWidth + middleGap + rightWidth
+
+        if finiteWidth == nil || singleRowMinWidth <= (finiteWidth ?? 0) + 0.5 {
+            let totalWidth = finiteWidth ?? singleRowMinWidth
+            let rowHeight = items.map(\.height).max() ?? 0
+            var frames = Array(repeating: Frame(x: 0, y: 0, width: 0, height: 0), count: items.count)
+
+            var x = 0.0
+            for idx in wideLeft {
+                let item = items[idx]
+                frames[idx] = Frame(x: x, y: (rowHeight - item.height) / 2, width: item.width, height: item.height)
+                x += item.width + spacing
+            }
+
+            var rx = max(x, totalWidth - rightWidth)
+            for idx in wideRight {
+                let item = items[idx]
+                frames[idx] = Frame(x: rx, y: (rowHeight - item.height) / 2, width: item.width, height: item.height)
+                rx += item.width + spacing
+            }
+
+            return Result(width: totalWidth, height: rowHeight, frames: frames, isCompact: false)
+        }
+
+        // Compact multi-row arrangement strictly within `maxWidth`.
+        let maxWidth = finiteWidth!
+        let leadingTools = items.indices.filter { items[$0].group == .leadingTool }
+        let leadingPickers = items.indices.filter { items[$0].group == .leadingPicker }
+        let trailingPickers = items.indices.filter { items[$0].group == .trailingPicker }
+        let usageItems = items.indices.filter { items[$0].group == .usage }
+        let runningModes = items.indices.filter { items[$0].group == .runningMode }
+        let trailingActions = items.indices.filter { items[$0].group == .trailingAction }
+
+        let toolsWidth = rowNaturalWidth(leadingTools, items: items, spacing: spacing)
+        let actionsWithUsage = usageItems + trailingActions
+        let actionsWithUsageWidth = rowNaturalWidth(actionsWithUsage, items: items, spacing: spacing)
+        let actionsOnlyWidth = rowNaturalWidth(trailingActions, items: items, spacing: spacing)
+
+        let gapForBottomWithUsage = (!leadingTools.isEmpty && !actionsWithUsage.isEmpty) ? minGap : 0
+        let usageFitsOnBottomRow = !usageItems.isEmpty
+            && (toolsWidth + gapForBottomWithUsage + actionsWithUsageWidth <= maxWidth + 0.5)
+
+        let upperIndices: [Int] = leadingPickers
+            + trailingPickers
+            + (usageFitsOnBottomRow ? [] : usageItems)
+            + runningModes
+        let bottomTrailing = usageFitsOnBottomRow ? actionsWithUsage : trailingActions
+        let bottomTrailingWidth = usageFitsOnBottomRow ? actionsWithUsageWidth : actionsOnlyWidth
+
+        var frames = Array(repeating: Frame(x: 0, y: 0, width: 0, height: 0), count: items.count)
+        var y = 0.0
+
+        // Upper flow rows (pickers, optional usage, optional running mode switcher).
+        y = placeFlowRows(
+            indices: upperIndices,
+            items: items,
+            maxWidth: maxWidth,
+            startY: y,
+            spacing: spacing,
+            rowSpacing: rowSpacing,
+            trailingAlign: false,
+            frames: &frames
+        )
+
+        // Bottom action row(s): leading tools on left, primary actions right-aligned.
+        let hasUpper = !upperIndices.isEmpty
+        let hasBottom = !leadingTools.isEmpty || !bottomTrailing.isEmpty
+        if hasBottom {
+            if hasUpper { y += rowSpacing }
+            let bottomGap = (!leadingTools.isEmpty && !bottomTrailing.isEmpty) ? minGap : 0
+            if toolsWidth + bottomGap + bottomTrailingWidth <= maxWidth + 0.5 {
+                let rowHeight = (leadingTools + bottomTrailing).map { items[$0].height }.max() ?? 0
+                var x = 0.0
+                for idx in leadingTools {
+                    let item = items[idx]
+                    let w = min(item.width, maxWidth)
+                    frames[idx] = Frame(x: x, y: y + (rowHeight - item.height) / 2, width: w, height: item.height)
+                    x += w + spacing
+                }
+                var rx = max(x, maxWidth - bottomTrailingWidth)
+                for idx in bottomTrailing {
+                    let item = items[idx]
+                    let w = min(item.width, maxWidth)
+                    frames[idx] = Frame(x: rx, y: y + (rowHeight - item.height) / 2, width: w, height: item.height)
+                    rx += w + spacing
+                }
+                y += rowHeight
+            } else {
+                // Ultra-narrow fallback: wrap leading tools above right-aligned trailing actions.
+                if !leadingTools.isEmpty {
+                    y = placeFlowRows(
+                        indices: leadingTools,
+                        items: items,
+                        maxWidth: maxWidth,
+                        startY: y,
+                        spacing: spacing,
+                        rowSpacing: rowSpacing,
+                        trailingAlign: false,
+                        frames: &frames
+                    )
+                    if !bottomTrailing.isEmpty { y += rowSpacing }
+                }
+                if !bottomTrailing.isEmpty {
+                    y = placeFlowRows(
+                        indices: bottomTrailing,
+                        items: items,
+                        maxWidth: maxWidth,
+                        startY: y,
+                        spacing: spacing,
+                        rowSpacing: rowSpacing,
+                        trailingAlign: true,
+                        frames: &frames
+                    )
+                }
+            }
+        }
+
+        return Result(width: maxWidth, height: y, frames: frames, isCompact: true)
+    }
+
+    private static func rowNaturalWidth(_ indices: [Int], items: [Item], spacing: Double) -> Double {
+        guard !indices.isEmpty else { return 0 }
+        let sum = indices.reduce(0.0) { $0 + items[$1].width }
+        return sum + spacing * Double(indices.count - 1)
+    }
+
+    private static func placeFlowRows(
+        indices: [Int],
+        items: [Item],
+        maxWidth: Double,
+        startY: Double,
+        spacing: Double,
+        rowSpacing: Double,
+        trailingAlign: Bool,
+        frames: inout [Frame]
+    ) -> Double {
+        guard !indices.isEmpty else { return startY }
+        var rows: [[Int]] = []
+        var currentRow: [Int] = []
+        var currentWidth = 0.0
+
+        for idx in indices {
+            let w = min(items[idx].width, maxWidth)
+            let needed = currentRow.isEmpty ? w : currentWidth + spacing + w
+            if !currentRow.isEmpty && needed > maxWidth + 0.5 {
+                rows.append(currentRow)
+                currentRow = [idx]
+                currentWidth = w
+            } else {
+                currentRow.append(idx)
+                currentWidth = needed
+            }
+        }
+        if !currentRow.isEmpty {
+            rows.append(currentRow)
+        }
+
+        var y = startY
+        for (rowOffset, row) in rows.enumerated() {
+            if rowOffset > 0 { y += rowSpacing }
+            let rowHeight = row.map { items[$0].height }.max() ?? 0
+            let widths = row.map { min(items[$0].width, maxWidth) }
+            let usedWidth = widths.reduce(0.0, +) + spacing * Double(max(0, row.count - 1))
+            var x = trailingAlign ? max(0, maxWidth - usedWidth) : 0.0
+            for (i, idx) in row.enumerated() {
+                let w = widths[i]
+                let h = items[idx].height
+                frames[idx] = Frame(x: x, y: y + (rowHeight - h) / 2, width: w, height: h)
+                x += w + spacing
+            }
+            y += rowHeight
+        }
+        return y
+    }
+}
