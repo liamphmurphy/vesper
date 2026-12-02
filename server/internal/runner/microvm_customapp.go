@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
@@ -349,6 +350,7 @@ func (b *MicroVM) bootCustomAppVM(ctx context.Context, avm *customAppVM, shares 
 	eg := microvm.NewEgress(microvm.EgressConfig{
 		Log:                b.logger(),
 		CacheHandler:       b.cacheHandler(),
+		AppRPCHandler:      b.getCustomAppRPCHandler(),
 		Resolver:           b.Resolver,
 		TestUpstreams:      b.TestUpstreams,
 		AllowPublic:        avm.allowPublic.Load,
@@ -785,6 +787,31 @@ func (b *MicroVM) NotifyAppWindowClosed(appID uuid.UUID) {
 		delay = d
 	}
 	b.scheduleCustomAppIdlePauseLocked(avm, delay)
+}
+
+func (b *MicroVM) SetAppRPCHandler(h http.Handler) {
+	b.customAppMu.Lock()
+	b.customAppRPC = h
+	vms := make([]*customAppVM, 0, len(b.customApps))
+	for _, avm := range b.customApps {
+		vms = append(vms, avm)
+	}
+	b.customAppMu.Unlock()
+
+	for _, avm := range vms {
+		avm.mu.Lock()
+		eg := avm.egress
+		avm.mu.Unlock()
+		if eg != nil {
+			eg.SetAppRPCHandler(h)
+		}
+	}
+}
+
+func (b *MicroVM) getCustomAppRPCHandler() http.Handler {
+	b.customAppMu.Lock()
+	defer b.customAppMu.Unlock()
+	return b.customAppRPC
 }
 
 func (b *MicroVM) cleanupCustomApps(ctx context.Context) {

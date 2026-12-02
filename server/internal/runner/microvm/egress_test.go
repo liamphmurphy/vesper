@@ -789,3 +789,56 @@ func TestEgressAllowCacheUpstreamWhilePublicDenied(t *testing.T) {
 		t.Fatalf("expected 2 upstream hits with AllowCacheUpstream=true, got %d", upstreamHits.Load())
 	}
 }
+
+func TestEgressAppRPCHostReachableWhileOfflineAnd404WhenUnset(t *testing.T) {
+	eg := NewEgress(EgressConfig{
+		AllowPublic: func() bool { return false },
+	})
+	defer eg.Close()
+
+	// 1. DNS resolves app-rpc.vesper.internal to internalAppRPCIP even while offline.
+	resp, err := eg.HandleDNSPacket(context.Background(), makeDNSQuery(t, InternalAppRPCHost, dnsmessage.TypeA))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hdr, ips := parseDNSResponse(t, resp); hdr.RCode != dnsmessage.RCodeSuccess || len(ips) != 1 || ips[0] != internalAppRPCIP {
+		t.Fatalf("app-rpc DNS = %v %v, want %v", hdr.RCode, ips, internalAppRPCIP)
+	}
+
+	hc := &http.Client{
+		Transport: &http.Transport{
+			DialContext: func(context.Context, string, string) (net.Conn, error) {
+				c, s := net.Pipe()
+				go eg.ServeTCPConn(s)
+				_ = guestproto.WriteEgressTCPHeader(c, net.IP(internalAppRPCIP[:]), 80)
+				return c, nil
+			},
+		},
+	}
+
+	// 2. When AppRPCHandler is nil (non-custom-app VMs), requests return 404.
+	res, err := hc.Post("http://"+InternalAppRPCHost+"/rpc", "application/json", strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatalf("POST /rpc unset: %v", err)
+	}
+	_, _ = io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != http.StatusNotFound {
+		t.Fatalf("unset AppRPCHandler status = %d, want 404", res.StatusCode)
+	}
+
+	// 3. Attaching AppRPCHandler routes requests while AllowPublic remains false.
+	eg.SetAppRPCHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	}))
+	res, err = hc.Post("http://"+InternalAppRPCHost+"/rpc", "application/json", strings.NewReader(`{"method":"sql"}`))
+	if err != nil {
+		t.Fatalf("POST /rpc set: %v", err)
+	}
+	body, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK || string(body) != `{"ok":true}` {
+		t.Fatalf("attached AppRPCHandler = %d %q", res.StatusCode, string(body))
+	}
+}

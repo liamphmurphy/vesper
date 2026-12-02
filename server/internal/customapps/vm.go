@@ -3,6 +3,7 @@ package customapps
 import (
 	"context"
 	"io"
+	"net/http"
 	"time"
 
 	"github.com/google/uuid"
@@ -99,4 +100,8 @@ type VMBackend interface {
 	// NotifyAppWindowClosed hints that the user closed the app's window,
 	// accelerating idle pause once active calls complete.
 	NotifyAppWindowClosed(appID uuid.UUID)
+
+	// SetAppRPCHandler attaches the host-side HTTP RPC broker served to Custom App
+	// microVMs at http://app-rpc.vesper.internal/rpc over AF_VSOCK.
+	SetAppRPCHandler(h http.Handler)
 }

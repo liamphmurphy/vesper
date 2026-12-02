@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path"
@@ -86,6 +87,7 @@ type Nix struct {
 
 	mu            sync.Mutex
 	vmBackend     VMBackend
+	rpcBroker     *AppRPCBroker
 	active        map[uuid.UUID]*activeNixJob
 	cache         map[string]cachedNixPkg
 	inflight      map[string]*resolveFlight
@@ -95,6 +97,20 @@ type Nix struct {
 
 const vmWorkDirPrefix = "vm:"
 
+// RPCBroker returns the host-side HTTP RPC broker used to authenticate
+// capability-gated SQL/API/secretFetch calls from polyglot Nix processes.
+func (n *Nix) RPCBroker() *AppRPCBroker {
+	if n == nil {
+		return nil
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.rpcBroker == nil {
+		n.rpcBroker = &AppRPCBroker{}
+	}
+	return n.rpcBroker
+}
+
 // SetVM attaches or clears the Custom App microVM backend used to run Nix jobs.
 func (n *Nix) SetVM(vm VMBackend) {
 	if n == nil {
@@ -102,7 +118,14 @@ func (n *Nix) SetVM(vm VMBackend) {
 	}
 	n.mu.Lock()
 	n.vmBackend = vm
+	if vm != nil && n.rpcBroker == nil {
+		n.rpcBroker = &AppRPCBroker{}
+	}
+	broker := n.rpcBroker
 	n.mu.Unlock()
+	if vm != nil && broker != nil {
+		vm.SetAppRPCHandler(broker)
+	}
 }
 
 func (n *Nix) vm() VMBackend {
@@ -146,6 +169,7 @@ type NixStartInput struct {
 	KeepFiles   bool              `json:"keep_files"`
 	AllowPublic bool              `json:"-"`
 	AppFiles    map[string]string `json:"-"`
+	RPCHandler  AppRPCHandler     `json:"-"`
 }
 
 // NixFile is one output file produced inside a job's working directory.
@@ -528,6 +552,18 @@ func (n *Nix) start(ctx context.Context, appID uuid.UUID, slug string, appMounts
 	}
 
 	if vm := n.vm(); vm != nil {
+		var rpcEnv map[string]string
+		revokeRPC := func() {}
+		if in.RPCHandler != nil {
+			broker := n.RPCBroker()
+			tok, rev := broker.Register(in.RPCHandler)
+			revokeRPC = rev
+			rpcEnv = map[string]string{
+				"VESPER_RPC_URL":   InternalAppRPCURL,
+				"VESPER_RPC_TOKEN": tok,
+			}
+		}
+
 		guestJobRoot := "/workspace/nix/" + row.ID.String()
 		guestWorkDir := guestJobRoot + "/work"
 		jobCtx, cancel := context.WithTimeout(context.Background(), timeout)
@@ -555,12 +591,13 @@ func (n *Nix) start(ctx context.Context, appID uuid.UUID, slug string, appMounts
 			defer n.wg.Done()
 			defer close(aj.done)
 			defer cancel()
+			defer revokeRPC()
 			defer func() {
 				n.mu.Lock()
 				delete(n.active, row.ID)
 				n.mu.Unlock()
 			}()
-			n.runJobInVM(jobCtx, vm, aj, row, spec, guestJobRoot, guestWorkDir, v, timeout)
+			n.runJobInVM(jobCtx, vm, aj, row, spec, guestJobRoot, guestWorkDir, v, rpcEnv, timeout)
 		}()
 		return nixJobFromRow(row, []NixFile{}), aj, nil
 	}
@@ -603,6 +640,22 @@ func (n *Nix) start(ctx context.Context, appID uuid.UUID, slug string, appMounts
 		}
 		mountEnv["VESPER_APP_DIR"] = filepath.Join(workDir, ".app")
 	}
+	revokeRPC := func() {}
+	if in.RPCHandler != nil {
+		broker := n.RPCBroker()
+		rpcURL, rerr := broker.LoopbackURL()
+		if rerr != nil {
+			cleanupOnErr()
+			return NixJob{}, nil, rerr
+		}
+		tok, rev := broker.Register(in.RPCHandler)
+		revokeRPC = rev
+		if mountEnv == nil {
+			mountEnv = map[string]string{}
+		}
+		mountEnv["VESPER_RPC_URL"] = rpcURL
+		mountEnv["VESPER_RPC_TOKEN"] = tok
+	}
 
 	jobCtx, cancel := context.WithTimeout(context.Background(), timeout)
 	aj := &activeNixJob{
@@ -624,6 +677,7 @@ func (n *Nix) start(ctx context.Context, appID uuid.UUID, slug string, appMounts
 		defer n.wg.Done()
 		defer close(aj.done)
 		defer cancel()
+		defer revokeRPC()
 		defer func() {
 			n.mu.Lock()
 			delete(n.active, row.ID)
@@ -899,6 +953,7 @@ func (n *Nix) runJobInVM(
 	spec VMAppSpec,
 	guestJobRoot, guestWorkDir string,
 	v validatedNixInput,
+	rpcEnv map[string]string,
 	timeout time.Duration,
 ) {
 	q := store.New(n.Pool)
@@ -936,6 +991,9 @@ func (n *Nix) runJobInVM(
 		"LANG":            "C.UTF-8",
 	}
 	for k, val := range v.Env {
+		envMap[k] = val
+	}
+	for k, val := range rpcEnv {
 		envMap[k] = val
 	}
 
@@ -1663,7 +1721,8 @@ func (n *Nix) forget(_ context.Context, rows []store.ListCustomAppNixJobWorkDirs
 	}
 }
 
-// Close cancels running Nix jobs and waits for them to clean up.
+// Close cancels running Nix jobs, waits for them to clean up, and closes the
+// host RPC broker.
 func (n *Nix) Close() {
 	if n == nil {
 		return
@@ -1673,8 +1732,12 @@ func (n *Nix) Close() {
 		aj.canceled.Store(true)
 		aj.cancel()
 	}
+	broker := n.rpcBroker
 	n.mu.Unlock()
 	n.wg.Wait()
+	if broker != nil {
+		broker.Close()
+	}
 }
 
 func (n *Nix) isActive(id uuid.UUID) bool {
@@ -1828,6 +1891,21 @@ func handleNixRPC(ctx context.Context, mc *MCPCallContext, method string, raw js
 		}
 		in.AllowPublic = ModeFor(mc.Capabilities, "app.http:outbound") == agentdef.Allowed
 		in.AppFiles = mc.AppFiles
+		// Clone a race-free MCPCallContext snapshot for the polyglot RPC bridge
+		// so Python/Go/Rust/shell scripts can invoke sql, sql_batch, api,
+		// http_fetch, and host-side secret_fetch through the exact same
+		// capability gate without secrets ever entering the VM.
+		rpcMC := *mc
+		rpcMC.Capabilities = maps.Clone(mc.Capabilities)
+		rpcMC.AlwaysAllow = false
+		rpcMC.OnGrantCapability = nil
+		if method == "nix_start" {
+			rpcMC.Interactive = false
+			rpcMC.Approved = false
+		}
+		in.RPCHandler = func(rctx context.Context, rpcMethod string, rpcParams json.RawMessage) (any, error) {
+			return handleWorkerRPC(rctx, &rpcMC, rpcMethod, rpcParams)
+		}
 		if method == "nix_start" {
 			return mc.Nix.Start(ctx, mc.AppID, mc.Slug, mc.Mounts, in)
 		}
