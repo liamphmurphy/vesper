@@ -42,7 +42,10 @@ func (s *Server) agentDeps() agentapi.Deps {
 		WarRoom:     s.warRoomService(),
 		CodeGraph:   s.codeGraphExplorer(),
 		DBStudio:    s.dbStudioService(),
-		Events:      s.Events,
+		MsgBridge:   s.msgBridgeService(),
+		Checkpoints:    s.checkpointsService(),
+		SkillProposals: s.skillProposalsService(),
+		Events:         s.Events,
 		AppAPICall: func(ctx context.Context, user store.User, method, rawPath string, body any) (any, error) {
 			cleaned, _, err := validateCustomAppAPIRequest(method, rawPath)
 			if err != nil {

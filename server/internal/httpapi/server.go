@@ -27,12 +27,14 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/artifacts"
 	"github.com/liamphmurphy/vesper/server/internal/auth"
 	"github.com/liamphmurphy/vesper/server/internal/blob"
+	"github.com/liamphmurphy/vesper/server/internal/checkpoints"
 	"github.com/liamphmurphy/vesper/server/internal/codegraph"
 	"github.com/liamphmurphy/vesper/server/internal/connectors"
 	"github.com/liamphmurphy/vesper/server/internal/customapps"
 	"github.com/liamphmurphy/vesper/server/internal/designs"
 	"github.com/liamphmurphy/vesper/server/internal/githubpr"
 	"github.com/liamphmurphy/vesper/server/internal/mail"
+	"github.com/liamphmurphy/vesper/server/internal/msgbridge"
 	"github.com/liamphmurphy/vesper/server/internal/media"
 	"github.com/liamphmurphy/vesper/server/internal/media/providers/gemini"
 	"github.com/liamphmurphy/vesper/server/internal/realtime"
@@ -40,6 +42,7 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/runs"
 	"github.com/liamphmurphy/vesper/server/internal/secrets"
 	"github.com/liamphmurphy/vesper/server/internal/semantic"
+	"github.com/liamphmurphy/vesper/server/internal/skillproposals"
 	"github.com/liamphmurphy/vesper/server/internal/speech"
 	"github.com/liamphmurphy/vesper/server/internal/statemedia"
 	"github.com/liamphmurphy/vesper/server/internal/store"
@@ -75,6 +78,18 @@ type Server struct {
 	Retention     *retention.Service
 	retentionSvc  *retention.Service
 	retentionOnce sync.Once
+	// MsgBridge serves the allowlisted Messaging Bridge (iMessage / Signal); lazily constructed when nil.
+	MsgBridge       *msgbridge.Service
+	msgBridgeSvc    *msgbridge.Service
+	msgBridgeOnce   sync.Once
+	// Checkpoints serves pre-turn workspace/Knowledge snapshots for /rollback; lazily constructed when nil.
+	Checkpoints        *checkpoints.Service
+	checkpointsSvc     *checkpoints.Service
+	checkpointsOnce    sync.Once
+	// SkillProposals serves proposal-gated SKILL.md extraction & Curator; lazily constructed when nil.
+	SkillProposals     *skillproposals.Service
+	skillProposalsSvc  *skillproposals.Service
+	skillProposalsOnce sync.Once
 	// PublicURL is how agents reach this server (the /mcp link shown with tokens).
 	PublicURL      string
 	Blobs          *blob.Store
@@ -202,6 +217,9 @@ func (s *Server) mountAPIRoutes(mux *http.ServeMux) {
 	s.warRoomRoutes(mux)
 	s.codeGraphRoutes(mux)
 	s.dbStudioRoutes(mux)
+	s.messagingBridgeRoutes(mux)
+	s.checkpointsRoutes(mux)
+	s.skillProposalsRoutes(mux)
 	strict := api.NewStrictHandlerWithOptions(s, nil, api.StrictHTTPServerOptions{
 		RequestErrorHandlerFunc: func(w http.ResponseWriter, r *http.Request, err error) {
 			writeError(w, http.StatusBadRequest, api.Invalid, err.Error(), "")
