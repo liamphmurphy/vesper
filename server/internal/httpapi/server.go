@@ -118,6 +118,10 @@ type Server struct {
 	customAppHLSOnce                  sync.Once
 	// CustomAppNixResolve overrides Nix package resolution, for tests.
 	CustomAppNixResolve func(context.Context, string) (string, error)
+	// WebFetchTransport and WebFetchAllowInsecure override fetch_url's SSRF-checked
+	// HTTPS transport in tests; production leaves them nil/false.
+	WebFetchTransport     http.RoundTripper
+	WebFetchAllowInsecure bool
 	// CustomAppNixScratchDir sets where Nix job scratch directories live.
 	CustomAppNixScratchDir string
 	// CustomAppNixDisableSandbox disables Seatbelt sandboxing for Nix jobs, for tests.

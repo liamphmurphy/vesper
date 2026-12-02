@@ -2442,6 +2442,40 @@ func (q *Queries) ListChatsForUser(ctx context.Context, arg ListChatsForUserPara
 	return items, nil
 }
 
+const listMatchingChatUserMessages = `-- name: ListMatchingChatUserMessages :many
+SELECT m.body_md FROM chat_messages m
+WHERE m.role = 'user' AND strpos(m.body_md, $1::text) > 0
+  AND m.session_id = $2
+ORDER BY m.seq DESC
+LIMIT 25
+`
+
+type ListMatchingChatUserMessagesParams struct {
+	Text      string
+	SessionID uuid.UUID
+}
+
+// User messages in a chat containing text, for exact URL or template boundary checks.
+func (q *Queries) ListMatchingChatUserMessages(ctx context.Context, arg ListMatchingChatUserMessagesParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, listMatchingChatUserMessages, arg.Text, arg.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var body_md string
+		if err := rows.Scan(&body_md); err != nil {
+			return nil, err
+		}
+		items = append(items, body_md)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPersonaCharacterProposals = `-- name: ListPersonaCharacterProposals :many
 SELECT id, chat_id, run_id, proposed_by, target_persona_id, character_svg, summary, state, created_at, decided_at FROM persona_character_proposals WHERE chat_id = $1 ORDER BY created_at, id
 `

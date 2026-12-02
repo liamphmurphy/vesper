@@ -310,6 +310,14 @@ SELECT EXISTS (
     AND m.session_id IN (SELECT c.session_id FROM chat_messages c WHERE c.run_id = sqlc.arg(run_id))
 ) AS mentioned;
 
+-- name: ListMatchingChatUserMessages :many
+-- User messages in a chat containing text, for exact URL or template boundary checks.
+SELECT m.body_md FROM chat_messages m
+WHERE m.role = 'user' AND strpos(m.body_md, sqlc.arg(text)::text) > 0
+  AND m.session_id = sqlc.arg(session_id)
+ORDER BY m.seq DESC
+LIMIT 25;
+
 -- name: RunWebSearchEvents :many
 -- A run's WebSearch calls and results, for the WebFetch allowlist.
 SELECT type, payload FROM run_events
