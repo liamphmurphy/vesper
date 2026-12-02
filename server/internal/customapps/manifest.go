@@ -53,7 +53,7 @@ var (
 )
 
 // reservedSlugs protects built-in workbench routes; "finance" is explicitly allowed.
-var reservedSlugs = []string{"docs", "slides", "designs", "new"}
+var reservedSlugs = []string{"docs", "slides", "designs", "sheets", "new"}
 
 var allowedExts = []string{
 	".tsx", ".ts", ".jsx", ".js", ".mjs", ".cjs", ".css", ".sql", ".json",
