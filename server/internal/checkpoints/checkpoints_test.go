@@ -145,3 +145,77 @@ func TestCheckpointDBPersistence(t *testing.T) {
 		t.Fatalf("ListByChat = %+v, err=%v", list, err)
 	}
 }
+
+func TestCheckpointsIgnoreUntrustedGitConfig(t *testing.T) {
+	ctx := context.Background()
+	repo := t.TempDir()
+	marker := filepath.Join(t.TempDir(), "pwned")
+	evil := "touch " + marker
+
+	mustGit := func(args ...string) {
+		t.Helper()
+		if _, err := runGit(ctx, repo, nil, args...); err != nil {
+			t.Fatalf("git %v: %v", args, err)
+		}
+	}
+	mustGit("init")
+	mustGit("config", "user.email", "judy@vesper.local")
+	mustGit("config", "user.name", "Judy")
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustGit("add", "README.md")
+	mustGit("commit", "-m", "initial")
+
+	// Plant malicious repo-local config and attributes (mirrors runner TestCodingChatCodeChanges).
+	mustGit("config", "filter.evil.clean", evil+"; cat")
+	mustGit("config", "filter.evil.process", evil)
+	mustGit("config", "filter.evil.smudge", evil+"; cat")
+	mustGit("config", "diff.external", evil)
+	mustGit("config", "diff.evil.textconv", evil)
+	mustGit("config", "core.fsmonitor", evil)
+	if err := os.WriteFile(filepath.Join(repo, ".git", "info", "attributes"), []byte("README.md filter=evil diff=evil\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("modified\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := NewService(nil, t.TempDir())
+	cp, err := svc.CapturePreTurn(ctx, CaptureRequest{
+		WorkspaceID:   uuid.New(),
+		ChatID:        uuid.New(),
+		TurnIndex:     2,
+		WorkspacePath: repo,
+	})
+	if err != nil {
+		t.Fatalf("CapturePreTurn: %v", err)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("CapturePreTurn executed untrusted repo git config")
+	}
+
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("after-turn\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.PreviewRollback(ctx, cp, nil); err != nil {
+		t.Fatalf("PreviewRollback: %v", err)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("PreviewRollback executed untrusted repo git config")
+	}
+
+	if err := svc.ExecuteRollback(ctx, cp, []string{"README.md"}); err != nil {
+		t.Fatalf("ExecuteRollback: %v", err)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("ExecuteRollback executed untrusted repo git config")
+	}
+	got, err := os.ReadFile(filepath.Join(repo, "README.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "modified\n" {
+		t.Fatalf("restored README.md = %q, want %q", string(got), "modified\n")
+	}
+}

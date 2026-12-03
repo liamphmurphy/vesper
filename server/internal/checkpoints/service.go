@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -222,8 +223,12 @@ func (s *Service) PreviewRollback(ctx context.Context, cp Checkpoint, postTurnEd
 		return preview, nil
 	}
 
-	// Diff checkpoint tree against current working tree.
-	namesOut, err := runGit(ctx, cp.WorkspacePath, nil, "diff", "--name-status", cp.GitTreeSHA)
+	// Diff checkpoint tree against current working tree without executing repo hooks/filters/textconv.
+	safeEnv, err := safeGitEnv(ctx, cp.WorkspacePath, nil)
+	if err != nil {
+		return preview, fmt.Errorf("prepare safe git env: %w", err)
+	}
+	namesOut, err := runGit(ctx, cp.WorkspacePath, safeEnv, "diff", "--no-ext-diff", "--no-textconv", "--name-status", cp.GitTreeSHA)
 	if err != nil {
 		return preview, fmt.Errorf("git diff name-status: %w", err)
 	}
@@ -244,7 +249,7 @@ func (s *Service) PreviewRollback(ctx context.Context, cp Checkpoint, postTurnEd
 			DefaultSelected: !conflicted,
 		})
 	}
-	patchOut, err := runGit(ctx, cp.WorkspacePath, nil, "diff", cp.GitTreeSHA)
+	patchOut, err := runGit(ctx, cp.WorkspacePath, safeEnv, "diff", "--no-ext-diff", "--no-textconv", cp.GitTreeSHA)
 	if err == nil {
 		preview.Patch = patchOut
 	}
@@ -259,13 +264,17 @@ func (s *Service) ExecuteRollback(ctx context.Context, cp Checkpoint, selectedFi
 		if cp.GitTreeSHA == "" || cp.WorkspacePath == "" {
 			return errors.New("checkpoint missing git tree sha or workspace path")
 		}
+		safeEnv, err := safeGitEnv(ctx, cp.WorkspacePath, nil)
+		if err != nil {
+			return fmt.Errorf("prepare safe git env: %w", err)
+		}
 		args := []string{"checkout", cp.GitTreeSHA, "--"}
 		if len(selectedFiles) == 0 {
 			args = append(args, ".")
 		} else {
 			args = append(args, selectedFiles...)
 		}
-		if _, err := runGit(ctx, cp.WorkspacePath, nil, args...); err != nil {
+		if _, err := runGit(ctx, cp.WorkspacePath, safeEnv, args...); err != nil {
 			return fmt.Errorf("git checkout tree: %w", err)
 		}
 	case KindFolderSnapshot:
@@ -293,7 +302,8 @@ func isGitRepo(ctx context.Context, dir string) bool {
 
 // captureGitTree writes a tree object for the full working directory (tracked +
 // untracked) using a temporary GIT_INDEX_FILE so the repo's real index and
-// git stash remain completely untouched.
+// git stash remain completely untouched. Untrusted repo filters, hooks, and
+// fsmonitor configs are neutralized before touching the working tree.
 func captureGitTree(ctx context.Context, dir string) (string, error) {
 	tmpIndex, err := os.CreateTemp("", "vesper-git-index-*")
 	if err != nil {
@@ -304,7 +314,10 @@ func captureGitTree(ctx context.Context, dir string) (string, error) {
 	_ = os.Remove(tmpPath)
 	defer os.Remove(tmpPath)
 
-	env := append(os.Environ(), "GIT_INDEX_FILE="+tmpPath)
+	env, err := safeGitEnv(ctx, dir, []string{"GIT_INDEX_FILE=" + tmpPath})
+	if err != nil {
+		return "", err
+	}
 	// Ignore error if repo has no HEAD commit yet.
 	_, _ = runGit(ctx, dir, env, "read-tree", "HEAD")
 	if _, err := runGit(ctx, dir, env, "add", "-A"); err != nil {
@@ -317,11 +330,58 @@ func captureGitTree(ctx context.Context, dir string) (string, error) {
 	return strings.TrimSpace(sha), nil
 }
 
+// safeGitEnv lists repository config keys and overrides any clean/process/smudge
+// filters and diff textconv/command drivers via GIT_CONFIG_COUNT so git never
+// executes arbitrary commands from an untrusted repository's .git/config or
+// .gitattributes during checkpoint capture, preview, or rollback.
+func safeGitEnv(ctx context.Context, dir string, extra []string) ([]string, error) {
+	out, err := runGit(ctx, dir, nil, "config", "--list", "-z")
+	if err != nil {
+		return nil, fmt.Errorf("git config --list: %w", err)
+	}
+	var keys []string
+	seen := map[string]bool{}
+	for _, rec := range bytes.Split([]byte(out), []byte{0}) {
+		key, _, _ := strings.Cut(string(rec), "\n")
+		lk := strings.ToLower(strings.TrimSpace(key))
+		if lk == "" || seen[lk] {
+			continue
+		}
+		isFilter := strings.HasPrefix(lk, "filter.") && (strings.HasSuffix(lk, ".clean") || strings.HasSuffix(lk, ".process") || strings.HasSuffix(lk, ".smudge"))
+		isDiffDriver := strings.HasPrefix(lk, "diff.") && (strings.HasSuffix(lk, ".textconv") || strings.HasSuffix(lk, ".command"))
+		if isFilter || isDiffDriver {
+			seen[lk] = true
+			keys = append(keys, key)
+		}
+	}
+	base := append([]string{}, os.Environ()...)
+	base = append(base, "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0")
+	base = append(base, extra...)
+	if len(keys) > 0 {
+		base = append(base, "GIT_CONFIG_COUNT="+strconv.Itoa(len(keys)))
+		for i, k := range keys {
+			base = append(base, "GIT_CONFIG_KEY_"+strconv.Itoa(i)+"="+k)
+			base = append(base, "GIT_CONFIG_VALUE_"+strconv.Itoa(i)+"=")
+		}
+	}
+	return base, nil
+}
+
 func runGit(ctx context.Context, dir string, env []string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", args...)
+	safeArgs := append([]string{
+		"-c", "core.quotepath=off",
+		"-c", "diff.external=",
+		"-c", "core.pager=cat",
+		"-c", "color.ui=false",
+		"-c", "core.fsmonitor=false",
+		"-c", "core.hooksPath=/dev/null",
+	}, args...)
+	cmd := exec.CommandContext(ctx, "git", safeArgs...)
 	cmd.Dir = dir
 	if env != nil {
 		cmd.Env = env
+	} else {
+		cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0")
 	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
