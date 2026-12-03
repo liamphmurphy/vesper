@@ -1,0 +1,329 @@
+package prgates_test
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/liamphmurphy/vesper/server/internal/codegraph"
+	"github.com/liamphmurphy/vesper/server/internal/prgates"
+)
+
+func TestPolicyPresetsAndNormalize(t *testing.T) {
+	off := prgates.PresetPolicy(prgates.PresetOff)
+	if off.AnyEnabled() || off.EnabledCount() != 0 {
+		t.Fatalf("off preset enabled=%d", off.EnabledCount())
+	}
+
+	fast := prgates.PresetPolicy(prgates.PresetFast)
+	if fast.EnabledCount() != 3 || !fast.PRContract || !fast.CleanWorktree || !fast.NoSecretsAndPatterns || fast.Tests {
+		t.Fatalf("unexpected fast preset: %+v", fast)
+	}
+
+	std := prgates.PresetPolicy(prgates.PresetStandard)
+	if std.EnabledCount() != 8 || !std.Build || !std.Lint || !std.Tests || std.CodegenSync {
+		t.Fatalf("unexpected standard preset: %+v", std)
+	}
+
+	strict := prgates.PresetPolicy(prgates.PresetStrict)
+	if strict.EnabledCount() != prgates.TotalGates() || strict.MaxChangedLines != 400 || strict.MaxChangedFiles != 12 {
+		t.Fatalf("unexpected strict preset: %+v", strict)
+	}
+
+	// Preset-only expansion: specifying preset="strict" with zero flags expands it.
+	p := prgates.Policy{Preset: prgates.PresetStrict}
+	if err := p.Normalize(); err != nil {
+		t.Fatalf("normalize preset expansion: %v", err)
+	}
+	if !p.NoUnwiredExports || p.Preset != prgates.PresetStrict {
+		t.Fatalf("expected expanded strict preset, got %+v", p)
+	}
+
+	// Custom checkbox combo canonicalizes to "custom".
+	custom := prgates.Policy{Preset: prgates.PresetStandard, PRContract: true, Tests: true}
+	if err := custom.Normalize(); err != nil {
+		t.Fatalf("normalize custom: %v", err)
+	}
+	if custom.Preset != prgates.PresetCustom {
+		t.Fatalf("preset = %q, want custom", custom.Preset)
+	}
+
+	// Invalid bounds rejected.
+	bad := prgates.Policy{PRContract: true, MaxTitleLength: 5}
+	if err := bad.Normalize(); err == nil {
+		t.Fatal("expected error for tiny max_title_length")
+	}
+}
+
+func TestParseYAMLValidationAndResolution(t *testing.T) {
+	raw := `
+version: 1
+commands:
+  build:
+    - name: Go build
+      dir: server
+      run: go build ./...
+      when_changed: ["server/**"]
+  lint:
+    - name: Go vet
+      dir: server
+      run: go vet ./...
+forbidden_patterns:
+  - id: no-swallowed-sql
+    name: No swallowed SQL errors
+    pattern: '_\s*=\s*[A-Za-z0-9_.]+\.QueryRow\('
+    paths: ["server/**/*.go"]
+    exclude_paths: ["**/*_test.go"]
+    message: Handle SQL errors explicitly
+ignore_globs:
+  - "server/internal/store/*.go"
+`
+	checkedIn, err := prgates.ParseYAML([]byte(raw))
+	if err != nil {
+		t.Fatalf("ParseYAML failed: %v", err)
+	}
+	if len(checkedIn.Commands.Build) != 1 || checkedIn.Commands.Build[0].Dir != "server" {
+		t.Fatalf("unexpected build commands: %+v", checkedIn.Commands.Build)
+	}
+
+	// Reject path traversal in dir.
+	if _, err := prgates.ParseYAML([]byte("version: 1\ncommands:\n  build:\n    - run: echo hi\n      dir: ../escape\n")); err == nil {
+		t.Fatal("expected error for escaping dir")
+	}
+	// Reject invalid regex.
+	if _, err := prgates.ParseYAML([]byte("version: 1\nforbidden_patterns:\n  - name: bad\n    pattern: '['\n")); err == nil {
+		t.Fatal("expected error for bad regex")
+	}
+
+	// Three-tier resolution: repo override beats checked-in beats inferred.
+	override := prgates.RepoConfig{
+		Version: 1,
+		Commands: prgates.CommandSet{
+			Lint: []prgates.CommandSpec{{Name: "Custom lint", Run: "golangci-lint run"}},
+		},
+	}
+	inferred := prgates.RepoConfig{
+		Version: 1,
+		Commands: prgates.CommandSet{
+			Build: []prgates.CommandSpec{{Name: "Inferred build", Run: "make build"}},
+			Tests: []prgates.CommandSpec{{Name: "Inferred test", Run: "go test ./..."}},
+		},
+	}
+	resolved := prgates.Resolve(override, checkedIn, inferred, "inferred (go.mod)")
+	if resolved.CategorySrc[prgates.GateLint] != prgates.SourceRepoSettings {
+		t.Fatalf("lint source = %q", resolved.CategorySrc[prgates.GateLint])
+	}
+	if resolved.CategorySrc[prgates.GateBuild] != prgates.SourceCheckedInYAML {
+		t.Fatalf("build source = %q", resolved.CategorySrc[prgates.GateBuild])
+	}
+	if resolved.CategorySrc[prgates.GateTests] != "inferred (go.mod)" {
+		t.Fatalf("tests source = %q", resolved.CategorySrc[prgates.GateTests])
+	}
+}
+
+func TestInferMultiStackRepo(t *testing.T) {
+	files := map[string][]byte{
+		"server/go.mod": []byte("module example.com/app\n\ngo 1.24\n"),
+		"web/package.json": []byte(`{
+			"scripts": {"typecheck": "tsc --noEmit", "lint": "eslint .", "test": "vitest run"},
+			"devDependencies": {"typescript": "^5.0.0"}
+		}`),
+		"Makefile": []byte("gen-check:\n\t@echo ok\n"),
+	}
+	res := prgates.Infer(files)
+	if len(res.Stacks) != 2 || res.Stacks[0] != "go" || res.Stacks[1] != "typescript" {
+		t.Fatalf("stacks = %v", res.Stacks)
+	}
+	if res.RecommendedPreset != prgates.PresetStrict {
+		t.Fatalf("recommended preset = %q, want strict", res.RecommendedPreset)
+	}
+	if len(res.SuggestedConfig.Commands.Codegen) != 1 || res.SuggestedConfig.Commands.Codegen[0].Run != "make gen-check" {
+		t.Fatalf("codegen commands = %+v", res.SuggestedConfig.Commands.Codegen)
+	}
+	if _, err := prgates.ParseYAML([]byte(res.SuggestedYAML)); err != nil {
+		t.Fatalf("inferred YAML did not round-trip parse: %v\n%s", err, res.SuggestedYAML)
+	}
+}
+
+func TestCheckPRContract(t *testing.T) {
+	p := prgates.PresetPolicy(prgates.PresetStandard)
+
+	goodBody := "## Problem\nBug happened.\n\n## Change\nFixed it.\n\n## Verification\n`go test ./...`\n\n## Risk\nLow."
+	okRes := prgates.CheckPRContract(p, "Fix nil panic in worker loop", goodBody, false)
+	if okRes.Status != prgates.StatusPassed {
+		t.Fatalf("expected pass, got %+v", okRes)
+	}
+
+	// Too-long title + missing Risk section fails.
+	longTitle := strings.Repeat("a", 80)
+	badRes := prgates.CheckPRContract(p, longTitle, "## Problem\nX\n## Change\nY\n## Verification\nZ", false)
+	if badRes.Status != prgates.StatusFailed {
+		t.Fatalf("expected fail, got %+v", badRes)
+	}
+	if !strings.Contains(badRes.Summary, "limit 72") || !strings.Contains(badRes.Summary, "Risk") {
+		t.Fatalf("unexpected failure summary: %q", badRes.Summary)
+	}
+
+	// Draft PR relaxes missing body sections when DraftExempt is true, but still checks title length.
+	draftRes := prgates.CheckPRContract(p, "WIP: explore worker fix", "short draft note", true)
+	if draftRes.Status != prgates.StatusPassed {
+		t.Fatalf("expected draft pass, got %+v", draftRes)
+	}
+}
+
+func TestCheckDiffBudgetAndTestPaired(t *testing.T) {
+	p := prgates.PresetPolicy(prgates.PresetStrict) // 400 lines / 12 files
+	cfg := prgates.RepoConfig{IgnoreGlobs: []string{"generated/**"}}
+
+	files := []prgates.DiffFile{
+		{Path: "server/internal/foo/foo.go", Status: "modified", Additions: 120, Deletions: 30},
+		{Path: "server/internal/store/foo.sql.go", Status: "modified", Additions: 900, Deletions: 400}, // auto-ignored generated
+		{Path: "generated/big.swift", Status: "modified", Additions: 500, Deletions: 0},                // custom-ignored
+	}
+	budget := prgates.CheckDiffBudget(p, cfg, files, false)
+	if budget.Status != prgates.StatusPassed {
+		t.Fatalf("expected budget pass excluding generated files, got %+v", budget)
+	}
+
+	// Missing test file fails TestPaired.
+	pairedFail := prgates.CheckTestPaired(cfg, files)
+	if pairedFail.Status != prgates.StatusFailed {
+		t.Fatalf("expected test-paired fail, got %+v", pairedFail)
+	}
+
+	// Adding a Go test file passes TestPaired.
+	filesWithTest := append(files, prgates.DiffFile{Path: "server/internal/foo/foo_test.go", Status: "added", Additions: 50})
+	pairedPass := prgates.CheckTestPaired(cfg, filesWithTest)
+	if pairedPass.Status != prgates.StatusPassed {
+		t.Fatalf("expected test-paired pass, got %+v", pairedPass)
+	}
+
+	// Docs-only change skips TestPaired.
+	docsOnly := prgates.CheckTestPaired(cfg, []prgates.DiffFile{{Path: "README.md", Status: "modified", Additions: 10}})
+	if docsOnly.Status != prgates.StatusSkipped {
+		t.Fatalf("expected docs-only skip, got %+v", docsOnly)
+	}
+}
+
+func TestCheckSecretsAndForbiddenPatterns(t *testing.T) {
+	cfg := prgates.RepoConfig{
+		ForbiddenPatterns: []prgates.PatternRule{
+			{
+				ID:           "no-swallowed-sql",
+				Name:         "No swallowed SQL errors",
+				Pattern:      `_\s*=\s*[A-Za-z0-9_.]+\.QueryRow\(`,
+				Paths:        []string{"server/**/*.go"},
+				ExcludePaths: []string{"**/*_test.go"},
+				Message:      "Handle SQL errors explicitly",
+			},
+		},
+	}
+
+	// Violation on added line in production Go file.
+	badDiff := []prgates.DiffFile{
+		{
+			Path:  "server/internal/heartbeat/service.go",
+			Patch: "@@ -1,2 +1,4 @@\n-old\n+_ = s.pool.QueryRow(ctx, q).Scan(&n)\n+const tok = \"sk-proj-1234567890abcdefghijklmnop\"\n",
+		},
+	}
+	res := prgates.CheckSecretsAndPatterns(cfg, badDiff)
+	if res.Status != prgates.StatusFailed {
+		t.Fatalf("expected fail on secret + pattern, got %+v", res)
+	}
+	if !strings.Contains(res.Summary, "1 secret hit") || !strings.Contains(res.Summary, "1 forbidden pattern hit") {
+		t.Fatalf("unexpected summary: %q\ndetail:\n%s", res.Summary, res.Detail)
+	}
+
+	// Same pattern in a test file is excluded, and removed lines (-) are ignored.
+	okDiff := []prgates.DiffFile{
+		{
+			Path:  "server/internal/heartbeat/service_test.go",
+			Patch: "@@ -1 +1 @@\n+_ = s.pool.QueryRow(ctx, q).Scan(&n)\n",
+		},
+		{
+			Path:  "server/internal/heartbeat/service.go",
+			Patch: "@@ -1 +1 @@\n-_ = s.pool.QueryRow(ctx, q).Scan(&n)\n+if err := s.pool.QueryRow(ctx, q).Scan(&n); err != nil { return err }\n",
+		},
+	}
+	okRes := prgates.CheckSecretsAndPatterns(cfg, okDiff)
+	if okRes.Status != prgates.StatusPassed {
+		t.Fatalf("expected pass, got %+v", okRes)
+	}
+}
+
+func TestCheckUnwiredExports(t *testing.T) {
+	idx := codegraph.BuildFromFiles("abc", []codegraph.FileEntry{
+		{
+			Path: "server/internal/capprofile/profiles.go",
+			Content: []byte(`package capprofile
+
+func AllowsTool(name string) bool { return true }
+func WiredHelper() bool { return true }
+`),
+		},
+		{
+			Path: "server/internal/capprofile/profiles_test.go",
+			Content: []byte(`package capprofile
+
+import "testing"
+
+func TestAllowsTool(t *testing.T) {
+	_ = AllowsTool("x")
+}
+`),
+		},
+		{
+			Path: "server/internal/runner/run.go",
+			Content: []byte(`package runner
+
+import "example/capprofile"
+
+func Run() bool { return capprofile.WiredHelper() }
+`),
+		},
+	})
+
+	res := prgates.CheckUnwiredExports(idx, prgates.RepoConfig{}, []prgates.DiffFile{
+		{Path: "server/internal/capprofile/profiles.go", Status: "added"},
+	})
+	if res.Status != prgates.StatusFailed {
+		t.Fatalf("expected unwired export failure for AllowsTool, got %+v", res)
+	}
+	if !strings.Contains(res.Detail, "AllowsTool") || strings.Contains(res.Detail, "WiredHelper") {
+		t.Fatalf("unexpected unwired detail:\n%s", res.Detail)
+	}
+
+	// Non-codegraph stack gracefully skips.
+	skipRes := prgates.CheckUnwiredExports(idx, prgates.RepoConfig{}, []prgates.DiffFile{
+		{Path: "scripts/deploy.py", Status: "modified"},
+	})
+	if skipRes.Status != prgates.StatusSkipped {
+		t.Fatalf("expected skip for python file, got %+v", skipRes)
+	}
+}
+
+func TestValidateYAMLWithSamples(t *testing.T) {
+	raw := `
+version: 1
+commands:
+  tests:
+    - name: Server tests
+      dir: server
+      run: go test ./...
+      when_changed: ["server/**"]
+forbidden_patterns:
+  - id: no-panic
+    name: Avoid raw panic
+    pattern: '\bpanic\('
+    paths: ["server/**/*.go"]
+`
+	res := prgates.ValidateYAMLWithSamples(raw, []string{"server/internal/foo/a.go"}, []string{`panic("boom")`})
+	if !res.Valid {
+		t.Fatalf("expected valid YAML, got error %q", res.Error)
+	}
+	if len(res.MatchedCommands[prgates.GateTests]) != 1 {
+		t.Fatalf("matched commands = %+v", res.MatchedCommands)
+	}
+	if len(res.PatternViolations) != 1 || !strings.Contains(res.PatternViolations[0], "no-panic") {
+		t.Fatalf("pattern violations = %+v", res.PatternViolations)
+	}
+}
