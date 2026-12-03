@@ -475,16 +475,20 @@ struct ChatConnectorProposalCardView: View {
 /// Push request cards placed in the transcript (`ChatPushPlacement`), indented under the reply
 /// that asked for them.
 struct ChatPushRequestStackView: View {
+    @Environment(\.vesperTheme) private var theme
+
     let requests: [API.PushRequest]
+    var avatarSize: AppearanceChatAvatarSize? = nil
 
     var body: some View {
+        let resolvedAvatarSize = avatarSize ?? theme.chatAvatarSize
         VStack(alignment: .leading, spacing: 10) {
             ForEach(requests, id: \.id) { request in
                 ChatPushRequestCardView(request: request)
             }
         }
         .frame(maxWidth: 720, alignment: .leading)
-        .padding(.leading, 32)
+        .padding(.leading, resolvedAvatarSize.bodyLeadingInset)
     }
 }
 

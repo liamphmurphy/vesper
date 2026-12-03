@@ -234,8 +234,10 @@ struct ChatTranscriptView: View {
                                 }
                             }
 
+                            let chatAvatarSize = theme.chatAvatarSize.resolved(docked: isDocked)
+
                             if hiddenCount == 0 && !pushes.leading.isEmpty {
-                                ChatPushRequestStackView(requests: pushes.leading)
+                                ChatPushRequestStackView(requests: pushes.leading, avatarSize: chatAvatarSize)
                             }
 
                             ForEach(Array(visibleMessages.enumerated()), id: \.element.message.id) { rowOffset, item in
@@ -305,6 +307,7 @@ struct ChatTranscriptView: View {
                                     isReadingAloud: readingMessageId == message.id,
                                     isLatestScheduledBoundary: isLatestScheduledBoundary,
                                     isScheduledReply: isScheduledReply,
+                                    avatarSize: chatAvatarSize,
                                     onScrollToSelf: {
                                         withAnimation(.easeOut(duration: 0.2)) {
                                             proxy.scrollTo(message.id, anchor: .top)
@@ -323,10 +326,10 @@ struct ChatTranscriptView: View {
                                     ChatReplyAsidesView(parentChatId: chatId, asides: asked, speakerName: speakerName)
                                 }
                                 if let placed = pushes.byMessage[message.id] {
-                                    ChatPushRequestStackView(requests: placed)
+                                    ChatPushRequestStackView(requests: placed, avatarSize: chatAvatarSize)
                                 }
                                 if let placed = pushes.afterMessage[message.id] {
-                                    ChatPushRequestStackView(requests: placed)
+                                    ChatPushRequestStackView(requests: placed, avatarSize: chatAvatarSize)
                                 }
                             }
 
@@ -339,7 +342,7 @@ struct ChatTranscriptView: View {
                             }
 
                             if !pushes.trailing.isEmpty {
-                                ChatPushRequestStackView(requests: pushes.trailing)
+                                ChatPushRequestStackView(requests: pushes.trailing, avatarSize: chatAvatarSize)
                             }
 
                             VStack(alignment: .leading, spacing: 18) {
@@ -356,6 +359,7 @@ struct ChatTranscriptView: View {
                                         pinsPlanBar: pinsPlanBar,
                                         morphId: liveSince.map { "turn-card-\($0)" },
                                         morphNamespace: activityMorphNamespace,
+                                        avatarSize: chatAvatarSize,
                                         chatEnteredAt: chatEnteredAt,
                                         onLiveTextGrowth: {
                                             guard ChatScrollLockLogic.shouldAutoScrollWhileStreaming(
@@ -372,7 +376,7 @@ struct ChatTranscriptView: View {
                             }
                             .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.86), value: isRunning)
                             if !pushes.live.isEmpty {
-                                ChatPushRequestStackView(requests: pushes.live)
+                                ChatPushRequestStackView(requests: pushes.live, avatarSize: chatAvatarSize)
                             }
 
                             if let sessionError = session?.error, !sessionError.isEmpty, session?.state == .failed {
@@ -919,6 +923,7 @@ private struct ChatMessageRowView: View, Equatable {
     let isReadingAloud: Bool
     let isLatestScheduledBoundary: Bool
     let isScheduledReply: Bool
+    var avatarSize: AppearanceChatAvatarSize? = nil
     /// Scrolls the transcript's proxy to this row; captures nothing that changes between passes.
     let onScrollToSelf: @MainActor () -> Void
 
@@ -955,6 +960,7 @@ private struct ChatMessageRowView: View, Equatable {
             && lhs.isReadingAloud == rhs.isReadingAloud
             && lhs.isLatestScheduledBoundary == rhs.isLatestScheduledBoundary
             && lhs.isScheduledReply == rhs.isScheduledReply
+            && lhs.avatarSize == rhs.avatarSize
     }
 
     private var onSendReply: @MainActor (String) async -> String? { actions.sendReply }
@@ -1043,6 +1049,7 @@ private struct ChatMessageRowView: View, Equatable {
     var body: some View {
         let p = theme.palette
         let citationNumbers = parsed.sources.compactMap(\.number)
+        let resolvedAvatarSize = avatarSize ?? theme.chatAvatarSize
 
         if message.role == .user, let scheduledRun = message.scheduledRun {
             VStack(alignment: .leading, spacing: 14) {
@@ -1058,7 +1065,8 @@ private struct ChatMessageRowView: View, Equatable {
                         runId: runId,
                         ended: endedTurn,
                         personaId: personaId,
-                        speakerName: speakerName
+                        speakerName: speakerName,
+                        avatarSize: resolvedAvatarSize
                     )
                 }
             }
@@ -1216,7 +1224,8 @@ private struct ChatMessageRowView: View, Equatable {
                         runId: runId,
                         ended: endedTurn,
                         personaId: personaId,
-                        speakerName: speakerName
+                        speakerName: speakerName,
+                        avatarSize: resolvedAvatarSize
                     )
                 }
             }
@@ -1232,7 +1241,8 @@ private struct ChatMessageRowView: View, Equatable {
                         runId: runId,
                         ended: endedTurn,
                         personaId: personaId,
-                        speakerName: speakerName
+                        speakerName: speakerName,
+                        avatarSize: resolvedAvatarSize
                     )
                 }
                 ForEach(audios, id: \.id) { audio in
@@ -1253,78 +1263,80 @@ private struct ChatMessageRowView: View, Equatable {
                 .padding(.vertical, 4)
             }
         } else {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) {
-                    WorkPersonaAvatarView(
-                        id: personaId,
-                        handle: nil,
-                        name: speakerName,
-                        size: 24,
-                        preferCharacter: true
-                    )
-                    Text(speakerName)
-                        .font(.system(size: theme.pointSize(.body), weight: .semibold))
-                        .foregroundStyle(p.text)
-                    Text(APIDate.shortAgo(message.createdAt))
-                        .font(.system(size: theme.pointSize(.micro)))
-                        .foregroundStyle(p.tertiaryText)
-                    if let cost = ChatTurnActivity.replyCost(message.costUsd) {
-                        Text("· \(cost)")
-                            .font(.system(size: theme.pointSize(.micro), design: .monospaced))
+            HStack(alignment: .top, spacing: resolvedAvatarSize.gutterSpacing) {
+                WorkPersonaAvatarView(
+                    id: personaId,
+                    handle: nil,
+                    name: speakerName,
+                    size: resolvedAvatarSize.points,
+                    preferCharacter: true
+                )
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        Text(speakerName)
+                            .font(.system(size: theme.pointSize(.body), weight: .semibold))
+                            .foregroundStyle(p.text)
+                        Text(APIDate.shortAgo(message.createdAt))
+                            .font(.system(size: theme.pointSize(.micro)))
                             .foregroundStyle(p.tertiaryText)
-                    }
-                    if isScheduledReply {
-                        Text("Auto-run")
-                            .font(.system(size: theme.pointSize(.micro), weight: .medium))
-                            .foregroundStyle(p.accent)
+                        if let cost = ChatTurnActivity.replyCost(message.costUsd) {
+                            Text("· \(cost)")
+                                .font(.system(size: theme.pointSize(.micro), design: .monospaced))
+                                .foregroundStyle(p.tertiaryText)
+                        }
+                        if isScheduledReply {
+                            Text("Auto-run")
+                                .font(.system(size: theme.pointSize(.micro), weight: .medium))
+                                .foregroundStyle(p.accent)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(p.accent.opacity(theme.mode == .dark ? 0.14 : 0.10), in: Capsule())
+                                .overlay(Capsule().stroke(p.accent.opacity(0.30), lineWidth: 1))
+                        }
+                        if message.bookmarked == true {
+                            TonePill(label: "Pinned", tone: "review")
+                        }
+                        if variants.count > 1, let uId = lastUserMessageId, let onSelectReplyVariant {
+                            HStack(spacing: 4) {
+                                Button {
+                                    onSelectReplyVariant(uId, max(0, activeVariantIndex - 1))
+                                } label: {
+                                    Image(systemName: "chevron.left")
+                                        .font(.system(size: 9, weight: .semibold))
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(activeVariantIndex <= 0)
+
+                                Text("\(activeVariantIndex + 1)/\(variants.count)")
+                                    .font(.system(size: theme.pointSize(.micro), weight: .medium, design: .monospaced))
+
+                                Button {
+                                    onSelectReplyVariant(uId, min(variants.count - 1, activeVariantIndex + 1))
+                                } label: {
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 9, weight: .semibold))
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(activeVariantIndex >= variants.count - 1)
+                            }
+                            .foregroundStyle(p.secondaryText)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
-                            .background(p.accent.opacity(theme.mode == .dark ? 0.14 : 0.10), in: Capsule())
-                            .overlay(Capsule().stroke(p.accent.opacity(0.30), lineWidth: 1))
-                    }
-                    if message.bookmarked == true {
-                        TonePill(label: "Pinned", tone: "review")
-                    }
-                    if variants.count > 1, let uId = lastUserMessageId, let onSelectReplyVariant {
-                        HStack(spacing: 4) {
-                            Button {
-                                onSelectReplyVariant(uId, max(0, activeVariantIndex - 1))
-                            } label: {
-                                Image(systemName: "chevron.left")
-                                    .font(.system(size: 9, weight: .semibold))
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(activeVariantIndex <= 0)
-
-                            Text("\(activeVariantIndex + 1)/\(variants.count)")
-                                .font(.system(size: theme.pointSize(.micro), weight: .medium, design: .monospaced))
-
-                            Button {
-                                onSelectReplyVariant(uId, min(variants.count - 1, activeVariantIndex + 1))
-                            } label: {
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 9, weight: .semibold))
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(activeVariantIndex >= variants.count - 1)
+                            .background(p.surface, in: Capsule())
+                            .overlay(Capsule().stroke(p.border))
+                            .help("Switch between regenerated reply variants")
                         }
-                        .foregroundStyle(p.secondaryText)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(p.surface, in: Capsule())
-                        .overlay(Capsule().stroke(p.border))
-                        .help("Switch between regenerated reply variants")
+                        Spacer(minLength: 8)
+                        ChatHoverRevealSlot(
+                            hoverState: hoverState,
+                            alwaysVisible: isLastAssistantMessage || isReadingAloud
+                        ) {
+                            assistantActionBar
+                        }
                     }
-                    Spacer(minLength: 8)
-                    ChatHoverRevealSlot(
-                        hoverState: hoverState,
-                        alwaysVisible: isLastAssistantMessage || isReadingAloud
-                    ) {
-                        assistantActionBar
-                    }
-                }
 
-                VStack(alignment: .leading, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 10) {
                     if let turnWindow, let runId = message.runId, !runId.isEmpty {
                         ChatTurnStepsCardView(
                             chatId: chatId,
@@ -1408,8 +1420,9 @@ private struct ChatMessageRowView: View, Equatable {
                     }
 
                     ChatSourcesChipsView(sources: parsed.sources, citations: message.citations ?? [], messageId: message.id)
+                    }
                 }
-                .padding(.leading, 32)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
             .contentShape(Rectangle())
             .onHover { hoverState.isHovered = $0 }

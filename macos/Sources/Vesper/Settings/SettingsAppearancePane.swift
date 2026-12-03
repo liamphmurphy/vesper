@@ -127,6 +127,25 @@ struct SettingsAppearancePane: View {
                 Text("Scales page and reading content (Knowledge docs, Docs, Markdown pages, and Chat messages) independently of interface zoom. Exported documents keep their own print sizes.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+
+                Divider()
+
+                LabeledContent("Chat avatar size") {
+                    Picker("Chat avatar size", selection: Binding(
+                        get: { current.chatAvatarSize },
+                        set: { size in updatePref { $0.chatAvatarSize = size } }
+                    )) {
+                        Text("Small").tag(AppearanceChatAvatarSize.small)
+                        Text("Medium").tag(AppearanceChatAvatarSize.medium)
+                        Text("Large").tag(AppearanceChatAvatarSize.large)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 240)
+                }
+                Text("Size of persona profile pictures in chat transcripts (24pt, 36pt, or 48pt). Narrow docked chat panels cap at Medium.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             SettingsCard("Color palette", subtitle: "Select a preset or customize every token for Dark and Light modes.") {
@@ -175,10 +194,12 @@ struct SettingsAppearancePane: View {
                         updatePref { p in
                             let keepSize = p.textSize
                             let keepContentScale = p.contentTextScale
+                            let keepChatAvatarSize = p.chatAvatarSize
                             let keepMode = p.mode
                             p = .macOSDefault
                             p.textSize = keepSize
                             p.contentTextScale = keepContentScale
+                            p.chatAvatarSize = keepChatAvatarSize
                             p.mode = keepMode
                         }
                         statusMessage = "Palette reset to macOS default."
