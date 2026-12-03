@@ -39,6 +39,7 @@ public struct ChatSlashCommand: Sendable, Equatable, Hashable, Identifiable {
         ChatSlashCommand(name: "outline", hint: "Open the thread outline (bookmarks, links, checklists, diffs, files)"),
         ChatSlashCommand(name: "schedule", args: "prompt", hint: "Schedule this conversation or adjust its recurring cadence", free: true, optionalArg: true),
         ChatSlashCommand(name: "thinking", args: "on|off", hint: "Show or hide live thinking blocks inline in the transcript", optionalArg: true),
+        ChatSlashCommand(name: "rollback", args: "turn", hint: "Preview and roll back a mutating turn to its pre-turn checkpoint", optionalArg: true),
     ]
 
     public static func named(_ name: String) -> ChatSlashCommand? {
