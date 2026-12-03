@@ -1438,6 +1438,9 @@ paths:
         subagent_tier_models maps harness names (claude-code, codex,
         antigravity) to optional fast/standard/deep model ladders; empty or
         unlisted tiers scale reasoning effort on the parent model instead.
+        default_auto_rollover_tokens sets the workspace-wide default context
+        token cap before chats automatically compact (0 disables auto-compaction
+        by default; null clears back to the server default).
       tags: [runs]
       requestBody:
         required: true
@@ -7554,6 +7557,8 @@ components:
         id: { type: string, format: uuid }
         name: { type: string }
         slug: { type: string }
+        default_auto_rollover_tokens: { type: integer, format: int64, nullable: true, description: "Workspace-wide default auto-compaction threshold in context tokens (0 disables by default; null inherits the server default)" }
+        effective_default_auto_rollover_tokens: { type: integer, format: int64, description: "Active workspace-wide default auto-compaction threshold in context tokens (0 when disabled)" }
     User:
       type: object
       required: [id, name, email, initials, role_title]
@@ -9763,6 +9768,7 @@ components:
         subagent_tier_models:
           type: object
           additionalProperties: { $ref: "#/components/schemas/SubagentTierModels" }
+        default_auto_rollover_tokens: { type: integer, format: int64, minimum: 0, nullable: true, description: "Workspace-wide default auto-compaction threshold in context tokens for chats without a per-chat override (0 disables; null clears back to server default)." }
     RunnerStatus:
       type: object
       required: [online, runners, slots, busy, live, queued, host_folder_workspaces, max_concurrent_subagents, max_parallel_delegations]
@@ -9775,6 +9781,8 @@ components:
           type: object
           description: Optional per-harness model overrides for fast, standard, and deep subagent tiers
           additionalProperties: { $ref: "#/components/schemas/SubagentTierModels" }
+        default_auto_rollover_tokens: { type: integer, format: int64, nullable: true, description: "Configured workspace default auto-compaction threshold in context tokens (0 disables; null inherits the server default)" }
+        effective_default_auto_rollover_tokens: { type: integer, format: int64, description: "Active workspace default auto-compaction threshold in context tokens (0 when disabled)" }
         online: { type: boolean }
         starting: { type: boolean, description: "True while an embedded runner is still starting up before its first heartbeat" }
         runners: { type: array, items: { $ref: "#/components/schemas/RunnerInfo" } }

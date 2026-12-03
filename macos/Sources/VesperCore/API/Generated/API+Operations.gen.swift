@@ -3875,6 +3875,9 @@ extension API {
     /// subagent_tier_models maps harness names (claude-code, codex,
     /// antigravity) to optional fast/standard/deep model ladders; empty or
     /// unlisted tiers scale reasoning effort on the parent model instead.
+    /// default_auto_rollover_tokens sets the workspace-wide default context
+    /// token cap before chats automatically compact (0 disables auto-compaction
+    /// by default; null clears back to the server default).
     ///
     /// `PUT /runner/settings`
     public static func updateRunnerSettings(body: RunnerSettings) -> APIRequest<RunnerStatus> {

@@ -1085,7 +1085,14 @@ func startChatTurnWithOptions(ctx context.Context, q *store.Queries, chat store.
 			}
 			needsCompact := chat.CompactPending
 			compactFocus := chat.CompactFocus
-			limit := EffectiveChatAutoRollover(chat, autoRolloverDefault)
+			var wsDefault *int64
+			if !needsCompact && chat.AutoRolloverTokens == nil && run.HarnessSessionID != nil {
+				wsDefault, err = q.WorkspaceDefaultAutoRollover(ctx, chat.WorkspaceID)
+				if err != nil {
+					return chat, run, turn, err
+				}
+			}
+			limit := EffectiveChatAutoRolloverWithWorkspace(chat, wsDefault, autoRolloverDefault)
 			if !needsCompact && limit > 0 && run.HarnessSessionID != nil && run.ContextTokens >= limit {
 				prevTokens := run.ContextTokens
 				if err = q.SetRunSession(ctx, store.SetRunSessionParams{ID: run.ID, HarnessSessionID: nil}); err != nil {

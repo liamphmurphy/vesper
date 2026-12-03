@@ -7,6 +7,7 @@ import (
 
 	"github.com/liamphmurphy/vesper/server/internal/api"
 	"github.com/liamphmurphy/vesper/server/internal/pageview"
+	"github.com/liamphmurphy/vesper/server/internal/runs"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 )
 
@@ -41,8 +42,22 @@ func (s *Server) GetBootstrap(ctx context.Context, _ api.GetBootstrapRequestObje
 	if err != nil {
 		return nil, err
 	}
+	var serverRollover int64
+	if s.Runs != nil {
+		serverRollover = s.Runs.RolloverContextTokens
+	}
+	effDefaultRollover := runs.EffectiveWorkspaceAutoRollover(w.DefaultAutoRolloverTokens, serverRollover)
+	wsOut := api.Workspace{
+		Id:                                 w.ID,
+		Name:                               w.Name,
+		Slug:                               w.Slug,
+		EffectiveDefaultAutoRolloverTokens: &effDefaultRollover,
+	}
+	if w.DefaultAutoRolloverTokens != nil {
+		wsOut.DefaultAutoRolloverTokens = nullableOf(w.DefaultAutoRolloverTokens)
+	}
 	out := api.GetBootstrap200JSONResponse{
-		Workspace: api.Workspace{Id: w.ID, Name: w.Name, Slug: w.Slug},
+		Workspace: wsOut,
 		Me:        profile,
 		Users:     make([]api.User, 0, len(users)),
 		Projects:  make([]api.Project, 0, len(projects)),

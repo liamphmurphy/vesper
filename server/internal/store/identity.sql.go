@@ -109,7 +109,7 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, e
 }
 
 const createWorkspace = `-- name: CreateWorkspace :one
-INSERT INTO workspaces (name, slug) VALUES ($1, $2) RETURNING id, name, slug, created_at, updated_at, host_folder_workspaces, image_engine, max_concurrent_subagents, max_parallel_delegations, subagent_tier_routing, subagent_tier_models
+INSERT INTO workspaces (name, slug) VALUES ($1, $2) RETURNING id, name, slug, created_at, updated_at, host_folder_workspaces, image_engine, max_concurrent_subagents, max_parallel_delegations, subagent_tier_routing, subagent_tier_models, default_auto_rollover_tokens
 `
 
 type CreateWorkspaceParams struct {
@@ -132,6 +132,7 @@ func (q *Queries) CreateWorkspace(ctx context.Context, arg CreateWorkspaceParams
 		&i.MaxParallelDelegations,
 		&i.SubagentTierRouting,
 		&i.SubagentTierModels,
+		&i.DefaultAutoRolloverTokens,
 	)
 	return i, err
 }
@@ -230,7 +231,7 @@ func (q *Queries) GetUserForUpdate(ctx context.Context, arg GetUserForUpdatePara
 }
 
 const getWorkspace = `-- name: GetWorkspace :one
-SELECT id, name, slug, created_at, updated_at, host_folder_workspaces, image_engine, max_concurrent_subagents, max_parallel_delegations, subagent_tier_routing, subagent_tier_models FROM workspaces WHERE id = $1
+SELECT id, name, slug, created_at, updated_at, host_folder_workspaces, image_engine, max_concurrent_subagents, max_parallel_delegations, subagent_tier_routing, subagent_tier_models, default_auto_rollover_tokens FROM workspaces WHERE id = $1
 `
 
 func (q *Queries) GetWorkspace(ctx context.Context, id uuid.UUID) (Workspace, error) {
@@ -248,6 +249,7 @@ func (q *Queries) GetWorkspace(ctx context.Context, id uuid.UUID) (Workspace, er
 		&i.MaxParallelDelegations,
 		&i.SubagentTierRouting,
 		&i.SubagentTierModels,
+		&i.DefaultAutoRolloverTokens,
 	)
 	return i, err
 }
