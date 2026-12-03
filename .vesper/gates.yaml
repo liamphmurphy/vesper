@@ -1,58 +1,74 @@
 version: 1
 
 # Vesper repository PR quality gates configuration.
+# Shares the exact same Makefile targets invoked by `.github/workflows/ci.yml`
+# and documented in AGENTS.md so local runs, persona PR gates, and GitHub CI
+# never drift.
+#
 # Evaluated strictly from the base branch during push staging; modifying this
 # file in a PR flags config_modified and blocks auto-push for human review.
 
 commands:
   build:
     - name: Go server build
-      dir: server
-      run: go build ./...
+      run: make build-server
       when_changed:
         - "server/**"
         - "api/openapi.yaml"
       timeout_seconds: 300
     - name: Design worker typecheck
-      dir: design-worker
-      run: npm run typecheck
+      run: make lint-worker
       when_changed:
         - "design-worker/**"
       timeout_seconds: 180
+    - name: macOS Swift build
+      run: |
+        if [ "${VESPER_MACOS:-}" = "1" ]; then
+          mac make -C macos build
+        else
+          echo "skipping macOS build (VESPER_MACOS not set)"
+        fi
+      when_changed:
+        - "macos/**"
+        - "api/openapi.yaml"
+      timeout_seconds: 900
 
   lint:
     - name: Go vet & gofmt
-      dir: server
-      run: go vet ./... && test -z "$(gofmt -l cmd internal)"
+      run: make lint-server
       when_changed:
         - "server/**"
       timeout_seconds: 180
+    - name: Swift entrypoint lint
+      run: make lint-macos
+      when_changed:
+        - "macos/**"
+        - "ios/**"
+      timeout_seconds: 60
 
   tests:
-    - name: Scoped Go server tests
-      dir: server
-      run: |
-        pkgs=$(printf '%s\n' "${VESPER_CHANGED_FILES:-}" | awk '
-          /^server\/migrations\// { print "./migrations"; print "./internal/transfer" }
-          /^server\/internal\/runs\/chat_tools\.go$/ { print "./internal/agentapi" }
-          /^server\/internal\/[^\/]+\// { split($0, a, "/"); print "./internal/" a[3] }
-          /^server\/cmd\/[^\/]+\// { split($0, a, "/"); print "./cmd/" a[3] }
-        ' | sort -u)
-        if [ -z "$pkgs" ]; then
-          echo "no changed Go packages to test"
-          exit 0
-        fi
-        # shellcheck disable=SC2086
-        go test -timeout 10m $pkgs
+    - name: Changed Go server tests
+      run: make test-server-changed
       when_changed:
         - "server/**"
-      timeout_seconds: 600
+        - "api/openapi.yaml"
+      timeout_seconds: 1200
     - name: Design worker tests
-      dir: design-worker
-      run: npm test
+      run: make test-worker
       when_changed:
         - "design-worker/**"
       timeout_seconds: 180
+    - name: macOS Swift build & tests
+      run: |
+        if [ "${VESPER_MACOS:-}" = "1" ]; then
+          mac make test-mac
+        else
+          echo "skipping macOS tests (VESPER_MACOS not set)"
+        fi
+      when_changed:
+        - "macos/**"
+        - "api/openapi.yaml"
+      timeout_seconds: 900
 
   codegen:
     - name: OpenAPI, sqlc, and Swift API codegen sync
@@ -62,6 +78,8 @@ commands:
         - "server/migrations/**"
         - "server/internal/store/queries/**"
         - "server/sqlc.yaml"
+        - "server/cmd/gen-swift-api/**"
+        - "server/internal/api/**"
       timeout_seconds: 300
 
 forbidden_patterns:
@@ -82,6 +100,14 @@ forbidden_patterns:
     exclude_paths:
       - "**/*_test.go"
     message: Do not silently treat SQL query failures as empty lists in HTTP handlers; propagate errors cleanly.
+
+  - id: no-at-main-in-main-swift
+    name: No @main inside main.swift
+    pattern: '^\s*@main([^A-Za-z0-9_]|$)'
+    paths:
+      - "macos/**/main.swift"
+      - "ios/**/main.swift"
+    message: Do not place @main in a file named main.swift (breaks Xcode 26 / Swift 6.2 swift build). Name the entrypoint file CLI.swift or App.swift instead.
 
 test_globs:
   - "server/**/*_test.go"

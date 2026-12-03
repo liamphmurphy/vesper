@@ -122,6 +122,26 @@ func (te *turnEnvironment) wait(env map[string]string) ([]string, string) {
 	return te.networks, te.failure
 }
 
+// serviceEnv waits for the turn's credential-free test services (such as
+// TEST_DATABASE_URL and DOCKER_HOST) to finish starting and returns copies of
+// their exposed env vars and Docker networks.
+func (te *turnEnvironment) serviceEnv(ctx context.Context) (map[string]string, []string) {
+	if te == nil {
+		return nil, nil
+	}
+	select {
+	case <-te.done:
+	case <-ctx.Done():
+		return nil, nil
+	}
+	if te.failure != "" {
+		return nil, nil
+	}
+	out := make(map[string]string, len(te.exposed))
+	maps.Copy(out, te.exposed)
+	return out, append([]string(nil), te.networks...)
+}
+
 // stop removes what started, first abandoning a start still in progress
 // (when the turn ends before waiting, e.g. its setup failed).
 func (te *turnEnvironment) stop() {

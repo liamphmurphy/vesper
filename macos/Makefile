@@ -4,13 +4,15 @@
 APP := build/Vesper.app
 DMG := build/Vesper-arm64.dmg
 
-.PHONY: build test dmg clean
+.PHONY: build test check dmg clean
 
 build:
 	swift build
 
 test:
 	swift test
+
+check: build test
 
 # Builds build/Vesper.app and packs build/Vesper-arm64.dmg (+ .sha256) for releases.
 # Used by .github/workflows/mac-release.yml and scripts/mac-release-local.sh.

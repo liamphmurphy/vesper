@@ -1,6 +1,7 @@
 package runner_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http/httptest"
 	"os"
@@ -10,10 +11,13 @@ import (
 	"testing"
 
 	"github.com/liamphmurphy/vesper/server/internal/agentapi"
+	"github.com/liamphmurphy/vesper/server/internal/agentdef"
 	"github.com/liamphmurphy/vesper/server/internal/prgates"
+	"github.com/liamphmurphy/vesper/server/internal/runner"
 	"github.com/liamphmurphy/vesper/server/internal/runs"
 	"github.com/liamphmurphy/vesper/server/internal/secrets"
 	"github.com/liamphmurphy/vesper/server/internal/store"
+	"github.com/liamphmurphy/vesper/server/internal/testenv"
 )
 
 func TestRunnerPRGatesStageEnforcementAndTamperProtection(t *testing.T) {
@@ -325,5 +329,153 @@ func TestRunnerInTurnPRGateInferAndRunJobs(t *testing.T) {
 	}
 	if preflight.Status != prgates.StatusPassed || preflight.PassedCount != 3 {
 		t.Fatalf("preflight report = %+v, want passed (3/3)", preflight)
+	}
+}
+
+type gateSvcBackend struct {
+	*svcBackend
+	gateEnvs []map[string]string
+	gateNets [][]string
+}
+
+func (b *gateSvcBackend) Start(ctx context.Context, runID string, spec runner.ExecSpec) (runner.Process, error) {
+	if strings.HasPrefix(spec.Name, "lazyagents-pr-gate-") {
+		b.mu.Lock()
+		envCopy := make(map[string]string, len(spec.Env))
+		for k, v := range spec.Env {
+			envCopy[k] = v
+		}
+		b.gateEnvs = append(b.gateEnvs, envCopy)
+		b.gateNets = append(b.gateNets, append([]string(nil), spec.Networks...))
+		b.mu.Unlock()
+	}
+	return b.svcBackend.Start(ctx, runID, spec)
+}
+
+func TestRunnerPRGatesReceivesTurnServiceEnvAndNetworks(t *testing.T) {
+	for _, name := range []string{"GH_TOKEN", "GITHUB_TOKEN", "GIT_PAT"} {
+		t.Setenv(name, "")
+		os.Unsetenv(name)
+	}
+	e := setup(t)
+	t.Setenv("FAKE_HARNESS_MODE", "chat")
+	b := &gateSvcBackend{svcBackend: &svcBackend{Fake: e.runner.Backend.(*runner.Fake)}}
+	e.runner.Backend = b
+
+	const wantDB = "postgres://postgres@postgres:5432/pr_gate_service_db"
+	bare := bareRepo(t)
+	gitIn(t, bare, "symbolic-ref", "HEAD", "refs/heads/main")
+	seedDir := t.TempDir()
+	gitIn(t, seedDir, "clone", "-q", bare, ".")
+	gitIn(t, seedDir, "config", "user.email", "test@example.com")
+	gitIn(t, seedDir, "config", "user.name", "Test")
+	if err := os.MkdirAll(filepath.Join(seedDir, ".vesper"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gatesYAML := `version: 1
+commands:
+  tests:
+    - name: Verify service DB env
+      run: test "$TEST_DATABASE_URL" = "` + wantDB + `" && test -z "${GH_TOKEN:-}"
+`
+	if err := os.WriteFile(filepath.Join(seedDir, ".vesper", "gates.yaml"), []byte(gatesYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(seedDir, "app.go"), []byte("package app\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(seedDir, "app_test.go"), []byte("package app\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, seedDir, "add", ".vesper/gates.yaml", "app.go", "app_test.go")
+	gitIn(t, seedDir, "commit", "-qm", "Add base gates.yaml")
+	gitIn(t, seedDir, "push", "-q", "origin", "main")
+
+	config := filepath.Join(t.TempDir(), "gitconfig")
+	if out, err := exec.Command("git", "config", "--file", config, "url."+bare+".insteadOf", "https://github.com/acme/gatedb.git").CombinedOutput(); err != nil {
+		t.Fatalf("rewrite: %v %s", err, out)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", config)
+	sec := e.runner.Secrets.(*secrets.Service)
+	if _, err := sec.Set(e.ctx, e.ws, e.me.ID, secrets.SetInput{Name: "git:pat", Value: "ghp_testtoken123"}); err != nil {
+		t.Fatal(err)
+	}
+	gh := &fakeGitHub{t: t, bare: bare}
+	srv := httptest.NewServer(gh)
+	t.Cleanup(srv.Close)
+	e.runner.Cfg.GitHubAPIURL = srv.URL
+
+	repoURL := "https://github.com/acme/gatedb.git"
+	recipe, _ := json.Marshal(testenv.Recipe{Services: []agentdef.Service{{
+		Name:   "postgres",
+		Image:  "postgres:17-alpine",
+		Expose: map[string]string{"TEST_DATABASE_URL": wantDB},
+	}}})
+	if err := e.q.CreateInferredTestEnvironment(e.ctx, store.CreateInferredTestEnvironmentParams{
+		WorkspaceID: e.ws, Repo: testenv.RepoKey(repoURL), Recipe: recipe, InferredFrom: []string{".github/workflows/ci.yml"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	p := e.persona("JudyDB", true, false)
+	pol := prgates.Policy{Preset: prgates.PresetCustom, Tests: true}
+	polBytes, err := pol.MarshalJSONBytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.q.SetPersonaPRGates(e.ctx, store.SetPersonaPRGatesParams{
+		ID: p.ID, WorkspaceID: e.ws, UserID: e.me.ID, PrGates: polBytes,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{PersonaID: &p.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.runs.SetChatRepository(e.ctx, e.ws, e.me.ID, chat.ID, "acme/gatedb", nil); err != nil {
+		t.Fatal(err)
+	}
+	dir := ".lazyagents/repos/acme/gatedb"
+
+	e.postSh(chat.ID, "cd "+dir+" && git checkout -q -b feat/db-gate && printf '// change\\n' >> app.go && printf '// test\\n' >> app_test.go && git add -A && git commit -qm 'Change with DB gate'")
+	run := e.chatRun(chat.ID)
+	req, err := e.q.CreatePushRequest(e.ctx, store.CreatePushRequestParams{
+		WorkspaceID: e.ws, UserID: e.me.ID, ChatID: chat.ID, RunID: &run.ID,
+		PersonaID: &p.ID, AgentID: run.AgentID, RepoUrl: repoURL, Branch: "feat/db-gate",
+		Title: "Verify DB gate env", Body: "## Problem\nP\n## Change\nC\n## Verification\nV\n## Risk\nR",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.postSh(chat.ID, "cd "+dir+" && true")
+
+	staged, err := e.q.GetPushRequest(e.ctx, store.GetPushRequestParams{ID: req.ID, WorkspaceID: e.ws, UserID: e.me.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rep prgates.Report
+	if err := json.Unmarshal(staged.GateReport, &rep); err != nil {
+		t.Fatalf("unmarshal gate_report: %v (raw=%s)", err, staged.GateReport)
+	}
+	if rep.Status != prgates.StatusPassed {
+		t.Fatalf("expected DB-dependent PR gate to pass, got %+v", rep)
+	}
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.gateEnvs) == 0 {
+		t.Fatal("expected at least one lazyagents-pr-gate exec")
+	}
+	lastEnv := b.gateEnvs[len(b.gateEnvs)-1]
+	lastNets := b.gateNets[len(b.gateNets)-1]
+	if lastEnv["TEST_DATABASE_URL"] != wantDB {
+		t.Fatalf("gate TEST_DATABASE_URL = %q, want %q", lastEnv["TEST_DATABASE_URL"], wantDB)
+	}
+	if lastEnv["GH_TOKEN"] != "" {
+		t.Fatalf("gate received unexpected GH_TOKEN")
+	}
+	if len(lastNets) == 0 || !strings.HasPrefix(lastNets[0], "net-") {
+		t.Fatalf("gate networks = %v, want service network net-*", lastNets)
 	}
 }
