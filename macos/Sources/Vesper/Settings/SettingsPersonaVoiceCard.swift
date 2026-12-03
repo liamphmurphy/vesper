@@ -25,7 +25,7 @@ struct SettingsPersonaVoiceCard: View {
         let list = store?.entry(Self.voicesRequest).data
         let changed = mode != persona.voice.mode.rawValue || voice != persona.voice.name || style != persona.voice.style
 
-        SettingsCard("Voice", subtitle: "\(persona.name) can read new replies aloud while the Talking loop plays: up to about 120 words of prose, never code or links. Each spoken reply costs about a cent and is cached, so replays are free.") {
+        SettingsCard("Voice", subtitle: "\(persona.name) can read new replies aloud: up to about 120 words of prose, never code or links. Each spoken reply costs about a cent and is cached, so replays are free.") {
             if let errorMessage {
                 SettingsBanner(tone: .blocked, title: "Couldn't update the voice", message: errorMessage)
             }
@@ -47,8 +47,8 @@ struct SettingsPersonaVoiceCard: View {
             }
             Picker("Speak", selection: $mode) {
                 Text("Off").tag("off")
-                Text("In the pop-out only").tag("popout")
-                Text("Always (pop-out and chat)").tag("always")
+                Text("In Live Voice only").tag("popout")
+                Text("Always (Live Voice and chat)").tag("always")
             }
             .pickerStyle(.segmented)
             Picker("Voice", selection: $voice) {
@@ -63,7 +63,7 @@ struct SettingsPersonaVoiceCard: View {
             HStack {
                 Button(previewing ? "Speaking…" : "Preview") { preview() }
                     .disabled(previewing || list?.available != true)
-                Text("The mute switch on the chat companion silences every persona.")
+                Text("The mute switch in Live Voice silences every persona.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Button("Voice model…") {
