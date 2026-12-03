@@ -10,8 +10,10 @@ name: mac-release
 # The app's version comes from the tag. A tag with a suffix (v0.2.0-rc.1) is
 # published as a pre-release, which installed apps don't announce.
 #
-# Builds are ad-hoc signed and not notarised (docs/dev/mac-updates.md), so a
-# downloaded DMG needs `xattr -cr /Applications/Vesper.app` once.
+# Builds are signed with Developer ID + Hardened Runtime and notarised when the
+# signing secrets (MACOS_CERT_P12_BASE64, MACOS_CERT_PASSWORD,
+# VESPER_CODESIGN_IDENTITY, APPLE_API_KEY_*) are set; otherwise they fall back
+# to ad-hoc signing (which needs `xattr -cr /Applications/Vesper.app` once).
 
 on:
   push:
@@ -165,10 +167,50 @@ jobs:
         env:
           VERSION: ${{ needs.version.outputs.version }}
         run: printf '%s\n' "$VERSION" > VERSION
-      # Stages Postgres, the headless design worker and the vesper binary, builds the Swift app, signs it ad hoc
-      # and packs macos/build/Vesper-arm64.dmg and its .sha256.
+      - name: Import Developer ID signing certificate
+        id: codesign
+        if: ${{ secrets.MACOS_CERT_P12_BASE64 != '' && secrets.MACOS_CERT_PASSWORD != '' && secrets.VESPER_CODESIGN_IDENTITY != '' }}
+        env:
+          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          MACOS_PROVISIONING_PROFILE_BASE64: ${{ secrets.MACOS_PROVISIONING_PROFILE_BASE64 }}
+        run: |
+          keychain="$RUNNER_TEMP/vesper-signing.keychain-db"
+          keychain_pw="$(openssl rand -base64 32)"
+          p12="$RUNNER_TEMP/developer-id.p12"
+          printf '%s' "$MACOS_CERT_P12_BASE64" | base64 --decode > "$p12"
+          security create-keychain -p "$keychain_pw" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_pw" "$keychain"
+          security import "$p12" -P "$MACOS_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_pw" "$keychain"
+          rm -f "$p12"
+          echo "keychain=$keychain" >> "$GITHUB_OUTPUT"
+          if [ -n "$MACOS_PROVISIONING_PROFILE_BASE64" ]; then
+            profile="$RUNNER_TEMP/vesper.provisionprofile"
+            printf '%s' "$MACOS_PROVISIONING_PROFILE_BASE64" | base64 --decode > "$profile"
+            echo "profile=$profile" >> "$GITHUB_OUTPUT"
+          fi
+      # Stages Postgres, the headless design worker and the vesper binary, builds the Swift app, signs it
+      # (Developer ID + Hardened Runtime + notarization when secrets are set, otherwise ad hoc) and packs
+      # macos/build/Vesper-arm64.dmg and its .sha256.
       - name: Build the DMG
+        env:
+          VESPER_CODESIGN_IDENTITY: ${{ secrets.VESPER_CODESIGN_IDENTITY }}
+          VESPER_PROVISIONING_PROFILE: ${{ steps.codesign.outputs.profile }}
+          APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
         run: make -C macos dmg
+      - name: Clean up signing keychain
+        if: always() && steps.codesign.outputs.keychain != ''
+        env:
+          SIGNING_KEYCHAIN: ${{ steps.codesign.outputs.keychain }}
+          SIGNING_PROFILE: ${{ steps.codesign.outputs.profile }}
+        run: |
+          security delete-keychain "$SIGNING_KEYCHAIN" 2>/dev/null || true
+          if [ -n "$SIGNING_PROFILE" ]; then rm -f "$SIGNING_PROFILE"; fi
       - uses: actions/upload-artifact@v4
         with:
           name: dmg
