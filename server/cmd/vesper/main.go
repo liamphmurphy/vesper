@@ -48,6 +48,7 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/media/providers/gemini"
 	"github.com/liamphmurphy/vesper/server/internal/memory"
 	"github.com/liamphmurphy/vesper/server/internal/metrics"
+	"github.com/liamphmurphy/vesper/server/internal/msgbridge"
 	"github.com/liamphmurphy/vesper/server/internal/prsync"
 	"github.com/liamphmurphy/vesper/server/internal/realtime"
 	"github.com/liamphmurphy/vesper/server/internal/runner"
@@ -217,6 +218,9 @@ func serve(ctx context.Context, log *slog.Logger) error {
 	folderSyncSvc := wiki.NewFolderSyncService(srv.Wiki, log)
 	srv.FolderSync = folderSyncSvc
 	go folderSyncSvc.RunLoop(ctx)
+	msgBridgeSvc := msgbridge.NewService(pool)
+	srv.MsgBridge = msgBridgeSvc
+	go msgBridgeSvc.Start(ctx)
 	// In isolated backends (Docker, microVM) the CLIs and logins live inside the
 	// sandbox, so the API queues usage checks for a runner to answer. The fake
 	// backend's stand-in harnesses (config requires RUNNER_*_BIN) answer directly.

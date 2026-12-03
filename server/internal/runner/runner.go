@@ -27,6 +27,7 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/agents"
 	"github.com/liamphmurphy/vesper/server/internal/artifacts"
 	"github.com/liamphmurphy/vesper/server/internal/blob"
+	"github.com/liamphmurphy/vesper/server/internal/checkpoints"
 	"github.com/liamphmurphy/vesper/server/internal/codegraph"
 	"github.com/liamphmurphy/vesper/server/internal/harness"
 	"github.com/liamphmurphy/vesper/server/internal/localmodel"
@@ -143,6 +144,8 @@ type Runner struct {
 	Attachments AttachmentStore
 	// Workflows moves workflow runs on when a step ends; nil leaves that to the API.
 	Workflows *runs.WorkflowEngine
+	// Checkpoints captures pre-turn snapshots for chat turns; nil lazily uses Pool.
+	Checkpoints *checkpoints.Service
 	// Scheduled starts and settles scheduled tasks; nil leaves them idle.
 	Scheduled *runs.Service
 	// devWSBusy is set while tickDevWorkspace's worker runs.
@@ -2017,6 +2020,7 @@ func (r *Runner) turn(ctx context.Context, turn store.RunTurn) {
 		r.end(ctx, c, "failed", "harness does not support bidirectional sessions", runs.VerbRunFailed)
 		return
 	}
+	r.capturePreTurnCheckpoint(ctx, q, c, turn, wsDir)
 	ws := harness.Workspace{
 		DependencyCacheDir: cacheDir, Dir: wsDir, MCPURL: r.Cfg.MCPURL, Token: token, TokenEnv: tokenEnv, ContainerSandbox: r.Backend.Isolates(),
 	}

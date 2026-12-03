@@ -42,6 +42,7 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/media"
 	"github.com/liamphmurphy/vesper/server/internal/memory"
 	"github.com/liamphmurphy/vesper/server/internal/metrics"
+	"github.com/liamphmurphy/vesper/server/internal/msgbridge"
 	"github.com/liamphmurphy/vesper/server/internal/pgembed"
 	"github.com/liamphmurphy/vesper/server/internal/prsync"
 	"github.com/liamphmurphy/vesper/server/internal/realtime"
@@ -288,6 +289,9 @@ func runApp(ctx context.Context, log *slog.Logger, args []string) error {
 	go srv.Wiki.RunVaultWorker(ctx, log)
 	folderSyncSvc := wiki.NewFolderSyncService(srv.Wiki, log)
 	srv.FolderSync = folderSyncSvc
+	msgBridgeSvc := msgbridge.NewService(pool)
+	srv.MsgBridge = msgBridgeSvc
+	go msgBridgeSvc.Start(ctx)
 	go folderSyncSvc.RunLoop(ctx)
 	if appCfg.PRSyncInterval > 0 {
 		prSyncer := &prsync.Syncer{Pool: pool, Secrets: secretsSvc, Tracker: trackerSvc, Log: log, MinAge: time.Duration(appCfg.PRSyncInterval) * time.Second,
