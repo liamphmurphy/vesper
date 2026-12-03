@@ -47,25 +47,83 @@ public struct ActiveSuggestedPrompts: Sendable, Equatable {
     }
 }
 
-/// Pure gating and formatting logic shared by macOS (`ChatComposerView`) and iOS (`ChatDetailView`)
-/// for the composer-docked follow-up suggestion rail.
+/// Shared typography sizing for the suggested follow-up prompts rail, tied to both
+/// Settings → Appearance → Interface text size (`typeScale`) and Content text size (`contentScale`).
+public enum ChatSuggestedPromptsTypography: Sendable {
+    /// Resolves the effective text scale from Vesper's shared Appearance settings.
+    /// Honors whichever setting the user adjusted away from 100%, preferring the larger scale
+    /// when both are scaled up (or the smaller scale when both are scaled down).
+    public static func effectiveScale(typeScale: Double, contentScale: Double) -> Double {
+        let safeType = typeScale.isFinite && typeScale > 0 ? typeScale : 1.0
+        let safeContent = contentScale.isFinite && contentScale > 0 ? contentScale : 1.0
+        let typeCustomized = abs(safeType - 1.0) >= 0.001
+        let contentCustomized = abs(safeContent - 1.0) >= 0.001
+        if !contentCustomized { return safeType }
+        if !typeCustomized { return safeContent }
+        if safeType < 1.0 && safeContent < 1.0 {
+            return min(safeType, safeContent)
+        }
+        return max(safeType, safeContent)
+    }
+
+    public static func effectiveScale(for theme: ThemeTokens) -> Double {
+        effectiveScale(typeScale: theme.typeScale, contentScale: theme.contentScale)
+    }
+
+    public static func headerFontSize(scale: Double) -> Double {
+        (11.5 * scale * 2).rounded() / 2
+    }
+
+    public static func titleFontSize(scale: Double, compact: Bool = false) -> Double {
+        let base = compact ? 13.0 : 13.5
+        return (base * scale * 2).rounded() / 2
+    }
+
+    public static func subtitleFontSize(scale: Double, compact: Bool = false) -> Double {
+        let base = compact ? 11.5 : 12.0
+        return (base * scale * 2).rounded() / 2
+    }
+
+    public static func actionLabelFontSize(scale: Double) -> Double {
+        (11.0 * scale * 2).rounded() / 2
+    }
+
+    public static func iconFontSize(scale: Double) -> Double {
+        max(10.0, (11.0 * scale * 2).rounded() / 2)
+    }
+
+    public static func actionBadgeSize(scale: Double) -> Double {
+        max(22.0, (24.0 * scale).rounded())
+    }
+
+    /// Minimum width per card in the horizontal multi-column layout before switching to stacked rows.
+    public static func minColumnWidth(scale: Double) -> Double {
+        (195.0 * min(max(scale, 0.85), 1.35)).rounded()
+    }
+}
+
+/// Pure gating and formatting logic shared by macOS (`ChatTranscriptView`) and iOS (`ChatDetailView`)
+/// for the chat-bottom follow-up suggestion rail.
 public enum ChatSuggestedPromptsLogic {
     public static let maxItems = 3
 
-    /// Resolves the follow-up prompts that should currently be shown above the composer, or `nil`
-    /// when suppressed (disabled, running/failed/archived, user typing, queued follow-ups/plan
-    /// occupying the slot, dismissed for this message, or the latest message is not an assistant reply).
+    /// Resolves the follow-up prompts that should currently be shown at the bottom of the chat, or `nil`
+    /// when suppressed (disabled, sending, running/failed/archived, user typing when requested, queued
+    /// follow-ups/plan occupying attention, dismissed for this message, or the latest message is not an
+    /// assistant reply).
     public static func active(
         messages: [API.ChatMessage],
         sessionState: API.ChatState?,
         archived: Bool,
-        hasDraftText: Bool,
+        hasDraftText: Bool = false,
+        isSending: Bool = false,
         hasQueuedFollowups: Bool,
         hasLivePlan: Bool,
         dismissedMessageId: String?,
         enabled: Bool
     ) -> ActiveSuggestedPrompts? {
         guard enabled,
+              !isSending,
               sessionState != .running,
               sessionState != .failed,
               !archived,
