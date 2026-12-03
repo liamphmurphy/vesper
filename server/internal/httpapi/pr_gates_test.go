@@ -1,0 +1,300 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/liamphmurphy/vesper/server/internal/agents"
+	"github.com/liamphmurphy/vesper/server/internal/prgates"
+	"github.com/liamphmurphy/vesper/server/internal/runs"
+	"github.com/liamphmurphy/vesper/server/internal/secrets"
+	"github.com/liamphmurphy/vesper/server/internal/store"
+)
+
+func TestPersonaPRGatesCRUDAndCatalog(t *testing.T) {
+	e := newChatEnv(t)
+
+	// Catalog lists all 10 gates and 4 presets.
+	cat := e.want("GET", "/pr-gates/catalog", nil, http.StatusOK)
+	gates := cat["gates"].([]any)
+	presets := cat["presets"].([]any)
+	if len(gates) != prgates.TotalGates() || len(presets) != 4 {
+		t.Fatalf("catalog gates=%d presets=%d", len(gates), len(presets))
+	}
+
+	// Create persona with strict preset expanded automatically.
+	created := e.want("POST", "/personas", map[string]any{
+		"name":         "JudyGate",
+		"color":        "#9b8cff",
+		"capabilities": map[string]any{"code": true, "images": false},
+		"pr_gates":     map[string]any{"preset": "strict"},
+	}, http.StatusCreated)
+	id := created["id"].(string)
+	pg := created["pr_gates"].(map[string]any)
+	if pg["preset"] != "strict" || pg["pr_contract"] != true || pg["no_unwired_exports"] != true || pg["max_changed_lines"].(float64) != 400 {
+		t.Fatalf("created pr_gates = %v", pg)
+	}
+
+	// Patch persona to a custom subset of checkboxes -> canonicalizes to "custom".
+	patched := e.want("PATCH", "/personas/"+id, map[string]any{
+		"revision": created["revision"],
+		"pr_gates": map[string]any{
+			"preset":                  "custom",
+			"pr_contract":             true,
+			"clean_worktree":          true,
+			"no_secrets_and_patterns": true,
+			"tests":                   true,
+		},
+	}, http.StatusOK)
+	pg2 := patched["pr_gates"].(map[string]any)
+	if pg2["preset"] != "custom" || pg2["tests"] != true || pg2["build"] == true {
+		t.Fatalf("patched pr_gates = %v", pg2)
+	}
+
+	// Invalid title bound is rejected with 422.
+	e.invalid("PATCH", "/personas/"+id, map[string]any{
+		"revision": patched["revision"],
+		"pr_gates": map[string]any{
+			"pr_contract":      true,
+			"max_title_length": 5,
+		},
+	}, "pr_gates.max_title_length", "between")
+}
+
+func TestRepositoryPushPolicyPreservesGateConfig(t *testing.T) {
+	e := newChatEnv(t)
+	repo := "https://github.com/acme/alpha.git"
+
+	// Set custom repo gate_config with auto_push=false; must appear in list.
+	saved := e.want("PUT", "/repository-push-policies", map[string]any{
+		"repository": repo,
+		"auto_push":  false,
+		"gate_config": map[string]any{
+			"version": 1,
+			"commands": map[string]any{
+				"lint": []map[string]any{{"name": "Vet", "run": "go vet ./..."}},
+			},
+			"forbidden_patterns": []map[string]any{
+				{"id": "no-todo", "name": "No TODO", "pattern": `TODO_BLOCK`},
+			},
+		},
+	}, http.StatusOK)
+	if saved["auto_push"] != false || saved["gate_config"] == nil {
+		t.Fatalf("saved policy = %v", saved)
+	}
+
+	list := e.want("GET", "/repository-push-policies", nil, http.StatusOK)["policies"].([]any)
+	if len(list) != 1 || list[0].(map[string]any)["repository"] != repo {
+		t.Fatalf("policies = %v", list)
+	}
+
+	// Updating auto_push alone must NOT wipe gate_config!
+	toggled := e.want("PUT", "/repository-push-policies", map[string]any{
+		"repository": repo,
+		"auto_push":  true,
+	}, http.StatusOK)
+	if toggled["auto_push"] != true || toggled["gate_config"] == nil {
+		t.Fatalf("toggled policy lost gate_config: %v", toggled)
+	}
+}
+
+func TestPRGateProposalFlowAndMCPTools(t *testing.T) {
+	e := newChatEnv(t)
+	ctx := context.Background()
+	ws := e.me.WorkspaceID
+
+	p := e.want("POST", "/personas", map[string]any{
+		"name":         "Builder",
+		"color":        "#4cb782",
+		"capabilities": map[string]any{"code": true, "images": false},
+	}, http.StatusCreated)
+	pID := uuid.MustParse(p["id"].(string))
+
+	chat, err := e.runs.StartChat(ctx, ws, e.me.ID, runs.ChatInput{
+		Project:   "PAY",
+		PersonaID: &pID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.runs.SetChatRepository(ctx, ws, e.me.ID, chat.ID, "acme/alpha", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.runs.PostChatMessage(ctx, ws, e.me.ID, chat.ID, runs.ChatMessageInput{Body: "help me configure PR quality gates"}); err != nil {
+		t.Fatal(err)
+	}
+	chat, _ = e.q.GetChatSession(ctx, store.GetChatSessionParams{ID: chat.ID, WorkspaceID: ws})
+	runID := *chat.CurrentRunID
+	if _, err := e.pool.Exec(ctx, "UPDATE runs SET state='running' WHERE id=$1", runID); err != nil {
+		t.Fatal(err)
+	}
+	tok, _, err := agents.IssueToken(ctx, e.q, chat.AgentID, "run", "pr-gates-test", &runID, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. get_pr_gate_config over real agent tool HTTP route reads persona's off policy + catalog.
+	code, cfgMap := e.tool(tok, "get_pr_gate_config", map[string]any{})
+	if code != http.StatusOK || cfgMap["persona_name"] != "Builder" || cfgMap["enabled_count"].(float64) != 0 {
+		t.Fatalf("get_pr_gate_config = %d %v", code, cfgMap)
+	}
+
+	// 2. validate_gates_yaml catches invalid regex and approves valid YAML with dry-run match.
+	code, badVal := e.tool(tok, "validate_gates_yaml", map[string]any{
+		"yaml": "version: 1\nforbidden_patterns:\n  - name: bad\n    pattern: '['\n",
+	})
+	if code != http.StatusOK || badVal["valid"] != false {
+		t.Fatalf("validate_gates_yaml bad = %d %v", code, badVal)
+	}
+	code, goodVal := e.tool(tok, "validate_gates_yaml", map[string]any{
+		"yaml":         "version: 1\ncommands:\n  lint:\n    - name: Vet\n      run: go vet ./...\n      when_changed: [\"server/**\"]\n",
+		"sample_paths": []string{"server/main.go"},
+	})
+	if code != http.StatusOK || goodVal["valid"] != true {
+		t.Fatalf("validate_gates_yaml good = %d %v", code, goodVal)
+	}
+	matched := goodVal["matched_commands"].(map[string]any)
+	if len(matched[prgates.GateLint].([]any)) != 1 {
+		t.Fatalf("unexpected matched_commands: %v", matched)
+	}
+
+	// 3. propose_pr_gate_settings stages an approval-gated proposal for BOTH persona & repo.
+	code, propRes := e.tool(tok, "propose_pr_gate_settings", map[string]any{
+		"pr_gates": map[string]any{"preset": "standard"},
+		"repo_config": map[string]any{
+			"version":  1,
+			"commands": map[string]any{"tests": []map[string]any{{"name": "Unit", "run": "go test ./..."}}},
+		},
+		"summary": "Enable Standard PR gates on Builder and Go tests for acme/alpha",
+	})
+	if code != http.StatusOK {
+		t.Fatalf("propose_pr_gate_settings = %d %v", code, propRes)
+	}
+	propID := propRes["proposal_id"].(string)
+
+	// Persona Dock sees waiting_approval=true while proposal is pending.
+	dock := e.want("GET", "/persona-dock", nil, http.StatusOK)
+	entries := dock["personas"].([]any)
+	if len(entries) == 0 || !entries[0].(map[string]any)["chats"].([]any)[0].(map[string]any)["waiting_approval"].(bool) {
+		t.Fatalf("persona dock missing waiting_approval for pending pr gate proposal: %v", dock)
+	}
+
+	// List endpoint shows the pending proposal.
+	listed := e.want("GET", "/chats/"+chat.ID.String()+"/pr-gate-proposals", nil, http.StatusOK)["proposals"].([]any)
+	if len(listed) != 1 || listed[0].(map[string]any)["state"] != "pending" {
+		t.Fatalf("listed proposals = %v", listed)
+	}
+
+	// Approve applies BOTH persona pr_gates AND repository gate_config atomically!
+	approved := e.want("POST", "/chats/"+chat.ID.String()+"/pr-gate-proposals/"+propID, map[string]any{"decision": "approve"}, http.StatusOK)
+	if approved["state"] != "approved" {
+		t.Fatalf("approved = %v", approved)
+	}
+	gotPersona := e.want("GET", "/personas/"+pID.String(), nil, http.StatusOK)
+	if gotPersona["pr_gates"].(map[string]any)["preset"] != "standard" {
+		t.Fatalf("persona not updated after proposal approval: %v", gotPersona["pr_gates"])
+	}
+	policies := e.want("GET", "/repository-push-policies", nil, http.StatusOK)["policies"].([]any)
+	if len(policies) != 1 || policies[0].(map[string]any)["gate_config"] == nil {
+		t.Fatalf("repo gate_config not updated after proposal approval: %v", policies)
+	}
+
+	// 4. Synchronous request_push PR contract enforcement now blocks bad PR title/body!
+	code, badPush := e.tool(tok, "request_push", map[string]any{
+		"branch": "feat/test-gate",
+		"title":  "Short title",
+		"body":   "Missing all required sections",
+	})
+	badPushRaw, _ := json.Marshal(badPush)
+	if code == http.StatusOK || !strings.Contains(string(badPushRaw), "missing PR body sections") {
+		t.Fatalf("expected synchronous pr_contract failure on request_push, got %d %s", code, badPushRaw)
+	}
+
+	// Valid PR contract succeeds and seeds gate_report on push_requests!
+	code, okPush := e.tool(tok, "request_push", map[string]any{
+		"branch": "feat/test-gate",
+		"title":  "Add PR quality gates",
+		"body":   "## Problem\nBugs slipped.\n## Change\nAdded gates.\n## Verification\ngo test\n## Risk\nLow.",
+	})
+	if code != http.StatusOK || okPush["gates_enabled"].(float64) != 8 {
+		t.Fatalf("valid request_push = %d %v", code, okPush)
+	}
+	pushes := e.want("GET", "/chats/"+chat.ID.String()+"/push-requests", nil, http.StatusOK)["requests"].([]any)
+	if len(pushes) != 1 || pushes[0].(map[string]any)["gate_report"] == nil {
+		t.Fatalf("push request missing seeded gate_report: %v", pushes)
+	}
+}
+
+func TestDecidePushRequestEnforcesOverrideOnFailedGates(t *testing.T) {
+	var sec *secrets.Service
+	e := newChatEnvServer(t, nil, func(s *Server) {
+		sec = &secrets.Service{Q: s.Q, Box: testBox(t)}
+		s.Secrets = sec
+	})
+	ctx := context.Background()
+	ws := e.me.WorkspaceID
+
+	// Configure a fake GitHub token so DecidePushRequest reaches the gate check.
+	if _, err := sec.Set(ctx, ws, e.me.ID, secrets.SetInput{Name: "git:pat", Value: "ghp_test"}); err != nil {
+		t.Fatal(err)
+	}
+
+	chat, err := e.runs.StartChat(ctx, ws, e.me.ID, runs.ChatInput{Project: "PAY"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	asst, err := e.q.GetAgentByHandle(ctx, store.GetAgentByHandleParams{WorkspaceID: ws, Handle: "assistant"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reqRow, err := e.q.CreatePushRequest(ctx, store.CreatePushRequestParams{
+		WorkspaceID: ws, UserID: e.me.ID, ChatID: chat.ID, AgentID: asst.ID,
+		RepoUrl: "https://github.com/acme/alpha.git", Branch: "feat/gated", Title: "Gated PR", Body: "Body",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	failedReport, _ := json.Marshal(prgates.Report{
+		Status:          prgates.StatusFailed,
+		Preset:          prgates.PresetStandard,
+		FailedCount:     1,
+		TotalCount:      1,
+		BlockAutoPush:   true,
+		RequireOverride: true,
+		Checks: []prgates.GateResult{
+			{ID: prgates.GateTests, Name: "Tests pass", Tier: 2, Category: "verification", Status: prgates.StatusFailed, Summary: "exit 1", Blocking: true},
+		},
+	})
+	base, head, ref, baseBranch := "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222", "vesper/stage-1", "main"
+	if _, err := e.q.SetPushRequestStaged(ctx, store.SetPushRequestStagedParams{
+		ID: reqRow.ID, BaseBranch: &baseBranch, BaseSha: &base, HeadSha: &head, StagingRef: &ref,
+		Commits: []byte(`[]`), Files: []byte(`[]`), GateReport: failedReport,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Normal push without override_gates=true is refused with 409!
+	code, body := e.do("POST", "/push-requests/"+reqRow.ID.String(), map[string]any{"decision": "push"})
+	bodyRaw, _ := json.Marshal(body)
+	if code != http.StatusConflict || !strings.Contains(string(bodyRaw), "override_gates") {
+		t.Fatalf("push without override = %d %s, want 409 requiring override_gates", code, bodyRaw)
+	}
+
+	// Always allow on a failed-gate push is also refused with 409!
+	code, body = e.do("POST", "/push-requests/"+reqRow.ID.String(), map[string]any{"decision": "always", "override_gates": true})
+	bodyRaw, _ = json.Marshal(body)
+	if code != http.StatusConflict || !strings.Contains(string(bodyRaw), "Always allow") {
+		t.Fatalf("always on failed gate = %d %s, want 409", code, bodyRaw)
+	}
+
+	// Deny works without override.
+	denied := e.want("POST", "/push-requests/"+reqRow.ID.String(), map[string]any{"decision": "deny"}, http.StatusOK)
+	if denied["state"] != "declined" {
+		t.Fatalf("denied = %v", denied)
+	}
+}

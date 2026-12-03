@@ -17379,6 +17379,8 @@ extension API {
         public var isDefault: Swift.Bool?
         /// Unique per person (case-insensitive) after trimming
         public var name: Swift.String
+        /// Persona-level check-listable PR quality gates enforced on request_push and during independent runner staging.
+        public var prGates: PersonaPRGates?
         /// https://host/owner/repo(.git), ssh://git@host/owner/repo(.git) or git@host:owner/repo(.git); no credentials in the URL
         public var repos: [Swift.String]?
         /// Whether this persona may offer up to 3 follow-up prompts after replies (defaults to true)
@@ -17395,6 +17397,7 @@ extension API {
             defaultModel: Swift.String? = nil,
             isDefault: Swift.Bool? = nil,
             name: Swift.String,
+            prGates: PersonaPRGates? = nil,
             repos: [Swift.String]? = nil,
             suggestFollowups: Swift.Bool? = nil,
             tone: PersonaTone? = nil
@@ -17407,6 +17410,7 @@ extension API {
             self.defaultModel = defaultModel
             self.isDefault = isDefault
             self.name = name
+            self.prGates = prGates
             self.repos = repos
             self.suggestFollowups = suggestFollowups
             self.tone = tone
@@ -17421,6 +17425,7 @@ extension API {
             case defaultModel = "default_model"
             case isDefault = "is_default"
             case name
+            case prGates = "pr_gates"
             case repos
             case suggestFollowups = "suggest_followups"
             case tone
@@ -17436,6 +17441,7 @@ extension API {
             self.defaultModel = try c.decodeIfPresent(Swift.String.self, forKey: .defaultModel)
             self.isDefault = try c.decodeIfPresent(Swift.Bool.self, forKey: .isDefault)
             self.name = try c.decode(Swift.String.self, forKey: .name)
+            self.prGates = try c.decodeIfPresent(PersonaPRGates.self, forKey: .prGates)
             self.repos = try c.decodeIfPresent([Swift.String].self, forKey: .repos)
             self.suggestFollowups = try c.decodeIfPresent(Swift.Bool.self, forKey: .suggestFollowups)
             self.tone = try c.decodeIfPresent(PersonaTone.self, forKey: .tone)
@@ -17451,6 +17457,7 @@ extension API {
             try c.encodeIfPresent(defaultModel, forKey: .defaultModel)
             try c.encodeIfPresent(isDefault, forKey: .isDefault)
             try c.encode(name, forKey: .name)
+            try c.encodeIfPresent(prGates, forKey: .prGates)
             try c.encodeIfPresent(repos, forKey: .repos)
             try c.encodeIfPresent(suggestFollowups, forKey: .suggestFollowups)
             try c.encodeIfPresent(tone, forKey: .tone)
@@ -18045,6 +18052,610 @@ extension API {
         }
     }
 
+    public struct PRGateCatalog: Codable, Sendable, Equatable {
+        public var gates: [PRGateCatalogItem]
+        public var presets: [PRGatePresetInfo]
+
+        public init(
+            gates: [PRGateCatalogItem],
+            presets: [PRGatePresetInfo]
+        ) {
+            self.gates = gates
+            self.presets = presets
+        }
+
+        enum CodingKeys: Swift.String, CodingKey {
+            case gates
+            case presets
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.gates = try c.decodeIfPresent([PRGateCatalogItem].self, forKey: .gates) ?? []
+            self.presets = try c.decodeIfPresent([PRGatePresetInfo].self, forKey: .presets) ?? []
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(gates, forKey: .gates)
+            try c.encode(presets, forKey: .presets)
+        }
+    }
+
+    public struct PRGateCatalogItem: Codable, Sendable, Equatable {
+        public var category: Swift.String
+        public var description: Swift.String
+        public var id: Swift.String
+        public var name: Swift.String
+        public var tier: Swift.Int
+
+        public init(
+            category: Swift.String,
+            description: Swift.String,
+            id: Swift.String,
+            name: Swift.String,
+            tier: Swift.Int
+        ) {
+            self.category = category
+            self.description = description
+            self.id = id
+            self.name = name
+            self.tier = tier
+        }
+
+        enum CodingKeys: Swift.String, CodingKey {
+            case category
+            case description
+            case id
+            case name
+            case tier
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.category = try c.decode(Swift.String.self, forKey: .category)
+            self.description = try c.decode(Swift.String.self, forKey: .description)
+            self.id = try c.decode(Swift.String.self, forKey: .id)
+            self.name = try c.decode(Swift.String.self, forKey: .name)
+            self.tier = try c.decode(Swift.Int.self, forKey: .tier)
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(category, forKey: .category)
+            try c.encode(description, forKey: .description)
+            try c.encode(id, forKey: .id)
+            try c.encode(name, forKey: .name)
+            try c.encode(tier, forKey: .tier)
+        }
+    }
+
+    public struct PRGateCheckResult: Codable, Sendable, Equatable {
+        public var blocking: Swift.Bool
+        public var category: Swift.String
+        public var command: Swift.String?
+        public var detail: Swift.String?
+        public var durationMs: Swift.Int?
+        public var id: Swift.String
+        public var name: Swift.String
+        public var source: Swift.String?
+        public var status: PRGateCheckStatus
+        public var summary: Swift.String?
+        public var tier: Swift.Int
+
+        public init(
+            blocking: Swift.Bool,
+            category: Swift.String,
+            command: Swift.String? = nil,
+            detail: Swift.String? = nil,
+            durationMs: Swift.Int? = nil,
+            id: Swift.String,
+            name: Swift.String,
+            source: Swift.String? = nil,
+            status: PRGateCheckStatus,
+            summary: Swift.String? = nil,
+            tier: Swift.Int
+        ) {
+            self.blocking = blocking
+            self.category = category
+            self.command = command
+            self.detail = detail
+            self.durationMs = durationMs
+            self.id = id
+            self.name = name
+            self.source = source
+            self.status = status
+            self.summary = summary
+            self.tier = tier
+        }
+
+        enum CodingKeys: Swift.String, CodingKey {
+            case blocking
+            case category
+            case command
+            case detail
+            case durationMs = "duration_ms"
+            case id
+            case name
+            case source
+            case status
+            case summary
+            case tier
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.blocking = try c.decode(Swift.Bool.self, forKey: .blocking)
+            self.category = try c.decode(Swift.String.self, forKey: .category)
+            self.command = try c.decodeIfPresent(Swift.String.self, forKey: .command)
+            self.detail = try c.decodeIfPresent(Swift.String.self, forKey: .detail)
+            self.durationMs = try c.decodeIfPresent(Swift.Int.self, forKey: .durationMs)
+            self.id = try c.decode(Swift.String.self, forKey: .id)
+            self.name = try c.decode(Swift.String.self, forKey: .name)
+            self.source = try c.decodeIfPresent(Swift.String.self, forKey: .source)
+            self.status = try c.decode(PRGateCheckStatus.self, forKey: .status)
+            self.summary = try c.decodeIfPresent(Swift.String.self, forKey: .summary)
+            self.tier = try c.decode(Swift.Int.self, forKey: .tier)
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(blocking, forKey: .blocking)
+            try c.encode(category, forKey: .category)
+            try c.encodeIfPresent(command, forKey: .command)
+            try c.encodeIfPresent(detail, forKey: .detail)
+            try c.encodeIfPresent(durationMs, forKey: .durationMs)
+            try c.encode(id, forKey: .id)
+            try c.encode(name, forKey: .name)
+            try c.encodeIfPresent(source, forKey: .source)
+            try c.encode(status, forKey: .status)
+            try c.encodeIfPresent(summary, forKey: .summary)
+            try c.encode(tier, forKey: .tier)
+        }
+    }
+
+    public struct PRGateCheckStatus: APIStringEnum {
+        public let rawValue: Swift.String
+        public init(rawValue: Swift.String) { self.rawValue = rawValue }
+        public static let pending = PRGateCheckStatus(rawValue: "pending")
+        public static let running = PRGateCheckStatus(rawValue: "running")
+        public static let passed = PRGateCheckStatus(rawValue: "passed")
+        public static let failed = PRGateCheckStatus(rawValue: "failed")
+        public static let skipped = PRGateCheckStatus(rawValue: "skipped")
+        public static let allKnown: [PRGateCheckStatus] = [pending, running, passed, failed, skipped]
+    }
+
+    public struct PRGateCommandSet: Codable, Sendable, Equatable {
+        public var build: [PRGateCommandSpec]?
+        public var codegen: [PRGateCommandSpec]?
+        public var lint: [PRGateCommandSpec]?
+        public var tests: [PRGateCommandSpec]?
+
+        public init(
+            build: [PRGateCommandSpec]? = nil,
+            codegen: [PRGateCommandSpec]? = nil,
+            lint: [PRGateCommandSpec]? = nil,
+            tests: [PRGateCommandSpec]? = nil
+        ) {
+            self.build = build
+            self.codegen = codegen
+            self.lint = lint
+            self.tests = tests
+        }
+
+        enum CodingKeys: Swift.String, CodingKey {
+            case build
+            case codegen
+            case lint
+            case tests
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.build = try c.decodeIfPresent([PRGateCommandSpec].self, forKey: .build)
+            self.codegen = try c.decodeIfPresent([PRGateCommandSpec].self, forKey: .codegen)
+            self.lint = try c.decodeIfPresent([PRGateCommandSpec].self, forKey: .lint)
+            self.tests = try c.decodeIfPresent([PRGateCommandSpec].self, forKey: .tests)
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encodeIfPresent(build, forKey: .build)
+            try c.encodeIfPresent(codegen, forKey: .codegen)
+            try c.encodeIfPresent(lint, forKey: .lint)
+            try c.encodeIfPresent(tests, forKey: .tests)
+        }
+    }
+
+    public struct PRGateCommandSpec: Codable, Sendable, Equatable {
+        public var dir: Swift.String?
+        public var name: Swift.String
+        public var run: Swift.String
+        public var timeoutSeconds: Swift.Int?
+        public var whenChanged: [Swift.String]?
+
+        public init(
+            dir: Swift.String? = nil,
+            name: Swift.String,
+            run: Swift.String,
+            timeoutSeconds: Swift.Int? = nil,
+            whenChanged: [Swift.String]? = nil
+        ) {
+            self.dir = dir
+            self.name = name
+            self.run = run
+            self.timeoutSeconds = timeoutSeconds
+            self.whenChanged = whenChanged
+        }
+
+        enum CodingKeys: Swift.String, CodingKey {
+            case dir
+            case name
+            case run
+            case timeoutSeconds = "timeout_seconds"
+            case whenChanged = "when_changed"
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.dir = try c.decodeIfPresent(Swift.String.self, forKey: .dir)
+            self.name = try c.decode(Swift.String.self, forKey: .name)
+            self.run = try c.decode(Swift.String.self, forKey: .run)
+            self.timeoutSeconds = try c.decodeIfPresent(Swift.Int.self, forKey: .timeoutSeconds)
+            self.whenChanged = try c.decodeIfPresent([Swift.String].self, forKey: .whenChanged)
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encodeIfPresent(dir, forKey: .dir)
+            try c.encode(name, forKey: .name)
+            try c.encode(run, forKey: .run)
+            try c.encodeIfPresent(timeoutSeconds, forKey: .timeoutSeconds)
+            try c.encodeIfPresent(whenChanged, forKey: .whenChanged)
+        }
+    }
+
+    public struct PRGatePatternRule: Codable, Sendable, Equatable {
+        public var excludePaths: [Swift.String]?
+        public var id: Swift.String?
+        public var message: Swift.String?
+        public var name: Swift.String
+        public var paths: [Swift.String]?
+        public var pattern: Swift.String
+
+        public init(
+            excludePaths: [Swift.String]? = nil,
+            id: Swift.String? = nil,
+            message: Swift.String? = nil,
+            name: Swift.String,
+            paths: [Swift.String]? = nil,
+            pattern: Swift.String
+        ) {
+            self.excludePaths = excludePaths
+            self.id = id
+            self.message = message
+            self.name = name
+            self.paths = paths
+            self.pattern = pattern
+        }
+
+        enum CodingKeys: Swift.String, CodingKey {
+            case excludePaths = "exclude_paths"
+            case id
+            case message
+            case name
+            case paths
+            case pattern
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.excludePaths = try c.decodeIfPresent([Swift.String].self, forKey: .excludePaths)
+            self.id = try c.decodeIfPresent(Swift.String.self, forKey: .id)
+            self.message = try c.decodeIfPresent(Swift.String.self, forKey: .message)
+            self.name = try c.decode(Swift.String.self, forKey: .name)
+            self.paths = try c.decodeIfPresent([Swift.String].self, forKey: .paths)
+            self.pattern = try c.decode(Swift.String.self, forKey: .pattern)
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encodeIfPresent(excludePaths, forKey: .excludePaths)
+            try c.encodeIfPresent(id, forKey: .id)
+            try c.encodeIfPresent(message, forKey: .message)
+            try c.encode(name, forKey: .name)
+            try c.encodeIfPresent(paths, forKey: .paths)
+            try c.encode(pattern, forKey: .pattern)
+        }
+    }
+
+    public struct PRGatePreset: APIStringEnum {
+        public let rawValue: Swift.String
+        public init(rawValue: Swift.String) { self.rawValue = rawValue }
+        public static let off = PRGatePreset(rawValue: "off")
+        public static let fast = PRGatePreset(rawValue: "fast")
+        public static let standard = PRGatePreset(rawValue: "standard")
+        public static let strict = PRGatePreset(rawValue: "strict")
+        public static let custom = PRGatePreset(rawValue: "custom")
+        public static let allKnown: [PRGatePreset] = [off, fast, standard, strict, custom]
+    }
+
+    public struct PRGatePresetInfo: Codable, Sendable, Equatable {
+        public var description: Swift.String
+        public var id: PRGatePreset
+        public var name: Swift.String
+        /// Persona-level check-listable PR quality gates enforced on request_push and during independent runner staging.
+        public var policy: PersonaPRGates
+
+        public init(
+            description: Swift.String,
+            id: PRGatePreset,
+            name: Swift.String,
+            policy: PersonaPRGates
+        ) {
+            self.description = description
+            self.id = id
+            self.name = name
+            self.policy = policy
+        }
+
+        enum CodingKeys: Swift.String, CodingKey {
+            case description
+            case id
+            case name
+            case policy
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.description = try c.decode(Swift.String.self, forKey: .description)
+            self.id = try c.decode(PRGatePreset.self, forKey: .id)
+            self.name = try c.decode(Swift.String.self, forKey: .name)
+            self.policy = try c.decode(PersonaPRGates.self, forKey: .policy)
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(description, forKey: .description)
+            try c.encode(id, forKey: .id)
+            try c.encode(name, forKey: .name)
+            try c.encode(policy, forKey: .policy)
+        }
+    }
+
+    public struct PRGateProposal: Codable, Sendable, Equatable {
+        public var chatId: Swift.String
+        public var createdAt: Swift.String
+        public var decidedAt: Swift.String?
+        public var id: Swift.String
+        /// What a chat needs to render its persona. Absent on a chat means the built-in Assistant.
+        public var proposedBy: PersonaSummary?
+        /// Persona-level check-listable PR quality gates enforced on request_push and during independent runner staging.
+        public var proposedPrGates: PersonaPRGates?
+        public var proposedRepoConfig: RepositoryGateConfig?
+        public var repository: Swift.String?
+        public var state: State
+        public var summary: Swift.String
+        /// What a chat needs to render its persona. Absent on a chat means the built-in Assistant.
+        public var targetPersona: PersonaSummary?
+
+        public struct State: APIStringEnum {
+            public let rawValue: Swift.String
+            public init(rawValue: Swift.String) { self.rawValue = rawValue }
+            public static let pending = State(rawValue: "pending")
+            public static let approved = State(rawValue: "approved")
+            public static let declined = State(rawValue: "declined")
+            public static let superseded = State(rawValue: "superseded")
+            public static let allKnown: [State] = [pending, approved, declined, superseded]
+        }
+
+        public init(
+            chatId: Swift.String,
+            createdAt: Swift.String,
+            decidedAt: Swift.String? = nil,
+            id: Swift.String,
+            proposedBy: PersonaSummary? = nil,
+            proposedPrGates: PersonaPRGates? = nil,
+            proposedRepoConfig: RepositoryGateConfig? = nil,
+            repository: Swift.String? = nil,
+            state: State,
+            summary: Swift.String,
+            targetPersona: PersonaSummary? = nil
+        ) {
+            self.chatId = chatId
+            self.createdAt = createdAt
+            self.decidedAt = decidedAt
+            self.id = id
+            self.proposedBy = proposedBy
+            self.proposedPrGates = proposedPrGates
+            self.proposedRepoConfig = proposedRepoConfig
+            self.repository = repository
+            self.state = state
+            self.summary = summary
+            self.targetPersona = targetPersona
+        }
+
+        enum CodingKeys: Swift.String, CodingKey {
+            case chatId = "chat_id"
+            case createdAt = "created_at"
+            case decidedAt = "decided_at"
+            case id
+            case proposedBy = "proposed_by"
+            case proposedPrGates = "proposed_pr_gates"
+            case proposedRepoConfig = "proposed_repo_config"
+            case repository
+            case state
+            case summary
+            case targetPersona = "target_persona"
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.chatId = try c.decode(Swift.String.self, forKey: .chatId)
+            self.createdAt = try c.decode(Swift.String.self, forKey: .createdAt)
+            self.decidedAt = try c.decodeIfPresent(Swift.String.self, forKey: .decidedAt)
+            self.id = try c.decode(Swift.String.self, forKey: .id)
+            self.proposedBy = try c.decodeIfPresent(PersonaSummary.self, forKey: .proposedBy)
+            self.proposedPrGates = try c.decodeIfPresent(PersonaPRGates.self, forKey: .proposedPrGates)
+            self.proposedRepoConfig = try c.decodeIfPresent(RepositoryGateConfig.self, forKey: .proposedRepoConfig)
+            self.repository = try c.decodeIfPresent(Swift.String.self, forKey: .repository)
+            self.state = try c.decode(State.self, forKey: .state)
+            self.summary = try c.decode(Swift.String.self, forKey: .summary)
+            self.targetPersona = try c.decodeIfPresent(PersonaSummary.self, forKey: .targetPersona)
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(chatId, forKey: .chatId)
+            try c.encode(createdAt, forKey: .createdAt)
+            try c.encodeIfPresent(decidedAt, forKey: .decidedAt)
+            try c.encode(id, forKey: .id)
+            try c.encodeIfPresent(proposedBy, forKey: .proposedBy)
+            try c.encodeIfPresent(proposedPrGates, forKey: .proposedPrGates)
+            try c.encodeIfPresent(proposedRepoConfig, forKey: .proposedRepoConfig)
+            try c.encodeIfPresent(repository, forKey: .repository)
+            try c.encode(state, forKey: .state)
+            try c.encode(summary, forKey: .summary)
+            try c.encodeIfPresent(targetPersona, forKey: .targetPersona)
+        }
+    }
+
+    public struct PRGateReport: Codable, Sendable, Equatable {
+        public var blockAutoPush: Swift.Bool
+        public var branch: Swift.String?
+        public var checks: [PRGateCheckResult]
+        public var configModified: Swift.Bool?
+        public var configSource: Swift.String?
+        public var durationMs: Swift.Int?
+        public var failedCount: Swift.Int
+        public var finishedAt: Swift.String?
+        public var passedCount: Swift.Int
+        public var personaName: Swift.String?
+        public var preset: Swift.String?
+        public var repository: Swift.String?
+        public var requireOverride: Swift.Bool
+        public var runningCount: Swift.Int
+        public var skippedCount: Swift.Int
+        public var startedAt: Swift.String?
+        public var status: Status
+        public var totalCount: Swift.Int
+
+        public struct Status: APIStringEnum {
+            public let rawValue: Swift.String
+            public init(rawValue: Swift.String) { self.rawValue = rawValue }
+            public static let running = Status(rawValue: "running")
+            public static let passed = Status(rawValue: "passed")
+            public static let failed = Status(rawValue: "failed")
+            public static let skipped = Status(rawValue: "skipped")
+            public static let allKnown: [Status] = [running, passed, failed, skipped]
+        }
+
+        public init(
+            blockAutoPush: Swift.Bool,
+            branch: Swift.String? = nil,
+            checks: [PRGateCheckResult],
+            configModified: Swift.Bool? = nil,
+            configSource: Swift.String? = nil,
+            durationMs: Swift.Int? = nil,
+            failedCount: Swift.Int,
+            finishedAt: Swift.String? = nil,
+            passedCount: Swift.Int,
+            personaName: Swift.String? = nil,
+            preset: Swift.String? = nil,
+            repository: Swift.String? = nil,
+            requireOverride: Swift.Bool,
+            runningCount: Swift.Int,
+            skippedCount: Swift.Int,
+            startedAt: Swift.String? = nil,
+            status: Status,
+            totalCount: Swift.Int
+        ) {
+            self.blockAutoPush = blockAutoPush
+            self.branch = branch
+            self.checks = checks
+            self.configModified = configModified
+            self.configSource = configSource
+            self.durationMs = durationMs
+            self.failedCount = failedCount
+            self.finishedAt = finishedAt
+            self.passedCount = passedCount
+            self.personaName = personaName
+            self.preset = preset
+            self.repository = repository
+            self.requireOverride = requireOverride
+            self.runningCount = runningCount
+            self.skippedCount = skippedCount
+            self.startedAt = startedAt
+            self.status = status
+            self.totalCount = totalCount
+        }
+
+        enum CodingKeys: Swift.String, CodingKey {
+            case blockAutoPush = "block_auto_push"
+            case branch
+            case checks
+            case configModified = "config_modified"
+            case configSource = "config_source"
+            case durationMs = "duration_ms"
+            case failedCount = "failed_count"
+            case finishedAt = "finished_at"
+            case passedCount = "passed_count"
+            case personaName = "persona_name"
+            case preset
+            case repository
+            case requireOverride = "require_override"
+            case runningCount = "running_count"
+            case skippedCount = "skipped_count"
+            case startedAt = "started_at"
+            case status
+            case totalCount = "total_count"
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.blockAutoPush = try c.decode(Swift.Bool.self, forKey: .blockAutoPush)
+            self.branch = try c.decodeIfPresent(Swift.String.self, forKey: .branch)
+            self.checks = try c.decodeIfPresent([PRGateCheckResult].self, forKey: .checks) ?? []
+            self.configModified = try c.decodeIfPresent(Swift.Bool.self, forKey: .configModified)
+            self.configSource = try c.decodeIfPresent(Swift.String.self, forKey: .configSource)
+            self.durationMs = try c.decodeIfPresent(Swift.Int.self, forKey: .durationMs)
+            self.failedCount = try c.decode(Swift.Int.self, forKey: .failedCount)
+            self.finishedAt = try c.decodeIfPresent(Swift.String.self, forKey: .finishedAt)
+            self.passedCount = try c.decode(Swift.Int.self, forKey: .passedCount)
+            self.personaName = try c.decodeIfPresent(Swift.String.self, forKey: .personaName)
+            self.preset = try c.decodeIfPresent(Swift.String.self, forKey: .preset)
+            self.repository = try c.decodeIfPresent(Swift.String.self, forKey: .repository)
+            self.requireOverride = try c.decode(Swift.Bool.self, forKey: .requireOverride)
+            self.runningCount = try c.decode(Swift.Int.self, forKey: .runningCount)
+            self.skippedCount = try c.decode(Swift.Int.self, forKey: .skippedCount)
+            self.startedAt = try c.decodeIfPresent(Swift.String.self, forKey: .startedAt)
+            self.status = try c.decode(Status.self, forKey: .status)
+            self.totalCount = try c.decode(Swift.Int.self, forKey: .totalCount)
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(blockAutoPush, forKey: .blockAutoPush)
+            try c.encodeIfPresent(branch, forKey: .branch)
+            try c.encode(checks, forKey: .checks)
+            try c.encodeIfPresent(configModified, forKey: .configModified)
+            try c.encodeIfPresent(configSource, forKey: .configSource)
+            try c.encodeIfPresent(durationMs, forKey: .durationMs)
+            try c.encode(failedCount, forKey: .failedCount)
+            try c.encodeIfPresent(finishedAt, forKey: .finishedAt)
+            try c.encode(passedCount, forKey: .passedCount)
+            try c.encodeIfPresent(personaName, forKey: .personaName)
+            try c.encodeIfPresent(preset, forKey: .preset)
+            try c.encodeIfPresent(repository, forKey: .repository)
+            try c.encode(requireOverride, forKey: .requireOverride)
+            try c.encode(runningCount, forKey: .runningCount)
+            try c.encode(skippedCount, forKey: .skippedCount)
+            try c.encodeIfPresent(startedAt, forKey: .startedAt)
+            try c.encode(status, forKey: .status)
+            try c.encode(totalCount, forKey: .totalCount)
+        }
+    }
+
     public struct PRReviewComment: Codable, Sendable, Equatable {
         public var author: Swift.String
         public var body: Swift.String
@@ -18254,6 +18865,8 @@ extension API {
         /// When a chat with this persona last got a message
         public var lastUsedAt: Swift.String?
         public var name: Swift.String
+        /// Persona-level check-listable PR quality gates enforced on request_push and during independent runner staging.
+        public var prGates: PersonaPRGates?
         /// Legacy repository favorites and first-chat default; never an access allowlist. Use shared repository sources for discovery.
         public var repos: [Swift.String]
         public var revision: Swift.Int
@@ -18301,6 +18914,7 @@ extension API {
             isDefault: Swift.Bool,
             lastUsedAt: Swift.String? = nil,
             name: Swift.String,
+            prGates: PersonaPRGates? = nil,
             repos: [Swift.String],
             revision: Swift.Int,
             suggestFollowups: Swift.Bool? = nil,
@@ -18327,6 +18941,7 @@ extension API {
             self.isDefault = isDefault
             self.lastUsedAt = lastUsedAt
             self.name = name
+            self.prGates = prGates
             self.repos = repos
             self.revision = revision
             self.suggestFollowups = suggestFollowups
@@ -18355,6 +18970,7 @@ extension API {
             case isDefault = "is_default"
             case lastUsedAt = "last_used_at"
             case name
+            case prGates = "pr_gates"
             case repos
             case revision
             case suggestFollowups = "suggest_followups"
@@ -18384,6 +19000,7 @@ extension API {
             self.isDefault = try c.decode(Swift.Bool.self, forKey: .isDefault)
             self.lastUsedAt = try c.decodeIfPresent(Swift.String.self, forKey: .lastUsedAt)
             self.name = try c.decode(Swift.String.self, forKey: .name)
+            self.prGates = try c.decodeIfPresent(PersonaPRGates.self, forKey: .prGates)
             self.repos = try c.decodeIfPresent([Swift.String].self, forKey: .repos) ?? []
             self.revision = try c.decode(Swift.Int.self, forKey: .revision)
             self.suggestFollowups = try c.decodeIfPresent(Swift.Bool.self, forKey: .suggestFollowups)
@@ -18413,6 +19030,7 @@ extension API {
             try c.encode(isDefault, forKey: .isDefault)
             try c.encodeIfPresent(lastUsedAt, forKey: .lastUsedAt)
             try c.encode(name, forKey: .name)
+            try c.encodeIfPresent(prGates, forKey: .prGates)
             try c.encode(repos, forKey: .repos)
             try c.encode(revision, forKey: .revision)
             try c.encodeIfPresent(suggestFollowups, forKey: .suggestFollowups)
@@ -18798,6 +19416,133 @@ extension API {
         }
     }
 
+    /// Persona-level check-listable PR quality gates enforced on request_push and during independent runner staging.
+    public struct PersonaPRGates: Codable, Sendable, Equatable {
+        public var blockAutoPush: Swift.Bool?
+        public var build: Swift.Bool?
+        public var cleanWorktree: Swift.Bool?
+        public var codegenSync: Swift.Bool?
+        public var diffBudget: Swift.Bool?
+        public var draftExempt: Swift.Bool?
+        public var lint: Swift.Bool?
+        public var maxChangedFiles: Swift.Int?
+        public var maxChangedLines: Swift.Int?
+        public var maxTitleLength: Swift.Int?
+        public var noSecretsAndPatterns: Swift.Bool?
+        public var noUnwiredExports: Swift.Bool?
+        public var prContract: Swift.Bool?
+        public var preset: PRGatePreset?
+        public var requireOverride: Swift.Bool?
+        public var requiredSections: [Swift.String]?
+        public var testPaired: Swift.Bool?
+        public var tests: Swift.Bool?
+
+        public init(
+            blockAutoPush: Swift.Bool? = nil,
+            build: Swift.Bool? = nil,
+            cleanWorktree: Swift.Bool? = nil,
+            codegenSync: Swift.Bool? = nil,
+            diffBudget: Swift.Bool? = nil,
+            draftExempt: Swift.Bool? = nil,
+            lint: Swift.Bool? = nil,
+            maxChangedFiles: Swift.Int? = nil,
+            maxChangedLines: Swift.Int? = nil,
+            maxTitleLength: Swift.Int? = nil,
+            noSecretsAndPatterns: Swift.Bool? = nil,
+            noUnwiredExports: Swift.Bool? = nil,
+            prContract: Swift.Bool? = nil,
+            preset: PRGatePreset? = nil,
+            requireOverride: Swift.Bool? = nil,
+            requiredSections: [Swift.String]? = nil,
+            testPaired: Swift.Bool? = nil,
+            tests: Swift.Bool? = nil
+        ) {
+            self.blockAutoPush = blockAutoPush
+            self.build = build
+            self.cleanWorktree = cleanWorktree
+            self.codegenSync = codegenSync
+            self.diffBudget = diffBudget
+            self.draftExempt = draftExempt
+            self.lint = lint
+            self.maxChangedFiles = maxChangedFiles
+            self.maxChangedLines = maxChangedLines
+            self.maxTitleLength = maxTitleLength
+            self.noSecretsAndPatterns = noSecretsAndPatterns
+            self.noUnwiredExports = noUnwiredExports
+            self.prContract = prContract
+            self.preset = preset
+            self.requireOverride = requireOverride
+            self.requiredSections = requiredSections
+            self.testPaired = testPaired
+            self.tests = tests
+        }
+
+        enum CodingKeys: Swift.String, CodingKey {
+            case blockAutoPush = "block_auto_push"
+            case build
+            case cleanWorktree = "clean_worktree"
+            case codegenSync = "codegen_sync"
+            case diffBudget = "diff_budget"
+            case draftExempt = "draft_exempt"
+            case lint
+            case maxChangedFiles = "max_changed_files"
+            case maxChangedLines = "max_changed_lines"
+            case maxTitleLength = "max_title_length"
+            case noSecretsAndPatterns = "no_secrets_and_patterns"
+            case noUnwiredExports = "no_unwired_exports"
+            case prContract = "pr_contract"
+            case preset
+            case requireOverride = "require_override"
+            case requiredSections = "required_sections"
+            case testPaired = "test_paired"
+            case tests
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.blockAutoPush = try c.decodeIfPresent(Swift.Bool.self, forKey: .blockAutoPush)
+            self.build = try c.decodeIfPresent(Swift.Bool.self, forKey: .build)
+            self.cleanWorktree = try c.decodeIfPresent(Swift.Bool.self, forKey: .cleanWorktree)
+            self.codegenSync = try c.decodeIfPresent(Swift.Bool.self, forKey: .codegenSync)
+            self.diffBudget = try c.decodeIfPresent(Swift.Bool.self, forKey: .diffBudget)
+            self.draftExempt = try c.decodeIfPresent(Swift.Bool.self, forKey: .draftExempt)
+            self.lint = try c.decodeIfPresent(Swift.Bool.self, forKey: .lint)
+            self.maxChangedFiles = try c.decodeIfPresent(Swift.Int.self, forKey: .maxChangedFiles)
+            self.maxChangedLines = try c.decodeIfPresent(Swift.Int.self, forKey: .maxChangedLines)
+            self.maxTitleLength = try c.decodeIfPresent(Swift.Int.self, forKey: .maxTitleLength)
+            self.noSecretsAndPatterns = try c.decodeIfPresent(Swift.Bool.self, forKey: .noSecretsAndPatterns)
+            self.noUnwiredExports = try c.decodeIfPresent(Swift.Bool.self, forKey: .noUnwiredExports)
+            self.prContract = try c.decodeIfPresent(Swift.Bool.self, forKey: .prContract)
+            self.preset = try c.decodeIfPresent(PRGatePreset.self, forKey: .preset)
+            self.requireOverride = try c.decodeIfPresent(Swift.Bool.self, forKey: .requireOverride)
+            self.requiredSections = try c.decodeIfPresent([Swift.String].self, forKey: .requiredSections)
+            self.testPaired = try c.decodeIfPresent(Swift.Bool.self, forKey: .testPaired)
+            self.tests = try c.decodeIfPresent(Swift.Bool.self, forKey: .tests)
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encodeIfPresent(blockAutoPush, forKey: .blockAutoPush)
+            try c.encodeIfPresent(build, forKey: .build)
+            try c.encodeIfPresent(cleanWorktree, forKey: .cleanWorktree)
+            try c.encodeIfPresent(codegenSync, forKey: .codegenSync)
+            try c.encodeIfPresent(diffBudget, forKey: .diffBudget)
+            try c.encodeIfPresent(draftExempt, forKey: .draftExempt)
+            try c.encodeIfPresent(lint, forKey: .lint)
+            try c.encodeIfPresent(maxChangedFiles, forKey: .maxChangedFiles)
+            try c.encodeIfPresent(maxChangedLines, forKey: .maxChangedLines)
+            try c.encodeIfPresent(maxTitleLength, forKey: .maxTitleLength)
+            try c.encodeIfPresent(noSecretsAndPatterns, forKey: .noSecretsAndPatterns)
+            try c.encodeIfPresent(noUnwiredExports, forKey: .noUnwiredExports)
+            try c.encodeIfPresent(prContract, forKey: .prContract)
+            try c.encodeIfPresent(preset, forKey: .preset)
+            try c.encodeIfPresent(requireOverride, forKey: .requireOverride)
+            try c.encodeIfPresent(requiredSections, forKey: .requiredSections)
+            try c.encodeIfPresent(testPaired, forKey: .testPaired)
+            try c.encodeIfPresent(tests, forKey: .tests)
+        }
+    }
+
     public struct PersonaPatch: Codable, Sendable, Equatable {
         /// What a persona may do beyond answering. These are enforced in code
         /// (chat scopes, sandbox and harness options), never by prompt text.
@@ -18813,6 +19558,8 @@ extension API {
         public var defaultModel: Swift.String?
         public var inChatList: Swift.Bool?
         public var name: Swift.String?
+        /// Persona-level check-listable PR quality gates enforced on request_push and during independent runner staging.
+        public var prGates: PersonaPRGates?
         /// Replaces the whole list; existing chats keep their repo
         public var repos: [Swift.String]?
         public var revision: Swift.Int
@@ -18866,6 +19613,7 @@ extension API {
             defaultModel: Swift.String? = nil,
             inChatList: Swift.Bool? = nil,
             name: Swift.String? = nil,
+            prGates: PersonaPRGates? = nil,
             repos: [Swift.String]? = nil,
             revision: Swift.Int,
             suggestFollowups: Swift.Bool? = nil,
@@ -18883,6 +19631,7 @@ extension API {
             self.defaultModel = defaultModel
             self.inChatList = inChatList
             self.name = name
+            self.prGates = prGates
             self.repos = repos
             self.revision = revision
             self.suggestFollowups = suggestFollowups
@@ -18902,6 +19651,7 @@ extension API {
             case defaultModel = "default_model"
             case inChatList = "in_chat_list"
             case name
+            case prGates = "pr_gates"
             case repos
             case revision
             case suggestFollowups = "suggest_followups"
@@ -18922,6 +19672,7 @@ extension API {
             self.defaultModel = try c.decodeIfPresent(Swift.String.self, forKey: .defaultModel)
             self.inChatList = try c.decodeIfPresent(Swift.Bool.self, forKey: .inChatList)
             self.name = try c.decodeIfPresent(Swift.String.self, forKey: .name)
+            self.prGates = try c.decodeIfPresent(PersonaPRGates.self, forKey: .prGates)
             self.repos = try c.decodeIfPresent([Swift.String].self, forKey: .repos)
             self.revision = try c.decode(Swift.Int.self, forKey: .revision)
             self.suggestFollowups = try c.decodeIfPresent(Swift.Bool.self, forKey: .suggestFollowups)
@@ -18942,6 +19693,7 @@ extension API {
             try c.encodeIfPresent(defaultModel, forKey: .defaultModel)
             try c.encodeIfPresent(inChatList, forKey: .inChatList)
             try c.encodeIfPresent(name, forKey: .name)
+            try c.encodeIfPresent(prGates, forKey: .prGates)
             try c.encodeIfPresent(repos, forKey: .repos)
             try c.encode(revision, forKey: .revision)
             try c.encodeIfPresent(suggestFollowups, forKey: .suggestFollowups)
@@ -20393,6 +21145,7 @@ extension API {
         public var error: Swift.String?
         public var feedback: PRFeedback?
         public var files: [ChatCodeChange]
+        public var gateReport: PRGateReport?
         /// The exact commit that ships
         public var headSha: Swift.String?
         public var id: Swift.String
@@ -20435,6 +21188,7 @@ extension API {
             error: Swift.String? = nil,
             feedback: PRFeedback? = nil,
             files: [ChatCodeChange],
+            gateReport: PRGateReport? = nil,
             headSha: Swift.String? = nil,
             id: Swift.String,
             messageId: Swift.String? = nil,
@@ -20459,6 +21213,7 @@ extension API {
             self.error = error
             self.feedback = feedback
             self.files = files
+            self.gateReport = gateReport
             self.headSha = headSha
             self.id = id
             self.messageId = messageId
@@ -20485,6 +21240,7 @@ extension API {
             case error
             case feedback
             case files
+            case gateReport = "gate_report"
             case headSha = "head_sha"
             case id
             case messageId = "message_id"
@@ -20512,6 +21268,7 @@ extension API {
             self.error = try c.decodeIfPresent(Swift.String.self, forKey: .error)
             self.feedback = try c.decodeIfPresent(PRFeedback.self, forKey: .feedback)
             self.files = try c.decodeIfPresent([ChatCodeChange].self, forKey: .files) ?? []
+            self.gateReport = try c.decodeIfPresent(PRGateReport.self, forKey: .gateReport)
             self.headSha = try c.decodeIfPresent(Swift.String.self, forKey: .headSha)
             self.id = try c.decode(Swift.String.self, forKey: .id)
             self.messageId = try c.decodeIfPresent(Swift.String.self, forKey: .messageId)
@@ -20539,6 +21296,7 @@ extension API {
             try c.encodeIfPresent(error, forKey: .error)
             try c.encodeIfPresent(feedback, forKey: .feedback)
             try c.encode(files, forKey: .files)
+            try c.encodeIfPresent(gateReport, forKey: .gateReport)
             try c.encodeIfPresent(headSha, forKey: .headSha)
             try c.encode(id, forKey: .id)
             try c.encodeIfPresent(messageId, forKey: .messageId)
@@ -20558,6 +21316,8 @@ extension API {
         /// push pushes once; always pushes and lets later requests for this repository push without asking; deny declines it
         public var decision: Decision
         public var draft: Swift.Bool?
+        /// Explicitly push even when required PR quality gates failed
+        public var overrideGates: Swift.Bool?
         /// The pull request's title, if the person edited it
         public var title: Swift.String?
 
@@ -20575,11 +21335,13 @@ extension API {
             body: Swift.String? = nil,
             decision: Decision,
             draft: Swift.Bool? = nil,
+            overrideGates: Swift.Bool? = nil,
             title: Swift.String? = nil
         ) {
             self.body = body
             self.decision = decision
             self.draft = draft
+            self.overrideGates = overrideGates
             self.title = title
         }
 
@@ -20587,6 +21349,7 @@ extension API {
             case body
             case decision
             case draft
+            case overrideGates = "override_gates"
             case title
         }
 
@@ -20595,6 +21358,7 @@ extension API {
             self.body = try c.decodeIfPresent(Swift.String.self, forKey: .body)
             self.decision = try c.decode(Decision.self, forKey: .decision)
             self.draft = try c.decodeIfPresent(Swift.Bool.self, forKey: .draft)
+            self.overrideGates = try c.decodeIfPresent(Swift.Bool.self, forKey: .overrideGates)
             self.title = try c.decodeIfPresent(Swift.String.self, forKey: .title)
         }
 
@@ -20603,6 +21367,7 @@ extension API {
             try c.encodeIfPresent(body, forKey: .body)
             try c.encode(decision, forKey: .decision)
             try c.encodeIfPresent(draft, forKey: .draft)
+            try c.encodeIfPresent(overrideGates, forKey: .overrideGates)
             try c.encodeIfPresent(title, forKey: .title)
         }
     }
@@ -20703,6 +21468,54 @@ extension API {
         }
     }
 
+    public struct RepositoryGateConfig: Codable, Sendable, Equatable {
+        public var commands: PRGateCommandSet?
+        public var forbiddenPatterns: [PRGatePatternRule]?
+        public var ignoreGlobs: [Swift.String]?
+        public var testGlobs: [Swift.String]?
+        public var version: Swift.Int?
+
+        public init(
+            commands: PRGateCommandSet? = nil,
+            forbiddenPatterns: [PRGatePatternRule]? = nil,
+            ignoreGlobs: [Swift.String]? = nil,
+            testGlobs: [Swift.String]? = nil,
+            version: Swift.Int? = nil
+        ) {
+            self.commands = commands
+            self.forbiddenPatterns = forbiddenPatterns
+            self.ignoreGlobs = ignoreGlobs
+            self.testGlobs = testGlobs
+            self.version = version
+        }
+
+        enum CodingKeys: Swift.String, CodingKey {
+            case commands
+            case forbiddenPatterns = "forbidden_patterns"
+            case ignoreGlobs = "ignore_globs"
+            case testGlobs = "test_globs"
+            case version
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.commands = try c.decodeIfPresent(PRGateCommandSet.self, forKey: .commands)
+            self.forbiddenPatterns = try c.decodeIfPresent([PRGatePatternRule].self, forKey: .forbiddenPatterns)
+            self.ignoreGlobs = try c.decodeIfPresent([Swift.String].self, forKey: .ignoreGlobs)
+            self.testGlobs = try c.decodeIfPresent([Swift.String].self, forKey: .testGlobs)
+            self.version = try c.decodeIfPresent(Swift.Int.self, forKey: .version)
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encodeIfPresent(commands, forKey: .commands)
+            try c.encodeIfPresent(forbiddenPatterns, forKey: .forbiddenPatterns)
+            try c.encodeIfPresent(ignoreGlobs, forKey: .ignoreGlobs)
+            try c.encodeIfPresent(testGlobs, forKey: .testGlobs)
+            try c.encodeIfPresent(version, forKey: .version)
+        }
+    }
+
     public struct RepositoryOwnerPreset: Codable, Sendable, Equatable {
         public var login: Swift.String
         public var organization: Swift.Bool
@@ -20766,30 +21579,36 @@ extension API {
 
     public struct RepositoryPushPolicy: Codable, Sendable, Equatable {
         public var autoPush: Swift.Bool
+        public var gateConfig: RepositoryGateConfig?
         public var repository: Swift.String
 
         public init(
             autoPush: Swift.Bool,
+            gateConfig: RepositoryGateConfig? = nil,
             repository: Swift.String
         ) {
             self.autoPush = autoPush
+            self.gateConfig = gateConfig
             self.repository = repository
         }
 
         enum CodingKeys: Swift.String, CodingKey {
             case autoPush = "auto_push"
+            case gateConfig = "gate_config"
             case repository
         }
 
         public init(from decoder: any Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             self.autoPush = try c.decode(Swift.Bool.self, forKey: .autoPush)
+            self.gateConfig = try c.decodeIfPresent(RepositoryGateConfig.self, forKey: .gateConfig)
             self.repository = try c.decode(Swift.String.self, forKey: .repository)
         }
 
         public func encode(to encoder: any Encoder) throws {
             var c = encoder.container(keyedBy: CodingKeys.self)
             try c.encode(autoPush, forKey: .autoPush)
+            try c.encodeIfPresent(gateConfig, forKey: .gateConfig)
             try c.encode(repository, forKey: .repository)
         }
     }
@@ -28519,6 +29338,62 @@ extension API {
         public static let reset = ChatPlaygroundActionAction(rawValue: "reset")
         public static let stop = ChatPlaygroundActionAction(rawValue: "stop")
         public static let allKnown: [ChatPlaygroundActionAction] = [start, reset, stop]
+    }
+
+    public struct ListPRGateProposalsResponse: Codable, Sendable, Equatable {
+        public var proposals: [PRGateProposal]
+
+        public init(
+            proposals: [PRGateProposal]
+        ) {
+            self.proposals = proposals
+        }
+
+        enum CodingKeys: Swift.String, CodingKey {
+            case proposals
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.proposals = try c.decodeIfPresent([PRGateProposal].self, forKey: .proposals) ?? []
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(proposals, forKey: .proposals)
+        }
+    }
+
+    public struct DecidePRGateProposalBody: Codable, Sendable, Equatable {
+        public var decision: Decision
+
+        public struct Decision: APIStringEnum {
+            public let rawValue: Swift.String
+            public init(rawValue: Swift.String) { self.rawValue = rawValue }
+            public static let approve = Decision(rawValue: "approve")
+            public static let decline = Decision(rawValue: "decline")
+            public static let allKnown: [Decision] = [approve, decline]
+        }
+
+        public init(
+            decision: Decision
+        ) {
+            self.decision = decision
+        }
+
+        enum CodingKeys: Swift.String, CodingKey {
+            case decision
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.decision = try c.decode(Decision.self, forKey: .decision)
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(decision, forKey: .decision)
+        }
     }
 
     public struct MarkChatReadBody: Codable, Sendable, Equatable {

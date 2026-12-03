@@ -6643,6 +6643,67 @@ paths:
         "422": { $ref: "#/components/responses/Error" }
         default: { $ref: "#/components/responses/Error" }
 
+  /chats/{id}/pr-gate-proposals:
+    parameters:
+      - { $ref: "#/components/parameters/ChatId" }
+    get:
+      operationId: listPRGateProposals
+      summary: Proposed PR quality gate configuration updates in this chat, oldest first
+      description: Pending proposals wait for the person's approval; decided and superseded ones stay for the record. 404 unknown chat.
+      tags: [chats]
+      responses:
+        "200":
+          description: PR gate proposals, oldest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [proposals]
+                properties:
+                  proposals: { type: array, items: { $ref: "#/components/schemas/PRGateProposal" } }
+        "404": { $ref: "#/components/responses/Error" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /chats/{id}/pr-gate-proposals/{proposal_id}:
+    parameters:
+      - { $ref: "#/components/parameters/ChatId" }
+      - { name: proposal_id, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: decidePRGateProposal
+      summary: Approve or decline a proposed persona or repository PR quality gate configuration
+      tags: [chats]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision]
+              properties:
+                decision: { type: string, enum: [approve, decline] }
+      responses:
+        "200":
+          description: The decided PR gate proposal
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PRGateProposal" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /pr-gates/catalog:
+    get:
+      operationId: getPRGatesCatalog
+      summary: Available PR quality gates and built-in strictness presets
+      tags: [chats]
+      responses:
+        "200":
+          description: Gate catalog and presets
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PRGateCatalog" }
+        default: { $ref: "#/components/responses/Error" }
+
   /chats/{id}/read:
     parameters:
       - { $ref: "#/components/parameters/ChatId" }
@@ -11398,6 +11459,7 @@ components:
         pr_number: { type: integer }
         pr_state: { $ref: "#/components/schemas/PullRequestState" }
         feedback: { $ref: "#/components/schemas/PRFeedback" }
+        gate_report: { $ref: "#/components/schemas/PRGateReport" }
         error: { type: string, description: Why it failed or was replaced }
         persona: { $ref: "#/components/schemas/PersonaSummary" }
         run_id: { type: string, format: uuid }
@@ -11417,12 +11479,14 @@ components:
         title: { type: string, minLength: 1, maxLength: 200, description: "The pull request's title, if the person edited it" }
         body: { type: string, maxLength: 60000 }
         draft: { type: boolean }
+        override_gates: { type: boolean, description: "Explicitly push even when required PR quality gates failed" }
     RepositoryPushPolicy:
       type: object
       required: [repository, auto_push]
       properties:
         repository: { type: string }
         auto_push: { type: boolean }
+        gate_config: { $ref: "#/components/schemas/RepositoryGateConfig" }
     RepositoryPushPolicyList:
       type: object
       required: [policies]
@@ -12050,6 +12114,7 @@ components:
         voice: { $ref: "#/components/schemas/PersonaVoice" }
         custom_instructions: { type: string }
         capabilities: { $ref: "#/components/schemas/PersonaCapabilities" }
+        pr_gates: { $ref: "#/components/schemas/PersonaPRGates" }
         repos: { type: array, maxItems: 10, items: { type: string }, deprecated: true, description: "Legacy repository favorites and first-chat default; never an access allowlist. Use shared repository sources for discovery." }
         is_default: { type: boolean }
         chat_count: { type: integer, description: Chats (archived included) that use this persona }
@@ -12107,6 +12172,7 @@ components:
         color: { type: string, pattern: "^#[0-9a-fA-F]{6}$", description: "Defaults to #64748b" }
         custom_instructions: { type: string, maxLength: 2000 }
         capabilities: { $ref: "#/components/schemas/PersonaCapabilities" }
+        pr_gates: { $ref: "#/components/schemas/PersonaPRGates" }
         repos: { type: array, maxItems: 10, items: { type: string, maxLength: 500 }, description: "https://host/owner/repo(.git), ssh://git@host/owner/repo(.git) or git@host:owner/repo(.git); no credentials in the URL" }
         is_default: { type: boolean, default: false, description: Make it the default (replacing the current one) }
         default_harness: { $ref: "#/components/schemas/Harness", description: "Must be paired with default_model" }
@@ -12129,10 +12195,148 @@ components:
         color: { type: string, pattern: "^#[0-9a-fA-F]{6}$" }
         custom_instructions: { type: string, maxLength: 2000, description: Empty string clears them }
         capabilities: { $ref: "#/components/schemas/PersonaCapabilities" }
+        pr_gates: { $ref: "#/components/schemas/PersonaPRGates" }
         repos: { type: array, maxItems: 10, items: { type: string, maxLength: 500 }, description: Replaces the whole list; existing chats keep their repo }
         default_harness: { type: string, enum: ["", claude-code, codex, antigravity, local], description: "Empty string clears default_harness and default_model back to Auto" }
         default_model: { type: string, maxLength: 100, description: "Empty string or 'auto' clears the default model back to Auto" }
         default_effort: { type: string, enum: ["", default, low, medium, high, xhigh, max], description: "Empty string or 'default' clears reasoning effort back to automatic" }
+    PRGatePreset:
+      type: string
+      enum: [off, fast, standard, strict, custom]
+    PersonaPRGates:
+      type: object
+      description: Persona-level check-listable PR quality gates enforced on request_push and during independent runner staging.
+      properties:
+        preset: { $ref: "#/components/schemas/PRGatePreset" }
+        pr_contract: { type: boolean }
+        required_sections: { type: array, items: { type: string } }
+        max_title_length: { type: integer }
+        clean_worktree: { type: boolean }
+        diff_budget: { type: boolean }
+        max_changed_lines: { type: integer }
+        max_changed_files: { type: integer }
+        draft_exempt: { type: boolean }
+        test_paired: { type: boolean }
+        no_secrets_and_patterns: { type: boolean }
+        build: { type: boolean }
+        lint: { type: boolean }
+        tests: { type: boolean }
+        codegen_sync: { type: boolean }
+        no_unwired_exports: { type: boolean }
+        block_auto_push: { type: boolean }
+        require_override: { type: boolean }
+    PRGateCommandSpec:
+      type: object
+      required: [name, run]
+      properties:
+        name: { type: string }
+        dir: { type: string }
+        run: { type: string }
+        when_changed: { type: array, items: { type: string } }
+        timeout_seconds: { type: integer }
+    PRGateCommandSet:
+      type: object
+      properties:
+        build: { type: array, items: { $ref: "#/components/schemas/PRGateCommandSpec" } }
+        lint: { type: array, items: { $ref: "#/components/schemas/PRGateCommandSpec" } }
+        tests: { type: array, items: { $ref: "#/components/schemas/PRGateCommandSpec" } }
+        codegen: { type: array, items: { $ref: "#/components/schemas/PRGateCommandSpec" } }
+    PRGatePatternRule:
+      type: object
+      required: [name, pattern]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        pattern: { type: string }
+        paths: { type: array, items: { type: string } }
+        exclude_paths: { type: array, items: { type: string } }
+        message: { type: string }
+    RepositoryGateConfig:
+      type: object
+      properties:
+        version: { type: integer }
+        commands: { $ref: "#/components/schemas/PRGateCommandSet" }
+        forbidden_patterns: { type: array, items: { $ref: "#/components/schemas/PRGatePatternRule" } }
+        test_globs: { type: array, items: { type: string } }
+        ignore_globs: { type: array, items: { type: string } }
+    PRGateCheckStatus:
+      type: string
+      enum: [pending, running, passed, failed, skipped]
+    PRGateCheckResult:
+      type: object
+      required: [id, name, tier, category, status, blocking]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        tier: { type: integer }
+        category: { type: string }
+        status: { $ref: "#/components/schemas/PRGateCheckStatus" }
+        summary: { type: string }
+        detail: { type: string }
+        command: { type: string }
+        source: { type: string }
+        duration_ms: { type: integer }
+        blocking: { type: boolean }
+    PRGateReport:
+      type: object
+      required: [status, passed_count, failed_count, skipped_count, running_count, total_count, block_auto_push, require_override, checks]
+      properties:
+        status: { type: string, enum: [running, passed, failed, skipped] }
+        preset: { type: string }
+        persona_name: { type: string }
+        repository: { type: string }
+        branch: { type: string }
+        config_source: { type: string }
+        config_modified: { type: boolean }
+        started_at: { type: string, format: date-time }
+        finished_at: { type: string, format: date-time }
+        duration_ms: { type: integer }
+        passed_count: { type: integer }
+        failed_count: { type: integer }
+        skipped_count: { type: integer }
+        running_count: { type: integer }
+        total_count: { type: integer }
+        block_auto_push: { type: boolean }
+        require_override: { type: boolean }
+        checks: { type: array, items: { $ref: "#/components/schemas/PRGateCheckResult" } }
+    PRGateProposal:
+      type: object
+      required: [id, chat_id, summary, state, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        chat_id: { type: string, format: uuid }
+        proposed_by: { $ref: "#/components/schemas/PersonaSummary" }
+        target_persona: { $ref: "#/components/schemas/PersonaSummary" }
+        proposed_pr_gates: { $ref: "#/components/schemas/PersonaPRGates" }
+        repository: { type: string }
+        proposed_repo_config: { $ref: "#/components/schemas/RepositoryGateConfig" }
+        summary: { type: string }
+        state: { type: string, enum: [pending, approved, declined, superseded] }
+        created_at: { type: string, format: date-time }
+        decided_at: { type: string, format: date-time }
+    PRGateCatalogItem:
+      type: object
+      required: [id, name, tier, category, description]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        tier: { type: integer }
+        category: { type: string }
+        description: { type: string }
+    PRGatePresetInfo:
+      type: object
+      required: [id, name, description, policy]
+      properties:
+        id: { $ref: "#/components/schemas/PRGatePreset" }
+        name: { type: string }
+        description: { type: string }
+        policy: { $ref: "#/components/schemas/PersonaPRGates" }
+    PRGateCatalog:
+      type: object
+      required: [gates, presets]
+      properties:
+        gates: { type: array, items: { $ref: "#/components/schemas/PRGateCatalogItem" } }
+        presets: { type: array, items: { $ref: "#/components/schemas/PRGatePresetInfo" } }
     CustomAppNavItem:
       type: object
       required: [id, label]

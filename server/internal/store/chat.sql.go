@@ -3061,6 +3061,9 @@ WITH candidates AS (
   SELECT pcp.chat_id AS id FROM persona_character_proposals pcp
   WHERE pcp.state = 'pending'
   UNION
+  SELECT pgp.chat_id AS id FROM pr_gate_proposals pgp
+  WHERE pgp.state = 'pending'
+  UNION
   SELECT tc.chat_id AS id FROM ticket_change_requests tc
   WHERE tc.state = 'pending'
   UNION
@@ -3083,6 +3086,7 @@ JOIN chat_sessions c ON c.id = cand.id
 CROSS JOIN LATERAL (SELECT count(*)::int AS unread FROM chat_messages m WHERE m.session_id = c.id AND m.role = 'assistant' AND m.seq > c.last_read_seq) u
 CROSS JOIN LATERAL (SELECT coalesce(EXISTS(SELECT 1 FROM persona_proposals pp WHERE pp.chat_id = c.id AND pp.state = 'pending')
   OR EXISTS(SELECT 1 FROM persona_character_proposals pcp WHERE pcp.chat_id = c.id AND pcp.state = 'pending')
+  OR EXISTS(SELECT 1 FROM pr_gate_proposals pgp WHERE pgp.chat_id = c.id AND pgp.state = 'pending')
   OR EXISTS(SELECT 1 FROM ticket_change_requests tc WHERE tc.chat_id = c.id AND tc.state = 'pending')
   OR EXISTS(SELECT 1 FROM approval_requests ar WHERE ar.chat_id = c.id AND ar.state = 'pending')
   OR EXISTS(SELECT 1 FROM chat_ticket_runs ctr JOIN runs r ON r.id = ctr.run_id

@@ -1,0 +1,763 @@
+package runner
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/liamphmurphy/vesper/server/internal/agentapi"
+	"github.com/liamphmurphy/vesper/server/internal/prgates"
+	"github.com/liamphmurphy/vesper/server/internal/store"
+)
+
+const (
+	prGateWorkerPoll     = 40 * time.Millisecond
+	prGateOutputTailSize = 4096
+	prGateMaxScanFiles   = 32
+	prGateMaxFileBytes   = 65536
+	prGateMaxTotalBytes  = 512 * 1024
+)
+
+type prGateExecInput struct {
+	RunID           uuid.UUID
+	PushRequestID   *uuid.UUID
+	UserID          uuid.UUID
+	Policy          prgates.Policy
+	PersonaName     string
+	RepoURL         string
+	Dir             string
+	Branch          string
+	BaseSHA         string
+	HeadSHA         string
+	Title           string
+	Body            string
+	Draft           bool
+	Files           []prgates.DiffFile
+	Staging         bool
+	ReadBaseFile    func(ctx context.Context, relPath string) ([]byte, bool)
+	ListBaseFiles   func(ctx context.Context) map[string][]byte
+	ReadWorkdirFile func(ctx context.Context, relPath string) ([]byte, bool)
+}
+
+// startPRGatesWorker claims queued pr_gate_jobs (infer_repo_gates, run_pr_gates)
+// for a running turn and executes them in the credential-free workspace.
+func (r *Runner) startPRGatesWorker(ctx context.Context, c runCtx, dir string) func() {
+	if r.Pool == nil {
+		return func() {}
+	}
+	wCtx, cancelAll := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		q := r.q()
+		for {
+			if wCtx.Err() != nil {
+				return
+			}
+			job, err := q.ClaimNextPRGateJob(wCtx, c.run.ID)
+			if err != nil {
+				if !errors.Is(err, pgx.ErrNoRows) && wCtx.Err() == nil {
+					r.Log.Warn("claim pr gate job", "run", c.run.ID, "err", err)
+				}
+				if wCtx.Err() != nil {
+					return
+				}
+				t := time.NewTimer(prGateWorkerPoll)
+				select {
+				case <-wCtx.Done():
+					t.Stop()
+					return
+				case <-t.C:
+				}
+				continue
+			}
+			r.runPRGateJob(wCtx, c, job, dir)
+		}
+	}()
+
+	return func() {
+		cancelAll()
+		wg.Wait()
+		cctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
+		defer cancel()
+		if err := r.q().CancelPendingPRGateJobsForRun(cctx, store.CancelPendingPRGateJobsForRunParams{
+			RunID: c.run.ID,
+			Error: "parent turn ended",
+		}); err != nil {
+			r.Log.Warn("cancel pending pr gate jobs", "run", c.run.ID, "err", err)
+		}
+	}
+}
+
+func (r *Runner) runPRGateJob(ctx context.Context, c runCtx, job store.PrGateJob, defaultDir string) {
+	finCtx, cancel := context.WithTimeout(context.Background(), controlTimeout)
+	defer cancel()
+
+	fail := func(err error) {
+		if ferr := r.q().FailPRGateJob(finCtx, store.FailPRGateJobParams{
+			ID:    job.ID,
+			Error: err.Error(),
+		}); ferr != nil {
+			r.Log.Warn("fail pr gate job", "job", job.ID, "err", ferr)
+		}
+	}
+
+	var out any
+	switch job.Op {
+	case "infer":
+		var params agentapi.PRGateInferJobParams
+		if len(job.Params) > 0 {
+			if err := json.Unmarshal(job.Params, &params); err != nil {
+				fail(fmt.Errorf("invalid infer params: %w", err))
+				return
+			}
+		}
+		targetDir := params.Directory
+		if targetDir == "" {
+			targetDir = defaultDir
+		}
+		files := r.scanRepoGateFilesInWorkdir(ctx, c.run.ID, targetDir)
+		out = prgates.Infer(files)
+
+	case "run":
+		var params agentapi.PRGateRunJobParams
+		if len(job.Params) > 0 {
+			if err := json.Unmarshal(job.Params, &params); err != nil {
+				fail(fmt.Errorf("invalid run params: %w", err))
+				return
+			}
+		}
+		targetDir := params.Directory
+		if targetDir == "" {
+			targetDir = defaultDir
+		}
+		uid, _ := uuid.Parse(params.UserID)
+		report, err := r.runInTurnPRGates(ctx, c, uid, params, targetDir)
+		if err != nil {
+			fail(err)
+			return
+		}
+		out = report
+
+	default:
+		fail(fmt.Errorf("unknown pr gate op %q", job.Op))
+		return
+	}
+
+	raw, err := json.Marshal(out)
+	if err != nil {
+		fail(fmt.Errorf("marshal pr gate result: %w", err))
+		return
+	}
+	if err := r.q().CompletePRGateJob(finCtx, store.CompletePRGateJobParams{
+		ID:     job.ID,
+		Result: raw,
+	}); err != nil {
+		r.Log.Warn("complete pr gate job", "job", job.ID, "err", err)
+	}
+}
+
+func (r *Runner) runInTurnPRGates(ctx context.Context, c runCtx, userID uuid.UUID, params agentapi.PRGateRunJobParams, dir string) (prgates.Report, error) {
+	rc := inRepository(ctx, dir)
+	runID := c.run.ID.String()
+
+	branch := params.Branch
+	if branch == "" {
+		branch = r.gitLine(rc, runID, "rev-parse", "--abbrev-ref", "HEAD")
+	}
+	headSHA := r.gitLine(rc, runID, "rev-parse", "--verify", "-q", "HEAD")
+	baseSHA := r.gitLine(rc, runID, "merge-base", "HEAD", "origin/HEAD")
+	if baseSHA == "" {
+		baseSHA = r.gitLine(rc, runID, "config", "--get", "vesper.base")
+	}
+	if baseSHA == "" {
+		baseSHA = r.gitLine(rc, runID, "rev-parse", "--verify", "-q", "HEAD~1")
+	}
+
+	var diffFiles []prgates.DiffFile
+	if commitRe.MatchString(baseSHA) {
+		rawPatch, _, code, err := r.gitCmd(rc, runID, nil, codeDiffReadLimit, "diff", "--no-ext-diff", "--no-textconv", "-M", "--src-prefix=a/", "--dst-prefix=b/", "-p", "--unified=3", baseSHA, "--")
+		if err == nil && code == 0 {
+			diffFiles = prgates.ParseUnifiedDiff(string(rawPatch))
+		}
+	}
+
+	readBase := func(ctx context.Context, relPath string) ([]byte, bool) {
+		if !commitRe.MatchString(baseSHA) {
+			return nil, false
+		}
+		b, _, code, err := r.gitCmd(inRepository(ctx, dir), runID, nil, prGateMaxFileBytes, "show", baseSHA+":"+relPath)
+		if err != nil || code != 0 {
+			return nil, false
+		}
+		return b, true
+	}
+	readWorkdir := func(ctx context.Context, relPath string) ([]byte, bool) {
+		files := r.scanSpecificFilesInWorkdir(ctx, c.run.ID, dir, []string{relPath})
+		b, ok := files[relPath]
+		return b, ok
+	}
+
+	return r.executePRGates(ctx, c, prGateExecInput{
+		RunID:        c.run.ID,
+		UserID:       userID,
+		Policy:       params.Policy,
+		PersonaName:  params.PersonaName,
+		RepoURL:      params.Repository,
+		Dir:          dir,
+		Branch:       branch,
+		BaseSHA:      baseSHA,
+		HeadSHA:      headSHA,
+		Title:        params.Title,
+		Body:         params.Body,
+		Draft:        params.Draft,
+		Files:        diffFiles,
+		Staging:      false,
+		ReadBaseFile: readBase,
+		ListBaseFiles: func(ctx context.Context) map[string][]byte {
+			return r.scanRepoGateFilesInWorkdir(ctx, c.run.ID, dir)
+		},
+		ReadWorkdirFile: readWorkdir,
+	}), nil
+}
+
+// evaluatePushGates runs the speaker persona's configured PR quality gates
+// independently during push staging (both sandbox and host-git paths).
+// Returns nil raw JSON when no gates are enabled on the persona.
+func (r *Runner) evaluatePushGates(
+	ctx context.Context,
+	c runCtx,
+	req store.PushRequest,
+	dir, baseSHA, headSHA string,
+	changes []CodeChange,
+	readBaseFile func(ctx context.Context, relPath string) ([]byte, bool),
+) []byte {
+	if req.PersonaID == nil {
+		return nil
+	}
+	persona, err := r.q().GetPersona(ctx, store.GetPersonaParams{
+		ID:          *req.PersonaID,
+		WorkspaceID: req.WorkspaceID,
+		UserID:      req.UserID,
+	})
+	if err != nil {
+		return nil
+	}
+	policy := prgates.ParsePolicy(persona.PrGates)
+	if !policy.AnyEnabled() {
+		return nil
+	}
+
+	diffFiles := make([]prgates.DiffFile, 0, len(changes))
+	for _, ch := range changes {
+		patch := ""
+		if ch.Patch != nil {
+			patch = *ch.Patch
+		}
+		diffFiles = append(diffFiles, prgates.DiffFile{
+			Path:      ch.Path,
+			Status:    ch.Status,
+			Additions: ch.Additions,
+			Deletions: ch.Deletions,
+			Patch:     patch,
+		})
+	}
+
+	reqID := req.ID
+	report := r.executePRGates(ctx, c, prGateExecInput{
+		RunID:         c.run.ID,
+		PushRequestID: &reqID,
+		UserID:        req.UserID,
+		Policy:        policy,
+		PersonaName:   persona.Name,
+		RepoURL:       req.RepoUrl,
+		Dir:           dir,
+		Branch:        req.Branch,
+		BaseSHA:       baseSHA,
+		HeadSHA:       headSHA,
+		Title:         req.Title,
+		Body:          req.Body,
+		Draft:         req.Draft,
+		Files:         diffFiles,
+		Staging:       true,
+		ReadBaseFile:  readBaseFile,
+		ListBaseFiles: func(ctx context.Context) map[string][]byte {
+			return r.scanRepoGateFilesAtCommit(ctx, readBaseFile)
+		},
+	})
+	raw, err := json.Marshal(report)
+	if err != nil {
+		return nil
+	}
+	return raw
+}
+
+func (r *Runner) executePRGates(ctx context.Context, c runCtx, in prGateExecInput) prgates.Report {
+	report := prgates.NewPendingReport(in.Policy, in.PersonaName, in.RepoURL, in.Branch)
+	if len(report.Checks) == 0 {
+		report.Recount(true)
+		return report
+	}
+
+	changedPaths := make([]string, 0, len(in.Files))
+	for _, f := range in.Files {
+		changedPaths = append(changedPaths, f.Path)
+	}
+	report.ConfigModified = prgates.DiffModifiesGatesConfig(changedPaths)
+
+	// Resolve 3-tier repo config:
+	//   1. Per-repo override saved in Vesper (repository_push_policies.gate_config)
+	//   2. Checked-in .vesper/gates.yaml read from baseSHA (NEVER untrusted PR head during staging!)
+	//   3. Auto-inferred baseline commands from repo manifests
+	var repoOverride prgates.RepoConfig
+	if in.UserID != uuid.Nil && in.RepoURL != "" {
+		if pol, err := r.q().GetRepositoryPushPolicy(ctx, store.GetRepositoryPushPolicyParams{
+			UserID:  in.UserID,
+			RepoUrl: in.RepoURL,
+		}); err == nil {
+			repoOverride = prgates.ParseRepoConfigJSON(pol.GateConfig)
+		}
+	}
+
+	var checkedIn prgates.RepoConfig
+	if in.ReadBaseFile != nil {
+		for _, p := range []string{".vesper/gates.yaml", ".vesper/gates.yml"} {
+			if raw, ok := in.ReadBaseFile(ctx, p); ok {
+				if cfg, err := prgates.ParseYAML(raw); err == nil {
+					checkedIn = cfg
+				}
+				break
+			}
+		}
+	}
+	// During mid-turn run_pr_gates self-check only (never staging), if base has
+	// no gates.yaml yet, allow testing a newly authored working-tree gates.yaml.
+	if !in.Staging && checkedIn.Empty() && in.ReadWorkdirFile != nil {
+		for _, p := range []string{".vesper/gates.yaml", ".vesper/gates.yml"} {
+			if raw, ok := in.ReadWorkdirFile(ctx, p); ok {
+				if cfg, err := prgates.ParseYAML(raw); err == nil {
+					checkedIn = cfg
+				}
+				break
+			}
+		}
+	}
+
+	var inferred prgates.RepoConfig
+	inferredLabel := "inferred"
+	if in.ListBaseFiles != nil {
+		scanFiles := in.ListBaseFiles(ctx)
+		if len(scanFiles) > 0 {
+			inf := prgates.Infer(scanFiles)
+			inferred = inf.SuggestedConfig
+			inferredLabel = inf.InferredSourceLabel()
+		}
+	}
+
+	resolved := prgates.Resolve(repoOverride, checkedIn, inferred, inferredLabel)
+	report.ConfigSource = resolved.PrimarySource
+
+	emit := func(phase string) {
+		payloadBytes, _ := json.Marshal(prGateEventPayload(report, phase))
+		r.eventJSON(ctx, in.RunID, "lifecycle", payloadBytes)
+		r.publishRunEvent(c, "lifecycle", payloadBytes)
+		if in.PushRequestID != nil {
+			if b, err := json.Marshal(report); err == nil {
+				if err := r.q().UpdatePushRequestGateReport(ctx, store.UpdatePushRequestGateReportParams{
+					ID:         *in.PushRequestID,
+					GateReport: b,
+				}); err != nil {
+					r.Log.Warn("update push gate report", "id", *in.PushRequestID, "err", err)
+				}
+			}
+		}
+	}
+
+	emit("started")
+
+	runCheck := func(id, name string, tier int, category, source, cmdLabel string, fn func() prgates.GateResult) {
+		start := time.Now()
+		report.SetCheck(prgates.GateResult{
+			ID:       id,
+			Name:     name,
+			Tier:     tier,
+			Category: category,
+			Status:   prgates.StatusRunning,
+			Command:  cmdLabel,
+			Source:   source,
+			Blocking: true,
+		})
+		emit("running")
+
+		res := fn()
+		res.ID = id
+		if res.Name == "" {
+			res.Name = name
+		}
+		res.Tier = tier
+		res.Category = category
+		if res.Source == "" {
+			res.Source = source
+		}
+		if res.Command == "" {
+			res.Command = cmdLabel
+		}
+		res.DurationMs = max(0, time.Since(start).Milliseconds())
+		res.Blocking = true
+		report.SetCheck(res)
+		emit("check_done")
+	}
+
+	// Tier 1 gates.
+	if in.Policy.PRContract {
+		runCheck(prgates.GatePRContract, "PR contract enforced", 1, "structure", "persona", "", func() prgates.GateResult {
+			if !in.Staging && strings.TrimSpace(in.Title) == "" && strings.TrimSpace(in.Body) == "" {
+				return prgates.GateResult{
+					Status:  prgates.StatusSkipped,
+					Summary: "Pass title and body to run_pr_gates to pre-check the PR contract",
+				}
+			}
+			return prgates.CheckPRContract(in.Policy, in.Title, in.Body, in.Draft)
+		})
+	}
+	if in.Policy.CleanWorktree {
+		runCheck(prgates.GateCleanWorktree, "Clean worktree", 1, "structure", "git", "git status --porcelain", func() prgates.GateResult {
+			return r.checkCleanWorktree(ctx, c, in.Dir)
+		})
+	}
+	if in.Policy.DiffBudget {
+		runCheck(prgates.GateDiffBudget, "Diff size budget", 1, "structure", resolved.PrimarySource, "", func() prgates.GateResult {
+			return prgates.CheckDiffBudget(in.Policy, resolved.Config, in.Files, in.Draft)
+		})
+	}
+	if in.Policy.TestPaired {
+		runCheck(prgates.GateTestPaired, "Test-paired code changes", 1, "structure", resolved.PrimarySource, "", func() prgates.GateResult {
+			return prgates.CheckTestPaired(resolved.Config, in.Files)
+		})
+	}
+	if in.Policy.NoSecretsAndPatterns {
+		runCheck(prgates.GateNoSecretsAndPatterns, "No secrets or forbidden patterns", 1, "security", resolved.PrimarySource, "", func() prgates.GateResult {
+			return prgates.CheckSecretsAndPatterns(resolved.Config, in.Files)
+		})
+	}
+
+	// Tier 2 command-based gates (executed in credential-free workspace!).
+	runCmdGate := func(enabled bool, id, name string, cmds []prgates.CommandSpec) {
+		if !enabled {
+			return
+		}
+		src := resolved.CategorySrc[id]
+		matched := prgates.MatchChangedCommands(cmds, changedPaths)
+		cmdLabel := ""
+		if len(matched) == 1 {
+			cmdLabel = matched[0].Run
+		} else if len(matched) > 1 {
+			cmdLabel = fmt.Sprintf("%d commands (%s, …)", len(matched), matched[0].Name)
+		}
+		runCheck(id, name, 2, "verification", src, cmdLabel, func() prgates.GateResult {
+			if len(cmds) == 0 {
+				return prgates.GateResult{
+					Status:  prgates.StatusSkipped,
+					Summary: "No " + id + " command configured or inferred for this repo",
+					Source:  prgates.SourceNone,
+				}
+			}
+			if len(matched) == 0 {
+				return prgates.GateResult{
+					Status:  prgates.StatusSkipped,
+					Summary: "No changed files matched when_changed filters",
+					Source:  src,
+				}
+			}
+			if in.Draft && in.Policy.IsDraftExempt() && id == prgates.GateTests {
+				return prgates.GateResult{
+					Status:  prgates.StatusSkipped,
+					Summary: "Draft PR exempt from full test run",
+					Source:  src,
+				}
+			}
+			return r.runGateCommands(ctx, c, in.Dir, matched, changedPaths, in.BaseSHA, in.HeadSHA, src)
+		})
+	}
+
+	runCmdGate(in.Policy.Build, prgates.GateBuild, "Build / typecheck passes", resolved.Config.Commands.Build)
+	runCmdGate(in.Policy.Lint, prgates.GateLint, "Lint & format clean", resolved.Config.Commands.Lint)
+	runCmdGate(in.Policy.Tests, prgates.GateTests, "Tests pass", resolved.Config.Commands.Tests)
+	runCmdGate(in.Policy.CodegenSync, prgates.GateCodegenSync, "Codegen & lockfiles in sync", resolved.Config.Commands.Codegen)
+
+	// Tier 2 code-graph unwired export gate.
+	if in.Policy.NoUnwiredExports {
+		runCheck(prgates.GateNoUnwiredExports, "No dead / unwired exports", 2, "verification", "codegraph", "", func() prgates.GateResult {
+			idx, _, err := r.resolveCodeGraphIndex(ctx, wsID(c.run), in.Dir, nil)
+			if err != nil {
+				return prgates.GateResult{
+					Status:  prgates.StatusSkipped,
+					Summary: "Could not build code-graph index: " + err.Error(),
+				}
+			}
+			return prgates.CheckUnwiredExports(idx, resolved.Config, in.Files)
+		})
+	}
+
+	report.Recount(true)
+	emit("finished")
+	return report
+}
+
+func (r *Runner) checkCleanWorktree(ctx context.Context, c runCtx, dir string) prgates.GateResult {
+	out, _, code, err := r.gitCmd(inRepository(ctx, dir), c.run.ID.String(), nil, 64<<10, "status", "--porcelain", "-uall")
+	if err != nil || code != 0 {
+		return prgates.GateResult{
+			Status:  prgates.StatusSkipped,
+			Summary: "Could not inspect git working tree status",
+		}
+	}
+	var dirty []string
+	for _, raw := range strings.Split(strings.TrimRight(string(out), "\n"), "\n") {
+		if len(raw) < 4 {
+			continue
+		}
+		p := strings.TrimSpace(raw[3:])
+		p = strings.Trim(p, `"`)
+		if p == "" || strings.HasPrefix(p, ".lazyagents/") || p == ".lazyagents" {
+			continue
+		}
+		dirty = append(dirty, strings.TrimSpace(raw[:2])+" "+p)
+	}
+	if len(dirty) > 0 {
+		shown := dirty
+		if len(shown) > 12 {
+			shown = append(shown[:12], fmt.Sprintf("... and %d more", len(dirty)-12))
+		}
+		return prgates.GateResult{
+			Status:  prgates.StatusFailed,
+			Summary: fmt.Sprintf("%d uncommitted or untracked file(s) left in checkout", len(dirty)),
+			Detail:  strings.Join(shown, "\n"),
+		}
+	}
+	return prgates.GateResult{
+		Status:  prgates.StatusPassed,
+		Summary: "Working tree clean (no uncommitted edits or stray files)",
+	}
+}
+
+func (r *Runner) runGateCommands(ctx context.Context, c runCtx, checkoutDir string, cmds []prgates.CommandSpec, changedPaths []string, baseSHA, headSHA, source string) prgates.GateResult {
+	// Credential-free environment: only safe diff metadata is exposed.
+	env := map[string]string{
+		"VESPER_CHANGED_FILES": strings.Join(changedPaths, "\n"),
+		"VESPER_BASE_SHA":      baseSHA,
+		"VESPER_HEAD_SHA":      headSHA,
+	}
+	var passedNames []string
+	for _, cmd := range cmds {
+		timeout := time.Duration(cmd.TimeoutSeconds) * time.Second
+		if timeout <= 0 {
+			timeout = time.Duration(prgates.DefaultCommandTimeoutS) * time.Second
+		}
+		workDir := checkoutDir
+		if cmd.Dir != "" {
+			if workDir == "" || workDir == "." {
+				workDir = cmd.Dir
+			} else {
+				workDir = path.Join(filepath.ToSlash(workDir), cmd.Dir)
+			}
+		}
+		script := "set -eu\n"
+		if workDir != "" && workDir != "." {
+			script += "cd " + shellQuote(workDir) + "\n"
+		}
+		script += cmd.Run + "\n"
+
+		out, err := r.runGateScript(ctx, c.run.ID, "lazyagents-pr-gate", script, env, timeout)
+		if err != nil {
+			detail := prgates.ClipTail(out, prGateOutputTailSize)
+			if detail == "" {
+				detail = err.Error()
+			}
+			return prgates.GateResult{
+				Status:  prgates.StatusFailed,
+				Summary: fmt.Sprintf("%s failed (%s)", cmd.Name, lastLine(out, err)),
+				Detail:  detail,
+				Command: cmd.Run,
+				Source:  source,
+			}
+		}
+		passedNames = append(passedNames, cmd.Name)
+	}
+	return prgates.GateResult{
+		Status:  prgates.StatusPassed,
+		Summary: fmt.Sprintf("%d/%d passed (%s)", len(passedNames), len(cmds), strings.Join(passedNames, ", ")),
+		Source:  source,
+	}
+}
+
+func (r *Runner) runGateScript(ctx context.Context, runID uuid.UUID, name, script string, env map[string]string, timeout time.Duration) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	if err := r.Backend.EnsureWorkspace(ctx, runID.String()); err != nil {
+		return "", err
+	}
+	proc, err := r.Backend.Start(ctx, runID.String(), ExecSpec{
+		Name: name + "-" + uuid.NewString()[:8],
+		Argv: []string{"sh", "-c", script},
+		Env:  env,
+	})
+	if err != nil {
+		return "", err
+	}
+	output, code, err := captureProcess(ctx, proc)
+	output = redact(output, env)
+	if err != nil {
+		return output, err
+	}
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return output, fmt.Errorf("timed out after %s", timeout)
+	}
+	if code != 0 {
+		return output, fmt.Errorf("exit %d", code)
+	}
+	return output, nil
+}
+
+// scanRepoGateFilesInWorkdir reads manifest/CI/gates.yaml files from the
+// checkout directory in a single credential-free script call.
+func (r *Runner) scanRepoGateFilesInWorkdir(ctx context.Context, runID uuid.UUID, dir string) map[string][]byte {
+	return r.scanSpecificFilesInWorkdir(ctx, runID, dir, prgates.CandidateGlobs)
+}
+
+func (r *Runner) scanSpecificFilesInWorkdir(ctx context.Context, runID uuid.UUID, dir string, globs []string) map[string][]byte {
+	globsJSON, _ := json.Marshal(globs)
+	py := fmt.Sprintf(`import glob, json
+files, total = {}, 0
+for pattern in %s:
+    for p in sorted(glob.glob(pattern)):
+        if p in files or len(files) >= %d:
+            continue
+        try:
+            b = open(p, 'rb').read(%d)
+        except OSError:
+            continue
+        if len(b) > %d or total + len(b) > %d:
+            continue
+        files[p] = b.decode('utf-8', 'replace')
+        total += len(b)
+print(json.dumps(files, separators=(',', ':')), flush=True)
+`, string(globsJSON), prGateMaxScanFiles, prGateMaxFileBytes+1, prGateMaxFileBytes, prGateMaxTotalBytes)
+
+	script := ""
+	if dir != "" && dir != "." {
+		script += "cd " + shellQuote(dir) + "\n"
+	}
+	script += "python3 -c " + shellQuote(py) + "\n"
+	out, err := r.runScript(ctx, runID, "lazyagents-pr-gate-scan", script, nil)
+	if err != nil {
+		return nil
+	}
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if len(lines) == 0 {
+		return nil
+	}
+	var raw map[string]string
+	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &raw); err != nil {
+		return nil
+	}
+	res := make(map[string][]byte, len(raw))
+	for k, v := range raw {
+		res[k] = []byte(v)
+	}
+	return res
+}
+
+// scanRepoGateFilesAtCommit reads known root manifest files directly from
+// baseSHA (never trusting untrusted PR head files during staging inference).
+func (r *Runner) scanRepoGateFilesAtCommit(ctx context.Context, readBase func(ctx context.Context, relPath string) ([]byte, bool)) map[string][]byte {
+	if readBase == nil {
+		return nil
+	}
+	candidates := []string{
+		".vesper/gates.yaml", ".vesper/gates.yml",
+		"go.mod", "server/go.mod",
+		"package.json", "web/package.json", "design-worker/package.json",
+		"Package.swift", "macos/Package.swift",
+		"Cargo.toml", "pyproject.toml", "pytest.ini", "Makefile",
+	}
+	out := map[string][]byte{}
+	for _, p := range candidates {
+		if b, ok := readBase(ctx, p); ok && len(b) <= prGateMaxFileBytes {
+			out[p] = b
+		}
+	}
+	return out
+}
+
+func prGateEventPayload(report prgates.Report, phase string) map[string]any {
+	checks := make([]map[string]any, 0, len(report.Checks))
+	for _, ch := range report.Checks {
+		item := map[string]any{
+			"id":       ch.ID,
+			"name":     ch.Name,
+			"tier":     ch.Tier,
+			"category": ch.Category,
+			"status":   ch.Status,
+			"blocking": ch.Blocking,
+		}
+		if ch.Summary != "" {
+			item["summary"] = ch.Summary
+		}
+		if ch.Detail != "" {
+			item["detail"] = prgates.ClipTail(ch.Detail, 1200)
+		}
+		if ch.Command != "" {
+			item["command"] = ch.Command
+		}
+		if ch.Source != "" {
+			item["source"] = ch.Source
+		}
+		if ch.DurationMs > 0 {
+			item["duration_ms"] = ch.DurationMs
+		}
+		checks = append(checks, item)
+	}
+	return map[string]any{
+		"state":           "pr_gates",
+		"phase":           phase,
+		"status":          report.Status,
+		"preset":          report.Preset,
+		"persona_name":    report.PersonaName,
+		"repository":      report.Repository,
+		"branch":          report.Branch,
+		"config_source":   report.ConfigSource,
+		"config_modified": report.ConfigModified,
+		"duration_ms":     report.DurationMs,
+		"passed_count":    report.PassedCount,
+		"failed_count":    report.FailedCount,
+		"skipped_count":   report.SkippedCount,
+		"running_count":   report.RunningCount,
+		"total_count":     report.TotalCount,
+		"checks":          checks,
+	}
+}
+
+func gateReportBlocksAutoShip(raw []byte) bool {
+	if len(raw) == 0 || string(raw) == "null" {
+		return false
+	}
+	var rep prgates.Report
+	if err := json.Unmarshal(raw, &rep); err != nil {
+		return false
+	}
+	if rep.ConfigModified {
+		return true
+	}
+	return rep.Status == prgates.StatusFailed && rep.BlockAutoPush
+}

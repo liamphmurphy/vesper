@@ -251,11 +251,11 @@ func (s *Service) checkLocalModels(ctx context.Context, wsID uuid.UUID) Check {
 
 func (s *Service) checkTailscale(ctx context.Context) Check {
 	c := Check{
-		ID:          "tailscale",
-		Name:        "Tailscale & Companion Network",
-		Category:    "network",
+		ID:           "tailscale",
+		Name:         "Tailscale & Companion Network",
+		Category:     "network",
 		RepairAction: "refresh_network",
-		RepairLabel: "Re-probe",
+		RepairLabel:  "Re-probe",
 	}
 	netInfo := companion.DiscoverNetwork(ctx)
 	if strings.TrimSpace(netInfo.TailscaleDNS) != "" {

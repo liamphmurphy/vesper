@@ -2149,6 +2149,7 @@ func (r *Runner) turn(ctx context.Context, turn store.RunTurn) {
 		stopSubagents = r.startSubagentWorker(ctx, c, ws, turnEnv, sensitive, networks, dir)
 	}
 	stopCodeGraph := r.startCodeGraphWorker(ctx, c, turnEnv, dir)
+	stopPRGates := r.startPRGatesWorker(ctx, c, dir)
 
 	if warmEligible {
 		if reused := r.warmSessions.take(c.run.ID, warmFP); reused != nil {
@@ -2198,6 +2199,7 @@ func (r *Runner) turn(ctx context.Context, turn store.RunTurn) {
 			if procCancel != nil {
 				procCancel()
 			}
+			stopPRGates()
 			stopCodeGraph()
 			stopSubagents()
 			stopReview()
@@ -2282,6 +2284,7 @@ func (r *Runner) turn(ctx context.Context, turn store.RunTurn) {
 	// work and finishChatTurn commit chat.updated, so clients never receive a late
 	// done frame after they already reconciled and cleared the finished turn.
 	c.streamer.Close()
+	stopPRGates()
 	stopCodeGraph()
 	stopSubagents()
 	stopReview()
