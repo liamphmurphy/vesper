@@ -119,8 +119,9 @@ func buildAgyConfig(ws Workspace, t Turn) (agyConfigBuild, error) {
 		// approval) itself; without a rule agy would ask, and headless asks are denied.
 		allow = append(allow, "mcp("+name+"/*)")
 	}
+	toolTimeout := agentdef.CapsOf(agentdef.HarnessAntigravity).MCPToolTimeoutSec
 	if !noMCP {
-		addServer(lazyagentsServer, ws.MCPURL, true, 2400)
+		addServer(lazyagentsServer, ws.MCPURL, true, toolTimeout)
 		// agy lists MCP tools lazily (the model reads a schema file before its
 		// first call); core tools load up front, plus codegraph tools on coding turns.
 		eager := map[string]any{}
@@ -130,7 +131,7 @@ func buildAgyConfig(ws Workspace, t Turn) (agyConfigBuild, error) {
 		servers[lazyagentsServer].(map[string]any)["tools"] = eager
 		for _, m := range spec.MCPServers {
 			if m.Connector {
-				addServer(m.Name, ws.MCPURL+"/connectors/"+m.Name, true, 2400)
+				addServer(m.Name, ws.MCPURL+"/connectors/"+m.Name, true, toolTimeout)
 				continue
 			}
 			addServer(m.Name, m.URL, false, 0)

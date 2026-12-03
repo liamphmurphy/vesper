@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"path"
+	"strconv"
 	"strings"
 
 	"github.com/liamphmurphy/vesper/server/internal/agentdef"
@@ -87,6 +88,8 @@ func buildClaudeConfig(ws Workspace, t Turn, commandHook bool) (claudeConfig, er
 	}
 	servers := map[string]mcpEntry{}
 	if !noMCP {
+		// Claude Code reads its MCP tool-call timeout only from the environment.
+		env["MCP_TOOL_TIMEOUT"] = strconv.Itoa(agentdef.CapsOf(agentdef.HarnessClaudeCode).MCPToolTimeoutSec * 1000)
 		// The run token is written into the (git-excluded) config; it's
 		// revoked when the run ends.
 		servers[lazyagentsServer] = mcpEntry{Type: "http", URL: ws.MCPURL, Headers: map[string]string{"Authorization": "Bearer " + ws.Token}}
@@ -163,7 +166,7 @@ func buildClaudeConfig(ws Workspace, t Turn, commandHook bool) (claudeConfig, er
 	settingsFile := claudeConfigPath(t.ConfigTag, "claude-settings.json")
 	inputFile := claudeConfigPath(t.ConfigTag, "claude-input.jsonl")
 
-	files := SkillFiles(spec.Skills)
+	files := SkillFilesFor(spec.Skills, agentdef.HarnessClaudeCode)
 	files[mcpFile] = cfg
 	if commandHook {
 		files[toolHookPath] = toolHook
@@ -439,8 +442,9 @@ func (p *claudeParser) Line(b []byte) []Event {
 					out = append(out, ev)
 				}
 			case "tool_use":
-				p.tools[bl.ID] = bl.Name
-				if bl.Name == "WebSearch" {
+				name := claudeToolName(bl.Name)
+				p.tools[bl.ID] = name
+				if name == toolWebSearch {
 					if _, seen := p.searchQueries[bl.ID]; !seen {
 						var q struct {
 							Query string `json:"query"`
@@ -452,7 +456,7 @@ func (p *claudeParser) Line(b []byte) []Event {
 				}
 				var input any
 				_ = json.Unmarshal(bl.Input, &input)
-				pl := map[string]any{"id": bl.ID, "tool": bl.Name, "input": input}
+				pl := map[string]any{"id": bl.ID, "tool": name, "input": input}
 				if sub {
 					p.res.Usage.SubagentToolCalls++
 					pl["subagent"] = true
@@ -470,7 +474,7 @@ func (p *claudeParser) Line(b []byte) []Event {
 				pl := map[string]any{"id": bl.ToolUseID, "tool": tool, "is_error": bl.IsError, "output": clip(text, 4000)}
 				// Parse WebSearch Links before the 4,000-character clip so links past
 				// the cut remain fetchable while failing closed on the recorded query.
-				if tool == "WebSearch" && !bl.IsError {
+				if tool == toolWebSearch && !bl.IsError {
 					if query, ok := p.searchQueries[bl.ToolUseID]; ok {
 						if links := runs.SearchResultLinks(query, text); len(links) > 0 {
 							pl["links"] = links

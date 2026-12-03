@@ -1017,26 +1017,24 @@ func (s *codexSessionState) handleItem(done bool, it codexV2Item) {
 		s.activity.reset()
 		if !done {
 			s.res.Usage.ToolCalls++
-			s.emit(Event{"tool_call", map[string]any{"id": it.ID, "tool": "shell", "input": map[string]any{"command": it.Command}}})
+			s.emit(Event{"tool_call", map[string]any{"id": it.ID, "tool": toolShell, "input": map[string]any{"command": it.Command}}})
 			return
 		}
 		exit := 0
 		if it.ExitCode != nil {
 			exit = *it.ExitCode
 		}
+		s.res.Usage.AddToolOutput(toolShell, int64(len(it.AggregatedOutput)))
 		s.emit(Event{"tool_result", map[string]any{
 			"id":        it.ID,
-			"tool":      "shell",
+			"tool":      toolShell,
 			"is_error":  exit != 0 || it.Status == "failed" || it.Status == "declined",
 			"exit_code": exit,
 			"output":    clip(it.AggregatedOutput, 4000),
 		}})
 	case "mcpToolCall":
 		s.activity.reset()
-		tool := it.Tool
-		if it.Server != "" && it.Server != lazyagentsServer {
-			tool = it.Server + "." + it.Tool
-		}
+		tool := mcpToolName(it.Server, it.Tool)
 		if !done {
 			s.res.Usage.ToolCalls++
 			var args any
@@ -1054,6 +1052,7 @@ func (s *codexSessionState) handleItem(done bool, it codexV2Item) {
 		if hasError {
 			out = string(it.Error)
 		}
+		s.res.Usage.AddToolOutput(tool, int64(len(out)))
 		s.emit(Event{"tool_result", map[string]any{
 			"id":       it.ID,
 			"tool":     tool,
@@ -1077,7 +1076,7 @@ func (s *codexSessionState) handleItem(done bool, it codexV2Item) {
 		}
 		s.activity.reset()
 		s.res.Usage.ToolCalls++
-		s.emit(Event{"tool_call", map[string]any{"id": it.ID, "tool": "web_search", "input": map[string]any{"query": it.Query}}})
+		s.emit(Event{"tool_call", map[string]any{"id": it.ID, "tool": toolWebSearch, "input": map[string]any{"query": it.Query}}})
 	case "reasoning":
 		if !done {
 			return

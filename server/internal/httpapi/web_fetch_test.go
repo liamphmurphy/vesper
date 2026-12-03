@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -179,8 +181,15 @@ func TestFetchURLToolAuthorizationAndParsing(t *testing.T) {
 	}
 
 	// 4. Security boundaries: unmentioned URL, prefix slicing, invalid slug, local-only mode.
-	if code, _ := call(tok, map[string]any{"url": upstream.URL + "/unmentioned"}); code != http.StatusConflict {
-		t.Errorf("unmentioned URL = %d, want 409", code)
+	if code, out := call(tok, map[string]any{"url": upstream.URL + "/unmentioned"}); code != http.StatusConflict || !strings.Contains(fmt.Sprint(out["message"]), "search first") {
+		t.Errorf("unmentioned URL = %d %v, want 409 pointing at search results", code, out)
+	}
+	// A harness whose search reports no result URLs isn't told to search first.
+	if _, err := pool.Exec(ctx, "UPDATE runs SET harness = 'codex' WHERE id = $1", runID); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := call(tok, map[string]any{"url": upstream.URL + "/unmentioned"}); code != http.StatusConflict || strings.Contains(fmt.Sprint(out["message"]), "search first") {
+		t.Errorf("unmentioned URL on codex = %d %v, want 409 without the search hint", code, out)
 	}
 	if code, _ := call(tok, map[string]any{"url": upstream.URL + "/v1/orgs/{slug}", "params": map[string]any{"slug": "northwind"}}); code != http.StatusConflict {
 		t.Errorf("sliced template prefix = %d, want 409", code)

@@ -11,10 +11,28 @@ type Caps struct {
 	CollectsGeneratedImages bool `json:"collects_generated_images,omitempty"` // runner harvests saved image paths instead of agent copying to outbox
 	ReportsContextTokens    bool `json:"reports_context_tokens,omitempty"`    // reports latest request prompt size in tokens
 	CumulativeSessionUsage  bool `json:"cumulative_session_usage,omitempty"`  // resumed turns include earlier turns' session totals
+	// MCPToolTimeoutSec is how long the harness waits for one MCP tool call
+	// before giving up. Blocking tools such as run_subagents only behave the
+	// same everywhere when every harness is configured with the same value.
+	MCPToolTimeoutSec int `json:"mcp_tool_timeout_sec,omitempty"`
+	// SkillsDir is where the harness discovers skills by itself; empty means
+	// it needs an index of them in AGENTS.md.
+	SkillsDir string `json:"skills_dir,omitempty"`
+	// Steer: a message sent during a running turn joins that turn. Without it
+	// the runner interrupts the turn and answers the message in the next one.
+	Steer bool `json:"steer,omitempty"`
+	// SearchResultURLs: the harness's web search reports result URLs, so
+	// fetch_url can open them. Otherwise it may only open URLs the person gave.
+	SearchResultURLs bool `json:"search_result_urls,omitempty"`
 }
+
+// cliMCPToolTimeoutSec bounds a Vesper MCP tool call on the CLI harnesses.
+const cliMCPToolTimeoutSec = 2400
 
 // Claude Code, Codex and Antigravity run over stateful bidirectional stdio
 // protocols with Vesper enforcing tool policy and approvals in-process.
+// harness.TestCapabilitiesMatchAdapters checks each CLI row against its
+// adapter, so a row can't drift from what the harness actually does.
 var Capabilities = map[string]Caps{
 	HarnessClaudeCode: {
 		ToolGating:             true,
@@ -23,6 +41,10 @@ var Capabilities = map[string]Caps{
 		Resume:                 true,
 		ReportsContextTokens:   true,
 		CumulativeSessionUsage: true,
+		MCPToolTimeoutSec:      cliMCPToolTimeoutSec,
+		SkillsDir:              ".claude/skills",
+		Steer:                  true,
+		SearchResultURLs:       true,
 	},
 	HarnessCodex: {
 		ToolGating:             true,
@@ -33,6 +55,9 @@ var Capabilities = map[string]Caps{
 		WorkflowImageGen:       true,
 		ReportsContextTokens:   true,
 		CumulativeSessionUsage: true,
+		MCPToolTimeoutSec:      cliMCPToolTimeoutSec,
+		SkillsDir:              ".agents/skills",
+		Steer:                  true,
 	},
 	HarnessAntigravity: {
 		ToolGating:              true,
@@ -42,6 +67,8 @@ var Capabilities = map[string]Caps{
 		WorkflowImageGen:        true,
 		CollectsGeneratedImages: true,
 		ReportsContextTokens:    true,
+		MCPToolTimeoutSec:       cliMCPToolTimeoutSec,
+		SkillsDir:               ".agents/skills",
 	},
 	HarnessLocal: {
 		ToolGating:           true,

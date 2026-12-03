@@ -214,7 +214,8 @@ func (q *Queries) ListResearchJobs(ctx context.Context, chatID uuid.UUID) ([]Res
 
 const listResearchTasks = `-- name: ListResearchTasks :many
 SELECT t.id, t.job_id, t.run_id, t.seq, t.label, t.question, t.findings, r.state AS run_state, r.cost_usd_micros,
-  (SELECT count(*) FROM run_events e WHERE e.run_id = r.id AND e.type = 'tool_call' AND e.payload->>'tool' IN ('WebFetch', 'web_search'))::int AS sources_read,
+  (SELECT count(*) FROM run_events e WHERE e.run_id = r.id AND e.type = 'tool_call'
+    AND (e.payload->>'tool' IN ('WebFetch', 'web_search') OR (e.payload->>'tool' = 'WebSearch' AND r.harness = 'codex')))::int AS sources_read,
   coalesce((SELECT e.payload->'input'->>'url' FROM run_events e WHERE e.run_id = r.id AND e.type = 'tool_call' AND e.payload->>'tool' = 'WebFetch' ORDER BY e.seq DESC LIMIT 1), '')::text AS reading
 FROM research_tasks t JOIN runs r ON r.id = t.run_id
 WHERE t.job_id = $1 ORDER BY t.seq
@@ -235,6 +236,8 @@ type ListResearchTasksRow struct {
 }
 
 // Progress per researcher: what its run is doing, read from the run's events.
+// Codex's web search opens pages itself and reports no separate fetches, so
+// its searches count as sources read ('web_search' is its pre-rename name).
 func (q *Queries) ListResearchTasks(ctx context.Context, jobID uuid.UUID) ([]ListResearchTasksRow, error) {
 	rows, err := q.db.Query(ctx, listResearchTasks, jobID)
 	if err != nil {

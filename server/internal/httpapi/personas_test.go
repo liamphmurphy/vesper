@@ -521,6 +521,15 @@ func TestPersonaDefaultModelAndWorkSync(t *testing.T) {
 	if opts := spec["harness_options"].(map[string]any)["codex"].(map[string]any); opts["effort"] != "high" {
 		t.Fatalf("agent effort after starting work = %v, want high", opts)
 	}
+	// The UI learns per harness what a turn can do: steer, open search results, load skills.
+	wantCaps := map[string][3]bool{"claude-code": {true, true, true}, "codex": {true, false, true}, "antigravity": {false, false, true}}
+	for _, h := range detail["harnesses"].([]any) {
+		h := h.(map[string]any)
+		want, ok := wantCaps[h["name"].(string)]
+		if ok && (h["steer"] != want[0] || h["search_result_urls"] != want[1] || h["native_skills"] != want[2]) {
+			t.Fatalf("harness caps %v, want steer/search_result_urls/native_skills %v", h, want)
+		}
+	}
 
 	// 3. Add a fallback for claude-code/opus-5.5 on the agent, then switch persona's default
 	// to claude-code/opus-5.5: work definition updates AND matching fallback is stripped.

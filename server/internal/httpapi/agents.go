@@ -93,9 +93,11 @@ func (s *Server) agentDetail(ctx context.Context, ws uuid.UUID, a store.Agent) (
 	}
 	for _, h := range agentdef.Harnesses {
 		c := agentdef.Capabilities[h]
+		nativeSkills := c.SkillsDir != ""
 		out.Harnesses = append(out.Harnesses, api.HarnessInfo{
 			Name: api.Harness(h), Label: harnessLabels[h],
 			ToolGating: c.ToolGating, PermissionPrompt: c.PermissionPrompt, NativeCost: c.NativeCost, Resume: c.Resume,
+			Steer: &c.Steer, SearchResultUrls: &c.SearchResultURLs, NativeSkills: &nativeSkills,
 		})
 	}
 	names := make([]string, 0, len(agentdef.Catalog))

@@ -45,8 +45,11 @@ UPDATE research_tasks SET findings = $2 WHERE id = $1;
 
 -- name: ListResearchTasks :many
 -- Progress per researcher: what its run is doing, read from the run's events.
+-- Codex's web search opens pages itself and reports no separate fetches, so
+-- its searches count as sources read ('web_search' is its pre-rename name).
 SELECT t.*, r.state AS run_state, r.cost_usd_micros,
-  (SELECT count(*) FROM run_events e WHERE e.run_id = r.id AND e.type = 'tool_call' AND e.payload->>'tool' IN ('WebFetch', 'web_search'))::int AS sources_read,
+  (SELECT count(*) FROM run_events e WHERE e.run_id = r.id AND e.type = 'tool_call'
+    AND (e.payload->>'tool' IN ('WebFetch', 'web_search') OR (e.payload->>'tool' = 'WebSearch' AND r.harness = 'codex')))::int AS sources_read,
   coalesce((SELECT e.payload->'input'->>'url' FROM run_events e WHERE e.run_id = r.id AND e.type = 'tool_call' AND e.payload->>'tool' = 'WebFetch' ORDER BY e.seq DESC LIMIT 1), '')::text AS reading
 FROM research_tasks t JOIN runs r ON r.id = t.run_id
 WHERE t.job_id = $1 ORDER BY t.seq;

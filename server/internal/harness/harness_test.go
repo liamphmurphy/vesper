@@ -45,7 +45,8 @@ func types(evs []Event) string {
 
 func TestClaudeTurn(t *testing.T) {
 	evs, res := parse(t, ClaudeCode{}, "claude-turn.jsonl", "")
-	want := "lifecycle message tool_call:mcp__lazyagents__claim_ticket tool_result:mcp__lazyagents__claim_ticket message tool_call:Bash tool_result:Bash message usage tool_call:Bash"
+	// Vesper's own tools lose Claude Code's mcp__lazyagents__ prefix, as in Codex's and agy's events.
+	want := "lifecycle message tool_call:claim_ticket tool_result:claim_ticket message tool_call:Bash tool_result:Bash message usage tool_call:Bash"
 	if types(evs) != want {
 		t.Fatalf("events:\n got %s\nwant %s", types(evs), want)
 	}
@@ -78,9 +79,13 @@ func TestClaudeAuthError(t *testing.T) {
 
 func TestCodexTurn(t *testing.T) {
 	evs, res := parse(t, Codex{}, "codex-turn.jsonl", "gpt-5-codex")
-	want := "lifecycle tool_call:claim_ticket tool_result:claim_ticket message tool_call:shell tool_result:shell tool_call:apply_patch message usage"
+	// Codex's shell is reported as Bash, like Claude Code's and agy's.
+	want := "lifecycle tool_call:claim_ticket tool_result:claim_ticket message tool_call:Bash tool_result:Bash tool_call:apply_patch message usage"
 	if types(evs) != want {
 		t.Fatalf("events:\n got %s\nwant %s", types(evs), want)
+	}
+	if res.Usage.ShellOutputBytes == 0 || res.Usage.OtherOutputBytes == 0 {
+		t.Fatalf("tool output not tallied: %+v", res.Usage)
 	}
 	if res.SessionID != "01a19db0-1111-7222-8333-944455556666" || res.Usage.ToolCalls != 3 || res.Final != "Fixed the failing test and asked for approval." {
 		t.Fatalf("result %+v", res)
@@ -150,6 +155,10 @@ func TestClaudeInvocation(t *testing.T) {
 	}
 	if inv.Env["LAZYAGENTS_TOKEN"] != "la_tok" {
 		t.Fatalf("token env %v", inv.Env)
+	}
+	// Codex and Antigravity wait 2400s for an MCP tool call; Claude Code must too.
+	if inv.Env["MCP_TOOL_TIMEOUT"] != "2400000" {
+		t.Fatalf("MCP_TOOL_TIMEOUT = %q", inv.Env["MCP_TOOL_TIMEOUT"])
 	}
 	// No shell scope: no Bash.
 	inv, _ = ClaudeCode{}.Invocation(ws, Turn{Spec: spec(), Prompt: "go"})
