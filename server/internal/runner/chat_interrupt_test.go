@@ -60,7 +60,8 @@ func TestChatInterruptMergesStoppedReply(t *testing.T) {
 		t.Fatal("interruption not bound to the turn that answered it")
 	}
 	reply := msgs[4].BodyMd
-	for _, want := range []string{"interrupted your reply", "> slow partial", "mcp__lazyagents__read_page", "> Halfway there: the ledger balances.", "Also check the payroll", "resumed=true"} {
+	// Vesper's own tools are named bare on every harness (harness/tools.go).
+	for _, want := range []string{"interrupted your reply", "> slow partial", "called, in order: read_page.", "> Halfway there: the ledger balances.", "Also check the payroll", "resumed=true"} {
 		if !strings.Contains(reply, want) {
 			t.Fatalf("reply lacks %q:\n%s", want, reply)
 		}

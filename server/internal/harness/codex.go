@@ -384,20 +384,18 @@ func (p *codexParser) item(done bool, it codexItem) []Event {
 		p.activity.reset()
 		if !done {
 			p.res.Usage.ToolCalls++
-			return []Event{{"tool_call", map[string]any{"id": it.ID, "tool": "shell", "input": map[string]any{"command": it.Command}}}}
+			return []Event{{"tool_call", map[string]any{"id": it.ID, "tool": toolShell, "input": map[string]any{"command": it.Command}}}}
 		}
 		exit := 0
 		if it.ExitCode != nil {
 			exit = *it.ExitCode
 		}
-		return []Event{{"tool_result", map[string]any{"id": it.ID, "tool": "shell", "is_error": exit != 0 || it.Status == "failed",
+		p.res.Usage.AddToolOutput(toolShell, int64(len(it.AggregatedOutput)))
+		return []Event{{"tool_result", map[string]any{"id": it.ID, "tool": toolShell, "is_error": exit != 0 || it.Status == "failed",
 			"exit_code": exit, "output": clip(it.AggregatedOutput, 4000)}}}
 	case "mcp_tool_call":
 		p.activity.reset()
-		tool := it.Tool
-		if it.Server != "" && it.Server != lazyagentsServer {
-			tool = it.Server + "." + it.Tool
-		}
+		tool := mcpToolName(it.Server, it.Tool)
 		if !done {
 			p.res.Usage.ToolCalls++
 			var args any
@@ -414,6 +412,7 @@ func (p *codexParser) item(done bool, it codexItem) []Event {
 		if hasError {
 			out = string(it.Error)
 		}
+		p.res.Usage.AddToolOutput(tool, int64(len(out)))
 		return []Event{{"tool_result", map[string]any{"id": it.ID, "tool": tool, "is_error": it.Status == "failed" || hasError || resultFlags.IsError || resultFlags.IsErrorSnake, "output": clip(out, 4000)}}}
 	case "file_change":
 		if !done {
@@ -430,7 +429,7 @@ func (p *codexParser) item(done bool, it codexItem) []Event {
 		if done {
 			p.activity.reset()
 			p.res.Usage.ToolCalls++
-			return []Event{{"tool_call", map[string]any{"id": it.ID, "tool": "web_search", "input": map[string]any{"query": it.Query}}}}
+			return []Event{{"tool_call", map[string]any{"id": it.ID, "tool": toolWebSearch, "input": map[string]any{"query": it.Query}}}}
 		}
 	case "reasoning":
 		if !done {
