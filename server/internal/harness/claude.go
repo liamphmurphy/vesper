@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"path"
+	"strconv"
 	"strings"
 
 	"github.com/liamphmurphy/vesper/server/internal/agentdef"
@@ -87,6 +88,8 @@ func buildClaudeConfig(ws Workspace, t Turn, commandHook bool) (claudeConfig, er
 	}
 	servers := map[string]mcpEntry{}
 	if !noMCP {
+		// Claude Code reads its MCP tool-call timeout only from the environment.
+		env["MCP_TOOL_TIMEOUT"] = strconv.Itoa(agentdef.CapsOf(agentdef.HarnessClaudeCode).MCPToolTimeoutSec * 1000)
 		// The run token is written into the (git-excluded) config; it's
 		// revoked when the run ends.
 		servers[lazyagentsServer] = mcpEntry{Type: "http", URL: ws.MCPURL, Headers: map[string]string{"Authorization": "Bearer " + ws.Token}}

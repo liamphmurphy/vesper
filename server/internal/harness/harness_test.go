@@ -151,6 +151,10 @@ func TestClaudeInvocation(t *testing.T) {
 	if inv.Env["LAZYAGENTS_TOKEN"] != "la_tok" {
 		t.Fatalf("token env %v", inv.Env)
 	}
+	// Codex and Antigravity wait 2400s for an MCP tool call; Claude Code must too.
+	if inv.Env["MCP_TOOL_TIMEOUT"] != "2400000" {
+		t.Fatalf("MCP_TOOL_TIMEOUT = %q", inv.Env["MCP_TOOL_TIMEOUT"])
+	}
 	// No shell scope: no Bash.
 	inv, _ = ClaudeCode{}.Invocation(ws, Turn{Spec: spec(), Prompt: "go"})
 	if strings.Contains(flag(inv.Argv, "--allowedTools"), "Bash") || slices.Contains(inv.Argv, "--resume") {

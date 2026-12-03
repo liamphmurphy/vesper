@@ -11,7 +11,14 @@ type Caps struct {
 	CollectsGeneratedImages bool `json:"collects_generated_images,omitempty"` // runner harvests saved image paths instead of agent copying to outbox
 	ReportsContextTokens    bool `json:"reports_context_tokens,omitempty"`    // reports latest request prompt size in tokens
 	CumulativeSessionUsage  bool `json:"cumulative_session_usage,omitempty"`  // resumed turns include earlier turns' session totals
+	// MCPToolTimeoutSec is how long the harness waits for one MCP tool call
+	// before giving up. Blocking tools such as run_subagents only behave the
+	// same everywhere when every harness is configured with the same value.
+	MCPToolTimeoutSec int `json:"mcp_tool_timeout_sec,omitempty"`
 }
+
+// cliMCPToolTimeoutSec bounds a Vesper MCP tool call on the CLI harnesses.
+const cliMCPToolTimeoutSec = 2400
 
 // Claude Code, Codex and Antigravity run over stateful bidirectional stdio
 // protocols with Vesper enforcing tool policy and approvals in-process.
@@ -23,6 +30,7 @@ var Capabilities = map[string]Caps{
 		Resume:                 true,
 		ReportsContextTokens:   true,
 		CumulativeSessionUsage: true,
+		MCPToolTimeoutSec:      cliMCPToolTimeoutSec,
 	},
 	HarnessCodex: {
 		ToolGating:             true,
@@ -33,6 +41,7 @@ var Capabilities = map[string]Caps{
 		WorkflowImageGen:       true,
 		ReportsContextTokens:   true,
 		CumulativeSessionUsage: true,
+		MCPToolTimeoutSec:      cliMCPToolTimeoutSec,
 	},
 	HarnessAntigravity: {
 		ToolGating:              true,
@@ -42,6 +51,7 @@ var Capabilities = map[string]Caps{
 		WorkflowImageGen:        true,
 		CollectsGeneratedImages: true,
 		ReportsContextTokens:    true,
+		MCPToolTimeoutSec:       cliMCPToolTimeoutSec,
 	},
 	HarnessLocal: {
 		ToolGating:           true,
