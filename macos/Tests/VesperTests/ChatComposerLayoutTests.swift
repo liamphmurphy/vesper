@@ -280,8 +280,43 @@ struct ChatComposerLayoutTests {
         }
     }
 
-    @Test("composer with suggested follow-up prompts rail fits cleanly in both wide and docked layouts")
-    func composerWithSuggestedPromptsRailFitsWideAndDocked() throws {
+    private func measureSuggestedPromptsRail(
+        items: [API.ChatSuggestedPrompt],
+        width: CGFloat,
+        docked: Bool,
+        theme: ThemeTokens
+    ) -> CGSize {
+        let root = ChatSuggestedPromptsRailView(
+            items: items,
+            clickAction: .send,
+            docked: docked,
+            disabled: false,
+            onSend: { _ in },
+            onPrefill: { _ in },
+            onDismiss: {}
+        )
+        .frame(width: width, alignment: .topLeading)
+        .environment(\.vesperTheme, theme)
+
+        let host = NSHostingView(rootView: root)
+        host.frame = NSRect(x: 0, y: 0, width: width, height: 600)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: width, height: 600),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        host.layoutSubtreeIfNeeded()
+        return withExtendedLifetime(window) {
+            host.fittingSize
+        }
+    }
+
+    @Test("composer stays compact when latest reply carries suggested prompts (rail lives in transcript)")
+    func composerDoesNotInflateForSuggestedPrompts() throws {
         let messages = [
             API.ChatMessage(bodyMd: "Why does FTS rebuild?", createdAt: "2026-12-03T00:00:01Z", id: "m1", role: .user, seq: 1),
             API.ChatMessage(
@@ -299,23 +334,53 @@ struct ChatComposerLayoutTests {
         ]
 
         let wideWidth: CGFloat = 920
-        let (_, wideEditor, wideControls, wideWindow) = mountComposer(width: wideWidth, docked: false, messages: messages)
-        withExtendedLifetime(wideWindow) {
-            #expect(wideEditor.minX > 0 && wideEditor.maxX < wideWidth)
-            for frame in wideControls where frame.width > 0 && frame.height > 0 {
-                #expect(frame.minX >= -0.5)
-                #expect(frame.maxX <= wideWidth + 0.5)
-            }
+        let (_, plainEditor, _, plainWindow) = mountComposer(width: wideWidth, docked: false, messages: [])
+        let (_, withPromptsEditor, _, withPromptsWindow) = mountComposer(width: wideWidth, docked: false, messages: messages)
+        withExtendedLifetime((plainWindow, withPromptsWindow)) {
+            #expect(abs(plainEditor.minY - withPromptsEditor.minY) < 2)
+            #expect(abs(plainEditor.height - withPromptsEditor.height) < 2)
         }
+    }
 
-        let dockedWidth: CGFloat = 360
-        let (_, dockedEditor, dockedControls, dockedWindow) = mountComposer(width: dockedWidth, docked: true, messages: messages)
-        withExtendedLifetime(dockedWindow) {
-            #expect(dockedEditor.minX >= 0 && dockedEditor.maxX <= dockedWidth + 0.5)
-            for frame in dockedControls where frame.width > 0 && frame.height > 0 {
-                #expect(frame.minX >= -0.5)
-                #expect(frame.maxX <= dockedWidth + 0.5)
-            }
-        }
+    @Test("suggested prompts rail lays out horizontally on wide chat, stacks in docked width, and scales with shared text settings")
+    func suggestedPromptsRailAdaptsWidthAndTextScale() throws {
+        let items = [
+            API.ChatSuggestedPrompt(
+                label: "Wire up Hardened Runtime & notarization",
+                prompt: "Update build-app.sh, mac-release.yml, and mac-release-local.sh for Developer ID + notarytool.",
+                subtitle: "Update build-app.sh, mac-release.yml, and mac-release-local.sh for Developer ID + notarytool"
+            ),
+            API.ChatSuggestedPrompt(
+                label: "Migrate macOS Keychain to Data Protection",
+                prompt: "Eliminate legacy login-keychain prompts in BrowserAutofill and SecretsKey.",
+                subtitle: "Eliminate legacy login-keychain prompts in BrowserAutofill and SecretsKey"
+            ),
+            API.ChatSuggestedPrompt(
+                label: "Implement direct APNs push notifications",
+                prompt: "Add Go HTTP/2 APNs client, device-token registration, and iOS Needs You actions.",
+                subtitle: "Add Go HTTP/2 APNs client, device-token registration, and iOS Needs You actions"
+            ),
+        ]
+
+        let defaultTheme = ThemeTokens(mode: .dark, textSize: "default", contentTextScale: 1.0)
+        let wideSize = measureSuggestedPromptsRail(items: items, width: 812, docked: false, theme: defaultTheme)
+        let narrowWindowSize = measureSuggestedPromptsRail(items: items, width: 480, docked: false, theme: defaultTheme)
+        let dockedSize = measureSuggestedPromptsRail(items: items, width: 340, docked: true, theme: defaultTheme)
+
+        // Wide rail lays 3 cards side-by-side in one equal-height row, so it stays much shorter than stacked narrow/docked rails.
+        #expect(wideSize.width <= 812.5)
+        #expect(narrowWindowSize.width <= 480.5)
+        #expect(narrowWindowSize.height > wideSize.height + 70 && narrowWindowSize.height < 580)
+        #expect(dockedSize.width <= 340.5)
+        #expect(dockedSize.height > wideSize.height + 70, "Expected 3-up wide row (\(wideSize.height)pt) to be substantially shorter than stacked docked rail (\(dockedSize.height)pt)")
+
+        // Scaling either Interface text size OR Content text size grows the rendered rail cleanly.
+        let largerInterfaceTheme = ThemeTokens(mode: .dark, textSize: "larger", contentTextScale: 1.0)
+        let largerContentTheme = ThemeTokens(mode: .dark, textSize: "default", contentTextScale: 1.35)
+        let interfaceScaledSize = measureSuggestedPromptsRail(items: items, width: 812, docked: false, theme: largerInterfaceTheme)
+        let contentScaledSize = measureSuggestedPromptsRail(items: items, width: 812, docked: false, theme: largerContentTheme)
+
+        #expect(interfaceScaledSize.height > wideSize.height + 10, "Expected Interface text scale (125%) to increase rail height (\(interfaceScaledSize.height) vs \(wideSize.height))")
+        #expect(contentScaledSize.height > wideSize.height + 15, "Expected Content text scale (135%) to increase rail height (\(contentScaledSize.height) vs \(wideSize.height))")
     }
 }

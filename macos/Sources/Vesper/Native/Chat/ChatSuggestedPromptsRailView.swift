@@ -2,11 +2,99 @@ import AppKit
 import SwiftUI
 import VesperCore
 
-/// Option C composer-docked follow-up suggestion rail anchored directly above `ChatComposerView`.
-/// Keeps the transcript untouched, auto-hides once the user starts typing, and adapts between
-/// equal-width horizontal cards in full chats and compact stacked rows in narrow docked side chats.
+/// Places 2–3 suggested prompt cards in one equal-width, equal-height horizontal row whenever
+/// the available width fits `minColumnWidth` per card, and falls back to full-width stacked rows
+/// on narrow panes or single-item lists.
+///
+/// Inspects `proposal.width` directly rather than `ViewThatFits` (which tests unwrapped single-line
+/// ideal widths and would always reject multi-column cards whenever a subtitle is long).
+struct SuggestedPromptsGridLayout: Layout {
+    var forceStacked: Bool = false
+    var minColumnWidth: CGFloat = 195
+    var horizontalSpacing: CGFloat = 10
+    var verticalSpacing: CGFloat = 8
+
+    private struct Plan {
+        let horizontal: Bool
+        let columnWidth: CGFloat
+        let itemHeights: [CGFloat]
+        let totalSize: CGSize
+    }
+
+    private func computePlan(proposal: ProposedViewSize, subviews: Subviews) -> Plan {
+        let count = subviews.count
+        guard count > 0 else {
+            return Plan(horizontal: false, columnWidth: 0, itemHeights: [], totalSize: .zero)
+        }
+        let availableWidth = proposal.width ?? .infinity
+        let minHorizontalWidth = CGFloat(count) * minColumnWidth + CGFloat(max(0, count - 1)) * horizontalSpacing
+        let useHorizontal = !forceStacked && count > 1 && availableWidth.isFinite && availableWidth >= minHorizontalWidth
+
+        if useHorizontal {
+            let colWidth = max(1, (availableWidth - CGFloat(count - 1) * horizontalSpacing) / CGFloat(count))
+            let colProposal = ProposedViewSize(width: colWidth, height: nil)
+            let heights = subviews.map { $0.sizeThatFits(colProposal).height }
+            let maxHeight = heights.max() ?? 0
+            return Plan(
+                horizontal: true,
+                columnWidth: colWidth,
+                itemHeights: Array(repeating: maxHeight, count: count),
+                totalSize: CGSize(width: availableWidth, height: maxHeight)
+            )
+        } else {
+            let itemProposal = ProposedViewSize(width: availableWidth.isFinite ? availableWidth : nil, height: nil)
+            let sizes = subviews.map { $0.sizeThatFits(itemProposal) }
+            let resolvedWidth = availableWidth.isFinite ? availableWidth : (sizes.map(\.width).max() ?? 0)
+            let heights = sizes.map(\.height)
+            let totalHeight = heights.reduce(0, +) + CGFloat(max(0, count - 1)) * verticalSpacing
+            return Plan(
+                horizontal: false,
+                columnWidth: resolvedWidth,
+                itemHeights: heights,
+                totalSize: CGSize(width: resolvedWidth, height: totalHeight)
+            )
+        }
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        computePlan(proposal: proposal, subviews: subviews).totalSize
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let plan = computePlan(proposal: ProposedViewSize(width: bounds.width, height: proposal.height), subviews: subviews)
+        if plan.horizontal {
+            var x = bounds.minX
+            for (idx, subview) in subviews.enumerated() {
+                let height = plan.itemHeights[idx]
+                subview.place(
+                    at: CGPoint(x: x, y: bounds.minY),
+                    anchor: .topLeading,
+                    proposal: ProposedViewSize(width: plan.columnWidth, height: height)
+                )
+                x += plan.columnWidth + horizontalSpacing
+            }
+        } else {
+            var y = bounds.minY
+            for (idx, subview) in subviews.enumerated() {
+                let height = plan.itemHeights[idx]
+                subview.place(
+                    at: CGPoint(x: bounds.minX, y: y),
+                    anchor: .topLeading,
+                    proposal: ProposedViewSize(width: bounds.width, height: height)
+                )
+                y += height + verticalSpacing
+            }
+        }
+    }
+}
+
+/// Follow-up prompt suggestion rail pinned at the bottom of the latest idle assistant reply inside
+/// `ChatTranscriptView`. Stays anchored at the end of the chat transcript (never chases the user
+/// up the viewport while scrolling), scales with Vesper's shared Appearance text sizes, and vanishes
+/// immediately once the user replies or dismisses it.
 struct ChatSuggestedPromptsRailView: View {
     @Environment(\.vesperTheme) private var theme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let items: [API.ChatSuggestedPrompt]
     let clickAction: ChatSuggestedPromptsPreference.ClickAction
@@ -16,84 +104,85 @@ struct ChatSuggestedPromptsRailView: View {
     let onPrefill: @MainActor (API.ChatSuggestedPrompt) -> Void
     let onDismiss: @MainActor () -> Void
 
+    @State private var isDismissHovered = false
+
+    private var textScale: Double {
+        ChatSuggestedPromptsTypography.effectiveScale(for: theme)
+    }
+
     var body: some View {
         let p = theme.palette
-        VStack(alignment: .leading, spacing: 6) {
-            headerRow(p: p)
+        let scale = textScale
+        let compactRow = docked || items.count == 1
+        let minColWidth = CGFloat(ChatSuggestedPromptsTypography.minColumnWidth(scale: scale))
 
-            if docked || items.count == 1 {
-                stackedCards(compact: docked)
-            } else {
-                ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .top, spacing: 8) {
-                        ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                            SuggestedPromptCardView(
-                                item: item,
-                                clickAction: clickAction,
-                                compact: false,
-                                disabled: disabled,
-                                onSend: { onSend(item) },
-                                onPrefill: { onPrefill(item) }
-                            )
-                            .frame(minWidth: 160, maxWidth: .infinity, alignment: .leading)
-                        }
-                    }
+        VStack(alignment: .leading, spacing: compactRow ? 8 : 10) {
+            Rectangle()
+                .fill(p.rowBorder.opacity(theme.mode == .dark ? 0.55 : 0.7))
+                .frame(height: 1)
 
-                    stackedCards(compact: true)
+            headerRow(p: p, scale: scale)
+
+            SuggestedPromptsGridLayout(
+                forceStacked: compactRow,
+                minColumnWidth: minColWidth,
+                horizontalSpacing: 10,
+                verticalSpacing: compactRow ? 7 : 8
+            ) {
+                ForEach(Array(items.enumerated()), id: \.offset) { index, item in
+                    SuggestedPromptCardView(
+                        item: item,
+                        clickAction: clickAction,
+                        compactRow: compactRow,
+                        scale: scale,
+                        disabled: disabled,
+                        reduceMotion: reduceMotion,
+                        onSend: { onSend(item) },
+                        onPrefill: { onPrefill(item) }
+                    )
+                    .accessibilityIdentifier("suggested-prompt-card-\(index)")
                 }
             }
         }
+        .padding(.top, 6)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Suggested follow-up prompts (\(items.count))")
     }
 
-    private func stackedCards(compact: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                SuggestedPromptCardView(
-                    item: item,
-                    clickAction: clickAction,
-                    compact: compact,
-                    disabled: disabled,
-                    onSend: { onSend(item) },
-                    onPrefill: { onPrefill(item) }
-                )
-            }
-        }
-    }
+    private func headerRow(p: NativePalette, scale: Double) -> some View {
+        let headerSize = ChatSuggestedPromptsTypography.headerFontSize(scale: scale)
+        let iconSize = max(10.0, headerSize - 0.5)
 
-    private func headerRow(p: NativePalette) -> some View {
-        HStack(spacing: 5) {
+        return HStack(spacing: 6) {
             Image(systemName: "sparkles")
-                .font(.system(size: 10, weight: .semibold))
+                .font(.system(size: iconSize, weight: .semibold))
                 .foregroundStyle(p.accent)
 
             Text("Suggested next")
-                .font(.system(size: theme.pointSize(.micro), weight: .semibold))
+                .font(.system(size: headerSize, weight: .semibold))
                 .foregroundStyle(p.secondaryText)
-
-            if !docked {
-                Text("· hides as you type")
-                    .font(.system(size: theme.pointSize(.micro)))
-                    .foregroundStyle(p.tertiaryText)
-                    .lineLimit(1)
-            }
 
             Spacer(minLength: 8)
 
             Button(action: onDismiss) {
-                HStack(spacing: 3) {
+                HStack(spacing: 4) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: max(8.5, headerSize - 2.5), weight: .semibold))
                     Text("Hide")
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 8.5, weight: .semibold))
                 }
-                .font(.system(size: theme.pointSize(.micro)))
-                .foregroundStyle(p.tertiaryText)
-                .padding(.horizontal, 5)
-                .padding(.vertical, 2)
-                .contentShape(RoundedRectangle(cornerRadius: 4))
+                .font(.system(size: headerSize, weight: .medium))
+                .foregroundStyle(isDismissHovered ? p.secondaryText : p.tertiaryText)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(isDismissHovered ? p.hover : .clear, in: Capsule())
+                .contentShape(Capsule())
             }
             .buttonStyle(.plain)
+            .onHover { hovering in
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.12)) {
+                    isDismissHovered = hovering
+                }
+            }
             .help("Hide suggested prompts for this reply")
             .accessibilityLabel("Hide suggested prompts")
         }
@@ -101,14 +190,16 @@ struct ChatSuggestedPromptsRailView: View {
     }
 }
 
-/// Leaf card view so pointer hover only re-renders the hovered card rather than the full composer.
+/// Leaf card view so pointer hover only re-renders the hovered card rather than the transcript.
 private struct SuggestedPromptCardView: View {
     @Environment(\.vesperTheme) private var theme
 
     let item: API.ChatSuggestedPrompt
     let clickAction: ChatSuggestedPromptsPreference.ClickAction
-    let compact: Bool
+    let compactRow: Bool
+    let scale: Double
     let disabled: Bool
+    let reduceMotion: Bool
     let onSend: @MainActor () -> Void
     let onPrefill: @MainActor () -> Void
 
@@ -120,98 +211,56 @@ private struct SuggestedPromptCardView: View {
 
     var body: some View {
         let p = theme.palette
-        let accentStroke = p.accent.opacity(theme.mode == .dark ? 0.60 : 0.50)
+        let raisedSurface = theme.swiftUIColor("surface-raised", fallback: p.surface)
+        let accentSoft = theme.swiftUIColor("accent-soft", fallback: p.selected)
         let onAccent = theme.swiftUIColor("text-on-accent", fallback: .white)
-        let hoverSecondaryBg = theme.swiftUIColor("surface-raised", fallback: p.hover)
+        let cornerRadius: CGFloat = compactRow ? 11 : 13
+        let hoverBorder = p.accent.opacity(theme.mode == .dark ? 0.62 : 0.50)
+        let restBorder = p.border.opacity(theme.mode == .dark ? 0.85 : 0.90)
+        let hoverTint = p.accent.opacity(theme.mode == .dark ? 0.10 : 0.06)
+        let topHighlight = Color.white.opacity(theme.mode == .dark ? (isHovered ? 0.07 : 0.04) : 0.55)
+        let cardShadow = isHovered
+            ? p.accent.opacity(theme.mode == .dark ? 0.16 : 0.11)
+            : Color.black.opacity(theme.mode == .dark ? 0.18 : 0.05)
 
-        VStack(alignment: .leading, spacing: compact ? 2 : 4) {
-            HStack(alignment: .center, spacing: 6) {
-                Text(item.label)
-                    .font(.system(
-                        size: theme.pointSize(compact ? .micro : .small),
-                        weight: isHovered ? .semibold : .medium
-                    ))
-                    .foregroundStyle(isHovered ? p.text : theme.swiftUIColor("text-2", fallback: p.text))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                if isHovered && !disabled {
-                    HStack(spacing: 4) {
-                        Button {
-                            onPrefill()
-                        } label: {
-                            Image(systemName: "pencil")
-                                .font(.system(size: 9.5, weight: .semibold))
-                                .foregroundStyle(clickAction == .prefill ? onAccent : p.secondaryText)
-                                .frame(width: 20, height: 20)
-                                .background(
-                                    clickAction == .prefill ? p.accent : hoverSecondaryBg,
-                                    in: Circle()
-                                )
-                                .overlay(
-                                    Circle().stroke(
-                                        clickAction == .prefill ? Color.clear : p.border,
-                                        lineWidth: 0.75
-                                    )
-                                )
-                        }
-                        .buttonStyle(.plain)
-                        .help("Edit prompt in composer")
-                        .accessibilityLabel("Edit \"\(item.label)\" in composer")
-
-                        Button {
-                            onSend()
-                        } label: {
-                            Image(systemName: "arrow.up")
-                                .font(.system(size: 9.5, weight: .bold))
-                                .foregroundStyle(clickAction == .send ? onAccent : p.secondaryText)
-                                .frame(width: 20, height: 20)
-                                .background(
-                                    clickAction == .send ? p.accent : hoverSecondaryBg,
-                                    in: Circle()
-                                )
-                                .overlay(
-                                    Circle().stroke(
-                                        clickAction == .send ? Color.clear : p.border,
-                                        lineWidth: 0.75
-                                    )
-                                )
-                        }
-                        .buttonStyle(.plain)
-                        .help("Send prompt now")
-                        .accessibilityLabel("Send \"\(item.label)\"")
-                    }
-                    .transition(.opacity)
-                } else {
-                    Image(systemName: clickAction == .send ? "arrow.up" : "pencil")
-                        .font(.system(size: 9.5, weight: .medium))
-                        .foregroundStyle(p.tertiaryText)
-                        .frame(width: 16, height: 20)
-                }
-            }
-
-            if let subtitle {
-                Text(subtitle)
-                    .font(.system(size: theme.pointSize(.micro)))
-                    .foregroundStyle(isHovered ? p.secondaryText : p.tertiaryText)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+        Group {
+            if compactRow {
+                compactRowContent(p: p, accentSoft: accentSoft, onAccent: onAccent)
+            } else {
+                multiColumnCardContent(p: p, accentSoft: accentSoft, onAccent: onAccent)
             }
         }
-        .padding(.horizontal, compact ? 10 : 12)
-        .padding(.vertical, compact ? 7 : 9)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(isHovered ? p.selected : p.surface, in: RoundedRectangle(cornerRadius: compact ? 9 : 11))
+        .padding(.horizontal, compactRow ? 12 : 14)
+        .padding(.vertical, compactRow ? 10 : 12)
+        .frame(maxWidth: .infinity, maxHeight: compactRow ? nil : .infinity, alignment: .topLeading)
+        .background {
+            ZStack {
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(raisedSurface)
+                if isHovered {
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .fill(hoverTint)
+                }
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [topHighlight, .clear],
+                            startPoint: .top,
+                            endPoint: .center
+                        )
+                    )
+            }
+            .shadow(color: cardShadow, radius: isHovered ? 10 : 5, y: isHovered ? 3 : 2)
+        }
         .overlay(
-            RoundedRectangle(cornerRadius: compact ? 9 : 11)
-                .stroke(isHovered ? accentStroke : p.border, lineWidth: isHovered ? 1.2 : 1)
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .strokeBorder(isHovered ? hoverBorder : restBorder, lineWidth: isHovered ? 1.25 : 1)
         )
-        .contentShape(RoundedRectangle(cornerRadius: compact ? 9 : 11))
+        .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        .offset(y: (isHovered && !reduceMotion && !disabled) ? -1.5 : 0)
         .opacity(disabled ? 0.6 : 1)
         .onHover { hovering in
-            withAnimation(.easeOut(duration: 0.12)) {
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) {
                 isHovered = hovering
             }
         }
@@ -232,6 +281,152 @@ private struct SuggestedPromptCardView: View {
         .accessibilityHint(clickAction == .send
             ? "Click to send prompt, Option-click to edit in composer"
             : "Click to edit in composer, Option-click to send immediately")
+    }
+
+    private func multiColumnCardContent(p: NativePalette, accentSoft: Color, onAccent: Color) -> some View {
+        let titleSize = ChatSuggestedPromptsTypography.titleFontSize(scale: scale, compact: false)
+        let subtitleSize = ChatSuggestedPromptsTypography.subtitleFontSize(scale: scale, compact: false)
+        let actionLabelSize = ChatSuggestedPromptsTypography.actionLabelFontSize(scale: scale)
+
+        return VStack(alignment: .leading, spacing: 5) {
+            Text(item.label)
+                .font(.system(size: titleSize, weight: .semibold))
+                .foregroundStyle(p.text)
+                .lineSpacing(1.5)
+                .lineLimit(2)
+                .truncationMode(.tail)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            if let subtitle {
+                Text(subtitle)
+                    .font(.system(size: subtitleSize))
+                    .foregroundStyle(isHovered ? p.text.opacity(0.84) : p.secondaryText)
+                    .lineSpacing(1.5)
+                    .lineLimit(2)
+                    .truncationMode(.tail)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            Spacer(minLength: 8)
+
+            HStack(alignment: .center, spacing: 6) {
+                secondaryActionPill(p: p, fontSize: actionLabelSize)
+                    .opacity(isHovered && !disabled ? 1 : 0)
+                    .allowsHitTesting(isHovered && !disabled)
+
+                Spacer(minLength: 4)
+
+                primaryActionBadge(p: p, accentSoft: accentSoft, onAccent: onAccent)
+            }
+        }
+    }
+
+    private func compactRowContent(p: NativePalette, accentSoft: Color, onAccent: Color) -> some View {
+        let titleSize = ChatSuggestedPromptsTypography.titleFontSize(scale: scale, compact: true)
+        let subtitleSize = ChatSuggestedPromptsTypography.subtitleFontSize(scale: scale, compact: true)
+        let badgeSize = CGFloat(ChatSuggestedPromptsTypography.actionBadgeSize(scale: scale))
+        let iconSize = ChatSuggestedPromptsTypography.iconFontSize(scale: scale)
+        let secondaryIsPrefill = clickAction == .send
+
+        return HStack(alignment: .center, spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(item.label)
+                    .font(.system(size: titleSize, weight: .semibold))
+                    .foregroundStyle(p.text)
+                    .lineSpacing(1)
+                    .lineLimit(2)
+                    .truncationMode(.tail)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                if let subtitle {
+                    Text(subtitle)
+                        .font(.system(size: subtitleSize))
+                        .foregroundStyle(isHovered ? p.text.opacity(0.84) : p.secondaryText)
+                        .lineLimit(2)
+                        .truncationMode(.tail)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+
+            HStack(spacing: 6) {
+                Button {
+                    guard !disabled else { return }
+                    if secondaryIsPrefill { onPrefill() } else { onSend() }
+                } label: {
+                    Image(systemName: secondaryIsPrefill ? "pencil" : "arrow.up")
+                        .font(.system(size: iconSize, weight: .semibold))
+                        .foregroundStyle(p.secondaryText)
+                        .frame(width: badgeSize, height: badgeSize)
+                        .background(p.surface, in: Circle())
+                        .overlay(Circle().stroke(p.border, lineWidth: 0.75))
+                }
+                .buttonStyle(.plain)
+                .help(secondaryIsPrefill ? "Edit prompt in composer" : "Send prompt now")
+                .accessibilityLabel(secondaryIsPrefill ? "Edit \"\(item.label)\" in composer" : "Send \"\(item.label)\"")
+                .opacity(isHovered && !disabled ? 1 : 0)
+                .allowsHitTesting(isHovered && !disabled)
+
+                primaryActionBadge(p: p, accentSoft: accentSoft, onAccent: onAccent)
+            }
+        }
+    }
+
+    private func secondaryActionPill(p: NativePalette, fontSize: Double) -> some View {
+        let secondaryIsPrefill = clickAction == .send
+        return Button {
+            guard !disabled else { return }
+            if secondaryIsPrefill { onPrefill() } else { onSend() }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: secondaryIsPrefill ? "pencil" : "arrow.up")
+                    .font(.system(size: max(9.5, fontSize - 1), weight: .semibold))
+                Text(secondaryIsPrefill ? "Edit" : "Send")
+                    .font(.system(size: fontSize, weight: .medium))
+            }
+            .foregroundStyle(p.secondaryText)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(p.surface.opacity(0.9), in: Capsule())
+            .overlay(Capsule().stroke(p.border.opacity(0.85), lineWidth: 0.75))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .help(secondaryIsPrefill ? "Stage prompt in composer to edit" : "Send prompt immediately")
+        .accessibilityLabel(secondaryIsPrefill ? "Edit \"\(item.label)\" in composer" : "Send \"\(item.label)\"")
+    }
+
+    private func primaryActionBadge(p: NativePalette, accentSoft: Color, onAccent: Color) -> some View {
+        let badgeSize = CGFloat(ChatSuggestedPromptsTypography.actionBadgeSize(scale: scale))
+        let iconSize = ChatSuggestedPromptsTypography.iconFontSize(scale: scale)
+        let primaryIsSend = clickAction == .send
+
+        return Button {
+            guard !disabled else { return }
+            if primaryIsSend { onSend() } else { onPrefill() }
+        } label: {
+            Image(systemName: primaryIsSend ? "arrow.up" : "pencil")
+                .font(.system(size: iconSize, weight: .bold))
+                .foregroundStyle(isHovered ? onAccent : p.accent)
+                .frame(width: badgeSize, height: badgeSize)
+                .background(
+                    isHovered ? p.accent : accentSoft,
+                    in: Circle()
+                )
+                .overlay(
+                    Circle().stroke(
+                        isHovered ? Color.clear : p.accent.opacity(theme.mode == .dark ? 0.30 : 0.22),
+                        lineWidth: 0.75
+                    )
+                )
+                .scaleEffect((isHovered && !reduceMotion) ? 1.05 : 1.0)
+        }
+        .buttonStyle(.plain)
+        .help(primaryIsSend ? "Send prompt now" : "Edit prompt in composer")
+        .accessibilityLabel(primaryIsSend ? "Send \"\(item.label)\"" : "Edit \"\(item.label)\" in composer")
     }
 
     private var cardTooltip: String {

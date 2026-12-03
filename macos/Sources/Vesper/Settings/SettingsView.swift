@@ -365,8 +365,8 @@ struct SettingsDetail: View {
         }
         Section("Chat") {
             Toggle(isOn: $showSuggestedPrompts) {
-                Text("Suggest follow-up prompts above composer")
-                Text("Shows up to 3 clickable follow-ups from the latest reply and hides as you type. Individual personas can also opt out in Settings → Personas.")
+                Text("Suggest follow-up prompts after replies")
+                Text("Shows up to 3 clickable follow-ups at the bottom of the latest reply and disappears once you reply. Individual personas can also opt out in Settings → Personas.")
             }
             Picker(selection: Binding(
                 get: { ChatSuggestedPromptsPreference.ClickAction(rawValue: suggestedPromptClickActionRaw) ?? .send },

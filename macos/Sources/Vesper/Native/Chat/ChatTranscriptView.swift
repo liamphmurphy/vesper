@@ -12,6 +12,8 @@ struct ChatTranscriptView: View {
     @Environment(NativeScreenContext.self) private var context
     @Environment(\.vesperTheme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(ChatSuggestedPromptsPreference.enabledKey) private var showSuggestedPrompts = true
+    @AppStorage(ChatSuggestedPromptsPreference.clickActionKey) private var suggestedPromptClickActionRaw = ChatSuggestedPromptsPreference.ClickAction.send.rawValue
 
     let chatId: String
     let session: API.ChatSession?
@@ -21,10 +23,16 @@ struct ChatTranscriptView: View {
     var scrollToMessageRequest: ChatScrollMessageRequest?
     var editLastUserMessageToken: Int = 0
     var isStopping: Bool = false
+    /// True while a message submission (typed reply or prompt click) is in flight for this chat.
+    var isSendingMessage: Bool = false
+    /// True in narrow docked side-chat panels (`DockedChatView`) so bottom cards stack compactly.
+    var isDocked: Bool = false
     /// The host pins the running turn's plan above its composer (`ChatLivePlanBar`).
     var pinsPlanBar: Bool = false
     /// Posts a reply as the person; returns the error to show, nil once it's posted.
     let onSendReply: @MainActor (String) async -> String?
+    /// Stages text directly into the composer without sending (used by suggested prompt Edit).
+    var onPrefillComposer: (@MainActor (String) -> Void)? = nil
     var onQuoteMessage: (@MainActor (String, String?) -> Void)? = nil
     var onOpenThread: (@MainActor (String) -> Void)? = nil
     var onForkMessage: (@MainActor (API.ChatMessage) -> Void)? = nil
@@ -51,6 +59,9 @@ struct ChatTranscriptView: View {
     @State private var unreadWhileScrolledUp = 0
     @State private var chatEnteredAt = Date()
     @State private var unreadScheduledTrigger: (chatId: String, messageId: String?) = ("", nil)
+    @State private var dismissedSuggestedMessageId: String?
+    @State private var sendingSuggestedPrompt = false
+    @State private var suggestedPromptError: String?
 
     private var messagesRequest: APIRequest<API.ListChatMessagesResponse> {
         API.listChatMessages(id: chatId, limit: 200)
@@ -176,6 +187,19 @@ struct ChatTranscriptView: View {
             && !sessionEntry.isFromCache
             && !sessionEntry.isInvalidated
             && !sessionEntry.isFetching
+        let queuedFollowups = store.entry(API.listChatFollowups(id: chatId)).data?.followups ?? []
+        let suggestedClickAction = ChatSuggestedPromptsPreference.ClickAction(rawValue: suggestedPromptClickActionRaw) ?? .send
+        let activeSuggestions = ChatSuggestedPromptsLogic.active(
+            messages: messages,
+            sessionState: session?.state,
+            archived: session?.archived == true,
+            hasDraftText: false,
+            isSending: isSendingMessage || sendingSuggestedPrompt,
+            hasQueuedFollowups: !queuedFollowups.isEmpty,
+            hasLivePlan: isRunning && pinsPlanBar,
+            dismissedMessageId: dismissedSuggestedMessageId,
+            enabled: showSuggestedPrompts
+        )
 
         return Group {
             switch loadState {
@@ -357,6 +381,53 @@ struct ChatTranscriptView: View {
 
                             ChatTranscriptProposalsSlot(chatId: chatId, canvases: canvases)
 
+                            if let suggestedPromptError {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "exclamationmark.triangle.fill")
+                                        .imageScale(.small)
+                                    Text(suggestedPromptError)
+                                        .lineLimit(2)
+                                    Spacer(minLength: 4)
+                                    Button("Dismiss") {
+                                        self.suggestedPromptError = nil
+                                    }
+                                    .buttonStyle(.plain)
+                                    .foregroundStyle(theme.palette.secondaryText)
+                                }
+                                .font(.system(size: theme.pointSize(.small)))
+                                .foregroundStyle(theme.swiftUIColor("pill-blocked-fg", fallback: .red))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(
+                                    theme.swiftUIColor("pill-blocked-bg", fallback: Color.red.opacity(0.12)),
+                                    in: RoundedRectangle(cornerRadius: 8)
+                                )
+                            }
+
+                            Group {
+                                if let activeSuggestions {
+                                    ChatSuggestedPromptsRailView(
+                                        items: activeSuggestions.items,
+                                        clickAction: suggestedClickAction,
+                                        docked: isDocked,
+                                        disabled: isSendingMessage || sendingSuggestedPrompt,
+                                        onSend: { item in
+                                            sendSuggestedPrompt(item, messageId: activeSuggestions.messageId)
+                                        },
+                                        onPrefill: { item in
+                                            onPrefillComposer?(item.prompt)
+                                        },
+                                        onDismiss: {
+                                            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) {
+                                                dismissedSuggestedMessageId = activeSuggestions.messageId
+                                            }
+                                        }
+                                    )
+                                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .bottom)))
+                                }
+                            }
+                            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: activeSuggestions?.messageId)
+
                             Color.clear
                                 .frame(height: 1)
                                 .id("transcript-bottom")
@@ -426,6 +497,23 @@ struct ChatTranscriptView: View {
                     }
                     .onChange(of: chatId) { _, _ in
                         chatEnteredAt = Date()
+                        dismissedSuggestedMessageId = nil
+                        suggestedPromptError = nil
+                    }
+                    .onChange(of: isSendingMessage) { _, sending in
+                        if sending {
+                            suggestedPromptError = nil
+                        }
+                    }
+                    .onChange(of: activeSuggestions?.messageId) { _, newId in
+                        guard newId != nil,
+                              ChatScrollLockLogic.shouldAutoScrollWhileStreaming(
+                                  isNearBottom: isNearBottom,
+                                  isActiveTab: context.isActiveTab
+                              ) else { return }
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
+                            proxy.scrollTo("transcript-bottom", anchor: .bottom)
+                        }
                     }
                     .onChange(of: "\(chatId)|\(isRunning)|\(sessionAuthoritative)|\(session?.currentRunId ?? "")|\(messages.last?.id ?? "")", initial: true) { _, _ in
                         context.chatStreams.reconcile(
@@ -638,6 +726,23 @@ struct ChatTranscriptView: View {
                 _ = await context.store.refetch(API.listChatFollowups(id: chatId))
             }
             _ = await context.store.refetch(asidesRequest)
+        }
+    }
+
+    private func sendSuggestedPrompt(_ item: API.ChatSuggestedPrompt, messageId: String) {
+        guard !sendingSuggestedPrompt, !isSendingMessage else { return }
+        sendingSuggestedPrompt = true
+        suggestedPromptError = nil
+        let originChatId = chatId
+        Task {
+            defer { sendingSuggestedPrompt = false }
+            if let err = await onSendReply(item.prompt) {
+                if chatId == originChatId {
+                    suggestedPromptError = err
+                }
+            } else if chatId == originChatId {
+                dismissedSuggestedMessageId = messageId
+            }
         }
     }
 }
