@@ -51,6 +51,14 @@ final class NativeScreenContext {
     }
     /// The window around the tab, for toasts, shortcuts, Quick Look and its undo manager.
     @ObservationIgnored var window: () -> MainWindowController? = { nil }
+    /// The local stack controller when running against the bundled `vesper app` stack.
+    @ObservationIgnored var stack: () -> StackController? = { nil }
+    /// Opens the local stack Logs window.
+    @ObservationIgnored var showLogs: () -> Void = {}
+    /// Restarts the local stack (e.g. to retry a failed sandbox image download).
+    @ObservationIgnored var restartStack: () -> Void = {}
+    /// Live first-run sandbox preparation state, observable through `StackController`.
+    var sandboxPrep: SandboxPrepState? { stack()?.sandboxPrep }
     /// The server root this screen connects to (local stack or a remote Tailscale host).
     @ObservationIgnored var baseURL: () -> URL? = { nil }
     /// Opens or focuses a Custom App in its dedicated standalone window.

@@ -18,6 +18,8 @@ final class WindowRootController: NSViewController, NSUserInterfaceValidations {
     private var toastHost: ToastHostingView?
     private var toastHideTask: Task<Void, Never>?
     private var connectingHost: NSHostingView<ConnectingPillView>?
+    private var pillModel = FloatingStatusPillModel()
+    private var pillReadyTask: Task<Void, Never>?
     private var perfHUD: PerfHUDView?
 
     static let toastExitGraceMs = 340
@@ -150,11 +152,12 @@ final class WindowRootController: NSViewController, NSUserInterfaceValidations {
         }
     }
 
-    /// Installs a quiet floating "Connecting…" indicator shown only when the window painted
-    /// immediately from the local SQLite snapshot cache while the embedded stack is still booting.
+    /// Installs a quiet floating status pill for cold-start connecting and first-run sandbox
+    /// image downloads (downloading, verifying, warming, error, and brief ready confirmation).
     func installConnectingPill(app: AppModel) {
         precondition(connectingHost == nil)
-        let host = NSHostingView(rootView: ConnectingPillView(app: app))
+        let model = pillModel
+        let host = NSHostingView(rootView: ConnectingPillView(app: app, model: model))
         host.translatesAutoresizingMaskIntoConstraints = false
         host.sizingOptions = [.intrinsicContentSize]
         host.isHidden = true
@@ -162,10 +165,35 @@ final class WindowRootController: NSViewController, NSUserInterfaceValidations {
         if isViewLoaded {
             attachConnectingPill(host, to: view)
         }
-        track({ [weak app] in
-            guard let app else { return false }
-            return app.connection == nil && app.system.store.hasSnapshotData
-        }) { [weak host] visible in
+        track({ [weak app, weak model] () -> (Bool, SandboxPrepState?, Bool) in
+            guard let app, let model else { return (false, nil, false) }
+            let connecting = app.connection == nil && app.system.store.hasSnapshotData
+            return (connecting, app.stack?.sandboxPrep, model.justFinished)
+        }) { [weak self, weak host] connecting, prep, justFinished in
+            guard let self else { return }
+            let model = self.pillModel
+            if let stage = prep?.stage, stage == .downloading || stage == .verifying {
+                model.sawDownload = true
+                if model.justFinished { model.justFinished = false }
+                self.pillReadyTask?.cancel()
+                self.pillReadyTask = nil
+            } else if prep == nil && model.sawDownload {
+                model.sawDownload = false
+                model.expanded = false
+                model.justFinished = true
+                self.pillReadyTask?.cancel()
+                self.pillReadyTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .seconds(3))
+                    guard !Task.isCancelled else { return }
+                    self?.pillModel.justFinished = false
+                }
+            } else if prep?.stage == .failed {
+                model.justFinished = false
+                self.pillReadyTask?.cancel()
+                self.pillReadyTask = nil
+            }
+            let showPrep = prep.map { $0.stage != .warming || model.sawDownload } ?? false
+            let visible = connecting || showPrep || justFinished || model.justFinished
             host?.isHidden = !visible
         }
     }
@@ -240,24 +268,129 @@ final class WindowRootController: NSViewController, NSUserInterfaceValidations {
     }
 }
 
+@MainActor
+@Observable
+private final class FloatingStatusPillModel {
+    var sawDownload = false
+    var justFinished = false
+    var expanded = false
+}
+
 private struct ConnectingPillView: View {
     let app: AppModel
+    let model: FloatingStatusPillModel
 
     var body: some View {
-        let subtitle = app.stack?.health.title ?? "Connecting…"
-        HStack(spacing: 7) {
-            ProgressView()
-                .controlSize(.mini)
-            Text(subtitle.isEmpty ? "Connecting…" : subtitle)
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+        let prep = app.stack?.sandboxPrep
+        if model.justFinished && prep == nil {
+            HStack(spacing: 7) {
+                Image(systemName: "checkmark.circle.fill").font(.system(size: 12, weight: .semibold)).foregroundStyle(.green)
+                Text("Sandbox ready — runs are unlocked").font(.system(size: 11.5, weight: .semibold)).lineLimit(1)
+            }
+            .padding(.horizontal, 13).padding(.vertical, 6)
+            .background(.regularMaterial, in: Capsule())
+            .overlay(Capsule().stroke(Color.green.opacity(0.35), lineWidth: 0.9))
+            .shadow(color: .black.opacity(0.14), radius: 10, y: 3)
+            .allowsHitTesting(false)
+        } else if let prep, prep.stage != .warming || model.sawDownload {
+            sandboxPill(prep)
+        } else {
+            let subtitle = app.stack?.health.title ?? "Connecting…"
+            HStack(spacing: 7) {
+                ProgressView().controlSize(.mini)
+                Text(subtitle.isEmpty ? "Connecting…" : subtitle)
+                    .font(.system(size: 11.5, weight: .medium)).foregroundStyle(.secondary).lineLimit(1)
+            }
+            .padding(.horizontal, 12).padding(.vertical, 6)
+            .background(.regularMaterial, in: Capsule())
+            .overlay(Capsule().stroke(Color.primary.opacity(0.1), lineWidth: 0.75))
+            .shadow(color: .black.opacity(0.12), radius: 8, y: 2)
+            .allowsHitTesting(false)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .background(.regularMaterial, in: Capsule())
-        .overlay(Capsule().stroke(Color.primary.opacity(0.1), lineWidth: 0.75))
-        .shadow(color: .black.opacity(0.12), radius: 8, y: 2)
-        .allowsHitTesting(false)
+    }
+
+    private func sandboxPill(_ prep: SandboxPrepState) -> some View {
+        let detail = prep.stage == .downloading
+            ? [prep.bytesSummary, prep.etaText].compactMap { $0 }.joined(separator: " · ")
+            : ""
+        return VStack(spacing: 6) {
+            Button { withAnimation(.easeOut(duration: 0.16)) { model.expanded.toggle() } } label: {
+                ZStack(alignment: .bottom) {
+                    HStack(spacing: 8) {
+                        if prep.stage == .failed {
+                            Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 11.5)).foregroundStyle(.red)
+                        } else {
+                            ProgressView().controlSize(.mini)
+                        }
+                        Text(prep.pillHeadline).font(.system(size: 11.5, weight: .semibold)).lineLimit(1)
+                        if let pct = prep.percentInt, prep.stage == .downloading {
+                            Text("·").foregroundStyle(.tertiary)
+                            Text("\(pct)%").font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                                .monospacedDigit().foregroundStyle(Color.accentColor)
+                        }
+                        if !detail.isEmpty {
+                            Text(detail).font(.system(size: 11, design: .monospaced))
+                                .monospacedDigit().foregroundStyle(.secondary).lineLimit(1)
+                        }
+                        Image(systemName: model.expanded ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 9.5, weight: .semibold)).foregroundStyle(.tertiary)
+                    }
+                    .padding(.horizontal, 13).padding(.vertical, 7)
+
+                    if let fraction = prep.fraction, prep.stage == .downloading || prep.stage == .verifying {
+                        GeometryReader { geo in
+                            ZStack(alignment: .leading) {
+                                Rectangle().fill(Color.primary.opacity(0.08))
+                                Rectangle().fill(Color.accentColor)
+                                    .frame(width: max(0, geo.size.width * min(1, max(0, fraction))))
+                            }
+                        }.frame(height: 2)
+                    }
+                }
+                .background(.regularMaterial, in: Capsule()).clipShape(Capsule())
+                .overlay(Capsule().stroke(prep.stage == .failed ? Color.red.opacity(0.4) : Color.primary.opacity(0.14), lineWidth: 0.8))
+                .shadow(color: .black.opacity(0.18), radius: 10, y: 3)
+            }
+            .buttonStyle(.plain)
+
+            if model.expanded { sandboxDetailPopover(prep) }
+        }
+    }
+
+    private func sandboxDetailPopover(_ prep: SandboxPrepState) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if prep.stage == .failed {
+                Text(prep.errorDetail ?? "The sandbox image couldn't be downloaded.")
+                    .font(.system(size: 11.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            } else {
+                HStack(spacing: 10) {
+                    stageChip("Download", done: prep.stage != .downloading, active: prep.stage == .downloading)
+                    stageChip("Verify SHA-256", done: prep.stage == .warming, active: prep.stage == .verifying)
+                    stageChip("Warm VM", done: false, active: prep.stage == .warming)
+                }
+                Text(prep.rateText.map { "Transfer rate \($0) · One-time setup per release, resumes automatically." }
+                     ?? "One-time setup per release. Safe to quit — downloads resume automatically.")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+            HStack(spacing: 8) {
+                Spacer(minLength: 0)
+                if prep.stage == .failed { Button("Restart Stack") { app.actions.restartStack() }.controlSize(.small) }
+                Button("Show Logs…") { app.actions.showLogs() }.controlSize(.small)
+            }
+        }
+        .padding(11).frame(width: 340, alignment: .leading)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.primary.opacity(0.14), lineWidth: 0.8))
+        .shadow(color: .black.opacity(0.22), radius: 14, y: 5)
+    }
+
+    private func stageChip(_ label: String, done: Bool, active: Bool) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: done ? "checkmark.circle.fill" : (active ? "circle.inset.filled" : "circle"))
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(done ? Color.green : (active ? Color.accentColor : Color.secondary))
+            Text(label).font(.system(size: 11, weight: active ? .semibold : .regular))
+                .foregroundStyle(active || done ? .primary : .secondary)
+        }
     }
 }

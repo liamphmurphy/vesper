@@ -1158,13 +1158,26 @@ struct ChatLiveActivityCardView: View {
             secretApprovals: context.store.entry(API.listApiSecretApprovals(id: chatId)).data?.approvals ?? []
         )
         let characterState = CharacterState.forActivity(activity.status.kind, awaiting: awaiting)
+        let sandboxPrep: SandboxPrepState? = mergedEvents.isEmpty && !isStopping ? context.sandboxPrep : nil
         let liveTimerMs = activity.phaseElapsedMs ?? activity.elapsedMs
-        let stageTint = resolvedStageTint(
-            activity: activity,
-            awaiting: awaiting,
-            palette: p
-        )
-        let phaseBadge = resolvedPhaseBadge(activity: activity, awaiting: awaiting)
+        let stageTint: Color = {
+            if let sandboxPrep {
+                return sandboxPrep.stage == .failed
+                    ? theme.swiftUIColor("state-blocked", fallback: .red)
+                    : theme.swiftUIColor("state-human", fallback: .orange)
+            }
+            return resolvedStageTint(
+                activity: activity,
+                awaiting: awaiting,
+                palette: p
+            )
+        }()
+        let phaseBadge: String = {
+            if let sandboxPrep {
+                return sandboxPrep.stage == .failed ? "Sandbox failed" : "Waiting for sandbox"
+            }
+            return resolvedPhaseBadge(activity: activity, awaiting: awaiting)
+        }()
         let secondaryTimingLine: String? = {
             var parts: [String] = []
             if let total = activity.elapsedMs, let phase = activity.phaseElapsedMs, total - phase >= 1000 {
@@ -1329,7 +1342,13 @@ struct ChatLiveActivityCardView: View {
                         )
                 )
 
-                if let morphId, let morphNamespace {
+                if let sandboxPrep {
+                    ChatSandboxHandoffCardView(
+                        prep: sandboxPrep,
+                        onShowLogs: { context.showLogs() },
+                        onRestartStack: { context.restartStack() }
+                    )
+                } else if let morphId, let morphNamespace {
                     cockpitCard.matchedGeometryEffect(id: morphId, in: morphNamespace, isSource: true)
                 } else {
                     cockpitCard
