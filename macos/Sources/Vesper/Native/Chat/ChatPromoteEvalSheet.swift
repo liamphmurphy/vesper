@@ -116,7 +116,7 @@ struct ChatPromoteEvalSheet: View {
                     Spacer()
                     Button("Open Eval Lab →") {
                         dismiss()
-                        context.navigator.open("/evals")
+                        context.navigate("/evals")
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
@@ -160,8 +160,12 @@ struct ChatPromoteEvalSheet: View {
     private func loadSuites() async {
         loading = true
         defer { loading = false }
+        guard let client = context.store.client else {
+            errorMessage = "Local server client unavailable."
+            return
+        }
         do {
-            let res = try await context.api.send(EvalsAPI.listSuites())
+            let res = try await client.send(EvalsAPI.listSuites())
             suites = res.suites
             if let first = suites.first {
                 selectedSuiteId = first.id
@@ -178,12 +182,16 @@ struct ChatPromoteEvalSheet: View {
         saving = true
         errorMessage = nil
         defer { saving = false }
+        guard let client = context.store.client else {
+            errorMessage = "Local server client unavailable."
+            return
+        }
         do {
             var targetSuiteId = selectedSuiteId
             var targetSuiteName = suites.first(where: { $0.id == selectedSuiteId })?.name ?? "Eval Suite"
             if createNewSuite || suites.isEmpty {
                 let trimmed = newSuiteName.trimmingCharacters(in: .whitespacesAndNewlines)
-                let created = try await context.api.send(EvalsAPI.createSuite(
+                let created = try await client.send(EvalsAPI.createSuite(
                     name: trimmed.isEmpty ? "Chat Regressions" : trimmed,
                     description: "Promoted from Chat turns"
                 ))
@@ -202,7 +210,7 @@ struct ChatPromoteEvalSheet: View {
             }
 
             let trimmedName = caseName.trimmingCharacters(in: .whitespacesAndNewlines)
-            _ = try await context.api.send(EvalsAPI.captureFromChat(
+            _ = try await client.send(EvalsAPI.captureFromChat(
                 suiteId: targetSuiteId,
                 chatId: chatId,
                 messageSeq: messageSeq,
