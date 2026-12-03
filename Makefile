@@ -3,7 +3,7 @@
 # headless design worker on the host against a local Postgres for development.
 SHELL := /bin/bash
 
-.PHONY: help signin dev-infra dev-infra-stop stop-dev dev api worker worker-deps runner gen gen-check test test-server test-worker test-mac lint build reset mac-app mac-golden
+.PHONY: help signin dev-infra dev-infra-stop stop-dev dev api worker worker-deps runner gen gen-check test test-server test-server-shard test-server-changed test-worker test-mac lint lint-server lint-macos lint-worker build build-server reset mac-app mac-golden
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-13s %s\n", $$1, $$2}'
@@ -73,22 +73,55 @@ gen-check: gen ## Fail if generated code is out of date
 test: test-server test-worker ## Run backend and design-worker tests
 
 # httpapi and runner take ~17-19 min on a 4-core machine, past go test's 10m default.
-test-server: ## Run Go tests (database tests need TEST_DATABASE_URL)
+test-server: ## Run all Go server tests (database tests need TEST_DATABASE_URL)
 	cd server && go test -timeout 30m ./...
+
+test-server-shard: ## Run one CI server test shard (SHARD=httpapi|runner|other)
+	@cd server && case "$(SHARD)" in \
+	  httpapi) go test -timeout 30m ./internal/httpapi ;; \
+	  runner)  go test -timeout 30m ./internal/runner ;; \
+	  other)   go test -timeout 30m $$(go list ./... | grep -v -E 'internal/httpapi$$|internal/runner$$') ;; \
+	  *) echo "Usage: make test-server-shard SHARD=httpapi|runner|other" >&2; exit 2 ;; \
+	esac
+
+test-server-changed: ## Run Go tests for packages affected by changed files (uses VESPER_CHANGED_FILES or git diff)
+	@scripts/test-server-changed.sh
 
 test-worker: worker-deps ## Typecheck the design worker and run its unit tests
 	cd design-worker && npm run typecheck
 	cd design-worker && npm test
 
-test-mac: ## Run the macOS app Swift tests (macos/Makefile)
-	$(MAKE) -C macos test
+test-mac: ## Build and run the macOS app Swift tests (macos/Makefile)
+	$(MAKE) -C macos check
 
-lint: worker-deps ## Vet Go, typecheck design-worker
-	cd server && go vet ./... && test -z "$$(gofmt -l cmd internal)"
+lint-server: ## Run Go vet and verify gofmt formatting
+	@cd server && go vet ./... && \
+	  unformatted="$$(gofmt -l cmd internal)" && \
+	  if [ -n "$$unformatted" ]; then \
+	    echo "Unformatted Go files (run 'gofmt -w cmd internal'):"; \
+	    echo "$$unformatted"; \
+	    exit 1; \
+	  fi
+
+lint-macos: ## Check macOS/iOS Swift sources for Xcode-incompatible @main in main.swift
+	@bad=""; \
+	  for f in $$(find macos ios -path '*/.build' -prune -o -name 'main.swift' -type f -print 2>/dev/null); do \
+	    if grep -Eq '^[[:space:]]*@main([^A-Za-z0-9_]|$$)' "$$f"; then bad="$$bad $$f"; fi; \
+	  done; \
+	  if [ -n "$$bad" ]; then \
+	    echo "Error: @main cannot live in a file named main.swift (breaks Xcode 26 / Swift 6.2 swift build). Rename to CLI.swift or App.swift:$$bad" >&2; \
+	    exit 1; \
+	  fi
+
+lint-worker: worker-deps ## Typecheck the design worker
 	cd design-worker && npm run typecheck
 
-build: worker-deps ## Build server and design-worker
+lint: lint-server lint-macos lint-worker ## Run all static lint and formatting checks
+
+build-server: ## Build all Go server packages
 	cd server && go build ./...
+
+build: build-server worker-deps ## Build server and design-worker
 	cd design-worker && npm run build
 
 reset: ## Stop the dev Postgres and delete all local dev data (.dev/pgdata, blobs)

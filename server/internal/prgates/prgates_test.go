@@ -2,7 +2,9 @@ package prgates_test
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -354,5 +356,74 @@ func TestVesperRepoGatesYAMLParses(t *testing.T) {
 	}
 	if len(res.PatternViolations) != 2 {
 		t.Fatalf("expected both SQL forbidden patterns to fire, got %+v", res.PatternViolations)
+	}
+
+	// Verify macOS changes match build, lint, and tests, and @main in main.swift is blocked.
+	macRes := prgates.ValidateYAMLWithSamples(
+		string(raw),
+		[]string{"macos/Sources/VesperEmbed/main.swift"},
+		[]string{`@main`},
+	)
+	if !macRes.Valid {
+		t.Fatalf(".vesper/gates.yaml macOS validation failed: %s", macRes.Error)
+	}
+	for _, cat := range []string{prgates.GateBuild, prgates.GateLint, prgates.GateTests} {
+		if len(macRes.MatchedCommands[cat]) == 0 {
+			t.Errorf(".vesper/gates.yaml did not match any %s command for macOS change", cat)
+		}
+	}
+	if len(macRes.PatternViolations) != 1 || !strings.Contains(macRes.PatternViolations[0], "no-at-main-in-main-swift") {
+		t.Fatalf("expected no-at-main-in-main-swift violation, got %+v", macRes.PatternViolations)
+	}
+}
+
+func TestServerChangedScriptResolvesPackages(t *testing.T) {
+	script := filepath.Join("..", "..", "..", "scripts", "test-server-changed.sh")
+	cases := []struct {
+		name    string
+		changed string
+		want    []string
+	}{
+		{
+			name:    "sql queries maps to store/queries",
+			changed: "server/internal/store/queries/chat.sql\n",
+			want:    []string{"./internal/store/queries", "./internal/store"},
+		},
+		{
+			name:    "chat_tools pulls in agentapi, runs, and httpapi",
+			changed: "server/internal/runs/chat_tools.go\n",
+			want:    []string{"./internal/agentapi", "./internal/runs", "./internal/httpapi"},
+		},
+		{
+			name:    "checkpoints pulls in runner",
+			changed: "server/internal/checkpoints/service.go\n",
+			want:    []string{"./internal/checkpoints", "./internal/runner"},
+		},
+		{
+			name:    "migrations pulls in migrations, transfer, and store/queries",
+			changed: "server/migrations/00237_pr_quality_gates.sql\n",
+			want:    []string{"./migrations", "./internal/transfer", "./internal/store/queries"},
+		},
+		{
+			name:    "openapi pulls in httpapi",
+			changed: "api/openapi.yaml\n",
+			want:    []string{"./internal/httpapi"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := exec.Command(script, "--list")
+			cmd.Env = append(os.Environ(), "VESPER_CHANGED_FILES="+tc.changed)
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("script failed: %v\n%s", err, out)
+			}
+			got := strings.Fields(string(out))
+			for _, w := range tc.want {
+				if !slices.Contains(got, w) {
+					t.Errorf("changed=%q resolved %v, missing %q", strings.TrimSpace(tc.changed), got, w)
+				}
+			}
+		})
 	}
 }

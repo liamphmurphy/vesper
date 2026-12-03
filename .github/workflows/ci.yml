@@ -1,8 +1,10 @@
 name: ci
 
-# Backend, design-worker and Mac app tests, as independent jobs. Each job runs the same make
-# target you run locally (`make test-server`, `make test-worker`), so a red job
-# reproduces with one command.
+# Backend, design-worker and Mac app tests, as independent jobs. Every job calls
+# the shared Makefile targets (`make lint-server`, `make lint-macos`,
+# `make gen-check`, `make test-server-shard`, `make test-worker`,
+# `make test-mac`), which `.vesper/gates.yaml` and personas also invoke so a red
+# CI job reproduces locally with one command.
 #
 # Runner: ubuntu-24.04-arm is the largest free GitHub-hosted runner (4 vCPU,
 # 16 GB on public repositories, the same as ubuntu-latest). Its vCPUs are
@@ -33,16 +35,8 @@ jobs:
         with:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
-      - name: Go vet and gofmt
-        working-directory: server
-        run: |
-          go vet ./...
-          unformatted="$(gofmt -l cmd internal)"
-          if [ -n "$unformatted" ]; then
-            echo "Unformatted Go files (run 'gofmt -w cmd internal'):"
-            echo "$unformatted"
-            exit 1
-          fi
+      - name: Go vet, gofmt, and Swift entrypoint lint
+        run: make lint-server lint-macos
       - name: Cache sqlc v1.31.1
         id: cache-sqlc
         uses: actions/cache@v4
@@ -88,13 +82,7 @@ jobs:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
       - name: Run server tests (${{ matrix.shard }})
-        working-directory: server
-        run: |
-          case "${{ matrix.shard }}" in
-            httpapi) go test -timeout 30m ./internal/httpapi ;;
-            runner)  go test -timeout 30m ./internal/runner ;;
-            other)   go test -timeout 30m $(go list ./... | grep -v -E 'internal/httpapi$|internal/runner$') ;;
-          esac
+        run: make test-server-shard SHARD=${{ matrix.shard }}
 
   design-worker:
     name: design-worker tests
@@ -127,5 +115,4 @@ jobs:
             swiftpm-ci-${{ runner.os }}-${{ hashFiles('macos/Package.resolved', 'macos/Package.swift') }}-
             swiftpm-ci-${{ runner.os }}-
       - name: Build and test
-        working-directory: macos
-        run: swift build && swift test
+        run: make test-mac
