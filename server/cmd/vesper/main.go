@@ -96,8 +96,12 @@ func main() {
 		err = printSignInLink(ctx, len(os.Args) > 2 && os.Args[2] == "-code")
 	case "local-harness":
 		err = localmodel.RunCLI(ctx, os.Args[2:], os.Stdout)
+	case "doctor":
+		err = runDoctor(ctx, os.Args[2:])
+	case "pack":
+		err = runPackCLI(os.Args[2:])
 	default:
-		err = fmt.Errorf("unknown command %q (want serve|app|app-import|migrate|runner|healthcheck|export|import|sign-in-link|local-harness)", cmd)
+		err = fmt.Errorf("unknown command %q (want serve|app|app-import|migrate|runner|healthcheck|export|import|sign-in-link|local-harness|doctor|pack)", cmd)
 	}
 	if err != nil {
 		log.Error("exit", "err", err)
