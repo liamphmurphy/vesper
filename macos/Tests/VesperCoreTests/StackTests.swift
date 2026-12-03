@@ -48,13 +48,48 @@ final class StackHealthTests: XCTestCase {
 
     func testFirstRunStartingThenDownloadingWithProgress() {
         XCTAssertEqual(StackHealthLogic.derive(base { $0.starting = true; $0.processRunning = false }).phase, .starting)
-        let h = StackHealthLogic.derive(base { $0.image = RootfsStatus(state: .downloading, downloadedBytes: GB, totalBytes: 4 * GB) })
+        let h = StackHealthLogic.derive(base {
+            $0.image = RootfsStatus(state: .downloading, downloadedBytes: GB, totalBytes: 4 * GB, bytesPerSecond: 32 * (1 << 20))
+        })
         XCTAssertEqual(h.phase, .downloading)
         XCTAssertEqual(h.downloadFraction, 0.25)
         XCTAssertEqual(h.downloadedBytes, GB)
         XCTAssertEqual(h.totalBytes, 4 * GB)
+        XCTAssertEqual(h.downloadBytesPerSecond, 32 * (1 << 20))
+        XCTAssertFalse(h.isVerifyingImage)
         XCTAssertTrue(h.message.contains("1.0 GB of 4.0 GB"), h.message)
         XCTAssertEqual(TrayModel.iconState(h.phase), .starting)
+    }
+
+    func testVerifyingImageAndSandboxPrepLifecycle() throws {
+        let verifyingImg = RootfsStatus(state: .verifying, downloadedBytes: 2 * GB, totalBytes: 2 * GB)
+        let h = StackHealthLogic.derive(base { $0.image = verifyingImg })
+        XCTAssertEqual(h.phase, .downloading)
+        XCTAssertTrue(h.isVerifyingImage)
+        XCTAssertEqual(h.downloadFraction, 1)
+        XCTAssertEqual(TrayModel.iconState(h.phase), .starting)
+
+        let dlImg = RootfsStatus(state: .downloading, downloadedBytes: GB, totalBytes: 2 * GB, bytesPerSecond: 20 * (1 << 20))
+        let dlPrep = StackHealthLogic.sandboxPrep(health: h, image: dlImg, runnerOnline: false, runnerStarting: true)
+        XCTAssertEqual(dlPrep?.stage, .downloading)
+        XCTAssertEqual(dlPrep?.percentInt, 50)
+        XCTAssertEqual(dlPrep?.rateText, "20.0 MB/s")
+        XCTAssertEqual(dlPrep?.etaText, "~52s")
+        XCTAssertEqual(StackHealthLogic.formatETA(downloadedBytes: 0, totalBytes: 125 * (1 << 20), bytesPerSecond: 1 << 20), "~2m 5s")
+
+        let verifyPrep = StackHealthLogic.sandboxPrep(health: h, image: verifyingImg, runnerOnline: false, runnerStarting: true)
+        XCTAssertEqual(verifyPrep?.stage, .verifying)
+        XCTAssertNil(verifyPrep?.etaText)
+
+        let warmPrep = StackHealthLogic.sandboxPrep(health: .initial, image: RootfsStatus(state: .ready), runnerOnline: false, runnerStarting: true)
+        XCTAssertEqual(warmPrep?.stage, .warming)
+
+        let readyPrep = StackHealthLogic.sandboxPrep(health: StackHealth(phase: .running, title: "ok"), image: RootfsStatus(state: .ready), runnerOnline: true, runnerStarting: false)
+        XCTAssertNil(readyPrep)
+
+        let decoded = try JSONDecoder().decode(RootfsStatus.self, from: Data(#"{"state":"verifying","downloadedBytes":100,"totalBytes":100,"bytesPerSecond":0}"#.utf8))
+        XCTAssertEqual(decoded.state, .verifying)
+        XCTAssertEqual(decoded.bytesPerSecond, 0)
     }
 
     func testRunnerStartingStaysInStartingPhaseUntilOnlineOrOffline() throws {
