@@ -775,16 +775,19 @@ struct ChatLiveThinkingStreamView: View {
 
 struct ChatFinishedTurnCardView: View {
     @Environment(\.vesperTheme) private var theme
+    @Environment(\.chatRollbackAction) private var envRollbackAction
 
     let turn: ChatFinishedTurn
     let outcome: ChatTurnOutcome
+    var onRollback: (@MainActor () -> Void)? = nil
 
     @State private var isExpanded: Bool
     @State private var showAllEarlier = false
 
-    init(turn: ChatFinishedTurn, outcome: ChatTurnOutcome) {
+    init(turn: ChatFinishedTurn, outcome: ChatTurnOutcome, onRollback: (@MainActor () -> Void)? = nil) {
         self.turn = turn
         self.outcome = outcome
+        self.onRollback = onRollback
         self._isExpanded = State(initialValue: outcome == .failed)
     }
 
@@ -821,6 +824,24 @@ struct ChatFinishedTurnCardView: View {
                                 .foregroundStyle(p.tertiaryText)
                         }
                         Spacer(minLength: 12)
+                        if let rollback = onRollback ?? envRollbackAction, turn.steps.contains(where: {
+                            switch $0.kind {
+                            case .writingCode, .terminal, .wiki, .commit, .install: true
+                            default: false
+                            }
+                        }) {
+                            Button {
+                                rollback()
+                            } label: {
+                                Label("Roll back", systemImage: "arrow.uturn.backward")
+                                    .font(.system(size: theme.pointSize(.micro), weight: .medium))
+                                    .foregroundStyle(Color.orange)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(Color.orange.opacity(0.12), in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
                         HStack(spacing: 4) {
                             Text(isExpanded ? "Hide steps" : "Show steps")
                             Image(systemName: isExpanded ? "chevron.up" : "chevron.down")

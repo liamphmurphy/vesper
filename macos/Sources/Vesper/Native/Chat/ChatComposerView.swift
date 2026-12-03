@@ -48,6 +48,7 @@ struct ChatComposerView: View {
     let onStartLiveVoice: @MainActor () -> Void
     var onOpenOutline: (@MainActor () -> Void)? = nil
     var onOpenSchedule: (@MainActor (String?) -> Void)? = nil
+    var onOpenRollback: (@MainActor (String?) -> Void)? = nil
     var onStartTemporaryChat: (@MainActor () -> Void)? = nil
     var onEditLastUserMessage: (@MainActor () -> Bool)? = nil
     /// Text to draft without sending; `onPrefillApplied` gets its token once it is in the composer.
@@ -1375,6 +1376,14 @@ struct ChatComposerView: View {
         case "outline":
             clearComposer()
             onOpenOutline?()
+        case "rollback":
+            let turnArg = cmd.arg.trimmingCharacters(in: .whitespacesAndNewlines)
+            clearComposer()
+            if let onOpenRollback {
+                onOpenRollback(turnArg.isEmpty ? nil : turnArg)
+            } else {
+                errorMessage = "Rollback is only available inside an active chat session."
+            }
         case "schedule":
             let seed = cmd.arg.trimmingCharacters(in: .whitespacesAndNewlines)
             clearComposer()
