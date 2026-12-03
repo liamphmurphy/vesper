@@ -31,6 +31,13 @@ Native SwiftUI companion app for Vesper on macOS, sharing `VesperCore` directly 
 
 Pairings made before the share extension existed carry over: the first launch moves the saved Mac details into the shared Keychain.
 
+## Direct APNs Push Notifications (paid Apple Developer Program)
+With a paid Apple Developer Program account, `vesper app` on your Mac signs HTTP/2 requests directly with your `.p8` APNs Auth Key (encrypted at rest via `SECRETS_KEY`, with no third-party push relay):
+1. In the Apple Developer Portal (**Certificates, Identifiers & Profiles → Keys → +**), create an **Apple Push Notifications service (APNs)** key and download `AuthKey_<KEYID>.p8`.
+2. In Xcode, switch both `VesperCompanion` and `VesperShare` to your paid Team (`VesperCompanion.entitlements` already includes `aps-environment`), then run on your iPhone (or archive to TestFlight). The app automatically registers its APNs token via `PUT /api/v1/companion/push-token`.
+3. Configure APNs on your Mac via `PUT /api/v1/companion/apns` (`team_id`, `key_id`, `bundle_id`, `private_key_p8`) and verify delivery with `POST /api/v1/companion/apns/test`.
+4. New **Needs You** items (run approvals, `request_push` PR approvals, persona questions, failed runs) arrive in the background with Lock Screen / Apple Watch **Approve**, **Decline**, and inline **Reply** actions.
+
 ## Free Apple ID (Personal Team) limits
 - **Apps expire after 7 days.** Re-run from Xcode each week, or sideload with [AltStore](https://altstore.io) / [SideStore](https://sidestore.io), which refresh the signature in the background.
 - **Ten App IDs per week.** The app and its share extension use two.

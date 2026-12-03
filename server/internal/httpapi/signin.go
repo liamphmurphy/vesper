@@ -44,7 +44,7 @@ func (s *Server) signedIn(next http.Handler) http.Handler {
 				writeError(w, http.StatusForbidden, api.Forbidden, "companion access is disabled", "")
 				return
 			}
-			ok, err := companion.ValidDeviceToken(r.Context(), s.Q, bearer)
+			dev, ok, err := companion.AuthenticateDeviceToken(r.Context(), s.Q, bearer)
 			if err != nil {
 				s.Log.Error("companion device token lookup", "err", err)
 				writeError(w, http.StatusInternalServerError, api.Internal, "internal error", "")
@@ -58,7 +58,7 @@ func (s *Server) signedIn(next http.Handler) http.Handler {
 				writeError(w, http.StatusForbidden, api.Forbidden, "companion devices are not permitted to access this endpoint", "")
 				return
 			}
-			next.ServeHTTP(w, r.WithContext(withCompanionAuth(r.Context())))
+			next.ServeHTTP(w, r.WithContext(withCompanionAuth(r.Context(), dev.ID)))
 			return
 		}
 		var token string

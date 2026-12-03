@@ -42,6 +42,7 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/runs"
 	"github.com/liamphmurphy/vesper/server/internal/secrets"
 	"github.com/liamphmurphy/vesper/server/internal/semantic"
+	"github.com/liamphmurphy/vesper/server/internal/push"
 	"github.com/liamphmurphy/vesper/server/internal/skillproposals"
 	"github.com/liamphmurphy/vesper/server/internal/speech"
 	"github.com/liamphmurphy/vesper/server/internal/store"
@@ -89,6 +90,10 @@ type Server struct {
 	SkillProposals     *skillproposals.Service
 	skillProposalsSvc  *skillproposals.Service
 	skillProposalsOnce sync.Once
+	// Push delivers direct APNs notifications to paired companion devices; lazily constructed when nil.
+	Push     *push.Service
+	pushSvc  *push.Service
+	pushOnce sync.Once
 	// PublicURL is how agents reach this server (the /mcp link shown with tokens).
 	PublicURL      string
 	Blobs          *blob.Store

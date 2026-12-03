@@ -139,21 +139,28 @@ func RedeemPairingCode(
 	return dev, token, nil
 }
 
-// ValidDeviceToken reports whether token belongs to an active (non-revoked)
-// companion device and throttles last_used_at updates to once per minute.
-func ValidDeviceToken(ctx context.Context, q *store.Queries, token string) (bool, error) {
+// AuthenticateDeviceToken resolves token to its active (non-revoked) companion
+// device and throttles last_used_at updates to once per minute.
+func AuthenticateDeviceToken(ctx context.Context, q *store.Queries, token string) (store.CompanionDevice, bool, error) {
 	if !strings.HasPrefix(token, DeviceTokenPrefix) {
-		return false, nil
+		return store.CompanionDevice{}, false, nil
 	}
 	dev, err := q.GetActiveCompanionDeviceByTokenHash(ctx, hashSecret(token))
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
+		return store.CompanionDevice{}, false, nil
 	}
 	if err != nil {
-		return false, err
+		return store.CompanionDevice{}, false, err
 	}
 	if time.Since(dev.LastUsedAt) > time.Minute {
 		_ = q.TouchCompanionDevice(ctx, dev.ID)
 	}
-	return true, nil
+	return dev, true, nil
+}
+
+// ValidDeviceToken reports whether token belongs to an active (non-revoked)
+// companion device and throttles last_used_at updates to once per minute.
+func ValidDeviceToken(ctx context.Context, q *store.Queries, token string) (bool, error) {
+	_, ok, err := AuthenticateDeviceToken(ctx, q, token)
+	return ok, err
 }
