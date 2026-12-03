@@ -19,6 +19,8 @@ struct ChatContextMeterView: View {
     @State private var compacting = false
     @State private var updatingThreshold = false
     @State private var errorMessage: String?
+    @State private var sliderTokens = Double(ChatContextMeterLogic.defaultAutoRolloverTokens)
+    @State private var isDraggingSlider = false
 
     var body: some View {
         let p = theme.palette
@@ -70,6 +72,18 @@ struct ChatContextMeterView: View {
         .help("Context window: \(state.label) (⌘⇧K)")
         .onChange(of: openRequestToken) { _, newValue in
             if newValue > 0 { open.toggle() }
+        }
+        .onAppear {
+            syncSliderFromSession()
+        }
+        .onChange(of: open) { _, isOpen in
+            if isOpen { syncSliderFromSession() }
+        }
+        .onChange(of: session.autoRolloverTokens?.value) { _, _ in
+            syncSliderFromSession()
+        }
+        .onChange(of: session.effectiveAutoRolloverTokens) { _, _ in
+            syncSliderFromSession()
         }
         .popover(isPresented: $open, arrowEdge: .bottom) {
             VStack(alignment: .leading, spacing: 12) {
@@ -147,26 +161,58 @@ struct ChatContextMeterView: View {
                     .foregroundStyle(p.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)
 
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("AUTO-COMPACT THRESHOLD")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(p.tertiaryText)
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 72), spacing: 6)], spacing: 6) {
-                        ForEach(ChatContextMeterLogic.presets) { preset in
-                            let active = session.autoRolloverTokens?.value == preset.value
-                            Button {
-                                setThreshold(preset.value)
-                            } label: {
-                                Text(preset.label)
-                                    .font(.system(size: theme.pointSize(.micro), weight: active ? .semibold : .medium))
-                                    .foregroundStyle(active ? p.accent : p.secondaryText)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 4)
-                                    .background(active ? p.selected : p.surface, in: RoundedRectangle(cornerRadius: 6))
-                                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(active ? p.accent : p.border))
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("AUTO-COMPACT THRESHOLD")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(p.tertiaryText)
+                        Spacer()
+                        Text(thresholdReadout)
+                            .font(.system(size: theme.pointSize(.micro), weight: .semibold, design: .monospaced))
+                            .monospacedDigit()
+                            .foregroundStyle(isDraggingSlider || (session.autoRolloverTokens?.value ?? 0) > 0 ? p.accent : p.secondaryText)
+                    }
+
+                    VStack(spacing: 2) {
+                        Slider(
+                            value: $sliderTokens,
+                            in: Double(ChatContextMeterLogic.minAutoRolloverTokens)...Double(ChatContextMeterLogic.maxAutoRolloverTokens),
+                            step: Double(ChatContextMeterLogic.sliderStepTokens)
+                        ) { editing in
+                            isDraggingSlider = editing
+                            if !editing {
+                                let target = ChatContextMeterLogic.clampedSliderTokens(Int(sliderTokens))
+                                sliderTokens = Double(target)
+                                if session.autoRolloverTokens?.value != target {
+                                    setThreshold(target)
+                                }
                             }
-                            .buttonStyle(.plain)
-                            .disabled(isRunning || session.archived || updatingThreshold)
+                        }
+                        .controlSize(.small)
+                        .disabled(isRunning || session.archived || updatingThreshold)
+
+                        HStack {
+                            Text(ChatContextMeterLogic.formatTokens(ChatContextMeterLogic.minAutoRolloverTokens))
+                            Spacer()
+                            Text(ChatContextMeterLogic.formatTokens(ChatContextMeterLogic.maxAutoRolloverTokens))
+                        }
+                        .font(.system(size: 9.5, design: .monospaced))
+                        .foregroundStyle(p.tertiaryText)
+                    }
+
+                    HStack(spacing: 4) {
+                        ForEach(ChatContextMeterLogic.tokenPresets) { preset in
+                            let active = isDraggingSlider
+                                ? ChatContextMeterLogic.clampedSliderTokens(Int(sliderTokens)) == preset.value
+                                : session.autoRolloverTokens?.value == preset.value
+                            presetButton(preset, active: active, disabled: isRunning || session.archived || updatingThreshold)
+                        }
+                    }
+
+                    HStack(spacing: 6) {
+                        ForEach(ChatContextMeterLogic.modePresets) { preset in
+                            let active = !isDraggingSlider && session.autoRolloverTokens?.value == preset.value
+                            presetButton(preset, active: active, disabled: isRunning || session.archived || updatingThreshold)
                         }
                     }
                 }
@@ -198,8 +244,51 @@ struct ChatContextMeterView: View {
                 }
             }
             .padding(14)
-            .frame(width: 280)
+            .frame(width: 296)
         }
+    }
+
+    private var thresholdReadout: String {
+        if isDraggingSlider {
+            return ChatContextMeterLogic.formatTokens(ChatContextMeterLogic.clampedSliderTokens(Int(sliderTokens)))
+        }
+        if let explicit = session.autoRolloverTokens?.value {
+            return explicit == 0 ? "Off" : ChatContextMeterLogic.formatTokens(explicit)
+        }
+        let effective = session.effectiveAutoRolloverTokens ?? ChatContextMeterLogic.defaultAutoRolloverTokens
+        return effective == 0 ? "Off" : "Default (\(ChatContextMeterLogic.formatTokens(effective)))"
+    }
+
+    private func presetButton(_ preset: ChatRolloverPreset, active: Bool, disabled: Bool) -> some View {
+        let p = theme.palette
+        return Button {
+            if let value = preset.value, value > 0 {
+                sliderTokens = Double(ChatContextMeterLogic.clampedSliderTokens(value))
+            } else if preset.value == nil {
+                sliderTokens = Double(ChatContextMeterLogic.defaultAutoRolloverTokens)
+            }
+            setThreshold(preset.value)
+        } label: {
+            Text(preset.label)
+                .font(.system(size: theme.pointSize(.micro), weight: active ? .semibold : .medium))
+                .foregroundStyle(active ? p.accent : p.secondaryText)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 4)
+                .background(active ? p.selected : p.surface, in: RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(active ? p.accent : p.border))
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+    }
+
+    private func syncSliderFromSession() {
+        guard !isDraggingSlider else { return }
+        sliderTokens = Double(
+            ChatContextMeterLogic.initialSliderTokens(
+                autoRolloverTokens: session.autoRolloverTokens?.value,
+                effectiveLimit: session.effectiveAutoRolloverTokens
+            )
+        )
     }
 
     private func sliceColor(_ category: ChatContextBreakdownCategory) -> Color {

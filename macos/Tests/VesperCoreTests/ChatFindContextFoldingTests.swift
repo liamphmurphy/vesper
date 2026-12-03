@@ -7,11 +7,22 @@ final class ChatFindContextFoldingTests: XCTestCase {
         XCTAssertEqual(ChatContextMeterLogic.formatTokens(950), "950")
         XCTAssertEqual(ChatContextMeterLogic.formatTokens(12_500), "12.5k")
         XCTAssertEqual(ChatContextMeterLogic.formatTokens(42_000), "42k")
+        XCTAssertEqual(ChatContextMeterLogic.formatTokens(50_000), "50k")
         XCTAssertEqual(ChatContextMeterLogic.formatTokens(160_000), "160k")
+        XCTAssertEqual(ChatContextMeterLogic.formatTokens(250_000), "250k")
+        XCTAssertEqual(ChatContextMeterLogic.formatTokens(500_000), "500k")
+        XCTAssertEqual(ChatContextMeterLogic.formatTokens(999_500), "1M")
+        XCTAssertEqual(ChatContextMeterLogic.formatTokens(1_000_000), "1M")
+        XCTAssertEqual(ChatContextMeterLogic.formatTokens(1_500_000), "1.5M")
 
         let low = ChatContextMeterLogic.state(contextTokens: 40_000, effectiveLimit: 160_000)
         XCTAssertEqual(low.tone, .neutral)
         XCTAssertEqual(low.label, "40k / 160k")
+
+        let millionCap = ChatContextMeterLogic.state(contextTokens: 250_000, effectiveLimit: 1_000_000)
+        XCTAssertEqual(millionCap.tone, .neutral)
+        XCTAssertEqual(millionCap.label, "250k / 1M")
+        XCTAssertEqual(millionCap.ratio, 0.25, accuracy: 0.0001)
 
         let warn = ChatContextMeterLogic.state(contextTokens: 128_000, effectiveLimit: 160_000)
         XCTAssertEqual(warn.tone, .warning)
@@ -22,6 +33,41 @@ final class ChatFindContextFoldingTests: XCTestCase {
         let disabled = ChatContextMeterLogic.state(contextTokens: 25_000, effectiveLimit: 0)
         XCTAssertEqual(disabled.tone, .neutral)
         XCTAssertEqual(disabled.label, "25k tok")
+    }
+
+    func testAutoRolloverPresetsAndSliderBounds() {
+        XCTAssertEqual(ChatContextMeterLogic.minAutoRolloverTokens, 50_000)
+        XCTAssertEqual(ChatContextMeterLogic.maxAutoRolloverTokens, 1_000_000)
+        XCTAssertEqual(
+            ChatContextMeterLogic.tokenPresets.map(\.value),
+            [50_000, 100_000, 250_000, 500_000, 1_000_000]
+        )
+        XCTAssertEqual(
+            ChatContextMeterLogic.tokenPresets.map(\.label),
+            ["50k", "100k", "250k", "500k", "1M"]
+        )
+        XCTAssertEqual(ChatContextMeterLogic.modePresets.map(\.value), [nil, 0])
+
+        XCTAssertEqual(ChatContextMeterLogic.clampedSliderTokens(10_000), 50_000)
+        XCTAssertEqual(ChatContextMeterLogic.clampedSliderTokens(50_000), 50_000)
+        XCTAssertEqual(ChatContextMeterLogic.clampedSliderTokens(124_000), 120_000)
+        XCTAssertEqual(ChatContextMeterLogic.clampedSliderTokens(126_000), 130_000)
+        XCTAssertEqual(ChatContextMeterLogic.clampedSliderTokens(500_000), 500_000)
+        XCTAssertEqual(ChatContextMeterLogic.clampedSliderTokens(1_000_000), 1_000_000)
+        XCTAssertEqual(ChatContextMeterLogic.clampedSliderTokens(2_000_000), 1_000_000)
+
+        XCTAssertEqual(
+            ChatContextMeterLogic.initialSliderTokens(autoRolloverTokens: 500_000, effectiveLimit: 500_000),
+            500_000
+        )
+        XCTAssertEqual(
+            ChatContextMeterLogic.initialSliderTokens(autoRolloverTokens: nil, effectiveLimit: 250_000),
+            250_000
+        )
+        XCTAssertEqual(
+            ChatContextMeterLogic.initialSliderTokens(autoRolloverTokens: 0, effectiveLimit: 0),
+            ChatContextMeterLogic.defaultAutoRolloverTokens
+        )
     }
 
     func testReplyFoldingThresholdsAndPreview() {

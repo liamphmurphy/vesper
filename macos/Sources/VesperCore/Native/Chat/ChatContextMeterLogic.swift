@@ -62,15 +62,41 @@ public struct ChatContextBreakdownSlice: Sendable, Equatable, Identifiable {
 
 public enum ChatContextMeterLogic {
     public static let defaultAutoRolloverTokens = 160_000
+    public static let minAutoRolloverTokens = 50_000
+    public static let maxAutoRolloverTokens = 1_000_000
+    public static let sliderStepTokens = 10_000
 
-    public static let presets: [ChatRolloverPreset] = [
+    public static let tokenPresets: [ChatRolloverPreset] = [
+        ChatRolloverPreset(id: "50k", label: "50k", value: 50_000),
+        ChatRolloverPreset(id: "100k", label: "100k", value: 100_000),
+        ChatRolloverPreset(id: "250k", label: "250k", value: 250_000),
+        ChatRolloverPreset(id: "500k", label: "500k", value: 500_000),
+        ChatRolloverPreset(id: "1m", label: "1M", value: 1_000_000),
+    ]
+
+    public static let modePresets: [ChatRolloverPreset] = [
         ChatRolloverPreset(id: "default", label: "Default (160k)", value: nil),
-        ChatRolloverPreset(id: "80k", label: "80k", value: 80_000),
-        ChatRolloverPreset(id: "120k", label: "120k", value: 120_000),
-        ChatRolloverPreset(id: "160k", label: "160k", value: 160_000),
-        ChatRolloverPreset(id: "200k", label: "200k", value: 200_000),
         ChatRolloverPreset(id: "off", label: "Off", value: 0),
     ]
+
+    public static let presets: [ChatRolloverPreset] =
+        [modePresets[0]] + tokenPresets + [modePresets[1]]
+
+    public static func clampedSliderTokens(_ count: Int) -> Int {
+        let clamped = min(maxAutoRolloverTokens, max(minAutoRolloverTokens, count))
+        let stepped = Int((Double(clamped) / Double(sliderStepTokens)).rounded()) * sliderStepTokens
+        return min(maxAutoRolloverTokens, max(minAutoRolloverTokens, stepped))
+    }
+
+    public static func initialSliderTokens(autoRolloverTokens: Int?, effectiveLimit: Int?) -> Int {
+        if let explicit = autoRolloverTokens, explicit > 0 {
+            return clampedSliderTokens(explicit)
+        }
+        if let effective = effectiveLimit, effective > 0 {
+            return clampedSliderTokens(effective)
+        }
+        return clampedSliderTokens(defaultAutoRolloverTokens)
+    }
 
     public static func formatTokens(_ count: Int) -> String {
         let n = max(0, count)
@@ -82,7 +108,15 @@ public enum ChatContextMeterLogic {
             }
             return String(format: "%.1fk", tenths)
         }
-        return "\(Int((Double(n) / 1000.0).rounded()))k"
+        let thousands = Int((Double(n) / 1000.0).rounded())
+        if thousands >= 1000 {
+            let tenths = (Double(n) / 100_000.0).rounded() / 10.0
+            if tenths.truncatingRemainder(dividingBy: 1) == 0 {
+                return "\(Int(tenths))M"
+            }
+            return String(format: "%.1fM", tenths)
+        }
+        return "\(thousands)k"
     }
 
     public static func state(contextTokens: Int?, effectiveLimit: Int?) -> ChatContextMeterState {
