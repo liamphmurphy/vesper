@@ -43,6 +43,22 @@ func fromAPIPersonaPRGates(in *api.PersonaPRGates) (*prgates.Policy, error) {
 	return &p, nil
 }
 
+func toAPIGateStorage(raw string) *api.RepositoryGateStorage {
+	s := api.RepositoryGateStorage(prgates.NormalizeGateStorage(raw))
+	return &s
+}
+
+func fromAPIGateStorage(in *api.RepositoryGateStorage) (*string, error) {
+	if in == nil {
+		return nil, nil
+	}
+	parsed, err := prgates.ParseGateStorage(string(*in))
+	if err != nil {
+		return nil, err
+	}
+	return &parsed, nil
+}
+
 func toAPIRepoGateConfig(raw []byte) *api.RepositoryGateConfig {
 	cfg := prgates.ParseRepoConfigJSON(raw)
 	if cfg.Empty() {
@@ -145,6 +161,9 @@ func (s *Server) toPRGateProposals(ctx context.Context, rows []store.PrGatePropo
 		}
 		if len(r.ProposedRepoCfg) > 0 {
 			item.ProposedRepoConfig = toAPIRepoGateConfig(r.ProposedRepoCfg)
+		}
+		if r.ProposedGateStorage != nil {
+			item.ProposedGateStorage = toAPIGateStorage(*r.ProposedGateStorage)
 		}
 		out = append(out, item)
 	}

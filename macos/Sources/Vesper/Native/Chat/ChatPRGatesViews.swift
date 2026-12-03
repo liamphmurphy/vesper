@@ -388,16 +388,31 @@ struct ChatPRGateProposalCardView: View {
                 .background(p.background, in: RoundedRectangle(cornerRadius: 7))
             }
 
-            if let repo = proposal.repository, !repo.isEmpty, let cfg = proposal.proposedRepoConfig {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Repository override: \(repo)")
-                        .font(.system(size: theme.pointSize(.micro), weight: .semibold, design: .monospaced))
-                        .foregroundStyle(p.secondaryText)
-                    let counts = repoConfigHighlights(cfg)
-                    if !counts.isEmpty {
-                        Text(counts.joined(separator: " · "))
-                            .font(.system(size: theme.pointSize(.small)))
-                            .foregroundStyle(p.tertiaryText)
+            if let repo = proposal.repository, !repo.isEmpty,
+               proposal.proposedRepoConfig != nil || proposal.proposedGateStorage != nil {
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 6) {
+                        Text(repoSectionLabel)
+                            .font(.system(size: theme.pointSize(.micro), weight: .semibold, design: .monospaced))
+                            .foregroundStyle(p.secondaryText)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        if let storage = proposal.proposedGateStorage {
+                            Text(storageLabel(storage))
+                                .font(.system(size: theme.pointSize(.micro), weight: .semibold))
+                                .foregroundStyle(p.accent)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(p.accent.opacity(0.14), in: Capsule())
+                        }
+                    }
+                    if let cfg = proposal.proposedRepoConfig {
+                        let counts = repoConfigHighlights(cfg)
+                        if !counts.isEmpty {
+                            Text(counts.joined(separator: " · "))
+                                .font(.system(size: theme.pointSize(.small)))
+                                .foregroundStyle(p.tertiaryText)
+                        }
                     }
                 }
                 .padding(8)
@@ -434,7 +449,36 @@ struct ChatPRGateProposalCardView: View {
         if let target = proposal.targetPersona {
             return "PR Quality Gates for \(target.name)"
         }
+        if proposal.proposedGateStorage == .`internal` {
+            return "Internal Repository PR Gates"
+        }
+        if proposal.proposedGateStorage != nil && proposal.proposedRepoConfig == nil {
+            return "Repository PR Gate Storage"
+        }
         return "Repository PR Gate Overrides"
+    }
+
+    private var repoSectionLabel: String {
+        let repo = proposal.repository ?? ""
+        switch proposal.proposedGateStorage {
+        case .`internal`:
+            return "Repository: \(repo)"
+        case .repo:
+            return "Repository: \(repo)"
+        default:
+            return "Repository override: \(repo)"
+        }
+    }
+
+    private func storageLabel(_ storage: API.RepositoryGateStorage) -> String {
+        switch storage {
+        case .`internal`:
+            return "Internal in Vesper (no repo files)"
+        case .repo:
+            return "In-repo (.vesper/gates.yaml)"
+        default:
+            return "Ask first"
+        }
     }
 
     private func decide(_ decision: API.DecidePRGateProposalBody.Decision) {

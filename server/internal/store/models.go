@@ -2159,20 +2159,21 @@ type PrGateJob struct {
 }
 
 type PrGateProposal struct {
-	ID              uuid.UUID
-	WorkspaceID     uuid.UUID
-	UserID          uuid.UUID
-	ChatID          uuid.UUID
-	RunID           *uuid.UUID
-	ProposedBy      *uuid.UUID
-	TargetPersonaID *uuid.UUID
-	ProposedPrGates []byte
-	Repository      *string
-	ProposedRepoCfg []byte
-	Summary         string
-	State           string
-	CreatedAt       time.Time
-	DecidedAt       *time.Time
+	ID                  uuid.UUID
+	WorkspaceID         uuid.UUID
+	UserID              uuid.UUID
+	ChatID              uuid.UUID
+	RunID               *uuid.UUID
+	ProposedBy          *uuid.UUID
+	TargetPersonaID     *uuid.UUID
+	ProposedPrGates     []byte
+	Repository          *string
+	ProposedRepoCfg     []byte
+	Summary             string
+	State               string
+	CreatedAt           time.Time
+	DecidedAt           *time.Time
+	ProposedGateStorage *string
 }
 
 type PrPrereviewRun struct {
@@ -2362,6 +2363,7 @@ type RepositoryPushPolicy struct {
 	AutoPush    bool
 	UpdatedAt   time.Time
 	GateConfig  json.RawMessage
+	GateStorage string
 }
 
 type RepositorySource struct {

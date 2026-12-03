@@ -18,25 +18,27 @@ SELECT * FROM chat_code_reviews WHERE chat_id = $1 ORDER BY repo_url;
 SELECT * FROM repository_push_policies WHERE user_id = $1 AND repo_url = $2;
 
 -- name: SetRepositoryPushPolicy :one
-INSERT INTO repository_push_policies (workspace_id, user_id, repo_url, auto_push, gate_config, updated_at)
-VALUES ($1, $2, $3, $4, COALESCE(sqlc.narg(gate_config)::jsonb, '{}'::jsonb), now())
+INSERT INTO repository_push_policies (workspace_id, user_id, repo_url, auto_push, gate_config, gate_storage, updated_at)
+VALUES ($1, $2, $3, $4, COALESCE(sqlc.narg(gate_config)::jsonb, '{}'::jsonb), COALESCE(sqlc.narg(gate_storage)::text, 'unset'), now())
 ON CONFLICT (user_id, repo_url) DO UPDATE SET
   auto_push = EXCLUDED.auto_push,
   gate_config = COALESCE(sqlc.narg(gate_config)::jsonb, repository_push_policies.gate_config),
+  gate_storage = COALESCE(sqlc.narg(gate_storage)::text, repository_push_policies.gate_storage),
   updated_at = now()
 RETURNING *;
 
 -- name: SetRepositoryGateConfig :one
-INSERT INTO repository_push_policies (workspace_id, user_id, repo_url, auto_push, gate_config, updated_at)
-VALUES ($1, $2, $3, false, sqlc.arg(gate_config)::jsonb, now())
+INSERT INTO repository_push_policies (workspace_id, user_id, repo_url, auto_push, gate_config, gate_storage, updated_at)
+VALUES ($1, $2, $3, false, COALESCE(sqlc.narg(gate_config)::jsonb, '{}'::jsonb), COALESCE(sqlc.narg(gate_storage)::text, 'unset'), now())
 ON CONFLICT (user_id, repo_url) DO UPDATE SET
-  gate_config = EXCLUDED.gate_config,
+  gate_config = COALESCE(sqlc.narg(gate_config)::jsonb, repository_push_policies.gate_config),
+  gate_storage = COALESCE(sqlc.narg(gate_storage)::text, repository_push_policies.gate_storage),
   updated_at = now()
 RETURNING *;
 
 -- name: ListRepositoryPushPolicies :many
 SELECT * FROM repository_push_policies
-WHERE workspace_id = $1 AND user_id = $2 AND (auto_push OR gate_config <> '{}'::jsonb)
+WHERE workspace_id = $1 AND user_id = $2 AND (auto_push OR gate_config <> '{}'::jsonb OR gate_storage <> 'unset')
 ORDER BY repo_url;
 
 -- name: CreatePushRequest :one

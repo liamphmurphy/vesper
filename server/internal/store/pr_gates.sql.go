@@ -123,26 +123,27 @@ func (q *Queries) CreatePRGateJob(ctx context.Context, arg CreatePRGateJobParams
 const createPRGateProposal = `-- name: CreatePRGateProposal :one
 INSERT INTO pr_gate_proposals (
   workspace_id, user_id, chat_id, run_id, proposed_by,
-  target_persona_id, proposed_pr_gates, repository, proposed_repo_cfg, summary
+  target_persona_id, proposed_pr_gates, repository, proposed_repo_cfg, proposed_gate_storage, summary
 )
 VALUES (
   $1, $2, $3, $4, $5,
-  $6, $7, $8, $9, $10
+  $6, $7, $8, $9, $10, $11
 )
-RETURNING id, workspace_id, user_id, chat_id, run_id, proposed_by, target_persona_id, proposed_pr_gates, repository, proposed_repo_cfg, summary, state, created_at, decided_at
+RETURNING id, workspace_id, user_id, chat_id, run_id, proposed_by, target_persona_id, proposed_pr_gates, repository, proposed_repo_cfg, summary, state, created_at, decided_at, proposed_gate_storage
 `
 
 type CreatePRGateProposalParams struct {
-	WorkspaceID     uuid.UUID
-	UserID          uuid.UUID
-	ChatID          uuid.UUID
-	RunID           *uuid.UUID
-	ProposedBy      *uuid.UUID
-	TargetPersonaID *uuid.UUID
-	ProposedPrGates []byte
-	Repository      *string
-	ProposedRepoCfg []byte
-	Summary         string
+	WorkspaceID         uuid.UUID
+	UserID              uuid.UUID
+	ChatID              uuid.UUID
+	RunID               *uuid.UUID
+	ProposedBy          *uuid.UUID
+	TargetPersonaID     *uuid.UUID
+	ProposedPrGates     []byte
+	Repository          *string
+	ProposedRepoCfg     []byte
+	ProposedGateStorage *string
+	Summary             string
 }
 
 func (q *Queries) CreatePRGateProposal(ctx context.Context, arg CreatePRGateProposalParams) (PrGateProposal, error) {
@@ -156,6 +157,7 @@ func (q *Queries) CreatePRGateProposal(ctx context.Context, arg CreatePRGateProp
 		arg.ProposedPrGates,
 		arg.Repository,
 		arg.ProposedRepoCfg,
+		arg.ProposedGateStorage,
 		arg.Summary,
 	)
 	var i PrGateProposal
@@ -174,6 +176,7 @@ func (q *Queries) CreatePRGateProposal(ctx context.Context, arg CreatePRGateProp
 		&i.State,
 		&i.CreatedAt,
 		&i.DecidedAt,
+		&i.ProposedGateStorage,
 	)
 	return i, err
 }
@@ -182,7 +185,7 @@ const decidePRGateProposal = `-- name: DecidePRGateProposal :one
 UPDATE pr_gate_proposals
 SET state = $1, decided_at = now()
 WHERE id = $2
-RETURNING id, workspace_id, user_id, chat_id, run_id, proposed_by, target_persona_id, proposed_pr_gates, repository, proposed_repo_cfg, summary, state, created_at, decided_at
+RETURNING id, workspace_id, user_id, chat_id, run_id, proposed_by, target_persona_id, proposed_pr_gates, repository, proposed_repo_cfg, summary, state, created_at, decided_at, proposed_gate_storage
 `
 
 type DecidePRGateProposalParams struct {
@@ -208,6 +211,7 @@ func (q *Queries) DecidePRGateProposal(ctx context.Context, arg DecidePRGateProp
 		&i.State,
 		&i.CreatedAt,
 		&i.DecidedAt,
+		&i.ProposedGateStorage,
 	)
 	return i, err
 }
@@ -252,7 +256,7 @@ func (q *Queries) GetPRGateJob(ctx context.Context, id uuid.UUID) (PrGateJob, er
 }
 
 const listPRGateProposals = `-- name: ListPRGateProposals :many
-SELECT id, workspace_id, user_id, chat_id, run_id, proposed_by, target_persona_id, proposed_pr_gates, repository, proposed_repo_cfg, summary, state, created_at, decided_at FROM pr_gate_proposals WHERE chat_id = $1 ORDER BY created_at, id
+SELECT id, workspace_id, user_id, chat_id, run_id, proposed_by, target_persona_id, proposed_pr_gates, repository, proposed_repo_cfg, summary, state, created_at, decided_at, proposed_gate_storage FROM pr_gate_proposals WHERE chat_id = $1 ORDER BY created_at, id
 `
 
 func (q *Queries) ListPRGateProposals(ctx context.Context, chatID uuid.UUID) ([]PrGateProposal, error) {
@@ -279,6 +283,7 @@ func (q *Queries) ListPRGateProposals(ctx context.Context, chatID uuid.UUID) ([]
 			&i.State,
 			&i.CreatedAt,
 			&i.DecidedAt,
+			&i.ProposedGateStorage,
 		); err != nil {
 			return nil, err
 		}
@@ -291,7 +296,7 @@ func (q *Queries) ListPRGateProposals(ctx context.Context, chatID uuid.UUID) ([]
 }
 
 const lockPRGateProposal = `-- name: LockPRGateProposal :one
-SELECT id, workspace_id, user_id, chat_id, run_id, proposed_by, target_persona_id, proposed_pr_gates, repository, proposed_repo_cfg, summary, state, created_at, decided_at FROM pr_gate_proposals WHERE id = $1 AND chat_id = $2 FOR UPDATE
+SELECT id, workspace_id, user_id, chat_id, run_id, proposed_by, target_persona_id, proposed_pr_gates, repository, proposed_repo_cfg, summary, state, created_at, decided_at, proposed_gate_storage FROM pr_gate_proposals WHERE id = $1 AND chat_id = $2 FOR UPDATE
 `
 
 type LockPRGateProposalParams struct {
@@ -317,6 +322,7 @@ func (q *Queries) LockPRGateProposal(ctx context.Context, arg LockPRGateProposal
 		&i.State,
 		&i.CreatedAt,
 		&i.DecidedAt,
+		&i.ProposedGateStorage,
 	)
 	return i, err
 }

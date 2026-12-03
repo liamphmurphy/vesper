@@ -280,7 +280,11 @@ func TestRunnerInTurnPRGateInferAndRunJobs(t *testing.T) {
 	run := e.chatRun(chat.ID)
 
 	// Queue an infer job and run a turn so the live pr_gates worker claims & completes it.
-	inferParams, _ := json.Marshal(agentapi.PRGateInferJobParams{Repository: "https://github.com/acme/demo.git", Directory: dir})
+	inferParams, _ := json.Marshal(agentapi.PRGateInferJobParams{
+		Repository: "https://github.com/acme/demo.git",
+		Directory:  dir,
+		UserID:     e.me.ID.String(),
+	})
 	job, err := e.q.CreatePRGateJob(e.ctx, store.CreatePRGateJobParams{RunID: run.ID, Op: "infer", Params: inferParams})
 	if err != nil {
 		t.Fatal(err)
@@ -300,8 +304,43 @@ func TestRunnerInTurnPRGateInferAndRunJobs(t *testing.T) {
 	if len(inf.Stacks) != 1 || inf.Stacks[0] != "go" || !strings.Contains(inf.SuggestedYAML, "go test ./...") {
 		t.Fatalf("unexpected inference result: %+v", inf)
 	}
+	if !inf.AskStorageLocation || inf.GateStorage != prgates.StorageUnset {
+		t.Fatalf("fresh repo infer should ask storage location, got %+v", inf)
+	}
 
-	// Queue an in-turn "run" pre-flight job and verify it executes and streams live events!
+	// Save internal storage + custom repo config; next infer must report internal and NOT ask.
+	internalCfgBytes, _ := json.Marshal(prgates.RepoConfig{
+		Version:  1,
+		Commands: prgates.CommandSet{Build: []prgates.CommandSpec{{Name: "Internal check", Run: "true"}}},
+	})
+	internalStorage := prgates.StorageInternal
+	if _, err := e.q.SetRepositoryGateConfig(e.ctx, store.SetRepositoryGateConfigParams{
+		WorkspaceID: e.ws,
+		UserID:      e.me.ID,
+		RepoUrl:     "https://github.com/acme/demo.git",
+		GateConfig:  internalCfgBytes,
+		GateStorage: &internalStorage,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	job2, err := e.q.CreatePRGateJob(e.ctx, store.CreatePRGateJobParams{RunID: run.ID, Op: "infer", Params: inferParams})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.postSh(chat.ID, "sleep 0.3")
+	done2, err := e.q.GetPRGateJob(e.ctx, job2.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var inf2 prgates.InferenceResult
+	if err := json.Unmarshal(done2.Result, &inf2); err != nil {
+		t.Fatalf("unmarshal infer2 result: %v", err)
+	}
+	if inf2.AskStorageLocation || inf2.GateStorage != prgates.StorageInternal || !inf2.HasInternalConfig {
+		t.Fatalf("internal repo infer should not ask storage location, got %+v", inf2)
+	}
+
+	// Queue an in-turn "run" pre-flight job and verify it executes and uses internal repo_settings!
 	runParams, _ := json.Marshal(agentapi.PRGateRunJobParams{
 		Repository:  "https://github.com/acme/demo.git",
 		Directory:   dir,
@@ -327,8 +366,36 @@ func TestRunnerInTurnPRGateInferAndRunJobs(t *testing.T) {
 	if err := json.Unmarshal(doneRun.Result, &preflight); err != nil {
 		t.Fatalf("unmarshal preflight report: %v", err)
 	}
-	if preflight.Status != prgates.StatusPassed || preflight.PassedCount != 3 {
-		t.Fatalf("preflight report = %+v, want passed (3/3)", preflight)
+	if preflight.Status != prgates.StatusPassed || preflight.PassedCount != 3 || preflight.ConfigSource != prgates.SourceRepoSettings {
+		t.Fatalf("preflight report = %+v, want passed (3/3) from repo_settings", preflight)
+	}
+
+	// Adding .vesper/gates.yaml on an internal-storage repo must fail gate_storage_policy!
+	e.postSh(chat.ID, "cd "+dir+" && git checkout -b feat/bad-gates-file && mkdir -p .vesper && printf 'version: 1\\n' > .vesper/gates.yaml && git add .vesper/gates.yaml && git commit -qm 'Add forbidden gates file'")
+	runJob2, err := e.q.CreatePRGateJob(e.ctx, store.CreatePRGateJobParams{RunID: run.ID, Op: "run", Params: runParams})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.postSh(chat.ID, "sleep 0.4")
+	doneRun2, err := e.q.GetPRGateJob(e.ctx, runJob2.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var badPreflight prgates.Report
+	if err := json.Unmarshal(doneRun2.Result, &badPreflight); err != nil {
+		t.Fatalf("unmarshal badPreflight: %v", err)
+	}
+	if badPreflight.Status != prgates.StatusFailed {
+		t.Fatalf("expected failed preflight when adding .vesper/gates.yaml on internal repo, got %+v", badPreflight)
+	}
+	foundStorageFail := false
+	for _, ch := range badPreflight.Checks {
+		if ch.ID == prgates.GateStoragePolicy && ch.Status == prgates.StatusFailed {
+			foundStorageFail = true
+		}
+	}
+	if !foundStorageFail {
+		t.Fatalf("expected gate_storage_policy failure in checks, got %+v", badPreflight.Checks)
 	}
 }
 

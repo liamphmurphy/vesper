@@ -28,6 +28,7 @@ type PRGateProposalInput struct {
 	PRGates     *prgates.Policy
 	Repository  string
 	RepoConfig  *prgates.RepoConfig
+	GateStorage string
 	Summary     string
 }
 
@@ -43,8 +44,9 @@ func (s *Service) ProposePRGateSettings(ctx context.Context, ws, runID uuid.UUID
 	var out store.PrGateProposal
 	var target *store.Persona
 
-	if in.PRGates == nil && in.RepoConfig == nil {
-		return out, nil, apperr.Invalid("proposal", "provide pr_gates (for a persona) and/or repo_config (for a repository)")
+	rawStorage := strings.TrimSpace(in.GateStorage)
+	if in.PRGates == nil && in.RepoConfig == nil && rawStorage == "" {
+		return out, nil, apperr.Invalid("proposal", "provide pr_gates (for a persona), repo_config, and/or gate_storage (for a repository)")
 	}
 	var prGatesRaw []byte
 	if in.PRGates != nil {
@@ -53,6 +55,14 @@ func (s *Service) ProposePRGateSettings(ctx context.Context, ws, runID uuid.UUID
 		if err != nil {
 			return out, nil, err
 		}
+	}
+	var proposedStorage *string
+	if rawStorage != "" {
+		parsed, err := prgates.ParseGateStorage(rawStorage)
+		if err != nil {
+			return out, nil, err
+		}
+		proposedStorage = &parsed
 	}
 	var repoCfgRaw []byte
 	repoURL := strings.TrimSpace(in.Repository)
@@ -108,7 +118,7 @@ func (s *Service) ProposePRGateSettings(ctx context.Context, ws, runID uuid.UUID
 		}
 
 		var repoPtr *string
-		if in.RepoConfig != nil {
+		if in.RepoConfig != nil || proposedStorage != nil {
 			if repoURL == "" && chat.RepoUrl != nil {
 				repoURL = *chat.RepoUrl
 			}
@@ -122,7 +132,7 @@ func (s *Service) ProposePRGateSettings(ctx context.Context, ws, runID uuid.UUID
 				}
 			}
 			if repoURL == "" {
-				return apperr.Invalid("repository", "specify which repository these gate overrides apply to")
+				return apperr.Invalid("repository", "specify which repository these gate settings apply to")
 			}
 			repoPtr = &repoURL
 		}
@@ -150,16 +160,17 @@ func (s *Service) ProposePRGateSettings(ctx context.Context, ws, runID uuid.UUID
 		}
 
 		out, err = q.CreatePRGateProposal(ctx, store.CreatePRGateProposalParams{
-			WorkspaceID:     ws,
-			UserID:          chat.CreatedBy,
-			ChatID:          chat.ID,
-			RunID:           &run.ID,
-			ProposedBy:      proposedBy,
-			TargetPersonaID: targetID,
-			ProposedPrGates: prGatesRaw,
-			Repository:      repoPtr,
-			ProposedRepoCfg: repoCfgRaw,
-			Summary:         summary,
+			WorkspaceID:         ws,
+			UserID:              chat.CreatedBy,
+			ChatID:              chat.ID,
+			RunID:               &run.ID,
+			ProposedBy:          proposedBy,
+			TargetPersonaID:     targetID,
+			ProposedPrGates:     prGatesRaw,
+			Repository:          repoPtr,
+			ProposedRepoCfg:     repoCfgRaw,
+			ProposedGateStorage: proposedStorage,
+			Summary:             summary,
 		})
 		if err != nil {
 			return err
@@ -229,12 +240,17 @@ func (s *Service) DecidePRGateProposal(ctx context.Context, ws, user, chatID, id
 					return err
 				}
 			}
-			if prop.Repository != nil && strings.TrimSpace(*prop.Repository) != "" && len(prop.ProposedRepoCfg) > 0 {
+			if prop.Repository != nil && strings.TrimSpace(*prop.Repository) != "" && (len(prop.ProposedRepoCfg) > 0 || prop.ProposedGateStorage != nil) {
+				var gateCfg []byte
+				if len(prop.ProposedRepoCfg) > 0 {
+					gateCfg = prop.ProposedRepoCfg
+				}
 				if _, err := q.SetRepositoryGateConfig(ctx, store.SetRepositoryGateConfigParams{
 					WorkspaceID: ws,
 					UserID:      user,
 					RepoUrl:     strings.TrimSpace(*prop.Repository),
-					GateConfig:  prop.ProposedRepoCfg,
+					GateConfig:  gateCfg,
+					GateStorage: prop.ProposedGateStorage,
 				}); err != nil {
 					return err
 				}

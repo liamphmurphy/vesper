@@ -128,7 +128,20 @@ func (r *Runner) runPRGateJob(ctx context.Context, c runCtx, job store.PrGateJob
 			targetDir = defaultDir
 		}
 		files := r.scanRepoGateFilesInWorkdir(ctx, c.run.ID, targetDir)
-		out = prgates.Infer(files)
+		inf := prgates.Infer(files)
+		var savedStorage string
+		var savedInternal prgates.RepoConfig
+		if uid, err := uuid.Parse(params.UserID); err == nil && uid != uuid.Nil && strings.TrimSpace(params.Repository) != "" {
+			if pol, perr := r.q().GetRepositoryPushPolicy(ctx, store.GetRepositoryPushPolicyParams{
+				UserID:  uid,
+				RepoUrl: strings.TrimSpace(params.Repository),
+			}); perr == nil {
+				savedStorage = pol.GateStorage
+				savedInternal = prgates.ParseRepoConfigJSON(pol.GateConfig)
+			}
+		}
+		inf.ApplyStorageState(savedStorage, savedInternal)
+		out = inf
 
 	case "run":
 		var params agentapi.PRGateRunJobParams
@@ -318,20 +331,22 @@ func (r *Runner) executePRGates(ctx context.Context, c runCtx, in prGateExecInpu
 
 	// Resolve 3-tier repo config:
 	//   1. Per-repo override saved in Vesper (repository_push_policies.gate_config)
-	//   2. Checked-in .vesper/gates.yaml read from baseSHA (NEVER untrusted PR head during staging!)
+	//   2. Checked-in .vesper/gates.yaml read from baseSHA (NEVER untrusted PR head during staging; skipped when gate_storage=="internal")
 	//   3. Auto-inferred baseline commands from repo manifests
 	var repoOverride prgates.RepoConfig
+	repoStorage := prgates.StorageUnset
 	if in.UserID != uuid.Nil && in.RepoURL != "" {
 		if pol, err := r.q().GetRepositoryPushPolicy(ctx, store.GetRepositoryPushPolicyParams{
 			UserID:  in.UserID,
 			RepoUrl: in.RepoURL,
 		}); err == nil {
 			repoOverride = prgates.ParseRepoConfigJSON(pol.GateConfig)
+			repoStorage = prgates.NormalizeGateStorage(pol.GateStorage)
 		}
 	}
 
 	var checkedIn prgates.RepoConfig
-	if in.ReadBaseFile != nil {
+	if repoStorage != prgates.StorageInternal && in.ReadBaseFile != nil {
 		for _, p := range []string{".vesper/gates.yaml", ".vesper/gates.yml"} {
 			if raw, ok := in.ReadBaseFile(ctx, p); ok {
 				if cfg, err := prgates.ParseYAML(raw); err == nil {
@@ -344,8 +359,9 @@ func (r *Runner) executePRGates(ctx context.Context, c runCtx, in prGateExecInpu
 		}
 	}
 	// During mid-turn run_pr_gates self-check only (never staging), if base has
-	// no gates.yaml yet, allow testing a newly authored working-tree gates.yaml.
-	if !in.Staging && checkedIn.Empty() && in.ReadWorkdirFile != nil {
+	// no gates.yaml yet and the repo isn't internal-only, allow testing a newly
+	// authored working-tree gates.yaml.
+	if repoStorage != prgates.StorageInternal && !in.Staging && checkedIn.Empty() && in.ReadWorkdirFile != nil {
 		for _, p := range []string{".vesper/gates.yaml", ".vesper/gates.yml"} {
 			if raw, ok := in.ReadWorkdirFile(ctx, p); ok {
 				if cfg, err := prgates.ParseYAML(raw); err == nil {
@@ -389,6 +405,11 @@ func (r *Runner) executePRGates(ctx context.Context, c runCtx, in prGateExecInpu
 	}
 
 	emit("started")
+
+	if storageViolation := prgates.CheckGateStoragePolicy(repoStorage, in.Files); storageViolation != nil {
+		report.SetCheck(*storageViolation)
+		emit("check_done")
+	}
 
 	runCheck := func(id, name string, tier int, category, source, cmdLabel string, fn func() prgates.GateResult) {
 		start := time.Now()

@@ -122,30 +122,44 @@ struct SettingsRepositoriesPane: View {
             }
             if !policies.isEmpty {
                 SettingsCard(
-                    "Push Policies & PR Gate Overrides (\(policies.count))",
-                    subtitle: "Repositories with Always allow auto-push or custom Vesper gate command/pattern overrides (highest priority over .vesper/gates.yaml)."
+                    "Push Policies & PR Gate Settings (\(policies.count))",
+                    subtitle: "Per-repository Always allow auto-push, gate storage preference (in-repo .vesper/gates.yaml vs internal in Vesper with no repo files), and saved internal gate rules."
                 ) {
                     ForEach(policies, id: \.repository) { pol in
                         HStack(alignment: .center, spacing: 10) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(pol.repository).font(.callout.monospaced()).lineLimit(1)
-                                if let summary = gateOverrideSummary(pol.gateConfig) {
+                                if let summary = gateOverrideSummary(pol.gateConfig, storage: pol.gateStorage) {
                                     Text(summary)
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }
                             }
                             Spacer()
+                            Picker("Gate storage", selection: Binding(
+                                get: { pol.gateStorage ?? .unset },
+                                set: { next in updatePushPolicy(pol, autoPush: pol.autoPush, gateStorage: next, clearGateConfig: false) }
+                            )) {
+                                Text("Ask first").tag(API.RepositoryGateStorage.unset)
+                                Text("In repo").tag(API.RepositoryGateStorage.repo)
+                                Text("Internal").tag(API.RepositoryGateStorage.`internal`)
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.menu)
+                            .controlSize(.small)
+                            .frame(width: 108)
+                            .help("Where PR gate config lives for this repository")
+                            .disabled(busy)
                             Toggle("Auto-push", isOn: Binding(
                                 get: { pol.autoPush },
-                                set: { next in updatePushPolicy(pol, autoPush: next, clearGateConfig: false) }
+                                set: { next in updatePushPolicy(pol, autoPush: next, gateStorage: nil, clearGateConfig: false) }
                             ))
                             .toggleStyle(.switch)
                             .controlSize(.small)
                             .disabled(busy)
                             if pol.gateConfig != nil {
-                                Button("Clear overrides") {
-                                    updatePushPolicy(pol, autoPush: pol.autoPush, clearGateConfig: true)
+                                Button("Clear rules") {
+                                    updatePushPolicy(pol, autoPush: pol.autoPush, gateStorage: nil, clearGateConfig: true)
                                 }
                                 .buttonStyle(.borderless)
                                 .foregroundStyle(.red)
@@ -164,7 +178,7 @@ struct SettingsRepositoriesPane: View {
         }
     }
 
-    private func gateOverrideSummary(_ cfg: API.RepositoryGateConfig?) -> String? {
+    private func gateOverrideSummary(_ cfg: API.RepositoryGateConfig?, storage: API.RepositoryGateStorage?) -> String? {
         guard let cfg else { return nil }
         var parts: [String] = []
         if let n = cfg.commands?.build?.count, n > 0 { parts.append("\(n) build") }
@@ -172,10 +186,12 @@ struct SettingsRepositoriesPane: View {
         if let n = cfg.commands?.tests?.count, n > 0 { parts.append("\(n) test") }
         if let n = cfg.commands?.codegen?.count, n > 0 { parts.append("\(n) codegen") }
         if let n = cfg.forbiddenPatterns?.count, n > 0 { parts.append("\(n) pattern rule\(n == 1 ? "" : "s")") }
-        return parts.isEmpty ? nil : "Overrides: " + parts.joined(separator: " · ")
+        guard !parts.isEmpty else { return nil }
+        let prefix = storage == .`internal` ? "Internal gates: " : "Overrides: "
+        return prefix + parts.joined(separator: " · ")
     }
 
-    private func updatePushPolicy(_ policy: API.RepositoryPushPolicy, autoPush: Bool, clearGateConfig: Bool) {
+    private func updatePushPolicy(_ policy: API.RepositoryPushPolicy, autoPush: Bool, gateStorage: API.RepositoryGateStorage?, clearGateConfig: Bool) {
         guard let store else { return }
         busy = true
         errorMessage = nil
@@ -185,10 +201,16 @@ struct SettingsRepositoriesPane: View {
             do {
                 let nextCfg: API.RepositoryGateConfig? = clearGateConfig ? API.RepositoryGateConfig() : nil
                 _ = try await store.mutate(API.setRepositoryPushPolicy(
-                    body: API.RepositoryPushPolicy(autoPush: autoPush, gateConfig: nextCfg, repository: policy.repository)
+                    body: API.RepositoryPushPolicy(autoPush: autoPush, gateConfig: nextCfg, gateStorage: gateStorage, repository: policy.repository)
                 ))
                 await store.refetch(API.listRepositoryPushPolicies())
-                statusMessage = clearGateConfig ? "Cleared gate overrides for \(policy.repository)." : "Updated push policy for \(policy.repository)."
+                if clearGateConfig {
+                    statusMessage = "Cleared saved gate rules for \(policy.repository)."
+                } else if let gateStorage {
+                    statusMessage = "Updated gate storage for \(policy.repository) to \(gateStorage.rawValue)."
+                } else {
+                    statusMessage = "Updated push policy for \(policy.repository)."
+                }
             } catch {
                 errorMessage = settingsErrorText(error)
             }

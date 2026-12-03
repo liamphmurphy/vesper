@@ -70,10 +70,11 @@ func TestRepositoryPushPolicyPreservesGateConfig(t *testing.T) {
 	e := newChatEnv(t)
 	repo := "https://github.com/acme/alpha.git"
 
-	// Set custom repo gate_config with auto_push=false; must appear in list.
+	// Set custom repo gate_config and gate_storage=internal with auto_push=false; must appear in list.
 	saved := e.want("PUT", "/repository-push-policies", map[string]any{
-		"repository": repo,
-		"auto_push":  false,
+		"repository":   repo,
+		"auto_push":    false,
+		"gate_storage": "internal",
 		"gate_config": map[string]any{
 			"version": 1,
 			"commands": map[string]any{
@@ -84,23 +85,45 @@ func TestRepositoryPushPolicyPreservesGateConfig(t *testing.T) {
 			},
 		},
 	}, http.StatusOK)
-	if saved["auto_push"] != false || saved["gate_config"] == nil {
+	if saved["auto_push"] != false || saved["gate_config"] == nil || saved["gate_storage"] != "internal" {
 		t.Fatalf("saved policy = %v", saved)
 	}
 
 	list := e.want("GET", "/repository-push-policies", nil, http.StatusOK)["policies"].([]any)
-	if len(list) != 1 || list[0].(map[string]any)["repository"] != repo {
+	if len(list) != 1 || list[0].(map[string]any)["repository"] != repo || list[0].(map[string]any)["gate_storage"] != "internal" {
 		t.Fatalf("policies = %v", list)
 	}
 
-	// Updating auto_push alone must NOT wipe gate_config!
+	// Updating auto_push alone must NOT wipe gate_config or gate_storage!
 	toggled := e.want("PUT", "/repository-push-policies", map[string]any{
 		"repository": repo,
 		"auto_push":  true,
 	}, http.StatusOK)
-	if toggled["auto_push"] != true || toggled["gate_config"] == nil {
-		t.Fatalf("toggled policy lost gate_config: %v", toggled)
+	if toggled["auto_push"] != true || toggled["gate_config"] == nil || toggled["gate_storage"] != "internal" {
+		t.Fatalf("toggled policy lost gate_config or gate_storage: %v", toggled)
 	}
+
+	// Setting gate_storage alone (no auto_push, no gate_config) still surfaces in list.
+	repoTwo := "https://github.com/acme/beta.git"
+	storageOnly := e.want("PUT", "/repository-push-policies", map[string]any{
+		"repository":   repoTwo,
+		"auto_push":    false,
+		"gate_storage": "repo",
+	}, http.StatusOK)
+	if storageOnly["gate_storage"] != "repo" {
+		t.Fatalf("storageOnly = %v", storageOnly)
+	}
+	list2 := e.want("GET", "/repository-push-policies", nil, http.StatusOK)["policies"].([]any)
+	if len(list2) != 2 {
+		t.Fatalf("expected 2 policies after storage-only save, got %v", list2)
+	}
+
+	// Invalid gate_storage is rejected.
+	e.invalid("PUT", "/repository-push-policies", map[string]any{
+		"repository":   repo,
+		"auto_push":    false,
+		"gate_storage": "invalid-mode",
+	}, "gate_storage", "unset, repo, or internal")
 }
 
 func TestPRGateProposalFlowAndMCPTools(t *testing.T) {
@@ -138,10 +161,13 @@ func TestPRGateProposalFlowAndMCPTools(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. get_pr_gate_config over real agent tool HTTP route reads persona's off policy + catalog.
+	// 1. get_pr_gate_config over real agent tool HTTP route reads persona's off policy + unset gate_storage + catalog.
 	code, cfgMap := e.tool(tok, "get_pr_gate_config", map[string]any{})
 	if code != http.StatusOK || cfgMap["persona_name"] != "Builder" || cfgMap["enabled_count"].(float64) != 0 {
 		t.Fatalf("get_pr_gate_config = %d %v", code, cfgMap)
+	}
+	if rp, ok := cfgMap["repository_policy"].(map[string]any); !ok || rp["gate_storage"] != "unset" {
+		t.Fatalf("expected repository_policy.gate_storage=unset, got %v", cfgMap["repository_policy"])
 	}
 
 	// 2. validate_gates_yaml catches invalid regex and approves valid YAML with dry-run match.
@@ -163,16 +189,17 @@ func TestPRGateProposalFlowAndMCPTools(t *testing.T) {
 		t.Fatalf("unexpected matched_commands: %v", matched)
 	}
 
-	// 3. propose_pr_gate_settings stages an approval-gated proposal for BOTH persona & repo.
+	// 3. propose_pr_gate_settings stages an approval-gated proposal for BOTH persona & repo (with internal storage).
 	code, propRes := e.tool(tok, "propose_pr_gate_settings", map[string]any{
-		"pr_gates": map[string]any{"preset": "standard"},
+		"pr_gates":     map[string]any{"preset": "standard"},
+		"gate_storage": "internal",
 		"repo_config": map[string]any{
 			"version":  1,
 			"commands": map[string]any{"tests": []map[string]any{{"name": "Unit", "run": "go test ./..."}}},
 		},
-		"summary": "Enable Standard PR gates on Builder and Go tests for acme/alpha",
+		"summary": "Enable Standard PR gates on Builder and save Go tests internally for acme/alpha",
 	})
-	if code != http.StatusOK {
+	if code != http.StatusOK || propRes["gate_storage"] != "internal" {
 		t.Fatalf("propose_pr_gate_settings = %d %v", code, propRes)
 	}
 	propID := propRes["proposal_id"].(string)
@@ -184,13 +211,13 @@ func TestPRGateProposalFlowAndMCPTools(t *testing.T) {
 		t.Fatalf("persona dock missing waiting_approval for pending pr gate proposal: %v", dock)
 	}
 
-	// List endpoint shows the pending proposal.
+	// List endpoint shows the pending proposal including proposed_gate_storage.
 	listed := e.want("GET", "/chats/"+chat.ID.String()+"/pr-gate-proposals", nil, http.StatusOK)["proposals"].([]any)
-	if len(listed) != 1 || listed[0].(map[string]any)["state"] != "pending" {
+	if len(listed) != 1 || listed[0].(map[string]any)["state"] != "pending" || listed[0].(map[string]any)["proposed_gate_storage"] != "internal" {
 		t.Fatalf("listed proposals = %v", listed)
 	}
 
-	// Approve applies BOTH persona pr_gates AND repository gate_config atomically!
+	// Approve applies persona pr_gates, repository gate_config, AND gate_storage atomically!
 	approved := e.want("POST", "/chats/"+chat.ID.String()+"/pr-gate-proposals/"+propID, map[string]any{"decision": "approve"}, http.StatusOK)
 	if approved["state"] != "approved" {
 		t.Fatalf("approved = %v", approved)
@@ -200,8 +227,22 @@ func TestPRGateProposalFlowAndMCPTools(t *testing.T) {
 		t.Fatalf("persona not updated after proposal approval: %v", gotPersona["pr_gates"])
 	}
 	policies := e.want("GET", "/repository-push-policies", nil, http.StatusOK)["policies"].([]any)
-	if len(policies) != 1 || policies[0].(map[string]any)["gate_config"] == nil {
-		t.Fatalf("repo gate_config not updated after proposal approval: %v", policies)
+	if len(policies) != 1 || policies[0].(map[string]any)["gate_config"] == nil || policies[0].(map[string]any)["gate_storage"] != "internal" {
+		t.Fatalf("repo gate_config/gate_storage not updated after proposal approval: %v", policies)
+	}
+
+	// Storage-only proposal (switching to repo without wiping gate_config) also works.
+	code, storageProp := e.tool(tok, "propose_pr_gate_settings", map[string]any{
+		"gate_storage": "repo",
+		"summary":      "Switch acme/alpha to checked-in .vesper/gates.yaml",
+	})
+	if code != http.StatusOK || storageProp["gate_storage"] != "repo" {
+		t.Fatalf("storage-only propose_pr_gate_settings = %d %v", code, storageProp)
+	}
+	e.want("POST", "/chats/"+chat.ID.String()+"/pr-gate-proposals/"+storageProp["proposal_id"].(string), map[string]any{"decision": "approve"}, http.StatusOK)
+	policiesAfter := e.want("GET", "/repository-push-policies", nil, http.StatusOK)["policies"].([]any)
+	if len(policiesAfter) != 1 || policiesAfter[0].(map[string]any)["gate_storage"] != "repo" || policiesAfter[0].(map[string]any)["gate_config"] == nil {
+		t.Fatalf("storage-only approval failed or wiped gate_config: %v", policiesAfter)
 	}
 
 	// 4. Synchronous request_push PR contract enforcement now blocks bad PR title/body!

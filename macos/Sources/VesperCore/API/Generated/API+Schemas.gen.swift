@@ -18430,6 +18430,8 @@ extension API {
         public var id: Swift.String
         /// What a chat needs to render its persona. Absent on a chat means the built-in Assistant.
         public var proposedBy: PersonaSummary?
+        /// Where PR gate configuration for this repository should live (unset asks before creating .vesper/gates.yaml; repo uses checked-in .vesper/gates.yaml; internal stores config inside Vesper with no repo files)
+        public var proposedGateStorage: RepositoryGateStorage?
         /// Persona-level check-listable PR quality gates enforced on request_push and during independent runner staging.
         public var proposedPrGates: PersonaPRGates?
         public var proposedRepoConfig: RepositoryGateConfig?
@@ -18455,6 +18457,7 @@ extension API {
             decidedAt: Swift.String? = nil,
             id: Swift.String,
             proposedBy: PersonaSummary? = nil,
+            proposedGateStorage: RepositoryGateStorage? = nil,
             proposedPrGates: PersonaPRGates? = nil,
             proposedRepoConfig: RepositoryGateConfig? = nil,
             repository: Swift.String? = nil,
@@ -18467,6 +18470,7 @@ extension API {
             self.decidedAt = decidedAt
             self.id = id
             self.proposedBy = proposedBy
+            self.proposedGateStorage = proposedGateStorage
             self.proposedPrGates = proposedPrGates
             self.proposedRepoConfig = proposedRepoConfig
             self.repository = repository
@@ -18481,6 +18485,7 @@ extension API {
             case decidedAt = "decided_at"
             case id
             case proposedBy = "proposed_by"
+            case proposedGateStorage = "proposed_gate_storage"
             case proposedPrGates = "proposed_pr_gates"
             case proposedRepoConfig = "proposed_repo_config"
             case repository
@@ -18496,6 +18501,7 @@ extension API {
             self.decidedAt = try c.decodeIfPresent(Swift.String.self, forKey: .decidedAt)
             self.id = try c.decode(Swift.String.self, forKey: .id)
             self.proposedBy = try c.decodeIfPresent(PersonaSummary.self, forKey: .proposedBy)
+            self.proposedGateStorage = try c.decodeIfPresent(RepositoryGateStorage.self, forKey: .proposedGateStorage)
             self.proposedPrGates = try c.decodeIfPresent(PersonaPRGates.self, forKey: .proposedPrGates)
             self.proposedRepoConfig = try c.decodeIfPresent(RepositoryGateConfig.self, forKey: .proposedRepoConfig)
             self.repository = try c.decodeIfPresent(Swift.String.self, forKey: .repository)
@@ -18511,6 +18517,7 @@ extension API {
             try c.encodeIfPresent(decidedAt, forKey: .decidedAt)
             try c.encode(id, forKey: .id)
             try c.encodeIfPresent(proposedBy, forKey: .proposedBy)
+            try c.encodeIfPresent(proposedGateStorage, forKey: .proposedGateStorage)
             try c.encodeIfPresent(proposedPrGates, forKey: .proposedPrGates)
             try c.encodeIfPresent(proposedRepoConfig, forKey: .proposedRepoConfig)
             try c.encodeIfPresent(repository, forKey: .repository)
@@ -21516,6 +21523,16 @@ extension API {
         }
     }
 
+    /// Where PR gate configuration for this repository should live (unset asks before creating .vesper/gates.yaml; repo uses checked-in .vesper/gates.yaml; internal stores config inside Vesper with no repo files)
+    public struct RepositoryGateStorage: APIStringEnum {
+        public let rawValue: Swift.String
+        public init(rawValue: Swift.String) { self.rawValue = rawValue }
+        public static let unset = RepositoryGateStorage(rawValue: "unset")
+        public static let repo = RepositoryGateStorage(rawValue: "repo")
+        public static let `internal` = RepositoryGateStorage(rawValue: "internal")
+        public static let allKnown: [RepositoryGateStorage] = [unset, repo, `internal`]
+    }
+
     public struct RepositoryOwnerPreset: Codable, Sendable, Equatable {
         public var login: Swift.String
         public var organization: Swift.Bool
@@ -21580,21 +21597,26 @@ extension API {
     public struct RepositoryPushPolicy: Codable, Sendable, Equatable {
         public var autoPush: Swift.Bool
         public var gateConfig: RepositoryGateConfig?
+        /// Where PR gate configuration for this repository should live (unset asks before creating .vesper/gates.yaml; repo uses checked-in .vesper/gates.yaml; internal stores config inside Vesper with no repo files)
+        public var gateStorage: RepositoryGateStorage?
         public var repository: Swift.String
 
         public init(
             autoPush: Swift.Bool,
             gateConfig: RepositoryGateConfig? = nil,
+            gateStorage: RepositoryGateStorage? = nil,
             repository: Swift.String
         ) {
             self.autoPush = autoPush
             self.gateConfig = gateConfig
+            self.gateStorage = gateStorage
             self.repository = repository
         }
 
         enum CodingKeys: Swift.String, CodingKey {
             case autoPush = "auto_push"
             case gateConfig = "gate_config"
+            case gateStorage = "gate_storage"
             case repository
         }
 
@@ -21602,6 +21624,7 @@ extension API {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             self.autoPush = try c.decode(Swift.Bool.self, forKey: .autoPush)
             self.gateConfig = try c.decodeIfPresent(RepositoryGateConfig.self, forKey: .gateConfig)
+            self.gateStorage = try c.decodeIfPresent(RepositoryGateStorage.self, forKey: .gateStorage)
             self.repository = try c.decode(Swift.String.self, forKey: .repository)
         }
 
@@ -21609,6 +21632,7 @@ extension API {
             var c = encoder.container(keyedBy: CodingKeys.self)
             try c.encode(autoPush, forKey: .autoPush)
             try c.encodeIfPresent(gateConfig, forKey: .gateConfig)
+            try c.encodeIfPresent(gateStorage, forKey: .gateStorage)
             try c.encode(repository, forKey: .repository)
         }
     }

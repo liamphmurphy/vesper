@@ -506,7 +506,7 @@ func (p Policy) EnabledGateIDs() []string {
 
 // PromptMarkdown renders the active PR quality gates for injection into a
 // coding turn's Repositories section.
-func (p Policy) PromptMarkdown(personaName string, repoOverride *RepoConfig) string {
+func (p Policy) PromptMarkdown(personaName string, repoOverride *RepoConfig, gateStorage string) string {
 	if !p.AnyEnabled() {
 		return ""
 	}
@@ -569,6 +569,16 @@ func (p Policy) PromptMarkdown(personaName string, repoOverride *RepoConfig) str
 	}
 	if len(t2) > 0 {
 		fmt.Fprintf(&b, "- **Independent runner checks:** %s (commands resolved from repo overrides → `.vesper/gates.yaml` on the base branch → auto-inference).\n", strings.Join(t2, ", "))
+	}
+	switch NormalizeGateStorage(gateStorage) {
+	case StorageInternal:
+		b.WriteString("- **Gate storage:** Internal in Vesper — do NOT create or commit `.vesper/gates.yaml` in this repository; propose updates via `propose_pr_gate_settings` (`repo_config`).\n")
+	case StorageRepo:
+		b.WriteString("- **Gate storage:** In-repo (`.vesper/gates.yaml`).\n")
+	default:
+		if repoOverride == nil || repoOverride.Empty() {
+			b.WriteString("- **First-time gate setup:** Before creating `.vesper/gates.yaml` in a repo that doesn't already have one, ask the person whether to commit `.vesper/gates.yaml` in the repo or save it internally in Vesper (`propose_pr_gate_settings` with `gate_storage: \"internal\"` and `repo_config`, keeping the repo uncluttered).\n")
+		}
 	}
 	if repoOverride != nil && !repoOverride.Empty() {
 		b.WriteString("- This repository has custom Vesper gate command/pattern overrides configured.\n")
