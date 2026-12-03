@@ -4,6 +4,7 @@
 package prgates
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -283,6 +284,37 @@ func Catalog() CatalogData {
 	}
 }
 
+// UnmarshalJSON decodes a Policy JSON object. When a built-in preset (fast,
+// standard, strict) is named alongside a partial subset of fields (for example
+// `{"preset":"standard","codegen_sync":true}` or
+// `{"preset":"strict","no_unwired_exports":false}`), it expands the preset
+// first and overlays only the keys explicitly present in the JSON payload.
+func (p *Policy) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || string(trimmed) == "null" {
+		*p = Policy{}
+		return nil
+	}
+	var probe struct {
+		Preset string `json:"preset"`
+	}
+	if err := json.Unmarshal(trimmed, &probe); err != nil {
+		return err
+	}
+	type rawPolicy Policy
+	var base Policy
+	switch strings.ToLower(strings.TrimSpace(probe.Preset)) {
+	case PresetFast, PresetStandard, PresetStrict:
+		base = PresetPolicy(probe.Preset)
+	}
+	rp := rawPolicy(base)
+	if err := json.Unmarshal(trimmed, &rp); err != nil {
+		return err
+	}
+	*p = Policy(rp)
+	return nil
+}
+
 // ParsePolicy decodes a stored JSON policy, returning the default Off policy
 // for empty or "{}" inputs.
 func ParsePolicy(raw []byte) Policy {
@@ -416,7 +448,10 @@ func (p *Policy) Normalize() error {
 }
 
 func (p Policy) detectedPreset() string {
-	for _, name := range []string{PresetOff, PresetFast, PresetStandard, PresetStrict} {
+	if !p.AnyEnabled() {
+		return PresetOff
+	}
+	for _, name := range []string{PresetFast, PresetStandard, PresetStrict} {
 		if p.sameCheckboxes(PresetPolicy(name)) {
 			return name
 		}
@@ -435,7 +470,13 @@ func (p Policy) sameCheckboxes(other Policy) bool {
 		p.Tests == other.Tests &&
 		p.CodegenSync == other.CodegenSync &&
 		p.NoUnwiredExports == other.NoUnwiredExports &&
-		(!p.DiffBudget || (p.MaxChangedLines == other.MaxChangedLines && p.MaxChangedFiles == other.MaxChangedFiles))
+		(!p.PRContract || (p.MaxTitleLength == other.MaxTitleLength && slices.EqualFunc(p.RequiredSections, other.RequiredSections, func(a, b string) bool {
+			return strings.EqualFold(strings.TrimSpace(a), strings.TrimSpace(b))
+		}))) &&
+		(!p.DiffBudget || (p.MaxChangedLines == other.MaxChangedLines && p.MaxChangedFiles == other.MaxChangedFiles)) &&
+		(!(p.PRContract || p.DiffBudget || p.Tests) || p.IsDraftExempt() == other.IsDraftExempt()) &&
+		p.BlocksAutoPush() == other.BlocksAutoPush() &&
+		p.RequiresOverride() == other.RequiresOverride()
 }
 
 // AnyEnabled reports whether at least one PR quality gate is turned on.

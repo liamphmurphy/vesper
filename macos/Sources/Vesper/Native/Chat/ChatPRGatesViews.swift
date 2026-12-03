@@ -326,6 +326,15 @@ struct ChatPRGateProposalCardView: View {
     let proposal: API.PRGateProposal
     @State private var busy = false
     @State private var errorMessage: String?
+    @State private var showRepoRules: Bool
+
+    init(chatId: String, proposal: API.PRGateProposal) {
+        self.chatId = chatId
+        self.proposal = proposal
+        // Expand proposed shell commands & regex rules by default while pending
+        // so the person inspects what will execute before clicking Apply.
+        self._showRepoRules = State(initialValue: proposal.state == .pending)
+    }
 
     var body: some View {
         let p = theme.palette
@@ -382,6 +391,11 @@ struct ChatPRGateProposalCardView: View {
                     } else {
                         FlowChipWrap(labels: enabledChips)
                     }
+                    if gates.prContract == true, let sections = gates.requiredSections, !sections.isEmpty {
+                        Text("Sections: \(sections.joined(separator: ", ")) · Title ≤ \(gates.maxTitleLength ?? 72) chars")
+                            .font(.system(size: theme.pointSize(.micro), design: .monospaced))
+                            .foregroundStyle(p.tertiaryText)
+                    }
                 }
                 .padding(8)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -405,6 +419,15 @@ struct ChatPRGateProposalCardView: View {
                                 .padding(.vertical, 1.5)
                                 .background(p.accent.opacity(0.14), in: Capsule())
                         }
+                        Spacer(minLength: 4)
+                        if let cfg = proposal.proposedRepoConfig, PRGateConfigDisplay.hasInspectableRules(cfg) {
+                            Button(showRepoRules ? "Hide rules" : "Inspect rules") {
+                                showRepoRules.toggle()
+                            }
+                            .buttonStyle(.plain)
+                            .font(.system(size: theme.pointSize(.micro), weight: .medium))
+                            .foregroundStyle(p.accent)
+                        }
                     }
                     if let cfg = proposal.proposedRepoConfig {
                         let counts = repoConfigHighlights(cfg)
@@ -412,6 +435,9 @@ struct ChatPRGateProposalCardView: View {
                             Text(counts.joined(separator: " · "))
                                 .font(.system(size: theme.pointSize(.small)))
                                 .foregroundStyle(p.tertiaryText)
+                        }
+                        if showRepoRules && PRGateConfigDisplay.hasInspectableRules(cfg) {
+                            PRGateRepoConfigRulesView(config: cfg)
                         }
                     }
                 }
@@ -525,6 +551,54 @@ struct ChatPRGateProposalCardView: View {
         if let n = cfg.commands?.codegen?.count, n > 0 { parts.append("\(n) codegen cmd\(n == 1 ? "" : "s")") }
         if let n = cfg.forbiddenPatterns?.count, n > 0 { parts.append("\(n) forbidden pattern\(n == 1 ? "" : "s")") }
         return parts
+    }
+}
+
+/// Read-only inspector showing exact shell commands, regex rules, and globs
+/// inside a repository PR gate config (shared by chat proposal cards & Settings).
+struct PRGateRepoConfigRulesView: View {
+    @Environment(\.vesperTheme) private var theme
+    let config: API.RepositoryGateConfig
+
+    var body: some View {
+        let p = theme.palette
+        let micro = theme.pointSize(.micro)
+        let codeFont = Font.system(size: max(10, micro), design: .monospaced)
+        let metaFont = Font.system(size: max(9.5, micro - 0.5), design: .monospaced)
+        VStack(alignment: .leading, spacing: 5) {
+            ForEach(PRGateConfigDisplay.commandRows(for: config)) { cmd in
+                VStack(alignment: .leading, spacing: 1.5) {
+                    HStack(spacing: 5) {
+                        Text(cmd.category).font(.system(size: micro, weight: .semibold)).foregroundStyle(p.accent)
+                        Text(cmd.name).font(.system(size: micro, weight: .medium)).foregroundStyle(p.text)
+                        if let dir = cmd.dir { Text("in \(dir)").font(metaFont).foregroundStyle(p.tertiaryText) }
+                    }
+                    Text(cmd.run).font(codeFont).foregroundStyle(p.secondaryText).textSelection(.enabled)
+                    if !cmd.whenChanged.isEmpty {
+                        Text("when_changed: \(cmd.whenChanged.joined(separator: ", "))").font(metaFont).foregroundStyle(p.tertiaryText)
+                    }
+                }
+            }
+            ForEach(PRGateConfigDisplay.patternRows(for: config)) { rule in
+                VStack(alignment: .leading, spacing: 1.5) {
+                    HStack(spacing: 5) {
+                        Text("Pattern").font(.system(size: micro, weight: .semibold))
+                            .foregroundStyle(theme.swiftUIColor("state-human", fallback: .orange))
+                        Text(rule.name).font(.system(size: micro, weight: .medium)).foregroundStyle(p.text)
+                    }
+                    Text(rule.pattern).font(codeFont).foregroundStyle(p.secondaryText).textSelection(.enabled)
+                    if !rule.paths.isEmpty {
+                        Text("paths: \(rule.paths.joined(separator: ", "))").font(metaFont).foregroundStyle(p.tertiaryText)
+                    }
+                }
+            }
+            if let g = config.testGlobs, !g.isEmpty { Text("test_globs: \(g.joined(separator: ", "))").font(metaFont).foregroundStyle(p.tertiaryText) }
+            if let g = config.ignoreGlobs, !g.isEmpty { Text("ignore_globs: \(g.joined(separator: ", "))").font(metaFont).foregroundStyle(p.tertiaryText) }
+        }
+        .padding(7)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(theme.swiftUIColor("surface-sunken", fallback: p.surface), in: RoundedRectangle(cornerRadius: 6))
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border.opacity(0.75)))
     }
 }
 

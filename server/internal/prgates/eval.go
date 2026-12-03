@@ -5,6 +5,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -482,13 +483,21 @@ func CheckUnwiredExports(idx *codegraph.Index, cfg RepoConfig, files []DiffFile)
 	testGlobs := mergeUniqueStrings(DefaultTestGlobs, cfg.TestGlobs)
 
 	var candidatePaths []string
+	addedByPath := map[string]map[int]bool{} // nil entry means brand-new file (check all exports)
 	for _, f := range files {
 		if f.Status == "deleted" || MatchAnyGlob(ignore, f.Path) || MatchAnyGlob(testGlobs, f.Path) {
 			continue
 		}
 		norm := strings.TrimPrefix(filepath.ToSlash(f.Path), "./")
-		if codegraph.SupportedFile(norm) {
+		if !codegraph.SupportedFile(norm) {
+			continue
+		}
+		if f.Status == "added" {
 			candidatePaths = append(candidatePaths, norm)
+			addedByPath[norm] = nil
+		} else if added := extractAddedLineNumbers(f.Patch); len(added) > 0 {
+			candidatePaths = append(candidatePaths, norm)
+			addedByPath[norm] = added
 		}
 	}
 	if len(candidatePaths) == 0 {
@@ -500,13 +509,14 @@ func CheckUnwiredExports(idx *codegraph.Index, cfg RepoConfig, files []DiffFile)
 	var unwired []string
 	checked := 0
 	for _, p := range candidatePaths {
+		addedLines := addedByPath[p]
 		syms := idx.QuerySymbols(codegraph.SymbolsQuery{
 			PathPrefix:   p,
 			ExportedOnly: true,
 			Limit:        200,
 		})
 		for _, sym := range syms.Symbols {
-			if sym.File != p || !shouldCheckExportWired(sym) {
+			if sym.File != p || !shouldCheckExportWired(sym) || (addedLines != nil && !addedLines[sym.Line]) {
 				continue
 			}
 			checked++
@@ -552,6 +562,32 @@ func CheckUnwiredExports(idx *codegraph.Index, cfg RepoConfig, files []DiffFile)
 	res.Status = StatusPassed
 	res.Summary = fmt.Sprintf("All %d exported symbol(s) in changed files are wired in production code", checked)
 	return res
+}
+
+var hunkHeaderNewStartRe = regexp.MustCompile(`^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@`)
+
+func extractAddedLineNumbers(patch string) map[int]bool {
+	added := map[int]bool{}
+	curLine := 0
+	for _, line := range strings.Split(patch, "\n") {
+		if m := hunkHeaderNewStartRe.FindStringSubmatch(line); len(m) == 2 {
+			curLine, _ = strconv.Atoi(m[1])
+			continue
+		}
+		if curLine <= 0 {
+			continue
+		}
+		switch {
+		case strings.HasPrefix(line, "+++") || strings.HasPrefix(line, "---"):
+			curLine = 0
+		case strings.HasPrefix(line, "+"):
+			added[curLine] = true
+			curLine++
+		case strings.HasPrefix(line, " "):
+			curLine++
+		}
+	}
+	return added
 }
 
 func shouldCheckExportWired(sym codegraph.Symbol) bool {
@@ -656,14 +692,19 @@ func ValidateYAMLWithSamples(rawYAML string, samplePaths []string, sampleAddedLi
 		for _, l := range sampleAddedLines {
 			patchLines = append(patchLines, "+"+l)
 		}
-		targetPath := "sample.go"
-		if len(samplePaths) > 0 {
-			targetPath = samplePaths[0]
+		patch := strings.Join(patchLines, "\n")
+		targetPaths := samplePaths
+		if len(targetPaths) == 0 {
+			targetPaths = []string{"sample.go"}
 		}
-		res := CheckSecretsAndPatterns(cfg, []DiffFile{{
-			Path:  targetPath,
-			Patch: strings.Join(patchLines, "\n"),
-		}})
+		sampleFiles := make([]DiffFile, 0, len(targetPaths))
+		for _, tp := range targetPaths {
+			sampleFiles = append(sampleFiles, DiffFile{
+				Path:  tp,
+				Patch: patch,
+			})
+		}
+		res := CheckSecretsAndPatterns(cfg, sampleFiles)
 		if res.Status == StatusFailed && res.Detail != "" {
 			out.PatternViolations = strings.Split(res.Detail, "\n")
 		}

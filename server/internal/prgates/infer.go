@@ -17,6 +17,14 @@ var CandidateGlobs = []string{
 	"*/go.mod",
 	"package.json",
 	"*/package.json",
+	"pnpm-lock.yaml",
+	"*/pnpm-lock.yaml",
+	"yarn.lock",
+	"*/yarn.lock",
+	"bun.lock",
+	"bun.lockb",
+	"*/bun.lock",
+	"*/bun.lockb",
 	"Package.swift",
 	"*/Package.swift",
 	"Cargo.toml",
@@ -169,7 +177,7 @@ func Infer(files map[string][]byte) InferenceResult {
 			res.SuggestedConfig.TestGlobs = mergeUniqueStrings(res.SuggestedConfig.TestGlobs, []string{"**/*_test.go"})
 
 		case "package.json":
-			inferPackageJSON(p, dir, whenChanged, labelSuffix, files[p], &res, addStack)
+			inferPackageJSON(p, dir, whenChanged, labelSuffix, files[p], files, &res, addStack)
 
 		case "Package.swift":
 			addStack("swift")
@@ -188,7 +196,11 @@ func Infer(files map[string][]byte) InferenceResult {
 				WhenChanged: whenChanged,
 			})
 			res.SuggestedConfig.TestGlobs = mergeUniqueStrings(res.SuggestedConfig.TestGlobs, []string{"**/*Tests.swift", "**/*Test.swift"})
-			res.Notes = append(res.Notes, "SwiftUI/AppKit targets on Linux runners need the `mac` helper (e.g. `mac make -C "+dir+" test`).")
+			swiftHint := "`mac swift test`"
+			if dir != "" {
+				swiftHint = "`mac make -C " + dir + " test`"
+			}
+			res.Notes = append(res.Notes, "SwiftUI/AppKit targets on Linux runners need the `mac` helper (e.g. "+swiftHint+").")
 
 		case "Cargo.toml":
 			addStack("rust")
@@ -308,7 +320,29 @@ func Infer(files map[string][]byte) InferenceResult {
 	return res
 }
 
-func inferPackageJSON(p, dir string, whenChanged []string, labelSuffix string, raw []byte, res *InferenceResult, addStack func(string)) {
+func detectJSPackageManager(dir string, files map[string][]byte) (runPrefix, testCmd string) {
+	has := func(name string) bool {
+		if dir != "" {
+			if _, ok := files[dir+"/"+name]; ok {
+				return true
+			}
+		}
+		_, ok := files[name]
+		return ok
+	}
+	switch {
+	case has("pnpm-lock.yaml"):
+		return "pnpm run ", "pnpm test"
+	case has("yarn.lock"):
+		return "yarn ", "yarn test"
+	case has("bun.lock") || has("bun.lockb"):
+		return "bun run ", "bun test"
+	default:
+		return "npm run ", "npm test"
+	}
+}
+
+func inferPackageJSON(p, dir string, whenChanged []string, labelSuffix string, raw []byte, files map[string][]byte, res *InferenceResult, addStack func(string)) {
 	var pkg struct {
 		Scripts         map[string]string `json:"scripts"`
 		Dependencies    map[string]string `json:"dependencies"`
@@ -330,19 +364,20 @@ func inferPackageJSON(p, dir string, whenChanged []string, labelSuffix string, r
 		addStack("node")
 	}
 	res.Evidence = append(res.Evidence, p)
+	runPrefix, testCmd := detectJSPackageManager(dir, files)
 
 	if _, ok := pkg.Scripts["typecheck"]; ok {
 		res.SuggestedConfig.Commands.Build = append(res.SuggestedConfig.Commands.Build, CommandSpec{
 			Name:        "Typecheck" + labelSuffix,
 			Dir:         dir,
-			Run:         "npm run typecheck",
+			Run:         runPrefix + "typecheck",
 			WhenChanged: whenChanged,
 		})
 	} else if _, ok := pkg.Scripts["build"]; ok {
 		res.SuggestedConfig.Commands.Build = append(res.SuggestedConfig.Commands.Build, CommandSpec{
 			Name:        "Build" + labelSuffix,
 			Dir:         dir,
-			Run:         "npm run build",
+			Run:         runPrefix + "build",
 			WhenChanged: whenChanged,
 		})
 	}
@@ -350,7 +385,7 @@ func inferPackageJSON(p, dir string, whenChanged []string, labelSuffix string, r
 		res.SuggestedConfig.Commands.Lint = append(res.SuggestedConfig.Commands.Lint, CommandSpec{
 			Name:        "Lint" + labelSuffix,
 			Dir:         dir,
-			Run:         "npm run lint",
+			Run:         runPrefix + "lint",
 			WhenChanged: whenChanged,
 		})
 	}
@@ -358,7 +393,7 @@ func inferPackageJSON(p, dir string, whenChanged []string, labelSuffix string, r
 		res.SuggestedConfig.Commands.Tests = append(res.SuggestedConfig.Commands.Tests, CommandSpec{
 			Name:        "Test" + labelSuffix,
 			Dir:         dir,
-			Run:         "npm test",
+			Run:         testCmd,
 			WhenChanged: whenChanged,
 		})
 	}

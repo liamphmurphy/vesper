@@ -242,6 +242,7 @@ private struct PersonaDetailView: View {
     // Persona-level PR Quality Gates checklist
     @State private var gatePreset: API.PRGatePreset = .off
     @State private var gatePRContract = false
+    @State private var gateRequiredSectionsText = PRGateConfigDisplay.formatRequiredSections(nil)
     @State private var gateMaxTitleLength = 72
     @State private var gateCleanWorktree = false
     @State private var gateDiffBudget = false
@@ -627,24 +628,29 @@ private struct PersonaDetailView: View {
 
                 Divider()
                 Text("Tier 1 — Structure, Scope & Security").font(.subheadline.weight(.medium))
-                Toggle("PR contract enforced (imperative title & Problem / Change / Verification / Risk sections)", isOn: $gatePRContract)
+                Toggle("PR contract enforced (title limit & required body sections)", isOn: $gatePRContract)
                 if gatePRContract {
-                    Stepper("Max title length: \(gateMaxTitleLength) chars", value: $gateMaxTitleLength, in: 40...120, step: 4)
-                        .font(.caption)
-                        .padding(.leading, 20)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Stepper("Max title length: \(gateMaxTitleLength) chars", value: $gateMaxTitleLength, in: 20...200, step: 4)
+                        HStack(spacing: 8) {
+                            Text("Required sections:")
+                                .foregroundStyle(.secondary)
+                            TextField("Problem, Change, Verification, Risk", text: $gateRequiredSectionsText)
+                                .textFieldStyle(.roundedBorder)
+                        }
+                    }
+                    .font(.caption)
+                    .padding(.leading, 20)
                 }
                 Toggle("Clean worktree (fail if uncommitted or untracked files remain)", isOn: $gateCleanWorktree)
                 Toggle("Diff size budget (exclude generated & lock files)", isOn: $gateDiffBudget)
                 if gateDiffBudget {
                     HStack(spacing: 16) {
-                        Stepper("Max lines: \(gateMaxChangedLines)", value: $gateMaxChangedLines, in: 100...4000, step: 100)
-                        Stepper("Max files: \(gateMaxChangedFiles)", value: $gateMaxChangedFiles, in: 3...100, step: 1)
+                        Stepper("Max lines: \(gateMaxChangedLines)", value: $gateMaxChangedLines, in: 20...20000, step: 50)
+                        Stepper("Max files: \(gateMaxChangedFiles)", value: $gateMaxChangedFiles, in: 1...500, step: 1)
                     }
                     .font(.caption)
                     .padding(.leading, 20)
-                    Toggle("Exempt draft PRs from diff budget and full test run", isOn: $gateDraftExempt)
-                        .font(.caption)
-                        .padding(.leading, 20)
                 }
                 Toggle("Test-paired code changes (require test updates when source changes)", isOn: $gateTestPaired)
                 Toggle("No secrets or forbidden diff patterns (ingestguard + repo regex rules)", isOn: $gateNoSecretsAndPatterns)
@@ -660,6 +666,9 @@ private struct PersonaDetailView: View {
                 if enabledGateCount > 0 {
                     Divider()
                     Text("Enforcement").font(.subheadline.weight(.medium))
+                    if gatePRContract || gateDiffBudget || gateTests {
+                        Toggle("Exempt draft PRs from body sections, diff budget, and full test run", isOn: $gateDraftExempt)
+                    }
                     Toggle("Block 'Always allow repo' auto-push when any gate fails", isOn: $gateBlockAutoPush)
                     Toggle("Require explicit human override to push when gates fail", isOn: $gateRequireOverride)
                 }
@@ -683,21 +692,15 @@ private struct PersonaDetailView: View {
     }
 
     private func detectedGatePreset() -> API.PRGatePreset {
-        if enabledGateCount == 0 { return .off }
-        if gatePRContract && gateCleanWorktree && gateNoSecretsAndPatterns && !gateDiffBudget && !gateTestPaired && !gateBuild && !gateLint && !gateTests && !gateCodegenSync && !gateNoUnwiredExports {
-            return .fast
-        }
-        if gatePRContract && gateCleanWorktree && gateDiffBudget && gateMaxChangedLines == 600 && gateMaxChangedFiles == 15 && gateTestPaired && gateNoSecretsAndPatterns && gateBuild && gateLint && gateTests && !gateCodegenSync && !gateNoUnwiredExports {
-            return .standard
-        }
-        if gatePRContract && gateCleanWorktree && gateDiffBudget && gateMaxChangedLines == 400 && gateMaxChangedFiles == 12 && gateTestPaired && gateNoSecretsAndPatterns && gateBuild && gateLint && gateTests && gateCodegenSync && gateNoUnwiredExports {
-            return .strict
-        }
-        return .custom
+        PRGateConfigDisplay.detectedPreset(for: currentPRGatesPolicy(includePreset: false))
     }
 
     private func applyGatePreset(_ preset: API.PRGatePreset) {
         gatePreset = preset
+        if preset != .off && preset != .custom {
+            gateRequiredSectionsText = PRGateConfigDisplay.formatRequiredSections(nil)
+            gateDraftExempt = true
+        }
         switch preset {
         case .off:
             gatePRContract = false
@@ -763,7 +766,7 @@ private struct PersonaDetailView: View {
         }
     }
 
-    private func currentPRGatesPolicy() -> API.PersonaPRGates {
+    private func currentPRGatesPolicy(includePreset: Bool = true) -> API.PersonaPRGates {
         API.PersonaPRGates(
             blockAutoPush: gateBlockAutoPush,
             build: gateBuild,
@@ -778,8 +781,9 @@ private struct PersonaDetailView: View {
             noSecretsAndPatterns: gateNoSecretsAndPatterns,
             noUnwiredExports: gateNoUnwiredExports,
             prContract: gatePRContract,
-            preset: detectedGatePreset(),
+            preset: includePreset ? detectedGatePreset() : nil,
             requireOverride: gateRequireOverride,
+            requiredSections: PRGateConfigDisplay.parseRequiredSections(gateRequiredSectionsText),
             testPaired: gateTestPaired,
             tests: gateTests
         )
@@ -869,6 +873,7 @@ private struct PersonaDetailView: View {
         let g = p.prGates
         gatePreset = g?.preset ?? .off
         gatePRContract = g?.prContract ?? false
+        gateRequiredSectionsText = PRGateConfigDisplay.formatRequiredSections(g?.requiredSections)
         gateMaxTitleLength = g?.maxTitleLength ?? 72
         gateCleanWorktree = g?.cleanWorktree ?? false
         gateDiffBudget = g?.diffBudget ?? false

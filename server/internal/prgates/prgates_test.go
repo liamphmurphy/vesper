@@ -1,6 +1,7 @@
 package prgates_test
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -55,6 +56,30 @@ func TestPolicyPresetsAndNormalize(t *testing.T) {
 	bad := prgates.Policy{PRContract: true, MaxTitleLength: 5}
 	if err := bad.Normalize(); err == nil {
 		t.Fatal("expected error for tiny max_title_length")
+	}
+
+	// JSON unmarshal with a named preset + partial override preserves the preset's
+	// other gates instead of silently zeroing them, and flags tuned limits as custom.
+	for _, tc := range []struct {
+		raw       string
+		wantCount int
+		wantLines int
+		wantTitle int
+	}{
+		{`{"preset":"standard","codegen_sync":true}`, 9, 600, 72},
+		{`{"preset":"strict","no_unwired_exports":false}`, 9, 400, 72},
+		{`{"preset":"standard","max_title_length":100}`, 8, 600, 100},
+	} {
+		var got prgates.Policy
+		if err := json.Unmarshal([]byte(tc.raw), &got); err != nil {
+			t.Fatalf("unmarshal %s: %v", tc.raw, err)
+		}
+		if err := got.Normalize(); err != nil {
+			t.Fatalf("normalize %s: %v", tc.raw, err)
+		}
+		if got.Preset != prgates.PresetCustom || got.EnabledCount() != tc.wantCount || got.MaxChangedLines != tc.wantLines || got.MaxTitleLength != tc.wantTitle {
+			t.Fatalf("%s -> %+v", tc.raw, got)
+		}
 	}
 }
 
@@ -303,6 +328,53 @@ func Run() bool { return capprofile.WiredHelper() }
 	if skipRes.Status != prgates.StatusSkipped {
 		t.Fatalf("expected skip for python file, got %+v", skipRes)
 	}
+
+	// Modifying an existing file without adding a new export must NOT flag legacy unused exports.
+	modLegacy := prgates.CheckUnwiredExports(idx, prgates.RepoConfig{}, []prgates.DiffFile{
+		{
+			Path:   "server/internal/capprofile/profiles.go",
+			Status: "modified",
+			Patch:  "@@ -4,1 +4,1 @@\n-func WiredHelper() bool { return false }\n+func WiredHelper() bool { return true }\n",
+		},
+	})
+	if modLegacy.Status != prgates.StatusPassed {
+		t.Fatalf("expected modified file with only wired edit to pass (legacy AllowsTool untouched), got %+v", modLegacy)
+	}
+
+	// Adding an unwired export on a modified line DOES fail on that symbol only.
+	modAddedUnwired := prgates.CheckUnwiredExports(idx, prgates.RepoConfig{}, []prgates.DiffFile{
+		{
+			Path:   "server/internal/capprofile/profiles.go",
+			Status: "modified",
+			Patch:  "@@ -2,2 +2,3 @@\n \n+func AllowsTool(name string) bool { return true }\n func WiredHelper() bool { return true }\n",
+		},
+	})
+	if modAddedUnwired.Status != prgates.StatusFailed || !strings.Contains(modAddedUnwired.Detail, "AllowsTool") {
+		t.Fatalf("expected newly added AllowsTool in modified file to fail, got %+v", modAddedUnwired)
+	}
+}
+
+func TestInferPackageManagersAndRootSwiftNote(t *testing.T) {
+	files := map[string][]byte{
+		"web/package.json":   []byte(`{"scripts":{"typecheck":"tsc --noEmit","lint":"eslint .","test":"vitest"},"devDependencies":{"typescript":"^5"}}`),
+		"web/pnpm-lock.yaml": []byte("lockfileVersion: '9.0'\n"),
+		"Package.swift":      []byte("// swift-tools-version: 6.0\n"),
+	}
+	res := prgates.Infer(files)
+	foundPnpm := false
+	for _, c := range res.SuggestedConfig.Commands.Tests {
+		if c.Run == "pnpm test" {
+			foundPnpm = true
+		}
+	}
+	if !foundPnpm {
+		t.Fatalf("expected pnpm test from pnpm-lock.yaml, got %+v", res.SuggestedConfig.Commands.Tests)
+	}
+	for _, note := range res.Notes {
+		if strings.Contains(note, "make -C  test") {
+			t.Fatalf("root Package.swift produced malformed note: %q", note)
+		}
+	}
 }
 
 func TestValidateYAMLWithSamples(t *testing.T) {
@@ -329,6 +401,12 @@ forbidden_patterns:
 	}
 	if len(res.PatternViolations) != 1 || !strings.Contains(res.PatternViolations[0], "no-panic") {
 		t.Fatalf("pattern violations = %+v", res.PatternViolations)
+	}
+
+	// Non-first sample path must also be evaluated against forbidden_patterns.
+	multi := prgates.ValidateYAMLWithSamples(raw, []string{"README.md", "server/internal/foo/b.go"}, []string{`panic("boom")`})
+	if len(multi.PatternViolations) != 1 || !strings.Contains(multi.PatternViolations[0], "server/internal/foo/b.go") {
+		t.Fatalf("expected second sample path to match forbidden pattern, got %+v", multi.PatternViolations)
 	}
 }
 

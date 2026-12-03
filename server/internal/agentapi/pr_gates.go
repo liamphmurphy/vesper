@@ -21,7 +21,7 @@ import (
 const (
 	prGateJobPollInterval = 40 * time.Millisecond
 	prGateInferTimeout    = 45 * time.Second
-	prGateRunTimeout      = 10 * time.Minute
+	prGateRunTimeout      = 30 * time.Minute
 )
 
 // PRGateInferJobParams are queued on pr_gate_jobs for op="infer".
@@ -384,7 +384,14 @@ func runPRGateJob(ctx context.Context, d Deps, c agents.Caller, toolName, op str
 		}
 		select {
 		case <-pollCtx.Done():
-			return nil, apperr.Conflict("%s timed out waiting for the runner", toolName)
+			failMsg := toolName + " timed out waiting for the runner"
+			if ctx.Err() != nil {
+				failMsg = toolName + " canceled by caller"
+			}
+			cctx, ccancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			_ = d.Q.FailPRGateJob(cctx, store.FailPRGateJobParams{ID: row.ID, Error: failMsg})
+			ccancel()
+			return nil, apperr.Conflict("%s", failMsg)
 		case <-t.C:
 		}
 	}
