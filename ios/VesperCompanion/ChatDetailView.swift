@@ -48,6 +48,9 @@ struct ChatDetailView: View {
     @State private var threadTarget: ThreadTarget?
     @State private var showParticipants = false
     @State private var showLiveVoice = false
+    @State private var dismissedSuggestedMessageId: String?
+    @State private var sendingSuggestedPrompt = false
+    @AppStorage(ChatSuggestedPromptsPreference.enabledKey) private var showSuggestedPrompts = true
 
     private static let liveBottomId = "live-activity-card"
 
@@ -79,6 +82,16 @@ struct ChatDetailView: View {
         let isRunning = session?.state == .running
         let title = session.map { $0.title.isEmpty ? initialTitle : $0.title } ?? initialTitle
         let loadError = (session == nil && messages.isEmpty) ? (chatEntry.error ?? messagesEntry.error)?.userMessage : nil
+        let activeSuggestions = ChatSuggestedPromptsLogic.active(
+            messages: messages,
+            sessionState: session?.state,
+            archived: session?.archived == true,
+            hasDraftText: !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            hasQueuedFollowups: !followups.isEmpty,
+            hasLivePlan: false,
+            dismissedMessageId: dismissedSuggestedMessageId,
+            enabled: showSuggestedPrompts
+        )
 
         VStack(spacing: 0) {
             transcript(
@@ -108,6 +121,10 @@ struct ChatDetailView: View {
 
             if !followups.isEmpty {
                 followupsTray(followups)
+            }
+
+            if let activeSuggestions {
+                suggestedPromptsStrip(activeSuggestions)
             }
 
             if let err = errorMessage ?? loadError {
@@ -540,6 +557,110 @@ struct ChatDetailView: View {
         .overlay(alignment: .top) { Divider() }
     }
 
+    private func suggestedPromptsStrip(_ active: ActiveSuggestedPrompts) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 5) {
+                Image(systemName: "sparkles")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(Color.accentColor)
+                Text("Suggested next")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 8)
+                Button {
+                    withAnimation(.easeOut(duration: 0.15)) {
+                        dismissedSuggestedMessageId = active.messageId
+                    }
+                } label: {
+                    Text("Hide")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Hide suggested prompts")
+            }
+            .padding(.horizontal, 12)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(Array(active.items.enumerated()), id: \.offset) { _, item in
+                        let subtitle = ChatSuggestedPromptsLogic.subtitlePreview(for: item)
+                        Button {
+                            guard !sendingSuggestedPrompt else { return }
+                            Task {
+                                sendingSuggestedPrompt = true
+                                defer { sendingSuggestedPrompt = false }
+                                let sent = await sendSuggestedReply(item.prompt)
+                                if sent {
+                                    dismissedSuggestedMessageId = active.messageId
+                                }
+                            }
+                        } label: {
+                            HStack(alignment: .center, spacing: 8) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(item.label)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                    if let subtitle {
+                                        Text(subtitle)
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                }
+                                Image(systemName: "arrow.up.circle.fill")
+                                    .font(.callout)
+                                    .foregroundStyle(Color.accentColor)
+                            }
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 8)
+                            .frame(maxWidth: 240, alignment: .leading)
+                            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12)
+                                    .stroke(Color(.separator).opacity(0.45), lineWidth: 0.75)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(sendingSuggestedPrompt)
+                        .contextMenu {
+                            Button {
+                                guard !sendingSuggestedPrompt else { return }
+                                Task {
+                                    sendingSuggestedPrompt = true
+                                    defer { sendingSuggestedPrompt = false }
+                                    let sent = await sendSuggestedReply(item.prompt)
+                                    if sent {
+                                        dismissedSuggestedMessageId = active.messageId
+                                    }
+                                }
+                            } label: {
+                                Label("Send now", systemImage: "arrow.up.circle")
+                            }
+                            Button {
+                                draft = item.prompt
+                            } label: {
+                                Label("Edit in composer", systemImage: "pencil")
+                            }
+                            Button(role: .destructive) {
+                                dismissedSuggestedMessageId = active.messageId
+                            } label: {
+                                Label("Hide suggestions", systemImage: "eye.slash")
+                            }
+                        }
+                        .accessibilityLabel(item.label)
+                        .accessibilityHint("Tap to send, or press and hold to edit in composer")
+                    }
+                }
+                .padding(.horizontal, 12)
+            }
+        }
+        .padding(.vertical, 8)
+        .background(.bar)
+        .overlay(alignment: .top) { Divider() }
+    }
+
     private func scrollToBottom(_ proxy: ScrollViewProxy, running: Bool, lastId: String?) {
         if running {
             withAnimation { proxy.scrollTo(Self.liveBottomId, anchor: .bottom) }
@@ -628,10 +749,17 @@ struct ChatDetailView: View {
     }
 
     private func sendReply(_ text: String) async {
+        _ = await sendSuggestedReply(text)
+    }
+
+    @discardableResult
+    private func sendSuggestedReply(_ text: String) async -> Bool {
         do {
             handle(try await ChatComposerSender(connection: connection, chatId: chatId).send(body: text))
+            return true
         } catch {
             errorMessage = (error as? APIError)?.userMessage ?? error.localizedDescription
+            return false
         }
     }
 
