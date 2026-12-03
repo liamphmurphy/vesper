@@ -1,0 +1,253 @@
+package runs
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/liamphmurphy/vesper/server/internal/apperr"
+	"github.com/liamphmurphy/vesper/server/internal/personas"
+	"github.com/liamphmurphy/vesper/server/internal/prgates"
+	"github.com/liamphmurphy/vesper/server/internal/store"
+)
+
+const (
+	MaxPendingPRGateProposals   = 10
+	MaxPRGateProposalSummaryLen = 800
+)
+
+// PRGateProposalInput is what propose_pr_gate_settings submits.
+type PRGateProposalInput struct {
+	PersonaName string
+	PRGates     *prgates.Policy
+	Repository  string
+	RepoConfig  *prgates.RepoConfig
+	Summary     string
+}
+
+// PRGateProposalDecision holds the decided proposal and any updated persona.
+type PRGateProposalDecision struct {
+	Proposal      store.PrGateProposal
+	TargetPersona *store.Persona
+}
+
+// ProposePRGateSettings validates and records an approval-gated PR quality
+// gates configuration proposal for a persona and/or repository.
+func (s *Service) ProposePRGateSettings(ctx context.Context, ws, runID uuid.UUID, in PRGateProposalInput) (store.PrGateProposal, *store.Persona, error) {
+	var out store.PrGateProposal
+	var target *store.Persona
+
+	if in.PRGates == nil && in.RepoConfig == nil {
+		return out, nil, apperr.Invalid("proposal", "provide pr_gates (for a persona) and/or repo_config (for a repository)")
+	}
+	var prGatesRaw []byte
+	if in.PRGates != nil {
+		var err error
+		prGatesRaw, err = in.PRGates.MarshalJSONBytes()
+		if err != nil {
+			return out, nil, err
+		}
+	}
+	var repoCfgRaw []byte
+	repoURL := strings.TrimSpace(in.Repository)
+	if in.RepoConfig != nil {
+		cfgCopy := *in.RepoConfig
+		if err := cfgCopy.NormalizeAndValidate(); err != nil {
+			return out, nil, err
+		}
+		var err error
+		repoCfgRaw, err = json.Marshal(cfgCopy)
+		if err != nil {
+			return out, nil, err
+		}
+	}
+	summary := strings.TrimSpace(in.Summary)
+	if utf8.RuneCountInString(summary) > MaxPRGateProposalSummaryLen {
+		return out, nil, apperr.Invalid("summary", "must be at most %d characters", MaxPRGateProposalSummaryLen)
+	}
+
+	err := s.tx(ctx, func(q *store.Queries) error {
+		run, err := q.GetRun(ctx, store.GetRunParams{ID: runID, WorkspaceID: ws})
+		if err != nil {
+			return err
+		}
+		if run.Purpose != "chat" || run.State != "running" {
+			return apperr.Conflict("propose_pr_gate_settings only works while answering a message in a chat")
+		}
+		found, err := q.ChatSessionForRun(ctx, &run.ID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return apperr.Conflict("this chat run is no longer attached to a chat")
+		}
+		if err != nil {
+			return err
+		}
+		chat, err := q.LockChatSession(ctx, store.LockChatSessionParams{ID: found.ID, WorkspaceID: ws})
+		if err != nil {
+			return err
+		}
+		ps, err := ownerPersonas(ctx, q, chat)
+		if err != nil {
+			return err
+		}
+
+		var targetID *uuid.UUID
+		if in.PRGates != nil {
+			t, err := resolveCharacterTarget(ps, chat, in.PersonaName)
+			if err != nil {
+				return err
+			}
+			target = &t
+			id := t.ID
+			targetID = &id
+		}
+
+		var repoPtr *string
+		if in.RepoConfig != nil {
+			if repoURL == "" && chat.RepoUrl != nil {
+				repoURL = *chat.RepoUrl
+			}
+			if repoURL == "" {
+				repos, err := q.ChatRepositories(ctx, chat.ID)
+				if err != nil {
+					return err
+				}
+				if len(repos) > 0 {
+					repoURL = repos[0].RepoUrl
+				}
+			}
+			if repoURL == "" {
+				return apperr.Invalid("repository", "specify which repository these gate overrides apply to")
+			}
+			repoPtr = &repoURL
+		}
+
+		if err := q.SupersedePendingPRGateProposals(ctx, store.SupersedePendingPRGateProposalsParams{
+			ChatID:          chat.ID,
+			TargetPersonaID: targetID,
+			Repository:      repoPtr,
+		}); err != nil {
+			return err
+		}
+		n, err := q.CountPendingPRGateProposals(ctx, chat.ID)
+		if err != nil {
+			return err
+		}
+		if n >= MaxPendingPRGateProposals {
+			return apperr.Conflict("%d PR gate proposals are already waiting in this chat; ask the person to decide those first", n)
+		}
+
+		var proposedBy *uuid.UUID
+		if speaker := ChatSpeakerID(chat); speaker != nil {
+			if slices.ContainsFunc(ps, func(p store.Persona) bool { return p.ID == *speaker }) {
+				proposedBy = speaker
+			}
+		}
+
+		out, err = q.CreatePRGateProposal(ctx, store.CreatePRGateProposalParams{
+			WorkspaceID:     ws,
+			UserID:          chat.CreatedBy,
+			ChatID:          chat.ID,
+			RunID:           &run.ID,
+			ProposedBy:      proposedBy,
+			TargetPersonaID: targetID,
+			ProposedPrGates: prGatesRaw,
+			Repository:      repoPtr,
+			ProposedRepoCfg: repoCfgRaw,
+			Summary:         summary,
+		})
+		if err != nil {
+			return err
+		}
+		_, err = q.BumpChatRevision(ctx, chat.ID)
+		return err
+	})
+	return out, target, err
+}
+
+// ListPRGateProposals lists PR gate configuration proposals in a chat, oldest first.
+func (s *Service) ListPRGateProposals(ctx context.Context, ws, user, chatID uuid.UUID) ([]store.PrGateProposal, error) {
+	q := store.New(s.Pool)
+	chat, err := q.GetChatSession(ctx, store.GetChatSessionParams{ID: chatID, WorkspaceID: ws})
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && chat.CreatedBy != user) {
+		return nil, apperr.ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return q.ListPRGateProposals(ctx, chat.ID)
+}
+
+// DecidePRGateProposal approves or declines a pending PR gate proposal.
+// Approving atomically updates the target persona's pr_gates and/or the
+// repository's per-repo gate_config override.
+func (s *Service) DecidePRGateProposal(ctx context.Context, ws, user, chatID, id uuid.UUID, approve bool) (PRGateProposalDecision, error) {
+	var out PRGateProposalDecision
+	o := personas.Owner{WorkspaceID: ws, UserID: user}
+	err := s.tx(ctx, func(q *store.Queries) error {
+		if err := personas.LockOwner(ctx, q, o); err != nil {
+			return err
+		}
+		chat, err := lockChat(ctx, q, ws, user, chatID)
+		if err != nil {
+			return err
+		}
+		prop, err := q.LockPRGateProposal(ctx, store.LockPRGateProposalParams{ID: id, ChatID: chat.ID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return apperr.ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if prop.State != "pending" {
+			return apperr.Conflict("this PR gate proposal was already %s", prop.State)
+		}
+
+		nextState := "declined"
+		if approve {
+			nextState = "approved"
+			if prop.TargetPersonaID != nil && len(prop.ProposedPrGates) > 0 {
+				updated, err := q.SetPersonaPRGates(ctx, store.SetPersonaPRGatesParams{
+					ID:          *prop.TargetPersonaID,
+					WorkspaceID: ws,
+					UserID:      user,
+					PrGates:     prop.ProposedPrGates,
+				})
+				if errors.Is(err, pgx.ErrNoRows) {
+					return apperr.Conflict("the target persona no longer exists")
+				}
+				if err != nil {
+					return err
+				}
+				out.TargetPersona = &updated
+				if err := personas.NotifyChats(ctx, q, updated.ID); err != nil {
+					return err
+				}
+			}
+			if prop.Repository != nil && strings.TrimSpace(*prop.Repository) != "" && len(prop.ProposedRepoCfg) > 0 {
+				if _, err := q.SetRepositoryGateConfig(ctx, store.SetRepositoryGateConfigParams{
+					WorkspaceID: ws,
+					UserID:      user,
+					RepoUrl:     strings.TrimSpace(*prop.Repository),
+					GateConfig:  prop.ProposedRepoCfg,
+				}); err != nil {
+					return err
+				}
+			}
+		}
+
+		decided, err := q.DecidePRGateProposal(ctx, store.DecidePRGateProposalParams{ID: prop.ID, State: nextState})
+		if err != nil {
+			return err
+		}
+		out.Proposal = decided
+		_, err = q.BumpChatRevision(ctx, chat.ID)
+		return err
+	})
+	return out, err
+}

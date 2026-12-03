@@ -806,6 +806,27 @@ struct ChatPushRequestCardView: View {
             .font(.caption.monospaced())
             .foregroundStyle(.secondary)
 
+            if let report = request.gateReport {
+                let failed = report.failedCount > 0
+                let running = request.state.rawValue == "staging" || report.status == .running || report.runningCount > 0
+                HStack(spacing: 6) {
+                    Image(systemName: failed ? "exclamationmark.shield.fill" : (running ? "shield.lefthalf.filled" : "checkmark.shield.fill"))
+                        .foregroundStyle(failed ? .red : (running ? .accentColor : .green))
+                    Text(failed ? "\(report.failedCount) PR gate\(report.failedCount == 1 ? "" : "s") failed" : (running ? "Verifying PR quality gates…" : "\(report.passedCount)/\(max(report.totalCount, report.checks.count)) PR gates passed"))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(failed ? .red : .primary)
+                    Spacer()
+                    if let preset = report.preset, !preset.isEmpty {
+                        Text(preset.capitalized)
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background((failed ? Color.red : Color.green).opacity(0.1), in: RoundedRectangle(cornerRadius: 7))
+            }
+
             if let prUrl = request.prUrl, let url = URL(string: prUrl) {
                 Link(destination: url) {
                     Label(
@@ -828,14 +849,16 @@ struct ChatPushRequestCardView: View {
             }
 
             if isPending {
+                let gatesFailed = request.gateReport?.status == .failed && request.gateReport?.requireOverride == true
                 HStack(spacing: 8) {
                     Button {
-                        Task { await decide(.push) }
+                        Task { await decide(.push, overrideGates: gatesFailed ? true : nil) }
                     } label: {
-                        Label("Push & Open PR", systemImage: "arrow.up.circle.fill")
+                        Label(gatesFailed ? "Override Gates & Push" : "Push & Open PR", systemImage: "arrow.up.circle.fill")
                             .font(.caption.weight(.semibold))
                     }
                     .buttonStyle(.borderedProminent)
+                    .tint(gatesFailed ? .red : nil)
                     .controlSize(.small)
                     .disabled(busy || client == nil)
 
@@ -875,7 +898,7 @@ struct ChatPushRequestCardView: View {
             .foregroundStyle(color)
     }
 
-    private func decide(_ decision: API.PushRequestDecision.Decision) async {
+    private func decide(_ decision: API.PushRequestDecision.Decision, overrideGates: Bool? = nil) async {
         guard let client else { return }
         busy = true
         errorMessage = nil
@@ -883,7 +906,7 @@ struct ChatPushRequestCardView: View {
         do {
             _ = try await client.send(API.decidePushRequest(
                 id: request.id,
-                body: API.PushRequestDecision(decision: decision)
+                body: API.PushRequestDecision(decision: decision, overrideGates: overrideGates)
             ))
             onUpdated()
         } catch {

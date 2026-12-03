@@ -276,12 +276,45 @@ private struct PushRequestDetail: View {
                     }
                 }
             }
-            Section {
-                ActionButton(title: "Approve & Push", systemImage: "arrow.up.circle.fill", prominent: true, disabled: busy) {
-                    await store.decidePush(request, .push)
+            if let report = request.gateReport, !report.checks.isEmpty {
+                Section("PR Quality Gates") {
+                    if report.configModified == true {
+                        Label("PR modifies .vesper/gates.yaml — evaluated against base branch", systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
+                    ForEach(report.checks, id: \.id) { check in
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Image(systemName: check.status == .passed ? "checkmark.circle.fill" : (check.status == .failed ? "xmark.circle.fill" : "minus.circle"))
+                                .foregroundStyle(check.status == .passed ? .green : (check.status == .failed ? .red : .secondary))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(check.label)
+                                    .font(.subheadline)
+                                if let summary = check.summary, !summary.isEmpty {
+                                    Text(summary)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
                 }
-                ActionButton(title: "Always Allow This Repo", disabled: busy) {
-                    await store.decidePush(request, .always)
+            }
+            Section {
+                let gatesBlocked = request.gateReport?.status == .failed && request.gateReport?.requireOverride == true
+                let blocksAlways = request.gateReport?.status == .failed || request.gateReport?.configModified == true
+                ActionButton(
+                    title: gatesBlocked ? "Override Gates & Push" : "Approve & Push",
+                    systemImage: gatesBlocked ? "exclamationmark.shield.fill" : "arrow.up.circle.fill",
+                    prominent: true,
+                    disabled: busy
+                ) {
+                    await store.decidePush(request, .push, overrideGates: gatesBlocked ? true : nil)
+                }
+                if !blocksAlways {
+                    ActionButton(title: "Always Allow This Repo", disabled: busy) {
+                        await store.decidePush(request, .always)
+                    }
                 }
                 ActionButton(title: "Deny", role: .destructive, disabled: busy) {
                     await store.decidePush(request, .deny)

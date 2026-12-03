@@ -1,0 +1,97 @@
+version: 1
+
+# Vesper repository PR quality gates configuration.
+# Evaluated strictly from the base branch during push staging; modifying this
+# file in a PR flags config_modified and blocks auto-push for human review.
+
+commands:
+  build:
+    - name: Go server build
+      dir: server
+      run: go build ./...
+      when_changed:
+        - "server/**"
+        - "api/openapi.yaml"
+      timeout_seconds: 300
+    - name: Design worker typecheck
+      dir: design-worker
+      run: npm run typecheck
+      when_changed:
+        - "design-worker/**"
+      timeout_seconds: 180
+
+  lint:
+    - name: Go vet & gofmt
+      dir: server
+      run: go vet ./... && test -z "$(gofmt -l cmd internal)"
+      when_changed:
+        - "server/**"
+      timeout_seconds: 180
+
+  tests:
+    - name: Scoped Go server tests
+      dir: server
+      run: |
+        pkgs=$(printf '%s\n' "${VESPER_CHANGED_FILES:-}" | awk '
+          /^server\/migrations\// { print "./migrations"; print "./internal/transfer" }
+          /^server\/internal\/runs\/chat_tools\.go$/ { print "./internal/agentapi" }
+          /^server\/internal\/[^\/]+\// { split($0, a, "/"); print "./internal/" a[3] }
+          /^server\/cmd\/[^\/]+\// { split($0, a, "/"); print "./cmd/" a[3] }
+        ' | sort -u)
+        if [ -z "$pkgs" ]; then
+          echo "no changed Go packages to test"
+          exit 0
+        fi
+        # shellcheck disable=SC2086
+        go test -timeout 10m $pkgs
+      when_changed:
+        - "server/**"
+      timeout_seconds: 600
+    - name: Design worker tests
+      dir: design-worker
+      run: npm test
+      when_changed:
+        - "design-worker/**"
+      timeout_seconds: 180
+
+  codegen:
+    - name: OpenAPI, sqlc, and Swift API codegen sync
+      run: make gen-check
+      when_changed:
+        - "api/openapi.yaml"
+        - "server/migrations/**"
+        - "server/internal/store/queries/**"
+        - "server/sqlc.yaml"
+      timeout_seconds: 300
+
+forbidden_patterns:
+  - id: no-swallowed-sql-errors
+    name: No swallowed SQL errors
+    pattern: '_\s*=\s*[A-Za-z0-9_.]+\.(QueryRow|Query|Exec)\('
+    paths:
+      - "server/**/*.go"
+    exclude_paths:
+      - "**/*_test.go"
+    message: Handle or return SQL QueryRow/Query/Exec errors explicitly instead of discarding them with '_ ='.
+
+  - id: no-silent-httpapi-query-skip
+    name: No silent HTTP query error skipping
+    pattern: 'if\s+rows,\s*err\s*:=\s*[^;]+\.Query\([^;]+;\s*err\s*==\s*nil'
+    paths:
+      - "server/internal/httpapi/**/*.go"
+    exclude_paths:
+      - "**/*_test.go"
+    message: Do not silently treat SQL query failures as empty lists in HTTP handlers; propagate errors cleanly.
+
+test_globs:
+  - "server/**/*_test.go"
+  - "macos/Tests/**/*.swift"
+  - "design-worker/**/*.test.ts"
+
+ignore_globs:
+  - "server/internal/api/*.gen.go"
+  - "server/internal/store/*.sql.go"
+  - "server/internal/store/models.go"
+  - "server/internal/store/db.go"
+  - "server/internal/store/querier.go"
+  - "macos/Sources/VesperCore/API/Generated/**"

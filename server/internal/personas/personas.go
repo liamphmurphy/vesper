@@ -20,6 +20,7 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/agents"
 	"github.com/liamphmurphy/vesper/server/internal/apperr"
 	"github.com/liamphmurphy/vesper/server/internal/memory"
+	"github.com/liamphmurphy/vesper/server/internal/prgates"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 )
 
@@ -69,6 +70,8 @@ type NewInput struct {
 	// SuggestFollowups controls whether this persona may offer up to 3
 	// clickable follow-up prompts after replies (nil defaults to true).
 	SuggestFollowups *bool
+	// PRGates configures persona-level check-listable PR quality gates.
+	PRGates *prgates.Policy
 }
 
 // Patch edits a persona at Revision; nil fields are unchanged.
@@ -97,6 +100,8 @@ type Patch struct {
 	// off, popout (only in Live Voice) or always; a provider voice
 	// ("" for the default); a short delivery direction.
 	VoiceMode, VoiceName, VoiceStyle *string
+	// PRGates updates persona-level PR quality gate checkboxes (nil unchanged).
+	PRGates *prgates.Policy
 }
 
 // VoiceModes are the accepted voice modes.
@@ -343,6 +348,12 @@ func CreateLocked(ctx context.Context, q *store.Queries, o Owner, in NewInput) (
 			return out, err
 		}
 	}
+	var prGatesRaw []byte
+	if in.PRGates != nil {
+		if prGatesRaw, err = in.PRGates.MarshalJSONBytes(); err != nil {
+			return out, err
+		}
+	}
 	out, err = q.CreatePersona(ctx, store.CreatePersonaParams{
 		WorkspaceID: o.WorkspaceID, UserID: o.UserID, Name: name, Tone: tone, Color: color, CustomInstructions: instr, IsDefault: in.IsDefault,
 		CanCode: in.Code != nil && *in.Code, CanGenerateImages: in.Images != nil && *in.Images, Repos: repos,
@@ -350,6 +361,7 @@ func CreateLocked(ctx context.Context, q *store.Queries, o Owner, in NewInput) (
 		CanCreateConnectors: in.Connectors != nil && *in.Connectors,
 		DefaultHarness:      defHarness, DefaultModel: defModel, DefaultEffort: defEffort,
 		SuggestFollowups: in.SuggestFollowups,
+		PrGates:          prGatesRaw,
 	})
 	if err == nil {
 		for _, repo := range repos {
@@ -463,6 +475,13 @@ func (s *Service) Update(ctx context.Context, o Owner, id uuid.UUID, p Patch) (s
 			return out, err
 		}
 	}
+	var prGatesRaw []byte
+	if p.PRGates != nil {
+		var err error
+		if prGatesRaw, err = p.PRGates.MarshalJSONBytes(); err != nil {
+			return out, err
+		}
+	}
 	var repos []string // nil leaves the list alone; an empty list clears it
 	if p.Repos != nil {
 		var err error
@@ -518,6 +537,7 @@ func (s *Service) Update(ctx context.Context, o Owner, id uuid.UUID, p Patch) (s
 			SuggestFollowups: p.SuggestFollowups,
 			DefaultHarness:   nextHarness, DefaultModel: nextModel, DefaultEffort: nextEffort,
 			VoiceMode: p.VoiceMode, VoiceName: p.VoiceName, VoiceStyle: p.VoiceStyle,
+			PrGates: prGatesRaw,
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return apperr.Conflict("the persona changed since you loaded it")

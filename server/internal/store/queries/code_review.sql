@@ -18,17 +18,30 @@ SELECT * FROM chat_code_reviews WHERE chat_id = $1 ORDER BY repo_url;
 SELECT * FROM repository_push_policies WHERE user_id = $1 AND repo_url = $2;
 
 -- name: SetRepositoryPushPolicy :one
-INSERT INTO repository_push_policies (workspace_id, user_id, repo_url, auto_push, updated_at)
-VALUES ($1, $2, $3, $4, now())
-ON CONFLICT (user_id, repo_url) DO UPDATE SET auto_push = EXCLUDED.auto_push, updated_at = now()
+INSERT INTO repository_push_policies (workspace_id, user_id, repo_url, auto_push, gate_config, updated_at)
+VALUES ($1, $2, $3, $4, COALESCE(sqlc.narg(gate_config)::jsonb, '{}'::jsonb), now())
+ON CONFLICT (user_id, repo_url) DO UPDATE SET
+  auto_push = EXCLUDED.auto_push,
+  gate_config = COALESCE(sqlc.narg(gate_config)::jsonb, repository_push_policies.gate_config),
+  updated_at = now()
+RETURNING *;
+
+-- name: SetRepositoryGateConfig :one
+INSERT INTO repository_push_policies (workspace_id, user_id, repo_url, auto_push, gate_config, updated_at)
+VALUES ($1, $2, $3, false, sqlc.arg(gate_config)::jsonb, now())
+ON CONFLICT (user_id, repo_url) DO UPDATE SET
+  gate_config = EXCLUDED.gate_config,
+  updated_at = now()
 RETURNING *;
 
 -- name: ListRepositoryPushPolicies :many
-SELECT * FROM repository_push_policies WHERE workspace_id = $1 AND user_id = $2 AND auto_push ORDER BY repo_url;
+SELECT * FROM repository_push_policies
+WHERE workspace_id = $1 AND user_id = $2 AND (auto_push OR gate_config <> '{}'::jsonb)
+ORDER BY repo_url;
 
 -- name: CreatePushRequest :one
-INSERT INTO push_requests (workspace_id, user_id, chat_id, run_id, turn_id, persona_id, agent_id, repo_url, branch, title, body, draft)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING *;
+INSERT INTO push_requests (workspace_id, user_id, chat_id, run_id, turn_id, persona_id, agent_id, repo_url, branch, title, body, draft, gate_report)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, sqlc.narg(gate_report)::jsonb) RETURNING *;
 
 -- name: LinkPushRequestsToMessage :exec
 UPDATE push_requests SET message_id = sqlc.arg(message_id)
@@ -47,8 +60,12 @@ RETURNING *;
 -- What a chat asked to push and the runner hasn't staged yet, oldest first.
 SELECT * FROM push_requests WHERE chat_id = $1 AND state = 'staging' ORDER BY created_at, id;
 
+-- name: UpdatePushRequestGateReport :exec
+UPDATE push_requests SET gate_report = sqlc.arg(gate_report)::jsonb
+WHERE id = sqlc.arg(id) AND state = 'staging';
+
 -- name: SetPushRequestStaged :one
-UPDATE push_requests SET state = 'pending', base_branch = $2, base_sha = $3, head_sha = $4, staging_ref = $5, commits = $6, files = $7
+UPDATE push_requests SET state = 'pending', base_branch = $2, base_sha = $3, head_sha = $4, staging_ref = $5, commits = $6, files = $7, gate_report = COALESCE(sqlc.narg(gate_report)::jsonb, gate_report)
 WHERE id = $1 AND state = 'staging' RETURNING *;
 
 -- name: ClaimPushRequest :one

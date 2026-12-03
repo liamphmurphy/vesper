@@ -92,7 +92,7 @@ INSERT INTO workflow_triggers (
   workspace_id, user_id, workflow_id, space_id, name, kind, filter_json,
   enabled, cooldown_seconds, max_runs_per_hour, webhook_secret_hash
 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-RETURNING id, workspace_id, user_id, workflow_id, space_id, name, kind, filter_json, enabled, cooldown_seconds, max_runs_per_hour, webhook_secret_hash, last_fired_at, run_count, last_error, created_at, updated_at
+RETURNING id, workspace_id, user_id, workflow_id, space_id, name, kind, filter_json, enabled, cooldown_seconds, max_runs_per_hour, webhook_secret_hash, last_fired_at, run_count, last_error, created_at, updated_at, capability_profile
 `
 
 type CreateWorkflowTriggerParams struct {
@@ -142,6 +142,7 @@ func (q *Queries) CreateWorkflowTrigger(ctx context.Context, arg CreateWorkflowT
 		&i.LastError,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.CapabilityProfile,
 	)
 	return i, err
 }
@@ -166,7 +167,7 @@ func (q *Queries) DeleteWorkflowTrigger(ctx context.Context, arg DeleteWorkflowT
 }
 
 const getWorkflowTrigger = `-- name: GetWorkflowTrigger :one
-SELECT t.id, t.workspace_id, t.user_id, t.workflow_id, t.space_id, t.name, t.kind, t.filter_json, t.enabled, t.cooldown_seconds, t.max_runs_per_hour, t.webhook_secret_hash, t.last_fired_at, t.run_count, t.last_error, t.created_at, t.updated_at, w.name AS workflow_name, w.published_version AS workflow_published_version
+SELECT t.id, t.workspace_id, t.user_id, t.workflow_id, t.space_id, t.name, t.kind, t.filter_json, t.enabled, t.cooldown_seconds, t.max_runs_per_hour, t.webhook_secret_hash, t.last_fired_at, t.run_count, t.last_error, t.created_at, t.updated_at, t.capability_profile, w.name AS workflow_name, w.published_version AS workflow_published_version
 FROM workflow_triggers t
 JOIN workflows w ON w.id = t.workflow_id
 WHERE t.id = $1 AND t.workspace_id = $2 AND t.user_id = $3
@@ -196,6 +197,7 @@ type GetWorkflowTriggerRow struct {
 	LastError                string
 	CreatedAt                time.Time
 	UpdatedAt                time.Time
+	CapabilityProfile        string
 	WorkflowName             string
 	WorkflowPublishedVersion int32
 }
@@ -221,6 +223,7 @@ func (q *Queries) GetWorkflowTrigger(ctx context.Context, arg GetWorkflowTrigger
 		&i.LastError,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.CapabilityProfile,
 		&i.WorkflowName,
 		&i.WorkflowPublishedVersion,
 	)
@@ -228,7 +231,7 @@ func (q *Queries) GetWorkflowTrigger(ctx context.Context, arg GetWorkflowTrigger
 }
 
 const getWorkflowTriggerByID = `-- name: GetWorkflowTriggerByID :one
-SELECT t.id, t.workspace_id, t.user_id, t.workflow_id, t.space_id, t.name, t.kind, t.filter_json, t.enabled, t.cooldown_seconds, t.max_runs_per_hour, t.webhook_secret_hash, t.last_fired_at, t.run_count, t.last_error, t.created_at, t.updated_at, w.name AS workflow_name, w.published_version AS workflow_published_version
+SELECT t.id, t.workspace_id, t.user_id, t.workflow_id, t.space_id, t.name, t.kind, t.filter_json, t.enabled, t.cooldown_seconds, t.max_runs_per_hour, t.webhook_secret_hash, t.last_fired_at, t.run_count, t.last_error, t.created_at, t.updated_at, t.capability_profile, w.name AS workflow_name, w.published_version AS workflow_published_version
 FROM workflow_triggers t
 JOIN workflows w ON w.id = t.workflow_id
 WHERE t.id = $1
@@ -252,6 +255,7 @@ type GetWorkflowTriggerByIDRow struct {
 	LastError                string
 	CreatedAt                time.Time
 	UpdatedAt                time.Time
+	CapabilityProfile        string
 	WorkflowName             string
 	WorkflowPublishedVersion int32
 }
@@ -277,6 +281,7 @@ func (q *Queries) GetWorkflowTriggerByID(ctx context.Context, id uuid.UUID) (Get
 		&i.LastError,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.CapabilityProfile,
 		&i.WorkflowName,
 		&i.WorkflowPublishedVersion,
 	)
@@ -305,7 +310,7 @@ func (q *Queries) HasFiredDedupEvent(ctx context.Context, arg HasFiredDedupEvent
 }
 
 const listAllEnabledTriggersByKind = `-- name: ListAllEnabledTriggersByKind :many
-SELECT t.id, t.workspace_id, t.user_id, t.workflow_id, t.space_id, t.name, t.kind, t.filter_json, t.enabled, t.cooldown_seconds, t.max_runs_per_hour, t.webhook_secret_hash, t.last_fired_at, t.run_count, t.last_error, t.created_at, t.updated_at, w.name AS workflow_name, w.published_version AS workflow_published_version
+SELECT t.id, t.workspace_id, t.user_id, t.workflow_id, t.space_id, t.name, t.kind, t.filter_json, t.enabled, t.cooldown_seconds, t.max_runs_per_hour, t.webhook_secret_hash, t.last_fired_at, t.run_count, t.last_error, t.created_at, t.updated_at, t.capability_profile, w.name AS workflow_name, w.published_version AS workflow_published_version
 FROM workflow_triggers t
 JOIN workflows w ON w.id = t.workflow_id
 WHERE t.kind = $1
@@ -332,6 +337,7 @@ type ListAllEnabledTriggersByKindRow struct {
 	LastError                string
 	CreatedAt                time.Time
 	UpdatedAt                time.Time
+	CapabilityProfile        string
 	WorkflowName             string
 	WorkflowPublishedVersion int32
 }
@@ -363,6 +369,7 @@ func (q *Queries) ListAllEnabledTriggersByKind(ctx context.Context, kind string)
 			&i.LastError,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.CapabilityProfile,
 			&i.WorkflowName,
 			&i.WorkflowPublishedVersion,
 		); err != nil {
@@ -455,7 +462,7 @@ func (q *Queries) ListAutomationEvents(ctx context.Context, arg ListAutomationEv
 }
 
 const listEnabledTriggersByKind = `-- name: ListEnabledTriggersByKind :many
-SELECT t.id, t.workspace_id, t.user_id, t.workflow_id, t.space_id, t.name, t.kind, t.filter_json, t.enabled, t.cooldown_seconds, t.max_runs_per_hour, t.webhook_secret_hash, t.last_fired_at, t.run_count, t.last_error, t.created_at, t.updated_at, w.name AS workflow_name, w.published_version AS workflow_published_version
+SELECT t.id, t.workspace_id, t.user_id, t.workflow_id, t.space_id, t.name, t.kind, t.filter_json, t.enabled, t.cooldown_seconds, t.max_runs_per_hour, t.webhook_secret_hash, t.last_fired_at, t.run_count, t.last_error, t.created_at, t.updated_at, t.capability_profile, w.name AS workflow_name, w.published_version AS workflow_published_version
 FROM workflow_triggers t
 JOIN workflows w ON w.id = t.workflow_id
 WHERE t.workspace_id = $1
@@ -488,6 +495,7 @@ type ListEnabledTriggersByKindRow struct {
 	LastError                string
 	CreatedAt                time.Time
 	UpdatedAt                time.Time
+	CapabilityProfile        string
 	WorkflowName             string
 	WorkflowPublishedVersion int32
 }
@@ -519,6 +527,7 @@ func (q *Queries) ListEnabledTriggersByKind(ctx context.Context, arg ListEnabled
 			&i.LastError,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.CapabilityProfile,
 			&i.WorkflowName,
 			&i.WorkflowPublishedVersion,
 		); err != nil {
@@ -660,7 +669,7 @@ func (q *Queries) ListUpcomingCalendarEventsForTriggers(ctx context.Context, arg
 
 const listWorkflowTriggers = `-- name: ListWorkflowTriggers :many
 
-SELECT t.id, t.workspace_id, t.user_id, t.workflow_id, t.space_id, t.name, t.kind, t.filter_json, t.enabled, t.cooldown_seconds, t.max_runs_per_hour, t.webhook_secret_hash, t.last_fired_at, t.run_count, t.last_error, t.created_at, t.updated_at, w.name AS workflow_name, w.published_version AS workflow_published_version
+SELECT t.id, t.workspace_id, t.user_id, t.workflow_id, t.space_id, t.name, t.kind, t.filter_json, t.enabled, t.cooldown_seconds, t.max_runs_per_hour, t.webhook_secret_hash, t.last_fired_at, t.run_count, t.last_error, t.created_at, t.updated_at, t.capability_profile, w.name AS workflow_name, w.published_version AS workflow_published_version
 FROM workflow_triggers t
 JOIN workflows w ON w.id = t.workflow_id
 WHERE t.workspace_id = $1 AND t.user_id = $2
@@ -691,6 +700,7 @@ type ListWorkflowTriggersRow struct {
 	LastError                string
 	CreatedAt                time.Time
 	UpdatedAt                time.Time
+	CapabilityProfile        string
 	WorkflowName             string
 	WorkflowPublishedVersion int32
 }
@@ -723,6 +733,7 @@ func (q *Queries) ListWorkflowTriggers(ctx context.Context, arg ListWorkflowTrig
 			&i.LastError,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.CapabilityProfile,
 			&i.WorkflowName,
 			&i.WorkflowPublishedVersion,
 		); err != nil {
@@ -772,7 +783,7 @@ UPDATE workflow_triggers
 SET webhook_secret_hash = $4,
     updated_at = now()
 WHERE id = $1 AND workspace_id = $2 AND user_id = $3
-RETURNING id, workspace_id, user_id, workflow_id, space_id, name, kind, filter_json, enabled, cooldown_seconds, max_runs_per_hour, webhook_secret_hash, last_fired_at, run_count, last_error, created_at, updated_at
+RETURNING id, workspace_id, user_id, workflow_id, space_id, name, kind, filter_json, enabled, cooldown_seconds, max_runs_per_hour, webhook_secret_hash, last_fired_at, run_count, last_error, created_at, updated_at, capability_profile
 `
 
 type RotateWorkflowTriggerWebhookSecretParams struct {
@@ -808,6 +819,7 @@ func (q *Queries) RotateWorkflowTriggerWebhookSecret(ctx context.Context, arg Ro
 		&i.LastError,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.CapabilityProfile,
 	)
 	return i, err
 }
@@ -822,7 +834,7 @@ SET name = $4,
     max_runs_per_hour = $9,
     updated_at = now()
 WHERE id = $1 AND workspace_id = $2 AND user_id = $3
-RETURNING id, workspace_id, user_id, workflow_id, space_id, name, kind, filter_json, enabled, cooldown_seconds, max_runs_per_hour, webhook_secret_hash, last_fired_at, run_count, last_error, created_at, updated_at
+RETURNING id, workspace_id, user_id, workflow_id, space_id, name, kind, filter_json, enabled, cooldown_seconds, max_runs_per_hour, webhook_secret_hash, last_fired_at, run_count, last_error, created_at, updated_at, capability_profile
 `
 
 type UpdateWorkflowTriggerParams struct {
@@ -868,6 +880,7 @@ func (q *Queries) UpdateWorkflowTrigger(ctx context.Context, arg UpdateWorkflowT
 		&i.LastError,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.CapabilityProfile,
 	)
 	return i, err
 }

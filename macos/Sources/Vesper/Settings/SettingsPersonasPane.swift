@@ -239,6 +239,25 @@ private struct PersonaDetailView: View {
     @State private var repos: [String] = []
     @State private var newRepo = ""
 
+    // Persona-level PR Quality Gates checklist
+    @State private var gatePreset: API.PRGatePreset = .off
+    @State private var gatePRContract = false
+    @State private var gateMaxTitleLength = 72
+    @State private var gateCleanWorktree = false
+    @State private var gateDiffBudget = false
+    @State private var gateMaxChangedLines = 600
+    @State private var gateMaxChangedFiles = 15
+    @State private var gateDraftExempt = true
+    @State private var gateTestPaired = false
+    @State private var gateNoSecretsAndPatterns = false
+    @State private var gateBuild = false
+    @State private var gateLint = false
+    @State private var gateTests = false
+    @State private var gateCodegenSync = false
+    @State private var gateNoUnwiredExports = false
+    @State private var gateBlockAutoPush = true
+    @State private var gateRequireOverride = true
+
     @State private var loadedRevision: Int?
     @State private var loadedId: String?
     @State private var busy = false
@@ -545,6 +564,7 @@ private struct PersonaDetailView: View {
                     )
                     patchPersona(API.PersonaPatch(
                         capabilities: caps,
+                        prGates: currentPRGatesPolicy(),
                         repos: repos,
                         revision: persona.revision,
                         work: work
@@ -554,6 +574,215 @@ private struct PersonaDetailView: View {
                 .disabled(busy)
             }
         }
+
+        if capCode {
+            prGatesCard
+        }
+    }
+
+    private var enabledGateCount: Int {
+        [
+            gatePRContract, gateCleanWorktree, gateDiffBudget, gateTestPaired, gateNoSecretsAndPatterns,
+            gateBuild, gateLint, gateTests, gateCodegenSync, gateNoUnwiredExports,
+        ].filter { $0 }.count
+    }
+
+    @ViewBuilder private var prGatesCard: some View {
+        SettingsCard(
+            "PR Quality Gates",
+            subtitle: "Check-listable hard gates enforced for \(persona.name) on request_push and independently in a credential-free runner workspace. Stack commands resolve from repo overrides → base-branch .vesper/gates.yaml → auto-inference."
+        ) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 10) {
+                    Picker("Preset", selection: Binding(
+                        get: { detectedGatePreset() },
+                        set: { applyGatePreset($0) }
+                    )) {
+                        Text("Off").tag(API.PRGatePreset.off)
+                        Text("Fast").tag(API.PRGatePreset.fast)
+                        Text("Standard").tag(API.PRGatePreset.standard)
+                        Text("Strict").tag(API.PRGatePreset.strict)
+                        if detectedGatePreset() == .custom {
+                            Text("Custom").tag(API.PRGatePreset.custom)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                }
+
+                // Live strictness meter
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text("Strictness: \(enabledGateCount) of 10 gates active")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        SettingsBadge(
+                            label: detectedGatePreset().rawValue.capitalized,
+                            tone: enabledGateCount == 0 ? .neutral : (enabledGateCount >= 8 ? .done : .human)
+                        )
+                    }
+                    ProgressView(value: Double(enabledGateCount), total: 10.0)
+                        .tint(enabledGateCount >= 8 ? .green : .accentColor)
+                }
+
+                Divider()
+                Text("Tier 1 — Structure, Scope & Security").font(.subheadline.weight(.medium))
+                Toggle("PR contract enforced (imperative title & Problem / Change / Verification / Risk sections)", isOn: $gatePRContract)
+                if gatePRContract {
+                    Stepper("Max title length: \(gateMaxTitleLength) chars", value: $gateMaxTitleLength, in: 40...120, step: 4)
+                        .font(.caption)
+                        .padding(.leading, 20)
+                }
+                Toggle("Clean worktree (fail if uncommitted or untracked files remain)", isOn: $gateCleanWorktree)
+                Toggle("Diff size budget (exclude generated & lock files)", isOn: $gateDiffBudget)
+                if gateDiffBudget {
+                    HStack(spacing: 16) {
+                        Stepper("Max lines: \(gateMaxChangedLines)", value: $gateMaxChangedLines, in: 100...4000, step: 100)
+                        Stepper("Max files: \(gateMaxChangedFiles)", value: $gateMaxChangedFiles, in: 3...100, step: 1)
+                    }
+                    .font(.caption)
+                    .padding(.leading, 20)
+                    Toggle("Exempt draft PRs from diff budget and full test run", isOn: $gateDraftExempt)
+                        .font(.caption)
+                        .padding(.leading, 20)
+                }
+                Toggle("Test-paired code changes (require test updates when source changes)", isOn: $gateTestPaired)
+                Toggle("No secrets or forbidden diff patterns (ingestguard + repo regex rules)", isOn: $gateNoSecretsAndPatterns)
+
+                Divider()
+                Text("Tier 2 — Independent Runner Verification").font(.subheadline.weight(.medium))
+                Toggle("Build / typecheck passes", isOn: $gateBuild)
+                Toggle("Lint & format clean", isOn: $gateLint)
+                Toggle("Tests pass (with VESPER_CHANGED_FILES)", isOn: $gateTests)
+                Toggle("Codegen & lockfiles in sync", isOn: $gateCodegenSync)
+                Toggle("No dead / unwired exports (CodeGraph: Go, Swift, TS, JS)", isOn: $gateNoUnwiredExports)
+
+                if enabledGateCount > 0 {
+                    Divider()
+                    Text("Enforcement").font(.subheadline.weight(.medium))
+                    Toggle("Block 'Always allow repo' auto-push when any gate fails", isOn: $gateBlockAutoPush)
+                    Toggle("Require explicit human override to push when gates fail", isOn: $gateRequireOverride)
+                }
+
+                HStack {
+                    Text("Tip: Ask \(persona.name) in chat to inspect a repo (`infer_repo_gates`) and draft `.vesper/gates.yaml`.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button(busy ? "Saving…" : "Save PR Gates") {
+                        patchPersona(API.PersonaPatch(
+                            prGates: currentPRGatesPolicy(),
+                            revision: persona.revision
+                        ))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(busy)
+                }
+            }
+        }
+    }
+
+    private func detectedGatePreset() -> API.PRGatePreset {
+        if enabledGateCount == 0 { return .off }
+        if gatePRContract && gateCleanWorktree && gateNoSecretsAndPatterns && !gateDiffBudget && !gateTestPaired && !gateBuild && !gateLint && !gateTests && !gateCodegenSync && !gateNoUnwiredExports {
+            return .fast
+        }
+        if gatePRContract && gateCleanWorktree && gateDiffBudget && gateMaxChangedLines == 600 && gateMaxChangedFiles == 15 && gateTestPaired && gateNoSecretsAndPatterns && gateBuild && gateLint && gateTests && !gateCodegenSync && !gateNoUnwiredExports {
+            return .standard
+        }
+        if gatePRContract && gateCleanWorktree && gateDiffBudget && gateMaxChangedLines == 400 && gateMaxChangedFiles == 12 && gateTestPaired && gateNoSecretsAndPatterns && gateBuild && gateLint && gateTests && gateCodegenSync && gateNoUnwiredExports {
+            return .strict
+        }
+        return .custom
+    }
+
+    private func applyGatePreset(_ preset: API.PRGatePreset) {
+        gatePreset = preset
+        switch preset {
+        case .off:
+            gatePRContract = false
+            gateCleanWorktree = false
+            gateDiffBudget = false
+            gateTestPaired = false
+            gateNoSecretsAndPatterns = false
+            gateBuild = false
+            gateLint = false
+            gateTests = false
+            gateCodegenSync = false
+            gateNoUnwiredExports = false
+        case .fast:
+            gatePRContract = true
+            gateMaxTitleLength = 72
+            gateCleanWorktree = true
+            gateDiffBudget = false
+            gateTestPaired = false
+            gateNoSecretsAndPatterns = true
+            gateBuild = false
+            gateLint = false
+            gateTests = false
+            gateCodegenSync = false
+            gateNoUnwiredExports = false
+            gateBlockAutoPush = true
+            gateRequireOverride = true
+        case .standard:
+            gatePRContract = true
+            gateMaxTitleLength = 72
+            gateCleanWorktree = true
+            gateDiffBudget = true
+            gateMaxChangedLines = 600
+            gateMaxChangedFiles = 15
+            gateDraftExempt = true
+            gateTestPaired = true
+            gateNoSecretsAndPatterns = true
+            gateBuild = true
+            gateLint = true
+            gateTests = true
+            gateCodegenSync = false
+            gateNoUnwiredExports = false
+            gateBlockAutoPush = true
+            gateRequireOverride = true
+        case .strict:
+            gatePRContract = true
+            gateMaxTitleLength = 72
+            gateCleanWorktree = true
+            gateDiffBudget = true
+            gateMaxChangedLines = 400
+            gateMaxChangedFiles = 12
+            gateDraftExempt = true
+            gateTestPaired = true
+            gateNoSecretsAndPatterns = true
+            gateBuild = true
+            gateLint = true
+            gateTests = true
+            gateCodegenSync = true
+            gateNoUnwiredExports = true
+            gateBlockAutoPush = true
+            gateRequireOverride = true
+        default:
+            break
+        }
+    }
+
+    private func currentPRGatesPolicy() -> API.PersonaPRGates {
+        API.PersonaPRGates(
+            blockAutoPush: gateBlockAutoPush,
+            build: gateBuild,
+            cleanWorktree: gateCleanWorktree,
+            codegenSync: gateCodegenSync,
+            diffBudget: gateDiffBudget,
+            draftExempt: gateDraftExempt,
+            lint: gateLint,
+            maxChangedFiles: gateMaxChangedFiles,
+            maxChangedLines: gateMaxChangedLines,
+            maxTitleLength: gateMaxTitleLength,
+            noSecretsAndPatterns: gateNoSecretsAndPatterns,
+            noUnwiredExports: gateNoUnwiredExports,
+            prContract: gatePRContract,
+            preset: detectedGatePreset(),
+            requireOverride: gateRequireOverride,
+            testPaired: gateTestPaired,
+            tests: gateTests
+        )
     }
 
     @ViewBuilder private var connectorsTab: some View {
@@ -637,6 +866,24 @@ private struct PersonaDetailView: View {
         capWorkflows = p.capabilities.workflows ?? false
         capTicketEdits = p.capabilities.ticketEdits ?? .ask
         repos = p.repos
+        let g = p.prGates
+        gatePreset = g?.preset ?? .off
+        gatePRContract = g?.prContract ?? false
+        gateMaxTitleLength = g?.maxTitleLength ?? 72
+        gateCleanWorktree = g?.cleanWorktree ?? false
+        gateDiffBudget = g?.diffBudget ?? false
+        gateMaxChangedLines = g?.maxChangedLines ?? 600
+        gateMaxChangedFiles = g?.maxChangedFiles ?? 15
+        gateDraftExempt = g?.draftExempt ?? true
+        gateTestPaired = g?.testPaired ?? false
+        gateNoSecretsAndPatterns = g?.noSecretsAndPatterns ?? false
+        gateBuild = g?.build ?? false
+        gateLint = g?.lint ?? false
+        gateTests = g?.tests ?? false
+        gateCodegenSync = g?.codegenSync ?? false
+        gateNoUnwiredExports = g?.noUnwiredExports ?? false
+        gateBlockAutoPush = g?.blockAutoPush ?? true
+        gateRequireOverride = g?.requireOverride ?? true
     }
 
     private func patchPersona(_ patch: API.PersonaPatch) {

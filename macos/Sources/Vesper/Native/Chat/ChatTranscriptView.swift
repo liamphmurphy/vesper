@@ -1901,6 +1901,9 @@ private struct ChatTranscriptProposalsSlot: View {
     private var characterProposalsRequest: APIRequest<API.ListPersonaCharacterProposalsResponse> {
         API.listPersonaCharacterProposals(id: chatId)
     }
+    private var prGateProposalsRequest: APIRequest<API.ListPRGateProposalsResponse> {
+        API.listPRGateProposals(id: chatId)
+    }
 
     var body: some View {
         let store = context.store
@@ -1916,6 +1919,7 @@ private struct ChatTranscriptProposalsSlot: View {
                 secretProposals: store.entry(secretProposalsRequest).data?.proposals ?? [],
                 personaProposals: store.entry(personaProposalsRequest).data?.proposals ?? [],
                 characterProposals: store.entry(characterProposalsRequest).data?.proposals ?? [],
+                prGateProposals: store.entry(prGateProposalsRequest).data?.proposals ?? [],
                 skillProposals: skillProposals,
                 onSkillProposalsChanged: {
                     Task { await loadSkillProposals() }
@@ -1951,6 +1955,7 @@ private struct ChatTranscriptProposalsSlot: View {
         track(secretProposalsRequest)
         track(personaProposalsRequest)
         track(characterProposalsRequest)
+        track(prGateProposalsRequest)
         watched = keys
     }
 

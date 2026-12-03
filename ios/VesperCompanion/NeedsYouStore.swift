@@ -147,9 +147,18 @@ final class NeedsYouStore {
         await perform(item.id) { try await $0.send(InboxTray.readRequest(item.id)) }
     }
 
-    func decidePush(_ request: MissionPushRequest, _ decision: API.PushRequestDecision.Decision) async -> Bool {
+    func decidePush(
+        _ request: MissionPushRequest,
+        _ decision: API.PushRequestDecision.Decision,
+        overrideGates: Bool? = nil
+    ) async -> Bool {
         await perform(request.id) { client in
-            _ = try await client.send(API.decidePushRequest(id: request.id, body: API.PushRequestDecision(decision: decision)))
+            _ = try await client.send(
+                API.decidePushRequest(
+                    id: request.id,
+                    body: API.PushRequestDecision(decision: decision, overrideGates: overrideGates)
+                )
+            )
         }
     }
 

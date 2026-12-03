@@ -48,6 +48,7 @@ var excluded = map[string]string{
 	"mail_folders":                    "cached IMAP/JMAP mailbox counts and UIDVALIDITY synced from the mail provider; refilled on sync",
 	"mail_messages":                   "cached IMAP/JMAP message headers and snippets for fast inbox browsing; refilled on sync",
 	"codegraph_watched_repos":         "machine-local filesystem checkout paths watched by the CodeGraph Explorer; re-attach local repos on the target machine",
+	"pr_gate_jobs":                    "ephemeral in-turn PR quality gate inspection and verification jobs claimed by the runner",
 }
 
 // excludedPrefixes are table-name prefixes owned by a library with its own

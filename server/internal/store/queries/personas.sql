@@ -43,8 +43,8 @@ SELECT EXISTS (
 )::bool;
 
 -- name: CreatePersona :one
-INSERT INTO personas (workspace_id, user_id, name, tone, color, custom_instructions, is_default, can_code, can_generate_images, repos, can_create_personas, can_create_svgs, can_create_workflows, can_create_connectors, default_harness, default_model, default_effort, suggest_followups)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, COALESCE(sqlc.narg(suggest_followups)::boolean, true)) RETURNING *;
+INSERT INTO personas (workspace_id, user_id, name, tone, color, custom_instructions, is_default, can_code, can_generate_images, repos, can_create_personas, can_create_svgs, can_create_workflows, can_create_connectors, default_harness, default_model, default_effort, suggest_followups, pr_gates)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, COALESCE(sqlc.narg(suggest_followups)::boolean, true), COALESCE(sqlc.narg(pr_gates)::jsonb, '{}'::jsonb)) RETURNING *;
 
 -- name: UpdatePersona :one
 -- Returns no row when the persona isn't the caller's or the revision is stale.
@@ -68,8 +68,15 @@ UPDATE personas SET
   voice_mode = COALESCE(sqlc.narg(voice_mode)::text, voice_mode),
   voice_name = COALESCE(sqlc.narg(voice_name)::text, voice_name),
   voice_style = COALESCE(sqlc.narg(voice_style)::text, voice_style),
+  pr_gates = COALESCE(sqlc.narg(pr_gates)::jsonb, pr_gates),
   revision = revision + 1, updated_at = now()
 WHERE id = sqlc.arg(id) AND workspace_id = sqlc.arg(workspace_id) AND user_id = sqlc.arg(user_id) AND revision = sqlc.arg(revision)
+RETURNING *;
+
+-- name: SetPersonaPRGates :one
+-- Updates a persona's PR quality gate policy directly (used by proposal approval).
+UPDATE personas SET pr_gates = sqlc.arg(pr_gates)::jsonb, revision = revision + 1, updated_at = now()
+WHERE id = sqlc.arg(id) AND workspace_id = sqlc.arg(workspace_id) AND user_id = sqlc.arg(user_id)
 RETURNING *;
 
 -- name: ClearDefaultPersona :exec

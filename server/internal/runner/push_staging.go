@@ -215,10 +215,17 @@ func (r *Runner) stage(ctx context.Context, c runCtx, req store.PushRequest, dir
 		r.Log.Warn("staged diff", "id", id, "err", err)
 		files = []CodeChange{}
 	}
+	gateReport := r.evaluatePushGates(ctx, c, req, dir, base, head, files, func(bctx context.Context, relPath string) ([]byte, bool) {
+		b, _, code, gerr := r.gitCmd(inRepository(bctx, stageDir(id)), c.run.ID.String(), nil, prGateMaxFileBytes, "show", base+":"+relPath)
+		if gerr != nil || code != 0 {
+			return nil, false
+		}
+		return b, true
+	})
 	commitsJSON, _ := json.Marshal(commits)
 	filesJSON, _ := json.Marshal(files)
 	return r.q().SetPushRequestStaged(ctx, store.SetPushRequestStagedParams{ID: req.ID, BaseBranch: &baseBranch, BaseSha: &base,
-		HeadSha: &head, StagingRef: &staging, Commits: commitsJSON, Files: filesJSON})
+		HeadSha: &head, StagingRef: &staging, Commits: commitsJSON, Files: filesJSON, GateReport: gateReport})
 }
 
 // commitChanges is the diff between two commits of a repository the runner
@@ -251,8 +258,12 @@ func (r *Runner) commitChanges(ctx context.Context, runID, from, to string, env 
 }
 
 // autoShip ships a staged request at once when the person always allows its
-// repository.
+// repository, unless PR quality gates failed or .vesper/gates.yaml was modified.
 func (r *Runner) autoShip(ctx context.Context, req store.PushRequest, token string) {
+	if gateReportBlocksAutoShip(req.GateReport) {
+		r.Log.Info("skip auto-ship due to PR quality gates", "id", req.ID, "branch", req.Branch)
+		return
+	}
 	p, err := r.q().GetRepositoryPushPolicy(ctx, store.GetRepositoryPushPolicyParams{UserID: req.UserID, RepoUrl: req.RepoUrl})
 	if err != nil || !p.AutoPush {
 		return
