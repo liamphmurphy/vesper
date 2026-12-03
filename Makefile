@@ -3,7 +3,7 @@
 # headless design worker on the host against a local Postgres for development.
 SHELL := /bin/bash
 
-.PHONY: help signin dev-infra dev-infra-stop stop-dev dev api worker worker-deps runner gen gen-check test test-server test-server-shard test-server-changed test-worker test-mac build-ios lint lint-server lint-macos lint-worker build build-server reset mac-app mac-golden
+.PHONY: help signin dev-infra dev-infra-stop stop-dev dev api worker worker-deps runner gen gen-check test test-server test-server-shard test-server-changed test-worker test-mac build-ios lint lint-server lint-macos lint-worker lint-vendor-agnostic build build-server reset mac-app mac-golden
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-13s %s\n", $$1, $$2}'
@@ -121,7 +121,10 @@ lint-macos: ## Check macOS/iOS Swift sources for Xcode-incompatible @main in mai
 lint-worker: worker-deps ## Typecheck the design worker
 	cd design-worker && npm run typecheck
 
-lint: lint-server lint-macos lint-worker ## Run all static lint and formatting checks
+lint-vendor-agnostic: ## Verify new Vesper tooling and features are vendor-agnostic across harnesses
+	@scripts/lint-vendor-agnostic.sh
+
+lint: lint-server lint-macos lint-worker lint-vendor-agnostic ## Run all static lint and formatting checks
 
 build-server: ## Build all Go server packages
 	cd server && go build ./...

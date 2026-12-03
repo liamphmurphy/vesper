@@ -31,12 +31,17 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-go@v5
         with:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
-      - name: Go vet, gofmt, and Swift entrypoint lint
-        run: make lint-server lint-macos
+      - name: Go vet, gofmt, Swift entrypoint, and vendor-agnostic lint
+        env:
+          VESPER_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          VESPER_HEAD_SHA: ${{ github.sha }}
+        run: make lint-server lint-macos lint-vendor-agnostic
       - name: Cache sqlc v1.31.1
         id: cache-sqlc
         uses: actions/cache@v4
