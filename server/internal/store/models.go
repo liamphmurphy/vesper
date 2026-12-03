@@ -766,17 +766,26 @@ type Comment struct {
 }
 
 type CompanionDevice struct {
-	ID              uuid.UUID
-	UserID          uuid.UUID
-	Name            string
-	Platform        string
-	TokenHash       []byte
-	CreatedAt       time.Time
-	LastUsedAt      time.Time
-	RevokedAt       *time.Time
-	ApnsToken       string
-	ApnsEnvironment string
-	ApnsUpdatedAt   *time.Time
+	ID                         uuid.UUID
+	UserID                     uuid.UUID
+	Name                       string
+	Platform                   string
+	TokenHash                  []byte
+	CreatedAt                  time.Time
+	LastUsedAt                 time.Time
+	RevokedAt                  *time.Time
+	ApnsToken                  string
+	ApnsEnvironment            string
+	ApnsUpdatedAt              *time.Time
+	LiveActivityStartToken     string
+	LiveActivityStartUpdatedAt *time.Time
+}
+
+type CompanionLiveActivityToken struct {
+	DeviceID  uuid.UUID
+	RunID     uuid.UUID
+	PushToken string
+	UpdatedAt time.Time
 }
 
 type CompanionPairingCode struct {
