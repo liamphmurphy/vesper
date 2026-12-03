@@ -414,6 +414,19 @@ public enum ChatInspectorLogic {
             )
         }
 
+        public static func hasCodeReview(
+            forceShowCode: Bool,
+            session: API.ChatSession?,
+            codeReviews: [API.CodeReview],
+            messages: [API.ChatMessage]
+        ) -> Bool {
+            forceShowCode
+                || !(session?.repoUrl ?? "").isEmpty
+                || !(session?.repositories ?? []).isEmpty
+                || !codeReviews.isEmpty
+                || messages.contains(where: { !($0.codeChanges ?? []).isEmpty })
+        }
+
         public static func buildInspectorModel(_ input: Input) -> InspectorModel {
         guard let chatId = input.chatId, !chatId.isEmpty else {
             return InspectorModel(id: landingModelId, open: false, activeTabId: "", tabs: [])
@@ -428,13 +441,13 @@ public enum ChatInspectorLogic {
         let effectiveDesignId = input.activeDesignId ?? designCanvases.last?.id
         let effectiveCanvasId = input.activeCanvasId ?? otherCanvases.last?.id
 
-        let hasCode = input.forceShowCode
-            || !(input.session?.repoUrl ?? "").isEmpty
-            || !(input.session?.repositories ?? []).isEmpty
-            || !input.codeReviews.isEmpty
-            || input.messages.contains(where: { !($0.codeChanges ?? []).isEmpty })
+        let hasCode = hasCodeReview(
+            forceShowCode: input.forceShowCode,
+            session: input.session,
+            codeReviews: input.codeReviews,
+            messages: input.messages
+        )
         let codeBusy = input.codeReviews.contains(where: \.live)
-        let changedFileCount = input.codeReviews.reduce(0) { $0 + $1.files.count }
 
         let pg = input.playgroundState?.playground
         let hasPlayground = pg != nil || input.playgroundState?.savedSpec == true
@@ -486,7 +499,7 @@ public enum ChatInspectorLogic {
             icon: "files",
             kind: .native,
             width: .wide,
-            busy: isRunning ? true : nil,
+            busy: (isRunning || codeBusy) ? true : nil,
             badge: turnSummary.badgeCount > 0 ? NavBadge(text: "\(turnSummary.badgeCount)", tone: .accent) : nil
         ))
 
@@ -564,18 +577,6 @@ public enum ChatInspectorLogic {
             ))
         }
 
-        if hasCode {
-            tabs.append(InspectorTab(
-                id: codeTabId,
-                label: "Code",
-                icon: "code",
-                kind: .native,
-                width: .wide,
-                busy: codeBusy ? true : nil,
-                badge: changedFileCount > 0 ? NavBadge(text: "\(changedFileCount)", tone: .accent) : nil
-            ))
-        }
-
         if let threadId = input.threadMessageId, !threadId.isEmpty {
             tabs.append(InspectorTab(
                 id: threadTabId,
@@ -623,8 +624,9 @@ public enum ChatInspectorLogic {
         ))
 
         let defaultTabId = hasRuns ? runsTabId : activityTabId
-        let resolvedActiveId = tabs.contains(where: { $0.id == input.activeTabId })
-            ? input.activeTabId
+        let requestedActiveId = (input.activeTabId == codeTabId && hasCode) ? turnTabId : input.activeTabId
+        let resolvedActiveId = tabs.contains(where: { $0.id == requestedActiveId })
+            ? requestedActiveId
             : defaultTabId
 
         return InspectorModel(
