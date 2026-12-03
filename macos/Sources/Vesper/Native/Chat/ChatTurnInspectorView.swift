@@ -16,6 +16,7 @@ struct ChatTurnInspectorView: View {
 
     @State private var expandedPaths: Set<String> = []
     @State private var checkpointCount = 0
+    @State private var showingPromoteEval = false
 
     private var chat: API.ChatSession? {
         context.store.entry(API.getChat(id: chatId)).data
@@ -59,6 +60,15 @@ struct ChatTurnInspectorView: View {
         .task(id: chatId) {
             await loadCheckpointCount()
         }
+        .sheet(isPresented: $showingPromoteEval) {
+            ChatPromoteEvalSheet(
+                chatId: chatId,
+                defaultCaseName: chat?.title ?? "Chat Turn Case",
+                messageSeq: messages.last(where: { $0.role == .assistant })?.seq ?? 0
+            )
+            .environment(context)
+            .environment(\.vesperTheme, theme)
+        }
     }
 
     private func statusHeader(summary: ChatInspectorLogic.TurnSummary, p: NativePalette) -> some View {
@@ -70,6 +80,17 @@ struct ChatTurnInspectorView: View {
                 .font(.system(size: theme.pointSize(.small), weight: .semibold))
                 .foregroundStyle(p.text)
             Spacer()
+            if !summary.isRunning && !messages.isEmpty {
+                Button {
+                    showingPromoteEval = true
+                } label: {
+                    Label("Promote to Eval", systemImage: "flask")
+                        .font(.system(size: theme.pointSize(.micro), weight: .medium))
+                        .foregroundStyle(p.accent)
+                }
+                .buttonStyle(.plain)
+                .help("Save this turn as a repeatable Eval Lab test case")
+            }
             if checkpointCount > 0 {
                 Button {
                     onOpenRollback()
