@@ -292,6 +292,7 @@ func dropEncryptedSecrets(ctx context.Context, pool *pgxpool.Pool) error {
 	for _, stmt := range []string{
 		`DELETE FROM secrets`,
 		`DELETE FROM user_secrets`,
+		`DELETE FROM apns_configs`,
 		`UPDATE connectors SET cred_nonce = NULL, cred_ciphertext = NULL`,
 	} {
 		if _, err := tx.Exec(ctx, stmt); err != nil {

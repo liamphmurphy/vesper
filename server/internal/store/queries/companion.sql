@@ -28,6 +28,22 @@ ORDER BY created_at DESC;
 
 -- name: RevokeCompanionDevice :one
 UPDATE companion_devices
-SET revoked_at = now()
+SET revoked_at = now(), apns_token = '', apns_updated_at = NULL
 WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL
 RETURNING id;
+
+-- name: UpdateCompanionDevicePushToken :one
+UPDATE companion_devices
+SET apns_token = $2, apns_environment = $3, apns_updated_at = now()
+WHERE id = $1 AND revoked_at IS NULL
+RETURNING *;
+
+-- name: ClearCompanionDevicePushToken :exec
+UPDATE companion_devices
+SET apns_token = '', apns_updated_at = NULL
+WHERE id = $1;
+
+-- name: ListPushableCompanionDevices :many
+SELECT * FROM companion_devices
+WHERE user_id = $1 AND revoked_at IS NULL AND apns_token <> ''
+ORDER BY last_used_at DESC;
