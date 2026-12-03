@@ -67,13 +67,17 @@ final class ChatSuggestedPromptsTests: XCTestCase {
             messages: msgs, sessionState: .failed, archived: false, hasDraftText: false,
             hasQueuedFollowups: false, hasLivePlan: false, dismissedMessageId: nil, enabled: true
         ))
-        // Archived, typing, queued followups, live plan, dismissed
+        // Archived, typing, sending in-flight, queued followups, live plan, dismissed
         XCTAssertNil(ChatSuggestedPromptsLogic.active(
             messages: msgs, sessionState: .idle, archived: true, hasDraftText: false,
             hasQueuedFollowups: false, hasLivePlan: false, dismissedMessageId: nil, enabled: true
         ))
         XCTAssertNil(ChatSuggestedPromptsLogic.active(
             messages: msgs, sessionState: .idle, archived: false, hasDraftText: true,
+            hasQueuedFollowups: false, hasLivePlan: false, dismissedMessageId: nil, enabled: true
+        ))
+        XCTAssertNil(ChatSuggestedPromptsLogic.active(
+            messages: msgs, sessionState: .idle, archived: false, isSending: true,
             hasQueuedFollowups: false, hasLivePlan: false, dismissedMessageId: nil, enabled: true
         ))
         XCTAssertNil(ChatSuggestedPromptsLogic.active(
@@ -138,5 +142,37 @@ final class ChatSuggestedPromptsTests: XCTestCase {
         } else {
             XCTFail("Expected single markdown segment, got \(segments)")
         }
+    }
+
+    func testTypographyFollowsBothInterfaceAndContentTextScales() {
+        let baseTheme = ThemeTokens(mode: .dark, textSize: "default", contentTextScale: 1.0)
+        XCTAssertEqual(ChatSuggestedPromptsTypography.effectiveScale(for: baseTheme), 1.0, accuracy: 0.001)
+        XCTAssertEqual(ChatSuggestedPromptsTypography.titleFontSize(scale: 1.0), 13.5, accuracy: 0.001)
+        XCTAssertEqual(ChatSuggestedPromptsTypography.subtitleFontSize(scale: 1.0), 12.0, accuracy: 0.001)
+
+        // Interface text size scaled up (e.g. Larger = 125%)
+        let interfaceLarge = ThemeTokens(mode: .dark, textSize: "larger", contentTextScale: 1.0)
+        let interfaceScale = ChatSuggestedPromptsTypography.effectiveScale(for: interfaceLarge)
+        XCTAssertEqual(interfaceScale, 1.25, accuracy: 0.001)
+        XCTAssertGreaterThan(ChatSuggestedPromptsTypography.titleFontSize(scale: interfaceScale), 16.0)
+        XCTAssertGreaterThan(ChatSuggestedPromptsTypography.subtitleFontSize(scale: interfaceScale), 14.5)
+
+        // Content text size scaled up independently (e.g. 135% chat reading scale)
+        let contentLarge = ThemeTokens(mode: .dark, textSize: "default", contentTextScale: 1.35)
+        let contentScale = ChatSuggestedPromptsTypography.effectiveScale(for: contentLarge)
+        XCTAssertEqual(contentScale, 1.35, accuracy: 0.001)
+        XCTAssertEqual(ChatSuggestedPromptsTypography.titleFontSize(scale: contentScale), 18.0, accuracy: 0.001)
+
+        // Scaled down (Small interface = 92%) still shrinks cleanly
+        let interfaceSmall = ThemeTokens(mode: .dark, textSize: "small", contentTextScale: 1.0)
+        XCTAssertEqual(ChatSuggestedPromptsTypography.effectiveScale(for: interfaceSmall), 0.92, accuracy: 0.001)
+
+        // Both scaled up uses the larger scale so prompts stay readable beside scaled chat prose
+        let bothLarge = ThemeTokens(mode: .dark, textSize: "large", contentTextScale: 1.30)
+        XCTAssertEqual(ChatSuggestedPromptsTypography.effectiveScale(for: bothLarge), 1.30, accuracy: 0.001)
+
+        // Both scaled down uses the smaller scale
+        let bothSmall = ThemeTokens(mode: .dark, textSize: "small", contentTextScale: 0.85)
+        XCTAssertEqual(ChatSuggestedPromptsTypography.effectiveScale(for: bothSmall), 0.85, accuracy: 0.001)
     }
 }

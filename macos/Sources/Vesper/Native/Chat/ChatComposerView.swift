@@ -17,8 +17,6 @@ struct ChatComposerView: View {
     @Environment(NativeScreenContext.self) private var context
     @Environment(\.vesperTheme) private var theme
     @AppStorage(ChatLiveThinkingPreference.defaultsKey) private var showLiveThinking = false
-    @AppStorage(ChatSuggestedPromptsPreference.enabledKey) private var showSuggestedPrompts = true
-    @AppStorage(ChatSuggestedPromptsPreference.clickActionKey) private var suggestedPromptClickActionRaw = ChatSuggestedPromptsPreference.ClickAction.send.rawValue
 
     let chatId: String?
     let session: API.ChatSession?
@@ -105,7 +103,6 @@ struct ChatComposerView: View {
     @State private var watchedFollowupsKey: QueryKey?
     @State private var isEditorFocused = false
     @State private var isDragTargeted = false
-    @State private var dismissedSuggestedMessageId: String?
 
     private var isRunning: Bool { session?.state == .running }
     private var personaName: String { activePersona?.name ?? session?.agent.name ?? "Vesper" }
@@ -137,17 +134,6 @@ struct ChatComposerView: View {
         let p = theme.palette
         let followups = followupsRequest.flatMap { context.store.entry($0).data?.followups } ?? []
         let messages = chatId.flatMap { context.store.entry(API.listChatMessages(id: $0, limit: 200)).data?.messages } ?? []
-        let suggestedClickAction = ChatSuggestedPromptsPreference.ClickAction(rawValue: suggestedPromptClickActionRaw) ?? .send
-        let activeSuggestions = inline ? nil : ChatSuggestedPromptsLogic.active(
-            messages: messages,
-            sessionState: session?.state,
-            archived: session?.archived == true,
-            hasDraftText: hasDraftText,
-            hasQueuedFollowups: !followups.isEmpty,
-            hasLivePlan: isRunning && livePlan != nil,
-            dismissedMessageId: dismissedSuggestedMessageId,
-            enabled: showSuggestedPrompts
-        )
 
         VStack(alignment: .leading, spacing: 6) {
             if isRunning, let livePlan {
@@ -169,27 +155,6 @@ struct ChatComposerView: View {
                         editFollowupInComposer(body)
                     }
                 )
-            }
-
-            if let activeSuggestions {
-                ChatSuggestedPromptsRailView(
-                    items: activeSuggestions.items,
-                    clickAction: suggestedClickAction,
-                    docked: docked,
-                    disabled: isSending,
-                    onSend: { item in
-                        sendSuggestedPrompt(item, messageId: activeSuggestions.messageId)
-                    },
-                    onPrefill: { item in
-                        prefillSuggestedPrompt(item)
-                    },
-                    onDismiss: {
-                        withAnimation(.easeOut(duration: 0.14)) {
-                            dismissedSuggestedMessageId = activeSuggestions.messageId
-                        }
-                    }
-                )
-                .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
 
             if let errorMessage {
@@ -343,7 +308,6 @@ struct ChatComposerView: View {
             errorMessage = nil
             dictationSettingsURL = nil
             completionDismissedText = nil
-            dismissedSuggestedMessageId = nil
             sendModeWhileRunning = .queue
             focusComposerIfEligible()
         }
@@ -1751,33 +1715,6 @@ struct ChatComposerView: View {
         setDraftProgrammatically(merged, save: false)
         saveDraftImmediately(for: chatId)
         sendModeWhileRunning = .queue
-        DispatchQueue.main.async { editor.focus() }
-    }
-
-    private func sendSuggestedPrompt(_ item: API.ChatSuggestedPrompt, messageId: String) {
-        guard !isSending else { return }
-        isSending = true
-        errorMessage = nil
-        Task {
-            defer { isSending = false }
-            let err = await onSend(ChatComposerSubmission(
-                body: item.prompt,
-                mode: .send,
-                attachmentIds: [],
-                contextRefs: nil,
-                research: false
-            ))
-            if let err {
-                errorMessage = err
-            } else {
-                dismissedSuggestedMessageId = messageId
-            }
-        }
-    }
-
-    private func prefillSuggestedPrompt(_ item: API.ChatSuggestedPrompt) {
-        setDraftProgrammatically(item.prompt, save: false)
-        saveDraftImmediately(for: chatId)
         DispatchQueue.main.async { editor.focus() }
     }
 
