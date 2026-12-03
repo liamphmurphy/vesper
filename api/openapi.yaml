@@ -11454,7 +11454,19 @@ components:
         bookmarked: { type: boolean, description: "Whether the person bookmarked this message in the thread" }
         bookmarked_at: { type: string, format: date-time, description: "When the message was bookmarked" }
         scheduled_run: { $ref: "#/components/schemas/ChatMessageScheduledRun" }
+        suggested_prompts:
+          type: array
+          maxItems: 3
+          description: "Optional follow-up prompts suggested at the end of an assistant reply (0–3). Rendered in the composer rail only when this message is the latest idle reply."
+          items: { $ref: "#/components/schemas/ChatSuggestedPrompt" }
         created_at: { type: string, format: date-time }
+    ChatSuggestedPrompt:
+      type: object
+      required: [label, prompt]
+      properties:
+        label: { type: string, maxLength: 60, description: "Short card title shown in the composer rail" }
+        subtitle: { type: string, maxLength: 90, description: "Optional brief detail preview shown under the title" }
+        prompt: { type: string, maxLength: 600, description: "Full message sent on the person's behalf when selected" }
     ChatBookmarkUpdate:
       type: object
       required: [bookmarked]
@@ -12158,6 +12170,7 @@ components:
             wasn't made, and approving creates the persona without one.
         avatar_attachment_id: { type: string, format: uuid, description: "The picture (GET /chat-attachments/{attachmentId}/content), while avatar_state is ready" }
         character_svg: { type: string, description: "Proposed 64x64 animated SVG character source for the new persona; absent when none" }
+        suggest_followups: { type: boolean, description: "Whether the proposed persona will offer follow-up prompts after replies (defaults to true)" }
         created_at: { type: string, format: date-time }
         decided_at: { type: string, format: date-time }
     PersonaCharacterProposal:
@@ -12186,6 +12199,7 @@ components:
         id: { type: string, format: uuid }
         name: { type: string }
         in_chat_list: { type: boolean, description: "Offered in the chat switcher and the @ menu. A chat opened from its profile works either way." }
+        suggest_followups: { type: boolean, description: "Whether this persona may offer up to 3 clickable follow-up prompts above the composer after replies (defaults to true)" }
         work: { $ref: "#/components/schemas/PersonaWork" }
         handle: { type: string, description: "Its @handle for tickets and runs; absent for a persona that has never worked" }
         work_model: { type: string, description: "The model its runs use; absent when it doesn't work" }
@@ -12333,6 +12347,7 @@ components:
         default_harness: { $ref: "#/components/schemas/Harness", description: "Must be paired with default_model" }
         default_model: { type: string, maxLength: 100, description: "Default model for new chats and work; must be paired with default_harness unless auto/empty" }
         default_effort: { $ref: "#/components/schemas/ChatEffort" }
+        suggest_followups: { type: boolean, default: true, description: "Whether this persona may offer up to 3 follow-up prompts after replies (defaults to true)" }
     PersonaPatch:
       type: object
       required: [revision]
@@ -12345,6 +12360,7 @@ components:
         voice_style: { type: string, maxLength: 200 }
         reveal_pace: { $ref: "#/components/schemas/PersonaRevealPace" }
         in_chat_list: { type: boolean }
+        suggest_followups: { type: boolean, description: "Whether this persona may offer up to 3 follow-up prompts after replies" }
         work: { $ref: "#/components/schemas/PersonaWork" }
         name: { type: string, minLength: 1, maxLength: 60 }
         tone: { $ref: "#/components/schemas/PersonaTone" }

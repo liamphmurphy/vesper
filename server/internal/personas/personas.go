@@ -66,6 +66,9 @@ type NewInput struct {
 	DefaultHarness, DefaultModel, DefaultEffort *string
 	// CharacterSVG is an optional sanitized 64x64 animated SVG character.
 	CharacterSVG *string
+	// SuggestFollowups controls whether this persona may offer up to 3
+	// clickable follow-up prompts after replies (nil defaults to true).
+	SuggestFollowups *bool
 }
 
 // Patch edits a persona at Revision; nil fields are unchanged.
@@ -84,6 +87,9 @@ type Patch struct {
 	TicketEdits *string
 	// InChatList changes whether it's offered in the chat switcher and the @ menu.
 	InChatList *bool
+	// SuggestFollowups controls whether this persona may offer up to 3
+	// clickable follow-up prompts above the composer after replies.
+	SuggestFollowups *bool
 	// DefaultHarness/DefaultModel/DefaultEffort update the persona's default
 	// harness, model, and reasoning effort (empty / "auto" clears back to Auto).
 	DefaultHarness, DefaultModel, DefaultEffort *string
@@ -361,6 +367,7 @@ func CreateLocked(ctx context.Context, q *store.Queries, o Owner, in NewInput) (
 		CanCreatePersonas: in.Personas != nil && *in.Personas, CanCreateSvgs: in.SVG != nil && *in.SVG, CanCreateWorkflows: in.Workflows != nil && *in.Workflows,
 		CanCreateConnectors: in.Connectors != nil && *in.Connectors,
 		DefaultHarness:      defHarness, DefaultModel: defModel, DefaultEffort: defEffort,
+		SuggestFollowups: in.SuggestFollowups,
 	})
 	if err == nil {
 		for _, repo := range repos {
@@ -531,8 +538,9 @@ func (s *Service) Update(ctx context.Context, o Owner, id uuid.UUID, p Patch) (s
 			ID: id, WorkspaceID: o.WorkspaceID, UserID: o.UserID, Revision: p.Revision,
 			Name: p.Name, Tone: p.Tone, Color: p.Color, CustomInstructions: p.Instructions,
 			CanCode: p.Code, CanGenerateImages: p.Images, CanCreatePersonas: p.Personas, CanCreateSvgs: p.SVG, CanCreateWorkflows: p.Workflows, CanCreateConnectors: p.Connectors, Repos: repos,
-			InChatList:     p.InChatList,
-			DefaultHarness: nextHarness, DefaultModel: nextModel, DefaultEffort: nextEffort,
+			InChatList:       p.InChatList,
+			SuggestFollowups: p.SuggestFollowups,
+			DefaultHarness:   nextHarness, DefaultModel: nextModel, DefaultEffort: nextEffort,
 			RevealPace: p.RevealPace, VoiceMode: p.VoiceMode, VoiceName: p.VoiceName, VoiceStyle: p.VoiceStyle, LoopSeconds: p.LoopSeconds, StateMediaEnabled: p.StateMediaEnabled,
 		})
 		if errors.Is(err, pgx.ErrNoRows) {

@@ -299,13 +299,14 @@ func generateImage(ctx context.Context, d Deps, c agents.Caller, in GenerateImag
 }
 
 type ProposePersonaIn struct {
-	Name         string `json:"name" jsonschema:"The new persona's name, 1–60 characters, unique among the person's personas; others mention it as @Name"`
-	Tone         string `json:"tone,omitempty" jsonschema:"One of neutral, friendly, concise, formal, playful (default neutral)"`
-	Color        string `json:"color,omitempty" jsonschema:"Its colour in the chat as #rrggbb (default #64748b)"`
-	Instructions string `json:"instructions,omitempty" jsonschema:"Its style and focus, at most 2000 characters, written to it in the second person"`
-	Reason       string `json:"reason,omitempty" jsonschema:"One sentence for the person on why it helps, at most 500 characters"`
-	AvatarPrompt string `json:"avatar_prompt,omitempty" jsonschema:"A detailed prompt for its profile picture, a portrait of it, at most 4000 characters. Needs your image permission. Once the person approves, the image becomes its avatar and its reference likeness"`
-	CharacterSVG string `json:"character_svg,omitempty" jsonschema:"Optional animated 64x64 SVG character instead of avatar_prompt (mutually exclusive with avatar_prompt). Read the vesper-persona-character skill first"`
+	Name             string `json:"name" jsonschema:"The new persona's name, 1–60 characters, unique among the person's personas; others mention it as @Name"`
+	Tone             string `json:"tone,omitempty" jsonschema:"One of neutral, friendly, concise, formal, playful (default neutral)"`
+	Color            string `json:"color,omitempty" jsonschema:"Its colour in the chat as #rrggbb (default #64748b)"`
+	Instructions     string `json:"instructions,omitempty" jsonschema:"Its style and focus, at most 2000 characters, written to it in the second person"`
+	Reason           string `json:"reason,omitempty" jsonschema:"One sentence for the person on why it helps, at most 500 characters"`
+	AvatarPrompt     string `json:"avatar_prompt,omitempty" jsonschema:"A detailed prompt for its profile picture, a portrait of it, at most 4000 characters. Needs your image permission. Once the person approves, the image becomes its avatar and its reference likeness"`
+	CharacterSVG     string `json:"character_svg,omitempty" jsonschema:"Optional animated 64x64 SVG character instead of avatar_prompt (mutually exclusive with avatar_prompt). Read the vesper-persona-character skill first"`
+	SuggestFollowups *bool  `json:"suggest_followups,omitempty" jsonschema:"Whether the new persona should offer clickable follow-up prompts after replies (default true; pass false for casual or role-play personas)"`
 }
 
 // proposePersona asks the person to approve a new persona (see
@@ -318,7 +319,7 @@ func proposePersona(ctx context.Context, d Deps, c agents.Caller, in ProposePers
 	if s == nil {
 		return nil, apperr.Conflict("propose_persona only works in a chat with a person")
 	}
-	p, err := d.Runs.ProposePersona(ctx, c.Agent.WorkspaceID, *c.RunID, runs.PersonaProposalInput{Name: in.Name, Tone: in.Tone, Color: in.Color, Instructions: in.Instructions, Reason: in.Reason, AvatarPrompt: in.AvatarPrompt, CharacterSVG: in.CharacterSVG})
+	p, err := d.Runs.ProposePersona(ctx, c.Agent.WorkspaceID, *c.RunID, runs.PersonaProposalInput{Name: in.Name, Tone: in.Tone, Color: in.Color, Instructions: in.Instructions, Reason: in.Reason, AvatarPrompt: in.AvatarPrompt, CharacterSVG: in.CharacterSVG, SuggestFollowups: in.SuggestFollowups})
 	if err != nil {
 		return nil, err
 	}

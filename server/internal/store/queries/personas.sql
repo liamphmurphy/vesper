@@ -43,8 +43,8 @@ SELECT EXISTS (
 )::bool;
 
 -- name: CreatePersona :one
-INSERT INTO personas (workspace_id, user_id, name, tone, color, custom_instructions, is_default, can_code, can_generate_images, repos, can_create_personas, can_create_svgs, can_create_workflows, can_create_connectors, default_harness, default_model, default_effort)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17) RETURNING *;
+INSERT INTO personas (workspace_id, user_id, name, tone, color, custom_instructions, is_default, can_code, can_generate_images, repos, can_create_personas, can_create_svgs, can_create_workflows, can_create_connectors, default_harness, default_model, default_effort, suggest_followups)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, COALESCE(sqlc.narg(suggest_followups)::boolean, true)) RETURNING *;
 
 -- name: UpdatePersona :one
 -- Returns no row when the persona isn't the caller's or the revision is stale.
@@ -61,6 +61,7 @@ UPDATE personas SET
   can_create_connectors = COALESCE(sqlc.narg(can_create_connectors)::boolean, can_create_connectors),
   repos = COALESCE(sqlc.narg(repos)::text[], repos),
   in_chat_list = COALESCE(sqlc.narg(in_chat_list)::boolean, in_chat_list),
+  suggest_followups = COALESCE(sqlc.narg(suggest_followups)::boolean, suggest_followups),
   default_harness = COALESCE(sqlc.narg(default_harness)::text, default_harness),
   default_model = COALESCE(sqlc.narg(default_model)::text, default_model),
   default_effort = COALESCE(sqlc.narg(default_effort)::text, default_effort),

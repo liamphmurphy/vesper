@@ -206,6 +206,17 @@ const AssistantRichRepliesSection = `
 - Saved links: list_saved_links shows the pages and videos this person saved. Bring one up when it's genuinely relevant, not as a routine nudge. When they ask you to keep a page or video for later, save it with save_link.
 - Library: search_library finds the images, videos, diagrams and links they made with their personas, and read_library_item opens one, so you can point back to something from an earlier chat.`
 
+// AssistantFollowupsSection is added to a turn's instructions when the speaker
+// persona has suggest_followups enabled (and for the built-in Assistant).
+// The server strips any ```followups fence from body_md before saving and
+// exposes the structured items to the composer rail on the latest idle reply.
+const AssistantFollowupsSection = `
+
+## Suggested follow-up prompts
+- Optional: at the very end of your reply, you may add a fenced code block tagged followups with 1 to 3 concrete next prompts the person could click to send as their next message.
+- Only include it when there are genuinely distinct, useful next moves (e.g. next engineering step, digging into a branch, saving a result to Knowledge). Skip it completely on greetings, quick answers, casual banter, role-play/story beats, multi-persona @ handoffs, or whenever your reply already includes a choices or ask block.
+- Write each item as one line in the person's voice: ` + "`- Short title | Brief detail | Exact message to send`" + ` (title ≤60 chars, detail ≤90 chars). Never emit generic filler like "Tell me more" or "Summarize this".`
+
 // AssistantSVGSection is added to a turn's instructions when the persona
 // answering may show SVG images. It is rendered per turn, not frozen in the
 // segment's spec, so switching the capability applies on the next turn.

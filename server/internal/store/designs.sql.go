@@ -232,7 +232,7 @@ func (q *Queries) DesignAssetBytes(ctx context.Context, arg DesignAssetBytesPara
 }
 
 const designFeedbackBetween = `-- name: DesignFeedbackBetween :many
-SELECT id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at FROM chat_messages
+SELECT id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at, suggested_prompts FROM chat_messages
 WHERE session_id = $1 AND role = 'system' AND seq > $2 AND seq < $3
   AND context_refs @> '[{"kind": "canvas"}]'::jsonb
 ORDER BY seq
@@ -276,6 +276,7 @@ func (q *Queries) DesignFeedbackBetween(ctx context.Context, arg DesignFeedbackB
 			&i.ChecklistState,
 			&i.Bookmarked,
 			&i.BookmarkedAt,
+			&i.SuggestedPrompts,
 		); err != nil {
 			return nil, err
 		}
@@ -641,7 +642,7 @@ func (q *Queries) LockDesignProposal(ctx context.Context, arg LockDesignProposal
 }
 
 const mockupFeedbackBetween = `-- name: MockupFeedbackBetween :many
-SELECT id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at FROM chat_messages
+SELECT id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at, suggested_prompts FROM chat_messages
 WHERE session_id = $1 AND role = 'system' AND seq > $2 AND seq < $3
   AND context_refs @> '[{"kind": "artifact"}]'::jsonb
 ORDER BY seq
@@ -685,6 +686,7 @@ func (q *Queries) MockupFeedbackBetween(ctx context.Context, arg MockupFeedbackB
 			&i.ChecklistState,
 			&i.Bookmarked,
 			&i.BookmarkedAt,
+			&i.SuggestedPrompts,
 		); err != nil {
 			return nil, err
 		}

@@ -488,26 +488,27 @@ type ChatImageJob struct {
 }
 
 type ChatMessage struct {
-	ID             uuid.UUID
-	SessionID      uuid.UUID
-	Seq            int64
-	Role           string
-	BodyMd         string
-	Harness        *string
-	Model          *string
-	RunID          *uuid.UUID
-	RunTurnID      *uuid.UUID
-	ContextRefs    json.RawMessage
-	Citations      json.RawMessage
-	Usage          []byte
-	CreatedAt      time.Time
-	CodeChanges    json.RawMessage
-	PersonaID      *uuid.UUID
-	GitBranch      *string
-	GitCommitSha   *string
-	ChecklistState json.RawMessage
-	Bookmarked     bool
-	BookmarkedAt   *time.Time
+	ID               uuid.UUID
+	SessionID        uuid.UUID
+	Seq              int64
+	Role             string
+	BodyMd           string
+	Harness          *string
+	Model            *string
+	RunID            *uuid.UUID
+	RunTurnID        *uuid.UUID
+	ContextRefs      json.RawMessage
+	Citations        json.RawMessage
+	Usage            []byte
+	CreatedAt        time.Time
+	CodeChanges      json.RawMessage
+	PersonaID        *uuid.UUID
+	GitBranch        *string
+	GitCommitSha     *string
+	ChecklistState   json.RawMessage
+	Bookmarked       bool
+	BookmarkedAt     *time.Time
+	SuggestedPrompts json.RawMessage
 }
 
 type ChatParticipant struct {
@@ -1869,6 +1870,46 @@ type MemoryInsight struct {
 	ResolvedAt  *time.Time
 }
 
+type MessagingBridgeConfig struct {
+	WorkspaceID        uuid.UUID
+	Enabled            bool
+	Transport          string
+	AllowlistedSenders []string
+	DefaultSpaceID     *uuid.UUID
+	QuietHoursEnabled  bool
+	QuietHoursStart    string
+	QuietHoursEnd      string
+	CoalesceWindowSec  int32
+	HighRiskConfirm    bool
+	UpdatedAt          time.Time
+}
+
+type MessagingBridgeMessage struct {
+	ID          uuid.UUID
+	WorkspaceID uuid.UUID
+	Direction   string
+	Transport   string
+	Sender      string
+	Body        string
+	ExternalID  string
+	Status      string
+	CreatedAt   time.Time
+}
+
+type MessagingBridgeTriageCode struct {
+	ID             uuid.UUID
+	WorkspaceID    uuid.UUID
+	Code           string
+	ItemKind       string
+	ItemID         string
+	Title          string
+	HighRisk       bool
+	PendingConfirm bool
+	SnoozedUntil   *time.Time
+	ResolvedAt     *time.Time
+	CreatedAt      time.Time
+}
+
 type MetricSnapshot struct {
 	WorkspaceID uuid.UUID
 	Range       string
@@ -1939,6 +1980,7 @@ type Persona struct {
 	LoopSeconds         int32
 	StateMediaEnabled   bool
 	LocalOnly           bool
+	SuggestFollowups    bool
 }
 
 type PersonaCharacterProposal struct {
@@ -1970,6 +2012,7 @@ type PersonaProposal struct {
 	DecidedAt          *time.Time
 	AvatarJobID        *uuid.UUID
 	CharacterSvg       *string
+	SuggestFollowups   bool
 }
 
 type PersonaStateMedia struct {
@@ -2665,6 +2708,37 @@ type SignIn struct {
 	ExpiresAt   time.Time
 }
 
+type SkillProposal struct {
+	ID                 uuid.UUID
+	WorkspaceID        uuid.UUID
+	ChatID             *uuid.UUID
+	Kind               string
+	Scope              string
+	TargetID           string
+	ProjectKey         string
+	Name               string
+	Description        string
+	Body               string
+	Rationale          string
+	ReplacesSkill      string
+	GuardStatus        string
+	GuardFindings      []string
+	ResolvedSkillCount int32
+	MaxSkills          int32
+	Status             string
+	CreatedAt          time.Time
+	ResolvedAt         *time.Time
+}
+
+type SkillUsageTelemetry struct {
+	WorkspaceID uuid.UUID
+	Scope       string
+	TargetID    string
+	SkillName   string
+	Invocations int32
+	LastUsedAt  time.Time
+}
+
 type SpeakerVoiceprint struct {
 	ID            uuid.UUID
 	WorkspaceID   uuid.UUID
@@ -2792,6 +2866,23 @@ type TicketDependency struct {
 type TicketLabel struct {
 	TicketID uuid.UUID
 	LabelID  uuid.UUID
+}
+
+type TurnCheckpoint struct {
+	ID                  uuid.UUID
+	WorkspaceID         uuid.UUID
+	ChatID              uuid.UUID
+	TurnIndex           int32
+	Kind                string
+	WorkspacePath       string
+	GitTreeSha          string
+	SnapshotPath        string
+	SnapshotBytes       int64
+	FallbackReason      string
+	KnowledgePageIds    []string
+	KnowledgeVersionIds []string
+	CreatedAt           time.Time
+	RolledBackAt        *time.Time
 }
 
 type User struct {

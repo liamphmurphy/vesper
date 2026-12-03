@@ -74,6 +74,9 @@ SELECT * FROM ins;
 -- name: SetChatMessageCodeChanges :exec
 UPDATE chat_messages SET code_changes = $2 WHERE id = $1;
 
+-- name: SetChatMessageSuggestedPrompts :exec
+UPDATE chat_messages SET suggested_prompts = $2 WHERE id = $1;
+
 -- name: ListChatMessages :many
 SELECT * FROM chat_messages WHERE session_id = $1 AND seq > $2 ORDER BY seq LIMIT $3;
 
@@ -341,8 +344,8 @@ DELETE FROM chat_participants WHERE chat_id = $1 AND persona_id = $2;
 SELECT chat_id, persona_id FROM chat_participants WHERE chat_id = ANY(sqlc.arg(chat_ids)::uuid[]) ORDER BY joined_at, persona_id;
 
 -- name: CreatePersonaProposal :one
-INSERT INTO persona_proposals (chat_id, run_id, proposed_by, name, tone, color, custom_instructions, reason, avatar_job_id, character_svg)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING *;
+INSERT INTO persona_proposals (chat_id, run_id, proposed_by, name, tone, color, custom_instructions, reason, avatar_job_id, character_svg, suggest_followups)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, COALESCE(sqlc.narg(suggest_followups)::boolean, true)) RETURNING *;
 
 -- name: PersonaProposalAvatars :many
 -- Where each proposal's picture stands. An image is linked to its job when
