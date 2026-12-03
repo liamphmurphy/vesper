@@ -113,52 +113,83 @@ public enum ChatStreamingMarkdownLogic {
         "pdf", "research-plan", "mockup", "math", "base", "sheet-range", "sheet-chart",
     ] + ChatRichBlockKind.fenceTags)
 
+    /// Trailing metadata fences stripped server-side before saving. Held back silently while
+    /// streaming (no placeholder card, no raw fence flash) and stripped once closed.
+    public static let silentFenceLanguages: Set<String> = ["followups"]
+
     public static func prepareForDisplay(_ raw: String) -> StreamingMarkdownDisplay {
         guard !raw.isEmpty else { return StreamingMarkdownDisplay() }
         let lines = raw.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        var visibleLines: [String] = []
         var openFenceChar: Character?
         var openFenceLen = 0
         var openFenceLineIndex = 0
+        var openFenceVisibleStart = 0
         var openFenceLang = ""
         var openFenceRest = ""
+        var strippedSilentFence = false
 
         for (idx, line) in lines.enumerated() {
             let trimmed = line.drop(while: { $0 == " " || $0 == "\t" })
-            guard let first = trimmed.first, first == "`" || first == "~" else { continue }
-            let runLen = trimmed.prefix(while: { $0 == first }).count
-            guard runLen >= 3 else { continue }
-            let rest = trimmed.dropFirst(runLen).trimmingCharacters(in: .whitespaces)
-
-            if let activeChar = openFenceChar {
-                if first == activeChar && runLen >= openFenceLen && rest.isEmpty {
-                    openFenceChar = nil
-                    openFenceLen = 0
-                    openFenceLang = ""
-                    openFenceRest = ""
+            if let first = trimmed.first, first == "`" || first == "~" {
+                let runLen = trimmed.prefix(while: { $0 == first }).count
+                if runLen >= 3 {
+                    let rest = trimmed.dropFirst(runLen).trimmingCharacters(in: .whitespaces)
+                    if let activeChar = openFenceChar {
+                        if first == activeChar && runLen >= openFenceLen && rest.isEmpty {
+                            let wasSilent = silentFenceLanguages.contains(openFenceLang)
+                            if wasSilent {
+                                strippedSilentFence = true
+                            } else {
+                                visibleLines.append(line)
+                            }
+                            openFenceChar = nil
+                            openFenceLen = 0
+                            openFenceLang = ""
+                            openFenceRest = ""
+                            continue
+                        }
+                    } else if !(first == "`" && rest.contains("`")) {
+                        let lang = rest.split(whereSeparator: { $0.isWhitespace }).first.map { String($0).lowercased() } ?? ""
+                        openFenceChar = first
+                        openFenceLen = runLen
+                        openFenceLineIndex = idx
+                        openFenceVisibleStart = visibleLines.count
+                        openFenceRest = rest
+                        openFenceLang = lang
+                        if !silentFenceLanguages.contains(lang) {
+                            visibleLines.append(line)
+                        }
+                        continue
+                    }
                 }
-            } else {
-                // Backtick info strings cannot contain backticks (CommonMark §4.5).
-                if first == "`" && rest.contains("`") { continue }
-                openFenceChar = first
-                openFenceLen = runLen
-                openFenceLineIndex = idx
-                openFenceRest = rest
-                openFenceLang = rest.split(whereSeparator: { $0.isWhitespace }).first.map { String($0).lowercased() } ?? ""
+            }
+            if openFenceChar == nil || !silentFenceLanguages.contains(openFenceLang) {
+                visibleLines.append(line)
             }
         }
 
         // No 3+ char fence is open. Still hold back a trailing 1–2 backtick/tilde line (before
-        // newline) so the opening delimiter of an incoming rich fence never flashes raw ticks.
+        // newline) so the opening delimiter of an incoming rich or silent fence never flashes ticks.
         guard let activeChar = openFenceChar else {
-            if !raw.hasSuffix("\n"), let lastLine = lines.last, isPartialFenceDelimiterOnly(lastLine) {
-                let prefix = trimmedPrefix(lines: lines, before: lines.count - 1)
+            if !raw.hasSuffix("\n"), let lastLine = visibleLines.last, isPartialFenceDelimiterOnly(lastLine) {
+                let prefix = trimmedPrefix(lines: visibleLines, before: visibleLines.count - 1)
                 return StreamingMarkdownDisplay(markdown: prefix, pendingRichBlock: nil)
+            }
+            if strippedSilentFence {
+                let cleaned = trimmedPrefix(lines: visibleLines, before: visibleLines.count)
+                return StreamingMarkdownDisplay(markdown: cleaned, pendingRichBlock: nil)
             }
             return StreamingMarkdownDisplay(markdown: raw, pendingRichBlock: nil)
         }
 
+        if silentFenceLanguages.contains(openFenceLang) {
+            let prefix = trimmedPrefix(lines: visibleLines, before: openFenceVisibleStart)
+            return StreamingMarkdownDisplay(markdown: prefix, pendingRichBlock: nil)
+        }
+
         if richFenceLanguages.contains(openFenceLang) {
-            let prefix = trimmedPrefix(lines: lines, before: openFenceLineIndex)
+            let prefix = trimmedPrefix(lines: visibleLines, before: openFenceVisibleStart)
             let bodyLines: ArraySlice<String> = (openFenceLineIndex + 1 < lines.count)
                 ? lines[(openFenceLineIndex + 1)...]
                 : []
@@ -167,21 +198,22 @@ public enum ChatStreamingMarkdownLogic {
         }
 
         // Still streaming the fence opener line itself (no newline yet): hold it back while empty
-        // or while the partial info tag could still complete into a rich fence (e.g. ```c, ```ch,
-        // ```mer, ```data-). Regular languages like ```swift fall through immediately once unambiguous.
+        // or while the partial info tag could still complete into a rich or silent fence (e.g. ```c,
+        // ```fo, ```mer). Regular languages like ```swift fall through immediately once unambiguous.
         let isUnfinishedOpenerLine = openFenceLineIndex == lines.count - 1 && !raw.hasSuffix("\n")
         if isUnfinishedOpenerLine {
             let singleToken = !openFenceRest.contains(where: { $0.isWhitespace })
             if openFenceLang.isEmpty || (singleToken && isPotentialRichFencePrefix(openFenceLang)) {
-                let prefix = trimmedPrefix(lines: lines, before: openFenceLineIndex)
+                let prefix = trimmedPrefix(lines: visibleLines, before: openFenceVisibleStart)
                 return StreamingMarkdownDisplay(markdown: prefix, pendingRichBlock: nil)
             }
         }
 
         // Regular code block: auto-close so syntax highlighting streams cleanly line by line.
+        let base = strippedSilentFence ? visibleLines.joined(separator: "\n") : raw
         let closing = String(repeating: activeChar, count: openFenceLen)
-        let suffix = raw.hasSuffix("\n") ? closing : "\n" + closing
-        return StreamingMarkdownDisplay(markdown: raw + suffix, pendingRichBlock: nil)
+        let suffix = base.hasSuffix("\n") ? closing : "\n" + closing
+        return StreamingMarkdownDisplay(markdown: base + suffix, pendingRichBlock: nil)
     }
 
     /// True when a standalone trailing line contains only 1–2 fence characters (`\` or `~`) plus
@@ -196,6 +228,7 @@ public enum ChatStreamingMarkdownLogic {
     private static func isPotentialRichFencePrefix(_ partialLang: String) -> Bool {
         guard !partialLang.isEmpty else { return true }
         return richFenceLanguages.contains { $0.hasPrefix(partialLang) }
+            || silentFenceLanguages.contains { $0.hasPrefix(partialLang) }
     }
 
     private static func trimmedPrefix(lines: [String], before index: Int) -> String {

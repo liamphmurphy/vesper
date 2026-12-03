@@ -537,6 +537,13 @@ public enum ChatTranscriptLogic {
                     i = nextIndex
                     continue
                 }
+                if ChatSuggestedPromptsLogic.isFollowupsFence(infoOpt) {
+                    while let last = mdBuffer.last, last.trimmingCharacters(in: .whitespaces).isEmpty {
+                        mdBuffer.removeLast()
+                    }
+                    i = nextIndex
+                    continue
+                }
                 if ChatRecommendCard.isRecommendFence(infoOpt), let card = ChatRecommendCard.parse(code) {
                     appendRecommend(card)
                     i = nextIndex
