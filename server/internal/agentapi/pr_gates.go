@@ -28,6 +28,7 @@ const (
 type PRGateInferJobParams struct {
 	Repository string `json:"repository,omitempty"`
 	Directory  string `json:"directory,omitempty"`
+	UserID     string `json:"user_id,omitempty"`
 }
 
 // PRGateRunJobParams are queued on pr_gate_jobs for op="run".
@@ -121,6 +122,7 @@ func getPRGateConfigTool(ctx context.Context, d Deps, c agents.Caller, in GetPRG
 			repoPolicyOut = map[string]any{
 				"repository":       row.RepoUrl,
 				"auto_push":        row.AutoPush,
+				"gate_storage":     prgates.NormalizeGateStorage(row.GateStorage),
 				"has_gate_config":  !cfg.Empty(),
 				"repo_gate_config": cfg,
 			}
@@ -130,6 +132,7 @@ func getPRGateConfigTool(ctx context.Context, d Deps, c agents.Caller, in GetPRG
 			repoPolicyOut = map[string]any{
 				"repository":      repoURL,
 				"auto_push":       false,
+				"gate_storage":    prgates.StorageUnset,
 				"has_gate_config": false,
 			}
 		}
@@ -152,6 +155,10 @@ type InferRepoGatesIn struct {
 }
 
 func inferRepoGatesTool(ctx context.Context, d Deps, c agents.Caller, in InferRepoGatesIn) (any, error) {
+	s, err := requireChat(ctx, d, c)
+	if err != nil {
+		return nil, err
+	}
 	repo, err := resolveCodingChatRepo(ctx, d, c, in.Repository)
 	if err != nil {
 		return nil, err
@@ -159,6 +166,7 @@ func inferRepoGatesTool(ctx context.Context, d Deps, c agents.Caller, in InferRe
 	return runPRGateJob(ctx, d, c, "infer_repo_gates", "infer", PRGateInferJobParams{
 		Repository: repo.RepoUrl,
 		Directory:  repo.Directory,
+		UserID:     s.UserID.String(),
 	}, prGateInferTimeout)
 }
 
@@ -236,11 +244,12 @@ func runPRGatesTool(ctx context.Context, d Deps, c agents.Caller, in RunPRGatesI
 }
 
 type ProposePRGateSettingsIn struct {
-	Persona    string              `json:"persona,omitempty" jsonschema:"Target persona name to update (defaults to you or the chat host) when proposing pr_gates"`
-	PRGates    *prgates.Policy     `json:"pr_gates,omitempty" jsonschema:"Proposed persona-level PR quality gate policy (pass preset like fast/standard/strict or individual boolean checkboxes and limits)"`
-	Repository string              `json:"repository,omitempty" jsonschema:"Target repository URL when proposing repo_config overrides (defaults to the chat's active repository)"`
-	RepoConfig *prgates.RepoConfig `json:"repo_config,omitempty" jsonschema:"Optional repository-level gate command/pattern overrides stored in Vesper without editing the repo"`
-	Summary    string              `json:"summary,omitempty" jsonschema:"Concise explanation for the person on why these settings fit their workflow, at most 800 characters"`
+	Persona     string              `json:"persona,omitempty" jsonschema:"Target persona name to update (defaults to you or the chat host) when proposing pr_gates"`
+	PRGates     *prgates.Policy     `json:"pr_gates,omitempty" jsonschema:"Proposed persona-level PR quality gate policy (pass preset like fast/standard/strict or individual boolean checkboxes and limits)"`
+	Repository  string              `json:"repository,omitempty" jsonschema:"Target repository URL when proposing repo_config or gate_storage (defaults to the chat's active repository)"`
+	GateStorage string              `json:"gate_storage,omitempty" jsonschema:"Optional per-repository gate storage preference: 'internal' (store gate config inside Vesper with no .vesper/gates.yaml in the repo), 'repo' (commit .vesper/gates.yaml in the repo), or 'unset' (ask before creating)"`
+	RepoConfig  *prgates.RepoConfig `json:"repo_config,omitempty" jsonschema:"Optional repository-level gate commands/patterns stored internally in Vesper without editing the repo"`
+	Summary     string              `json:"summary,omitempty" jsonschema:"Concise explanation for the person on why these settings fit their workflow, at most 800 characters"`
 }
 
 func proposePRGateSettingsTool(ctx context.Context, d Deps, c agents.Caller, in ProposePRGateSettingsIn) (any, error) {
@@ -256,6 +265,7 @@ func proposePRGateSettingsTool(ctx context.Context, d Deps, c agents.Caller, in 
 		PRGates:     in.PRGates,
 		Repository:  in.Repository,
 		RepoConfig:  in.RepoConfig,
+		GateStorage: in.GateStorage,
 		Summary:     in.Summary,
 	})
 	if err != nil {
@@ -279,6 +289,9 @@ func proposePRGateSettingsTool(ctx context.Context, d Deps, c agents.Caller, in 
 	}
 	if prop.Repository != nil {
 		out["repository"] = *prop.Repository
+	}
+	if prop.ProposedGateStorage != nil {
+		out["gate_storage"] = *prop.ProposedGateStorage
 	}
 	return out, nil
 }

@@ -12,11 +12,11 @@ WHERE chat_id = sqlc.arg(chat_id)
 -- name: CreatePRGateProposal :one
 INSERT INTO pr_gate_proposals (
   workspace_id, user_id, chat_id, run_id, proposed_by,
-  target_persona_id, proposed_pr_gates, repository, proposed_repo_cfg, summary
+  target_persona_id, proposed_pr_gates, repository, proposed_repo_cfg, proposed_gate_storage, summary
 )
 VALUES (
   sqlc.arg(workspace_id), sqlc.arg(user_id), sqlc.arg(chat_id), sqlc.narg(run_id), sqlc.narg(proposed_by),
-  sqlc.narg(target_persona_id), sqlc.narg(proposed_pr_gates), sqlc.narg(repository), sqlc.narg(proposed_repo_cfg), sqlc.arg(summary)
+  sqlc.narg(target_persona_id), sqlc.narg(proposed_pr_gates), sqlc.narg(repository), sqlc.narg(proposed_repo_cfg), sqlc.narg(proposed_gate_storage), sqlc.arg(summary)
 )
 RETURNING *;
 

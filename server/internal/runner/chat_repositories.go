@@ -144,18 +144,22 @@ func chatRepositoryNote(ctx context.Context, q *store.Queries, chat store.ChatSe
 	b.WriteString("Pushing waits for the person: your turn has no credential that can push, so git push and gh writes fail. Commit on a work branch, then call request_push; the person approves the push and pull request on a card. A private repository attached during a turn is cloned for you when the next message starts.\n")
 	if speakerID := chatSpeaker(chat); speakerID != nil {
 		if persona, perr := q.GetPersona(ctx, store.GetPersonaParams{ID: *speakerID, WorkspaceID: chat.WorkspaceID, UserID: chat.CreatedBy}); perr == nil {
+			var repoOverride *prgates.RepoConfig
+			repoStorage := prgates.StorageUnset
+			if chat.RepoUrl != nil && *chat.RepoUrl != "" {
+				if rpol, rerr := q.GetRepositoryPushPolicy(ctx, store.GetRepositoryPushPolicyParams{UserID: chat.CreatedBy, RepoUrl: *chat.RepoUrl}); rerr == nil {
+					cfg := prgates.ParseRepoConfigJSON(rpol.GateConfig)
+					if !cfg.Empty() {
+						repoOverride = &cfg
+					}
+					repoStorage = prgates.NormalizeGateStorage(rpol.GateStorage)
+				}
+			}
 			policy := prgates.ParsePolicy(persona.PrGates)
 			if policy.AnyEnabled() {
-				var repoOverride *prgates.RepoConfig
-				if chat.RepoUrl != nil && *chat.RepoUrl != "" {
-					if rpol, rerr := q.GetRepositoryPushPolicy(ctx, store.GetRepositoryPushPolicyParams{UserID: chat.CreatedBy, RepoUrl: *chat.RepoUrl}); rerr == nil {
-						cfg := prgates.ParseRepoConfigJSON(rpol.GateConfig)
-						if !cfg.Empty() {
-							repoOverride = &cfg
-						}
-					}
-				}
-				b.WriteString(policy.PromptMarkdown(persona.Name, repoOverride))
+				b.WriteString(policy.PromptMarkdown(persona.Name, repoOverride, repoStorage))
+			} else if repoStorage == prgates.StorageInternal {
+				b.WriteString("- PR gate storage for the active repository is set to internal in Vesper: do not create `.vesper/gates.yaml`; propose gate config via `propose_pr_gate_settings`.\n")
 			}
 		}
 	}

@@ -30,19 +30,48 @@ var CandidateGlobs = []string{
 }
 
 // InferenceResult describes detected stacks, any existing .vesper/gates.yaml,
-// and recommended PR gate settings for a repository.
+// saved Vesper storage preference, and recommended PR gate settings for a repository.
 type InferenceResult struct {
-	Stacks            []string   `json:"stacks"`
-	Evidence          []string   `json:"evidence"`
-	HasExistingYAML   bool       `json:"has_existing_yaml"`
-	ExistingPath      string     `json:"existing_path,omitempty"`
-	ExistingValid     bool       `json:"existing_valid,omitempty"`
-	ExistingError     string     `json:"existing_error,omitempty"`
-	ExistingConfig    RepoConfig `json:"existing_config,omitempty"`
-	SuggestedConfig   RepoConfig `json:"suggested_config"`
-	SuggestedYAML     string     `json:"suggested_yaml"`
-	RecommendedPreset string     `json:"recommended_preset"`
-	Notes             []string   `json:"notes,omitempty"`
+	Stacks             []string   `json:"stacks"`
+	Evidence           []string   `json:"evidence"`
+	HasExistingYAML    bool       `json:"has_existing_yaml"`
+	ExistingPath       string     `json:"existing_path,omitempty"`
+	ExistingValid      bool       `json:"existing_valid,omitempty"`
+	ExistingError      string     `json:"existing_error,omitempty"`
+	ExistingConfig     RepoConfig `json:"existing_config,omitempty"`
+	GateStorage        string     `json:"gate_storage,omitempty"`
+	HasInternalConfig  bool       `json:"has_internal_config,omitempty"`
+	InternalConfig     RepoConfig `json:"internal_config,omitempty"`
+	AskStorageLocation bool       `json:"ask_storage_location"`
+	StorageGuidance    string     `json:"storage_guidance,omitempty"`
+	SuggestedConfig    RepoConfig `json:"suggested_config"`
+	SuggestedYAML      string     `json:"suggested_yaml"`
+	RecommendedPreset  string     `json:"recommended_preset"`
+	Notes              []string   `json:"notes,omitempty"`
+}
+
+// ApplyStorageState enriches an InferenceResult with the user's saved per-repo
+// storage preference and internal gate config, telling personas whether to ask
+// before creating .vesper/gates.yaml.
+func (r *InferenceResult) ApplyStorageState(storage string, internalCfg RepoConfig) {
+	r.GateStorage = NormalizeGateStorage(storage)
+	r.HasInternalConfig = !internalCfg.Empty()
+	if r.HasInternalConfig {
+		r.InternalConfig = internalCfg
+	} else {
+		r.InternalConfig = RepoConfig{}
+	}
+	r.AskStorageLocation = r.GateStorage == StorageUnset && !r.HasExistingYAML && !r.HasInternalConfig
+	switch {
+	case r.AskStorageLocation:
+		r.StorageGuidance = "No .vesper/gates.yaml or internal Vesper gate config exists for this repository yet. Ask the person BEFORE creating .vesper/gates.yaml whether to (1) store it in the repository (.vesper/gates.yaml, shared and versioned with the repo) or (2) save it internally in Vesper (no files added to the repo — ideal for shared/work repos where teammates don't use Vesper). Wait for their choice, then either commit .vesper/gates.yaml or call propose_pr_gate_settings with gate_storage=\"internal\" and repo_config."
+	case r.GateStorage == StorageInternal:
+		r.StorageGuidance = "Gate storage for this repository is set to internal in Vesper. Do NOT create or modify .vesper/gates.yaml in the repository; propose updates via propose_pr_gate_settings with repo_config instead."
+	case r.GateStorage == StorageRepo || r.HasExistingYAML:
+		r.StorageGuidance = "Gate config for this repository is stored in the repository (.vesper/gates.yaml)."
+	case r.HasInternalConfig:
+		r.StorageGuidance = "This repository already has an internal Vesper gate config saved (propose_pr_gate_settings). Confirm with the person before adding .vesper/gates.yaml to the repository."
+	}
 }
 
 // Infer analyzes repository manifest and CI files to detect stacks and produce
@@ -275,6 +304,7 @@ func Infer(files map[string][]byte) InferenceResult {
 	if y, err := res.SuggestedConfig.MarshalYAML(); err == nil {
 		res.SuggestedYAML = string(y)
 	}
+	res.ApplyStorageState(StorageUnset, RepoConfig{})
 	return res
 }
 

@@ -503,7 +503,7 @@ func (q *Queries) GetPushRequest(ctx context.Context, arg GetPushRequestParams) 
 }
 
 const getRepositoryPushPolicy = `-- name: GetRepositoryPushPolicy :one
-SELECT workspace_id, user_id, repo_url, auto_push, updated_at, gate_config FROM repository_push_policies WHERE user_id = $1 AND repo_url = $2
+SELECT workspace_id, user_id, repo_url, auto_push, updated_at, gate_config, gate_storage FROM repository_push_policies WHERE user_id = $1 AND repo_url = $2
 `
 
 type GetRepositoryPushPolicyParams struct {
@@ -521,6 +521,7 @@ func (q *Queries) GetRepositoryPushPolicy(ctx context.Context, arg GetRepository
 		&i.AutoPush,
 		&i.UpdatedAt,
 		&i.GateConfig,
+		&i.GateStorage,
 	)
 	return i, err
 }
@@ -646,8 +647,8 @@ func (q *Queries) ListPendingPushRequests(ctx context.Context, arg ListPendingPu
 }
 
 const listRepositoryPushPolicies = `-- name: ListRepositoryPushPolicies :many
-SELECT workspace_id, user_id, repo_url, auto_push, updated_at, gate_config FROM repository_push_policies
-WHERE workspace_id = $1 AND user_id = $2 AND (auto_push OR gate_config <> '{}'::jsonb)
+SELECT workspace_id, user_id, repo_url, auto_push, updated_at, gate_config, gate_storage FROM repository_push_policies
+WHERE workspace_id = $1 AND user_id = $2 AND (auto_push OR gate_config <> '{}'::jsonb OR gate_storage <> 'unset')
 ORDER BY repo_url
 `
 
@@ -672,6 +673,7 @@ func (q *Queries) ListRepositoryPushPolicies(ctx context.Context, arg ListReposi
 			&i.AutoPush,
 			&i.UpdatedAt,
 			&i.GateConfig,
+			&i.GateStorage,
 		); err != nil {
 			return nil, err
 		}
@@ -821,19 +823,21 @@ func (q *Queries) SetPushRequestStaged(ctx context.Context, arg SetPushRequestSt
 }
 
 const setRepositoryGateConfig = `-- name: SetRepositoryGateConfig :one
-INSERT INTO repository_push_policies (workspace_id, user_id, repo_url, auto_push, gate_config, updated_at)
-VALUES ($1, $2, $3, false, $4::jsonb, now())
+INSERT INTO repository_push_policies (workspace_id, user_id, repo_url, auto_push, gate_config, gate_storage, updated_at)
+VALUES ($1, $2, $3, false, COALESCE($4::jsonb, '{}'::jsonb), COALESCE($5::text, 'unset'), now())
 ON CONFLICT (user_id, repo_url) DO UPDATE SET
-  gate_config = EXCLUDED.gate_config,
+  gate_config = COALESCE($4::jsonb, repository_push_policies.gate_config),
+  gate_storage = COALESCE($5::text, repository_push_policies.gate_storage),
   updated_at = now()
-RETURNING workspace_id, user_id, repo_url, auto_push, updated_at, gate_config
+RETURNING workspace_id, user_id, repo_url, auto_push, updated_at, gate_config, gate_storage
 `
 
 type SetRepositoryGateConfigParams struct {
 	WorkspaceID uuid.UUID
 	UserID      uuid.UUID
 	RepoUrl     string
-	GateConfig  json.RawMessage
+	GateConfig  []byte
+	GateStorage *string
 }
 
 func (q *Queries) SetRepositoryGateConfig(ctx context.Context, arg SetRepositoryGateConfigParams) (RepositoryPushPolicy, error) {
@@ -842,6 +846,7 @@ func (q *Queries) SetRepositoryGateConfig(ctx context.Context, arg SetRepository
 		arg.UserID,
 		arg.RepoUrl,
 		arg.GateConfig,
+		arg.GateStorage,
 	)
 	var i RepositoryPushPolicy
 	err := row.Scan(
@@ -851,18 +856,20 @@ func (q *Queries) SetRepositoryGateConfig(ctx context.Context, arg SetRepository
 		&i.AutoPush,
 		&i.UpdatedAt,
 		&i.GateConfig,
+		&i.GateStorage,
 	)
 	return i, err
 }
 
 const setRepositoryPushPolicy = `-- name: SetRepositoryPushPolicy :one
-INSERT INTO repository_push_policies (workspace_id, user_id, repo_url, auto_push, gate_config, updated_at)
-VALUES ($1, $2, $3, $4, COALESCE($5::jsonb, '{}'::jsonb), now())
+INSERT INTO repository_push_policies (workspace_id, user_id, repo_url, auto_push, gate_config, gate_storage, updated_at)
+VALUES ($1, $2, $3, $4, COALESCE($5::jsonb, '{}'::jsonb), COALESCE($6::text, 'unset'), now())
 ON CONFLICT (user_id, repo_url) DO UPDATE SET
   auto_push = EXCLUDED.auto_push,
   gate_config = COALESCE($5::jsonb, repository_push_policies.gate_config),
+  gate_storage = COALESCE($6::text, repository_push_policies.gate_storage),
   updated_at = now()
-RETURNING workspace_id, user_id, repo_url, auto_push, updated_at, gate_config
+RETURNING workspace_id, user_id, repo_url, auto_push, updated_at, gate_config, gate_storage
 `
 
 type SetRepositoryPushPolicyParams struct {
@@ -871,6 +878,7 @@ type SetRepositoryPushPolicyParams struct {
 	RepoUrl     string
 	AutoPush    bool
 	GateConfig  []byte
+	GateStorage *string
 }
 
 func (q *Queries) SetRepositoryPushPolicy(ctx context.Context, arg SetRepositoryPushPolicyParams) (RepositoryPushPolicy, error) {
@@ -880,6 +888,7 @@ func (q *Queries) SetRepositoryPushPolicy(ctx context.Context, arg SetRepository
 		arg.RepoUrl,
 		arg.AutoPush,
 		arg.GateConfig,
+		arg.GateStorage,
 	)
 	var i RepositoryPushPolicy
 	err := row.Scan(
@@ -889,6 +898,7 @@ func (q *Queries) SetRepositoryPushPolicy(ctx context.Context, arg SetRepository
 		&i.AutoPush,
 		&i.UpdatedAt,
 		&i.GateConfig,
+		&i.GateStorage,
 	)
 	return i, err
 }

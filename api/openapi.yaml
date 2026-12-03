@@ -11480,12 +11480,18 @@ components:
         body: { type: string, maxLength: 60000 }
         draft: { type: boolean }
         override_gates: { type: boolean, description: "Explicitly push even when required PR quality gates failed" }
+    RepositoryGateStorage:
+      type: string
+      enum: [unset, repo, internal]
+      x-enum-varnames: [RepositoryGateStorageUnset, RepositoryGateStorageRepo, RepositoryGateStorageInternal]
+      description: Where PR gate configuration for this repository should live (unset asks before creating .vesper/gates.yaml; repo uses checked-in .vesper/gates.yaml; internal stores config inside Vesper with no repo files)
     RepositoryPushPolicy:
       type: object
       required: [repository, auto_push]
       properties:
         repository: { type: string }
         auto_push: { type: boolean }
+        gate_storage: { $ref: "#/components/schemas/RepositoryGateStorage" }
         gate_config: { $ref: "#/components/schemas/RepositoryGateConfig" }
     RepositoryPushPolicyList:
       type: object
@@ -12309,6 +12315,7 @@ components:
         target_persona: { $ref: "#/components/schemas/PersonaSummary" }
         proposed_pr_gates: { $ref: "#/components/schemas/PersonaPRGates" }
         repository: { type: string }
+        proposed_gate_storage: { $ref: "#/components/schemas/RepositoryGateStorage" }
         proposed_repo_config: { $ref: "#/components/schemas/RepositoryGateConfig" }
         summary: { type: string }
         state: { type: string, enum: [pending, approved, declined, superseded] }

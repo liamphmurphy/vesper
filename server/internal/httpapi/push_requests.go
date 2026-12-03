@@ -184,7 +184,7 @@ func (s *Server) AddressPushRequestPRFeedback(ctx context.Context, req api.Addre
 	return api.AddressPushRequestPRFeedback201JSONResponse(msgs[0]), nil
 }
 
-// ListRepositoryPushPolicies is the repositories with auto-push or custom PR gate configs.
+// ListRepositoryPushPolicies is the repositories with auto-push, gate storage preference, or custom PR gate configs.
 func (s *Server) ListRepositoryPushPolicies(ctx context.Context, _ api.ListRepositoryPushPoliciesRequestObject) (api.ListRepositoryPushPoliciesResponseObject, error) {
 	u, _, ws := me(ctx)
 	rows, err := s.Q.ListRepositoryPushPolicies(ctx, store.ListRepositoryPushPoliciesParams{WorkspaceID: ws, UserID: u.ID})
@@ -193,12 +193,17 @@ func (s *Server) ListRepositoryPushPolicies(ctx context.Context, _ api.ListRepos
 	}
 	out := make([]api.RepositoryPushPolicy, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, api.RepositoryPushPolicy{Repository: r.RepoUrl, AutoPush: r.AutoPush, GateConfig: toAPIRepoGateConfig(r.GateConfig)})
+		out = append(out, api.RepositoryPushPolicy{
+			Repository:  r.RepoUrl,
+			AutoPush:    r.AutoPush,
+			GateStorage: toAPIGateStorage(r.GateStorage),
+			GateConfig:  toAPIRepoGateConfig(r.GateConfig),
+		})
 	}
 	return api.ListRepositoryPushPolicies200JSONResponse{Policies: out}, nil
 }
 
-// SetRepositoryPushPolicy updates a repository's auto-push flag and optional custom PR gate config.
+// SetRepositoryPushPolicy updates a repository's auto-push flag, optional gate storage preference, and optional custom PR gate config.
 func (s *Server) SetRepositoryPushPolicy(ctx context.Context, req api.SetRepositoryPushPolicyRequestObject) (api.SetRepositoryPushPolicyResponseObject, error) {
 	u, _, ws := me(ctx)
 	if req.Body == nil || strings.TrimSpace(req.Body.Repository) == "" {
@@ -208,13 +213,22 @@ func (s *Server) SetRepositoryPushPolicy(ctx context.Context, req api.SetReposit
 	if err != nil {
 		return nil, err
 	}
+	gateStorage, err := fromAPIGateStorage(req.Body.GateStorage)
+	if err != nil {
+		return nil, err
+	}
 	r, err := s.Q.SetRepositoryPushPolicy(ctx, store.SetRepositoryPushPolicyParams{
-		WorkspaceID: ws, UserID: u.ID, RepoUrl: strings.TrimSpace(req.Body.Repository), AutoPush: req.Body.AutoPush, GateConfig: gateCfgRaw,
+		WorkspaceID: ws, UserID: u.ID, RepoUrl: strings.TrimSpace(req.Body.Repository), AutoPush: req.Body.AutoPush, GateConfig: gateCfgRaw, GateStorage: gateStorage,
 	})
 	if err != nil {
 		return nil, err
 	}
-	return api.SetRepositoryPushPolicy200JSONResponse{Repository: r.RepoUrl, AutoPush: r.AutoPush, GateConfig: toAPIRepoGateConfig(r.GateConfig)}, nil
+	return api.SetRepositoryPushPolicy200JSONResponse{
+		Repository:  r.RepoUrl,
+		AutoPush:    r.AutoPush,
+		GateStorage: toAPIGateStorage(r.GateStorage),
+		GateConfig:  toAPIRepoGateConfig(r.GateConfig),
+	}, nil
 }
 
 func (s *Server) toPushRequests(ctx context.Context, ws uuid.UUID, rows []store.PushRequest) ([]api.PushRequest, error) {

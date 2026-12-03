@@ -27,7 +27,80 @@ const (
 	SourceRepoSettings     = "repo_settings"
 	SourceCheckedInYAML    = ".vesper/gates.yaml"
 	SourceNone             = "none"
+
+	// Per-repository PR gate storage preference values.
+	StorageUnset    = "unset"
+	StorageRepo     = "repo"
+	StorageInternal = "internal"
+
+	// GateStoragePolicy is an enforced check ID emitted when a PR attempts to
+	// write .vesper/gates.yaml in a repository configured for internal-only storage.
+	GateStoragePolicy = "gate_storage_policy"
 )
+
+// NormalizeGateStorage returns a canonical storage mode, defaulting unknown or
+// empty values to StorageUnset.
+func NormalizeGateStorage(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case StorageRepo:
+		return StorageRepo
+	case StorageInternal:
+		return StorageInternal
+	default:
+		return StorageUnset
+	}
+}
+
+// ParseGateStorage strictly validates a user- or agent-supplied storage mode.
+func ParseGateStorage(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", StorageUnset:
+		return StorageUnset, nil
+	case StorageRepo:
+		return StorageRepo, nil
+	case StorageInternal:
+		return StorageInternal, nil
+	default:
+		return "", apperr.Invalid("gate_storage", "must be unset, repo, or internal")
+	}
+}
+
+// DiffWritesGatesConfig reports whether a diff adds, modifies, or renames to
+// .vesper/gates.yaml/.yml (pure deletions are allowed so repos can migrate to
+// internal-only storage).
+func DiffWritesGatesConfig(files []DiffFile) bool {
+	for _, f := range files {
+		norm := strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(f.Path)), "./")
+		if norm != ".vesper/gates.yaml" && norm != ".vesper/gates.yml" {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(f.Status), "deleted") {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// CheckGateStoragePolicy returns a failing blocking check when a repository is
+// configured for internal-only gate storage and the branch attempts to add or
+// modify .vesper/gates.yaml/.yml.
+func CheckGateStoragePolicy(storage string, files []DiffFile) *GateResult {
+	if NormalizeGateStorage(storage) != StorageInternal || !DiffWritesGatesConfig(files) {
+		return nil
+	}
+	return &GateResult{
+		ID:       GateStoragePolicy,
+		Name:     "Internal gate storage only",
+		Tier:     1,
+		Category: "structure",
+		Status:   StatusFailed,
+		Summary:  "Repository stores PR gates internally in Vesper; remove .vesper/gates.yaml from this branch",
+		Detail:   "Gate storage for this repository is set to internal-only in Vesper so the repo stays uncluttered. Remove .vesper/gates.yaml and use propose_pr_gate_settings (repo_config), or change Gate storage in Settings -> Repositories.",
+		Source:   SourceRepoSettings,
+		Blocking: true,
+	}
+}
 
 // DefaultIgnoreGlobs exclude common generated artifacts and lockfiles from
 // diff-size budgets and test-pairing checks.
