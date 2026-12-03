@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/liamphmurphy/vesper/server/internal/testdb"
 )
 
 func TestIMessageAdapterReceivePollsAndAdvancesRowID(t *testing.T) {
@@ -72,5 +74,83 @@ func TestNotifyNeedsYouAssignsCodeWithoutPool(t *testing.T) {
 	// Default config is disabled without pool, so SendNotification returns disabled error.
 	if sent || err == nil {
 		t.Fatalf("expected disabled bridge error without config, got sent=%v err=%v", sent, err)
+	}
+}
+
+func TestSyncNeedsYouQueriesRealApprovalsAndSkillProposals(t *testing.T) {
+	pool := testdb.New(t)
+	ctx := context.Background()
+
+	var wsID, agentID, projID, ticketID, runID, approvalID, skillPropID uuid.UUID
+	if err := pool.QueryRow(ctx, `INSERT INTO workspaces (slug, name) VALUES ('mb-sync', 'MB Sync') RETURNING id`).Scan(&wsID); err != nil {
+		t.Fatalf("insert workspace: %v", err)
+	}
+	if err := pool.QueryRow(ctx, `INSERT INTO agents (workspace_id, name, handle) VALUES ($1, 'Bridge Agent', 'bridge-agent') RETURNING id`, wsID).Scan(&agentID); err != nil {
+		t.Fatalf("insert agent: %v", err)
+	}
+	if err := pool.QueryRow(ctx, `INSERT INTO projects (workspace_id, key, name, color) VALUES ($1, 'MB', 'MB Project', '#60A5FA') RETURNING id`, wsID).Scan(&projID); err != nil {
+		t.Fatalf("insert project: %v", err)
+	}
+	if err := pool.QueryRow(ctx, `INSERT INTO tickets (workspace_id, project_id, number, key, title) VALUES ($1, $2, 1, 'MB-1', 'Bridge ticket') RETURNING id`, wsID, projID).Scan(&ticketID); err != nil {
+		t.Fatalf("insert ticket: %v", err)
+	}
+	if err := pool.QueryRow(ctx, `
+		INSERT INTO runs (workspace_id, ticket_id, agent_id, mode, state, resolved_spec, harness, model, purpose)
+		VALUES ($1, $2, $3, 'managed', 'running', '{}'::jsonb, 'codex', 'test', 'ticket') RETURNING id
+	`, wsID, ticketID, agentID).Scan(&runID); err != nil {
+		t.Fatalf("insert run: %v", err)
+	}
+
+	if err := pool.QueryRow(ctx, `
+		INSERT INTO approval_requests (workspace_id, run_id, ticket_id, agent_id, scope, action_summary, state)
+		VALUES ($1, $2, $3, $4, 'git:push', 'Push fix/sql-guardrails', 'pending') RETURNING id
+	`, wsID, runID, ticketID, agentID).Scan(&approvalID); err != nil {
+		t.Fatalf("insert approval_requests: %v", err)
+	}
+	if err := pool.QueryRow(ctx, `
+		INSERT INTO skill_proposals (workspace_id, scope, target_id, name, description, body, guard_status, status)
+		VALUES ($1, 'global', 'default', 'pr-rigor', 'PR rigor', 'body', 'clean', 'pending') RETURNING id
+	`, wsID).Scan(&skillPropID); err != nil {
+		t.Fatalf("insert skill_proposals: %v", err)
+	}
+
+	tr := &fakeTransport{name: "imessage"}
+	svc := NewService(pool, tr)
+	svc.now = func() time.Time { return time.Date(2026, 12, 3, 14, 0, 0, 0, time.UTC) }
+
+	if _, err := svc.UpdateConfig(ctx, Config{
+		WorkspaceID:       wsID,
+		Enabled:           true,
+		Transport:         "imessage",
+		AllowlistedSender: []string{"+15551234567"},
+		QuietHoursEnabled: false,
+		HighRiskConfirm:   true,
+	}); err != nil {
+		t.Fatalf("UpdateConfig: %v", err)
+	}
+
+	if err := svc.SyncNeedsYou(ctx); err != nil {
+		t.Fatalf("SyncNeedsYou: %v", err)
+	}
+
+	items, err := svc.ListPendingTriage(ctx, wsID)
+	if err != nil {
+		t.Fatalf("ListPendingTriage: %v", err)
+	}
+	if len(items) != 2 {
+		t.Fatalf("expected 2 triage items (approval + skill_proposal), got %d: %+v", len(items), items)
+	}
+	byKind := map[string]TriageItem{}
+	for _, it := range items {
+		byKind[it.ItemKind] = it
+	}
+	if ap, ok := byKind["approval"]; !ok || ap.ItemID != approvalID.String() || !ap.HighRisk {
+		t.Fatalf("expected high-risk approval triage item %s, got %+v", approvalID, ap)
+	}
+	if sp, ok := byKind["skill_proposal"]; !ok || sp.ItemID != skillPropID.String() || sp.HighRisk {
+		t.Fatalf("expected skill_proposal triage item %s, got %+v", skillPropID, sp)
+	}
+	if len(tr.sent) != 2 {
+		t.Fatalf("expected 2 outbound bridge alerts, got %d", len(tr.sent))
 	}
 }

@@ -156,15 +156,19 @@ func (s *Service) SyncNeedsYou(ctx context.Context) error {
 	}
 
 	for _, wsID := range wsIDs {
-		s.syncWorkspaceApprovals(ctx, wsID)
-		s.syncWorkspaceSkillProposals(ctx, wsID)
+		if err := s.syncWorkspaceApprovals(ctx, wsID); err != nil {
+			return err
+		}
+		if err := s.syncWorkspaceSkillProposals(ctx, wsID); err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
-func (s *Service) syncWorkspaceApprovals(ctx context.Context, wsID uuid.UUID) {
+func (s *Service) syncWorkspaceApprovals(ctx context.Context, wsID uuid.UUID) error {
 	rows, err := s.pool.Query(ctx, `
-		SELECT a.id::text, COALESCE(NULLIF(a.action_summary, ''), 'Approval requested'), a.action_kind
+		SELECT a.id::text, COALESCE(NULLIF(a.action_summary, ''), 'Approval requested'), a.scope
 		FROM approval_requests a
 		WHERE a.workspace_id = $1 AND a.state = 'pending'
 		  AND NOT EXISTS (
@@ -175,26 +179,32 @@ func (s *Service) syncWorkspaceApprovals(ctx context.Context, wsID uuid.UUID) {
 		LIMIT 20
 	`, wsID)
 	if err != nil {
-		return
+		return fmt.Errorf("query pending approval_requests: %w", err)
 	}
 	defer rows.Close()
 	type pendingRow struct {
-		id, summary, kind string
+		id, summary, scope string
 	}
 	var items []pendingRow
 	for rows.Next() {
 		var r pendingRow
-		if err := rows.Scan(&r.id, &r.summary, &r.kind); err == nil {
-			items = append(items, r)
+		if err := rows.Scan(&r.id, &r.summary, &r.scope); err != nil {
+			return fmt.Errorf("scan pending approval_requests: %w", err)
 		}
+		items = append(items, r)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterate pending approval_requests: %w", err)
 	}
 	for _, r := range items {
-		highRisk := strings.Contains(strings.ToLower(r.kind), "push") || strings.Contains(strings.ToLower(r.kind), "delete")
+		lowerScope := strings.ToLower(r.scope)
+		highRisk := strings.Contains(lowerScope, "push") || strings.Contains(lowerScope, "delete") || strings.Contains(lowerScope, "write")
 		_, _, _ = s.NotifyNeedsYou(ctx, wsID, "approval", r.id, r.summary, highRisk)
 	}
+	return nil
 }
 
-func (s *Service) syncWorkspaceSkillProposals(ctx context.Context, wsID uuid.UUID) {
+func (s *Service) syncWorkspaceSkillProposals(ctx context.Context, wsID uuid.UUID) error {
 	rows, err := s.pool.Query(ctx, `
 		SELECT p.id::text, p.name, p.scope
 		FROM skill_proposals p
@@ -207,7 +217,7 @@ func (s *Service) syncWorkspaceSkillProposals(ctx context.Context, wsID uuid.UUI
 		LIMIT 20
 	`, wsID)
 	if err != nil {
-		return
+		return fmt.Errorf("query pending skill_proposals: %w", err)
 	}
 	defer rows.Close()
 	type pendingRow struct {
@@ -216,11 +226,16 @@ func (s *Service) syncWorkspaceSkillProposals(ctx context.Context, wsID uuid.UUI
 	var items []pendingRow
 	for rows.Next() {
 		var r pendingRow
-		if err := rows.Scan(&r.id, &r.name, &r.scope); err == nil {
-			items = append(items, r)
+		if err := rows.Scan(&r.id, &r.name, &r.scope); err != nil {
+			return fmt.Errorf("scan pending skill_proposals: %w", err)
 		}
+		items = append(items, r)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterate pending skill_proposals: %w", err)
 	}
 	for _, r := range items {
 		_, _, _ = s.NotifyNeedsYou(ctx, wsID, "skill_proposal", r.id, fmt.Sprintf("Skill proposal: %s (%s)", r.name, r.scope), false)
 	}
+	return nil
 }

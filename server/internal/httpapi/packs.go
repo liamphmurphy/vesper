@@ -11,7 +11,7 @@ import (
 )
 
 func (s *Server) packsRoutes(mux *http.ServeMux) {
-	loadExisting := func(r *http.Request) packs.ExistingInventory {
+	loadExisting := func(r *http.Request) (packs.ExistingInventory, error) {
 		_, _, ws := me(r.Context())
 		inv := packs.ExistingInventory{
 			CustomAppSlugs: map[string]bool{},
@@ -20,36 +20,33 @@ func (s *Server) packsRoutes(mux *http.ServeMux) {
 			SkillNames:     map[string]bool{},
 		}
 		if s.Pool == nil {
-			return inv
+			return inv, nil
 		}
-		if rows, err := s.Pool.Query(r.Context(), `SELECT slug FROM custom_apps WHERE workspace_id = $1`, ws); err == nil {
-			for rows.Next() {
-				var slug string
-				if rows.Scan(&slug) == nil {
-					inv.CustomAppSlugs[slug] = true
-				}
+		scanSet := func(query string, dst map[string]bool) error {
+			rows, err := s.Pool.Query(r.Context(), query, ws)
+			if err != nil {
+				return err
 			}
-			rows.Close()
-		}
-		if rows, err := s.Pool.Query(r.Context(), `SELECT name FROM knowledge_bases WHERE workspace_id = $1`, ws); err == nil {
+			defer rows.Close()
 			for rows.Next() {
-				var name string
-				if rows.Scan(&name) == nil {
-					inv.BaseNames[name] = true
+				var v string
+				if err := rows.Scan(&v); err != nil {
+					return err
 				}
+				dst[v] = true
 			}
-			rows.Close()
+			return rows.Err()
 		}
-		if rows, err := s.Pool.Query(r.Context(), `SELECT name FROM workflows WHERE workspace_id = $1`, ws); err == nil {
-			for rows.Next() {
-				var name string
-				if rows.Scan(&name) == nil {
-					inv.WorkflowNames[name] = true
-				}
-			}
-			rows.Close()
+		if err := scanSet(`SELECT slug FROM custom_apps WHERE workspace_id = $1`, inv.CustomAppSlugs); err != nil {
+			return inv, err
 		}
-		return inv
+		if err := scanSet(`SELECT name FROM knowledge_bases WHERE workspace_id = $1`, inv.BaseNames); err != nil {
+			return inv, err
+		}
+		if err := scanSet(`SELECT name FROM workflows WHERE workspace_id = $1`, inv.WorkflowNames); err != nil {
+			return inv, err
+		}
+		return inv, nil
 	}
 
 	mux.HandleFunc("POST /api/v1/packs/inspect", func(w http.ResponseWriter, r *http.Request) {
@@ -58,7 +55,12 @@ func (s *Server) packsRoutes(mux *http.ServeMux) {
 			s.responseError(w, r, apperr.Invalid("body", "invalid Vesper Pack JSON"))
 			return
 		}
-		rep := packs.Inspect(p, loadExisting(r))
+		existing, err := loadExisting(r)
+		if err != nil {
+			s.responseError(w, r, err)
+			return
+		}
+		rep := packs.Inspect(p, existing)
 		writeSemanticJSON(w, rep)
 	})
 
@@ -69,7 +71,12 @@ func (s *Server) packsRoutes(mux *http.ServeMux) {
 			s.responseError(w, r, apperr.Invalid("body", "invalid Vesper Pack JSON"))
 			return
 		}
-		rep := packs.Inspect(p, loadExisting(r))
+		existing, err := loadExisting(r)
+		if err != nil {
+			s.responseError(w, r, err)
+			return
+		}
+		rep := packs.Inspect(p, existing)
 		if !rep.SafeToInstall {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusUnprocessableEntity)

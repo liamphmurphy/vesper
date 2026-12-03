@@ -67,3 +67,56 @@ func TestDoctorRunAndRepairWithDatabase(t *testing.T) {
 		t.Fatalf("unexpected formatted text:\n%s", text)
 	}
 }
+
+func TestDoctorChecksSeededSafariExtensionAndLocalModels(t *testing.T) {
+	pool := testdb.New(t)
+	ctx := context.Background()
+
+	var wsID, userID uuid.UUID
+	if err := pool.QueryRow(ctx, `INSERT INTO workspaces (slug, name) VALUES ('doc-seeded', 'Doctor Seeded') RETURNING id`).Scan(&wsID); err != nil {
+		t.Fatalf("insert workspace: %v", err)
+	}
+	if err := pool.QueryRow(ctx, `INSERT INTO users (workspace_id, email, name, initials, password_hash) VALUES ($1, 'doc@example.com', 'Doc User', 'DU', 'hash') RETURNING id`, wsID).Scan(&userID); err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+
+	svc := NewService(pool, nil, nil)
+
+	// Before seeding: safari_extension must report Warn ("No active Safari extension paired"),
+	// NOT a swallowed SQL error turned into StatusOK.
+	before := svc.Run(ctx, wsID)
+	checkByID := func(rep Report, id string) Check {
+		for _, c := range rep.Checks {
+			if c.ID == id {
+				return c
+			}
+		}
+		t.Fatalf("check %q missing from report", id)
+		return Check{}
+	}
+	safariBefore := checkByID(before, "safari_extension")
+	if safariBefore.Status != StatusWarn || !strings.Contains(safariBefore.Summary, "No active Safari extension") {
+		t.Fatalf("expected warn before pairing, got %+v", safariBefore)
+	}
+
+	// Seed a real browser_extension_tokens row and enabled local_model_providers row.
+	if _, err := pool.Exec(ctx, `INSERT INTO browser_extension_tokens (user_id, token_hash) VALUES ($1, '\xdeadbeef')`, userID); err != nil {
+		t.Fatalf("insert browser_extension_tokens: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO local_model_providers (workspace_id, name, kind, base_url, enabled)
+		VALUES ($1, 'Local Ollama', 'ollama', 'http://127.0.0.1:11434', TRUE)
+	`, wsID); err != nil {
+		t.Fatalf("insert local_model_providers: %v", err)
+	}
+
+	after := svc.Run(ctx, wsID)
+	safariAfter := checkByID(after, "safari_extension")
+	if safariAfter.Status != StatusOK || !strings.Contains(safariAfter.Summary, "1 paired Safari extension") {
+		t.Fatalf("expected 1 paired Safari extension ok, got %+v", safariAfter)
+	}
+	localAfter := checkByID(after, "local_models")
+	if localAfter.Status != StatusOK || !strings.Contains(localAfter.Summary, "1 local provider") {
+		t.Fatalf("expected 1 local provider ok, got %+v", localAfter)
+	}
+}
