@@ -45,3 +45,31 @@ identity asks again for Keychain and privacy access; after that it doesn't. `bin
 
 This is for local builds. It isn't a Developer ID signature and the app is not notarised, so
 Gatekeeper still asks on a Mac that downloaded it.
+
+## Developer ID signing, Hardened Runtime & notarization
+
+With a paid Apple Developer Program account, set `VESPER_CODESIGN_IDENTITY` to your
+`Developer ID Application` certificate:
+
+```sh
+export VESPER_CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)"
+make mac-app
+```
+
+When `VESPER_CODESIGN_IDENTITY` starts with `Developer ID `, `macos/scripts/build-app.sh`
+automatically enables Hardened Runtime (`--options runtime`), secure timestamps (`--timestamp`),
+and per-binary entitlements (`macos/Resources/Vesper.entitlements`, `macos/Resources/Node.entitlements`,
+and `deploy/microvm/vz.entitlements` for `bin/vesper`).
+
+- **DMG notarization:** store a `notarytool` profile once (`xcrun notarytool store-credentials vesper-notary …`)
+  and set `VESPER_NOTARY_PROFILE=vesper-notary`. `make -C macos dmg` and `scripts/mac-release-local.sh`
+  will sign, notarize, and staple `Vesper-arm64.dmg` before writing its `.sha256`.
+  In GitHub Actions (`.github/workflows/mac-release.yml`), set `MACOS_CERT_P12_BASE64`,
+  `MACOS_CERT_PASSWORD`, `VESPER_CODESIGN_IDENTITY`, `APPLE_API_KEY_P8_BASE64`, `APPLE_API_KEY_ID`,
+  and `APPLE_API_ISSUER_ID` (plus optional `MACOS_PROVISIONING_PROFILE_BASE64`).
+- **Data Protection Keychain:** macOS requires an embedded provisioning profile to authorize
+  `kSecUseDataProtectionKeychain`. Point `VESPER_PROVISIONING_PROFILE` at a Developer ID
+  provisioning profile for `com.vesper.mac` (with Keychain Sharing enabled) and `build-app.sh`
+  will embed it and merge its `application-identifier` and `keychain-access-groups` entitlements.
+  Without a profile (or on ad-hoc builds), `SecretsKeyStore` and `KeychainBrowserCredentialStore`
+  automatically fall back to the login Keychain.
