@@ -652,6 +652,7 @@ type runCtx struct {
 	chatRepoAtStart *string
 	chatID          uuid.UUID
 	streamer        *chatDeltaStreamer
+	turnEnv         *turnEnvironment
 	isolateGit      bool // see isolatedGitConfig
 }
 
@@ -2076,6 +2077,7 @@ func (r *Runner) turn(ctx context.Context, turn store.RunTurn) {
 		environment = r.startTurnEnvironment(ctx, c, turn)
 		defer environment.stop()
 	}
+	c.turnEnv = environment
 	var networks []string
 	if gateEnv, closeGate, gated := r.gateTurn(ctx, c, turn, environment); gated {
 		defer closeGate()

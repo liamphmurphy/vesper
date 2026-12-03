@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"path"
 	"path/filepath"
 	"strings"
@@ -618,12 +619,15 @@ func (r *Runner) checkCleanWorktree(ctx context.Context, c runCtx, dir string) p
 }
 
 func (r *Runner) runGateCommands(ctx context.Context, c runCtx, checkoutDir string, cmds []prgates.CommandSpec, changedPaths []string, baseSHA, headSHA, source string) prgates.GateResult {
-	// Credential-free environment: only safe diff metadata is exposed.
-	env := map[string]string{
-		"VESPER_CHANGED_FILES": strings.Join(changedPaths, "\n"),
-		"VESPER_BASE_SHA":      baseSHA,
-		"VESPER_HEAD_SHA":      headSHA,
-	}
+	// Credential-free environment: include the turn's test-service endpoints
+	// (e.g. TEST_DATABASE_URL, DOCKER_HOST) and Docker networks so database
+	// tests inside PR gates run the same way they do during the turn and in CI.
+	env := map[string]string{}
+	serviceEnv, networks := c.turnEnv.serviceEnv(ctx)
+	maps.Copy(env, serviceEnv)
+	env["VESPER_CHANGED_FILES"] = strings.Join(changedPaths, "\n")
+	env["VESPER_BASE_SHA"] = baseSHA
+	env["VESPER_HEAD_SHA"] = headSHA
 	var passedNames []string
 	for _, cmd := range cmds {
 		timeout := time.Duration(cmd.TimeoutSeconds) * time.Second
@@ -644,7 +648,7 @@ func (r *Runner) runGateCommands(ctx context.Context, c runCtx, checkoutDir stri
 		}
 		script += cmd.Run + "\n"
 
-		out, err := r.runGateScript(ctx, c.run.ID, "lazyagents-pr-gate", script, env, timeout)
+		out, err := r.runGateScript(ctx, c.run.ID, "lazyagents-pr-gate", script, env, networks, timeout)
 		if err != nil {
 			detail := prgates.ClipTail(out, prGateOutputTailSize)
 			if detail == "" {
@@ -667,16 +671,17 @@ func (r *Runner) runGateCommands(ctx context.Context, c runCtx, checkoutDir stri
 	}
 }
 
-func (r *Runner) runGateScript(ctx context.Context, runID uuid.UUID, name, script string, env map[string]string, timeout time.Duration) (string, error) {
+func (r *Runner) runGateScript(ctx context.Context, runID uuid.UUID, name, script string, env map[string]string, networks []string, timeout time.Duration) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	if err := r.Backend.EnsureWorkspace(ctx, runID.String()); err != nil {
 		return "", err
 	}
 	proc, err := r.Backend.Start(ctx, runID.String(), ExecSpec{
-		Name: name + "-" + uuid.NewString()[:8],
-		Argv: []string{"sh", "-c", script},
-		Env:  env,
+		Name:     name + "-" + uuid.NewString()[:8],
+		Argv:     []string{"sh", "-c", script},
+		Env:      env,
+		Networks: networks,
 	})
 	if err != nil {
 		return "", err
