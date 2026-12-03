@@ -47,6 +47,16 @@ final class ChatFindContextFoldingTests: XCTestCase {
             ["50k", "100k", "250k", "500k", "1M"]
         )
         XCTAssertEqual(ChatContextMeterLogic.modePresets.map(\.value), [nil, 0])
+        XCTAssertEqual(ChatContextMeterLogic.defaultPresetLabel(effectiveDefault: nil), "Default (160k)")
+        XCTAssertEqual(ChatContextMeterLogic.defaultPresetLabel(effectiveDefault: 500_000), "Default (500k)")
+        XCTAssertEqual(ChatContextMeterLogic.defaultPresetLabel(effectiveDefault: 1_000_000), "Default (1M)")
+        XCTAssertEqual(ChatContextMeterLogic.defaultPresetLabel(effectiveDefault: 0), "Default (Off)")
+        XCTAssertEqual(
+            ChatContextMeterLogic.modePresets(effectiveDefault: 500_000).map(\.label),
+            ["Default (500k)", "Off"]
+        )
+        XCTAssertTrue(SettingsRouteResolver.matchesPane(.workspace, title: "Workspace", query: "compaction"))
+        XCTAssertTrue(SettingsRouteResolver.matchesPane(.workspace, title: "Workspace", query: "context window"))
 
         XCTAssertEqual(ChatContextMeterLogic.clampedSliderTokens(10_000), 50_000)
         XCTAssertEqual(ChatContextMeterLogic.clampedSliderTokens(50_000), 50_000)

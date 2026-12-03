@@ -74,10 +74,23 @@ public enum ChatContextMeterLogic {
         ChatRolloverPreset(id: "1m", label: "1M", value: 1_000_000),
     ]
 
-    public static let modePresets: [ChatRolloverPreset] = [
-        ChatRolloverPreset(id: "default", label: "Default (160k)", value: nil),
-        ChatRolloverPreset(id: "off", label: "Off", value: 0),
-    ]
+    public static let modePresets: [ChatRolloverPreset] =
+        modePresets(effectiveDefault: defaultAutoRolloverTokens)
+
+    public static func defaultPresetLabel(effectiveDefault: Int?) -> String {
+        let eff = effectiveDefault ?? defaultAutoRolloverTokens
+        if eff <= 0 {
+            return "Default (Off)"
+        }
+        return "Default (\(formatTokens(eff)))"
+    }
+
+    public static func modePresets(effectiveDefault: Int?) -> [ChatRolloverPreset] {
+        [
+            ChatRolloverPreset(id: "default", label: defaultPresetLabel(effectiveDefault: effectiveDefault), value: nil),
+            ChatRolloverPreset(id: "off", label: "Off", value: 0),
+        ]
+    }
 
     public static let presets: [ChatRolloverPreset] =
         [modePresets[0]] + tokenPresets + [modePresets[1]]

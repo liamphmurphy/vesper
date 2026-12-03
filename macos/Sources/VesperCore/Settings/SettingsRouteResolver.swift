@@ -112,7 +112,7 @@ public enum SettingsRouteResolver {
         .messagingBridge: "messaging bridge imessage signal sms triage allowlist quiet hours alerts mobile",
         .repositories: "repos github owners organizations presets discovery",
         .companion: "iphone ios mobile companion tailscale lan qr pair remote",
-        .workspace: "setup checklist encryption secrets_key image engine generation codex antigravity media providers music video omni tts voice speech lyria gemini",
+        .workspace: "setup checklist encryption secrets_key image engine generation codex antigravity media providers music video omni tts voice speech lyria gemini compaction compact auto-compact rollover context window token cap threshold",
         .localModels: "local offline ollama mlx lmstudio apple intelligence foundation models privacy lock",
         .runners: "runner backends microvm docker fake concurrency slots host folders environment test",
         .devWorkspace: "nix lazyvim neovim tmux gitconfig container ssh dev",

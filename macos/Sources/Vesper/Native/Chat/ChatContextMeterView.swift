@@ -210,7 +210,7 @@ struct ChatContextMeterView: View {
                     }
 
                     HStack(spacing: 6) {
-                        ForEach(ChatContextMeterLogic.modePresets) { preset in
+                        ForEach(ChatContextMeterLogic.modePresets(effectiveDefault: workspaceDefaultTokens)) { preset in
                             let active = !isDraggingSlider && session.autoRolloverTokens?.value == preset.value
                             presetButton(preset, active: active, disabled: isRunning || session.archived || updatingThreshold)
                         }
@@ -248,6 +248,10 @@ struct ChatContextMeterView: View {
         }
     }
 
+    private var workspaceDefaultTokens: Int? {
+        context.store.entry(API.getBootstrap()).data?.workspace.effectiveDefaultAutoRolloverTokens
+    }
+
     private var thresholdReadout: String {
         if isDraggingSlider {
             return ChatContextMeterLogic.formatTokens(ChatContextMeterLogic.clampedSliderTokens(Int(sliderTokens)))
@@ -255,8 +259,8 @@ struct ChatContextMeterView: View {
         if let explicit = session.autoRolloverTokens?.value {
             return explicit == 0 ? "Off" : ChatContextMeterLogic.formatTokens(explicit)
         }
-        let effective = session.effectiveAutoRolloverTokens ?? ChatContextMeterLogic.defaultAutoRolloverTokens
-        return effective == 0 ? "Off" : "Default (\(ChatContextMeterLogic.formatTokens(effective)))"
+        let effective = session.effectiveAutoRolloverTokens ?? workspaceDefaultTokens ?? ChatContextMeterLogic.defaultAutoRolloverTokens
+        return effective == 0 ? "Default (Off)" : "Default (\(ChatContextMeterLogic.formatTokens(effective)))"
     }
 
     private func presetButton(_ preset: ChatRolloverPreset, active: Bool, disabled: Bool) -> some View {
@@ -265,7 +269,7 @@ struct ChatContextMeterView: View {
             if let value = preset.value, value > 0 {
                 sliderTokens = Double(ChatContextMeterLogic.clampedSliderTokens(value))
             } else if preset.value == nil {
-                sliderTokens = Double(ChatContextMeterLogic.defaultAutoRolloverTokens)
+                sliderTokens = Double(ChatContextMeterLogic.initialSliderTokens(autoRolloverTokens: nil, effectiveLimit: workspaceDefaultTokens))
             }
             setThreshold(preset.value)
         } label: {

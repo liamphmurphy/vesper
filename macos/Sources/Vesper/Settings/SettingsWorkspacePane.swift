@@ -50,6 +50,19 @@ struct SettingsWorkspacePane: View {
                         }
                     }
 
+                    let configuredRollover = runnerEntry?.data != nil
+                        ? runnerEntry?.data?.defaultAutoRolloverTokens?.value
+                        : boot.workspace.defaultAutoRolloverTokens?.value
+                    let effectiveRollover = runnerEntry?.data != nil
+                        ? runnerEntry?.data?.effectiveDefaultAutoRolloverTokens
+                        : boot.workspace.effectiveDefaultAutoRolloverTokens
+                    SettingsChatAutoCompactionCard(
+                        store: store,
+                        configuredTokens: configuredRollover,
+                        effectiveTokens: effectiveRollover
+                    )
+                    .id("compaction")
+
                     let activeProjects = boot.projects.filter { !$0.archived }
                     let reposCount = activeProjects.filter { $0.repoUrl?.isEmpty == false }.count
                     let firstWorkSpaceId = activeProjects.first?.spaceId ?? spacesEntry?.data?.spaces.first(where: { $0.work != nil && !($0.work?.archived ?? true) })?.id
@@ -114,6 +127,182 @@ struct SettingsWorkspacePane: View {
             store?.load(API.listChatSpaces())
             store?.load(API.getImageEngine())
             store?.load(API.listMediaProviders())
+        }
+    }
+}
+
+private struct SettingsChatAutoCompactionCard: View {
+    let store: QueryStore?
+    let configuredTokens: Int?
+    let effectiveTokens: Int?
+
+    @State private var sliderTokens = Double(ChatContextMeterLogic.defaultAutoRolloverTokens)
+    @State private var isDraggingSlider = false
+    @State private var saving = false
+    @State private var statusMessage: String?
+    @State private var errorMessage: String?
+
+    var body: some View {
+        SettingsCard(
+            "Chat auto-compaction",
+            subtitle: "Default context token cap before chats automatically compact onto a fresh window. Individual chats can still override this from their context meter."
+        ) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("Default threshold")
+                        .font(.callout.weight(.medium))
+                    Spacer()
+                    Text(readoutText)
+                        .font(.callout.weight(.semibold).monospaced())
+                        .monospacedDigit()
+                        .foregroundStyle(isDraggingSlider || (configuredTokens ?? 0) > 0 ? Color.accentColor : .secondary)
+                }
+
+                VStack(spacing: 3) {
+                    Slider(
+                        value: $sliderTokens,
+                        in: Double(ChatContextMeterLogic.minAutoRolloverTokens)...Double(ChatContextMeterLogic.maxAutoRolloverTokens),
+                        step: Double(ChatContextMeterLogic.sliderStepTokens)
+                    ) { editing in
+                        isDraggingSlider = editing
+                        if !editing {
+                            let target = ChatContextMeterLogic.clampedSliderTokens(Int(sliderTokens))
+                            sliderTokens = Double(target)
+                            if configuredTokens != target {
+                                saveThreshold(target)
+                            }
+                        }
+                    }
+                    .controlSize(.small)
+                    .disabled(saving)
+
+                    HStack {
+                        Text(ChatContextMeterLogic.formatTokens(ChatContextMeterLogic.minAutoRolloverTokens))
+                        Spacer()
+                        Text(ChatContextMeterLogic.formatTokens(ChatContextMeterLogic.maxAutoRolloverTokens))
+                    }
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(.tertiary)
+                }
+
+                HStack(spacing: 6) {
+                    ForEach(ChatContextMeterLogic.tokenPresets) { preset in
+                        let active = isDraggingSlider
+                            ? ChatContextMeterLogic.clampedSliderTokens(Int(sliderTokens)) == preset.value
+                            : configuredTokens == preset.value
+                        presetChip(label: preset.label, active: active) {
+                            if let value = preset.value {
+                                sliderTokens = Double(ChatContextMeterLogic.clampedSliderTokens(value))
+                            }
+                            saveThreshold(preset.value)
+                        }
+                    }
+                }
+
+                HStack(spacing: 6) {
+                    presetChip(
+                        label: serverDefaultButtonLabel,
+                        active: !isDraggingSlider && configuredTokens == nil
+                    ) {
+                        sliderTokens = Double(ChatContextMeterLogic.initialSliderTokens(autoRolloverTokens: nil, effectiveLimit: effectiveTokens))
+                        saveThreshold(nil)
+                    }
+                    presetChip(
+                        label: "Off",
+                        active: !isDraggingSlider && configuredTokens == 0
+                    ) {
+                        saveThreshold(0)
+                    }
+                }
+
+                if let errorMessage {
+                    SettingsBanner(tone: .blocked, title: "Couldn't save default threshold", message: errorMessage)
+                } else if let statusMessage {
+                    Text(statusMessage)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .onAppear { syncSlider() }
+            .onChange(of: configuredTokens) { _, _ in syncSlider() }
+            .onChange(of: effectiveTokens) { _, _ in syncSlider() }
+        }
+    }
+
+    private var serverDefaultButtonLabel: String {
+        if configuredTokens == nil, let effectiveTokens {
+            return effectiveTokens == 0
+                ? "Server default (Off)"
+                : "Server default (\(ChatContextMeterLogic.formatTokens(effectiveTokens)))"
+        }
+        return "Server default"
+    }
+
+    private var readoutText: String {
+        if isDraggingSlider {
+            return ChatContextMeterLogic.formatTokens(ChatContextMeterLogic.clampedSliderTokens(Int(sliderTokens)))
+        }
+        if let configuredTokens {
+            return configuredTokens == 0 ? "Off" : ChatContextMeterLogic.formatTokens(configuredTokens)
+        }
+        let eff = effectiveTokens ?? ChatContextMeterLogic.defaultAutoRolloverTokens
+        return eff == 0 ? "Server default (Off)" : "Server default (\(ChatContextMeterLogic.formatTokens(eff)))"
+    }
+
+    private func presetChip(label: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(label)
+                .font(.caption.weight(active ? .semibold : .medium))
+                .foregroundStyle(active ? Color.accentColor : .secondary)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 5)
+                .background(
+                    active ? Color.accentColor.opacity(0.12) : Color(nsColor: .controlBackgroundColor),
+                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(active ? Color.accentColor : Color(nsColor: .separatorColor), lineWidth: 1)
+                )
+        }
+        .buttonStyle(.plain)
+        .disabled(saving)
+    }
+
+    private func syncSlider() {
+        guard !isDraggingSlider else { return }
+        sliderTokens = Double(
+            ChatContextMeterLogic.initialSliderTokens(
+                autoRolloverTokens: configuredTokens,
+                effectiveLimit: effectiveTokens
+            )
+        )
+    }
+
+    private func saveThreshold(_ value: Int?) {
+        guard let store, !saving else { return }
+        saving = true
+        errorMessage = nil
+        statusMessage = nil
+        Task {
+            defer { saving = false }
+            do {
+                let patchValue: APINullable<Int> = value.map { .value($0) } ?? .null
+                let updated = try await store.mutate(
+                    API.updateRunnerSettings(body: API.RunnerSettings(defaultAutoRolloverTokens: patchValue)),
+                    invalidating: QueryInvalidation(resources: ["bootstrap", "chats"])
+                )
+                store.setData(updated, for: API.getRunnerStatus())
+                if let value {
+                    statusMessage = value == 0
+                        ? "Auto-compaction disabled by default."
+                        : "Global default set to \(ChatContextMeterLogic.formatTokens(value)) tokens."
+                } else {
+                    statusMessage = "Restored server default."
+                }
+            } catch {
+                errorMessage = settingsErrorText(error)
+            }
         }
     }
 }
