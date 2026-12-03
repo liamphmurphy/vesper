@@ -77,6 +77,7 @@ private struct NeedsYouContent: View {
     let close: () -> Void
 
     @State private var tab: InboxTrayTab = .needs
+    @State private var showHealth = false
     @State private var selection: String?
     @State private var busy: Set<String> = []
     @State private var messages: [String: String] = [:]
@@ -94,8 +95,23 @@ private struct NeedsYouContent: View {
             HStack(spacing: 4) {
                 tabButton(.needs, "Needs you")
                 tabButton(.updates, "Updates")
+                Button {
+                    showHealth = true
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "stethoscope")
+                            .font(.caption2)
+                        Text("Health")
+                    }
+                    .font(.caption.weight(showHealth ? .semibold : .regular))
+                    .foregroundStyle(showHealth ? Color.primary : Color.secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(showHealth ? Color.primary.opacity(0.08) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+                }
+                .buttonStyle(.plain)
                 Spacer()
-                if tab == .updates && !inbox.tray.unread.isEmpty {
+                if !showHealth && tab == .updates && !inbox.tray.unread.isEmpty {
                     Button("Mark all read") { inbox.tray.unread.forEach(services.railMarkRead) }
                         .buttonStyle(.plain).font(.caption.weight(.medium)).foregroundStyle(Color.accentColor)
                 }
@@ -108,7 +124,9 @@ private struct NeedsYouContent: View {
                 triageCodesByItemId = map
             }
             Divider()
-            if items.isEmpty {
+            if showHealth {
+                RuntimeHealthContent(services: services)
+            } else if items.isEmpty {
                 VStack(spacing: 8) {
                     Image(systemName: tab == .needs ? "checkmark.circle" : "tray").font(.system(size: 26)).foregroundStyle(.secondary)
                     Text(tab == .needs ? "Nothing needs you" : "No updates yet — finished runs and replies show up here")
@@ -199,8 +217,9 @@ private struct NeedsYouContent: View {
     }
 
     private func tabButton(_ target: InboxTrayTab, _ title: String) -> some View {
-        let on = tab == target
+        let on = !showHealth && tab == target
         return Button {
+            showHealth = false
             select(target)
         } label: {
             HStack(spacing: 5) {
