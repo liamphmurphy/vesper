@@ -11,8 +11,8 @@ import (
 )
 
 // preSheetPagesSchema is the last migration before sheet workbooks became Knowledge pages
-// (00227_sheet_pages).
-const preSheetPagesSchema = 226
+// (00230_sheet_pages).
+const preSheetPagesSchema = 229
 
 func sheetIn(t *testing.T, pool *pgxpool.Pool, title string) string {
 	t.Helper()
