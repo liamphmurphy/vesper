@@ -67,4 +67,33 @@ struct ChatTurnInspectorTests {
         #expect(summary.previews.first?.target == "/apps/finance-lab")
         #expect(summary.badgeCount == 3)
     }
+
+    @Test("hasCodeReview detects repo or diff presence and codeTabId resolves to turnTabId")
+    func codeReviewFoldsIntoTurnTab() {
+        let review = API.CodeReview(
+            commits: [],
+            dirty: true,
+            files: [
+                API.ChatCodeChange(additions: 4, binary: false, deletions: 1, path: "foo.swift", status: .modified, truncated: false),
+            ],
+            live: true,
+            repository: "https://github.com/liamphmurphy/Vesper",
+            updatedAt: "2026-12-03T00:00:00Z"
+        )
+        #expect(ChatInspectorLogic.hasCodeReview(forceShowCode: false, session: nil, codeReviews: [], messages: []) == false)
+        #expect(ChatInspectorLogic.hasCodeReview(forceShowCode: true, session: nil, codeReviews: [], messages: []) == true)
+        #expect(ChatInspectorLogic.hasCodeReview(forceShowCode: false, session: nil, codeReviews: [review], messages: []) == true)
+
+        let model = ChatInspectorLogic.buildInspectorModel(
+            ChatInspectorLogic.Input(
+                chatId: "chat-1",
+                codeReviews: [review],
+                open: true,
+                activeTabId: ChatInspectorLogic.codeTabId
+            )
+        )
+        #expect(!model.tabs.contains(where: { $0.id == ChatInspectorLogic.codeTabId }))
+        #expect(model.activeTabId == ChatInspectorLogic.turnTabId)
+        #expect(model.tabs.first(where: { $0.id == ChatInspectorLogic.turnTabId })?.busy == true)
+    }
 }

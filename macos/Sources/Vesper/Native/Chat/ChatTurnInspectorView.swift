@@ -2,18 +2,27 @@ import SwiftUI
 import VesperCore
 
 /// Collapsible right-hand "Turn Inspector" drawer inside Chat (`chat.turn`).
-/// Surfaces live touched files, expandable inline active diffs, and Custom App /
-/// mockup / canvas previews for the current turn without leaving the chat.
+/// Surfaces live touched files, expandable inline active diffs, Custom App /
+/// mockup / canvas previews, and (when a repository is attached) the full
+/// `ChatCodeInspectorView` via an Overview | Review mode toggle.
 struct ChatTurnInspectorView: View {
     @Environment(NativeScreenContext.self) private var context
     @Environment(\.vesperTheme) private var theme
 
+    enum Mode: String, CaseIterable {
+        case overview = "Overview"
+        case review = "Review"
+    }
+
     let chatId: String
-    var onOpenCode: () -> Void = {}
+    var forceShowCode: Bool = false
+    var startInReview: Bool = false
+    var onConsumeStartInReview: () -> Void = {}
     var onOpenDesign: (String) -> Void = { _ in }
     var onOpenCanvas: (String) -> Void = { _ in }
     var onOpenRollback: () -> Void = {}
 
+    @State private var mode: Mode = .overview
     @State private var expandedPaths: Set<String> = []
     @State private var checkpointCount = 0
     @State private var showingPromoteEval = false
@@ -43,22 +52,72 @@ struct ChatTurnInspectorView: View {
         )
     }
 
+    private var hasCode: Bool {
+        ChatInspectorLogic.hasCodeReview(
+            forceShowCode: forceShowCode,
+            session: chat,
+            codeReviews: codeReviews,
+            messages: messages
+        )
+    }
+
     var body: some View {
         let p = theme.palette
-        let current = summary
+        let showReviewToggle = hasCode
+        let activeMode: Mode = showReviewToggle ? mode : .overview
 
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                statusHeader(summary: current, p: p)
-                filesSection(summary: current, p: p)
-                previewsSection(summary: current, p: p)
+        VStack(spacing: 0) {
+            if showReviewToggle {
+                HStack(spacing: 8) {
+                    Picker("Turn view", selection: $mode) {
+                        ForEach(Mode.allCases, id: \.self) { m in
+                            Text(m.rawValue).tag(m)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .controlSize(.small)
+                    .frame(maxWidth: 160)
+
+                    Spacer(minLength: 4)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .overlay(alignment: .bottom) {
+                    Rectangle().fill(p.rowBorder).frame(height: 1)
+                }
             }
-            .padding(14)
+
+            if activeMode == .review {
+                ChatCodeInspectorView(chatId: chatId)
+                    .id("code:\(chatId)")
+            } else {
+                let current = summary
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        statusHeader(summary: current, p: p)
+                        filesSection(summary: current, p: p)
+                        previewsSection(summary: current, p: p)
+                    }
+                    .padding(14)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .background(p.background)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(p.background)
         .task(id: chatId) {
+            if startInReview {
+                mode = .review
+                onConsumeStartInReview()
+            }
             await loadCheckpointCount()
+        }
+        .onChange(of: startInReview) { _, requested in
+            if requested {
+                mode = .review
+                onConsumeStartInReview()
+            }
         }
         .sheet(isPresented: $showingPromoteEval) {
             ChatPromoteEvalSheet(
@@ -132,9 +191,9 @@ struct ChatTurnInspectorView: View {
                         .font(.system(size: theme.pointSize(.micro), design: .monospaced))
                         .foregroundStyle(Color.red)
                 }
-                if !summary.files.isEmpty {
-                    Button("Code tab \u{2192}") {
-                        onOpenCode()
+                if !summary.files.isEmpty && hasCode {
+                    Button("Full review \u{2192}") {
+                        mode = .review
                     }
                     .buttonStyle(.plain)
                     .font(.system(size: theme.pointSize(.micro), weight: .medium))

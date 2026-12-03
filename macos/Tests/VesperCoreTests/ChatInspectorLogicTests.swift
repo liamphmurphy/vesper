@@ -117,15 +117,15 @@ final class ChatInspectorLogicTests: XCTestCase {
             threadMessageId: "a1"
         ))
 
-        XCTAssertEqual(model.tabs.map(\.id), ["turn", "design", "canvas", "playground", "code", "thread", "outline", "related", "activity"])
-        XCTAssertEqual(model.activeTabId, "code")
+        XCTAssertEqual(model.tabs.map(\.id), ["turn", "design", "canvas", "playground", "thread", "outline", "related", "activity"])
+        XCTAssertEqual(model.activeTabId, "turn")
 
-        let codeTab = model.tabs.first { $0.id == "code" }
-        XCTAssertEqual(codeTab?.kind, .native)
-        XCTAssertEqual(codeTab?.width, .wide)
-        XCTAssertEqual(codeTab?.busy, true)
-        XCTAssertEqual(codeTab?.badge?.text, "1")
-        XCTAssertNil(codeTab?.panel)
+        let turnTab = model.tabs.first { $0.id == "turn" }
+        XCTAssertEqual(turnTab?.kind, .native)
+        XCTAssertEqual(turnTab?.width, .wide)
+        XCTAssertEqual(turnTab?.busy, true)
+        XCTAssertEqual(turnTab?.badge?.text, "3")
+        XCTAssertNil(turnTab?.panel)
 
         let pgTab = model.tabs.first { $0.id == "playground" }
         XCTAssertEqual(pgTab?.label, "Playground (starting)")

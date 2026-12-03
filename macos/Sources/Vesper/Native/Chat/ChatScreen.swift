@@ -51,6 +51,7 @@ final class ChatScreenModel {
     var threadMessageId: String?
     var threadInitialDraft: String?
     var forceShowCode = false
+    var turnInspectorStartInReview = false
     var startingPlayground = false
     var stoppingChatId: String? = nil
     var submittingChatId: String? = nil
@@ -73,6 +74,7 @@ final class ChatScreenModel {
         threadMessageId = nil
         threadInitialDraft = nil
         forceShowCode = false
+        turnInspectorStartInReview = false
         startingPlayground = false
         scrollToMessageRequest = nil
         focusedTurnMessageId = nil
@@ -1092,7 +1094,8 @@ struct ChatScreen: View {
         }
         if let code = query["code"], code == "open" || code == "full" {
             model.forceShowCode = true
-            model.inspectorTabId = ChatInspectorLogic.codeTabId
+            model.turnInspectorStartInReview = true
+            model.inspectorTabId = ChatInspectorLogic.turnTabId
             model.inspectorOpen = true
         }
         if let pg = query["playground"], pg == "open" || pg == "full" {
@@ -1107,6 +1110,7 @@ struct ChatScreen: View {
         if let panel = query["panel"],
            [
                ChatInspectorLogic.runsTabId,
+               ChatInspectorLogic.turnTabId,
                ChatInspectorLogic.designTabId,
                ChatInspectorLogic.canvasTabId,
                ChatInspectorLogic.playgroundTabId,
@@ -1115,7 +1119,13 @@ struct ChatScreen: View {
                ChatInspectorLogic.outlineTabId,
                ChatInspectorLogic.activityTabId,
            ].contains(panel) {
-            model.inspectorTabId = panel
+            if panel == ChatInspectorLogic.codeTabId {
+                model.forceShowCode = true
+                model.turnInspectorStartInReview = true
+                model.inspectorTabId = ChatInspectorLogic.turnTabId
+            } else {
+                model.inspectorTabId = panel
+            }
             model.inspectorOpen = true
         }
     }
@@ -1172,9 +1182,10 @@ struct ChatScreen: View {
                 return AnyView(
                     ChatTurnInspectorView(
                         chatId: currentChatId,
-                        onOpenCode: {
-                            model.inspectorTabId = ChatInspectorLogic.codeTabId
-                            model.inspectorOpen = true
+                        forceShowCode: model.forceShowCode,
+                        startInReview: model.turnInspectorStartInReview,
+                        onConsumeStartInReview: {
+                            model.turnInspectorStartInReview = false
                         },
                         onOpenDesign: { designId in
                             model.activeDesignId = designId
@@ -1194,16 +1205,6 @@ struct ChatScreen: View {
                     .environment(context)
                     .environment(\.vesperTheme, model.theme)
                     .environment(\.colorScheme, model.colorScheme)
-                )
-            }
-            if tabId == ChatInspectorLogic.codeTabId,
-               let currentChatId = context.match.params["id"] {
-                return AnyView(
-                    ChatCodeInspectorView(chatId: currentChatId)
-                        .id("code:\(currentChatId)")
-                        .environment(context)
-                        .environment(\.vesperTheme, model.theme)
-                        .environment(\.colorScheme, model.colorScheme)
                 )
             }
             if tabId == ChatInspectorLogic.threadTabId,
