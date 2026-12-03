@@ -21,6 +21,7 @@ public struct MissionPushRequest: Codable, Sendable, Equatable, Identifiable {
     public var commits: [API.CodeCommit]
     public var files: [API.ChatCodeChange]
     public var persona: API.PersonaSummary?
+    public var gateReport: API.PRGateReport?
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -34,6 +35,7 @@ public struct MissionPushRequest: Codable, Sendable, Equatable, Identifiable {
         case title, body, draft, state, auto, error
         case createdAt = "created_at"
         case commits, files, persona
+        case gateReport = "gate_report"
     }
 
     public init(
@@ -55,7 +57,8 @@ public struct MissionPushRequest: Codable, Sendable, Equatable, Identifiable {
         createdAt: String = "",
         commits: [API.CodeCommit] = [],
         files: [API.ChatCodeChange] = [],
-        persona: API.PersonaSummary? = nil
+        persona: API.PersonaSummary? = nil,
+        gateReport: API.PRGateReport? = nil
     ) {
         self.id = id
         self.chatId = chatId
@@ -76,6 +79,7 @@ public struct MissionPushRequest: Codable, Sendable, Equatable, Identifiable {
         self.commits = commits
         self.files = files
         self.persona = persona
+        self.gateReport = gateReport
     }
 
     public init(from decoder: any Decoder) throws {
@@ -99,6 +103,7 @@ public struct MissionPushRequest: Codable, Sendable, Equatable, Identifiable {
         commits = try c.decodeIfPresent([API.CodeCommit].self, forKey: .commits) ?? []
         files = try c.decodeIfPresent([API.ChatCodeChange].self, forKey: .files) ?? []
         persona = try c.decodeIfPresent(API.PersonaSummary.self, forKey: .persona)
+        gateReport = try c.decodeIfPresent(API.PRGateReport.self, forKey: .gateReport)
     }
 }
 

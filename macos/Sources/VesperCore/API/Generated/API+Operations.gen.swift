@@ -1433,6 +1433,30 @@ extension API {
         )
     }
 
+    /// Proposed PR quality gate configuration updates in this chat, oldest first
+    ///
+    /// Pending proposals wait for the person's approval; decided and superseded ones stay for the record. 404 unknown chat.
+    ///
+    /// `GET /chats/{id}/pr-gate-proposals`
+    public static func listPRGateProposals(id: Swift.String) -> APIRequest<ListPRGateProposalsResponse> {
+        return APIRequest(
+            method: "GET", template: "/chats/{id}/pr-gate-proposals",
+            path: "/api/v1/chats/\(APIPath.escape(id))/pr-gate-proposals",
+            query: [], headers: [:], body: nil, decode: .json
+        )
+    }
+
+    /// Approve or decline a proposed persona or repository PR quality gate configuration
+    ///
+    /// `POST /chats/{id}/pr-gate-proposals/{proposal_id}`
+    public static func decidePRGateProposal(id: Swift.String, proposalId: Swift.String, body: DecidePRGateProposalBody) -> APIRequest<PRGateProposal> {
+        return APIRequest(
+            method: "POST", template: "/chats/{id}/pr-gate-proposals/{proposal_id}",
+            path: "/api/v1/chats/\(APIPath.escape(id))/pr-gate-proposals/\(APIPath.escape(proposalId))",
+            query: [], headers: [:], body: APIRequestBody.json(body), decode: .json
+        )
+    }
+
     /// Branches a persona asked to push from this chat, open ones and the latest decided
     ///
     /// `GET /chats/{id}/push-requests`
@@ -3584,6 +3608,17 @@ extension API {
             method: "PATCH", template: "/planning-sessions/{id}",
             path: "/api/v1/planning-sessions/\(APIPath.escape(id))",
             query: [], headers: [:], body: APIRequestBody.json(body), decode: .json
+        )
+    }
+
+    /// Available PR quality gates and built-in strictness presets
+    ///
+    /// `GET /pr-gates/catalog`
+    public static func getPRGatesCatalog() -> APIRequest<PRGateCatalog> {
+        return APIRequest(
+            method: "GET", template: "/pr-gates/catalog",
+            path: "/api/v1/pr-gates/catalog",
+            query: [], headers: [:], body: nil, decode: .json
         )
     }
 

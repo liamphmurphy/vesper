@@ -2,12 +2,14 @@ package agentapi
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 
 	"github.com/liamphmurphy/vesper/server/internal/agentdef"
 	"github.com/liamphmurphy/vesper/server/internal/agents"
 	"github.com/liamphmurphy/vesper/server/internal/apperr"
 	"github.com/liamphmurphy/vesper/server/internal/personas"
+	"github.com/liamphmurphy/vesper/server/internal/prgates"
 	"github.com/liamphmurphy/vesper/server/internal/runs"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 )
@@ -90,9 +92,34 @@ func requestPush(ctx context.Context, d Deps, c agents.Caller, in RequestPushIn)
 	if err != nil {
 		return nil, err
 	}
+
+	// Enforce persona-level synchronous PR contract gate before staging, and
+	// seed the pending gate checklist on the new push request so chat cards show
+	// queued checks immediately.
+	policy := prgates.PresetPolicy(prgates.PresetOff)
+	personaName := ""
+	if s.PersonaID != nil {
+		if p, perr := d.Q.GetPersona(ctx, store.GetPersonaParams{ID: *s.PersonaID, WorkspaceID: ws, UserID: s.UserID}); perr == nil {
+			policy = prgates.ParsePolicy(p.PrGates)
+			personaName = p.Name
+		}
+	}
+	var initialReport []byte
+	if policy.AnyEnabled() {
+		rep := prgates.NewPendingReport(policy, personaName, repo.RepoUrl, in.Branch)
+		if policy.PRContract {
+			contract := prgates.CheckPRContract(policy, in.Title, in.Body, in.Draft)
+			if contract.Status == prgates.StatusFailed {
+				return nil, apperr.Invalid("pr_contract", "PR quality gate failed: %s. Update the title/body and call request_push again.", contract.Summary)
+			}
+			rep.SetCheck(contract)
+		}
+		initialReport, _ = json.Marshal(rep)
+	}
+
 	r, err := d.Q.CreatePushRequest(ctx, store.CreatePushRequestParams{
 		WorkspaceID: ws, UserID: s.UserID, ChatID: s.ChatID, RunID: c.RunID, TurnID: turn, PersonaID: s.PersonaID, AgentID: c.Agent.ID,
-		RepoUrl: repo.RepoUrl, Branch: in.Branch, Title: in.Title, Body: in.Body, Draft: in.Draft,
+		RepoUrl: repo.RepoUrl, Branch: in.Branch, Title: in.Title, Body: in.Body, Draft: in.Draft, GateReport: initialReport,
 	})
 	if err != nil {
 		return nil, err
@@ -118,5 +145,8 @@ func requestPush(ctx context.Context, d Deps, c agents.Caller, in RequestPushIn)
 		tell = "Requested. The person always allows pushes to this repository: when your turn ends Vesper stages the commit at the tip of " + in.Branch +
 			" (uncommitted changes are left out, so commit everything first), pushes it and opens the pull request. Say it will be pushed when your turn ends, not that it's done."
 	}
-	return map[string]any{"request_id": r.ID, "state": r.State, "repository": repo.RepoUrl, "branch": in.Branch, "tell_the_person": tell}, nil
+	if policy.AnyEnabled() {
+		tell += " Vesper will also independently run this persona's PR quality gates (" + policy.Preset + ") while staging; any failed gate blocks auto-push and requires explicit human override."
+	}
+	return map[string]any{"request_id": r.ID, "state": r.State, "repository": repo.RepoUrl, "branch": in.Branch, "gates_enabled": policy.EnabledCount(), "tell_the_person": tell}, nil
 }

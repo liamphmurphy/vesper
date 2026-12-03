@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/liamphmurphy/vesper/server/internal/harness"
+	"github.com/liamphmurphy/vesper/server/internal/prgates"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 )
 
@@ -141,6 +142,23 @@ func chatRepositoryNote(ctx context.Context, q *store.Queries, chat store.ChatSe
 		b.WriteString("No repository selected yet. You can use_repository now.\n")
 	}
 	b.WriteString("Pushing waits for the person: your turn has no credential that can push, so git push and gh writes fail. Commit on a work branch, then call request_push; the person approves the push and pull request on a card. A private repository attached during a turn is cloned for you when the next message starts.\n")
+	if speakerID := chatSpeaker(chat); speakerID != nil {
+		if persona, perr := q.GetPersona(ctx, store.GetPersonaParams{ID: *speakerID, WorkspaceID: chat.WorkspaceID, UserID: chat.CreatedBy}); perr == nil {
+			policy := prgates.ParsePolicy(persona.PrGates)
+			if policy.AnyEnabled() {
+				var repoOverride *prgates.RepoConfig
+				if chat.RepoUrl != nil && *chat.RepoUrl != "" {
+					if rpol, rerr := q.GetRepositoryPushPolicy(ctx, store.GetRepositoryPushPolicyParams{UserID: chat.CreatedBy, RepoUrl: *chat.RepoUrl}); rerr == nil {
+						cfg := prgates.ParseRepoConfigJSON(rpol.GateConfig)
+						if !cfg.Empty() {
+							repoOverride = &cfg
+						}
+					}
+				}
+				b.WriteString(policy.PromptMarkdown(persona.Name, repoOverride))
+			}
+		}
+	}
 	pushes, err := q.ChatPushRequests(ctx, chat.ID)
 	if err != nil {
 		return "", err
@@ -160,6 +178,21 @@ func pushStateNote(p store.PushRequest) string {
 	case "staging":
 		return "staged when this turn ends"
 	case "pending":
+		if len(p.GateReport) > 0 {
+			var rep prgates.Report
+			if json.Unmarshal(p.GateReport, &rep) == nil && rep.Status == prgates.StatusFailed {
+				var failed []string
+				for _, c := range rep.Checks {
+					if c.Status == prgates.StatusFailed {
+						failed = append(failed, c.Name)
+					}
+				}
+				if len(failed) > 0 {
+					return "waiting for the person to approve (PR quality gates failed: " + strings.Join(failed, ", ") + ")"
+				}
+				return "waiting for the person to approve (PR quality gates failed)"
+			}
+		}
 		return "waiting for the person to approve"
 	case "pushing":
 		return "being pushed"

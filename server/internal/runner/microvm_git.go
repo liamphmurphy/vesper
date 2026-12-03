@@ -217,11 +217,18 @@ func (r *Runner) stageOnHost(ctx context.Context, c runCtx, req store.PushReques
 		r.Log.Warn("staged diff", "id", id, "err", derr)
 		files = []CodeChange{}
 	}
+	gateReport := r.evaluatePushGates(ctx, c, req, dir, base, head, files, func(bctx context.Context, relPath string) ([]byte, bool) {
+		b, _, code, gerr := hostGitCmd(bctx, hostBare, prGateMaxFileBytes, "show", base+":"+relPath)
+		if gerr != nil || code != 0 {
+			return nil, false
+		}
+		return b, true
+	})
 	commitsJSON, _ := json.Marshal(commits)
 	filesJSON, _ := json.Marshal(files)
 	return r.q().SetPushRequestStaged(ctx, store.SetPushRequestStagedParams{
 		ID: req.ID, BaseBranch: &baseBranch, BaseSha: &base,
-		HeadSha: &head, StagingRef: &staging, Commits: commitsJSON, Files: filesJSON,
+		HeadSha: &head, StagingRef: &staging, Commits: commitsJSON, Files: filesJSON, GateReport: gateReport,
 	})
 }
 

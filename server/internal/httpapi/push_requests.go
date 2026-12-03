@@ -11,6 +11,7 @@ import (
 
 	"github.com/liamphmurphy/vesper/server/internal/api"
 	"github.com/liamphmurphy/vesper/server/internal/apperr"
+	"github.com/liamphmurphy/vesper/server/internal/prgates"
 	"github.com/liamphmurphy/vesper/server/internal/pushreq"
 	"github.com/liamphmurphy/vesper/server/internal/runs"
 	"github.com/liamphmurphy/vesper/server/internal/secrets"
@@ -110,6 +111,19 @@ func (s *Server) DecidePushRequest(ctx context.Context, req api.DecidePushReques
 	if gh.Token == "" {
 		return nil, apperr.Conflict("no GitHub token: add git:pat in Settings → Connections & secrets")
 	}
+	overrideGates := req.Body.OverrideGates != nil && *req.Body.OverrideGates
+	always := req.Body.Decision == api.PushRequestDecisionDecisionAlways
+	if len(cur.GateReport) > 0 {
+		var rep prgates.Report
+		if err := json.Unmarshal(cur.GateReport, &rep); err == nil {
+			if rep.Status == prgates.StatusFailed && rep.RequireOverride && !overrideGates {
+				return nil, apperr.Conflict("PR quality gates failed (%d failed check(s)); confirm override_gates to push anyway", rep.FailedCount)
+			}
+			if always && (rep.Status == prgates.StatusFailed || rep.ConfigModified) {
+				return nil, apperr.Conflict("cannot enable Always allow on a push with failed gates or modified .vesper/gates.yaml; use override to push once")
+			}
+		}
+	}
 	title, body, draft := cur.Title, cur.Body, cur.Draft
 	if req.Body.Title != nil {
 		if title = strings.TrimSpace(*req.Body.Title); title == "" {
@@ -122,7 +136,6 @@ func (s *Server) DecidePushRequest(ctx context.Context, req api.DecidePushReques
 	if req.Body.Draft != nil {
 		draft = *req.Body.Draft
 	}
-	always := req.Body.Decision == api.PushRequestDecisionDecisionAlways
 	claimed, err := s.Q.ClaimPushRequest(ctx, store.ClaimPushRequestParams{ID: req.Id, WorkspaceID: ws, UserID: u.ID,
 		Title: title, Body: body, Draft: draft, Auto: false})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -171,7 +184,7 @@ func (s *Server) AddressPushRequestPRFeedback(ctx context.Context, req api.Addre
 	return api.AddressPushRequestPRFeedback201JSONResponse(msgs[0]), nil
 }
 
-// ListRepositoryPushPolicies is the repositories the person always allows.
+// ListRepositoryPushPolicies is the repositories with auto-push or custom PR gate configs.
 func (s *Server) ListRepositoryPushPolicies(ctx context.Context, _ api.ListRepositoryPushPoliciesRequestObject) (api.ListRepositoryPushPoliciesResponseObject, error) {
 	u, _, ws := me(ctx)
 	rows, err := s.Q.ListRepositoryPushPolicies(ctx, store.ListRepositoryPushPoliciesParams{WorkspaceID: ws, UserID: u.ID})
@@ -180,22 +193,28 @@ func (s *Server) ListRepositoryPushPolicies(ctx context.Context, _ api.ListRepos
 	}
 	out := make([]api.RepositoryPushPolicy, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, api.RepositoryPushPolicy{Repository: r.RepoUrl, AutoPush: r.AutoPush})
+		out = append(out, api.RepositoryPushPolicy{Repository: r.RepoUrl, AutoPush: r.AutoPush, GateConfig: toAPIRepoGateConfig(r.GateConfig)})
 	}
 	return api.ListRepositoryPushPolicies200JSONResponse{Policies: out}, nil
 }
 
-// SetRepositoryPushPolicy always allows a repository's pushes, or asks again.
+// SetRepositoryPushPolicy updates a repository's auto-push flag and optional custom PR gate config.
 func (s *Server) SetRepositoryPushPolicy(ctx context.Context, req api.SetRepositoryPushPolicyRequestObject) (api.SetRepositoryPushPolicyResponseObject, error) {
 	u, _, ws := me(ctx)
 	if req.Body == nil || strings.TrimSpace(req.Body.Repository) == "" {
 		return nil, apperr.Invalid("repository", "required")
 	}
-	r, err := s.Q.SetRepositoryPushPolicy(ctx, store.SetRepositoryPushPolicyParams{WorkspaceID: ws, UserID: u.ID, RepoUrl: strings.TrimSpace(req.Body.Repository), AutoPush: req.Body.AutoPush})
+	_, gateCfgRaw, err := fromAPIRepoGateConfig(req.Body.GateConfig)
 	if err != nil {
 		return nil, err
 	}
-	return api.SetRepositoryPushPolicy200JSONResponse{Repository: r.RepoUrl, AutoPush: r.AutoPush}, nil
+	r, err := s.Q.SetRepositoryPushPolicy(ctx, store.SetRepositoryPushPolicyParams{
+		WorkspaceID: ws, UserID: u.ID, RepoUrl: strings.TrimSpace(req.Body.Repository), AutoPush: req.Body.AutoPush, GateConfig: gateCfgRaw,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return api.SetRepositoryPushPolicy200JSONResponse{Repository: r.RepoUrl, AutoPush: r.AutoPush, GateConfig: toAPIRepoGateConfig(r.GateConfig)}, nil
 }
 
 func (s *Server) toPushRequests(ctx context.Context, ws uuid.UUID, rows []store.PushRequest) ([]api.PushRequest, error) {
@@ -224,7 +243,7 @@ func (s *Server) toPushRequests(ctx context.Context, ws uuid.UUID, rows []store.
 
 func (s *Server) toPushRequest(ctx context.Context, r store.PushRequest) api.PushRequest {
 	out := api.PushRequest{Id: r.ID, Repository: r.RepoUrl, Branch: r.Branch, BaseBranch: r.BaseBranch, BaseSha: r.BaseSha, HeadSha: r.HeadSha,
-		Title: r.Title, Body: r.Body, Draft: r.Draft, State: api.PushRequestState(r.State), Auto: r.Auto, PrUrl: r.PrUrl, Error: r.Error,
+		Title: r.Title, Body: r.Body, Draft: r.Draft, State: api.PushRequestState(r.State), Auto: r.Auto, PrUrl: r.PrUrl, GateReport: toAPIPRGateReport(r.GateReport), Error: r.Error,
 		RunId: r.RunID, MessageId: r.MessageID, CreatedAt: r.CreatedAt, DecidedAt: r.DecidedAt, Commits: []api.CodeCommit{}, Files: []api.ChatCodeChange{}}
 	if r.PrNumber != nil {
 		n := int(*r.PrNumber)

@@ -2032,6 +2032,7 @@ type Persona struct {
 	VoiceStyle          string
 	LocalOnly           bool
 	SuggestFollowups    bool
+	PrGates             json.RawMessage
 }
 
 type PersonaCharacterProposal struct {
@@ -2143,6 +2144,35 @@ type PrFeedback struct {
 	CiFailedAt        *time.Time
 	ReviewUpdatedAt   *time.Time
 	UpdatedAt         time.Time
+}
+
+type PrGateJob struct {
+	ID          uuid.UUID
+	RunID       uuid.UUID
+	Op          string
+	Params      json.RawMessage
+	Status      string
+	Result      []byte
+	Error       string
+	CreatedAt   time.Time
+	CompletedAt *time.Time
+}
+
+type PrGateProposal struct {
+	ID              uuid.UUID
+	WorkspaceID     uuid.UUID
+	UserID          uuid.UUID
+	ChatID          uuid.UUID
+	RunID           *uuid.UUID
+	ProposedBy      *uuid.UUID
+	TargetPersonaID *uuid.UUID
+	ProposedPrGates []byte
+	Repository      *string
+	ProposedRepoCfg []byte
+	Summary         string
+	State           string
+	CreatedAt       time.Time
+	DecidedAt       *time.Time
 }
 
 type PrPrereviewRun struct {
@@ -2279,6 +2309,7 @@ type PushRequest struct {
 	MessageID   *uuid.UUID
 	PrState     *string
 	PrSyncedAt  *time.Time
+	GateReport  []byte
 }
 
 type ReaderAnnotation struct {
@@ -2330,6 +2361,7 @@ type RepositoryPushPolicy struct {
 	RepoUrl     string
 	AutoPush    bool
 	UpdatedAt   time.Time
+	GateConfig  json.RawMessage
 }
 
 type RepositorySource struct {

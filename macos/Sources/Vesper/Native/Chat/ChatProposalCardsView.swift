@@ -12,6 +12,7 @@ struct ChatProposalsSectionView: View {
     let secretProposals: [API.ApiSecretProposal]
     let personaProposals: [API.PersonaProposal]
     let characterProposals: [API.PersonaCharacterProposal]
+    var prGateProposals: [API.PRGateProposal] = []
     var skillProposals: [SkillProposal] = []
     var onSkillProposalsChanged: (@MainActor () -> Void)? = nil
     let canvases: [API.ChatCanvasSummary]
@@ -20,6 +21,7 @@ struct ChatProposalsSectionView: View {
         !approvals.isEmpty || !connectorApprovals.isEmpty || !secretApprovals.isEmpty
             || !connectorProposals.isEmpty || !secretProposals.isEmpty
             || !personaProposals.isEmpty || !characterProposals.isEmpty
+            || !prGateProposals.isEmpty
             || !skillProposals.isEmpty
             || !canvases.isEmpty
     }
@@ -47,6 +49,9 @@ struct ChatProposalsSectionView: View {
                 }
                 ForEach(characterProposals, id: \.id) { proposal in
                     ChatPersonaCharacterProposalCardView(chatId: chatId, proposal: proposal)
+                }
+                ForEach(prGateProposals, id: \.id) { proposal in
+                    ChatPRGateProposalCardView(chatId: chatId, proposal: proposal)
                 }
                 ForEach(skillProposals) { proposal in
                     ChatSkillProposalCardView(proposal: proposal) {
@@ -521,20 +526,35 @@ struct ChatPushRequestCardView: View {
                     .foregroundStyle(p.tertiaryText)
             }
 
+            if let report = request.gateReport {
+                ChatPRGatesReceiptView(report: report, live: request.state == .staging)
+            }
+
             if let err = request.error, !err.isEmpty {
                 Text(err)
                     .font(.system(size: theme.pointSize(.small)))
                     .foregroundStyle(theme.swiftUIColor("pill-blocked-fg", fallback: .red))
             }
 
+            let gatesFailed = request.gateReport?.status == .failed && request.gateReport?.requireOverride == true
+            let blocksAlways = request.gateReport?.status == .failed || request.gateReport?.configModified == true
+
             HStack(spacing: 8) {
                 if request.state == .pending {
-                    Button("Push & open PR") { decide(.push) }
-                        .buttonStyle(.vesper(.approve))
-                        .disabled(busy)
-                    Button("Always allow repo") { decide(.always) }
-                        .buttonStyle(.vesper(.approveOutline))
-                        .disabled(busy)
+                    if gatesFailed {
+                        Button("Override gates & push") { decide(.push, overrideGates: true) }
+                            .buttonStyle(.vesper(.danger))
+                            .disabled(busy)
+                    } else {
+                        Button("Push & open PR") { decide(.push) }
+                            .buttonStyle(.vesper(.approve))
+                            .disabled(busy)
+                    }
+                    if !blocksAlways {
+                        Button("Always allow repo") { decide(.always) }
+                            .buttonStyle(.vesper(.approveOutline))
+                            .disabled(busy)
+                    }
                     Button("Decline") { decide(.deny) }
                         .buttonStyle(.vesper(.danger))
                         .disabled(busy)
@@ -563,15 +583,18 @@ struct ChatPushRequestCardView: View {
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border))
     }
 
-    private func decide(_ decision: API.PushRequestDecision.Decision) {
+    private func decide(_ decision: API.PushRequestDecision.Decision, overrideGates: Bool? = nil) {
         guard !busy else { return }
         busy = true
         errorMessage = nil
         Task {
             do {
                 _ = try await context.store.mutate(
-                    API.decidePushRequest(id: request.id, body: API.PushRequestDecision(decision: decision)),
-                    invalidating: QueryInvalidation(resources: ["chats", "inbox"])
+                    API.decidePushRequest(
+                        id: request.id,
+                        body: API.PushRequestDecision(decision: decision, overrideGates: overrideGates)
+                    ),
+                    invalidating: QueryInvalidation(resources: ["chats", "inbox", "push-requests"])
                 )
             } catch {
                 errorMessage = (error as? APIError)?.userMessage ?? error.localizedDescription
