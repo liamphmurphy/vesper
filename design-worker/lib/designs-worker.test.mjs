@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { deps, handleInspect, handleLayout, handleRender, MAX_CONCURRENT } from "./designs/worker.ts";
+import { createWorkerServer } from "../src/server.ts";
 
 const fx = (p) => new URL(`../../docs/design/fixtures/${p}`, import.meta.url);
 const body = readFileSync(fx("acceptance-design.json"), "utf8");
@@ -128,4 +129,31 @@ test("inspect returns the node's code, tokens and assets", async () => {
   assert.equal((await call(handleInspect, { body, node: "n_nope" })).status, 400);
   assert.equal((await call(handleInspect, { body, node: "n_pay", target: "swift" })).status, 400);
   assert.equal((await call(handleInspect, { body, node: "n_pay" }, "wrong")).status, 401);
+});
+
+test("HTTP server routes /internal/designs/* and enforces method, auth, import and pdf validation", async () => {
+  const srv = createWorkerServer();
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  const post = (p, payload, auth = `Bearer ${TOKEN}`) =>
+    fetch(`${base}${p}`, { method: "POST", headers: { "content-type": "application/json", ...(auth ? { authorization: auth } : {}) }, body: JSON.stringify(payload) });
+  try {
+    assert.equal((await post("/nope", {})).status, 404);
+    assert.equal((await post("/internal/designs/unknown", {})).status, 404);
+    const badMethod = await fetch(`${base}/internal/designs/render`, { method: "GET" });
+    assert.equal(badMethod.status, 405);
+    assert.equal(badMethod.headers.get("allow"), "POST");
+    assert.equal((await post("/internal/designs/import", {}, "")).status, 401);
+
+    const minimal = JSON.stringify({ schema: 1, mode: "light", token_sets: {}, assets: {}, links: [], pages: [{ id: "p_one", name: "One", children: [] }] });
+    const imp = await post("/internal/designs/import", { body: minimal, page: "p_one", mermaid: "flowchart LR\nA[Start] --> B[Done]" });
+    assert.equal(imp.status, 200);
+    assert.equal((await imp.json()).node.type, "section");
+
+    const badPdf = await post("/internal/designs/pdf", { html: "" });
+    assert.equal(badPdf.status, 400);
+    assert.equal(typeof (await badPdf.json()).message, "string");
+  } finally {
+    await new Promise((r) => srv.close(r));
+  }
 });
