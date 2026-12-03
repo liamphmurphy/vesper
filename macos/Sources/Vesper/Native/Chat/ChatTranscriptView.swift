@@ -1773,6 +1773,7 @@ private struct ChatTranscriptProposalsSlot: View {
     let canvases: [API.ChatCanvasSummary]
 
     @State private var watched: [QueryKey] = []
+    @State private var skillProposals: [SkillProposal] = []
 
     private var approvalsRequest: APIRequest<API.ChatToolApprovalList> {
         API.listChatToolApprovals(id: chatId)
@@ -1810,10 +1811,17 @@ private struct ChatTranscriptProposalsSlot: View {
                 secretProposals: store.entry(secretProposalsRequest).data?.proposals ?? [],
                 personaProposals: store.entry(personaProposalsRequest).data?.proposals ?? [],
                 characterProposals: store.entry(characterProposalsRequest).data?.proposals ?? [],
+                skillProposals: skillProposals,
+                onSkillProposalsChanged: {
+                    Task { await loadSkillProposals() }
+                },
                 canvases: canvases
             )
         }
-        .task(id: chatId) { watch() }
+        .task(id: chatId) {
+            watch()
+            await loadSkillProposals()
+        }
         .onDisappear {
             for key in watched { context.store.stopObserving(key) }
             watched = []
@@ -1839,5 +1847,12 @@ private struct ChatTranscriptProposalsSlot: View {
         track(personaProposalsRequest)
         track(characterProposalsRequest)
         watched = keys
+    }
+
+    private func loadSkillProposals() async {
+        guard let client = context.store.client else { return }
+        if let all = try? await client.listSkillProposals(status: "pending") {
+            skillProposals = all.filter { $0.chatId == nil || $0.chatId == chatId }
+        }
     }
 }

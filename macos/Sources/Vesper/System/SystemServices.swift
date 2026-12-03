@@ -477,6 +477,11 @@ final class SystemServices {
         }
     }
 
+    func listMessagingBridgeTriage() async -> [MessagingBridgeTriageItem] {
+        guard let client else { return [] }
+        return (try? await client.listMessagingBridgeTriage()) ?? []
+    }
+
     // MARK: Logs
 
     /// View › Show Logs… and the menu bar's Show Logs….

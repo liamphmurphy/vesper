@@ -106,6 +106,7 @@ struct ChatScreen: View {
     @State private var messageReader = ChatMessageReader()
     @State private var lastDockFetch = Date()
     @State private var keyMonitor: Any?
+    @State private var rollbackSheetTarget: ChatRollbackTarget?
 
     private static let bootRequest = API.getBootstrap()
     private static let personasRequest = API.listPersonas()
@@ -303,6 +304,11 @@ struct ChatScreen: View {
                                     defaultPersonaId: activePersona?.id ?? session?.persona?.id,
                                     defaultSpaceId: session?.space?.id
                                 )
+                            }
+                        },
+                        onOpenRollback: { turnArg in
+                            if let chatId {
+                                rollbackSheetTarget = ChatRollbackTarget(chatId: chatId, turnArg: turnArg)
                             }
                         },
                         onStartTemporaryChat: {
@@ -548,6 +554,7 @@ struct ChatScreen: View {
                 )
             }
         }
+        .modifier(ChatRollbackPresenter(chatId: chatId, target: $rollbackSheetTarget))
         .sheet(item: $model.scheduleSheet) { item in
             let tasks = store.entry(Self.scheduledTasksRequest).data?.tasks ?? []
             ChatScheduleSheet(
