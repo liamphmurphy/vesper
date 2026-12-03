@@ -198,6 +198,41 @@ forbidden_patterns:
 	if rep2.Status != prgates.StatusPassed || rep2.FailedCount != 0 || rep2.ConfigModified {
 		t.Fatalf("rep2 = %+v, want passed with 0 failures", rep2)
 	}
+
+	// Case 3: Multi-branch staging — branch feat/fails-lint contains FORBIDDEN_LINT,
+	// then workspace checks out clean branch feat/clean-win before staging runs.
+	// Detached worktree verification must evaluate feat/fails-lint's exact commit,
+	// not HEAD (feat/clean-win), so lint catches FORBIDDEN_LINT and blocks auto_push.
+	e.postSh(chat.ID, "cd "+dir+" && git checkout -q main && git checkout -q -b feat/fails-lint && printf 'package app\\n// FORBIDDEN_LINT\\nfunc X() {}\\n' > app.go && printf '// test\\n' >> app_test.go && git add -A && git commit -qm 'Add lint violation' && git checkout -q feat/clean-win")
+	req3, err := e.q.CreatePushRequest(e.ctx, store.CreatePushRequestParams{
+		WorkspaceID: e.ws, UserID: e.me.ID, ChatID: chat.ID, RunID: &run.ID,
+		PersonaID: &p.ID, AgentID: run.AgentID, RepoUrl: repoURL, Branch: "feat/fails-lint", Title: "Branch with lint violation", Body: goodBody,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.postSh(chat.ID, "cd "+dir+" && true")
+
+	staged3, err := e.q.GetPushRequest(e.ctx, store.GetPushRequestParams{ID: req3.ID, WorkspaceID: e.ws, UserID: e.me.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if staged3.State != "pending" {
+		t.Fatalf("multi-branch failing push state=%q, want pending (must evaluate feat/fails-lint, not HEAD)", staged3.State)
+	}
+	var rep3 prgates.Report
+	if err := json.Unmarshal(staged3.GateReport, &rep3); err != nil {
+		t.Fatal(err)
+	}
+	lintFailed := false
+	for _, ch := range rep3.Checks {
+		if ch.ID == prgates.GateLint && ch.Status == prgates.StatusFailed {
+			lintFailed = true
+		}
+	}
+	if rep3.Status != prgates.StatusFailed || !lintFailed {
+		t.Fatalf("expected lint failure on detached worktree for feat/fails-lint, got %+v", rep3)
+	}
 }
 
 func TestRunnerInTurnPRGateInferAndRunJobs(t *testing.T) {

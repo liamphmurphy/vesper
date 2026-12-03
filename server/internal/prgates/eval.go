@@ -5,7 +5,6 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 
@@ -730,12 +729,4 @@ func ClipTail(s string, maxBytes int) string {
 		return s
 	}
 	return "…\n" + strings.TrimSpace(s[len(s)-maxBytes:])
-}
-
-// SameSortedStrings checks set equality ignoring order.
-func SameSortedStrings(a, b []string) bool {
-	ca, cb := slices.Clone(a), slices.Clone(b)
-	slices.Sort(ca)
-	slices.Sort(cb)
-	return slices.Equal(ca, cb)
 }

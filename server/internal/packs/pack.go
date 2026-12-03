@@ -74,7 +74,7 @@ type ExistingInventory struct {
 
 // DiffItem describes a single planned change when installing a pack.
 type DiffItem struct {
-	Kind    string `json:"kind"` // "custom_app" | "base" | "workflow" | "skill"
+	Kind    string `json:"kind"`   // "custom_app" | "base" | "workflow" | "skill"
 	Name    string `json:"name"`
 	Action  string `json:"action"` // "create" | "update" | "stage_proposal"
 	Summary string `json:"summary"`

@@ -335,6 +335,8 @@ func (r *Runner) executePRGates(ctx context.Context, c runCtx, in prGateExecInpu
 			if raw, ok := in.ReadBaseFile(ctx, p); ok {
 				if cfg, err := prgates.ParseYAML(raw); err == nil {
 					checkedIn = cfg
+				} else {
+					r.Log.Warn("parse base gates.yaml", "path", p, "err", err)
 				}
 				break
 			}
@@ -347,6 +349,8 @@ func (r *Runner) executePRGates(ctx context.Context, c runCtx, in prGateExecInpu
 			if raw, ok := in.ReadWorkdirFile(ctx, p); ok {
 				if cfg, err := prgates.ParseYAML(raw); err == nil {
 					checkedIn = cfg
+				} else {
+					r.Log.Warn("parse workdir gates.yaml", "path", p, "err", err)
 				}
 				break
 			}
@@ -451,6 +455,25 @@ func (r *Runner) executePRGates(ctx context.Context, c runCtx, in prGateExecInpu
 		})
 	}
 
+	// Tier 2 verification runs against the exact staged commit. When HEAD
+	// already matches HeadSHA (the common single-branch case), run directly in
+	// in.Dir to preserve warm caches and node_modules. If the workspace moved to
+	// another branch during a multi-branch turn, spin up a temporary detached
+	// worktree at HeadSHA so Tier 2 commands and CodeGraph verify the right tree.
+	verifyDir := in.Dir
+	needTier2 := in.Policy.Build || in.Policy.Lint || in.Policy.Tests || in.Policy.CodegenSync || in.Policy.NoUnwiredExports
+	if in.Staging && needTier2 && commitRe.MatchString(in.HeadSHA) {
+		currentHead := r.gitLine(inRepository(ctx, in.Dir), c.run.ID.String(), "rev-parse", "--verify", "-q", "HEAD")
+		if currentHead != "" && currentHead != in.HeadSHA {
+			if wtDir, cleanup, werr := r.preparePRGateWorktree(ctx, c.run.ID, in.Dir, in.HeadSHA); werr == nil {
+				verifyDir = wtDir
+				defer cleanup()
+			} else {
+				r.Log.Warn("prepare detached pr gate worktree", "branch", in.Branch, "head", in.HeadSHA, "err", werr)
+			}
+		}
+	}
+
 	// Tier 2 command-based gates (executed in credential-free workspace!).
 	runCmdGate := func(enabled bool, id, name string, cmds []prgates.CommandSpec) {
 		if !enabled {
@@ -486,7 +509,7 @@ func (r *Runner) executePRGates(ctx context.Context, c runCtx, in prGateExecInpu
 					Source:  src,
 				}
 			}
-			return r.runGateCommands(ctx, c, in.Dir, matched, changedPaths, in.BaseSHA, in.HeadSHA, src)
+			return r.runGateCommands(ctx, c, verifyDir, matched, changedPaths, in.BaseSHA, in.HeadSHA, src)
 		})
 	}
 
@@ -498,7 +521,7 @@ func (r *Runner) executePRGates(ctx context.Context, c runCtx, in prGateExecInpu
 	// Tier 2 code-graph unwired export gate.
 	if in.Policy.NoUnwiredExports {
 		runCheck(prgates.GateNoUnwiredExports, "No dead / unwired exports", 2, "verification", "codegraph", "", func() prgates.GateResult {
-			idx, _, err := r.resolveCodeGraphIndex(ctx, wsID(c.run), in.Dir, nil)
+			idx, _, err := r.resolveCodeGraphIndex(ctx, wsID(c.run), verifyDir, nil)
 			if err != nil {
 				return prgates.GateResult{
 					Status:  prgates.StatusSkipped,
@@ -512,6 +535,49 @@ func (r *Runner) executePRGates(ctx context.Context, c runCtx, in prGateExecInpu
 	report.Recount(true)
 	emit("finished")
 	return report
+}
+
+func (r *Runner) preparePRGateWorktree(ctx context.Context, runID uuid.UUID, repoDir, commitSHA string) (string, func(), error) {
+	wtRel := path.Join(".lazyagents/pr-gate-worktrees", uuid.NewString()[:8])
+	qRepo := shellQuote(repoDir)
+	qWtRel := shellQuote(wtRel)
+	qSHA := shellQuote(commitSHA)
+
+	addScript := "set -eu\n" +
+		`root="$(pwd)"` + "\n" +
+		`wt="$root/"` + qWtRel + "\n" +
+		`mkdir -p "$(dirname "$wt")"` + "\n"
+	if repoDir != "" && repoDir != "." {
+		addScript += "cd " + qRepo + "\n"
+	}
+	addScript += "git worktree prune >/dev/null 2>&1 || true\n" +
+		`git worktree add --detach -q "$wt" ` + qSHA + "\n"
+
+	if out, err := r.runScript(ctx, runID, "lazyagents-pr-gate-wt-add", addScript, nil); err != nil {
+		return "", nil, fmt.Errorf("create detached worktree: %s", lastLine(out, err))
+	}
+
+	cleanup := func() {
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		rmScript := `root="$(pwd)"` + "\n" +
+			`wt="$root/"` + qWtRel + "\n"
+		if repoDir != "" && repoDir != "." {
+			rmScript += "(cd " + qRepo + ` && git worktree remove --force "$wt" >/dev/null 2>&1 || true)` + "\n"
+		} else {
+			rmScript += `git worktree remove --force "$wt" >/dev/null 2>&1 || true` + "\n"
+		}
+		rmScript += `rm -rf "$wt"` + "\n"
+		if repoDir != "" && repoDir != "." {
+			rmScript += "(cd " + qRepo + " && git worktree prune >/dev/null 2>&1 || true)\n"
+		} else {
+			rmScript += "git worktree prune >/dev/null 2>&1 || true\n"
+		}
+		if _, err := r.runScript(cctx, runID, "lazyagents-pr-gate-wt-rm", rmScript, nil); err != nil {
+			r.Log.Debug("cleanup pr gate worktree", "dir", wtRel, "err", err)
+		}
+	}
+	return wtRel, cleanup, nil
 }
 
 func (r *Runner) checkCleanWorktree(ctx context.Context, c runCtx, dir string) prgates.GateResult {
