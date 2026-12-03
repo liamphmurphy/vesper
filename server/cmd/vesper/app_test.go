@@ -74,6 +74,16 @@ func TestImageManagerResumeDownloadAndSHA256(t *testing.T) {
 	t.Setenv("VESPER_ROOTFS_SHA256", wantSHA)
 	mgr := NewImageManager()
 	mgr.DownloadURL = srv.URL + "/agent-base.erofs"
+	var states []string
+	var sawVerifyWithFullBytes bool
+	mgr.onStatus = func(s RootfsStatus) {
+		if len(states) == 0 || states[len(states)-1] != s.State {
+			states = append(states, s.State)
+		}
+		if s.State == "verifying" && s.DownloadedBytes == int64(len(payload)) && s.TotalBytes == int64(len(payload)) && s.BytesPerSecond == 0 {
+			sawVerifyWithFullBytes = true
+		}
+	}
 
 	got, err := mgr.EnsureRootfs(context.Background(), "", dataDir, "", "")
 	if err != nil {
@@ -88,6 +98,13 @@ func TestImageManagerResumeDownloadAndSHA256(t *testing.T) {
 	}
 	if mgr.Status().State != "ready" {
 		t.Fatalf("status = %+v", mgr.Status())
+	}
+	wantStates := []string{"checking", "downloading", "verifying", "ready"}
+	if strings.Join(states, ",") != strings.Join(wantStates, ",") {
+		t.Fatalf("state sequence = %v, want %v", states, wantStates)
+	}
+	if !sawVerifyWithFullBytes {
+		t.Fatalf("expected verifying state with full byte count and cleared transfer rate")
 	}
 }
 
