@@ -1,6 +1,8 @@
 package prgates_test
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -325,5 +327,32 @@ forbidden_patterns:
 	}
 	if len(res.PatternViolations) != 1 || !strings.Contains(res.PatternViolations[0], "no-panic") {
 		t.Fatalf("pattern violations = %+v", res.PatternViolations)
+	}
+}
+
+func TestVesperRepoGatesYAMLParses(t *testing.T) {
+	path := filepath.Join("..", "..", "..", ".vesper", "gates.yaml")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	res := prgates.ValidateYAMLWithSamples(
+		string(raw),
+		[]string{"server/internal/httpapi/packs.go", "api/openapi.yaml"},
+		[]string{
+			`_ = s.pool.QueryRow(ctx, "SELECT 1").Scan(&n)`,
+			`if rows, err := s.Pool.Query(r.Context(), "SELECT 1"); err == nil {`,
+		},
+	)
+	if !res.Valid {
+		t.Fatalf(".vesper/gates.yaml failed validation: %s", res.Error)
+	}
+	for _, cat := range []string{prgates.GateBuild, prgates.GateLint, prgates.GateTests, prgates.GateCodegenSync} {
+		if len(res.MatchedCommands[cat]) == 0 {
+			t.Errorf(".vesper/gates.yaml did not match any %s command for server/openapi change", cat)
+		}
+	}
+	if len(res.PatternViolations) != 2 {
+		t.Fatalf("expected both SQL forbidden patterns to fire, got %+v", res.PatternViolations)
 	}
 }
