@@ -314,3 +314,99 @@ func TestCompactPreservesPinnedMessagesAndDefaultAutoRollover(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkspaceDefaultAutoRolloverPrecedenceAndBehavior(t *testing.T) {
+	f := newChatFixture(t)
+	chat, err := f.rs.StartChat(f.ctx, f.ws, f.user, ChatInput{Title: "Workspace default rollover"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	wsZero := int64(0)
+	ws500k := int64(500_000)
+	chat250k := int64(250_000)
+	chatZero := int64(0)
+
+	if got := EffectiveWorkspaceAutoRollover(nil, 0); got != DefaultChatAutoRolloverTokens {
+		t.Fatalf("nil workspace + 0 server = %d, want %d", got, DefaultChatAutoRolloverTokens)
+	}
+	if got := EffectiveWorkspaceAutoRollover(nil, 200_000); got != 200_000 {
+		t.Fatalf("nil workspace + 200k server = %d, want 200000", got)
+	}
+	if got := EffectiveWorkspaceAutoRollover(&wsZero, 200_000); got != 0 {
+		t.Fatalf("0 workspace + 200k server = %d, want 0", got)
+	}
+	if got := EffectiveWorkspaceAutoRollover(&ws500k, 200_000); got != 500_000 {
+		t.Fatalf("500k workspace + 200k server = %d, want 500000", got)
+	}
+
+	chatWithOverride := chat
+	chatWithOverride.AutoRolloverTokens = &chat250k
+	if got := EffectiveChatAutoRolloverWithWorkspace(chatWithOverride, &ws500k, 200_000); got != 250_000 {
+		t.Fatalf("per-chat 250k should beat workspace 500k, got %d", got)
+	}
+	chatDisabled := chat
+	chatDisabled.AutoRolloverTokens = &chatZero
+	if got := EffectiveChatAutoRolloverWithWorkspace(chatDisabled, &ws500k, 200_000); got != 0 {
+		t.Fatalf("per-chat 0 should beat workspace 500k, got %d", got)
+	}
+
+	// Start a run and check workspace-wide disable (0) prevents auto-rollover even when server default is exceeded.
+	if _, err := f.rs.PostChatMessage(f.ctx, f.ws, f.user, chat.ID, ChatMessageInput{Body: "Turn 1"}); err != nil {
+		t.Fatal(err)
+	}
+	c1 := f.chat(t, chat.ID)
+	runID := *c1.CurrentRunID
+	if err := f.q.FinishUnfinishedChatTurns(f.ctx, runID); err != nil {
+		t.Fatal(err)
+	}
+	f.endTurn(t, chat.ID, "idle")
+
+	f.rs.RolloverContextTokens = 10_000
+	if err := f.q.SetWorkspaceDefaultAutoRollover(f.ctx, store.SetWorkspaceDefaultAutoRolloverParams{
+		ID:                        f.ws,
+		DefaultAutoRolloverTokens: &wsZero,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sess := "harness-ws-disabled"
+	if err := f.q.SetRunSession(f.ctx, store.SetRunSessionParams{ID: runID, HarnessSessionID: &sess}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.q.SetRunContextTokens(f.ctx, store.SetRunContextTokensParams{ID: runID, ContextTokens: 50_000}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.rs.PostChatMessage(f.ctx, f.ws, f.user, chat.ID, ChatMessageInput{Body: "Turn 2 with ws default off"}); err != nil {
+		t.Fatal(err)
+	}
+	runAfterOff, err := f.q.GetRun(f.ctx, store.GetRunParams{ID: runID, WorkspaceID: f.ws})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runAfterOff.HarnessSessionID == nil || *runAfterOff.HarnessSessionID != sess {
+		t.Fatalf("expected workspace default=0 to prevent rollover, got sess=%v", runAfterOff.HarnessSessionID)
+	}
+	if err := f.q.FinishUnfinishedChatTurns(f.ctx, runID); err != nil {
+		t.Fatal(err)
+	}
+	f.endTurn(t, chat.ID, "idle")
+
+	// Raising workspace default to 40k triggers auto-rollover when ContextTokens is 50k.
+	ws40k := int64(40_000)
+	if err := f.q.SetWorkspaceDefaultAutoRollover(f.ctx, store.SetWorkspaceDefaultAutoRolloverParams{
+		ID:                        f.ws,
+		DefaultAutoRolloverTokens: &ws40k,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.rs.PostChatMessage(f.ctx, f.ws, f.user, chat.ID, ChatMessageInput{Body: "Turn 3 with ws default 40k"}); err != nil {
+		t.Fatal(err)
+	}
+	runAfterRoll, err := f.q.GetRun(f.ctx, store.GetRunParams{ID: runID, WorkspaceID: f.ws})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runAfterRoll.HarnessSessionID != nil {
+		t.Fatalf("expected workspace default 40k to trigger rollover at 50k tokens, got sess=%v", *runAfterRoll.HarnessSessionID)
+	}
+}

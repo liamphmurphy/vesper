@@ -1355,6 +1355,22 @@ func (q *Queries) SetRunnerSlotLimit(ctx context.Context, slotLimit *int32) erro
 	return err
 }
 
+const setWorkspaceDefaultAutoRollover = `-- name: SetWorkspaceDefaultAutoRollover :exec
+UPDATE workspaces
+SET default_auto_rollover_tokens = $2, updated_at = now()
+WHERE id = $1
+`
+
+type SetWorkspaceDefaultAutoRolloverParams struct {
+	ID                        uuid.UUID
+	DefaultAutoRolloverTokens *int64
+}
+
+func (q *Queries) SetWorkspaceDefaultAutoRollover(ctx context.Context, arg SetWorkspaceDefaultAutoRolloverParams) error {
+	_, err := q.db.Exec(ctx, setWorkspaceDefaultAutoRollover, arg.ID, arg.DefaultAutoRolloverTokens)
+	return err
+}
+
 const setWorkspaceImageEngine = `-- name: SetWorkspaceImageEngine :exec
 UPDATE workspaces SET image_engine = $2, updated_at = now() WHERE id = $1
 `
@@ -1607,6 +1623,17 @@ func (q *Queries) UpdatePushRequestPRSync(ctx context.Context, arg UpdatePushReq
 	return err
 }
 
+const workspaceDefaultAutoRollover = `-- name: WorkspaceDefaultAutoRollover :one
+SELECT default_auto_rollover_tokens FROM workspaces WHERE id = $1
+`
+
+func (q *Queries) WorkspaceDefaultAutoRollover(ctx context.Context, id uuid.UUID) (*int64, error) {
+	row := q.db.QueryRow(ctx, workspaceDefaultAutoRollover, id)
+	var default_auto_rollover_tokens *int64
+	err := row.Scan(&default_auto_rollover_tokens)
+	return default_auto_rollover_tokens, err
+}
+
 const workspaceImageEngine = `-- name: WorkspaceImageEngine :one
 SELECT image_engine FROM workspaces WHERE id = $1
 `
@@ -1619,17 +1646,18 @@ func (q *Queries) WorkspaceImageEngine(ctx context.Context, id uuid.UUID) (strin
 }
 
 const workspaceRunnerSettings = `-- name: WorkspaceRunnerSettings :one
-SELECT host_folder_workspaces, max_concurrent_subagents, max_parallel_delegations, subagent_tier_routing, subagent_tier_models
+SELECT host_folder_workspaces, max_concurrent_subagents, max_parallel_delegations, subagent_tier_routing, subagent_tier_models, default_auto_rollover_tokens
 FROM workspaces
 WHERE id = $1
 `
 
 type WorkspaceRunnerSettingsRow struct {
-	HostFolderWorkspaces   bool
-	MaxConcurrentSubagents int32
-	MaxParallelDelegations int32
-	SubagentTierRouting    bool
-	SubagentTierModels     json.RawMessage
+	HostFolderWorkspaces      bool
+	MaxConcurrentSubagents    int32
+	MaxParallelDelegations    int32
+	SubagentTierRouting       bool
+	SubagentTierModels        json.RawMessage
+	DefaultAutoRolloverTokens *int64
 }
 
 func (q *Queries) WorkspaceRunnerSettings(ctx context.Context, id uuid.UUID) (WorkspaceRunnerSettingsRow, error) {
@@ -1641,6 +1669,7 @@ func (q *Queries) WorkspaceRunnerSettings(ctx context.Context, id uuid.UUID) (Wo
 		&i.MaxParallelDelegations,
 		&i.SubagentTierRouting,
 		&i.SubagentTierModels,
+		&i.DefaultAutoRolloverTokens,
 	)
 	return i, err
 }

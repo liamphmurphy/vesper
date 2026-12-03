@@ -43,6 +43,15 @@ func (s *Server) runnerStatus(ctx context.Context) (api.RunnerStatus, error) {
 		tierModels[h] = toAPISubagentTierModels(m)
 	}
 	out.SubagentTierModels = &tierModels
+	if cfg.DefaultAutoRolloverTokens != nil {
+		out.DefaultAutoRolloverTokens = nullableOf(cfg.DefaultAutoRolloverTokens)
+	}
+	var serverRollover int64
+	if s.Runs != nil {
+		serverRollover = s.Runs.RolloverContextTokens
+	}
+	effDefaultRollover := runs.EffectiveWorkspaceAutoRollover(cfg.DefaultAutoRolloverTokens, serverRollover)
+	out.EffectiveDefaultAutoRolloverTokens = &effDefaultRollover
 	rs, err := s.Q.LiveRunners(ctx)
 	if err != nil {
 		return out, err
@@ -148,8 +157,25 @@ func (s *Server) UpdateRunnerSettings(ctx context.Context, req api.UpdateRunnerS
 		}
 		params.SubagentTierModels = b
 	}
+	var rolloverVal *int64
+	rolloverSet := req.Body.DefaultAutoRolloverTokens.IsSpecified()
+	if rolloverSet && !req.Body.DefaultAutoRolloverTokens.IsNull() {
+		v := req.Body.DefaultAutoRolloverTokens.MustGet()
+		if v < 0 {
+			return nil, apperr.Invalid("default_auto_rollover_tokens", "must be 0 or positive")
+		}
+		rolloverVal = &v
+	}
 	if params.HostFolderWorkspaces != nil || params.MaxConcurrentSubagents != nil || params.MaxParallelDelegations != nil || params.SubagentTierRouting != nil || params.SubagentTierModels != nil {
 		if err := s.Q.SetWorkspaceRunnerSettings(ctx, params); err != nil {
+			return nil, err
+		}
+	}
+	if rolloverSet {
+		if err := s.Q.SetWorkspaceDefaultAutoRollover(ctx, store.SetWorkspaceDefaultAutoRolloverParams{
+			ID:                        ws,
+			DefaultAutoRolloverTokens: rolloverVal,
+		}); err != nil {
 			return nil, err
 		}
 	}

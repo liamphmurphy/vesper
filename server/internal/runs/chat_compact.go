@@ -97,17 +97,36 @@ func buildChatGitBrief(ctx context.Context, q *store.Queries, chatID uuid.UUID) 
 	return strings.TrimSpace(b.String()), nil
 }
 
-// EffectiveChatAutoRollover returns the active auto-compaction token threshold
-// for a chat: per-chat override (0 disables), else server ROLLOVER_CONTEXT_TOKENS
-// if configured, else DefaultChatAutoRolloverTokens.
-func EffectiveChatAutoRollover(chat store.ChatSession, serverDefault int64) int64 {
-	if chat.AutoRolloverTokens != nil {
-		return *chat.AutoRolloverTokens
+// EffectiveWorkspaceAutoRollover returns the workspace-wide default
+// auto-compaction token threshold: the workspace's configured value (0
+// disables), else server ROLLOVER_CONTEXT_TOKENS if configured, else
+// DefaultChatAutoRolloverTokens.
+func EffectiveWorkspaceAutoRollover(workspaceDefault *int64, serverDefault int64) int64 {
+	if workspaceDefault != nil {
+		return *workspaceDefault
 	}
 	if serverDefault > 0 {
 		return serverDefault
 	}
 	return DefaultChatAutoRolloverTokens
+}
+
+// EffectiveChatAutoRolloverWithWorkspace returns the active auto-compaction
+// token threshold for a chat: per-chat override (0 disables), else the
+// workspace default (0 disables), else server ROLLOVER_CONTEXT_TOKENS if
+// configured, else DefaultChatAutoRolloverTokens.
+func EffectiveChatAutoRolloverWithWorkspace(chat store.ChatSession, workspaceDefault *int64, serverDefault int64) int64 {
+	if chat.AutoRolloverTokens != nil {
+		return *chat.AutoRolloverTokens
+	}
+	return EffectiveWorkspaceAutoRollover(workspaceDefault, serverDefault)
+}
+
+// EffectiveChatAutoRollover returns the active auto-compaction token threshold
+// for a chat without a workspace override: per-chat override (0 disables),
+// else server ROLLOVER_CONTEXT_TOKENS if configured, else DefaultChatAutoRolloverTokens.
+func EffectiveChatAutoRollover(chat store.ChatSession, serverDefault int64) int64 {
+	return EffectiveChatAutoRolloverWithWorkspace(chat, nil, serverDefault)
 }
 
 // CompactChat resets the active harness CLI session while keeping the existing

@@ -3181,17 +3181,18 @@ type WorkflowTrigger struct {
 }
 
 type Workspace struct {
-	ID                     uuid.UUID
-	Name                   string
-	Slug                   string
-	CreatedAt              time.Time
-	UpdatedAt              time.Time
-	HostFolderWorkspaces   bool
-	ImageEngine            string
-	MaxConcurrentSubagents int32
-	MaxParallelDelegations int32
-	SubagentTierRouting    bool
-	SubagentTierModels     json.RawMessage
+	ID                        uuid.UUID
+	Name                      string
+	Slug                      string
+	CreatedAt                 time.Time
+	UpdatedAt                 time.Time
+	HostFolderWorkspaces      bool
+	ImageEngine               string
+	MaxConcurrentSubagents    int32
+	MaxParallelDelegations    int32
+	SubagentTierRouting       bool
+	SubagentTierModels        json.RawMessage
+	DefaultAutoRolloverTokens *int64
 }
 
 type WorkspaceMediaDefault struct {

@@ -83,8 +83,16 @@ SELECT host_folder_workspaces FROM workspaces WHERE id = $1;
 UPDATE workspaces SET host_folder_workspaces = $2, updated_at = now() WHERE id = $1;
 
 -- name: WorkspaceRunnerSettings :one
-SELECT host_folder_workspaces, max_concurrent_subagents, max_parallel_delegations, subagent_tier_routing, subagent_tier_models
+SELECT host_folder_workspaces, max_concurrent_subagents, max_parallel_delegations, subagent_tier_routing, subagent_tier_models, default_auto_rollover_tokens
 FROM workspaces
+WHERE id = $1;
+
+-- name: WorkspaceDefaultAutoRollover :one
+SELECT default_auto_rollover_tokens FROM workspaces WHERE id = $1;
+
+-- name: SetWorkspaceDefaultAutoRollover :exec
+UPDATE workspaces
+SET default_auto_rollover_tokens = $2, updated_at = now()
 WHERE id = $1;
 
 -- name: SetWorkspaceRunnerSettings :exec

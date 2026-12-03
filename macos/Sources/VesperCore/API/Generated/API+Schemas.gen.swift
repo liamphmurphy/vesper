@@ -23117,6 +23117,8 @@ extension API {
     }
 
     public struct RunnerSettings: Codable, Sendable, Equatable {
+        /// Workspace-wide default auto-compaction threshold in context tokens for chats without a per-chat override (0 disables; null clears back to server default).
+        public var defaultAutoRolloverTokens: APINullable<Swift.Int>?
         public var hostFolderWorkspaces: Swift.Bool?
         public var maxConcurrentSubagents: Swift.Int?
         public var maxParallelDelegations: Swift.Int?
@@ -23124,12 +23126,14 @@ extension API {
         public var subagentTierRouting: Swift.Bool?
 
         public init(
+            defaultAutoRolloverTokens: APINullable<Swift.Int>? = nil,
             hostFolderWorkspaces: Swift.Bool? = nil,
             maxConcurrentSubagents: Swift.Int? = nil,
             maxParallelDelegations: Swift.Int? = nil,
             subagentTierModels: [Swift.String: SubagentTierModels]? = nil,
             subagentTierRouting: Swift.Bool? = nil
         ) {
+            self.defaultAutoRolloverTokens = defaultAutoRolloverTokens
             self.hostFolderWorkspaces = hostFolderWorkspaces
             self.maxConcurrentSubagents = maxConcurrentSubagents
             self.maxParallelDelegations = maxParallelDelegations
@@ -23138,6 +23142,7 @@ extension API {
         }
 
         enum CodingKeys: Swift.String, CodingKey {
+            case defaultAutoRolloverTokens = "default_auto_rollover_tokens"
             case hostFolderWorkspaces = "host_folder_workspaces"
             case maxConcurrentSubagents = "max_concurrent_subagents"
             case maxParallelDelegations = "max_parallel_delegations"
@@ -23147,6 +23152,7 @@ extension API {
 
         public init(from decoder: any Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.defaultAutoRolloverTokens = try c.decodeNullable(Swift.Int.self, forKey: .defaultAutoRolloverTokens)
             self.hostFolderWorkspaces = try c.decodeIfPresent(Swift.Bool.self, forKey: .hostFolderWorkspaces)
             self.maxConcurrentSubagents = try c.decodeIfPresent(Swift.Int.self, forKey: .maxConcurrentSubagents)
             self.maxParallelDelegations = try c.decodeIfPresent(Swift.Int.self, forKey: .maxParallelDelegations)
@@ -23156,6 +23162,7 @@ extension API {
 
         public func encode(to encoder: any Encoder) throws {
             var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encodeIfPresent(defaultAutoRolloverTokens, forKey: .defaultAutoRolloverTokens)
             try c.encodeIfPresent(hostFolderWorkspaces, forKey: .hostFolderWorkspaces)
             try c.encodeIfPresent(maxConcurrentSubagents, forKey: .maxConcurrentSubagents)
             try c.encodeIfPresent(maxParallelDelegations, forKey: .maxParallelDelegations)
@@ -23167,6 +23174,10 @@ extension API {
     public struct RunnerStatus: Codable, Sendable, Equatable {
         /// Runner slots in use
         public var busy: Swift.Int
+        /// Configured workspace default auto-compaction threshold in context tokens (0 disables; null inherits the server default)
+        public var defaultAutoRolloverTokens: APINullable<Swift.Int>?
+        /// Active workspace default auto-compaction threshold in context tokens (0 when disabled)
+        public var effectiveDefaultAutoRolloverTokens: Swift.Int?
         /// New runs keep their checkout in a host folder when their runner has host_workspaces_dir
         public var hostFolderWorkspaces: Swift.Bool
         /// Ticket and planning runs starting or running: the Runs nav count (chat runs live in Chat)
@@ -23189,6 +23200,8 @@ extension API {
 
         public init(
             busy: Swift.Int,
+            defaultAutoRolloverTokens: APINullable<Swift.Int>? = nil,
+            effectiveDefaultAutoRolloverTokens: Swift.Int? = nil,
             hostFolderWorkspaces: Swift.Bool,
             live: Swift.Int,
             maxConcurrentSubagents: Swift.Int,
@@ -23202,6 +23215,8 @@ extension API {
             subagentTierRouting: Swift.Bool? = nil
         ) {
             self.busy = busy
+            self.defaultAutoRolloverTokens = defaultAutoRolloverTokens
+            self.effectiveDefaultAutoRolloverTokens = effectiveDefaultAutoRolloverTokens
             self.hostFolderWorkspaces = hostFolderWorkspaces
             self.live = live
             self.maxConcurrentSubagents = maxConcurrentSubagents
@@ -23217,6 +23232,8 @@ extension API {
 
         enum CodingKeys: Swift.String, CodingKey {
             case busy
+            case defaultAutoRolloverTokens = "default_auto_rollover_tokens"
+            case effectiveDefaultAutoRolloverTokens = "effective_default_auto_rollover_tokens"
             case hostFolderWorkspaces = "host_folder_workspaces"
             case live
             case maxConcurrentSubagents = "max_concurrent_subagents"
@@ -23233,6 +23250,8 @@ extension API {
         public init(from decoder: any Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             self.busy = try c.decode(Swift.Int.self, forKey: .busy)
+            self.defaultAutoRolloverTokens = try c.decodeNullable(Swift.Int.self, forKey: .defaultAutoRolloverTokens)
+            self.effectiveDefaultAutoRolloverTokens = try c.decodeIfPresent(Swift.Int.self, forKey: .effectiveDefaultAutoRolloverTokens)
             self.hostFolderWorkspaces = try c.decode(Swift.Bool.self, forKey: .hostFolderWorkspaces)
             self.live = try c.decode(Swift.Int.self, forKey: .live)
             self.maxConcurrentSubagents = try c.decode(Swift.Int.self, forKey: .maxConcurrentSubagents)
@@ -23249,6 +23268,8 @@ extension API {
         public func encode(to encoder: any Encoder) throws {
             var c = encoder.container(keyedBy: CodingKeys.self)
             try c.encode(busy, forKey: .busy)
+            try c.encodeIfPresent(defaultAutoRolloverTokens, forKey: .defaultAutoRolloverTokens)
+            try c.encodeIfPresent(effectiveDefaultAutoRolloverTokens, forKey: .effectiveDefaultAutoRolloverTokens)
             try c.encode(hostFolderWorkspaces, forKey: .hostFolderWorkspaces)
             try c.encode(live, forKey: .live)
             try c.encode(maxConcurrentSubagents, forKey: .maxConcurrentSubagents)
@@ -28408,21 +28429,31 @@ extension API {
     }
 
     public struct Workspace: Codable, Sendable, Equatable {
+        /// Workspace-wide default auto-compaction threshold in context tokens (0 disables by default; null inherits the server default)
+        public var defaultAutoRolloverTokens: APINullable<Swift.Int>?
+        /// Active workspace-wide default auto-compaction threshold in context tokens (0 when disabled)
+        public var effectiveDefaultAutoRolloverTokens: Swift.Int?
         public var id: Swift.String
         public var name: Swift.String
         public var slug: Swift.String
 
         public init(
+            defaultAutoRolloverTokens: APINullable<Swift.Int>? = nil,
+            effectiveDefaultAutoRolloverTokens: Swift.Int? = nil,
             id: Swift.String,
             name: Swift.String,
             slug: Swift.String
         ) {
+            self.defaultAutoRolloverTokens = defaultAutoRolloverTokens
+            self.effectiveDefaultAutoRolloverTokens = effectiveDefaultAutoRolloverTokens
             self.id = id
             self.name = name
             self.slug = slug
         }
 
         enum CodingKeys: Swift.String, CodingKey {
+            case defaultAutoRolloverTokens = "default_auto_rollover_tokens"
+            case effectiveDefaultAutoRolloverTokens = "effective_default_auto_rollover_tokens"
             case id
             case name
             case slug
@@ -28430,6 +28461,8 @@ extension API {
 
         public init(from decoder: any Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.defaultAutoRolloverTokens = try c.decodeNullable(Swift.Int.self, forKey: .defaultAutoRolloverTokens)
+            self.effectiveDefaultAutoRolloverTokens = try c.decodeIfPresent(Swift.Int.self, forKey: .effectiveDefaultAutoRolloverTokens)
             self.id = try c.decode(Swift.String.self, forKey: .id)
             self.name = try c.decode(Swift.String.self, forKey: .name)
             self.slug = try c.decode(Swift.String.self, forKey: .slug)
@@ -28437,6 +28470,8 @@ extension API {
 
         public func encode(to encoder: any Encoder) throws {
             var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encodeIfPresent(defaultAutoRolloverTokens, forKey: .defaultAutoRolloverTokens)
+            try c.encodeIfPresent(effectiveDefaultAutoRolloverTokens, forKey: .effectiveDefaultAutoRolloverTokens)
             try c.encode(id, forKey: .id)
             try c.encode(name, forKey: .name)
             try c.encode(slug, forKey: .slug)

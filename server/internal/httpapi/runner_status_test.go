@@ -212,3 +212,78 @@ func TestRunnerSettingsSubagentTierRoutingAndRules(t *testing.T) {
 		"subagent_tier_models": map[string]any{"unknown-cli": map[string]any{"fast": "m"}},
 	}, "subagent_tier_models", "")
 }
+
+func TestRunnerSettingsDefaultAutoRolloverTokens(t *testing.T) {
+	e := newChatEnv(t)
+
+	// Initial state: no workspace override, effective default is 160k.
+	runner := e.want("GET", "/runner", nil, http.StatusOK)
+	if _, has := runner["default_auto_rollover_tokens"]; has && runner["default_auto_rollover_tokens"] != nil {
+		t.Fatalf("expected default_auto_rollover_tokens unset, got %v", runner["default_auto_rollover_tokens"])
+	}
+	if int64(runner["effective_default_auto_rollover_tokens"].(float64)) != 160000 {
+		t.Fatalf("effective_default_auto_rollover_tokens = %v, want 160000", runner["effective_default_auto_rollover_tokens"])
+	}
+
+	boot := e.want("GET", "/bootstrap", nil, http.StatusOK)
+	ws := boot["workspace"].(map[string]any)
+	if int64(ws["effective_default_auto_rollover_tokens"].(float64)) != 160000 {
+		t.Fatalf("bootstrap effective_default_auto_rollover_tokens = %v, want 160000", ws["effective_default_auto_rollover_tokens"])
+	}
+
+	// Create two chats: one inheriting default, one with an explicit 250k override.
+	cInherit := e.want("POST", "/chats", map[string]any{"title": "Inherit default"}, http.StatusCreated)
+	inheritID := cInherit["id"].(string)
+	cOverride := e.want("POST", "/chats", map[string]any{"title": "Explicit override"}, http.StatusCreated)
+	overrideID := cOverride["id"].(string)
+	overrideRev := int(cOverride["revision"].(float64))
+	e.want("PATCH", "/chats/"+overrideID, map[string]any{"revision": overrideRev, "auto_rollover_tokens": 250000}, http.StatusOK)
+
+	// Set global workspace default to 500k via PUT /runner/settings.
+	updated := e.want("PUT", "/runner/settings", map[string]any{"default_auto_rollover_tokens": 500000}, http.StatusOK)
+	if int64(updated["default_auto_rollover_tokens"].(float64)) != 500000 || int64(updated["effective_default_auto_rollover_tokens"].(float64)) != 500000 {
+		t.Fatalf("after setting 500k = %+v", updated)
+	}
+
+	boot = e.want("GET", "/bootstrap", nil, http.StatusOK)
+	ws = boot["workspace"].(map[string]any)
+	if int64(ws["default_auto_rollover_tokens"].(float64)) != 500000 || int64(ws["effective_default_auto_rollover_tokens"].(float64)) != 500000 {
+		t.Fatalf("bootstrap after setting 500k = %+v", ws)
+	}
+
+	// Inheriting chat picks up 500k; overriding chat stays at 250k.
+	gotInherit := e.want("GET", "/chats/"+inheritID, nil, http.StatusOK)
+	if int64(gotInherit["effective_auto_rollover_tokens"].(float64)) != 500000 {
+		t.Fatalf("inheriting chat effective_auto_rollover_tokens = %v, want 500000", gotInherit["effective_auto_rollover_tokens"])
+	}
+	gotOverride := e.want("GET", "/chats/"+overrideID, nil, http.StatusOK)
+	if int64(gotOverride["effective_auto_rollover_tokens"].(float64)) != 250000 {
+		t.Fatalf("overriding chat effective_auto_rollover_tokens = %v, want 250000", gotOverride["effective_auto_rollover_tokens"])
+	}
+
+	// Unrelated partial PUT preserves default_auto_rollover_tokens.
+	afterPartial := e.want("PUT", "/runner/settings", map[string]any{"host_folder_workspaces": true}, http.StatusOK)
+	if int64(afterPartial["default_auto_rollover_tokens"].(float64)) != 500000 {
+		t.Fatalf("partial PUT clobbered default_auto_rollover_tokens: %+v", afterPartial)
+	}
+
+	// Setting 0 disables auto-compaction by default; negative value is rejected.
+	e.invalid("PUT", "/runner/settings", map[string]any{"default_auto_rollover_tokens": -1}, "default_auto_rollover_tokens", "")
+	afterOff := e.want("PUT", "/runner/settings", map[string]any{"default_auto_rollover_tokens": 0}, http.StatusOK)
+	if int64(afterOff["default_auto_rollover_tokens"].(float64)) != 0 || int64(afterOff["effective_default_auto_rollover_tokens"].(float64)) != 0 {
+		t.Fatalf("after setting 0 = %+v", afterOff)
+	}
+	gotInherit = e.want("GET", "/chats/"+inheritID, nil, http.StatusOK)
+	if int64(gotInherit["effective_auto_rollover_tokens"].(float64)) != 0 {
+		t.Fatalf("inheriting chat after global off = %v, want 0", gotInherit["effective_auto_rollover_tokens"])
+	}
+
+	// Setting null clears back to server default (160k).
+	afterClear := e.want("PUT", "/runner/settings", map[string]any{"default_auto_rollover_tokens": nil}, http.StatusOK)
+	if _, has := afterClear["default_auto_rollover_tokens"]; has && afterClear["default_auto_rollover_tokens"] != nil {
+		t.Fatalf("expected cleared default_auto_rollover_tokens, got %v", afterClear["default_auto_rollover_tokens"])
+	}
+	if int64(afterClear["effective_default_auto_rollover_tokens"].(float64)) != 160000 {
+		t.Fatalf("effective_default_auto_rollover_tokens after clear = %v, want 160000", afterClear["effective_default_auto_rollover_tokens"])
+	}
+}
