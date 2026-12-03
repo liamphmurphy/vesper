@@ -68,8 +68,8 @@ func (q *Queries) ChatCodeReviews(ctx context.Context, chatID uuid.UUID) ([]Chat
 }
 
 const chatPushRequests = `-- name: ChatPushRequests :many
-SELECT id, workspace_id, user_id, chat_id, run_id, persona_id, agent_id, repo_url, branch, base_branch, base_sha, head_sha, staging_ref, commits, files, title, body, draft, state, auto, pr_url, pr_number, error, created_at, decided_at, turn_id, message_id, pr_state, pr_synced_at FROM (
-  SELECT id, workspace_id, user_id, chat_id, run_id, persona_id, agent_id, repo_url, branch, base_branch, base_sha, head_sha, staging_ref, commits, files, title, body, draft, state, auto, pr_url, pr_number, error, created_at, decided_at, turn_id, message_id, pr_state, pr_synced_at FROM push_requests WHERE chat_id = $1
+SELECT id, workspace_id, user_id, chat_id, run_id, persona_id, agent_id, repo_url, branch, base_branch, base_sha, head_sha, staging_ref, commits, files, title, body, draft, state, auto, pr_url, pr_number, error, created_at, decided_at, turn_id, message_id, pr_state, pr_synced_at, gate_report FROM (
+  SELECT id, workspace_id, user_id, chat_id, run_id, persona_id, agent_id, repo_url, branch, base_branch, base_sha, head_sha, staging_ref, commits, files, title, body, draft, state, auto, pr_url, pr_number, error, created_at, decided_at, turn_id, message_id, pr_state, pr_synced_at, gate_report FROM push_requests WHERE chat_id = $1
   ORDER BY (state IN ('staging', 'pending', 'pushing')) DESC, created_at DESC LIMIT 20
 ) r ORDER BY created_at, id
 `
@@ -114,6 +114,7 @@ func (q *Queries) ChatPushRequests(ctx context.Context, chatID uuid.UUID) ([]Pus
 			&i.MessageID,
 			&i.PrState,
 			&i.PrSyncedAt,
+			&i.GateReport,
 		); err != nil {
 			return nil, err
 		}
@@ -127,7 +128,7 @@ func (q *Queries) ChatPushRequests(ctx context.Context, chatID uuid.UUID) ([]Pus
 
 const claimPushRequest = `-- name: ClaimPushRequest :one
 UPDATE push_requests SET state = 'pushing', title = $4, body = $5, draft = $6, auto = $7, decided_at = now()
-WHERE id = $1 AND workspace_id = $2 AND user_id = $3 AND state = 'pending' RETURNING id, workspace_id, user_id, chat_id, run_id, persona_id, agent_id, repo_url, branch, base_branch, base_sha, head_sha, staging_ref, commits, files, title, body, draft, state, auto, pr_url, pr_number, error, created_at, decided_at, turn_id, message_id, pr_state, pr_synced_at
+WHERE id = $1 AND workspace_id = $2 AND user_id = $3 AND state = 'pending' RETURNING id, workspace_id, user_id, chat_id, run_id, persona_id, agent_id, repo_url, branch, base_branch, base_sha, head_sha, staging_ref, commits, files, title, body, draft, state, auto, pr_url, pr_number, error, created_at, decided_at, turn_id, message_id, pr_state, pr_synced_at, gate_report
 `
 
 type ClaimPushRequestParams struct {
@@ -183,13 +184,14 @@ func (q *Queries) ClaimPushRequest(ctx context.Context, arg ClaimPushRequestPara
 		&i.MessageID,
 		&i.PrState,
 		&i.PrSyncedAt,
+		&i.GateReport,
 	)
 	return i, err
 }
 
 const claimStagedPushRequest = `-- name: ClaimStagedPushRequest :one
 UPDATE push_requests SET state = 'pushing', auto = true, decided_at = now()
-WHERE id = $1 AND state = 'pending' RETURNING id, workspace_id, user_id, chat_id, run_id, persona_id, agent_id, repo_url, branch, base_branch, base_sha, head_sha, staging_ref, commits, files, title, body, draft, state, auto, pr_url, pr_number, error, created_at, decided_at, turn_id, message_id, pr_state, pr_synced_at
+WHERE id = $1 AND state = 'pending' RETURNING id, workspace_id, user_id, chat_id, run_id, persona_id, agent_id, repo_url, branch, base_branch, base_sha, head_sha, staging_ref, commits, files, title, body, draft, state, auto, pr_url, pr_number, error, created_at, decided_at, turn_id, message_id, pr_state, pr_synced_at, gate_report
 `
 
 // The runner's own claim for a repository the person always allows.
@@ -226,6 +228,7 @@ func (q *Queries) ClaimStagedPushRequest(ctx context.Context, id uuid.UUID) (Pus
 		&i.MessageID,
 		&i.PrState,
 		&i.PrSyncedAt,
+		&i.GateReport,
 	)
 	return i, err
 }
@@ -242,8 +245,8 @@ func (q *Queries) CountOpenPushRequests(ctx context.Context, chatID uuid.UUID) (
 }
 
 const createPushRequest = `-- name: CreatePushRequest :one
-INSERT INTO push_requests (workspace_id, user_id, chat_id, run_id, turn_id, persona_id, agent_id, repo_url, branch, title, body, draft)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id, workspace_id, user_id, chat_id, run_id, persona_id, agent_id, repo_url, branch, base_branch, base_sha, head_sha, staging_ref, commits, files, title, body, draft, state, auto, pr_url, pr_number, error, created_at, decided_at, turn_id, message_id, pr_state, pr_synced_at
+INSERT INTO push_requests (workspace_id, user_id, chat_id, run_id, turn_id, persona_id, agent_id, repo_url, branch, title, body, draft, gate_report)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb) RETURNING id, workspace_id, user_id, chat_id, run_id, persona_id, agent_id, repo_url, branch, base_branch, base_sha, head_sha, staging_ref, commits, files, title, body, draft, state, auto, pr_url, pr_number, error, created_at, decided_at, turn_id, message_id, pr_state, pr_synced_at, gate_report
 `
 
 type CreatePushRequestParams struct {
@@ -259,6 +262,7 @@ type CreatePushRequestParams struct {
 	Title       string
 	Body        string
 	Draft       bool
+	GateReport  []byte
 }
 
 func (q *Queries) CreatePushRequest(ctx context.Context, arg CreatePushRequestParams) (PushRequest, error) {
@@ -275,6 +279,7 @@ func (q *Queries) CreatePushRequest(ctx context.Context, arg CreatePushRequestPa
 		arg.Title,
 		arg.Body,
 		arg.Draft,
+		arg.GateReport,
 	)
 	var i PushRequest
 	err := row.Scan(
@@ -307,13 +312,14 @@ func (q *Queries) CreatePushRequest(ctx context.Context, arg CreatePushRequestPa
 		&i.MessageID,
 		&i.PrState,
 		&i.PrSyncedAt,
+		&i.GateReport,
 	)
 	return i, err
 }
 
 const declinePushRequest = `-- name: DeclinePushRequest :one
 UPDATE push_requests SET state = 'declined', decided_at = now()
-WHERE id = $1 AND workspace_id = $2 AND user_id = $3 AND state = 'pending' RETURNING id, workspace_id, user_id, chat_id, run_id, persona_id, agent_id, repo_url, branch, base_branch, base_sha, head_sha, staging_ref, commits, files, title, body, draft, state, auto, pr_url, pr_number, error, created_at, decided_at, turn_id, message_id, pr_state, pr_synced_at
+WHERE id = $1 AND workspace_id = $2 AND user_id = $3 AND state = 'pending' RETURNING id, workspace_id, user_id, chat_id, run_id, persona_id, agent_id, repo_url, branch, base_branch, base_sha, head_sha, staging_ref, commits, files, title, body, draft, state, auto, pr_url, pr_number, error, created_at, decided_at, turn_id, message_id, pr_state, pr_synced_at, gate_report
 `
 
 type DeclinePushRequestParams struct {
@@ -355,13 +361,14 @@ func (q *Queries) DeclinePushRequest(ctx context.Context, arg DeclinePushRequest
 		&i.MessageID,
 		&i.PrState,
 		&i.PrSyncedAt,
+		&i.GateReport,
 	)
 	return i, err
 }
 
 const finishPushRequest = `-- name: FinishPushRequest :one
 UPDATE push_requests SET state = $2, error = $3, pr_url = $4, pr_number = $5, pr_state = $6, decided_at = coalesce(decided_at, now())
-WHERE id = $1 RETURNING id, workspace_id, user_id, chat_id, run_id, persona_id, agent_id, repo_url, branch, base_branch, base_sha, head_sha, staging_ref, commits, files, title, body, draft, state, auto, pr_url, pr_number, error, created_at, decided_at, turn_id, message_id, pr_state, pr_synced_at
+WHERE id = $1 RETURNING id, workspace_id, user_id, chat_id, run_id, persona_id, agent_id, repo_url, branch, base_branch, base_sha, head_sha, staging_ref, commits, files, title, body, draft, state, auto, pr_url, pr_number, error, created_at, decided_at, turn_id, message_id, pr_state, pr_synced_at, gate_report
 `
 
 type FinishPushRequestParams struct {
@@ -413,6 +420,7 @@ func (q *Queries) FinishPushRequest(ctx context.Context, arg FinishPushRequestPa
 		&i.MessageID,
 		&i.PrState,
 		&i.PrSyncedAt,
+		&i.GateReport,
 	)
 	return i, err
 }
@@ -447,7 +455,7 @@ func (q *Queries) GetChatCodeReview(ctx context.Context, arg GetChatCodeReviewPa
 }
 
 const getPushRequest = `-- name: GetPushRequest :one
-SELECT id, workspace_id, user_id, chat_id, run_id, persona_id, agent_id, repo_url, branch, base_branch, base_sha, head_sha, staging_ref, commits, files, title, body, draft, state, auto, pr_url, pr_number, error, created_at, decided_at, turn_id, message_id, pr_state, pr_synced_at FROM push_requests WHERE id = $1 AND workspace_id = $2 AND user_id = $3
+SELECT id, workspace_id, user_id, chat_id, run_id, persona_id, agent_id, repo_url, branch, base_branch, base_sha, head_sha, staging_ref, commits, files, title, body, draft, state, auto, pr_url, pr_number, error, created_at, decided_at, turn_id, message_id, pr_state, pr_synced_at, gate_report FROM push_requests WHERE id = $1 AND workspace_id = $2 AND user_id = $3
 `
 
 type GetPushRequestParams struct {
@@ -489,12 +497,13 @@ func (q *Queries) GetPushRequest(ctx context.Context, arg GetPushRequestParams) 
 		&i.MessageID,
 		&i.PrState,
 		&i.PrSyncedAt,
+		&i.GateReport,
 	)
 	return i, err
 }
 
 const getRepositoryPushPolicy = `-- name: GetRepositoryPushPolicy :one
-SELECT workspace_id, user_id, repo_url, auto_push, updated_at FROM repository_push_policies WHERE user_id = $1 AND repo_url = $2
+SELECT workspace_id, user_id, repo_url, auto_push, updated_at, gate_config FROM repository_push_policies WHERE user_id = $1 AND repo_url = $2
 `
 
 type GetRepositoryPushPolicyParams struct {
@@ -511,6 +520,7 @@ func (q *Queries) GetRepositoryPushPolicy(ctx context.Context, arg GetRepository
 		&i.RepoUrl,
 		&i.AutoPush,
 		&i.UpdatedAt,
+		&i.GateConfig,
 	)
 	return i, err
 }
@@ -532,7 +542,7 @@ func (q *Queries) LinkPushRequestsToMessage(ctx context.Context, arg LinkPushReq
 }
 
 const listPendingPushRequests = `-- name: ListPendingPushRequests :many
-SELECT p.id, p.workspace_id, p.user_id, p.chat_id, p.run_id, p.persona_id, p.agent_id, p.repo_url, p.branch, p.base_branch, p.base_sha, p.head_sha, p.staging_ref, p.commits, p.files, p.title, p.body, p.draft, p.state, p.auto, p.pr_url, p.pr_number, p.error, p.created_at, p.decided_at, p.turn_id, p.message_id, p.pr_state, p.pr_synced_at, c.title AS chat_title, c.space_id AS space_id
+SELECT p.id, p.workspace_id, p.user_id, p.chat_id, p.run_id, p.persona_id, p.agent_id, p.repo_url, p.branch, p.base_branch, p.base_sha, p.head_sha, p.staging_ref, p.commits, p.files, p.title, p.body, p.draft, p.state, p.auto, p.pr_url, p.pr_number, p.error, p.created_at, p.decided_at, p.turn_id, p.message_id, p.pr_state, p.pr_synced_at, p.gate_report, c.title AS chat_title, c.space_id AS space_id
 FROM push_requests p
 JOIN chat_sessions c ON c.id = p.chat_id
 WHERE p.workspace_id = $1 AND p.user_id = $2 AND p.state IN ('staging', 'pending', 'pushing')
@@ -575,6 +585,7 @@ type ListPendingPushRequestsRow struct {
 	MessageID   *uuid.UUID
 	PrState     *string
 	PrSyncedAt  *time.Time
+	GateReport  []byte
 	ChatTitle   string
 	SpaceID     *uuid.UUID
 }
@@ -620,6 +631,7 @@ func (q *Queries) ListPendingPushRequests(ctx context.Context, arg ListPendingPu
 			&i.MessageID,
 			&i.PrState,
 			&i.PrSyncedAt,
+			&i.GateReport,
 			&i.ChatTitle,
 			&i.SpaceID,
 		); err != nil {
@@ -634,7 +646,9 @@ func (q *Queries) ListPendingPushRequests(ctx context.Context, arg ListPendingPu
 }
 
 const listRepositoryPushPolicies = `-- name: ListRepositoryPushPolicies :many
-SELECT workspace_id, user_id, repo_url, auto_push, updated_at FROM repository_push_policies WHERE workspace_id = $1 AND user_id = $2 AND auto_push ORDER BY repo_url
+SELECT workspace_id, user_id, repo_url, auto_push, updated_at, gate_config FROM repository_push_policies
+WHERE workspace_id = $1 AND user_id = $2 AND (auto_push OR gate_config <> '{}'::jsonb)
+ORDER BY repo_url
 `
 
 type ListRepositoryPushPoliciesParams struct {
@@ -657,6 +671,7 @@ func (q *Queries) ListRepositoryPushPolicies(ctx context.Context, arg ListReposi
 			&i.RepoUrl,
 			&i.AutoPush,
 			&i.UpdatedAt,
+			&i.GateConfig,
 		); err != nil {
 			return nil, err
 		}
@@ -669,7 +684,7 @@ func (q *Queries) ListRepositoryPushPolicies(ctx context.Context, arg ListReposi
 }
 
 const pushedChatPRsForRepo = `-- name: PushedChatPRsForRepo :many
-SELECT id, workspace_id, user_id, chat_id, run_id, persona_id, agent_id, repo_url, branch, base_branch, base_sha, head_sha, staging_ref, commits, files, title, body, draft, state, auto, pr_url, pr_number, error, created_at, decided_at, turn_id, message_id, pr_state, pr_synced_at FROM push_requests
+SELECT id, workspace_id, user_id, chat_id, run_id, persona_id, agent_id, repo_url, branch, base_branch, base_sha, head_sha, staging_ref, commits, files, title, body, draft, state, auto, pr_url, pr_number, error, created_at, decided_at, turn_id, message_id, pr_state, pr_synced_at, gate_report FROM push_requests
 WHERE chat_id = $1 AND repo_url = $2 AND state = 'pushed' AND pr_url IS NOT NULL
   AND coalesce(pr_state, 'open') IN ('draft', 'open', 'merged')
 ORDER BY decided_at DESC NULLS LAST, created_at DESC
@@ -720,6 +735,7 @@ func (q *Queries) PushedChatPRsForRepo(ctx context.Context, arg PushedChatPRsFor
 			&i.MessageID,
 			&i.PrState,
 			&i.PrSyncedAt,
+			&i.GateReport,
 		); err != nil {
 			return nil, err
 		}
@@ -742,8 +758,8 @@ func (q *Queries) SetChatCodeReviewsSettled(ctx context.Context, chatID uuid.UUI
 }
 
 const setPushRequestStaged = `-- name: SetPushRequestStaged :one
-UPDATE push_requests SET state = 'pending', base_branch = $2, base_sha = $3, head_sha = $4, staging_ref = $5, commits = $6, files = $7
-WHERE id = $1 AND state = 'staging' RETURNING id, workspace_id, user_id, chat_id, run_id, persona_id, agent_id, repo_url, branch, base_branch, base_sha, head_sha, staging_ref, commits, files, title, body, draft, state, auto, pr_url, pr_number, error, created_at, decided_at, turn_id, message_id, pr_state, pr_synced_at
+UPDATE push_requests SET state = 'pending', base_branch = $2, base_sha = $3, head_sha = $4, staging_ref = $5, commits = $6, files = $7, gate_report = COALESCE($8::jsonb, gate_report)
+WHERE id = $1 AND state = 'staging' RETURNING id, workspace_id, user_id, chat_id, run_id, persona_id, agent_id, repo_url, branch, base_branch, base_sha, head_sha, staging_ref, commits, files, title, body, draft, state, auto, pr_url, pr_number, error, created_at, decided_at, turn_id, message_id, pr_state, pr_synced_at, gate_report
 `
 
 type SetPushRequestStagedParams struct {
@@ -754,6 +770,7 @@ type SetPushRequestStagedParams struct {
 	StagingRef *string
 	Commits    json.RawMessage
 	Files      json.RawMessage
+	GateReport []byte
 }
 
 func (q *Queries) SetPushRequestStaged(ctx context.Context, arg SetPushRequestStagedParams) (PushRequest, error) {
@@ -765,6 +782,7 @@ func (q *Queries) SetPushRequestStaged(ctx context.Context, arg SetPushRequestSt
 		arg.StagingRef,
 		arg.Commits,
 		arg.Files,
+		arg.GateReport,
 	)
 	var i PushRequest
 	err := row.Scan(
@@ -797,30 +815,33 @@ func (q *Queries) SetPushRequestStaged(ctx context.Context, arg SetPushRequestSt
 		&i.MessageID,
 		&i.PrState,
 		&i.PrSyncedAt,
+		&i.GateReport,
 	)
 	return i, err
 }
 
-const setRepositoryPushPolicy = `-- name: SetRepositoryPushPolicy :one
-INSERT INTO repository_push_policies (workspace_id, user_id, repo_url, auto_push, updated_at)
-VALUES ($1, $2, $3, $4, now())
-ON CONFLICT (user_id, repo_url) DO UPDATE SET auto_push = EXCLUDED.auto_push, updated_at = now()
-RETURNING workspace_id, user_id, repo_url, auto_push, updated_at
+const setRepositoryGateConfig = `-- name: SetRepositoryGateConfig :one
+INSERT INTO repository_push_policies (workspace_id, user_id, repo_url, auto_push, gate_config, updated_at)
+VALUES ($1, $2, $3, false, $4::jsonb, now())
+ON CONFLICT (user_id, repo_url) DO UPDATE SET
+  gate_config = EXCLUDED.gate_config,
+  updated_at = now()
+RETURNING workspace_id, user_id, repo_url, auto_push, updated_at, gate_config
 `
 
-type SetRepositoryPushPolicyParams struct {
+type SetRepositoryGateConfigParams struct {
 	WorkspaceID uuid.UUID
 	UserID      uuid.UUID
 	RepoUrl     string
-	AutoPush    bool
+	GateConfig  json.RawMessage
 }
 
-func (q *Queries) SetRepositoryPushPolicy(ctx context.Context, arg SetRepositoryPushPolicyParams) (RepositoryPushPolicy, error) {
-	row := q.db.QueryRow(ctx, setRepositoryPushPolicy,
+func (q *Queries) SetRepositoryGateConfig(ctx context.Context, arg SetRepositoryGateConfigParams) (RepositoryPushPolicy, error) {
+	row := q.db.QueryRow(ctx, setRepositoryGateConfig,
 		arg.WorkspaceID,
 		arg.UserID,
 		arg.RepoUrl,
-		arg.AutoPush,
+		arg.GateConfig,
 	)
 	var i RepositoryPushPolicy
 	err := row.Scan(
@@ -829,12 +850,51 @@ func (q *Queries) SetRepositoryPushPolicy(ctx context.Context, arg SetRepository
 		&i.RepoUrl,
 		&i.AutoPush,
 		&i.UpdatedAt,
+		&i.GateConfig,
+	)
+	return i, err
+}
+
+const setRepositoryPushPolicy = `-- name: SetRepositoryPushPolicy :one
+INSERT INTO repository_push_policies (workspace_id, user_id, repo_url, auto_push, gate_config, updated_at)
+VALUES ($1, $2, $3, $4, COALESCE($5::jsonb, '{}'::jsonb), now())
+ON CONFLICT (user_id, repo_url) DO UPDATE SET
+  auto_push = EXCLUDED.auto_push,
+  gate_config = COALESCE($5::jsonb, repository_push_policies.gate_config),
+  updated_at = now()
+RETURNING workspace_id, user_id, repo_url, auto_push, updated_at, gate_config
+`
+
+type SetRepositoryPushPolicyParams struct {
+	WorkspaceID uuid.UUID
+	UserID      uuid.UUID
+	RepoUrl     string
+	AutoPush    bool
+	GateConfig  []byte
+}
+
+func (q *Queries) SetRepositoryPushPolicy(ctx context.Context, arg SetRepositoryPushPolicyParams) (RepositoryPushPolicy, error) {
+	row := q.db.QueryRow(ctx, setRepositoryPushPolicy,
+		arg.WorkspaceID,
+		arg.UserID,
+		arg.RepoUrl,
+		arg.AutoPush,
+		arg.GateConfig,
+	)
+	var i RepositoryPushPolicy
+	err := row.Scan(
+		&i.WorkspaceID,
+		&i.UserID,
+		&i.RepoUrl,
+		&i.AutoPush,
+		&i.UpdatedAt,
+		&i.GateConfig,
 	)
 	return i, err
 }
 
 const stagingPushRequests = `-- name: StagingPushRequests :many
-SELECT id, workspace_id, user_id, chat_id, run_id, persona_id, agent_id, repo_url, branch, base_branch, base_sha, head_sha, staging_ref, commits, files, title, body, draft, state, auto, pr_url, pr_number, error, created_at, decided_at, turn_id, message_id, pr_state, pr_synced_at FROM push_requests WHERE chat_id = $1 AND state = 'staging' ORDER BY created_at, id
+SELECT id, workspace_id, user_id, chat_id, run_id, persona_id, agent_id, repo_url, branch, base_branch, base_sha, head_sha, staging_ref, commits, files, title, body, draft, state, auto, pr_url, pr_number, error, created_at, decided_at, turn_id, message_id, pr_state, pr_synced_at, gate_report FROM push_requests WHERE chat_id = $1 AND state = 'staging' ORDER BY created_at, id
 `
 
 // What a chat asked to push and the runner hasn't staged yet, oldest first.
@@ -877,6 +937,7 @@ func (q *Queries) StagingPushRequests(ctx context.Context, chatID uuid.UUID) ([]
 			&i.MessageID,
 			&i.PrState,
 			&i.PrSyncedAt,
+			&i.GateReport,
 		); err != nil {
 			return nil, err
 		}
@@ -891,7 +952,7 @@ func (q *Queries) StagingPushRequests(ctx context.Context, chatID uuid.UUID) ([]
 const supersedePushRequests = `-- name: SupersedePushRequests :many
 UPDATE push_requests SET state = 'declined', error = 'Replaced by a newer request for this branch.', decided_at = now()
 WHERE chat_id = $1 AND repo_url = $2 AND branch = $3 AND state IN ('staging', 'pending') AND id <> $4
-RETURNING id, workspace_id, user_id, chat_id, run_id, persona_id, agent_id, repo_url, branch, base_branch, base_sha, head_sha, staging_ref, commits, files, title, body, draft, state, auto, pr_url, pr_number, error, created_at, decided_at, turn_id, message_id, pr_state, pr_synced_at
+RETURNING id, workspace_id, user_id, chat_id, run_id, persona_id, agent_id, repo_url, branch, base_branch, base_sha, head_sha, staging_ref, commits, files, title, body, draft, state, auto, pr_url, pr_number, error, created_at, decided_at, turn_id, message_id, pr_state, pr_synced_at, gate_report
 `
 
 type SupersedePushRequestsParams struct {
@@ -946,6 +1007,7 @@ func (q *Queries) SupersedePushRequests(ctx context.Context, arg SupersedePushRe
 			&i.MessageID,
 			&i.PrState,
 			&i.PrSyncedAt,
+			&i.GateReport,
 		); err != nil {
 			return nil, err
 		}
@@ -955,6 +1017,21 @@ func (q *Queries) SupersedePushRequests(ctx context.Context, arg SupersedePushRe
 		return nil, err
 	}
 	return items, nil
+}
+
+const updatePushRequestGateReport = `-- name: UpdatePushRequestGateReport :exec
+UPDATE push_requests SET gate_report = $1::jsonb
+WHERE id = $2 AND state = 'staging'
+`
+
+type UpdatePushRequestGateReportParams struct {
+	GateReport json.RawMessage
+	ID         uuid.UUID
+}
+
+func (q *Queries) UpdatePushRequestGateReport(ctx context.Context, arg UpdatePushRequestGateReportParams) error {
+	_, err := q.db.Exec(ctx, updatePushRequestGateReport, arg.GateReport, arg.ID)
+	return err
 }
 
 const upsertChatCodeReview = `-- name: UpsertChatCodeReview :exec
