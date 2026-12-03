@@ -585,21 +585,22 @@ type ChatSession struct {
 }
 
 type ChatSpace struct {
-	ID           uuid.UUID
-	WorkspaceID  uuid.UUID
-	UserID       uuid.UUID
-	Name         string
-	Description  string
-	Color        string
-	Instructions string
-	PersonaID    *uuid.UUID
-	ProjectID    *uuid.UUID
-	ConnectorIds []uuid.UUID
-	SpaceMemory  bool
-	CreatedAt    time.Time
-	UpdatedAt    time.Time
-	App          *string
-	LocalOnly    bool
+	ID                uuid.UUID
+	WorkspaceID       uuid.UUID
+	UserID            uuid.UUID
+	Name              string
+	Description       string
+	Color             string
+	Instructions      string
+	PersonaID         *uuid.UUID
+	ProjectID         *uuid.UUID
+	ConnectorIds      []uuid.UUID
+	SpaceMemory       bool
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
+	App               *string
+	LocalOnly         bool
+	CapabilityProfile string
 }
 
 type ChatSpaceKnowledgeLink struct {
@@ -1234,6 +1235,34 @@ type HarnessUsageCheck struct {
 	ClaimedAt    *time.Time
 	FinishedAt   *time.Time
 	RetryAfter   time.Time
+}
+
+type HeartbeatConfig struct {
+	WorkspaceID       uuid.UUID
+	Enabled           bool
+	IntervalMinutes   int32
+	UrgencyThreshold  int32
+	IncludeNeedsYou   bool
+	IncludeMail       bool
+	IncludePrChecks   bool
+	IncludeFsrs       bool
+	IncludeCalendar   bool
+	NotifyBridge      bool
+	QuietHoursEnabled bool
+	QuietHoursStart   string
+	QuietHoursEnd     string
+	UpdatedAt         time.Time
+}
+
+type HeartbeatDigest struct {
+	ID           uuid.UUID
+	WorkspaceID  uuid.UUID
+	UrgencyScore int32
+	Threshold    int32
+	Interrupted  bool
+	Summary      string
+	SignalsJson  json.RawMessage
+	CreatedAt    time.Time
 }
 
 type HttpEnvironment struct {
@@ -1906,6 +1935,7 @@ type MessagingBridgeConfig struct {
 	CoalesceWindowSec  int32
 	HighRiskConfirm    bool
 	UpdatedAt          time.Time
+	CapabilityProfile  string
 }
 
 type MessagingBridgeMessage struct {
@@ -3113,6 +3143,7 @@ type WorkflowTrigger struct {
 	LastError         string
 	CreatedAt         time.Time
 	UpdatedAt         time.Time
+	CapabilityProfile string
 }
 
 type Workspace struct {

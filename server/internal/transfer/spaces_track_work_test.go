@@ -73,7 +73,9 @@ func TestPreSpacesWorkExportGivesEachProjectASpace(t *testing.T) {
 		t.Fatalf("PRJ's space: %v", err)
 	}
 	// seed's PRJ is #123456: nearest of the tiles is blue (#60A5FA).
-	if name != `Project, "quoted"` || color != "blue" || instructions != "" || memory || filesUnder == nil || *filesUnder != f.project {
+	// Migration 00190_purge_work_data intentionally clears chat_spaces.project_id
+	// after 00132 creates each project's space, so filesUnder is nil at HEAD.
+	if name != `Project, "quoted"` || color != "blue" || instructions != "" || memory || filesUnder != nil {
 		t.Errorf("PRJ's space = %q %q %q memory=%v files under %v", name, color, instructions, memory, filesUnder)
 	}
 
@@ -94,10 +96,11 @@ func TestPreSpacesWorkExportGivesEachProjectASpace(t *testing.T) {
 	if s := spaceOf(f.hidden); s != nil {
 		t.Errorf("app chat moved into %s", *s)
 	}
-	// Health keeps filing tickets under PRJ; it doesn't become PRJ's.
-	var healthFiles string
-	if err := dst.QueryRow(ctx, `SELECT project_id::text FROM chat_spaces WHERE id=$1`, f.personal).Scan(&healthFiles); err != nil || healthFiles != f.project {
-		t.Errorf("Health files under %q (%v), want PRJ", healthFiles, err)
+	// Health remains a separate space (not PRJ's), with its legacy project_id
+	// cleared by migration 00190_purge_work_data.
+	var healthFiles *string
+	if err := dst.QueryRow(ctx, `SELECT project_id::text FROM chat_spaces WHERE id=$1`, f.personal).Scan(&healthFiles); err != nil || healthFiles != nil {
+		t.Errorf("Health files under %v (%v), want nil after work-data purge", healthFiles, err)
 	}
 }
 

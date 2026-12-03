@@ -144,7 +144,7 @@ SELECT count(*)::int FROM artifacts a
 WHERE a.workspace_id = @workspace_id
   AND a.type = 'note'
   AND a.path IS NOT NULL
-  AND (a.owner_user_id IS NULL OR a.owner_user_id = @user_id)
+  AND artifact_visible(a.audience, a.owner_user_id, sqlc.narg(user_id)::uuid)
   AND (a.path = @folder::text OR a.path LIKE @folder::text || '/%');
 
 -- name: ListChatSpaceTasks :many
