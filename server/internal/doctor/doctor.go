@@ -101,24 +101,32 @@ func (s *Service) Repair(ctx context.Context, wsID uuid.UUID, action string) (Re
 	switch strings.TrimSpace(action) {
 	case "reseed_defaults":
 		if s.pool != nil && wsID != uuid.Nil {
-			_, _ = s.pool.Exec(ctx, `
+			if _, err := s.pool.Exec(ctx, `
 				INSERT INTO heartbeat_configs (workspace_id) VALUES ($1)
 				ON CONFLICT (workspace_id) DO NOTHING
-			`, wsID)
-			_, _ = s.pool.Exec(ctx, `
+			`, wsID); err != nil {
+				return s.Run(ctx, wsID), "", fmt.Errorf("reseed heartbeat_configs: %w", err)
+			}
+			if _, err := s.pool.Exec(ctx, `
 				INSERT INTO messaging_bridge_configs (workspace_id) VALUES ($1)
 				ON CONFLICT (workspace_id) DO NOTHING
-			`, wsID)
+			`, wsID); err != nil {
+				return s.Run(ctx, wsID), "", fmt.Errorf("reseed messaging_bridge_configs: %w", err)
+			}
 		}
 		return s.Run(ctx, wsID), "Re-seeded default workspace runtime configs.", nil
 	case "sync_needs_you":
 		if s.bridge != nil {
-			_ = s.bridge.SyncNeedsYou(ctx)
+			if err := s.bridge.SyncNeedsYou(ctx); err != nil {
+				return s.Run(ctx, wsID), "", fmt.Errorf("sync needs_you: %w", err)
+			}
 		}
 		return s.Run(ctx, wsID), "Synchronized Needs You items with Messaging Bridge.", nil
 	case "run_heartbeat":
 		if s.heartbeat != nil && wsID != uuid.Nil {
-			_, _ = s.heartbeat.RunCheck(ctx, wsID)
+			if _, err := s.heartbeat.RunCheck(ctx, wsID); err != nil {
+				return s.Run(ctx, wsID), "", fmt.Errorf("run heartbeat: %w", err)
+			}
 		}
 		return s.Run(ctx, wsID), "Evaluated Heartbeat Digest snapshot.", nil
 	case "refresh_network":
@@ -152,7 +160,12 @@ func (s *Service) checkPostgres(ctx context.Context) Check {
 	}
 	latency := time.Since(start).Round(time.Millisecond)
 	var latestVersion int64
-	_ = s.pool.QueryRow(pctx, `SELECT COALESCE(MAX(version_id), 0) FROM goose_db_version WHERE is_applied = TRUE`).Scan(&latestVersion)
+	if err := s.pool.QueryRow(pctx, `SELECT COALESCE(MAX(version_id), 0) FROM goose_db_version WHERE is_applied = TRUE`).Scan(&latestVersion); err != nil {
+		c.Status = StatusError
+		c.Summary = "Schema version query failed"
+		c.Detail = err.Error()
+		return c
+	}
 	c.Status = StatusOK
 	c.Summary = fmt.Sprintf("Connected (%s) · migration v%d", latency, latestVersion)
 	return c
@@ -196,12 +209,15 @@ func (s *Service) checkSafariExtension(ctx context.Context, wsID uuid.UUID) Chec
 	}
 	var count int
 	err := s.pool.QueryRow(ctx, `
-		SELECT count(*) FROM browser_extension_tokens
-		WHERE workspace_id = $1 AND revoked_at IS NULL
+		SELECT count(*)
+		FROM browser_extension_tokens t
+		JOIN users u ON u.id = t.user_id
+		WHERE u.workspace_id = $1
 	`, wsID).Scan(&count)
 	if err != nil {
-		c.Status = StatusOK
-		c.Summary = "Ready to pair in Safari Settings"
+		c.Status = StatusError
+		c.Summary = "Safari extension status query failed"
+		c.Detail = err.Error()
 		return c
 	}
 	if count == 0 {
@@ -223,9 +239,16 @@ func (s *Service) checkLocalModels(ctx context.Context, wsID uuid.UUID) Check {
 	}
 	if s.pool != nil && wsID != uuid.Nil {
 		var count int
-		if err := s.pool.QueryRow(ctx, `
+		err := s.pool.QueryRow(ctx, `
 			SELECT count(*) FROM local_model_providers WHERE workspace_id = $1 AND enabled = TRUE
-		`, wsID).Scan(&count); err == nil && count > 0 {
+		`, wsID).Scan(&count)
+		if err != nil {
+			c.Status = StatusError
+			c.Summary = "Local model provider query failed"
+			c.Detail = err.Error()
+			return c
+		}
+		if count > 0 {
 			c.Status = StatusOK
 			c.Summary = fmt.Sprintf("%d local provider(s) configured", count)
 			return c
@@ -251,11 +274,11 @@ func (s *Service) checkLocalModels(ctx context.Context, wsID uuid.UUID) Check {
 
 func (s *Service) checkTailscale(ctx context.Context) Check {
 	c := Check{
-		ID:          "tailscale",
-		Name:        "Tailscale & Companion Network",
-		Category:    "network",
+		ID:           "tailscale",
+		Name:         "Tailscale & Companion Network",
+		Category:     "network",
 		RepairAction: "refresh_network",
-		RepairLabel: "Re-probe",
+		RepairLabel:  "Re-probe",
 	}
 	netInfo := companion.DiscoverNetwork(ctx)
 	if strings.TrimSpace(netInfo.TailscaleDNS) != "" {

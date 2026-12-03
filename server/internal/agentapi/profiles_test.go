@@ -1,6 +1,7 @@
 package agentapi
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -61,7 +62,7 @@ var asideRefused = []string{"librarian_pass", "daily_note", "import_vault", "pat
 	"start_playground", "playground_status", "stop_playground", "set_playground_openapi", "propose_persona", "propose_persona_character", "save_link", "browser_snapshot", "browser_observe", "browser_act",
 	"submit_research_report", "canvas_create", "canvas_patch", "canvas_comment", "canvas_reply", "design_list", "design_outline", "design_read", "design_render", "design_patch", "design_import", "design_comments", "design_comment", "design_reply", "design_create", "design_components", "design_tokens", "design_inspect", "propose_workflow_edit", "propose_connector", "propose_secret",
 	"create_space", "create_scheduled_task", "update_scheduled_task", "delete_scheduled_task", "create_learning_module", "create_custom_app", "update_custom_app", "delete_custom_app", "custom_app_sql", "sync_custom_app_nix_profile", "http_save_request", "http_run_request", "run_subagent", "run_subagents",
-	"mail_create_mailbox", "mail_rename_mailbox", "mail_move_messages", "mail_create_rule", "mail_delete_rule", "mail_undo_move", "create_reader_annotation", "create_retention_cards", "record_retention_review", "sheet_create", "sheet_propose_edits", "sheet_bind_base", "sheet_import_file", "sheet_add_chart", "propose_calendar_event", "create_reminder", "complete_reminder", "update_recording_notes", "get_live_meeting_context", "append_meeting_note", "match_meeting_speakers", "extract_meeting_commitments", "mail_extract_attachment", "mail_propose_draft", "mail_snooze_thread", "mail_track_followup", "mail_propose_unsubscribe", "create_eval_suite", "run_eval", "propose_trigger", "test_trigger", "sync_folder_now", "propose_pr_review", "draft_pr_thread_reply", "start_war_room", "record_decision_outcome", "infer_repo_gates", "run_pr_gates", "propose_pr_gate_settings"}
+	"mail_create_mailbox", "mail_rename_mailbox", "mail_move_messages", "mail_create_rule", "mail_delete_rule", "mail_undo_move", "create_reader_annotation", "create_retention_cards", "record_retention_review", "sheet_create", "sheet_propose_edits", "sheet_bind_base", "sheet_import_file", "sheet_add_chart", "propose_calendar_event", "create_reminder", "complete_reminder", "update_recording_notes", "get_live_meeting_context", "append_meeting_note", "match_meeting_speakers", "extract_meeting_commitments", "mail_extract_attachment", "mail_propose_draft", "mail_snooze_thread", "mail_track_followup", "mail_propose_unsubscribe", "create_eval_suite", "run_eval", "propose_trigger", "test_trigger", "sync_folder_now", "propose_pr_review", "draft_pr_thread_reply", "start_war_room", "record_decision_outcome", "send_channel_notification", "propose_skill", "infer_repo_gates", "run_pr_gates", "propose_pr_gate_settings"}
 
 func TestAsideToolsOnlyRead(t *testing.T) {
 	for _, n := range asideTools {
@@ -113,6 +114,63 @@ func TestChatProfileInstructionsOmitWorkReferences(t *testing.T) {
 	for _, want := range []string{"list_spaces", "create_space"} {
 		if !strings.Contains(chatInstructions, want) {
 			t.Errorf("chatInstructions missing %q", want)
+		}
+	}
+}
+
+// Every registered Vesper tool promised in chatInstructions must actually be
+// exposed in runs.ChatTools, otherwise chat personas are instructed to call
+// tools their MCP server refuses or never serves.
+func TestChatInstructionsToolsAreInChatProfile(t *testing.T) {
+	identRe := regexp.MustCompile(`\b[a-z][a-z0-9_]{2,}\b`)
+	mentioned := map[string]bool{}
+	for _, tok := range identRe.FindAllString(chatInstructions, -1) {
+		if _, ok := ByName[tok]; ok {
+			mentioned[tok] = true
+		}
+	}
+	for name := range mentioned {
+		if !slices.Contains(chatTools, name) {
+			t.Errorf("chatInstructions promises tool %q, which is missing from runs.ChatTools", name)
+		}
+	}
+}
+
+// leadOnlyOrInternalTools are registered tools intentionally NOT served to
+// chats, planning, subagents, research, learning, or workflow profiles (e.g.
+// managed ticket lead tools or deprecated/internal tools). Any newly registered
+// tool must be placed in an explicit profile or listed here so a chat tool can
+// never silently fall through to profileLead by omission.
+var leadOnlyOrInternalTools = []string{
+	"report_usage",
+	"list_tickets", "next_ticket", "claim_ticket", "update_ticket", "comment_ticket",
+	"create_ticket", "update_ticket_blockers", "estimate_ticket",
+	"create_epic", "get_epic", "update_epic", "list_epics", "check_epic_criterion",
+	"list_runs", "get_run", "reply_to_run",
+	"post_plan", "update_step", "log_event", "set_branch", "set_pr",
+	"get_prior_attempts", "check_criterion", "await_signal",
+	"publish_pattern", "reject_pattern", "delegate", "recheck_review",
+	"design_link_ticket",
+}
+
+func TestEveryRegisteredToolHasExplicitProfile(t *testing.T) {
+	explicit := map[string]bool{}
+	for _, list := range [][]string{chatTools, planningTools, subagentTools, researchTools, learningTools, workflowTools, leadOnlyOrInternalTools} {
+		for _, n := range list {
+			explicit[n] = true
+		}
+	}
+	for _, tl := range Tools {
+		if !explicit[tl.Name] {
+			t.Errorf("registered tool %q is not classified in any profile (runs.ChatTools, planningTools, subagentTools, researchTools, learningTools, workflowTools, or leadOnlyOrInternalTools)", tl.Name)
+		}
+	}
+	for _, n := range leadOnlyOrInternalTools {
+		if _, ok := ByName[n]; !ok {
+			t.Errorf("leadOnlyOrInternalTools lists stale tool %q not in Tools", n)
+		}
+		if slices.Contains(chatTools, n) {
+			t.Errorf("leadOnlyOrInternalTools lists chat tool %q", n)
 		}
 	}
 }

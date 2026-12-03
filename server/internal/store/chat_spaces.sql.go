@@ -234,7 +234,7 @@ SELECT count(*)::int FROM artifacts a
 WHERE a.workspace_id = $1
   AND a.type = 'note'
   AND a.path IS NOT NULL
-  AND (a.owner_user_id IS NULL OR a.owner_user_id = $2)
+  AND artifact_visible(a.audience, a.owner_user_id, $2::uuid)
   AND (a.path = $3::text OR a.path LIKE $3::text || '/%')
 `
 

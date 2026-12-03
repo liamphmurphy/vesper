@@ -205,7 +205,10 @@ func (s *Service) RunCheck(ctx context.Context, wsID uuid.UUID) (Digest, error) 
 		return Digest{}, err
 	}
 	now := s.nowFn()
-	signals := s.collectSignals(ctx, wsID, cfg, now)
+	signals, err := s.collectSignals(ctx, wsID, cfg, now)
+	if err != nil {
+		return Digest{}, err
+	}
 	score, summary := ScoreSignals(signals)
 	interrupted := ShouldInterrupt(score, cfg, now)
 
@@ -221,15 +224,20 @@ func (s *Service) RunCheck(ctx context.Context, wsID uuid.UUID) (Digest, error) 
 	}
 
 	if s.pool != nil {
-		rawSignals, _ := json.Marshal(signals)
-		_ = s.pool.QueryRow(ctx, `
+		rawSignals, err := json.Marshal(signals)
+		if err != nil {
+			return Digest{}, fmt.Errorf("marshal heartbeat signals: %w", err)
+		}
+		if err := s.pool.QueryRow(ctx, `
 			INSERT INTO heartbeat_digests (
 				id, workspace_id, urgency_score, threshold, interrupted, summary, signals_json
 			) VALUES ($1,$2,$3,$4,$5,$6,$7)
 			RETURNING created_at
 		`, digest.ID, digest.WorkspaceID, digest.UrgencyScore, digest.Threshold,
 			digest.Interrupted, digest.Summary, rawSignals,
-		).Scan(&digest.CreatedAt)
+		).Scan(&digest.CreatedAt); err != nil {
+			return Digest{}, fmt.Errorf("persist heartbeat digest: %w", err)
+		}
 	}
 
 	if interrupted && cfg.NotifyBridge && s.bridge != nil {
@@ -273,21 +281,23 @@ func (s *Service) ListDigests(ctx context.Context, wsID uuid.UUID, limit int) ([
 	return out, rows.Err()
 }
 
-func (s *Service) collectSignals(ctx context.Context, wsID uuid.UUID, cfg Config, now time.Time) []Signal {
+func (s *Service) collectSignals(ctx context.Context, wsID uuid.UUID, cfg Config, now time.Time) ([]Signal, error) {
 	signals := []Signal{}
 	if s.pool == nil {
-		return signals
+		return signals, nil
 	}
 
 	if cfg.IncludeNeedsYou {
 		var count int
-		_ = s.pool.QueryRow(ctx, `
+		if err := s.pool.QueryRow(ctx, `
 			SELECT (
-				SELECT count(*) FROM approvals WHERE workspace_id = $1 AND status = 'pending'
+				SELECT count(*) FROM approval_requests WHERE workspace_id = $1 AND state = 'pending'
 			) + (
 				SELECT count(*) FROM skill_proposals WHERE workspace_id = $1 AND status = 'pending'
 			)
-		`, wsID).Scan(&count)
+		`, wsID).Scan(&count); err != nil {
+			return nil, fmt.Errorf("query needs_you signal: %w", err)
+		}
 		if count > 0 {
 			urg := minInt(65, 35+(count-1)*15)
 			signals = append(signals, Signal{
@@ -303,12 +313,15 @@ func (s *Service) collectSignals(ctx context.Context, wsID uuid.UUID, cfg Config
 
 	if cfg.IncludeCalendar {
 		var count int
-		_ = s.pool.QueryRow(ctx, `
+		if err := s.pool.QueryRow(ctx, `
 			SELECT count(*) FROM calendar_events
 			WHERE workspace_id = $1
+			  AND status <> 'cancelled'
 			  AND start_at >= $2
 			  AND start_at <= $3
-		`, wsID, now, now.Add(90*time.Minute)).Scan(&count)
+		`, wsID, now, now.Add(90*time.Minute)).Scan(&count); err != nil {
+			return nil, fmt.Errorf("query calendar signal: %w", err)
+		}
 		if count > 0 {
 			signals = append(signals, Signal{
 				Source:    "calendar",
@@ -323,10 +336,12 @@ func (s *Service) collectSignals(ctx context.Context, wsID uuid.UUID, cfg Config
 
 	if cfg.IncludePRChecks {
 		var count int
-		_ = s.pool.QueryRow(ctx, `
+		if err := s.pool.QueryRow(ctx, `
 			SELECT count(*) FROM pr_reviews
-			WHERE workspace_id = $1 AND status = 'open'
-		`, wsID).Scan(&count)
+			WHERE workspace_id = $1 AND status IN ('draft', 'pending_approval')
+		`, wsID).Scan(&count); err != nil {
+			return nil, fmt.Errorf("query pr_checks signal: %w", err)
+		}
 		if count > 0 {
 			signals = append(signals, Signal{
 				Source:    "pr_checks",
@@ -341,10 +356,12 @@ func (s *Service) collectSignals(ctx context.Context, wsID uuid.UUID, cfg Config
 
 	if cfg.IncludeMail {
 		var count int
-		_ = s.pool.QueryRow(ctx, `
+		if err := s.pool.QueryRow(ctx, `
 			SELECT count(*) FROM mail_messages
-			WHERE workspace_id = $1 AND is_unread = TRUE
-		`, wsID).Scan(&count)
+			WHERE workspace_id = $1 AND seen = FALSE AND archived = FALSE
+		`, wsID).Scan(&count); err != nil {
+			return nil, fmt.Errorf("query mail signal: %w", err)
+		}
 		if count > 0 {
 			signals = append(signals, Signal{
 				Source:    "mail",
@@ -359,10 +376,12 @@ func (s *Service) collectSignals(ctx context.Context, wsID uuid.UUID, cfg Config
 
 	if cfg.IncludeFSRS {
 		var count int
-		_ = s.pool.QueryRow(ctx, `
+		if err := s.pool.QueryRow(ctx, `
 			SELECT count(*) FROM retention_cards
-			WHERE workspace_id = $1 AND due_at <= $2
-		`, wsID, now).Scan(&count)
+			WHERE workspace_id = $1 AND suspended = FALSE AND due_at <= $2
+		`, wsID, now).Scan(&count); err != nil {
+			return nil, fmt.Errorf("query fsrs signal: %w", err)
+		}
 		if count > 0 {
 			signals = append(signals, Signal{
 				Source:    "fsrs",
@@ -375,7 +394,7 @@ func (s *Service) collectSignals(ctx context.Context, wsID uuid.UUID, cfg Config
 		}
 	}
 
-	return signals
+	return signals, nil
 }
 
 func minInt(a, b int) int {

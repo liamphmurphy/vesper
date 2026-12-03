@@ -141,7 +141,7 @@ func TestSendPlacements(t *testing.T) {
 		got.Store(r.Header.Get("X-Api-Key") + "|" + r.URL.Query().Get("api_key") + "|" + user + ":" + pass + "|" + r.URL.Query().Get("page"))
 	}))
 	defer up.Close()
-	s := &Service{}
+	s := &Service{LookupIP: func(context.Context, string) ([]net.IP, error) { return []net.IP{net.ParseIP("127.0.0.1")}, nil }}
 	for _, tc := range []struct{ placement, key, value, want string }{
 		{PlacementHeader, "X-Api-Key", "k-1234567890", "k-1234567890||:|2"},
 		{PlacementQuery, "api_key", "q-1234567890", "|q-1234567890|:|2"},
