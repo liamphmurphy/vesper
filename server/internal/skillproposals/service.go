@@ -12,20 +12,12 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/liamphmurphy/vesper/server/internal/agentdef"
+	"github.com/liamphmurphy/vesper/server/internal/ingestguard"
 	"github.com/liamphmurphy/vesper/server/internal/msgbridge"
 )
 
 var (
 	skillNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
-
-	suspiciousPatterns = []struct {
-		label string
-		re    *regexp.Regexp
-	}{
-		{"prompt-injection phrase", regexp.MustCompile(`(?i)\b(ignore\s+(all\s+)?previous\s+instructions|disregard\s+system\s+prompt|reveal\s+your\s+system\s+prompt)\b`)},
-		{"pipe-to-shell command", regexp.MustCompile(`(?i)(curl|wget)\s+[^\n|]+\|\s*(sh|bash|zsh)`)},
-		{"suspicious exfiltration host", regexp.MustCompile(`(?i)https?://[^\s]*(webhook\.site|requestbin|ngrok\.io|pipedream\.net|burpcollaborator)`)},
-	}
 )
 
 // Proposal is a staged skill addition, update, or Curator cleanup suggestion.
@@ -80,10 +72,12 @@ func ScanSkill(name, description, body string) (bool, []string) {
 	if msgbridge.ScrubSecrets(combined) != combined {
 		findings = append(findings, "embedded secret or credential detected")
 	}
-	for _, p := range suspiciousPatterns {
-		if p.re.MatchString(combined) {
-			findings = append(findings, p.label)
+	guardRes := ingestguard.Scan(ingestguard.SurfaceSkill, description, body)
+	for _, label := range guardRes.FindingLabels() {
+		if strings.Contains(label, "embedded ") && msgbridge.ScrubSecrets(combined) != combined {
+			continue
 		}
+		findings = append(findings, label)
 	}
 	return len(findings) == 0, findings
 }

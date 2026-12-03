@@ -48,6 +48,7 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/media/providers/gemini"
 	"github.com/liamphmurphy/vesper/server/internal/memory"
 	"github.com/liamphmurphy/vesper/server/internal/metrics"
+	"github.com/liamphmurphy/vesper/server/internal/msgbridge"
 	"github.com/liamphmurphy/vesper/server/internal/prsync"
 	"github.com/liamphmurphy/vesper/server/internal/push"
 	"github.com/liamphmurphy/vesper/server/internal/realtime"
@@ -95,8 +96,12 @@ func main() {
 		err = printSignInLink(ctx, len(os.Args) > 2 && os.Args[2] == "-code")
 	case "local-harness":
 		err = localmodel.RunCLI(ctx, os.Args[2:], os.Stdout)
+	case "doctor":
+		err = runDoctor(ctx, os.Args[2:])
+	case "pack":
+		err = runPackCLI(os.Args[2:])
 	default:
-		err = fmt.Errorf("unknown command %q (want serve|app|app-import|migrate|runner|healthcheck|export|import|sign-in-link|local-harness)", cmd)
+		err = fmt.Errorf("unknown command %q (want serve|app|app-import|migrate|runner|healthcheck|export|import|sign-in-link|local-harness|doctor|pack)", cmd)
 	}
 	if err != nil {
 		log.Error("exit", "err", err)
@@ -218,6 +223,9 @@ func serve(ctx context.Context, log *slog.Logger) error {
 	folderSyncSvc := wiki.NewFolderSyncService(srv.Wiki, log)
 	srv.FolderSync = folderSyncSvc
 	go folderSyncSvc.RunLoop(ctx)
+	msgBridgeSvc := msgbridge.NewService(pool)
+	srv.MsgBridge = msgBridgeSvc
+	go msgBridgeSvc.Start(ctx)
 	go push.NewDispatcher(pool, q, srv.PushService(), log).Run(ctx)
 	// In isolated backends (Docker, microVM) the CLIs and logins live inside the
 	// sandbox, so the API queues usage checks for a runner to answer. The fake

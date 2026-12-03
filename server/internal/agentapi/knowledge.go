@@ -12,6 +12,7 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/agents"
 	"github.com/liamphmurphy/vesper/server/internal/apperr"
 	"github.com/liamphmurphy/vesper/server/internal/artifacts"
+	"github.com/liamphmurphy/vesper/server/internal/ingestguard"
 	"github.com/liamphmurphy/vesper/server/internal/pageview"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/wiki"
@@ -131,6 +132,9 @@ func patchPage(ctx context.Context, d Deps, c agents.Caller, in PatchPageIn) (an
 		if ch.Before == "" || strings.Count(body, ch.Before) != 1 {
 			return nil, apperr.Conflict("target text is missing or ambiguous; read the page again")
 		}
+		if guard := ingestguard.Scan(ingestguard.SurfaceKnowledge, ch.After, ch.Why); guard.Blocked {
+			return nil, apperr.Invalid("changes", "%s", guard.ErrorMessage())
+		}
 		body = strings.Replace(body, ch.Before, ch.After, 1)
 		reasons = append(reasons, ch.Why)
 	}
@@ -207,6 +211,9 @@ func createPage(ctx context.Context, d Deps, c agents.Caller, in NewPageIn) (any
 	}
 	if in.Title == "" {
 		return nil, apperr.Invalid("title", "is required")
+	}
+	if guard := ingestguard.Scan(ingestguard.SurfaceKnowledge, in.Title, in.Body); guard.Blocked {
+		return nil, apperr.Invalid("body", "%s", guard.ErrorMessage())
 	}
 	if in.Properties == nil {
 		in.Properties = artifacts.Properties{}

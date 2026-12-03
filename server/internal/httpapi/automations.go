@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/liamphmurphy/vesper/server/internal/apperr"
+	"github.com/liamphmurphy/vesper/server/internal/ingestguard"
 	"github.com/liamphmurphy/vesper/server/internal/mail"
 	"github.com/liamphmurphy/vesper/server/internal/recordings"
 	"github.com/liamphmurphy/vesper/server/internal/runs"
@@ -207,6 +208,10 @@ func (s *Server) automationsRoutes(mux *http.ServeMux) {
 		}
 		var payload map[string]any
 		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&payload)
+		if guard := ingestguard.ScanJSON(ingestguard.SurfaceTrigger, payload); guard.Blocked {
+			writeError(w, http.StatusUnprocessableEntity, "ingest_guard_blocked", guard.ErrorMessage(), "")
+			return
+		}
 		dedupKey := strings.TrimSpace(r.Header.Get("X-Vesper-Dedup-Key"))
 		res, err := s.Runs.TriggerByWebhook(r.Context(), id, secret, dedupKey, payload)
 		if err != nil {

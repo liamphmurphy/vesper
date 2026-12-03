@@ -1167,6 +1167,35 @@ struct ChatScreen: View {
                     .environment(\.colorScheme, model.colorScheme)
                 )
             }
+            if tabId == ChatInspectorLogic.turnTabId,
+               let currentChatId = context.match.params["id"] {
+                return AnyView(
+                    ChatTurnInspectorView(
+                        chatId: currentChatId,
+                        onOpenCode: {
+                            model.inspectorTabId = ChatInspectorLogic.codeTabId
+                            model.inspectorOpen = true
+                        },
+                        onOpenDesign: { designId in
+                            model.activeDesignId = designId
+                            model.inspectorTabId = ChatInspectorLogic.designTabId
+                            model.inspectorOpen = true
+                        },
+                        onOpenCanvas: { canvasId in
+                            model.activeCanvasId = canvasId
+                            model.inspectorTabId = ChatInspectorLogic.canvasTabId
+                            model.inspectorOpen = true
+                        },
+                        onOpenRollback: {
+                            rollbackSheetTarget = ChatRollbackTarget(chatId: currentChatId, turnArg: nil)
+                        }
+                    )
+                    .id("turn:\(currentChatId)")
+                    .environment(context)
+                    .environment(\.vesperTheme, model.theme)
+                    .environment(\.colorScheme, model.colorScheme)
+                )
+            }
             if tabId == ChatInspectorLogic.codeTabId,
                let currentChatId = context.match.params["id"] {
                 return AnyView(

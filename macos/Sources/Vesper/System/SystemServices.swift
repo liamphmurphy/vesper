@@ -482,6 +482,21 @@ final class SystemServices {
         return (try? await client.listMessagingBridgeTriage()) ?? []
     }
 
+    func fetchDoctorReport() async -> DoctorReport? {
+        guard let client else { return nil }
+        return try? await client.send(DoctorAPI.report())
+    }
+
+    func runDoctorRepair(action: String) async -> DoctorRepairResponse? {
+        guard let client else { return nil }
+        return try? await client.send(DoctorAPI.repair(action: action))
+    }
+
+    func runHeartbeatCheck() async -> HeartbeatDigest? {
+        guard let client else { return nil }
+        return try? await client.send(HeartbeatAPI.runCheck())
+    }
+
     // MARK: Logs
 
     /// View › Show Logs… and the menu bar's Show Logs….

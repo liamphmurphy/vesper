@@ -37,6 +37,9 @@ struct RootTabView: View {
         .sheet(item: $router.captureRequest) { request in
             QuickCaptureView(connection: connection, initialText: request.text)
         }
+        .sheet(item: $router.voiceTriageRequest) { _ in
+            QuickTalkTriageView(connection: connection)
+        }
         .newChatRequestHandling(router: router, connection: connection)
         .alert(
             "Link Not Opened",

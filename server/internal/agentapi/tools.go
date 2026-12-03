@@ -30,6 +30,7 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/designs"
 	"github.com/liamphmurphy/vesper/server/internal/evals"
 	"github.com/liamphmurphy/vesper/server/internal/githubpr"
+	"github.com/liamphmurphy/vesper/server/internal/ingestguard"
 	"github.com/liamphmurphy/vesper/server/internal/links"
 	"github.com/liamphmurphy/vesper/server/internal/localmodel"
 	"github.com/liamphmurphy/vesper/server/internal/mail"
@@ -840,6 +841,9 @@ func writeNote(ctx context.Context, d Deps, c agents.Caller, in WriteNoteIn) (an
 	}
 	if strings.TrimSpace(in.Body) == "" {
 		return nil, apperr.Invalid("body", "is empty; to clear a page's text, ask the person")
+	}
+	if guard := ingestguard.Scan(ingestguard.SurfaceKnowledge, in.Path, in.Body, in.Note); guard.Blocked {
+		return nil, apperr.Invalid("body", "%s", guard.ErrorMessage())
 	}
 	res, err := d.Wiki.AgentWrite(ctx, c.Agent, scopes, wiki.Save{Path: in.Path, Body: in.Body, Mode: in.Mode, Note: in.Note, BaseID: in.BaseVersion, Properties: in.Properties})
 	if err != nil {

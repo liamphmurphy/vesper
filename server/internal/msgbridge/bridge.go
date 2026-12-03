@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -48,14 +50,29 @@ type Transport interface {
 	Health(ctx context.Context) TransportHealth
 }
 
+// PolledMessage is a single row read from an inbound message source (such as
+// macOS Messages.app chat.db) by IMessageAdapter.Receive.
+type PolledMessage struct {
+	RowID      int64
+	Sender     string
+	Body       string
+	ReceivedAt time.Time
+}
+
 // IMessageAdapter delivers alerts via macOS Messages.app (osascript) when
-// running on macOS. Inbound messages arrive via the macOS host helper posting
-// to POST /api/v1/messaging-bridge/inbound.
+// running on macOS, and polls ~/Library/Messages/chat.db (read-only) for
+// allowlisted inbound replies when Receive is active.
 type IMessageAdapter struct {
-	// ExecCommand allows tests to intercept osascript invocations.
+	// ExecCommand allows tests to intercept osascript/sqlite3 invocations.
 	ExecCommand func(ctx context.Context, name string, args ...string) ([]byte, error)
 	// PlatformOverride lets tests simulate darwin/linux.
 	PlatformOverride string
+	// ChatDBPath overrides ~/Library/Messages/chat.db when set.
+	ChatDBPath string
+	// PollInterval overrides the default 3s inbound poll cadence.
+	PollInterval time.Duration
+	// PollMessages overrides the default sqlite3 chat.db reader (used in tests).
+	PollMessages func(ctx context.Context, sinceRowID int64) ([]PolledMessage, error)
 }
 
 func (a *IMessageAdapter) Name() string { return "imessage" }
@@ -116,12 +133,143 @@ end run`
 }
 
 func (a *IMessageAdapter) Receive(ctx context.Context) (<-chan InboundMessage, error) {
-	ch := make(chan InboundMessage)
+	ch := make(chan InboundMessage, 16)
+	if a.PollMessages == nil && a.platform() != "darwin" {
+		go func() {
+			<-ctx.Done()
+			close(ch)
+		}()
+		return ch, nil
+	}
+	interval := a.PollInterval
+	if interval <= 0 {
+		interval = 3 * time.Second
+	}
+	poll := a.PollMessages
+	seedHighWater := false
+	if poll == nil {
+		poll = a.pollChatDB
+		seedHighWater = true
+	}
 	go func() {
-		<-ctx.Done()
-		close(ch)
+		defer close(ch)
+		var lastRowID int64
+		if seedHighWater {
+			if maxID, err := a.chatDBMaxRowID(ctx); err == nil {
+				lastRowID = maxID
+			}
+		}
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				msgs, err := poll(ctx, lastRowID)
+				if err != nil {
+					continue
+				}
+				for _, m := range msgs {
+					if m.RowID > lastRowID {
+						lastRowID = m.RowID
+					}
+					body := strings.TrimSpace(m.Body)
+					sender := strings.TrimSpace(m.Sender)
+					if body == "" || sender == "" {
+						continue
+					}
+					ts := m.ReceivedAt
+					if ts.IsZero() {
+						ts = time.Now().UTC()
+					}
+					select {
+					case ch <- InboundMessage{
+						Transport:  a.Name(),
+						Sender:     sender,
+						Body:       body,
+						ExternalID: ExternalMessageID(fmt.Sprintf("imsg-row-%d", m.RowID)),
+						ReceivedAt: ts,
+					}:
+					case <-ctx.Done():
+						return
+					}
+				}
+			}
+		}
 	}()
 	return ch, nil
+}
+
+func (a *IMessageAdapter) resolvedChatDBPath() string {
+	if strings.TrimSpace(a.ChatDBPath) != "" {
+		return a.ChatDBPath
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ""
+	}
+	return filepath.Join(home, "Library", "Messages", "chat.db")
+}
+
+func (a *IMessageAdapter) runCmd(ctx context.Context, name string, args ...string) ([]byte, error) {
+	if a.ExecCommand != nil {
+		return a.ExecCommand(ctx, name, args...)
+	}
+	return exec.CommandContext(ctx, name, args...).CombinedOutput()
+}
+
+func (a *IMessageAdapter) chatDBMaxRowID(ctx context.Context) (int64, error) {
+	dbPath := a.resolvedChatDBPath()
+	if dbPath == "" {
+		return 0, errors.New("chat.db path unavailable")
+	}
+	out, err := a.runCmd(ctx, "sqlite3", "-readonly", dbPath, "SELECT COALESCE(MAX(ROWID), 0) FROM message;")
+	if err != nil {
+		return 0, err
+	}
+	var id int64
+	_, _ = fmt.Sscanf(strings.TrimSpace(string(out)), "%d", &id)
+	return id, nil
+}
+
+func (a *IMessageAdapter) pollChatDB(ctx context.Context, sinceRowID int64) ([]PolledMessage, error) {
+	dbPath := a.resolvedChatDBPath()
+	if dbPath == "" {
+		return nil, errors.New("chat.db path unavailable")
+	}
+	query := fmt.Sprintf(
+		`SELECT m.ROWID, COALESCE(h.id, ''), REPLACE(COALESCE(m.text, ''), char(10), ' ') `+
+			`FROM message m LEFT JOIN handle h ON m.handle_id = h.ROWID `+
+			`WHERE m.ROWID > %d AND m.is_from_me = 0 AND m.text IS NOT NULL AND m.text != '' `+
+			`ORDER BY m.ROWID ASC LIMIT 50;`,
+		sinceRowID,
+	)
+	out, err := a.runCmd(ctx, "sqlite3", "-readonly", "-separator", "\x1f", dbPath, query)
+	if err != nil {
+		return nil, err
+	}
+	var res []PolledMessage
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		if line == "" {
+			continue
+		}
+		parts := strings.SplitN(line, "\x1f", 3)
+		if len(parts) != 3 {
+			continue
+		}
+		var rowID int64
+		if _, err := fmt.Sscanf(strings.TrimSpace(parts[0]), "%d", &rowID); err != nil {
+			continue
+		}
+		res = append(res, PolledMessage{
+			RowID:      rowID,
+			Sender:     strings.TrimSpace(parts[1]),
+			Body:       strings.TrimSpace(parts[2]),
+			ReceivedAt: time.Now().UTC(),
+		})
+	}
+	return res, nil
 }
 
 // SignalAdapter is the pluggable signal-cli JSON-RPC adapter behind the same

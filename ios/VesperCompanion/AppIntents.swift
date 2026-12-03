@@ -104,6 +104,23 @@ struct OpenNeedsYouIntent: AppIntent {
     }
 }
 
+/// Action-Button / Lock-Screen hands-free Voice Triage: opens straight into listening
+/// and routes speech to Knowledge capture, reminders, or spoken Needs You approvals.
+struct VoiceTriageIntent: AppIntent {
+    static let title: LocalizedStringResource = "Voice Triage"
+    static let description: IntentDescription? = IntentDescription(
+        "Opens hands-free Quick Talk listening for notes, reminders, and Needs You approvals.",
+        categoryName: "Capture"
+    )
+    static let supportedModes: IntentModes = .foreground
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        AppRouter.shared.voiceTriageRequest = VoiceTriageRequest()
+        return .result()
+    }
+}
+
 struct OpenChatIntent: AppIntent {
     static let title: LocalizedStringResource = "Open Chat"
     static let description: IntentDescription? = IntentDescription(
@@ -157,6 +174,16 @@ struct VesperAppShortcuts: AppShortcutsProvider {
             ],
             shortTitle: "Needs You",
             systemImageName: "tray"
+        )
+        AppShortcut(
+            intent: VoiceTriageIntent(),
+            phrases: [
+                "Voice triage in \(.applicationName)",
+                "Quick talk in \(.applicationName)",
+                "Talk to \(.applicationName)",
+            ],
+            shortTitle: "Voice Triage",
+            systemImageName: "waveform.and.mic"
         )
         AppShortcut(
             intent: OpenChatIntent(),

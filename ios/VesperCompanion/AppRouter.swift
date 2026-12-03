@@ -20,6 +20,11 @@ struct NewChatRequest: Identifiable, Equatable {
     var prompt: String?
 }
 
+/// Request to launch Hands-Free "Quick Talk" Voice Triage immediately.
+struct VoiceTriageRequest: Identifiable, Equatable {
+    let id = UUID()
+}
+
 /// One connection and router for the whole process. App Intents run in the app process and must
 /// reach the same paired connection as the UI, so it can't live in a view's @State.
 @MainActor
@@ -42,6 +47,7 @@ final class AppRouter {
     var pendingRunId: String?
     var captureRequest: CaptureRequest?
     var newChatRequest: NewChatRequest?
+    var voiceTriageRequest: VoiceTriageRequest?
     /// Pairing link opened from outside the app (e.g. the Camera app scanning the Mac's QR code).
     var pendingPairingURI: String?
     /// A link we refused, shown once so a bad link isn't silently ignored.
@@ -87,6 +93,8 @@ final class AppRouter {
         switch (parts.first, parts.count) {
         case ("inbox", 1):
             tab = .needsYou
+        case ("voice-triage", 1):
+            voiceTriageRequest = VoiceTriageRequest()
         case ("mission", 1):
             tab = .activity
         case ("chat", 2):

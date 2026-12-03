@@ -27,6 +27,11 @@ struct MoreView: View {
                 }
                 Section {
                     Button {
+                        AppRouter.shared.voiceTriageRequest = VoiceTriageRequest()
+                    } label: {
+                        Label("Quick Talk Voice Triage", systemImage: "waveform.and.mic")
+                    }
+                    Button {
                         AppRouter.shared.captureRequest = CaptureRequest()
                     } label: {
                         Label("Quick Capture", systemImage: "plus.square.on.square")

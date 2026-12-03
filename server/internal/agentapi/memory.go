@@ -10,6 +10,7 @@ import (
 
 	"github.com/liamphmurphy/vesper/server/internal/agents"
 	"github.com/liamphmurphy/vesper/server/internal/apperr"
+	"github.com/liamphmurphy/vesper/server/internal/ingestguard"
 	"github.com/liamphmurphy/vesper/server/internal/memory"
 	"github.com/liamphmurphy/vesper/server/internal/semantic"
 	"github.com/liamphmurphy/vesper/server/internal/store"
@@ -280,6 +281,9 @@ func readMemory(ctx context.Context, d Deps, c agents.Caller, in MemoryIDIn) (an
 }
 
 func saveMemory(ctx context.Context, d Deps, c agents.Caller, in SaveMemoryIn) (any, error) {
+	if guard := ingestguard.Scan(ingestguard.SurfaceMemory, in.Title, in.Summary, in.Body); guard.Blocked {
+		return nil, apperr.Invalid("body", "%s", guard.ErrorMessage())
+	}
 	cm, err := memoryOwner(ctx, d, c)
 	if err != nil {
 		return nil, err
@@ -310,6 +314,19 @@ func saveMemory(ctx context.Context, d Deps, c agents.Caller, in SaveMemoryIn) (
 }
 
 func updateMemory(ctx context.Context, d Deps, c agents.Caller, in UpdateMemoryIn) (any, error) {
+	var fields []string
+	if in.Title != nil {
+		fields = append(fields, *in.Title)
+	}
+	if in.Summary != nil {
+		fields = append(fields, *in.Summary)
+	}
+	if in.Body != nil {
+		fields = append(fields, *in.Body)
+	}
+	if guard := ingestguard.Scan(ingestguard.SurfaceMemory, fields...); guard.Blocked {
+		return nil, apperr.Invalid("body", "%s", guard.ErrorMessage())
+	}
 	cm, err := memoryOwner(ctx, d, c)
 	if err != nil {
 		return nil, err
