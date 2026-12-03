@@ -9,6 +9,7 @@ struct SettingsRepositoriesPane: View {
     @State private var busy = false
     @State private var errorMessage: String?
     @State private var statusMessage: String?
+    @State private var expandedRuleRepos: Set<String> = []
 
     private var store: QueryStore? { aux.store }
 
@@ -157,6 +158,13 @@ struct SettingsRepositoriesPane: View {
                             .toggleStyle(.switch)
                             .controlSize(.small)
                             .disabled(busy)
+                            if let cfg = pol.gateConfig, PRGateConfigDisplay.hasInspectableRules(cfg) {
+                                let open = expandedRuleRepos.contains(pol.repository)
+                                Button(open ? "Hide" : "Inspect") {
+                                    if open { expandedRuleRepos.remove(pol.repository) } else { expandedRuleRepos.insert(pol.repository) }
+                                }
+                                .buttonStyle(.borderless)
+                            }
                             if pol.gateConfig != nil {
                                 Button("Clear rules") {
                                     updatePushPolicy(pol, autoPush: pol.autoPush, gateStorage: nil, clearGateConfig: true)
@@ -165,6 +173,9 @@ struct SettingsRepositoriesPane: View {
                                 .foregroundStyle(.red)
                                 .disabled(busy)
                             }
+                        }
+                        if let cfg = pol.gateConfig, expandedRuleRepos.contains(pol.repository) {
+                            PRGateRepoConfigRulesView(config: cfg)
                         }
                         Divider()
                     }

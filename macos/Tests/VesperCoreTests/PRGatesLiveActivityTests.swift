@@ -152,4 +152,41 @@ final class PRGatesLiveActivityTests: XCTestCase {
         XCTAssertEqual(decoded.gateReport?.requireOverride, true)
         XCTAssertEqual(decoded.gateReport?.checks.first?.id, "tests")
     }
+
+    func testPRGateConfigDisplayInspectionAndPresetDetection() {
+        let cfg = API.RepositoryGateConfig(
+            commands: API.PRGateCommandSet(
+                build: [API.PRGateCommandSpec(dir: "backend", name: "Go build", run: "go build ./...", whenChanged: ["backend/**"])],
+                tests: [API.PRGateCommandSpec(name: "Go test", run: "go test ./...")]
+            ),
+            forbiddenPatterns: [
+                API.PRGatePatternRule(id: "no-panic", name: "No panic", paths: ["**/*.go"], pattern: #"\bpanic\("#),
+            ],
+            testGlobs: ["**/*_test.go"]
+        )
+        XCTAssertTrue(PRGateConfigDisplay.hasInspectableRules(cfg))
+        let cmdRows = PRGateConfigDisplay.commandRows(for: cfg)
+        XCTAssertEqual(cmdRows.count, 2)
+        XCTAssertEqual(cmdRows[0].category, "Build")
+        XCTAssertEqual(cmdRows[0].dir, "backend")
+        XCTAssertEqual(cmdRows[0].run, "go build ./...")
+        XCTAssertEqual(PRGateConfigDisplay.patternRows(for: cfg).first?.pattern, #"\bpanic\("#)
+
+        XCTAssertEqual(
+            PRGateConfigDisplay.parseRequiredSections("Summary, summary, Testing, "),
+            ["Summary", "Testing"]
+        )
+        XCTAssertEqual(PRGateConfigDisplay.parseRequiredSections(" , "), PRGateConfigDisplay.defaultRequiredSections)
+
+        var std = API.PersonaPRGates(
+            blockAutoPush: true, build: true, cleanWorktree: true, codegenSync: false,
+            diffBudget: true, draftExempt: true, lint: true, maxChangedFiles: 15, maxChangedLines: 600,
+            maxTitleLength: 72, noSecretsAndPatterns: true, noUnwiredExports: false, prContract: true,
+            requireOverride: true, requiredSections: PRGateConfigDisplay.defaultRequiredSections,
+            testPaired: true, tests: true
+        )
+        XCTAssertEqual(PRGateConfigDisplay.detectedPreset(for: std), .standard)
+        std.requiredSections = ["Summary", "Testing"]
+        XCTAssertEqual(PRGateConfigDisplay.detectedPreset(for: std), .custom)
+    }
 }
