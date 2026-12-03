@@ -15,7 +15,9 @@ struct SettingsRepositoriesPane: View {
     var body: some View {
         let sourcesEntry = store?.entry(API.listRepositorySources())
         let presetsEntry = store?.entry(API.getRepositoryPresets())
+        let policiesEntry = store?.entry(API.listRepositoryPushPolicies())
         let sources = sourcesEntry?.data ?? []
+        let policies = policiesEntry?.data?.policies ?? []
         let owners = sources.filter { $0.kind == .organization }
         let repos = sources.filter { $0.kind == .repository }
         let savedOwnerNames = Set(owners.map { $0.name.lowercased() })
@@ -118,10 +120,78 @@ struct SettingsRepositoriesPane: View {
                     Task { await store?.refetch(API.listRepositorySources()) }
                 }
             }
+            if !policies.isEmpty {
+                SettingsCard(
+                    "Push Policies & PR Gate Overrides (\(policies.count))",
+                    subtitle: "Repositories with Always allow auto-push or custom Vesper gate command/pattern overrides (highest priority over .vesper/gates.yaml)."
+                ) {
+                    ForEach(policies, id: \.repository) { pol in
+                        HStack(alignment: .center, spacing: 10) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(pol.repository).font(.callout.monospaced()).lineLimit(1)
+                                if let summary = gateOverrideSummary(pol.gateConfig) {
+                                    Text(summary)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer()
+                            Toggle("Auto-push", isOn: Binding(
+                                get: { pol.autoPush },
+                                set: { next in updatePushPolicy(pol, autoPush: next, clearGateConfig: false) }
+                            ))
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                            .disabled(busy)
+                            if pol.gateConfig != nil {
+                                Button("Clear overrides") {
+                                    updatePushPolicy(pol, autoPush: pol.autoPush, clearGateConfig: true)
+                                }
+                                .buttonStyle(.borderless)
+                                .foregroundStyle(.red)
+                                .disabled(busy)
+                            }
+                        }
+                        Divider()
+                    }
+                }
+            }
         }
         .task {
             store?.load(API.listRepositorySources())
             store?.load(API.getRepositoryPresets())
+            store?.load(API.listRepositoryPushPolicies())
+        }
+    }
+
+    private func gateOverrideSummary(_ cfg: API.RepositoryGateConfig?) -> String? {
+        guard let cfg else { return nil }
+        var parts: [String] = []
+        if let n = cfg.commands?.build?.count, n > 0 { parts.append("\(n) build") }
+        if let n = cfg.commands?.lint?.count, n > 0 { parts.append("\(n) lint") }
+        if let n = cfg.commands?.tests?.count, n > 0 { parts.append("\(n) test") }
+        if let n = cfg.commands?.codegen?.count, n > 0 { parts.append("\(n) codegen") }
+        if let n = cfg.forbiddenPatterns?.count, n > 0 { parts.append("\(n) pattern rule\(n == 1 ? "" : "s")") }
+        return parts.isEmpty ? nil : "Overrides: " + parts.joined(separator: " · ")
+    }
+
+    private func updatePushPolicy(_ policy: API.RepositoryPushPolicy, autoPush: Bool, clearGateConfig: Bool) {
+        guard let store else { return }
+        busy = true
+        errorMessage = nil
+        statusMessage = nil
+        Task {
+            defer { busy = false }
+            do {
+                let nextCfg: API.RepositoryGateConfig? = clearGateConfig ? API.RepositoryGateConfig() : nil
+                _ = try await store.mutate(API.setRepositoryPushPolicy(
+                    body: API.RepositoryPushPolicy(autoPush: autoPush, gateConfig: nextCfg, repository: policy.repository)
+                ))
+                await store.refetch(API.listRepositoryPushPolicies())
+                statusMessage = clearGateConfig ? "Cleared gate overrides for \(policy.repository)." : "Updated push policy for \(policy.repository)."
+            } catch {
+                errorMessage = settingsErrorText(error)
+            }
         }
     }
 

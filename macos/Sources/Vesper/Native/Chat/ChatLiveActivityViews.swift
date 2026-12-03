@@ -1277,6 +1277,14 @@ struct ChatLiveActivityCardView: View {
                             .padding(.vertical, 9)
                     }
 
+                    // Live animated PR quality gates checklist (mid-turn run_pr_gates or Runner.stage)
+                    if let prGateLive = activity.prGateLive {
+                        Divider()
+                        ChatPRGatesWorkingSectionView(state: prGateLive, live: !isStopping)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
+                    }
+
                     // Smart plan deduplication: when ChatPinnedPlanChecklistBar is already visible
                     // directly above the composer, omit the echoed plan row here and show only planless steps.
                     if !deduplicatePlanSteps && !displaySteps.isEmpty {

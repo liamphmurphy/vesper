@@ -912,7 +912,14 @@ struct MissionControlScreen: View {
                     }
                 }
 
+                if let report = req.gateReport {
+                    ChatPRGatesReceiptView(report: report, live: req.state == .staging)
+                }
+
                 if req.state == .pending {
+                    let gatesFailed = req.gateReport?.status == .failed && req.gateReport?.requireOverride == true
+                    let blocksAlways = req.gateReport?.status == .failed || req.gateReport?.configModified == true
+
                     HStack(spacing: 8) {
                         Button {
                             decidePushRequest(req, decision: .deny, queueId: queueId)
@@ -924,18 +931,25 @@ struct MissionControlScreen: View {
 
                         Spacer()
 
-                        Button("Always allow repo") {
-                            decidePushRequest(req, decision: .always, queueId: queueId)
+                        if !blocksAlways {
+                            Button("Always allow repo") {
+                                decidePushRequest(req, decision: .always, queueId: queueId)
+                            }
+                            .buttonStyle(.bordered)
+                            .disabled(isBusy)
                         }
-                        .buttonStyle(.bordered)
-                        .disabled(isBusy)
 
                         Button {
-                            decidePushRequest(req, decision: .push, queueId: queueId)
+                            decidePushRequest(req, decision: .push, queueId: queueId, overrideGates: gatesFailed ? true : nil)
                         } label: {
-                            HStack(spacing: 5) { Text("Approve & Push"); KeyCap(key: "A") }
+                            HStack(spacing: 5) {
+                                Text(gatesFailed ? "Override gates & Push" : "Approve & Push")
+                                if !gatesFailed {
+                                    KeyCap(key: "A")
+                                }
+                            }
                         }
-                        .buttonStyle(.vesper(.approve))
+                        .buttonStyle(.vesper(gatesFailed ? .danger : .approve))
                         .disabled(isBusy)
                     }
                 } else {
@@ -1311,6 +1325,9 @@ struct MissionControlScreen: View {
             return .handled
         case .pushRequest(let req):
             guard req.state == .pending else { return .ignored }
+            if req.gateReport?.status == .failed && req.gateReport?.requireOverride == true {
+                return .ignored
+            }
             decidePushRequest(req, decision: .push, queueId: item.id)
             return .handled
         case .knowledgeReview(let rev):
@@ -1415,7 +1432,8 @@ struct MissionControlScreen: View {
     private func decidePushRequest(
         _ req: MissionPushRequest,
         decision: API.PushRequestDecision.Decision,
-        queueId: String
+        queueId: String,
+        overrideGates: Bool? = nil
     ) {
         guard !busyIds.contains(queueId) else { return }
         busyIds.insert(queueId)
@@ -1424,7 +1442,10 @@ struct MissionControlScreen: View {
             defer { busyIds.remove(queueId) }
             do {
                 let res = try await context.store.mutate(
-                    API.decidePushRequest(id: req.id, body: API.PushRequestDecision(decision: decision)),
+                    API.decidePushRequest(
+                        id: req.id,
+                        body: API.PushRequestDecision(decision: decision, overrideGates: overrideGates)
+                    ),
                     invalidating: QueryInvalidation(resources: ["mission", "push-requests", "chats", "spaces"])
                 )
                 let label = decision == .deny ? "Push declined" : (res.prUrl != nil ? "PR opened" : "Branch pushed")
