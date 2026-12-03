@@ -221,6 +221,7 @@ private struct PersonaDetailView: View {
     @State private var colorHex = ""
     @State private var instructions = ""
     @State private var inChatList = true
+    @State private var suggestFollowups = true
 
     @State private var harness: String = ""
     @State private var model: String = ""
@@ -369,6 +370,14 @@ private struct PersonaDetailView: View {
                 }
             }
             Toggle("Offer in chat switcher and @ menu", isOn: $inChatList)
+            Toggle(isOn: $suggestFollowups) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Suggest follow-up prompts after replies")
+                    Text("Shows up to 3 clickable next prompts above the composer when useful. Turn off for casual or role-play personas.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
             VStack(alignment: .leading, spacing: 4) {
                 Text("Custom instructions").font(.subheadline.weight(.medium))
                 TextEditor(text: $instructions)
@@ -385,6 +394,7 @@ private struct PersonaDetailView: View {
                         inChatList: inChatList,
                         name: String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(PersonaUIHelpers.nameMax)),
                         revision: persona.revision,
+                        suggestFollowups: suggestFollowups,
                         tone: tone
                     ))
                 }
@@ -615,6 +625,7 @@ private struct PersonaDetailView: View {
         colorHex = p.color
         instructions = p.customInstructions
         inChatList = p.inChatList
+        suggestFollowups = p.suggestFollowups ?? true
         harness = p.defaultHarness?.rawValue ?? ""
         model = p.defaultModel ?? ""
         effort = p.defaultEffort?.rawValue ?? ""

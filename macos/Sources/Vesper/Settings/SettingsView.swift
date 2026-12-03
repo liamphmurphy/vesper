@@ -260,6 +260,8 @@ struct SettingsDetail: View {
     @State private var restartMessage: String?
     @State private var extraCaMessage: String?
     @State private var updateMessage: String?
+    @AppStorage(ChatSuggestedPromptsPreference.enabledKey) private var showSuggestedPrompts = true
+    @AppStorage(ChatSuggestedPromptsPreference.clickActionKey) private var suggestedPromptClickActionRaw = ChatSuggestedPromptsPreference.ClickAction.send.rawValue
 
     private var s: NativeSettings { aux.app?.settings.settings ?? NativeSettings() }
     private var state: AuxState { aux.state }
@@ -356,6 +358,24 @@ struct SettingsDetail: View {
                 Text("Needs the menu bar icon. If the stack can't start, you get a notification.")
             }
             .disabled(!s.login.openAtLogin)
+        }
+        Section("Chat") {
+            Toggle(isOn: $showSuggestedPrompts) {
+                Text("Suggest follow-up prompts above composer")
+                Text("Shows up to 3 clickable follow-ups from the latest reply and hides as you type. Individual personas can also opt out in Settings → Personas.")
+            }
+            Picker(selection: Binding(
+                get: { ChatSuggestedPromptsPreference.ClickAction(rawValue: suggestedPromptClickActionRaw) ?? .send },
+                set: { suggestedPromptClickActionRaw = $0.rawValue }
+            )) {
+                Text("Send immediately").tag(ChatSuggestedPromptsPreference.ClickAction.send)
+                Text("Stage in composer").tag(ChatSuggestedPromptsPreference.ClickAction.prefill)
+            } label: {
+                Text("Clicking a suggested prompt")
+                Text("Hover a card or Option-click to do the opposite.")
+            }
+            .pickerStyle(.segmented)
+            .disabled(!showSuggestedPrompts)
         }
     }
 

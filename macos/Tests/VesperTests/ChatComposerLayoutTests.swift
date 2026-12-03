@@ -182,9 +182,16 @@ struct ChatComposerLayoutTests {
         docked: Bool = true,
         state: API.ChatState = .idle,
         repoUrl: String = "https://github.com/liamphmurphy/Vesper.git",
-        repoName: String = "liamphmurphy/Vesper"
+        repoName: String = "liamphmurphy/Vesper",
+        messages: [API.ChatMessage] = []
     ) -> (host: NSView, editorScrollFrame: NSRect, controlFrames: [NSRect], window: NSWindow) {
         let f = makeFixture(state: state, repoUrl: repoUrl, repoName: repoName)
+        if !messages.isEmpty {
+            f.context.store.setData(
+                API.ListChatMessagesResponse(hasMore: false, messages: messages),
+                for: API.listChatMessages(id: f.session.id, limit: 200)
+            )
+        }
         let root = ComposerHost(
             width: width,
             docked: docked,
@@ -270,6 +277,45 @@ struct ChatComposerLayoutTests {
             #expect(wideEditor.width >= 820 && wideEditor.width <= 860)
             #expect(wideEditor.minX > 0)
             #expect(wideEditor.maxX < wideWidth)
+        }
+    }
+
+    @Test("composer with suggested follow-up prompts rail fits cleanly in both wide and docked layouts")
+    func composerWithSuggestedPromptsRailFitsWideAndDocked() throws {
+        let messages = [
+            API.ChatMessage(bodyMd: "Why does FTS rebuild?", createdAt: "2026-12-03T00:00:01Z", id: "m1", role: .user, seq: 1),
+            API.ChatMessage(
+                bodyMd: "Found the whitespace mismatch.",
+                createdAt: "2026-12-03T00:00:02Z",
+                id: "m2",
+                role: .assistant,
+                seq: 2,
+                suggestedPrompts: [
+                    API.ChatSuggestedPrompt(label: "Fix hash & add test", prompt: "Patch schema_migrator.go and add a cold-boot test.", subtitle: "Trim SQL before sha256"),
+                    API.ChatSuggestedPrompt(label: "Audit other startup hashes", prompt: "Scan store/ for raw SQL hashes.", subtitle: "Check store/ for whitespace mismatches"),
+                    API.ChatSuggestedPrompt(label: "Add drift startup warning", prompt: "Log stored vs computed digests on mismatch.", subtitle: "Log both digests on mismatch"),
+                ]
+            ),
+        ]
+
+        let wideWidth: CGFloat = 920
+        let (_, wideEditor, wideControls, wideWindow) = mountComposer(width: wideWidth, docked: false, messages: messages)
+        withExtendedLifetime(wideWindow) {
+            #expect(wideEditor.minX > 0 && wideEditor.maxX < wideWidth)
+            for frame in wideControls where frame.width > 0 && frame.height > 0 {
+                #expect(frame.minX >= -0.5)
+                #expect(frame.maxX <= wideWidth + 0.5)
+            }
+        }
+
+        let dockedWidth: CGFloat = 360
+        let (_, dockedEditor, dockedControls, dockedWindow) = mountComposer(width: dockedWidth, docked: true, messages: messages)
+        withExtendedLifetime(dockedWindow) {
+            #expect(dockedEditor.minX >= 0 && dockedEditor.maxX <= dockedWidth + 0.5)
+            for frame in dockedControls where frame.width > 0 && frame.height > 0 {
+                #expect(frame.minX >= -0.5)
+                #expect(frame.maxX <= dockedWidth + 0.5)
+            }
         }
     }
 }
