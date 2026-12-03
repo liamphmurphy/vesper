@@ -21,10 +21,13 @@ struct VesperCompanionApp: App {
                 router.open(url: url)
             }
             .task {
+                LiveActivityManager.shared.startObserving(connection: connection)
                 await connection.start()
                 if connection.state.isConnected {
                     await PushNotificationManager.shared.requestAuthorizationAndRegister()
                     await PushNotificationManager.shared.syncTokenIfReady(with: connection)
+                    await LiveActivityManager.shared.syncTokensIfReady(with: connection)
+                    await LiveActivityManager.shared.refreshFromServer(connection: connection)
                 }
             }
             .onChange(of: connection.state) { _, newState in
@@ -32,14 +35,26 @@ struct VesperCompanionApp: App {
                     Task {
                         await PushNotificationManager.shared.requestAuthorizationAndRegister()
                         await PushNotificationManager.shared.syncTokenIfReady(with: connection)
+                        await LiveActivityManager.shared.syncTokensIfReady(with: connection)
+                        await LiveActivityManager.shared.refreshFromServer(connection: connection)
                     }
                 }
+            }
+            .task(id: connection.eventVersion) {
+                guard connection.eventVersion > 0, connection.state.isConnected else { return }
+                try? await Task.sleep(for: .milliseconds(750))
+                guard !Task.isCancelled else { return }
+                await LiveActivityManager.shared.refreshFromServer(connection: connection)
             }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active, connection.pairedHost != nil {
                     if connection.state.isConnected {
                         connection.notifyForeground()
-                        Task { await PushNotificationManager.shared.syncTokenIfReady(with: connection) }
+                        Task {
+                            await PushNotificationManager.shared.syncTokenIfReady(with: connection)
+                            await LiveActivityManager.shared.syncTokensIfReady(with: connection)
+                            await LiveActivityManager.shared.refreshFromServer(connection: connection)
+                        }
                     } else {
                         Task { await connection.reconnect() }
                     }

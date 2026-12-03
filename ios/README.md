@@ -24,19 +24,20 @@ Native SwiftUI companion app for Vesper on macOS, sharing `VesperCore` directly 
 
 ## Building & running on your iPhone
 1. Open `ios/VesperCompanion.xcodeproj` in Xcode on your Mac.
-2. For **both** the **VesperCompanion** and **VesperShare** targets → **Signing & Capabilities**: choose your team (a free Personal Team works). If you change the bundle identifiers, keep the extension's as `<app id>.share`. Both targets have **Keychain Sharing** with the group `com.liamphmurphy.vesper.companion`; keep it identical in both, since that's how the extension reads the pairing.
-3. Connect your iPhone (or select an iOS Simulator) and press **Run** (`⌘R`) with the **VesperCompanion** scheme; the share extension is built and embedded with it.
+2. For **VesperCompanion**, **VesperShare**, and **VesperWidgets** targets → **Signing & Capabilities**: choose your team. If you change the bundle identifiers, keep the extensions as `<app id>.share` and `<app id>.widgets`. Both `VesperCompanion` and `VesperShare` have **Keychain Sharing** with the group `com.liamphmurphy.vesper.companion`; keep it identical in both, since that's how the share extension reads the pairing.
+3. Connect your iPhone (or select an iOS Simulator) and press **Run** (`⌘R`) with the **VesperCompanion** scheme; both extensions are built and embedded with it.
 4. On your Mac, open **Vesper → Settings → iPhone Companion**, turn on **Allow iPhone Companion access**, restart the stack, and click **Generate Pairing QR Code**.
 5. Scan the QR code (or paste the `vesper-pair://` URI) in the iPhone app.
 
 Pairings made before the share extension existed carry over: the first launch moves the saved Mac details into the shared Keychain.
 
-## Direct APNs Push Notifications (paid Apple Developer Program)
+## Direct APNs Push Notifications & Live Activities (paid Apple Developer Program)
 With a paid Apple Developer Program account, `vesper app` on your Mac signs HTTP/2 requests directly with your `.p8` APNs Auth Key (encrypted at rest via `SECRETS_KEY`, with no third-party push relay):
 1. In the Apple Developer Portal (**Certificates, Identifiers & Profiles → Keys → +**), create an **Apple Push Notifications service (APNs)** key and download `AuthKey_<KEYID>.p8`.
-2. In Xcode, switch both `VesperCompanion` and `VesperShare` to your paid Team (`VesperCompanion.entitlements` already includes `aps-environment`), then run on your iPhone (or archive to TestFlight). The app automatically registers its APNs token via `PUT /api/v1/companion/push-token`.
+2. In Xcode, switch `VesperCompanion`, `VesperShare`, and `VesperWidgets` to your paid Team (`VesperCompanion.entitlements` already includes `aps-environment`, and `Info.plist` enables `NSSupportsLiveActivities`), then run on your iPhone (or archive to TestFlight). The app automatically registers its APNs token (`PUT /api/v1/companion/push-token`) and ActivityKit push-to-start token (`PUT /api/v1/companion/live-activity-start-token`).
 3. Configure APNs on your Mac via `PUT /api/v1/companion/apns` (`team_id`, `key_id`, `bundle_id`, `private_key_p8`) and verify delivery with `POST /api/v1/companion/apns/test`.
 4. New **Needs You** items (run approvals, `request_push` PR approvals, persona questions, failed runs) arrive in the background with Lock Screen / Apple Watch **Approve**, **Decline**, and inline **Reply** actions.
+5. Active agent runs appear on the **Lock Screen** and **Dynamic Island** (showing the persona, run title, elapsed timer, step progress, tool count, and **Needs You** status). While the app is open, `LiveActivityManager` reconciles local Live Activities directly; when locked or suspended, the Mac starts, updates, and ends them over APNs (`apns-push-type: liveactivity`). Tapping the Live Activity opens the run or chat directly in Vesper.
 
 ## Free Apple ID (Personal Team) limits
 - **Apps expire after 7 days.** Re-run from Xcode each week, or sideload with [AltStore](https://altstore.io) / [SideStore](https://sidestore.io), which refresh the signature in the background.

@@ -158,13 +158,13 @@ extension PushNotificationManager: UNUserNotificationCenterDelegate {
         _ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse
     ) async {
-        let userInfo = response.notification.request.content.userInfo
+        guard let payload = CompanionPushPayload(userInfo: response.notification.request.content.userInfo) else {
+            return
+        }
         let actionID = response.actionIdentifier
         let replyText = (response as? UNTextInputNotificationResponse)?.userText
 
         await MainActor.run {
-            guard let payload = CompanionPushPayload(userInfo: userInfo) else { return }
-
             if actionID == UNNotificationDefaultActionIdentifier {
                 if let url = CompanionPushLogic.deepLinkURL(for: payload) {
                     AppRouter.shared.open(url: url)
