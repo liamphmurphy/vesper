@@ -42,8 +42,8 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/retention"
 	"github.com/liamphmurphy/vesper/server/internal/runs"
 	"github.com/liamphmurphy/vesper/server/internal/semantic"
-	"github.com/liamphmurphy/vesper/server/internal/skillproposals"
 	"github.com/liamphmurphy/vesper/server/internal/sheets"
+	"github.com/liamphmurphy/vesper/server/internal/skillproposals"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/tracker"
 	"github.com/liamphmurphy/vesper/server/internal/usersecrets"
@@ -52,29 +52,29 @@ import (
 )
 
 type Deps struct {
-	Connectors  *connectors.Service
-	Secrets     *usersecrets.Service
-	Q           *store.Queries
-	Runs        *runs.Service
-	Tracker     *tracker.Service
-	Wiki        *wiki.Service
-	FolderSync  *wiki.FolderSyncService
-	Designs     *designs.Service
-	CustomApps  *customapps.Service
-	Mail        *mail.Service
-	Semantic    *semantic.Service
-	Retention   *retention.Service
-	Sheets      *sheets.Service
-	Calendar    *calendar.Service
-	Recordings  *recordings.Service
-	LocalModels *localmodel.Service
-	Evals       *evals.Service
-	GitHubPR    *githubpr.Service
-	GitHubToken func(ctx context.Context, ws uuid.UUID) (string, error)
-	WarRoom     *warroom.Service
-	CodeGraph   *codegraph.Explorer
-	DBStudio    *dbstudio.Service
-	MsgBridge   *msgbridge.Service
+	Connectors     *connectors.Service
+	Secrets        *usersecrets.Service
+	Q              *store.Queries
+	Runs           *runs.Service
+	Tracker        *tracker.Service
+	Wiki           *wiki.Service
+	FolderSync     *wiki.FolderSyncService
+	Designs        *designs.Service
+	CustomApps     *customapps.Service
+	Mail           *mail.Service
+	Semantic       *semantic.Service
+	Retention      *retention.Service
+	Sheets         *sheets.Service
+	Calendar       *calendar.Service
+	Recordings     *recordings.Service
+	LocalModels    *localmodel.Service
+	Evals          *evals.Service
+	GitHubPR       *githubpr.Service
+	GitHubToken    func(ctx context.Context, ws uuid.UUID) (string, error)
+	WarRoom        *warroom.Service
+	CodeGraph      *codegraph.Explorer
+	DBStudio       *dbstudio.Service
+	MsgBridge      *msgbridge.Service
 	Checkpoints    *checkpoints.Service
 	SkillProposals *skillproposals.Service
 	Events         *realtime.Hub

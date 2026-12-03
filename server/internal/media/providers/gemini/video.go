@@ -150,8 +150,8 @@ func (p *Provider) GenerateVideo(ctx context.Context, req media.VideoRequest, on
 	}
 
 	var (
-		raw        []byte
-		fetchedCT  string
+		raw       []byte
+		fetchedCT string
 	)
 	switch {
 	case video.Data != nil && strings.TrimSpace(*video.Data) != "":
