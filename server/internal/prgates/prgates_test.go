@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -504,4 +505,152 @@ func TestServerChangedScriptResolvesPackages(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCheckedInGatesYAMLVendorAgnosticRules(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", ".vesper", "gates.yaml"))
+	if err != nil {
+		t.Fatalf("read .vesper/gates.yaml: %v", err)
+	}
+	yamlStr := string(raw)
+
+	for _, samplePath := range []string{
+		"server/internal/agentapi/new_tool.go",
+		"macos/Sources/Vesper/Native/Chat/NewFeatureView.swift",
+		"ios/VesperCompanion/NewView.swift",
+	} {
+		res := prgates.ValidateYAMLWithSamples(yamlStr, []string{samplePath}, nil)
+		if !res.Valid {
+			t.Fatalf(".vesper/gates.yaml invalid: %s", res.Error)
+		}
+		if !slices.ContainsFunc(res.MatchedCommands[prgates.GateLint], func(s string) bool { return strings.Contains(s, "make lint-vendor-agnostic") }) {
+			t.Errorf("path %q did not match vendor-agnostic lint command: %v", samplePath, res.MatchedCommands[prgates.GateLint])
+		}
+	}
+
+	blocked := []struct{ path, line, want string }{
+		{"server/internal/agentapi/new_tool.go", `if run.Harness == agentdef.HarnessClaudeCode {`, "no-vendor-harness-branch-in-vesper-tooling"},
+		{"server/internal/runs/new_feature.go", `if harness == "codex" {`, "no-vendor-harness-branch-in-vesper-tooling"},
+		{"server/internal/runner/new_feature.go", `h := harness.Antigravity{}`, "no-vendor-harness-branch-in-vesper-tooling"},
+		{"server/internal/agentapi/new_tool.go", `if tool == "TodoWrite" {`, "no-vendor-native-tool-reliance"},
+		{"server/internal/agents/new_playbook.md", `Always call mcp_lazyagents_my_tool instead of invoke_subagent.`, "no-vendor-native-tool-reliance"},
+		{"server/internal/agents/new_skill.go", `path := ".claude/skills/custom/SKILL.md"`, "no-vendor-native-tool-reliance"},
+		{"server/internal/runs/new_feature.go", `if agentdef.CapsOf(r.Harness).ChatInlineImageGen {`, "no-single-harness-capability-coupling"},
+		{"macos/Sources/Vesper/Native/Chat/NewFeatureView.swift", `if session.harness == .antigravity {`, "no-vendor-harness-gate-in-swift"},
+	}
+	for _, tc := range blocked {
+		res := prgates.ValidateYAMLWithSamples(yamlStr, []string{tc.path}, []string{tc.line})
+		if !slices.ContainsFunc(res.PatternViolations, func(v string) bool { return strings.Contains(v, tc.want) }) {
+			t.Errorf("expected %q for %s (%q), got %+v", tc.want, tc.path, tc.line, res.PatternViolations)
+		}
+	}
+
+	allowed := []struct{ path, line string }{
+		{"server/internal/harness/claude.go", `if name == agentdef.HarnessClaudeCode { return "TodoWrite" }`},
+		{"server/internal/chatmodels/discovery.go", `if harness == agentdef.HarnessCodex {`},
+		{"server/internal/usage/probe.go", `case agentdef.HarnessAntigravity:`},
+		{"server/internal/agentapi/new_tool_test.go", `if run.Harness == agentdef.HarnessClaudeCode {`},
+		{"server/internal/agentapi/new_tool.go", `// Works across agentdef.HarnessClaudeCode, Codex, and Antigravity.`},
+		{"macos/Sources/Vesper/Rail/HarnessCharacterView.swift", `case "antigravity": .jet`},
+		{"macos/Sources/VesperCore/Native/OnboardingLogic.swift", `if harness == .codex { return "Paste auth" }`},
+	}
+	for _, tc := range allowed {
+		res := prgates.ValidateYAMLWithSamples(yamlStr, []string{tc.path}, []string{tc.line})
+		if len(res.PatternViolations) != 0 {
+			t.Errorf("expected 0 violations for %s (%q), got %+v", tc.path, tc.line, res.PatternViolations)
+		}
+	}
+}
+
+func TestLintVendorAgnosticScript(t *testing.T) {
+	script := filepath.Join("..", "..", "..", "scripts", "lint-vendor-agnostic.sh")
+	runDiff := func(t *testing.T, repoRoot, diffText string) (string, error) {
+		t.Helper()
+		p := filepath.Join(t.TempDir(), "change.diff")
+		if err := os.WriteFile(p, []byte(diffText), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		args := []string{"--diff-file", p}
+		if repoRoot != "" {
+			args = append(args, "--repo-root", repoRoot)
+		}
+		out, err := exec.Command(script, args...).CombinedOutput()
+		return string(out), err
+	}
+	mkDiff := func(path string, lineNo int, added string) string {
+		return "diff --git a/" + path + " b/" + path + "\n--- a/" + path + "\n+++ b/" + path + "\n@@ -1,0 +" +
+			strconv.Itoa(lineNo) + ",1 @@\n+" + added + "\n"
+	}
+
+	t.Run("line and agentdef spec rules", func(t *testing.T) {
+		for _, tc := range []struct {
+			path, added, want string
+		}{
+			{"server/internal/agentapi/foo.go", `if run.Harness == agentdef.HarnessClaudeCode {`, "no-vendor-harness-branch-in-vesper-tooling"},
+			{"server/internal/agentdef/spec.go", `if spec.Harness == HarnessCodex {`, "no-single-harness-agentdef-branch"},
+			{"server/internal/agentdef/spec.go", `var SpecialHarnesses = []string{HarnessClaudeCode, HarnessCodex}`, "no-partial-harness-slice"},
+			{"server/internal/agentdef/spec.go", `var AllVendorHarnesses = []string{HarnessClaudeCode, HarnessCodex, HarnessAntigravity}`, ""},
+			{"server/internal/agentapi/new_tool.go", `return "ok" // unlike HarnessClaudeCode`, ""},
+		} {
+			out, err := runDiff(t, "", mkDiff(tc.path, 5, tc.added))
+			if tc.want == "" && err != nil {
+				t.Errorf("%s (%q) unexpectedly failed: %v\n%s", tc.path, tc.added, err, out)
+			}
+			if tc.want != "" && (err == nil || !strings.Contains(out, tc.want)) {
+				t.Errorf("%s (%q): want %q, err=%v out=%s", tc.path, tc.added, tc.want, err, out)
+			}
+		}
+	})
+
+	t.Run("agentdef Caps all-harness parity", func(t *testing.T) {
+		root := t.TempDir()
+		p := filepath.Join(root, "server", "internal", "agentdef", "enforce.go")
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeEnforce := func(codex, agy string) {
+			src := "package agentdef\n\ntype Caps struct {\n\tToolGating bool\n\tNewCap bool\n}\n\n" +
+				"var Capabilities = map[string]Caps{\n\tHarnessClaudeCode: {ToolGating: true, NewCap: true},\n" +
+				"\tHarnessCodex: {ToolGating: true" + codex + "},\n\tHarnessAntigravity: {ToolGating: true" + agy + "},\n}\n"
+			if err := os.WriteFile(p, []byte(src), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		diff := mkDiff("server/internal/agentdef/enforce.go", 5, "\tNewCap bool")
+		writeEnforce("", "")
+		if out, err := runDiff(t, root, diff); err == nil || !strings.Contains(out, "no-single-harness-capability") || !strings.Contains(out, "HarnessCodex") || !strings.Contains(out, "HarnessAntigravity") {
+			t.Fatalf("expected capability parity failure, err=%v out=%s", err, out)
+		}
+		writeEnforce(", NewCap: true", ", NewCap: true")
+		if out, err := runDiff(t, root, diff); err != nil {
+			t.Fatalf("expected all-harness capability to pass, err=%v out=%s", err, out)
+		}
+	})
+
+	t.Run("harness Turn and Result all-adapter wiring", func(t *testing.T) {
+		root := t.TempDir()
+		hDir := filepath.Join(root, "server", "internal", "harness")
+		if err := os.MkdirAll(hDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeF := func(name, body string) {
+			if err := os.WriteFile(filepath.Join(hDir, name), []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		writeF("harness.go", "package harness\n\ntype Turn struct {\n\tPrompt string\n\tCustomHook string\n}\n")
+		writeF("claude.go", "package harness\nfunc f(t Turn) string { return t.CustomHook }\n")
+		writeF("codex.go", "package harness\nfunc g(t Turn) string { return t.Prompt }\n")
+		writeF("antigravity.go", "package harness\nfunc h(t Turn) string { return t.Prompt }\n")
+
+		diff := mkDiff("server/internal/harness/harness.go", 5, "\tCustomHook string")
+		if out, err := runDiff(t, root, diff); err == nil || !strings.Contains(out, "no-single-harness-adapter-field") || !strings.Contains(out, "codex") || !strings.Contains(out, "antigravity") {
+			t.Fatalf("expected adapter wiring failure, err=%v out=%s", err, out)
+		}
+		writeF("codex.go", "package harness\nfunc g(t Turn) string { return t.CustomHook }\n")
+		writeF("antigravity.go", "package harness\nfunc h(t Turn) string { return t.CustomHook }\n")
+		if out, err := runDiff(t, root, diff); err != nil {
+			t.Fatalf("expected all-adapter field to pass, err=%v out=%s", err, out)
+		}
+	})
 }
