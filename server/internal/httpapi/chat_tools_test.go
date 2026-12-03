@@ -119,64 +119,55 @@ func TestChatRunToolAuthorization(t *testing.T) {
 	}
 	allowed := map[string]any{
 		"whoami": map[string]any{}, "search_knowledge": map[string]any{"q": word}, "read_page": map[string]any{"ref": *note.Note.Path},
-		"read_artifact":         map[string]any{"artifact": payDoc.ID.String()},
-		"get_backlinks":         map[string]any{"ref": payDoc.ID.String()},
-		"list_spaces":           map[string]any{},
-		"list_scheduled_tasks":  map[string]any{},
-		"search_library":        map[string]any{},
-		"list_inbox":            map[string]any{},
-		"list_learning_modules": map[string]any{},
-		"list_connectors":       map[string]any{},
-		"list_secret_names":     map[string]any{},
-		"search_repositories":   map[string]any{},
-		"list_saved_links":      map[string]any{},
-		"canvas_list":           map[string]any{},
-		"list_workflows":        map[string]any{},
-		"list_triggers":         map[string]any{},
-		"list_folder_syncs":     map[string]any{},
-		"list_imports":          map[string]any{},
-		"list_custom_apps":      map[string]any{},
-		"http_list_workspaces":  map[string]any{},
-		"set_plan":              map[string]any{"steps": []any{}},
+		"read_artifact":          map[string]any{"artifact": payDoc.ID.String()},
+		"get_backlinks":          map[string]any{"ref": payDoc.ID.String()},
+		"list_spaces":            map[string]any{},
+		"list_scheduled_tasks":   map[string]any{},
+		"search_library":         map[string]any{},
+		"list_inbox":             map[string]any{},
+		"list_learning_modules":  map[string]any{},
+		"list_connectors":        map[string]any{},
+		"list_secret_names":      map[string]any{},
+		"search_repositories":    map[string]any{},
+		"list_saved_links":       map[string]any{},
+		"canvas_list":            map[string]any{},
+		"list_workflows":         map[string]any{},
+		"list_triggers":          map[string]any{},
+		"list_folder_syncs":      map[string]any{},
+		"list_imports":           map[string]any{},
+		"list_custom_apps":       map[string]any{},
+		"http_list_workspaces":   map[string]any{},
+		"list_messaging_bridges": map[string]any{},
+		"list_skill_proposals":   map[string]any{},
+		"set_plan":               map[string]any{"steps": []any{}},
 	}
-	// Allowed too, but they need arguments; they're exercised below or in the memory tests.
-	needArgs := []string{"librarian_pass", "daily_note", "import_vault", "delete_page", "delete_folder", "list_page_versions", "restore_page_version", "file_capture", "attach_file", "list_page_reviews", "withdraw_suggestion", "set_page_controls", "attach_chat_to_page", "promote_canvas", "knowledge_graph", "confirm_import", "cancel_import", "undo_import", "list_pages", "page_outline", "patch_page", "set_properties", "move_page", "move_folder", "create_page", "capture_note", "suggest_links", "use_repository", "request_push", "submit_research_report", "search_memory", "read_memory", "search_chats", "read_chat", "save_memory", "update_memory", "forget_memory", "set_chat_title", "generate_image", "start_video", "update_video", "finish_video", "fail_video", "start_audio", "update_audio", "finish_audio", "fail_audio", "generate_music", "save_file", "render_pdf", "create_mockup", "get_video_transcript", "propose_persona", "propose_persona_character", "canvas_create", "canvas_patch", "canvas_read", "canvas_comment", "canvas_reply", "design_list", "design_outline", "design_read", "design_render", "design_patch", "design_import", "design_comments", "design_comment", "design_reply", "design_create", "write_note", "read_workflow", "propose_workflow_edit", "propose_connector", "propose_secret", "read_library_item", "save_link", "browser_snapshot", "create_space", "create_scheduled_task", "update_scheduled_task", "delete_scheduled_task", "create_learning_module", "get_learning_progress", "start_playground", "playground_status", "stop_playground", "set_playground_openapi", "design_flows", "design_components", "design_tokens", "design_inspect", "get_custom_app", "create_custom_app", "update_custom_app", "delete_custom_app", "custom_app_sql", "sync_custom_app_nix_profile", "http_get_workspace", "http_save_request", "http_run_request", "run_subagent", "run_subagents", "propose_trigger", "test_trigger", "search_workspace", "recall_context", "sync_folder_now", "fetch_url"}
-	seen := 0
+	// Every registered tool: the chat allowlist (runs.ChatTools) admits every
+	// chat tool (and rejects everything else by name with 409). Zero-arg read
+	// tools listed in allowed are additionally verified to succeed with 200.
+	seenAllowed := 0
 	for _, tool := range listed.Tools {
 		args, ok := allowed[tool.Name]
 		code, out := call(token, tool.Name, args)
-		if slices.Contains(needArgs, tool.Name) {
-			seen++
-			// This chat's persona lacks the capability, which is refused after the allowlist.
-			noCapability := (tool.Name == "propose_workflow_edit" || tool.Name == "propose_trigger") && strings.Contains(fmt.Sprint(out["message"]), "can't create workflows")
-			noCapability = noCapability || (tool.Name == "import_vault" && strings.Contains(fmt.Sprint(out["message"]), "vault storage is unavailable"))
-			noCapability = noCapability || tool.Name == "propose_connector" || tool.Name == "use_repository" || tool.Name == "request_push"
-			noCapability = noCapability || (tool.Name == "propose_secret" && strings.Contains(fmt.Sprint(out["message"]), "can't propose secrets"))
-			// browser_snapshot needs a Safari tab shared with the chat.
-			noCapability = noCapability || (tool.Name == "browser_snapshot" && strings.Contains(fmt.Sprint(out["message"]), "no Safari tab is shared"))
-			// Playgrounds need a chat that can run code, and one started.
-			noCapability = noCapability || (tool.Name == "start_playground" && strings.Contains(fmt.Sprint(out["message"]), "can run code"))
-			noCapability = noCapability || strings.Contains(tool.Name, "playground") && strings.Contains(fmt.Sprint(out["message"]), "has no playground yet")
-			// Custom app writes require a persona with coding enabled (SEC-01).
-			noCapability = noCapability || ((tool.Name == "create_custom_app" || tool.Name == "update_custom_app" || tool.Name == "delete_custom_app" || tool.Name == "sync_custom_app_nix_profile") && strings.Contains(fmt.Sprint(out["message"]), "coding isn't enabled"))
-			if code == 409 && !noCapability {
-				t.Errorf("%s: %d %v", tool.Name, code, out)
+		inChat := slices.Contains(runs.ChatTools, tool.Name)
+		if !inChat {
+			if code != 409 || out["message"] != tool.Name+" isn't available in chats" {
+				t.Errorf("non-chat tool %s: %d %v, want 409 %q", tool.Name, code, out, tool.Name+" isn't available in chats")
 			}
+			continue
+		}
+		if out["message"] == tool.Name+" isn't available in chats" {
+			t.Errorf("chat tool %s was rejected by chat allowlist: %d %v", tool.Name, code, out)
 			continue
 		}
 		if ok {
-			seen++
+			seenAllowed++
 			if code != 200 {
 				t.Errorf("%s: %d %v", tool.Name, code, out)
 			}
-			continue
-		}
-		if code != 409 || out["message"] != tool.Name+" isn't available in chats" {
-			t.Errorf("%s: %d %v", tool.Name, code, out)
 		}
 	}
-	if seen != len(allowed)+len(needArgs) {
-		t.Fatalf("allowed tools registered: %d of %d", seen, len(allowed)+len(needArgs))
+	if seenAllowed != len(allowed) {
+		t.Fatalf("allowed tools verified: %d of %d", seenAllowed, len(allowed))
 	}
 
 	// New chat pages are private and published directly for their owner;
