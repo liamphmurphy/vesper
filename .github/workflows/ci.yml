@@ -23,6 +23,43 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  lint:
+    name: server vet, gofmt, and codegen check
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - name: Go vet and gofmt
+        working-directory: server
+        run: |
+          go vet ./...
+          unformatted="$(gofmt -l cmd internal)"
+          if [ -n "$unformatted" ]; then
+            echo "Unformatted Go files (run 'gofmt -w cmd internal'):"
+            echo "$unformatted"
+            exit 1
+          fi
+      - name: Cache sqlc v1.31.1
+        id: cache-sqlc
+        uses: actions/cache@v4
+        with:
+          path: /tmp/sqlc-bin
+          key: sqlc-v1.31.1-${{ runner.os }}-${{ runner.arch }}
+      - name: Build sqlc v1.31.1
+        if: steps.cache-sqlc.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 --branch v1.31.1 https://github.com/sqlc-dev/sqlc.git /tmp/sqlc-src
+          mkdir -p /tmp/sqlc-bin
+          (cd /tmp/sqlc-src && go build -o /tmp/sqlc-bin/sqlc ./cmd/sqlc)
+      - name: Verify generated API, sqlc, and Swift code
+        run: |
+          export PATH="/tmp/sqlc-bin:$PATH"
+          make gen-check
+
   server:
     name: server tests (${{ matrix.shard }})
     runs-on: ubuntu-24.04-arm
