@@ -5,6 +5,7 @@ public enum ChatInspectorLogic {
     public static let modelId = "chat"
     public static let landingModelId = "chat-landing"
     public static let runsTabId = "runs"
+    public static let turnTabId = "turn"
     public static let designTabId = "design"
     public static let canvasTabId = "canvas"
     public static let playgroundTabId = "playground"
@@ -277,7 +278,143 @@ public enum ChatInspectorLogic {
         return sections
     }
 
-    public static func buildInspectorModel(_ input: Input) -> InspectorModel {
+        public struct TurnFileItem: Identifiable, Sendable, Equatable {
+            public let id: String
+            public let path: String
+            public let status: String
+            public let additions: Int
+            public let deletions: Int
+            public let patch: String
+
+            public init(path: String, status: String, additions: Int, deletions: Int, patch: String) {
+                self.id = path
+                self.path = path
+                self.status = status
+                self.additions = additions
+                self.deletions = deletions
+                self.patch = patch
+            }
+        }
+
+        public struct TurnPreviewItem: Identifiable, Sendable, Equatable {
+            public enum Kind: String, Sendable, Equatable {
+                case customApp
+                case design
+                case canvas
+            }
+
+            public let id: String
+            public let kind: Kind
+            public let title: String
+            public let subtitle: String
+            public let target: String
+
+            public init(id: String, kind: Kind, title: String, subtitle: String, target: String) {
+                self.id = id
+                self.kind = kind
+                self.title = title
+                self.subtitle = subtitle
+                self.target = target
+            }
+        }
+
+        public struct TurnSummary: Sendable, Equatable {
+            public let isRunning: Bool
+            public let files: [TurnFileItem]
+            public let previews: [TurnPreviewItem]
+            public let totalAdditions: Int
+            public let totalDeletions: Int
+
+            public var badgeCount: Int { files.count + previews.count }
+        }
+
+        public static func buildTurnSummary(
+            isRunning: Bool,
+            messages: [API.ChatMessage],
+            codeReviews: [API.CodeReview],
+            canvases: [API.ChatCanvasSummary]
+        ) -> TurnSummary {
+            var filesByPath: [String: TurnFileItem] = [:]
+            var orderedPaths: [String] = []
+
+            let latestChanges = messages.last(where: { !($0.codeChanges ?? []).isEmpty })?.codeChanges ?? []
+            for change in latestChanges {
+                if filesByPath[change.path] == nil {
+                    orderedPaths.append(change.path)
+                }
+                filesByPath[change.path] = TurnFileItem(
+                    path: change.path,
+                    status: change.status.rawValue,
+                    additions: change.additions,
+                    deletions: change.deletions,
+                    patch: change.patch ?? ""
+                )
+            }
+            for review in codeReviews {
+                for file in review.files {
+                    if filesByPath[file.path] == nil {
+                        orderedPaths.append(file.path)
+                        filesByPath[file.path] = TurnFileItem(
+                            path: file.path,
+                            status: file.status.rawValue,
+                            additions: file.additions,
+                            deletions: file.deletions,
+                            patch: file.patch ?? ""
+                        )
+                    } else if let existing = filesByPath[file.path], existing.patch.isEmpty, let patch = file.patch, !patch.isEmpty {
+                        filesByPath[file.path] = TurnFileItem(
+                            path: existing.path,
+                            status: existing.status,
+                            additions: max(existing.additions, file.additions),
+                            deletions: max(existing.deletions, file.deletions),
+                            patch: patch
+                        )
+                    }
+                }
+            }
+
+            let files = orderedPaths.compactMap { filesByPath[$0] }
+            let totalAdditions = files.reduce(0) { $0 + $1.additions }
+            let totalDeletions = files.reduce(0) { $0 + $1.deletions }
+
+            var previews: [TurnPreviewItem] = []
+            var seenApps: Set<String> = []
+            let appRegex = /\/apps\/([a-z0-9][a-z0-9-]{0,63})/
+            for message in messages.suffix(6) {
+                for match in message.bodyMd.matches(of: appRegex) {
+                    let slug = String(match.1)
+                    if seenApps.insert(slug).inserted {
+                        previews.append(TurnPreviewItem(
+                            id: "app:\(slug)",
+                            kind: .customApp,
+                            title: slug,
+                            subtitle: "/apps/\(slug)",
+                            target: "/apps/\(slug)"
+                        ))
+                    }
+                }
+            }
+            for canvas in canvases {
+                let kind: TurnPreviewItem.Kind = canvas.kind == .design ? .design : .canvas
+                previews.append(TurnPreviewItem(
+                    id: "canvas:\(canvas.id)",
+                    kind: kind,
+                    title: canvas.title.isEmpty ? (kind == .design ? "Design Mockup" : "Canvas") : canvas.title,
+                    subtitle: kind == .design ? "Mockup preview" : "Canvas draft",
+                    target: canvas.id
+                ))
+            }
+
+            return TurnSummary(
+                isRunning: isRunning,
+                files: files,
+                previews: previews,
+                totalAdditions: totalAdditions,
+                totalDeletions: totalDeletions
+            )
+        }
+
+        public static func buildInspectorModel(_ input: Input) -> InspectorModel {
         guard let chatId = input.chatId, !chatId.isEmpty else {
             return InspectorModel(id: landingModelId, open: false, activeTabId: "", tabs: [])
         }
@@ -336,6 +473,22 @@ public enum ChatInspectorLogic {
                 badge: latestFailed ? NavBadge(text: "!", tone: .danger) : nil
             ))
         }
+
+        let turnSummary = buildTurnSummary(
+            isRunning: isRunning,
+            messages: input.messages,
+            codeReviews: input.codeReviews,
+            canvases: input.canvases
+        )
+        tabs.append(InspectorTab(
+            id: turnTabId,
+            label: "Turn",
+            icon: "files",
+            kind: .native,
+            width: .wide,
+            busy: isRunning ? true : nil,
+            badge: turnSummary.badgeCount > 0 ? NavBadge(text: "\(turnSummary.badgeCount)", tone: .accent) : nil
+        ))
 
         if let designId = effectiveDesignId {
             let props: [String: JSONValue] = [
