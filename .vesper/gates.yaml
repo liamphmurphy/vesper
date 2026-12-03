@@ -57,6 +57,14 @@ commands:
         - "macos/**"
         - "ios/**"
       timeout_seconds: 60
+    - name: Vendor-agnostic tooling lint
+      run: make lint-vendor-agnostic
+      when_changed:
+        - "server/internal/**"
+        - "macos/Sources/**"
+        - "ios/**"
+        - "scripts/lint-vendor-agnostic.sh"
+      timeout_seconds: 60
 
   tests:
     - name: Changed Go server tests
@@ -120,6 +128,77 @@ forbidden_patterns:
       - "macos/**/main.swift"
       - "ios/**/main.swift"
     message: Do not place @main in a file named main.swift (breaks Xcode 26 / Swift 6.2 swift build). Name the entrypoint file CLI.swift or App.swift instead.
+
+  - id: no-vendor-harness-branch-in-vesper-tooling
+    name: No single-vendor harness branching in Vesper tooling
+    pattern: '^\s*([^/\s]|/[^/*]).*(\b(agentdef\.)?Harness(ClaudeCode|Codex|Antigravity)\b|\bharness\.(ClaudeCode|Codex|Antigravity)\b|(==|!=|case\s+|Harness\s*[:=])\s*"(claude-code|codex|antigravity)")'
+    paths:
+      - "server/internal/**/*.go"
+    exclude_paths:
+      - "**/*_test.go"
+      - "server/internal/harness/**"
+      - "server/internal/agentdef/**"
+      - "server/internal/chatmodels/**"
+      - "server/internal/usage/**"
+      - "server/internal/seed/**"
+      - "server/internal/runner/prepare.go"
+      - "server/internal/runner/signin.go"
+      - "server/internal/runner/sandbox_shared.go"
+      - "server/internal/runner/microvm_utility.go"
+      - "server/internal/runner/model_listings.go"
+      - "server/internal/runner/usage_checks.go"
+      - "server/internal/httpapi/agents.go"
+      - "server/internal/httpapi/harness_activity.go"
+      - "server/internal/httpapi/onboarding.go"
+    message: Do not branch on or hardcode a specific vendor harness (claude-code, codex, antigravity) in Vesper tooling or feature code. Implement Vesper features vendor-agnostically via MCP tools, runner services, or all-harness capabilities.
+
+  - id: no-vendor-native-tool-reliance
+    name: No reliance on vendor-specific harness tools or paths
+    pattern: '^\s*([^/\s]|/[^/*]).*(\b(TodoWrite|ToolSearch|TaskCreate|TaskUpdate|TaskList|TaskGet|update_plan|invoke_subagent|define_subagent|manage_subagents|update_steps|ask_question)\b|mcp_lazyagents_|anthropic/alwaysLoad|\.claude/(skills|settings)|\.codex/|\.gemini/(antigravity|config)|\b(CLAUDE_CODE_[A-Z0-9_]+|CODEX_HOME|ANTIGRAVITY_[A-Z0-9_]+)\b)'
+    paths:
+      - "server/internal/**/*.go"
+      - "server/internal/**/*.md"
+    exclude_paths:
+      - "**/*_test.go"
+      - "server/internal/harness/**"
+      - "server/internal/chatmodels/**"
+      - "server/internal/usage/**"
+      - "server/internal/runs/toolpolicy.go"
+      - "server/internal/runner/prepare.go"
+      - "server/internal/runner/signin.go"
+      - "server/internal/runner/sandbox_shared.go"
+      - "server/internal/runner/microvm_utility.go"
+      - "server/internal/httpapi/onboarding.go"
+      - "server/internal/agentapi/transport.go"
+    message: Do not rely on single-vendor built-in harness tools, private config directories, or vendor env vars in Vesper tooling or instructions. Expose capabilities through vendor-agnostic Vesper MCP tools and runner services instead.
+
+  - id: no-single-harness-capability-coupling
+    name: No new coupling to legacy single-harness capability flags
+    pattern: '^\s*([^/\s]|/[^/*]).*\b(ChatInlineImageGen|CollectsGeneratedImages|NativePlanHarnesses)\b'
+    paths:
+      - "server/internal/**/*.go"
+    exclude_paths:
+      - "**/*_test.go"
+      - "server/internal/agentdef/enforce.go"
+      - "server/internal/agentdef/spec.go"
+    message: Do not build new Vesper features on legacy single- or partial-harness capability flags (ChatInlineImageGen, CollectsGeneratedImages, NativePlanHarnesses). Implement features vendor-agnostically across all harnesses.
+
+  - id: no-vendor-harness-gate-in-swift
+    name: No vendor-harness feature gating in Swift UI
+    pattern: '^\s*([^/\s]|/[^/*]).*((==|!=|case\s+)\s*(\.(claudeCode|codex|antigravity)\b|"(claude-code|codex|antigravity)")|API\.Harness\.(claudeCode|codex|antigravity)\b)'
+    paths:
+      - "macos/Sources/**/*.swift"
+      - "ios/**/*.swift"
+    exclude_paths:
+      - "macos/Sources/Vesper/Rail/HarnessCharacterView.swift"
+      - "ios/VesperCompanion/HarnessCharacterView.swift"
+      - "macos/Sources/VesperCore/Native/CompanionActivityLogic.swift"
+      - "macos/Sources/VesperCore/Native/OnboardingLogic.swift"
+      - "macos/Sources/VesperCore/Settings/SettingsHelpers.swift"
+      - "macos/Sources/VesperCore/Settings/SubagentTierRulesLogic.swift"
+      - "macos/Sources/VesperCore/API/EvalsAPI.swift"
+      - "macos/Sources/VesperCore/API/Generated/**"
+    message: Do not gate Vesper UI features on a specific vendor harness (.claudeCode, .codex, .antigravity). Drive UI behavior from vendor-agnostic server capabilities instead.
 
 test_globs:
   - "server/**/*_test.go"
