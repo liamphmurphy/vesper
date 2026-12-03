@@ -5,9 +5,12 @@
 #   SKIP_STAGE=1 make mac-app    reuse macos/staged as it is
 #
 # Environment:
-#   VESPER_CODESIGN_IDENTITY  a code-signing identity (see macos/README.md); default "-" (ad hoc)
-#   SKIP_STAGE=1              don't run scripts/stage-mac-resources.sh
-#   NODE_VERSION              Node release to bundle (default below); cached in ~/.cache/vesper/node
+#   VESPER_CODESIGN_IDENTITY     a code-signing identity (see macos/README.md); default "-" (ad hoc)
+#   VESPER_HARDENED_RUNTIME      1 to enable --options runtime (default: 1 for Developer ID, else 0)
+#   VESPER_CODESIGN_TIMESTAMP    1 to pass --timestamp (default: 1 for Developer ID, else 0)
+#   VESPER_PROVISIONING_PROFILE  optional .provisionprofile for Vesper.app (enables Data Protection Keychain)
+#   SKIP_STAGE=1                 don't run scripts/stage-mac-resources.sh
+#   NODE_VERSION                 Node release to bundle (default below); cached in ~/.cache/vesper/node
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -20,11 +23,34 @@ contents="${app}/Contents"
 identity="${VESPER_CODESIGN_IDENTITY:--}"
 node_version="${NODE_VERSION:-v24.22.3}"
 node_cache="${HOME}/.cache/vesper/node"
-entitlements="${repo_root}/deploy/microvm/vz.entitlements"
+vz_entitlements="${repo_root}/deploy/microvm/vz.entitlements"
+app_entitlements="${macos_dir}/Resources/Vesper.entitlements"
+node_entitlements="${macos_dir}/Resources/Node.entitlements"
+provisioning_profile="${VESPER_PROVISIONING_PROFILE:-}"
+
+is_developer_id=0
+if [[ "${identity}" == "Developer ID "* ]]; then
+  is_developer_id=1
+fi
+hardened_runtime="${VESPER_HARDENED_RUNTIME:-${is_developer_id}}"
+codesign_timestamp="${VESPER_CODESIGN_TIMESTAMP:-${is_developer_id}}"
+
+tmp_paths=()
+cleanup() {
+  for p in "${tmp_paths[@]+"${tmp_paths[@]}"}"; do
+    [[ -n "${p}" && -e "${p}" ]] && rm -rf "${p}"
+  done
+}
+trap cleanup EXIT
 
 log() { printf '==> %s\n' "$*"; }
 
-[[ -f "${entitlements}" ]] || { echo "Missing ${entitlements}" >&2; exit 1; }
+[[ -f "${vz_entitlements}" ]] || { echo "Missing ${vz_entitlements}" >&2; exit 1; }
+[[ -f "${app_entitlements}" ]] || { echo "Missing ${app_entitlements}" >&2; exit 1; }
+[[ -f "${node_entitlements}" ]] || { echo "Missing ${node_entitlements}" >&2; exit 1; }
+if [[ -n "${provisioning_profile}" ]]; then
+  [[ -f "${provisioning_profile}" ]] || { echo "Missing provisioning profile: ${provisioning_profile}" >&2; exit 1; }
+fi
 
 # 1. Swift executable.
 log "swift build -c release"
@@ -57,7 +83,7 @@ node_bin="${node_cache}/${node_version}/node"
 if [[ ! -x "${node_bin}" ]]; then
   log "downloading Node ${node_version}"
   dl="$(mktemp -d)"
-  trap 'rm -rf "${dl}"' EXIT
+  tmp_paths+=("${dl}")
   curl -fsSL "https://nodejs.org/dist/${node_version}/${node_tgz}" -o "${dl}/${node_tgz}"
   curl -fsSL "https://nodejs.org/dist/${node_version}/SHASUMS256.txt" -o "${dl}/SHASUMS256.txt"
   expected="$(awk -v f="${node_tgz}" '$2 == f { print $1 }' "${dl}/SHASUMS256.txt")"
@@ -94,32 +120,88 @@ sed -e "s/@VERSION@/${version}/g" -e "s/@BUILD@/${build}/g" "${macos_dir}/Resour
 plutil -lint "${contents}/Info.plist" >/dev/null
 printf 'APPL????' > "${contents}/PkgInfo"
 
-# 5. Sign inside-out, every Mach-O under postgres, design-worker and node, then
-#    bin/vesper with the Virtualization entitlement (no hardened runtime), then VesperCore's resource
-#    bundle (no code, but a bundle the app's seal would otherwise treat as unsigned), then the app
-#    (no --deep, so bin/vesper keeps its entitlements).
-sign() { codesign --force --timestamp=none --sign "${identity}" "$@"; }
+# 5. Optional provisioning profile (enables macOS Data Protection Keychain).
+effective_app_entitlements="${app_entitlements}"
+if [[ -n "${provisioning_profile}" ]]; then
+  log "embedding provisioning profile"
+  cp "${provisioning_profile}" "${contents}/embedded.provisionprofile"
+  profile_plist="$(mktemp -t vesper-profile.XXXXXX.plist)"
+  merged_entitlements="$(mktemp -t vesper-entitlements.XXXXXX.plist)"
+  tmp_paths+=("${profile_plist}" "${merged_entitlements}")
+  security cms -D -i "${provisioning_profile}" > "${profile_plist}"
+  cp "${app_entitlements}" "${merged_entitlements}"
+
+  pb="/usr/libexec/PlistBuddy"
+  app_id="$("${pb}" -c 'Print :Entitlements:com.apple.application-identifier' "${profile_plist}" 2>/dev/null || true)"
+  if [[ -n "${app_id}" ]]; then
+    "${pb}" -c "Add :com.apple.application-identifier string ${app_id}" "${merged_entitlements}"
+  fi
+  team_id="$("${pb}" -c 'Print :Entitlements:com.apple.developer.team-identifier' "${profile_plist}" 2>/dev/null || true)"
+  if [[ -n "${team_id}" ]]; then
+    "${pb}" -c "Add :com.apple.developer.team-identifier string ${team_id}" "${merged_entitlements}"
+  fi
+  idx=0
+  while group="$("${pb}" -c "Print :Entitlements:keychain-access-groups:${idx}" "${profile_plist}" 2>/dev/null)"; do
+    if [[ "${idx}" -eq 0 ]]; then
+      "${pb}" -c 'Add :keychain-access-groups array' "${merged_entitlements}"
+    fi
+    "${pb}" -c "Add :keychain-access-groups:${idx} string ${group}" "${merged_entitlements}"
+    idx=$((idx + 1))
+  done
+  plutil -lint "${merged_entitlements}" >/dev/null
+  effective_app_entitlements="${merged_entitlements}"
+fi
+
+# 6. Sign inside-out: every Mach-O under postgres, design-worker and node, then
+#    node/bin/node with JIT entitlements (when hardened runtime is on), then
+#    bin/vesper with the Virtualization entitlement, then helper binaries and
+#    resource bundles, then Vesper.app (no --deep, so inner binaries keep their
+#    own entitlements).
+sign_flags=(--force --sign "${identity}")
+if [[ "${codesign_timestamp}" == "1" ]]; then
+  sign_flags+=(--timestamp)
+else
+  sign_flags+=(--timestamp=none)
+fi
+sign_macho() {
+  local extra=()
+  if [[ "${hardened_runtime}" == "1" ]]; then
+    extra+=(--options runtime)
+  fi
+  codesign "${sign_flags[@]}" "${extra[@]}" "$@"
+}
+sign_bundle() {
+  codesign "${sign_flags[@]}" "$@"
+}
+
 if [[ "${identity}" == "-" ]]; then
   log "signing ad hoc (set VESPER_CODESIGN_IDENTITY for a stable identity)"
 else
-  log "signing with '${identity}'"
+  log "signing with '${identity}' (hardened_runtime=${hardened_runtime}, timestamp=${codesign_timestamp})"
 fi
 count=0
 for sub in postgres design-worker node; do
   while IFS= read -r f; do
-    sign "${f}" >/dev/null 2>&1 || { echo "codesign failed: ${f}" >&2; sign "${f}"; exit 1; }
+    sign_macho "${f}" >/dev/null 2>&1 || { echo "codesign failed: ${f}" >&2; sign_macho "${f}"; exit 1; }
     count=$((count + 1))
   done < <(find "${contents}/Resources/${sub}" -type f ! -type l -print0 | xargs -0 file --no-pad | grep ': Mach-O' | sed 's/: Mach-O.*$//')
 done
 log "signed ${count} Mach-O files"
-sign --entitlements "${entitlements}" "${contents}/Resources/bin/vesper" 2>&1 | grep -v 'replacing existing signature' || true
+if [[ "${hardened_runtime}" == "1" ]]; then
+  sign_macho --entitlements "${node_entitlements}" "${contents}/Resources/node/bin/node" 2>&1 | grep -v 'replacing existing signature' || true
+fi
+sign_macho --entitlements "${vz_entitlements}" "${contents}/Resources/bin/vesper" 2>&1 | grep -v 'replacing existing signature' || true
 for helper in vesper-embed vesper-matte; do
   if [[ -x "${contents}/Resources/bin/${helper}" ]]; then
-    sign "${contents}/Resources/bin/${helper}" 2>&1 | grep -v 'replacing existing signature' || true
+    sign_macho "${contents}/Resources/bin/${helper}" 2>&1 | grep -v 'replacing existing signature' || true
   fi
 done
-sign "${contents}/Resources/Vesper_VesperCore.bundle" 2>&1 | grep -v 'replacing existing signature' || true
-sign "${contents}/Resources/Vesper_SwiftMath.bundle" 2>&1 | grep -v 'replacing existing signature' || true
-sign "${app}" 2>&1 | grep -v 'replacing existing signature' || true
+sign_bundle "${contents}/Resources/Vesper_VesperCore.bundle" 2>&1 | grep -v 'replacing existing signature' || true
+sign_bundle "${contents}/Resources/Vesper_SwiftMath.bundle" 2>&1 | grep -v 'replacing existing signature' || true
+if [[ "${hardened_runtime}" == "1" || -n "${provisioning_profile}" ]]; then
+  sign_macho --entitlements "${effective_app_entitlements}" "${app}" 2>&1 | grep -v 'replacing existing signature' || true
+else
+  sign_macho "${app}" 2>&1 | grep -v 'replacing existing signature' || true
+fi
 
 log "built ${app}"
