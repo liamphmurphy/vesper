@@ -35,7 +35,12 @@ struct AgentOverrideSheet: View {
     private static let scopeNameRegex = /^[a-z][a-z0-9-]*:([a-z0-9][a-z0-9-]*|\*)$/
     private static let skillNameRegex = /^[a-z0-9][a-z0-9-]{0,63}$/
 
-    init(detail: API.AgentDetail, project: API.Project, onSaved: @escaping (API.AgentDetail) -> Void) {
+    init(
+        detail: API.AgentDetail,
+        project: API.Project,
+        prefillSkill: API.AgentSkill? = nil,
+        onSaved: @escaping (API.AgentDetail) -> Void
+    ) {
         self.detail = detail
         self.project = project
         self.onSaved = onSaved
@@ -59,6 +64,9 @@ struct AgentOverrideSheet: View {
         _mcpServers = State(initialValue: existing?.mcpServersAdd ?? [])
         _skillsRemoveText = State(initialValue: (existing?.skillsRemove ?? []).joined(separator: "\n"))
         _skillsAdd = State(initialValue: existing?.skillsAdd ?? [])
+        _newSkillName = State(initialValue: prefillSkill?.name ?? "")
+        _newSkillDescription = State(initialValue: prefillSkill?.description ?? "")
+        _newSkillBody = State(initialValue: prefillSkill?.body ?? "")
         _setupText = State(initialValue: (existing?.setup ?? []).joined(separator: "\n"))
 
         if let services = existing?.services, !services.isEmpty,
