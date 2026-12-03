@@ -35,7 +35,8 @@ UPDATE artifacts SET path = $2, title = $3, audience = CASE WHEN lower($2::text)
 SELECT ar.id, ar.path, ar.title, ar.audience, ar.author_type, ar.author_id, ar.updated_at, ar.project_id,
   (ar.current_version_id IS NOT NULL)::bool AS published,
   (SELECT count(*) FROM artifact_versions v WHERE v.artifact_id = ar.id AND v.state = 'suggested')::int AS suggestions,
-  ar.canvas_id, coalesce((SELECT cv.kind FROM chat_canvases cv WHERE cv.id = ar.canvas_id), '')::text AS canvas_kind
+  ar.canvas_id, coalesce((SELECT cv.kind FROM chat_canvases cv WHERE cv.id = ar.canvas_id), '')::text AS canvas_kind,
+  ar.sheet_workbook_id
 FROM artifacts ar
 WHERE artifact_visible(ar.audience, ar.owner_user_id, sqlc.narg(viewer)::uuid) AND (sqlc.arg(include_agent)::boolean OR ar.audience <> 'agent') AND ar.workspace_id = $1 AND ar.type = 'note'
   AND (sqlc.narg(tag)::text IS NULL OR EXISTS (SELECT 1 FROM page_tags pt WHERE pt.artifact_id = ar.id AND pt.tag = lower(sqlc.narg(tag))))
@@ -404,6 +405,11 @@ WHERE workspace_id = $1 AND target_id = $2 AND target_kind IN ('artifact', 'sect
 -- The Knowledge page a deck or design is (LAZYAGENTS-212), for the old /apps URLs and new decks.
 SELECT ar.id, ar.path, ar.title FROM artifacts ar
 WHERE ar.canvas_id = $1 AND ar.workspace_id = $2 AND artifact_visible(ar.audience, ar.owner_user_id, sqlc.narg(viewer)::uuid);
+
+-- name: GetSheetPage :one
+-- The Knowledge page a sheet workbook is.
+SELECT ar.id, ar.path, ar.title FROM artifacts ar
+WHERE ar.sheet_workbook_id = $1 AND ar.workspace_id = $2 AND artifact_visible(ar.audience, ar.owner_user_id, sqlc.narg(viewer)::uuid);
 
 -- name: CanvasKind :one
 SELECT kind FROM chat_canvases WHERE id = $1;

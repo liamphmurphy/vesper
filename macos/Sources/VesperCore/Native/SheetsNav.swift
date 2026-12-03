@@ -98,9 +98,9 @@ public enum SheetsNav: Sendable {
             workbookItems.append(
                 NavItem(
                     id: hubItemId,
-                    title: "All Workbooks",
+                    title: "All Sheets",
                     icon: "dashboard",
-                    href: "/sheets"
+                    href: "/knowledge?kind=sheet"
                 )
             )
         }

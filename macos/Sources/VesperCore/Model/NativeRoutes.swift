@@ -47,7 +47,6 @@ public enum NativeScreen: String, Sendable, CaseIterable {
     case customApp
     case printKnowledge
     case printArtifact
-    case sheets
     case sheetDetail
     case calendar
     case recorder
@@ -65,7 +64,6 @@ public enum NativeScreen: String, Sendable, CaseIterable {
         switch self {
         case .knowledge, .knowledgeGraph, .knowledgePage: .knowledge
         case .chat, .chatDetail: .chat
-        case .sheets, .sheetDetail: .sheets
         case .prWorkbench, .prWorkbenchDetail: .prWorkbench
         case .warRoom, .warRoomDetail: .warRoom
         default: self
@@ -78,10 +76,10 @@ public enum NativeScreen: String, Sendable, CaseIterable {
         switch self {
         case .chat, .chatDetail, .rootLanding: .chat
         case .spacesHome, .spaceNew, .spaceDetail: .spaces
-        case .knowledge, .knowledgeGraph, .knowledgePage, .docEditor, .slidesEditor, .designEditor: .knowledge
+        case .knowledge, .knowledgeGraph, .knowledgePage, .docEditor, .slidesEditor, .designEditor, .sheetDetail: .knowledge
         case .library, .artifactDetail, .artifactReview: .library
         case .browser: .browser
-        case .workflows, .workflowEditor, .workflowRun, .scheduled, .learn, .learnCourse, .reports, .http, .dev, .appsHome, .appsRedirect, .customApp, .sheets, .sheetDetail, .calendar, .recorder, .mail, .evals, .prWorkbench, .prWorkbenchDetail, .warRoom, .warRoomDetail, .codegraph, .dbStudio: .apps
+        case .workflows, .workflowEditor, .workflowRun, .scheduled, .learn, .learnCourse, .reports, .http, .dev, .appsHome, .appsRedirect, .customApp, .calendar, .recorder, .mail, .evals, .prWorkbench, .prWorkbenchDetail, .warRoom, .warRoomDetail, .codegraph, .dbStudio: .apps
         case .inbox, .mission, .pdf, .setup, .agentDetail, .slidesPresent, .designPresent, .printKnowledge, .printArtifact, .debugPlaceholder, .markdownDebug, .scenesDebug, .embedsDebug: nil
         }
     }
@@ -141,8 +139,8 @@ public struct NativeRouteRegistry: Sendable {
         NativeRoute("/dev", .dev),
         // Native HTTP client workbench.
         NativeRoute("/http", .http),
-        // Native Sheets, Calendar & Reminders, Local Meeting Recorder, Mail Reader/Compose, and Agent Eval Studio.
-        NativeRoute("/sheets", .sheets),
+        // Native Sheets (lives in Knowledge: /sheets redirects to /knowledge?kind=sheet), Calendar & Reminders, Local Meeting Recorder, Mail Reader/Compose, and Agent Eval Studio.
+        NativeRoute("/sheets", .appsRedirect),
         NativeRoute("/sheets/:id", .sheetDetail),
         NativeRoute("/calendar", .calendar),
         NativeRoute("/recorder", .recorder),
@@ -199,6 +197,7 @@ public struct NativeRouteRegistry: Sendable {
         NativeRoute("/apps/designs", .appsRedirect),
         NativeRoute("/apps/designs/:id", .designEditor),
         NativeRoute("/present/designs/:id", .designPresent),
+        NativeRoute("/apps/sheets", .appsRedirect),
         NativeRoute("/apps/:slug", .customApp),
         NativeRoute("/print/knowledge/:id", .printKnowledge),
         NativeRoute("/print/artifacts/:id", .printArtifact),

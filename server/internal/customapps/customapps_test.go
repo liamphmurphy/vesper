@@ -64,7 +64,7 @@ func TestSlugValidationAllowsFinanceRejectsReserved(t *testing.T) {
 			t.Errorf("ValidSlug(%q) = %q, %v", valid, got, err)
 		}
 	}
-	for _, bad := range []string{"docs", "slides", "designs", "new", "Bad_Slug", "-leading", ""} {
+	for _, bad := range []string{"docs", "slides", "designs", "sheets", "new", "Bad_Slug", "-leading", ""} {
 		if _, err := ValidSlug(bad); err == nil {
 			t.Errorf("ValidSlug(%q) succeeded, want error", bad)
 		}

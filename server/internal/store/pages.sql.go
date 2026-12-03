@@ -220,7 +220,7 @@ func (q *Queries) FinishedKnowledgeArchives(ctx context.Context) ([]FinishedKnow
 }
 
 const getDocPageRedirect = `-- name: GetDocPageRedirect :one
-SELECT a.id, a.workspace_id, a.project_id, a.epic_id, a.type, a.title, a.number, a.summary, a.author_type, a.author_id, a.current_version_id, a.search_text, a.search, a.created_at, a.updated_at, a.path, a.audience, a.owner_user_id, a.persona_direct, a.persona_paused, a.chat_session_id, a.canvas_id FROM doc_page_redirects d JOIN artifacts a ON a.id=d.artifact_id
+SELECT a.id, a.workspace_id, a.project_id, a.epic_id, a.type, a.title, a.number, a.summary, a.author_type, a.author_id, a.current_version_id, a.search_text, a.search, a.created_at, a.updated_at, a.path, a.audience, a.owner_user_id, a.persona_direct, a.persona_paused, a.chat_session_id, a.canvas_id, a.sheet_workbook_id FROM doc_page_redirects d JOIN artifacts a ON a.id=d.artifact_id
 WHERE d.canvas_id=$1 AND a.workspace_id=$2
 AND artifact_visible(a.audience,a.owner_user_id,$3::uuid)
 `
@@ -257,6 +257,7 @@ func (q *Queries) GetDocPageRedirect(ctx context.Context, arg GetDocPageRedirect
 		&i.PersonaPaused,
 		&i.ChatSessionID,
 		&i.CanvasID,
+		&i.SheetWorkbookID,
 	)
 	return i, err
 }
@@ -804,7 +805,7 @@ func (q *Queries) LockKnowledgeBlob(ctx context.Context, dollar_1 string) error 
 }
 
 const lockNotesInFolder = `-- name: LockNotesInFolder :many
-SELECT a.id, a.workspace_id, a.project_id, a.epic_id, a.type, a.title, a.number, a.summary, a.author_type, a.author_id, a.current_version_id, a.search_text, a.search, a.created_at, a.updated_at, a.path, a.audience, a.owner_user_id, a.persona_direct, a.persona_paused, a.chat_session_id, a.canvas_id FROM artifacts a
+SELECT a.id, a.workspace_id, a.project_id, a.epic_id, a.type, a.title, a.number, a.summary, a.author_type, a.author_id, a.current_version_id, a.search_text, a.search, a.created_at, a.updated_at, a.path, a.audience, a.owner_user_id, a.persona_direct, a.persona_paused, a.chat_session_id, a.canvas_id, a.sheet_workbook_id FROM artifacts a
 WHERE a.workspace_id = $1 AND a.type = 'note'
 AND starts_with(a.path, $2::text || '/')
 AND artifact_visible(a.audience, a.owner_user_id, $3::uuid)
@@ -859,6 +860,7 @@ func (q *Queries) LockNotesInFolder(ctx context.Context, arg LockNotesInFolderPa
 			&i.PersonaPaused,
 			&i.ChatSessionID,
 			&i.CanvasID,
+			&i.SheetWorkbookID,
 		); err != nil {
 			return nil, err
 		}
@@ -957,10 +959,11 @@ func (q *Queries) PutKnowledgeAsset(ctx context.Context, arg PutKnowledgeAssetPa
 }
 
 const queryPages = `-- name: QueryPages :many
-SELECT a.id, a.workspace_id, a.project_id, a.epic_id, a.type, a.title, a.number, a.summary, a.author_type, a.author_id, a.current_version_id, a.search_text, a.search, a.created_at, a.updated_at, a.path, a.audience, a.owner_user_id, a.persona_direct, a.persona_paused, a.chat_session_id, a.canvas_id, v.properties, v.word_count,
+SELECT a.id, a.workspace_id, a.project_id, a.epic_id, a.type, a.title, a.number, a.summary, a.author_type, a.author_id, a.current_version_id, a.search_text, a.search, a.created_at, a.updated_at, a.path, a.audience, a.owner_user_id, a.persona_direct, a.persona_paused, a.chat_session_id, a.canvas_id, a.sheet_workbook_id, v.properties, v.word_count,
   coalesce((SELECT cv.kind FROM chat_canvases cv WHERE cv.id = a.canvas_id), '')::text AS canvas_kind,
   (SELECT count(*) FROM knowledge_links l WHERE l.source_kind = 'artifact' AND l.source_id = a.id AND l.target_kind = 'unresolved')::int AS unresolved,
-  (SELECT count(*) FROM artifact_versions s WHERE s.artifact_id = a.id AND (s.state = 'suggested' OR (s.created_by_type = 'agent' AND s.review_state = 'pending')))::int AS pending
+  ((SELECT count(*) FROM artifact_versions s WHERE s.artifact_id = a.id AND (s.state = 'suggested' OR (s.created_by_type = 'agent' AND s.review_state = 'pending')))
+   + CASE WHEN a.sheet_workbook_id IS NOT NULL THEN (SELECT count(*) FROM sheet_proposals sp WHERE sp.workbook_id = a.sheet_workbook_id AND sp.status = 'pending') ELSE 0 END)::int AS pending
 FROM artifacts a JOIN artifact_versions v ON v.id = a.current_version_id
 WHERE a.workspace_id = $1 AND a.type = 'note'
 AND artifact_visible(a.audience, a.owner_user_id, $2::uuid)
@@ -977,7 +980,7 @@ AND (NOT $12::boolean OR NOT EXISTS (
  SELECT 1 FROM knowledge_links l WHERE (l.source_kind = 'artifact' AND l.source_id = a.id)
  OR (l.target_id = a.id AND (l.source_kind <> 'artifact' OR EXISTS (SELECT 1 FROM artifacts src WHERE src.id = l.source_id AND artifact_visible(src.audience,src.owner_user_id,$2::uuid))))))
 AND (NOT $13::boolean OR EXISTS (SELECT 1 FROM knowledge_links l WHERE l.source_kind = 'artifact' AND l.source_id = a.id AND l.target_kind = 'unresolved'))
-AND ($14::text = '' OR $14::text = CASE coalesce((SELECT cv.kind FROM chat_canvases cv WHERE cv.id = a.canvas_id), '') WHEN 'deck' THEN 'deck' WHEN 'design' THEN 'design' ELSE 'document' END)
+AND ($14::text = '' OR $14::text = CASE WHEN a.sheet_workbook_id IS NOT NULL THEN 'sheet' ELSE CASE coalesce((SELECT cv.kind FROM chat_canvases cv WHERE cv.id = a.canvas_id), '') WHEN 'deck' THEN 'deck' WHEN 'design' THEN 'design' ELSE 'document' END END)
 ORDER BY a.updated_at DESC, a.id
 LIMIT $16 OFFSET $15
 `
@@ -1024,6 +1027,7 @@ type QueryPagesRow struct {
 	PersonaPaused    bool
 	ChatSessionID    *uuid.UUID
 	CanvasID         *uuid.UUID
+	SheetWorkbookID  *uuid.UUID
 	Properties       json.RawMessage
 	WordCount        int32
 	CanvasKind       string
@@ -1031,7 +1035,7 @@ type QueryPagesRow struct {
 	Pending          int32
 }
 
-// Mirrors wiki.PageKind: a deck or design page is one whose canvas is that kind; everything else is a document.
+// Mirrors wiki.PageKindFor: a sheet page links a workbook, a deck or design page links that canvas kind; everything else is a document.
 func (q *Queries) QueryPages(ctx context.Context, arg QueryPagesParams) ([]QueryPagesRow, error) {
 	rows, err := q.db.Query(ctx, queryPages,
 		arg.WorkspaceID,
@@ -1081,6 +1085,7 @@ func (q *Queries) QueryPages(ctx context.Context, arg QueryPagesParams) ([]Query
 			&i.PersonaPaused,
 			&i.ChatSessionID,
 			&i.CanvasID,
+			&i.SheetWorkbookID,
 			&i.Properties,
 			&i.WordCount,
 			&i.CanvasKind,
@@ -1253,7 +1258,7 @@ func (q *Queries) SetPageChat(ctx context.Context, arg SetPageChatParams) error 
 const setPageControls = `-- name: SetPageControls :one
 UPDATE artifacts SET persona_direct = $1, persona_paused = $2
 WHERE id = $3 AND workspace_id = $4
-AND artifact_visible(audience, owner_user_id, $5::uuid) RETURNING id, workspace_id, project_id, epic_id, type, title, number, summary, author_type, author_id, current_version_id, search_text, search, created_at, updated_at, path, audience, owner_user_id, persona_direct, persona_paused, chat_session_id, canvas_id
+AND artifact_visible(audience, owner_user_id, $5::uuid) RETURNING id, workspace_id, project_id, epic_id, type, title, number, summary, author_type, author_id, current_version_id, search_text, search, created_at, updated_at, path, audience, owner_user_id, persona_direct, persona_paused, chat_session_id, canvas_id, sheet_workbook_id
 `
 
 type SetPageControlsParams struct {
@@ -1296,6 +1301,7 @@ func (q *Queries) SetPageControls(ctx context.Context, arg SetPageControlsParams
 		&i.PersonaPaused,
 		&i.ChatSessionID,
 		&i.CanvasID,
+		&i.SheetWorkbookID,
 	)
 	return i, err
 }
@@ -1363,7 +1369,7 @@ func (q *Queries) SuggestKnowledgeImages(ctx context.Context, arg SuggestKnowled
 }
 
 const unindexedDocPages = `-- name: UnindexedDocPages :many
-SELECT a.id, a.workspace_id, a.project_id, a.epic_id, a.type, a.title, a.number, a.summary, a.author_type, a.author_id, a.current_version_id, a.search_text, a.search, a.created_at, a.updated_at, a.path, a.audience, a.owner_user_id, a.persona_direct, a.persona_paused, a.chat_session_id, a.canvas_id FROM doc_page_redirects d JOIN artifacts a ON a.id=d.artifact_id WHERE NOT d.indexed
+SELECT a.id, a.workspace_id, a.project_id, a.epic_id, a.type, a.title, a.number, a.summary, a.author_type, a.author_id, a.current_version_id, a.search_text, a.search, a.created_at, a.updated_at, a.path, a.audience, a.owner_user_id, a.persona_direct, a.persona_paused, a.chat_session_id, a.canvas_id, a.sheet_workbook_id FROM doc_page_redirects d JOIN artifacts a ON a.id=d.artifact_id WHERE NOT d.indexed
 `
 
 // System backfill only; the migration's trusted mapping supplies the owner.
@@ -1399,6 +1405,7 @@ func (q *Queries) UnindexedDocPages(ctx context.Context) ([]Artifact, error) {
 			&i.PersonaPaused,
 			&i.ChatSessionID,
 			&i.CanvasID,
+			&i.SheetWorkbookID,
 		); err != nil {
 			return nil, err
 		}

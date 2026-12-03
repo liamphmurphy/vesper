@@ -10,6 +10,7 @@ final class AppsAndSetupLogicTests: XCTestCase {
         XCTAssertNotNil(AppsHomeLogic.validateSlug("UpperCase"))
         XCTAssertEqual(AppsHomeLogic.validateSlug("slides"), "\"slides\" is a reserved Vesper route.")
         XCTAssertEqual(AppsHomeLogic.validateSlug("docs"), "\"docs\" is a reserved Vesper route.")
+        XCTAssertEqual(AppsHomeLogic.validateSlug("sheets"), "\"sheets\" is a reserved Vesper route.")
         XCTAssertEqual(AppsHomeLogic.resolveIcon("bolt"), "bolt")
         XCTAssertEqual(AppsHomeLogic.resolveIcon("unknown"), "dashboard")
     }
@@ -18,6 +19,8 @@ final class AppsAndSetupLogicTests: XCTestCase {
         XCTAssertEqual(AppsHomeLogic.knowledgeRedirectPath(for: "/apps/docs"), "/knowledge?kind=document")
         XCTAssertEqual(AppsHomeLogic.knowledgeRedirectPath(for: "/apps/slides"), "/knowledge?kind=deck")
         XCTAssertEqual(AppsHomeLogic.knowledgeRedirectPath(for: "/apps/designs"), "/knowledge?kind=design")
+        XCTAssertEqual(AppsHomeLogic.knowledgeRedirectPath(for: "/sheets"), "/knowledge?kind=sheet")
+        XCTAssertEqual(AppsHomeLogic.knowledgeRedirectPath(for: "/apps/sheets"), "/knowledge?kind=sheet")
         XCTAssertNil(AppsHomeLogic.knowledgeRedirectPath(for: "/apps/finance"))
     }
 
@@ -86,12 +89,15 @@ final class AppsAndSetupLogicTests: XCTestCase {
         XCTAssertEqual(filtered.sections.first(where: { $0.id == "tools" })?.items.map(\.href), ["/http"])
 
         let allToolHrefs = Set(AppsHomeLogic.toolEntries(devWorkspaceEnabled: false).map(\.href))
-        for expected in ["/sheets", "/calendar", "/recorder", "/mail", "/evals"] {
+        XCTAssertFalse(allToolHrefs.contains("/sheets"), "Sheets lives in Knowledge, not Apps")
+        for expected in ["/calendar", "/recorder", "/mail", "/evals"] {
             XCTAssertTrue(allToolHrefs.contains(expected), "missing tool entry \(expected)")
         }
         let registry = NativeRouteRegistry.standard(debug: false)
-        XCTAssertEqual(registry.resolve("/sheets")?.screen, .sheets)
+        XCTAssertEqual(registry.resolve("/sheets")?.screen, .appsRedirect)
+        XCTAssertEqual(registry.resolve("/apps/sheets")?.screen, .appsRedirect)
         XCTAssertEqual(registry.resolve("/sheets/abc-123")?.screen, .sheetDetail)
+        XCTAssertEqual(registry.resolve("/sheets/abc-123")?.screen.area, .knowledge)
         XCTAssertEqual(registry.resolve("/calendar")?.screen, .calendar)
         XCTAssertEqual(registry.resolve("/recorder")?.screen, .recorder)
         XCTAssertEqual(registry.resolve("/mail")?.screen, .mail)

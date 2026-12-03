@@ -1421,23 +1421,26 @@ func BulkUpdateBasePropertiesAsUser(ctx context.Context, svc *Service, ws, userI
 			return nil, err
 		}
 		kind := "document"
-		if a.CanvasID != nil {
+		if a.SheetWorkbookID != nil {
+			kind = "sheet"
+		} else if a.CanvasID != nil {
 			if ck, err := q.CanvasKind(ctx, *a.CanvasID); err == nil {
 				kind = PageKind(ck)
 			}
 		}
 		pr := PageRow{
-			ID:         a.ID,
-			Title:      a.Title,
-			Path:       deref(a.Path),
-			Audience:   a.Audience,
-			Summary:    a.Summary,
-			Properties: artifacts.DecodeProperties(latest.Properties),
-			Updated:    a.UpdatedAt,
-			Version:    a.CurrentVersionID,
-			WordCount:  int(latest.WordCount),
-			Kind:       kind,
-			CanvasID:   a.CanvasID,
+			ID:              a.ID,
+			Title:           a.Title,
+			Path:            deref(a.Path),
+			Audience:        a.Audience,
+			Summary:         a.Summary,
+			Properties:      artifacts.DecodeProperties(latest.Properties),
+			Updated:         a.UpdatedAt,
+			Version:         a.CurrentVersionID,
+			WordCount:       int(latest.WordCount),
+			Kind:            kind,
+			CanvasID:        a.CanvasID,
+			SheetWorkbookID: a.SheetWorkbookID,
 		}
 		out = append(out, buildBaseRow(pr, BaseSpec{}, now))
 	}

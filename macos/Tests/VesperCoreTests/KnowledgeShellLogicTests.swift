@@ -14,7 +14,8 @@ final class KnowledgeShellLogicTests: XCTestCase {
         unresolved: Int = 0,
         wordCount: Int = 0,
         kind: KnowledgePageKind = .document,
-        canvasId: String? = nil
+        canvasId: String? = nil,
+        sheetWorkbookId: String? = nil
     ) -> KnowledgePageRow {
         let derivedTitle = title ?? KnowledgeShellLogic.nameOf(path)
         return KnowledgePageRow(
@@ -30,7 +31,8 @@ final class KnowledgeShellLogicTests: XCTestCase {
             unresolved: unresolved,
             wordCount: wordCount,
             kind: kind,
-            canvasId: canvasId
+            canvasId: canvasId,
+            sheetWorkbookId: sheetWorkbookId
         )
     }
 
@@ -218,6 +220,12 @@ final class KnowledgeShellLogicTests: XCTestCase {
     }
 
     func testPageHrefForRowRoutesCanvasKindsToEditors() {
+        let sheet = makeRow(id: "p-sheet", title: "Q4 Budget", path: "Sheets/Q4 Budget", kind: .sheet, sheetWorkbookId: "wb-1")
+        XCTAssertEqual(KnowledgeShellLogic.pageHref(for: sheet), "/sheets/wb-1")
+
+        let sheetWithoutWorkbook = makeRow(id: "p-sheet-2", title: "Orphan Sheet", path: "Sheets/Orphan Sheet", kind: .sheet, sheetWorkbookId: nil)
+        XCTAssertEqual(KnowledgeShellLogic.pageHref(for: sheetWithoutWorkbook), "/knowledge/p-sheet-2/orphan-sheet")
+
         let design = makeRow(id: "p-design", title: "Audio Library", path: "Designs/Audio Library", kind: .design, canvasId: "c-design")
         XCTAssertEqual(KnowledgeShellLogic.pageHref(for: design), "/apps/designs/c-design")
 
@@ -601,7 +609,7 @@ final class KnowledgeShellLogicTests: XCTestCase {
         XCTAssertEqual(summary.pagesToReview.map(\.id), ["1"])
         XCTAssertEqual(summary.latestPage?.id, "2")
         XCTAssertEqual(summary.otherRecentPages.map(\.id), ["1"])
-        XCTAssertEqual(summary.kindCounts, [.document: 1, .deck: 1, .design: 1])
+        XCTAssertEqual(summary.kindCounts, [.document: 1, .sheet: 0, .deck: 1, .design: 1])
         XCTAssertEqual(summary.topTags.count, 12)
         XCTAssertEqual(summary.orphanCount, 1)
         XCTAssertEqual(summary.unresolvedCount, 2)
@@ -653,6 +661,17 @@ final class KnowledgeShellLogicTests: XCTestCase {
     }
 
     func testEditorTargetSeam() {
+        let sheet = KnowledgePage(id: "0", title: "Budget", kind: .sheet, sheetWorkbookId: "wb-42")
+        XCTAssertEqual(
+            KnowledgeShellLogic.editorTarget(for: sheet),
+            .sheet(workbookId: "wb-42", hostedPath: "/sheets/wb-42")
+        )
+        XCTAssertFalse(KnowledgeInspectorLogic.supportsMarkdownOutline(page: sheet))
+        XCTAssertEqual(KnowledgeShellLogic.pageSymbol(kind: .sheet), "tablecells")
+        XCTAssertEqual(KnowledgeInspectorLogic.screenLabel(for: .start(.sheet)), "Sheets")
+        XCTAssertEqual(CommandPaletteLogic.stepKnowledgeKind(.document), .sheet)
+        XCTAssertEqual(CommandPaletteLogic.stepKnowledgeKind(.sheet), .deck)
+
         let deck = KnowledgePage(id: "1", title: "Deck", kind: .deck, canvasId: "c1")
         XCTAssertEqual(
             KnowledgeShellLogic.editorTarget(for: deck, query: ["brief": "hi", "ignored": "x", "review": "1"]),

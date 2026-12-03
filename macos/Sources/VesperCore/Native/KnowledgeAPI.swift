@@ -15,6 +15,7 @@ public enum KnowledgeAudience: String, Codable, Sendable, CaseIterable, Hashable
 
 public enum KnowledgePageKind: String, Codable, Sendable, CaseIterable, Hashable {
     case document
+    case sheet
     case deck
     case design
 
@@ -46,6 +47,7 @@ public struct KnowledgePageRow: Codable, Sendable, Equatable, Hashable, Identifi
     public var wordCount: Int
     public var kind: KnowledgePageKind
     public var canvasId: String?
+    public var sheetWorkbookId: String?
 
     enum CodingKeys: String, CodingKey {
         case id, title, path, audience, summary, properties
@@ -54,6 +56,7 @@ public struct KnowledgePageRow: Codable, Sendable, Equatable, Hashable, Identifi
         case pending, unresolved, kind
         case wordCount = "word_count"
         case canvasId = "canvas_id"
+        case sheetWorkbookId = "sheet_workbook_id"
     }
 
     public init(
@@ -69,7 +72,8 @@ public struct KnowledgePageRow: Codable, Sendable, Equatable, Hashable, Identifi
         unresolved: Int = 0,
         wordCount: Int = 0,
         kind: KnowledgePageKind = .document,
-        canvasId: String? = nil
+        canvasId: String? = nil,
+        sheetWorkbookId: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -84,6 +88,7 @@ public struct KnowledgePageRow: Codable, Sendable, Equatable, Hashable, Identifi
         self.wordCount = wordCount
         self.kind = kind
         self.canvasId = canvasId
+        self.sheetWorkbookId = sheetWorkbookId
     }
 
     public init(from decoder: any Decoder) throws {
@@ -101,6 +106,7 @@ public struct KnowledgePageRow: Codable, Sendable, Equatable, Hashable, Identifi
         wordCount = try c.decodeIfPresent(Int.self, forKey: .wordCount) ?? 0
         kind = try c.decodeIfPresent(KnowledgePageKind.self, forKey: .kind) ?? .document
         canvasId = try c.decodeIfPresent(String.self, forKey: .canvasId)
+        sheetWorkbookId = try c.decodeIfPresent(String.self, forKey: .sheetWorkbookId)
     }
 }
 
@@ -524,6 +530,7 @@ public struct KnowledgePage: Codable, Sendable, Equatable, Identifiable {
     public var audience: KnowledgeAudience
     public var kind: KnowledgePageKind
     public var canvasId: String?
+    public var sheetWorkbookId: String?
     public var bodyMd: String?
     public var wordCount: Int
     public var versionId: String
@@ -540,6 +547,7 @@ public struct KnowledgePage: Codable, Sendable, Equatable, Identifiable {
     enum CodingKeys: String, CodingKey {
         case id, title, path, audience, kind
         case canvasId = "canvas_id"
+        case sheetWorkbookId = "sheet_workbook_id"
         case bodyMd = "body_md"
         case wordCount = "word_count"
         case versionId = "version_id"
@@ -555,6 +563,7 @@ public struct KnowledgePage: Codable, Sendable, Equatable, Identifiable {
         audience: KnowledgeAudience = .private,
         kind: KnowledgePageKind = .document,
         canvasId: String? = nil,
+        sheetWorkbookId: String? = nil,
         bodyMd: String? = nil,
         wordCount: Int = 0,
         versionId: String = "",
@@ -574,6 +583,7 @@ public struct KnowledgePage: Codable, Sendable, Equatable, Identifiable {
         self.audience = audience
         self.kind = kind
         self.canvasId = canvasId
+        self.sheetWorkbookId = sheetWorkbookId
         self.bodyMd = bodyMd
         self.wordCount = wordCount
         self.versionId = versionId
@@ -596,6 +606,7 @@ public struct KnowledgePage: Codable, Sendable, Equatable, Identifiable {
         audience = try c.decodeIfPresent(KnowledgeAudience.self, forKey: .audience) ?? .private
         kind = try c.decodeIfPresent(KnowledgePageKind.self, forKey: .kind) ?? .document
         canvasId = try c.decodeIfPresent(String.self, forKey: .canvasId)
+        sheetWorkbookId = try c.decodeIfPresent(String.self, forKey: .sheetWorkbookId)
         bodyMd = try c.decodeIfPresent(String.self, forKey: .bodyMd)
         wordCount = try c.decodeIfPresent(Int.self, forKey: .wordCount) ?? 0
         versionId = try c.decodeIfPresent(String.self, forKey: .versionId) ?? ""

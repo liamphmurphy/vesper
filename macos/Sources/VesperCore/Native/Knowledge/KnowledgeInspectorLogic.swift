@@ -89,7 +89,7 @@ public enum KnowledgeInspectorLogic {
         guard let page else { return true }
         let target = KnowledgeShellLogic.editorTarget(for: page, query: query)
         switch target {
-        case .deck, .design, .pdf:
+        case .sheet, .deck, .design, .pdf:
             return false
         case .hostedPage:
             if page.kind == .document, let canvasId = page.canvasId, !canvasId.isEmpty {
@@ -150,6 +150,7 @@ public enum KnowledgeInspectorLogic {
         case .start(let kind):
             switch kind {
             case .document: return "Documents"
+            case .sheet: return "Sheets"
             case .deck: return "Decks"
             case .design: return "Designs"
             }

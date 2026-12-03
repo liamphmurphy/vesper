@@ -58,6 +58,7 @@ struct NewAppsNavTests {
         #expect(nav.sections[0].items[0].trailing == "1")
         #expect(nav.sections[1].badge == NavBadge(text: "1", tone: .human))
         #expect(nav.sections[2].items.first?.id == SheetsNav.hubItemId)
+        #expect(nav.sections[2].items.first?.href == "/knowledge?kind=sheet")
 
         #expect(SheetsNav.action(for: .navActivate(navigatorId: SheetsNav.navId, itemId: "sheet:0", newTab: false)) == .selectSheet(index: 0))
         #expect(SheetsNav.action(for: .navActivate(navigatorId: SheetsNav.navId, itemId: "proposal:prop-1", newTab: false)) == .focusProposal(id: "prop-1"))

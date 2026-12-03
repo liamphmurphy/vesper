@@ -1486,7 +1486,7 @@ struct RecorderScreen: View {
                 context.navigate("/chat")
             }
         case "sheet":
-            context.navigate("/sheets")
+            context.navigate("/knowledge?kind=sheet")
         default:
             context.navigate("/knowledge")
         }

@@ -29,7 +29,7 @@ type PageQuery struct {
 	Orphans      bool                 `json:"orphans,omitempty"`
 	Unresolved   bool                 `json:"unresolved,omitempty"`
 	IncludeAgent bool                 `json:"include_agent,omitempty"`
-	Kind         string               `json:"kind,omitempty"` // document, deck or design (see PageKind); empty keeps every kind
+	Kind         string               `json:"kind,omitempty"` // document, sheet, deck or design (see PageKindFor); empty keeps every kind
 	Limit        int                  `json:"limit,omitempty"`
 	Offset       int                  `json:"offset,omitempty"`
 }
@@ -46,9 +46,11 @@ type PageRow struct {
 	Pending    int                  `json:"pending"`
 	Unresolved int                  `json:"unresolved"`
 	WordCount  int                  `json:"word_count"`
-	// Kind is what the page holds: document, or a deck or design whose body is CanvasID (LAZYAGENTS-212).
-	Kind     string     `json:"kind"`
-	CanvasID *uuid.UUID `json:"canvas_id,omitempty"`
+	// Kind is what the page holds: document, a sheet whose body is SheetWorkbookID,
+	// or a deck or design whose body is CanvasID (LAZYAGENTS-212).
+	Kind            string     `json:"kind"`
+	CanvasID        *uuid.UUID `json:"canvas_id,omitempty"`
+	SheetWorkbookID *uuid.UUID `json:"sheet_workbook_id,omitempty"`
 }
 
 // PageKind is what a page linked to a canvas of canvasKind holds: a deck, a design, else a document.
@@ -59,6 +61,14 @@ func PageKind(canvasKind string) string {
 	default:
 		return "document"
 	}
+}
+
+// PageKindFor returns what a Knowledge page holds given its linked canvas kind and workbook id.
+func PageKindFor(canvasKind string, sheetWorkbookID *uuid.UUID) string {
+	if sheetWorkbookID != nil {
+		return "sheet"
+	}
+	return PageKind(canvasKind)
 }
 
 type PageTable struct {
@@ -75,9 +85,9 @@ func QueryPages(ctx context.Context, q *store.Queries, ws uuid.UUID, in PageQuer
 	in.Limit = min(200, in.Limit)
 	in.Offset = max(0, in.Offset)
 	switch in.Kind {
-	case "", "document", "deck", "design":
+	case "", "document", "sheet", "deck", "design":
 	default:
-		return out, apperr.Invalid("kind", "kind is document, deck or design")
+		return out, apperr.Invalid("kind", "kind is document, sheet, deck or design")
 	}
 	if in.LinksTo != nil {
 		if _, err := q.GetArtifact(ctx, store.GetArtifactParams{ID: *in.LinksTo, WorkspaceID: ws, Viewer: pageview.From(ctx).UserID}); err != nil {
@@ -104,7 +114,7 @@ func QueryPages(ctx context.Context, q *store.Queries, ws uuid.UUID, in PageQuer
 		rows = rows[:in.Limit]
 	}
 	for _, a := range rows {
-		out.Rows = append(out.Rows, PageRow{ID: a.ID, Title: a.Title, Path: deref(a.Path), Audience: a.Audience, Summary: a.Summary, Properties: artifacts.DecodeProperties(a.Properties), Updated: a.UpdatedAt, Version: a.CurrentVersionID, Pending: int(a.Pending), Unresolved: int(a.Unresolved), WordCount: int(a.WordCount), Kind: PageKind(a.CanvasKind), CanvasID: a.CanvasID})
+		out.Rows = append(out.Rows, PageRow{ID: a.ID, Title: a.Title, Path: deref(a.Path), Audience: a.Audience, Summary: a.Summary, Properties: artifacts.DecodeProperties(a.Properties), Updated: a.UpdatedAt, Version: a.CurrentVersionID, Pending: int(a.Pending), Unresolved: int(a.Unresolved), WordCount: int(a.WordCount), Kind: PageKindFor(a.CanvasKind, a.SheetWorkbookID), CanvasID: a.CanvasID, SheetWorkbookID: a.SheetWorkbookID})
 	}
 	return out, nil
 }

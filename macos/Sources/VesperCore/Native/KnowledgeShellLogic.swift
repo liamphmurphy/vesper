@@ -405,6 +405,7 @@ public struct KnowledgeUnresolvedTarget: Sendable, Equatable, Hashable, Identifi
 
 /// Target for `KnowledgePageEditorSlot` (seam for LAZYAGENTS-288).
 public enum KnowledgePageContentTarget: Sendable, Equatable {
+    case sheet(workbookId: String, hostedPath: String)
     case deck(canvasId: String, hostedPath: String)
     case design(canvasId: String, hostedPath: String)
     case pdf(sourcePath: String, title: String)
@@ -832,10 +833,13 @@ public enum KnowledgeShellLogic: Sendable {
     }
 
     /// Returns the navigation href for a Knowledge explorer row.
-    /// Designs and slide decks open in their dedicated full-screen editors so their
-    /// layers/thumbnails sidebar and properties inspector own the window chrome
-    /// instead of stacking a second panel next to the Knowledge explorer.
+    /// Sheets, designs and slide decks open in their dedicated full-screen editors so their
+    /// own sidebar and inspector own the window chrome instead of stacking a second panel next
+    /// to the Knowledge explorer.
     public static func pageHref(for row: KnowledgePageRow) -> String {
+        if row.kind == .sheet, let wid = row.sheetWorkbookId, !wid.isEmpty {
+            return "/sheets/\(wid)"
+        }
         if row.kind == .design, let cid = row.canvasId, !cid.isEmpty {
             return "/apps/designs/\(cid)"
         }
@@ -1298,6 +1302,7 @@ public enum KnowledgeShellLogic: Sendable {
 
     public static func pageSymbol(kind: KnowledgePageKind, hasQuery: Bool = false) -> String {
         switch kind {
+        case .sheet: return "tablecells"
         case .deck: return "play.rectangle"
         case .design: return "pencil.and.ruler"
         case .document: return hasQuery ? "rectangle.split.3x1" : "doc.text"
@@ -1314,7 +1319,7 @@ public enum KnowledgeShellLogic: Sendable {
         let toReview = allPages.filter { $0.pending > 0 }
         let latest = recentPages.first
         let rest = recentPages.count > 1 ? Array(recentPages.dropFirst()) : []
-        var counts: [KnowledgePageKind: Int] = [.document: 0, .deck: 0, .design: 0]
+        var counts: [KnowledgePageKind: Int] = [.document: 0, .sheet: 0, .deck: 0, .design: 0]
         for row in allPages {
             counts[row.kind, default: 0] += 1
         }
@@ -1452,6 +1457,10 @@ public enum KnowledgeShellLogic: Sendable {
         }
         let encodedForward = APIQuery.encode(forwardedItems)
 
+        if page.kind == .sheet, let wid = page.sheetWorkbookId, !wid.isEmpty {
+            let path = "/sheets/\(wid)" + (encodedForward.isEmpty ? "" : "?\(encodedForward)")
+            return .sheet(workbookId: wid, hostedPath: path)
+        }
         if page.kind == .deck, let cid = page.canvasId, !cid.isEmpty {
             let path = "/apps/slides/\(cid)" + (encodedForward.isEmpty ? "" : "?\(encodedForward)")
             return .deck(canvasId: cid, hostedPath: path)

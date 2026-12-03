@@ -91,6 +91,7 @@ public enum KnowledgeQuickSwitcherLogic: Sendable {
                 let tags = KnowledgeShellLogic.tags(of: page.properties).map { "#\($0)" }
                 let subtitle = ([folder] + tags.prefix(3)).joined(separator: " \u{00B7} ")
                 let badge: String? = switch page.kind {
+                case .sheet: "Sheet"
                 case .deck: "Deck"
                 case .design: "Design"
                 case .document: page.id == currentPageId ? "Open" : nil
