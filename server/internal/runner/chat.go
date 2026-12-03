@@ -334,6 +334,8 @@ func (r *Runner) finishChatTurn(ctx context.Context, c runCtx, turn store.RunTur
 		}
 		state, followup := "idle", false
 		replied, reply := false, ""
+		var suggestedPrompts []byte
+		var savedMsgID uuid.UUID
 		speaker := chatSpeaker(chat)
 		if run.State == "running" {
 			role, body := "assistant", res.Final
@@ -352,15 +354,21 @@ func (r *Runner) finishChatTurn(ctx context.Context, c runCtx, turn store.RunTur
 				if body, err = runs.GateSVGFences(ctx, q, chat, body); err != nil {
 					return err
 				}
+				if body, suggestedPrompts, err = runs.GateAndExtractSuggestedPrompts(ctx, q, chat, body); err != nil {
+					return err
+				}
 			}
 			// The opening line the chat showed while the turn worked stays in
 			// the conversation, as its own reply ahead of the answer.
-			if opening := strings.TrimSpace(res.Opening); role == "assistant" && opening != "" && opening != strings.TrimSpace(body) {
-				if opening, err = runs.GateSVGFences(ctx, q, chat, opening); err != nil {
-					return err
-				}
-				if _, err := q.AppendChatMessage(ctx, store.AppendChatMessageParams{SessionID: chat.ID, Role: role, BodyMd: opening, Harness: &run.Harness, Model: &run.Model, RunID: &run.ID, RunTurnID: &turn.ID, ContextRefs: []byte("[]"), Citations: []byte("[]"), PersonaID: speaker}); err != nil {
-					return err
+			if opening := strings.TrimSpace(res.Opening); role == "assistant" && opening != "" {
+				opening, _ = runs.ExtractSuggestedPrompts(opening)
+				if opening = strings.TrimSpace(opening); opening != "" && opening != strings.TrimSpace(body) {
+					if opening, err = runs.GateSVGFences(ctx, q, chat, opening); err != nil {
+						return err
+					}
+					if _, err := q.AppendChatMessage(ctx, store.AppendChatMessageParams{SessionID: chat.ID, Role: role, BodyMd: opening, Harness: &run.Harness, Model: &run.Model, RunID: &run.ID, RunTurnID: &turn.ID, ContextRefs: []byte("[]"), Citations: []byte("[]"), PersonaID: speaker}); err != nil {
+						return err
+					}
 				}
 			}
 			msg, err := q.AppendChatMessage(ctx, store.AppendChatMessageParams{SessionID: chat.ID, Role: role, BodyMd: body, Harness: &run.Harness, Model: &run.Model, RunID: &run.ID, RunTurnID: &turn.ID, ContextRefs: []byte("[]"), Citations: citations, Usage: usage, PersonaID: personaFor(role, speaker)})
@@ -368,6 +376,7 @@ func (r *Runner) finishChatTurn(ctx context.Context, c runCtx, turn store.RunTur
 				return err
 			}
 			if role == "assistant" {
+				savedMsgID = msg.ID
 				r.preSynthesizeReply(ctx, c, turn, chat, body)
 			}
 			// The turn's videos (finished or not) show on the reply it stored.
@@ -501,6 +510,12 @@ func (r *Runner) finishChatTurn(ctx context.Context, c runCtx, turn store.RunTur
 			// A thread waits for the person's next reply, like a chat, but hands
 			// nothing on to other personas.
 			if chat.AnchorMessageID != nil {
+				if replied && len(suggestedPrompts) > 2 && savedMsgID != uuid.Nil {
+					return q.SetChatMessageSuggestedPrompts(ctx, store.SetChatMessageSuggestedPromptsParams{
+						ID:               savedMsgID,
+						SuggestedPrompts: suggestedPrompts,
+					})
+				}
 				return nil
 			}
 			// An aside answers one question: it hands nothing on and keeps no
@@ -524,7 +539,24 @@ func (r *Runner) finishChatTurn(ctx context.Context, c runCtx, turn store.RunTur
 		if err := runs.ResumePendingChatSteer(ctx, q, chat.ID, run.ID, 0); err != nil {
 			return err
 		}
-		return runs.SendNextFollowup(ctx, q, chat.ID, 0)
+		if err := runs.SendNextFollowup(ctx, q, chat.ID, 0); err != nil {
+			return err
+		}
+		// Attach suggested follow-ups only when the chat actually settled to
+		// idle (no persona relay, steer, or queued follow-up took over).
+		if len(suggestedPrompts) > 2 && savedMsgID != uuid.Nil {
+			latest, err := q.GetChatSession(ctx, store.GetChatSessionParams{ID: chat.ID, WorkspaceID: chat.WorkspaceID})
+			if err != nil {
+				return err
+			}
+			if latest.State == "idle" {
+				return q.SetChatMessageSuggestedPrompts(ctx, store.SetChatMessageSuggestedPromptsParams{
+					ID:               savedMsgID,
+					SuggestedPrompts: suggestedPrompts,
+				})
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		r.Log.Error("finish chat turn", "run", c.run.ID, "err", err)

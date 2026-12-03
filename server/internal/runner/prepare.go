@@ -843,9 +843,16 @@ func agentsSection(ctx context.Context, q *store.Queries, c runCtx, paths []stri
 		if err != nil {
 			return nil, nil, "Could not load the conversation's persona.", fmt.Errorf("chat svg capability: %w", err)
 		}
+		suggestFollowups, err := runs.SpeakerSuggestsFollowups(ctx, q, chat)
+		if err != nil {
+			return nil, nil, "Could not load the conversation's persona.", fmt.Errorf("chat followups preference: %w", err)
+		}
 		spec := baseSpec
 		// Canvases, Custom Apps, PDFs, workflow editing and SVG are skills.
 		spec.Instructions += agents.AssistantRecommendSection + agents.AssistantRichRepliesSection + agents.AssistantKnowledgeSection + agents.AssistantWorkflowSection
+		if suggestFollowups {
+			spec.Instructions += agents.AssistantFollowupsSection
+		}
 		buildWorkflows, err := runs.SpeakerCanCreateWorkflows(ctx, q, chat)
 		if err != nil {
 			return nil, nil, "Could not load the conversation's persona.", fmt.Errorf("chat workflow capability: %w", err)

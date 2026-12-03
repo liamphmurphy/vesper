@@ -78,12 +78,12 @@ WITH next AS (
   INSERT INTO chat_messages (session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, persona_id)
   SELECT $1, next.seq, $2, $3, $4, $5, $6, $7,
          $8, $9, $10, $11
-  FROM next RETURNING id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at
+  FROM next RETURNING id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at, suggested_prompts
 ), touch AS (
   UPDATE chat_sessions SET last_message_at = (SELECT created_at FROM ins), updated_at = now()
   WHERE id = $1
 )
-SELECT id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at FROM ins
+SELECT id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at, suggested_prompts FROM ins
 `
 
 type AppendChatMessageParams struct {
@@ -101,26 +101,27 @@ type AppendChatMessageParams struct {
 }
 
 type AppendChatMessageRow struct {
-	ID             uuid.UUID
-	SessionID      uuid.UUID
-	Seq            int64
-	Role           string
-	BodyMd         string
-	Harness        *string
-	Model          *string
-	RunID          *uuid.UUID
-	RunTurnID      *uuid.UUID
-	ContextRefs    json.RawMessage
-	Citations      json.RawMessage
-	Usage          []byte
-	CreatedAt      time.Time
-	CodeChanges    json.RawMessage
-	PersonaID      *uuid.UUID
-	GitBranch      *string
-	GitCommitSha   *string
-	ChecklistState json.RawMessage
-	Bookmarked     bool
-	BookmarkedAt   *time.Time
+	ID               uuid.UUID
+	SessionID        uuid.UUID
+	Seq              int64
+	Role             string
+	BodyMd           string
+	Harness          *string
+	Model            *string
+	RunID            *uuid.UUID
+	RunTurnID        *uuid.UUID
+	ContextRefs      json.RawMessage
+	Citations        json.RawMessage
+	Usage            []byte
+	CreatedAt        time.Time
+	CodeChanges      json.RawMessage
+	PersonaID        *uuid.UUID
+	GitBranch        *string
+	GitCommitSha     *string
+	ChecklistState   json.RawMessage
+	Bookmarked       bool
+	BookmarkedAt     *time.Time
+	SuggestedPrompts json.RawMessage
 }
 
 // seq is allocated in the statement; concurrent appenders to one session collide on
@@ -161,6 +162,7 @@ func (q *Queries) AppendChatMessage(ctx context.Context, arg AppendChatMessagePa
 		&i.ChecklistState,
 		&i.Bookmarked,
 		&i.BookmarkedAt,
+		&i.SuggestedPrompts,
 	)
 	return i, err
 }
@@ -550,7 +552,7 @@ func (q *Queries) ChatMessageCounts(ctx context.Context, ids []uuid.UUID) ([]Cha
 }
 
 const chatMessageForTurn = `-- name: ChatMessageForTurn :one
-SELECT id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at FROM chat_messages WHERE run_turn_id = $1 AND role = 'user'
+SELECT id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at, suggested_prompts FROM chat_messages WHERE run_turn_id = $1 AND role = 'user'
 `
 
 func (q *Queries) ChatMessageForTurn(ctx context.Context, runTurnID *uuid.UUID) (ChatMessage, error) {
@@ -577,6 +579,7 @@ func (q *Queries) ChatMessageForTurn(ctx context.Context, runTurnID *uuid.UUID) 
 		&i.ChecklistState,
 		&i.Bookmarked,
 		&i.BookmarkedAt,
+		&i.SuggestedPrompts,
 	)
 	return i, err
 }
@@ -907,7 +910,7 @@ INSERT INTO chat_messages (
   session_id, seq, role, body_md, harness, model, context_refs, citations, code_changes, persona_id, git_branch, git_commit_sha
 )
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-RETURNING id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at
+RETURNING id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at, suggested_prompts
 `
 
 type CopyChatMessageForForkParams struct {
@@ -962,6 +965,7 @@ func (q *Queries) CopyChatMessageForFork(ctx context.Context, arg CopyChatMessag
 		&i.ChecklistState,
 		&i.Bookmarked,
 		&i.BookmarkedAt,
+		&i.SuggestedPrompts,
 	)
 	return i, err
 }
@@ -1403,8 +1407,8 @@ func (q *Queries) CreatePersonaCharacterProposal(ctx context.Context, arg Create
 }
 
 const createPersonaProposal = `-- name: CreatePersonaProposal :one
-INSERT INTO persona_proposals (chat_id, run_id, proposed_by, name, tone, color, custom_instructions, reason, avatar_job_id, character_svg)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id, chat_id, run_id, proposed_by, name, tone, color, custom_instructions, reason, state, persona_id, created_at, decided_at, avatar_job_id, character_svg
+INSERT INTO persona_proposals (chat_id, run_id, proposed_by, name, tone, color, custom_instructions, reason, avatar_job_id, character_svg, suggest_followups)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, COALESCE($11::boolean, true)) RETURNING id, chat_id, run_id, proposed_by, name, tone, color, custom_instructions, reason, state, persona_id, created_at, decided_at, avatar_job_id, character_svg, suggest_followups
 `
 
 type CreatePersonaProposalParams struct {
@@ -1418,6 +1422,7 @@ type CreatePersonaProposalParams struct {
 	Reason             string
 	AvatarJobID        *uuid.UUID
 	CharacterSvg       *string
+	SuggestFollowups   *bool
 }
 
 func (q *Queries) CreatePersonaProposal(ctx context.Context, arg CreatePersonaProposalParams) (PersonaProposal, error) {
@@ -1432,6 +1437,7 @@ func (q *Queries) CreatePersonaProposal(ctx context.Context, arg CreatePersonaPr
 		arg.Reason,
 		arg.AvatarJobID,
 		arg.CharacterSvg,
+		arg.SuggestFollowups,
 	)
 	var i PersonaProposal
 	err := row.Scan(
@@ -1450,6 +1456,7 @@ func (q *Queries) CreatePersonaProposal(ctx context.Context, arg CreatePersonaPr
 		&i.DecidedAt,
 		&i.AvatarJobID,
 		&i.CharacterSvg,
+		&i.SuggestFollowups,
 	)
 	return i, err
 }
@@ -1484,7 +1491,7 @@ func (q *Queries) DecidePersonaCharacterProposal(ctx context.Context, arg Decide
 
 const decidePersonaProposal = `-- name: DecidePersonaProposal :one
 UPDATE persona_proposals SET state = $1, persona_id = $2, decided_at = now()
-WHERE id = $3 RETURNING id, chat_id, run_id, proposed_by, name, tone, color, custom_instructions, reason, state, persona_id, created_at, decided_at, avatar_job_id, character_svg
+WHERE id = $3 RETURNING id, chat_id, run_id, proposed_by, name, tone, color, custom_instructions, reason, state, persona_id, created_at, decided_at, avatar_job_id, character_svg, suggest_followups
 `
 
 type DecidePersonaProposalParams struct {
@@ -1512,6 +1519,7 @@ func (q *Queries) DecidePersonaProposal(ctx context.Context, arg DecidePersonaPr
 		&i.DecidedAt,
 		&i.AvatarJobID,
 		&i.CharacterSvg,
+		&i.SuggestFollowups,
 	)
 	return i, err
 }
@@ -1711,7 +1719,7 @@ func (q *Queries) GetChatAttachment(ctx context.Context, arg GetChatAttachmentPa
 }
 
 const getChatMessage = `-- name: GetChatMessage :one
-SELECT id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at FROM chat_messages WHERE id = $1
+SELECT id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at, suggested_prompts FROM chat_messages WHERE id = $1
 `
 
 func (q *Queries) GetChatMessage(ctx context.Context, id uuid.UUID) (ChatMessage, error) {
@@ -1738,12 +1746,13 @@ func (q *Queries) GetChatMessage(ctx context.Context, id uuid.UUID) (ChatMessage
 		&i.ChecklistState,
 		&i.Bookmarked,
 		&i.BookmarkedAt,
+		&i.SuggestedPrompts,
 	)
 	return i, err
 }
 
 const getChatMessageByID = `-- name: GetChatMessageByID :one
-SELECT id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at FROM chat_messages WHERE id = $1 AND session_id = $2
+SELECT id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at, suggested_prompts FROM chat_messages WHERE id = $1 AND session_id = $2
 `
 
 type GetChatMessageByIDParams struct {
@@ -1775,6 +1784,7 @@ func (q *Queries) GetChatMessageByID(ctx context.Context, arg GetChatMessageByID
 		&i.ChecklistState,
 		&i.Bookmarked,
 		&i.BookmarkedAt,
+		&i.SuggestedPrompts,
 	)
 	return i, err
 }
@@ -1899,7 +1909,7 @@ func (q *Queries) IsScheduledRunChat(ctx context.Context, chatID *uuid.UUID) (bo
 }
 
 const lastChatUserMessage = `-- name: LastChatUserMessage :one
-SELECT id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at FROM chat_messages WHERE session_id = $1 AND role = 'user' ORDER BY seq DESC LIMIT 1
+SELECT id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at, suggested_prompts FROM chat_messages WHERE session_id = $1 AND role = 'user' ORDER BY seq DESC LIMIT 1
 `
 
 func (q *Queries) LastChatUserMessage(ctx context.Context, sessionID uuid.UUID) (ChatMessage, error) {
@@ -1926,12 +1936,13 @@ func (q *Queries) LastChatUserMessage(ctx context.Context, sessionID uuid.UUID) 
 		&i.ChecklistState,
 		&i.Bookmarked,
 		&i.BookmarkedAt,
+		&i.SuggestedPrompts,
 	)
 	return i, err
 }
 
 const listBookmarkedChatMessages = `-- name: ListBookmarkedChatMessages :many
-SELECT m.id, m.session_id, m.seq, m.role, m.body_md, m.harness, m.model, m.run_id, m.run_turn_id, m.context_refs, m.citations, m.usage, m.created_at, m.code_changes, m.persona_id, m.git_branch, m.git_commit_sha, m.checklist_state, m.bookmarked, m.bookmarked_at, COALESCE(p.name, '') AS persona_name
+SELECT m.id, m.session_id, m.seq, m.role, m.body_md, m.harness, m.model, m.run_id, m.run_turn_id, m.context_refs, m.citations, m.usage, m.created_at, m.code_changes, m.persona_id, m.git_branch, m.git_commit_sha, m.checklist_state, m.bookmarked, m.bookmarked_at, m.suggested_prompts, COALESCE(p.name, '') AS persona_name
 FROM chat_messages m
 LEFT JOIN personas p ON p.id = m.persona_id
 WHERE m.session_id = $1 AND m.bookmarked = true
@@ -1945,27 +1956,28 @@ type ListBookmarkedChatMessagesParams struct {
 }
 
 type ListBookmarkedChatMessagesRow struct {
-	ID             uuid.UUID
-	SessionID      uuid.UUID
-	Seq            int64
-	Role           string
-	BodyMd         string
-	Harness        *string
-	Model          *string
-	RunID          *uuid.UUID
-	RunTurnID      *uuid.UUID
-	ContextRefs    json.RawMessage
-	Citations      json.RawMessage
-	Usage          []byte
-	CreatedAt      time.Time
-	CodeChanges    json.RawMessage
-	PersonaID      *uuid.UUID
-	GitBranch      *string
-	GitCommitSha   *string
-	ChecklistState json.RawMessage
-	Bookmarked     bool
-	BookmarkedAt   *time.Time
-	PersonaName    string
+	ID               uuid.UUID
+	SessionID        uuid.UUID
+	Seq              int64
+	Role             string
+	BodyMd           string
+	Harness          *string
+	Model            *string
+	RunID            *uuid.UUID
+	RunTurnID        *uuid.UUID
+	ContextRefs      json.RawMessage
+	Citations        json.RawMessage
+	Usage            []byte
+	CreatedAt        time.Time
+	CodeChanges      json.RawMessage
+	PersonaID        *uuid.UUID
+	GitBranch        *string
+	GitCommitSha     *string
+	ChecklistState   json.RawMessage
+	Bookmarked       bool
+	BookmarkedAt     *time.Time
+	SuggestedPrompts json.RawMessage
+	PersonaName      string
 }
 
 func (q *Queries) ListBookmarkedChatMessages(ctx context.Context, arg ListBookmarkedChatMessagesParams) ([]ListBookmarkedChatMessagesRow, error) {
@@ -1998,6 +2010,7 @@ func (q *Queries) ListBookmarkedChatMessages(ctx context.Context, arg ListBookma
 			&i.ChecklistState,
 			&i.Bookmarked,
 			&i.BookmarkedAt,
+			&i.SuggestedPrompts,
 			&i.PersonaName,
 		); err != nil {
 			return nil, err
@@ -2048,7 +2061,7 @@ func (q *Queries) ListChatAttachmentsForMessages(ctx context.Context, messageIds
 }
 
 const listChatMessages = `-- name: ListChatMessages :many
-SELECT id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at FROM chat_messages WHERE session_id = $1 AND seq > $2 ORDER BY seq LIMIT $3
+SELECT id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at, suggested_prompts FROM chat_messages WHERE session_id = $1 AND seq > $2 ORDER BY seq LIMIT $3
 `
 
 type ListChatMessagesParams struct {
@@ -2087,6 +2100,7 @@ func (q *Queries) ListChatMessages(ctx context.Context, arg ListChatMessagesPara
 			&i.ChecklistState,
 			&i.Bookmarked,
 			&i.BookmarkedAt,
+			&i.SuggestedPrompts,
 		); err != nil {
 			return nil, err
 		}
@@ -2099,7 +2113,7 @@ func (q *Queries) ListChatMessages(ctx context.Context, arg ListChatMessagesPara
 }
 
 const listChatMessagesUpToSeq = `-- name: ListChatMessagesUpToSeq :many
-SELECT id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at FROM chat_messages WHERE session_id = $1 AND seq <= $2 ORDER BY seq ASC
+SELECT id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at, suggested_prompts FROM chat_messages WHERE session_id = $1 AND seq <= $2 ORDER BY seq ASC
 `
 
 type ListChatMessagesUpToSeqParams struct {
@@ -2137,6 +2151,7 @@ func (q *Queries) ListChatMessagesUpToSeq(ctx context.Context, arg ListChatMessa
 			&i.ChecklistState,
 			&i.Bookmarked,
 			&i.BookmarkedAt,
+			&i.SuggestedPrompts,
 		); err != nil {
 			return nil, err
 		}
@@ -2512,7 +2527,7 @@ func (q *Queries) ListPersonaCharacterProposals(ctx context.Context, chatID uuid
 }
 
 const listPersonaProposals = `-- name: ListPersonaProposals :many
-SELECT id, chat_id, run_id, proposed_by, name, tone, color, custom_instructions, reason, state, persona_id, created_at, decided_at, avatar_job_id, character_svg FROM persona_proposals WHERE chat_id = $1 ORDER BY created_at, id
+SELECT id, chat_id, run_id, proposed_by, name, tone, color, custom_instructions, reason, state, persona_id, created_at, decided_at, avatar_job_id, character_svg, suggest_followups FROM persona_proposals WHERE chat_id = $1 ORDER BY created_at, id
 `
 
 func (q *Queries) ListPersonaProposals(ctx context.Context, chatID uuid.UUID) ([]PersonaProposal, error) {
@@ -2540,6 +2555,7 @@ func (q *Queries) ListPersonaProposals(ctx context.Context, chatID uuid.UUID) ([
 			&i.DecidedAt,
 			&i.AvatarJobID,
 			&i.CharacterSvg,
+			&i.SuggestFollowups,
 		); err != nil {
 			return nil, err
 		}
@@ -2812,7 +2828,7 @@ func (q *Queries) LockPersonaCharacterProposal(ctx context.Context, arg LockPers
 }
 
 const lockPersonaProposal = `-- name: LockPersonaProposal :one
-SELECT id, chat_id, run_id, proposed_by, name, tone, color, custom_instructions, reason, state, persona_id, created_at, decided_at, avatar_job_id, character_svg FROM persona_proposals WHERE id = $1 AND chat_id = $2 FOR UPDATE
+SELECT id, chat_id, run_id, proposed_by, name, tone, color, custom_instructions, reason, state, persona_id, created_at, decided_at, avatar_job_id, character_svg, suggest_followups FROM persona_proposals WHERE id = $1 AND chat_id = $2 FOR UPDATE
 `
 
 type LockPersonaProposalParams struct {
@@ -2839,6 +2855,7 @@ func (q *Queries) LockPersonaProposal(ctx context.Context, arg LockPersonaPropos
 		&i.DecidedAt,
 		&i.AvatarJobID,
 		&i.CharacterSvg,
+		&i.SuggestFollowups,
 	)
 	return i, err
 }
@@ -2905,7 +2922,7 @@ func (q *Queries) OwnsChatRun(ctx context.Context, arg OwnsChatRunParams) (bool,
 }
 
 const pageChatMessages = `-- name: PageChatMessages :many
-SELECT id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at FROM chat_messages
+SELECT id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at, suggested_prompts FROM chat_messages
 WHERE session_id = $1
   AND ($2::bigint IS NULL OR seq > $2::bigint)
   AND ($3::bigint IS NULL OR seq < $3::bigint)
@@ -2959,6 +2976,7 @@ func (q *Queries) PageChatMessages(ctx context.Context, arg PageChatMessagesPara
 			&i.ChecklistState,
 			&i.Bookmarked,
 			&i.BookmarkedAt,
+			&i.SuggestedPrompts,
 		); err != nil {
 			return nil, err
 		}
@@ -3176,7 +3194,7 @@ func (q *Queries) PersonaProposalAvatars(ctx context.Context, ids []uuid.UUID) (
 }
 
 const previousChatUserMessage = `-- name: PreviousChatUserMessage :one
-SELECT id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at FROM chat_messages WHERE session_id = $1 AND role = 'user' AND seq < $2
+SELECT id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at, suggested_prompts FROM chat_messages WHERE session_id = $1 AND role = 'user' AND seq < $2
 ORDER BY seq DESC LIMIT 1
 `
 
@@ -3209,6 +3227,7 @@ func (q *Queries) PreviousChatUserMessage(ctx context.Context, arg PreviousChatU
 		&i.ChecklistState,
 		&i.Bookmarked,
 		&i.BookmarkedAt,
+		&i.SuggestedPrompts,
 	)
 	return i, err
 }
@@ -3934,7 +3953,7 @@ UPDATE chat_messages
 SET bookmarked = $3,
     bookmarked_at = CASE WHEN $3 THEN now() ELSE NULL END
 WHERE id = $1 AND session_id = $2
-RETURNING id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at
+RETURNING id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at, suggested_prompts
 `
 
 type SetChatMessageBookmarkParams struct {
@@ -3967,6 +3986,7 @@ func (q *Queries) SetChatMessageBookmark(ctx context.Context, arg SetChatMessage
 		&i.ChecklistState,
 		&i.Bookmarked,
 		&i.BookmarkedAt,
+		&i.SuggestedPrompts,
 	)
 	return i, err
 }
@@ -3975,7 +3995,7 @@ const setChatMessageChecklistState = `-- name: SetChatMessageChecklistState :one
 UPDATE chat_messages
 SET checklist_state = $3
 WHERE id = $1 AND session_id = $2
-RETURNING id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at
+RETURNING id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at, suggested_prompts
 `
 
 type SetChatMessageChecklistStateParams struct {
@@ -4008,6 +4028,7 @@ func (q *Queries) SetChatMessageChecklistState(ctx context.Context, arg SetChatM
 		&i.ChecklistState,
 		&i.Bookmarked,
 		&i.BookmarkedAt,
+		&i.SuggestedPrompts,
 	)
 	return i, err
 }
@@ -4038,6 +4059,20 @@ type SetChatMessageGitRefParams struct {
 
 func (q *Queries) SetChatMessageGitRef(ctx context.Context, arg SetChatMessageGitRefParams) error {
 	_, err := q.db.Exec(ctx, setChatMessageGitRef, arg.ID, arg.GitBranch, arg.GitCommitSha)
+	return err
+}
+
+const setChatMessageSuggestedPrompts = `-- name: SetChatMessageSuggestedPrompts :exec
+UPDATE chat_messages SET suggested_prompts = $2 WHERE id = $1
+`
+
+type SetChatMessageSuggestedPromptsParams struct {
+	ID               uuid.UUID
+	SuggestedPrompts json.RawMessage
+}
+
+func (q *Queries) SetChatMessageSuggestedPrompts(ctx context.Context, arg SetChatMessageSuggestedPromptsParams) error {
+	_, err := q.db.Exec(ctx, setChatMessageSuggestedPrompts, arg.ID, arg.SuggestedPrompts)
 	return err
 }
 

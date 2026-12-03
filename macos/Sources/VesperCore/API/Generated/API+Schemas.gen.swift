@@ -4543,6 +4543,8 @@ extension API {
         public var scheduledRun: ChatMessageScheduledRun?
         /// 1-based, monotonic per chat
         public var seq: Swift.Int
+        /// Optional follow-up prompts suggested at the end of an assistant reply (0–3). Rendered in the composer rail only when this message is the latest idle reply.
+        public var suggestedPrompts: [ChatSuggestedPrompt]?
         /// The run turn that produced an assistant message, or that a system message ended (the turn failed)
         public var turnSeq: Swift.Int?
         /// Reported input not served from cache
@@ -4607,6 +4609,7 @@ extension API {
             runId: Swift.String? = nil,
             scheduledRun: ChatMessageScheduledRun? = nil,
             seq: Swift.Int,
+            suggestedPrompts: [ChatSuggestedPrompt]? = nil,
             turnSeq: Swift.Int? = nil,
             uncachedInputTokens: Swift.Int? = nil,
             unreportedInputTokens: Swift.Int? = nil
@@ -4638,6 +4641,7 @@ extension API {
             self.runId = runId
             self.scheduledRun = scheduledRun
             self.seq = seq
+            self.suggestedPrompts = suggestedPrompts
             self.turnSeq = turnSeq
             self.uncachedInputTokens = uncachedInputTokens
             self.unreportedInputTokens = unreportedInputTokens
@@ -4671,6 +4675,7 @@ extension API {
             case runId = "run_id"
             case scheduledRun = "scheduled_run"
             case seq
+            case suggestedPrompts = "suggested_prompts"
             case turnSeq = "turn_seq"
             case uncachedInputTokens = "uncached_input_tokens"
             case unreportedInputTokens = "unreported_input_tokens"
@@ -4705,6 +4710,7 @@ extension API {
             self.runId = try c.decodeIfPresent(Swift.String.self, forKey: .runId)
             self.scheduledRun = try c.decodeIfPresent(ChatMessageScheduledRun.self, forKey: .scheduledRun)
             self.seq = try c.decode(Swift.Int.self, forKey: .seq)
+            self.suggestedPrompts = try c.decodeIfPresent([ChatSuggestedPrompt].self, forKey: .suggestedPrompts)
             self.turnSeq = try c.decodeIfPresent(Swift.Int.self, forKey: .turnSeq)
             self.uncachedInputTokens = try c.decodeIfPresent(Swift.Int.self, forKey: .uncachedInputTokens)
             self.unreportedInputTokens = try c.decodeIfPresent(Swift.Int.self, forKey: .unreportedInputTokens)
@@ -4739,6 +4745,7 @@ extension API {
             try c.encodeIfPresent(runId, forKey: .runId)
             try c.encodeIfPresent(scheduledRun, forKey: .scheduledRun)
             try c.encode(seq, forKey: .seq)
+            try c.encodeIfPresent(suggestedPrompts, forKey: .suggestedPrompts)
             try c.encodeIfPresent(turnSeq, forKey: .turnSeq)
             try c.encodeIfPresent(uncachedInputTokens, forKey: .uncachedInputTokens)
             try c.encodeIfPresent(unreportedInputTokens, forKey: .unreportedInputTokens)
@@ -6613,6 +6620,45 @@ extension API {
             try c.encode(id, forKey: .id)
             try c.encode(messageId, forKey: .messageId)
             try c.encode(state, forKey: .state)
+        }
+    }
+
+    public struct ChatSuggestedPrompt: Codable, Sendable, Equatable {
+        /// Short card title shown in the composer rail
+        public var label: Swift.String
+        /// Full message sent on the person's behalf when selected
+        public var prompt: Swift.String
+        /// Optional brief detail preview shown under the title
+        public var subtitle: Swift.String?
+
+        public init(
+            label: Swift.String,
+            prompt: Swift.String,
+            subtitle: Swift.String? = nil
+        ) {
+            self.label = label
+            self.prompt = prompt
+            self.subtitle = subtitle
+        }
+
+        enum CodingKeys: Swift.String, CodingKey {
+            case label
+            case prompt
+            case subtitle
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.label = try c.decode(Swift.String.self, forKey: .label)
+            self.prompt = try c.decode(Swift.String.self, forKey: .prompt)
+            self.subtitle = try c.decodeIfPresent(Swift.String.self, forKey: .subtitle)
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(label, forKey: .label)
+            try c.encode(prompt, forKey: .prompt)
+            try c.encodeIfPresent(subtitle, forKey: .subtitle)
         }
     }
 
@@ -17374,6 +17420,8 @@ extension API {
         public var name: Swift.String
         /// https://host/owner/repo(.git), ssh://git@host/owner/repo(.git) or git@host:owner/repo(.git); no credentials in the URL
         public var repos: [Swift.String]?
+        /// Whether this persona may offer up to 3 follow-up prompts after replies (defaults to true)
+        public var suggestFollowups: Swift.Bool?
         /// How the assistant writes; each maps to one fixed prompt sentence on the server
         public var tone: PersonaTone?
 
@@ -17387,6 +17435,7 @@ extension API {
             isDefault: Swift.Bool? = nil,
             name: Swift.String,
             repos: [Swift.String]? = nil,
+            suggestFollowups: Swift.Bool? = nil,
             tone: PersonaTone? = nil
         ) {
             self.capabilities = capabilities
@@ -17398,6 +17447,7 @@ extension API {
             self.isDefault = isDefault
             self.name = name
             self.repos = repos
+            self.suggestFollowups = suggestFollowups
             self.tone = tone
         }
 
@@ -17411,6 +17461,7 @@ extension API {
             case isDefault = "is_default"
             case name
             case repos
+            case suggestFollowups = "suggest_followups"
             case tone
         }
 
@@ -17425,6 +17476,7 @@ extension API {
             self.isDefault = try c.decodeIfPresent(Swift.Bool.self, forKey: .isDefault)
             self.name = try c.decode(Swift.String.self, forKey: .name)
             self.repos = try c.decodeIfPresent([Swift.String].self, forKey: .repos)
+            self.suggestFollowups = try c.decodeIfPresent(Swift.Bool.self, forKey: .suggestFollowups)
             self.tone = try c.decodeIfPresent(PersonaTone.self, forKey: .tone)
         }
 
@@ -17439,6 +17491,7 @@ extension API {
             try c.encodeIfPresent(isDefault, forKey: .isDefault)
             try c.encode(name, forKey: .name)
             try c.encodeIfPresent(repos, forKey: .repos)
+            try c.encodeIfPresent(suggestFollowups, forKey: .suggestFollowups)
             try c.encodeIfPresent(tone, forKey: .tone)
         }
     }
@@ -18253,6 +18306,8 @@ extension API {
         public var stateMedia: PersonaStateMediaSummary?
         /// Whether generated state loops are shown; turning this off preserves stored loops
         public var stateMediaEnabled: Swift.Bool
+        /// Whether this persona may offer up to 3 clickable follow-up prompts above the composer after replies (defaults to true)
+        public var suggestFollowups: Swift.Bool?
         /// How the assistant writes; each maps to one fixed prompt sentence on the server
         public var tone: PersonaTone
         public var updatedAt: Swift.String
@@ -18301,6 +18356,7 @@ extension API {
             revision: Swift.Int,
             stateMedia: PersonaStateMediaSummary? = nil,
             stateMediaEnabled: Swift.Bool,
+            suggestFollowups: Swift.Bool? = nil,
             tone: PersonaTone,
             updatedAt: Swift.String,
             voice: PersonaVoice,
@@ -18330,6 +18386,7 @@ extension API {
             self.revision = revision
             self.stateMedia = stateMedia
             self.stateMediaEnabled = stateMediaEnabled
+            self.suggestFollowups = suggestFollowups
             self.tone = tone
             self.updatedAt = updatedAt
             self.voice = voice
@@ -18361,6 +18418,7 @@ extension API {
             case revision
             case stateMedia = "state_media"
             case stateMediaEnabled = "state_media_enabled"
+            case suggestFollowups = "suggest_followups"
             case tone
             case updatedAt = "updated_at"
             case voice
@@ -18393,6 +18451,7 @@ extension API {
             self.revision = try c.decode(Swift.Int.self, forKey: .revision)
             self.stateMedia = try c.decodeIfPresent(PersonaStateMediaSummary.self, forKey: .stateMedia)
             self.stateMediaEnabled = try c.decode(Swift.Bool.self, forKey: .stateMediaEnabled)
+            self.suggestFollowups = try c.decodeIfPresent(Swift.Bool.self, forKey: .suggestFollowups)
             self.tone = try c.decode(PersonaTone.self, forKey: .tone)
             self.updatedAt = try c.decode(Swift.String.self, forKey: .updatedAt)
             self.voice = try c.decode(PersonaVoice.self, forKey: .voice)
@@ -18425,6 +18484,7 @@ extension API {
             try c.encode(revision, forKey: .revision)
             try c.encodeIfPresent(stateMedia, forKey: .stateMedia)
             try c.encode(stateMediaEnabled, forKey: .stateMediaEnabled)
+            try c.encodeIfPresent(suggestFollowups, forKey: .suggestFollowups)
             try c.encode(tone, forKey: .tone)
             try c.encode(updatedAt, forKey: .updatedAt)
             try c.encode(voice, forKey: .voice)
@@ -18833,6 +18893,8 @@ extension API {
         public var revision: Swift.Int
         /// Show or hide generated state loops without deleting them
         public var stateMediaEnabled: Swift.Bool?
+        /// Whether this persona may offer up to 3 follow-up prompts after replies
+        public var suggestFollowups: Swift.Bool?
         /// How the assistant writes; each maps to one fixed prompt sentence on the server
         public var tone: PersonaTone?
         /// off: silent. popout: speaks only in the companion pop-out. always: speaks new replies in the chat too (the companion's mute still wins).
@@ -18886,6 +18948,7 @@ extension API {
             revealPace: PersonaRevealPace? = nil,
             revision: Swift.Int,
             stateMediaEnabled: Swift.Bool? = nil,
+            suggestFollowups: Swift.Bool? = nil,
             tone: PersonaTone? = nil,
             voiceMode: PersonaVoiceMode? = nil,
             voiceName: Swift.String? = nil,
@@ -18905,6 +18968,7 @@ extension API {
             self.revealPace = revealPace
             self.revision = revision
             self.stateMediaEnabled = stateMediaEnabled
+            self.suggestFollowups = suggestFollowups
             self.tone = tone
             self.voiceMode = voiceMode
             self.voiceName = voiceName
@@ -18926,6 +18990,7 @@ extension API {
             case revealPace = "reveal_pace"
             case revision
             case stateMediaEnabled = "state_media_enabled"
+            case suggestFollowups = "suggest_followups"
             case tone
             case voiceMode = "voice_mode"
             case voiceName = "voice_name"
@@ -18948,6 +19013,7 @@ extension API {
             self.revealPace = try c.decodeIfPresent(PersonaRevealPace.self, forKey: .revealPace)
             self.revision = try c.decode(Swift.Int.self, forKey: .revision)
             self.stateMediaEnabled = try c.decodeIfPresent(Swift.Bool.self, forKey: .stateMediaEnabled)
+            self.suggestFollowups = try c.decodeIfPresent(Swift.Bool.self, forKey: .suggestFollowups)
             self.tone = try c.decodeIfPresent(PersonaTone.self, forKey: .tone)
             self.voiceMode = try c.decodeIfPresent(PersonaVoiceMode.self, forKey: .voiceMode)
             self.voiceName = try c.decodeIfPresent(Swift.String.self, forKey: .voiceName)
@@ -18970,6 +19036,7 @@ extension API {
             try c.encodeIfPresent(revealPace, forKey: .revealPace)
             try c.encode(revision, forKey: .revision)
             try c.encodeIfPresent(stateMediaEnabled, forKey: .stateMediaEnabled)
+            try c.encodeIfPresent(suggestFollowups, forKey: .suggestFollowups)
             try c.encodeIfPresent(tone, forKey: .tone)
             try c.encodeIfPresent(voiceMode, forKey: .voiceMode)
             try c.encodeIfPresent(voiceName, forKey: .voiceName)
@@ -19004,6 +19071,8 @@ extension API {
         /// Why the proposing persona thinks it helps
         public var reason: Swift.String
         public var state: State
+        /// Whether the proposed persona will offer follow-up prompts after replies (defaults to true)
+        public var suggestFollowups: Swift.Bool?
         /// How the assistant writes; each maps to one fixed prompt sentence on the server
         public var tone: PersonaTone
 
@@ -19045,6 +19114,7 @@ extension API {
             proposedBy: PersonaSummary? = nil,
             reason: Swift.String,
             state: State,
+            suggestFollowups: Swift.Bool? = nil,
             tone: PersonaTone
         ) {
             self.avatarAttachmentId = avatarAttachmentId
@@ -19061,6 +19131,7 @@ extension API {
             self.proposedBy = proposedBy
             self.reason = reason
             self.state = state
+            self.suggestFollowups = suggestFollowups
             self.tone = tone
         }
 
@@ -19079,6 +19150,7 @@ extension API {
             case proposedBy = "proposed_by"
             case reason
             case state
+            case suggestFollowups = "suggest_followups"
             case tone
         }
 
@@ -19098,6 +19170,7 @@ extension API {
             self.proposedBy = try c.decodeIfPresent(PersonaSummary.self, forKey: .proposedBy)
             self.reason = try c.decode(Swift.String.self, forKey: .reason)
             self.state = try c.decode(State.self, forKey: .state)
+            self.suggestFollowups = try c.decodeIfPresent(Swift.Bool.self, forKey: .suggestFollowups)
             self.tone = try c.decode(PersonaTone.self, forKey: .tone)
         }
 
@@ -19117,6 +19190,7 @@ extension API {
             try c.encodeIfPresent(proposedBy, forKey: .proposedBy)
             try c.encode(reason, forKey: .reason)
             try c.encode(state, forKey: .state)
+            try c.encodeIfPresent(suggestFollowups, forKey: .suggestFollowups)
             try c.encode(tone, forKey: .tone)
         }
     }

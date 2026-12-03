@@ -348,6 +348,7 @@ type PersonaProposalInput struct {
 	Name, Tone, Color, Instructions, Reason string
 	AvatarPrompt                            string
 	CharacterSVG                            string
+	SuggestFollowups                        *bool
 }
 
 // Where a proposed persona's picture stands (PersonaProposalAvatars).
@@ -460,7 +461,7 @@ func (s *Service) ProposePersona(ctx context.Context, ws, runID uuid.UUID, in Pe
 			}
 			jobID = &job.ID
 		}
-		out, err = q.CreatePersonaProposal(ctx, store.CreatePersonaProposalParams{ChatID: chat.ID, RunID: &run.ID, ProposedBy: &p.ID, Name: d.Name, Tone: d.Tone, Color: d.Color, CustomInstructions: d.Instructions, Reason: reason, AvatarJobID: jobID, CharacterSvg: charSVG})
+		out, err = q.CreatePersonaProposal(ctx, store.CreatePersonaProposalParams{ChatID: chat.ID, RunID: &run.ID, ProposedBy: &p.ID, Name: d.Name, Tone: d.Tone, Color: d.Color, CustomInstructions: d.Instructions, Reason: reason, AvatarJobID: jobID, CharacterSvg: charSVG, SuggestFollowups: in.SuggestFollowups})
 		if err != nil {
 			return err
 		}
@@ -564,7 +565,8 @@ func (s *Service) DecidePersonaProposal(ctx context.Context, ws, user, chatID, i
 		if hasAvatar && avatar.AvatarState == ProposalAvatarPending {
 			return apperr.Conflict("%s's picture is still being made; approve again in a moment, or decline.", prop.Name)
 		}
-		created, err := personas.CreateLocked(ctx, q, o, personas.NewInput{Name: prop.Name, Tone: &prop.Tone, Color: &prop.Color, Instructions: &prop.CustomInstructions, CharacterSVG: prop.CharacterSvg})
+		suggestFollowups := prop.SuggestFollowups
+		created, err := personas.CreateLocked(ctx, q, o, personas.NewInput{Name: prop.Name, Tone: &prop.Tone, Color: &prop.Color, Instructions: &prop.CustomInstructions, CharacterSVG: prop.CharacterSvg, SuggestFollowups: &suggestFollowups})
 		if err != nil {
 			return err
 		}

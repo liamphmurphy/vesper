@@ -419,6 +419,20 @@ func (s *Server) toMessages(ctx context.Context, msgs []store.ChatMessage) ([]ap
 				item.ChecklistState = &state
 			}
 		}
+		if m.Role == "assistant" && len(m.SuggestedPrompts) > 2 {
+			if prompts := runs.ParseSuggestedPrompts(m.SuggestedPrompts); len(prompts) > 0 {
+				outPrompts := make([]api.ChatSuggestedPrompt, 0, len(prompts))
+				for _, sp := range prompts {
+					entry := api.ChatSuggestedPrompt{Label: sp.Label, Prompt: sp.Prompt}
+					if sp.Subtitle != "" {
+						sub := sp.Subtitle
+						entry.Subtitle = &sub
+					}
+					outPrompts = append(outPrompts, entry)
+				}
+				item.SuggestedPrompts = &outPrompts
+			}
+		}
 		if m.Bookmarked {
 			b := true
 			item.Bookmarked = &b
@@ -862,9 +876,10 @@ func (s *Server) toProposals(ctx context.Context, rows []store.PersonaProposal) 
 	}
 	out := make([]api.PersonaProposal, 0, len(rows))
 	for _, r := range rows {
+		suggestFollowups := r.SuggestFollowups
 		item := api.PersonaProposal{
 			Id: r.ID, ChatId: r.ChatID, Name: r.Name, Tone: api.PersonaTone(r.Tone), Color: r.Color, CustomInstructions: r.CustomInstructions,
-			Reason: r.Reason, State: api.PersonaProposalState(r.State), CharacterSvg: r.CharacterSvg, CreatedAt: r.CreatedAt, DecidedAt: r.DecidedAt,
+			Reason: r.Reason, State: api.PersonaProposalState(r.State), CharacterSvg: r.CharacterSvg, SuggestFollowups: &suggestFollowups, CreatedAt: r.CreatedAt, DecidedAt: r.DecidedAt,
 		}
 		if p, ok := byID[deref(r.ProposedBy)]; ok {
 			item.ProposedBy = toPersonaSummary(p)
