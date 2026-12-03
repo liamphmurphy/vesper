@@ -81,6 +81,9 @@ func fetchURL(ctx context.Context, d Deps, c agents.Caller, in FetchURLIn) (any,
 		if isTemplate {
 			return nil, apperr.Conflict("URL template must appear verbatim in the person's prompt, chat messages, or space instructions")
 		}
+		if !agentdef.CapsOf(run.Harness).SearchResultURLs {
+			return nil, apperr.Conflict("URL must appear verbatim in the person's prompt, chat messages, or space instructions; this harness's web search doesn't report result URLs fetch_url can open")
+		}
 		return nil, apperr.Conflict("URL must appear verbatim in the person's prompt, chat messages, space instructions, or one of this run's WebSearch results; search first, then fetch a result URL exactly")
 	}
 

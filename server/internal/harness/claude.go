@@ -166,7 +166,7 @@ func buildClaudeConfig(ws Workspace, t Turn, commandHook bool) (claudeConfig, er
 	settingsFile := claudeConfigPath(t.ConfigTag, "claude-settings.json")
 	inputFile := claudeConfigPath(t.ConfigTag, "claude-input.jsonl")
 
-	files := SkillFiles(spec.Skills)
+	files := SkillFilesFor(spec.Skills, agentdef.HarnessClaudeCode)
 	files[mcpFile] = cfg
 	if commandHook {
 		files[toolHookPath] = toolHook

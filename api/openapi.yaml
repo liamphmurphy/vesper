@@ -9039,6 +9039,9 @@ components:
         permission_prompt: { type: boolean }
         native_cost: { type: boolean }
         resume: { type: boolean }
+        steer: { type: boolean, description: "A message sent during a running turn joins it; otherwise the turn is interrupted and the message answered next" }
+        search_result_urls: { type: boolean, description: "fetch_url can open the harness's web search results; otherwise only URLs the person gave" }
+        native_skills: { type: boolean, description: "The harness discovers Vesper skills by itself" }
     ScopeInfo:
       type: object
       required: [scope, description, brokered]

@@ -51,7 +51,7 @@ func SkillFiles(skills []agentdef.Skill) map[string][]byte {
 // .agents/skills). An index in AGENTS.md would point the others at
 // .lazyagents/skills, which SkillFilesFor writes for none of these.
 func nativeSkills(name string) bool {
-	return name == agentdef.HarnessClaudeCode || name == agentdef.HarnessCodex || name == agentdef.HarnessAntigravity
+	return agentdef.CapsOf(name).SkillsDir != ""
 }
 
 // skillsIndex is the AGENTS.md section for harnesses without native skills.
@@ -65,18 +65,19 @@ func skillsIndex(skills []agentdef.Skill) string {
 	return b.String()
 }
 
-// SkillFilesFor installs native skills for the selected harness.
+// SkillFilesFor installs native skills where the selected harness discovers them.
 func SkillFilesFor(skills []agentdef.Skill, name string) map[string][]byte {
 	files := SkillFiles(skills)
-	if name != agentdef.HarnessCodex && name != agentdef.HarnessAntigravity { // both discover .agents/skills
+	dir := agentdef.CapsOf(name).SkillsDir
+	if dir == "" || dir == claudeSkillsDir {
 		return files
 	}
 	out := map[string][]byte{}
 	for p, body := range files {
 		if p == SkillsExcludeFile {
-			body = []byte(strings.ReplaceAll(string(body), "/.claude/skills/", "/.agents/skills/"))
+			body = []byte(strings.ReplaceAll(string(body), "/"+claudeSkillsDir+"/", "/"+dir+"/"))
 		}
-		out[strings.ReplaceAll(p, ".claude/skills", ".agents/skills")] = body
+		out[strings.ReplaceAll(p, claudeSkillsDir, dir)] = body
 	}
 	return out
 }

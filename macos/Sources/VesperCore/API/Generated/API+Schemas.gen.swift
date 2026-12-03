@@ -13184,23 +13184,35 @@ extension API {
         public var label: Swift.String
         public var name: Harness
         public var nativeCost: Swift.Bool
+        /// The harness discovers Vesper skills by itself
+        public var nativeSkills: Swift.Bool?
         public var permissionPrompt: Swift.Bool
         public var resume: Swift.Bool
+        /// fetch_url can open the harness's web search results; otherwise only URLs the person gave
+        public var searchResultUrls: Swift.Bool?
+        /// A message sent during a running turn joins it; otherwise the turn is interrupted and the message answered next
+        public var steer: Swift.Bool?
         public var toolGating: Swift.Bool
 
         public init(
             label: Swift.String,
             name: Harness,
             nativeCost: Swift.Bool,
+            nativeSkills: Swift.Bool? = nil,
             permissionPrompt: Swift.Bool,
             resume: Swift.Bool,
+            searchResultUrls: Swift.Bool? = nil,
+            steer: Swift.Bool? = nil,
             toolGating: Swift.Bool
         ) {
             self.label = label
             self.name = name
             self.nativeCost = nativeCost
+            self.nativeSkills = nativeSkills
             self.permissionPrompt = permissionPrompt
             self.resume = resume
+            self.searchResultUrls = searchResultUrls
+            self.steer = steer
             self.toolGating = toolGating
         }
 
@@ -13208,8 +13220,11 @@ extension API {
             case label
             case name
             case nativeCost = "native_cost"
+            case nativeSkills = "native_skills"
             case permissionPrompt = "permission_prompt"
             case resume
+            case searchResultUrls = "search_result_urls"
+            case steer
             case toolGating = "tool_gating"
         }
 
@@ -13218,8 +13233,11 @@ extension API {
             self.label = try c.decode(Swift.String.self, forKey: .label)
             self.name = try c.decode(Harness.self, forKey: .name)
             self.nativeCost = try c.decode(Swift.Bool.self, forKey: .nativeCost)
+            self.nativeSkills = try c.decodeIfPresent(Swift.Bool.self, forKey: .nativeSkills)
             self.permissionPrompt = try c.decode(Swift.Bool.self, forKey: .permissionPrompt)
             self.resume = try c.decode(Swift.Bool.self, forKey: .resume)
+            self.searchResultUrls = try c.decodeIfPresent(Swift.Bool.self, forKey: .searchResultUrls)
+            self.steer = try c.decodeIfPresent(Swift.Bool.self, forKey: .steer)
             self.toolGating = try c.decode(Swift.Bool.self, forKey: .toolGating)
         }
 
@@ -13228,8 +13246,11 @@ extension API {
             try c.encode(label, forKey: .label)
             try c.encode(name, forKey: .name)
             try c.encode(nativeCost, forKey: .nativeCost)
+            try c.encodeIfPresent(nativeSkills, forKey: .nativeSkills)
             try c.encode(permissionPrompt, forKey: .permissionPrompt)
             try c.encode(resume, forKey: .resume)
+            try c.encodeIfPresent(searchResultUrls, forKey: .searchResultUrls)
+            try c.encodeIfPresent(steer, forKey: .steer)
             try c.encode(toolGating, forKey: .toolGating)
         }
     }
