@@ -3,7 +3,7 @@
 # headless design worker on the host against a local Postgres for development.
 SHELL := /bin/bash
 
-.PHONY: help signin dev-infra dev-infra-stop stop-dev dev api worker worker-deps runner gen gen-check test test-server test-worker test-mac lint build reset mac-app mac-golden
+.PHONY: help signin dev-infra dev-infra-stop stop-dev dev api worker worker-deps runner gen gen-check test test-server test-integration test-worker test-mac lint build reset mac-app mac-golden
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-13s %s\n", $$1, $$2}'
@@ -75,6 +75,9 @@ test: test-server test-worker ## Run backend and design-worker tests
 # httpapi and runner take ~17-19 min on a 4-core machine, past go test's 10m default.
 test-server: ## Run Go tests (database tests need TEST_DATABASE_URL)
 	cd server && go test -timeout 30m ./...
+
+test-integration: ## Run full-stack HTTP/MCP/Runner and compiled-binary integration tests (needs TEST_DATABASE_URL)
+	cd server && go test -v -timeout 15m ./internal/integration
 
 test-worker: worker-deps ## Typecheck the design worker and run its unit tests
 	cd design-worker && npm run typecheck

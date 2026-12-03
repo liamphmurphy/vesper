@@ -610,20 +610,10 @@ func TestDesignLibraryTools(t *testing.T) {
 	}
 	stub.set(false)
 
-	// Linking is a suggestion the person reviews; the body is unchanged until then.
-	out := e.call(token, "design_link_ticket", map[string]any{"canvas_id": id, "node_id": "n_ship", "ticket": e.payKey})
-	if out["pending_review"] != true || out["ops"] != 1.0 {
-		t.Fatalf("design_link_ticket: %v", out)
-	}
-	if n := e.count(`SELECT count(*) FROM design_frame_links WHERE canvas_id = $1 AND node_id = 'n_ship'`, id); n != 0 {
-		t.Fatalf("linked before review: %d", n)
-	}
-	var ops string
-	if err := e.pool.QueryRow(e.t.Context(), `SELECT ops::text FROM design_proposals WHERE canvas_id = $1`, id).Scan(&ops); err != nil || !strings.Contains(ops, `"link_ticket"`) || !strings.Contains(ops, e.payKey) {
-		t.Fatalf("proposal ops: %s %v", ops, err)
-	}
-	if code, out := e.tool(token, "design_link_ticket", map[string]any{"canvas_id": id, "node_id": "n_ship", "ticket": "NOPE-1"}); code != http.StatusUnprocessableEntity {
-		t.Fatalf("unknown ticket = %d %v", code, out)
+	// Work-mode ticket linking (design_link_ticket) was removed from ChatTools
+	// in commit ef4e2968, so chat runs are refused.
+	if code, out := e.tool(token, "design_link_ticket", map[string]any{"canvas_id": id, "node_id": "n_ship", "ticket": e.payKey}); code != http.StatusConflict || !strings.Contains(fmt.Sprint(out["message"]), "isn't available in chats") {
+		t.Fatalf("chat design_link_ticket = %d %v, want 409 chat refusal", code, out)
 	}
 }
 

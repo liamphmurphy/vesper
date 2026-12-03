@@ -105,9 +105,11 @@ func (s *Server) packsRoutes(mux *http.ServeMux) {
 				Body:        sk.Body,
 				Rationale:   "Imported from Vesper Pack " + p.Slug + " (" + p.Version + ")",
 			})
-			if err == nil {
-				stagedSkills = append(stagedSkills, prop)
+			if err != nil {
+				s.responseError(w, r, err)
+				return
 			}
+			stagedSkills = append(stagedSkills, prop)
 		}
 
 		writeSemanticJSON(w, map[string]any{
@@ -137,20 +139,29 @@ func (s *Server) packsRoutes(mux *http.ServeMux) {
 			CapabilityProfile: "propose_only",
 		}
 		if s.Pool != nil {
-			if rows, err := s.Pool.Query(r.Context(), `
+			rows, err := s.Pool.Query(r.Context(), `
 				SELECT slug, name, description
 				FROM custom_apps
 				WHERE workspace_id = $1
 				ORDER BY slug ASC
 				LIMIT 50
-			`, ws); err == nil {
-				for rows.Next() {
-					var app packs.PackCustomApp
-					if rows.Scan(&app.Slug, &app.Name, &app.Description) == nil {
-						out.CustomApps = append(out.CustomApps, app)
-					}
+			`, ws)
+			if err != nil {
+				s.responseError(w, r, err)
+				return
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var app packs.PackCustomApp
+				if err := rows.Scan(&app.Slug, &app.Name, &app.Description); err != nil {
+					s.responseError(w, r, err)
+					return
 				}
-				rows.Close()
+				out.CustomApps = append(out.CustomApps, app)
+			}
+			if err := rows.Err(); err != nil {
+				s.responseError(w, r, err)
+				return
 			}
 		}
 		writeSemanticJSON(w, out)

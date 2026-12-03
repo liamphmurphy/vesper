@@ -39,9 +39,9 @@ func testBundledPostgresDir(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pgBin := filepath.Join(repoRoot, "desktop", "resources", "postgres", "bin")
-	if _, err := os.Stat(filepath.Join(pgBin, "postgres")); err != nil {
-		t.Skipf("bundled postgres missing at %s", pgBin)
+	pgBin := findTestPostgresBinDir(repoRoot)
+	if pgBin == "" {
+		t.Skip("postgres/initdb binaries not found in VESPER_POSTGRES_BIN_DIR, macos/staged/postgres/bin, or PATH")
 	}
 	return pgBin
 }

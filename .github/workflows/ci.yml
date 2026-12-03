@@ -67,7 +67,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [httpapi, runner, other]
+        shard: [httpapi, runner, integration, other]
     services:
       postgres:
         image: postgres:17-alpine
@@ -91,9 +91,10 @@ jobs:
         working-directory: server
         run: |
           case "${{ matrix.shard }}" in
-            httpapi) go test -timeout 30m ./internal/httpapi ;;
-            runner)  go test -timeout 30m ./internal/runner ;;
-            other)   go test -timeout 30m $(go list ./... | grep -v -E 'internal/httpapi$|internal/runner$') ;;
+            httpapi)     go test -timeout 30m ./internal/httpapi ;;
+            runner)      go test -timeout 30m ./internal/runner ;;
+            integration) go test -v -timeout 15m ./internal/integration ;;
+            other)       go test -timeout 30m $(go list ./... | grep -v -E 'internal/(httpapi|runner|integration)$') ;;
           esac
 
   design-worker:

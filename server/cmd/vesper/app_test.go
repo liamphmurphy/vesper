@@ -13,6 +13,7 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -129,14 +130,40 @@ func TestImageResolutionPrefersBundledOverStaleDataDir(t *testing.T) {
 	}
 }
 
+func findTestPostgresBinDir(repoRoot string) string {
+	candidates := []string{
+		strings.TrimSpace(os.Getenv("VESPER_POSTGRES_BIN_DIR")),
+		filepath.Join(repoRoot, "macos", "staged", "postgres", "bin"),
+		"/usr/lib/postgresql/17/bin",
+		"/opt/homebrew/opt/postgresql@17/bin",
+		"/usr/local/opt/postgresql@17/bin",
+	}
+	if p, err := exec.LookPath("postgres"); err == nil {
+		candidates = append(candidates, filepath.Dir(p))
+	}
+	for _, dir := range candidates {
+		if dir == "" {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(dir, "postgres")); err != nil {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(dir, "initdb")); err != nil {
+			continue
+		}
+		return dir
+	}
+	return ""
+}
+
 func TestAppBootsSealedAndRedeemsSignInCode(t *testing.T) {
 	repoRoot, err := filepath.Abs(filepath.Join("..", "..", ".."))
 	if err != nil {
 		t.Fatal(err)
 	}
-	pgBin := filepath.Join(repoRoot, "desktop", "resources", "postgres", "bin")
-	if _, err := os.Stat(filepath.Join(pgBin, "postgres")); err != nil {
-		t.Skipf("bundled postgres missing at %s", pgBin)
+	pgBin := findTestPostgresBinDir(repoRoot)
+	if pgBin == "" {
+		t.Skip("postgres/initdb binaries not found in VESPER_POSTGRES_BIN_DIR, macos/staged/postgres/bin, or PATH")
 	}
 
 	key := make([]byte, 32)

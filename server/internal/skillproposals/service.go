@@ -239,15 +239,20 @@ func (s *Service) RunCuratorPass(ctx context.Context, wsID uuid.UUID, scope, tar
 			SELECT skill_name, invocations FROM skill_usage_telemetry
 			WHERE workspace_id = $1 AND scope = $2 AND target_id = $3
 		`, wsID, scope, targetID)
-		if err == nil {
-			defer rows.Close()
-			for rows.Next() {
-				var name string
-				var count int
-				if rows.Scan(&name, &count) == nil {
-					usage[name] = count
-				}
+		if err != nil {
+			return nil, fmt.Errorf("query skill_usage_telemetry: %w", err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var name string
+			var count int
+			if err := rows.Scan(&name, &count); err != nil {
+				return nil, fmt.Errorf("scan skill_usage_telemetry: %w", err)
 			}
+			usage[name] = count
+		}
+		if err := rows.Err(); err != nil {
+			return nil, fmt.Errorf("iterate skill_usage_telemetry: %w", err)
 		}
 	}
 
