@@ -30,38 +30,125 @@ public protocol KeychainStore: Sendable {
     func write(service: String, account: String, data: Data) throws
 }
 
-public struct SystemKeychain: KeychainStore {
-    public init() {}
+/// Raw Keychain item operations abstracted so `SystemKeychain`'s Data Protection Keychain
+/// migration and `errSecMissingEntitlement` fallback can be unit-tested without touching
+/// the host Keychain.
+protocol KeychainItemOperations: Sendable {
+    func copy(service: String, account: String, dataProtection: Bool) -> (OSStatus, Data?)
+    func update(service: String, account: String, data: Data, dataProtection: Bool) -> OSStatus
+    func add(service: String, account: String, data: Data, dataProtection: Bool) -> OSStatus
+}
 
-    public func read(service: String, account: String) throws -> Data? {
-        let query: [String: Any] = [
+struct SecurityFrameworkKeychainOperations: KeychainItemOperations {
+    func copy(service: String, account: String, dataProtection: Bool) -> (OSStatus, Data?) {
+        var query = baseQuery(service: service, account: account, dataProtection: dataProtection)
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        return (status, status == errSecSuccess ? (item as? Data) : nil)
+    }
+
+    func update(service: String, account: String, data: Data, dataProtection: Bool) -> OSStatus {
+        let match = baseQuery(service: service, account: account, dataProtection: dataProtection)
+        return SecItemUpdate(match as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+    }
+
+    func add(service: String, account: String, data: Data, dataProtection: Bool) -> OSStatus {
+        var query = baseQuery(service: service, account: account, dataProtection: dataProtection)
+        query[kSecValueData as String] = data
+        query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        return SecItemAdd(query as CFDictionary, nil)
+    }
+
+    private func baseQuery(service: String, account: String, dataProtection: Bool) -> [String: Any] {
+        var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
         ]
-        var item: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        #if os(macOS)
+        if dataProtection {
+            query[kSecUseDataProtectionKeychain as String] = true
+        }
+        #endif
+        return query
+    }
+}
+
+/// macOS Keychain store that prefers the Data Protection Keychain (`kSecUseDataProtectionKeychain`)
+/// when the running bundle carries a provisioning profile + keychain access group, transparently
+/// migrating Vesper's own items from the legacy login Keychain on first read, and falling back to
+/// the legacy login Keychain on `errSecMissingEntitlement` (ad-hoc / unprofiled builds).
+public struct SystemKeychain: KeychainStore {
+    private let ops: any KeychainItemOperations
+    private let migratableService: String
+
+    public init() {
+        self.init(ops: SecurityFrameworkKeychainOperations(), migratableService: SecretsKeyStore.service)
+    }
+
+    init(ops: any KeychainItemOperations, migratableService: String = SecretsKeyStore.service) {
+        self.ops = ops
+        self.migratableService = migratableService
+    }
+
+    public func read(service: String, account: String) throws -> Data? {
+        #if os(macOS)
+        let (dpStatus, dpData) = ops.copy(service: service, account: account, dataProtection: true)
+        switch dpStatus {
+        case errSecSuccess:
+            return dpData
+        case errSecItemNotFound:
+            // Not yet in Data Protection Keychain; check the legacy login Keychain (also used to
+            // read Electron's `vesper-desktop Safe Storage` password during first-time migration).
+            let (legacyStatus, legacyData) = ops.copy(service: service, account: account, dataProtection: false)
+            if legacyStatus == errSecItemNotFound { return nil }
+            guard legacyStatus == errSecSuccess else { throw SecretsKeyError.keychain(legacyStatus) }
+            if let legacyData, service == migratableService {
+                // Best-effort copy into Data Protection Keychain so subsequent launches never hit
+                // the legacy login Keychain. Leave the legacy item intact as a safety net.
+                _ = writeItem(service: service, account: account, data: legacyData, dataProtection: true)
+            }
+            return legacyData
+        case errSecMissingEntitlement:
+            // Unprofiled or ad-hoc build: fall back to the legacy login Keychain.
+            let (legacyStatus, legacyData) = ops.copy(service: service, account: account, dataProtection: false)
+            if legacyStatus == errSecItemNotFound { return nil }
+            guard legacyStatus == errSecSuccess else { throw SecretsKeyError.keychain(legacyStatus) }
+            return legacyData
+        default:
+            throw SecretsKeyError.keychain(dpStatus)
+        }
+        #else
+        let (status, data) = ops.copy(service: service, account: account, dataProtection: true)
         if status == errSecItemNotFound { return nil }
         guard status == errSecSuccess else { throw SecretsKeyError.keychain(status) }
-        return item as? Data
+        return data
+        #endif
     }
 
     public func write(service: String, account: String, data: Data) throws {
-        let match: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-        ]
-        let status = SecItemUpdate(match as CFDictionary, [kSecValueData as String: data] as CFDictionary)
-        if status == errSecSuccess { return }
-        guard status == errSecItemNotFound else { throw SecretsKeyError.keychain(status) }
-        var add = match
-        add[kSecValueData as String] = data
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-        let addStatus = SecItemAdd(add as CFDictionary, nil)
-        guard addStatus == errSecSuccess else { throw SecretsKeyError.keychain(addStatus) }
+        #if os(macOS)
+        let dpStatus = writeItem(service: service, account: account, data: data, dataProtection: true)
+        if dpStatus == errSecSuccess { return }
+        if dpStatus == errSecMissingEntitlement {
+            let legacyStatus = writeItem(service: service, account: account, data: data, dataProtection: false)
+            guard legacyStatus == errSecSuccess else { throw SecretsKeyError.keychain(legacyStatus) }
+            return
+        }
+        throw SecretsKeyError.keychain(dpStatus)
+        #else
+        let status = writeItem(service: service, account: account, data: data, dataProtection: true)
+        guard status == errSecSuccess else { throw SecretsKeyError.keychain(status) }
+        #endif
+    }
+
+    private func writeItem(service: String, account: String, data: Data, dataProtection: Bool) -> OSStatus {
+        let updateStatus = ops.update(service: service, account: account, data: data, dataProtection: dataProtection)
+        if updateStatus == errSecSuccess { return errSecSuccess }
+        guard updateStatus == errSecItemNotFound else { return updateStatus }
+        return ops.add(service: service, account: account, data: data, dataProtection: dataProtection)
     }
 }
 

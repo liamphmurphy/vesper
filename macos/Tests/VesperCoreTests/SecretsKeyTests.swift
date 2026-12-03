@@ -112,4 +112,120 @@ final class SecretsKeyTests: XCTestCase {
         XCTAssertEqual(try store.load(), key)
         XCTAssertEqual(kc.writes.count, 1)
     }
+
+    #if os(macOS)
+    func testSystemKeychainMigratesOwnItemFromLegacyToDataProtection() throws {
+        let ops = FakeKeychainItemOps(
+            legacy: [FakeKeychainItemOps.id(SecretsKeyStore.service, "secrets-key:/tmp/a"): Data(knownKey.utf8)]
+        )
+        let kc = SystemKeychain(ops: ops)
+
+        // First read finds the item in legacy and migrates it into Data Protection Keychain.
+        let first = try kc.read(service: SecretsKeyStore.service, account: "secrets-key:/tmp/a")
+        XCTAssertEqual(first, Data(knownKey.utf8))
+        XCTAssertEqual(ops.dpItems[FakeKeychainItemOps.id(SecretsKeyStore.service, "secrets-key:/tmp/a")], Data(knownKey.utf8))
+        XCTAssertEqual(ops.legacyReadCount, 1)
+
+        // Second read hits Data Protection Keychain directly and never touches legacy again.
+        let second = try kc.read(service: SecretsKeyStore.service, account: "secrets-key:/tmp/a")
+        XCTAssertEqual(second, Data(knownKey.utf8))
+        XCTAssertEqual(ops.legacyReadCount, 1)
+    }
+
+    func testSystemKeychainDoesNotMigrateElectronLegacyService() throws {
+        let ops = FakeKeychainItemOps(
+            legacy: [FakeKeychainItemOps.id(SecretsKeyStore.legacyService, SecretsKeyStore.legacyAccount): password]
+        )
+        let kc = SystemKeychain(ops: ops)
+
+        let read = try kc.read(service: SecretsKeyStore.legacyService, account: SecretsKeyStore.legacyAccount)
+        XCTAssertEqual(read, password)
+        XCTAssertTrue(ops.dpItems.isEmpty, "Electron's legacy Safe Storage item must stay in legacy keychain")
+    }
+
+    func testSystemKeychainFallsBackToLegacyOnMissingEntitlement() throws {
+        let ops = FakeKeychainItemOps(dpMissingEntitlement: true)
+        let kc = SystemKeychain(ops: ops)
+
+        try kc.write(service: SecretsKeyStore.service, account: "secrets-key:/tmp/b", data: Data(knownKey.utf8))
+        XCTAssertEqual(ops.legacyItems[FakeKeychainItemOps.id(SecretsKeyStore.service, "secrets-key:/tmp/b")], Data(knownKey.utf8))
+
+        let loaded = try kc.read(service: SecretsKeyStore.service, account: "secrets-key:/tmp/b")
+        XCTAssertEqual(loaded, Data(knownKey.utf8))
+    }
+
+    func testSystemKeychainPropagatesNonEntitlementErrors() {
+        let ops = FakeKeychainItemOps(dpError: errSecAuthFailed)
+        let kc = SystemKeychain(ops: ops)
+
+        XCTAssertThrowsError(try kc.read(service: SecretsKeyStore.service, account: "secrets-key:/tmp/c")) {
+            XCTAssertEqual($0 as? SecretsKeyError, .keychain(errSecAuthFailed))
+        }
+        XCTAssertThrowsError(try kc.write(service: SecretsKeyStore.service, account: "secrets-key:/tmp/c", data: Data(knownKey.utf8))) {
+            XCTAssertEqual($0 as? SecretsKeyError, .keychain(errSecAuthFailed))
+        }
+    }
+    #endif
+}
+
+private final class FakeKeychainItemOps: KeychainItemOperations, @unchecked Sendable {
+    private let lock = NSLock()
+    var dpItems: [String: Data]
+    var legacyItems: [String: Data]
+    var dpMissingEntitlement: Bool
+    var dpError: OSStatus?
+    var legacyReadCount = 0
+
+    init(
+        dp: [String: Data] = [:],
+        legacy: [String: Data] = [:],
+        dpMissingEntitlement: Bool = false,
+        dpError: OSStatus? = nil
+    ) {
+        self.dpItems = dp
+        self.legacyItems = legacy
+        self.dpMissingEntitlement = dpMissingEntitlement
+        self.dpError = dpError
+    }
+
+    static func id(_ service: String, _ account: String) -> String { "\(service)|\(account)" }
+
+    func copy(service: String, account: String, dataProtection: Bool) -> (OSStatus, Data?) {
+        lock.lock(); defer { lock.unlock() }
+        if dataProtection {
+            if let dpError { return (dpError, nil) }
+            if dpMissingEntitlement { return (errSecMissingEntitlement, nil) }
+            if let data = dpItems[Self.id(service, account)] { return (errSecSuccess, data) }
+            return (errSecItemNotFound, nil)
+        }
+        legacyReadCount += 1
+        if let data = legacyItems[Self.id(service, account)] { return (errSecSuccess, data) }
+        return (errSecItemNotFound, nil)
+    }
+
+    func update(service: String, account: String, data: Data, dataProtection: Bool) -> OSStatus {
+        lock.lock(); defer { lock.unlock() }
+        if dataProtection {
+            if let dpError { return dpError }
+            if dpMissingEntitlement { return errSecMissingEntitlement }
+            guard dpItems[Self.id(service, account)] != nil else { return errSecItemNotFound }
+            dpItems[Self.id(service, account)] = data
+            return errSecSuccess
+        }
+        guard legacyItems[Self.id(service, account)] != nil else { return errSecItemNotFound }
+        legacyItems[Self.id(service, account)] = data
+        return errSecSuccess
+    }
+
+    func add(service: String, account: String, data: Data, dataProtection: Bool) -> OSStatus {
+        lock.lock(); defer { lock.unlock() }
+        if dataProtection {
+            if let dpError { return dpError }
+            if dpMissingEntitlement { return errSecMissingEntitlement }
+            dpItems[Self.id(service, account)] = data
+            return errSecSuccess
+        }
+        legacyItems[Self.id(service, account)] = data
+        return errSecSuccess
+    }
 }
