@@ -260,6 +260,9 @@ final class WebContentController: NSViewController, WKNavigationDelegate, WKUIDe
             context.onSidebarViewChange = { [weak self] view in self?.state.nativeSidebar = view }
             context.onInspectorViewChange = { [weak self] builder in self?.state.nativeInspectorView = builder }
             context.window = { [weak self] in self?.host }
+            context.stack = { [weak self] in self?.app.stack }
+            context.showLogs = { [weak self] in self?.app.actions.showLogs() }
+            context.restartStack = { [weak self] in self?.app.actions.restartStack() }
             context.isActiveTabCheck = { [weak self] in
                 guard let self else { return false }
                 guard let host = self.host else { return true }

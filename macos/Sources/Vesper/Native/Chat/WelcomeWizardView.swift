@@ -1235,6 +1235,7 @@ private struct WelcomeFirstPersonaStep: View {
     @State private var skipping = false
     @State private var approvedPersonaId: String?
     @State private var errorMessage: String?
+    @State private var autoDraftArmed = false
     @State private var pollTask: Task<Void, Never>?
 
     private static let bootRequest = API.getBootstrap()
@@ -1254,6 +1255,8 @@ private struct WelcomeFirstPersonaStep: View {
     var body: some View {
         let p = theme.palette
         let eval = evaluation
+        let sandboxPrep = context.sandboxPrep
+        let waitingForSandbox = sandboxPrep != nil && sandboxPrep?.stage != .failed
         let busy = sending || eval.waiting || meeting || skipping
         let shownError: String? = {
             if let errorMessage { return errorMessage }
@@ -1306,7 +1309,11 @@ private struct WelcomeFirstPersonaStep: View {
                                   !descriptionText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                                 return .handled
                             }
-                            sendDraftRequest()
+                            if waitingForSandbox {
+                                autoDraftArmed = true
+                            } else if sandboxPrep?.stage != .failed {
+                                sendDraftRequest()
+                            }
                             return .handled
                         }
                 }
@@ -1338,6 +1345,16 @@ private struct WelcomeFirstPersonaStep: View {
                 WizardPersonaDraftCard(draft: (eval.waiting && eval.fresh == nil) ? nil : eval.draft)
             }
 
+            if let sandboxPrep, hasHarness, approvedPersonaId == nil {
+                WizardSandboxReadinessStrip(
+                    prep: sandboxPrep,
+                    armed: autoDraftArmed,
+                    onDisarm: { autoDraftArmed = false },
+                    onShowLogs: { context.showLogs() },
+                    onRestartStack: { context.restartStack() }
+                )
+            }
+
             if let shownError {
                 wizardErrorBanner(shownError, theme: theme)
             }
@@ -1365,18 +1382,28 @@ private struct WelcomeFirstPersonaStep: View {
                 .disabled(busy)
 
                 if hasHarness {
-                    Button {
-                        sendDraftRequest()
-                    } label: {
-                        HStack(spacing: 6) {
-                            if sending || eval.waiting {
-                                ProgressView().controlSize(.small)
-                            }
-                            Text(sending || eval.waiting ? "Drafting…" : (eval.draft != nil ? "Redraft" : "Draft persona"))
+                    if let sandboxPrep, sandboxPrep.stage != .failed, !eval.waiting, !sending {
+                        WizardQueueDraftButton(
+                            prep: sandboxPrep,
+                            armed: autoDraftArmed,
+                            disabled: descriptionText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || approvedPersonaId != nil
+                        ) {
+                            autoDraftArmed.toggle()
                         }
+                    } else {
+                        Button {
+                            sendDraftRequest()
+                        } label: {
+                            HStack(spacing: 6) {
+                                if sending || eval.waiting {
+                                    ProgressView().controlSize(.small)
+                                }
+                                Text(sending || eval.waiting ? "Drafting…" : (eval.draft != nil ? "Redraft" : "Draft persona"))
+                            }
+                        }
+                        .buttonStyle(.vesper())
+                        .disabled(busy || sandboxPrep?.stage == .failed || descriptionText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || approvedPersonaId != nil)
                     }
-                    .buttonStyle(.vesper())
-                    .disabled(busy || descriptionText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || approvedPersonaId != nil)
 
                     Button(meeting ? "Meeting…" : "Meet them") {
                         meetDraftedPersona()
@@ -1385,6 +1412,11 @@ private struct WelcomeFirstPersonaStep: View {
                     .disabled(!(eval.ready || approvedPersonaId != nil) || busy)
                 }
             }
+        }
+        .onChange(of: context.sandboxPrep == nil) { _, isReady in
+            guard isReady, autoDraftArmed, !busy, approvedPersonaId == nil else { return }
+            autoDraftArmed = false
+            sendDraftRequest()
         }
         .onDisappear {
             pollTask?.cancel()

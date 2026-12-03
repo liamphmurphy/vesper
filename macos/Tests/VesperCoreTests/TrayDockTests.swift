@@ -101,6 +101,8 @@ final class TrayModelTests: XCTestCase {
     func testStatusLineForDownloadAndOtherPhases() {
         let dl = StackHealth(phase: .downloading, title: "Downloading", downloadedBytes: 1, totalBytes: 4)
         XCTAssertEqual(labels(TrayModel.buildTrayMenu(TrayMenuInput(health: dl)))[0], "○ Downloading run image (25%)")
+        let verifying = StackHealth(phase: .downloading, title: "Verifying", downloadedBytes: 4, totalBytes: 4, isVerifyingImage: true)
+        XCTAssertEqual(labels(TrayModel.buildTrayMenu(TrayMenuInput(health: verifying)))[0], "○ Verifying run image…")
         XCTAssertEqual(labels(TrayModel.buildTrayMenu(TrayMenuInput(health: StackHealth(phase: .downloading, title: "d"))))[0], "○ Downloading run image…")
         XCTAssertEqual(labels(TrayModel.buildTrayMenu(TrayMenuInput(health: .initial)))[0], "○ Starting…")
         XCTAssertEqual(labels(TrayModel.buildTrayMenu(TrayMenuInput(health: StackHealth(phase: .stopped, title: "x"))))[0], "○ Stack stopped")

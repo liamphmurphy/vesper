@@ -102,6 +102,7 @@ public enum TrayModel {
         case .running: return "● Vesper is running"
         case .starting: return "○ Starting…"
         case .downloading:
+            if health.isVerifyingImage { return "○ Verifying run image…" }
             if let done = health.downloadedBytes, let total = health.totalBytes, total > 0 {
                 return "○ Downloading run image (\(Int(100 * Double(done) / Double(total)))%)"
             }

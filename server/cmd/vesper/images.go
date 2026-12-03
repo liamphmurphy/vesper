@@ -15,14 +15,16 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 type RootfsStatus struct {
-	State           string `json:"state"` // "checking", "downloading", "ready", "error"
+	State           string `json:"state"` // "checking", "downloading", "verifying", "ready", "error"
 	Path            string `json:"path,omitempty"`
 	ExpectedSHA256  string `json:"expectedSha256,omitempty"`
 	DownloadedBytes int64  `json:"downloadedBytes"`
 	TotalBytes      int64  `json:"totalBytes"`
+	BytesPerSecond  int64  `json:"bytesPerSecond,omitempty"`
 	Error           string `json:"error,omitempty"`
 }
 
@@ -31,6 +33,7 @@ type ImageManager struct {
 	status      RootfsStatus
 	DownloadURL string
 	HTTPClient  *http.Client
+	onStatus    func(RootfsStatus)
 }
 
 func NewImageManager() *ImageManager {
@@ -48,8 +51,13 @@ func (m *ImageManager) Status() RootfsStatus {
 
 func (m *ImageManager) setStatus(fn func(*RootfsStatus)) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	fn(&m.status)
+	snap := m.status
+	cb := m.onStatus
+	m.mu.Unlock()
+	if cb != nil {
+		cb(snap)
+	}
 }
 
 // ResolveKernelPath finds the bundled or cached Linux arm64 vmlinux Image.
@@ -121,6 +129,7 @@ func (m *ImageManager) EnsureRootfs(ctx context.Context, explicit, dataDir, sour
 	fail := func(err error) (string, error) {
 		m.setStatus(func(s *RootfsStatus) {
 			s.State = "error"
+			s.BytesPerSecond = 0
 			s.Error = err.Error()
 		})
 		return "", err
@@ -187,6 +196,7 @@ func (m *ImageManager) markReady(p string) {
 		s.Path = p
 		s.DownloadedBytes = sz
 		s.TotalBytes = sz
+		s.BytesPerSecond = 0
 		s.Error = ""
 	})
 }
@@ -256,6 +266,8 @@ func (m *ImageManager) downloadWithResume(ctx context.Context, rawURL, dst, expe
 
 	buf := make([]byte, 256<<10)
 	cur := offset
+	windowStart := time.Now()
+	var windowBytes, smoothedRate int64
 	for {
 		n, rerr := res.Body.Read(buf)
 		if n > 0 {
@@ -264,8 +276,20 @@ func (m *ImageManager) downloadWithResume(ctx context.Context, rawURL, dst, expe
 				return werr
 			}
 			cur += int64(n)
+			windowBytes += int64(n)
+			if dt := time.Since(windowStart); dt >= 300*time.Millisecond {
+				sample := int64(float64(windowBytes) / dt.Seconds())
+				if smoothedRate == 0 {
+					smoothedRate = sample
+				} else {
+					smoothedRate = (smoothedRate*3 + sample) / 4
+				}
+				windowStart = time.Now()
+				windowBytes = 0
+			}
 			m.setStatus(func(s *RootfsStatus) {
 				s.DownloadedBytes = cur
+				s.BytesPerSecond = smoothedRate
 			})
 		}
 		if rerr == io.EOF {
@@ -280,6 +304,14 @@ func (m *ImageManager) downloadWithResume(ctx context.Context, rawURL, dst, expe
 		return err
 	}
 
+	m.setStatus(func(s *RootfsStatus) {
+		s.State = "verifying"
+		s.DownloadedBytes = cur
+		if s.TotalBytes <= 0 {
+			s.TotalBytes = cur
+		}
+		s.BytesPerSecond = 0
+	})
 	ok, verr := verifyFileSHA256(part, expectedSHA)
 	if verr != nil || !ok {
 		_ = os.Remove(part)

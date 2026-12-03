@@ -37,10 +37,15 @@ public struct StackHealth: Sendable, Equatable {
     /// Run image download progress in bytes, while downloading.
     public var downloadedBytes: Int64?
     public var totalBytes: Int64?
+    /// Smoothed transfer speed in bytes/sec while downloading.
+    public var downloadBytesPerSecond: Int64?
+    /// True once bytes are downloaded and SHA-256 verification is running.
+    public var isVerifyingImage: Bool
 
     public init(
         phase: StackPhase, title: String, message: String = "", nextStep: String? = nil, downloadFraction: Double? = nil,
-        actions: [StackAction] = [], downloadedBytes: Int64? = nil, totalBytes: Int64? = nil
+        actions: [StackAction] = [], downloadedBytes: Int64? = nil, totalBytes: Int64? = nil,
+        downloadBytesPerSecond: Int64? = nil, isVerifyingImage: Bool = false
     ) {
         self.phase = phase
         self.title = title
@@ -50,6 +55,8 @@ public struct StackHealth: Sendable, Equatable {
         self.actions = actions
         self.downloadedBytes = downloadedBytes
         self.totalBytes = totalBytes
+        self.downloadBytesPerSecond = downloadBytesPerSecond
+        self.isVerifyingImage = isVerifyingImage
     }
 
     public static let initial = StackHealth(phase: .starting, title: "Starting…")
@@ -188,6 +195,16 @@ public final class StackController {
 
     /// An API client for the signed-in session, or nil.
     public func makeAPIClient() -> APIClient? { session.map { APIClient(session: $0) } }
+
+    /// Live first-run sandbox preparation state (nil once the image is ready and the runner is online).
+    public var sandboxPrep: SandboxPrepState? {
+        StackHealthLogic.sandboxPrep(
+            health: health,
+            image: runImage,
+            runnerOnline: runnerOnline,
+            runnerStarting: runnerStarting
+        )
+    }
 
     public func apply(_ settings: NativeSettings.Stack) {
         autoRestart = settings.autoRestart

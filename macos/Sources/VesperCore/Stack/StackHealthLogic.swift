@@ -57,6 +57,65 @@ public struct ClassifiedStackError: Sendable, Equatable {
     public var nextStep: String
 }
 
+/// Live first-run sandbox preparation snapshot rendered by the window pill, Welcome Wizard, and Chat.
+public struct SandboxPrepState: Sendable, Equatable {
+    public enum Stage: String, Sendable, Equatable { case downloading, verifying, warming, failed }
+
+    public var stage: Stage
+    public var fraction: Double?
+    public var downloadedBytes: Int64
+    public var totalBytes: Int64
+    public var bytesPerSecond: Int64?
+    public var errorDetail: String?
+
+    public init(
+        stage: Stage, fraction: Double? = nil, downloadedBytes: Int64 = 0,
+        totalBytes: Int64 = 0, bytesPerSecond: Int64? = nil, errorDetail: String? = nil
+    ) {
+        self.stage = stage
+        self.fraction = fraction
+        self.downloadedBytes = downloadedBytes
+        self.totalBytes = totalBytes
+        self.bytesPerSecond = bytesPerSecond
+        self.errorDetail = errorDetail
+    }
+
+    public var percentInt: Int? { fraction.map { Int((min(1, max(0, $0)) * 100).rounded()) } }
+
+    public var bytesSummary: String? {
+        if totalBytes > 0 { return "\(StackHealthLogic.formatBytes(downloadedBytes)) / \(StackHealthLogic.formatBytes(totalBytes))" }
+        return downloadedBytes > 0 ? StackHealthLogic.formatBytes(downloadedBytes) : nil
+    }
+
+    public var rateText: String? {
+        guard stage == .downloading, let rate = bytesPerSecond, rate > 0 else { return nil }
+        return StackHealthLogic.formatRate(rate)
+    }
+
+    public var etaText: String? {
+        guard stage == .downloading else { return nil }
+        return StackHealthLogic.formatETA(downloadedBytes: downloadedBytes, totalBytes: totalBytes, bytesPerSecond: bytesPerSecond)
+    }
+
+    public var pillHeadline: String {
+        switch stage {
+        case .downloading: "Downloading sandbox image"
+        case .verifying: "Verifying sandbox image…"
+        case .warming: "Warming local sandbox…"
+        case .failed: "Sandbox download failed"
+        }
+    }
+
+    public var cardHeadline: String {
+        switch stage {
+        case .downloading: "Finishing sandbox image download"
+        case .verifying: "Verifying sandbox image checksum"
+        case .warming: "Warming local microVM runner"
+        case .failed: "Sandbox image unavailable"
+        }
+    }
+}
+
 public enum StackHealthLogic {
     /// macOS 15 (Darwin 24) on Apple Silicon is the microVM runner's floor.
     public static let minDarwinMajor = 24
@@ -71,6 +130,50 @@ public enum StackHealthLogic {
         if n >= gb { return String(format: "%.1f GB", Double(n) / Double(gb)) }
         if n >= 1 << 20 { return "\(Int((Double(n) / Double(1 << 20)).rounded())) MB" }
         return "\(Int((Double(n) / 1024).rounded())) KB"
+    }
+
+    public static func formatRate(_ bytesPerSecond: Int64) -> String {
+        if bytesPerSecond >= 1 << 20 { return String(format: "%.1f MB/s", Double(bytesPerSecond) / Double(1 << 20)) }
+        return "\(max(1, Int((Double(bytesPerSecond) / 1024).rounded()))) KB/s"
+    }
+
+    public static func formatETA(downloadedBytes: Int64, totalBytes: Int64, bytesPerSecond: Int64?) -> String? {
+        guard let rate = bytesPerSecond, rate > 0, totalBytes > downloadedBytes else { return nil }
+        let seconds = Int((Double(totalBytes - downloadedBytes) / Double(rate)).rounded(.up))
+        if seconds <= 1 { return "~1s" }
+        if seconds < 60 { return "~\(seconds)s" }
+        let mins = seconds / 60, rem = seconds % 60
+        return rem == 0 ? "~\(mins)m" : "~\(mins)m \(rem)s"
+    }
+
+    public static func sandboxPrep(
+        health: StackHealth, image: RootfsStatus?, runnerOnline: Bool?, runnerStarting: Bool
+    ) -> SandboxPrepState? {
+        if let image {
+            let done = image.downloadedBytes ?? 0, total = image.totalBytes ?? 0
+            switch image.state {
+            case .downloading:
+                let frac = total > 0 ? min(1, max(0, Double(done) / Double(total))) : nil
+                return SandboxPrepState(stage: .downloading, fraction: frac, downloadedBytes: done, totalBytes: total, bytesPerSecond: image.bytesPerSecond)
+            case .verifying:
+                return SandboxPrepState(stage: .verifying, fraction: 1, downloadedBytes: done, totalBytes: total > 0 ? total : done)
+            case .error:
+                return SandboxPrepState(stage: .failed, errorDetail: image.error.flatMap { $0.isEmpty ? nil : $0 } ?? "The sandbox image couldn't be prepared.")
+            case .checking:
+                if runnerOnline == false { return SandboxPrepState(stage: .warming) }
+            case .ready:
+                if runnerOnline == false && runnerStarting { return SandboxPrepState(stage: .warming) }
+            }
+        }
+        guard health.phase == .downloading else { return nil }
+        if health.isVerifyingImage {
+            return SandboxPrepState(stage: .verifying, fraction: 1, downloadedBytes: health.downloadedBytes ?? 0, totalBytes: health.totalBytes ?? 0)
+        }
+        return SandboxPrepState(
+            stage: .downloading, fraction: health.downloadFraction,
+            downloadedBytes: health.downloadedBytes ?? 0, totalBytes: health.totalBytes ?? 0,
+            bytesPerSecond: health.downloadBytesPerSecond
+        )
     }
 
     private static func matches(_ text: String, _ pattern: String) -> Bool {
@@ -156,7 +259,21 @@ public enum StackHealthLogic {
                     : "\(formatBytes(done)) so far. Runs start once it's done.",
                 nextStep: "This happens once, on first launch.",
                 downloadFraction: total > 0 ? min(1, max(0, Double(done) / Double(total))) : nil,
-                actions: [.logs], downloadedBytes: done, totalBytes: total
+                actions: [.logs], downloadedBytes: done, totalBytes: total,
+                downloadBytesPerSecond: image.bytesPerSecond
+            )
+        }
+        if let image = input.image, image.state == .verifying {
+            let done = image.downloadedBytes ?? 0
+            let total = image.totalBytes ?? done
+            return StackHealth(
+                phase: .downloading,
+                title: "Verifying the run image",
+                message: "Checking SHA-256 integrity. Runs start automatically once verified.",
+                nextStep: "This happens once, on first launch.",
+                downloadFraction: 1,
+                actions: [.logs], downloadedBytes: done, totalBytes: total > 0 ? total : done,
+                isVerifyingImage: true
             )
         }
         if let image = input.image, image.state == .error {

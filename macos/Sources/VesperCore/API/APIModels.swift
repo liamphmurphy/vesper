@@ -201,15 +201,20 @@ public struct DesktopAlert: Sendable, Equatable {
 
 /// The run image's state, GET /api/v1/system/vm-image.
 public struct RootfsStatus: Sendable, Codable, Equatable {
-    public enum State: String, Sendable, Codable { case checking, downloading, ready, error }
+    public enum State: String, Sendable, Codable { case checking, downloading, verifying, ready, error }
     public var state: State
     public var downloadedBytes: Int64?
     public var totalBytes: Int64?
+    public var bytesPerSecond: Int64?
     public var error: String?
-    public init(state: State, downloadedBytes: Int64? = nil, totalBytes: Int64? = nil, error: String? = nil) {
+    public init(
+        state: State, downloadedBytes: Int64? = nil, totalBytes: Int64? = nil,
+        bytesPerSecond: Int64? = nil, error: String? = nil
+    ) {
         self.state = state
         self.downloadedBytes = downloadedBytes
         self.totalBytes = totalBytes
+        self.bytesPerSecond = bytesPerSecond
         self.error = error
     }
 }
