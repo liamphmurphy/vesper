@@ -284,11 +284,21 @@ private struct PushRequestDetail: View {
                             .foregroundStyle(.orange)
                     }
                     ForEach(report.checks, id: \.id) { check in
+                        let iconName: String = switch check.status {
+                        case .passed: "checkmark.circle.fill"
+                        case .failed: "xmark.circle.fill"
+                        default: "minus.circle"
+                        }
+                        let iconColor: Color = switch check.status {
+                        case .passed: .green
+                        case .failed: .red
+                        default: .secondary
+                        }
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Image(systemName: check.status == .passed ? "checkmark.circle.fill" : (check.status == .failed ? "xmark.circle.fill" : "minus.circle"))
-                                .foregroundStyle(check.status == .passed ? .green : (check.status == .failed ? .red : .secondary))
+                            Image(systemName: iconName)
+                                .foregroundStyle(iconColor)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(check.label)
+                                Text(check.name)
                                     .font(.subheadline)
                                 if let summary = check.summary, !summary.isEmpty {
                                     Text(summary)

@@ -95,7 +95,15 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: design-worker/package-lock.json
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
       - run: make test-worker
+      - name: Go ↔ design-worker live HTTP E2E
+        env:
+          VESPER_REQUIRE_DESIGN_WORKER_E2E: "1"
+        run: go -C server test -v ./internal/designs -run TestWorkerLiveDesignWorkerE2E
 
   # The native Mac app's logic (macos/Sources/VesperCore) and its AppKit target. No stack is needed:
   # the integration test that starts the real stack only runs with VESPER_STACK_IT=1. macOS runners
@@ -116,3 +124,20 @@ jobs:
             swiftpm-ci-${{ runner.os }}-
       - name: Build and test
         run: make test-mac
+      - name: Build iOS companion (Simulator)
+        run: make build-ios
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - name: Swift VesperCore ↔ live Go stack + fake-harness E2E
+        run: |
+          brew install postgresql@17
+          pgbin="$(brew --prefix postgresql@17)/bin"
+          pgdata="$(mktemp -d)"
+          trap '"$pgbin/pg_ctl" -D "$pgdata" -m immediate stop >/dev/null 2>&1 || true; rm -rf "$pgdata"' EXIT
+          "$pgbin/initdb" -D "$pgdata" -U lazyagents --auth=trust >/dev/null
+          "$pgbin/pg_ctl" -D "$pgdata" -o "-p 54329 -k $pgdata" -l "$pgdata/pg.log" start >/dev/null
+          "$pgbin/createdb" -h 127.0.0.1 -p 54329 -U lazyagents lazyagents
+          DATABASE_URL="postgres://lazyagents@127.0.0.1:54329/lazyagents?sslmode=disable" \
+            scripts/e2e-live-stack.sh swift test --package-path macos --filter StackIntegrationTests/testLiveServerAndFakeHarnessEndToEnd

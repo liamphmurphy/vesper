@@ -87,6 +87,7 @@ type Service struct {
 	Judge         JudgeFunc
 	CaseTimeout   time.Duration
 	LocalModelURL string
+	HTTPClient    *http.Client
 }
 
 // ListSuites returns all eval suites owned by user in workspace, newest updated first.
@@ -658,7 +659,11 @@ func (s *Service) execLocalOpenAI(ctx context.Context, req ExecRequest) (ExecRes
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 
-	httpResp, err := http.DefaultClient.Do(httpReq)
+	client := s.HTTPClient
+	if client == nil {
+		client = http.DefaultClient
+	}
+	httpResp, err := client.Do(httpReq)
 	if err != nil {
 		return ExecResponse{}, err
 	}

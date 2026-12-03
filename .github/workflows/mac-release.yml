@@ -203,6 +203,14 @@ jobs:
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
         run: make -C macos dmg
+      - name: Verify app bundle signatures and staged stack smoke test
+        env:
+          VESPER_STACK_IT: "1"
+        run: |
+          codesign --verify --strict --verbose=2 macos/build/Vesper.app
+          codesign --verify --strict macos/build/Vesper.app/Contents/Resources/bin/vesper
+          codesign --verify --strict macos/build/Vesper.app/Contents/Resources/node/bin/node
+          swift test --package-path macos --filter StackIntegrationTests
       - name: Clean up signing keychain
         if: always() && steps.codesign.outputs.keychain != ''
         env:
