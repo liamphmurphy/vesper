@@ -93,35 +93,17 @@ type Patch struct {
 	// DefaultHarness/DefaultModel/DefaultEffort update the persona's default
 	// harness, model, and reasoning effort (empty / "auto" clears back to Auto).
 	DefaultHarness, DefaultModel, DefaultEffort *string
-	// RevealPace is how fast a new reply is revealed while the persona's
-	// talking loop plays: auto, off, relaxed, natural or deliberate.
-	RevealPace *string
 	// VoiceMode, VoiceName and VoiceStyle set how its replies are spoken:
-	// off, popout (only in the companion pop-out) or always; a provider voice
+	// off, popout (only in Live Voice) or always; a provider voice
 	// ("" for the default); a short delivery direction.
 	VoiceMode, VoiceName, VoiceStyle *string
-	// LoopSeconds is how long each of its state loops is (MinLoopSeconds-MaxLoopSeconds).
-	LoopSeconds *int32
-	// StateMediaEnabled toggles whether generated state loops are displayed;
-	// turning it off keeps stored loops and blobs intact.
-	StateMediaEnabled *bool
 }
-
-// The range a persona's loop length may take: Omni pins first and last
-// frames, which makes a clip loop, only for clips up to 10s.
-const (
-	MinLoopSeconds = 4
-	MaxLoopSeconds = 10
-)
 
 // VoiceModes are the accepted voice modes.
 var VoiceModes = []string{"off", "popout", "always"}
 
 // MaxVoiceStyleRunes bounds a voice's delivery direction.
 const MaxVoiceStyleRunes = 200
-
-// RevealPaces are the accepted reveal paces; auto lets the clients decide.
-var RevealPaces = []string{"auto", "off", "relaxed", "natural", "deliberate"}
 
 // checkTicketEdits accepts "ask" or "allow".
 func checkTicketEdits(v *string) error {
@@ -438,12 +420,6 @@ func (s *Service) Update(ctx context.Context, o Owner, id uuid.UUID, p Patch) (s
 	if err := checkTicketEdits(p.TicketEdits); err != nil {
 		return out, err
 	}
-	if p.RevealPace != nil && !slices.Contains(RevealPaces, *p.RevealPace) {
-		return out, apperr.Invalid("reveal_pace", "use one of %s", strings.Join(RevealPaces, ", "))
-	}
-	if p.LoopSeconds != nil && (*p.LoopSeconds < MinLoopSeconds || *p.LoopSeconds > MaxLoopSeconds) {
-		return out, apperr.Invalid("loop_seconds", "use %d to %d seconds", MinLoopSeconds, MaxLoopSeconds)
-	}
 	if p.VoiceMode != nil && !slices.Contains(VoiceModes, *p.VoiceMode) {
 		return out, apperr.Invalid("voice_mode", "use one of %s", strings.Join(VoiceModes, ", "))
 	}
@@ -541,7 +517,7 @@ func (s *Service) Update(ctx context.Context, o Owner, id uuid.UUID, p Patch) (s
 			InChatList:       p.InChatList,
 			SuggestFollowups: p.SuggestFollowups,
 			DefaultHarness:   nextHarness, DefaultModel: nextModel, DefaultEffort: nextEffort,
-			RevealPace: p.RevealPace, VoiceMode: p.VoiceMode, VoiceName: p.VoiceName, VoiceStyle: p.VoiceStyle, LoopSeconds: p.LoopSeconds, StateMediaEnabled: p.StateMediaEnabled,
+			VoiceMode: p.VoiceMode, VoiceName: p.VoiceName, VoiceStyle: p.VoiceStyle,
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return apperr.Conflict("the persona changed since you loaded it")

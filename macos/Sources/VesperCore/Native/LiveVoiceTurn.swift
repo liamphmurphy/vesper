@@ -53,6 +53,28 @@ public struct LiveVoiceTurn: Equatable, Sendable {
         return !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && now.timeIntervalSince(lastChange) >= silence
     }
 
+    /// The first `words` words of a spoken reply, cut after whole words (and the whitespace after
+    /// them) so captions never stop mid-word; `done` once all words are shown.
+    public static func revealSlice(_ text: String, words: Int) -> (text: String, done: Bool) {
+        var remaining = max(0, words)
+        var index = text.startIndex
+        var inWord = false
+        while index < text.endIndex {
+            let space = text[index].isWhitespace
+            if space && inWord {
+                remaining -= 1
+                inWord = false
+                if remaining < 0 { break }
+            } else if !space && !inWord {
+                if remaining == 0 { break }
+                inWord = true
+            }
+            index = text.index(after: index)
+        }
+        if index >= text.endIndex || text[index...].allSatisfy(\.isWhitespace) { return (text, true) }
+        return (String(text[..<index]), false)
+    }
+
     /// The person finished an utterance and it's being sent. `lastReplyId` is the chat's latest
     /// reply now, so the answer can be told apart from it.
     public mutating func send(lastReplyId: String?) {
