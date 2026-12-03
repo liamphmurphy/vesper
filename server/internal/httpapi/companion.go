@@ -13,8 +13,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/liamphmurphy/vesper/server/internal/api"
+	"github.com/liamphmurphy/vesper/server/internal/apperr"
 	"github.com/liamphmurphy/vesper/server/internal/auth"
 	"github.com/liamphmurphy/vesper/server/internal/companion"
+	"github.com/liamphmurphy/vesper/server/internal/push"
+	"github.com/liamphmurphy/vesper/server/internal/secrets"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 )
 
@@ -30,11 +33,13 @@ type CompanionRuntimeInfo struct {
 }
 
 type companionDeviceOut struct {
-	ID         uuid.UUID `json:"id"`
-	Name       string    `json:"name"`
-	Platform   string    `json:"platform"`
-	CreatedAt  time.Time `json:"created_at"`
-	LastUsedAt time.Time `json:"last_used_at"`
+	ID              uuid.UUID `json:"id"`
+	Name            string    `json:"name"`
+	Platform        string    `json:"platform"`
+	CreatedAt       time.Time `json:"created_at"`
+	LastUsedAt      time.Time `json:"last_used_at"`
+	APNSRegistered  bool      `json:"apns_registered"`
+	APNSEnvironment string    `json:"apns_environment,omitempty"`
 }
 
 type companionStatusOut struct {
@@ -69,12 +74,42 @@ type companionPairOut struct {
 	HostName    string    `json:"host_name"`
 }
 
+type companionPushTokenIn struct {
+	Token       string `json:"token"`
+	Environment string `json:"environment"`
+}
+
+func (s *Server) PushService() *push.Service {
+	if s.Push != nil {
+		return s.Push
+	}
+	s.pushOnce.Do(func() {
+		var box *secrets.Box
+		if s.Secrets != nil {
+			box = s.Secrets.Box
+		}
+		s.pushSvc = &push.Service{
+			Pool: s.Pool,
+			Q:    s.Q,
+			Box:  box,
+			Log:  s.Log,
+		}
+	})
+	return s.pushSvc
+}
+
 func (s *Server) companionRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/companion/status", s.handleCompanionStatus)
 	mux.HandleFunc("POST /api/v1/companion/pairing-code", s.handleCompanionPairingCode)
 	mux.HandleFunc("GET /api/v1/companion/devices", s.handleCompanionListDevices)
 	mux.HandleFunc("DELETE /api/v1/companion/devices/{id}", s.handleCompanionRevokeDevice)
 	mux.HandleFunc("POST "+CompanionPairPath, s.handleCompanionPair)
+	mux.HandleFunc("PUT /api/v1/companion/push-token", s.handleCompanionRegisterPushToken)
+	mux.HandleFunc("DELETE /api/v1/companion/push-token", s.handleCompanionClearPushToken)
+	mux.HandleFunc("GET /api/v1/companion/apns", s.handleCompanionGetAPNS)
+	mux.HandleFunc("PUT /api/v1/companion/apns", s.handleCompanionSaveAPNS)
+	mux.HandleFunc("DELETE /api/v1/companion/apns", s.handleCompanionDeleteAPNS)
+	mux.HandleFunc("POST /api/v1/companion/apns/test", s.handleCompanionTestAPNS)
 }
 
 func (s *Server) companionNetworkInfo(ctx context.Context) companion.NetworkInfo {
@@ -87,12 +122,18 @@ func (s *Server) companionNetworkInfo(ctx context.Context) companion.NetworkInfo
 func mapCompanionDevices(rows []store.CompanionDevice) []companionDeviceOut {
 	out := make([]companionDeviceOut, 0, len(rows))
 	for _, r := range rows {
+		env := ""
+		if r.ApnsToken != "" {
+			env = r.ApnsEnvironment
+		}
 		out = append(out, companionDeviceOut{
-			ID:         r.ID,
-			Name:       r.Name,
-			Platform:   r.Platform,
-			CreatedAt:  r.CreatedAt,
-			LastUsedAt: r.LastUsedAt,
+			ID:              r.ID,
+			Name:            r.Name,
+			Platform:        r.Platform,
+			CreatedAt:       r.CreatedAt,
+			LastUsedAt:      r.LastUsedAt,
+			APNSRegistered:  r.ApnsToken != "",
+			APNSEnvironment: env,
 		})
 	}
 	return out
@@ -263,11 +304,13 @@ func (s *Server) handleCompanionPair(w http.ResponseWriter, r *http.Request) {
 }
 
 type companionAuthCtxKey struct{}
+type companionDeviceIDCtxKey struct{}
 
 // withCompanionAuth marks ctx as authenticated via a paired mobile companion
-// device bearer token (vcd_...) rather than an owner browser/macOS session.
-func withCompanionAuth(ctx context.Context) context.Context {
-	return context.WithValue(ctx, companionAuthCtxKey{}, true)
+// device bearer token (vcd_...) and attaches the authenticated device's ID.
+func withCompanionAuth(ctx context.Context, deviceID uuid.UUID) context.Context {
+	ctx = context.WithValue(ctx, companionAuthCtxKey{}, true)
+	return context.WithValue(ctx, companionDeviceIDCtxKey{}, deviceID)
 }
 
 // isCompanionAuth reports whether the request was authenticated via a paired
@@ -275,6 +318,141 @@ func withCompanionAuth(ctx context.Context) context.Context {
 func isCompanionAuth(ctx context.Context) bool {
 	v, _ := ctx.Value(companionAuthCtxKey{}).(bool)
 	return v
+}
+
+// companionDeviceID returns the paired device's ID when authenticated via a
+// companion bearer token.
+func companionDeviceID(ctx context.Context) (uuid.UUID, bool) {
+	id, ok := ctx.Value(companionDeviceIDCtxKey{}).(uuid.UUID)
+	return id, ok && id != uuid.Nil
+}
+
+func (s *Server) handleCompanionRegisterPushToken(w http.ResponseWriter, r *http.Request) {
+	devID, ok := companionDeviceID(r.Context())
+	if !ok {
+		writeError(w, http.StatusForbidden, api.Forbidden, "push tokens can only be registered by a paired companion device", "")
+		return
+	}
+	var in companionPushTokenIn
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8*1024)).Decode(&in); err != nil {
+		writeError(w, http.StatusBadRequest, api.Invalid, "invalid JSON body", "")
+		return
+	}
+	dev, err := s.PushService().RegisterDeviceToken(r.Context(), devID, in.Token, in.Environment)
+	if err != nil {
+		s.writePushError(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"device_id":   dev.ID,
+		"registered":  dev.ApnsToken != "",
+		"environment": dev.ApnsEnvironment,
+	})
+}
+
+func (s *Server) handleCompanionClearPushToken(w http.ResponseWriter, r *http.Request) {
+	devID, ok := companionDeviceID(r.Context())
+	if !ok {
+		writeError(w, http.StatusForbidden, api.Forbidden, "push tokens can only be cleared by a paired companion device", "")
+		return
+	}
+	if err := s.PushService().ClearDeviceToken(r.Context(), devID); err != nil {
+		s.Log.Error("clear companion push token", "err", err)
+		writeError(w, http.StatusInternalServerError, api.Internal, "internal error", "")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleCompanionGetAPNS(w http.ResponseWriter, r *http.Request) {
+	if isCompanionAuth(r.Context()) {
+		writeError(w, http.StatusForbidden, api.Forbidden, "companion devices are not permitted to read APNs configuration", "")
+		return
+	}
+	u, _, ws := me(r.Context())
+	view, err := s.PushService().GetConfig(r.Context(), ws, u.ID)
+	if err != nil {
+		s.writePushError(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(view)
+}
+
+func (s *Server) handleCompanionSaveAPNS(w http.ResponseWriter, r *http.Request) {
+	if isCompanionAuth(r.Context()) {
+		writeError(w, http.StatusForbidden, api.Forbidden, "companion devices are not permitted to configure APNs", "")
+		return
+	}
+	u, _, ws := me(r.Context())
+	var in push.ConfigInput
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32*1024)).Decode(&in); err != nil {
+		writeError(w, http.StatusBadRequest, api.Invalid, "invalid JSON body", "")
+		return
+	}
+	view, err := s.PushService().SaveConfig(r.Context(), ws, u.ID, in)
+	if err != nil {
+		s.writePushError(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(view)
+}
+
+func (s *Server) handleCompanionDeleteAPNS(w http.ResponseWriter, r *http.Request) {
+	if isCompanionAuth(r.Context()) {
+		writeError(w, http.StatusForbidden, api.Forbidden, "companion devices are not permitted to delete APNs configuration", "")
+		return
+	}
+	_, _, ws := me(r.Context())
+	if err := s.PushService().DeleteConfig(r.Context(), ws); err != nil {
+		s.writePushError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleCompanionTestAPNS(w http.ResponseWriter, r *http.Request) {
+	if isCompanionAuth(r.Context()) {
+		writeError(w, http.StatusForbidden, api.Forbidden, "companion devices are not permitted to trigger test pushes", "")
+		return
+	}
+	u, _, ws := me(r.Context())
+	results, err := s.PushService().SendTest(r.Context(), ws, u.ID)
+	if err != nil {
+		s.writePushError(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"results": results})
+}
+
+func (s *Server) writePushError(w http.ResponseWriter, err error) {
+	var ve *apperr.ValidationError
+	if errors.As(err, &ve) {
+		writeError(w, http.StatusUnprocessableEntity, api.Invalid, ve.Msg, ve.Field)
+		return
+	}
+	var ce *apperr.ConflictError
+	if errors.As(err, &ce) {
+		writeError(w, http.StatusConflict, api.Conflict, ce.Msg, ce.Field)
+		return
+	}
+	if errors.Is(err, apperr.ErrNotFound) {
+		writeError(w, http.StatusNotFound, api.NotFound, "not found", "")
+		return
+	}
+	if errors.Is(err, push.ErrNotConfigured) {
+		writeError(w, http.StatusConflict, api.Conflict, "APNs is not configured; upload your .p8 Auth Key first", "")
+		return
+	}
+	if errors.Is(err, push.ErrDisabled) {
+		writeError(w, http.StatusConflict, api.Conflict, "APNs push delivery is disabled", "")
+		return
+	}
+	s.Log.Error("companion push error", "err", err)
+	writeError(w, http.StatusInternalServerError, api.Internal, "internal error", "")
 }
 
 func (s *Server) companionEnabled() bool {
@@ -314,9 +492,10 @@ var companionBlockedPrefixes = []string{
 	"/api/v1/connectors",
 	"/api/v1/connector-approvals",
 	"/api/v1/connector-proposals",
-	// Companion device pairing/revocation, owner auth/sign-in, extension tokens.
+	// Companion device pairing/revocation, APNs credentials, owner auth/sign-in, extension tokens.
 	"/api/v1/companion/pairing-code",
 	"/api/v1/companion/devices",
+	"/api/v1/companion/apns",
 	"/api/v1/sign-in",
 	"/api/v1/sign-ins",
 	"/api/v1/auth",

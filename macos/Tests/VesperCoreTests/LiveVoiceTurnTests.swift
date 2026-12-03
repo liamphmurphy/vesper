@@ -118,4 +118,14 @@ final class LiveVoiceTurnTests: XCTestCase {
         XCTAssertEqual(turn.phase, .listening)
         XCTAssertEqual(turn.resumeCooldown, LiveVoiceTurn.idleTurnCooldown)
     }
+
+    func testRevealSliceCutsAfterWholeWords() {
+        let text = "One two three four five."
+        XCTAssertEqual(LiveVoiceTurn.revealSlice(text, words: -1).text, "")
+        XCTAssertFalse(LiveVoiceTurn.revealSlice(text, words: 0).done)
+        XCTAssertEqual(LiveVoiceTurn.revealSlice(text, words: 2).text, "One two ")
+        XCTAssertFalse(LiveVoiceTurn.revealSlice(text, words: 2).done)
+        XCTAssertEqual(LiveVoiceTurn.revealSlice(text, words: 5).text, text)
+        XCTAssertTrue(LiveVoiceTurn.revealSlice(text, words: 5).done)
+    }
 }

@@ -581,3 +581,34 @@ func TestPersonaDefaultModelAndWorkSync(t *testing.T) {
 	e.invalid("PATCH", "/personas/"+id, map[string]any{"revision": rev, "default_harness": "codex", "default_model": "auto"}, "default_model", "")
 	e.invalid("PATCH", "/personas/"+id, map[string]any{"revision": rev, "default_effort": "ludicrous"}, "default_effort", "")
 }
+
+func TestPersonaStateMediaRemovedAndGeminiKept(t *testing.T) {
+	e := newChatEnv(t)
+	def := e.myDefaultPersona()
+	id := def["id"].(string)
+
+	for _, removed := range []string{"state_media", "state_media_enabled", "loop_seconds", "reveal_pace"} {
+		if _, ok := def[removed]; ok {
+			t.Fatalf("persona payload still contains removed field %q: %v", removed, def)
+		}
+	}
+
+	// Animated state-media endpoints must no longer be mounted.
+	if status, _ := e.do("GET", "/personas/"+id+"/state-media", nil); status != http.StatusNotFound {
+		t.Fatalf("GET /personas/%s/state-media status = %d, want 404", id, status)
+	}
+
+	// Gemini API media provider stays registered and available to configure.
+	mediaResp := e.want("GET", "/media/providers", nil, http.StatusOK)
+	providers, _ := mediaResp["providers"].([]any)
+	foundGemini := false
+	for _, raw := range providers {
+		if p, ok := raw.(map[string]any); ok && p["id"] == "gemini" {
+			foundGemini = true
+			break
+		}
+	}
+	if !foundGemini {
+		t.Fatalf("GET /media/providers missing gemini provider: %v", mediaResp)
+	}
+}

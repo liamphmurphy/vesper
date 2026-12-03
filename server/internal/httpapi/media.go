@@ -65,9 +65,6 @@ func (s *Server) CloseMedia() {
 	if s.musicRun != nil {
 		s.musicRun.Close()
 	}
-	if s.stateMediaRun != nil {
-		s.stateMediaRun.Close()
-	}
 }
 
 func toAPIMediaProvider(v media.ProviderView) api.MediaProvider {

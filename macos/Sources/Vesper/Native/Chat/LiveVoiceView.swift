@@ -255,8 +255,8 @@ final class LiveVoiceSession {
 }
 
 /// Live Voice (like ChatGPT or Gemini voice): the persona takes over the chat, large and centred,
-/// while the person talks with it out loud. A persona with state loops plays them, talking while
-/// it answers; one without stands in as its avatar with a ring that follows the microphone.
+/// while the person talks with it out loud, displaying its avatar or SVG character with a ring
+/// that follows the microphone.
 struct LiveVoiceView: View {
     @Environment(\.vesperTheme) private var theme
     @AppStorage(PersonaVoiceMute.key) private var voiceMuted = false
@@ -398,19 +398,14 @@ struct LiveVoiceView: View {
     private func stage(available: CGSize) -> some View {
         let state = companion.work ?? .idle
         let talking = companion.talking || companion.speaking
-        let complete = companion.complete && companion.work == nil
-        Group {
-            if let persona, let loops = persona.playableLoops {
-                // As tall as the space allows at the loops' 9:16, but never wider than most of it.
-                // Snapped to 40pt steps: each new size decodes the loop again, so a window resize
-                // shouldn't decode on every pixel.
-                let fit = min(available.width * 0.7, max(0, available.height) * 9 / 16)
-                let width = max(120, (fit / 40).rounded(.down) * 40)
-                PersonaStateStageView(loops: loops, state: state, talking: talking, complete: complete, width: width, label: persona.name)
-            } else {
-                AvatarStage(persona: persona, state: state, talking: talking, listening: session.speech.listening, level: session.speech.level, size: max(120, min(available.width, available.height) * 0.5))
-            }
-        }
+        AvatarStage(
+            persona: persona,
+            state: state,
+            talking: talking,
+            listening: session.speech.listening,
+            level: session.speech.level,
+            size: max(120, min(available.width, available.height) * 0.5)
+        )
         .contentShape(Rectangle())
         .onTapGesture {
             if session.turn.phase == .replying {
@@ -516,7 +511,7 @@ struct LiveVoiceView: View {
     }
 }
 
-/// A persona without state loops: its avatar, large, with a ring that swells with the person's
+/// The persona's avatar or SVG character, large, with a ring that swells with the person's
 /// voice while listening and pulses while it talks.
 private struct AvatarStage: View {
     let persona: API.Persona?

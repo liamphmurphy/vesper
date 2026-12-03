@@ -78,6 +78,18 @@ type AgentToken struct {
 	RevokedAt       *time.Time
 }
 
+type ApnsConfig struct {
+	WorkspaceID        uuid.UUID
+	TeamID             string
+	KeyID              string
+	BundleID           string
+	DefaultEnvironment string
+	Enabled            bool
+	Nonce              []byte
+	Ciphertext         []byte
+	UpdatedAt          time.Time
+}
+
 type ApprovalRequest struct {
 	ID              uuid.UUID
 	WorkspaceID     uuid.UUID
@@ -754,14 +766,17 @@ type Comment struct {
 }
 
 type CompanionDevice struct {
-	ID         uuid.UUID
-	UserID     uuid.UUID
-	Name       string
-	Platform   string
-	TokenHash  []byte
-	CreatedAt  time.Time
-	LastUsedAt time.Time
-	RevokedAt  *time.Time
+	ID              uuid.UUID
+	UserID          uuid.UUID
+	Name            string
+	Platform        string
+	TokenHash       []byte
+	CreatedAt       time.Time
+	LastUsedAt      time.Time
+	RevokedAt       *time.Time
+	ApnsToken       string
+	ApnsEnvironment string
+	ApnsUpdatedAt   *time.Time
 }
 
 type CompanionPairingCode struct {
@@ -1973,12 +1988,9 @@ type Persona struct {
 	DefaultModel        string
 	DefaultEffort       string
 	CharacterSvg        *string
-	RevealPace          string
 	VoiceMode           string
 	VoiceName           string
 	VoiceStyle          string
-	LoopSeconds         int32
-	StateMediaEnabled   bool
 	LocalOnly           bool
 	SuggestFollowups    bool
 }
@@ -2013,33 +2025,6 @@ type PersonaProposal struct {
 	AvatarJobID        *uuid.UUID
 	CharacterSvg       *string
 	SuggestFollowups   bool
-}
-
-type PersonaStateMedia struct {
-	PersonaID     uuid.UUID
-	State         string
-	Status        string
-	JobID         uuid.UUID
-	Percent       int32
-	StageNote     string
-	Prompt        string
-	Tweak         string
-	ProviderID    string
-	Model         string
-	InteractionID *string
-	Backend       string
-	BlobKey       *string
-	ContentType   *string
-	HeadKey       *string
-	Width         *int32
-	Height        *int32
-	Frames        *int32
-	DurationMs    *int32
-	SizeBytes     *int64
-	Error         *string
-	ErrorKind     *string
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
 }
 
 type PlanStep struct {

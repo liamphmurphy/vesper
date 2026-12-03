@@ -100,8 +100,6 @@ struct ChatScreen: View {
 
     @State private var model = ChatScreenModel()
     @State private var watched: [QueryKey] = []
-    /// The persona companion's pop-out: the loop large in the middle with a small composer.
-    @State private var companionOpen = false
     /// Live Voice: the persona takes over the chat while the person talks with it out loud.
     @State private var liveVoiceOpen = false
     @State private var messageReader = ChatMessageReader()
@@ -242,12 +240,6 @@ struct ChatScreen: View {
                         )
                     }
                 }
-                // The host persona's loop stands bottom-right just above the floating composer.
-                .overlay(alignment: .bottomTrailing) {
-                    if let persona = activePersona, let loops = persona.playableLoops {
-                        PersonaCompanionDock(companion: companion, persona: persona, loops: loops) { companionOpen = true }
-                    }
-                }
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     ChatComposerSlot(
                         chatId: chatId,
@@ -287,7 +279,6 @@ struct ChatScreen: View {
                             await startCompareAside(option: option, question: question)
                         },
                         onStartLiveVoice: {
-                            companionOpen = false
                             liveVoiceOpen = true
                         },
                         onOpenOutline: {
@@ -359,19 +350,8 @@ struct ChatScreen: View {
                     onClose: { liveVoiceOpen = false }
                 )
                 .transition(.opacity)
-            } else if companionOpen, let persona = activePersona, let loops = persona.playableLoops {
-                PersonaCompanionPopOut(
-                    companion: companion,
-                    persona: persona,
-                    loops: loops,
-                    lastReply: messages.last { $0.role == .assistant },
-                    onSend: { body in await sendMessage(body, activePersona: activePersona) },
-                    onClose: { companionOpen = false }
-                )
-                .transition(.opacity)
             }
         }
-        .animation(.easeOut(duration: 0.2), value: companionOpen)
         .animation(.easeOut(duration: 0.25), value: liveVoiceOpen)
         // Replies that arrive while the chat is open reveal at the persona's pace unless they
         // already streamed live into the transcript.
@@ -394,7 +374,6 @@ struct ChatScreen: View {
             if let oldId {
                 ChatCompanions.companion(for: oldId).leaveChat()
             }
-            companionOpen = false
             messageReader.stop()
             // Live Voice in a new chat carries on into the chat its first message created.
             if oldId != nil { liveVoiceOpen = false }
@@ -2017,7 +1996,6 @@ struct ChatScreen: View {
                 return nil
 
             case .toggleLiveVoice:
-                companionOpen = false
                 liveVoiceOpen.toggle()
                 return nil
             }

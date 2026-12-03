@@ -34,17 +34,17 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/designs"
 	"github.com/liamphmurphy/vesper/server/internal/githubpr"
 	"github.com/liamphmurphy/vesper/server/internal/mail"
-	"github.com/liamphmurphy/vesper/server/internal/msgbridge"
 	"github.com/liamphmurphy/vesper/server/internal/media"
 	"github.com/liamphmurphy/vesper/server/internal/media/providers/gemini"
+	"github.com/liamphmurphy/vesper/server/internal/msgbridge"
 	"github.com/liamphmurphy/vesper/server/internal/realtime"
 	"github.com/liamphmurphy/vesper/server/internal/retention"
 	"github.com/liamphmurphy/vesper/server/internal/runs"
 	"github.com/liamphmurphy/vesper/server/internal/secrets"
 	"github.com/liamphmurphy/vesper/server/internal/semantic"
+	"github.com/liamphmurphy/vesper/server/internal/push"
 	"github.com/liamphmurphy/vesper/server/internal/skillproposals"
 	"github.com/liamphmurphy/vesper/server/internal/speech"
-	"github.com/liamphmurphy/vesper/server/internal/statemedia"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/tracker"
 	"github.com/liamphmurphy/vesper/server/internal/transfer"
@@ -79,17 +79,21 @@ type Server struct {
 	retentionSvc  *retention.Service
 	retentionOnce sync.Once
 	// MsgBridge serves the allowlisted Messaging Bridge (iMessage / Signal); lazily constructed when nil.
-	MsgBridge       *msgbridge.Service
-	msgBridgeSvc    *msgbridge.Service
-	msgBridgeOnce   sync.Once
+	MsgBridge     *msgbridge.Service
+	msgBridgeSvc  *msgbridge.Service
+	msgBridgeOnce sync.Once
 	// Checkpoints serves pre-turn workspace/Knowledge snapshots for /rollback; lazily constructed when nil.
-	Checkpoints        *checkpoints.Service
-	checkpointsSvc     *checkpoints.Service
-	checkpointsOnce    sync.Once
+	Checkpoints     *checkpoints.Service
+	checkpointsSvc  *checkpoints.Service
+	checkpointsOnce sync.Once
 	// SkillProposals serves proposal-gated SKILL.md extraction & Curator; lazily constructed when nil.
 	SkillProposals     *skillproposals.Service
 	skillProposalsSvc  *skillproposals.Service
 	skillProposalsOnce sync.Once
+	// Push delivers direct APNs notifications to paired companion devices; lazily constructed when nil.
+	Push     *push.Service
+	pushSvc  *push.Service
+	pushOnce sync.Once
 	// PublicURL is how agents reach this server (the /mcp link shown with tokens).
 	PublicURL      string
 	Blobs          *blob.Store
@@ -168,11 +172,6 @@ type Server struct {
 	musicRun        *media.MusicRunner
 	musicRunOnce    sync.Once
 	speechQuota     media.SpeechQuota
-	// StateMediaPack overrides looppack.Pack for persona state loops (tests
-	// stub it so they don't need ffmpeg).
-	StateMediaPack statemedia.PackFunc
-	stateMediaRun  *statemedia.Runner
-	stateMediaOnce sync.Once
 
 	FolderSync        *wiki.FolderSyncService
 	defaultFolderSync *wiki.FolderSyncService

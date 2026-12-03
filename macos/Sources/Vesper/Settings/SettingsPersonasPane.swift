@@ -402,8 +402,6 @@ private struct PersonaDetailView: View {
                 .disabled(busy || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
-        SettingsPersonaStatesCard(aux: aux, navigation: navigation, persona: persona)
-            .id(persona.id)
         SettingsPersonaVoiceCard(aux: aux, navigation: navigation, persona: persona)
             .id(persona.id)
     }

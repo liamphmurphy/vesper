@@ -48,84 +48,224 @@ enum BrowserCredentialStoreError: Error, LocalizedError {
     }
 }
 
-/// Stores per-profile browser credentials strictly in the macOS login Keychain under
-/// `com.vesper.mac.browser.autofill.<profileID>`, never in `browser.json` or plain disk files.
-@MainActor
-final class KeychainBrowserCredentialStore: BrowserCredentialStore {
-    private static func serviceName(for profileID: UUID) -> String {
-        "com.vesper.mac.browser.autofill.\(profileID.uuidString.lowercased())"
-    }
+/// Raw Keychain item operations for `KeychainBrowserCredentialStore`, abstracted so Data
+/// Protection Keychain migration and `errSecMissingEntitlement` fallback can be unit-tested
+/// without touching the host Keychain.
+protocol BrowserKeychainOperations: Sendable {
+    func copyAll(service: String, dataProtection: Bool) -> (OSStatus, [Data])
+    func upsert(service: String, account: String, label: String, description: String, data: Data, dataProtection: Bool) -> OSStatus
+    func delete(service: String, account: String, dataProtection: Bool) -> OSStatus
+}
 
-    func loadAll(profileID: UUID) -> [BrowserCredential] {
-        let query: [String: Any] = [
+struct SecurityFrameworkBrowserKeychainOperations: BrowserKeychainOperations {
+    func copyAll(service: String, dataProtection: Bool) -> (OSStatus, [Data]) {
+        var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: Self.serviceName(for: profileID),
+            kSecAttrService as String: service,
             kSecMatchLimit as String: kSecMatchLimitAll,
             kSecReturnAttributes as String: true,
             kSecReturnData as String: true,
         ]
+        if dataProtection {
+            query[kSecUseDataProtectionKeychain as String] = true
+        }
         var result: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
         guard status == errSecSuccess, let rows = result as? [[String: Any]] else {
-            return []
+            return (status, [])
         }
-
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        var out: [BrowserCredential] = []
-        for row in rows {
-            guard let data = row[kSecValueData as String] as? Data,
-                  let cred = try? decoder.decode(BrowserCredential.self, from: data)
-            else { continue }
-            out.append(cred)
-        }
-        return out.sorted { $0.updatedAt > $1.updatedAt }
+        let payloads = rows.compactMap { $0[kSecValueData as String] as? Data }
+        return (errSecSuccess, payloads)
     }
 
-    func save(_ credential: BrowserCredential, profileID: UUID) throws {
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        let data = try encoder.encode(credential)
-        let service = Self.serviceName(for: profileID)
-
-        let lookup: [String: Any] = [
+    func upsert(service: String, account: String, label: String, description: String, data: Data, dataProtection: Bool) -> OSStatus {
+        var lookup: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
-            kSecAttrAccount as String: credential.id,
+            kSecAttrAccount as String: account,
         ]
+        if dataProtection {
+            lookup[kSecUseDataProtectionKeychain as String] = true
+        }
         let attrs: [String: Any] = [
-            kSecAttrLabel as String: "Vesper Browser (\(credential.host))",
-            kSecAttrDescription as String: credential.username,
+            kSecAttrLabel as String: label,
+            kSecAttrDescription as String: description,
             kSecValueData as String: data,
             kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlocked,
         ]
 
         let updateStatus = SecItemUpdate(lookup as CFDictionary, attrs as CFDictionary)
-        if updateStatus == errSecSuccess {
-            return
-        }
-        if updateStatus != errSecItemNotFound {
-            throw BrowserCredentialStoreError.keychainFailure(updateStatus)
-        }
+        if updateStatus == errSecSuccess { return errSecSuccess }
+        if updateStatus != errSecItemNotFound { return updateStatus }
 
         var addQuery = lookup
         for (k, v) in attrs { addQuery[k] = v }
-        let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
-        guard addStatus == errSecSuccess else {
-            throw BrowserCredentialStoreError.keychainFailure(addStatus)
+        return SecItemAdd(addQuery as CFDictionary, nil)
+    }
+
+    func delete(service: String, account: String, dataProtection: Bool) -> OSStatus {
+        var query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+        ]
+        if dataProtection {
+            query[kSecUseDataProtectionKeychain as String] = true
         }
+        return SecItemDelete(query as CFDictionary)
+    }
+}
+
+/// Stores per-profile browser credentials strictly in the macOS Keychain under
+/// `com.vesper.mac.browser.autofill.<profileID>`, never in `browser.json` or plain disk files.
+///
+/// Prefers the Data Protection Keychain (`kSecUseDataProtectionKeychain`) when the app bundle
+/// carries a provisioning profile + keychain access group, transparently migrating any legacy
+/// login-keychain credentials once per profile so subsequent sessions never prompt. Falls back
+/// to the legacy login Keychain on `errSecMissingEntitlement` (ad-hoc / unprofiled builds).
+@MainActor
+final class KeychainBrowserCredentialStore: BrowserCredentialStore {
+    private let ops: any BrowserKeychainOperations
+    private let defaults: UserDefaults
+    private var migratedProfiles: Set<UUID> = []
+
+    init(
+        ops: any BrowserKeychainOperations = SecurityFrameworkBrowserKeychainOperations(),
+        defaults: UserDefaults = .standard
+    ) {
+        self.ops = ops
+        self.defaults = defaults
+    }
+
+    private static func serviceName(for profileID: UUID) -> String {
+        "com.vesper.mac.browser.autofill.\(profileID.uuidString.lowercased())"
+    }
+
+    private static func migrationKey(for profileID: UUID) -> String {
+        "vesper.browser.dpKeychainMigrated.\(profileID.uuidString.lowercased())"
+    }
+
+    private func isMigrated(_ profileID: UUID) -> Bool {
+        migratedProfiles.contains(profileID) || defaults.bool(forKey: Self.migrationKey(for: profileID))
+    }
+
+    private func markMigrated(_ profileID: UUID) {
+        migratedProfiles.insert(profileID)
+        defaults.set(true, forKey: Self.migrationKey(for: profileID))
+    }
+
+    func loadAll(profileID: UUID) -> [BrowserCredential] {
+        let service = Self.serviceName(for: profileID)
+        let (dpStatus, dpPayloads) = ops.copyAll(service: service, dataProtection: true)
+
+        if dpStatus == errSecMissingEntitlement {
+            let (legacyStatus, legacyPayloads) = ops.copyAll(service: service, dataProtection: false)
+            guard legacyStatus == errSecSuccess else { return [] }
+            return decodeCredentials(legacyPayloads)
+        }
+
+        var byID: [String: BrowserCredential] = [:]
+        if dpStatus == errSecSuccess {
+            for cred in decodeCredentials(dpPayloads) {
+                byID[cred.id] = cred
+            }
+        }
+
+        // One-time migration of legacy login-keychain credentials into Data Protection Keychain.
+        if (dpStatus == errSecSuccess || dpStatus == errSecItemNotFound), !isMigrated(profileID) {
+            let (legacyStatus, legacyPayloads) = ops.copyAll(service: service, dataProtection: false)
+            if legacyStatus == errSecItemNotFound {
+                markMigrated(profileID)
+            } else if legacyStatus == errSecSuccess {
+                var allMigrated = true
+                for cred in decodeCredentials(legacyPayloads) {
+                    if byID[cred.id] == nil {
+                        if let encoded = try? encodeCredential(cred),
+                           ops.upsert(
+                               service: service,
+                               account: cred.id,
+                               label: "Vesper Browser (\(cred.host))",
+                               description: cred.username,
+                               data: encoded,
+                               dataProtection: true
+                           ) == errSecSuccess
+                        {
+                            byID[cred.id] = cred
+                            _ = ops.delete(service: service, account: cred.id, dataProtection: false)
+                        } else {
+                            byID[cred.id] = cred
+                            allMigrated = false
+                        }
+                    } else {
+                        _ = ops.delete(service: service, account: cred.id, dataProtection: false)
+                    }
+                }
+                if allMigrated {
+                    markMigrated(profileID)
+                }
+            }
+        }
+
+        return byID.values.sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+    func save(_ credential: BrowserCredential, profileID: UUID) throws {
+        let data = try encodeCredential(credential)
+        let service = Self.serviceName(for: profileID)
+        let label = "Vesper Browser (\(credential.host))"
+
+        let dpStatus = ops.upsert(
+            service: service,
+            account: credential.id,
+            label: label,
+            description: credential.username,
+            data: data,
+            dataProtection: true
+        )
+        if dpStatus == errSecSuccess { return }
+        if dpStatus == errSecMissingEntitlement {
+            let legacyStatus = ops.upsert(
+                service: service,
+                account: credential.id,
+                label: label,
+                description: credential.username,
+                data: data,
+                dataProtection: false
+            )
+            guard legacyStatus == errSecSuccess else {
+                throw BrowserCredentialStoreError.keychainFailure(legacyStatus)
+            }
+            return
+        }
+        throw BrowserCredentialStoreError.keychainFailure(dpStatus)
     }
 
     func delete(id: String, profileID: UUID) throws {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: Self.serviceName(for: profileID),
-            kSecAttrAccount as String: id,
-        ]
-        let status = SecItemDelete(query as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else {
-            throw BrowserCredentialStoreError.keychainFailure(status)
+        let service = Self.serviceName(for: profileID)
+        let dpStatus = ops.delete(service: service, account: id, dataProtection: true)
+        if dpStatus != errSecSuccess && dpStatus != errSecItemNotFound && dpStatus != errSecMissingEntitlement {
+            throw BrowserCredentialStoreError.keychainFailure(dpStatus)
         }
+        // Only touch the legacy login keychain if DP Keychain isn't entitled or migration hasn't completed yet.
+        if dpStatus == errSecMissingEntitlement || !isMigrated(profileID) {
+            let legacyStatus = ops.delete(service: service, account: id, dataProtection: false)
+            guard legacyStatus == errSecSuccess || legacyStatus == errSecItemNotFound else {
+                throw BrowserCredentialStoreError.keychainFailure(legacyStatus)
+            }
+        }
+    }
+
+    private func encodeCredential(_ credential: BrowserCredential) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        return try encoder.encode(credential)
+    }
+
+    private func decodeCredentials(_ payloads: [Data]) -> [BrowserCredential] {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return payloads.compactMap { try? decoder.decode(BrowserCredential.self, from: $0) }
+            .sorted { $0.updatedAt > $1.updatedAt }
     }
 }
 

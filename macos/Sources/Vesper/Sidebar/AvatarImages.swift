@@ -36,21 +36,12 @@ final class AvatarImages {
         return image
     }
 
-    /// A persona state loop's bytes (an Animated WebP of a few MB), fetched the same way as
-    /// pictures but not cached here: callers keep the decoded frames instead.
-    func loopData(for raw: String) async -> Data? {
-        guard let conn = connection,
-              let url = URL(string: raw, relativeTo: conn.baseURL)?.absoluteURL,
-              BridgeOrigin.matches(url: url, base: conn.baseURL) else { return nil }
-        return await Self.fetch(url, conn: conn, maxBytes: Self.maxLoopBytes, timeout: 30)
-    }
-
     /// A reply's speech (WAV) and how many words it speaks, from the X-Speech-Words header.
     func speech(for raw: String) async -> (data: Data, words: Int)? {
         guard let conn = connection,
               let url = URL(string: raw, relativeTo: conn.baseURL)?.absoluteURL,
               BridgeOrigin.matches(url: url, base: conn.baseURL) else { return nil }
-        guard let (data, http) = await Self.fetchResponse(url, conn: conn, maxBytes: Self.maxLoopBytes, timeout: 60, type: "audio/") else { return nil }
+        guard let (data, http) = await Self.fetchResponse(url, conn: conn, maxBytes: Self.maxSpeechBytes, timeout: 60, type: "audio/") else { return nil }
         return (data, Int(http.value(forHTTPHeaderField: "X-Speech-Words") ?? "") ?? 0)
     }
 
@@ -79,8 +70,7 @@ final class AvatarImages {
         return await Self.openPCMStream(url, conn: conn, timeout: 60)
     }
 
-    /// A 10s loop is budgeted at 14 MB on the server; this leaves headroom.
-    private static let maxLoopBytes = 20 * 1024 * 1024
+    private static let maxSpeechBytes = 20 * 1024 * 1024
 
     private nonisolated static func openPCMStream(_ url: URL, conn: Connection, timeout: TimeInterval) async -> SpeechStreamOutcome {
         var request = URLRequest(url: url, timeoutInterval: timeout)

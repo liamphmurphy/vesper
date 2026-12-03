@@ -6959,170 +6959,6 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
         default: { $ref: "#/components/responses/Error" }
 
-  /personas/{id}/state-media:
-    parameters:
-      - { $ref: "#/components/parameters/PersonaId" }
-    get:
-      operationId: listPersonaStateMedia
-      summary: The persona's photorealistic state loops
-      description: |
-        One row per state that has been generated or is generating, in state
-        order. A row keeps its last good loop (loop_url) while a regeneration
-        runs and after one fails. Poll while any row is queued or running.
-      tags: [personas]
-      responses:
-        "200":
-          description: The persona's state loops
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/PersonaStateMediaList" }
-        "404": { $ref: "#/components/responses/Error" }
-        default: { $ref: "#/components/responses/Error" }
-    post:
-      operationId: generatePersonaStateMedia
-      summary: Generate or regenerate state loops
-      description: |
-        Starts generating loops in the background, from the persona's portrait,
-        with the workspace's video provider (Gemini Omni), then mattes each to a
-        transparent Animated WebP. Omit states for the full set. With tweak, each
-        state's previous clip is edited conversationally instead (it must have
-        one). The portrait is source_library_item_id when given, else the
-        persona's reference image in the Library, else its avatar. 409 when no
-        video provider is configured, the persona has no portrait, or a
-        requested state is already generating.
-      tags: [personas]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/GeneratePersonaStateMedia" }
-      responses:
-        "202":
-          description: Every state loop of the persona, the requested ones queued
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/PersonaStateMediaList" }
-        "404": { $ref: "#/components/responses/Error" }
-        "409": { $ref: "#/components/responses/Error" }
-        "422": { $ref: "#/components/responses/Error" }
-        default: { $ref: "#/components/responses/Error" }
-    delete:
-      operationId: clearPersonaStateMedia
-      summary: Remove state loops (idempotent)
-      description: |
-        Removes one state's loop, or all of them without state, cancelling any
-        generation in progress. The persona falls back to its picture or SVG
-        character.
-      tags: [personas]
-      parameters:
-        - name: state
-          in: query
-          schema: { $ref: "#/components/schemas/PersonaState" }
-      responses:
-        "200":
-          description: The persona's remaining state loops
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/PersonaStateMediaList" }
-        "404": { $ref: "#/components/responses/Error" }
-        "422": { $ref: "#/components/responses/Error" }
-        default: { $ref: "#/components/responses/Error" }
-
-  /personas/{id}/state-media/{state}/clip:
-    parameters:
-      - { $ref: "#/components/parameters/PersonaId" }
-      - name: state
-        in: path
-        required: true
-        schema: { $ref: "#/components/schemas/PersonaState" }
-    put:
-      operationId: uploadPersonaStateClip
-      summary: Make a state's loop from a clip you made elsewhere
-      description: |
-        For a clip made outside Vesper, e.g. in AI Studio with the state's
-        prompt from the list's prompts. It is matted and packed in the
-        background like a generated one, and needs no video provider. MP4 or
-        MOV, H.264 or H.265, 1-10 seconds and at most 64 MB; the container is
-        read for its length and codec, so the declared type and filename are
-        ignored. The clip should start and end on the same frame to loop
-        cleanly, and keep the prompt's flat backdrop off a Mac, where the
-        ffmpeg chroma key cuts it out. The loop can't be tweaked afterwards.
-        422 for a clip outside those limits, 409 while the state is already
-        generating.
-      tags: [personas]
-      requestBody:
-        required: true
-        content:
-          multipart/form-data:
-            schema:
-              type: object
-              required: [file]
-              properties:
-                file: { type: string, format: binary }
-      responses:
-        "202":
-          description: Every state loop of the persona, this one queued
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/PersonaStateMediaList" }
-        "404": { $ref: "#/components/responses/Error" }
-        "409": { $ref: "#/components/responses/Error" }
-        "422": { $ref: "#/components/responses/Error" }
-        default: { $ref: "#/components/responses/Error" }
-
-  /personas/{id}/state-media/{state}/loop:
-    parameters:
-      - { $ref: "#/components/parameters/PersonaId" }
-      - name: state
-        in: path
-        required: true
-        schema: { $ref: "#/components/schemas/PersonaState" }
-    get:
-      operationId: getPersonaStateLoop
-      summary: A state's transparent Animated WebP loop
-      description: |
-        Served as image/webp with `X-Content-Type-Options: nosniff` and a
-        locked-down CSP, like avatars. The URL carries a cache-busting ?v=.
-        404 when the state has no loop.
-      tags: [personas]
-      responses:
-        "200":
-          description: The loop
-          headers:
-            X-Content-Type-Options: { schema: { type: string, enum: [nosniff] } }
-            Content-Security-Policy: { schema: { type: string } }
-            Cache-Control: { schema: { type: string } }
-          content:
-            image/webp:
-              schema: { type: string, format: binary }
-        "404": { $ref: "#/components/responses/Error" }
-        default: { $ref: "#/components/responses/Error" }
-
-  /personas/{id}/state-media/{state}/head:
-    parameters:
-      - { $ref: "#/components/parameters/PersonaId" }
-      - name: state
-        in: path
-        required: true
-        schema: { $ref: "#/components/schemas/PersonaState" }
-    get:
-      operationId: getPersonaStateHead
-      summary: A state loop's square, transparent head-crop PNG
-      description: For small avatars, where the full loop is too small to read. 404 when the state has none.
-      tags: [personas]
-      responses:
-        "200":
-          description: The head crop
-          headers:
-            X-Content-Type-Options: { schema: { type: string, enum: [nosniff] } }
-            Content-Security-Policy: { schema: { type: string } }
-            Cache-Control: { schema: { type: string } }
-          content:
-            image/png:
-              schema: { type: string, format: binary }
-        "404": { $ref: "#/components/responses/Error" }
-        default: { $ref: "#/components/responses/Error" }
-
   /personas/voices:
     get:
       operationId: listPersonaVoices
@@ -12194,7 +12030,7 @@ components:
         Its tone and custom instructions shape the assistant's voice in chats
         only; they never change scopes, tools or memory rules. Only the
         structured capabilities (and repos) widen what its chats may do.
-      required: [id, name, tone, color, custom_instructions, capabilities, repos, is_default, chat_count, in_chat_list, work, state_media_enabled, reveal_pace, voice, loop_seconds, revision, created_at, updated_at]
+      required: [id, name, tone, color, custom_instructions, capabilities, repos, is_default, chat_count, in_chat_list, work, voice, revision, created_at, updated_at]
       properties:
         id: { type: string, format: uuid }
         name: { type: string }
@@ -12211,11 +12047,7 @@ components:
         color: { type: string, pattern: "^#[0-9a-f]{6}$", description: Stored in lower case }
         avatar_url: { type: string, description: "GET /personas/{id}/avatar with a cache-busting ?v=<revision>; absent without an avatar" }
         character_svg: { type: string, description: "Sanitized 64x64 animated SVG character source; absent when using a picture or initials" }
-        state_media: { $ref: "#/components/schemas/PersonaStateMediaSummary", description: "Photorealistic state loops; absent when none has been generated or state_media_enabled is false" }
-        state_media_enabled: { type: boolean, description: "Whether generated state loops are shown; turning this off preserves stored loops" }
-        reveal_pace: { $ref: "#/components/schemas/PersonaRevealPace" }
         voice: { $ref: "#/components/schemas/PersonaVoice" }
-        loop_seconds: { type: integer, minimum: 4, maximum: 10, description: "Length of each state loop; Omni loops (pins first and last frames) only up to 10s" }
         custom_instructions: { type: string }
         capabilities: { $ref: "#/components/schemas/PersonaCapabilities" }
         repos: { type: array, maxItems: 10, items: { type: string }, deprecated: true, description: "Legacy repository favorites and first-chat default; never an access allowlist. Use shared repository sources for discovery." }
@@ -12225,16 +12057,11 @@ components:
         revision: { type: integer }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
-    PersonaState:
-      type: string
-      enum: [idle, thinking, reading, coding, creating, needs_you, talking, complete]
-      x-enum-varnames: [PersonaStateIdle, PersonaStateThinking, PersonaStateReading, PersonaStateCoding, PersonaStateCreating, PersonaStateNeedsYou, PersonaStateTalking, PersonaStateComplete]
-      description: A character state a persona can have a photorealistic loop for.
     PersonaVoiceMode:
       type: string
       enum: ["off", popout, always]
       x-enum-varnames: [VoiceModeOff, VoiceModePopout, VoiceModeAlways]
-      description: "off: silent. popout: speaks only in the companion pop-out. always: speaks new replies in the chat too (the companion's mute still wins)."
+      description: "off: silent. popout: speaks only in Live Voice. always: speaks new replies in the chat too (the mute toggle still wins)."
     PersonaVoice:
       type: object
       required: [mode, name, style]
@@ -12257,68 +12084,6 @@ components:
             properties:
               name: { type: string }
               tone: { type: string }
-    PersonaRevealPace:
-      type: string
-      enum: [auto, "off", relaxed, natural, deliberate]
-      x-enum-varnames: [RevealPaceAuto, RevealPaceOff, RevealPaceRelaxed, RevealPaceNatural, RevealPaceDeliberate]
-      description: |
-        How fast a new reply is revealed while the persona's talking loop plays
-        (relaxed ~25, natural ~15, deliberate ~8 words a second). auto: natural
-        when the persona has a talking loop, instant otherwise.
-    PersonaStateMediaStatus:
-      type: string
-      enum: [queued, running, ready, failed]
-      x-enum-varnames: [PersonaStateMediaQueued, PersonaStateMediaRunning, PersonaStateMediaReady, PersonaStateMediaFailed]
-      description: The latest generation attempt. A failed attempt keeps any earlier loop.
-    PersonaStateMedia:
-      type: object
-      required: [state, status, percent, can_tweak, updated_at]
-      properties:
-        state: { $ref: "#/components/schemas/PersonaState" }
-        status: { $ref: "#/components/schemas/PersonaStateMediaStatus" }
-        percent: { type: integer, minimum: 0, maximum: 100 }
-        stage_note: { type: string, description: "What the running attempt is doing; absent when idle" }
-        loop_url: { type: string, description: "GET /personas/{id}/state-media/{state}/loop with a cache-busting ?v=; absent until a loop exists" }
-        head_url: { type: string, description: "GET /personas/{id}/state-media/{state}/head with a cache-busting ?v=; absent without a head crop" }
-        width: { type: integer }
-        height: { type: integer }
-        frames: { type: integer }
-        duration_ms: { type: integer }
-        size_bytes: { type: integer, format: int64 }
-        backend: { type: string, description: "The matting backend that cut the loop out: vision (Apple Silicon) or ffmpeg-chroma" }
-        provider_id: { type: string, description: "The video provider that made the clip, or upload for a clip the person uploaded" }
-        model: { type: string }
-        tweak: { type: string, description: "The edit instruction of the latest attempt, when it was a tweak" }
-        can_tweak: { type: boolean, description: "The state has an earlier clip a tweak can edit" }
-        error: { type: string, description: "Why the latest attempt failed" }
-        error_kind: { type: string, description: "auth, quota, rate_limit, filtered, unavailable, timeout, stopped or error" }
-        updated_at: { type: string, format: date-time }
-    PersonaStateMediaList:
-      type: object
-      required: [states]
-      properties:
-        states: { type: array, items: { $ref: "#/components/schemas/PersonaStateMedia" } }
-        prompts:
-          type: object
-          additionalProperties: { type: string }
-          description: "The generation prompt by state (PersonaState values) at the persona's loop length, for making a clip elsewhere to upload"
-    GeneratePersonaStateMedia:
-      type: object
-      properties:
-        states: { type: array, maxItems: 8, items: { $ref: "#/components/schemas/PersonaState" }, description: "Absent or empty: every state" }
-        tweak: { type: string, maxLength: 1000, description: "Edit each state's previous clip with this instruction instead of starting afresh" }
-        source_library_item_id: { type: string, format: uuid, description: "A Library image to use as the portrait" }
-    PersonaStateMediaSummary:
-      type: object
-      description: What the clients need to play a persona's loops.
-      required: [loops, generating]
-      properties:
-        loops:
-          type: object
-          additionalProperties: { type: string }
-          description: "Loop URL by state (PersonaState values), for each state that has one"
-        head_url: { type: string, description: "Head crop for small avatars, from the idle loop when it has one" }
-        generating: { type: boolean, description: "Any state is queued or running" }
     PersonaWork:
       type: string
       enum: [none, tickets]
@@ -12353,12 +12118,9 @@ components:
       required: [revision]
       properties:
         revision: { type: integer }
-        state_media_enabled: { type: boolean, description: "Show or hide generated state loops without deleting them" }
-        loop_seconds: { type: integer, minimum: 4, maximum: 10, description: "Applies to loops generated from now on" }
         voice_mode: { $ref: "#/components/schemas/PersonaVoiceMode" }
         voice_name: { type: string, maxLength: 60, description: "Empty for the provider's default voice" }
         voice_style: { type: string, maxLength: 200 }
-        reveal_pace: { $ref: "#/components/schemas/PersonaRevealPace" }
         in_chat_list: { type: boolean }
         suggest_followups: { type: boolean, description: "Whether this persona may offer up to 3 follow-up prompts after replies" }
         work: { $ref: "#/components/schemas/PersonaWork" }
