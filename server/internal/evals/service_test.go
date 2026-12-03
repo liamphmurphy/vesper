@@ -3,6 +3,8 @@ package evals
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/google/uuid"
@@ -302,5 +304,40 @@ func TestService_DefaultDryRunExecutor(t *testing.T) {
 	}
 	if detail.Run.Summary.PassedCases != 1 || detail.Run.Summary.TotalEstCostUSD != 0 {
 		t.Fatalf("unexpected dry-run result: %+v", detail.Run.Summary)
+	}
+}
+
+func TestService_LocalOpenAIExecutorHTTP(t *testing.T) {
+	pool := testdb.New(t)
+	wsID, userID := seedWorkspaceAndUser(t, pool)
+	ctx, status := context.Background(), http.StatusOK
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat/completions" {
+			http.NotFound(w, r)
+			return
+		}
+		w.WriteHeader(status)
+		if status == http.StatusOK {
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"42"}}],"usage":{"prompt_tokens":12,"completion_tokens":4}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`upstream down`))
+	}))
+	defer srv.Close()
+
+	svc := &Service{Pool: pool, LocalModelURL: srv.URL, HTTPClient: srv.Client()}
+	suite, err := svc.CreateSuite(ctx, wsID, userID, CreateSuiteInput{
+		Name:  "Local OpenAI Suite",
+		Cases: []EvalCase{{Name: "Math", SystemPrompt: "Be concise.", Prompt: "6*7?", Assertions: []Assertion{{Kind: AssertContains, Value: "42"}}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d, err := svc.ExecuteRun(ctx, wsID, userID, suite.ID, RunInput{Harness: "local", Model: "qwen"}); err != nil || d.Run.Summary.PassedCases != 1 || d.Run.Summary.TotalInputTokens != 12 || d.Run.Summary.TotalOutputTokens != 4 {
+		t.Fatalf("unexpected local eval run: err=%v summary=%+v", err, d.Run.Summary)
+	}
+	status = http.StatusBadGateway
+	if f, err := svc.ExecuteRun(ctx, wsID, userID, suite.ID, RunInput{Harness: "local", Model: "qwen"}); err != nil || f.Run.Summary.PassedCases != 0 || len(f.CaseResults) != 1 || f.CaseResults[0].ErrorText == "" {
+		t.Fatalf("expected recorded case error on HTTP 502: err=%v detail=%+v", err, f)
 	}
 }

@@ -234,3 +234,29 @@ func TestLocalModelsIncludedInCatalogAndResolved(t *testing.T) {
 		t.Fatalf("Resolve local default: sel=%+v err=%v", sel, err)
 	}
 }
+
+func TestDiscoverUsesProviderBaseURLs(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("x-api-key") == "ant-key" {
+			_, _ = w.Write([]byte(`{"data":[{"id":"claude-sonnet-4","display_name":"Sonnet 4"}],"has_more":false}`))
+			return
+		}
+		if r.Header.Get("Authorization") == "Bearer oai-key" {
+			_, _ = w.Write([]byte(`{"data":[{"id":"gpt-5"},{"id":"gpt-4o-realtime"},{"id":"text-embedding-3"}]}`))
+			return
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+	t.Setenv("ANTHROPIC_BASE_URL", srv.URL)
+	t.Setenv("OPENAI_BASE_URL", srv.URL)
+
+	claude, err := Discover(context.Background(), agentdef.HarnessClaudeCode, "ant-key")
+	if err != nil || len(claude) != 1 || claude[0].ID != "claude-sonnet-4" {
+		t.Fatalf("claude Discover: err=%v models=%+v", err, claude)
+	}
+	codex, err := Discover(context.Background(), agentdef.HarnessCodex, "oai-key")
+	if err != nil || len(codex) != 1 || codex[0].ID != "gpt-5" {
+		t.Fatalf("codex Discover: err=%v models=%+v", err, codex)
+	}
+}

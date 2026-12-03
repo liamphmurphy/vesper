@@ -1,0 +1,53 @@
+name: harness-probes
+
+# Drives the real claude, codex, and agy CLIs through Vesper's harness adapters
+# against local scripted provider stubs (zero API keys, zero LLM spend).
+on:
+  pull_request:
+    paths:
+      - deploy/agent-base/Dockerfile
+      - server/internal/harness/**
+      - .github/workflows/harness-probes.yml
+  schedule:
+    - cron: "15 7 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probes:
+    name: real CLI probes (stubbed providers)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install pinned claude, codex, and agy CLIs from agent-base
+        run: |
+          set -euo pipefail
+          arg() { sed -n "s/^ARG ${1}=//p" deploy/agent-base/Dockerfile | head -n1; }
+          npm install -g --no-fund --no-audit \
+            "@anthropic-ai/claude-code@$(arg CLAUDE_CODE_VERSION)" \
+            "@openai/codex@$(arg CODEX_VERSION)"
+          agy_rel="$(arg AGY_RELEASE)"
+          curl -fsSL -o /tmp/agy.tgz "https://storage.googleapis.com/antigravity-public/antigravity-cli/${agy_rel}/linux-arm/cli_linux_arm64.tar.gz"
+          echo "$(arg AGY_SHA512_ARM64)  /tmp/agy.tgz" | sha512sum -c -
+          tar -xzf /tmp/agy.tgz -C /tmp antigravity
+          sudo install -m 0755 /tmp/antigravity /usr/local/bin/agy
+      - name: Run stub-provider CLI probes
+        env:
+          CLAUDE_PROBE: "1"
+          CODEX_PROBE: "1"
+          AGY_PROBE: "1"
+          AGY_BIN: /usr/local/bin/agy
+          AGY_CLI_DISABLE_AUTO_UPDATE: "1"
+        run: |
+          CLAUDE_BIN="$(command -v claude)" CODEX_BIN="$(command -v codex)" \
+            go -C server test -v -timeout 15m ./internal/harness -run 'Test(Claude|Codex|Agy)Probe'

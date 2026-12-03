@@ -18,9 +18,17 @@ import (
 // Discover asks the provider behind each supported harness for its current models.
 // Credentials and provider response bodies never leave this server.
 func Discover(ctx context.Context, harness, key string) ([]Model, error) {
-	endpoint := "https://api.openai.com/v1/models"
+	base := strings.TrimRight(os.Getenv("OPENAI_BASE_URL"), "/")
+	if base == "" {
+		base = "https://api.openai.com"
+	}
+	endpoint := base + "/v1/models"
 	if harness == agentdef.HarnessClaudeCode {
-		endpoint = "https://api.anthropic.com/v1/models?limit=1000"
+		cbase := strings.TrimRight(os.Getenv("ANTHROPIC_BASE_URL"), "/")
+		if cbase == "" {
+			cbase = "https://api.anthropic.com"
+		}
+		endpoint = cbase + "/v1/models?limit=1000"
 		if key == "" {
 			key = os.Getenv("ANTHROPIC_API_KEY")
 		}
