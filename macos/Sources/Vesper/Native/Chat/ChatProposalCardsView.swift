@@ -12,12 +12,15 @@ struct ChatProposalsSectionView: View {
     let secretProposals: [API.ApiSecretProposal]
     let personaProposals: [API.PersonaProposal]
     let characterProposals: [API.PersonaCharacterProposal]
+    var skillProposals: [SkillProposal] = []
+    var onSkillProposalsChanged: (@MainActor () -> Void)? = nil
     let canvases: [API.ChatCanvasSummary]
 
     private var hasAny: Bool {
         !approvals.isEmpty || !connectorApprovals.isEmpty || !secretApprovals.isEmpty
             || !connectorProposals.isEmpty || !secretProposals.isEmpty
             || !personaProposals.isEmpty || !characterProposals.isEmpty
+            || !skillProposals.isEmpty
             || !canvases.isEmpty
     }
 
@@ -44,6 +47,11 @@ struct ChatProposalsSectionView: View {
                 }
                 ForEach(characterProposals, id: \.id) { proposal in
                     ChatPersonaCharacterProposalCardView(chatId: chatId, proposal: proposal)
+                }
+                ForEach(skillProposals) { proposal in
+                    ChatSkillProposalCardView(proposal: proposal) {
+                        onSkillProposalsChanged?()
+                    }
                 }
                 if !canvases.isEmpty {
                     ChatCanvasesStripView(chatId: chatId, canvases: canvases)
@@ -901,6 +909,156 @@ struct ChatCanvasesStripView: View {
         case .svg: "scribble.variable"
         case .deck: "rectangle.stack"
         default: "doc.richtext"
+        }
+    }
+}
+
+// MARK: - Skill Proposal Card
+
+struct ChatSkillProposalCardView: View {
+    @Environment(NativeScreenContext.self) private var context
+    @Environment(\.vesperTheme) private var theme
+
+    let proposal: SkillProposal
+    var onResolved: (@MainActor () -> Void)? = nil
+
+    @State private var expanded = false
+    @State private var busy = false
+    @State private var errorMessage: String?
+
+    var body: some View {
+        let p = theme.palette
+        let targetLabel = proposal.scope == "project" && !(proposal.projectKey ?? "").isEmpty
+            ? "project · \(proposal.targetId) (\(proposal.projectKey ?? ""))"
+            : "\(proposal.scope) · \(proposal.targetId)"
+
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: proposal.isCuratorCleanup ? "sparkles.rectangle.stack" : "wand.and.stars")
+                    .foregroundStyle(proposal.isFlagged ? Color.red : p.accent)
+                Text(proposal.name)
+                    .font(.system(size: theme.pointSize(.body), weight: .semibold, design: .monospaced))
+                    .foregroundStyle(p.text)
+                Text(targetLabel)
+                    .font(.system(size: theme.pointSize(.micro), design: .monospaced))
+                    .foregroundStyle(p.secondaryText)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(p.background, in: RoundedRectangle(cornerRadius: 4))
+                Spacer(minLength: 8)
+                TonePill(
+                    label: proposal.isFlagged ? "Guard Flagged" : "Guard Clean",
+                    tone: proposal.isFlagged ? "blocked" : "done"
+                )
+            }
+
+            if !proposal.description.isEmpty {
+                Text(proposal.description)
+                    .font(.system(size: theme.pointSize(.small)))
+                    .foregroundStyle(p.secondaryText)
+            }
+
+            if !proposal.rationale.isEmpty {
+                Text(proposal.rationale)
+                    .font(.system(size: theme.pointSize(.micro)))
+                    .foregroundStyle(p.tertiaryText)
+            }
+
+            HStack(spacing: 10) {
+                Label(
+                    "Resolved skills: \(proposal.resolvedSkillCount)/\(proposal.maxSkills)",
+                    systemImage: proposal.hitsCapacity ? "exclamationmark.triangle.fill" : "gauge.medium"
+                )
+                .font(.system(size: theme.pointSize(.micro), design: .monospaced))
+                .foregroundStyle(proposal.hitsCapacity ? Color.orange : p.secondaryText)
+
+                if proposal.hitsCapacity {
+                    Text("At MaxSkills cap — adding may truncate")
+                        .font(.system(size: theme.pointSize(.micro), weight: .medium))
+                        .foregroundStyle(Color.orange)
+                }
+                Spacer()
+                Button(expanded ? "Hide SKILL.md" : "Preview SKILL.md") {
+                    withAnimation(.easeInOut(duration: 0.15)) { expanded.toggle() }
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: theme.pointSize(.micro), weight: .medium))
+                .foregroundStyle(p.accent)
+            }
+
+            if proposal.isFlagged && !proposal.guardFindings.isEmpty {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Pre-stage guard locked approval:")
+                        .font(.system(size: theme.pointSize(.micro), weight: .semibold))
+                        .foregroundStyle(Color.red)
+                    ForEach(proposal.guardFindings, id: \.self) { finding in
+                        Text("• \(finding)")
+                            .font(.system(size: theme.pointSize(.micro)))
+                            .foregroundStyle(Color.red)
+                    }
+                }
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.red.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
+            }
+
+            if expanded {
+                Text(proposal.body)
+                    .font(.system(size: theme.pointSize(.mono), design: .monospaced))
+                    .foregroundStyle(p.text)
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(p.background, in: RoundedRectangle(cornerRadius: 6))
+                    .textSelection(.enabled)
+            }
+
+            if proposal.status == "pending" {
+                HStack(spacing: 8) {
+                    Button(proposal.isCuratorCleanup ? "Approve Removal" : "Approve Skill") {
+                        Task { await decide(approve: true) }
+                    }
+                    .buttonStyle(.vesper(.approve))
+                    .disabled(busy || proposal.isFlagged)
+
+                    Button("Reject") {
+                        Task { await decide(approve: false) }
+                    }
+                    .buttonStyle(.vesper(.danger))
+                    .disabled(busy)
+
+                    if busy { ProgressView().controlSize(.small) }
+                    Spacer()
+                }
+            }
+
+            if let errorMessage {
+                Text(errorMessage)
+                    .font(.system(size: theme.pointSize(.micro)))
+                    .foregroundStyle(Color.red)
+            }
+        }
+        .padding(12)
+        .background(p.surface, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(proposal.isFlagged ? Color.red.opacity(0.45) : p.border)
+        )
+    }
+
+    private func decide(approve: Bool) async {
+        guard let client = context.store.client else { return }
+        busy = true
+        errorMessage = nil
+        defer { busy = false }
+        do {
+            if approve {
+                _ = try await client.approveSkillProposal(id: proposal.id)
+            } else {
+                _ = try await client.rejectSkillProposal(id: proposal.id)
+            }
+            onResolved?()
+        } catch {
+            errorMessage = error.localizedDescription
         }
     }
 }
