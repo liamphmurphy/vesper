@@ -81,6 +81,7 @@ private struct NeedsYouContent: View {
     @State private var busy: Set<String> = []
     @State private var messages: [String: String] = [:]
     @State private var drafts: [String: String] = [:]
+    @State private var triageCodesByItemId: [String: String] = [:]
     @FocusState private var listFocused: Bool
 
     static let width: CGFloat = 380
@@ -100,6 +101,12 @@ private struct NeedsYouContent: View {
                 }
             }
             .padding(.horizontal, 10).padding(.top, 10).padding(.bottom, 8)
+            .task {
+                let items = await services.listMessagingBridgeTriage()
+                var map: [String: String] = [:]
+                for it in items { map[it.itemId] = it.code }
+                triageCodesByItemId = map
+            }
             Divider()
             if items.isEmpty {
                 VStack(spacing: 8) {
@@ -241,6 +248,14 @@ private struct NeedsYouContent: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 if unread { Circle().fill(Color.accentColor).frame(width: 6, height: 6).accessibilityLabel("unread") }
+                if let code = triageCodesByItemId[item.id] {
+                    Text(code)
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(Color.accentColor.opacity(0.14), in: RoundedRectangle(cornerRadius: 4))
+                }
                 Text(item.title).font(.system(size: 13, weight: unread || item.needsYou ? .semibold : .regular))
                     .foregroundStyle(unread || item.needsYou ? Color.primary : Color.secondary)
                     .lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)

@@ -17,6 +17,7 @@ extension SettingsPane: Identifiable {
         case .secrets: return "Credentials & API Secrets"
         case .connectors: return "Connectors"
         case .mail: return "Mail Butler"
+        case .messagingBridge: return "Messaging Bridge"
         case .repositories: return "Repositories"
         case .workspace: return "Workspace"
         case .localModels: return "Local & Offline Models"
@@ -47,6 +48,7 @@ extension SettingsPane: Identifiable {
         case .secrets: return "key"
         case .connectors: return "powerplug"
         case .mail: return "envelope.badge.shield.half.filled"
+        case .messagingBridge: return "message.badge.waveform"
         case .repositories: return "chevron.left.forwardslash.chevron.right"
         case .workspace: return "building.2"
         case .localModels: return "cpu"
@@ -77,7 +79,7 @@ private struct SettingsSidebarGroup: Identifiable {
 private let settingsSidebarGroups: [SettingsSidebarGroup] = [
     SettingsSidebarGroup(id: "personal", title: "Personal", panes: [.you, .appearance, .memory, .promptTemplates]),
     SettingsSidebarGroup(id: "personas", title: "Personas", panes: [.personas]),
-    SettingsSidebarGroup(id: "integrations", title: "Integrations", panes: [.secrets, .connectors, .mail, .repositories]),
+    SettingsSidebarGroup(id: "integrations", title: "Integrations", panes: [.secrets, .connectors, .mail, .messagingBridge, .repositories]),
     SettingsSidebarGroup(id: "workspace", title: "Workspace", panes: [.workspace, .localModels, .runners, .devWorkspace, .spaces]),
     SettingsSidebarGroup(id: "account", title: "Account", panes: [.signIn]),
     SettingsSidebarGroup(id: "mac-app", title: "Mac App", panes: [.general, .notifications, .shortcuts, .files, .workspaces, .power, .backups, .security, .companion, .updates]),
@@ -218,6 +220,8 @@ struct SettingsView: View {
             SettingsConnectorsPane(aux: aux)
         case .mail:
             SettingsMailPane(aux: aux)
+        case .messagingBridge:
+            SettingsMessagingBridgePane(aux: aux)
         case .repositories:
             SettingsRepositoriesPane(aux: aux)
         case .workspace:
@@ -361,8 +365,8 @@ struct SettingsDetail: View {
         }
         Section("Chat") {
             Toggle(isOn: $showSuggestedPrompts) {
-                Text("Suggest follow-up prompts above composer")
-                Text("Shows up to 3 clickable follow-ups from the latest reply and hides as you type. Individual personas can also opt out in Settings → Personas.")
+                Text("Suggest follow-up prompts after replies")
+                Text("Shows up to 3 clickable follow-ups at the bottom of the latest reply and disappears once you reply. Individual personas can also opt out in Settings → Personas.")
             }
             Picker(selection: Binding(
                 get: { ChatSuggestedPromptsPreference.ClickAction(rawValue: suggestedPromptClickActionRaw) ?? .send },

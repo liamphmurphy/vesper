@@ -42,9 +42,12 @@ Options:
   -h, --help            Show this help.
 
 Environment:
-  VESPER_IMAGES_DIR         Directory with vmlinux / agent-base.erofs (default: ~/.cache/vesper/images)
-  VESPER_CODESIGN_IDENTITY  Signing identity passed through to build-app.sh (default: "-")
-  SKIP_STAGE                Set to 1 to reuse macos/staged as-is
+  VESPER_IMAGES_DIR            Directory with vmlinux / agent-base.erofs (default: ~/.cache/vesper/images)
+  VESPER_CODESIGN_IDENTITY     Signing identity passed through to build-app.sh (default: "-")
+  VESPER_PROVISIONING_PROFILE  Optional .provisionprofile for Vesper.app (enables Data Protection Keychain)
+  VESPER_NOTARY_PROFILE        Keychain profile for xcrun notarytool (notarizes + staples DMG when set)
+  VESPER_NOTARIZE              Set to 1 to require DMG notarization via macos/scripts/notarize-dmg.sh
+  SKIP_STAGE                   Set to 1 to reuse macos/staged as-is
 EOF
 }
 

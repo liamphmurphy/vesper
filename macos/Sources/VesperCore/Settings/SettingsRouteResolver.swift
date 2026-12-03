@@ -13,6 +13,7 @@ public enum SettingsPane: String, CaseIterable, Sendable, Hashable, Codable {
     case secrets
     case connectors
     case mail
+    case messagingBridge = "messaging-bridge"
     case repositories
     // Workspace
     case workspace
@@ -76,6 +77,7 @@ public enum SettingsRouteResolver {
         "templates": .promptTemplates,
         "connectors": .connectors,
         "mail": .mail,
+        "messaging-bridge": .messagingBridge,
         "local-models": .localModels,
         "repositories": .repositories,
         "runners": .runners,
@@ -107,6 +109,7 @@ public enum SettingsRouteResolver {
         .personas: "personas agents models roles permissions tickets",
         .secrets: "provider credentials api secrets keys tokens oauth anthropic openai google github ssh pat",
         .connectors: "mcp servers tools oauth integration",
+        .messagingBridge: "messaging bridge imessage signal sms triage allowlist quiet hours alerts mobile",
         .repositories: "repos github owners organizations presets discovery",
         .companion: "iphone ios mobile companion tailscale lan qr pair remote",
         .workspace: "setup checklist encryption secrets_key image engine generation codex antigravity media providers music video omni tts voice speech lyria gemini",

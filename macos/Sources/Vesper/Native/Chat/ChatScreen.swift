@@ -53,6 +53,7 @@ final class ChatScreenModel {
     var forceShowCode = false
     var startingPlayground = false
     var stoppingChatId: String? = nil
+    var submittingChatId: String? = nil
     var mutatingScheduleTaskId: String? = nil
     var scrollToMessageRequest: ChatScrollMessageRequest?
     var focusedTurnMessageId: String?
@@ -106,6 +107,7 @@ struct ChatScreen: View {
     @State private var messageReader = ChatMessageReader()
     @State private var lastDockFetch = Date()
     @State private var keyMonitor: Any?
+    @State private var rollbackSheetTarget: ChatRollbackTarget?
 
     private static let bootRequest = API.getBootstrap()
     private static let personasRequest = API.listPersonas()
@@ -303,6 +305,11 @@ struct ChatScreen: View {
                                     defaultPersonaId: activePersona?.id ?? session?.persona?.id,
                                     defaultSpaceId: session?.space?.id
                                 )
+                            }
+                        },
+                        onOpenRollback: { turnArg in
+                            if let chatId {
+                                rollbackSheetTarget = ChatRollbackTarget(chatId: chatId, turnArg: turnArg)
                             }
                         },
                         onStartTemporaryChat: {
@@ -548,6 +555,7 @@ struct ChatScreen: View {
                 )
             }
         }
+        .modifier(ChatRollbackPresenter(chatId: chatId, target: $rollbackSheetTarget))
         .sheet(item: $model.scheduleSheet) { item in
             let tasks = store.entry(Self.scheduledTasksRequest).data?.tasks ?? []
             ChatScheduleSheet(
@@ -620,9 +628,14 @@ struct ChatScreen: View {
             scrollToMessageRequest: model.scrollToMessageRequest,
             editLastUserMessageToken: model.editLastUserMessageToken,
             isStopping: model.stoppingChatId == chatId,
+            isSendingMessage: model.submittingChatId == chatId,
             pinsPlanBar: true,
             onSendReply: { body in
                 await sendMessage(body, activePersona: activePersona)
+            },
+            onPrefillComposer: { text in
+                model.prefillToken += 1
+                model.composerPrefill = ChatComposerPrefill(token: model.prefillToken, text: text)
             },
             onQuoteMessage: { body, mention in
                 let hostName = activePersona?.name ?? session?.persona?.name
@@ -1472,6 +1485,13 @@ struct ChatScreen: View {
     }
 
     private func submitFromComposer(_ submission: ChatComposerSubmission, activePersona: API.Persona?) async -> String? {
+        let originChatId = chatId
+        if let originChatId { model.submittingChatId = originChatId }
+        defer {
+            if let originChatId, model.submittingChatId == originChatId {
+                model.submittingChatId = nil
+            }
+        }
         if let chatId {
             do {
                 switch submission.mode {
@@ -1529,6 +1549,14 @@ struct ChatScreen: View {
         research: Bool = false,
         voice: Bool = false
     ) async -> String? {
+        let originChatId = chatId
+        let ownedSubmit = originChatId != nil && model.submittingChatId != originChatId
+        if ownedSubmit { model.submittingChatId = originChatId }
+        defer {
+            if ownedSubmit, model.submittingChatId == originChatId {
+                model.submittingChatId = nil
+            }
+        }
         // Sending shows the rest of a reply that's still revealing.
         companion.finishReveal()
         let msg = API.NewChatMessage(

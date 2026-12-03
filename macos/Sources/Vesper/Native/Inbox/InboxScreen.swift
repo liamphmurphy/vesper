@@ -62,6 +62,7 @@ struct InboxScreen: View {
     @Environment(NativeScreenContext.self) private var context
     @Environment(\.vesperTheme) private var theme
     @State private var model = InboxModel()
+    @State private var triageCodesByItemId: [String: String] = [:]
     @FocusState private var listHasFocus: Bool
 
     private var request: APIRequest<API.ListInboxResponse> { API.listInbox(project: model.project.isEmpty ? nil : model.project) }
@@ -86,6 +87,13 @@ struct InboxScreen: View {
                 shortcutFooter
             }
             .frame(minWidth: 480, maxWidth: .infinity)
+            .task {
+                if let client = context.store.client, let triage = try? await client.listMessagingBridgeTriage() {
+                    var map: [String: String] = [:]
+                    for t in triage { map[t.itemId] = t.code }
+                    triageCodesByItemId = map
+                }
+            }
             if let item {
                 Divider().overlay(theme.palette.border)
                 InboxDetailPane(item: item, model: model, actions: actions(items: items))
@@ -299,6 +307,14 @@ struct InboxScreen: View {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {
                     TonePill(label: kind.label, tone: tone)
+                    if let code = triageCodesByItemId[item.id] {
+                        Text(code)
+                            .font(.system(size: theme.pointSize(.micro), weight: .bold, design: .monospaced))
+                            .foregroundStyle(theme.palette.accent)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(theme.palette.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 4))
+                    }
                     let scope = item.ticketKey.isEmpty ? item.project : item.ticketKey
                     if !scope.isEmpty {
                         Text(scope).font(.system(size: theme.pointSize(.small), design: .monospaced)).foregroundStyle(theme.palette.tertiaryText)

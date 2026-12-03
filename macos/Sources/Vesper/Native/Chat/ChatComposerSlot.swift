@@ -32,6 +32,7 @@ struct ChatComposerSlot: View {
     let onStartLiveVoice: @MainActor () -> Void
     var onOpenOutline: (@MainActor () -> Void)? = nil
     var onOpenSchedule: (@MainActor (String?) -> Void)? = nil
+    var onOpenRollback: (@MainActor (String?) -> Void)? = nil
     var onStartTemporaryChat: (@MainActor () -> Void)? = nil
     var onEditLastUserMessage: (@MainActor () -> Bool)? = nil
     var prefill: ChatComposerPrefill? = nil
@@ -69,6 +70,7 @@ struct ChatComposerSlot: View {
             onStartLiveVoice: onStartLiveVoice,
             onOpenOutline: onOpenOutline,
             onOpenSchedule: onOpenSchedule,
+            onOpenRollback: onOpenRollback,
             onStartTemporaryChat: onStartTemporaryChat,
             onEditLastUserMessage: onEditLastUserMessage,
             prefill: prefill,

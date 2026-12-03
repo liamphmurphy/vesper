@@ -57,6 +57,9 @@ struct DockedChatView<ContextChips: View>: View {
     @State private var watchedKeys: [QueryKey] = []
     @State private var wasRunning = false
     @State private var stoppingChatId: String? = nil
+    @State private var submittingChatId: String? = nil
+    @State private var localPrefill: ChatComposerPrefill? = nil
+    @State private var localPrefillToken = 0
     @State private var lastDockFetch = Date()
 
     private var sessionRequest: APIRequest<API.ChatSession>? {
@@ -109,9 +112,15 @@ struct DockedChatView<ContextChips: View>: View {
                         knownPersonaNames: personas.map(\.name),
                         personas: personas,
                         isStopping: stoppingChatId == chatId,
+                        isSendingMessage: submittingChatId == chatId,
+                        isDocked: true,
                         pinsPlanBar: true,
                         onSendReply: { reply in
                             await sendDirectMessage(reply, chatId: chatId)
+                        },
+                        onPrefillComposer: { text in
+                            localPrefillToken -= 1
+                            localPrefill = ChatComposerPrefill(token: localPrefillToken, text: text)
                         }
                     )
                     .id(chatId)
@@ -158,8 +167,14 @@ struct DockedChatView<ContextChips: View>: View {
                         onStartLiveVoice: {
                             onOpenFullChat(chatId)
                         },
-                        prefill: composerPrefill,
-                        onPrefillApplied: onComposerPrefillApplied,
+                        prefill: localPrefill ?? composerPrefill,
+                        onPrefillApplied: { token in
+                            if localPrefill?.token == token {
+                                localPrefill = nil
+                            } else {
+                                onComposerPrefillApplied?(token)
+                            }
+                        },
                         livePlan: livePlan,
                         docked: true
                     )
@@ -415,6 +430,12 @@ struct DockedChatView<ContextChips: View>: View {
     }
 
     private func submit(_ submission: ChatComposerSubmission, chatId: String) async -> String? {
+        submittingChatId = chatId
+        defer {
+            if submittingChatId == chatId {
+                submittingChatId = nil
+            }
+        }
         let preparedBody = prepareBody(submission.body)
         do {
             switch submission.mode {
@@ -469,6 +490,13 @@ struct DockedChatView<ContextChips: View>: View {
         contextRefs: [API.ChatContextRef]? = nil,
         research: Bool = false
     ) async -> String? {
+        let ownedSubmit = submittingChatId != chatId
+        if ownedSubmit { submittingChatId = chatId }
+        defer {
+            if ownedSubmit, submittingChatId == chatId {
+                submittingChatId = nil
+            }
+        }
         let body = prepareBody(rawBody)
         let mergedRefs = prepareContextRefs(contextRefs)
         let msg = API.NewChatMessage(

@@ -23,6 +23,9 @@ struct AgentDetailScreen: View {
     @State private var customScopeInput = ""
     @State private var expandedSkillName: String?
     @State private var newSkillName = ""
+    @State private var agentSkillProposals: [SkillProposal] = []
+    @State private var runningCurator = false
+    @State private var curatorMessage: String?
     @State private var runsOffset = 0
     @State private var newServerName = ""
     @State private var newServerURL = ""
@@ -663,8 +666,21 @@ struct AgentDetailScreen: View {
                 Text("\(skills.count) from definition")
                     .font(.system(size: 12))
                     .foregroundStyle(p.tertiaryText)
+                Text("· \(resolvedSkills.count)/30 resolved")
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(resolvedSkills.count >= 28 ? Color.orange : p.tertiaryText)
                 Spacer()
+                skillCuratorButton(
+                    handle: detail.agent.handle,
+                    scope: activeProject == nil ? "global" : "project",
+                    skills: skills.map { SkillCuratorSkillInput(name: $0.name, description: $0.description, body: $0.body) }
+                )
             }
+            .task(id: detail.agent.handle) {
+                await refreshAgentSkillProposals(handle: detail.agent.handle)
+            }
+
+            skillCuratorProposalsSection(handle: detail.agent.handle, p: p)
 
             card("Skills", p: p) {
                 VStack(alignment: .leading, spacing: 10) {
@@ -1635,5 +1651,53 @@ struct AgentDetailScreen: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func skillCuratorButton(handle: String, scope: String, skills: [SkillCuratorSkillInput]) -> some View {
+        Button(runningCurator ? "Curating…" : "Run Skill Curator") {
+            Task { await runSkillCurator(handle: handle, scope: scope, skills: skills) }
+        }
+        .buttonStyle(.vesper())
+        .disabled(runningCurator)
+    }
+
+    @ViewBuilder
+    private func skillCuratorProposalsSection(handle: String, p: NativePalette) -> some View {
+        if let curatorMessage {
+            Text(curatorMessage)
+                .font(.system(size: 12))
+                .foregroundStyle(p.secondaryText)
+        }
+        if !agentSkillProposals.isEmpty {
+            card("Pending Skill & Curator Proposals (\(agentSkillProposals.count))", p: p) {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(agentSkillProposals) { prop in
+                        ChatSkillProposalCardView(proposal: prop) {
+                            Task { await refreshAgentSkillProposals(handle: handle) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func runSkillCurator(handle: String, scope: String, skills: [SkillCuratorSkillInput]) async {
+        guard let client = context.store.client else { return }
+        runningCurator = true
+        curatorMessage = nil
+        defer { runningCurator = false }
+        if let created = try? await client.runSkillCuratorPass(scope: scope, targetId: handle, skills: skills) {
+            curatorMessage = created.isEmpty
+                ? "Curator pass complete — no stale skills found."
+                : "Curator staged \(created.count) cleanup proposal\(created.count == 1 ? "" : "s") for review."
+            await refreshAgentSkillProposals(handle: handle)
+        }
+    }
+
+    private func refreshAgentSkillProposals(handle: String) async {
+        guard let client = context.store.client else { return }
+        if let all = try? await client.listSkillProposals(status: "pending") {
+            agentSkillProposals = all.filter { $0.targetId == handle }
+        }
     }
 }
