@@ -32,6 +32,18 @@ commands:
         - "macos/**"
         - "api/openapi.yaml"
       timeout_seconds: 900
+    - name: iOS Simulator build
+      run: |
+        if [ "${VESPER_MACOS:-}" = "1" ]; then
+          mac make build-ios
+        else
+          echo "skipping iOS build (VESPER_MACOS not set)"
+        fi
+      when_changed:
+        - "ios/**"
+        - "macos/Sources/VesperCore/**"
+        - "api/openapi.yaml"
+      timeout_seconds: 900
 
   lint:
     - name: Go vet & gofmt
@@ -112,7 +124,7 @@ forbidden_patterns:
 test_globs:
   - "server/**/*_test.go"
   - "macos/Tests/**/*.swift"
-  - "design-worker/**/*.test.ts"
+  - "design-worker/lib/*.test.mjs"
 
 ignore_globs:
   - "server/internal/api/*.gen.go"
