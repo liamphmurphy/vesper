@@ -110,6 +110,10 @@ func (s *Service) ProposePRGateSettings(ctx context.Context, ws, runID uuid.UUID
 		if in.PRGates != nil {
 			t, err := resolveCharacterTarget(ps, chat, in.PersonaName)
 			if err != nil {
+				var ve *apperr.ValidationError
+				if errors.As(err, &ve) && strings.Contains(ve.Error(), "this character") {
+					return apperr.Invalid("persona", "specify which persona these PR gate settings are for (pass persona)")
+				}
 				return err
 			}
 			target = &t
@@ -119,18 +123,11 @@ func (s *Service) ProposePRGateSettings(ctx context.Context, ws, runID uuid.UUID
 
 		var repoPtr *string
 		if in.RepoConfig != nil || proposedStorage != nil {
-			if repoURL == "" && chat.RepoUrl != nil {
-				repoURL = *chat.RepoUrl
+			repos, err := q.ChatRepositories(ctx, chat.ID)
+			if err != nil {
+				return err
 			}
-			if repoURL == "" {
-				repos, err := q.ChatRepositories(ctx, chat.ID)
-				if err != nil {
-					return err
-				}
-				if len(repos) > 0 {
-					repoURL = repos[0].RepoUrl
-				}
-			}
+			repoURL = canonicalizeChatRepo(repoURL, chat.RepoUrl, repos)
 			if repoURL == "" {
 				return apperr.Invalid("repository", "specify which repository these gate settings apply to")
 			}
@@ -266,4 +263,30 @@ func (s *Service) DecidePRGateProposal(ctx context.Context, ws, user, chatID, id
 		return err
 	})
 	return out, err
+}
+
+// canonicalizeChatRepo resolves a directory (e.g. "."), owner/repo slug, or
+// .git-less URL to the canonical repo_url stored on chat_repositories so
+// repository_push_policies lookups always match.
+func canonicalizeChatRepo(want string, active *string, repos []store.ChatRepository) string {
+	want = strings.TrimSpace(want)
+	if want == "" && active != nil {
+		want = strings.TrimSpace(*active)
+	}
+	if want == "" {
+		if len(repos) > 0 {
+			return repos[0].RepoUrl
+		}
+		return ""
+	}
+	wantTrim := strings.TrimSuffix(want, ".git")
+	wantSlug := "/" + strings.Trim(wantTrim, "/")
+	for _, r := range repos {
+		repoTrim := strings.TrimSuffix(r.RepoUrl, ".git")
+		if r.RepoUrl == want || r.Directory == want || repoTrim == wantTrim ||
+			(strings.Count(strings.Trim(wantTrim, "/"), "/") == 1 && !strings.Contains(wantTrim, "://") && strings.HasSuffix(strings.ToLower(repoTrim), strings.ToLower(wantSlug))) {
+			return r.RepoUrl
+		}
+	}
+	return want
 }

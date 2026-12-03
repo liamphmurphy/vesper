@@ -546,3 +546,87 @@ commands:
 		t.Fatalf("gate networks = %v, want service network net-*", lastNets)
 	}
 }
+
+func TestRunnerPRGatesBaseTreeInferenceAndOffPresetInternalGuard(t *testing.T) {
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"GH_TOKEN", "GITHUB_TOKEN", "GIT_PAT"} {
+		t.Setenv(name, "")
+		os.Unsetenv(name)
+	}
+	e := setup(t)
+	t.Setenv("FAKE_HARNESS_MODE", "chat")
+
+	bare, seedDir := bareRepo(t), t.TempDir()
+	gitIn(t, bare, "symbolic-ref", "HEAD", "refs/heads/main")
+	gitIn(t, seedDir, "clone", "-q", bare, ".")
+	gitIn(t, seedDir, "config", "user.email", "test@example.com")
+	gitIn(t, seedDir, "config", "user.name", "Test")
+	must(os.MkdirAll(filepath.Join(seedDir, "backend"), 0o755))
+	must(os.WriteFile(filepath.Join(seedDir, "backend", "go.mod"), []byte("module example.com/backend\n\ngo 1.24\n"), 0o644))
+	must(os.WriteFile(filepath.Join(seedDir, "backend", "app.go"), []byte("package backend\n\nfunc Ping() string { return \"pong\" }\n"), 0o644))
+	gitIn(t, seedDir, "add", "backend")
+	gitIn(t, seedDir, "commit", "-qm", "Add backend module")
+	gitIn(t, seedDir, "push", "-q", "origin", "main")
+
+	repoURL := "https://github.com/acme/mono.git"
+	config := filepath.Join(t.TempDir(), "gitconfig")
+	_, err := exec.Command("git", "config", "--file", config, "url."+bare+".insteadOf", repoURL).CombinedOutput()
+	must(err)
+	t.Setenv("GIT_CONFIG_GLOBAL", config)
+	_, err = e.runner.Secrets.(*secrets.Service).Set(e.ctx, e.ws, e.me.ID, secrets.SetInput{Name: "git:pat", Value: "ghp_testtoken123"})
+	must(err)
+	srv := httptest.NewServer(&fakeGitHub{t: t, bare: bare})
+	t.Cleanup(srv.Close)
+	e.runner.Cfg.GitHubAPIURL = srv.URL
+
+	p := e.persona("MonoBot", true, false)
+	polBytes, _ := prgates.Policy{Preset: prgates.PresetCustom, Build: true}.MarshalJSONBytes()
+	_, err = e.q.SetPersonaPRGates(e.ctx, store.SetPersonaPRGatesParams{ID: p.ID, WorkspaceID: e.ws, UserID: e.me.ID, PrGates: polBytes})
+	must(err)
+	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{PersonaID: &p.ID})
+	must(err)
+	_, err = e.runs.SetChatRepository(e.ctx, e.ws, e.me.ID, chat.ID, "acme/mono", nil)
+	must(err)
+	dir := ".lazyagents/repos/acme/mono"
+
+	// 1. Staging auto-infers backend/go.mod from baseSHA via git ls-tree (not hardcoded paths).
+	e.postSh(chat.ID, "cd "+dir+" && git checkout -q -b feat/backend && printf '// edit\\n' >> backend/app.go && git add -A && git commit -qm 'Edit backend'")
+	run := e.chatRun(chat.ID)
+	req1, err := e.q.CreatePushRequest(e.ctx, store.CreatePushRequestParams{
+		WorkspaceID: e.ws, UserID: e.me.ID, ChatID: chat.ID, RunID: &run.ID,
+		PersonaID: &p.ID, AgentID: run.AgentID, RepoUrl: repoURL, Branch: "feat/backend", Title: "Edit backend", Body: "ok",
+	})
+	must(err)
+	e.postSh(chat.ID, "cd "+dir+" && true")
+	staged1, _ := e.q.GetPushRequest(e.ctx, store.GetPushRequestParams{ID: req1.ID, WorkspaceID: e.ws, UserID: e.me.ID})
+	var rep1 prgates.Report
+	if err := json.Unmarshal(staged1.GateReport, &rep1); err != nil || !strings.Contains(rep1.ConfigSource, "backend/go.mod") || len(rep1.Checks) != 1 || rep1.Checks[0].Command != "go build ./..." {
+		t.Fatalf("expected staging inference from backend/go.mod running go build ./..., got %+v (err=%v)", rep1, err)
+	}
+
+	// 2. With persona gates OFF + gate_storage=internal + auto_push=true, adding
+	// .vesper/gates.yaml must STILL fail gate_storage_policy and block auto-ship.
+	offBytes, _ := prgates.PresetPolicy(prgates.PresetOff).MarshalJSONBytes()
+	internal := prgates.StorageInternal
+	_, err = e.q.SetPersonaPRGates(e.ctx, store.SetPersonaPRGatesParams{ID: p.ID, WorkspaceID: e.ws, UserID: e.me.ID, PrGates: offBytes})
+	must(err)
+	_, err = e.q.SetRepositoryPushPolicy(e.ctx, store.SetRepositoryPushPolicyParams{WorkspaceID: e.ws, UserID: e.me.ID, RepoUrl: repoURL, AutoPush: true, GateStorage: &internal})
+	must(err)
+	e.postSh(chat.ID, "cd "+dir+" && git checkout -q main && git checkout -q -b feat/clutter && mkdir -p .vesper && printf 'version: 1\\n' > .vesper/gates.yaml && git add -A && git commit -qm 'Add forbidden gates file'")
+	req2, err := e.q.CreatePushRequest(e.ctx, store.CreatePushRequestParams{
+		WorkspaceID: e.ws, UserID: e.me.ID, ChatID: chat.ID, RunID: &run.ID,
+		PersonaID: &p.ID, AgentID: run.AgentID, RepoUrl: repoURL, Branch: "feat/clutter", Title: "Add gates file", Body: "ok",
+	})
+	must(err)
+	e.postSh(chat.ID, "cd "+dir+" && true")
+	staged2, _ := e.q.GetPushRequest(e.ctx, store.GetPushRequestParams{ID: req2.ID, WorkspaceID: e.ws, UserID: e.me.ID})
+	var rep2 prgates.Report
+	if err := json.Unmarshal(staged2.GateReport, &rep2); err != nil || staged2.State != "pending" || rep2.Status != prgates.StatusFailed || !rep2.ConfigModified || len(rep2.Checks) != 1 || rep2.Checks[0].ID != prgates.GateStoragePolicy {
+		t.Fatalf("expected pending gate_storage_policy failure when preset=off, state=%q rep=%+v err=%v", staged2.State, rep2, err)
+	}
+}

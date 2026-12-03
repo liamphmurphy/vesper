@@ -231,18 +231,25 @@ func TestPRGateProposalFlowAndMCPTools(t *testing.T) {
 		t.Fatalf("repo gate_config/gate_storage not updated after proposal approval: %v", policies)
 	}
 
-	// Storage-only proposal (switching to repo without wiping gate_config) also works.
+	// Storage-only proposal with non-canonical repo slug ("acme/alpha" / missing .git)
+	// canonicalizes to the attached repo_url and updates without wiping gate_config.
 	code, storageProp := e.tool(tok, "propose_pr_gate_settings", map[string]any{
+		"repository":   "https://github.com/acme/alpha",
 		"gate_storage": "repo",
-		"summary":      "Switch acme/alpha to checked-in .vesper/gates.yaml",
+		"pr_gates":     map[string]any{"preset": "standard", "codegen_sync": true},
+		"summary":      "Switch acme/alpha to checked-in .vesper/gates.yaml and enable codegen sync",
 	})
-	if code != http.StatusOK || storageProp["gate_storage"] != "repo" {
+	if code != http.StatusOK || storageProp["gate_storage"] != "repo" || storageProp["repository"] != "https://github.com/acme/alpha.git" {
 		t.Fatalf("storage-only propose_pr_gate_settings = %d %v", code, storageProp)
 	}
 	e.want("POST", "/chats/"+chat.ID.String()+"/pr-gate-proposals/"+storageProp["proposal_id"].(string), map[string]any{"decision": "approve"}, http.StatusOK)
 	policiesAfter := e.want("GET", "/repository-push-policies", nil, http.StatusOK)["policies"].([]any)
 	if len(policiesAfter) != 1 || policiesAfter[0].(map[string]any)["gate_storage"] != "repo" || policiesAfter[0].(map[string]any)["gate_config"] == nil {
 		t.Fatalf("storage-only approval failed or wiped gate_config: %v", policiesAfter)
+	}
+	gotPersonaAfter := e.want("GET", "/personas/"+pID.String(), nil, http.StatusOK)["pr_gates"].(map[string]any)
+	if gotPersonaAfter["preset"] != "custom" || gotPersonaAfter["tests"] != true || gotPersonaAfter["codegen_sync"] != true {
+		t.Fatalf("standard + codegen_sync proposal lost preset gates: %v", gotPersonaAfter)
 	}
 
 	// 4. Synchronous request_push PR contract enforcement now blocks bad PR title/body!
@@ -256,13 +263,13 @@ func TestPRGateProposalFlowAndMCPTools(t *testing.T) {
 		t.Fatalf("expected synchronous pr_contract failure on request_push, got %d %s", code, badPushRaw)
 	}
 
-	// Valid PR contract succeeds and seeds gate_report on push_requests!
+	// Valid PR contract succeeds and seeds gate_report on push_requests (9 gates enabled now)!
 	code, okPush := e.tool(tok, "request_push", map[string]any{
 		"branch": "feat/test-gate",
 		"title":  "Add PR quality gates",
 		"body":   "## Problem\nBugs slipped.\n## Change\nAdded gates.\n## Verification\ngo test\n## Risk\nLow.",
 	})
-	if code != http.StatusOK || okPush["gates_enabled"].(float64) != 8 {
+	if code != http.StatusOK || okPush["gates_enabled"].(float64) != 9 {
 		t.Fatalf("valid request_push = %d %v", code, okPush)
 	}
 	pushes := e.want("GET", "/chats/"+chat.ID.String()+"/push-requests", nil, http.StatusOK)["requests"].([]any)

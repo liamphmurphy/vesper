@@ -247,7 +247,8 @@ func (r *Runner) runInTurnPRGates(ctx context.Context, c runCtx, userID uuid.UUI
 
 // evaluatePushGates runs the speaker persona's configured PR quality gates
 // independently during push staging (both sandbox and host-git paths).
-// Returns nil raw JSON when no gates are enabled on the persona.
+// Returns nil raw JSON when no gates are enabled and neither internal storage
+// nor .vesper/gates.yaml modification was triggered.
 func (r *Runner) evaluatePushGates(
 	ctx context.Context,
 	c runCtx,
@@ -255,24 +256,22 @@ func (r *Runner) evaluatePushGates(
 	dir, baseSHA, headSHA string,
 	changes []CodeChange,
 	readBaseFile func(ctx context.Context, relPath string) ([]byte, bool),
+	listBasePaths func(ctx context.Context) []string,
 ) []byte {
-	if req.PersonaID == nil {
-		return nil
+	policy := prgates.PresetPolicy(prgates.PresetOff)
+	personaName := ""
+	if req.PersonaID != nil {
+		if persona, err := r.q().GetPersona(ctx, store.GetPersonaParams{
+			ID:          *req.PersonaID,
+			WorkspaceID: req.WorkspaceID,
+			UserID:      req.UserID,
+		}); err == nil {
+			policy = prgates.ParsePolicy(persona.PrGates)
+			personaName = persona.Name
+		}
 	}
-	persona, err := r.q().GetPersona(ctx, store.GetPersonaParams{
-		ID:          *req.PersonaID,
-		WorkspaceID: req.WorkspaceID,
-		UserID:      req.UserID,
-	})
-	if err != nil {
-		return nil
-	}
-	policy := prgates.ParsePolicy(persona.PrGates)
-	if !policy.AnyEnabled() {
-		return nil
-	}
-
 	diffFiles := make([]prgates.DiffFile, 0, len(changes))
+	changedPaths := make([]string, 0, len(changes))
 	for _, ch := range changes {
 		patch := ""
 		if ch.Patch != nil {
@@ -285,6 +284,10 @@ func (r *Runner) evaluatePushGates(
 			Deletions: ch.Deletions,
 			Patch:     patch,
 		})
+		changedPaths = append(changedPaths, ch.Path)
+	}
+	if !policy.AnyEnabled() {
+		return r.evaluateOffPresetPushGates(ctx, req, policy, personaName, diffFiles, changedPaths)
 	}
 
 	reqID := req.ID
@@ -293,7 +296,7 @@ func (r *Runner) evaluatePushGates(
 		PushRequestID: &reqID,
 		UserID:        req.UserID,
 		Policy:        policy,
-		PersonaName:   persona.Name,
+		PersonaName:   personaName,
 		RepoURL:       req.RepoUrl,
 		Dir:           dir,
 		Branch:        req.Branch,
@@ -306,13 +309,36 @@ func (r *Runner) evaluatePushGates(
 		Staging:       true,
 		ReadBaseFile:  readBaseFile,
 		ListBaseFiles: func(ctx context.Context) map[string][]byte {
-			return r.scanRepoGateFilesAtCommit(ctx, readBaseFile)
+			return r.scanRepoGateFilesAtCommit(ctx, readBaseFile, listBasePaths)
 		},
 	})
 	raw, err := json.Marshal(report)
 	if err != nil {
 		return nil
 	}
+	return raw
+}
+
+func (r *Runner) evaluateOffPresetPushGates(ctx context.Context, req store.PushRequest, policy prgates.Policy, personaName string, diffFiles []prgates.DiffFile, changedPaths []string) []byte {
+	repoStorage := prgates.StorageUnset
+	if req.UserID != uuid.Nil && req.RepoUrl != "" {
+		if pol, err := r.q().GetRepositoryPushPolicy(ctx, store.GetRepositoryPushPolicyParams{UserID: req.UserID, RepoUrl: req.RepoUrl}); err == nil {
+			repoStorage = prgates.NormalizeGateStorage(pol.GateStorage)
+		}
+	}
+	violation := prgates.CheckGateStoragePolicy(repoStorage, diffFiles)
+	modified := prgates.DiffModifiesGatesConfig(changedPaths)
+	if violation == nil && !modified {
+		return nil
+	}
+	report := prgates.NewPendingReport(policy, personaName, req.RepoUrl, req.Branch)
+	report.ConfigModified = modified
+	if violation != nil {
+		report.ConfigSource = prgates.SourceRepoSettings
+		report.SetCheck(*violation)
+	}
+	report.Recount(true)
+	raw, _ := json.Marshal(report)
 	return raw
 }
 
@@ -770,23 +796,55 @@ print(json.dumps(files, separators=(',', ':')), flush=True)
 	return res
 }
 
-// scanRepoGateFilesAtCommit reads known root manifest files directly from
-// baseSHA (never trusting untrusted PR head files during staging inference).
-func (r *Runner) scanRepoGateFilesAtCommit(ctx context.Context, readBase func(ctx context.Context, relPath string) ([]byte, bool)) map[string][]byte {
+// scanRepoGateFilesAtCommit reads manifest and CI files matching CandidateGlobs
+// directly from baseSHA (never trusting untrusted PR head files during staging).
+func (r *Runner) scanRepoGateFilesAtCommit(
+	ctx context.Context,
+	readBase func(ctx context.Context, relPath string) ([]byte, bool),
+	listBasePaths func(ctx context.Context) []string,
+) map[string][]byte {
 	if readBase == nil {
 		return nil
 	}
-	candidates := []string{
-		".vesper/gates.yaml", ".vesper/gates.yml",
-		"go.mod", "server/go.mod",
-		"package.json", "web/package.json", "design-worker/package.json",
-		"Package.swift", "macos/Package.swift",
-		"Cargo.toml", "pyproject.toml", "pytest.ini", "Makefile",
+	var candidates []string
+	if listBasePaths != nil {
+		for _, p := range listBasePaths(ctx) {
+			norm := strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(p)), "./")
+			if norm == "" || !prgates.MatchAnyGlob(prgates.CandidateGlobs, norm) {
+				continue
+			}
+			candidates = append(candidates, norm)
+			if len(candidates) >= prGateMaxScanFiles {
+				break
+			}
+		}
+	}
+	if len(candidates) == 0 {
+		candidates = []string{
+			".vesper/gates.yaml", ".vesper/gates.yml",
+			"go.mod", "package.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb",
+			"Package.swift", "Cargo.toml", "pyproject.toml", "pytest.ini", "Makefile",
+		}
 	}
 	out := map[string][]byte{}
+	total := 0
 	for _, p := range candidates {
-		if b, ok := readBase(ctx, p); ok && len(b) <= prGateMaxFileBytes {
+		if _, exists := out[p]; exists {
+			continue
+		}
+		if b, ok := readBase(ctx, p); ok && len(b) <= prGateMaxFileBytes && total+len(b) <= prGateMaxTotalBytes {
 			out[p] = b
+			total += len(b)
+		}
+	}
+	return out
+}
+
+func splitNonEmptyLines(raw []byte) []string {
+	var out []string
+	for _, line := range strings.Split(string(raw), "\n") {
+		if s := strings.TrimSpace(line); s != "" {
+			out = append(out, s)
 		}
 	}
 	return out

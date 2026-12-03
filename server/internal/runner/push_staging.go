@@ -221,6 +221,12 @@ func (r *Runner) stage(ctx context.Context, c runCtx, req store.PushRequest, dir
 			return nil, false
 		}
 		return b, true
+	}, func(bctx context.Context) []string {
+		b, _, code, gerr := r.gitCmd(inRepository(bctx, stageDir(id)), c.run.ID.String(), nil, 512<<10, "ls-tree", "-r", "--name-only", base)
+		if gerr != nil || code != 0 {
+			return nil
+		}
+		return splitNonEmptyLines(b)
 	})
 	commitsJSON, _ := json.Marshal(commits)
 	filesJSON, _ := json.Marshal(files)

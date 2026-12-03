@@ -223,6 +223,12 @@ func (r *Runner) stageOnHost(ctx context.Context, c runCtx, req store.PushReques
 			return nil, false
 		}
 		return b, true
+	}, func(bctx context.Context) []string {
+		b, _, code, gerr := hostGitCmd(bctx, hostBare, 512<<10, "ls-tree", "-r", "--name-only", base)
+		if gerr != nil || code != 0 {
+			return nil
+		}
+		return splitNonEmptyLines(b)
 	})
 	commitsJSON, _ := json.Marshal(commits)
 	filesJSON, _ := json.Marshal(files)
