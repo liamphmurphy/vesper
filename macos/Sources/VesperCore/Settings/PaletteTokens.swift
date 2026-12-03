@@ -4,6 +4,39 @@ public enum AppearanceMode: String, Codable, Sendable, CaseIterable, Equatable {
     case system, dark, light
 }
 
+public enum AppearanceChatAvatarSize: String, Codable, Sendable, CaseIterable, Equatable {
+    case small, medium, large
+
+    /// Avatar diameter in points.
+    public var points: Double {
+        switch self {
+        case .small: 24
+        case .medium: 36
+        case .large: 48
+        }
+    }
+
+    /// Horizontal gap between the avatar and the message column.
+    public var gutterSpacing: Double {
+        switch self {
+        case .small: 8
+        case .medium: 10
+        case .large: 12
+        }
+    }
+
+    /// Leading inset for content aligned with the message column (avatar + gutter spacing).
+    public var bodyLeadingInset: Double {
+        points + gutterSpacing
+    }
+
+    /// Clamps to `.medium` in narrow docked side-chat panels so the gutter doesn't crowd prose.
+    public func resolved(docked: Bool) -> AppearanceChatAvatarSize {
+        if docked && self == .large { return .medium }
+        return self
+    }
+}
+
 public enum AppearanceTextSize: String, Codable, Sendable, CaseIterable, Equatable {
     case xsmall, small, `default`, large, larger, xlarge, xxlarge, xxxlarge
 
@@ -65,6 +98,8 @@ public struct AppearancePreference: Codable, Sendable, Equatable {
     public var textSize: AppearanceTextSize
     /// Independent scale factor for page/document content (Knowledge, Docs, Markdown, Chat), 0.80–1.75.
     public var contentTextScale: Double
+    /// Size of persona profile pictures in chat transcripts (`small` 24pt, `medium` 36pt, `large` 48pt).
+    public var chatAvatarSize: AppearanceChatAvatarSize
     public var custom: CustomPaletteOverrides
 
     public init(
@@ -72,12 +107,14 @@ public struct AppearancePreference: Codable, Sendable, Equatable {
         palette: String = "macos",
         textSize: AppearanceTextSize = .default,
         contentTextScale: Double = 1.0,
+        chatAvatarSize: AppearanceChatAvatarSize = .medium,
         custom: CustomPaletteOverrides = CustomPaletteOverrides()
     ) {
         self.mode = mode
         self.palette = palette
         self.textSize = textSize
         self.contentTextScale = Self.clampContentTextScale(contentTextScale)
+        self.chatAvatarSize = chatAvatarSize
         self.custom = custom
     }
 
@@ -87,6 +124,7 @@ public struct AppearancePreference: Codable, Sendable, Equatable {
         palette = try c.decodeIfPresent(String.self, forKey: .palette) ?? "macos"
         textSize = try c.decodeIfPresent(AppearanceTextSize.self, forKey: .textSize) ?? .default
         contentTextScale = Self.clampContentTextScale(try c.decodeIfPresent(Double.self, forKey: .contentTextScale) ?? 1.0)
+        chatAvatarSize = try c.decodeIfPresent(AppearanceChatAvatarSize.self, forKey: .chatAvatarSize) ?? .medium
         custom = try c.decodeIfPresent(CustomPaletteOverrides.self, forKey: .custom) ?? CustomPaletteOverrides()
     }
 
@@ -181,6 +219,10 @@ public struct AppearancePreference: Codable, Sendable, Equatable {
         if let ts = src["textSize"] as? String, let parsed = AppearanceTextSize(rawValue: ts) { out.textSize = parsed }
         if let cs = (src["contentTextScale"] as? NSNumber)?.doubleValue {
             out.contentTextScale = clampContentTextScale(cs)
+        }
+        if let rawAvatar = src["chatAvatarSize"] as? String,
+           let parsed = AppearanceChatAvatarSize(rawValue: rawAvatar) {
+            out.chatAvatarSize = parsed
         }
         if src["custom"] != nil {
             out.custom = normalizeCustom(src["custom"], fallback: base.custom)
@@ -885,7 +927,8 @@ public enum PaletteTokens {
             mode: mode,
             colors: colorTokens(raw),
             textSize: preference.textSize.rawValue,
-            contentTextScale: preference.contentTextScale
+            contentTextScale: preference.contentTextScale,
+            chatAvatarSize: preference.chatAvatarSize
         )
     }
 

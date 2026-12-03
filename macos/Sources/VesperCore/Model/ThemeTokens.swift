@@ -30,17 +30,21 @@ public struct ThemeTokens: Sendable, Equatable {
     public var textSize: String?
     /// Settings → Content text size: independent scale factor for page/document prose (0.80–1.75).
     public var contentTextScale: Double
+    /// Settings → Chat avatar size: persona profile picture size in chat transcripts.
+    public var chatAvatarSize: AppearanceChatAvatarSize
 
     public init(
         mode: ColorMode,
         colors: [String: String] = [:],
         textSize: String? = nil,
-        contentTextScale: Double = 1.0
+        contentTextScale: Double = 1.0,
+        chatAvatarSize: AppearanceChatAvatarSize = .medium
     ) {
         self.mode = mode
         self.colors = colors
         self.textSize = textSize
         self.contentTextScale = AppearancePreference.clampContentTextScale(contentTextScale)
+        self.chatAvatarSize = chatAvatarSize
     }
 
     public var typeScale: Double {

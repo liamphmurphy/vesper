@@ -116,4 +116,54 @@ struct TextSizeZoomTests {
         #expect(contentFont.map { Double($0.pointSize) } == ThemeTokens.TextStyle.reading.metrics.size * 1.5)
     }
     #endif
+
+    @Test func chatAvatarSizeMetricsAndDockedClamp() {
+        #expect(AppearanceChatAvatarSize.small.points == 24)
+        #expect(AppearanceChatAvatarSize.small.gutterSpacing == 8)
+        #expect(AppearanceChatAvatarSize.small.bodyLeadingInset == 32)
+
+        #expect(AppearanceChatAvatarSize.medium.points == 36)
+        #expect(AppearanceChatAvatarSize.medium.gutterSpacing == 10)
+        #expect(AppearanceChatAvatarSize.medium.bodyLeadingInset == 46)
+
+        #expect(AppearanceChatAvatarSize.large.points == 48)
+        #expect(AppearanceChatAvatarSize.large.gutterSpacing == 12)
+        #expect(AppearanceChatAvatarSize.large.bodyLeadingInset == 60)
+
+        #expect(AppearanceChatAvatarSize.small.resolved(docked: true) == .small)
+        #expect(AppearanceChatAvatarSize.medium.resolved(docked: true) == .medium)
+        #expect(AppearanceChatAvatarSize.large.resolved(docked: true) == .medium)
+        #expect(AppearanceChatAvatarSize.large.resolved(docked: false) == .large)
+    }
+
+    @Test func chatAvatarSizeDefaultsToMediumAndSurvivesPersistence() throws {
+        #expect(AppearancePreference().chatAvatarSize == .medium)
+        #expect(ThemeTokens(mode: .dark).chatAvatarSize == .medium)
+
+        // Legacy JSON without chatAvatarSize decodes to .medium.
+        let legacyJSON = #"{"mode":"dark","palette":"dusk","textSize":"default","custom":{"base":"neutral","dark":{},"light":{}}}"#
+        let decodedLegacy = try JSONDecoder().decode(AppearancePreference.self, from: Data(legacyJSON.utf8))
+        #expect(decodedLegacy.chatAvatarSize == .medium)
+
+        // Round-trip encode/decode preserves non-default size.
+        let encoded = try JSONEncoder().encode(AppearancePreference(chatAvatarSize: .large))
+        let decodedLarge = try JSONDecoder().decode(AppearancePreference.self, from: encoded)
+        #expect(decodedLarge.chatAvatarSize == .large)
+
+        // normalize parses valid values and ignores invalid ones.
+        let normalized = AppearancePreference.normalize(["chatAvatarSize": "small"])
+        #expect(normalized.chatAvatarSize == .small)
+        let ignored = AppearancePreference.normalize(["chatAvatarSize": "giant"])
+        #expect(ignored.chatAvatarSize == .medium)
+
+        // Palette import preserves chatAvatarSize.
+        let exported = try AppearancePreference(palette: "nord").exportPaletteJSON()
+        let imported = try AppearancePreference.importPaletteJSON(exported, preserving: AppearancePreference(chatAvatarSize: .large))
+        #expect(imported.palette == "nord")
+        #expect(imported.chatAvatarSize == .large)
+
+        // PaletteTokens.themeTokens propagates chatAvatarSize.
+        let tokens = PaletteTokens.themeTokens(for: AppearancePreference(chatAvatarSize: .small), systemColorMode: .dark)
+        #expect(tokens.chatAvatarSize == .small)
+    }
 }

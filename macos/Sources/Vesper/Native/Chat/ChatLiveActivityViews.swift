@@ -540,8 +540,10 @@ struct ChatEndedTurnSectionView: View {
     let ended: ChatEndedTurn
     let personaId: String?
     let speakerName: String
+    var avatarSize: AppearanceChatAvatarSize? = nil
 
     var body: some View {
+        let resolvedAvatarSize = avatarSize ?? theme.chatAvatarSize
         let events = context.store.entry(API.listRunEvents(id: runId)).data?.events ?? []
         let turn = ChatTurnActivity.finishedTurn(
             runId: runId,
@@ -554,20 +556,18 @@ struct ChatEndedTurnSectionView: View {
         let showThinking = showLiveThinking && !turn.thinkingBlocks.isEmpty
 
         if showThinking || !turn.steps.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) {
-                    WorkPersonaAvatarView(
-                        id: personaId,
-                        handle: nil,
-                        name: speakerName,
-                        size: 24,
-                        preferCharacter: true
-                    )
+            HStack(alignment: .top, spacing: resolvedAvatarSize.gutterSpacing) {
+                WorkPersonaAvatarView(
+                    id: personaId,
+                    handle: nil,
+                    name: speakerName,
+                    size: resolvedAvatarSize.points,
+                    preferCharacter: true
+                )
+                VStack(alignment: .leading, spacing: 6) {
                     Text(speakerName)
                         .font(.system(size: theme.pointSize(.body), weight: .semibold))
                         .foregroundStyle(theme.palette.text)
-                }
-                VStack(alignment: .leading, spacing: 6) {
                     if showThinking {
                         ChatFinishedThinkingDisclosureView(
                             blocks: turn.thinkingBlocks,
@@ -578,7 +578,7 @@ struct ChatEndedTurnSectionView: View {
                         ChatFinishedTurnCardView(turn: turn, outcome: ended.outcome)
                     }
                 }
-                .padding(.leading, 32)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
     }
@@ -1102,7 +1102,7 @@ struct ChatLiveStageSplitLayout: Layout {
 // MARK: - Isolated Live Work / Thinking Cockpit Card
 
 /// Redesigned live working visualization card:
-/// - Message-row-aligned persona header (24pt animated character in the reply avatar lane + phase pill + 1s timer)
+/// - Message-row-aligned persona gutter (configurable animated character in the reply avatar lane + phase pill + 1s timer)
 /// - Single unified glass-cockpit container with a flush 60fps lit mini-diorama stage on the left
 /// - Concrete monospaced target ticker, decision narration banners (`New approach:` / `Surprise:`),
 ///   live parallel subagent swimlanes, smart plan deduplication, and lightweight Markdown thinking teleprompter
@@ -1125,6 +1125,7 @@ struct ChatLiveActivityCardView: View {
     var pinsPlanBar: Bool = false
     var morphId: String? = nil
     var morphNamespace: Namespace.ID? = nil
+    var avatarSize: AppearanceChatAvatarSize? = nil
     /// When the person opened this chat, so streamed text already in progress shows without replaying.
     let chatEnteredAt: Date
     /// Called as the turn's streamed text grows, so the transcript can stay pinned to the bottom.
@@ -1206,53 +1207,57 @@ struct ChatLiveActivityCardView: View {
             return ChatTurnActivity.planProgress(steps: pinned.steps, planned: pinned.planned) != nil
         }()
 
-        VStack(alignment: .leading, spacing: 8) {
-            // Message-row aligned persona identity header (24pt avatar matches ChatMessageRowView)
-            HStack(spacing: 8) {
-                WorkPersonaAvatarView(
-                    id: speaker?.id,
-                    handle: nil,
-                    name: speakerName,
-                    size: 24,
-                    state: characterState,
-                    active: !isStopping,
-                    preferCharacter: true
-                )
-                Text(speakerName)
-                    .font(.system(size: theme.pointSize(.body), weight: .semibold))
-                    .foregroundStyle(p.text)
-                    .lineLimit(1)
+        let resolvedAvatarSize = avatarSize ?? theme.chatAvatarSize
 
-                HStack(spacing: 4) {
-                    ChatPulsingStatusDot(color: stageTint, size: 5, active: !isStopping)
-                    Text(phaseBadge)
-                        .font(.system(size: theme.pointSize(.micro), weight: .semibold))
-                        .foregroundStyle(stageTint)
-                }
-                .padding(.horizontal, 7)
-                .padding(.vertical, 2)
-                .background(stageTint.opacity(0.12), in: Capsule())
+        HStack(alignment: .top, spacing: resolvedAvatarSize.gutterSpacing) {
+            WorkPersonaAvatarView(
+                id: speaker?.id,
+                handle: nil,
+                name: speakerName,
+                size: resolvedAvatarSize.points,
+                state: characterState,
+                active: !isStopping,
+                preferCharacter: true
+            )
 
-                if let liveTimerMs {
-                    Text(ChatTurnActivity.formatSpan(ms: liveTimerMs))
-                        .font(.system(size: theme.pointSize(.small), weight: .medium, design: .monospaced))
-                        .monospacedDigit()
-                        .foregroundStyle(p.secondaryText)
-                }
-
-                Spacer(minLength: 8)
-
-                if let secondaryTimingLine {
-                    Text(secondaryTimingLine)
-                        .font(.system(size: theme.pointSize(.micro), design: .monospaced))
-                        .monospacedDigit()
-                        .foregroundStyle(p.tertiaryText)
+            VStack(alignment: .leading, spacing: 6) {
+                // Message-row aligned persona identity header
+                HStack(spacing: 8) {
+                    Text(speakerName)
+                        .font(.system(size: theme.pointSize(.body), weight: .semibold))
+                        .foregroundStyle(p.text)
                         .lineLimit(1)
-                }
-            }
 
-            // Indented to align cleanly with assistant reply content & finished turn strip
-            VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 4) {
+                        ChatPulsingStatusDot(color: stageTint, size: 5, active: !isStopping)
+                        Text(phaseBadge)
+                            .font(.system(size: theme.pointSize(.micro), weight: .semibold))
+                            .foregroundStyle(stageTint)
+                    }
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(stageTint.opacity(0.12), in: Capsule())
+
+                    if let liveTimerMs {
+                        Text(ChatTurnActivity.formatSpan(ms: liveTimerMs))
+                            .font(.system(size: theme.pointSize(.small), weight: .medium, design: .monospaced))
+                            .monospacedDigit()
+                            .foregroundStyle(p.secondaryText)
+                    }
+
+                    Spacer(minLength: 8)
+
+                    if let secondaryTimingLine {
+                        Text(secondaryTimingLine)
+                            .font(.system(size: theme.pointSize(.micro), design: .monospaced))
+                            .monospacedDigit()
+                            .foregroundStyle(p.tertiaryText)
+                            .lineLimit(1)
+                    }
+                }
+
+                // Aligned cleanly with assistant reply content & finished turn strip
+                VStack(alignment: .leading, spacing: 8) {
                 if let recalled = activity.recalledContext, !recalled.items.isEmpty {
                     ChatRecalledContextPillsView(chatId: chatId, recalled: recalled)
                 }
@@ -1371,7 +1376,8 @@ struct ChatLiveActivityCardView: View {
                     onTextGrowth: onLiveTextGrowth
                 )
             }
-            .padding(.leading, 32)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         // The chat's persona companion acts out what this card shows, and idles once it's gone.
         .onChange(of: characterState, initial: true) { _, next in
