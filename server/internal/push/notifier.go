@@ -26,6 +26,12 @@ const (
 	CategoryPushRequest = "VESPER_PUSH_REQUEST"
 	CategoryQuestion    = "VESPER_QUESTION"
 	CategoryInfo        = "VESPER_INFO"
+
+	// ActivityKit Live Activity APNs event names and Swift ActivityAttributes type name.
+	LiveActivityEventStart     = "start"
+	LiveActivityEventUpdate    = "update"
+	LiveActivityEventEnd       = "end"
+	LiveActivityAttributesType = "AgentRunActivityAttributes"
 )
 
 var (
@@ -77,12 +83,60 @@ type Notifier interface {
 	Send(ctx context.Context, target DeviceTarget, alert Alert) error
 }
 
-// ValidateDeviceToken normalizes and validates a hex-encoded APNs device token.
+// LiveActivityAttributes is the immutable per-run payload decoded by ActivityKit
+// into `AgentRunActivityAttributes` on iOS when a Live Activity starts via APNs.
+// Timestamps are Unix epoch seconds so Swift's default JSONDecoder never mismatches
+// Apple's 2001 reference date.
+type LiveActivityAttributes struct {
+	RunID          string `json:"run_id"`
+	Title          string `json:"title"`
+	Harness        string `json:"harness"`
+	AgentName      string `json:"agent_name"`
+	Purpose        string `json:"purpose"`
+	TicketKey      string `json:"ticket_key,omitempty"`
+	ChatID         string `json:"chat_id,omitempty"`
+	StartedAtEpoch int64  `json:"started_at"`
+}
+
+// LiveActivityContentState is the mutable Live Activity state decoded by ActivityKit
+// into `AgentRunActivityAttributes.ContentState` on iOS for start, update, and end pushes.
+type LiveActivityContentState struct {
+	State          string `json:"state"`
+	StatusLabel    string `json:"status_label"`
+	CurrentStep    string `json:"current_step,omitempty"`
+	ToolCalls      int    `json:"tool_calls"`
+	StepsDone      int    `json:"steps_done"`
+	StepsTotal     int    `json:"steps_total"`
+	NeedsAttention bool   `json:"needs_attention"`
+	UpdatedAtEpoch int64  `json:"updated_at"`
+}
+
+// LiveActivityPush describes one ActivityKit start, update, or end APNs delivery.
+type LiveActivityPush struct {
+	Event         string
+	Timestamp     time.Time
+	DismissalDate *time.Time
+	Attributes    *LiveActivityAttributes
+	ContentState  LiveActivityContentState
+	AlertTitle    string
+	AlertBody     string
+	Priority      int // 10 (immediate) or 5 (power-saving); defaults to 10.
+}
+
+// LiveActivityNotifier is optionally implemented by Notifiers that support APNs
+// `liveactivity` pushes (APNSClient implements both Notifier and LiveActivityNotifier).
+type LiveActivityNotifier interface {
+	SendLiveActivity(ctx context.Context, target DeviceTarget, la LiveActivityPush) error
+}
+
+// ValidateDeviceToken normalizes and validates a hex-encoded APNs device or ActivityKit push token.
+// Standard APNs device tokens are 64 hex chars; ActivityKit push-to-start and update tokens
+// can exceed 256 hex chars (typically 160-256 bytes / 320-512 hex chars).
 func ValidateDeviceToken(raw string) (string, error) {
 	cleaned := strings.ToLower(strings.TrimSpace(raw))
 	cleaned = strings.NewReplacer(" ", "", "<", "", ">", "", "-", "").Replace(cleaned)
-	if len(cleaned) < 32 || len(cleaned) > 256 || len(cleaned)%2 != 0 {
-		return "", fmt.Errorf("push: device token must be 32-256 hex characters")
+	if len(cleaned) < 32 || len(cleaned) > 1024 || len(cleaned)%2 != 0 {
+		return "", fmt.Errorf("push: device token must be 32-1024 hex characters")
 	}
 	if _, err := hex.DecodeString(cleaned); err != nil {
 		return "", fmt.Errorf("push: device token must be valid hex")

@@ -34,6 +34,7 @@ var excluded = map[string]string{
 	"pr_feedback":                     "cached GitHub PR check runs, review threads and ETags, refreshed by prsync",
 	"companion_pairing_codes":         "one-time companion pairing codes",
 	"companion_devices":               "paired mobile companion credentials: devices re-pair with the new machine",
+	"companion_live_activity_tokens":  "ephemeral iOS ActivityKit Live Activity push tokens tied to paired devices on this machine",
 	"mail_contacts":                   "cached Apple Contacts emails synced from iCloud CardDAV; the mail poller refills it",
 	"mail_triage_queue":               "ephemeral pending mail classification jobs claimed by the runner",
 	"semantic_embeddings":             "derived local semantic search float16 vectors; rebuilt incrementally on-device by the local indexer",

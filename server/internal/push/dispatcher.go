@@ -53,20 +53,24 @@ type Dispatcher struct {
 	Service *Service
 	Log     *slog.Logger
 
-	mu          sync.Mutex
-	initialized map[uuid.UUID]bool
-	seen        map[uuid.UUID]map[string]struct{}
+	mu               sync.Mutex
+	initialized      map[uuid.UUID]bool
+	seen             map[uuid.UUID]map[string]struct{}
+	liveBaselineDone map[uuid.UUID]bool
+	trackedRuns      map[uuid.UUID]map[uuid.UUID]*trackedLiveRun
 }
 
 // NewDispatcher creates a background APNs dispatcher backed by Service.
 func NewDispatcher(pool *pgxpool.Pool, q *store.Queries, svc *Service, log *slog.Logger) *Dispatcher {
 	return &Dispatcher{
-		Pool:        pool,
-		Q:           q,
-		Service:     svc,
-		Log:         log,
-		initialized: make(map[uuid.UUID]bool),
-		seen:        make(map[uuid.UUID]map[string]struct{}),
+		Pool:             pool,
+		Q:                q,
+		Service:          svc,
+		Log:              log,
+		initialized:      make(map[uuid.UUID]bool),
+		seen:             make(map[uuid.UUID]map[string]struct{}),
+		liveBaselineDone: make(map[uuid.UUID]bool),
+		trackedRuns:      make(map[uuid.UUID]map[uuid.UUID]*trackedLiveRun),
 	}
 }
 
@@ -180,7 +184,7 @@ func shouldTriggerPushSync(payload string) bool {
 	}
 	entity, _, _ := strings.Cut(msg.Type, ".")
 	switch entity {
-	case "inbox", "approval", "run", "ticket", "workflow", "pr_feedback", "scheduled", "push_request", "chat":
+	case "inbox", "approval", "run", "plan", "ticket", "workflow", "pr_feedback", "scheduled", "push_request", "chat":
 		return true
 	default:
 		return false
@@ -193,7 +197,7 @@ type workspaceUserTarget struct {
 }
 
 // SyncAll scans every (workspace, user) pair that has at least one active APNs-enabled
-// companion device and delivers any newly appeared Needs You alerts.
+// companion device and delivers any newly appeared Needs You alerts and Live Activity updates.
 func (d *Dispatcher) SyncAll(ctx context.Context) {
 	targets, err := d.listActiveTargets(ctx)
 	if err != nil {
@@ -210,15 +214,26 @@ func (d *Dispatcher) SyncAll(ctx context.Context) {
 			!errors.Is(err, ErrNotConfigured) && !errors.Is(err, ErrDisabled) {
 			d.log().Warn("push dispatcher sync failed", "workspace_id", t.WorkspaceID, "user_id", t.UserID, "err", err)
 		}
+		if err := d.SyncLiveActivitiesUser(ctx, t.WorkspaceID, t.UserID); err != nil &&
+			!errors.Is(err, ErrNotConfigured) && !errors.Is(err, ErrDisabled) {
+			d.log().Warn("push dispatcher live activity sync failed", "workspace_id", t.WorkspaceID, "user_id", t.UserID, "err", err)
+		}
 	}
 }
 
 func (d *Dispatcher) listActiveTargets(ctx context.Context) ([]workspaceUserTarget, error) {
 	rows, err := d.Pool.Query(ctx, `
-		SELECT DISTINCT wm.workspace_id, cd.user_id
+		SELECT DISTINCT u.workspace_id, cd.user_id
 		FROM companion_devices cd
-		JOIN workspace_members wm ON wm.user_id = cd.user_id
-		WHERE cd.revoked_at IS NULL AND cd.apns_token <> ''
+		JOIN users u ON u.id = cd.user_id
+		WHERE cd.revoked_at IS NULL
+		  AND (
+			cd.apns_token <> ''
+			OR cd.live_activity_start_token <> ''
+			OR EXISTS (
+				SELECT 1 FROM companion_live_activity_tokens lat WHERE lat.device_id = cd.id
+			)
+		  )
 	`)
 	if err != nil {
 		return nil, err

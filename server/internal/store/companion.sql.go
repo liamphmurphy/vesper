@@ -12,6 +12,17 @@ import (
 	"github.com/google/uuid"
 )
 
+const clearCompanionDeviceLiveActivityStartToken = `-- name: ClearCompanionDeviceLiveActivityStartToken :exec
+UPDATE companion_devices
+SET live_activity_start_token = '', live_activity_start_updated_at = NULL
+WHERE id = $1
+`
+
+func (q *Queries) ClearCompanionDeviceLiveActivityStartToken(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, clearCompanionDeviceLiveActivityStartToken, id)
+	return err
+}
+
 const clearCompanionDevicePushToken = `-- name: ClearCompanionDevicePushToken :exec
 UPDATE companion_devices
 SET apns_token = '', apns_updated_at = NULL
@@ -26,7 +37,7 @@ func (q *Queries) ClearCompanionDevicePushToken(ctx context.Context, id uuid.UUI
 const createCompanionDevice = `-- name: CreateCompanionDevice :one
 INSERT INTO companion_devices (user_id, name, platform, token_hash)
 VALUES ($1, $2, $3, $4)
-RETURNING id, user_id, name, platform, token_hash, created_at, last_used_at, revoked_at, apns_token, apns_environment, apns_updated_at
+RETURNING id, user_id, name, platform, token_hash, created_at, last_used_at, revoked_at, apns_token, apns_environment, apns_updated_at, live_activity_start_token, live_activity_start_updated_at
 `
 
 type CreateCompanionDeviceParams struct {
@@ -56,6 +67,8 @@ func (q *Queries) CreateCompanionDevice(ctx context.Context, arg CreateCompanion
 		&i.ApnsToken,
 		&i.ApnsEnvironment,
 		&i.ApnsUpdatedAt,
+		&i.LiveActivityStartToken,
+		&i.LiveActivityStartUpdatedAt,
 	)
 	return i, err
 }
@@ -74,6 +87,41 @@ func (q *Queries) CreateCompanionPairingCode(ctx context.Context, arg CreateComp
 	return err
 }
 
+const deleteCompanionLiveActivityToken = `-- name: DeleteCompanionLiveActivityToken :exec
+DELETE FROM companion_live_activity_tokens
+WHERE device_id = $1 AND run_id = $2
+`
+
+type DeleteCompanionLiveActivityTokenParams struct {
+	DeviceID uuid.UUID
+	RunID    uuid.UUID
+}
+
+func (q *Queries) DeleteCompanionLiveActivityToken(ctx context.Context, arg DeleteCompanionLiveActivityTokenParams) error {
+	_, err := q.db.Exec(ctx, deleteCompanionLiveActivityToken, arg.DeviceID, arg.RunID)
+	return err
+}
+
+const deleteCompanionLiveActivityTokensForDevice = `-- name: DeleteCompanionLiveActivityTokensForDevice :exec
+DELETE FROM companion_live_activity_tokens
+WHERE device_id = $1
+`
+
+func (q *Queries) DeleteCompanionLiveActivityTokensForDevice(ctx context.Context, deviceID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteCompanionLiveActivityTokensForDevice, deviceID)
+	return err
+}
+
+const deleteCompanionLiveActivityTokensForRun = `-- name: DeleteCompanionLiveActivityTokensForRun :exec
+DELETE FROM companion_live_activity_tokens
+WHERE run_id = $1
+`
+
+func (q *Queries) DeleteCompanionLiveActivityTokensForRun(ctx context.Context, runID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteCompanionLiveActivityTokensForRun, runID)
+	return err
+}
+
 const deleteExpiredCompanionPairingCodes = `-- name: DeleteExpiredCompanionPairingCodes :exec
 DELETE FROM companion_pairing_codes WHERE expires_at <= now()
 `
@@ -84,7 +132,7 @@ func (q *Queries) DeleteExpiredCompanionPairingCodes(ctx context.Context) error 
 }
 
 const getActiveCompanionDeviceByTokenHash = `-- name: GetActiveCompanionDeviceByTokenHash :one
-SELECT id, user_id, name, platform, token_hash, created_at, last_used_at, revoked_at, apns_token, apns_environment, apns_updated_at FROM companion_devices
+SELECT id, user_id, name, platform, token_hash, created_at, last_used_at, revoked_at, apns_token, apns_environment, apns_updated_at, live_activity_start_token, live_activity_start_updated_at FROM companion_devices
 WHERE token_hash = $1 AND revoked_at IS NULL
 `
 
@@ -103,12 +151,14 @@ func (q *Queries) GetActiveCompanionDeviceByTokenHash(ctx context.Context, token
 		&i.ApnsToken,
 		&i.ApnsEnvironment,
 		&i.ApnsUpdatedAt,
+		&i.LiveActivityStartToken,
+		&i.LiveActivityStartUpdatedAt,
 	)
 	return i, err
 }
 
 const listActiveCompanionDevices = `-- name: ListActiveCompanionDevices :many
-SELECT id, user_id, name, platform, token_hash, created_at, last_used_at, revoked_at, apns_token, apns_environment, apns_updated_at FROM companion_devices
+SELECT id, user_id, name, platform, token_hash, created_at, last_used_at, revoked_at, apns_token, apns_environment, apns_updated_at, live_activity_start_token, live_activity_start_updated_at FROM companion_devices
 WHERE user_id = $1 AND revoked_at IS NULL
 ORDER BY created_at DESC
 `
@@ -134,6 +184,97 @@ func (q *Queries) ListActiveCompanionDevices(ctx context.Context, userID uuid.UU
 			&i.ApnsToken,
 			&i.ApnsEnvironment,
 			&i.ApnsUpdatedAt,
+			&i.LiveActivityStartToken,
+			&i.LiveActivityStartUpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listCompanionLiveActivityTokensForUserRun = `-- name: ListCompanionLiveActivityTokensForUserRun :many
+SELECT t.device_id, t.run_id, t.push_token, t.updated_at, cd.name AS device_name, cd.apns_environment
+FROM companion_live_activity_tokens t
+JOIN companion_devices cd ON cd.id = t.device_id
+WHERE cd.user_id = $1 AND cd.revoked_at IS NULL AND t.run_id = $2
+ORDER BY t.updated_at DESC
+`
+
+type ListCompanionLiveActivityTokensForUserRunParams struct {
+	UserID uuid.UUID
+	RunID  uuid.UUID
+}
+
+type ListCompanionLiveActivityTokensForUserRunRow struct {
+	DeviceID        uuid.UUID
+	RunID           uuid.UUID
+	PushToken       string
+	UpdatedAt       time.Time
+	DeviceName      string
+	ApnsEnvironment string
+}
+
+func (q *Queries) ListCompanionLiveActivityTokensForUserRun(ctx context.Context, arg ListCompanionLiveActivityTokensForUserRunParams) ([]ListCompanionLiveActivityTokensForUserRunRow, error) {
+	rows, err := q.db.Query(ctx, listCompanionLiveActivityTokensForUserRun, arg.UserID, arg.RunID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListCompanionLiveActivityTokensForUserRunRow{}
+	for rows.Next() {
+		var i ListCompanionLiveActivityTokensForUserRunRow
+		if err := rows.Scan(
+			&i.DeviceID,
+			&i.RunID,
+			&i.PushToken,
+			&i.UpdatedAt,
+			&i.DeviceName,
+			&i.ApnsEnvironment,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listLiveActivityStartDevices = `-- name: ListLiveActivityStartDevices :many
+SELECT id, user_id, name, platform, token_hash, created_at, last_used_at, revoked_at, apns_token, apns_environment, apns_updated_at, live_activity_start_token, live_activity_start_updated_at FROM companion_devices
+WHERE user_id = $1 AND revoked_at IS NULL AND live_activity_start_token <> ''
+ORDER BY last_used_at DESC
+`
+
+func (q *Queries) ListLiveActivityStartDevices(ctx context.Context, userID uuid.UUID) ([]CompanionDevice, error) {
+	rows, err := q.db.Query(ctx, listLiveActivityStartDevices, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []CompanionDevice{}
+	for rows.Next() {
+		var i CompanionDevice
+		if err := rows.Scan(
+			&i.ID,
+			&i.UserID,
+			&i.Name,
+			&i.Platform,
+			&i.TokenHash,
+			&i.CreatedAt,
+			&i.LastUsedAt,
+			&i.RevokedAt,
+			&i.ApnsToken,
+			&i.ApnsEnvironment,
+			&i.ApnsUpdatedAt,
+			&i.LiveActivityStartToken,
+			&i.LiveActivityStartUpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -146,7 +287,7 @@ func (q *Queries) ListActiveCompanionDevices(ctx context.Context, userID uuid.UU
 }
 
 const listPushableCompanionDevices = `-- name: ListPushableCompanionDevices :many
-SELECT id, user_id, name, platform, token_hash, created_at, last_used_at, revoked_at, apns_token, apns_environment, apns_updated_at FROM companion_devices
+SELECT id, user_id, name, platform, token_hash, created_at, last_used_at, revoked_at, apns_token, apns_environment, apns_updated_at, live_activity_start_token, live_activity_start_updated_at FROM companion_devices
 WHERE user_id = $1 AND revoked_at IS NULL AND apns_token <> ''
 ORDER BY last_used_at DESC
 `
@@ -172,10 +313,39 @@ func (q *Queries) ListPushableCompanionDevices(ctx context.Context, userID uuid.
 			&i.ApnsToken,
 			&i.ApnsEnvironment,
 			&i.ApnsUpdatedAt,
+			&i.LiveActivityStartToken,
+			&i.LiveActivityStartUpdatedAt,
 		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTrackedLiveActivityRunIDsForUser = `-- name: ListTrackedLiveActivityRunIDsForUser :many
+SELECT DISTINCT t.run_id
+FROM companion_live_activity_tokens t
+JOIN companion_devices cd ON cd.id = t.device_id
+WHERE cd.user_id = $1 AND cd.revoked_at IS NULL
+`
+
+func (q *Queries) ListTrackedLiveActivityRunIDsForUser(ctx context.Context, userID uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listTrackedLiveActivityRunIDsForUser, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var run_id uuid.UUID
+		if err := rows.Scan(&run_id); err != nil {
+			return nil, err
+		}
+		items = append(items, run_id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -198,7 +368,11 @@ func (q *Queries) RedeemCompanionPairingCode(ctx context.Context, codeHash []byt
 
 const revokeCompanionDevice = `-- name: RevokeCompanionDevice :one
 UPDATE companion_devices
-SET revoked_at = now(), apns_token = '', apns_updated_at = NULL
+SET revoked_at = now(),
+    apns_token = '',
+    apns_updated_at = NULL,
+    live_activity_start_token = '',
+    live_activity_start_updated_at = NULL
 WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL
 RETURNING id
 `
@@ -224,11 +398,47 @@ func (q *Queries) TouchCompanionDevice(ctx context.Context, id uuid.UUID) error 
 	return err
 }
 
+const updateCompanionDeviceLiveActivityStartToken = `-- name: UpdateCompanionDeviceLiveActivityStartToken :one
+UPDATE companion_devices
+SET live_activity_start_token = $2,
+    apns_environment = $3,
+    live_activity_start_updated_at = now()
+WHERE id = $1 AND revoked_at IS NULL
+RETURNING id, user_id, name, platform, token_hash, created_at, last_used_at, revoked_at, apns_token, apns_environment, apns_updated_at, live_activity_start_token, live_activity_start_updated_at
+`
+
+type UpdateCompanionDeviceLiveActivityStartTokenParams struct {
+	ID                     uuid.UUID
+	LiveActivityStartToken string
+	ApnsEnvironment        string
+}
+
+func (q *Queries) UpdateCompanionDeviceLiveActivityStartToken(ctx context.Context, arg UpdateCompanionDeviceLiveActivityStartTokenParams) (CompanionDevice, error) {
+	row := q.db.QueryRow(ctx, updateCompanionDeviceLiveActivityStartToken, arg.ID, arg.LiveActivityStartToken, arg.ApnsEnvironment)
+	var i CompanionDevice
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.Name,
+		&i.Platform,
+		&i.TokenHash,
+		&i.CreatedAt,
+		&i.LastUsedAt,
+		&i.RevokedAt,
+		&i.ApnsToken,
+		&i.ApnsEnvironment,
+		&i.ApnsUpdatedAt,
+		&i.LiveActivityStartToken,
+		&i.LiveActivityStartUpdatedAt,
+	)
+	return i, err
+}
+
 const updateCompanionDevicePushToken = `-- name: UpdateCompanionDevicePushToken :one
 UPDATE companion_devices
 SET apns_token = $2, apns_environment = $3, apns_updated_at = now()
 WHERE id = $1 AND revoked_at IS NULL
-RETURNING id, user_id, name, platform, token_hash, created_at, last_used_at, revoked_at, apns_token, apns_environment, apns_updated_at
+RETURNING id, user_id, name, platform, token_hash, created_at, last_used_at, revoked_at, apns_token, apns_environment, apns_updated_at, live_activity_start_token, live_activity_start_updated_at
 `
 
 type UpdateCompanionDevicePushTokenParams struct {
@@ -252,6 +462,39 @@ func (q *Queries) UpdateCompanionDevicePushToken(ctx context.Context, arg Update
 		&i.ApnsToken,
 		&i.ApnsEnvironment,
 		&i.ApnsUpdatedAt,
+		&i.LiveActivityStartToken,
+		&i.LiveActivityStartUpdatedAt,
+	)
+	return i, err
+}
+
+const upsertCompanionLiveActivityToken = `-- name: UpsertCompanionLiveActivityToken :one
+INSERT INTO companion_live_activity_tokens (device_id, run_id, push_token, updated_at)
+SELECT cd.id, r.id, $1::text, now()
+FROM companion_devices cd
+JOIN users u ON u.id = cd.user_id
+JOIN runs r ON r.id = $2::uuid AND r.workspace_id = u.workspace_id
+WHERE cd.id = $3::uuid AND cd.revoked_at IS NULL
+ON CONFLICT (device_id, run_id) DO UPDATE SET
+    push_token = EXCLUDED.push_token,
+    updated_at = now()
+RETURNING device_id, run_id, push_token, updated_at
+`
+
+type UpsertCompanionLiveActivityTokenParams struct {
+	PushToken string
+	RunID     uuid.UUID
+	DeviceID  uuid.UUID
+}
+
+func (q *Queries) UpsertCompanionLiveActivityToken(ctx context.Context, arg UpsertCompanionLiveActivityTokenParams) (CompanionLiveActivityToken, error) {
+	row := q.db.QueryRow(ctx, upsertCompanionLiveActivityToken, arg.PushToken, arg.RunID, arg.DeviceID)
+	var i CompanionLiveActivityToken
+	err := row.Scan(
+		&i.DeviceID,
+		&i.RunID,
+		&i.PushToken,
+		&i.UpdatedAt,
 	)
 	return i, err
 }

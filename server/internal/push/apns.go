@@ -120,28 +120,22 @@ type apnsErrorBody struct {
 	Reason string `json:"reason"`
 }
 
+type apnsLiveActivityPayload struct {
+	APS apnsLiveActivityAPS `json:"aps"`
+}
+
+type apnsLiveActivityAPS struct {
+	Timestamp      int64                    `json:"timestamp"`
+	Event          string                   `json:"event"`
+	ContentState   LiveActivityContentState `json:"content-state"`
+	AttributesType string                   `json:"attributes-type,omitempty"`
+	Attributes     *LiveActivityAttributes  `json:"attributes,omitempty"`
+	DismissalDate  *int64                   `json:"dismissal-date,omitempty"`
+	Alert          *apnsAlert               `json:"alert,omitempty"`
+}
+
 // Send delivers one alert to a single iOS device over HTTP/2 APNs.
 func (c *APNSClient) Send(ctx context.Context, target DeviceTarget, alert Alert) error {
-	token, err := ValidateDeviceToken(target.Token)
-	if err != nil {
-		return err
-	}
-	jwtStr, err := c.providerToken()
-	if err != nil {
-		return err
-	}
-
-	baseURL := c.ProductionURL
-	if baseURL == "" {
-		baseURL = apnsProductionBaseURL
-	}
-	if strings.EqualFold(target.Environment, EnvSandbox) {
-		baseURL = c.SandboxURL
-		if baseURL == "" {
-			baseURL = apnsSandboxBaseURL
-		}
-	}
-
 	var badgePtr *int
 	if alert.Badge >= 0 {
 		b := alert.Badge
@@ -170,18 +164,91 @@ func (c *APNSClient) Send(ctx context.Context, target DeviceTarget, alert Alert)
 		return fmt.Errorf("push: marshal APNs payload: %w", err)
 	}
 
+	return c.postAPNS(ctx, target, c.BundleID, "alert", "10", clipASCII(alert.CollapseID, 64), bodyBytes)
+}
+
+// SendLiveActivity delivers one ActivityKit start, update, or end push over HTTP/2 APNs.
+func (c *APNSClient) SendLiveActivity(ctx context.Context, target DeviceTarget, la LiveActivityPush) error {
+	event := strings.ToLower(strings.TrimSpace(la.Event))
+	switch event {
+	case LiveActivityEventStart, LiveActivityEventUpdate, LiveActivityEventEnd:
+	default:
+		return fmt.Errorf("push: invalid live activity event %q", la.Event)
+	}
+
+	ts := la.Timestamp
+	if ts.IsZero() {
+		ts = c.now()
+	}
+	aps := apnsLiveActivityAPS{
+		Timestamp:    ts.Unix(),
+		Event:        event,
+		ContentState: la.ContentState,
+	}
+	if event == LiveActivityEventStart {
+		if la.Attributes == nil {
+			return errors.New("push: live activity start push requires attributes")
+		}
+		aps.AttributesType = LiveActivityAttributesType
+		aps.Attributes = la.Attributes
+		if strings.TrimSpace(la.AlertTitle) != "" || strings.TrimSpace(la.AlertBody) != "" {
+			aps.Alert = &apnsAlert{
+				Title: la.AlertTitle,
+				Body:  la.AlertBody,
+			}
+		}
+	}
+	if event == LiveActivityEventEnd && la.DismissalDate != nil {
+		d := la.DismissalDate.Unix()
+		aps.DismissalDate = &d
+	}
+
+	bodyBytes, err := json.Marshal(apnsLiveActivityPayload{APS: aps})
+	if err != nil {
+		return fmt.Errorf("push: marshal APNs live activity payload: %w", err)
+	}
+
+	priority := "10"
+	if la.Priority == 5 {
+		priority = "5"
+	}
+	topic := c.BundleID + ".push-type.liveactivity"
+	return c.postAPNS(ctx, target, topic, "liveactivity", priority, "", bodyBytes)
+}
+
+func (c *APNSClient) postAPNS(ctx context.Context, target DeviceTarget, topic, pushType, priority, collapseID string, bodyBytes []byte) error {
+	token, err := ValidateDeviceToken(target.Token)
+	if err != nil {
+		return err
+	}
+	jwtStr, err := c.providerToken()
+	if err != nil {
+		return err
+	}
+
+	baseURL := c.ProductionURL
+	if baseURL == "" {
+		baseURL = apnsProductionBaseURL
+	}
+	if strings.EqualFold(target.Environment, EnvSandbox) {
+		baseURL = c.SandboxURL
+		if baseURL == "" {
+			baseURL = apnsSandboxBaseURL
+		}
+	}
+
 	endpoint := strings.TrimRight(baseURL, "/") + "/3/device/" + token
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
 	if err != nil {
 		return fmt.Errorf("push: build APNs request: %w", err)
 	}
 	req.Header.Set("authorization", "bearer "+jwtStr)
-	req.Header.Set("apns-topic", c.BundleID)
-	req.Header.Set("apns-push-type", "alert")
-	req.Header.Set("apns-priority", "10")
+	req.Header.Set("apns-topic", topic)
+	req.Header.Set("apns-push-type", pushType)
+	req.Header.Set("apns-priority", priority)
 	req.Header.Set("content-type", "application/json")
-	if collapse := clipASCII(alert.CollapseID, 64); collapse != "" {
-		req.Header.Set("apns-collapse-id", collapse)
+	if collapseID != "" {
+		req.Header.Set("apns-collapse-id", collapseID)
 	}
 
 	client := c.HTTPClient

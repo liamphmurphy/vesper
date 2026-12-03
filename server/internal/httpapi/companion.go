@@ -33,13 +33,14 @@ type CompanionRuntimeInfo struct {
 }
 
 type companionDeviceOut struct {
-	ID              uuid.UUID `json:"id"`
-	Name            string    `json:"name"`
-	Platform        string    `json:"platform"`
-	CreatedAt       time.Time `json:"created_at"`
-	LastUsedAt      time.Time `json:"last_used_at"`
-	APNSRegistered  bool      `json:"apns_registered"`
-	APNSEnvironment string    `json:"apns_environment,omitempty"`
+	ID                     uuid.UUID `json:"id"`
+	Name                   string    `json:"name"`
+	Platform               string    `json:"platform"`
+	CreatedAt              time.Time `json:"created_at"`
+	LastUsedAt             time.Time `json:"last_used_at"`
+	APNSRegistered         bool      `json:"apns_registered"`
+	APNSEnvironment        string    `json:"apns_environment,omitempty"`
+	LiveActivityRegistered bool      `json:"live_activity_registered"`
 }
 
 type companionStatusOut struct {
@@ -106,6 +107,10 @@ func (s *Server) companionRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+CompanionPairPath, s.handleCompanionPair)
 	mux.HandleFunc("PUT /api/v1/companion/push-token", s.handleCompanionRegisterPushToken)
 	mux.HandleFunc("DELETE /api/v1/companion/push-token", s.handleCompanionClearPushToken)
+	mux.HandleFunc("PUT /api/v1/companion/live-activity-start-token", s.handleCompanionRegisterLiveActivityStartToken)
+	mux.HandleFunc("DELETE /api/v1/companion/live-activity-start-token", s.handleCompanionClearLiveActivityStartToken)
+	mux.HandleFunc("PUT /api/v1/companion/live-activities/{run_id}/token", s.handleCompanionRegisterLiveActivityToken)
+	mux.HandleFunc("DELETE /api/v1/companion/live-activities/{run_id}/token", s.handleCompanionClearLiveActivityToken)
 	mux.HandleFunc("GET /api/v1/companion/apns", s.handleCompanionGetAPNS)
 	mux.HandleFunc("PUT /api/v1/companion/apns", s.handleCompanionSaveAPNS)
 	mux.HandleFunc("DELETE /api/v1/companion/apns", s.handleCompanionDeleteAPNS)
@@ -123,17 +128,18 @@ func mapCompanionDevices(rows []store.CompanionDevice) []companionDeviceOut {
 	out := make([]companionDeviceOut, 0, len(rows))
 	for _, r := range rows {
 		env := ""
-		if r.ApnsToken != "" {
+		if r.ApnsToken != "" || r.LiveActivityStartToken != "" {
 			env = r.ApnsEnvironment
 		}
 		out = append(out, companionDeviceOut{
-			ID:              r.ID,
-			Name:            r.Name,
-			Platform:        r.Platform,
-			CreatedAt:       r.CreatedAt,
-			LastUsedAt:      r.LastUsedAt,
-			APNSRegistered:  r.ApnsToken != "",
-			APNSEnvironment: env,
+			ID:                     r.ID,
+			Name:                   r.Name,
+			Platform:               r.Platform,
+			CreatedAt:              r.CreatedAt,
+			LastUsedAt:             r.LastUsedAt,
+			APNSRegistered:         r.ApnsToken != "",
+			APNSEnvironment:        env,
+			LiveActivityRegistered: r.LiveActivityStartToken != "",
 		})
 	}
 	return out
@@ -260,6 +266,7 @@ func (s *Server) handleCompanionRevokeDevice(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusInternalServerError, api.Internal, "internal error", "")
 		return
 	}
+	_ = s.Q.DeleteCompanionLiveActivityTokensForDevice(r.Context(), id)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -359,6 +366,94 @@ func (s *Server) handleCompanionClearPushToken(w http.ResponseWriter, r *http.Re
 	}
 	if err := s.PushService().ClearDeviceToken(r.Context(), devID); err != nil {
 		s.Log.Error("clear companion push token", "err", err)
+		writeError(w, http.StatusInternalServerError, api.Internal, "internal error", "")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleCompanionRegisterLiveActivityStartToken(w http.ResponseWriter, r *http.Request) {
+	devID, ok := companionDeviceID(r.Context())
+	if !ok {
+		writeError(w, http.StatusForbidden, api.Forbidden, "live activity tokens can only be registered by a paired companion device", "")
+		return
+	}
+	var in companionPushTokenIn
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8*1024)).Decode(&in); err != nil {
+		writeError(w, http.StatusBadRequest, api.Invalid, "invalid JSON body", "")
+		return
+	}
+	dev, err := s.PushService().RegisterLiveActivityStartToken(r.Context(), devID, in.Token, in.Environment)
+	if err != nil {
+		s.writePushError(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"device_id":   dev.ID,
+		"registered":  dev.LiveActivityStartToken != "",
+		"environment": dev.ApnsEnvironment,
+	})
+}
+
+func (s *Server) handleCompanionClearLiveActivityStartToken(w http.ResponseWriter, r *http.Request) {
+	devID, ok := companionDeviceID(r.Context())
+	if !ok {
+		writeError(w, http.StatusForbidden, api.Forbidden, "live activity tokens can only be cleared by a paired companion device", "")
+		return
+	}
+	if err := s.PushService().ClearLiveActivityStartToken(r.Context(), devID); err != nil {
+		s.Log.Error("clear companion live activity start token", "err", err)
+		writeError(w, http.StatusInternalServerError, api.Internal, "internal error", "")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleCompanionRegisterLiveActivityToken(w http.ResponseWriter, r *http.Request) {
+	devID, ok := companionDeviceID(r.Context())
+	if !ok {
+		writeError(w, http.StatusForbidden, api.Forbidden, "live activity tokens can only be registered by a paired companion device", "")
+		return
+	}
+	runID, err := uuid.Parse(r.PathValue("run_id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, api.Invalid, "invalid run_id", "run_id")
+		return
+	}
+	var in struct {
+		Token string `json:"token"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8*1024)).Decode(&in); err != nil {
+		writeError(w, http.StatusBadRequest, api.Invalid, "invalid JSON body", "")
+		return
+	}
+	row, err := s.PushService().RegisterLiveActivityToken(r.Context(), devID, runID, in.Token)
+	if err != nil {
+		s.writePushError(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"device_id":  row.DeviceID,
+		"run_id":     row.RunID,
+		"registered": row.PushToken != "",
+	})
+}
+
+func (s *Server) handleCompanionClearLiveActivityToken(w http.ResponseWriter, r *http.Request) {
+	devID, ok := companionDeviceID(r.Context())
+	if !ok {
+		writeError(w, http.StatusForbidden, api.Forbidden, "live activity tokens can only be cleared by a paired companion device", "")
+		return
+	}
+	runID, err := uuid.Parse(r.PathValue("run_id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, api.Invalid, "invalid run_id", "run_id")
+		return
+	}
+	if err := s.PushService().ClearLiveActivityToken(r.Context(), devID, runID); err != nil {
+		s.Log.Error("clear companion live activity token", "err", err)
 		writeError(w, http.StatusInternalServerError, api.Internal, "internal error", "")
 		return
 	}
