@@ -119,9 +119,25 @@ func (s *Server) toChats(ctx context.Context, chats []store.ChatSession) ([]api.
 	for _, r := range rows {
 		counts[r.SessionID] = r
 	}
-	spaces, err := s.chatSpaceRefs(ctx, chats)
+	spaces, coordBySpace, err := s.chatSpaceRefs(ctx, chats)
 	if err != nil {
 		return nil, err
+	}
+	var budgetChatIDs []uuid.UUID
+	for _, c := range chats {
+		if c.ParentCoordinatorChatID != nil || c.TokenBudgetCap != nil {
+			budgetChatIDs = append(budgetChatIDs, c.ID)
+		}
+	}
+	tokensByChat := map[uuid.UUID]int64{}
+	if len(budgetChatIDs) > 0 {
+		tokRows, err := s.Q.ChatTokensByChatIDs(ctx, budgetChatIDs)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range tokRows {
+			tokensByChat[r.ChatID] = r.TotalTokens
+		}
 	}
 	paths, err := s.chatWorkspacePaths(ctx, chats)
 	if err != nil {
@@ -215,7 +231,37 @@ func (s *Server) toChats(ctx context.Context, chats []store.ChatSession) ([]api.
 			item.Temporary = &c.Temporary
 		}
 		item.ParentChatId = c.ParentChatID
+		item.ParentCoordinatorChatId = c.ParentCoordinatorChatID
 		item.AnchorMessageId = c.AnchorMessageID
+		if c.SpaceID != nil && coordBySpace[*c.SpaceID] == c.ID {
+			t := true
+			item.IsCoordinator = &t
+		}
+		if c.CoordinatorState != nil {
+			st := api.SpaceCoordinatorState(*c.CoordinatorState)
+			item.CoordinatorState = &st
+		}
+		if c.CoordinatorBrief != nil {
+			item.CoordinatorBrief = c.CoordinatorBrief
+		}
+		if c.CoordinatorTier != nil {
+			tier := api.SpaceCoordinatorTier(*c.CoordinatorTier)
+			item.CoordinatorTier = &tier
+		}
+		if c.CoordinatorResolutionNote != nil {
+			item.CoordinatorResolutionNote = c.CoordinatorResolutionNote
+		}
+		if c.TokenBudgetCap != nil {
+			item.TokenBudgetCap = c.TokenBudgetCap
+		}
+		if c.ParentCoordinatorChatID != nil || c.TokenBudgetCap != nil {
+			used := tokensByChat[c.ID]
+			item.TokensUsed = &used
+		}
+		if c.BudgetPausedReason != nil {
+			reason := api.ChatSessionBudgetPausedReason(*c.BudgetPausedReason)
+			item.BudgetPausedReason = &reason
+		}
 		if c.SecondOpinion {
 			item.SecondOpinion = &c.SecondOpinion
 		}

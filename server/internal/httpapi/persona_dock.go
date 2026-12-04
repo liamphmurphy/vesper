@@ -15,7 +15,7 @@ import (
 const dockLastLineMax = 120
 
 // dockRank orders states for a persona with several chats; the highest wins.
-var dockRank = map[api.PersonaDockState]int{api.Working: 0, api.Replied: 1, api.NeedsYou: 2}
+var dockRank = map[api.PersonaDockState]int{api.PersonaDockStateWorking: 0, api.PersonaDockStateReplied: 1, api.PersonaDockStateNeedsYou: 2}
 
 // dockLastLine is the last non-empty line of a reply, shortened for a list row.
 func dockLastLine(body string) string {
@@ -47,13 +47,13 @@ func dockState(c store.PersonaDockChatsRow) api.PersonaDockState {
 	line := dockLastLine(c.LastBody)
 	switch {
 	case c.WaitingApproval:
-		return api.NeedsYou
+		return api.PersonaDockStateNeedsYou
 	case c.State == "running":
-		return api.Working
+		return api.PersonaDockStateWorking
 	case c.Unread > 0 && strings.HasSuffix(line, "?"):
-		return api.NeedsYou
+		return api.PersonaDockStateNeedsYou
 	}
-	return api.Replied
+	return api.PersonaDockStateReplied
 }
 
 // buildPersonaDock groups chats by persona, so a persona appears once however
@@ -74,7 +74,7 @@ func buildPersonaDock(rows []store.PersonaDockChatsRow, personas map[uuid.UUID]s
 		if !seen {
 			i = len(out)
 			at[*id] = i
-			out = append(out, api.PersonaDockEntry{Persona: *toPersonaSummary(p), State: api.Working, LastActivityAt: c.LastActivityAt, Chats: []api.PersonaDockChat{}})
+			out = append(out, api.PersonaDockEntry{Persona: *toPersonaSummary(p), State: api.PersonaDockStateWorking, LastActivityAt: c.LastActivityAt, Chats: []api.PersonaDockChat{}})
 		}
 		state := dockState(c)
 		e := &out[i]
@@ -96,11 +96,11 @@ func buildSpaceChats(rows []store.PersonaDockChatsRow, personas map[uuid.UUID]st
 	out := []api.SpaceChatActivity{}
 	for _, c := range rows {
 		state := dockState(c)
-		if c.SpaceID == nil || state == api.Replied {
+		if c.SpaceID == nil || state == api.PersonaDockStateReplied {
 			continue
 		}
 		item := api.SpaceChatActivity{Id: openapi_types.UUID(c.ID), SpaceId: *c.SpaceID, Title: c.Title, State: state, LastActivityAt: c.LastActivityAt}
-		if state == api.Working {
+		if state == api.PersonaDockStateWorking {
 			started := c.TurnStartedAt
 			item.StartedAt = &started
 		}
@@ -112,13 +112,13 @@ func buildSpaceChats(rows []store.PersonaDockChatsRow, personas map[uuid.UUID]st
 		out = append(out, item)
 	}
 	slices.SortStableFunc(out, func(a, b api.SpaceChatActivity) int {
-		if (a.State == api.Working) != (b.State == api.Working) {
-			if a.State == api.Working {
+		if (a.State == api.PersonaDockStateWorking) != (b.State == api.PersonaDockStateWorking) {
+			if a.State == api.PersonaDockStateWorking {
 				return -1
 			}
 			return 1
 		}
-		if a.State == api.Working {
+		if a.State == api.PersonaDockStateWorking {
 			return b.StartedAt.Compare(*a.StartedAt)
 		}
 		return b.LastActivityAt.Compare(a.LastActivityAt)

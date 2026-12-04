@@ -539,68 +539,80 @@ type ChatRepository struct {
 }
 
 type ChatSession struct {
-	ID                  uuid.UUID
-	WorkspaceID         uuid.UUID
-	ProjectID           *uuid.UUID
-	Title               string
-	CreatedBy           uuid.UUID
-	AgentID             uuid.UUID
-	Harness             string
-	Model               string
-	CurrentRunID        *uuid.UUID
-	State               string
-	Archived            bool
-	Revision            int32
-	CreatedAt           time.Time
-	UpdatedAt           time.Time
-	LastMessageAt       *time.Time
-	PersonaID           *uuid.UUID
-	RepoUrl             *string
-	Effort              string
-	SpeakerPersonaID    *uuid.UUID
-	QueuedPersonaIds    []uuid.UUID
-	RelayTurns          int32
-	RelayLimit          int32
-	InterruptMessageID  *uuid.UUID
-	LastReadSeq         int64
-	Hidden              bool
-	ConnectorIds        []uuid.UUID
-	SpaceID             *uuid.UUID
-	WorkBranches        []string
-	CommitEmail         *string
-	SecretIds           []uuid.UUID
-	Temporary           bool
-	PendingRepoUrl      *string
-	ParentChatID        *uuid.UUID
-	AutoModel           bool
-	AnchorMessageID     *uuid.UUID
-	SecondOpinion       bool
-	LastAssistantSeq    int64
-	CompactPending      bool
-	CompactFocus        string
-	AutoRolloverTokens  *int64
-	ForkedFromChatID    *uuid.UUID
-	ForkedFromMessageID *uuid.UUID
-	LocalOnly           bool
+	ID                        uuid.UUID
+	WorkspaceID               uuid.UUID
+	ProjectID                 *uuid.UUID
+	Title                     string
+	CreatedBy                 uuid.UUID
+	AgentID                   uuid.UUID
+	Harness                   string
+	Model                     string
+	CurrentRunID              *uuid.UUID
+	State                     string
+	Archived                  bool
+	Revision                  int32
+	CreatedAt                 time.Time
+	UpdatedAt                 time.Time
+	LastMessageAt             *time.Time
+	PersonaID                 *uuid.UUID
+	RepoUrl                   *string
+	Effort                    string
+	SpeakerPersonaID          *uuid.UUID
+	QueuedPersonaIds          []uuid.UUID
+	RelayTurns                int32
+	RelayLimit                int32
+	InterruptMessageID        *uuid.UUID
+	LastReadSeq               int64
+	Hidden                    bool
+	ConnectorIds              []uuid.UUID
+	SpaceID                   *uuid.UUID
+	WorkBranches              []string
+	CommitEmail               *string
+	SecretIds                 []uuid.UUID
+	Temporary                 bool
+	PendingRepoUrl            *string
+	ParentChatID              *uuid.UUID
+	AutoModel                 bool
+	AnchorMessageID           *uuid.UUID
+	SecondOpinion             bool
+	LastAssistantSeq          int64
+	CompactPending            bool
+	CompactFocus              string
+	AutoRolloverTokens        *int64
+	ForkedFromChatID          *uuid.UUID
+	ForkedFromMessageID       *uuid.UUID
+	LocalOnly                 bool
+	ParentCoordinatorChatID   *uuid.UUID
+	CoordinatorState          *string
+	CoordinatorBrief          *string
+	CoordinatorTier           *string
+	CoordinatorResolutionNote *string
+	CoordinatorDigest         []byte
+	TokenBudgetCap            *int64
+	BudgetPausedReason        *string
 }
 
 type ChatSpace struct {
-	ID                uuid.UUID
-	WorkspaceID       uuid.UUID
-	UserID            uuid.UUID
-	Name              string
-	Description       string
-	Color             string
-	Instructions      string
-	PersonaID         *uuid.UUID
-	ProjectID         *uuid.UUID
-	ConnectorIds      []uuid.UUID
-	SpaceMemory       bool
-	CreatedAt         time.Time
-	UpdatedAt         time.Time
-	App               *string
-	LocalOnly         bool
-	CapabilityProfile string
+	ID                            uuid.UUID
+	WorkspaceID                   uuid.UUID
+	UserID                        uuid.UUID
+	Name                          string
+	Description                   string
+	Color                         string
+	Instructions                  string
+	PersonaID                     *uuid.UUID
+	ProjectID                     *uuid.UUID
+	ConnectorIds                  []uuid.UUID
+	SpaceMemory                   bool
+	CreatedAt                     time.Time
+	UpdatedAt                     time.Time
+	App                           *string
+	LocalOnly                     bool
+	CapabilityProfile             string
+	CoordinatorChatID             *uuid.UUID
+	CoordinatorDefaultTier        string
+	CoordinatorThreadBudgetTokens *int64
+	CoordinatorMaxParallel        int32
 }
 
 type ChatSpaceKnowledgeLink struct {
@@ -2796,6 +2808,22 @@ type SkillUsageTelemetry struct {
 	SkillName   string
 	Invocations int32
 	LastUsedAt  time.Time
+}
+
+type SpaceMemoryProposal struct {
+	ID                uuid.UUID
+	WorkspaceID       uuid.UUID
+	SpaceID           uuid.UUID
+	UserID            uuid.UUID
+	CoordinatorChatID uuid.UUID
+	RunID             *uuid.UUID
+	Title             string
+	Fact              string
+	Why               string
+	State             string
+	MemoryID          *uuid.UUID
+	CreatedAt         time.Time
+	DecidedAt         *time.Time
 }
 
 type SpeakerVoiceprint struct {

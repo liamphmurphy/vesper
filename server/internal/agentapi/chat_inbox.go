@@ -5,6 +5,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/liamphmurphy/vesper/server/internal/agents"
 	"github.com/liamphmurphy/vesper/server/internal/apperr"
 	"github.com/liamphmurphy/vesper/server/internal/store"
@@ -21,7 +23,8 @@ const (
 
 type ListInboxIn struct {
 	Project         string `json:"project,omitempty" jsonschema:"Only items in this project key, e.g. PAY"`
-	Kind            string `json:"kind,omitempty" jsonschema:"Only one kind, e.g. approval, question, review, blocked, mockup, suggestion, scheduled or workflow_gate"`
+	SpaceID         string `json:"space_id,omitempty" jsonschema:"Only items belonging to this Space UUID"`
+	Kind            string `json:"kind,omitempty" jsonschema:"Only one kind, e.g. approval, question, review, blocked, mockup, suggestion, scheduled, workflow_gate, budget_paused, or space_memory_proposal"`
 	IncludeResolved bool   `json:"include_resolved,omitempty" jsonschema:"Also list items already decided or done"`
 	Limit           int    `json:"limit,omitempty" jsonschema:"Up to 100, default 30"`
 }
@@ -34,6 +37,8 @@ type inboxItem struct {
 	Project  string `json:"project,omitempty"`
 	Ticket   string `json:"ticket,omitempty"`
 	Agent    string `json:"agent,omitempty"`
+	ChatID   string `json:"chat_id,omitempty"`
+	SpaceID  string `json:"space_id,omitempty"`
 	At       string `json:"at"`
 	Read     bool   `json:"read"`
 	Resolved bool   `json:"resolved,omitempty"`
@@ -57,6 +62,13 @@ func listInbox(ctx context.Context, d Deps, c agents.Caller, in ListInboxIn) (an
 		}
 		arg.Project = &key
 	}
+	if rawSpace := strings.TrimSpace(in.SpaceID); rawSpace != "" {
+		spID, err := uuid.Parse(rawSpace)
+		if err != nil {
+			return nil, apperr.Invalid("space_id", "must be a valid UUID")
+		}
+		arg.SpaceID = &spID
+	}
 	rows, err := d.Q.ListInbox(ctx, arg)
 	if err != nil {
 		return nil, err
@@ -72,8 +84,15 @@ func listInbox(ctx context.Context, d Deps, c agents.Caller, in ListInboxIn) (an
 		if len(out) == in.Limit {
 			break
 		}
-		out = append(out, inboxItem{Kind: r.Kind, Title: r.Title, Summary: r.Summary, Href: r.Href, Project: r.Project, Ticket: r.TicketKey,
-			Agent: r.AgentHandle, At: r.CreatedAt.Format(time.RFC3339), Read: r.Read, Resolved: r.Resolved})
+		item := inboxItem{Kind: r.Kind, Title: r.Title, Summary: r.Summary, Href: r.Href, Project: r.Project, Ticket: r.TicketKey,
+			Agent: r.AgentHandle, At: r.CreatedAt.Format(time.RFC3339), Read: r.Read, Resolved: r.Resolved}
+		if r.ChatID != nil {
+			item.ChatID = r.ChatID.String()
+		}
+		if r.SpaceID != nil {
+			item.SpaceID = r.SpaceID.String()
+		}
+		out = append(out, item)
 	}
 	return map[string]any{"items": out, "unread": unread, "href": "/inbox"}, nil
 }

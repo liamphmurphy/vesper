@@ -102,6 +102,9 @@ func (s *Server) DecidePushRequest(ctx context.Context, req api.DecidePushReques
 		if gh.Token != "" {
 			pushreq.Discard(context.WithoutCancel(ctx), gh, r)
 		}
+		if err := runs.SyncCoordinatorChildState(ctx, s.Q, r.ChatID); err != nil {
+			s.Log.Warn("sync coordinator child state after push decline", "chat", r.ChatID, "err", err)
+		}
 		out, err := s.toPushRequests(ctx, ws, []store.PushRequest{r})
 		if err != nil {
 			return nil, err
@@ -160,6 +163,9 @@ func (s *Server) DecidePushRequest(ctx context.Context, req api.DecidePushReques
 		if _, cerr := pushreq.CleanupChatCheckpoints(sctx, gh, s.Q, done); cerr != nil {
 			s.Log.Warn("cleanup chat checkpoints", "push_request", done.ID, "err", cerr)
 		}
+	}
+	if err := runs.SyncCoordinatorChildState(sctx, s.Q, done.ChatID); err != nil {
+		s.Log.Warn("sync coordinator child state after push", "chat", done.ChatID, "err", err)
 	}
 	out, err := s.toPushRequests(ctx, ws, []store.PushRequest{done})
 	if err != nil {

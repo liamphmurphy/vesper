@@ -386,9 +386,26 @@ var EagerCodeVesperTools = []string{
 // can't.
 const OptionCodeMode = "code_mode"
 
+// OptionSpaceCoordinator ("true") marks a Space Coordinator run's frozen spec
+// so harness config builders can eager-load coordinator tools consistently
+// across harnesses. Only Vesper's SpaceCoordinatorSpec sets it.
+const OptionSpaceCoordinator = "space_coordinator"
+
 // CodeModeTools are the lazyagents tools Code Mode adds. They load up front
 // where it's on, since a turn decides early whether to script its lookups.
 var CodeModeTools = []string{"run_script", "search_tools"}
+
+// EagerCoordinatorVesperTools load up front on Space Coordinator runs so the
+// Coordinator can inspect or spawn parallel child threads without a schema
+// discovery round-trip on harnesses that defer MCP tools.
+var EagerCoordinatorVesperTools = []string{
+	"list_space_threads",
+	"read_thread_digest",
+	"spawn_space_thread",
+	"steer_space_thread",
+	"update_space_thread_state",
+	"propose_space_memory",
+}
 
 // CodeModeOn reports whether spec's run has Code Mode.
 func CodeModeOn(spec Resolved) bool {
@@ -423,6 +440,9 @@ func EagerToolsForSpec(spec Resolved) []string {
 	}
 	if CodeModeOn(spec) {
 		out = append(out, CodeModeTools...)
+	}
+	if spec.HarnessOptions[OptionSpaceCoordinator] == "true" {
+		out = append(out, EagerCoordinatorVesperTools...)
 	}
 	return out
 }
@@ -464,6 +484,9 @@ func validOptions(field string, opts map[string]string) error {
 	}
 	if _, ok := opts[OptionCodeMode]; ok {
 		return invalid(field, "%s is set by Vesper for the Personal Assistant only", OptionCodeMode)
+	}
+	if _, ok := opts[OptionSpaceCoordinator]; ok {
+		return invalid(field, "%s is set by Vesper for Space Coordinator runs only", OptionSpaceCoordinator)
 	}
 	if _, ok := opts[OptionNoMCP]; ok {
 		return invalid(field, "%s is set by Vesper only", OptionNoMCP)

@@ -54,7 +54,7 @@ func define[In any](name, desc string, fn func(context.Context, Deps, agents.Cal
 			if err != nil {
 				return nil, err
 			}
-			if c.Agent.Kind == agents.KindAssistant && run.Purpose != "chat" && run.Purpose != runs.PurposeResearch && run.Purpose != runs.PurposeWorkflow && run.Purpose != runs.PurposeLearning {
+			if c.Agent.Kind == agents.KindAssistant && !runs.IsChatPurpose(run.Purpose) && run.Purpose != runs.PurposeResearch && run.Purpose != runs.PurposeWorkflow && run.Purpose != runs.PurposeLearning {
 				return nil, apperr.Conflict("the Personal Assistant only works inside chats")
 			}
 			switch {
@@ -75,6 +75,21 @@ func define[In any](name, desc string, fn func(context.Context, Deps, agents.Cal
 				}
 				if slices.Contains([]string{"completed", "failed", "cancelled"}, run.State) {
 					return nil, apperr.Conflict("chat run is %s", run.State)
+				}
+			case run.Purpose == runs.PurposeSpaceCoordinator:
+				if !slices.Contains(coordinatorTools, name) {
+					return nil, apperr.Conflict("%s isn't available to Space Coordinators", name)
+				}
+				session, err := d.Q.ChatSessionForRun(ctx, &run.ID)
+				if err != nil {
+					return nil, err
+				}
+				if session.WorkspaceID != c.Agent.WorkspaceID {
+					return nil, apperr.ErrNotFound
+				}
+				ctx = pageview.IncludeAgents(pageview.Person(ctx, session.CreatedBy), true)
+				if slices.Contains([]string{"completed", "failed", "cancelled"}, run.State) {
+					return nil, apperr.Conflict("space coordinator run is %s", run.State)
 				}
 			case run.Purpose == runs.PurposeResearch:
 				if !slices.Contains(researchTools, name) {
@@ -128,8 +143,8 @@ func define[In any](name, desc string, fn func(context.Context, Deps, agents.Cal
 		},
 		addMCP: func(srv mcpServer, d Deps, eagerCode bool) {
 			tool := &mcp.Tool{Name: name, Description: desc, InputSchema: inputSchema[In]()}
-			// Code Mode's tools are served only where it's on, so they always load.
-			if slices.Contains(agentdef.EagerVesperTools, name) || slices.Contains(agentdef.CodeModeTools, name) || (eagerCode && slices.Contains(agentdef.EagerCodeVesperTools, name)) {
+			// Code Mode's and Coordinator's tools are served only where enabled, so they always load.
+			if slices.Contains(agentdef.EagerVesperTools, name) || slices.Contains(agentdef.CodeModeTools, name) || slices.Contains(agentdef.EagerCoordinatorVesperTools, name) || (eagerCode && slices.Contains(agentdef.EagerCodeVesperTools, name)) {
 				// Claude Code otherwise defers every MCP tool behind tool search.
 				tool.Meta = mcp.Meta{"anthropic/alwaysLoad": true}
 			}
@@ -202,6 +217,9 @@ const (
 	// agentdef.CodeModeTools.
 	profileChatNoScript     = "chat-no-script"
 	profileChatCodeNoScript = "chat-code-no-script"
+	// Space Coordinator runs are orchestration-only and get coordinatorTools.
+	profileSpaceCoordinator         = "space-coordinator"
+	profileSpaceCoordinatorNoScript = "space-coordinator-no-script"
 	// An aside reads, and changes nothing (runs.ChatCaps.Aside).
 	profileAside    = "aside"
 	profilePlanning = "planning"
@@ -214,6 +232,9 @@ const (
 	profileLead        = "lead"
 	profileFull        = "full"
 )
+
+// coordinatorTools is the default-deny MCP surface of a Space Coordinator run.
+var coordinatorTools = runs.CoordinatorTools
 
 // researchTools is the whole MCP surface of a researcher: the web comes from
 // the harness, and it reads nothing in the workspace.
@@ -233,7 +254,7 @@ var subagentTools = []string{"get_ticket", "search_memory", "read_memory", "read
 // leadHidden are the tools a managed ticket run never needs: usage is reported
 // by the runner, the ticket is already assigned, and changing personal memory belongs
 // to chats with a person (a run may only search and read its slice, memory.ScopeRun).
-var leadHidden = []string{"submit_outline", "submit_lesson", "submit_review", "submit_workflow_output", "list_workflows", "read_workflow", "propose_workflow_edit", "submit_findings", "submit_research_report", "report_usage", "next_ticket", "save_memory", "update_memory", "forget_memory", "search_chats", "read_chat", "search_repositories", "use_repository", "request_push", "set_chat_title", "set_plan", "list_tickets", "list_runs", "get_run", "generate_image", "start_video", "update_video", "finish_video", "fail_video", "start_audio", "update_audio", "finish_audio", "fail_audio", "generate_music", "save_file", "render_pdf", "start_playground", "playground_status", "stop_playground", "set_playground_openapi", "get_video_transcript", "propose_persona", "propose_persona_character", "list_saved_links", "save_link", "browser_snapshot", "browser_observe", "browser_act", "search_library", "read_library_item", "list_inbox", "canvas_create", "canvas_patch", "canvas_read", "canvas_list", "canvas_comment", "canvas_reply", "design_list", "design_outline", "design_read", "design_render", "design_patch", "design_import", "design_comments", "design_comment", "design_reply", "design_create", "list_connectors", "list_secret_names", "list_spaces", "create_space", "create_scheduled_task", "list_scheduled_tasks", "update_scheduled_task", "delete_scheduled_task", "create_learning_module", "list_learning_modules", "get_learning_progress", "design_flows", "design_components", "design_tokens", "design_inspect", "design_link_ticket", "list_custom_apps", "get_custom_app", "create_custom_app", "update_custom_app", "delete_custom_app", "custom_app_sql", "sync_custom_app_nix_profile", "http_list_workspaces", "http_get_workspace", "http_save_request", "http_run_request", "mail_list_mailboxes", "mail_create_mailbox", "mail_rename_mailbox", "mail_search", "mail_move_messages", "mail_list_rules", "mail_create_rule", "mail_delete_rule", "mail_triage_log", "mail_undo_move", "create_base", "update_base_properties", "list_reader_annotations", "create_reader_annotation", "list_retention_cards", "create_retention_cards", "record_retention_review", "sheet_list", "sheet_read", "sheet_create", "sheet_propose_edits", "sheet_evaluate_formula", "sheet_bind_base", "sheet_import_file", "sheet_add_chart", "sheet_query_pivot", "list_calendar_events", "find_free_slots", "propose_calendar_event", "list_reminders", "create_reminder", "complete_reminder", "list_recordings", "read_recording", "search_transcripts", "update_recording_notes", "get_live_meeting_context", "append_meeting_note", "match_meeting_speakers", "extract_meeting_commitments", "list_local_models", "mail_read_thread", "mail_extract_attachment", "mail_propose_draft", "mail_list_messages", "mail_snooze_thread", "mail_track_followup", "mail_propose_unsubscribe", "list_eval_suites", "create_eval_suite", "run_eval", "compare_eval_runs", "list_triggers", "propose_trigger", "test_trigger", "search_workspace", "recall_context", "list_folder_syncs", "sync_folder_now", "get_pr_diff", "list_pr_checks", "propose_pr_review", "draft_pr_thread_reply", "start_war_room", "get_war_room_synthesis", "record_decision_outcome", "list_due_decision_reviews", "codegraph_blast_radius", "codegraph_package_deps", "db_inspect_schema", "db_run_readonly_query", "fetch_url", "list_messaging_bridges", "send_channel_notification", "list_turn_checkpoints", "propose_skill", "list_skill_proposals", "get_pr_gate_config", "infer_repo_gates", "validate_gates_yaml", "run_pr_gates", "propose_pr_gate_settings", "run_script", "search_tools"}
+var leadHidden = []string{"submit_outline", "submit_lesson", "submit_review", "submit_workflow_output", "list_workflows", "read_workflow", "propose_workflow_edit", "submit_findings", "submit_research_report", "report_usage", "next_ticket", "save_memory", "update_memory", "forget_memory", "search_chats", "read_chat", "search_repositories", "use_repository", "request_push", "set_chat_title", "set_plan", "list_tickets", "list_runs", "get_run", "generate_image", "start_video", "update_video", "finish_video", "fail_video", "start_audio", "update_audio", "finish_audio", "fail_audio", "generate_music", "save_file", "render_pdf", "start_playground", "playground_status", "stop_playground", "set_playground_openapi", "get_video_transcript", "propose_persona", "propose_persona_character", "list_saved_links", "save_link", "browser_snapshot", "browser_observe", "browser_act", "search_library", "read_library_item", "list_inbox", "canvas_create", "canvas_patch", "canvas_read", "canvas_list", "canvas_comment", "canvas_reply", "design_list", "design_outline", "design_read", "design_render", "design_patch", "design_import", "design_comments", "design_comment", "design_reply", "design_create", "list_connectors", "list_secret_names", "list_spaces", "create_space", "create_scheduled_task", "list_scheduled_tasks", "update_scheduled_task", "delete_scheduled_task", "create_learning_module", "list_learning_modules", "get_learning_progress", "design_flows", "design_components", "design_tokens", "design_inspect", "design_link_ticket", "list_custom_apps", "get_custom_app", "create_custom_app", "update_custom_app", "delete_custom_app", "custom_app_sql", "sync_custom_app_nix_profile", "http_list_workspaces", "http_get_workspace", "http_save_request", "http_run_request", "mail_list_mailboxes", "mail_create_mailbox", "mail_rename_mailbox", "mail_search", "mail_move_messages", "mail_list_rules", "mail_create_rule", "mail_delete_rule", "mail_triage_log", "mail_undo_move", "create_base", "update_base_properties", "list_reader_annotations", "create_reader_annotation", "list_retention_cards", "create_retention_cards", "record_retention_review", "sheet_list", "sheet_read", "sheet_create", "sheet_propose_edits", "sheet_evaluate_formula", "sheet_bind_base", "sheet_import_file", "sheet_add_chart", "sheet_query_pivot", "list_calendar_events", "find_free_slots", "propose_calendar_event", "list_reminders", "create_reminder", "complete_reminder", "list_recordings", "read_recording", "search_transcripts", "update_recording_notes", "get_live_meeting_context", "append_meeting_note", "match_meeting_speakers", "extract_meeting_commitments", "list_local_models", "mail_read_thread", "mail_extract_attachment", "mail_propose_draft", "mail_list_messages", "mail_snooze_thread", "mail_track_followup", "mail_propose_unsubscribe", "list_eval_suites", "create_eval_suite", "run_eval", "compare_eval_runs", "list_triggers", "propose_trigger", "test_trigger", "search_workspace", "recall_context", "list_folder_syncs", "sync_folder_now", "get_pr_diff", "list_pr_checks", "propose_pr_review", "draft_pr_thread_reply", "start_war_room", "get_war_room_synthesis", "record_decision_outcome", "list_due_decision_reviews", "codegraph_blast_radius", "codegraph_package_deps", "db_inspect_schema", "db_run_readonly_query", "fetch_url", "list_messaging_bridges", "send_channel_notification", "list_turn_checkpoints", "propose_skill", "list_skill_proposals", "get_pr_gate_config", "infer_repo_gates", "validate_gates_yaml", "run_pr_gates", "propose_pr_gate_settings", "run_script", "search_tools", "list_space_threads", "read_thread_digest", "spawn_space_thread", "steer_space_thread", "update_space_thread_state", "propose_space_memory"}
 
 // profileFor must stay consistent with the checks in define().
 func profileFor(run store.Run) string {
@@ -252,6 +273,11 @@ func profileFor(run store.Run) string {
 			return profileChat
 		}
 		return profileChatNoScript
+	case run.Purpose == runs.PurposeSpaceCoordinator:
+		if isCodeModeRun(run) {
+			return profileSpaceCoordinator
+		}
+		return profileSpaceCoordinatorNoScript
 	case run.Purpose == runs.PurposeResearch:
 		return profileResearch
 	case run.Purpose == runs.PurposeLearning:
@@ -302,6 +328,10 @@ func profileTools(profile string) []Tool {
 			ok = slices.Contains(chatTools, t.Name)
 		case profileChatNoScript, profileChatCodeNoScript:
 			ok = slices.Contains(chatTools, t.Name) && !slices.Contains(agentdef.CodeModeTools, t.Name)
+		case profileSpaceCoordinator:
+			ok = slices.Contains(coordinatorTools, t.Name)
+		case profileSpaceCoordinatorNoScript:
+			ok = slices.Contains(coordinatorTools, t.Name) && !slices.Contains(agentdef.CodeModeTools, t.Name)
 		case profileAside:
 			ok = slices.Contains(asideTools, t.Name)
 		case profilePlanning:
@@ -329,17 +359,19 @@ func profileTools(profile string) []Tool {
 }
 
 var profileInstructions = map[string]string{
-	profileResearch:         `You are a researcher working for Vesper. Your question and AGENTS.md are your instructions; report through submit_findings.`,
-	profileLearning:         `You are one step of building a Vesper learning module. Your task and AGENTS.md are your instructions; report through the submit tool they name.`,
-	profileWorkflow:         `You are one step of a Vesper workflow. Your task and AGENTS.md are your instructions; report through submit_workflow_output.`,
-	profileWorkflowWeb:      `You are one step of a Vesper workflow. Your task and AGENTS.md are your instructions; report through submit_workflow_output.`,
-	profileChat:             `You are answering a person in a Vesper chat. Your instructions are in AGENTS.md. Use the Vesper tools to look up context and help the person when asked.`,
-	profileChatCode:         `You are answering a person in a Vesper chat. Your instructions are in AGENTS.md. Use the Vesper tools to look up context and help the person when asked.`,
-	profileChatNoScript:     `You are answering a person in a Vesper chat. Your instructions are in AGENTS.md. Use the Vesper tools to look up context and help the person when asked.`,
-	profileChatCodeNoScript: `You are answering a person in a Vesper chat. Your instructions are in AGENTS.md. Use the Vesper tools to look up context and help the person when asked.`,
-	profileAside:            `You are answering an aside in a Vesper chat: one question about a reply that is still running. Use the Vesper tools only to read; you can't change anything here.`,
-	profilePlanning:         `This is a Vesper planning run. Follow the planner instructions returned by whoami: read context and finish with propose_tickets; do not claim a ticket.`,
-	profileSubagent:         `You are a sub agent: a main agent delegated one task to you through Vesper. Your task brief and AGENTS.md are your instructions.`,
+	profileResearch:                 `You are a researcher working for Vesper. Your question and AGENTS.md are your instructions; report through submit_findings.`,
+	profileLearning:                 `You are one step of building a Vesper learning module. Your task and AGENTS.md are your instructions; report through the submit tool they name.`,
+	profileWorkflow:                 `You are one step of a Vesper workflow. Your task and AGENTS.md are your instructions; report through submit_workflow_output.`,
+	profileWorkflowWeb:              `You are one step of a Vesper workflow. Your task and AGENTS.md are your instructions; report through submit_workflow_output.`,
+	profileChat:                     `You are answering a person in a Vesper chat. Your instructions are in AGENTS.md. Use the Vesper tools to look up context and help the person when asked.`,
+	profileChatCode:                 `You are answering a person in a Vesper chat. Your instructions are in AGENTS.md. Use the Vesper tools to look up context and help the person when asked.`,
+	profileChatNoScript:             `You are answering a person in a Vesper chat. Your instructions are in AGENTS.md. Use the Vesper tools to look up context and help the person when asked.`,
+	profileChatCodeNoScript:         `You are answering a person in a Vesper chat. Your instructions are in AGENTS.md. Use the Vesper tools to look up context and help the person when asked.`,
+	profileSpaceCoordinator:         `You are the orchestration-only Space Coordinator for this Space. Your instructions are in AGENTS.md. Delegate substantive or repo-modifying work to isolated child threads with spawn_space_thread and inspect parallel threads via run_script with tools.list_space_threads and tools.read_thread_digest.`,
+	profileSpaceCoordinatorNoScript: `You are the orchestration-only Space Coordinator for this Space. Your instructions are in AGENTS.md. Delegate substantive or repo-modifying work to isolated child threads with spawn_space_thread and inspect parallel threads with list_space_threads and read_thread_digest.`,
+	profileAside:                    `You are answering an aside in a Vesper chat: one question about a reply that is still running. Use the Vesper tools only to read; you can't change anything here.`,
+	profilePlanning:                 `This is a Vesper planning run. Follow the planner instructions returned by whoami: read context and finish with propose_tickets; do not claim a ticket.`,
+	profileSubagent:                 `You are a sub agent: a main agent delegated one task to you through Vesper. Your task brief and AGENTS.md are your instructions.`,
 	profileLead: `You are working through Vesper, the tracker your team uses to supervise agents.
 Your run instructions are in AGENTS.md, so you don't need whoami. Call claim_ticket; it returns the ticket, so skip get_ticket. Read only relevant attached context; reuse local context instead of fetching it again. post_plan once before editing (step 1 starts current); update_step(n, done) advances to the next step. Tick several criteria at once with check_criterion ns.
 Scopes marked requires_approval need request_approval first; brokered ones (like db:migrate) run via

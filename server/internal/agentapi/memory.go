@@ -12,6 +12,7 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/apperr"
 	"github.com/liamphmurphy/vesper/server/internal/ingestguard"
 	"github.com/liamphmurphy/vesper/server/internal/memory"
+	"github.com/liamphmurphy/vesper/server/internal/runs"
 	"github.com/liamphmurphy/vesper/server/internal/semantic"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 )
@@ -156,7 +157,7 @@ func runMemory(ctx context.Context, d Deps, c agents.Caller) (*memory.Owner, err
 		return nil, nil
 	}
 	run, err := d.Q.GetRun(ctx, store.GetRunParams{ID: *c.RunID, WorkspaceID: c.Agent.WorkspaceID})
-	if err != nil || run.TicketID == nil || run.Purpose == "chat" {
+	if err != nil || run.TicketID == nil || runs.IsChatPurpose(run.Purpose) {
 		return nil, err
 	}
 	p, err := d.Q.PersonaOwnerOf(ctx, store.PersonaOwnerOfParams{ID: run.AgentID, WorkspaceID: run.WorkspaceID})

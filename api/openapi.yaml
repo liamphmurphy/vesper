@@ -253,6 +253,7 @@ paths:
       summary: Attention items for the local user, including resolved history
       parameters:
         - { name: project, in: query, schema: { type: string } }
+        - { name: space_id, in: query, schema: { type: string, format: uuid }, description: "Only attention items belonging to this Space" }
       responses:
         "200":
           description: Inbox items
@@ -1831,7 +1832,7 @@ paths:
           schema: { type: string, enum: [live, all, queued, starting, running, waiting, waiting_for_quota, paused, blocked, completed, failed, cancelled], default: live }
         - { name: agent, in: query, description: Agent handle, schema: { type: string } }
         - { name: project, in: query, description: Project key, schema: { type: string } }
-        - { name: purpose, in: query, schema: { type: string, enum: [ticket, planning, chat, research, workflow, learning] } }
+        - { name: purpose, in: query, schema: { type: string, enum: [ticket, planning, chat, space_coordinator, research, workflow, learning] } }
         - { name: ticket, in: query, description: "Ticket key: every run on that ticket, delegated runs included", schema: { type: string } }
         - { name: offset, in: query, schema: { type: integer, minimum: 0, maximum: 100000, default: 0 } }
       responses:
@@ -5521,6 +5522,90 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
         default: { $ref: "#/components/responses/Error" }
 
+  /chat-spaces/{spaceId}/coordinator/threads:
+    parameters:
+      - { name: spaceId, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      operationId: listChatSpaceCoordinatorThreads
+      summary: List Space Coordinator child threads with live status, spend, approvals, and digests
+      tags: [spaces]
+      parameters:
+        - { name: states, in: query, schema: { type: string }, description: "Comma-separated coordinator_state filter" }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100 } }
+      responses:
+        "200":
+          description: Space Coordinator child threads
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SpaceCoordinatorThreadsResponse" }
+        "404": { $ref: "#/components/responses/Error" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /chat-spaces/{spaceId}/coordinator/threads/{chatId}/budget:
+    parameters:
+      - { name: spaceId, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: chatId, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: decideSpaceThreadBudget
+      summary: Continue with more tokens (or uncap) or stop a budget-paused Space Coordinator child thread
+      tags: [spaces]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SpaceThreadBudgetDecision" }
+      responses:
+        "200":
+          description: Updated child thread chat session
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChatSession" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /chat-spaces/{spaceId}/memory-proposals:
+    parameters:
+      - { name: spaceId, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      operationId: listChatSpaceMemoryProposals
+      summary: List Space memory proposals staged by the Space Coordinator
+      tags: [spaces]
+      parameters:
+        - { name: state, in: query, schema: { type: string, enum: [pending, approved, rejected] } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100 } }
+      responses:
+        "200":
+          description: Space memory proposals
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SpaceMemoryProposalList" }
+        "404": { $ref: "#/components/responses/Error" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /chat-spaces/{spaceId}/memory-proposals/{proposalId}/decide:
+    parameters:
+      - { name: spaceId, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: proposalId, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: decideChatSpaceMemoryProposal
+      summary: Approve (writing into Space memory) or reject a pending Space memory proposal
+      tags: [spaces]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SpaceMemoryProposalDecision" }
+      responses:
+        "200":
+          description: Decided Space memory proposal
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SpaceMemoryProposal" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        default: { $ref: "#/components/responses/Error" }
+
   /canvases:
     get:
       operationId: listMyCanvases
@@ -8028,6 +8113,10 @@ components:
         repositories: { type: array, items: { $ref: "#/components/schemas/ChatSpaceRepository" } }
         knowledge_links: { type: array, items: { $ref: "#/components/schemas/ChatSpaceKnowledgeLink" } }
         inline_tokens: { type: integer, description: "Estimated tokens of the sources every turn may read" }
+        coordinator_chat_id: { type: string, format: uuid, description: "Pinned Space Coordinator chat id when Coordinator mode is enabled" }
+        coordinator_default_tier: { $ref: "#/components/schemas/SpaceCoordinatorTier" }
+        coordinator_thread_budget_tokens: { type: integer, format: int64, description: "Default per-child-thread soft token budget cap; absent when uncapped" }
+        coordinator_max_parallel: { type: integer, description: "Maximum active parallel child threads in this space" }
         last_activity_at: { type: string, format: date-time, description: "Most recent chat activity or update in this space" }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
@@ -8072,6 +8161,10 @@ components:
         work: { $ref: "#/components/schemas/SpaceWorkInput" }
         connector_ids: { type: array, maxItems: 50, items: { type: string, format: uuid } }
         space_memory: { type: boolean, default: true }
+        coordinator_enabled: { type: boolean, description: "Enable an orchestration-only Space Coordinator chat for this space" }
+        coordinator_default_tier: { $ref: "#/components/schemas/SpaceCoordinatorTier" }
+        coordinator_thread_budget_tokens: { type: integer, format: int64, minimum: 1 }
+        coordinator_max_parallel: { type: integer, minimum: 1, maximum: 16 }
     ChatSpacePatch:
       type: object
       properties:
@@ -8083,6 +8176,109 @@ components:
         project: { type: string, description: "A project key, or empty for none" }
         connector_ids: { type: array, maxItems: 50, items: { type: string, format: uuid } }
         space_memory: { type: boolean }
+        coordinator_enabled: { type: boolean, description: "Enable (creating/pinning coordinator_chat_id) or disable Space Coordinator mode" }
+        coordinator_default_tier: { $ref: "#/components/schemas/SpaceCoordinatorTier" }
+        coordinator_thread_budget_tokens: { type: integer, format: int64, minimum: 1 }
+        clear_coordinator_thread_budget: { type: boolean, description: "Remove the default per-child-thread soft token cap" }
+        coordinator_max_parallel: { type: integer, minimum: 1, maximum: 16 }
+    SpaceCoordinatorTier:
+      type: string
+      enum: [auto, fast, standard, deep]
+    SpaceCoordinatorState:
+      type: string
+      enum: [working, waiting_on_you, ready_for_review, paused_budget, resolved]
+    SpaceCoordinatorDigest:
+      type: object
+      required: [outcome, summary, pending_approvals, tokens_used, tainted, updated_at]
+      properties:
+        outcome: { type: string }
+        summary: { type: string }
+        files_changed: { type: array, items: { type: string } }
+        branches: { type: array, items: { type: string } }
+        pr_url: { type: string }
+        pr_number: { type: integer }
+        pr_state: { type: string }
+        pending_approvals: { type: integer }
+        tokens_used: { type: integer, format: int64 }
+        token_budget_cap: { type: integer, format: int64 }
+        budget_paused_reason: { type: string }
+        tainted: { type: boolean }
+        taint_sources: { type: array, items: { type: string } }
+        updated_at: { type: string, format: date-time }
+    SpaceCoordinatorThread:
+      type: object
+      required: [chat_id, title, harness, model, tier, coordinator_state, chat_state, tokens_used, pending_approvals, tainted, created_at, updated_at]
+      properties:
+        chat_id: { type: string, format: uuid }
+        title: { type: string }
+        persona_id: { type: string, format: uuid }
+        persona_name: { type: string }
+        persona_color: { type: string }
+        harness: { type: string }
+        model: { type: string }
+        tier: { $ref: "#/components/schemas/SpaceCoordinatorTier" }
+        coordinator_state: { $ref: "#/components/schemas/SpaceCoordinatorState" }
+        chat_state: { $ref: "#/components/schemas/ChatState" }
+        brief: { type: string }
+        resolution_note: { type: string }
+        tokens_used: { type: integer, format: int64 }
+        token_budget_cap: { type: integer, format: int64 }
+        budget_paused_reason: { type: string, enum: [token_cap, rate_limit] }
+        repo_url: { type: string }
+        branches: { type: array, items: { type: string } }
+        pr_url: { type: string }
+        pr_number: { type: integer }
+        pr_state: { type: string }
+        pending_approvals: { type: integer }
+        tainted: { type: boolean }
+        digest: { $ref: "#/components/schemas/SpaceCoordinatorDigest" }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    SpaceCoordinatorThreadsResponse:
+      type: object
+      required: [space_id, max_parallel, active_count, default_tier, threads]
+      properties:
+        space_id: { type: string, format: uuid }
+        coordinator_chat_id: { type: string, format: uuid }
+        max_parallel: { type: integer }
+        active_count: { type: integer }
+        default_tier: { $ref: "#/components/schemas/SpaceCoordinatorTier" }
+        default_budget_cap: { type: integer, format: int64 }
+        threads: { type: array, items: { $ref: "#/components/schemas/SpaceCoordinatorThread" } }
+    SpaceThreadBudgetDecision:
+      type: object
+      required: [action]
+      properties:
+        action: { type: string, enum: [continue, stop] }
+        add_tokens: { type: integer, format: int64, minimum: 1, description: "Additional tokens above current spend/cap when action is continue (defaults to 50000)" }
+        uncap: { type: boolean, description: "Remove the thread's token cap when action is continue" }
+        message: { type: string, maxLength: 20000, description: "Optional follow-up message to queue immediately after continuing" }
+        resolve: { type: boolean, description: "When action is stop, mark the thread resolved instead of ready_for_review" }
+    SpaceMemoryProposal:
+      type: object
+      required: [id, space_id, coordinator_chat_id, title, fact, why, state, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        space_id: { type: string, format: uuid }
+        coordinator_chat_id: { type: string, format: uuid }
+        run_id: { type: string, format: uuid }
+        title: { type: string }
+        fact: { type: string }
+        why: { type: string }
+        state: { type: string, enum: [pending, approved, rejected] }
+        memory_id: { type: string, format: uuid }
+        created_at: { type: string, format: date-time }
+        decided_at: { type: string, format: date-time }
+    SpaceMemoryProposalList:
+      type: object
+      required: [proposals]
+      properties:
+        proposals: { type: array, items: { $ref: "#/components/schemas/SpaceMemoryProposal" } }
+    SpaceMemoryProposalDecision:
+      type: object
+      required: [decision]
+      properties:
+        decision: { type: string, enum: [approve, reject] }
     ChatSpaceSourceKind:
       type: string
       enum: [file, text, website, library, link, canvas, research]
@@ -9232,7 +9428,7 @@ components:
       properties:
         id: { type: string, format: uuid }
         ticket_key: { type: string, description: Empty for standalone planning runs }
-        purpose: { type: string, enum: [ticket, planning, chat, research, workflow, learning], description: "What the run works on: a ticket, a plan or a chat" }
+        purpose: { type: string, enum: [ticket, planning, chat, space_coordinator, research, workflow, learning], description: "What the run works on: a ticket, a plan, a chat or a Space Coordinator" }
         planning_id: { type: string, format: uuid }
         chat_id: { type: string, format: uuid, description: The chat session of a chat run }
         project_key: { type: string, description: "Project of the ticket, plan or chat" }
@@ -9524,7 +9720,7 @@ components:
       required: [run_id, purpose, agent, reads, last_read_at]
       properties:
         run_id: { type: string, format: uuid }
-        purpose: { type: string, enum: [ticket, planning, chat, research, workflow, learning] }
+        purpose: { type: string, enum: [ticket, planning, chat, space_coordinator, research, workflow, learning] }
         agent: { $ref: "#/components/schemas/AgentRef" }
         ticket_key: { type: string }
         ticket_title: { type: string }
@@ -9913,7 +10109,7 @@ components:
         kind:
           type: string
           description: "question is a run waiting on await_human (summary is the question); blocked is a failed or blocked run; stalled is a running run with no event for 30 minutes; pr_ci_failed is an open Vesper-tracked PR with failing CI check runs; pr_review_comments is an open Vesper-tracked PR with unresolved review threads; merged is a pull request merged in the last 14 days; pr_approved is a pull request you authored on GitHub that a reviewer approved in the last 14 days (href is the pull request's GitHub URL)"
-          enum: [approval, question, blocked, stalled, pr_ci_failed, pr_review_comments, mockup, planning, review, dispatch, mention, suggestion, workflow_gate, scheduled, connector_approval, secret_approval, secret_expiring, merged, pr_approved]
+          enum: [approval, question, blocked, stalled, pr_ci_failed, pr_review_comments, mockup, planning, review, dispatch, mention, suggestion, workflow_gate, scheduled, connector_approval, secret_approval, secret_expiring, merged, pr_approved, budget_paused, space_memory_proposal]
         title: { type: string }
         summary: { type: string }
         href: { type: string }
@@ -9925,6 +10121,8 @@ components:
         agent: { $ref: "#/components/schemas/AgentRef" }
         run_id: { type: string, format: uuid, description: "The run to reply to, retry or cancel" }
         artifact_id: { type: string, format: uuid, description: "The mockup or wiki page under review" }
+        chat_id: { type: string, format: uuid, description: "Chat session associated with this attention item, if any" }
+        space_id: { type: string, format: uuid, description: "Space associated with this attention item, if any" }
         needs_you:
           type: boolean
           description: "True when the person has something to do (the Needs you tab and badge); false for news that asks nothing (the Updates tab): scheduled results, merged pull requests and mentions that ask no question"
@@ -10332,6 +10530,15 @@ components:
         context_tokens: { type: integer, format: int64, description: "Current segment's last reported context window size in tokens" }
         forked_from_chat_id: { type: string, format: uuid, nullable: true, description: "Source chat this conversation was forked from" }
         forked_from_message_id: { type: string, format: uuid, nullable: true, description: "Fork anchor message in the source chat" }
+        is_coordinator: { type: boolean, description: "True when this chat is its Space's active Space Coordinator" }
+        parent_coordinator_chat_id: { type: string, format: uuid, description: "Set on a Space Coordinator child thread: the Coordinator chat that spawned it" }
+        coordinator_state: { $ref: "#/components/schemas/SpaceCoordinatorState" }
+        coordinator_brief: { type: string, description: "Self-contained task brief written by the Coordinator when spawning this thread" }
+        coordinator_tier: { $ref: "#/components/schemas/SpaceCoordinatorTier" }
+        coordinator_resolution_note: { type: string }
+        token_budget_cap: { type: integer, format: int64, description: "Per-thread soft token budget cap" }
+        tokens_used: { type: integer, format: int64, description: "Cumulative input + output tokens recorded across this thread's runs" }
+        budget_paused_reason: { type: string, enum: [token_cap, rate_limit] }
         scheduled_task: { $ref: "#/components/schemas/ChatScheduledTaskSummary" }
     ChatScheduledTaskSummary:
       type: object

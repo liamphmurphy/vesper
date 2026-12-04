@@ -1552,6 +1552,12 @@ var Tools = []Tool{
 	define("run_script", runScriptDescription, runScriptTool),
 	define("search_tools", "Find the read-only Vesper tools a run_script script can call as tools.<name>(args): each match's name, summary and TypeScript-style signature with parameter notes. Leave query empty to list them all by name.", searchToolsTool),
 	define("propose_pr_gate_settings", "Propose updated PR quality gate checkboxes/preset for a persona and/or per-repository gate storage preference ('internal' or 'repo') and internal gate commands/patterns as an interactive approval card in chat (nothing is changed until the person approves).", proposePRGateSettingsTool),
+	define("list_space_threads", "List child threads managed by this Space Coordinator with live status (working, waiting_on_you, ready_for_review, paused_budget, resolved), persona, tier, token spend vs. cap, branch/PR links, pending approval count, and taint status. Callable inside run_script.", listSpaceThreadsTool),
+	define("read_thread_digest", "Read a compact structured digest for a thread in this Space (last outcome, changed files, branch/PR status, pending approvals, optional diff stats and clipped tail messages, and untrusted taint provenance) without loading its full transcript. Callable inside run_script.", readThreadDigestTool),
+	define("spawn_space_thread", "Spawn a new isolated child chat thread inside this Space with a self-contained task brief, optional persona override (defaulting to the Space's persona), optional repo, execution tier (auto/fast/standard/deep), and optional token budget cap. Enforces coordinator_max_parallel.", spawnSpaceThreadTool),
+	define("steer_space_thread", "Send follow-up guidance to an active or idle child thread managed by this Space Coordinator. Cannot approve gated actions or override budget pauses.", steerSpaceThreadTool),
+	define("update_space_thread_state", "Mark a reviewed child thread 'resolved' or 'ready_for_review' with an optional resolution note. Refuses while approvals or budget pauses are unresolved.", updateSpaceThreadStateTool),
+	define("propose_space_memory", "Stage a durable Space-level convention, decision, or preference as a Space memory proposal for the person to approve or reject in Needs You / the Space Hub.", proposeSpaceMemoryTool),
 }
 
 // ByName indexes Tools.

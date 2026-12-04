@@ -310,7 +310,7 @@ func (r *Runner) revokeToken(agentID, tokenID uuid.UUID) {
 }
 
 func warmSessionEligible(r *Runner, c runCtx, h harness.Harness, spec agentdef.Resolved, handoff string, turn store.RunTurn) bool {
-	if r.Cfg.WarmSessionTTL <= 0 || c.run.Purpose != "chat" || handoff != "" || turn.Trigger == "delegation" {
+	if r.Cfg.WarmSessionTTL <= 0 || !runs.IsChatPurpose(c.run.Purpose) || handoff != "" || turn.Trigger == "delegation" {
 		return false
 	}
 	if _, ok := h.(harness.PersistentSessionHarness); !ok {
@@ -499,7 +499,7 @@ func (r *Runner) runWarmTurn(
 	} else {
 		err = supErr
 	}
-	if expired && c.run.Purpose != "chat" {
+	if expired && !runs.IsChatPurpose(c.run.Purpose) {
 		endCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), controlTimeout)
 		r.end(endCtx, c, "cancelled", "Stopped: reached the "+c.spec.Budget.MaxRuntime+" runtime limit.", runs.VerbRunCancelled)
 		cancel()

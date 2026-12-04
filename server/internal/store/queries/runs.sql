@@ -277,7 +277,7 @@ LEFT JOIN tickets t ON t.id = r.ticket_id
 LEFT JOIN planning_sessions ps ON ps.run_id = r.id
 LEFT JOIN LATERAL (
   SELECT c.project_id FROM chat_sessions c
-  WHERE r.purpose = 'chat' AND (c.current_run_id = r.id OR c.id IN (SELECT m.session_id FROM chat_messages m WHERE m.run_id = r.id))
+  WHERE r.purpose IN ('chat', 'space_coordinator') AND (c.current_run_id = r.id OR c.id IN (SELECT m.session_id FROM chat_messages m WHERE m.run_id = r.id))
   LIMIT 1
 ) cs ON true
 WHERE r.workspace_id = sqlc.arg(workspace_id)
@@ -286,7 +286,7 @@ WHERE r.workspace_id = sqlc.arg(workspace_id)
   AND r.state = ANY(sqlc.arg(states)::text[])
   AND (sqlc.narg(agent_id)::uuid IS NULL OR r.agent_id = sqlc.narg(agent_id))
   AND (sqlc.narg(purpose)::text IS NULL OR r.purpose = sqlc.narg(purpose))
-  AND (NOT sqlc.arg(hide_chat)::bool OR r.purpose NOT IN ('chat', 'research', 'workflow', 'learning'))
+  AND (NOT sqlc.arg(hide_chat)::bool OR r.purpose NOT IN ('chat', 'space_coordinator', 'research', 'workflow', 'learning'))
   AND (sqlc.narg(project_id)::uuid IS NULL OR coalesce(t.project_id, ps.project_id, cs.project_id) = sqlc.narg(project_id))
 ORDER BY r.started_at DESC, r.id DESC
 LIMIT 51 OFFSET sqlc.arg(skip)::int;

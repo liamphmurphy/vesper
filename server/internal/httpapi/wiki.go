@@ -16,6 +16,7 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/artifacts"
 	"github.com/liamphmurphy/vesper/server/internal/links"
 	"github.com/liamphmurphy/vesper/server/internal/pageview"
+	"github.com/liamphmurphy/vesper/server/internal/runs"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/wiki"
 )
@@ -411,10 +412,10 @@ func (s *Server) GetWikiCitations(ctx context.Context, req api.GetWikiCitationsR
 			c.ChatId = &id
 			c.ChatTitle = &r.ChatTitle
 			chats[r.ChatID] = true
-		} else if r.Purpose == "chat" {
+		} else if runs.IsChatPurpose(r.Purpose) {
 			chats["run:"+r.RunID.String()] = true
 		}
-		if r.Purpose != "chat" {
+		if !runs.IsChatPurpose(r.Purpose) {
 			out.Runs++
 		}
 		out.Citations = append(out.Citations, c)

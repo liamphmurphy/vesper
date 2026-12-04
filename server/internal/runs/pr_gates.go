@@ -172,8 +172,10 @@ func (s *Service) ProposePRGateSettings(ctx context.Context, ws, runID uuid.UUID
 		if err != nil {
 			return err
 		}
-		_, err = q.BumpChatRevision(ctx, chat.ID)
-		return err
+		if _, err = q.BumpChatRevision(ctx, chat.ID); err != nil {
+			return err
+		}
+		return SyncCoordinatorChildState(ctx, q, chat.ID)
 	})
 	return out, target, err
 }
@@ -259,8 +261,10 @@ func (s *Service) DecidePRGateProposal(ctx context.Context, ws, user, chatID, id
 			return err
 		}
 		out.Proposal = decided
-		_, err = q.BumpChatRevision(ctx, chat.ID)
-		return err
+		if _, err = q.BumpChatRevision(ctx, chat.ID); err != nil {
+			return err
+		}
+		return SyncCoordinatorChildState(ctx, q, chat.ID)
 	})
 	return out, err
 }

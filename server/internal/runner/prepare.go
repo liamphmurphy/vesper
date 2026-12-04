@@ -52,7 +52,7 @@ func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''
 // Ticket and delegated work belongs to the person who dispatched it. Older
 // runs without a dispatcher use the installation's local user.
 func runCommitEnv(ctx context.Context, q *store.Queries, c runCtx) (map[string]string, error) {
-	if c.run.Purpose == "chat" {
+	if runs.IsChatPurpose(c.run.Purpose) {
 		return chatCommitEnv(ctx, q, c)
 	}
 	var user store.User
@@ -816,7 +816,7 @@ func agentsSection(ctx context.Context, q *store.Queries, c runCtx, paths []stri
 		}
 	}
 	switch c.run.Purpose {
-	case "chat":
+	case runs.PurposeChat, runs.PurposeSpaceCoordinator:
 		// Both are refreshed every turn, so memory saves and persona edits show
 		// on the next turn.
 		idx, err := chatMemoryIndex(ctx, q, c.run)
@@ -861,11 +861,13 @@ func agentsSection(ctx context.Context, q *store.Queries, c runCtx, paths []stri
 		if err != nil {
 			return nil, nil, "Could not load the person's workflows.", fmt.Errorf("chat workflows: %w", err)
 		}
-		repoNote, err := chatRepositoryNote(ctx, q, chat)
-		if err != nil {
-			return nil, nil, "Could not load repositories.", err
+		if c.run.Purpose != runs.PurposeSpaceCoordinator {
+			repoNote, err := chatRepositoryNote(ctx, q, chat)
+			if err != nil {
+				return nil, nil, "Could not load repositories.", err
+			}
+			spec.Instructions += repoNote
 		}
-		spec.Instructions += repoNote
 		spec.Instructions += workflows
 		tutor, err := runs.LearningTutorNote(ctx, q, chat)
 		if err != nil {

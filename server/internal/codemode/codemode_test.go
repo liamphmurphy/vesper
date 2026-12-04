@@ -276,3 +276,38 @@ func TestRunReportsEachCallStartingAndFinishing(t *testing.T) {
 		t.Fatalf("starts %v finishes %v", starts, finishes)
 	}
 }
+
+func TestRunConcurrentSandboxes(t *testing.T) {
+	const workers = 6
+	errs := make(chan error, workers)
+	var wg sync.WaitGroup
+	for i := range workers {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			res, err := Run(context.Background(), Request{
+				Tools:  []string{"read_page", "search_knowledge"},
+				Invoke: echo(20 * time.Millisecond),
+				Code: fmt.Sprintf(`
+					const [a, b] = await Promise.all([
+						tools.read_page({ ref: "p-%d" }),
+						tools.search_knowledge({ q: "q-%d" }),
+					]);
+					return { id: %d, ref: a.args.ref, q: b.args.q };`, id, id, id),
+			})
+			if err != nil {
+				errs <- fmt.Errorf("worker %d: %w", id, err)
+				return
+			}
+			want := fmt.Sprintf(`{"id":%d,"ref":"p-%d","q":"q-%d"}`, id, id, id)
+			if res.Status != StatusOK || string(res.Result) != want {
+				errs <- fmt.Errorf("worker %d: status=%q err=%q result=%s want=%s", id, res.Status, res.Error, res.Result, want)
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Error(err)
+	}
+}

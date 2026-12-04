@@ -414,7 +414,7 @@ func (s *Service) ProposePersona(ctx context.Context, ws, runID uuid.UUID, in Pe
 		if err != nil {
 			return err
 		}
-		if run.Purpose != "chat" || run.State != "running" {
+		if !IsChatPurpose(run.Purpose) || run.State != "running" {
 			return apperr.Conflict("propose_persona only works while you are answering a message in a chat")
 		}
 		found, err := q.ChatSessionForRun(ctx, &run.ID)
@@ -465,8 +465,10 @@ func (s *Service) ProposePersona(ctx context.Context, ws, runID uuid.UUID, in Pe
 		if err != nil {
 			return err
 		}
-		_, err = q.BumpChatRevision(ctx, chat.ID)
-		return err
+		if _, err = q.BumpChatRevision(ctx, chat.ID); err != nil {
+			return err
+		}
+		return SyncCoordinatorChildState(ctx, q, chat.ID)
 	})
 	return out, err
 }
@@ -554,8 +556,10 @@ func (s *Service) DecidePersonaProposal(ctx context.Context, ws, user, chatID, i
 			if _, err = q.AppendChatMessage(ctx, store.AppendChatMessageParams{SessionID: chat.ID, Role: "system", BodyMd: fmt.Sprintf("You declined %s's proposed persona %s.", by, prop.Name), ContextRefs: []byte("[]"), Citations: []byte("[]")}); err != nil {
 				return err
 			}
-			_, err = q.BumpChatRevision(ctx, chat.ID)
-			return err
+			if _, err = q.BumpChatRevision(ctx, chat.ID); err != nil {
+				return err
+			}
+			return SyncCoordinatorChildState(ctx, q, chat.ID)
 		}
 		avatars, err := PersonaProposalAvatars(ctx, q, []uuid.UUID{prop.ID})
 		if err != nil {
@@ -585,6 +589,9 @@ func (s *Service) DecidePersonaProposal(ctx context.Context, ws, user, chatID, i
 			return err
 		}
 		if chat, err = q.BumpChatRevision(ctx, chat.ID); err != nil {
+			return err
+		}
+		if err = SyncCoordinatorChildState(ctx, q, chat.ID); err != nil {
 			return err
 		}
 		return introduce(ctx, q, chat, created, by)
@@ -716,7 +723,7 @@ func (s *Service) ProposePersonaCharacter(ctx context.Context, ws, runID uuid.UU
 		if err != nil {
 			return err
 		}
-		if run.Purpose != "chat" || run.State != "running" {
+		if !IsChatPurpose(run.Purpose) || run.State != "running" {
 			return apperr.Conflict("propose_persona_character only works while you are answering a message in a chat")
 		}
 		found, err := q.ChatSessionForRun(ctx, &run.ID)
@@ -825,8 +832,10 @@ func (s *Service) DecidePersonaCharacterProposal(ctx context.Context, ws, user, 
 			}); err != nil {
 				return err
 			}
-			_, err = q.BumpChatRevision(ctx, chat.ID)
-			return err
+			if _, err = q.BumpChatRevision(ctx, chat.ID); err != nil {
+				return err
+			}
+			return SyncCoordinatorChildState(ctx, q, chat.ID)
 		}
 		if out.Proposal, err = q.DecidePersonaCharacterProposal(ctx, store.DecidePersonaCharacterProposalParams{ID: prop.ID, State: "approved"}); err != nil {
 			return err

@@ -14,7 +14,7 @@ WITH replies AS (
       THEN (extract(epoch FROM (t.ended_at - t.process_started_at)) * 1000)::bigint END AS duration_ms
   FROM chat_messages m
   JOIN chat_sessions c ON c.id = m.session_id
-  JOIN runs r ON r.id = m.run_id AND r.workspace_id = c.workspace_id AND r.purpose = 'chat'
+  JOIN runs r ON r.id = m.run_id AND r.workspace_id = c.workspace_id AND r.purpose IN ('chat', 'space_coordinator')
   LEFT JOIN run_turns t ON t.id = m.run_turn_id AND t.run_id = r.id
   LEFT JOIN personas p ON p.id = m.persona_id AND p.workspace_id = c.workspace_id AND p.user_id = c.created_by
   WHERE c.workspace_id = sqlc.arg(workspace_id) AND c.created_by = sqlc.arg(user_id)

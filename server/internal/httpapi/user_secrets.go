@@ -407,6 +407,11 @@ func (s *Server) DecideApiSecretApproval(ctx context.Context, req api.DecideApiS
 			return nil, err
 		}
 	}
+	if a.ChatID != uuid.Nil {
+		if err := runs.SyncCoordinatorChildState(ctx, s.Q, a.ChatID); err != nil {
+			s.Log.Warn("sync coordinator child state after secret approval", "chat", a.ChatID, "err", err)
+		}
+	}
 	return api.DecideApiSecretApproval204Response{}, nil
 }
 

@@ -111,7 +111,7 @@ func (s *Service) prepareChatImage(ctx context.Context, ws, runID uuid.UUID, pro
 	if err != nil {
 		return none, err
 	}
-	if run.Purpose != "chat" {
+	if !IsChatPurpose(run.Purpose) {
 		return none, apperr.Conflict("generate_image only works in a chat")
 	}
 	if run.State != "running" {

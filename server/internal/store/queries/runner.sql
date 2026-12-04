@@ -15,7 +15,7 @@ WHERE id = (
     AND (r.parent_run_id IS NOT NULL OR NOT EXISTS (
       SELECT 1 FROM ticket_dependencies d JOIN tickets bt ON bt.id = d.blocker_id
       WHERE d.ticket_id = r.ticket_id AND bt.status <> 'done'))
-    AND (r.purpose = 'chat' OR r.parent_run_id IS NOT NULL OR (SELECT count(*) FROM runs o WHERE o.agent_id = r.agent_id AND o.purpose <> 'chat' AND o.parent_run_id IS NULL AND o.state IN ('starting', 'running'))
+    AND (r.purpose IN ('chat', 'space_coordinator') OR r.parent_run_id IS NOT NULL OR (SELECT count(*) FROM runs o WHERE o.agent_id = r.agent_id AND o.purpose NOT IN ('chat', 'space_coordinator') AND o.parent_run_id IS NULL AND o.state IN ('starting', 'running'))
         < greatest(coalesce((r.resolved_spec->>'max_concurrency')::int, 1), 1))
   -- Research waits behind every other kind of run.
   ORDER BY r.purpose IN ('research', 'workflow', 'learning'), r.started_at
@@ -143,7 +143,7 @@ WHERE status = 'running' AND (
 -- RequeueInterrupted. Only this runner's and dead runners' runs, since a live
 -- runner may be between a turn and its follow-up.
 SELECT r.id FROM runs r
-WHERE r.mode = 'managed' AND r.state = 'running' AND r.purpose <> 'chat'
+WHERE r.mode = 'managed' AND r.state = 'running' AND r.purpose NOT IN ('chat', 'space_coordinator')
   AND (r.runner_id = sqlc.arg(runner_id) OR r.runner_id IS NULL
     OR r.runner_id NOT IN (SELECT id FROM runners WHERE heartbeat_at > now() - interval '45 seconds'))
   AND NOT EXISTS (SELECT 1 FROM run_turns t WHERE t.run_id = r.id AND t.status IN ('pending', 'running'))
@@ -186,7 +186,7 @@ SELECT EXISTS (
 
 -- name: AbandonedChatCancellations :many
 SELECT r.id, r.workspace_id FROM runs r JOIN chat_sessions c ON c.current_run_id = r.id
-WHERE r.purpose = 'chat' AND r.state = 'paused'
+WHERE r.purpose IN ('chat', 'space_coordinator') AND r.state = 'paused'
   AND (r.execution_expires_at IS NULL OR r.execution_expires_at <= now())
   AND NOT EXISTS (SELECT 1 FROM run_turns t WHERE t.run_id = r.id AND t.execution_expires_at > now())
   AND (r.execution_token IS NOT NULL
@@ -218,7 +218,7 @@ SELECT * FROM runners WHERE heartbeat_at > now() - interval '45 seconds' ORDER B
 
 -- name: LiveWorkRunsCount :one
 -- Runs in flight for the Runs nav count; Personal Assistant chats belong to Chat.
-SELECT count(*)::int FROM runs WHERE state IN ('starting', 'running') AND purpose NOT IN ('chat', 'research', 'workflow', 'learning');
+SELECT count(*)::int FROM runs WHERE state IN ('starting', 'running') AND purpose NOT IN ('chat', 'space_coordinator', 'research', 'workflow', 'learning');
 
 -- name: QueuedRunsCount :one
 SELECT count(*)::int FROM runs WHERE state = 'queued';
@@ -289,7 +289,7 @@ SELECT EXISTS (SELECT 1 FROM run_turns WHERE run_id = $1 AND status = 'pending')
 -- chat runs: their scratch workspace never holds work worth keeping.
 SELECT id FROM runs r
 WHERE r.workspace_volume IS NOT NULL
-  AND (r.state = 'completed' OR (r.purpose = 'chat' AND r.state IN ('failed', 'cancelled')))
+  AND (r.state = 'completed' OR (r.purpose IN ('chat', 'space_coordinator') AND r.state IN ('failed', 'cancelled')))
   AND NOT EXISTS (SELECT 1 FROM run_turns t WHERE t.run_id = r.id AND t.status = 'running')
   AND r.id <> ALL(sqlc.arg(skip)::uuid[]) -- workspaces on another backend
 ORDER BY r.checkpoint_error IS NOT NULL -- a stuck checkpoint must not starve the rest
@@ -318,7 +318,7 @@ LIMIT 50;
 -- Chat segments waiting on the person with no activity since the cutoff and
 -- no turn queued or running; the runner ends them so their workspace is freed.
 SELECT r.id, r.workspace_id FROM runs r
-WHERE r.purpose = 'chat' AND r.state = 'waiting' AND r.updated_at < sqlc.arg(cutoff)::timestamptz
+WHERE r.purpose IN ('chat', 'space_coordinator') AND r.state = 'waiting' AND r.updated_at < sqlc.arg(cutoff)::timestamptz
   AND NOT EXISTS (SELECT 1 FROM run_turns t WHERE t.run_id = r.id AND t.status IN ('pending', 'running'))
 ORDER BY r.updated_at
 LIMIT 20;
