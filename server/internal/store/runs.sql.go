@@ -2081,6 +2081,38 @@ func (q *Queries) ProjectsByIDs(ctx context.Context, arg ProjectsByIDsParams) ([
 	return items, nil
 }
 
+const recentRunTurnTriggers = `-- name: RecentRunTurnTriggers :many
+SELECT trigger FROM run_turns
+WHERE run_id = $1 AND seq <= $2
+ORDER BY seq DESC
+LIMIT 10
+`
+
+type RecentRunTurnTriggersParams struct {
+	RunID uuid.UUID
+	Seq   int32
+}
+
+func (q *Queries) RecentRunTurnTriggers(ctx context.Context, arg RecentRunTurnTriggersParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, recentRunTurnTriggers, arg.RunID, arg.Seq)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var trigger string
+		if err := rows.Scan(&trigger); err != nil {
+			return nil, err
+		}
+		items = append(items, trigger)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const releaseApprovalExecution = `-- name: ReleaseApprovalExecution :exec
 UPDATE approval_requests SET executed_at = NULL WHERE id = $1 AND result IS NULL
 `

@@ -190,6 +190,19 @@ func (s *Server) AddressPushRequestPRFeedback(ctx context.Context, req api.Addre
 	return api.AddressPushRequestPRFeedback201JSONResponse(msgs[0]), nil
 }
 
+func (s *Server) RemediatePushRequestGates(ctx context.Context, req api.RemediatePushRequestGatesRequestObject) (api.RemediatePushRequestGatesResponseObject, error) {
+	u, _, ws := me(ctx)
+	msg, err := s.Runs.RemediatePushRequestGates(ctx, ws, u.ID, req.Id)
+	if err != nil {
+		return nil, err
+	}
+	msgs, err := s.toMessages(ctx, []store.ChatMessage{msg})
+	if err != nil {
+		return nil, err
+	}
+	return api.RemediatePushRequestGates201JSONResponse(msgs[0]), nil
+}
+
 // ListRepositoryPushPolicies is the repositories with auto-push, gate storage preference, or custom PR gate configs.
 func (s *Server) ListRepositoryPushPolicies(ctx context.Context, _ api.ListRepositoryPushPoliciesRequestObject) (api.ListRepositoryPushPoliciesResponseObject, error) {
 	u, _, ws := me(ctx)

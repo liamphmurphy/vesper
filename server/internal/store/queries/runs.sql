@@ -71,6 +71,12 @@ UPDATE run_turns SET ended_at = now(), exit_code = $2 WHERE run_id = $1 AND ende
 -- name: ListTurns :many
 SELECT * FROM run_turns WHERE run_id = $1 ORDER BY seq;
 
+-- name: RecentRunTurnTriggers :many
+SELECT trigger FROM run_turns
+WHERE run_id = $1 AND seq <= $2
+ORDER BY seq DESC
+LIMIT 10;
+
 -- name: AddRunEvent :exec
 INSERT INTO run_events (run_id, type, payload) VALUES ($1, $2, $3);
 
