@@ -2033,6 +2033,7 @@ type Persona struct {
 	LocalOnly           bool
 	SuggestFollowups    bool
 	PrGates             json.RawMessage
+	CodeMode            bool
 }
 
 type PersonaCharacterProposal struct {

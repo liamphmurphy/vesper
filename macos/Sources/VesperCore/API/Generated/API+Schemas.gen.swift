@@ -17388,6 +17388,8 @@ extension API {
         /// What a persona may do beyond answering. These are enforced in code
         /// (chat scopes, sandbox and harness options), never by prompt text.
         public var capabilities: PersonaCapabilities?
+        /// Whether its chats get Code Mode (run_script); defaults to true
+        public var codeMode: Swift.Bool?
         /// Defaults to #64748b
         public var color: Swift.String?
         public var customInstructions: Swift.String?
@@ -17411,6 +17413,7 @@ extension API {
 
         public init(
             capabilities: PersonaCapabilities? = nil,
+            codeMode: Swift.Bool? = nil,
             color: Swift.String? = nil,
             customInstructions: Swift.String? = nil,
             defaultEffort: ChatEffort? = nil,
@@ -17424,6 +17427,7 @@ extension API {
             tone: PersonaTone? = nil
         ) {
             self.capabilities = capabilities
+            self.codeMode = codeMode
             self.color = color
             self.customInstructions = customInstructions
             self.defaultEffort = defaultEffort
@@ -17439,6 +17443,7 @@ extension API {
 
         enum CodingKeys: Swift.String, CodingKey {
             case capabilities
+            case codeMode = "code_mode"
             case color
             case customInstructions = "custom_instructions"
             case defaultEffort = "default_effort"
@@ -17455,6 +17460,7 @@ extension API {
         public init(from decoder: any Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             self.capabilities = try c.decodeIfPresent(PersonaCapabilities.self, forKey: .capabilities)
+            self.codeMode = try c.decodeIfPresent(Swift.Bool.self, forKey: .codeMode)
             self.color = try c.decodeIfPresent(Swift.String.self, forKey: .color)
             self.customInstructions = try c.decodeIfPresent(Swift.String.self, forKey: .customInstructions)
             self.defaultEffort = try c.decodeIfPresent(ChatEffort.self, forKey: .defaultEffort)
@@ -17471,6 +17477,7 @@ extension API {
         public func encode(to encoder: any Encoder) throws {
             var c = encoder.container(keyedBy: CodingKeys.self)
             try c.encodeIfPresent(capabilities, forKey: .capabilities)
+            try c.encodeIfPresent(codeMode, forKey: .codeMode)
             try c.encodeIfPresent(color, forKey: .color)
             try c.encodeIfPresent(customInstructions, forKey: .customInstructions)
             try c.encodeIfPresent(defaultEffort, forKey: .defaultEffort)
@@ -18875,6 +18882,8 @@ extension API {
         public var characterSvg: Swift.String?
         /// Chats (archived included) that use this persona
         public var chatCount: Swift.Int
+        /// Whether its chats get Code Mode: run_script, which runs read-only Vesper tool calls from one short script (defaults to true)
+        public var codeMode: Swift.Bool?
         /// Stored in lower case
         public var color: Swift.String
         public var createdAt: Swift.String
@@ -18930,6 +18939,7 @@ extension API {
             capabilities: PersonaCapabilities,
             characterSvg: Swift.String? = nil,
             chatCount: Swift.Int,
+            codeMode: Swift.Bool? = nil,
             color: Swift.String,
             createdAt: Swift.String,
             customInstructions: Swift.String,
@@ -18957,6 +18967,7 @@ extension API {
             self.capabilities = capabilities
             self.characterSvg = characterSvg
             self.chatCount = chatCount
+            self.codeMode = codeMode
             self.color = color
             self.createdAt = createdAt
             self.customInstructions = customInstructions
@@ -18986,6 +18997,7 @@ extension API {
             case capabilities
             case characterSvg = "character_svg"
             case chatCount = "chat_count"
+            case codeMode = "code_mode"
             case color
             case createdAt = "created_at"
             case customInstructions = "custom_instructions"
@@ -19016,6 +19028,7 @@ extension API {
             self.capabilities = try c.decode(PersonaCapabilities.self, forKey: .capabilities)
             self.characterSvg = try c.decodeIfPresent(Swift.String.self, forKey: .characterSvg)
             self.chatCount = try c.decode(Swift.Int.self, forKey: .chatCount)
+            self.codeMode = try c.decodeIfPresent(Swift.Bool.self, forKey: .codeMode)
             self.color = try c.decode(Swift.String.self, forKey: .color)
             self.createdAt = try c.decode(Swift.String.self, forKey: .createdAt)
             self.customInstructions = try c.decode(Swift.String.self, forKey: .customInstructions)
@@ -19046,6 +19059,7 @@ extension API {
             try c.encode(capabilities, forKey: .capabilities)
             try c.encodeIfPresent(characterSvg, forKey: .characterSvg)
             try c.encode(chatCount, forKey: .chatCount)
+            try c.encodeIfPresent(codeMode, forKey: .codeMode)
             try c.encode(color, forKey: .color)
             try c.encode(createdAt, forKey: .createdAt)
             try c.encode(customInstructions, forKey: .customInstructions)
@@ -19575,6 +19589,8 @@ extension API {
         /// What a persona may do beyond answering. These are enforced in code
         /// (chat scopes, sandbox and harness options), never by prompt text.
         public var capabilities: PersonaCapabilities?
+        /// Whether its chats get Code Mode (run_script)
+        public var codeMode: Swift.Bool?
         public var color: Swift.String?
         /// Empty string clears them
         public var customInstructions: Swift.String?
@@ -19634,6 +19650,7 @@ extension API {
 
         public init(
             capabilities: PersonaCapabilities? = nil,
+            codeMode: Swift.Bool? = nil,
             color: Swift.String? = nil,
             customInstructions: Swift.String? = nil,
             defaultEffort: DefaultEffort? = nil,
@@ -19652,6 +19669,7 @@ extension API {
             work: PersonaWork? = nil
         ) {
             self.capabilities = capabilities
+            self.codeMode = codeMode
             self.color = color
             self.customInstructions = customInstructions
             self.defaultEffort = defaultEffort
@@ -19672,6 +19690,7 @@ extension API {
 
         enum CodingKeys: Swift.String, CodingKey {
             case capabilities
+            case codeMode = "code_mode"
             case color
             case customInstructions = "custom_instructions"
             case defaultEffort = "default_effort"
@@ -19693,6 +19712,7 @@ extension API {
         public init(from decoder: any Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             self.capabilities = try c.decodeIfPresent(PersonaCapabilities.self, forKey: .capabilities)
+            self.codeMode = try c.decodeIfPresent(Swift.Bool.self, forKey: .codeMode)
             self.color = try c.decodeIfPresent(Swift.String.self, forKey: .color)
             self.customInstructions = try c.decodeIfPresent(Swift.String.self, forKey: .customInstructions)
             self.defaultEffort = try c.decodeIfPresent(DefaultEffort.self, forKey: .defaultEffort)
@@ -19714,6 +19734,7 @@ extension API {
         public func encode(to encoder: any Encoder) throws {
             var c = encoder.container(keyedBy: CodingKeys.self)
             try c.encodeIfPresent(capabilities, forKey: .capabilities)
+            try c.encodeIfPresent(codeMode, forKey: .codeMode)
             try c.encodeIfPresent(color, forKey: .color)
             try c.encodeIfPresent(customInstructions, forKey: .customInstructions)
             try c.encodeIfPresent(defaultEffort, forKey: .defaultEffort)

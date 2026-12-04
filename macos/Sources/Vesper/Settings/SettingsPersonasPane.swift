@@ -234,6 +234,7 @@ private struct PersonaDetailView: View {
     @State private var capSvg = false
     @State private var capPersonas = false
     @State private var capConnectors = false
+    @State private var codeMode = true
     @State private var capWorkflows = false
     @State private var capTicketEdits: API.PersonaCapabilities.TicketEdits = .ask
     @State private var repos: [String] = []
@@ -505,6 +506,14 @@ private struct PersonaDetailView: View {
             Text("Capabilities").font(.subheadline.weight(.medium))
             Toggle("Code in repositories (clone, edit, commit branches)", isOn: $capCode)
             Toggle("Generate images", isOn: $capImages)
+            Toggle(isOn: $codeMode) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Code Mode in chats")
+                    Text("Lets it gather many read-only lookups with one short script (run_script), keeping only what it needs.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
             if capImages {
                 Picker("Image engine", selection: $capImageEngine) {
                     Text("Inherit workspace setting").tag("")
@@ -565,6 +574,7 @@ private struct PersonaDetailView: View {
                     )
                     patchPersona(API.PersonaPatch(
                         capabilities: caps,
+                        codeMode: codeMode,
                         prGates: currentPRGatesPolicy(),
                         repos: repos,
                         revision: persona.revision,
@@ -867,6 +877,7 @@ private struct PersonaDetailView: View {
         capSvg = p.capabilities.svg ?? false
         capPersonas = p.capabilities.personas ?? false
         capConnectors = p.capabilities.connectors ?? false
+        codeMode = p.codeMode ?? true
         capWorkflows = p.capabilities.workflows ?? false
         capTicketEdits = p.capabilities.ticketEdits ?? .ask
         repos = p.repos
