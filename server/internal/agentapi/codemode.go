@@ -60,7 +60,8 @@ func runScriptTool(ctx context.Context, d Deps, c agents.Caller, in RunScriptIn)
 		return nil, apperr.Invalid("code", "is required")
 	}
 	note := scriptEvents(ctx, d, run.ID)
-	note("started", map[string]any{"code": in.Code})
+	limits := codemode.Limits{Timeout: time.Duration(in.TimeoutMs) * time.Millisecond, MaxToolCalls: in.MaxToolCalls}.Normalized()
+	note("started", map[string]any{"code": in.Code, "timeout_ms": limits.Timeout.Milliseconds(), "max_tool_calls": limits.MaxToolCalls, "max_parallel": codemode.MaxConcurrentCalls})
 	res, err := codemode.Run(ctx, codemode.Request{
 		Code:      in.Code,
 		Tools:     scriptTools,
@@ -81,15 +82,33 @@ func runScriptTool(ctx context.Context, d Deps, c agents.Caller, in RunScriptIn)
 			}
 			note("call", p)
 		},
-		Limits: codemode.Limits{Timeout: time.Duration(in.TimeoutMs) * time.Millisecond, MaxToolCalls: in.MaxToolCalls},
+		Limits: limits,
 	})
 	if err != nil {
 		// The turn was stopped: close the script so its activity doesn't spin on.
 		note("finished", map[string]any{"status": "cancelled", "error": err.Error()})
 		return nil, err
 	}
-	note("finished", map[string]any{"status": res.Status, "duration_ms": res.DurationMs, "tool_calls": len(res.ToolCalls), "tainted": res.Tainted, "taint_sources": res.TaintSources, "truncated": res.Truncated, "error": res.Error})
+	finished := map[string]any{"status": res.Status, "duration_ms": res.DurationMs, "tool_calls": len(res.ToolCalls), "tainted": res.Tainted, "taint_sources": res.TaintSources, "truncated": res.Truncated, "error": res.Error, "logs": res.Logs}
+	scriptEventResult(finished, res.Result)
+	note("finished", finished)
 	return res, nil
+}
+
+// maxEventResultBytes caps the result a finished script event keeps for the
+// Turn Inspector. Every open chat polls run events, and the agent already got
+// the whole result, so a larger one is kept only as a preview.
+const maxEventResultBytes = 8 << 10
+
+// scriptEventResult records a script's result on its finished event: the JSON
+// itself when it's small enough to browse, otherwise the start of it as text.
+func scriptEventResult(p map[string]any, result json.RawMessage) {
+	p["result_bytes"] = len(result)
+	if len(result) <= maxEventResultBytes {
+		p["result"] = result
+		return
+	}
+	p["result_preview"] = clipRunes(string(result), 2000)
 }
 
 // codeModeRun is the caller's chat run, refusing anything else: Code Mode is

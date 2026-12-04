@@ -41,6 +41,7 @@ func TestRunScriptInAChat(t *testing.T) {
 		t.Fatal(err)
 	}
 	var phases []string
+	payloads := map[string]map[string]any{}
 	rows, err := e.pool.Query(t.Context(), "SELECT payload FROM run_events WHERE run_id = $1 AND type = 'script' ORDER BY id", c.CurrentRunID)
 	if err != nil {
 		t.Fatal(err)
@@ -52,9 +53,21 @@ func TestRunScriptInAChat(t *testing.T) {
 			t.Fatal(err)
 		}
 		phases = append(phases, p["phase"].(string))
+		payloads[p["phase"].(string)] = p
 	}
 	if got := strings.Join(phases, ","); got != "started,call,call,call,call,finished" {
 		t.Fatalf("script events = %s", got)
+	}
+	// The live card shows the script's budget, and the Turn Inspector its
+	// logs and result, from these events alone on every harness.
+	if s := payloads["started"]; s["timeout_ms"] != float64(15000) || s["max_tool_calls"] != float64(25) || s["max_parallel"] != float64(8) {
+		t.Fatalf("started event = %v", s)
+	}
+	f := payloads["finished"]
+	logs, _ := f["logs"].([]any)
+	got, _ := f["result"].(map[string]any)
+	if len(logs) != 1 || logs[0] != "looked up 2" || got["me"] != "object" || f["result_bytes"].(float64) <= 0 {
+		t.Fatalf("finished event = %v", f)
 	}
 
 	code, out = e.tool(token, "search_tools", map[string]any{"query": "read page"})
