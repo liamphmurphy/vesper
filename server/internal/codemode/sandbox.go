@@ -212,7 +212,9 @@ func (s *session) invoke(id int, name string, args json.RawMessage) {
 	began := time.Now()
 	s.mu.Lock()
 	s.calls[id].StartedMs = s.sinceStart()
+	started := s.calls[id]
 	s.mu.Unlock()
+	s.observe(CallEvent{ID: id, Args: args, Call: started})
 
 	out, err := s.safeInvoke(name, args)
 	switch {
@@ -251,8 +253,16 @@ func (s *session) finish(id int, name string, res callResult, began time.Time) {
 	if res.OK && s.req.Untrusted != nil && s.req.Untrusted(name) && !slices.Contains(s.taint, name) {
 		s.taint = append(s.taint, name)
 	}
+	done := *call
 	s.mu.Unlock()
+	s.observe(CallEvent{ID: id, Done: true, Call: done})
 	s.results <- res
+}
+
+func (s *session) observe(e CallEvent) {
+	if s.req.Observe != nil {
+		s.req.Observe(e)
+	}
 }
 
 // hostWait blocks until at least one tool call finishes, then returns every
