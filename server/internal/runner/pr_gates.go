@@ -2,6 +2,8 @@ package runner
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,6 +29,112 @@ const (
 	prGateMaxFileBytes   = 65536
 	prGateMaxTotalBytes  = 512 * 1024
 )
+
+// prGateTier2Cache stores passing Tier 2 gate results produced by in-turn
+// run_pr_gates executions so push staging at the end of the same turn can
+// reuse them when the exact same clean commit and resolved gate commands are
+// being verified. Scoped strictly to a single turn via runCtx.
+type prGateTier2Cache struct {
+	mu      sync.Mutex
+	entries map[string]prgates.GateResult
+}
+
+func newPRGateTier2Cache() *prGateTier2Cache {
+	return &prGateTier2Cache{entries: make(map[string]prgates.GateResult)}
+}
+
+func (c *prGateTier2Cache) get(key string) (prgates.GateResult, bool) {
+	if c == nil || key == "" {
+		return prgates.GateResult{}, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	res, ok := c.entries[key]
+	return res, ok
+}
+
+func (c *prGateTier2Cache) put(key string, res prgates.GateResult) {
+	if c == nil || key == "" || res.Status != prgates.StatusPassed {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.entries[key] = res
+}
+
+type cachedTier2Entry struct {
+	key string
+	res prgates.GateResult
+}
+
+func prGateTier2CommandKey(dir, baseSHA, headSHA, gateID, source string, cmds []prgates.CommandSpec, changedPaths []string) string {
+	if !commitRe.MatchString(baseSHA) || !commitRe.MatchString(headSHA) || len(cmds) == 0 {
+		return ""
+	}
+	payload := struct {
+		Dir          string                `json:"dir"`
+		BaseSHA      string                `json:"base_sha"`
+		HeadSHA      string                `json:"head_sha"`
+		GateID       string                `json:"gate_id"`
+		Source       string                `json:"source"`
+		Commands     []prgates.CommandSpec `json:"commands"`
+		ChangedPaths []string              `json:"changed_paths"`
+	}{
+		Dir:          filepath.ToSlash(filepath.Clean(dir)),
+		BaseSHA:      baseSHA,
+		HeadSHA:      headSHA,
+		GateID:       gateID,
+		Source:       source,
+		Commands:     cmds,
+		ChangedPaths: changedPaths,
+	}
+	b, err := json.Marshal(payload)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+func prGateTier2UnwiredKey(dir, baseSHA, headSHA string, testGlobs, ignoreGlobs, changedPaths []string) string {
+	if !commitRe.MatchString(baseSHA) || !commitRe.MatchString(headSHA) {
+		return ""
+	}
+	payload := struct {
+		Dir          string   `json:"dir"`
+		BaseSHA      string   `json:"base_sha"`
+		HeadSHA      string   `json:"head_sha"`
+		GateID       string   `json:"gate_id"`
+		TestGlobs    []string `json:"test_globs"`
+		IgnoreGlobs  []string `json:"ignore_globs"`
+		ChangedPaths []string `json:"changed_paths"`
+	}{
+		Dir:          filepath.ToSlash(filepath.Clean(dir)),
+		BaseSHA:      baseSHA,
+		HeadSHA:      headSHA,
+		GateID:       prgates.GateNoUnwiredExports,
+		TestGlobs:    testGlobs,
+		IgnoreGlobs:  ignoreGlobs,
+		ChangedPaths: changedPaths,
+	}
+	b, err := json.Marshal(payload)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+func reusedTier2Result(cached prgates.GateResult) prgates.GateResult {
+	out := cached
+	const tag = "(reused from run_pr_gates)"
+	if out.Summary == "" {
+		out.Summary = "Passed " + tag
+	} else if !strings.Contains(out.Summary, tag) {
+		out.Summary += " " + tag
+	}
+	return out
+}
 
 type prGateExecInput struct {
 	RunID           uuid.UUID
@@ -386,12 +494,15 @@ func (r *Runner) executePRGates(ctx context.Context, c runCtx, in prGateExecInpu
 	}
 	// During mid-turn run_pr_gates self-check only (never staging), if base has
 	// no gates.yaml yet and the repo isn't internal-only, allow testing a newly
-	// authored working-tree gates.yaml.
+	// authored working-tree gates.yaml. Never cache Tier 2 results derived from
+	// a working-tree gates.yaml so staging always verifies strictly against base.
+	usedWorkdirGatesYAML := false
 	if repoStorage != prgates.StorageInternal && !in.Staging && checkedIn.Empty() && in.ReadWorkdirFile != nil {
 		for _, p := range []string{".vesper/gates.yaml", ".vesper/gates.yml"} {
 			if raw, ok := in.ReadWorkdirFile(ctx, p); ok {
 				if cfg, err := prgates.ParseYAML(raw); err == nil {
 					checkedIn = cfg
+					usedWorkdirGatesYAML = true
 				} else {
 					r.Log.Warn("parse workdir gates.yaml", "path", p, "err", err)
 				}
@@ -482,9 +593,14 @@ func (r *Runner) executePRGates(ctx context.Context, c runCtx, in prGateExecInpu
 			return prgates.CheckPRContract(in.Policy, in.Title, in.Body, in.Draft)
 		})
 	}
+	worktreeCleanChecked := false
+	worktreeClean := false
 	if in.Policy.CleanWorktree {
 		runCheck(prgates.GateCleanWorktree, "Clean worktree", 1, "structure", "git", "git status --porcelain", func() prgates.GateResult {
-			return r.checkCleanWorktree(ctx, c, in.Dir)
+			res := r.checkCleanWorktree(ctx, c, in.Dir)
+			worktreeCleanChecked = true
+			worktreeClean = res.Status == prgates.StatusPassed
+			return res
 		})
 	}
 	if in.Policy.DiffBudget {
@@ -510,8 +626,12 @@ func (r *Runner) executePRGates(ctx context.Context, c runCtx, in prGateExecInpu
 	// worktree at HeadSHA so Tier 2 commands and CodeGraph verify the right tree.
 	verifyDir := in.Dir
 	needTier2 := in.Policy.Build || in.Policy.Lint || in.Policy.Tests || in.Policy.CodegenSync || in.Policy.NoUnwiredExports
+	validSHAs := commitRe.MatchString(in.BaseSHA) && commitRe.MatchString(in.HeadSHA)
+	currentHead := ""
+	if needTier2 && commitRe.MatchString(in.HeadSHA) && (in.Staging || c.prGateCache != nil) {
+		currentHead = r.gitLine(inRepository(ctx, in.Dir), c.run.ID.String(), "rev-parse", "--verify", "-q", "HEAD")
+	}
 	if in.Staging && needTier2 && commitRe.MatchString(in.HeadSHA) {
-		currentHead := r.gitLine(inRepository(ctx, in.Dir), c.run.ID.String(), "rev-parse", "--verify", "-q", "HEAD")
 		if currentHead != "" && currentHead != in.HeadSHA {
 			if wtDir, cleanup, werr := r.preparePRGateWorktree(ctx, c.run.ID, in.Dir, in.HeadSHA); werr == nil {
 				verifyDir = wtDir
@@ -521,6 +641,26 @@ func (r *Runner) executePRGates(ctx context.Context, c runCtx, in prGateExecInpu
 			}
 		}
 	}
+
+	// Staging may reuse passing Tier 2 results produced by run_pr_gates earlier
+	// in the same turn only when both executions saw a clean worktree on the
+	// exact same (dir, baseSHA, headSHA) commit and base-only resolved config.
+	canUseTier2Cache := false
+	canStoreTier2Cache := false
+	if needTier2 && c.prGateCache != nil && validSHAs && verifyDir == in.Dir && currentHead == in.HeadSHA && !usedWorkdirGatesYAML {
+		if !worktreeCleanChecked {
+			worktreeClean = r.checkCleanWorktree(ctx, c, in.Dir).Status == prgates.StatusPassed
+			worktreeCleanChecked = true
+		}
+		if worktreeClean {
+			if in.Staging {
+				canUseTier2Cache = true
+			} else {
+				canStoreTier2Cache = true
+			}
+		}
+	}
+	var pendingCache []cachedTier2Entry
 
 	// Tier 2 command-based gates (executed in credential-free workspace!).
 	runCmdGate := func(enabled bool, id, name string, cmds []prgates.CommandSpec) {
@@ -557,7 +697,17 @@ func (r *Runner) executePRGates(ctx context.Context, c runCtx, in prGateExecInpu
 					Source:  src,
 				}
 			}
-			return r.runGateCommands(ctx, c, verifyDir, matched, changedPaths, in.BaseSHA, in.HeadSHA, src)
+			cacheKey := prGateTier2CommandKey(in.Dir, in.BaseSHA, in.HeadSHA, id, src, matched, changedPaths)
+			if canUseTier2Cache {
+				if cached, ok := c.prGateCache.get(cacheKey); ok {
+					return reusedTier2Result(cached)
+				}
+			}
+			res := r.runGateCommands(ctx, c, verifyDir, matched, changedPaths, in.BaseSHA, in.HeadSHA, src)
+			if canStoreTier2Cache && res.Status == prgates.StatusPassed && cacheKey != "" {
+				pendingCache = append(pendingCache, cachedTier2Entry{key: cacheKey, res: res})
+			}
+			return res
 		})
 	}
 
@@ -569,6 +719,12 @@ func (r *Runner) executePRGates(ctx context.Context, c runCtx, in prGateExecInpu
 	// Tier 2 code-graph unwired export gate.
 	if in.Policy.NoUnwiredExports {
 		runCheck(prgates.GateNoUnwiredExports, "No dead / unwired exports", 2, "verification", "codegraph", "", func() prgates.GateResult {
+			cacheKey := prGateTier2UnwiredKey(in.Dir, in.BaseSHA, in.HeadSHA, resolved.Config.TestGlobs, resolved.Config.IgnoreGlobs, changedPaths)
+			if canUseTier2Cache {
+				if cached, ok := c.prGateCache.get(cacheKey); ok {
+					return reusedTier2Result(cached)
+				}
+			}
 			idx, _, err := r.resolveCodeGraphIndex(ctx, wsID(c.run), verifyDir, nil)
 			if err != nil {
 				return prgates.GateResult{
@@ -576,8 +732,23 @@ func (r *Runner) executePRGates(ctx context.Context, c runCtx, in prGateExecInpu
 					Summary: "Could not build code-graph index: " + err.Error(),
 				}
 			}
-			return prgates.CheckUnwiredExports(idx, resolved.Config, in.Files)
+			res := prgates.CheckUnwiredExports(idx, resolved.Config, in.Files)
+			if canStoreTier2Cache && res.Status == prgates.StatusPassed && cacheKey != "" {
+				pendingCache = append(pendingCache, cachedTier2Entry{key: cacheKey, res: res})
+			}
+			return res
 		})
+	}
+
+	// Confirm HEAD did not move and the worktree stayed clean while Tier 2 ran
+	// before exposing results to end-of-turn staging.
+	if canStoreTier2Cache && len(pendingCache) > 0 {
+		postHead := r.gitLine(inRepository(ctx, in.Dir), c.run.ID.String(), "rev-parse", "--verify", "-q", "HEAD")
+		if postHead == in.HeadSHA && r.checkCleanWorktree(ctx, c, in.Dir).Status == prgates.StatusPassed {
+			for _, entry := range pendingCache {
+				c.prGateCache.put(entry.key, entry.res)
+			}
+		}
 	}
 
 	report.Recount(true)

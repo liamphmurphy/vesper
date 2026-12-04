@@ -653,6 +653,7 @@ type runCtx struct {
 	chatID          uuid.UUID
 	streamer        *chatDeltaStreamer
 	turnEnv         *turnEnvironment
+	prGateCache     *prGateTier2Cache
 	isolateGit      bool // see isolatedGitConfig
 }
 
@@ -2151,6 +2152,7 @@ func (r *Runner) turn(ctx context.Context, turn store.RunTurn) {
 		stopSubagents = r.startSubagentWorker(ctx, c, ws, turnEnv, sensitive, networks, dir)
 	}
 	stopCodeGraph := r.startCodeGraphWorker(ctx, c, turnEnv, dir)
+	c.prGateCache = newPRGateTier2Cache()
 	stopPRGates := r.startPRGatesWorker(ctx, c, dir)
 
 	if warmEligible {
