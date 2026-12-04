@@ -83,6 +83,14 @@ private struct SpaceRow: View {
                     Text(space.name)
                         .font(.body.weight(.semibold))
                         .lineLimit(1)
+                    if space.coordinatorChatId != nil {
+                        Label("Coordinator", systemImage: "sparkles")
+                            .font(.caption2.weight(.medium))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.accentColor.opacity(0.14), in: Capsule())
+                            .foregroundStyle(Color.accentColor)
+                    }
                     if let persona = space.persona?.name, !persona.isEmpty {
                         Text(persona)
                             .font(.caption2.weight(.medium))
@@ -126,6 +134,9 @@ struct SpaceDetailView: View {
     @State private var space: API.ChatSpace?
     @State private var chats: [API.ChatSession] = []
     @State private var tasks: [API.ChatSpaceTask] = []
+    @State private var coordinatorThreads: API.SpaceCoordinatorThreadsResponse?
+    @State private var memoryProposals: [API.SpaceMemoryProposal] = []
+    @State private var coordinatorBusy: Set<String> = []
     @State private var loading = false
     @State private var errorMessage: String?
     @State private var showNewChat = false
@@ -156,7 +167,15 @@ struct SpaceDetailView: View {
                             Text(space.name)
                                 .font(.headline)
                             Spacer()
-                            if let persona = space.persona?.name, !persona.isEmpty {
+                            if space.coordinatorChatId != nil {
+                        Label("Coordinator", systemImage: "sparkles")
+                            .font(.caption2.weight(.medium))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.accentColor.opacity(0.14), in: Capsule())
+                            .foregroundStyle(Color.accentColor)
+                    }
+                    if let persona = space.persona?.name, !persona.isEmpty {
                                 Text(persona)
                                     .font(.caption.weight(.medium))
                                     .padding(.horizontal, 8)
@@ -180,6 +199,133 @@ struct SpaceDetailView: View {
                         }
                     }
                     .padding(.vertical, 4)
+                }
+
+                if let coordinatorChatId = space.coordinatorChatId, !coordinatorChatId.isEmpty {
+                    Section("Space Coordinator") {
+                        NavigationLink {
+                            ChatDetailView(
+                                connection: connection,
+                                chatId: coordinatorChatId,
+                                initialTitle: "\(space.name) Coordinator"
+                            )
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "sparkles")
+                                    .foregroundStyle(Color.accentColor)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Open Coordinator Chat")
+                                        .font(.body.weight(.semibold))
+                                    if let ct = coordinatorThreads {
+                                        Text("\(ct.activeCount)/\(ct.maxParallel) parallel · Tier: \(SpaceCoordinatorLogic.tierLabel(ct.defaultTier))")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                        }
+
+                        ForEach(memoryProposals.filter { $0.state == .pending }, id: \.id) { proposal in
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("Memory proposal: \(proposal.title)")
+                                    .font(.subheadline.weight(.semibold))
+                                Text(proposal.fact)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                HStack(spacing: 8) {
+                                    Button("Approve") {
+                                        Task { await decideProposal(proposal.id, approve: true) }
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .controlSize(.small)
+                                    Button("Reject", role: .destructive) {
+                                        Task { await decideProposal(proposal.id, approve: false) }
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                }
+                                .disabled(coordinatorBusy.contains(proposal.id))
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    }
+
+                    if let ct = coordinatorThreads, !ct.threads.isEmpty {
+                        let grouped = SpaceCoordinatorLogic.groupThreads(ct.threads)
+                        let visibleThreads = grouped.waitingOnYou + grouped.working + grouped.readyForReview
+                        if !visibleThreads.isEmpty {
+                            Section("Parallel Threads (\(visibleThreads.count))") {
+                                ForEach(visibleThreads, id: \.chatId) { thread in
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        NavigationLink {
+                                            ChatDetailView(
+                                                connection: connection,
+                                                chatId: thread.chatId,
+                                                initialTitle: thread.title.isEmpty ? "Thread" : thread.title
+                                            )
+                                        } label: {
+                                            VStack(alignment: .leading, spacing: 4) {
+                                                HStack {
+                                                    Text(thread.title.isEmpty ? "Untitled thread" : thread.title)
+                                                        .font(.body.weight(.medium))
+                                                        .lineLimit(1)
+                                                    Spacer()
+                                                    Text(SpaceCoordinatorLogic.stateLabel(thread.coordinatorState))
+                                                        .font(.caption2.weight(.semibold))
+                                                        .foregroundStyle(thread.coordinatorState == .pausedBudget || thread.coordinatorState == .waitingOnYou ? .orange : (thread.coordinatorState == .working ? .green : .secondary))
+                                                }
+                                                HStack(spacing: 8) {
+                                                    Text(SpaceCoordinatorLogic.tierLabel(thread.tier))
+                                                    Text(SpaceCoordinatorLogic.budgetLabel(used: thread.tokensUsed, cap: thread.tokenBudgetCap))
+                                                    if thread.pendingApprovals > 0 {
+                                                        Text("\(thread.pendingApprovals) waiting")
+                                                            .foregroundStyle(.orange)
+                                                    }
+                                                }
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                                if let summary = thread.digest?.summary, !summary.isEmpty {
+                                                    Text(summary)
+                                                        .font(.caption)
+                                                        .foregroundStyle(.secondary)
+                                                        .lineLimit(2)
+                                                }
+                                            }
+                                        }
+                                        if thread.coordinatorState == .pausedBudget {
+                                            HStack(spacing: 8) {
+                                                Button("+\(SpacesLogic.formatTokens(SpaceCoordinatorLogic.defaultContinueTokens))") {
+                                                    Task {
+                                                        await decideThreadBudget(
+                                                            chatId: thread.chatId,
+                                                            body: API.SpaceThreadBudgetDecision(
+                                                                action: .`continue`,
+                                                                addTokens: SpaceCoordinatorLogic.defaultContinueTokens
+                                                            )
+                                                        )
+                                                    }
+                                                }
+                                                .buttonStyle(.borderedProminent)
+                                                .controlSize(.small)
+                                                Button("Stop", role: .destructive) {
+                                                    Task {
+                                                        await decideThreadBudget(
+                                                            chatId: thread.chatId,
+                                                            body: API.SpaceThreadBudgetDecision(action: .stop)
+                                                        )
+                                                    }
+                                                }
+                                                .buttonStyle(.bordered)
+                                                .controlSize(.small)
+                                            }
+                                            .disabled(coordinatorBusy.contains(thread.chatId))
+                                        }
+                                    }
+                                    .padding(.vertical, 2)
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -302,6 +448,15 @@ struct SpaceDetailView: View {
             space = s
             chats = SpacesLogic.sortChats(c.chats, sort: .newest)
             tasks = t.tasks
+            if s.coordinatorChatId != nil {
+                async let ctReq = client.send(API.listChatSpaceCoordinatorThreads(spaceId: spaceId))
+                async let mpReq = client.send(API.listChatSpaceMemoryProposals(spaceId: spaceId, state: .pending))
+                coordinatorThreads = try? await ctReq
+                memoryProposals = (try? await mpReq)?.proposals ?? []
+            } else {
+                coordinatorThreads = nil
+                memoryProposals = []
+            }
             errorMessage = nil
         } catch {
             if !silent {
@@ -318,6 +473,36 @@ struct SpaceDetailView: View {
                     spaceId: spaceId,
                     taskId: task.id,
                     body: API.ChatSpaceTaskPatch(done: !task.done)
+                )
+            )
+            await load(silent: true)
+        } catch {
+            errorMessage = (error as? APIError)?.userMessage ?? error.localizedDescription
+        }
+    }
+
+    private func decideThreadBudget(chatId: String, body: API.SpaceThreadBudgetDecision) async {
+        guard let client = connection.apiClient, !coordinatorBusy.contains(chatId) else { return }
+        coordinatorBusy.insert(chatId)
+        defer { coordinatorBusy.remove(chatId) }
+        do {
+            _ = try await client.send(API.decideSpaceThreadBudget(spaceId: spaceId, chatId: chatId, body: body))
+            await load(silent: true)
+        } catch {
+            errorMessage = (error as? APIError)?.userMessage ?? error.localizedDescription
+        }
+    }
+
+    private func decideProposal(_ proposalId: String, approve: Bool) async {
+        guard let client = connection.apiClient, !coordinatorBusy.contains(proposalId) else { return }
+        coordinatorBusy.insert(proposalId)
+        defer { coordinatorBusy.remove(proposalId) }
+        do {
+            _ = try await client.send(
+                API.decideChatSpaceMemoryProposal(
+                    spaceId: spaceId,
+                    proposalId: proposalId,
+                    body: API.SpaceMemoryProposalDecision(decision: approve ? .approve : .reject)
                 )
             )
             await load(silent: true)
