@@ -105,13 +105,15 @@ func (r *Runner) startCodeGraphWorker(ctx context.Context, c runCtx, env map[str
 }
 
 func (r *Runner) runCodeGraphQuery(ctx context.Context, c runCtx, job store.CodegraphQuery, env map[string]string, dir string) {
-	finCtx, cancel := context.WithTimeout(context.Background(), controlTimeout)
-	defer cancel()
-
 	qctx, qcancel := context.WithTimeout(ctx, codeGraphQueryTimeout)
 	defer qcancel()
 
+	// Finalize with a fresh timeout at write time: cold index builds or large
+	// greps can exceed controlTimeout (3s), so an entry-scoped finCtx expires
+	// before the DB write and leaves codegraph_queries stuck in 'running'.
 	fail := func(err error) {
+		finCtx, cancel := context.WithTimeout(context.Background(), controlTimeout)
+		defer cancel()
 		msg := err.Error()
 		if ferr := r.q().FailCodeGraphQuery(finCtx, store.FailCodeGraphQueryParams{
 			ID:    job.ID,
@@ -195,6 +197,8 @@ func (r *Runner) runCodeGraphQuery(ctx context.Context, c runCtx, job store.Code
 		fail(fmt.Errorf("marshal codegraph result: %w", err))
 		return
 	}
+	finCtx, cancel := context.WithTimeout(context.Background(), controlTimeout)
+	defer cancel()
 	if err := r.q().CompleteCodeGraphQuery(finCtx, store.CompleteCodeGraphQueryParams{
 		ID:     job.ID,
 		Result: raw,

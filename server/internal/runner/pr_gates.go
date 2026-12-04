@@ -209,10 +209,12 @@ func (r *Runner) startPRGatesWorker(ctx context.Context, c runCtx, dir string) f
 }
 
 func (r *Runner) runPRGateJob(ctx context.Context, c runCtx, job store.PrGateJob, defaultDir string) {
-	finCtx, cancel := context.WithTimeout(context.Background(), controlTimeout)
-	defer cancel()
-
+	// Finalize with a fresh timeout at write time: the job itself can run for
+	// minutes, so an entry-scoped controlTimeout (3s) expires before completion
+	// and leaves pr_gate_jobs stuck in 'running' until the caller's poll timeout.
 	fail := func(err error) {
+		finCtx, cancel := context.WithTimeout(context.Background(), controlTimeout)
+		defer cancel()
 		if ferr := r.q().FailPRGateJob(finCtx, store.FailPRGateJobParams{
 			ID:    job.ID,
 			Error: err.Error(),
@@ -281,6 +283,8 @@ func (r *Runner) runPRGateJob(ctx context.Context, c runCtx, job store.PrGateJob
 		fail(fmt.Errorf("marshal pr gate result: %w", err))
 		return
 	}
+	finCtx, cancel := context.WithTimeout(context.Background(), controlTimeout)
+	defer cancel()
 	if err := r.q().CompletePRGateJob(finCtx, store.CompletePRGateJobParams{
 		ID:     job.ID,
 		Result: raw,
