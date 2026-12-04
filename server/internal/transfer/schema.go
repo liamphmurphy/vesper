@@ -281,13 +281,10 @@ func loadOrder(tables map[string]Table, fks []foreignKey) (order []string, defer
 			emit(ready[0])
 			continue
 		}
-		// Stuck in a cycle: break it at the table with the fewest unloaded parents.
-		var stuck []string
-		for n := range tables {
-			if !done[n] {
-				stuck = append(stuck, n)
-			}
-		}
+		// Stuck in a cycle: break a source SCC (a real cycle with no unloaded
+		// parents outside the cycle) so downstream child tables are never
+		// emitted ahead of their parents.
+		stuck := sourceSCCNodes(tables, parents, children, done)
 		slices.SortFunc(stuck, func(a, b string) int {
 			if remaining[a] != remaining[b] {
 				return remaining[a] - remaining[b]
@@ -305,4 +302,78 @@ func loadOrder(tables map[string]Table, fks []foreignKey) (order []string, defer
 		emit(n)
 	}
 	return order, deferred
+}
+
+// sourceSCCNodes finds all unloaded tables that belong to a strongly connected
+// component with no unloaded parents outside that component.
+func sourceSCCNodes(tables map[string]Table, parents map[string]map[string]bool, children map[string][]string, done map[string]bool) []string {
+	var (
+		nextIndex int
+		index     = map[string]int{}
+		lowlink   = map[string]int{}
+		onStack   = map[string]bool{}
+		stack     []string
+		sccID     = map[string]int{}
+		sccs      [][]string
+	)
+	var strongConnect func(v string)
+	strongConnect = func(v string) {
+		nextIndex++
+		index[v] = nextIndex
+		lowlink[v] = nextIndex
+		stack = append(stack, v)
+		onStack[v] = true
+		for _, w := range children[v] {
+			if done[w] {
+				continue
+			}
+			if index[w] == 0 {
+				strongConnect(w)
+				if lowlink[w] < lowlink[v] {
+					lowlink[v] = lowlink[w]
+				}
+			} else if onStack[w] && index[w] < lowlink[v] {
+				lowlink[v] = index[w]
+			}
+		}
+		if lowlink[v] == index[v] {
+			id := len(sccs)
+			var comp []string
+			for {
+				w := stack[len(stack)-1]
+				stack = stack[:len(stack)-1]
+				onStack[w] = false
+				sccID[w] = id
+				comp = append(comp, w)
+				if w == v {
+					break
+				}
+			}
+			sccs = append(sccs, comp)
+		}
+	}
+	for n := range tables {
+		if !done[n] && index[n] == 0 {
+			strongConnect(n)
+		}
+	}
+	var out []string
+	for id, comp := range sccs {
+		hasExternalParent := false
+		for _, u := range comp {
+			for p := range parents[u] {
+				if !done[p] && sccID[p] != id {
+					hasExternalParent = true
+					break
+				}
+			}
+			if hasExternalParent {
+				break
+			}
+		}
+		if !hasExternalParent {
+			out = append(out, comp...)
+		}
+	}
+	return out
 }
