@@ -129,6 +129,24 @@ func TestRunRefusesToolsOutsideItsList(t *testing.T) {
 	if calls.Load() != 0 {
 		t.Fatalf("invoker ran %d times for a refused tool", calls.Load())
 	}
+
+	// Not every refused name is a write tool: Code Mode's own tools and typos
+	// are refused too, so the error points at the list instead of guessing.
+	for _, name := range []string{"search_tools", "read_pgae"} {
+		res := run(t, Request{Invoke: counting, Code: fmt.Sprintf(`
+			try { await tools.%s({}); return "called"; } catch (e) { return e.message; }`, name)})
+		wantStatus(t, res, StatusOK, "")
+		var msg string
+		if err := json.Unmarshal(res.Result, &msg); err != nil {
+			t.Fatalf("result = %s: %v", res.Result, err)
+		}
+		if strings.Contains(msg, "write tool") || !strings.Contains(msg, "search_tools lists") {
+			t.Fatalf("refusing tools.%s says %q", name, msg)
+		}
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("invoker ran %d times for a refused tool", calls.Load())
+	}
 }
 
 func TestRunEnforcesLimits(t *testing.T) {
