@@ -41,7 +41,8 @@ VESPER_CODESIGN_IDENTITY="Vesper Local Signing" make mac-app
 
 Put the variable in your shell profile to use it for every build. The first launch after switching
 identity asks again for Keychain and privacy access; after that it doesn't. `bin/vesper` always gets
-`deploy/microvm/vz.entitlements` (Virtualization.framework), whichever identity signs it.
+`deploy/microvm/vz.entitlements` (Virtualization.framework, plus unsigned executable memory for
+run_script's WebAssembly sandbox), whichever identity signs it.
 
 This is for local builds. It isn't a Developer ID signature and the app is not notarised, so
 Gatekeeper still asks on a Mac that downloaded it.
