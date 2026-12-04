@@ -187,6 +187,7 @@ private struct ChatTargetTickerView: View {
         case .web, .webPage: "globe"
         case .wiki: "book"
         case .subagent: "person.2"
+        case .script: "curlybraces"
         case .commit, .push, .pullRequest, .repoHistory, .github: "arrow.triangle.branch"
         case .image, .imageView: "photo"
         default: "sparkle"
@@ -869,7 +870,14 @@ struct ChatFinishedTurnCardView: View {
                                 .foregroundStyle(p.accent)
                             }
                             ForEach(failureFold.shown, id: \.key) { step in
-                                ChatTurnStepRowView(step: step, live: false)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    ChatTurnStepRowView(step: step, live: false)
+                                    if let script = turn.script(for: step) {
+                                        // Aligned with the row's title, past its status icon.
+                                        ChatScriptStepDetailView(script: script)
+                                            .padding(.leading, 20)
+                                    }
+                                }
                             }
                         }
 
@@ -946,7 +954,8 @@ struct ChatTurnStepRowView: View {
                 if let detail = step.detail, !detail.isEmpty {
                     Text(detail)
                         .font(.system(size: theme.pointSize(.micro), design: .monospaced))
-                        .foregroundStyle(p.tertiaryText)
+                        // A failed script's detail is its error ("runtime_error · line 3").
+                        .foregroundStyle(step.scriptId != nil && step.state == .failed ? failedColor : p.tertiaryText)
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
@@ -1291,6 +1300,15 @@ struct ChatLiveActivityCardView: View {
                     if !activity.subagents.isEmpty {
                         Divider()
                         ChatSubagentLanesView(lanes: activity.subagents, now: now, live: !isStopping)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 9)
+                    }
+
+                    // Code Mode `run_script`: the calls inside a script never reach the harness's
+                    // own tool stream, so the card shows them here as they run.
+                    if let script = activity.activeScript {
+                        Divider()
+                        ChatScriptLiveSectionView(script: script, now: now, live: !isStopping)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 9)
                     }
