@@ -40,26 +40,28 @@ type GateResult struct {
 // Report is the full live progress snapshot and final verification receipt for
 // a PR quality gate evaluation.
 type Report struct {
-	Status          string       `json:"status"`
-	Preset          string       `json:"preset,omitempty"`
-	PersonaName     string       `json:"persona_name,omitempty"`
-	Repository      string       `json:"repository,omitempty"`
-	Branch          string       `json:"branch,omitempty"`
-	ConfigSource    string       `json:"config_source,omitempty"`
-	ConfigModified  bool         `json:"config_modified,omitempty"`
-	DraftPRURL      string       `json:"draft_pr_url,omitempty"`
-	DraftPRNumber   int          `json:"draft_pr_number,omitempty"`
-	StartedAt       *time.Time   `json:"started_at,omitempty"`
-	FinishedAt      *time.Time   `json:"finished_at,omitempty"`
-	DurationMs      int64        `json:"duration_ms,omitempty"`
-	PassedCount     int          `json:"passed_count"`
-	FailedCount     int          `json:"failed_count"`
-	SkippedCount    int          `json:"skipped_count"`
-	RunningCount    int          `json:"running_count"`
-	TotalCount      int          `json:"total_count"`
-	BlockAutoPush   bool         `json:"block_auto_push"`
-	RequireOverride bool         `json:"require_override"`
-	Checks          []GateResult `json:"checks"`
+	Status                 string       `json:"status"`
+	Preset                 string       `json:"preset,omitempty"`
+	PersonaName            string       `json:"persona_name,omitempty"`
+	Repository             string       `json:"repository,omitempty"`
+	Branch                 string       `json:"branch,omitempty"`
+	ConfigSource           string       `json:"config_source,omitempty"`
+	ConfigModified         bool         `json:"config_modified,omitempty"`
+	DraftPRURL             string       `json:"draft_pr_url,omitempty"`
+	DraftPRNumber          int          `json:"draft_pr_number,omitempty"`
+	StartedAt              *time.Time   `json:"started_at,omitempty"`
+	FinishedAt             *time.Time   `json:"finished_at,omitempty"`
+	DurationMs             int64        `json:"duration_ms,omitempty"`
+	PassedCount            int          `json:"passed_count"`
+	FailedCount            int          `json:"failed_count"`
+	SkippedCount           int          `json:"skipped_count"`
+	RunningCount           int          `json:"running_count"`
+	TotalCount             int          `json:"total_count"`
+	BlockAutoPush          bool         `json:"block_auto_push"`
+	RequireOverride        bool         `json:"require_override"`
+	RemediationAttempt     int          `json:"remediation_attempt,omitempty"`
+	MaxRemediationAttempts int          `json:"max_remediation_attempts,omitempty"`
+	Checks                 []GateResult `json:"checks"`
 }
 
 // DiffFile is the minimal language-agnostic view of one changed file in a diff.
