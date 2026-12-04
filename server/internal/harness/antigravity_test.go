@@ -190,11 +190,11 @@ func TestAntigravityInvocation(t *testing.T) {
 			t.Errorf("%s contains the run token", p)
 		}
 	}
-	srv := cfg.MCPServers["lazyagents"].(map[string]any)
+	srv := cfg.MCPServers["vesper"].(map[string]any)
 	if srv["serverUrl"] != "http://api:8000/mcp" || srv["headers"].(map[string]any)["Authorization"] != "Bearer {{token}}" {
 		t.Fatalf("mcp = %v", srv)
 	}
-	if !slices.Contains(rules(cfg, "allow"), "mcp(lazyagents/*)") {
+	if !slices.Contains(rules(cfg, "allow"), "mcp(vesper/*)") {
 		t.Fatalf("allow = %v", rules(cfg, "allow"))
 	}
 }
@@ -284,7 +284,7 @@ func TestAntigravityConnectorsAndInstallInContainers(t *testing.T) {
 	}
 	// Vesper's core tools + codegraph tools (since repo:read is allowed) load up front;
 	// connectors stay lazy (TestAgyProbe/turn).
-	tools, _ := cfg.MCPServers[lazyagentsServer].(map[string]any)["tools"].(map[string]any)
+	tools, _ := cfg.MCPServers[vesperMCPServer].(map[string]any)["tools"].(map[string]any)
 	for _, name := range agentdef.EagerToolsForSpec(s) {
 		if tl, _ := tools[name].(map[string]any); tl["eager"] != true {
 			t.Errorf("%s isn't eager: %v", name, tools)
@@ -301,7 +301,7 @@ func TestAntigravityConnectorsAndInstallInContainers(t *testing.T) {
 
 	// Non-coding turns (repo:read denied) keep codegraph tools lazy to save prompt tokens.
 	_, nonCodeCfg := agyInvocation(t, spec("repo:read", "denied"), Turn{Prompt: "chat"})
-	nonCodeTools, _ := nonCodeCfg.MCPServers[lazyagentsServer].(map[string]any)["tools"].(map[string]any)
+	nonCodeTools, _ := nonCodeCfg.MCPServers[vesperMCPServer].(map[string]any)["tools"].(map[string]any)
 	for _, name := range agentdef.EagerCodeVesperTools {
 		if nonCodeTools[name] != nil {
 			t.Errorf("non-coding turn marked %s eager: %v", name, nonCodeTools)
@@ -365,8 +365,8 @@ func TestAgyPolicyHookAgreesWithTheParser(t *testing.T) {
 		{"read_file", map[string]any{"Path": "/workspace/a.go", "StartLine": 1.0}},
 		{"write_file", map[string]any{"Path": "/workspace/b.go", "Content": "package b"}},
 		{"edit_file", map[string]any{"Path": "/workspace/c.go", "Target": "a", "Replacement": "b"}},
-		{"call_mcp_tool", map[string]any{"ServerName": "lazyagents", "ToolName": "get_ticket", "Arguments": map[string]any{"ticket": "X-1"}}},
-		{"call_mcp_tool", map[string]any{"ServerName": "lazyagents"}},
+		{"call_mcp_tool", map[string]any{"ServerName": "vesper", "ToolName": "get_ticket", "Arguments": map[string]any{"ticket": "X-1"}}},
+		{"call_mcp_tool", map[string]any{"ServerName": "vesper"}},
 		{"invoke_subagent", map[string]any{"TypeName": "general", "Role": "helper", "Prompt": "run ls"}},
 		{"swarm", map[string]any{"action": "add"}},
 		{"run_workflow", map[string]any{"Description": "Fan out tickets"}},
@@ -379,7 +379,7 @@ func TestAgyPolicyHookAgreesWithTheParser(t *testing.T) {
 		{"grep_search", map[string]any{"Query": "TODO", "SearchPath": "/workspace"}},
 		{"find_by_name", map[string]any{"Pattern": "*.go", "SearchPath": "/workspace"}},
 		{"read_url_content", map[string]any{"Url": "https://go.dev"}},
-		{"mcp_lazyagents_get_ticket", map[string]any{"ticket": "X-1"}},
+		{"mcp_vesper_get_ticket", map[string]any{"ticket": "X-1"}},
 		{"browser_subagent", map[string]any{"Task": "x"}},
 	} {
 		got.Tool, got.Input = "", nil
@@ -417,7 +417,7 @@ func TestAntigravityToolNamesInEvents(t *testing.T) {
 	for in, want := range map[string]string{
 		"run_command": "Bash", "read_file": "Read", "write_file": "Write", "edit_file": "Edit", "invoke_subagent": "Agent", "run_workflow": "Agent",
 		"view_file": "Read", "write_to_file": "Write", "replace_file_content": "Edit", "call_mcp_tool": "call_mcp_tool",
-		"mcp_lazyagents_search_knowledge": "mcp__lazyagents_search_knowledge", "browser_subagent": "browser_subagent",
+		"mcp_vesper_search_knowledge": "mcp__vesper_search_knowledge", "browser_subagent": "browser_subagent",
 	} {
 		if got, _ := antigravityTool(in, nil); got != want {
 			t.Errorf("%s → %s, want %s", in, got, want)
@@ -425,9 +425,23 @@ func TestAntigravityToolNamesInEvents(t *testing.T) {
 	}
 	// Every MCP tool arrives through call_mcp_tool; the policy must see it as
 	// that server's tool, or a read-only chat is refused its own tools.
-	tool, input := antigravityTool("call_mcp_tool", map[string]any{"ServerName": "lazyagents", "ToolName": "list_tickets", "Arguments": map[string]any{"q": "x"}})
-	if tool != "mcp__lazyagents__list_tickets" || input["q"] != "x" {
+	tool, input := antigravityTool("call_mcp_tool", map[string]any{"ServerName": "vesper", "ToolName": "list_tickets", "Arguments": map[string]any{"q": "x"}})
+	if tool != "mcp__vesper__list_tickets" || input["q"] != "x" {
 		t.Fatalf("call_mcp_tool → %s %v", tool, input)
+	}
+	// Both current vesper and legacy lazyagents prefixes normalize to bare tool names.
+	for in, want := range map[string]string{
+		"mcp__vesper__list_tickets":     "list_tickets",
+		"mcp__vesper_search_knowledge":  "search_knowledge",
+		"mcp_vesper_run_subagent":       "run_subagent",
+		"mcp__lazyagents__list_tickets": "list_tickets",
+		"mcp__lazyagents_list_tickets":  "list_tickets",
+		"mcp_lazyagents_run_subagent":   "run_subagent",
+		"mcp__github__list_issues":      "mcp__github__list_issues",
+	} {
+		if got := agyVesperToolName(in); got != want {
+			t.Errorf("agyVesperToolName(%q) = %q, want %q", in, got, want)
+		}
 	}
 }
 

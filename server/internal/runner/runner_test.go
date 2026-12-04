@@ -276,7 +276,9 @@ func (e env) eventTypes(runID uuid.UUID) string {
 			s += ":" + st
 		}
 		if tool, ok := p["tool"].(string); ok {
-			s += ":" + strings.TrimPrefix(tool, "mcp__lazyagents__")
+			tool = strings.TrimPrefix(tool, "mcp__vesper__")
+			tool = strings.TrimPrefix(tool, "mcp__lazyagents__")
+			s += ":" + tool
 		}
 		out = append(out, s)
 	}

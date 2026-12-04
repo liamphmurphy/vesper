@@ -43,7 +43,7 @@ LINE_RULES = [
         "no-vendor-native-tool-reliance",
         ["server/internal/**/*.go", "server/internal/**/*.md"],
         ADAPTER_PLUMBING_GO + ["server/internal/runs/toolpolicy.go", "server/internal/agentapi/transport.go"],
-        re.compile(r'(\b(?:TodoWrite|ToolSearch|TaskCreate|TaskUpdate|TaskList|TaskGet|update_plan|invoke_subagent|define_subagent|manage_subagents|update_steps|ask_question)\b|mcp_lazyagents_|anthropic/alwaysLoad|\.claude/(?:skills|settings)|\.codex/|\.gemini/(?:antigravity|config)|\b(?:CLAUDE_CODE_[A-Z0-9_]+|CODEX_HOME|ANTIGRAVITY_[A-Z0-9_]+)\b)'),
+        re.compile(r'(\b(?:TodoWrite|ToolSearch|TaskCreate|TaskUpdate|TaskList|TaskGet|update_plan|invoke_subagent|define_subagent|manage_subagents|update_steps|ask_question)\b|mcp_(?:lazyagents|vesper)_|anthropic/alwaysLoad|\.claude/(?:skills|settings)|\.codex/|\.gemini/(?:antigravity|config)|\b(?:CLAUDE_CODE_[A-Z0-9_]+|CODEX_HOME|ANTIGRAVITY_[A-Z0-9_]+)\b)'),
         True,
         "Do not rely on vendor-specific built-in harness tools, private config dirs, or vendor env vars in Vesper tooling/instructions",
     ),

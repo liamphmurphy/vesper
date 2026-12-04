@@ -146,7 +146,7 @@ func (t *planTracker) repeat(steps []PlanStep) bool {
 }
 
 func planToolOf(tool string) string {
-	tool = strings.TrimPrefix(tool, "mcp__"+lazyagentsServer+"__")
+	tool = claudeToolName(tool)
 	switch tool {
 	case "TodoWrite", "TaskCreate", "TaskUpdate", PlanToolName:
 		return tool

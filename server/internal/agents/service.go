@@ -80,7 +80,7 @@ func DecodeOverride(raw []byte) (agentdef.Override, error) {
 func DefaultSpec() agentdef.Spec {
 	s := agentdef.Spec{
 		Harness: agentdef.HarnessClaudeCode, Model: "sonnet-5.5",
-		Instructions: "Post a plan with lazyagents.post_plan before editing anything.\n",
+		Instructions: "Post a plan with vesper.post_plan before editing anything.\n",
 		Scopes: map[string]agentdef.Mode{
 			"repo:read": agentdef.Allowed, "repo:write": agentdef.Allowed, "tests:run": agentdef.Allowed,
 			"db:migrate": agentdef.RequiresApproval, "deploy:staging": agentdef.Denied,

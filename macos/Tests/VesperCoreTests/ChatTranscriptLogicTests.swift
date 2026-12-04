@@ -346,7 +346,13 @@ final class ChatTranscriptLogicTests: XCTestCase {
     // MARK: - ChatTurnActivity
 
     func testTurnActivityFoldingAndStepRail() {
+        XCTAssertEqual(ChatTurnActivity.bareTool("mcp__vesper__read_page"), "read_page")
+        XCTAssertEqual(ChatTurnActivity.bareTool("mcp_vesper_read_page"), "read_page")
+        XCTAssertEqual(ChatTurnActivity.bareTool("vesper.read_page"), "read_page")
+        // Legacy pre-rename tool prefixes remain supported for stored historical run events.
         XCTAssertEqual(ChatTurnActivity.bareTool("mcp__lazyagents__read_page"), "read_page")
+        XCTAssertEqual(ChatTurnActivity.bareTool("mcp_lazyagents_read_page"), "read_page")
+        XCTAssertEqual(ChatTurnActivity.bareTool("lazyagents.read_page"), "read_page")
         XCTAssertEqual(ChatTurnActivity.bareTool("mcp__github__create_pull_request"), "github.create_pull_request")
         XCTAssertEqual(ChatTurnActivity.statusOf(tool: "Bash", input: .object(["command": .string("go test ./...")])).kind, .tests)
         XCTAssertEqual(ChatTurnActivity.statusOf(tool: "reply_block", input: .object(["kind": .string("chart")])).kind, .chart)
@@ -815,7 +821,7 @@ final class ChatTranscriptLogicTests: XCTestCase {
             "developer.apple.com/documentation/swiftui"
         )
         XCTAssertEqual(
-            ChatTurnActivity.targetOf(tool: "mcp__lazyagents__run_subagents", input: .object(["tasks": .array([.object([:]), .object([:]), .object([:])])])),
+            ChatTurnActivity.targetOf(tool: "mcp__vesper__run_subagents", input: .object(["tasks": .array([.object([:]), .object([:]), .object([:])])])),
             "3 parallel workers"
         )
 
@@ -841,7 +847,7 @@ final class ChatTranscriptLogicTests: XCTestCase {
                 "text": .string("Surprise: ActivitySceneView was capped at 24fps."),
             ]),
             ChatRunEvent(seq: 5, type: "tool_call", at: "2026-11-28T05:00:05Z", payload: [
-                "id": .string("c2"), "tool": .string("mcp__lazyagents__run_subagents"),
+                "id": .string("c2"), "tool": .string("mcp__vesper__run_subagents"),
                 "input": .object(["tasks": .array([.object([:]), .object([:])])]),
             ]),
             // Two parallel subagents racing inside c2: sub-a finishes, sub-b is actively grepping.

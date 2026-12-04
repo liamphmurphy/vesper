@@ -12,7 +12,7 @@ final class PRGatesLiveActivityTests: XCTestCase {
                 at: "2023-11-14T22:13:25Z",
                 payload: [
                     "id": .string("tc-1"),
-                    "tool": .string("mcp__lazyagents__run_pr_gates"),
+                    "tool": .string("mcp__vesper__run_pr_gates"),
                     "input": .object(["branch": .string("feat/pr-gates")]),
                 ]
             ),

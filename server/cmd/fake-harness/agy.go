@@ -46,8 +46,8 @@ func agyStepUpdate(state, typ string, extra map[string]any) {
 // agyCall renames a Claude-style tool call to agy's: every MCP tool goes
 // through call_mcp_tool.
 func agyCall(name string, input any) (string, any) {
-	if rest, ok := strings.CutPrefix(name, "mcp__lazyagents__"); ok {
-		return "call_mcp_tool", map[string]any{"ServerName": "lazyagents", "ToolName": rest, "Arguments": input}
+	if rest, ok := strings.CutPrefix(name, "mcp__vesper__"); ok {
+		return "call_mcp_tool", map[string]any{"ServerName": "vesper", "ToolName": rest, "Arguments": input}
 	}
 	return name, input
 }
@@ -156,7 +156,10 @@ func agyMCP() (url string, headers map[string]string, err error) {
 	if err = json.Unmarshal(raw, &cfg); err != nil {
 		return "", nil, err
 	}
-	srv := cfg.MCPServers["lazyagents"]
+	srv, ok := cfg.MCPServers["vesper"]
+	if !ok {
+		srv = cfg.MCPServers["lazyagents"]
+	}
 	h := map[string]string{}
 	for k, v := range srv.Headers {
 		h[k] = strings.ReplaceAll(v, "{{token}}", os.Getenv(cfg.TokenEnv))

@@ -92,7 +92,7 @@ func buildClaudeConfig(ws Workspace, t Turn, commandHook bool) (claudeConfig, er
 		env["MCP_TOOL_TIMEOUT"] = strconv.Itoa(agentdef.CapsOf(agentdef.HarnessClaudeCode).MCPToolTimeoutSec * 1000)
 		// The run token is written into the (git-excluded) config; it's
 		// revoked when the run ends.
-		servers[lazyagentsServer] = mcpEntry{Type: "http", URL: ws.MCPURL, Headers: map[string]string{"Authorization": "Bearer " + ws.Token}}
+		servers[vesperMCPServer] = mcpEntry{Type: "http", URL: ws.MCPURL, Headers: map[string]string{"Authorization": "Bearer " + ws.Token}}
 		for _, m := range spec.MCPServers {
 			if m.Connector {
 				servers[m.Name] = mcpEntry{Type: "http", URL: ws.MCPURL + "/connectors/" + m.Name, Headers: map[string]string{"Authorization": "Bearer " + ws.Token}}
@@ -122,7 +122,7 @@ func buildClaudeConfig(ws Workspace, t Turn, commandHook bool) (claudeConfig, er
 		allow = []string{"Read", "Edit", "Write", "Glob", "Grep", "TodoWrite", "TaskCreate", "TaskUpdate", "Skill", "ToolSearch"}
 	}
 	if !noMCP {
-		allow = append([]string{"mcp__" + lazyagentsServer}, allow...)
+		allow = append([]string{"mcp__" + vesperMCPServer}, allow...)
 		for _, m := range spec.MCPServers {
 			allow = append(allow, "mcp__"+m.Name)
 		}
@@ -139,7 +139,7 @@ func buildClaudeConfig(ws Workspace, t Turn, commandHook bool) (claudeConfig, er
 	if readonly && !noTools {
 		allow = []string{"Read", "Glob", "Grep", "ToolSearch"}
 		if !noMCP {
-			allow = append([]string{"mcp__" + lazyagentsServer}, allow...)
+			allow = append([]string{"mcp__" + vesperMCPServer}, allow...)
 			for _, m := range spec.MCPServers {
 				if m.Connector {
 					allow = append(allow, "mcp__"+m.Name)

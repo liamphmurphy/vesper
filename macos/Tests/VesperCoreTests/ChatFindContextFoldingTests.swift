@@ -117,7 +117,7 @@ final class ChatFindContextFoldingTests: XCTestCase {
         let events: [ChatRunEvent] = [
             ChatRunEvent(seq: 1, type: "tool_call", at: "2026-11-27T10:00:01Z", payload: [
                 "id": .string("c1"),
-                "tool": .string("mcp__lazyagents__save_memory"),
+                "tool": .string("mcp__vesper__save_memory"),
                 "input": .object(["title": .string("Prefers Go"), "summary": .string("Strong Go preference"), "type": .string("preference")]),
             ]),
             ChatRunEvent(seq: 2, type: "tool_result", at: "2026-11-27T10:00:02Z", payload: [
@@ -126,17 +126,26 @@ final class ChatFindContextFoldingTests: XCTestCase {
             ]),
             ChatRunEvent(seq: 3, type: "tool_call", at: "2026-11-27T10:00:03Z", payload: [
                 "id": .string("c2"),
-                "tool": .string("mcp_lazyagents_forget_memory"),
+                "tool": .string("mcp_vesper_forget_memory"),
                 "input": .object(["id": .string("mem-2")]),
             ]),
             ChatRunEvent(seq: 4, type: "tool_result", at: "2026-11-27T10:00:04Z", payload: [
                 "id": .string("c2"),
                 "output": .string("{\"forgotten\":\"mem-2\",\"title\":\"Old habit\"}"),
             ]),
+            ChatRunEvent(seq: 5, type: "tool_call", at: "2026-11-27T10:00:05Z", payload: [
+                "id": .string("c3"),
+                "tool": .string("mcp_lazyagents_update_memory"),
+                "input": .object(["id": .string("mem-3"), "title": .string("Legacy event"), "summary": .string("Still parsed")]),
+            ]),
+            ChatRunEvent(seq: 6, type: "tool_result", at: "2026-11-27T10:00:06Z", payload: [
+                "id": .string("c3"),
+                "output": .string("{\"id\":\"mem-3\",\"action\":\"updated\",\"about\":\"person\",\"title\":\"Legacy event\"}"),
+            ]),
         ]
 
         let turn = ChatTurnActivity.finishedTurn(events: events, outcome: .done)
-        XCTAssertEqual(turn.memoryDiffs.count, 2)
+        XCTAssertEqual(turn.memoryDiffs.count, 3)
         XCTAssertEqual(turn.memoryDiffs[0].action, .created)
         XCTAssertEqual(turn.memoryDiffs[0].memoryId, "mem-1")
         XCTAssertEqual(turn.memoryDiffs[0].title, "Prefers Go")

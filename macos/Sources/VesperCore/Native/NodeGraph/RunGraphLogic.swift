@@ -376,7 +376,7 @@ public enum RunGraphLogic {
 
     private static func delegateChild(call: API.RunEvent, children: [API.Run]) -> API.Run? {
         let tool = normalizedToolName(jsonString(call.payload["tool"]))
-        guard tool == "lazyagents.delegate" else { return nil }
+        guard tool == "vesper.delegate" || tool == "lazyagents.delegate" || tool == "delegate" else { return nil }
         let rawHandle = jsonString(call.payload["input"]?["agent"])
         let handle = rawHandle.hasPrefix("@") ? String(rawHandle.dropFirst()) : rawHandle
         guard !handle.isEmpty else { return nil }

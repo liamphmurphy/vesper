@@ -6,7 +6,7 @@ import urllib.request
 
 def main():
     try:
-        event = {"tool_name": "mcp__lazyagents__whoami", "tool_input": {}} if sys.argv[1:] == ["--check"] else json.load(sys.stdin)
+        event = {"tool_name": "mcp__vesper__whoami", "tool_input": {}} if sys.argv[1:] == ["--check"] else json.load(sys.stdin)
         headers = {"Content-Type": "application/json", "Authorization": "Bearer " + os.environ["LAZYAGENTS_POLICY_TOKEN"]}
         job_id = os.environ.get("LAZYAGENTS_SUBAGENT_JOB_ID", "")
         if job_id:

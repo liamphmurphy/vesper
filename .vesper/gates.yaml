@@ -154,7 +154,7 @@ forbidden_patterns:
 
   - id: no-vendor-native-tool-reliance
     name: No reliance on vendor-specific harness tools or paths
-    pattern: '^\s*([^/\s]|/[^/*]).*(\b(TodoWrite|ToolSearch|TaskCreate|TaskUpdate|TaskList|TaskGet|update_plan|invoke_subagent|define_subagent|manage_subagents|update_steps|ask_question)\b|mcp_lazyagents_|anthropic/alwaysLoad|\.claude/(skills|settings)|\.codex/|\.gemini/(antigravity|config)|\b(CLAUDE_CODE_[A-Z0-9_]+|CODEX_HOME|ANTIGRAVITY_[A-Z0-9_]+)\b)'
+    pattern: '^\s*([^/\s]|/[^/*]).*(\b(TodoWrite|ToolSearch|TaskCreate|TaskUpdate|TaskList|TaskGet|update_plan|invoke_subagent|define_subagent|manage_subagents|update_steps|ask_question)\b|mcp_(?:lazyagents|vesper)_|anthropic/alwaysLoad|\.claude/(skills|settings)|\.codex/|\.gemini/(antigravity|config)|\b(CLAUDE_CODE_[A-Z0-9_]+|CODEX_HOME|ANTIGRAVITY_[A-Z0-9_]+)\b)'
     paths:
       - "server/internal/**/*.go"
       - "server/internal/**/*.md"

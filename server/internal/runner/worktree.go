@@ -94,7 +94,7 @@ cd ` + wt + `
 echo "PREV $(git rev-parse HEAD)"
 if git merge-base --is-ancestor HEAD ` + pb + `; then git merge -q --ff-only ` + pb + ` >/dev/null; else echo DIVERGED; fi
 mkdir -p .lazyagents/context
-if [ -f AGENTS.md ] && ! grep -q 'lazyagents:start' AGENTS.md; then cp AGENTS.md .lazyagents/AGENTS.repo.md; fi
+if [ -f AGENTS.md ] && ! grep -qE '(vesper|lazyagents):start' AGENTS.md; then cp AGENTS.md .lazyagents/AGENTS.repo.md; fi
 if git ls-files --error-unmatch AGENTS.md >/dev/null 2>&1; then git update-index --skip-worktree AGENTS.md; fi
 git rev-parse HEAD
 `

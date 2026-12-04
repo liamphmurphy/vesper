@@ -117,7 +117,7 @@ func Slug(name string) (string, error) {
 	if len(s) > 40 {
 		s = strings.TrimRight(s[:40], "-")
 	}
-	if s == agentdef.ReservedMCPName {
+	if s == agentdef.ReservedMCPName || s == agentdef.LegacyReservedMCPName {
 		return "", apperr.Invalid("name", "that name is reserved")
 	}
 	return s, nil

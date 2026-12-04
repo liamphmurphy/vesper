@@ -1,6 +1,7 @@
 .env
 .DS_Store
 server/tmp/
+server/fake-harness
 server/.lazyagents/runs/
 server/.lazyagents/blobs/
 

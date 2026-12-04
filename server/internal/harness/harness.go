@@ -155,7 +155,35 @@ func For(name string) (Harness, error) {
 
 // ---------------------------------------------------------------- shared
 
-const lazyagentsServer = agentdef.ReservedMCPName
+const (
+	vesperMCPServer = agentdef.ReservedMCPName
+	legacyMCPServer = agentdef.LegacyReservedMCPName
+)
+
+func subagentGuideForHarness(spec agentdef.Resolved) string {
+	guide := agentdef.SubagentGuide(spec)
+	if guide == "" || spec.Harness != agentdef.HarnessAntigravity {
+		return guide
+	}
+	singleDecl := "mcp_" + vesperMCPServer + "_run_subagent"
+	batchDecl := "mcp_" + vesperMCPServer + "_run_subagents"
+	guide = strings.Replace(guide, "Use `run_subagent` for a single subagent, and always use `run_subagents`",
+		"Use `run_subagent` (declared as `"+singleDecl+"`) for a single subagent, and always use `run_subagents` (declared as `"+batchDecl+"`)", 1)
+	extra := " Separate MCP tool calls serialize on Antigravity, so always batch parallel subagents in one `" + batchDecl + "` call. Do not use Antigravity's built-in `invoke_subagent`, `define_subagent`, `manage_subagents`, `swarm`, `run_workflow`, or `schedule` tools—always use `" + singleDecl + "` / `" + batchDecl + "` instead."
+	if strings.HasSuffix(guide, " Helpers share your checkout: never give two of them edits to the same files, and check what they changed before you rely on it.") {
+		const tail = " Helpers share your checkout: never give two of them edits to the same files, and check what they changed before you rely on it."
+		return strings.TrimSuffix(guide, tail) + extra + tail
+	}
+	return guide + extra
+}
+
+func planGuideForHarness(spec agentdef.Resolved) string {
+	guide := agentdef.PlanGuide(spec)
+	if guide == "" || spec.Harness != agentdef.HarnessAntigravity {
+		return guide
+	}
+	return strings.Replace(guide, "with `set_plan`:", "with `set_plan` (declared as `mcp_"+vesperMCPServer+"_set_plan`):", 1)
+}
 
 // clip shortens long tool output for the event stream; the raw log keeps it all.
 // thinkingClip bounds one thinking block in the run's events; the raw log keeps it all.
@@ -377,7 +405,7 @@ func ChatAgentsMDInSpace(spec agentdef.Resolved, contextFiles []string, _ string
 	}
 	// Other personas take work through tickets the person starts; a chat's own
 	// sub agents (agentdef.SubagentsOn) are the only help it starts itself.
-	if guide := agentdef.SubagentGuide(spec); guide != "" {
+	if guide := subagentGuideForHarness(spec); guide != "" {
 		b.WriteString(" Don't hand work to other personas.\n\n## Subagents\n\n" + guide + "\n\n")
 	} else {
 		b.WriteString(" Do not delegate work.\n\n")
@@ -385,7 +413,7 @@ func ChatAgentsMDInSpace(spec agentdef.Resolved, contextFiles []string, _ string
 	if guide := agentdef.CodeModeGuide(spec); guide != "" {
 		b.WriteString("## Scripts\n\n" + guide + "\n\n")
 	}
-	if guide := agentdef.PlanGuide(spec); guide != "" {
+	if guide := planGuideForHarness(spec); guide != "" {
 		b.WriteString(guide + "\n")
 	}
 	if !denied(spec, "wiki:write") {
@@ -438,7 +466,7 @@ func agentsMD(existing string, spec agentdef.Resolved, contextFiles []string, ti
 		b.WriteString("If you need a person, call request_approval or await_human and end your turn. Scopes marked requires_approval need request_approval first; brokered ones run via run_gated after approval. ")
 		b.WriteString("Your task brief is self-contained: call get_ticket only if it lacks context you need, and don't post plans or step updates.\n\n")
 	} else {
-		b.WriteString("You're running headless for Vesper. Use the `lazyagents` MCP tools to report progress: claim_ticket first (it returns the ticket, so skip get_ticket); ")
+		b.WriteString("You're running headless for Vesper. Use the `vesper` MCP tools to report progress: claim_ticket first (it returns the ticket, so skip get_ticket); ")
 		b.WriteString("post_plan once before editing (step 1 starts current), update_step(n, done) when a step finishes (the next step becomes current), check_criterion with ns to tick verified criteria together, request_approval before any scope that needs it, and complete_run at the end. ")
 		b.WriteString("Every tool call re-reads your whole context, so skip calls that don't add information. ")
 		b.WriteString("When you need a person (an approval, an answer), call request_approval or await_human and then end your turn: ")
@@ -453,7 +481,7 @@ func agentsMD(existing string, spec agentdef.Resolved, contextFiles []string, ti
 	if !denied(spec, "repo:read") {
 		b.WriteString(agentdef.BatchExplorationGuide + "\n\n")
 	}
-	if guide := agentdef.SubagentGuide(spec); guide != "" {
+	if guide := subagentGuideForHarness(spec); guide != "" {
 		b.WriteString("## Subagents\n\n" + guide + "\n\n")
 	}
 	if !delegated {
@@ -504,8 +532,13 @@ func agentsMD(existing string, spec agentdef.Resolved, contextFiles []string, ti
 	b.WriteString("Don't log what you did: use `write_note` under your memory folder only for durable lessons that would help a future run on this codebase, linked with [[…]] to what they're about. Reusable, general lessons go through `propose_pattern`; project-specific decisions belong in ADR/Architecture notes.\n")
 	b.WriteString(sectionEnd + "\n")
 	ours := b.String()
-	if i, j := strings.Index(existing, sectionStart), strings.Index(existing, sectionEnd); i >= 0 && j > i {
-		return []byte(existing[:i] + ours + strings.TrimPrefix(existing[j+len(sectionEnd):], "\n"))
+	for _, markers := range [][2]string{
+		{sectionStart, sectionEnd},
+		{legacySectionStart, legacySectionEnd},
+	} {
+		if i, j := strings.Index(existing, markers[0]), strings.Index(existing, markers[1]); i >= 0 && j > i {
+			return []byte(existing[:i] + ours + strings.TrimPrefix(existing[j+len(markers[1]):], "\n"))
+		}
 	}
 	if strings.TrimSpace(existing) == "" {
 		return []byte(ours)
@@ -514,8 +547,10 @@ func agentsMD(existing string, spec agentdef.Resolved, contextFiles []string, ti
 }
 
 const (
-	sectionStart = "<!-- lazyagents:start (generated for this run; edits are replaced) -->"
-	sectionEnd   = "<!-- lazyagents:end -->"
+	sectionStart       = "<!-- vesper:start (generated for this run; edits are replaced) -->"
+	sectionEnd         = "<!-- vesper:end -->"
+	legacySectionStart = "<!-- lazyagents:start (generated for this run; edits are replaced) -->"
+	legacySectionEnd   = "<!-- lazyagents:end -->"
 )
 
 func allowed(spec agentdef.Resolved, scope string) bool {

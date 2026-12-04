@@ -131,7 +131,8 @@ func TestValidation(t *testing.T) {
 		"scope":    {Model: "x", Scopes: map[string]Mode{"Repo Write": Allowed}},
 		"mode":     {Model: "x", Scopes: map[string]Mode{"repo:write": "sometimes"}},
 		"budget":   {Model: "x", Budget: Budget{MaxRuntime: "two hours"}},
-		"reserved": {Model: "x", MCPServers: []MCPServer{{Name: "lazyagents", URL: "http://x"}}},
+		"reserved":        {Model: "x", MCPServers: []MCPServer{{Name: "vesper", URL: "http://x"}}},
+		"legacy_reserved": {Model: "x", MCPServers: []MCPServer{{Name: "lazyagents", URL: "http://x"}}},
 		"url":      {Model: "x", MCPServers: []MCPServer{{Name: "files", URL: "file:///etc"}}},
 	}
 	for name, s := range cases {

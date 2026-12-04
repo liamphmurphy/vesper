@@ -100,7 +100,7 @@ func TestPolicyHookWithRelativeWorkspace(t *testing.T) {
 		var check struct {
 			Tool string `json:"tool"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&check); err != nil || check.Tool != "mcp__lazyagents__whoami" {
+		if err := json.NewDecoder(r.Body).Decode(&check); err != nil || check.Tool != "mcp__vesper__whoami" {
 			t.Errorf("preflight must only check read-only MCP access: %s %v", check.Tool, err)
 		}
 		calls.Add(1)

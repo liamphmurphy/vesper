@@ -121,14 +121,14 @@ func buildAgyConfig(ws Workspace, t Turn) (agyConfigBuild, error) {
 	}
 	toolTimeout := agentdef.CapsOf(agentdef.HarnessAntigravity).MCPToolTimeoutSec
 	if !noMCP {
-		addServer(lazyagentsServer, ws.MCPURL, true, toolTimeout)
+		addServer(vesperMCPServer, ws.MCPURL, true, toolTimeout)
 		// agy lists MCP tools lazily (the model reads a schema file before its
 		// first call); core tools load up front, plus codegraph tools on coding turns.
 		eager := map[string]any{}
 		for _, name := range agentdef.EagerToolsForSpec(spec) {
 			eager[name] = map[string]any{"eager": true}
 		}
-		servers[lazyagentsServer].(map[string]any)["tools"] = eager
+		servers[vesperMCPServer].(map[string]any)["tools"] = eager
 		for _, m := range spec.MCPServers {
 			if m.Connector {
 				addServer(m.Name, ws.MCPURL+"/connectors/"+m.Name, true, toolTimeout)
@@ -502,7 +502,7 @@ func (p *agyParser) step(s agyStep) []Event {
 			_ = json.Unmarshal(s.ToolInfo.Parameters, &input)
 		}
 		tool, canon := antigravityTool(name, input)
-		tool = strings.TrimPrefix(strings.TrimPrefix(tool, "mcp__"+lazyagentsServer+"_"), "_") // Vesper's own tools read as in Codex's events
+		tool = agyVesperToolName(tool) // Vesper's own tools read as in Codex's events
 		if !p.called[s.StepIndex] && (s.ToolInfo != nil || ended) {
 			p.called[s.StepIndex] = true
 			p.activity.reset()

@@ -645,11 +645,13 @@ public struct ChatTurnActivity: Sendable, Equatable {
             if let sep = tool.range(of: "__", range: afterPrefix..<tool.endIndex) {
                 let server = String(tool[afterPrefix..<sep.lowerBound])
                 let name = String(tool[sep.upperBound...])
-                return server == "lazyagents" ? name : "\(server).\(name)"
+                return (server == "vesper" || server == "lazyagents") ? name : "\(server).\(name)"
             }
         }
-        if tool.hasPrefix("lazyagents.") || tool.hasPrefix("lazyagents_") {
-            return String(tool.dropFirst("lazyagents.".count))
+        for prefix in ["mcp_vesper_", "mcp_lazyagents_", "vesper.", "vesper_", "lazyagents.", "lazyagents_"] {
+            if tool.hasPrefix(prefix) {
+                return String(tool.dropFirst(prefix.count))
+            }
         }
         return tool
     }
@@ -1167,10 +1169,7 @@ public struct ChatTurnActivity: Sendable, Equatable {
     public static func extractMemoryDiffs(from calls: [ChatToolCall]) -> [ChatMemoryDiff] {
         var diffs: [ChatMemoryDiff] = []
         for call in calls where call.done && !call.failed {
-            var name = bareTool(call.tool)
-            if name.hasPrefix("mcp_lazyagents_") {
-                name = String(name.dropFirst("mcp_lazyagents_".count))
-            }
+            let name = bareTool(call.tool)
             guard name == "save_memory" || name == "update_memory" || name == "forget_memory" else { continue }
             let inputObj: [String: JSONValue] = {
                 if case .object(let o) = call.input { return o }

@@ -439,7 +439,7 @@ func main() {
 		emit(map[string]any{"type": "thread.started", "thread_id": session})
 		emit(map[string]any{"type": "turn.started"})
 	} else {
-		emit(map[string]any{"type": "system", "subtype": "init", "model": "fake", "mcp_servers": []any{map[string]any{"name": "lazyagents", "status": "connected"}}})
+		emit(map[string]any{"type": "system", "subtype": "init", "model": "fake", "mcp_servers": []any{map[string]any{"name": "vesper", "status": "connected"}}})
 	}
 
 	// Conversation starters: a background prompt with no tools or MCP.
@@ -511,7 +511,7 @@ func main() {
 			// like a reply the person interrupts.
 			text("Halfway there: the ledger balances.")
 			emit(map[string]any{"type": "assistant", "message": map[string]any{"role": "assistant", "content": []any{
-				map[string]any{"type": "tool_use", "id": "toolu_partial", "name": "mcp__lazyagents__read_page", "input": map[string]any{"page": "Ledger"}}}}})
+				map[string]any{"type": "tool_use", "id": "toolu_partial", "name": "mcp__vesper__read_page", "input": map[string]any{"page": "Ledger"}}}}})
 			time.Sleep(60 * time.Second)
 		}
 		if hold := os.Getenv("FAKE_HARNESS_HOLD"); prompt == "held" && hold != "" {
@@ -689,7 +689,7 @@ func main() {
 		cfg.MCPServers = map[string]struct {
 			URL     string            `json:"url"`
 			Headers map[string]string `json:"headers"`
-		}{"lazyagents": {URL: mcpURL, Headers: map[string]string{"Authorization": "Bearer " + os.Getenv(tokenEnv)}}}
+		}{"vesper": {URL: mcpURL, Headers: map[string]string{"Authorization": "Bearer " + os.Getenv(tokenEnv)}}}
 	} else if agy {
 		var url string
 		var headers map[string]string
@@ -697,7 +697,7 @@ func main() {
 		cfg.MCPServers = map[string]struct {
 			URL     string            `json:"url"`
 			Headers map[string]string `json:"headers"`
-		}{"lazyagents": {URL: url, Headers: headers}}
+		}{"vesper": {URL: url, Headers: headers}}
 	} else {
 		var raw []byte
 		raw, err = os.ReadFile(cfgPath)
@@ -705,9 +705,12 @@ func main() {
 			err = json.Unmarshal(raw, &cfg)
 		}
 	}
-	srv := cfg.MCPServers["lazyagents"]
+	srv, ok := cfg.MCPServers["vesper"]
+	if !ok {
+		srv = cfg.MCPServers["lazyagents"]
+	}
 	if err != nil || srv.URL == "" {
-		result(true, "no lazyagents MCP server configured")
+		result(true, "no vesper MCP server configured")
 		os.Exit(2)
 	}
 	ctx, cancelTurn := context.WithCancel(context.Background())
@@ -751,10 +754,10 @@ func main() {
 		if codex {
 			items++
 			id = fmt.Sprintf("item_%d", items)
-			item("item.started", map[string]any{"id": id, "type": "mcp_tool_call", "server": "lazyagents", "tool": name, "arguments": a, "status": "in_progress"})
+			item("item.started", map[string]any{"id": id, "type": "mcp_tool_call", "server": "vesper", "tool": name, "arguments": a, "status": "in_progress"})
 		} else {
 			emit(map[string]any{"type": "assistant", "message": map[string]any{"role": "assistant", "content": []any{
-				map[string]any{"type": "tool_use", "id": id, "name": "mcp__lazyagents__" + name, "input": a}}}})
+				map[string]any{"type": "tool_use", "id": id, "name": "mcp__vesper__" + name, "input": a}}}})
 		}
 		callMu.Unlock()
 		res, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: a})
@@ -777,7 +780,7 @@ func main() {
 			if isErr {
 				status = "failed"
 			}
-			item("item.completed", map[string]any{"id": id, "type": "mcp_tool_call", "server": "lazyagents", "tool": name, "arguments": a,
+			item("item.completed", map[string]any{"id": id, "type": "mcp_tool_call", "server": "vesper", "tool": name, "arguments": a,
 				"result": map[string]any{"content": []any{map[string]any{"type": "text", "text": body}}}, "status": status})
 		} else {
 			emit(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": []any{

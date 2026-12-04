@@ -86,15 +86,15 @@ func buildCodexConfig(ws Workspace, t Turn, includeCacheInPerm bool) (codexConfi
 	if !noMCP {
 		toolTimeout := ".tool_timeout_sec=" + strconv.Itoa(agentdef.CapsOf(agentdef.HarnessCodex).MCPToolTimeoutSec)
 		cfg = append(cfg,
-			"mcp_servers."+lazyagentsServer+".url="+tomlString(ws.MCPURL),
-			"mcp_servers."+lazyagentsServer+".bearer_token_env_var="+tomlString(ws.TokenEnv),
+			"mcp_servers."+vesperMCPServer+".url="+tomlString(ws.MCPURL),
+			"mcp_servers."+vesperMCPServer+".bearer_token_env_var="+tomlString(ws.TokenEnv),
 			// These are the service's own authenticated workflow tools. MCP's
 			// approval policy is separate from shell approval_policy: without
 			// this, unannotated tools prompt and are rejected headless. Scope
 			// checks and human approvals still happen inside Vesper.
-			"mcp_servers."+lazyagentsServer+".default_tools_approval_mode="+tomlString("approve"),
-			"mcp_servers."+lazyagentsServer+".required=true",
-			"mcp_servers."+lazyagentsServer+toolTimeout,
+			"mcp_servers."+vesperMCPServer+".default_tools_approval_mode="+tomlString("approve"),
+			"mcp_servers."+vesperMCPServer+".required=true",
+			"mcp_servers."+vesperMCPServer+toolTimeout,
 		)
 		for _, m := range spec.MCPServers {
 			if m.Connector {
@@ -118,10 +118,10 @@ func buildCodexConfig(ws Workspace, t Turn, includeCacheInPerm bool) (codexConfi
 			fsRules += `,` + tomlString(ws.DependencyCacheDir) + `="write"`
 		}
 		cfg = append(cfg,
-			`default_permissions="lazyagents-repo-write"`,
+			`default_permissions="vesper-repo-write"`,
 			// One TOML table preserves quoted path keys; dotted -c keys split
 			// the dot in ".git" and produce an invalid filesystem rule.
-			`permissions.lazyagents-repo-write={extends=":workspace",filesystem={`+fsRules+`},network={enabled=true}}`,
+			`permissions.vesper-repo-write={extends=":workspace",filesystem={`+fsRules+`},network={enabled=true}}`,
 		)
 	} else if sandbox == "read-only" && spec.HarnessOptions[agentdef.OptionImageGeneration] == "true" {
 		// An image-generating chat copies pictures into the workspace outbox
@@ -129,8 +129,8 @@ func buildCodexConfig(ws Workspace, t Turn, includeCacheInPerm bool) (codexConfi
 		// checked under --strict-config against codex-cli 0.167.0 (":read-only"
 		// is a built-in base; a bad base or access value fails config load).
 		cfg = append(cfg,
-			`default_permissions="lazyagents-image-outbox"`,
-			`permissions.lazyagents-image-outbox={extends=":read-only",filesystem={":workspace_roots"={".lazyagents/outbox"="write"}}}`,
+			`default_permissions="vesper-image-outbox"`,
+			`permissions.vesper-image-outbox={extends=":read-only",filesystem={":workspace_roots"={".lazyagents/outbox"="write"}}}`,
 		)
 	} else {
 		cfg = append(cfg, "sandbox_mode="+tomlString(sandbox))

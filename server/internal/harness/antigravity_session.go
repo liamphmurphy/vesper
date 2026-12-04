@@ -925,7 +925,7 @@ func (s *agySessionState) handleUpdate(paramsRaw json.RawMessage) {
 		var canon map[string]any
 		if name != "" {
 			tool, canon = antigravityTool(name, args)
-			tool = strings.TrimPrefix(strings.TrimPrefix(tool, "mcp__"+lazyagentsServer+"_"), "_")
+			tool = agyVesperToolName(tool)
 			s.toolNames[id] = tool
 		} else if tool == "" {
 			return

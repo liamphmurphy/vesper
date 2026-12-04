@@ -75,7 +75,7 @@ func TestIsolatedSubagentSessionConfigs(t *testing.T) {
 		t.Fatalf("claude OptionNoMCP mcpServers = %v (%v)", cMCP.MCPServers, err)
 	}
 
-	// Codex: isolated hook path and no lazyagents MCP server.
+	// Codex: isolated hook path and no vesper MCP server.
 	xs := explorerSpec(agentdef.OptionNoMCP, "true", agentdef.OptionSubagents, "false")
 	xs.Harness, xs.Model = agentdef.HarnessCodex, "gpt-5-mini"
 	xInv, err := (Codex{}).SessionInvocation(wsSandbox, Turn{Spec: xs, Prompt: "read x", ConfigTag: tag})
@@ -87,7 +87,7 @@ func TestIsolatedSubagentSessionConfigs(t *testing.T) {
 		t.Fatalf("codex tagged hook files missing %s: %v", wantCodexHook, xInv.Files)
 	}
 	for _, a := range xInv.Argv {
-		if strings.Contains(a, "mcp_servers.lazyagents") {
+		if strings.Contains(a, "mcp_servers."+vesperMCPServer) || strings.Contains(a, "mcp_servers."+legacyMCPServer) {
 			t.Fatalf("codex OptionNoMCP registered MCP server: %v", xInv.Argv)
 		}
 	}
@@ -289,8 +289,18 @@ func TestSubagentGuideInPrompts(t *testing.T) {
 		chat := explorerSpec("readonly", "true")
 		chat.Harness = h
 		md := string(ChatAgentsMD(chat, nil, "", "", nil))
-		if !strings.Contains(md, "## Subagents\n\n"+agentdef.SubagentGuide(chat)) || strings.Contains(md, "Do not delegate work") || strings.Contains(md, "share your checkout") {
+		wantGuide := subagentGuideForHarness(chat)
+		if !strings.Contains(md, "## Subagents\n\n"+wantGuide) || strings.Contains(md, "Do not delegate work") || strings.Contains(md, "share your checkout") {
 			t.Errorf("%s read-only chat:\n%s", h, md)
+		}
+		wantAgy := h == agentdef.HarnessAntigravity
+		for _, token := range []string{"mcp_vesper_run_subagent", "mcp_vesper_run_subagents", "invoke_subagent", "run_workflow", "schedule"} {
+			if strings.Contains(md, token) != wantAgy {
+				t.Errorf("%s read-only chat contains %q = %v, want %v", h, token, !wantAgy, wantAgy)
+			}
+		}
+		if strings.Contains(md, "mcp_lazyagents_") {
+			t.Errorf("%s read-only chat still references legacy mcp_lazyagents_ prefix", h)
 		}
 	}
 	off := explorerSpec("readonly", "true", agentdef.OptionSubagents, "false")

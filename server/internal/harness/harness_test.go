@@ -172,8 +172,8 @@ func TestCodexInvocation(t *testing.T) {
 	s.Model = "gpt-5-codex"
 	inv, _ := Codex{}.Invocation(ws, Turn{Spec: s, Prompt: "go"})
 	a := strings.Join(inv.Argv, " ")
-	for _, want := range []string{"codex exec --json", `mcp_servers.lazyagents.url="http://api:8000/mcp"`, `bearer_token_env_var="LAZYAGENTS_TOKEN"`,
-		`approval_policy="never"`, `mcp_servers.lazyagents.default_tools_approval_mode="approve"`, `mcp_servers.lazyagents.required=true`, `network={enabled=true}`, `filesystem={":workspace_roots"={".git"="write"}}`, "-m gpt-5-codex"} {
+	for _, want := range []string{"codex exec --json", `mcp_servers.vesper.url="http://api:8000/mcp"`, `bearer_token_env_var="LAZYAGENTS_TOKEN"`,
+		`approval_policy="never"`, `mcp_servers.vesper.default_tools_approval_mode="approve"`, `mcp_servers.vesper.required=true`, `network={enabled=true}`, `filesystem={":workspace_roots"={".git"="write"}}`, "-m gpt-5-codex"} {
 		if !strings.Contains(a, want) {
 			t.Errorf("missing %q in %s", want, a)
 		}
@@ -198,7 +198,7 @@ func TestNoToolsTurns(t *testing.T) {
 	if i := slices.Index(inv.Argv, "--tools"); i < 0 || inv.Argv[i+1] != "" {
 		t.Fatalf("argv %v", inv.Argv)
 	}
-	if strings.Contains(string(inv.Files[".lazyagents/mcp.json"]), "lazyagents") {
+	if strings.Contains(string(inv.Files[".lazyagents/mcp.json"]), "vesper") || strings.Contains(string(inv.Files[".lazyagents/mcp.json"]), "lazyagents") {
 		t.Fatalf("mcp config %s", inv.Files[".lazyagents/mcp.json"])
 	}
 	s.Model = "gpt-5-codex"
@@ -270,6 +270,12 @@ func TestAgentsMD(t *testing.T) {
 	if strings.Count(again, sectionStart) != 1 || !strings.Contains(again, "PAY-215") || strings.Contains(again, "PAY-214") || !strings.Contains(again, "Use gofmt.") {
 		t.Fatalf("re-render:\n%s", again)
 	}
+	// Pre-rename AGENTS.md sections upgrade cleanly without duplicating.
+	legacy := legacySectionStart + "\n# Old section\n" + legacySectionEnd + "\n\n# Repo rules\n\nUse gofmt.\n"
+	upgraded := string(AgentsMD(legacy, spec(), nil, "PAY-216"))
+	if strings.Contains(upgraded, legacySectionStart) || strings.Count(upgraded, sectionStart) != 1 || !strings.Contains(upgraded, "PAY-216") || !strings.Contains(upgraded, "Use gofmt.") {
+		t.Fatalf("legacy upgrade:\n%s", upgraded)
+	}
 }
 
 func TestPlanningInvocationsAreReadOnly(t *testing.T) {
@@ -282,8 +288,8 @@ func TestPlanningInvocationsAreReadOnly(t *testing.T) {
 	if m := flag(claude.Argv, "--permission-mode"); m == "plan" || m == "acceptEdits" {
 		t.Fatalf("planning permission mode %q; plan mode blocks propose_tickets", m)
 	}
-	if !slices.Contains(strings.Split(flag(claude.Argv, "--allowedTools"), ","), "mcp__"+lazyagentsServer) {
-		t.Fatal("planning must allow the lazyagents MCP tools")
+	if !slices.Contains(strings.Split(flag(claude.Argv, "--allowedTools"), ","), "mcp__"+vesperMCPServer) {
+		t.Fatal("planning must allow the vesper MCP tools")
 	}
 	allowed := strings.Split(flag(claude.Argv, "--allowedTools"), ",")
 	for _, tool := range []string{"Edit", "Write", "Bash"} {
@@ -529,7 +535,7 @@ func TestCodexMCPPolicyOnResumeAndPlanning(t *testing.T) {
 				t.Fatal(err)
 			}
 			args := strings.Join(inv.Argv, " ")
-			for _, required := range []string{`approval_policy="never"`, `sandbox_mode="read-only"`, `mcp_servers.lazyagents.default_tools_approval_mode="approve"`, `mcp_servers.lazyagents.required=true`} {
+			for _, required := range []string{`approval_policy="never"`, `sandbox_mode="read-only"`, `mcp_servers.vesper.default_tools_approval_mode="approve"`, `mcp_servers.vesper.required=true`} {
 				if !strings.Contains(args, required) {
 					t.Errorf("missing %s in %s", required, args)
 				}
@@ -995,14 +1001,14 @@ func TestCodingChatHasWeb(t *testing.T) {
 // repo-write profile applies instead.
 func TestCodexImageOutboxProfile(t *testing.T) {
 	w := Workspace{MCPURL: "http://localhost/mcp", Token: "fake", TokenEnv: "LA_TOKEN"}
-	const profile = `permissions.lazyagents-image-outbox={extends=":read-only",filesystem={":workspace_roots"={".lazyagents/outbox"="write"}}}`
+	const profile = `permissions.vesper-image-outbox={extends=":read-only",filesystem={":workspace_roots"={".lazyagents/outbox"="write"}}}`
 	images := spec("repo:read", "denied", "repo:write", "denied")
 	images.HarnessOptions = map[string]string{"sandbox": "read-only", "readonly": "true", agentdef.OptionWebSearch: "true", agentdef.OptionImageGeneration: "true"}
 	inv, err := (Codex{}).Invocation(w, Turn{Spec: images, Prompt: "hi"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Contains(inv.Argv, `default_permissions="lazyagents-image-outbox"`) || !slices.Contains(inv.Argv, profile) {
+	if !slices.Contains(inv.Argv, `default_permissions="vesper-image-outbox"`) || !slices.Contains(inv.Argv, profile) {
 		t.Errorf("image profile missing: %v", inv.Argv)
 	}
 	for _, a := range inv.Argv {
@@ -1019,7 +1025,7 @@ func TestCodexImageOutboxProfile(t *testing.T) {
 	both := spec("repo:read", "allowed", "repo:write", "allowed", "tests:run", "allowed")
 	both.HarnessOptions = map[string]string{"sandbox": "workspace-write", agentdef.OptionImageGeneration: "true"}
 	inv, _ = (Codex{}).Invocation(w, Turn{Spec: both, Prompt: "hi"})
-	if !slices.Contains(inv.Argv, `default_permissions="lazyagents-repo-write"`) || slices.Contains(inv.Argv, profile) {
+	if !slices.Contains(inv.Argv, `default_permissions="vesper-repo-write"`) || slices.Contains(inv.Argv, profile) {
 		t.Errorf("coding + images uses the repo-write profile: %v", inv.Argv)
 	}
 }
