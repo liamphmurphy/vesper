@@ -646,6 +646,7 @@ func (p Policy) PromptMarkdown(personaName string, repoOverride *RepoConfig, gat
 			hint = " (check `.vesper/gates.yaml` if present)"
 		}
 		fmt.Fprintf(&b, "- **Avoid duplicate runs:** While iterating, run only fast, targeted tests or checks for the code you changed. Do not manually run full build, lint, test, or codegen suites already covered by your active gates%s — commit your changes and run `run_pr_gates` once as your full verification run before `request_push` (staging reuses passing clean-worktree gate results for the same commit).\n", hint)
+		b.WriteString("- **Draft-first backup & ready promotion:** Pass `branch`, `title`, and `body` to `run_pr_gates` once committed. On auto-push repositories, Vesper backs up the committed branch as a draft PR before slow build/lint/test gates start (once fast secret/pattern checks pass) so no work is lost if checks fail or stall; once `run_pr_gates` passes, call `request_push` (`draft: false` unless the person asked for a draft) to mark the PR ready for review.\n")
 	}
 	switch storage {
 	case StorageInternal:

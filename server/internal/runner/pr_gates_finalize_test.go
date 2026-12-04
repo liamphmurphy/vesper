@@ -46,7 +46,7 @@ func TestJobFinalizeSurvivesSlowExecution(t *testing.T) {
 	// before Complete*/Fail* writes back to Postgres.
 	slowDuration := controlTimeout + 300*time.Millisecond
 
-	seedRun := func(t *testing.T) (*store.Queries, Runner, store.Run) {
+	seedRun := func(t *testing.T) (*store.Queries, *Runner, store.Run) {
 		t.Helper()
 		pool := testdb.New(t)
 		ctx := t.Context()
@@ -75,7 +75,7 @@ func TestJobFinalizeSurvivesSlowExecution(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		r := Runner{
+		r := &Runner{
 			Pool: pool,
 			Log:  slog.New(slog.NewTextHandler(io.Discard, nil)),
 		}

@@ -66,6 +66,12 @@ SELECT * FROM push_requests WHERE chat_id = $1 AND state = 'staging' ORDER BY cr
 UPDATE push_requests SET gate_report = sqlc.arg(gate_report)::jsonb
 WHERE id = sqlc.arg(id) AND state = 'staging';
 
+-- name: SetPushRequestDraftPR :exec
+-- Records a protective draft PR opened before slow Tier 2 PR gates run so the
+-- chat card links to the backed-up draft immediately and preserves it if gates fail.
+UPDATE push_requests SET pr_url = $2, pr_number = $3, pr_state = $4
+WHERE id = $1 AND state = 'staging';
+
 -- name: SetPushRequestStaged :one
 UPDATE push_requests SET state = 'pending', base_branch = $2, base_sha = $3, head_sha = $4, staging_ref = $5, commits = $6, files = $7, gate_report = COALESCE(sqlc.narg(gate_report)::jsonb, gate_report)
 WHERE id = $1 AND state = 'staging' RETURNING *;

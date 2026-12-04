@@ -46,7 +46,50 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(code)
 		_ = json.NewEncoder(w).Encode(v)
 	}
+	prResponse := func(pr map[string]any) map[string]any {
+		headBranch, _ := pr["head_ref"].(string)
+		headSHA, err := f.git("rev-parse", "--verify", "-q", "refs/heads/"+headBranch)
+		if err != nil || headSHA == "" {
+			headSHA, _ = pr["head_sha"].(string)
+		}
+		baseBranch, _ := pr["base"].(string)
+		baseSHA, _ := f.git("rev-parse", "--verify", "-q", "refs/heads/"+baseBranch)
+		state, _ := pr["state"].(string)
+		if state == "" {
+			state = "open"
+		}
+		merged, _ := pr["merged"].(bool)
+		return map[string]any{
+			"number":   pr["number"],
+			"node_id":  pr["node_id"],
+			"html_url": pr["html_url"],
+			"title":    pr["title"],
+			"body":     pr["body"],
+			"state":    state,
+			"merged":   merged,
+			"draft":    pr["draft"],
+			"head":     map[string]any{"sha": headSHA, "ref": headBranch},
+			"base":     map[string]any{"sha": baseSHA, "ref": baseBranch},
+		}
+	}
 	switch p := r.URL.Path; {
+	case r.Method == "POST" && p == "/graphql":
+		vars, _ := in["variables"].(map[string]any)
+		nodeID, _ := vars["id"].(string)
+		for _, pr := range f.pulls {
+			if id, _ := pr["node_id"].(string); id == nodeID {
+				pr["draft"] = false
+				reply(200, map[string]any{
+					"data": map[string]any{
+						"markPullRequestReadyForReview": map[string]any{
+							"pullRequest": map[string]any{"isDraft": false},
+						},
+					},
+				})
+				return
+			}
+		}
+		reply(200, map[string]any{"errors": []map[string]any{{"message": "pull request not found"}}})
 	case r.Method == "GET" && strings.HasPrefix(p, repo+"/git/ref/heads/"):
 		sha, err := f.git("rev-parse", "--verify", "-q", "refs/heads/"+strings.TrimPrefix(p, repo+"/git/ref/heads/"))
 		if err != nil {
@@ -81,7 +124,7 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			headBranch, _ := pr["head_ref"].(string)
 			if "acme:"+headBranch == head {
-				out = append(out, pr)
+				out = append(out, prResponse(pr))
 			}
 		}
 		reply(200, out)
@@ -93,24 +136,26 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		for _, pr := range f.pulls {
 			if n, _ := pr["number"].(int); n == num {
-				headBranch, _ := pr["head_ref"].(string)
-				headSHA, err := f.git("rev-parse", "--verify", "-q", "refs/heads/"+headBranch)
-				if err != nil || headSHA == "" {
-					headSHA, _ = pr["head_sha"].(string)
+				reply(200, prResponse(pr))
+				return
+			}
+		}
+		reply(404, map[string]any{"message": "Not Found"})
+	case r.Method == "PATCH" && strings.HasPrefix(p, repo+"/pulls/"):
+		num, err := strconv.Atoi(strings.TrimPrefix(p, repo+"/pulls/"))
+		if err != nil {
+			reply(404, map[string]any{"message": "Not Found"})
+			return
+		}
+		for _, pr := range f.pulls {
+			if n, _ := pr["number"].(int); n == num {
+				if title, ok := in["title"].(string); ok && title != "" {
+					pr["title"] = title
 				}
-				state, _ := pr["state"].(string)
-				if state == "" {
-					state = "open"
+				if body, ok := in["body"].(string); ok {
+					pr["body"] = body
 				}
-				merged, _ := pr["merged"].(bool)
-				reply(200, map[string]any{
-					"number":   n,
-					"html_url": pr["html_url"],
-					"state":    state,
-					"merged":   merged,
-					"draft":    pr["draft"],
-					"head":     map[string]any{"sha": headSHA, "ref": headBranch},
-				})
+				reply(200, prResponse(pr))
 				return
 			}
 		}
@@ -121,18 +166,20 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		headSHA, _ := f.git("rev-parse", "--verify", "-q", "refs/heads/"+headBranch)
 		pr := map[string]any{
 			"number":   num,
+			"node_id":  "PR_kwDO" + strconv.Itoa(num),
 			"html_url": "https://github.com/acme/alpha/pull/" + strconv.Itoa(num),
 			"head":     map[string]any{"sha": headSHA, "ref": headBranch},
 			"head_ref": headBranch,
 			"head_sha": headSHA,
 			"base":     in["base"],
 			"title":    in["title"],
+			"body":     in["body"],
 			"draft":    in["draft"],
 			"state":    "open",
 			"merged":   false,
 		}
 		f.pulls = append(f.pulls, pr)
-		reply(201, pr)
+		reply(201, prResponse(pr))
 	case r.Method == "GET" && strings.HasPrefix(p, repo+"/git/commits/"):
 		sha := strings.TrimPrefix(p, repo+"/git/commits/")
 		tree, err := f.git("rev-parse", "--verify", "-q", sha+"^{tree}")

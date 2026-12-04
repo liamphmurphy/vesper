@@ -954,3 +954,205 @@ commands:
 		}
 	}
 }
+
+func TestRunnerDraftFirstBackupBeforeTier2AndReadyPromotion(t *testing.T) {
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"GH_TOKEN", "GITHUB_TOKEN", "GIT_PAT"} {
+		t.Setenv(name, "")
+		os.Unsetenv(name)
+	}
+	e := setup(t)
+	t.Setenv("FAKE_HARNESS_MODE", "chat")
+
+	bare, seedDir := bareRepo(t), t.TempDir()
+	gitIn(t, bare, "symbolic-ref", "HEAD", "refs/heads/main")
+	gitIn(t, seedDir, "clone", "-q", bare, ".")
+	gitIn(t, seedDir, "config", "user.email", "test@example.com")
+	gitIn(t, seedDir, "config", "user.name", "Test")
+	must(os.MkdirAll(filepath.Join(seedDir, ".vesper"), 0o755))
+
+	// The Tier 2 build command verifies that feat/draft-first was ALREADY pushed
+	// to the bare remote at VESPER_HEAD_SHA before Tier 2 started running.
+	gatesYAML := "version: 1\n" +
+		"commands:\n" +
+		"  build:\n" +
+		"    - name: Verify draft backup precedes Tier 2\n" +
+		"      run: \"[ \\\"$(git rev-parse --abbrev-ref HEAD)\\\" != \\\"feat/draft-first\\\" ] || [ \\\"$(git --git-dir='" + bare + "' rev-parse --verify -q refs/heads/feat/draft-first)\\\" = \\\"$VESPER_HEAD_SHA\\\" ]\"\n" +
+		"  lint:\n" +
+		"    - name: Check lint\n" +
+		"      run: '! grep -q \"FORBIDDEN_LINT\" app.go'\n" +
+		"  tests:\n" +
+		"    - name: Check tests\n" +
+		"      run: test -f app_test.go\n" +
+		"forbidden_patterns:\n" +
+		"  - id: no-swallowed-sql\n" +
+		"    name: No swallowed SQL errors\n" +
+		"    pattern: '_\\s*=\\s*pool\\.QueryRow\\('\n" +
+		"    paths: [\"**/*.go\"]\n" +
+		"    exclude_paths: [\"**/*_test.go\"]\n" +
+		"    message: Handle SQL errors explicitly\n"
+	must(os.WriteFile(filepath.Join(seedDir, ".vesper", "gates.yaml"), []byte(gatesYAML), 0o644))
+	must(os.WriteFile(filepath.Join(seedDir, "app.go"), []byte("package app\n\nfunc Hello() string { return \"ok\" }\n"), 0o644))
+	must(os.WriteFile(filepath.Join(seedDir, "app_test.go"), []byte("package app\n"), 0o644))
+	gitIn(t, seedDir, "add", ".vesper/gates.yaml", "app.go", "app_test.go")
+	gitIn(t, seedDir, "commit", "-qm", "Add base gates.yaml and app")
+	gitIn(t, seedDir, "push", "-q", "origin", "main")
+
+	repoURL := "https://github.com/acme/alpha.git"
+	config := filepath.Join(t.TempDir(), "gitconfig")
+	if out, err := exec.Command("git", "config", "--file", config, "url."+bare+".insteadOf", repoURL).CombinedOutput(); err != nil {
+		t.Fatalf("rewrite: %v %s", err, out)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", config)
+	_, err := e.runner.Secrets.(*secrets.Service).Set(e.ctx, e.ws, e.me.ID, secrets.SetInput{Name: "git:pat", Value: "ghp_testtoken123"})
+	must(err)
+	gh := &fakeGitHub{t: t, bare: bare}
+	srv := httptest.NewServer(gh)
+	t.Cleanup(srv.Close)
+	e.runner.Cfg.GitHubAPIURL = srv.URL
+
+	_, err = e.q.SetRepositoryPushPolicy(e.ctx, store.SetRepositoryPushPolicyParams{
+		WorkspaceID: e.ws, UserID: e.me.ID, RepoUrl: repoURL, AutoPush: true,
+	})
+	must(err)
+
+	p := e.persona("DraftFirstBot", true, false)
+	stdPol := prgates.PresetPolicy(prgates.PresetStandard)
+	stdBytes, err := stdPol.MarshalJSONBytes()
+	must(err)
+	_, err = e.q.SetPersonaPRGates(e.ctx, store.SetPersonaPRGatesParams{
+		ID: p.ID, WorkspaceID: e.ws, UserID: e.me.ID, PrGates: stdBytes,
+	})
+	must(err)
+
+	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{PersonaID: &p.ID})
+	must(err)
+	_, err = e.runs.SetChatRepository(e.ctx, e.ws, e.me.ID, chat.ID, "acme/alpha", nil)
+	must(err)
+	dir := ".lazyagents/repos/acme/alpha"
+	goodBody := "## Problem\nP\n## Change\nC\n## Verification\nV\n## Risk\nR"
+
+	signalWhenDone := func(jobID uuid.UUID) string {
+		marker := filepath.Join(t.TempDir(), "done-"+jobID.String()[:8])
+		go func() {
+			deadline := time.Now().Add(15 * time.Second)
+			for time.Now().Before(deadline) {
+				if j, jerr := e.q.GetPRGateJob(e.ctx, jobID); jerr == nil && (j.Status == "completed" || j.Status == "failed") {
+					_ = os.WriteFile(marker, []byte(j.Status), 0o644)
+					return
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			_ = os.WriteFile(marker, []byte("timeout"), 0o644)
+		}()
+		return marker
+	}
+	waitScript := func(marker string) string {
+		return "i=0; while [ ! -f '" + marker + "' ] && [ $i -lt 500 ]; do sleep 0.02; i=$((i+1)); done"
+	}
+
+	// Case 1: Mid-turn run_pr_gates backs up feat/draft-first as a Draft PR BEFORE Tier 2
+	// starts, returns draft_pr_url, and even after git fetch syncs origin/feat/draft-first,
+	// request_push(draft:false) promotes the existing Draft PR to Ready for review!
+	e.postSh(chat.ID, "cd "+dir+" && git checkout -q -b feat/draft-first && printf 'package app\\nfunc Hello() string { return \"backed-up\" }\\n' > app.go && printf '// ok\\n' >> app_test.go && git add -A && git commit -qm 'Implement draft-first change'")
+	run := e.chatRun(chat.ID)
+
+	runParams, _ := json.Marshal(agentapi.PRGateRunJobParams{
+		Repository:  repoURL,
+		Directory:   dir,
+		Branch:      "feat/draft-first",
+		Policy:      stdPol,
+		PersonaName: "DraftFirstBot",
+		Title:       "Draft title before checks",
+		Body:        goodBody,
+		UserID:      e.me.ID.String(),
+	})
+	job, err := e.q.CreatePRGateJob(e.ctx, store.CreatePRGateJobParams{RunID: run.ID, Op: "run", Params: runParams})
+	must(err)
+	e.postSh(chat.ID, waitScript(signalWhenDone(job.ID)))
+
+	done, err := e.q.GetPRGateJob(e.ctx, job.ID)
+	must(err)
+	if done.Status != "completed" {
+		t.Fatalf("case 1 job status=%q err=%q", done.Status, done.Error)
+	}
+	var jobRep prgates.Report
+	must(json.Unmarshal(done.Result, &jobRep))
+	if jobRep.Status != prgates.StatusPassed || jobRep.DraftPRURL == "" || jobRep.DraftPRNumber == 0 {
+		t.Fatalf("case 1 expected passing report with draft backup PR, got %+v", jobRep)
+	}
+	gh.mu.Lock()
+	if len(gh.pulls) != 1 || gh.pulls[0]["draft"] != true {
+		t.Fatalf("case 1 expected 1 draft PR on GitHub after run_pr_gates, got %+v", gh.pulls)
+	}
+	gh.mu.Unlock()
+
+	// Sync origin/feat/draft-first locally (so BundleScript sees 0 unpushed commits)
+	// and call request_push(draft:false) to mark the draft PR Ready for review!
+	reqPromote, err := e.q.CreatePushRequest(e.ctx, store.CreatePushRequestParams{
+		WorkspaceID: e.ws, UserID: e.me.ID, ChatID: chat.ID, RunID: &run.ID,
+		PersonaID: &p.ID, AgentID: run.AgentID, RepoUrl: repoURL, Branch: "feat/draft-first",
+		Title: "Ready PR title after checks", Body: goodBody, Draft: false,
+	})
+	must(err)
+	e.postSh(chat.ID, "cd "+dir+" && git fetch -q origin")
+
+	promoted, err := e.q.GetPushRequest(e.ctx, store.GetPushRequestParams{ID: reqPromote.ID, WorkspaceID: e.ws, UserID: e.me.ID})
+	must(err)
+	if promoted.State != "pushed" || promoted.PrState == nil || *promoted.PrState != "open" || promoted.PrUrl == nil || *promoted.PrUrl != jobRep.DraftPRURL {
+		t.Fatalf("case 1 expected promoted ready PR state=pushed pr_state=open url=%s, got state=%q pr_state=%v url=%v err=%v", jobRep.DraftPRURL, promoted.State, promoted.PrState, promoted.PrUrl, promoted.Error)
+	}
+	gh.mu.Lock()
+	if len(gh.pulls) != 1 || gh.pulls[0]["draft"] != false || gh.pulls[0]["title"] != "Ready PR title after checks" {
+		t.Fatalf("case 1 expected existing PR promoted to non-draft with updated title, got %+v", gh.pulls)
+	}
+	gh.mu.Unlock()
+
+	// Case 2: Tier 2 lint fails during staging -> work is STILL backed up as a Draft PR
+	// before Tier 2 runs, while auto-ship stays blocked (state=pending, pr_state=draft)!
+	e.postSh(chat.ID, "cd "+dir+" && git checkout -q main && git checkout -q -b feat/lint-fail-draft && printf 'package app\\n// FORBIDDEN_LINT\\nfunc Y() {}\\n' > app.go && printf '// test\\n' >> app_test.go && git add -A && git commit -qm 'Fails Tier 2 lint'")
+	reqFail, err := e.q.CreatePushRequest(e.ctx, store.CreatePushRequestParams{
+		WorkspaceID: e.ws, UserID: e.me.ID, ChatID: chat.ID, RunID: &run.ID,
+		PersonaID: &p.ID, AgentID: run.AgentID, RepoUrl: repoURL, Branch: "feat/lint-fail-draft",
+		Title: "Work preserved as draft on lint failure", Body: goodBody, Draft: false,
+	})
+	must(err)
+	e.postSh(chat.ID, "cd "+dir+" && true")
+
+	stagedFail, err := e.q.GetPushRequest(e.ctx, store.GetPushRequestParams{ID: reqFail.ID, WorkspaceID: e.ws, UserID: e.me.ID})
+	must(err)
+	if stagedFail.State != "pending" || stagedFail.PrUrl == nil || stagedFail.PrState == nil || *stagedFail.PrState != "draft" {
+		t.Fatalf("case 2 expected pending push request with draft backup PR preserved, got state=%q pr_url=%v pr_state=%v err=%v", stagedFail.State, stagedFail.PrUrl, stagedFail.PrState, stagedFail.Error)
+	}
+	gh.mu.Lock()
+	if len(gh.pulls) != 2 || gh.pulls[1]["draft"] != true {
+		t.Fatalf("case 2 expected second PR to stay draft on GitHub when Tier 2 fails, got %+v", gh.pulls)
+	}
+	gh.mu.Unlock()
+
+	// Case 3: Tier 1 forbidden pattern fails -> NO Draft PR is pushed to GitHub!
+	e.postSh(chat.ID, "cd "+dir+" && git checkout -q main && git checkout -q -b feat/secret-blocked && printf 'package app\\nfunc Bad() { _ = pool.QueryRow() }\\n' > app.go && printf '// test\\n' >> app_test.go && git add -A && git commit -qm 'Violates Tier 1 pattern'")
+	reqBlocked, err := e.q.CreatePushRequest(e.ctx, store.CreatePushRequestParams{
+		WorkspaceID: e.ws, UserID: e.me.ID, ChatID: chat.ID, RunID: &run.ID,
+		PersonaID: &p.ID, AgentID: run.AgentID, RepoUrl: repoURL, Branch: "feat/secret-blocked",
+		Title: "Should never push draft on secret failure", Body: goodBody, Draft: false,
+	})
+	must(err)
+	e.postSh(chat.ID, "cd "+dir+" && true")
+
+	stagedBlocked, err := e.q.GetPushRequest(e.ctx, store.GetPushRequestParams{ID: reqBlocked.ID, WorkspaceID: e.ws, UserID: e.me.ID})
+	must(err)
+	if stagedBlocked.State != "pending" || stagedBlocked.PrUrl != nil {
+		t.Fatalf("case 3 expected pending push request with NO draft PR on Tier 1 security failure, got state=%q pr_url=%v", stagedBlocked.State, stagedBlocked.PrUrl)
+	}
+	gh.mu.Lock()
+	if len(gh.pulls) != 2 {
+		t.Fatalf("case 3 must not open a PR when Tier 1 forbidden_patterns fails, got %+v", gh.pulls)
+	}
+	gh.mu.Unlock()
+}

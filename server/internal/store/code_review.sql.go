@@ -759,6 +759,30 @@ func (q *Queries) SetChatCodeReviewsSettled(ctx context.Context, chatID uuid.UUI
 	return err
 }
 
+const setPushRequestDraftPR = `-- name: SetPushRequestDraftPR :exec
+UPDATE push_requests SET pr_url = $2, pr_number = $3, pr_state = $4
+WHERE id = $1 AND state = 'staging'
+`
+
+type SetPushRequestDraftPRParams struct {
+	ID       uuid.UUID
+	PrUrl    *string
+	PrNumber *int32
+	PrState  *string
+}
+
+// Records a protective draft PR opened before slow Tier 2 PR gates run so the
+// chat card links to the backed-up draft immediately and preserves it if gates fail.
+func (q *Queries) SetPushRequestDraftPR(ctx context.Context, arg SetPushRequestDraftPRParams) error {
+	_, err := q.db.Exec(ctx, setPushRequestDraftPR,
+		arg.ID,
+		arg.PrUrl,
+		arg.PrNumber,
+		arg.PrState,
+	)
+	return err
+}
+
 const setPushRequestStaged = `-- name: SetPushRequestStaged :one
 UPDATE push_requests SET state = 'pending', base_branch = $2, base_sha = $3, head_sha = $4, staging_ref = $5, commits = $6, files = $7, gate_report = COALESCE($8::jsonb, gate_report)
 WHERE id = $1 AND state = 'staging' RETURNING id, workspace_id, user_id, chat_id, run_id, persona_id, agent_id, repo_url, branch, base_branch, base_sha, head_sha, staging_ref, commits, files, title, body, draft, state, auto, pr_url, pr_number, error, created_at, decided_at, turn_id, message_id, pr_state, pr_synced_at, gate_report

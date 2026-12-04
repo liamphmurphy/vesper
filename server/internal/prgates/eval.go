@@ -47,6 +47,8 @@ type Report struct {
 	Branch          string       `json:"branch,omitempty"`
 	ConfigSource    string       `json:"config_source,omitempty"`
 	ConfigModified  bool         `json:"config_modified,omitempty"`
+	DraftPRURL      string       `json:"draft_pr_url,omitempty"`
+	DraftPRNumber   int          `json:"draft_pr_number,omitempty"`
 	StartedAt       *time.Time   `json:"started_at,omitempty"`
 	FinishedAt      *time.Time   `json:"finished_at,omitempty"`
 	DurationMs      int64        `json:"duration_ms,omitempty"`

@@ -151,6 +151,8 @@ func TestPromptMarkdownDedupeGuidanceAndConfiguredCommands(t *testing.T) {
 		"- tests: `make test-server-changed …` (Changed tests)",
 		"Avoid duplicate runs",
 		"staging reuses passing clean-worktree gate results for the same commit",
+		"Draft-first backup & ready promotion",
+		"mark the PR ready for review",
 	} {
 		if !strings.Contains(stdInternal, want) {
 			t.Errorf("standard internal prompt missing %q:\n%s", want, stdInternal)
