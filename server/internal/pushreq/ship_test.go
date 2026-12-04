@@ -125,3 +125,140 @@ func TestShipSetsPRState(t *testing.T) {
 		}
 	}
 }
+
+func TestEnsureDraftPRCreatesAndUpdatesDraft(t *testing.T) {
+	branchSHA := ""
+	var pr map[string]any
+	var calls []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls = append(calls, r.Method+" "+r.URL.Path)
+		var in map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		switch {
+		case r.Method == "GET" && strings.Contains(r.URL.Path, "/git/ref/"):
+			if branchSHA == "" {
+				w.WriteHeader(404)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"object": map[string]any{"sha": branchSHA}})
+		case r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/git/refs"):
+			branchSHA = in["sha"].(string)
+			w.WriteHeader(201)
+		case r.Method == "PATCH" && strings.Contains(r.URL.Path, "/git/refs/"):
+			branchSHA = in["sha"].(string)
+			w.WriteHeader(200)
+		case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/pulls"):
+			if pr == nil {
+				_, _ = w.Write([]byte(`[]`))
+				return
+			}
+			_ = json.NewEncoder(w).Encode([]map[string]any{pr})
+		case r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/pulls"):
+			if in["draft"] != true {
+				t.Errorf("EnsureDraftPR must open with draft=true, got %v", in["draft"])
+			}
+			pr = map[string]any{
+				"number":   12,
+				"node_id":  "PR_kwDO12",
+				"html_url": "https://github.com/acme/app/pull/12",
+				"title":    in["title"],
+				"body":     in["body"],
+				"draft":    true,
+			}
+			_ = json.NewEncoder(w).Encode(pr)
+		case r.Method == "PATCH" && strings.HasSuffix(r.URL.Path, "/pulls/12"):
+			pr["title"] = in["title"]
+			if b, ok := in["body"]; ok {
+				pr["body"] = b
+			}
+			_ = json.NewEncoder(w).Encode(pr)
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+
+	gh := &GitHub{BaseURL: srv.URL, Token: "t"}
+	res1, err := EnsureDraftPR(context.Background(), gh, "https://github.com/acme/app.git", "feat/x", "main", "sha1", "Draft title", "Draft body")
+	if err != nil {
+		t.Fatalf("first EnsureDraftPR: %v", err)
+	}
+	if !res1.Opened || res1.PRState != "draft" || res1.PRNumber != 12 {
+		t.Fatalf("res1 = %+v", res1)
+	}
+
+	res2, err := EnsureDraftPR(context.Background(), gh, "https://github.com/acme/app.git", "feat/x", "main", "sha2", "Refined title", "Refined body")
+	if err != nil {
+		t.Fatalf("second EnsureDraftPR: %v", err)
+	}
+	if res2.Opened || res2.PRState != "draft" || branchSHA != "sha2" || pr["title"] != "Refined title" {
+		t.Fatalf("res2 = %+v branchSHA=%q pr=%v", res2, branchSHA, pr)
+	}
+}
+
+func TestShipPromotesExistingDraftPRToReady(t *testing.T) {
+	pr := map[string]any{
+		"number":   19,
+		"node_id":  "PR_kwDO19",
+		"html_url": "https://github.com/acme/app/pull/19",
+		"title":    "Initial draft",
+		"body":     "Draft body",
+		"draft":    true,
+	}
+	patchedTitle := ""
+	markedNodeID := ""
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		switch {
+		case r.Method == "GET" && strings.Contains(r.URL.Path, "/git/ref/"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"object": map[string]any{"sha": "abc123"}})
+		case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/pulls"):
+			_ = json.NewEncoder(w).Encode([]map[string]any{pr})
+		case r.Method == "PATCH" && strings.HasSuffix(r.URL.Path, "/pulls/19"):
+			patchedTitle, _ = in["title"].(string)
+			pr["title"] = patchedTitle
+			_ = json.NewEncoder(w).Encode(pr)
+		case r.Method == "POST" && r.URL.Path == "/graphql":
+			vars, _ := in["variables"].(map[string]any)
+			markedNodeID, _ = vars["id"].(string)
+			pr["draft"] = false
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": map[string]any{
+					"markPullRequestReadyForReview": map[string]any{
+						"pullRequest": map[string]any{"isDraft": false},
+					},
+				},
+			})
+		case r.Method == "DELETE":
+			w.WriteHeader(204)
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+
+	// 1. When request.Draft is true, Ship must NOT mark the draft ready.
+	draftReq := staged()
+	draftReq.Draft = true
+	resDraft, err := Ship(context.Background(), &GitHub{BaseURL: srv.URL, Token: "t"}, draftReq)
+	if err != nil {
+		t.Fatalf("draft Ship: %v", err)
+	}
+	if resDraft.PRState != "draft" || resDraft.Promoted || markedNodeID != "" {
+		t.Fatalf("draft Ship unexpectedly promoted: %+v marked=%q", resDraft, markedNodeID)
+	}
+
+	// 2. When request.Draft is false, Ship updates title/body and marks PR ready via GraphQL.
+	readyReq := staged()
+	readyReq.Draft = false
+	readyReq.Title = "Final ready PR"
+	readyReq.Body = "Final body"
+	resReady, err := Ship(context.Background(), &GitHub{BaseURL: srv.URL, Token: "t"}, readyReq)
+	if err != nil {
+		t.Fatalf("ready Ship: %v", err)
+	}
+	if resReady.PRState != "open" || !resReady.Promoted || patchedTitle != "Final ready PR" || markedNodeID != "PR_kwDO19" {
+		t.Fatalf("ready Ship = %+v patched=%q marked=%q", resReady, patchedTitle, markedNodeID)
+	}
+}

@@ -185,7 +185,10 @@ func (g *GitHub) DeleteBranch(ctx context.Context, owner, name, branch string) e
 // PullRequest is the part of one shipping and checkpoint cleanup report.
 type PullRequest struct {
 	Number  int    `json:"number"`
+	NodeID  string `json:"node_id"`
 	HTMLURL string `json:"html_url"`
+	Title   string `json:"title"`
+	Body    string `json:"body"`
 	Draft   bool   `json:"draft"`
 	State   string `json:"state"`
 	Merged  bool   `json:"merged"`
@@ -193,6 +196,10 @@ type PullRequest struct {
 		SHA string `json:"sha"`
 		Ref string `json:"ref"`
 	} `json:"head"`
+	Base struct {
+		SHA string `json:"sha"`
+		Ref string `json:"ref"`
+	} `json:"base"`
 }
 
 var prURLRe = regexp.MustCompile(`^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/pull/(\d+)(?:[/?#].*)?$`)
@@ -296,4 +303,64 @@ func (g *GitHub) CreatePullRequest(ctx context.Context, owner, name, head, base,
 		return nil, err
 	}
 	return &pr, nil
+}
+
+// UpdatePullRequest updates an open pull request's title and/or body.
+func (g *GitHub) UpdatePullRequest(ctx context.Context, owner, name string, number int, title, body string) (*PullRequest, error) {
+	payload := map[string]any{}
+	if strings.TrimSpace(title) != "" {
+		payload["title"] = strings.TrimSpace(title)
+	}
+	if body != "" {
+		payload["body"] = body
+	}
+	if len(payload) == 0 {
+		return nil, nil
+	}
+	var pr PullRequest
+	path := "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(name) + "/pulls/" + strconv.Itoa(number)
+	if err := g.do(ctx, "PATCH", path, payload, &pr); err != nil {
+		return nil, err
+	}
+	return &pr, nil
+}
+
+// MarkPullRequestReadyForReview transitions a draft pull request to ready for
+// review via GitHub's GraphQL API (REST PATCH cannot clear draft on a PR).
+func (g *GitHub) MarkPullRequestReadyForReview(ctx context.Context, nodeID string) error {
+	if strings.TrimSpace(nodeID) == "" {
+		return &Refusal{"GitHub did not return a pull request node_id to mark the draft ready for review."}
+	}
+	var resp struct {
+		Data struct {
+			MarkPullRequestReadyForReview struct {
+				PullRequest struct {
+					IsDraft bool `json:"isDraft"`
+				} `json:"pullRequest"`
+			} `json:"markPullRequestReadyForReview"`
+		} `json:"data"`
+		Errors []struct {
+			Message string `json:"message"`
+		} `json:"errors"`
+	}
+	const mutation = `mutation($id: ID!) { markPullRequestReadyForReview(input: { pullRequestId: $id }) { pullRequest { isDraft } } }`
+	if err := g.do(ctx, "POST", "/graphql", map[string]any{
+		"query":     mutation,
+		"variables": map[string]any{"id": nodeID},
+	}, &resp); err != nil {
+		return err
+	}
+	if len(resp.Errors) > 0 {
+		msgs := make([]string, 0, len(resp.Errors))
+		for _, e := range resp.Errors {
+			if e.Message != "" {
+				msgs = append(msgs, e.Message)
+			}
+		}
+		if len(msgs) == 0 {
+			msgs = append(msgs, "markPullRequestReadyForReview failed")
+		}
+		return &APIError{Status: http.StatusUnprocessableEntity, Message: strings.Join(msgs, "; ")}
+	}
+	return nil
 }
