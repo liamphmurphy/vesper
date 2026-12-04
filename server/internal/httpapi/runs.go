@@ -403,6 +403,11 @@ func (s *Server) DecideApproval(ctx context.Context, req api.DecideApprovalReque
 	if err != nil {
 		return nil, err
 	}
+	if ap.ChatID != nil {
+		if err := runs.SyncCoordinatorChildState(ctx, s.Q, *ap.ChatID); err != nil {
+			s.Log.Warn("sync coordinator child state after approval", "chat", *ap.ChatID, "err", err)
+		}
+	}
 	dir, err := s.directory(ctx, ws)
 	if err != nil {
 		return nil, err

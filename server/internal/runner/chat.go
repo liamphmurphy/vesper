@@ -522,6 +522,23 @@ func (r *Runner) finishChatTurn(ctx context.Context, c runCtx, turn store.RunTur
 			// workspace once it has answered (or was stopped).
 			return runs.EndAside(ctx, q, chat.ID)
 		}
+		if chat.ParentCoordinatorChatID != nil {
+			pausedBudget, err := runs.RecordCoordinatorChildTurnFinish(ctx, q, chat, runs.CoordinatorTurnFinishInput{
+				Replied:      replied,
+				Reply:        reply,
+				ErrorBody:    res.Error,
+				UsageLimited: res.UsageLimited,
+				CodeChanges:  codeChanges,
+				Branches:     work.branches,
+			})
+			if err != nil {
+				return err
+			}
+			if pausedBudget {
+				// Never silently auto-resume a budget-paused or rate-limited child thread.
+				return q.ExpireRunChatSteers(ctx, run.ID)
+			}
+		}
 		// A reply that mentions other personas hands the conversation on.
 		if err := runs.RelayChat(ctx, q, chat.ID, reply, replied); err != nil {
 			return err

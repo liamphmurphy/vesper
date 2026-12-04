@@ -14,6 +14,7 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/api"
 	"github.com/liamphmurphy/vesper/server/internal/apperr"
 	"github.com/liamphmurphy/vesper/server/internal/connectors"
+	"github.com/liamphmurphy/vesper/server/internal/runs"
 	"github.com/liamphmurphy/vesper/server/internal/secrets"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/usersecrets"
@@ -344,6 +345,11 @@ func (s *Server) DecideConnectorApproval(ctx context.Context, req api.DecideConn
 		}
 		if _, err := s.Q.UpdateConnector(ctx, store.UpdateConnectorParams{ID: c.ID, WorkspaceID: ws, Revision: c.Revision, Name: c.Name, Tools: raw}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return nil, err
+		}
+	}
+	if a.ChatID != uuid.Nil {
+		if err := runs.SyncCoordinatorChildState(ctx, s.Q, a.ChatID); err != nil {
+			s.Log.Warn("sync coordinator child state after connector approval", "chat", a.ChatID, "err", err)
 		}
 	}
 	return api.DecideConnectorApproval204Response{}, nil

@@ -17,7 +17,7 @@ WITH items AS (
  SELECT ('planning:'||pl.id)::text AS id,'planning'::text AS kind,pl.goal AS title,
  CASE WHEN pl.state='review' THEN 'Draft tickets are ready for your review' ELSE coalesce(r.outcome,'Planning run needs attention') END::text AS summary,
  ('/plans?id='||pl.id)::text AS href,p.key AS project,''::text AS ticket_key,greatest(pl.updated_at,r.updated_at)::timestamptz AS created_at,
- (pl.state IN ('accepted','dismissed')) AS resolved, r.agent_id::uuid AS agent_id, r.id AS run_id, NULL::uuid AS artifact_id, NULL::uuid AS chat_id, p.space_id::uuid AS space_id
+ (pl.state IN ('accepted','dismissed')) AS resolved, r.agent_id::uuid AS agent_id, r.id AS run_id, NULL::uuid AS artifact_id, NULL::uuid AS chat_id, p.space_id AS space_id
  FROM planning_sessions pl LEFT JOIN runs r ON r.id=pl.run_id JOIN projects p ON p.id=pl.project_id
  WHERE pl.workspace_id=$4 AND (pl.state<>'planning' OR r.state IN ('failed','cancelled','blocked'))
  UNION ALL
@@ -229,7 +229,7 @@ type ListInboxRow struct {
 	RunID           *uuid.UUID
 	ArtifactID      *uuid.UUID
 	ChatID          *uuid.UUID
-	SpaceID         uuid.UUID
+	SpaceID         *uuid.UUID
 	AgentID         *uuid.UUID
 	AgentHandle     string
 	AgentName       string

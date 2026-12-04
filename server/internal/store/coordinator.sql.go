@@ -807,10 +807,10 @@ func (q *Queries) SetChatSessionCoordinatorChild(ctx context.Context, arg SetCha
 
 const setChatSpaceCoordinator = `-- name: SetChatSpaceCoordinator :one
 UPDATE chat_spaces SET
-  coordinator_chat_id = CASE WHEN $1::bool THEN NULL ELSE coalesce($2, coordinator_chat_id) END,
-  coordinator_default_tier = coalesce($3, coordinator_default_tier),
-  coordinator_thread_budget_tokens = CASE WHEN $4::bool THEN NULL ELSE coalesce($5, coordinator_thread_budget_tokens) END,
-  coordinator_max_parallel = coalesce($6, coordinator_max_parallel),
+  coordinator_chat_id = CASE WHEN $1::bool THEN NULL::uuid ELSE coalesce($2::uuid, coordinator_chat_id) END,
+  coordinator_default_tier = coalesce($3::text, coordinator_default_tier),
+  coordinator_thread_budget_tokens = CASE WHEN $4::bool THEN NULL::bigint ELSE coalesce($5::bigint, coordinator_thread_budget_tokens) END,
+  coordinator_max_parallel = coalesce($6::int, coordinator_max_parallel),
   updated_at = now()
 WHERE id = $7 AND workspace_id = $8 AND user_id = $9
 RETURNING id, workspace_id, user_id, name, description, color, instructions, persona_id, project_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel
@@ -868,9 +868,9 @@ func (q *Queries) SetChatSpaceCoordinator(ctx context.Context, arg SetChatSpaceC
 
 const updateChatSessionBudgetCap = `-- name: UpdateChatSessionBudgetCap :one
 UPDATE chat_sessions SET
-  token_budget_cap = CASE WHEN $1::bool THEN NULL ELSE $2 END,
+  token_budget_cap = CASE WHEN $1::bool THEN NULL::bigint ELSE coalesce($2::bigint, token_budget_cap) END,
   coordinator_state = $3,
-  budget_paused_reason = NULL,
+  budget_paused_reason = NULL::text,
   updated_at = now()
 WHERE id = $4
 RETURNING id, workspace_id, project_id, title, created_by, agent_id, harness, model, current_run_id, state, archived, revision, created_at, updated_at, last_message_at, persona_id, repo_url, effort, speaker_persona_id, queued_persona_ids, relay_turns, relay_limit, interrupt_message_id, last_read_seq, hidden, connector_ids, space_id, work_branches, commit_email, secret_ids, temporary, pending_repo_url, parent_chat_id, auto_model, anchor_message_id, second_opinion, last_assistant_seq, compact_pending, compact_focus, auto_rollover_tokens, forked_from_chat_id, forked_from_message_id, local_only, parent_coordinator_chat_id, coordinator_state, coordinator_brief, coordinator_tier, coordinator_resolution_note, coordinator_digest, token_budget_cap, budget_paused_reason
@@ -1032,12 +1032,12 @@ const updateChatSessionCoordinatorState = `-- name: UpdateChatSessionCoordinator
 UPDATE chat_sessions SET
   coordinator_state = $1,
   coordinator_resolution_note = CASE
-    WHEN $2::bool THEN $3
+    WHEN $2::bool THEN $3::text
     ELSE coordinator_resolution_note
   END,
   budget_paused_reason = CASE
-    WHEN $4::bool THEN NULL
-    ELSE coalesce($5, budget_paused_reason)
+    WHEN $4::bool THEN NULL::text
+    ELSE coalesce($5::text, budget_paused_reason)
   END,
   updated_at = now()
 WHERE id = $6

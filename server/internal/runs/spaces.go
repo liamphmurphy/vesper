@@ -100,6 +100,11 @@ type SpaceInput struct {
 	Project                                *string
 	ConnectorIDs                           *[]uuid.UUID
 	SpaceMemory                            *bool
+	CoordinatorEnabled                     *bool
+	CoordinatorDefaultTier                 *string
+	CoordinatorThreadBudgetTokens          *int64
+	ClearCoordinatorThreadBudget           bool
+	CoordinatorMaxParallel                 *int
 	// Then runs in CreateSpace's transaction once the space exists (making it track work), so
 	// a failure there leaves no space behind.
 	Then func(q *store.Queries, sp store.ChatSpace) error
@@ -176,6 +181,17 @@ func (s *Service) checkSpace(ctx context.Context, q *store.Queries, ws, user uui
 			f.connectors = append(f.connectors, id)
 		}
 	}
+	if in.CoordinatorDefaultTier != nil {
+		if _, err := normalizeCoordinatorTier(*in.CoordinatorDefaultTier); err != nil {
+			return f, err
+		}
+	}
+	if in.CoordinatorThreadBudgetTokens != nil && !in.ClearCoordinatorThreadBudget && *in.CoordinatorThreadBudgetTokens <= 0 {
+		return f, apperr.Invalid("coordinator_thread_budget_tokens", "must be a positive integer")
+	}
+	if in.CoordinatorMaxParallel != nil && (*in.CoordinatorMaxParallel < 1 || *in.CoordinatorMaxParallel > MaxCoordinatorMaxParallel) {
+		return f, apperr.Invalid("coordinator_max_parallel", "must be between 1 and %d", MaxCoordinatorMaxParallel)
+	}
 	return f, nil
 }
 
@@ -211,8 +227,14 @@ func (s *Service) CreateSpace(ctx context.Context, ws, user uuid.UUID, in SpaceI
 		if f.instructions != nil {
 			arg.Instructions = *f.instructions
 		}
-		if out, err = q.CreateChatSpace(ctx, arg); err != nil || in.Then == nil {
+		if out, err = q.CreateChatSpace(ctx, arg); err != nil {
 			return err
+		}
+		if out, err = s.enableOrUpdateSpaceCoordinator(ctx, q, ws, user, out, in); err != nil {
+			return err
+		}
+		if in.Then == nil {
+			return nil
 		}
 		return in.Then(q, out)
 	})
@@ -250,6 +272,9 @@ func (s *Service) UpdateSpace(ctx context.Context, ws, user, id uuid.UUID, in Sp
 			return apperr.ErrNotFound
 		}
 		if err != nil {
+			return err
+		}
+		if out, err = s.enableOrUpdateSpaceCoordinator(ctx, q, ws, user, out, in); err != nil {
 			return err
 		}
 		// A space and the work it tracks are one thing: its name and color are the work's too.

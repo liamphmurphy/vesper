@@ -795,6 +795,9 @@ func postChatMessageWithRollover(ctx context.Context, q *store.Queries, cat chat
 	if chat.Archived {
 		return chat, msg, apperr.Conflict("the chat is archived")
 	}
+	if chat.ParentCoordinatorChatID != nil && deref(chat.CoordinatorState) == CoordinatorStatePausedBudget {
+		return chat, msg, apperr.Conflict("this child thread is paused on its token budget; continue with more tokens or stop it in Needs You first")
+	}
 	// A message during a running reply interrupts it (see chat_interrupt.go);
 	// one interruption at a time, while the stopped process exits.
 	interrupt := chat.State == "running" && chat.CurrentRunID != nil

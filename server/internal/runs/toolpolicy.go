@@ -404,6 +404,9 @@ func (s *Service) waitLiveToolApproval(ctx context.Context, c Caller, run store.
 			if _, err := q.BumpChatRevision(ctx, *chatID); err != nil {
 				return err
 			}
+			if err := SyncCoordinatorChildState(ctx, q, *chatID); err != nil {
+				return err
+			}
 		}
 		return nil
 	}); err != nil {
@@ -418,6 +421,7 @@ func (s *Service) waitLiveToolApproval(ctx context.Context, c Caller, run store.
 		})
 		if chatID != nil {
 			_, _ = store.New(s.Pool).BumpChatRevision(evCtx, *chatID)
+			_ = SyncCoordinatorChildState(evCtx, store.New(s.Pool), *chatID)
 		}
 	}
 	expirePending := func() {

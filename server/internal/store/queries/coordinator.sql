@@ -12,10 +12,10 @@ WHERE coordinator_chat_id = @coordinator_chat_id;
 
 -- name: SetChatSpaceCoordinator :one
 UPDATE chat_spaces SET
-  coordinator_chat_id = CASE WHEN @clear_coordinator::bool THEN NULL ELSE coalesce(sqlc.narg(coordinator_chat_id), coordinator_chat_id) END,
-  coordinator_default_tier = coalesce(sqlc.narg(coordinator_default_tier), coordinator_default_tier),
-  coordinator_thread_budget_tokens = CASE WHEN @clear_budget::bool THEN NULL ELSE coalesce(sqlc.narg(coordinator_thread_budget_tokens), coordinator_thread_budget_tokens) END,
-  coordinator_max_parallel = coalesce(sqlc.narg(coordinator_max_parallel), coordinator_max_parallel),
+  coordinator_chat_id = CASE WHEN @clear_coordinator::bool THEN NULL::uuid ELSE coalesce(sqlc.narg(coordinator_chat_id)::uuid, coordinator_chat_id) END,
+  coordinator_default_tier = coalesce(sqlc.narg(coordinator_default_tier)::text, coordinator_default_tier),
+  coordinator_thread_budget_tokens = CASE WHEN @clear_budget::bool THEN NULL::bigint ELSE coalesce(sqlc.narg(coordinator_thread_budget_tokens)::bigint, coordinator_thread_budget_tokens) END,
+  coordinator_max_parallel = coalesce(sqlc.narg(coordinator_max_parallel)::int, coordinator_max_parallel),
   updated_at = now()
 WHERE id = @id AND workspace_id = @workspace_id AND user_id = @user_id
 RETURNING *;
@@ -36,12 +36,12 @@ RETURNING *;
 UPDATE chat_sessions SET
   coordinator_state = @coordinator_state,
   coordinator_resolution_note = CASE
-    WHEN @set_resolution_note::bool THEN sqlc.narg(coordinator_resolution_note)
+    WHEN @set_resolution_note::bool THEN sqlc.narg(coordinator_resolution_note)::text
     ELSE coordinator_resolution_note
   END,
   budget_paused_reason = CASE
-    WHEN @clear_budget_reason::bool THEN NULL
-    ELSE coalesce(sqlc.narg(budget_paused_reason), budget_paused_reason)
+    WHEN @clear_budget_reason::bool THEN NULL::text
+    ELSE coalesce(sqlc.narg(budget_paused_reason)::text, budget_paused_reason)
   END,
   updated_at = now()
 WHERE id = @id
@@ -58,9 +58,9 @@ RETURNING *;
 
 -- name: UpdateChatSessionBudgetCap :one
 UPDATE chat_sessions SET
-  token_budget_cap = CASE WHEN @clear_cap::bool THEN NULL ELSE sqlc.narg(token_budget_cap) END,
+  token_budget_cap = CASE WHEN @clear_cap::bool THEN NULL::bigint ELSE coalesce(sqlc.narg(token_budget_cap)::bigint, token_budget_cap) END,
   coordinator_state = @coordinator_state,
-  budget_paused_reason = NULL,
+  budget_paused_reason = NULL::text,
   updated_at = now()
 WHERE id = @id
 RETURNING *;
