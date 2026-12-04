@@ -611,7 +611,43 @@ func (p Policy) PromptMarkdown(personaName string, repoOverride *RepoConfig, gat
 	if len(t2) > 0 {
 		fmt.Fprintf(&b, "- **Independent runner checks:** %s (commands resolved from repo overrides → `.vesper/gates.yaml` on the base branch → auto-inference).\n", strings.Join(t2, ", "))
 	}
-	switch NormalizeGateStorage(gateStorage) {
+	hasCommandGates := p.Build || p.Lint || p.Tests || p.CodegenSync
+	var configuredCmdLines []string
+	if repoOverride != nil {
+		addCmdLine := func(enabled bool, label string, cmds []CommandSpec) {
+			if !enabled || len(cmds) == 0 {
+				return
+			}
+			formatted := make([]string, 0, len(cmds))
+			for _, cmd := range cmds {
+				if s := formatPromptCommandSpec(cmd); s != "" {
+					formatted = append(formatted, s)
+				}
+			}
+			if len(formatted) > 0 {
+				configuredCmdLines = append(configuredCmdLines, fmt.Sprintf("  - %s: %s\n", label, strings.Join(formatted, "; ")))
+			}
+		}
+		addCmdLine(p.Build, "build", repoOverride.Commands.Build)
+		addCmdLine(p.Lint, "lint", repoOverride.Commands.Lint)
+		addCmdLine(p.Tests, "tests", repoOverride.Commands.Tests)
+		addCmdLine(p.CodegenSync, "codegen", repoOverride.Commands.Codegen)
+	}
+	if len(configuredCmdLines) > 0 {
+		b.WriteString("- **Configured repo gate commands (already run by `run_pr_gates`):**\n")
+		for _, line := range configuredCmdLines {
+			b.WriteString(line)
+		}
+	}
+	storage := NormalizeGateStorage(gateStorage)
+	if hasCommandGates {
+		hint := ""
+		if storage != StorageInternal && len(configuredCmdLines) == 0 {
+			hint = " (check `.vesper/gates.yaml` if present)"
+		}
+		fmt.Fprintf(&b, "- **Avoid duplicate runs:** While iterating, run only fast, targeted tests or checks for the code you changed. Do not manually run full build, lint, test, or codegen suites already covered by your active gates%s — commit your changes and run `run_pr_gates` once as your full verification run before `request_push` (staging reuses passing clean-worktree gate results for the same commit).\n", hint)
+	}
+	switch storage {
 	case StorageInternal:
 		b.WriteString("- **Gate storage:** Internal in Vesper — do NOT create or commit `.vesper/gates.yaml` in this repository; propose updates via `propose_pr_gate_settings` (`repo_config`).\n")
 	case StorageRepo:
@@ -621,11 +657,60 @@ func (p Policy) PromptMarkdown(personaName string, repoOverride *RepoConfig, gat
 			b.WriteString("- **First-time gate setup:** Before creating `.vesper/gates.yaml` in a repo that doesn't already have one, ask the person whether to commit `.vesper/gates.yaml` in the repo or save it internally in Vesper (`propose_pr_gate_settings` with `gate_storage: \"internal\"` and `repo_config`, keeping the repo uncluttered).\n")
 		}
 	}
-	if repoOverride != nil && !repoOverride.Empty() {
+	if repoOverride != nil && !repoOverride.Empty() && (len(configuredCmdLines) == 0 || len(repoOverride.ForbiddenPatterns) > 0 || len(repoOverride.TestGlobs) > 0 || len(repoOverride.IgnoreGlobs) > 0) {
 		b.WriteString("- This repository has custom Vesper gate command/pattern overrides configured.\n")
 	}
 	if p.BlocksAutoPush() {
 		b.WriteString("- Failing any gate (or modifying `.vesper/gates.yaml`) blocks auto-push and requires explicit human approval.\n")
 	}
 	return b.String()
+}
+
+func formatPromptCommandSpec(cmd CommandSpec) string {
+	run := compactPromptCommand(cmd.Run)
+	if run == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteByte('`')
+	b.WriteString(run)
+	b.WriteByte('`')
+	name := strings.TrimSpace(cmd.Name)
+	if name != "" && name != run {
+		fmt.Fprintf(&b, " (%s)", name)
+	}
+	if dir := strings.TrimSpace(cmd.Dir); dir != "" && dir != "." {
+		fmt.Fprintf(&b, " [dir: %s]", dir)
+	}
+	return b.String()
+}
+
+func compactPromptCommand(raw string) string {
+	const maxRunes = 100
+	var first string
+	multi := false
+	for _, line := range strings.Split(raw, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		if first == "" {
+			first = trimmed
+		} else {
+			multi = true
+			break
+		}
+	}
+	if first == "" {
+		return ""
+	}
+	first = strings.ReplaceAll(first, "`", "'")
+	if multi {
+		first += " …"
+	}
+	runes := []rune(first)
+	if len(runes) > maxRunes {
+		first = strings.TrimSpace(string(runes[:maxRunes-1])) + "…"
+	}
+	return first
 }

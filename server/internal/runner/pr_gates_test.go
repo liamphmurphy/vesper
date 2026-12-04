@@ -8,7 +8,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/liamphmurphy/vesper/server/internal/agentapi"
 	"github.com/liamphmurphy/vesper/server/internal/agentdef"
@@ -628,5 +632,325 @@ func TestRunnerPRGatesBaseTreeInferenceAndOffPresetInternalGuard(t *testing.T) {
 	var rep2 prgates.Report
 	if err := json.Unmarshal(staged2.GateReport, &rep2); err != nil || staged2.State != "pending" || rep2.Status != prgates.StatusFailed || !rep2.ConfigModified || len(rep2.Checks) != 1 || rep2.Checks[0].ID != prgates.GateStoragePolicy {
 		t.Fatalf("expected pending gate_storage_policy failure when preset=off, state=%q rep=%+v err=%v", staged2.State, rep2, err)
+	}
+}
+
+type countingGateBackend struct {
+	*runner.Fake
+	mu            sync.Mutex
+	tier2Commands int
+}
+
+func (b *countingGateBackend) Start(ctx context.Context, runID string, spec runner.ExecSpec) (runner.Process, error) {
+	if strings.HasPrefix(spec.Name, "lazyagents-pr-gate-") && spec.Env["VESPER_HEAD_SHA"] != "" {
+		b.mu.Lock()
+		b.tier2Commands++
+		b.mu.Unlock()
+	}
+	return b.Fake.Start(ctx, runID, spec)
+}
+
+func (b *countingGateBackend) resetCount() {
+	b.mu.Lock()
+	b.tier2Commands = 0
+	b.mu.Unlock()
+}
+
+func (b *countingGateBackend) count() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.tier2Commands
+}
+
+func TestRunnerPRGatesStageReusesCleanInTurnTier2(t *testing.T) {
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"GH_TOKEN", "GITHUB_TOKEN", "GIT_PAT"} {
+		t.Setenv(name, "")
+		os.Unsetenv(name)
+	}
+	e := setup(t)
+	t.Setenv("FAKE_HARNESS_MODE", "chat")
+	cb := &countingGateBackend{Fake: e.runner.Backend.(*runner.Fake)}
+	e.runner.Backend = cb
+
+	bare, seedDir := bareRepo(t), t.TempDir()
+	gitIn(t, bare, "symbolic-ref", "HEAD", "refs/heads/main")
+	gitIn(t, seedDir, "clone", "-q", bare, ".")
+	gitIn(t, seedDir, "config", "user.email", "test@example.com")
+	gitIn(t, seedDir, "config", "user.name", "Test")
+	must(os.MkdirAll(filepath.Join(seedDir, ".vesper"), 0o755))
+	gatesYAML := `version: 1
+commands:
+  build:
+    - name: Check build
+      run: test -f app.go
+  lint:
+    - name: Check lint
+      run: '! grep -q "FORBIDDEN_LINT" app.go'
+  tests:
+    - name: Check tests
+      run: test -f app_test.go
+`
+	must(os.WriteFile(filepath.Join(seedDir, ".vesper", "gates.yaml"), []byte(gatesYAML), 0o644))
+	must(os.WriteFile(filepath.Join(seedDir, "app.go"), []byte("package app\n\nfunc Hello() string { return \"ok\" }\n"), 0o644))
+	must(os.WriteFile(filepath.Join(seedDir, "app_test.go"), []byte("package app\n"), 0o644))
+	gitIn(t, seedDir, "add", ".vesper/gates.yaml", "app.go", "app_test.go")
+	gitIn(t, seedDir, "commit", "-qm", "Add base gates.yaml and app")
+	gitIn(t, seedDir, "push", "-q", "origin", "main")
+
+	repoURL := "https://github.com/acme/alpha.git"
+	config := filepath.Join(t.TempDir(), "gitconfig")
+	out, err := exec.Command("git", "config", "--file", config, "url."+bare+".insteadOf", repoURL).CombinedOutput()
+	if err != nil {
+		t.Fatalf("rewrite: %v %s", err, out)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", config)
+	_, err = e.runner.Secrets.(*secrets.Service).Set(e.ctx, e.ws, e.me.ID, secrets.SetInput{Name: "git:pat", Value: "ghp_testtoken123"})
+	must(err)
+	srv := httptest.NewServer(&fakeGitHub{t: t, bare: bare})
+	t.Cleanup(srv.Close)
+	e.runner.Cfg.GitHubAPIURL = srv.URL
+
+	_, err = e.q.SetRepositoryPushPolicy(e.ctx, store.SetRepositoryPushPolicyParams{
+		WorkspaceID: e.ws, UserID: e.me.ID, RepoUrl: repoURL, AutoPush: true,
+	})
+	must(err)
+
+	p := e.persona("CacheBot", true, false)
+	stdPol := prgates.PresetPolicy(prgates.PresetStandard)
+	stdBytes, err := stdPol.MarshalJSONBytes()
+	must(err)
+	_, err = e.q.SetPersonaPRGates(e.ctx, store.SetPersonaPRGatesParams{
+		ID: p.ID, WorkspaceID: e.ws, UserID: e.me.ID, PrGates: stdBytes,
+	})
+	must(err)
+
+	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{PersonaID: &p.ID})
+	must(err)
+	_, err = e.runs.SetChatRepository(e.ctx, e.ws, e.me.ID, chat.ID, "acme/alpha", nil)
+	must(err)
+	dir := ".lazyagents/repos/acme/alpha"
+	goodBody := "## Problem\nP\n## Change\nC\n## Verification\nV\n## Risk\nR"
+
+	// Helper: wait for a queued pr_gate_job to complete and touch markerFile so
+	// the fake harness shell wakes up deterministically without fixed sleeps.
+	signalWhenDone := func(jobID uuid.UUID) string {
+		marker := filepath.Join(t.TempDir(), "done-"+jobID.String()[:8])
+		go func() {
+			deadline := time.Now().Add(15 * time.Second)
+			for time.Now().Before(deadline) {
+				if j, jerr := e.q.GetPRGateJob(e.ctx, jobID); jerr == nil && (j.Status == "completed" || j.Status == "failed") {
+					_ = os.WriteFile(marker, []byte(j.Status), 0o644)
+					return
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			_ = os.WriteFile(marker, []byte("timeout"), 0o644)
+		}()
+		return marker
+	}
+	waitScript := func(marker string) string {
+		return "i=0; while [ ! -f '" + marker + "' ] && [ $i -lt 500 ]; do sleep 0.02; i=$((i+1)); done"
+	}
+
+	// Case 1: Clean commit -> run_pr_gates passes -> staging in the same turn
+	// reuses all 3 Tier 2 gates without re-executing build/lint/tests.
+	e.postSh(chat.ID, "cd "+dir+" && git checkout -q -b feat/reuse-ok && printf 'package app\\nfunc Hello() string { return \"v1\" }\\n' > app.go && printf '// v1\\n' >> app_test.go && git add -A && git commit -qm 'Clean commit v1'")
+	run := e.chatRun(chat.ID)
+	cb.resetCount()
+
+	runParams1, _ := json.Marshal(agentapi.PRGateRunJobParams{
+		Repository:  repoURL,
+		Directory:   dir,
+		Branch:      "feat/reuse-ok",
+		Policy:      stdPol,
+		PersonaName: "CacheBot",
+		Title:       "Ship clean change",
+		Body:        goodBody,
+		UserID:      e.me.ID.String(),
+	})
+	job1, err := e.q.CreatePRGateJob(e.ctx, store.CreatePRGateJobParams{RunID: run.ID, Op: "run", Params: runParams1})
+	must(err)
+	req1, err := e.q.CreatePushRequest(e.ctx, store.CreatePushRequestParams{
+		WorkspaceID: e.ws, UserID: e.me.ID, ChatID: chat.ID, RunID: &run.ID,
+		PersonaID: &p.ID, AgentID: run.AgentID, RepoUrl: repoURL, Branch: "feat/reuse-ok", Title: "Ship clean change", Body: goodBody,
+	})
+	must(err)
+	e.postSh(chat.ID, waitScript(signalWhenDone(job1.ID)))
+
+	done1, err := e.q.GetPRGateJob(e.ctx, job1.ID)
+	must(err)
+	if done1.Status != "completed" {
+		t.Fatalf("case 1 job status=%q err=%q", done1.Status, done1.Error)
+	}
+	staged1, err := e.q.GetPushRequest(e.ctx, store.GetPushRequestParams{ID: req1.ID, WorkspaceID: e.ws, UserID: e.me.ID})
+	must(err)
+	if staged1.State != "pushed" {
+		t.Fatalf("case 1 push state=%q err=%v report=%s", staged1.State, staged1.Error, staged1.GateReport)
+	}
+	var rep1 prgates.Report
+	must(json.Unmarshal(staged1.GateReport, &rep1))
+	if got := cb.count(); got != 3 {
+		t.Fatalf("case 1 Tier 2 command executions = %d, want 3 (once in run_pr_gates, 0 in staging)", got)
+	}
+	reusedCount := 0
+	for _, ch := range rep1.Checks {
+		if ch.Tier == 2 && ch.Status == prgates.StatusPassed && strings.Contains(ch.Summary, "(reused from run_pr_gates)") {
+			reusedCount++
+		}
+	}
+	if reusedCount != 3 {
+		t.Fatalf("case 1 expected 3 reused Tier 2 checks in staging report, got %d: %+v", reusedCount, rep1.Checks)
+	}
+
+	// Case 2: Commit after run_pr_gates within the same turn introduces
+	// FORBIDDEN_LINT -> staging MUST invalidate cache, re-run Tier 2, and block auto_push.
+	e.postSh(chat.ID, "cd "+dir+" && git checkout -q main && git checkout -q -b feat/post-edit && printf 'package app\\nfunc Hello() string { return \"v2\" }\\n' > app.go && printf '// v2\\n' >> app_test.go && git add -A && git commit -qm 'Clean before gate'")
+	cb.resetCount()
+
+	runParams2, _ := json.Marshal(agentapi.PRGateRunJobParams{
+		Repository:  repoURL,
+		Directory:   dir,
+		Branch:      "feat/post-edit",
+		Policy:      stdPol,
+		PersonaName: "CacheBot",
+		Title:       "Sneak lint violation",
+		Body:        goodBody,
+		UserID:      e.me.ID.String(),
+	})
+	job2, err := e.q.CreatePRGateJob(e.ctx, store.CreatePRGateJobParams{RunID: run.ID, Op: "run", Params: runParams2})
+	must(err)
+	req2, err := e.q.CreatePushRequest(e.ctx, store.CreatePushRequestParams{
+		WorkspaceID: e.ws, UserID: e.me.ID, ChatID: chat.ID, RunID: &run.ID,
+		PersonaID: &p.ID, AgentID: run.AgentID, RepoUrl: repoURL, Branch: "feat/post-edit", Title: "Sneak lint violation", Body: goodBody,
+	})
+	must(err)
+	marker2 := signalWhenDone(job2.ID)
+	e.postSh(chat.ID, waitScript(marker2)+" && cd "+dir+" && printf 'package app\\n// FORBIDDEN_LINT\\nfunc Hello() string { return \"bad\" }\\n' > app.go && git add -A && git commit -qm 'Add lint violation after run_pr_gates'")
+
+	staged2, err := e.q.GetPushRequest(e.ctx, store.GetPushRequestParams{ID: req2.ID, WorkspaceID: e.ws, UserID: e.me.ID})
+	must(err)
+	if staged2.State != "pending" {
+		t.Fatalf("case 2 push state=%q, want pending (post-gate commit must bust cache and fail lint)", staged2.State)
+	}
+	var rep2 prgates.Report
+	must(json.Unmarshal(staged2.GateReport, &rep2))
+	if got := cb.count(); got != 6 {
+		t.Fatalf("case 2 Tier 2 command executions = %d, want 6 (3 in run_pr_gates + 3 fresh in staging)", got)
+	}
+	lintFailed := false
+	for _, ch := range rep2.Checks {
+		if strings.Contains(ch.Summary, "(reused from run_pr_gates)") {
+			t.Fatalf("case 2 check %s unexpectedly reused after HEAD changed: %+v", ch.ID, ch)
+		}
+		if ch.ID == prgates.GateLint && ch.Status == prgates.StatusFailed {
+			lintFailed = true
+		}
+	}
+	if !lintFailed {
+		t.Fatalf("case 2 expected fresh lint failure in staging, got %+v", rep2.Checks)
+	}
+
+	// Case 3: Draft run_pr_gates skips tests (build & lint pass), then non-draft
+	// request_push stages -> build & lint reused, tests executed fresh (3 total).
+	e.postSh(chat.ID, "cd "+dir+" && git checkout -q main && git checkout -q -b feat/draft-then-ready && printf 'package app\\nfunc Hello() string { return \"v3\" }\\n' > app.go && printf '// v3\\n' >> app_test.go && git add -A && git commit -qm 'Ready change'")
+	cb.resetCount()
+
+	runParams3, _ := json.Marshal(agentapi.PRGateRunJobParams{
+		Repository:  repoURL,
+		Directory:   dir,
+		Branch:      "feat/draft-then-ready",
+		Policy:      stdPol,
+		PersonaName: "CacheBot",
+		Title:       "Ready PR after draft check",
+		Body:        goodBody,
+		Draft:       true,
+		UserID:      e.me.ID.String(),
+	})
+	job3, err := e.q.CreatePRGateJob(e.ctx, store.CreatePRGateJobParams{RunID: run.ID, Op: "run", Params: runParams3})
+	must(err)
+	req3, err := e.q.CreatePushRequest(e.ctx, store.CreatePushRequestParams{
+		WorkspaceID: e.ws, UserID: e.me.ID, ChatID: chat.ID, RunID: &run.ID,
+		PersonaID: &p.ID, AgentID: run.AgentID, RepoUrl: repoURL, Branch: "feat/draft-then-ready", Title: "Ready PR after draft check", Body: goodBody, Draft: false,
+	})
+	must(err)
+	e.postSh(chat.ID, waitScript(signalWhenDone(job3.ID)))
+
+	staged3, err := e.q.GetPushRequest(e.ctx, store.GetPushRequestParams{ID: req3.ID, WorkspaceID: e.ws, UserID: e.me.ID})
+	must(err)
+	if staged3.State != "pushed" {
+		t.Fatalf("case 3 push state=%q report=%s", staged3.State, staged3.GateReport)
+	}
+	var rep3 prgates.Report
+	must(json.Unmarshal(staged3.GateReport, &rep3))
+	if got := cb.count(); got != 3 {
+		t.Fatalf("case 3 Tier 2 command executions = %d, want 3 (build+lint in draft run_pr_gates, tests in staging)", got)
+	}
+	for _, ch := range rep3.Checks {
+		switch ch.ID {
+		case prgates.GateBuild, prgates.GateLint:
+			if !strings.Contains(ch.Summary, "(reused from run_pr_gates)") {
+				t.Errorf("case 3 %s should be reused, got %+v", ch.ID, ch)
+			}
+		case prgates.GateTests:
+			if ch.Status != prgates.StatusPassed || strings.Contains(ch.Summary, "(reused from run_pr_gates)") {
+				t.Errorf("case 3 tests must run fresh (not reused from draft skip), got %+v", ch)
+			}
+		}
+	}
+
+	// Case 4: Dirty worktree during run_pr_gates (even with CleanWorktree disabled)
+	// must NOT cache results for staging.
+	noCleanPol := prgates.Policy{
+		Preset: prgates.PresetCustom,
+		Build:  true,
+		Lint:   true,
+		Tests:  true,
+	}
+	noCleanBytes, err := noCleanPol.MarshalJSONBytes()
+	must(err)
+	_, err = e.q.SetPersonaPRGates(e.ctx, store.SetPersonaPRGatesParams{
+		ID: p.ID, WorkspaceID: e.ws, UserID: e.me.ID, PrGates: noCleanBytes,
+	})
+	must(err)
+	e.postSh(chat.ID, "cd "+dir+" && git checkout -q main && git checkout -q -b feat/dirty-gate && printf 'package app\\nfunc Hello() string { return \"v4\" }\\n' > app.go && printf '// v4\\n' >> app_test.go && git add -A && git commit -qm 'Clean commit before dirty file' && printf 'temp\\n' > stray.tmp")
+	cb.resetCount()
+
+	runParams4, _ := json.Marshal(agentapi.PRGateRunJobParams{
+		Repository:  repoURL,
+		Directory:   dir,
+		Branch:      "feat/dirty-gate",
+		Policy:      noCleanPol,
+		PersonaName: "CacheBot",
+		Title:       "Dirty during preflight",
+		Body:        goodBody,
+		UserID:      e.me.ID.String(),
+	})
+	job4, err := e.q.CreatePRGateJob(e.ctx, store.CreatePRGateJobParams{RunID: run.ID, Op: "run", Params: runParams4})
+	must(err)
+	req4, err := e.q.CreatePushRequest(e.ctx, store.CreatePushRequestParams{
+		WorkspaceID: e.ws, UserID: e.me.ID, ChatID: chat.ID, RunID: &run.ID,
+		PersonaID: &p.ID, AgentID: run.AgentID, RepoUrl: repoURL, Branch: "feat/dirty-gate", Title: "Dirty during preflight", Body: goodBody,
+	})
+	must(err)
+	marker4 := signalWhenDone(job4.ID)
+	e.postSh(chat.ID, waitScript(marker4)+" && rm -f "+dir+"/stray.tmp")
+
+	staged4, err := e.q.GetPushRequest(e.ctx, store.GetPushRequestParams{ID: req4.ID, WorkspaceID: e.ws, UserID: e.me.ID})
+	must(err)
+	var rep4 prgates.Report
+	must(json.Unmarshal(staged4.GateReport, &rep4))
+	if got := cb.count(); got != 6 {
+		t.Fatalf("case 4 Tier 2 command executions = %d, want 6 (dirty preflight must not populate cache)", got)
+	}
+	for _, ch := range rep4.Checks {
+		if strings.Contains(ch.Summary, "(reused from run_pr_gates)") {
+			t.Fatalf("case 4 check %s unexpectedly reused from dirty preflight: %+v", ch.ID, ch)
+		}
 	}
 }
