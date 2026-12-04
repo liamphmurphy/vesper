@@ -30,6 +30,7 @@ type ExecRequest struct {
 	Model       string     `json:"model"`
 	Effort      string     `json:"effort"`
 	PersonaID   *uuid.UUID `json:"persona_id,omitempty"`
+	CodeMode    *bool      `json:"code_mode,omitempty"`
 	Case        EvalCase   `json:"case"`
 }
 
@@ -78,6 +79,7 @@ type RunInput struct {
 	Model     string     `json:"model"`
 	Effort    string     `json:"effort"`
 	PersonaID *uuid.UUID `json:"persona_id,omitempty"`
+	CodeMode  *bool      `json:"code_mode,omitempty"`
 }
 
 // Service manages eval suites, chat capture, benchmark runs, and comparisons.
@@ -378,7 +380,7 @@ func (s *Service) ListRuns(ctx context.Context, ws, user, suiteID uuid.UUID) ([]
 	}
 	rows, err := s.Pool.Query(ctx, `
 		SELECT id, workspace_id, user_id, suite_id, label, harness, model, effort,
-		       persona_id, status, summary_json, error_text, started_at, completed_at, created_at
+		       persona_id, code_mode, status, summary_json, error_text, started_at, completed_at, created_at
 		FROM eval_runs
 		WHERE suite_id = $1 AND workspace_id = $2 AND user_id = $3
 		ORDER BY created_at DESC, id DESC`, suiteID, ws, user)
@@ -402,7 +404,7 @@ func (s *Service) ListRuns(ctx context.Context, ws, user, suiteID uuid.UUID) ([]
 func (s *Service) GetRun(ctx context.Context, ws, user, runID uuid.UUID) (RunDetail, error) {
 	row := s.Pool.QueryRow(ctx, `
 		SELECT id, workspace_id, user_id, suite_id, label, harness, model, effort,
-		       persona_id, status, summary_json, error_text, started_at, completed_at, created_at
+		       persona_id, code_mode, status, summary_json, error_text, started_at, completed_at, created_at
 		FROM eval_runs
 		WHERE id = $1 AND workspace_id = $2 AND user_id = $3`, runID, ws, user)
 	run, err := scanRun(row)
@@ -475,12 +477,12 @@ func (s *Service) ExecuteRun(ctx context.Context, ws, user, suiteID uuid.UUID, i
 	row := s.Pool.QueryRow(ctx, `
 		INSERT INTO eval_runs (
 			workspace_id, user_id, suite_id, label, harness, model, effort,
-			persona_id, status, started_at
+			persona_id, code_mode, status, started_at
 		)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'running', $9)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'running', $10)
 		RETURNING id, workspace_id, user_id, suite_id, label, harness, model, effort,
-		          persona_id, status, summary_json, error_text, started_at, completed_at, created_at`,
-		ws, user, suiteID, label, harness, model, effort, in.PersonaID, now)
+		          persona_id, code_mode, status, summary_json, error_text, started_at, completed_at, created_at`,
+		ws, user, suiteID, label, harness, model, effort, in.PersonaID, in.CodeMode, now)
 	run, err := scanRun(row)
 	if err != nil {
 		return RunDetail{}, err
@@ -517,6 +519,7 @@ func (s *Service) ExecuteRun(ctx context.Context, ws, user, suiteID uuid.UUID, i
 			Model:       model,
 			Effort:      effort,
 			PersonaID:   in.PersonaID,
+			CodeMode:    in.CodeMode,
 			Case:        c,
 		})
 		elapsedMS := time.Since(start).Milliseconds()
@@ -590,7 +593,7 @@ func (s *Service) ExecuteRun(ctx context.Context, ws, user, suiteID uuid.UUID, i
 		SET status = $1, summary_json = $2::jsonb, error_text = $3, completed_at = $4
 		WHERE id = $5
 		RETURNING id, workspace_id, user_id, suite_id, label, harness, model, effort,
-		          persona_id, status, summary_json, error_text, started_at, completed_at, created_at`,
+		          persona_id, code_mode, status, summary_json, error_text, started_at, completed_at, created_at`,
 		finalStatus, summaryRaw, runErrText, completedAt, run.ID)
 	finalRun, err := scanRun(updRow)
 	if err != nil {
@@ -767,7 +770,7 @@ func scanRun(r rowScanner) (Run, error) {
 	var summaryRaw []byte
 	if err := r.Scan(
 		&run.ID, &run.WorkspaceID, &run.UserID, &run.SuiteID, &run.Label,
-		&run.Harness, &run.Model, &run.Effort, &run.PersonaID, &run.Status,
+		&run.Harness, &run.Model, &run.Effort, &run.PersonaID, &run.CodeMode, &run.Status,
 		&summaryRaw, &run.ErrorText, &run.StartedAt, &run.CompletedAt, &run.CreatedAt,
 	); err != nil {
 		return Run{}, err

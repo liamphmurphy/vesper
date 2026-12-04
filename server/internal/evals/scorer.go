@@ -114,6 +114,7 @@ type Run struct {
 	Model       string     `json:"model"`
 	Effort      string     `json:"effort"`
 	PersonaID   *uuid.UUID `json:"persona_id,omitempty"`
+	CodeMode    *bool      `json:"code_mode,omitempty"`
 	Status      string     `json:"status"`
 	Summary     RunSummary `json:"summary"`
 	ErrorText   string     `json:"error_text,omitempty"`
