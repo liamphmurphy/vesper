@@ -65,6 +65,23 @@ func TestRunScriptInAChat(t *testing.T) {
 	if best := found[0].(map[string]any); best["name"] != "read_page" || !strings.Contains(best["signature"].(string), "ref: string") {
 		t.Fatalf("search_tools ranks %v first", best)
 	}
+
+	// An agent that knows a tool's name asks for it as written, underscores
+	// and all, often several at once.
+	code, out = e.tool(token, "search_tools", map[string]any{"query": "search_knowledge"})
+	found, _ = out["tools"].([]any)
+	if code != http.StatusOK || len(found) == 0 || found[0].(map[string]any)["name"] != "search_knowledge" {
+		t.Fatalf("search_tools for an exact name = %d %v", code, out)
+	}
+	code, out = e.tool(token, "search_tools", map[string]any{"query": "list_spaces search_knowledge"})
+	names := map[any]bool{}
+	found, _ = out["tools"].([]any)
+	for _, f := range found {
+		names[f.(map[string]any)["name"]] = true
+	}
+	if code != http.StatusOK || !names["list_spaces"] || !names["search_knowledge"] {
+		t.Fatalf("search_tools for two names = %d %v", code, out)
+	}
 }
 
 func TestCodeModeFollowsThePersona(t *testing.T) {

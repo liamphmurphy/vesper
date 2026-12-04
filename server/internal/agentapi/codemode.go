@@ -159,9 +159,10 @@ func searchToolsTool(ctx context.Context, d Deps, c agents.Caller, in SearchTool
 		m := match{info: ScriptToolInfo{Name: name, Summary: strings.TrimSuffix(summary, ".")}}
 		if len(words) > 0 {
 			// A word in the tool's name counts double one in its description.
-			nameWords, desc := strings.ReplaceAll(name, "_", " "), strings.ToLower(t.Description)
+			// Match the name as written, so search_knowledge finds itself.
+			desc := strings.ToLower(t.Description)
 			for _, w := range words {
-				if strings.Contains(nameWords, w) {
+				if strings.Contains(name, w) {
 					m.score += 2
 				} else if strings.Contains(desc, w) {
 					m.score++

@@ -182,7 +182,7 @@ func (s *session) hostCall(this *qjs.This) (*qjs.Value, error) {
 	s.mu.Lock()
 	if !s.allowed[name] {
 		s.mu.Unlock()
-		return nil, fmt.Errorf("tools.%s isn't available in run_script, which calls only read-only tools; call write tools directly", name)
+		return nil, fmt.Errorf("tools.%s isn't available in run_script, which can call only the read-only tools search_tools lists; call any other tool directly", name)
 	}
 	if len(s.calls) >= s.limits.MaxToolCalls {
 		s.limitHit = true
