@@ -43,8 +43,13 @@ final class ChatScreenModel {
     @ObservationIgnored var prefillToken = 0
     var editLastUserMessageToken = 0
 
-    var inspectorOpen = false
+    var inspectorOpen = false {
+        // A focus is a one-off request; reopening the Turn tab later should show the latest turn.
+        didSet { if !inspectorOpen { focusedScriptId = nil } }
+    }
     var inspectorTabId = ""
+    /// The `run_script` call the Turn Inspector expands and scrolls to.
+    var focusedScriptId: String?
     var activeDesignId: String?
     var activeCanvasId: String?
     var designReviewing = false
@@ -78,6 +83,13 @@ final class ChatScreenModel {
         startingPlayground = false
         scrollToMessageRequest = nil
         focusedTurnMessageId = nil
+        focusedScriptId = nil
+    }
+
+    func openScriptInspector(scriptId: String) {
+        focusedScriptId = scriptId
+        inspectorTabId = ChatInspectorLogic.turnTabId
+        inspectorOpen = true
     }
 
     init() {
@@ -725,6 +737,9 @@ struct ChatScreen: View {
                 )
             } : nil
         )
+        .environment(\.chatOpenScriptInspector, { scriptId in
+            model.openScriptInspector(scriptId: scriptId)
+        })
     }
 
     @ViewBuilder
@@ -1199,7 +1214,8 @@ struct ChatScreen: View {
                         },
                         onOpenRollback: {
                             rollbackSheetTarget = ChatRollbackTarget(chatId: currentChatId, turnArg: nil)
-                        }
+                        },
+                        focusScriptId: model.focusedScriptId
                     )
                     .id("turn:\(currentChatId)")
                     .environment(context)

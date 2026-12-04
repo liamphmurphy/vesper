@@ -58,6 +58,7 @@ extension ActivitySceneKind {
         case .pdf: "doc.richtext"
         case .subagent: "person.2.wave.2"
         case .choices: "list.bullet.circle"
+        case .script: "curlybraces"
         }
     }
 
@@ -184,6 +185,14 @@ struct ChatLiveActivityCardView: View {
                     Rectangle()
                         .fill(Color.secondary.opacity(0.18))
                     telemetry(activity: activity)
+                }
+
+                // The harness sees a script as one tool call; its inner calls only show up here.
+                if let script = activity.activeScript {
+                    Divider()
+                    ChatLiveScriptView(script: script, now: now, live: !isStopping)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
                 }
 
                 // Plan checklist progress bar (when set_plan / TodoWrite was used)
@@ -483,6 +492,10 @@ struct ChatTurnStepsCardView: View {
                                 }
                                 ForEach(failureFold.shown, id: \.key) { step in
                                     ChatTurnStepRowView(step: step)
+                                    if let script = turn.script(for: step) {
+                                        ChatFinishedScriptView(script: script)
+                                            .padding(.leading, 20)
+                                    }
                                 }
                             }
                             .padding(.horizontal, 10)
@@ -644,6 +657,117 @@ struct ChatTurnStepRowView: View {
         case .failed: .red
         case .planned: .secondary
         }
+    }
+}
+
+// MARK: - Code Mode Scripts (`run_script`)
+
+/// The running script's tool calls, one row each, so a phone shows what the fan-out is
+/// waiting on instead of a single opaque "running a script" step.
+struct ChatLiveScriptView: View {
+    let script: ChatScriptRun
+    let now: Date
+    var live: Bool = true
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 5) {
+                Image(systemName: ActivitySceneKind.script.sfSymbol)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(ActivitySceneKind.script.tintColor)
+                Text("Script · \(script.runningCallCount) running · \(script.doneCallCount) done")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                if let clock = script.clockLabel(now: now) {
+                    Text(clock)
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.tertiary)
+                }
+            }
+
+            ForEach(script.calls) { call in
+                HStack(spacing: 6) {
+                    Group {
+                        if !call.done {
+                            LivePulseDot(color: .accentColor, size: 5, active: live)
+                        } else {
+                            Image(systemName: call.ok ? "checkmark.circle.fill" : "xmark.circle.fill")
+                                .font(.caption2)
+                                .foregroundStyle(call.ok ? .green : .red)
+                        }
+                    }
+                    .frame(width: 14)
+                    Text(ChatTurnActivity.bareTool(call.tool))
+                        .font(.caption2.monospaced())
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 4)
+                    Text(call.done ? call.durationMs.map(ChatScriptRun.formatMs) ?? "" : "running")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Text(callBudgetLabel)
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+        }
+    }
+
+    private var callBudgetLabel: String {
+        let count = script.calls.count
+        if let max = script.maxToolCalls { return "Read-only tools · \(count) of \(max) calls" }
+        return "Read-only tools · \(count) \(count == 1 ? "call" : "calls")"
+    }
+}
+
+/// A finished script under its step: why it failed, or which tools it called and whether
+/// it read outside content the agent must treat as untrusted.
+struct ChatFinishedScriptView: View {
+    let script: ChatScriptRun
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            if script.status.failed {
+                if let message = script.errorMessage {
+                    Text(message)
+                        .font(.caption2)
+                        .foregroundStyle(.red)
+                        .lineLimit(2)
+                }
+            } else {
+                if script.tainted {
+                    Text(script.taintSources.isEmpty
+                         ? "untrusted"
+                         : "untrusted · \(script.taintSources.joined(separator: ", "))")
+                        .font(.caption2.weight(.semibold))
+                        .lineLimit(1)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1)
+                        .background(Color.orange.opacity(0.16), in: Capsule())
+                        .foregroundStyle(.orange)
+                }
+                if !script.calls.isEmpty {
+                    Text(callList)
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+            }
+        }
+    }
+
+    /// "get_pr_diff 140ms · list_pr_checks 220ms", tight enough for one phone line.
+    private var callList: String {
+        script.calls.map { call in
+            let tool = ChatTurnActivity.bareTool(call.tool)
+            guard let ms = call.durationMs else { return tool }
+            return "\(tool) \(ChatScriptRun.formatMs(ms).replacingOccurrences(of: " ", with: ""))"
+        }
+        .joined(separator: " · ")
     }
 }
 

@@ -1,6 +1,6 @@
 import Foundation
 
-/// Registry of all 59 native activity scenes (`56` unique definitions + `3` split aliases),
+/// Registry of all 60 native activity scenes (`57` unique definitions + `3` split aliases),
 /// ported 1:1 from `web/app/(app)/chat/_components/activity-scene.tsx` and `web/app/globals.css`.
 public enum ActivitySceneCatalog {
     public static let definitions: [ActivitySceneKind: ActivitySceneDefinition] = {

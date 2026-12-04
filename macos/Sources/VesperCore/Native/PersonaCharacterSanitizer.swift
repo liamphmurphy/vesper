@@ -220,7 +220,7 @@ public enum PersonaCharacterSanitizer {
              .designView, .repoHistory, .finance, .runs, .schedule:
             return .reading
         case .writingCode, .tests, .build, .install, .terminal, .github, .commit, .push,
-             .pullRequest, .repoAttach, .playground, .customApp, .database, .http, .workflow:
+             .pullRequest, .repoAttach, .playground, .customApp, .database, .http, .workflow, .script:
             return .coding
         case .writingReply, .canvas, .canvasComment, .design, .image, .video, .videoRender,
              .audioRender, .chart, .diagram, .app, .pdf, .persona, .space, .tickets, .financeSort:

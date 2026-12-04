@@ -39,9 +39,11 @@ const (
 	MaxTimeout          = 60 * time.Second
 	DefaultMaxToolCalls = 25
 	MaxMaxToolCalls     = 50
+	// MaxConcurrentCalls is how many of a script's tool calls run at once;
+	// the rest wait their turn.
+	MaxConcurrentCalls = 8
 
 	maxCodeBytes       = 64 << 10
-	maxConcurrentCalls = 8
 	maxResultBytes     = 16 << 10
 	maxLogBytes        = 4 << 10
 	maxToolResultBytes = 4 << 20
@@ -52,7 +54,8 @@ const (
 	wasmMemoryBytes = 64 << 20
 )
 
-func (l Limits) normalized() Limits {
+// Normalized is l as Run applies it: defaults filled in, maximums enforced.
+func (l Limits) Normalized() Limits {
 	if l.Timeout <= 0 {
 		l.Timeout = DefaultTimeout
 	}
@@ -125,7 +128,7 @@ var errScriptTimeout = errors.New("script timed out")
 // limit, the timeout) is reported in the Result; Run returns an error only
 // when ctx is cancelled or the sandbox can't start.
 func Run(ctx context.Context, req Request) (Result, error) {
-	limits := req.Limits.normalized()
+	limits := req.Limits.Normalized()
 	start := time.Now()
 	if err := checkSource(req.Code); err != nil {
 		return Result{Status: StatusSyntaxError, Result: json.RawMessage("null"), Logs: []string{}, ToolCalls: []Call{}, Error: err.Error()}, nil

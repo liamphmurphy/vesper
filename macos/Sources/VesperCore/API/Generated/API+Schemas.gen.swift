@@ -22885,7 +22885,8 @@ extension API {
             public static let usage = TypeValue(rawValue: "usage")
             public static let error = TypeValue(rawValue: "error")
             public static let lifecycle = TypeValue(rawValue: "lifecycle")
-            public static let allKnown: [TypeValue] = [message, toolCall, toolResult, usage, error, lifecycle]
+            public static let script = TypeValue(rawValue: "script")
+            public static let allKnown: [TypeValue] = [message, toolCall, toolResult, usage, error, lifecycle, script]
         }
 
         public init(

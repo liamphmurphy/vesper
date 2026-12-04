@@ -9327,7 +9327,7 @@ components:
       required: [seq, type, payload, at]
       properties:
         seq: { type: integer, format: int64 }
-        type: { type: string, enum: [message, tool_call, tool_result, usage, error, lifecycle] }
+        type: { type: string, enum: [message, tool_call, tool_result, usage, error, lifecycle, script] }
         payload:
           type: object
           additionalProperties: true

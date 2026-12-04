@@ -103,7 +103,7 @@ func newSession(ctx context.Context, req Request, limits Limits, start time.Time
 		limits:  limits,
 		start:   start,
 		allowed: make(map[string]bool, len(req.Tools)),
-		sem:     make(chan struct{}, maxConcurrentCalls),
+		sem:     make(chan struct{}, MaxConcurrentCalls),
 		results: make(chan callResult, limits.MaxToolCalls),
 		calls:   []Call{},
 		logs:    []string{},

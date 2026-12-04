@@ -158,15 +158,19 @@ public struct ChatTurnStep: Sendable, Equatable {
     public var reasoning: Bool
     public var startedAt: TimeInterval?
     public var endedAt: TimeInterval?
+    /// The `ChatScriptRun` a `run_script` step ran.
+    public var scriptId: String?
 
     public init(
         key: String, title: String, state: ChatStepState, kind: ActivitySceneKind? = nil,
         added: Bool = false, detail: String? = nil, intent: String? = nil, tag: ChatIntentTag? = nil,
-        reasoning: Bool = false, startedAt: TimeInterval? = nil, endedAt: TimeInterval? = nil
+        reasoning: Bool = false, startedAt: TimeInterval? = nil, endedAt: TimeInterval? = nil,
+        scriptId: String? = nil
     ) {
         self.key = key; self.title = title; self.state = state; self.kind = kind
         self.added = added; self.detail = detail; self.intent = intent; self.tag = tag
         self.reasoning = reasoning; self.startedAt = startedAt; self.endedAt = endedAt
+        self.scriptId = scriptId
     }
 }
 
@@ -337,6 +341,8 @@ public struct ChatFinishedTurn: Sendable, Equatable {
     public var recalledContext: ChatRecalledContext?
     public var subagents: [ChatSubagentLane]
     public var toolCallCount: Int
+    /// The turn's `run_script` calls, in the order they started.
+    public var scripts: [ChatScriptRun]
 
     public init(
         steps: [ChatTurnStep] = [],
@@ -346,7 +352,8 @@ public struct ChatFinishedTurn: Sendable, Equatable {
         memoryDiffs: [ChatMemoryDiff] = [],
         recalledContext: ChatRecalledContext? = nil,
         subagents: [ChatSubagentLane] = [],
-        toolCallCount: Int = 0
+        toolCallCount: Int = 0,
+        scripts: [ChatScriptRun] = []
     ) {
         self.steps = steps
         self.durationMs = durationMs
@@ -356,6 +363,12 @@ public struct ChatFinishedTurn: Sendable, Equatable {
         self.recalledContext = recalledContext
         self.subagents = subagents
         self.toolCallCount = toolCallCount
+        self.scripts = scripts
+    }
+
+    public func script(for step: ChatTurnStep) -> ChatScriptRun? {
+        guard let id = step.scriptId else { return nil }
+        return scripts.first { $0.id == id }
     }
 }
 
@@ -551,7 +564,7 @@ public struct ChatTurnActivity: Sendable, Equatable {
 
     private static let bookkeeping: Set<String> = [
         "TodoWrite", "todowrite", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "set_plan",
-        "ToolSearch", "Skill", "set_chat_title", "whoami",
+        "ToolSearch", "search_tools", "Skill", "set_chat_title", "whoami",
     ]
     private static let failableKinds: Set<ActivitySceneKind> = [
         .tests, .build, .install, .commit, .push, .pullRequest, .github, .terminal, .connector, .secret, .image,
@@ -576,6 +589,11 @@ public struct ChatTurnActivity: Sendable, Equatable {
     public var quiet: Bool
     public var activePhase: Phase?
     public var prGateLive: ChatPRGateLiveState?
+    /// The turn's `run_script` calls, in the order they started.
+    public var scripts: [ChatScriptRun]
+
+    /// The script still running, which the working card shows call by call.
+    public var activeScript: ChatScriptRun? { scripts.last(where: \.isRunning) }
 
     public init(
         status: ChatStatusInfo,
@@ -596,7 +614,8 @@ public struct ChatTurnActivity: Sendable, Equatable {
         between: Bool = false,
         quiet: Bool = false,
         activePhase: Phase? = nil,
-        prGateLive: ChatPRGateLiveState? = nil
+        prGateLive: ChatPRGateLiveState? = nil,
+        scripts: [ChatScriptRun] = []
     ) {
         self.status = status
         self.activeTarget = activeTarget
@@ -617,6 +636,7 @@ public struct ChatTurnActivity: Sendable, Equatable {
         self.quiet = quiet
         self.activePhase = activePhase
         self.prGateLive = prGateLive
+        self.scripts = scripts
     }
 
     public static func bareTool(_ tool: String) -> String {
@@ -682,6 +702,8 @@ public struct ChatTurnActivity: Sendable, Equatable {
             return ChatStatusInfo(kind: .pdf, phrase: "creating a PDF")
         case "Agent", "Task", "delegate", "run_subagent", "run_subagents":
             return ChatStatusInfo(kind: .subagent, phrase: "delegating to a helper")
+        case "run_script":
+            return ChatStatusInfo(kind: .script, phrase: "running a script")
         case "request_push":
             return ChatStatusInfo(kind: .push, phrase: "asking to push a branch")
         case "get_pr_gate_config":
@@ -1016,7 +1038,8 @@ public struct ChatTurnActivity: Sendable, Equatable {
             callNarrations: parsed.callNarrations,
             between: between,
             phase: parsed.activePhase,
-            plans: parsed.plans
+            plans: parsed.plans,
+            scripts: parsed.scripts
         )
         let toolCallCount = parsed.calls.filter { $0.tool != replyBlockTool && !bookkeeping.contains(bareTool($0.tool)) }.count
 
@@ -1039,7 +1062,8 @@ public struct ChatTurnActivity: Sendable, Equatable {
             between: between,
             quiet: quiet,
             activePhase: parsed.activePhase,
-            prGateLive: parsed.prGateLive
+            prGateLive: parsed.prGateLive,
+            scripts: parsed.scripts.scripts
         )
     }
 
@@ -1079,7 +1103,8 @@ public struct ChatTurnActivity: Sendable, Equatable {
                 memoryDiffs: memoryDiffs,
                 recalledContext: parsed.recalledContext,
                 subagents: parsed.subagents,
-                toolCallCount: 0
+                toolCallCount: 0,
+                scripts: parsed.scripts.scripts
             )
         }
         var (steps, _) = buildSteps(
@@ -1088,10 +1113,12 @@ public struct ChatTurnActivity: Sendable, Equatable {
             callNarrations: parsed.callNarrations,
             between: false,
             phase: nil,
-            plans: parsed.plans
+            plans: parsed.plans,
+            scripts: parsed.scripts
         )
         for idx in steps.indices where steps[idx].state == .active {
-            steps[idx].state = outcome == .failed ? .failed : .done
+            let scriptFailed = steps[idx].scriptId.flatMap { parsed.scripts.byId[$0] }?.status.failed == true
+            steps[idx].state = outcome == .failed || scriptFailed ? .failed : .done
         }
         return ChatFinishedTurn(
             steps: steps,
@@ -1101,7 +1128,8 @@ public struct ChatTurnActivity: Sendable, Equatable {
             memoryDiffs: memoryDiffs,
             recalledContext: parsed.recalledContext,
             subagents: parsed.subagents,
-            toolCallCount: toolCallCount
+            toolCallCount: toolCallCount,
+            scripts: parsed.scripts.scripts
         )
     }
 
@@ -1370,6 +1398,8 @@ public struct ChatTurnActivity: Sendable, Equatable {
         var recalledContext: ChatRecalledContext?
         /// Latest PR quality gate progress snapshot emitted during this turn.
         var prGateLive: ChatPRGateLiveState?
+        /// The turn's `run_script` calls and which tool call ran each.
+        var scripts: ChatScriptFold
     }
 
     private static func parseEventWindow(events: [ChatRunEvent], since: String?, until: String?) -> ParsedEventWindow {
@@ -1397,6 +1427,7 @@ public struct ChatTurnActivity: Sendable, Equatable {
         var subagentById: [String: ChatSubagentLane] = [:]
         var recalledContext: ChatRecalledContext?
         var prGateLive: ChatPRGateLiveState?
+        var scripts = ChatScriptFold()
 
         func transition(to next: ChatTurnTimingPhase, at: TimeInterval, resetIfSame: Bool = false) {
             guard let current = timingPhase else {
@@ -1542,6 +1573,7 @@ public struct ChatTurnActivity: Sendable, Equatable {
                 transition(to: .tool, at: at)
                 calls.append(ChatToolCall(key: e.seq, tool: tool, input: input, done: false))
                 callTimes[e.seq] = (at, nil)
+                scripts.noteToolCall(key: e.seq, tool: tool)
                 if let pending = pendingNarration, !bookkeeping.contains(bareTool(tool)) {
                     callNarrations[e.seq] = pending
                     latestNarration = pending
@@ -1644,6 +1676,10 @@ public struct ChatTurnActivity: Sendable, Equatable {
                     }
                 }
 
+            case "script":
+                // The server's record of a run_script call, written while the call is open.
+                scripts.ingest(e.payload, at: at)
+
             default:
                 break
             }
@@ -1667,7 +1703,8 @@ public struct ChatTurnActivity: Sendable, Equatable {
             plans: plans,
             subagents: subagents,
             recalledContext: recalledContext,
-            prGateLive: prGateLive
+            prGateLive: prGateLive,
+            scripts: scripts
         )
     }
 
@@ -1943,7 +1980,8 @@ public struct ChatTurnActivity: Sendable, Equatable {
         callNarrations: [Int: ChatDecisionNarration],
         between: Bool,
         phase: Phase?,
-        plans: [PlanSnapshot]
+        plans: [PlanSnapshot],
+        scripts: ChatScriptFold = ChatScriptFold()
     ) -> ([ChatTurnStep], Bool) {
         // A plan first (matching web/lib/chat-ui.ts).
         let versions = planVersions(from: calls, plans: plans)
@@ -1989,11 +2027,15 @@ public struct ChatTurnActivity: Sendable, Equatable {
         for call in calls {
             if bookkeeping.contains(bareTool(call.tool)) { continue }
             let info = statusOf(tool: call.tool, input: call.input)
-            let isFailed = call.failed && failableKinds.contains(info.kind)
+            // A script that fails still returns normally to the harness; its own status says so.
+            let scriptId = scripts.scriptForCall[call.key]
+            let script = scriptId.flatMap { scripts.byId[$0] }
+            let isFailed = (call.failed && failableKinds.contains(info.kind)) || script?.status.failed == true
             let t = callTimes[call.key]
-            let target = targetOf(tool: call.tool, input: call.input)
+            let target = script?.summary ?? targetOf(tool: call.tool, input: call.input)
             let narration = callNarrations[call.key]
-            if info.phrase == lastPhrase, !steps.isEmpty {
+            // Each script keeps its own step: its code, calls and result are shown per script.
+            if info.phrase == lastPhrase, info.kind != .script, !steps.isEmpty {
                 steps[steps.count - 1].state = isFailed ? .failed : .done
                 if let done = t?.doneAt ?? t?.at { steps[steps.count - 1].endedAt = done }
                 if let target { steps[steps.count - 1].detail = target }
@@ -2014,7 +2056,8 @@ public struct ChatTurnActivity: Sendable, Equatable {
                 intent: narration?.text,
                 tag: narration?.tag,
                 startedAt: t?.at,
-                endedAt: t?.doneAt ?? t?.at
+                endedAt: t?.doneAt ?? t?.at,
+                scriptId: scriptId
             ))
         }
         guard !steps.isEmpty else {
