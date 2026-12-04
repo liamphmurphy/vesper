@@ -31,11 +31,17 @@ func listEvalSuitesTool(ctx context.Context, d Deps, c agents.Caller, _ Empty) (
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"suites": suites, "count": len(suites), "url": "/evals"}, nil
+	return map[string]any{
+		"suites":  suites,
+		"count":   len(suites),
+		"presets": evals.BuiltinPresetSummaries(),
+		"url":     "/evals",
+	}, nil
 }
 
 type CreateEvalSuiteIn struct {
-	Name        string           `json:"name" jsonschema:"Eval suite name, e.g. 'Go Refactoring Benchmarks'"`
+	Preset      string           `json:"preset,omitempty" jsonschema:"Optional built-in preset ID to install idempotently (e.g. 'code-mode-cross-source'). When set, name/description/cases are omitted."`
+	Name        string           `json:"name,omitempty" jsonschema:"Eval suite name, e.g. 'Go Refactoring Benchmarks' (required unless preset is set)"`
 	Description string           `json:"description,omitempty" jsonschema:"Optional description of what this benchmark tests"`
 	Cases       []evals.EvalCase `json:"cases,omitempty" jsonschema:"Initial benchmark cases with prompts, expected outputs, and deterministic/rubric assertions"`
 }
@@ -49,6 +55,19 @@ func createEvalSuiteTool(ctx context.Context, d Deps, c agents.Caller, in Create
 	if err != nil {
 		return nil, err
 	}
+	if presetID := strings.TrimSpace(in.Preset); presetID != "" {
+		suite, created, err := svc.InstallPreset(ctx, c.Agent.WorkspaceID, s.UserID, presetID)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{
+			"id":      suite.ID,
+			"suite":   suite,
+			"created": created,
+			"preset":  presetID,
+			"url":     "/evals",
+		}, nil
+	}
 	suite, err := svc.CreateSuite(ctx, c.Agent.WorkspaceID, s.UserID, evals.CreateSuiteInput{
 		Name:        in.Name,
 		Description: in.Description,
@@ -61,11 +80,12 @@ func createEvalSuiteTool(ctx context.Context, d Deps, c agents.Caller, in Create
 }
 
 type RunEvalIn struct {
-	SuiteID string `json:"suite_id" jsonschema:"Eval suite UUID from list_eval_suites or create_eval_suite"`
-	Label   string `json:"label,omitempty" jsonschema:"Optional human-readable label for this benchmark run"`
-	Harness string `json:"harness" jsonschema:"Target harness: claude-code, codex, antigravity, local, or dry-run"`
-	Model   string `json:"model,omitempty" jsonschema:"Optional model identifier"`
-	Effort  string `json:"effort,omitempty" jsonschema:"Optional reasoning effort (low, medium, high)"`
+	SuiteID  string `json:"suite_id" jsonschema:"Eval suite UUID from list_eval_suites or create_eval_suite"`
+	Label    string `json:"label,omitempty" jsonschema:"Optional human-readable label for this benchmark run"`
+	Harness  string `json:"harness" jsonschema:"Target harness: claude-code, codex, antigravity, local, or dry-run"`
+	Model    string `json:"model,omitempty" jsonschema:"Optional model identifier"`
+	Effort   string `json:"effort,omitempty" jsonschema:"Optional reasoning effort (low, medium, high)"`
+	CodeMode *bool  `json:"code_mode,omitempty" jsonschema:"Optional per-run Code Mode override (true enables run_script, false disables it for sequential MCP baseline; omit for persona default)"`
 }
 
 func runEvalTool(ctx context.Context, d Deps, c agents.Caller, in RunEvalIn) (any, error) {
@@ -87,6 +107,7 @@ func runEvalTool(ctx context.Context, d Deps, c agents.Caller, in RunEvalIn) (an
 		Model:     in.Model,
 		Effort:    in.Effort,
 		PersonaID: s.PersonaID,
+		CodeMode:  in.CodeMode,
 	})
 	if err != nil {
 		return nil, err

@@ -1186,6 +1186,7 @@ type EvalRun struct {
 	StartedAt   *time.Time
 	CompletedAt *time.Time
 	CreatedAt   time.Time
+	CodeMode    *bool
 }
 
 type EvalSuite struct {

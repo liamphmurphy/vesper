@@ -1095,47 +1095,7 @@ struct WarRoomLauncherForm: View {
                     if !ephemeralPersonas.isEmpty {
                         VStack(spacing: 8) {
                             ForEach($ephemeralPersonas) { $ep in
-                                let epColor = Color(cssHex: ep.color) ?? theme.palette.accent
-                                VStack(alignment: .leading, spacing: 6) {
-                                    HStack(spacing: 8) {
-                                        Circle()
-                                            .fill(epColor)
-                                            .frame(width: 8, height: 8)
-                                        TextField("Persona name", text: $ep.name)
-                                            .textFieldStyle(.roundedBorder)
-                                            .font(.system(size: theme.pointSize(.small), weight: .semibold))
-                                        TextField("Role / lens", text: $ep.role)
-                                            .textFieldStyle(.roundedBorder)
-                                            .frame(width: 120)
-                                            .font(.system(size: 11))
-                                        Text("TEMP")
-                                            .font(.system(size: 9, weight: .bold))
-                                            .padding(.horizontal, 5)
-                                            .padding(.vertical, 2)
-                                            .background(epColor.opacity(0.16), in: Capsule())
-                                            .foregroundStyle(epColor)
-                                        Button {
-                                            ephemeralPersonas.removeAll { $0.id == ep.id }
-                                        } label: {
-                                            Image(systemName: "xmark")
-                                                .font(.system(size: 10, weight: .semibold))
-                                                .foregroundStyle(theme.palette.tertiaryText)
-                                        }
-                                        .buttonStyle(.plain)
-                                    }
-                                    HStack(spacing: 8) {
-                                        TextField("Perspective & instructions (optional)", text: $ep.instructions)
-                                            .textFieldStyle(.roundedBorder)
-                                            .font(.system(size: 11))
-                                        modelPickerMenu(selection: $ep.model, defaultLabel: "Default", compact: true)
-                                    }
-                                }
-                                .padding(10)
-                                .background(epColor.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 8)
-                                        .stroke(epColor.opacity(0.35), lineWidth: 1)
-                                )
+                                ephemeralPersonaRow($ep)
                             }
                         }
                     } else {
@@ -1332,6 +1292,52 @@ struct WarRoomLauncherForm: View {
         .menuStyle(.borderedButton)
         .controlSize(compact ? .mini : .small)
         .fixedSize()
+    }
+
+    @ViewBuilder
+    private func ephemeralPersonaRow(_ ep: Binding<WarRoomEphemeralPersonaInput>) -> some View {
+        let epColor = Color(cssHex: ep.wrappedValue.color) ?? theme.palette.accent
+        let epID = ep.wrappedValue.id
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(epColor)
+                    .frame(width: 8, height: 8)
+                TextField("Persona name", text: ep.name)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: theme.pointSize(.small), weight: .semibold))
+                TextField("Role / lens", text: ep.role)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 120)
+                    .font(.system(size: 11))
+                Text("TEMP")
+                    .font(.system(size: 9, weight: .bold))
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(epColor.opacity(0.16), in: Capsule())
+                    .foregroundStyle(epColor)
+                Button {
+                    ephemeralPersonas.removeAll { $0.id == epID }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(theme.palette.tertiaryText)
+                }
+                .buttonStyle(.plain)
+            }
+            HStack(spacing: 8) {
+                TextField("Perspective & instructions (optional)", text: ep.instructions)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 11))
+                modelPickerMenu(selection: ep.model, defaultLabel: "Default", compact: true)
+            }
+        }
+        .padding(10)
+        .background(epColor.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(epColor.opacity(0.35), lineWidth: 1)
+        )
     }
 
     private func preselectIfEmpty() {
