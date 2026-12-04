@@ -225,7 +225,7 @@ func TestCheckpointRecoveredByNextRun(t *testing.T) {
 	if !strings.Contains(files, "before-fallback.txt") {
 		t.Fatalf("uncommitted work not saved: %s", files)
 	}
-	if strings.Contains(files, ".lazyagents") {
+	if strings.Contains(files, ".vesper-run") {
 		t.Fatalf("Vesper's files were saved: %s", files)
 	}
 	if b, err := os.ReadFile(filepath.Join(e.workspace(second), "before-fallback.txt")); err != nil || string(b) != "work preserved" {

@@ -51,7 +51,7 @@ func TestChatRequestPushAndDecide(t *testing.T) {
 		t.Fatal(err)
 	}
 	// What the runner records once the checkout is set up.
-	if _, err := q.AttachChatRepository(ctx, store.AttachChatRepositoryParams{ChatID: chat.ID, RepoUrl: "https://github.com/acme/alpha.git", Directory: ".lazyagents/repos/acme/alpha"}); err != nil {
+	if _, err := q.AttachChatRepository(ctx, store.AttachChatRepositoryParams{ChatID: chat.ID, RepoUrl: "https://github.com/acme/alpha.git", Directory: ".vesper-run/repos/acme/alpha"}); err != nil {
 		t.Fatal(err)
 	}
 	chat, _ = q.GetChatSession(ctx, store.GetChatSessionParams{ID: chat.ID, WorkspaceID: ws})
@@ -93,7 +93,7 @@ func TestChatRequestPushAndDecide(t *testing.T) {
 			t.Errorf("%s: %d %v", name, c, out)
 		}
 	}
-	c, first := tool(map[string]any{"branch": "feat/x", "title": "First", "body": "b", "repository": ".lazyagents/repos/acme/alpha"})
+	c, first := tool(map[string]any{"branch": "feat/x", "title": "First", "body": "b", "repository": ".vesper-run/repos/acme/alpha"})
 	if c != 200 || first["state"] != "staging" || !strings.Contains(first["tell_the_person"].(string), "Requested, not pushed") {
 		t.Fatalf("request_push = %d %v", c, first)
 	}

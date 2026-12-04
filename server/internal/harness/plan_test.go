@@ -90,7 +90,7 @@ func TestTrackPlansReadsSetPlanFromEveryHarnessesName(t *testing.T) {
 		map[string]any{"title": "  ", "status": "pending"},
 	}}
 	want := steps("Plan", "completed", "Build", "in_progress", "Ship", "failed")
-	for _, name := range []string{"mcp__lazyagents__set_plan", "set_plan"} { // Claude Code; Codex and agy
+	for _, name := range []string{"mcp__vesper__set_plan", "mcp__lazyagents__set_plan", "set_plan"} { // Claude Code (current & legacy); Codex and agy
 		got := plans(t, call("s", name, in), result("s", "{}", false))
 		if len(got) != 1 || !reflect.DeepEqual(got[0], want) {
 			t.Errorf("%s: got %+v", name, got)

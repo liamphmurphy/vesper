@@ -804,7 +804,7 @@ func (r *Runner) executePRGates(ctx context.Context, c runCtx, in prGateExecInpu
 }
 
 func (r *Runner) preparePRGateWorktree(ctx context.Context, runID uuid.UUID, repoDir, commitSHA string) (string, func(), error) {
-	wtRel := path.Join(".lazyagents/pr-gate-worktrees", uuid.NewString()[:8])
+	wtRel := path.Join(".vesper-run/pr-gate-worktrees", uuid.NewString()[:8])
 	qRepo := shellQuote(repoDir)
 	qWtRel := shellQuote(wtRel)
 	qSHA := shellQuote(commitSHA)
@@ -819,7 +819,7 @@ func (r *Runner) preparePRGateWorktree(ctx context.Context, runID uuid.UUID, rep
 	addScript += "git worktree prune >/dev/null 2>&1 || true\n" +
 		`git worktree add --detach -q "$wt" ` + qSHA + "\n"
 
-	if out, err := r.runScript(ctx, runID, "lazyagents-pr-gate-wt-add", addScript, nil); err != nil {
+	if out, err := r.runScript(ctx, runID, "vesper-pr-gate-wt-add", addScript, nil); err != nil {
 		return "", nil, fmt.Errorf("create detached worktree: %s", lastLine(out, err))
 	}
 
@@ -839,7 +839,7 @@ func (r *Runner) preparePRGateWorktree(ctx context.Context, runID uuid.UUID, rep
 		} else {
 			rmScript += "git worktree prune >/dev/null 2>&1 || true\n"
 		}
-		if _, err := r.runScript(cctx, runID, "lazyagents-pr-gate-wt-rm", rmScript, nil); err != nil {
+		if _, err := r.runScript(cctx, runID, "vesper-pr-gate-wt-rm", rmScript, nil); err != nil {
 			r.Log.Debug("cleanup pr gate worktree", "dir", wtRel, "err", err)
 		}
 	}
@@ -861,7 +861,7 @@ func (r *Runner) checkCleanWorktree(ctx context.Context, c runCtx, dir string) p
 		}
 		p := strings.TrimSpace(raw[3:])
 		p = strings.Trim(p, `"`)
-		if p == "" || strings.HasPrefix(p, ".lazyagents/") || p == ".lazyagents" {
+		if p == "" || strings.HasPrefix(p, ".vesper-run/") || p == ".vesper-run" || strings.HasPrefix(p, ".lazyagents/") || p == ".lazyagents" {
 			continue
 		}
 		dirty = append(dirty, strings.TrimSpace(raw[:2])+" "+p)
@@ -913,7 +913,7 @@ func (r *Runner) runGateCommands(ctx context.Context, c runCtx, checkoutDir stri
 		}
 		script += cmd.Run + "\n"
 
-		out, err := r.runGateScript(ctx, c.run.ID, "lazyagents-pr-gate", script, env, networks, timeout)
+		out, err := r.runGateScript(ctx, c.run.ID, "vesper-pr-gate", script, env, networks, timeout)
 		if err != nil {
 			detail := prgates.ClipTail(out, prGateOutputTailSize)
 			if detail == "" {
@@ -995,7 +995,7 @@ print(json.dumps(files, separators=(',', ':')), flush=True)
 		script += "cd " + shellQuote(dir) + "\n"
 	}
 	script += "python3 -c " + shellQuote(py) + "\n"
-	out, err := r.runScript(ctx, runID, "lazyagents-pr-gate-scan", script, nil)
+	out, err := r.runScript(ctx, runID, "vesper-pr-gate-scan", script, nil)
 	if err != nil {
 		return nil
 	}
@@ -1212,10 +1212,10 @@ func (r *Runner) pushBranchObjectsForDraftBackup(ctx context.Context, c runCtx, 
 	tempBare := stageDir(id)
 	staging := pushreq.StagingPrefix + id
 	defer func() {
-		_, _ = r.runScript(context.WithoutCancel(ctx), c.run.ID, "lazyagents-draft-cleanup", "rm -rf "+shellQuote(tempBare)+" "+shellQuote(guestBundle), nil)
+		_, _ = r.runScript(context.WithoutCancel(ctx), c.run.ID, "vesper-draft-cleanup", "rm -rf "+shellQuote(tempBare)+" "+shellQuote(guestBundle), nil)
 	}()
 
-	out, err := r.runScript(ctx, c.run.ID, "lazyagents-draft-bundle", BundleScript(dir, "refs/heads/"+branch, guestBundle), nil)
+	out, err := r.runScript(ctx, c.run.ID, "vesper-draft-bundle", BundleScript(dir, "refs/heads/"+branch, guestBundle), nil)
 	if err != nil {
 		return "", "", fmt.Errorf("bundle %s: %s", branch, lastLine(out, err))
 	}
@@ -1242,7 +1242,7 @@ func (r *Runner) pushBranchObjectsForDraftBackup(ctx context.Context, c runCtx, 
 		return markerValue(out, stagedMarker), staging, nil
 	}
 
-	out, err = r.runScript(ctx, c.run.ID, "lazyagents-draft-push", PushBundleScript(guestBundle, tempBare, httpsURL, staging, true, r.isolatesGit()), map[string]string{"GH_TOKEN": token})
+	out, err = r.runScript(ctx, c.run.ID, "vesper-draft-push", PushBundleScript(guestBundle, tempBare, httpsURL, staging, true, r.isolatesGit()), map[string]string{"GH_TOKEN": token})
 	redactedOut := redact(out, map[string]string{"GH_TOKEN": token})
 	if err != nil {
 		return "", "", fmt.Errorf("push draft bundle: %s", PushErrorDetail(redactedOut, err))

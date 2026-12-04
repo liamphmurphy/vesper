@@ -47,9 +47,9 @@ func DesignFrameFiles(ctx context.Context, q *store.Queries, dr DesignRenderer, 
 		if name == "" {
 			name = r.NodeID
 		}
-		base := ".lazyagents/context/designs/" + slugPart(r.Title) + "-" + slugPart(name)
+		base := ".vesper-run/context/designs/" + slugPart(r.Title) + "-" + slugPart(name)
 		for i := 2; seen[base]; i++ {
-			base = fmt.Sprintf(".lazyagents/context/designs/%s-%s-%d", slugPart(r.Title), slugPart(name), i)
+			base = fmt.Sprintf(".vesper-run/context/designs/%s-%s-%d", slugPart(r.Title), slugPart(name), i)
 		}
 		seen[base] = true
 

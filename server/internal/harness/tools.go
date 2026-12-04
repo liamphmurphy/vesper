@@ -16,14 +16,35 @@ const (
 // mcpToolName is how events name an MCP tool: Vesper's own tools by their
 // bare name, any other server's as mcp__<server>__<tool>.
 func mcpToolName(server, tool string) string {
-	if server == "" || server == lazyagentsServer {
+	if server == "" || server == vesperMCPServer || server == legacyMCPServer {
 		return tool
 	}
 	return "mcp__" + server + "__" + tool
 }
 
 // claudeToolName renames a Claude Code tool_use name into the shared
-// vocabulary; Claude Code prefixes Vesper's own tools with mcp__lazyagents__.
+// vocabulary; Claude Code prefixes Vesper's own tools with mcp__vesper__
+// (or mcp__lazyagents__ in pre-rename events).
 func claudeToolName(name string) string {
-	return strings.TrimPrefix(name, "mcp__"+lazyagentsServer+"__")
+	if rest, ok := strings.CutPrefix(name, "mcp__"+vesperMCPServer+"__"); ok {
+		return rest
+	}
+	if rest, ok := strings.CutPrefix(name, "mcp__"+legacyMCPServer+"__"); ok {
+		return rest
+	}
+	return name
+}
+
+// agyVesperToolName strips Vesper's MCP prefix from Antigravity tool names
+// (both current mcp__vesper_/_ and legacy mcp__lazyagents_/_ forms).
+func agyVesperToolName(tool string) string {
+	for _, srv := range []string{vesperMCPServer, legacyMCPServer} {
+		if rest, ok := strings.CutPrefix(tool, "mcp__"+srv+"_"); ok {
+			return strings.TrimPrefix(rest, "_")
+		}
+		if rest, ok := strings.CutPrefix(tool, "mcp_"+srv+"_"); ok {
+			return rest
+		}
+	}
+	return tool
 }

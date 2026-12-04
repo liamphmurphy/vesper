@@ -20,11 +20,11 @@ import (
 )
 
 // The outbox is where an image-generating chat copies the pictures it made
-// (.lazyagents/outbox in the run's workspace). After each turn the runner
+// (.vesper-run/outbox in the run's workspace). After each turn the runner
 // takes what it finds there, whatever the agent wrote: only regular files,
 // within these limits, and the caller sniffs their content.
 const (
-	outboxDir          = ".lazyagents/outbox"
+	outboxDir          = ".vesper-run/outbox"
 	OutboxMaxFiles     = 8
 	OutboxMaxFileBytes = 20 << 20
 )
@@ -115,7 +115,7 @@ func (l *Fake) RemoveOutbox(_ context.Context, runID string, names []string) err
 // with the shell's own tests (which don't follow links), and reports what it
 // skipped on stderr as "skip<TAB>name<TAB>reason". The tar's headers are
 // checked again by parseOutboxTar.
-var outboxScript = `if [ -L .lazyagents ] || [ -L ` + outboxDir + ` ]; then exit 0; fi
+var outboxScript = `if [ -L .vesper-run ] || [ -L ` + outboxDir + ` ]; then exit 0; fi
 cd ` + outboxDir + ` 2>/dev/null || exit 0
 n=0
 set --
@@ -144,7 +144,7 @@ var collectScript = `thread=$1
 case "$thread" in ""|.*|*/*) exit 2 ;; esac
 src=${CODEX_HOME:-$HOME/.codex}/generated_images
 if [ -L "$src" ] || [ ! -d "$src" ] || [ -L "$src/$thread" ] || [ ! -d "$src/$thread" ]; then exit 0; fi
-if [ -L .lazyagents ] || [ -L ` + outboxDir + ` ]; then exit 0; fi
+if [ -L .vesper-run ] || [ -L ` + outboxDir + ` ]; then exit 0; fi
 mkdir -p ` + outboxDir + ` || exit 1
 n=0
 for f in "$src/$thread"/*; do
@@ -201,7 +201,7 @@ func parseOutboxTar(r io.Reader) ([]OutboxFile, error) {
 // outboxExec runs argv in the run's workspace on a start-only backend and returns
 // its stdout and stderr.
 func outboxExec(ctx context.Context, b Backend, runID string, argv ...string) (stdout, stderr []byte, err error) {
-	proc, err := b.Start(ctx, runID, ExecSpec{Name: "lazyagents-outbox-" + runID + "-" + uuid.NewString()[:8], Argv: argv})
+	proc, err := b.Start(ctx, runID, ExecSpec{Name: "vesper-outbox-" + runID + "-" + uuid.NewString()[:8], Argv: argv})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -266,7 +266,7 @@ var collectAntigravityScript = `conv=$1; shift
 case "$conv" in ""|.*|*/*) exit 2 ;; esac
 root=${HOME:-/nonexistent}/.gemini
 if [ -L "$root" ] || [ ! -d "$root" ]; then exit 0; fi
-if [ -L .lazyagents ] || [ -L ` + outboxDir + ` ]; then exit 0; fi
+if [ -L .vesper-run ] || [ -L ` + outboxDir + ` ]; then exit 0; fi
 mkdir -p ` + outboxDir + ` || exit 1
 n=0
 tag=$(printf '%s' "$conv" | cut -c1-8)

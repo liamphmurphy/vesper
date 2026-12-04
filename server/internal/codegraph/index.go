@@ -30,6 +30,7 @@ var ignoredDirs = map[string]bool{
 	"dist":         true,
 	"build":        true,
 	".build":       true,
+	".vesper-run":  true,
 	".lazyagents":  true,
 	"third_party":  true,
 }

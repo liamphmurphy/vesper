@@ -28,7 +28,7 @@ func MockupSnapshotFiles(ctx context.Context, q *store.Queries, blobs SnapshotRe
 	ctx = pageview.Run(ctx)
 	var out []ContextFile
 	for _, f := range files {
-		if !strings.HasSuffix(f.Path, ".svg") || !strings.HasPrefix(f.Path, ".lazyagents/context/mockup-") {
+		if !strings.HasSuffix(f.Path, ".svg") || !strings.HasPrefix(f.Path, ".vesper-run/context/mockup-") {
 			continue
 		}
 		a, err := q.GetArtifact(ctx, store.GetArtifactParams{ID: f.ArtifactID, WorkspaceID: t.WorkspaceID, Viewer: pageview.From(ctx).UserID})

@@ -51,7 +51,7 @@ func TestCapabilitiesMatchAdapters(t *testing.T) {
 			harness: agentdef.HarnessCodex, model: "gpt-5-codex", adapter: Codex{},
 			mcpTimeoutSec: func(inv Invocation) int {
 				for _, a := range inv.Argv {
-					if v, ok := strings.CutPrefix(a, "mcp_servers."+lazyagentsServer+".tool_timeout_sec="); ok {
+					if v, ok := strings.CutPrefix(a, "mcp_servers."+vesperMCPServer+".tool_timeout_sec="); ok {
 						n, _ := strconv.Atoi(v)
 						return n
 					}
@@ -97,7 +97,7 @@ func TestCapabilitiesMatchAdapters(t *testing.T) {
 			mcpTimeoutSec: func(inv Invocation) int {
 				var cfg agyConfigFile
 				_ = json.Unmarshal(inv.Files[agyConfigPath], &cfg)
-				server, _ := cfg.MCPServers[lazyagentsServer].(map[string]any)
+				server, _ := cfg.MCPServers[vesperMCPServer].(map[string]any)
 				n, _ := server["timeoutSeconds"].(float64)
 				return int(n)
 			},

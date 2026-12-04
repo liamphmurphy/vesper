@@ -33,7 +33,7 @@ const (
 
 const workflowImageInstructions = `
 
-This step generates images. Use your image generation tool, make at most %d, and copy each final file into .lazyagents/outbox/ with cp (png, jpeg, webp or gif). You can't change anything else. An image step that leaves no image in the outbox fails, whatever you submit.`
+This step generates images. Use your image generation tool, make at most %d, and copy each final file into .vesper-run/outbox/ with cp (png, jpeg, webp or gif). You can't change anything else. An image step that leaves no image in the outbox fails, whatever you submit.`
 
 // workflowImageInstructionsCollected is for Antigravity, whose generator saves
 // into its own folder: the runner moves the images, so the step must not copy.

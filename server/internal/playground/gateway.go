@@ -58,7 +58,7 @@ type Live struct {
 	ID   uuid.UUID
 	Spec Spec
 	// Addrs is where each process listens, as the runner reaches it
-	// ("lazyagents-play-…-web:3000").
+	// ("vesper-play-…-web:3000").
 	Addrs map[string]string
 
 	// Token admits the agent's own requests, from a turn on the playground

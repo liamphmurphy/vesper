@@ -232,7 +232,7 @@ func (r *Runner) runSubagentJob(ctx context.Context, c runCtx, job store.Subagen
 		if subSensitive == nil {
 			subSensitive = map[string]string{}
 		}
-		subSensitive["LAZYAGENTS_POLICY_TOKEN"] = policyToken
+		subSensitive["VESPER_POLICY_TOKEN"] = policyToken
 	}
 	var wt subagentWorktree
 	if job.Isolated && job.AgentType == agentdef.HelperAgent {
@@ -264,14 +264,14 @@ func (r *Runner) runSubagentJob(ctx context.Context, c runCtx, job store.Subagen
 	for k, v := range inv.Env {
 		env[k] = v
 	}
-	env["LAZYAGENTS_SUBAGENT_JOB_ID"] = job.ID.String()
+	env["VESPER_SUBAGENT_JOB_ID"] = job.ID.String()
 
 	proc, err := r.Backend.Start(ctx, wsID(c.run), ExecSpec{
 		// Use the full UUIDv7 job ID, never [:8]: UUIDv7's first 8 hex chars are a
 		// coarse timestamp prefix (~65s bucket), so parallel subagents would share
 		// one microVM cgroup and the first finisher's cgroup.kill would SIGKILL
 		// (exit 137) every sibling still running in the batch.
-		Name:     fmt.Sprintf("lazyagents-subagent-%s", job.ID.String()),
+		Name:     fmt.Sprintf("vesper-subagent-%s", job.ID.String()),
 		Argv:     inv.Argv,
 		Env:      env,
 		Dir:      execDir,
@@ -468,6 +468,12 @@ func sanitizeSubagentEnv(baseEnv map[string]string, parentToken, parentTokenEnv 
 	for _, k := range []string{
 		tokenEnv,
 		parentTokenEnv,
+		"VESPER_TOKEN",
+		"LAZYAGENTS_TOKEN",
+		"VESPER_POLICY_TOKEN",
+		"VESPER_POLICY_URL",
+		"VESPER_POLICY_HOOK_PATH",
+		"VESPER_POLICY_HOOK_COMMAND",
 		"LAZYAGENTS_POLICY_TOKEN",
 		"LAZYAGENTS_POLICY_URL",
 		"LAZYAGENTS_POLICY_HOOK_PATH",

@@ -381,7 +381,7 @@ func TestVZHostGitCloneAndBundlePushNoTokenInVM(t *testing.T) {
 	cloneAndCommit := `set -eu
 test -z "${GH_TOKEN:-}"
 test -z "${GITHUB_TOKEN:-}"
-test -z "${LAZYAGENTS_SSH_KEY:-}"
+test -z "${VESPER_SSH_KEY:-}"
 ! tr '\0' '\n' < /proc/self/environ | grep -q "` + wantToken + `"
 # An SSH remote fetches through the host proxy too, with no key in the VM.
 git clone -q git@github.com:org/repo.git /workspace/repo-ssh

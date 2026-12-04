@@ -608,7 +608,7 @@ func imageToolName(tool string) bool {
 	switch n {
 	case "imagegen", "imagegeneration", "imagegenimagegen", "generateimage":
 		// generateimage: Antigravity's built-in generator (an MCP tool of the
-		// same name arrives as mcp__lazyagents__generate_image and is not it).
+		// same name arrives as mcp__vesper__generate_image and is not it).
 		return true
 	}
 	return false
@@ -657,7 +657,7 @@ func imageOutboxTool(in ToolCheck, sessions []string) bool {
 			return false
 		}
 	}
-	const outbox = ".lazyagents/outbox"
+	const outbox = ".vesper-run/outbox"
 	clean := func(p string) bool {
 		return p != "" && !slices.Contains(strings.Split(p, "/"), "..") && !slices.Contains(strings.Split(p, "/"), ".")
 	}

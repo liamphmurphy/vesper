@@ -107,7 +107,7 @@ func TestRunEfficiencyAcrossHarnesses(t *testing.T) {
 		{Type: "lifecycle", State: "turn_started", At: at(0), InstructionBytes: 50_000},
 		{Type: "tool_call", At: at(1), CallID: "a", Tool: "ToolSearch"},
 		{Type: "tool_result", At: at(2), CallID: "a", Tool: "ToolSearch"},
-		{Type: "tool_call", At: at(3), CallID: "b", Tool: "Read", FilePath: "/home/agent/.gemini/antigravity-cli/mcp/lazyagents/get_ticket.json"},
+		{Type: "tool_call", At: at(3), CallID: "b", Tool: "Read", FilePath: "/home/agent/.gemini/antigravity-cli/mcp/vesper/get_ticket.json"},
 		{Type: "tool_call", At: at(3), CallID: "c", Tool: "Read", FilePath: "/workspace/server/main.go"},
 		{Type: "tool_call", At: at(3), CallID: "d", Tool: "Grep"},
 		{Type: "tool_result", At: at(4), CallID: "b"}, {Type: "tool_result", At: at(4), CallID: "c"}, {Type: "tool_result", At: at(4), CallID: "d"},

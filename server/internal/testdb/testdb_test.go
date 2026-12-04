@@ -35,16 +35,18 @@ func callNew(r *recorder) {
 
 func TestNewWithoutDatabase(t *testing.T) {
 	for _, tc := range []struct {
-		name, runID, ci string
-		wantFail        bool
+		name, runID, legacyRunID, ci string
+		wantFail                     bool
 	}{
 		{name: "locally it skips"},
 		{name: "in a run it fails", runID: "01a1c6", wantFail: true},
+		{name: "in a legacy run it fails", legacyRunID: "01a1c6", wantFail: true},
 		{name: "on CI it fails", ci: "true", wantFail: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("TEST_DATABASE_URL", "")
-			t.Setenv("LAZYAGENTS_RUN_ID", tc.runID)
+			t.Setenv("VESPER_RUN_ID", tc.runID)
+			t.Setenv("LAZYAGENTS_RUN_ID", tc.legacyRunID)
 			t.Setenv("CI", tc.ci)
 			r := &recorder{TB: t}
 			callNew(r)

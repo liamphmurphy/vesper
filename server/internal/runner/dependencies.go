@@ -22,7 +22,7 @@ func dependencySetupScript() string {
 // would download Chromium (about 700 MB) every time, and most chats never
 // open a browser. Playwright's own error names the install command.
 func chatDependencySetupScript() string {
-	return "LAZYAGENTS_PLAYWRIGHT_BROWSERS=on-demand " + dependencySetupScript()
+	return "VESPER_PLAYWRIGHT_BROWSERS=on-demand " + dependencySetupScript()
 }
 
 // CacheBackend supplies a persistent cache shared by this runner's workspaces.
@@ -49,15 +49,22 @@ func dependencyEnv(cache, workspace string) map[string]string {
 // recordEnvironment strips machine-readable setup metadata from the human log
 // and stores it as a lifecycle event. Snapshots survive workspace cleanup.
 func (r *Runner) recordEnvironment(ctx context.Context, c runCtx, output string, failed bool) string {
-	const prefix = "LAZYAGENTS_ENVIRONMENT="
+	const prefix = "VESPER_ENVIRONMENT="
+	const legacyPrefix = "LAZYAGENTS_ENVIRONMENT="
 	var log []string
 	for _, line := range strings.Split(output, "\n") {
-		if !strings.HasPrefix(line, prefix) {
+		var raw string
+		switch {
+		case strings.HasPrefix(line, prefix):
+			raw = strings.TrimPrefix(line, prefix)
+		case strings.HasPrefix(line, legacyPrefix):
+			raw = strings.TrimPrefix(line, legacyPrefix)
+		default:
 			log = append(log, line)
 			continue
 		}
 		var report map[string]any
-		if json.Unmarshal([]byte(strings.TrimPrefix(line, prefix)), &report) != nil || report == nil {
+		if json.Unmarshal([]byte(raw), &report) != nil || report == nil {
 			continue
 		}
 		if failed && report["status"] != "failed" {

@@ -66,7 +66,7 @@ func TestTicketRunReceivesLinkedDesignFrames(t *testing.T) {
 	e.dispatch("PAY-214")
 	e.until("waiting for approval", e.state("PAY-214=waiting"))
 	ws := filepath.Join(e.dir, "work", "runs", e.run("PAY-214").ID.String(), "workspace")
-	dir := filepath.Join(ws, ".lazyagents/context/designs")
+	dir := filepath.Join(ws, ".vesper-run/context/designs")
 	got, err := os.ReadFile(filepath.Join(dir, "checkout-flow-payment.png"))
 	if err != nil || string(got) != string(png) {
 		t.Fatalf("payment png: %v", err)
@@ -75,7 +75,7 @@ func TestTicketRunReceivesLinkedDesignFrames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"# Design frame: Payment", "node n_pay", "`.lazyagents/context/designs/checkout-flow-payment.png` (393×852 at 1×)", "- `web/app/checkout/pay.tsx`", "| `--bg-panel` | #16151F | Payment fill |", "```tsx\nexport function Payment()"} {
+	for _, want := range []string{"# Design frame: Payment", "node n_pay", "`.vesper-run/context/designs/checkout-flow-payment.png` (393×852 at 1×)", "- `web/app/checkout/pay.tsx`", "| `--bg-panel` | #16151F | Payment fill |", "```tsx\nexport function Payment()"} {
 		if !strings.Contains(string(md), want) {
 			t.Errorf("payment md lacks %q:\n%s", want, md)
 		}

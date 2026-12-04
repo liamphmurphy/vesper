@@ -84,7 +84,7 @@ func TestDesignReviewFeedbackAndSelectionReachTheNextTurn(t *testing.T) {
 		t.Fatalf("the persona's prompt lacks the review feedback:\n%s", reply)
 	}
 	root := e.runner.Backend.WorkspaceDir(e.chatRun(chat.ID).ID.String())
-	got, err := os.ReadFile(filepath.Join(root, ".lazyagents/context/chat-turn-1-ref-1.md"))
+	got, err := os.ReadFile(filepath.Join(root, ".vesper-run/context/chat-turn-1-ref-1.md"))
 	if err != nil || !strings.Contains(string(got), "- "+title+":") || !strings.Contains(string(got), "When the person says this/these") || strings.Contains(string(got), `"pages"`) {
 		t.Fatalf("selection doc: %v\n%s", err, got)
 	}

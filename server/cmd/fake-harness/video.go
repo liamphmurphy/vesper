@@ -23,7 +23,7 @@ func fakeVideo(call func(string, map[string]any) map[string]any, title, step str
 	if id == "" {
 		return fmt.Sprintf("start_video failed: %v", start["error"])
 	}
-	dir := filepath.Join(".lazyagents", "videos", id)
+	dir := filepath.Join(".vesper-run", "videos", id)
 	must := func(err error) {
 		if err != nil {
 			panic(err)

@@ -31,7 +31,7 @@ func TestNativeSkillsAndPolicyHooks(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(inv.Files[toolHookPath]) == 0 || inv.Env["LAZYAGENTS_POLICY_TOKEN"] != ws.Token || inv.Env["LAZYAGENTS_POLICY_URL"] != "http://api:8000/api/v1/agent/tool-policy" {
+		if len(inv.Files[toolHookPath]) == 0 || inv.Env["VESPER_POLICY_TOKEN"] != ws.Token || inv.Env["VESPER_POLICY_URL"] != "http://api:8000/api/v1/agent/tool-policy" {
 			t.Fatalf("%s missing authenticated policy", h.Name())
 		}
 	}
@@ -56,11 +56,12 @@ func TestClaudeCostAvailability(t *testing.T) {
 func TestCodexMCPFailureNormalization(t *testing.T) {
 	p := (Codex{}).NewParser("test")
 	for _, line := range []string{
-		`{"type":"item.completed","item":{"id":"a","type":"mcp_tool_call","server":"lazyagents","tool":"whoami","status":"completed","error":{"message":"approval required"}}}`,
-		`{"type":"item.completed","item":{"id":"b","type":"mcp_tool_call","server":"lazyagents","tool":"whoami","status":"completed","result":{"isError":true,"content":[]}}}`,
+		`{"type":"item.completed","item":{"id":"a","type":"mcp_tool_call","server":"vesper","tool":"whoami","status":"completed","error":{"message":"approval required"}}}`,
+		`{"type":"item.completed","item":{"id":"b","type":"mcp_tool_call","server":"vesper","tool":"whoami","status":"completed","result":{"isError":true,"content":[]}}}`,
+		`{"type":"item.completed","item":{"id":"c","type":"mcp_tool_call","server":"lazyagents","tool":"whoami","status":"completed","error":{"message":"legacy server name"}}}`,
 	} {
 		ev := p.Line([]byte(line))
-		if len(ev) != 1 || ev[0].Payload["is_error"] != true {
+		if len(ev) != 1 || ev[0].Payload["is_error"] != true || ev[0].Payload["tool"] != "whoami" {
 			t.Fatalf("MCP failure lost: %+v", ev)
 		}
 	}

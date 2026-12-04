@@ -2,7 +2,7 @@
 
 agy reads its permission rules, MCP servers and hooks from files under $HOME,
 so a turn container (fresh, one per turn) gets them written here from
-.lazyagents/agy-config.json just before agy starts. The MCP bearer token is
+.vesper-run/agy-config.json just before agy starts. The MCP bearer token is
 substituted from the environment so it is never written into the workspace.
 Outside a container (the fake backend's stand-in) nothing is installed: that
 would write into a real person's home.
@@ -85,7 +85,7 @@ def install(cfg, home, base_home):
     # In ACP mode, agy resolves session/prompt with end_turn as soon as the model
     # yields even when a background run_command is still running; the Stop hook
     # holds the turn open until background tasks finish and wake the model up.
-    if os.environ.get("LAZYAGENTS_AGY_ACP") == "1":
+    if os.environ.get("VESPER_AGY_ACP") == "1":
         policy_hook["Stop"] = [{"command": cfg["hook_command"], "timeout": 300}]
     hooks["vesper-policy"] = policy_hook
     write(hooks_path, hooks)

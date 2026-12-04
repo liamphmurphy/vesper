@@ -19,13 +19,13 @@ func TestInferFromVespersCI(t *testing.T) {
 		t.Fatalf("services = %+v", r.Services)
 	}
 	s := r.Services[0]
-	if s.Name != "postgres" || s.Image != "postgres:17-alpine" || s.Env["POSTGRES_PASSWORD"] != "lazyagents" {
+	if s.Name != "postgres" || s.Image != "postgres:17-alpine" || s.Env["POSTGRES_PASSWORD"] != "vesper" {
 		t.Fatalf("service = %+v", s)
 	}
-	if !reflect.DeepEqual(s.Healthcheck, []string{"CMD-SHELL", "pg_isready -U lazyagents"}) {
+	if !reflect.DeepEqual(s.Healthcheck, []string{"CMD-SHELL", "pg_isready -U vesper"}) {
 		t.Fatalf("healthcheck = %q", s.Healthcheck)
 	}
-	want := "postgres://lazyagents:lazyagents@postgres:5432/lazyagents?sslmode=disable"
+	want := "postgres://vesper:vesper@postgres:5432/vesper?sslmode=disable"
 	if s.Expose["TEST_DATABASE_URL"] != want {
 		t.Fatalf("expose = %v, want TEST_DATABASE_URL=%s", s.Expose, want)
 	}

@@ -50,7 +50,7 @@ const (
 var AudioOutputExts = []string{".wav", ".mp3", ".ogg", ".m4a"}
 
 // AudioDir is a job's directory, relative to the workspace.
-func AudioDir(id uuid.UUID) string { return path.Join(".lazyagents/audio", id.String()) }
+func AudioDir(id uuid.UUID) string { return path.Join(".vesper-run/audio", id.String()) }
 
 // AudioOutputPaths are the files finish_audio looks for, in order.
 func AudioOutputPaths(id uuid.UUID) []string {

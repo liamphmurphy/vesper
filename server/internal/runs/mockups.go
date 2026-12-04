@@ -316,7 +316,7 @@ func (s *Service) ReviewMockup(ctx context.Context, ws, userID, artifactID, vers
 			msg += "\nNote from the reviewer: " + note
 		}
 		if snap != nil {
-			msg += "\nA PNG of exactly what the reviewer saw is beside the mockup's SVG in .lazyagents/context/."
+			msg += "\nA PNG of exactly what the reviewer saw is beside the mockup's SVG in .vesper-run/context/."
 		}
 		tickets, err := q.ListTicketsGatedByMockup(ctx, store.ListTicketsGatedByMockupParams{WorkspaceID: ws, ArtifactID: a.ID, EpicID: a.EpicID})
 		if err != nil {

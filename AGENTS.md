@@ -12,22 +12,22 @@ playground gateway keeps the `vesper_session` cookie for the outer Vesper.
 {
   "services": [
     { "name": "postgres", "image": "postgres:17-alpine",
-      "env": { "POSTGRES_USER": "lazyagents", "POSTGRES_PASSWORD": "lazyagents", "POSTGRES_DB": "lazyagents" },
-      "healthcheck": ["CMD-SHELL", "pg_isready -U lazyagents -d lazyagents"] }
+      "env": { "POSTGRES_USER": "vesper", "POSTGRES_PASSWORD": "vesper", "POSTGRES_DB": "vesper" },
+      "healthcheck": ["CMD-SHELL", "pg_isready -U vesper -d vesper"] }
   ],
   "setup": [
     "(cd web && { [ -d node_modules ] || npm ci; })",
-    "(mkdir -p .lazyagents/pgbin && cd server && go build -o ../.lazyagents/pgbin/vesper ./cmd/vesper && go build -o ../.lazyagents/pgbin/fake-harness ./cmd/fake-harness)",
-    "(cd .lazyagents/pgbin && ln -sf fake-harness claude && ln -sf fake-harness codex && ln -sf fake-harness agy)"
+    "(mkdir -p .vesper-run/pgbin && cd server && go build -o ../.vesper-run/pgbin/vesper ./cmd/vesper && go build -o ../.vesper-run/pgbin/fake-harness ./cmd/fake-harness)",
+    "(cd .vesper-run/pgbin && ln -sf fake-harness claude && ln -sf fake-harness codex && ln -sf fake-harness agy)"
   ],
   "processes": [
     { "name": "api", "dir": "server", "port": 8000,
-      "command": "(until curl -sf http://localhost:8000/api/v1/health >/dev/null; do sleep 1; done; exec /workspace/.lazyagents/pgbin/vesper runner) & exec /workspace/.lazyagents/pgbin/vesper serve",
-      "env": { "DATABASE_URL": "postgres://lazyagents:lazyagents@postgres:5432/lazyagents?sslmode=disable",
+      "command": "(until curl -sf http://localhost:8000/api/v1/health >/dev/null; do sleep 1; done; exec /workspace/.vesper-run/pgbin/vesper runner) & exec /workspace/.vesper-run/pgbin/vesper serve",
+      "env": { "DATABASE_URL": "postgres://vesper:vesper@postgres:5432/vesper?sslmode=disable",
                "BLOB_DIR": "/tmp/blobs", "API_ADDR": "0.0.0.0:8000", "VESPER_NO_SIGNIN": "1",
                "RUNNER_BACKEND": "fake", "RUNNER_MCP_URL": "http://localhost:8000/mcp", "RUNNER_DATA_DIR": "/tmp/runs",
-               "RUNNER_CLAUDE_BIN": "/workspace/.lazyagents/pgbin/claude", "RUNNER_CODEX_BIN": "/workspace/.lazyagents/pgbin/codex",
-               "RUNNER_ANTIGRAVITY_BIN": "/workspace/.lazyagents/pgbin/agy",
+               "RUNNER_CLAUDE_BIN": "/workspace/.vesper-run/pgbin/claude", "RUNNER_CODEX_BIN": "/workspace/.vesper-run/pgbin/codex",
+               "RUNNER_ANTIGRAVITY_BIN": "/workspace/.vesper-run/pgbin/agy",
                "FAKE_HARNESS_MODE": "chat-read" } },
     { "name": "web", "dir": "web", "port": 3000, "command": "npm run dev -- --host 0.0.0.0 --port 3000",
       "env": { "API_INTERNAL_URL": "http://api:8000" } }

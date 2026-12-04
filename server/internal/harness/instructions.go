@@ -10,7 +10,7 @@ import (
 
 // AgentsSectionPath is where a turn's generated instructions are written; the
 // turn wrapper puts them at the top of AGENTS.md, above the repository's own.
-const AgentsSectionPath = ".lazyagents/agents-section.md"
+const AgentsSectionPath = ".vesper-run/agents-section.md"
 
 // agy caps every rule file (AGENTS.md included) at 24,000 bytes and cuts the
 // rest (agy 1.5.9 docs/rules.md; TestAgyProbe/instructions). A chat's section

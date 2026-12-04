@@ -98,9 +98,9 @@ test -z "${` + ClaudeAuthEnv + `:-}"
 test -z "${` + AntigravityAuthEnv + `:-}"
 test "$(curl -fsS http://api.vesper.internal/mcp)" = "backend-mcp-ok"
 printf '%s' '` + refreshedCodex + `' > /home/node/.codex/auth.json
-mkdir -p /home/node/.nix-profile /workspace/.lazyagents/outbox /workspace/video
+mkdir -p /home/node/.nix-profile /workspace/.vesper-run/outbox /workspace/video
 printf '{"version":2}' > /home/node/.nix-profile/manifest.json
-printf 'pngbytes' > /workspace/.lazyagents/outbox/shot.png
+printf 'pngbytes' > /workspace/.vesper-run/outbox/shot.png
 printf 'jpgbytes' > /workspace/video/preview.jpg
 printf 'render()' > /workspace/render.py
 echo "turn-ok"
@@ -264,7 +264,7 @@ func TestVZCredentialSweepSparesRunningTurn(t *testing.T) {
 	auth := `{"claudeAiOauth":{"accessToken":"sk-ant-oat01-test","refreshToken":"sk-ant-ort01-test","expiresAt":4070908800000,"scopes":["user:inference"]}}`
 
 	turn, err := b.Start(ctx, runID, ExecSpec{
-		Name: "lazyagents-turn-" + runID + "-1",
+		Name: "vesper-turn-" + runID + "-1",
 		Argv: []string{"sh", "-c", `exec 2>&1; while [ ! -e /tmp/swept ]; do sleep 0.1; done; cat /home/node/.claude/.credentials.json`},
 		Env:  map[string]string{ClaudeAuthEnv: auth},
 	})
@@ -274,7 +274,7 @@ func TestVZCredentialSweepSparesRunningTurn(t *testing.T) {
 	turnOut := make(chan []byte, 1)
 	go func() { b, _ := io.ReadAll(turn.Stdout()); turnOut <- b }()
 
-	other, err := b.Start(ctx, runID, ExecSpec{Name: "lazyagents-git-" + runID, Argv: []string{"true"}})
+	other, err := b.Start(ctx, runID, ExecSpec{Name: "vesper-git-" + runID, Argv: []string{"true"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -340,7 +340,7 @@ func TestVZAgySweepKeepsConversation(t *testing.T) {
 		}
 	}
 	const cli = "/home/node/.gemini/antigravity-cli"
-	run("lazyagents-turn", map[string]string{AntigravityAuthEnv: `{"v":1,"files":{".gemini/antigravity-cli/oauth_creds.json":"login"}}`},
+	run("vesper-turn", map[string]string{AntigravityAuthEnv: `{"v":1,"files":{".gemini/antigravity-cli/oauth_creds.json":"login"}}`},
 		`test -s `+cli+`/oauth_creds.json && mkdir -p `+cli+`/conversations `+cli+`/brain/c1 /home/node/.gemini/config && `+
 			`echo turn1 > `+cli+`/conversations/c1.pb && echo plan > `+cli+`/brain/c1/task.md && echo db > `+cli+`/conversation_summaries.db && `+
 			`echo token > /home/node/.gemini/config/mcp_config.json && echo unknown > `+cli+`/new_login.bin`)
@@ -541,9 +541,9 @@ func TestMicroVMStartResolvesRelativeDirAndFiles(t *testing.T) {
 		{
 			name:     "empty dir defaults to workspace root",
 			dir:      "",
-			files:    map[string][]byte{".lazyagents/cfg.json": []byte("{}")},
+			files:    map[string][]byte{".vesper-run/cfg.json": []byte("{}")},
 			wantDir:  "/workspace",
-			wantFile: "/workspace/.lazyagents/cfg.json",
+			wantFile: "/workspace/.vesper-run/cfg.json",
 		},
 		{
 			name:     "dot dir resolves to workspace root",
@@ -554,10 +554,10 @@ func TestMicroVMStartResolvesRelativeDirAndFiles(t *testing.T) {
 		},
 		{
 			name:     "subagent worktree relative dir resolves under /workspace and scopes files",
-			dir:      ".lazyagents/subagent-worktrees/job-123",
-			files:    map[string][]byte{".lazyagents/agy-launch.py": []byte("#!/usr/bin/env python3\n")},
-			wantDir:  "/workspace/.lazyagents/subagent-worktrees/job-123",
-			wantFile: "/workspace/.lazyagents/subagent-worktrees/job-123/.lazyagents/agy-launch.py",
+			dir:      ".vesper-run/subagent-worktrees/job-123",
+			files:    map[string][]byte{".vesper-run/agy-launch.py": []byte("#!/usr/bin/env python3\n")},
+			wantDir:  "/workspace/.vesper-run/subagent-worktrees/job-123",
+			wantFile: "/workspace/.vesper-run/subagent-worktrees/job-123/.vesper-run/agy-launch.py",
 		},
 		{
 			name:     "benign double dots in path segment are allowed",

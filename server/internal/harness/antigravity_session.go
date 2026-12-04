@@ -42,7 +42,7 @@ func (Antigravity) SessionInvocation(ws Workspace, t Turn) (Invocation, error) {
 	if err != nil {
 		return Invocation{}, err
 	}
-	b.env["LAZYAGENTS_AGY_ACP"] = "1"
+	b.env["VESPER_AGY_ACP"] = "1"
 	argv := []string{"python3", agyLaunchPath}
 	if t.ConfigTag != "" {
 		argv = append(argv, "--config", b.configRel)
@@ -925,7 +925,7 @@ func (s *agySessionState) handleUpdate(paramsRaw json.RawMessage) {
 		var canon map[string]any
 		if name != "" {
 			tool, canon = antigravityTool(name, args)
-			tool = strings.TrimPrefix(strings.TrimPrefix(tool, "mcp__"+lazyagentsServer+"_"), "_")
+			tool = agyVesperToolName(tool)
 			s.toolNames[id] = tool
 		} else if tool == "" {
 			return

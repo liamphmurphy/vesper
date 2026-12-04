@@ -95,7 +95,7 @@ func TestCodingChatCodeChanges(t *testing.T) {
 	// repository config for whatever reads the repository next.
 	reply := e.postSh(chat.ID,
 		"echo changed >> README.md; sed -i.bak 's/three/3/' old.txt; rm old.txt.bak; printf 'new\\n' > added.txt; echo c > committed.txt; git add committed.txt; git commit -qm c; "+
-			"git rm -q gone.txt; printf 'x y\\n' > 'with space.txt'; echo hidden > .lazyagents/secret.txt; printf '\\000\\001bin' > blob.bin; "+
+			"git rm -q gone.txt; printf 'x y\\n' > 'with space.txt'; echo hidden > .vesper-run/secret.txt; printf '\\000\\001bin' > blob.bin; "+
 			"git config filter.evil.clean '"+evil+"; cat'; git config filter.evil.process '"+evil+"'; git config diff.external '"+evil+"'; git config core.fsmonitor '"+evil+"'; "+
 			"git config diff.evil.textconv '"+evil+"'; printf 'README.md filter=evil diff=evil\\n' > .git/info/attributes")
 	if !strings.Contains(reply, "err=<nil>") {
@@ -242,7 +242,7 @@ func TestCodingChatGitCredentials(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return e.postSh(chat.ID, "env | cut -d= -f1 | sort | tr '\\n' ' '; ls ${LAZYAGENTS_SSH_DIR:-.lazyagents/ssh}")
+		return e.postSh(chat.ID, "env | cut -d= -f1 | sort | tr '\\n' ' '; ls ${VESPER_SSH_DIR:-.vesper-run/ssh}")
 	}
 	has := func(reply, name string) bool {
 		return strings.Contains(" "+strings.ReplaceAll(reply, "\n", " ")+" ", " "+name+" ")

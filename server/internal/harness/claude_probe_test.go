@@ -64,7 +64,7 @@ func TestClaudeProbe(t *testing.T) {
 			Dir:      dir,
 			MCPURL:   vesper.URL + "/mcp",
 			Token:    "probe-token",
-			TokenEnv: "LAZYAGENTS_TOKEN",
+			TokenEnv: "VESPER_TOKEN",
 		}, turn)
 		if err != nil {
 			t.Fatal(err)

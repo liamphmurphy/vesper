@@ -30,10 +30,10 @@ import (
 // so a different map. Every map names its commit and when it was generated.
 
 // RepoMapPath is where the map is delivered in the workspace.
-const RepoMapPath = ".lazyagents/context/repo-map.md"
+const RepoMapPath = ".vesper-run/context/repo-map.md"
 
 // baseCommitPrefix is the setup line that reports the run's base commit.
-const baseCommitPrefix = "LAZYAGENTS_BASE_COMMIT="
+const baseCommitPrefix = "VESPER_BASE_COMMIT="
 
 // repoMapBudget caps the map's size, about 3.5k tokens.
 const repoMapBudget = 14000
@@ -434,7 +434,7 @@ func (r *Runner) repoMapFile(ctx context.Context, q *store.Queries, c runCtx, en
 	if m, ok := r.repoMaps.get(key); ok {
 		return &ContextFile{Path: RepoMapPath, Body: []byte(m)}, nil
 	}
-	out, err := r.runScript(ctx, c.run.ID, "lazyagents-repo-map", repoMapScript(commit), env)
+	out, err := r.runScript(ctx, c.run.ID, "vesper-repo-map", repoMapScript(commit), env)
 	if err != nil {
 		return nil, err
 	}

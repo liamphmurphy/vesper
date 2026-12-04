@@ -28,7 +28,7 @@ const (
 	stagedMarker  = "vesper-staged "
 	baseMarker    = "vesper-base "
 	bundleMarker  = "vesper-bundled"
-	pushRoot      = ".lazyagents/push"
+	pushRoot      = ".vesper-run/push"
 	bundleRefName = "refs/vesper/push"
 )
 
@@ -183,9 +183,9 @@ func (r *Runner) stage(ctx context.Context, c runCtx, req store.PushRequest, dir
 	id := req.ID.String()
 	staging := pushreq.StagingBranch(req.ID)
 	defer func() {
-		_, _ = r.runScript(context.WithoutCancel(ctx), c.run.ID, "lazyagents-push-cleanup", "rm -rf "+shellQuote(stageDir(id))+" "+shellQuote(bundlePath(id)), nil)
+		_, _ = r.runScript(context.WithoutCancel(ctx), c.run.ID, "vesper-push-cleanup", "rm -rf "+shellQuote(stageDir(id))+" "+shellQuote(bundlePath(id)), nil)
 	}()
-	out, err := r.runScript(ctx, c.run.ID, "lazyagents-push-bundle", BundleScript(dir, "refs/heads/"+req.Branch, bundlePath(id)), nil)
+	out, err := r.runScript(ctx, c.run.ID, "vesper-push-bundle", BundleScript(dir, "refs/heads/"+req.Branch, bundlePath(id)), nil)
 	if err != nil {
 		return req, &pushreq.Refusal{Reason: "Couldn't stage " + req.Branch + ": " + lastLine(out, err)}
 	}
@@ -195,7 +195,7 @@ func (r *Runner) stage(ctx context.Context, c runCtx, req store.PushRequest, dir
 		}
 		return req, &pushreq.Refusal{Reason: req.Branch + " has no commits GitHub doesn't already have. Commit the work, then ask again."}
 	}
-	out, err = r.runScript(ctx, c.run.ID, "lazyagents-push-stage", PushBundleScript(bundlePath(id), stageDir(id), url, staging, true, r.isolatesGit()), map[string]string{"GH_TOKEN": token})
+	out, err = r.runScript(ctx, c.run.ID, "vesper-push-stage", PushBundleScript(bundlePath(id), stageDir(id), url, staging, true, r.isolatesGit()), map[string]string{"GH_TOKEN": token})
 	redactedOut := redact(out, map[string]string{"GH_TOKEN": token})
 	if err != nil {
 		return req, &pushreq.Refusal{Reason: "Couldn't stage " + req.Branch + ": " + PushErrorDetail(redactedOut, err)}

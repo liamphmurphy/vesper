@@ -196,7 +196,7 @@ func Catalog() CatalogData {
 				Name:        "Clean worktree",
 				Tier:        1,
 				Category:    "structure",
-				Description: "Fails if uncommitted edits or stray untracked files are left behind outside .lazyagents/.",
+				Description: "Fails if uncommitted edits or stray untracked files are left behind outside .vesper-run/.",
 			},
 			{
 				ID:          GateDiffBudget,

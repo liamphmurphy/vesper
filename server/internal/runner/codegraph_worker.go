@@ -244,7 +244,7 @@ func (r *Runner) resolveCodeGraphIndex(ctx context.Context, ws, dir string, env 
 echo "===STATUS==="
 git -c core.quotepath=false status --porcelain -uall 2>/dev/null || true
 `
-	out, _, err := r.execIn(ctx, ws, dir, "lazyagents-cg-status-"+uuid.NewString(), statusScript, env)
+	out, _, err := r.execIn(ctx, ws, dir, "vesper-cg-status-"+uuid.NewString(), statusScript, env)
 	if err != nil {
 		return nil, false, fmt.Errorf("codegraph git status: %w", err)
 	}
@@ -543,16 +543,16 @@ func parseGitPorcelainPaths(out string) (dirty, deleted []string) {
 		if idx := strings.Index(body, " -> "); idx >= 0 {
 			oldPath := strings.Trim(body[:idx], `"`)
 			newPath := strings.Trim(body[idx+4:], `"`)
-			if oldPath != "" && !strings.HasPrefix(oldPath, ".lazyagents/") {
+			if oldPath != "" && !strings.HasPrefix(oldPath, ".vesper-run/") && !strings.HasPrefix(oldPath, ".lazyagents/") {
 				deleted = append(deleted, oldPath)
 			}
-			if newPath != "" && !strings.HasPrefix(newPath, ".lazyagents/") {
+			if newPath != "" && !strings.HasPrefix(newPath, ".vesper-run/") && !strings.HasPrefix(newPath, ".lazyagents/") {
 				dirty = append(dirty, newPath)
 			}
 			continue
 		}
 		p := strings.Trim(body, `"`)
-		if p == "" || strings.HasPrefix(p, ".lazyagents/") {
+		if p == "" || strings.HasPrefix(p, ".vesper-run/") || strings.HasPrefix(p, ".lazyagents/") {
 			continue
 		}
 		if x == 'D' || y == 'D' {
@@ -567,7 +567,7 @@ func parseGitPorcelainPaths(out string) (dirty, deleted []string) {
 func (r *Runner) readAllCodeGraphFilesExec(ctx context.Context, ws, dir string, env map[string]string) ([]codegraph.FileEntry, error) {
 	script := fmt.Sprintf(`python3 - <<'PY'
 import base64, os, sys
-ignored = {"vendor", "node_modules", ".git", "dist", "build", ".build", ".lazyagents", "third_party"}
+ignored = {"vendor", "node_modules", ".git", "dist", "build", ".build", ".vesper-run", ".lazyagents", "third_party"}
 exts = {".go", ".swift", ".ts", ".tsx", ".js", ".jsx"}
 max_size = %d
 max_files = %d
@@ -596,7 +596,7 @@ for root, dirs, files in os.walk("."):
             sys.exit(0)
 PY
 `, codegraph.MaxFileSize, codegraph.MaxFiles)
-	out, code, err := r.execIn(ctx, ws, dir, "lazyagents-cg-all-"+uuid.NewString(), script, env)
+	out, code, err := r.execIn(ctx, ws, dir, "vesper-cg-all-"+uuid.NewString(), script, env)
 	if err != nil {
 		return nil, fmt.Errorf("codegraph read files: %w", err)
 	}
@@ -626,7 +626,7 @@ for rel in json.loads(%q):
     sys.stdout.write(base64.b64encode(data).decode("ascii") + "\n")
 PY
 `, codegraph.MaxFileSize, string(pathsJSON))
-	out, code, err := r.execIn(ctx, ws, dir, "lazyagents-cg-dirty-"+uuid.NewString(), script, env)
+	out, code, err := r.execIn(ctx, ws, dir, "vesper-cg-dirty-"+uuid.NewString(), script, env)
 	if err != nil {
 		return nil, fmt.Errorf("codegraph read dirty files: %w", err)
 	}
@@ -677,7 +677,7 @@ for rel in paths:
     sys.stdout.write(base64.b64encode(data).decode("ascii") + "\n")
 PY
 `, string(reqJSON), codegraph.MaxFileSize)
-	out, code, err := r.execIn(ctx, ws, dir, "lazyagents-cg-head-"+uuid.NewString(), script, env)
+	out, code, err := r.execIn(ctx, ws, dir, "vesper-cg-head-"+uuid.NewString(), script, env)
 	if err != nil {
 		return nil, fmt.Errorf("codegraph read commit blobs: %w", err)
 	}
@@ -716,6 +716,7 @@ var ripgrepIgnoredGlobs = []string{
 	"!dist/**",
 	"!build/**",
 	"!.build/**",
+	"!.vesper-run/**",
 	"!.lazyagents/**",
 	"!third_party/**",
 }
@@ -946,7 +947,7 @@ except re.error as e:
     sys.stdout.write("===ERROR===\ninvalid grep pattern: " + str(e) + "\n")
     sys.exit(0)
 
-ignored = {"vendor", "node_modules", ".git", "dist", "build", ".build", ".lazyagents", "third_party"}
+ignored = {"vendor", "node_modules", ".git", "dist", "build", ".build", ".vesper-run", ".lazyagents", "third_party"}
 max_size = req["max_file_size"]
 cap = req["max_hits"] + 1
 matches = []
@@ -1000,7 +1001,7 @@ for ln in matches:
 PY
 `, string(reqJSON))
 
-	out, code, execErr := r.execIn(ctx, ws, dir, "lazyagents-cg-grep-"+uuid.NewString(), script, env)
+	out, code, execErr := r.execIn(ctx, ws, dir, "vesper-cg-grep-"+uuid.NewString(), script, env)
 	if execErr != nil {
 		return "", "", "", "", "", fmt.Errorf("codegraph grep: %w", execErr)
 	}

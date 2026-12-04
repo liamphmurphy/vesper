@@ -24,7 +24,7 @@ type ClaudeCode struct {
 func (ClaudeCode) Name() string { return agentdef.HarnessClaudeCode }
 
 const (
-	claudeMCPFile = ".lazyagents/mcp.json"
+	claudeMCPFile = ".vesper-run/mcp.json"
 )
 
 // claudePrivacyEnv keeps the CLI from sending anything beyond the model
@@ -49,9 +49,9 @@ type mcpEntry struct {
 
 func claudeConfigPath(tag, base string) string {
 	if tag == "" {
-		return path.Join(".lazyagents", base)
+		return path.Join(".vesper-run", base)
 	}
-	return path.Join(".lazyagents", tag+"-"+base)
+	return path.Join(".vesper-run", tag+"-"+base)
 }
 
 type claudeConfig struct {
@@ -92,7 +92,7 @@ func buildClaudeConfig(ws Workspace, t Turn, commandHook bool) (claudeConfig, er
 		env["MCP_TOOL_TIMEOUT"] = strconv.Itoa(agentdef.CapsOf(agentdef.HarnessClaudeCode).MCPToolTimeoutSec * 1000)
 		// The run token is written into the (git-excluded) config; it's
 		// revoked when the run ends.
-		servers[lazyagentsServer] = mcpEntry{Type: "http", URL: ws.MCPURL, Headers: map[string]string{"Authorization": "Bearer " + ws.Token}}
+		servers[vesperMCPServer] = mcpEntry{Type: "http", URL: ws.MCPURL, Headers: map[string]string{"Authorization": "Bearer " + ws.Token}}
 		for _, m := range spec.MCPServers {
 			if m.Connector {
 				servers[m.Name] = mcpEntry{Type: "http", URL: ws.MCPURL + "/connectors/" + m.Name, Headers: map[string]string{"Authorization": "Bearer " + ws.Token}}
@@ -122,7 +122,7 @@ func buildClaudeConfig(ws Workspace, t Turn, commandHook bool) (claudeConfig, er
 		allow = []string{"Read", "Edit", "Write", "Glob", "Grep", "TodoWrite", "TaskCreate", "TaskUpdate", "Skill", "ToolSearch"}
 	}
 	if !noMCP {
-		allow = append([]string{"mcp__" + lazyagentsServer}, allow...)
+		allow = append([]string{"mcp__" + vesperMCPServer}, allow...)
 		for _, m := range spec.MCPServers {
 			allow = append(allow, "mcp__"+m.Name)
 		}
@@ -139,7 +139,7 @@ func buildClaudeConfig(ws Workspace, t Turn, commandHook bool) (claudeConfig, er
 	if readonly && !noTools {
 		allow = []string{"Read", "Glob", "Grep", "ToolSearch"}
 		if !noMCP {
-			allow = append([]string{"mcp__" + lazyagentsServer}, allow...)
+			allow = append([]string{"mcp__" + vesperMCPServer}, allow...)
 			for _, m := range spec.MCPServers {
 				if m.Connector {
 					allow = append(allow, "mcp__"+m.Name)
@@ -170,7 +170,7 @@ func buildClaudeConfig(ws Workspace, t Turn, commandHook bool) (claudeConfig, er
 	files[mcpFile] = cfg
 	if commandHook {
 		files[toolHookPath] = toolHook
-		settingsDoc := map[string]any{"hooks": map[string]any{"PreToolUse": []any{map[string]any{"matcher": "*", "hooks": []any{map[string]any{"type": "command", "command": env["LAZYAGENTS_POLICY_HOOK_COMMAND"], "timeout": 20}}}}}}
+		settingsDoc := map[string]any{"hooks": map[string]any{"PreToolUse": []any{map[string]any{"matcher": "*", "hooks": []any{map[string]any{"type": "command", "command": env["VESPER_POLICY_HOOK_COMMAND"], "timeout": 20}}}}}}
 		settings, _ := json.Marshal(settingsDoc)
 		files[settingsFile] = settings
 	} else {
@@ -240,7 +240,7 @@ func (ClaudeCode) Invocation(ws Workspace, t Turn) (Invocation, error) {
 		c.files[c.inputFile] = input
 		// Images need the stream-json message form, read from stdin (checked
 		// against claude 2.1.311), so the prompt moves out of the arguments.
-		argv = append([]string{"sh", "-c", `exec "$@" < ` + c.inputFile, "lazyagents-claude-input", argv[0], argv[1]}, argv[3:]...)
+		argv = append([]string{"sh", "-c", `exec "$@" < ` + c.inputFile, "vesper-claude-input", argv[0], argv[1]}, argv[3:]...)
 		argv = append(argv, "--input-format", "stream-json")
 	}
 	return Invocation{
@@ -575,7 +575,7 @@ func blockText(raw json.RawMessage) string {
 
 func (p *claudeParser) Result() Result { return p.res }
 
-const claudeInputFile = ".lazyagents/claude-input.jsonl"
+const claudeInputFile = ".vesper-run/claude-input.jsonl"
 
 func claudeUserMessage(prompt string, images []InlineImage) any {
 	if len(images) == 0 {

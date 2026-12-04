@@ -18,7 +18,7 @@ func fakeAudio(call func(string, map[string]any) map[string]any, title, step str
 	if id == "" {
 		return fmt.Sprintf("start_audio failed: %v", start["error"])
 	}
-	dir := filepath.Join(".lazyagents", "audio", id)
+	dir := filepath.Join(".vesper-run", "audio", id)
 	must := func(err error) {
 		if err != nil {
 			panic(err)

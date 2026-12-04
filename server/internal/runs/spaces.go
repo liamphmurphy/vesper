@@ -397,7 +397,7 @@ func SpaceFiles(sources []store.ChatSpaceSource) []SpaceFile {
 	d := SpaceDelivery(sources)
 	out := make([]SpaceFile, len(sources))
 	for i, s := range sources {
-		out[i] = SpaceFile{Path: fmt.Sprintf(".lazyagents/context/space-%d-%s%s", i+1, spaceSlug(s.Title), spaceExt(s)), Source: s, Delivery: d[s.ID]}
+		out[i] = SpaceFile{Path: fmt.Sprintf(".vesper-run/context/space-%d-%s%s", i+1, spaceSlug(s.Title), spaceExt(s)), Source: s, Delivery: d[s.ID]}
 	}
 	return out
 }

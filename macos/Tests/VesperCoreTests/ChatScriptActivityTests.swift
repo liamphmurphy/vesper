@@ -8,7 +8,7 @@ import Testing
 
     private func at(_ s: Int) -> String { String(format: "2026-12-04T10:00:%02dZ", s) }
 
-    private func toolCall(_ seq: Int, _ s: Int, id: String, tool: String = "mcp__lazyagents__run_script") -> ChatRunEvent {
+    private func toolCall(_ seq: Int, _ s: Int, id: String, tool: String = "mcp__vesper__run_script") -> ChatRunEvent {
         ChatRunEvent(seq: seq, type: "tool_call", at: at(s), payload: [
             "id": .string(id), "tool": .string(tool), "input": .object(["code": .string("return 1")]),
         ])
@@ -125,7 +125,7 @@ import Testing
     }
 
     @Test func searchToolsIsBookkeepingLikeToolSearch() {
-        let events = [toolCall(1, 1, id: "t1", tool: "mcp__lazyagents__search_tools"), toolResult(2, 1, id: "t1")]
+        let events = [toolCall(1, 1, id: "t1", tool: "mcp__vesper__search_tools"), toolResult(2, 1, id: "t1")]
         let turn = ChatTurnActivity.finishedTurn(events: events, outcome: .done, since: Self.since)
         #expect(turn.steps.isEmpty)
         #expect(turn.toolCallCount == 0)

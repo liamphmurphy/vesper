@@ -938,7 +938,7 @@ type recordingSubagentBackend struct {
 }
 
 func (b *recordingSubagentBackend) Start(ctx context.Context, runID string, spec runner.ExecSpec) (runner.Process, error) {
-	if strings.HasPrefix(spec.Name, "lazyagents-subagent-") {
+	if strings.HasPrefix(spec.Name, "vesper-subagent-") {
 		b.mu.Lock()
 		b.names = append(b.names, spec.Name)
 		b.mu.Unlock()
@@ -979,8 +979,8 @@ func TestSubagentParallelBatchUsesUniqueExecNames(t *testing.T) {
 		if seen[name] {
 			t.Fatalf("duplicate subagent ExecSpec.Name %q across parallel batch: %v", name, names)
 		}
-		// "lazyagents-subagent-" (20) + full UUID (36) = 56 chars.
-		if len(name) < len("lazyagents-subagent-")+36 {
+		// "vesper-subagent-" (16) + full UUID (36) = 52 chars.
+		if len(name) < len("vesper-subagent-")+36 {
 			t.Fatalf("subagent ExecSpec.Name %q appears truncated; expected full UUID", name)
 		}
 		seen[name] = true
@@ -996,13 +996,13 @@ type recordingExecBackend struct {
 
 func (b *recordingExecBackend) Start(ctx context.Context, runID string, spec runner.ExecSpec) (runner.Process, error) {
 	b.mu.Lock()
-	if strings.HasPrefix(spec.Name, "lazyagents-subagent-") {
+	if strings.HasPrefix(spec.Name, "vesper-subagent-") {
 		cp := spec
 		cp.Env = maps.Clone(spec.Env)
 		cp.Argv = append([]string(nil), spec.Argv...)
 		cp.Files = maps.Clone(spec.Files)
 		b.subagents = append(b.subagents, cp)
-	} else if tok := spec.Env["LAZYAGENTS_TOKEN"]; tok != "" && b.parentToken == "" {
+	} else if tok := spec.Env["VESPER_TOKEN"]; tok != "" && b.parentToken == "" {
 		b.parentToken = tok
 	}
 	b.mu.Unlock()
@@ -1010,8 +1010,8 @@ func (b *recordingExecBackend) Start(ctx context.Context, runID string, spec run
 }
 
 // Regression test for SEC-05: explorer and helper subagents must never inherit
-// the parent run's live vsp_ MCP bearer token in LAZYAGENTS_TOKEN,
-// LAZYAGENTS_POLICY_TOKEN, or any other env var/config file.
+// the parent run's live vsp_ MCP bearer token in VESPER_TOKEN,
+// VESPER_POLICY_TOKEN, or any other env var/config file.
 func TestSubagentEnvExcludesParentToken(t *testing.T) {
 	for _, tc := range []struct {
 		harness          string
@@ -1069,8 +1069,8 @@ func TestSubagentEnvExcludesParentToken(t *testing.T) {
 			}
 
 			for i, sub := range subs {
-				if v := sub.Env["LAZYAGENTS_TOKEN"]; v != "" {
-					t.Errorf("subagent %d leaked LAZYAGENTS_TOKEN=%q", i, v)
+				if v := sub.Env["VESPER_TOKEN"]; v != "" {
+					t.Errorf("subagent %d leaked VESPER_TOKEN=%q", i, v)
 				}
 				for k, v := range sub.Env {
 					if strings.Contains(v, parentTok) {
@@ -1087,20 +1087,20 @@ func TestSubagentEnvExcludesParentToken(t *testing.T) {
 						t.Errorf("subagent %d file %q leaked parent token", i, path)
 					}
 				}
-				policyTok := sub.Env["LAZYAGENTS_POLICY_TOKEN"]
+				policyTok := sub.Env["VESPER_POLICY_TOKEN"]
 				if tc.expectPolicyHook {
 					if !strings.HasPrefix(policyTok, agents.TokenPrefix) {
-						t.Errorf("subagent %d LAZYAGENTS_POLICY_TOKEN = %q, want scoped %s token", i, policyTok, agents.TokenPrefix)
+						t.Errorf("subagent %d VESPER_POLICY_TOKEN = %q, want scoped %s token", i, policyTok, agents.TokenPrefix)
 					}
 					if policyTok == parentTok {
-						t.Errorf("subagent %d LAZYAGENTS_POLICY_TOKEN equals parent token", i)
+						t.Errorf("subagent %d VESPER_POLICY_TOKEN equals parent token", i)
 					}
 					// Policy token must be revoked once the subagent finishes.
 					if _, err := agents.ResolvePolicyToken(e.ctx, e.q, policyTok); !errors.Is(err, agents.ErrBadToken) {
 						t.Errorf("subagent %d policy token not revoked after completion: err=%v", i, err)
 					}
 				} else if policyTok != "" {
-					t.Errorf("subagent %d unexpectedly set LAZYAGENTS_POLICY_TOKEN=%q", i, policyTok)
+					t.Errorf("subagent %d unexpectedly set VESPER_POLICY_TOKEN=%q", i, policyTok)
 				}
 			}
 		})

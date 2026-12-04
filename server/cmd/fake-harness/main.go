@@ -2,9 +2,9 @@
 // tests and demos without API keys (docs/dev/plan.md §10). Invoked as `claude -p …`
 // it emits Claude's stream-json and reads the MCP server from --mcp-config;
 // invoked as `codex exec [resume] … --json` it emits Codex's JSONL and reads
-// the server from -c mcp_servers.lazyagents.* overrides; invoked as agy (and
+// the server from -c mcp_servers.vesper.* overrides; invoked as agy (and
 // `agy models`) it runs the Claude script and prints it as agy's stream-json
-// (agy.go), reading the server from .lazyagents/agy-config.json. Whichever
+// (agy.go), reading the server from .vesper-run/agy-config.json. Whichever
 // CLI it plays, it does real work through the Vesper MCP server.
 //
 // FAKE_HARNESS_MODE picks the first turn's script:
@@ -36,7 +36,7 @@
 //	                    with <text>. The Codex step it queues (a codex invocation whose
 //	                    prompt starts "Generate exactly one image") does what
 //	                    FAKE_IMAGE_STEP says: ok (default; writes exec-<uuid>.png into
-//	                    .lazyagents/outbox), empty (succeeds, writes nothing), fail
+//	                    .vesper-run/outbox), empty (succeeds, writes nothing), fail
 //	                    (exits 1), hang (waits until killed), moderation (succeeds
 //	                    with a content-policy refusal, writes nothing), saved
 //	                    (saves into $CODEX_HOME/generated_images/<thread>/ like
@@ -196,13 +196,13 @@ func result(isError bool, msg string) {
 			return
 		}
 		count := 1
-		if os.Getenv("LAZYAGENTS_SUBAGENT_JOB_ID") == "" {
+		if os.Getenv("VESPER_SUBAGENT_JOB_ID") == "" {
 			counts := map[string]int{}
-			raw, _ := os.ReadFile(".lazyagents/fake-codex-usage.json")
+			raw, _ := os.ReadFile(".vesper-run/fake-codex-usage.json")
 			_ = json.Unmarshal(raw, &counts)
 			counts[session]++
 			raw, _ = json.Marshal(counts)
-			_ = os.WriteFile(".lazyagents/fake-codex-usage.json", raw, 0600)
+			_ = os.WriteFile(".vesper-run/fake-codex-usage.json", raw, 0600)
 			count = counts[session]
 		}
 		emit(map[string]any{"type": "turn.completed", "usage": map[string]any{"input_tokens": 1000 * count, "cached_input_tokens": 500 * count, "output_tokens": 200 * count}})
@@ -210,13 +210,13 @@ func result(isError bool, msg string) {
 	}
 	// Like the real CLI: tokens are this process's, total_cost_usd is the session's so far.
 	count := 1
-	if os.Getenv("LAZYAGENTS_SUBAGENT_JOB_ID") == "" {
+	if os.Getenv("VESPER_SUBAGENT_JOB_ID") == "" {
 		counts := map[string]int{}
-		raw, _ := os.ReadFile(".lazyagents/fake-claude-usage.json")
+		raw, _ := os.ReadFile(".vesper-run/fake-claude-usage.json")
 		_ = json.Unmarshal(raw, &counts)
 		counts[session]++
 		raw, _ = json.Marshal(counts)
-		_ = os.WriteFile(".lazyagents/fake-claude-usage.json", raw, 0600)
+		_ = os.WriteFile(".vesper-run/fake-claude-usage.json", raw, 0600)
 		count = counts[session]
 	}
 	emit(map[string]any{"type": "result", "subtype": "success", "is_error": isError, "result": msg, "num_turns": 3,
@@ -439,7 +439,7 @@ func main() {
 		emit(map[string]any{"type": "thread.started", "thread_id": session})
 		emit(map[string]any{"type": "turn.started"})
 	} else {
-		emit(map[string]any{"type": "system", "subtype": "init", "model": "fake", "mcp_servers": []any{map[string]any{"name": "lazyagents", "status": "connected"}}})
+		emit(map[string]any{"type": "system", "subtype": "init", "model": "fake", "mcp_servers": []any{map[string]any{"name": "vesper", "status": "connected"}}})
 	}
 
 	// Conversation starters: a background prompt with no tools or MCP.
@@ -478,7 +478,7 @@ func main() {
 	}
 
 	// tool-approval-live: tests in-turn blocking approval on a chat or ticket run without MCP.
-	if os.Getenv("FAKE_HARNESS_MODE") == "tool-approval-live" && os.Getenv("LAZYAGENTS_TICKET") == "" {
+	if os.Getenv("FAKE_HARNESS_MODE") == "tool-approval-live" && os.Getenv("VESPER_TICKET") == "" {
 		allowed, ok := checkSessionPolicy("Bash", map[string]any{"command": "echo approved-live"})
 		if !ok {
 			result(true, "policy check failed")
@@ -511,7 +511,7 @@ func main() {
 			// like a reply the person interrupts.
 			text("Halfway there: the ledger balances.")
 			emit(map[string]any{"type": "assistant", "message": map[string]any{"role": "assistant", "content": []any{
-				map[string]any{"type": "tool_use", "id": "toolu_partial", "name": "mcp__lazyagents__read_page", "input": map[string]any{"page": "Ledger"}}}}})
+				map[string]any{"type": "tool_use", "id": "toolu_partial", "name": "mcp__vesper__read_page", "input": map[string]any{"page": "Ledger"}}}}})
 			time.Sleep(60 * time.Second)
 		}
 		if hold := os.Getenv("FAKE_HARNESS_HOLD"); prompt == "held" && hold != "" {
@@ -574,25 +574,25 @@ func main() {
 			_ = os.MkdirAll(dir, 0o755)
 			_ = os.WriteFile(filepath.Join(dir, name), []byte("\x89PNG\r\n\x1a\nfake image"), 0o644)
 			if os.Getenv("FAKE_IMAGE_STEP") == "saved" {
-				denied := "Generated exactly one image. Copying it to `.lazyagents/outbox/` was blocked by this chat's tool permissions."
+				denied := "Generated exactly one image. Copying it to `.vesper-run/outbox/` was blocked by this chat's tool permissions."
 				text(denied)
 				result(false, denied)
 				return
 			}
-			_ = os.MkdirAll(".lazyagents/outbox", 0o755)
-			_ = os.WriteFile(".lazyagents/outbox/portrait.png", []byte("\x89PNG\r\n\x1a\nfake image"), 0o644)
+			_ = os.MkdirAll(".vesper-run/outbox", 0o755)
+			_ = os.WriteFile(".vesper-run/outbox/portrait.png", []byte("\x89PNG\r\n\x1a\nfake image"), 0o644)
 		case "empty":
 		default:
-			_ = os.MkdirAll(".lazyagents/outbox", 0o755)
-			_ = os.WriteFile(".lazyagents/outbox/exec-"+newUUID()+".png", []byte("\x89PNG\r\n\x1a\nfake image"), 0o644)
+			_ = os.MkdirAll(".vesper-run/outbox", 0o755)
+			_ = os.WriteFile(".vesper-run/outbox/exec-"+newUUID()+".png", []byte("\x89PNG\r\n\x1a\nfake image"), 0o644)
 		}
 		text("Image step done.")
 		result(false, "Image step done.")
 		return
 	}
 	// In-turn Vesper MCP subagents run with OptionNoMCP ("true"), so handle them
-	// before opening any lazyagents MCP server config.
-	if jobID := os.Getenv("LAZYAGENTS_SUBAGENT_JOB_ID"); jobID != "" {
+	// before opening any vesper MCP server config.
+	if jobID := os.Getenv("VESPER_SUBAGENT_JOB_ID"); jobID != "" {
 		if codex {
 			items++
 			cid := fmt.Sprintf("sub_item_%d", items)
@@ -689,7 +689,7 @@ func main() {
 		cfg.MCPServers = map[string]struct {
 			URL     string            `json:"url"`
 			Headers map[string]string `json:"headers"`
-		}{"lazyagents": {URL: mcpURL, Headers: map[string]string{"Authorization": "Bearer " + os.Getenv(tokenEnv)}}}
+		}{"vesper": {URL: mcpURL, Headers: map[string]string{"Authorization": "Bearer " + os.Getenv(tokenEnv)}}}
 	} else if agy {
 		var url string
 		var headers map[string]string
@@ -697,7 +697,7 @@ func main() {
 		cfg.MCPServers = map[string]struct {
 			URL     string            `json:"url"`
 			Headers map[string]string `json:"headers"`
-		}{"lazyagents": {URL: url, Headers: headers}}
+		}{"vesper": {URL: url, Headers: headers}}
 	} else {
 		var raw []byte
 		raw, err = os.ReadFile(cfgPath)
@@ -705,9 +705,12 @@ func main() {
 			err = json.Unmarshal(raw, &cfg)
 		}
 	}
-	srv := cfg.MCPServers["lazyagents"]
+	srv, ok := cfg.MCPServers["vesper"]
+	if !ok {
+		srv = cfg.MCPServers["lazyagents"]
+	}
 	if err != nil || srv.URL == "" {
-		result(true, "no lazyagents MCP server configured")
+		result(true, "no vesper MCP server configured")
 		os.Exit(2)
 	}
 	ctx, cancelTurn := context.WithCancel(context.Background())
@@ -738,7 +741,7 @@ func main() {
 		// Simulate successful verification for main-run lifecycle fixtures.
 		// Delegated fixtures report only their assigned task to the parent.
 		if name == "complete_run" && a["status"] != "todo" && !strings.Contains(prompt, "delegated part of") {
-			tk := call("get_ticket", map[string]any{"ticket": os.Getenv("LAZYAGENTS_TICKET")})
+			tk := call("get_ticket", map[string]any{"ticket": os.Getenv("VESPER_TICKET")})
 			if criteria, ok := tk["criteria"].([]any); ok {
 				for i := range criteria {
 					call("check_criterion", map[string]any{"n": i + 1, "done": true})
@@ -751,10 +754,10 @@ func main() {
 		if codex {
 			items++
 			id = fmt.Sprintf("item_%d", items)
-			item("item.started", map[string]any{"id": id, "type": "mcp_tool_call", "server": "lazyagents", "tool": name, "arguments": a, "status": "in_progress"})
+			item("item.started", map[string]any{"id": id, "type": "mcp_tool_call", "server": "vesper", "tool": name, "arguments": a, "status": "in_progress"})
 		} else {
 			emit(map[string]any{"type": "assistant", "message": map[string]any{"role": "assistant", "content": []any{
-				map[string]any{"type": "tool_use", "id": id, "name": "mcp__lazyagents__" + name, "input": a}}}})
+				map[string]any{"type": "tool_use", "id": id, "name": "mcp__vesper__" + name, "input": a}}}})
 		}
 		callMu.Unlock()
 		res, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: a})
@@ -777,7 +780,7 @@ func main() {
 			if isErr {
 				status = "failed"
 			}
-			item("item.completed", map[string]any{"id": id, "type": "mcp_tool_call", "server": "lazyagents", "tool": name, "arguments": a,
+			item("item.completed", map[string]any{"id": id, "type": "mcp_tool_call", "server": "vesper", "tool": name, "arguments": a,
 				"result": map[string]any{"content": []any{map[string]any{"type": "text", "text": body}}}, "status": status})
 		} else {
 			emit(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": []any{
@@ -786,7 +789,7 @@ func main() {
 		callMu.Unlock()
 		return out
 	}
-	ticket := os.Getenv("LAZYAGENTS_TICKET")
+	ticket := os.Getenv("VESPER_TICKET")
 	// workflow-image: an image step does what FAKE_IMAGE_STEP says (ok, empty,
 	// moderation), its picture holding FAKE_IMAGE_CONTENT, or "revised" once a
 	// reviewer asked for changes. Any other step reports FAIL if an image it
@@ -821,9 +824,9 @@ func main() {
 						agyLine("step_update", map[string]any{"conversation_id": session, "step_index": agyStep, "state": "DONE", "step_type": "tool", "tool_info": map[string]any{"output": "Saved " + filepath.Join(dir, name)}})
 					}
 				} else {
-					_ = os.WriteFile(".lazyagents/outbox/map-"+newUUID()+".png", []byte("\x89PNG\r\n\x1a\n"+content), 0o644)
+					_ = os.WriteFile(".vesper-run/outbox/map-"+newUUID()+".png", []byte("\x89PNG\r\n\x1a\n"+content), 0o644)
 				}
-				submit("Made the map. ![map](.lazyagents/outbox/map.png)")
+				submit("Made the map. ![map](.vesper-run/outbox/map.png)")
 			}
 		} else {
 			seen := slices.Clone(inline)
@@ -859,7 +862,7 @@ func main() {
 				os.Exit(3)
 			}
 			seen := 0
-			for _, p := range regexp.MustCompile("`(\\.lazyagents/attachments/generated/[^`]+)`").FindAllStringSubmatch(prompt, -1) {
+			for _, p := range regexp.MustCompile("`(\\.vesper-run/attachments/generated/[^`]+)`").FindAllStringSubmatch(prompt, -1) {
 				if b, err := os.ReadFile(p[1]); err == nil && len(b) > 0 {
 					seen++
 				}
@@ -1167,7 +1170,7 @@ func main() {
 				os.Exit(2)
 			}
 		} else {
-			check := exec.Command("python3", ".lazyagents/tool-policy.py")
+			check := exec.Command("python3", ".vesper-run/tool-policy.py")
 			check.Stdin = strings.NewReader(`{"tool_name":"Bash","tool_input":{"command":"go test ./..."}}`)
 			body, err := check.CombinedOutput()
 			if err != nil {
@@ -1194,7 +1197,7 @@ func main() {
 	if strings.HasPrefix(os.Getenv("FAKE_HARNESS_MODE"), "delegate") && strings.HasPrefix(prompt, "The server checked your work") {
 		// The server sent a delegated run's failed checks back: commit what's
 		// left uncommitted and report again.
-		_ = exec.Command("git", "add", "-A", "--", ".", ":(exclude).lazyagents").Run()
+		_ = exec.Command("git", "add", "-A", "--", ".", ":(exclude).vesper-run").Run()
 		if exec.Command("git", "diff", "--cached", "--quiet").Run() != nil {
 			if out, err := exec.Command("git", "commit", "-q", "-m", "Fix what the checks found").CombinedOutput(); err != nil {
 				result(true, "git commit: "+string(out))
@@ -1295,7 +1298,7 @@ func main() {
 				if d := os.Getenv("FAKE_HARNESS_RECHECK_DIRTY"); d != "" {
 					_ = os.WriteFile(d, []byte("not committed\n"), 0o644)
 				}
-				raw, _ := os.ReadFile(".lazyagents/children")
+				raw, _ := os.ReadFile(".vesper-run/children")
 				ids := strings.Fields(string(raw))
 				out := call("recheck_review", map[string]any{"run_id": ids[0]})
 				if e, ok := out["error"].(string); ok {
@@ -1306,8 +1309,8 @@ func main() {
 			}
 		}
 		if os.Getenv("FAKE_HARNESS_MODE") == "delegate_script" {
-			if _, err := os.Stat(".lazyagents/round2"); err != nil && os.Getenv("FAKE_HARNESS_ROUND2") != "" {
-				_ = os.WriteFile(".lazyagents/round2", nil, 0o600)
+			if _, err := os.Stat(".vesper-run/round2"); err != nil && os.Getenv("FAKE_HARNESS_ROUND2") != "" {
+				_ = os.WriteFile(".vesper-run/round2", nil, 0o600)
 				if f := os.Getenv("FAKE_HARNESS_ROUND2_COMMIT"); f != "" {
 					_ = os.MkdirAll(filepath.Dir(f), 0o755)
 					_ = os.WriteFile(f, []byte("the main agent's change\n"), 0o644)
@@ -1470,7 +1473,7 @@ func delegateScript(call func(string, map[string]any) map[string]any, env string
 		return
 	}
 	for _, a := range list {
-		raw, _ := os.ReadFile(".lazyagents/children")
+		raw, _ := os.ReadFile(".vesper-run/children")
 		ids := strings.Fields(string(raw))
 		if v, ok := a["continue_run_id"].(string); ok && strings.HasPrefix(v, "$") {
 			var n int
@@ -1481,7 +1484,7 @@ func delegateScript(call func(string, map[string]any) map[string]any, env string
 		}
 		out := call("delegate", a)
 		if id, ok := out["run_id"].(string); ok {
-			f, _ := os.OpenFile(".lazyagents/children", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+			f, _ := os.OpenFile(".vesper-run/children", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 			fmt.Fprintln(f, id)
 			f.Close()
 		}
@@ -1627,7 +1630,7 @@ func fakeDesignReview(call func(string, map[string]any) map[string]any, prompt s
 	}
 	// A selection: the ref's context file lists the nodes as "- n_…: type name box…".
 	var selected []string
-	for _, m := range regexp.MustCompile("`(\\.lazyagents/context/[^`]+)`: canvas").FindAllStringSubmatch(prompt, -1) {
+	for _, m := range regexp.MustCompile("`(\\.vesper-run/context/[^`]+)`: canvas").FindAllStringSubmatch(prompt, -1) {
 		raw, err := os.ReadFile(m[1])
 		if err != nil || !strings.Contains(string(raw), "## Selected nodes") {
 			continue

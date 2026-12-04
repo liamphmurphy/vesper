@@ -18,7 +18,7 @@ func outboxFixture(t *testing.T, dir string) {
 	if err := os.WriteFile(outside, []byte("secret"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	ob := filepath.Join(dir, ".lazyagents", "outbox")
+	ob := filepath.Join(dir, ".vesper-run", "outbox")
 	if err := os.MkdirAll(filepath.Join(ob, "adir"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +63,7 @@ func TestLocalReadOutbox(t *testing.T) {
 	if err := l.RemoveOutbox(ctx, "run", []string{"a.png", "../../escape", "missing.png"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(l.WorkspaceDir("run"), ".lazyagents", "outbox", "a.png")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(l.WorkspaceDir("run"), ".vesper-run", "outbox", "a.png")); !os.IsNotExist(err) {
 		t.Fatal("a.png not removed")
 	}
 }
@@ -79,10 +79,10 @@ func TestLocalReadOutboxLinkedDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	ws := l.WorkspaceDir("run")
-	if err := os.MkdirAll(filepath.Join(ws, ".lazyagents"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(ws, ".vesper-run"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(outside, filepath.Join(ws, ".lazyagents", "outbox")); err != nil {
+	if err := os.Symlink(outside, filepath.Join(ws, ".vesper-run", "outbox")); err != nil {
 		t.Fatal(err)
 	}
 	if files, _, err := l.ReadOutbox(context.Background(), "run"); err == nil || len(files) != 0 {
@@ -94,7 +94,7 @@ func TestLocalReadOutboxLinkedDirectory(t *testing.T) {
 func TestOutboxScriptAndTar(t *testing.T) {
 	dir := t.TempDir()
 	outboxFixture(t, dir)
-	ob := filepath.Join(dir, ".lazyagents", "outbox")
+	ob := filepath.Join(dir, ".vesper-run", "outbox")
 	for _, n := range []string{"c", "d", "e", "f", "g", "h", "i", "j"} { // 10 regular files in all
 		if err := os.WriteFile(filepath.Join(ob, n+".png"), []byte(n), 0o644); err != nil {
 			t.Fatal(err)
@@ -132,23 +132,23 @@ func TestOutboxScriptAndTar(t *testing.T) {
 	}
 }
 
-// A linked .lazyagents or outbox directory is never entered by the script.
+// A linked .vesper-run or outbox directory is never entered by the script.
 func TestOutboxScriptLinkedDirectories(t *testing.T) {
 	outside := t.TempDir()
 	if err := os.WriteFile(filepath.Join(outside, "x.png"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	ws1, ws2 := t.TempDir(), t.TempDir()
-	if err := os.Symlink(outside, filepath.Join(ws1, ".lazyagents")); err != nil {
+	if err := os.Symlink(outside, filepath.Join(ws1, ".vesper-run")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Join(ws2, ".lazyagents"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(ws2, ".vesper-run"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(outside, filepath.Join(ws2, ".lazyagents", "outbox")); err != nil {
+	if err := os.Symlink(outside, filepath.Join(ws2, ".vesper-run", "outbox")); err != nil {
 		t.Fatal(err)
 	}
-	// Also reachable through a linked .lazyagents holding a real outbox.
+	// Also reachable through a linked .vesper-run holding a real outbox.
 	if err := os.Mkdir(filepath.Join(outside, "outbox"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -250,7 +250,7 @@ func TestCollectGeneratedImagesLinkedOutbox(t *testing.T) {
 	}
 	outside := t.TempDir()
 	ws := l.WorkspaceDir("run")
-	if err := os.MkdirAll(filepath.Join(ws, ".lazyagents"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(ws, ".vesper-run"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(outside, filepath.Join(ws, outboxDir)); err != nil {

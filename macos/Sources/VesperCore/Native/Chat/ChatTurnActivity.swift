@@ -645,11 +645,13 @@ public struct ChatTurnActivity: Sendable, Equatable {
             if let sep = tool.range(of: "__", range: afterPrefix..<tool.endIndex) {
                 let server = String(tool[afterPrefix..<sep.lowerBound])
                 let name = String(tool[sep.upperBound...])
-                return server == "lazyagents" ? name : "\(server).\(name)"
+                return (server == "vesper" || server == "lazyagents") ? name : "\(server).\(name)"
             }
         }
-        if tool.hasPrefix("lazyagents.") || tool.hasPrefix("lazyagents_") {
-            return String(tool.dropFirst("lazyagents.".count))
+        for prefix in ["mcp_vesper_", "mcp_lazyagents_", "vesper.", "vesper_", "lazyagents.", "lazyagents_"] {
+            if tool.hasPrefix(prefix) {
+                return String(tool.dropFirst(prefix.count))
+            }
         }
         return tool
     }
@@ -717,7 +719,8 @@ public struct ChatTurnActivity: Sendable, Equatable {
         case "propose_pr_gate_settings":
             return ChatStatusInfo(kind: .persona, phrase: "proposing PR quality gate settings")
         case "Read", "read", "read_file", "LS", "list", "list_dir":
-            if let fp = input["file_path"]?.stringValue, fp.contains(".lazyagents/attachments/generated/") {
+            if let fp = input["file_path"]?.stringValue,
+               fp.contains(".vesper-run/attachments/generated/") || fp.contains(".lazyagents/attachments/generated/") {
                 return ChatStatusInfo(kind: .imageView, phrase: "looking at the image")
             }
             return ChatStatusInfo(kind: .readingCode, phrase: "reading the code")
@@ -1167,10 +1170,7 @@ public struct ChatTurnActivity: Sendable, Equatable {
     public static func extractMemoryDiffs(from calls: [ChatToolCall]) -> [ChatMemoryDiff] {
         var diffs: [ChatMemoryDiff] = []
         for call in calls where call.done && !call.failed {
-            var name = bareTool(call.tool)
-            if name.hasPrefix("mcp_lazyagents_") {
-                name = String(name.dropFirst("mcp_lazyagents_".count))
-            }
+            let name = bareTool(call.tool)
             guard name == "save_memory" || name == "update_memory" || name == "forget_memory" else { continue }
             let inputObj: [String: JSONValue] = {
                 if case .object(let o) = call.input { return o }
@@ -2087,7 +2087,7 @@ public struct ChatTurnActivity: Sendable, Equatable {
 
     private static func shellStatus(_ command: String) -> ChatStatusInfo {
         let c = command.lowercased()
-        if c.contains(".lazyagents/outbox") { return ChatStatusInfo(kind: .image, phrase: "saving the image") }
+        if c.contains(".vesper-run/outbox") || c.contains(".lazyagents/outbox") { return ChatStatusInfo(kind: .image, phrase: "saving the image") }
         if c.contains("git ") && c.contains(" push") { return ChatStatusInfo(kind: .push, phrase: "pushing its branch") }
         if c.contains("git ") && c.contains(" commit") { return ChatStatusInfo(kind: .commit, phrase: "committing changes") }
         if c.contains("gh pr") { return ChatStatusInfo(kind: .pullRequest, phrase: "preparing a pull request") }

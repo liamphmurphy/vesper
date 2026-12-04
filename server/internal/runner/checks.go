@@ -48,7 +48,7 @@ func parseStatus(out string) []string {
 		if i := strings.LastIndex(f, " -> "); i >= 0 {
 			f = f[i+4:]
 		}
-		if f = strings.Trim(f, `"`); !strings.HasPrefix(f, ".lazyagents/") {
+		if f = strings.Trim(f, `"`); !strings.HasPrefix(f, ".vesper-run/") && !strings.HasPrefix(f, ".lazyagents/") {
 			files = append(files, f)
 		}
 	}
@@ -118,7 +118,7 @@ func (r *Runner) delegationReport(ctx context.Context, parent runCtx, env map[st
 		return recheck
 	}
 	ws := wsID(parent.run)
-	parentBranch := r.gitOut(ctx, ws, "", "lazyagents-branch-"+parent.run.ID.String(), "git symbolic-ref --short HEAD", env)
+	parentBranch := r.gitOut(ctx, ws, "", "vesper-branch-"+parent.run.ID.String(), "git symbolic-ref --short HEAD", env)
 	var report strings.Builder
 	report.WriteString(recheck)
 	var mergedCmds []string // test commands of the children merged so far in this report
@@ -184,7 +184,7 @@ func (r *Runner) integrate(ctx context.Context, ws string, child store.Run, k *r
 	}
 	for _, cmd := range cmds {
 		tctx, cancel := context.WithTimeout(ctx, testCheckTimeout)
-		out, code, err := r.execIn(tctx, ws, "", "lazyagents-integration-"+child.ID.String(), cmd, env)
+		out, code, err := r.execIn(tctx, ws, "", "vesper-integration-"+child.ID.String(), cmd, env)
 		timedOut := tctx.Err() != nil
 		cancel()
 		if err == nil && !timedOut && code == 0 {
@@ -210,7 +210,7 @@ func (r *Runner) undoMerge(ctx context.Context, ws string, child store.Run, k *r
 git reset -q --hard HEAD^`
 	mctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
-	out, code, err := r.execIn(mctx, ws, "", "lazyagents-unmerge-"+child.ID.String(), script, env)
+	out, code, err := r.execIn(mctx, ws, "", "vesper-unmerge-"+child.ID.String(), script, env)
 	if err != nil || code != 0 {
 		if strings.Contains(out, "NOT_HEAD") {
 			k.MergeNote = "Its merge was kept: `" + k.IntegrationCommand + "` failed once combined with the other delegated runs' changes, but your branch has moved past the merge, so it wasn't undone."
@@ -232,7 +232,7 @@ func (r *Runner) checkoutSection(ctx context.Context, c runCtx, env map[string]s
 	if len(c.run.Contract) == 0 || json.Unmarshal(c.run.Contract, &contract) != nil || contract.Worktree == "" || contract.BaseSHA == "" {
 		return ""
 	}
-	ws, dir, name := wsID(c.run), contract.Worktree, "lazyagents-checkout-"+c.run.ID.String()
+	ws, dir, name := wsID(c.run), contract.Worktree, "vesper-checkout-"+c.run.ID.String()
 	git := func(script string) string { return r.gitOut(ctx, ws, dir, name, script, env) }
 	head := contract.BaseSHA
 	var b strings.Builder
@@ -312,7 +312,7 @@ func (r *Runner) checkChild(ctx context.Context, child store.Run, contract runs.
 	git := func(script string) (string, bool) {
 		cctx, cancel := context.WithTimeout(ctx, checkTimeout)
 		defer cancel()
-		out, code, err := r.execIn(cctx, ws, dir, "lazyagents-check-"+child.ID.String(), script, env)
+		out, code, err := r.execIn(cctx, ws, dir, "vesper-check-"+child.ID.String(), script, env)
 		return out, err == nil && code == 0
 	}
 	head, ok := git("git rev-parse HEAD")
@@ -355,7 +355,7 @@ func (r *Runner) checkChild(ctx context.Context, child store.Run, contract runs.
 	k.Ran = true
 	if contract.TestCommand != "" {
 		tctx, cancel := context.WithTimeout(ctx, testCheckTimeout)
-		out, code, err := r.execIn(tctx, ws, dir, "lazyagents-test-"+child.ID.String(), contract.TestCommand, env)
+		out, code, err := r.execIn(tctx, ws, dir, "vesper-test-"+child.ID.String(), contract.TestCommand, env)
 		timedOut := tctx.Err() != nil
 		cancel()
 		if err == nil && !timedOut {
@@ -366,7 +366,7 @@ func (r *Runner) checkChild(ctx context.Context, child store.Run, contract runs.
 	if contract.ReproCommand != "" {
 		// A reviewer's failing tests: they must fail here to demonstrate its findings.
 		k.ReproCommand = contract.ReproCommand
-		k.ReproExit, k.ReproTail = r.runTimed(ctx, ws, dir, "lazyagents-repro-"+child.ID.String(), contract.ReproCommand, env)
+		k.ReproExit, k.ReproTail = r.runTimed(ctx, ws, dir, "vesper-repro-"+child.ID.String(), contract.ReproCommand, env)
 	}
 	k.Evaluate(contract)
 	return k
@@ -407,7 +407,7 @@ func (r *Runner) recheckReport(ctx context.Context, parent runCtx, kids []store.
 		_ = json.Unmarshal(child.Contract, &contract)
 		if k.RecheckRequested {
 			k.RecheckRequested, k.RecheckTurn = false, turn
-			name := "lazyagents-recheck-" + child.ID.String()
+			name := "vesper-recheck-" + child.ID.String()
 			k.RecheckSHA = r.gitOut(ctx, ws, "", name, "git rev-parse HEAD", env)
 			k.RecheckExit, k.RecheckTail, k.RecheckNote, k.ReproFixed = nil, "", "", false
 			// The result is recorded for RecheckSHA, so it must be what ran, and
@@ -441,7 +441,7 @@ func (r *Runner) recheckReport(ctx context.Context, parent runCtx, kids []store.
 // uncommitted files, and the commits and diff stat since it forked from
 // origin/<epic or default branch>. Each part is left out when its command fails.
 func (r *Runner) gitBrief(ctx context.Context, c runCtx, env map[string]string) string {
-	ws, dir, name := wsID(c.run), childDir(c.run), "lazyagents-brief-"+c.run.ID.String()
+	ws, dir, name := wsID(c.run), childDir(c.run), "vesper-brief-"+c.run.ID.String()
 	git := func(script string) (string, bool) {
 		cctx, cancel := context.WithTimeout(ctx, checkTimeout)
 		defer cancel()
@@ -536,7 +536,7 @@ func (r *Runner) checkCompleted(ctx context.Context, child store.Run) {
 	var contract runs.Contract
 	_ = json.Unmarshal(child.Contract, &contract)
 	start := time.Now()
-	parentBranch := r.gitOut(ctx, wsID(child), "", "lazyagents-branch-"+child.ID.String(), "git symbolic-ref --short HEAD", env)
+	parentBranch := r.gitOut(ctx, wsID(child), "", "vesper-branch-"+child.ID.String(), "git symbolic-ref --short HEAD", env)
 	done := child
 	done.State = "completed" // what it will be once the checks let it
 	k := r.checkChild(ctx, done, contract, parentBranch, env)

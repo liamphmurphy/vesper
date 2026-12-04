@@ -12,7 +12,7 @@ import (
 )
 
 const (
-	subagentWorktreesRelDir        = ".lazyagents/subagent-worktrees"
+	subagentWorktreesRelDir        = ".vesper-run/subagent-worktrees"
 	maxSubagentDiffPatchBytes      = 64 * 1024
 	subagentWorktreePrepTimeout    = 30 * time.Second
 	subagentWorktreeSynthTimeout   = 30 * time.Second
@@ -37,7 +37,7 @@ type subagentSynthResult struct {
 }
 
 // prepareSubagentWorktree creates an ephemeral detached git worktree under
-// .lazyagents/subagent-worktrees/<jobID> carrying any uncommitted tracked edits
+// .vesper-run/subagent-worktrees/<jobID> carrying any uncommitted tracked edits
 // from parentDir and recording a detached baseline commit. If parentDir is not
 // a git worktree (or has no HEAD commit yet), it returns used=false so the
 // helper runs normally in parentDir.
@@ -64,8 +64,11 @@ if ! git rev-parse -q --verify HEAD >/dev/null 2>&1; then
 fi
 gdir=$(git rev-parse --git-common-dir)
 mkdir -p "$gdir/info"
-if [ ! -f "$gdir/info/exclude" ] || ! grep -qxF '.lazyagents/' "$gdir/info/exclude"; then
-  printf '\n.lazyagents/\n' >> "$gdir/info/exclude"
+if [ ! -f "$gdir/info/exclude" ] || ! grep -qxF '.vesper-run/' "$gdir/info/exclude"; then
+  printf '\n.vesper-run/\n' >> "$gdir/info/exclude"
+fi
+if ! grep -qxF '.lazyagents/' "$gdir/info/exclude"; then
+  printf '.lazyagents/\n' >> "$gdir/info/exclude"
 fi
 mkdir -p ` + shellQuote(subagentWorktreesRelDir) + `
 git worktree prune >/dev/null 2>&1 || true
@@ -80,14 +83,14 @@ if [ -s "$patch_file" ]; then
   git apply --whitespace=nowarn "$patch_file"
 fi
 git -c user.name=Vesper -c user.email=vesper@local add -A
-git -c user.name=Vesper -c user.email=vesper@local reset -q -- .lazyagents 2>/dev/null || true
+git -c user.name=Vesper -c user.email=vesper@local reset -q -- .vesper-run .lazyagents 2>/dev/null || true
 git -c user.name=Vesper -c user.email=vesper@local commit -q --allow-empty -m 'vesper-subagent-base'
 echo "BASE_SHA $(git rev-parse HEAD)"
 `
 
 	pctx, cancel := context.WithTimeout(ctx, subagentWorktreePrepTimeout)
 	defer cancel()
-	out, code, err := r.execIn(pctx, ws, parentDir, "lazyagents-subwt-prep-"+jobID.String(), script, env)
+	out, code, err := r.execIn(pctx, ws, parentDir, "vesper-subwt-prep-"+jobID.String(), script, env)
 	if err != nil {
 		return subagentWorktree{}, fmt.Errorf("prepare subagent worktree: %w", err)
 	}
@@ -117,7 +120,7 @@ echo "BASE_SHA $(git rev-parse HEAD)"
 		cScript := "git worktree remove --force " + qSub + " >/dev/null 2>&1 || true\n" +
 			"rm -rf " + qSub + "\n" +
 			"git worktree prune >/dev/null 2>&1 || true\n"
-		if _, _, cerr := r.execIn(cctx, ws, parentDir, "lazyagents-subwt-clean-"+jobID.String(), cScript, env); cerr != nil {
+		if _, _, cerr := r.execIn(cctx, ws, parentDir, "vesper-subwt-clean-"+jobID.String(), cScript, env); cerr != nil {
 			r.Log.Debug("cleanup subagent worktree", "job", jobID, "err", cerr)
 		}
 	}
@@ -159,7 +162,7 @@ trap 'rm -rf "$patch_file" "$text_patch" "$numstat_file" "$files_file" "$bak_dir
 (
   cd ` + qSub + `
   git add -A
-  git reset -q -- .lazyagents 2>/dev/null || true
+  git reset -q -- .vesper-run .lazyagents 2>/dev/null || true
   git -c core.quotepath=false diff --cached --numstat ` + qBase + ` > "$numstat_file"
   git -c core.quotepath=false diff --cached --name-only ` + qBase + ` > "$files_file"
   git diff --cached --binary ` + qBase + ` > "$patch_file"
@@ -245,7 +248,7 @@ echo "===END_DIFF==="
 
 	sctx, cancel := context.WithTimeout(ctx, subagentWorktreeSynthTimeout)
 	defer cancel()
-	out, code, err := r.execIn(sctx, ws, parentDir, "lazyagents-subwt-synth-"+idStr, script, env)
+	out, code, err := r.execIn(sctx, ws, parentDir, "vesper-subwt-synth-"+idStr, script, env)
 	if err != nil {
 		return subagentSynthResult{}, fmt.Errorf("synthesize subagent worktree: %w", err)
 	}

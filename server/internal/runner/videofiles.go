@@ -303,7 +303,7 @@ func (f *execFile) Close() error {
 }
 
 func openWorkspaceFileExec(ctx context.Context, b Backend, runID, rel string, limit int64) (io.ReadCloser, int64, error) {
-	proc, err := b.Start(ctx, runID, ExecSpec{Name: "lazyagents-file-" + runID + "-" + uuid.NewString()[:8], Argv: []string{"sh", "-c", workspaceFileScript, "workspace-file", rel}})
+	proc, err := b.Start(ctx, runID, ExecSpec{Name: "vesper-file-" + runID + "-" + uuid.NewString()[:8], Argv: []string{"sh", "-c", workspaceFileScript, "workspace-file", rel}})
 	if err != nil {
 		return nil, 0, err
 	}

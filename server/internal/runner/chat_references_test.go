@@ -94,9 +94,9 @@ func TestChatImageJobUsesReferences(t *testing.T) {
 		t.Fatalf("job roles %v %v", roles, err)
 	}
 	step := lastCodexLine(t, logPath)
-	wantImages := ".lazyagents/references/persona.png=persona-likeness\n.lazyagents/references/person.jpg=person-likeness"
+	wantImages := ".vesper-run/references/persona.png=persona-likeness\n.vesper-run/references/person.jpg=person-likeness"
 	if step["images"] != wantImages || step["request"] != "us at the beach" ||
-		!strings.Contains(step["full_prompt"], ".lazyagents/references/persona.png shows the chat's persona; .lazyagents/references/person.jpg shows the person the chat is with") {
+		!strings.Contains(step["full_prompt"], ".vesper-run/references/persona.png shows the chat's persona; .vesper-run/references/person.jpg shows the person the chat is with") {
 		t.Fatalf("codex step %+v", step)
 	}
 	if job := e.imageJob(run.ID); job.State != "done" {
@@ -115,10 +115,10 @@ func TestChatImageJobUsesReferences(t *testing.T) {
 	t.Setenv("FAKE_IMAGE_REFERENCES", "persona")
 	e.say(chat.ID, "image: just you")
 	step = lastCodexLine(t, logPath)
-	if step["images"] != ".lazyagents/references/persona.png=persona-likeness" || strings.Contains(step["full_prompt"], "person.jpg") {
+	if step["images"] != ".vesper-run/references/persona.png=persona-likeness" || strings.Contains(step["full_prompt"], "person.jpg") {
 		t.Fatalf("persona-only step %+v", step)
 	}
-	if b, err := os.ReadFile(filepath.Join(e.runner.Backend.WorkspaceDir(run.ID.String()), ".lazyagents/references/person.jpg")); err != nil || len(b) != 0 {
+	if b, err := os.ReadFile(filepath.Join(e.runner.Backend.WorkspaceDir(run.ID.String()), ".vesper-run/references/person.jpg")); err != nil || len(b) != 0 {
 		t.Fatalf("person reference left in the workspace: %q %v", b, err)
 	}
 }
@@ -162,18 +162,18 @@ func TestCodexChatGetsReferences(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reply := e.postSh(chat.ID, "cat .lazyagents/references/persona.webp .lazyagents/references/person.png")
+	reply := e.postSh(chat.ID, "cat .vesper-run/references/persona.webp .vesper-run/references/person.png")
 	if !strings.Contains(reply, "persona-likenessperson-likeness") {
 		t.Fatalf("reply %q", reply)
 	}
-	if l := lastCodexLine(t, logPath); !strings.Contains(l["full_prompt"], ".lazyagents/references/persona.webp shows you; .lazyagents/references/person.png shows the person") || l["images"] != "" {
+	if l := lastCodexLine(t, logPath); !strings.Contains(l["full_prompt"], ".vesper-run/references/persona.webp shows you; .vesper-run/references/person.png shows the person") || l["images"] != "" {
 		t.Fatalf("codex turn %+v", l)
 	}
 
 	if _, err := e.q.SetLibraryReference(e.ctx, store.SetLibraryReferenceParams{ID: self.ID, WorkspaceID: e.ws, UserID: e.me.ID}); err != nil {
 		t.Fatal(err)
 	}
-	reply = e.postSh(chat.ID, "wc -c < .lazyagents/references/person.png")
+	reply = e.postSh(chat.ID, "wc -c < .vesper-run/references/person.png")
 	if !strings.Contains(reply, "): 0") {
 		t.Fatalf("cleared reference kept: %q", reply)
 	}

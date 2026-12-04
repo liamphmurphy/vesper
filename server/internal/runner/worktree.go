@@ -17,11 +17,11 @@ import (
 )
 
 // Delegated runs work in git worktrees of the parent's checkout (see the
-// runs package doc): .lazyagents/worktrees/<child run id>, on the branch
-// <parent branch>--<handle>-<first 8 of the child run id>. .lazyagents/ is
+// runs package doc): .vesper-run/worktrees/<child run id>, on the branch
+// <parent branch>--<handle>-<first 8 of the child run id>. .vesper-run/ is
 // git-excluded, so worktrees never show up in the parent's status.
 
-const worktreesDir = ".lazyagents/worktrees"
+const worktreesDir = ".vesper-run/worktrees"
 
 // errDirtyParent is why a delegated run can't start while the main agent has
 // uncommitted work: the worktree would be cut from HEAD without it.
@@ -51,7 +51,7 @@ func (r *Runner) prepareWorktree(ctx context.Context, c runCtx, env map[string]s
 	}()
 	run := func(name, dir, script string) (string, error) {
 		timeout := 2 * checkTimeout
-		if name == "lazyagents-wt-dependencies" {
+		if name == "vesper-wt-dependencies" {
 			timeout = 15 * time.Minute
 		}
 		cctx, cancel := context.WithTimeout(ctx, timeout)
@@ -65,11 +65,11 @@ func (r *Runner) prepareWorktree(ctx context.Context, c runCtx, env map[string]s
 		}
 		return strings.TrimSpace(out), nil
 	}
-	parentBranch, err := run("lazyagents-wt-branch", "", "git symbolic-ref --short HEAD")
+	parentBranch, err := run("vesper-wt-branch", "", "git symbolic-ref --short HEAD")
 	if err != nil || parentBranch == "" {
 		return contract, errors.New("the main agent's checkout isn't on a branch, so a delegated run can't branch from it")
 	}
-	status, err := run("lazyagents-wt-status", "", "git status --porcelain")
+	status, err := run("vesper-wt-status", "", "git status --porcelain")
 	if err != nil {
 		return contract, fmt.Errorf("couldn't read the main agent's checkout: %s", lastLines(status, 5))
 	}
@@ -93,12 +93,12 @@ fi
 cd ` + wt + `
 echo "PREV $(git rev-parse HEAD)"
 if git merge-base --is-ancestor HEAD ` + pb + `; then git merge -q --ff-only ` + pb + ` >/dev/null; else echo DIVERGED; fi
-mkdir -p .lazyagents/context
-if [ -f AGENTS.md ] && ! grep -q 'lazyagents:start' AGENTS.md; then cp AGENTS.md .lazyagents/AGENTS.repo.md; fi
+mkdir -p .vesper-run/context
+if [ -f AGENTS.md ] && ! grep -qE '(vesper|lazyagents):start' AGENTS.md; then cp AGENTS.md .vesper-run/AGENTS.repo.md; fi
 if git ls-files --error-unmatch AGENTS.md >/dev/null 2>&1; then git update-index --skip-worktree AGENTS.md; fi
 git rev-parse HEAD
 `
-	out, err := run("lazyagents-wt-add", "", script)
+	out, err := run("vesper-wt-add", "", script)
 	if err != nil {
 		return contract, fmt.Errorf("couldn't create the worktree: %s", lastLines(out, 8))
 	}
@@ -115,7 +115,7 @@ git rev-parse HEAD
 	}
 	unlock()
 	unlock = nil
-	output, setupErr := run("lazyagents-wt-dependencies", contract.Worktree, dependencySetupScript())
+	output, setupErr := run("vesper-wt-dependencies", contract.Worktree, dependencySetupScript())
 	output = r.recordEnvironment(ctx, c, output, setupErr != nil)
 	if setupErr != nil {
 		return contract, fmt.Errorf("environment setup failed: %s", lastLines(output, 15))
@@ -158,7 +158,7 @@ exit 1
 `
 	mctx, cancel := context.WithTimeout(ctx, 2*checkTimeout)
 	defer cancel()
-	out, code, err := r.execIn(mctx, ws, "", "lazyagents-merge-"+child.ID.String(), script, env)
+	out, code, err := r.execIn(mctx, ws, "", "vesper-merge-"+child.ID.String(), script, env)
 	out = redact(out, env)
 	switch {
 	case err == nil && code == 0 && strings.HasPrefix(out, "MERGED"):
@@ -220,7 +220,7 @@ func (r *Runner) removeWorktrees(ctx context.Context, parentID uuid.UUID) {
 	defer r.wtLock(parentID.String())()
 	cctx, cancel := context.WithTimeout(ctx, 2*checkTimeout)
 	defer cancel()
-	if _, _, err := r.execOnce(cctx, parentID.String(), "lazyagents-wt-clean-"+parentID.String(), sb.String(), map[string]string{}); err != nil {
+	if _, _, err := r.execOnce(cctx, parentID.String(), "vesper-wt-clean-"+parentID.String(), sb.String(), map[string]string{}); err != nil {
 		r.Log.Debug("remove worktrees", "run", parentID, "err", err)
 	}
 }

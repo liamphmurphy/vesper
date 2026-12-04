@@ -52,9 +52,9 @@ type PlanningInput struct {
 }
 
 // PlanningRefPath is where the planner finds the i-th (0-based) attached reference.
-// Generated from the position, never from the ref, so nothing escapes .lazyagents/context/.
+// Generated from the position, never from the ref, so nothing escapes .vesper-run/context/.
 func PlanningRefPath(i int) string {
-	return fmt.Sprintf(".lazyagents/context/planning-ref-%d.md", i+1)
+	return fmt.Sprintf(".vesper-run/context/planning-ref-%d.md", i+1)
 }
 
 // planningOptions are the read-only options a harness understands.
@@ -136,7 +136,7 @@ func (s *Service) StartPlanning(ctx context.Context, ws, user uuid.UUID, in Plan
 				return apperr.Invalid("artifact_id", "planning requires a markdown source")
 			}
 			sourceVersion = a.CurrentVersionID
-			source += "\nSource document: " + a.Title + ". Read its pinned version from .lazyagents/planning-source.md before proposing."
+			source += "\nSource document: " + a.Title + ". Read its pinned version from .vesper-run/planning-source.md before proposing."
 			if in.Goal == "" {
 				in.Goal = "Plan implementation of " + a.Title
 			}

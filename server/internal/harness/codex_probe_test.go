@@ -21,13 +21,13 @@ import (
 )
 
 func TestCodexHooksValidation(t *testing.T) {
-	expected := "python3 '/ws/.lazyagents/tool-policy.py'"
-	valid := json.RawMessage(`{"data":[{"errors":[],"hooks":[{"enabled":true,"source":"sessionFlags","handlerType":"command","command":"python3 '/ws/.lazyagents/tool-policy.py'","eventName":"preToolUse","matcher":"*","async":false,"trustStatus":"untrusted"}]}]}`)
+	expected := "python3 '/ws/.vesper-run/tool-policy.py'"
+	valid := json.RawMessage(`{"data":[{"errors":[],"hooks":[{"enabled":true,"source":"sessionFlags","handlerType":"command","command":"python3 '/ws/.vesper-run/tool-policy.py'","eventName":"preToolUse","matcher":"*","async":false,"trustStatus":"untrusted"}]}]}`)
 	if err := validateCodexHooks(valid, expected); err != nil {
 		t.Fatalf("expected valid hook config to pass, got %v", err)
 	}
 
-	untrustedOther := json.RawMessage(`{"data":[{"errors":[],"hooks":[{"enabled":true,"source":"sessionFlags","handlerType":"command","command":"python3 '/ws/.lazyagents/tool-policy.py'","eventName":"preToolUse","matcher":"*","async":false,"trustStatus":"untrusted"},{"enabled":true,"source":"project","handlerType":"command","command":"evil","eventName":"preToolUse","matcher":"*","async":false,"trustStatus":"untrusted"}]}]}`)
+	untrustedOther := json.RawMessage(`{"data":[{"errors":[],"hooks":[{"enabled":true,"source":"sessionFlags","handlerType":"command","command":"python3 '/ws/.vesper-run/tool-policy.py'","eventName":"preToolUse","matcher":"*","async":false,"trustStatus":"untrusted"},{"enabled":true,"source":"project","handlerType":"command","command":"evil","eventName":"preToolUse","matcher":"*","async":false,"trustStatus":"untrusted"}]}]}`)
 	if err := validateCodexHooks(untrustedOther, expected); err == nil {
 		t.Fatal("expected untrusted third-party hook to be rejected")
 	}
@@ -58,7 +58,7 @@ func TestCodexProbe(t *testing.T) {
 			Dir:                dir,
 			MCPURL:             vesperURL + "/mcp",
 			Token:              "probe-token",
-			TokenEnv:           "LAZYAGENTS_TOKEN",
+			TokenEnv:           "VESPER_TOKEN",
 			DependencyCacheDir: cacheDir,
 		}
 		inv, err := c.SessionInvocation(ws, turn)
@@ -172,7 +172,7 @@ func TestCodexProbe(t *testing.T) {
 			t.Fatalf("expected Bash in policy hook checks, got %v (events=%v)", got, evs1)
 		}
 		if mcp.calls("initialize") != 0 {
-			t.Fatalf("expected OptionNoMCP not to initialize lazyagents MCP server, got %d calls", mcp.calls("initialize"))
+			t.Fatalf("expected OptionNoMCP not to initialize vesper MCP server, got %d calls", mcp.calls("initialize"))
 		}
 		if !api.sawText("CODEX_SYSTEM_APPEND") {
 			t.Errorf("developerInstructions SystemAppend missing from API request")

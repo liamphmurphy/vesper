@@ -77,7 +77,7 @@ def handle_stop(event):
         if event.get("fullyIdle", True) or event.get("terminationReason") != "NO_TOOL_CALL":
             print(json.dumps({"decision": "allow"}))
             return
-        max_wait = float(os.environ.get("LAZYAGENTS_AGY_STOP_WAIT_SECONDS", "240"))
+        max_wait = float(os.environ.get("VESPER_AGY_STOP_WAIT_SECONDS", "240"))
         if max_wait < 0:
             max_wait = 0.0
         artifact_dir = event.get("artifactDirectoryPath") or ""
@@ -127,12 +127,12 @@ def main():
         call = event["toolCall"]
         args = call.get("args")
         tool, tool_input = canonical(call["name"], args)
-        headers = {"Content-Type": "application/json", "Authorization": "Bearer " + os.environ["LAZYAGENTS_POLICY_TOKEN"]}
-        job_id = os.environ.get("LAZYAGENTS_SUBAGENT_JOB_ID", "")
+        headers = {"Content-Type": "application/json", "Authorization": "Bearer " + os.environ["VESPER_POLICY_TOKEN"]}
+        job_id = os.environ.get("VESPER_SUBAGENT_JOB_ID", "")
         if job_id:
             headers["X-Vesper-Subagent-Job"] = job_id
         request = urllib.request.Request(
-            os.environ["LAZYAGENTS_POLICY_URL"],
+            os.environ["VESPER_POLICY_URL"],
             data=json.dumps({"tool": tool, "input": tool_input}).encode(),
             headers=headers,
             method="POST",
@@ -149,7 +149,7 @@ def main():
             # In ACP mode return "allow" (not "auto_approve") so agy still emits
             # session/request_permission and RunSession's CheckTool runs as a
             # second gate while this hook continues to block denied writes early.
-            hook_decision = "allow" if os.environ.get("LAZYAGENTS_AGY_ACP") == "1" else "auto_approve"
+            hook_decision = "allow" if os.environ.get("VESPER_AGY_ACP") == "1" else "auto_approve"
             print(json.dumps({"decision": hook_decision}))
             return
         reason = decision.get("reason", "Vesper denied the tool")

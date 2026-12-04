@@ -14,7 +14,7 @@ import (
 
 const atlasInstructions = `You own backend changes in Go and Postgres.
 
-- Post a plan with lazyagents.post_plan before editing anything.
+- Post a plan with vesper.post_plan before editing anything.
 - Every migration gets a dry-run on the staging snapshot first. Attach the
   result with create_artifact(type: report).
 - Never drop a column or index in the same PR that stops using it.

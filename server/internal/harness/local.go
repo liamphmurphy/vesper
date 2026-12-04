@@ -34,9 +34,9 @@ func (h *LocalHarness) Name() string { return HarnessLocal }
 
 func localPromptFile(tag string) string {
 	if tag == "" {
-		return path.Join(".lazyagents", "local-prompt.txt")
+		return path.Join(".vesper-run", "local-prompt.txt")
 	}
-	return path.Join(".lazyagents", tag+"-local-prompt.txt")
+	return path.Join(".vesper-run", tag+"-local-prompt.txt")
 }
 
 // Invocation builds the argv, environment, and prompt file for one local-harness turn.

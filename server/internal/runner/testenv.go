@@ -17,7 +17,7 @@ import (
 // turn, used at every turn, and grows as agents install tools. Services a
 // person declared on the project win over the recipe's.
 
-const testFilesPrefix = "LAZYAGENTS_TEST_FILES="
+const testFilesPrefix = "VESPER_TEST_FILES="
 
 // testFilesScript prints the files testenv.Infer reads, as one JSON line the
 // runner strips from the setup log. Capped well under the setup output limit.

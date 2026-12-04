@@ -75,7 +75,7 @@ const (
 var failureError = VideoFailureError
 
 // VideoDir is a job's directory, relative to the workspace.
-func VideoDir(id uuid.UUID) string { return path.Join(".lazyagents/videos", id.String()) }
+func VideoDir(id uuid.UUID) string { return path.Join(".vesper-run/videos", id.String()) }
 
 // VideoCheck is one thing the agent checked on its stills; Passed nil means
 // it hasn't been checked yet.

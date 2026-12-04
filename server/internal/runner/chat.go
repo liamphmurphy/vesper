@@ -36,9 +36,9 @@ func lockRunChat(ctx context.Context, q *store.Queries, run store.Run) (store.Ch
 // repository when the frozen spec grants repo:write and the chat has one, otherwise just the context directory (and the outbox
 // image-generating chats copy their pictures to).
 func chatSetupScript(ctx context.Context, q *store.Queries, c runCtx) (string, error) {
-	script := "mkdir -p .lazyagents/context"
+	script := "mkdir -p .vesper-run/context"
 	if c.spec.HarnessOptions[agentdef.OptionImageGeneration] == "true" {
-		script += " .lazyagents/outbox"
+		script += " .vesper-run/outbox"
 	}
 	if !allowedScope(c.spec, "repo:write") {
 		return script, nil
@@ -66,7 +66,7 @@ func chatSetupScript(ctx context.Context, q *store.Queries, c runCtx) (string, e
 	for _, repo := range repos {
 		script += repositories.SetupScriptWithFork(repo.RepoUrl, repo.Directory, repo.WorkBranches, repo.CheckpointBranch, repo.ForkBranch, name, email)
 		if repo.Directory == "." {
-			script += "if [ ! -f .lazyagents/chat-checkout-ready ]; then\n" + keepOurFilesOutOfGit + "touch .lazyagents/chat-checkout-ready\nfi\n"
+			script += "if [ ! -f .vesper-run/chat-checkout-ready ]; then\n" + keepOurFilesOutOfGit + "touch .vesper-run/chat-checkout-ready\nfi\n"
 		}
 	}
 	return script, nil

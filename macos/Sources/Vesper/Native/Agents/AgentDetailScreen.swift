@@ -1254,8 +1254,8 @@ struct AgentDetailScreen: View {
                 card("Copy this token now (shown once)", p: p) {
                     VStack(alignment: .leading, spacing: 10) {
                         copyableCommand("Token", text: minted.token, p: p)
-                        copyableCommand("Claude Code", text: "claude mcp add --transport http lazyagents \(minted.mcpUrl) --header \"Authorization: Bearer \(minted.token)\"", p: p)
-                        copyableCommand("Codex", text: "export LAZYAGENTS_TOKEN=\(minted.token)\ncodex mcp add lazyagents --url \(minted.mcpUrl) --bearer-token-env-var LAZYAGENTS_TOKEN", p: p)
+                        copyableCommand("Claude Code", text: "claude mcp add --transport http vesper \(minted.mcpUrl) --header \"Authorization: Bearer \(minted.token)\"", p: p)
+                        copyableCommand("Codex", text: "export VESPER_TOKEN=\(minted.token)\ncodex mcp add vesper --url \(minted.mcpUrl) --bearer-token-env-var VESPER_TOKEN", p: p)
                     }
                 }
             }
@@ -1388,7 +1388,7 @@ struct AgentDetailScreen: View {
                 if let resolved {
                     resolvedRow("Harness", value: resolved.harness.rawValue, fromSpace: resolved.provenance["harness"] == .project, p: p)
                     resolvedRow("Model", value: resolved.model, fromSpace: resolved.provenance["model"] == .project, p: p)
-                    resolvedRow("MCP", value: (["lazyagents"] + resolved.mcpServers.map(\.name)).joined(separator: ", "), fromSpace: resolved.provenance["mcp_servers"] == .project, p: p)
+                    resolvedRow("MCP", value: (["vesper"] + resolved.mcpServers.map(\.name)).joined(separator: ", "), fromSpace: resolved.provenance["mcp_servers"] == .project, p: p)
 
                     let approvalScopes = resolved.scopes.filter { $0.mode == .requiresApproval }
                     if !approvalScopes.isEmpty {

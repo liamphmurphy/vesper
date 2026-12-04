@@ -326,11 +326,11 @@ func TestUniqueCgroupNameDisambiguatesDuplicateRequests(t *testing.T) {
 	srv := newAgentServer(slog.New(slog.NewTextHandler(io.Discard, nil)))
 	seen := map[string]bool{}
 	for range 4 {
-		name := srv.uniqueCgroupName("lazyagents-subagent-01a22572")
+		name := srv.uniqueCgroupName("vesper-subagent-01a22572")
 		if seen[name] {
 			t.Fatalf("duplicate cgroup name %q for identical requests", name)
 		}
-		if !strings.HasPrefix(name, "lazyagents-subagent-01a22572-") {
+		if !strings.HasPrefix(name, "vesper-subagent-01a22572-") {
 			t.Fatalf("unexpected cgroup name %q", name)
 		}
 		seen[name] = true

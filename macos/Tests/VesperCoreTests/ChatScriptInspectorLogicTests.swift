@@ -87,7 +87,7 @@ import Testing
         let script = ChatScriptRun(
             id: "s", status: .ok,
             calls: [
-                call(1, "mcp__lazyagents__get_pr_diff", start: 0, duration: 140),
+                call(1, "mcp__vesper__get_pr_diff", start: 0, duration: 140),
                 call(2, "list_pr_checks", start: 103, duration: 206, ok: false),
             ],
             durationMs: 412, taintSources: ["get_pr_diff"]

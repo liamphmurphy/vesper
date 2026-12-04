@@ -22,13 +22,13 @@ import (
 // after the runner has cleaned up the delegated runs' worktrees.
 type spyBackend struct {
 	runner.Backend
-	worktrees []string // directories left under .lazyagents/worktrees
+	worktrees []string // directories left under .vesper-run/worktrees
 	branches  string   // git branch --list
 }
 
 func (s *spyBackend) RemoveWorkspace(ctx context.Context, runID string) error {
 	root := s.WorkspaceDir(runID)
-	if ents, err := os.ReadDir(filepath.Join(root, ".lazyagents", "worktrees")); err == nil {
+	if ents, err := os.ReadDir(filepath.Join(root, ".vesper-run", "worktrees")); err == nil {
 		for _, e := range ents {
 			s.worktrees = append(s.worktrees, e.Name())
 		}
@@ -135,7 +135,7 @@ func TestParallelDelegationMergesBothChildren(t *testing.T) {
 	branches := map[string]bool{}
 	for _, k := range kids {
 		c, ct := e.checksOf(k), e.contractOf(k)
-		if k.State != "completed" || !c.Merged || !c.Passed || c.Branch != ct.Branch || ct.Worktree != ".lazyagents/worktrees/"+k.ID.String() || ct.BaseSHA == "" || len(ct.BaseUncommitted) != 0 {
+		if k.State != "completed" || !c.Merged || !c.Passed || c.Branch != ct.Branch || ct.Worktree != ".vesper-run/worktrees/"+k.ID.String() || ct.BaseSHA == "" || len(ct.BaseUncommitted) != 0 {
 			t.Fatalf("child %s: checks %s contract %s", k.State, k.Checks, k.Contract)
 		}
 		if !strings.Contains(ct.Branch, "--") || !strings.HasSuffix(ct.Branch, "-"+runs.ShortRunID(k.ID)) {
@@ -153,7 +153,7 @@ func TestParallelDelegationMergesBothChildren(t *testing.T) {
 	cwds := map[string]bool{}
 	for _, l := range readLog(t, logPath) {
 		if strings.Contains(l["prompt"], "delegated part of") {
-			if !strings.Contains(l["cwd"], filepath.Join(".lazyagents", "worktrees")) {
+			if !strings.Contains(l["cwd"], filepath.Join(".vesper-run", "worktrees")) {
 				t.Fatalf("child cwd %q", l["cwd"])
 			}
 			cwds[l["cwd"]] = true

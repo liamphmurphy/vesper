@@ -111,7 +111,7 @@ func TestRepositoryToolUsesFrozenAndCurrentCodingPermissions(t *testing.T) {
 		return out
 	}
 	out := call(200)
-	if out["directory"] != ".lazyagents/repos/acme/private" || out["setup_command"] == nil {
+	if out["directory"] != ".vesper-run/repos/acme/private" || out["setup_command"] == nil {
 		t.Fatal(out)
 	}
 	// A stale run token cannot widen a capability the person has revoked.
@@ -157,7 +157,7 @@ func TestRepositoryPlaygroundUsesSelectedCheckoutAndEnvironment(t *testing.T) {
 	if err = json.Unmarshal(pg.Spec, &spec); err != nil {
 		t.Fatal(err)
 	}
-	if spec.Directory != ".lazyagents/repos/acme/beta" || spec.Processes[0].Dir != "web" || spec.OpenAPI != "api/openapi.yaml" || len(spec.Services) != 1 || spec.Services[0].Name != "beta-db" {
+	if spec.Directory != ".vesper-run/repos/acme/beta" || spec.Processes[0].Dir != "web" || spec.OpenAPI != "api/openapi.yaml" || len(spec.Services) != 1 || spec.Services[0].Name != "beta-db" {
 		t.Fatalf("wrong checkout or environment: %+v", spec)
 	}
 	// A saved spec binds to another chat's checkout path without rewriting commands.

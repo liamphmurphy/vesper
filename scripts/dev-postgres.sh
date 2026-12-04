@@ -4,7 +4,7 @@
 #
 # Usage: scripts/dev-postgres.sh start|stop|status|psql [psql args...]|url
 #   start   initialise the data directory on first use, start the server, and
-#           create the lazyagents database. Safe to repeat.
+#           create the vesper database. Safe to repeat.
 #   stop    stop the server (data is kept).
 #   url     print the DATABASE_URL for it.
 # Env:
@@ -19,8 +19,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIR="${DEV_PG_DIR:-$ROOT/.dev}"
 PORT="${DEV_PG_PORT:-5432}"
 PGDATA="$DIR/pgdata"
-PGUSER_NAME=lazyagents
-PGDB=lazyagents
+PGUSER_NAME=vesper
+PGDB=vesper
 
 bundle() {
   if [[ -n "${DEV_PG_BUNDLE:-}" ]]; then

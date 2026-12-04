@@ -163,7 +163,7 @@ final class ChatLiveCaptionTests: XCTestCase {
     func testOpeningLineIsTheFirstTextEvenAfterAnEarlierToolCall() {
         let events = [
             ChatRunEvent(seq: 1, type: "tool_call", at: "2026-11-30T01:00:01Z", payload: [
-                "id": .string("t1"), "tool": .string("mcp__lazyagents__set_chat_title"),
+                "id": .string("t1"), "tool": .string("mcp__vesper__set_chat_title"),
             ]),
             ChatRunEvent(seq: 2, type: "tool_result", at: "2026-11-30T01:00:01.5Z", payload: ["id": .string("t1")]),
             ChatRunEvent(seq: 3, type: "message", at: "2026-11-30T01:00:02Z", payload: [

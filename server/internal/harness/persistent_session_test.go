@@ -142,7 +142,7 @@ func TestPersistentSessionsRunMultipleTurns(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		expectedCmd := hookEnv["LAZYAGENTS_POLICY_HOOK_COMMAND"]
+		expectedCmd := hookEnv["VESPER_POLICY_HOOK_COMMAND"]
 
 		go func() {
 			defer s2cW.Close()

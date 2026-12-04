@@ -99,7 +99,7 @@ func initTestOriginRepo(t *testing.T, files map[string]string) string {
 
 func assertNoLeftoverSubagentWorktrees(t *testing.T, wsDir string) {
 	t.Helper()
-	wtBase := filepath.Join(wsDir, ".lazyagents", "subagent-worktrees")
+	wtBase := filepath.Join(wsDir, ".vesper-run", "subagent-worktrees")
 	entries, err := os.ReadDir(wtBase)
 	if os.IsNotExist(err) {
 		return

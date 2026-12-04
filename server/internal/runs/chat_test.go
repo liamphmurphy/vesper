@@ -131,7 +131,7 @@ func TestChatSpecCapabilities(t *testing.T) {
 					t.Errorf("instructions must not forbid writing the shared wiki")
 				}
 				images := strings.Contains(ins, "## Images")
-				if images != tc.caps.Images || strings.Contains(ins, ".lazyagents/outbox/") != (tc.caps.Images && h == agentdef.HarnessCodex) {
+				if images != tc.caps.Images || strings.Contains(ins, ".vesper-run/outbox/") != (tc.caps.Images && h == agentdef.HarnessCodex) {
 					t.Errorf("images instructions: section %v", images)
 				}
 				if tc.caps.Images && h != agentdef.HarnessCodex && !strings.Contains(ins, "call generate_image") {

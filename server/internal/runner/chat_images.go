@@ -28,7 +28,7 @@ const imageStepPrompt = "Generate exactly one image for this request with your i
 // imageStepInstructions is the step's AGENTS.md: a stand-in for the chat
 // persona's instructions, which are meant for the chat's own model.
 const imageStepInstructions = `This is a one-shot image step inside a chat. Make the one image the request asks for with your image generation tool and stop. Vesper collects the image from where your tool saved it, so don't copy or move it. Don't modify any file, don't run other commands, and don't call Vesper tools.
-Reference images may be attached to the request (files in .lazyagents/references/); the request says whom each shows. Use them as the likeness of those people wherever the image shows them, and don't copy them into the outbox.
+Reference images may be attached to the request (files in .vesper-run/references/); the request says whom each shows. Use them as the likeness of those people wherever the image shows them, and don't copy them into the outbox.
 `
 
 // directChatImage is an image produced in-process by a direct media provider
@@ -258,9 +258,9 @@ func (r *Runner) runChatImageJob(ctx context.Context, c runCtx, turn store.RunTu
 		return finish(label + " couldn't be started")
 	}
 	files := map[string][]byte{
-		".lazyagents/agents-section.md": []byte(imageStepInstructions),
+		".vesper-run/agents-section.md": []byte(imageStepInstructions),
 		// The directory the step may write to; dot files are never harvested.
-		".lazyagents/outbox/.keep": {},
+		".vesper-run/outbox/.keep": {},
 	}
 	for k, v := range refs.files {
 		files[k] = v
@@ -272,8 +272,8 @@ func (r *Runner) runChatImageJob(ctx context.Context, c runCtx, turn store.RunTu
 		env[k] = v
 	}
 	sensitive := sensitiveEnv(env)
-	env["LAZYAGENTS_RUN_ID"] = c.run.ID.String()
-	env["LAZYAGENTS_TICKET"] = c.ticket.Key
+	env["VESPER_RUN_ID"] = c.run.ID.String()
+	env["VESPER_TICKET"] = c.ticket.Key
 
 	before, err := r.outboxNames(ctx, c)
 	if err != nil {
@@ -281,7 +281,7 @@ func (r *Runner) runChatImageJob(ctx context.Context, c runCtx, turn store.RunTu
 		return finish(imageOutboxUnreadable)
 	}
 	proc, err := r.Backend.Start(ctx, wsID(c.run), ExecSpec{
-		Name: fmt.Sprintf("lazyagents-image-%s-%d-%s", c.run.ID, turn.Seq, job.ID.String()),
+		Name: fmt.Sprintf("vesper-image-%s-%d-%s", c.run.ID, turn.Seq, job.ID.String()),
 		Argv: append(append([]string{}, TurnWrapper...), inv.Argv...), Env: env, Dir: dir, Files: files,
 	})
 	if err != nil {
@@ -499,7 +499,7 @@ Now reply to the person:
 `
 
 // imageFollowup delivers what an image_followup turn reports: each image the
-// jobs made, under .lazyagents/attachments/generated/turn-<seq>/ (the seq of
+// jobs made, under .vesper-run/attachments/generated/turn-<seq>/ (the seq of
 // the turn that asked for it), with the prompt that produced it, and each
 // failure with its kind and reason. Paths come from the turn, position and
 // sanitized file name, like chatTurnAttachments.
@@ -532,7 +532,7 @@ func (r *Runner) imageFollowup(ctx context.Context, q *store.Queries, turn store
 			if name == "" || strings.HasPrefix(name, ".") {
 				name = "image" + name
 			}
-			p := fmt.Sprintf(".lazyagents/attachments/generated/turn-%d/%d-%s", j.TurnSeq, i+1, name)
+			p := fmt.Sprintf(".vesper-run/attachments/generated/turn-%d/%d-%s", j.TurnSeq, i+1, name)
 			var body []byte
 			if r.Attachments != nil {
 				if body, err = r.readAttachment(ctx, *j.AttachmentBlobKey); err != nil && !errors.Is(err, blob.ErrNotFound) {

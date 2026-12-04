@@ -88,7 +88,7 @@ func (c Codex) RunSession(ctx context.Context, stdin io.WriteCloser, stdout io.R
 	if err != nil {
 		return Result{}, err
 	}
-	expectedCmd := hookEnv["LAZYAGENTS_POLICY_HOOK_COMMAND"]
+	expectedCmd := hookEnv["VESPER_POLICY_HOOK_COMMAND"]
 
 	w := newLineWriter(stdin)
 	ctrl := &codexControl{w: w}
@@ -283,7 +283,7 @@ func (c Codex) OpenSession(ctx context.Context, stdin io.WriteCloser, stdout io.
 	if err != nil {
 		return nil, err
 	}
-	expectedCmd := hookEnv["LAZYAGENTS_POLICY_HOOK_COMMAND"]
+	expectedCmd := hookEnv["VESPER_POLICY_HOOK_COMMAND"]
 
 	w := newLineWriter(stdin)
 	ctrl := &codexControl{w: w, pending: map[int64]chan *codexRPCError{}}

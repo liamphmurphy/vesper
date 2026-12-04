@@ -44,7 +44,7 @@ func (b *svcBackend) StartServices(_ context.Context, runID, key string, service
 }
 
 func (b *svcBackend) Start(ctx context.Context, runID string, spec runner.ExecSpec) (runner.Process, error) {
-	if strings.HasPrefix(spec.Name, "lazyagents-turn-") {
+	if strings.HasPrefix(spec.Name, "vesper-turn-") {
 		b.mu.Lock()
 		b.turnEnv, b.turnNets = spec.Env, spec.Networks
 		b.mu.Unlock()
@@ -123,7 +123,7 @@ func (p nixProc) NixManifest() []byte { return p.manifest }
 
 func (b *learnBackend) Start(ctx context.Context, runID string, spec runner.ExecSpec) (runner.Process, error) {
 	p, err := b.svcBackend.Start(ctx, runID, spec)
-	if err != nil || !strings.HasPrefix(spec.Name, "lazyagents-turn-") {
+	if err != nil || !strings.HasPrefix(spec.Name, "vesper-turn-") {
 		return p, err
 	}
 	return nixProc{Process: p, manifest: b.manifest}, nil
@@ -299,7 +299,7 @@ func (b *slowServicesBackend) StartServices(ctx context.Context, runID, key stri
 }
 
 func (b *slowServicesBackend) Start(ctx context.Context, runID string, spec runner.ExecSpec) (runner.Process, error) {
-	if strings.HasPrefix(spec.Name, "lazyagents-turn-") {
+	if strings.HasPrefix(spec.Name, "vesper-turn-") {
 		b.once.Do(func() { close(b.harnessStarted) })
 	}
 	return b.svcBackend.Start(ctx, runID, spec)

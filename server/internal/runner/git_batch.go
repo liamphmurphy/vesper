@@ -125,7 +125,7 @@ def filter_env(cwd):
     return env, 0
 
 def is_excluded(p):
-    return p == b"" or p == b"AGENTS.md" or p == b".lazyagents" or p.startswith(b".lazyagents/")
+    return p == b"" or p == b"AGENTS.md" or p == b".vesper-run" or p.startswith(b".vesper-run/") or p == b".lazyagents" or p.startswith(b".lazyagents/")
 
 def parse_numstat_meta(b):
     if not b:
@@ -173,7 +173,7 @@ def run_code_changes(cwd, fenv, base, pathspec, diff_limit, untracked_limit, max
     tracked_count, changed_paths, renamed_old, changed_binary = parse_numstat_meta(numstat)
     seen = 0
     for f in ls_others.split(b"\x00"):
-        if f == b"" or f == b"AGENTS.md" or f.startswith(b".lazyagents/"):
+        if f == b"" or f == b"AGENTS.md" or f.startswith(b".vesper-run/") or f.startswith(b".lazyagents/"):
             continue
         if tracked_count + seen >= max_files or seen >= max_files:
             break
@@ -328,7 +328,7 @@ func (r *Runner) runGitBatch(ctx context.Context, runID string, req gitBatchRequ
 		return nil, err
 	}
 	proc, err := r.Backend.Start(ctx, runID, ExecSpec{
-		Name: "lazyagents-git-" + runID + "-" + uuid.NewString()[:8],
+		Name: "vesper-git-" + runID + "-" + uuid.NewString()[:8],
 		Argv: []string{"python3", "-c", gitBatchScript, string(reqJSON)},
 		Env:  map[string]string{"GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"},
 		Dir:  gitDirectory(ctx),

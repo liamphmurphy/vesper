@@ -146,7 +146,7 @@ func (r *Runner) generateChatSuggestions(ctx context.Context, due store.NextChat
 	if err != nil {
 		return err
 	}
-	files := map[string][]byte{".lazyagents/agents-section.md": []byte(chatSuggestionInstructions)}
+	files := map[string][]byte{".vesper-run/agents-section.md": []byte(chatSuggestionInstructions)}
 	for k, v := range inv.Files {
 		files[k] = v
 	}
@@ -154,7 +154,7 @@ func (r *Runner) generateChatSuggestions(ctx context.Context, due store.NextChat
 		env[k] = v
 	}
 	proc, err := r.Backend.Start(ctx, workspace, ExecSpec{
-		Name: "lazyagents-" + workspace,
+		Name: "vesper-" + workspace,
 		Argv: append(append([]string{}, TurnWrapper...), inv.Argv...), Env: env, Files: files,
 	})
 	if err != nil {

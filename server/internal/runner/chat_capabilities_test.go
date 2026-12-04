@@ -81,14 +81,14 @@ func TestCodingChatRepoSetupPushAndResume(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	reply := e.postSh(chat.ID, "git rev-parse --abbrev-ref HEAD; git config user.name; git config user.email; test -x .git/hooks/pre-push && echo hook; git check-ignore .lazyagents && echo ignored")
+	reply := e.postSh(chat.ID, "git rev-parse --abbrev-ref HEAD; git config user.name; git config user.email; test -x .git/hooks/pre-push && echo hook; git check-ignore .vesper-run && echo ignored")
 	// Commits are authored as the person who owns the chat, never the persona.
 	for _, want := range []string{"main", e.me.Name, e.me.Email, "hook", "ignored"} {
 		if !strings.Contains(reply, want) {
 			t.Fatalf("workspace setup: missing %q in %q", want, reply)
 		}
 	}
-	if strings.Contains(reply, "Pair Programmer") || strings.Contains(reply, "personas.lazyagents.local") {
+	if strings.Contains(reply, "Pair Programmer") || strings.Contains(reply, "personas.vesper.local") || strings.Contains(reply, "personas.lazyagents.local") {
 		t.Fatalf("workspace setup: commits authored as the persona: %q", reply)
 	}
 	spec, _ := runs.Spec(e.chatRun(chat.ID))
@@ -301,7 +301,7 @@ func TestImageHarvest(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 10 PNGs, then (sorted last) a text file, a link out of the workspace and a directory.
-	script := `mkdir -p .lazyagents/outbox && cd .lazyagents/outbox && for i in 01 02 03 04 05 06 07 08 09 10; do printf '\211PNG\r\n\032\nimg%s' $i > p$i.png; done; echo hi > zz-notes.txt; ln -s /etc/hosts zz-link.png; mkdir zz-sub`
+	script := `mkdir -p .vesper-run/outbox && cd .vesper-run/outbox && for i in 01 02 03 04 05 06 07 08 09 10; do printf '\211PNG\r\n\032\nimg%s' $i > p$i.png; done; echo hi > zz-notes.txt; ln -s /etc/hosts zz-link.png; mkdir zz-sub`
 	reply := e.postSh(chat.ID, script)
 	if !strings.Contains(reply, "err=<nil>") {
 		t.Fatal(reply)
@@ -342,7 +342,7 @@ func TestImageHarvest(t *testing.T) {
 		}
 	}
 	// Harvested files leave the outbox; the rest stays (and was reported).
-	outbox := filepath.Join(e.runner.Backend.WorkspaceDir(e.chatRun(chat.ID).ID.String()), ".lazyagents", "outbox")
+	outbox := filepath.Join(e.runner.Backend.WorkspaceDir(e.chatRun(chat.ID).ID.String()), ".vesper-run", "outbox")
 	left := map[string]bool{}
 	entries, _ := os.ReadDir(outbox)
 	for _, en := range entries {
@@ -395,7 +395,7 @@ func TestImageHarvestQuota(t *testing.T) {
 		Filename: "old.png", ContentType: "image/png", SizeBytes: runs.MaxGeneratedImageStorageBytes, BlobKey: "chat-attachments/old"}); err != nil {
 		t.Fatal(err)
 	}
-	reply := e.postSh(chat.ID, `mkdir -p .lazyagents/outbox && printf '\211PNG\r\n\032\nimg' > .lazyagents/outbox/new.png`)
+	reply := e.postSh(chat.ID, `mkdir -p .vesper-run/outbox && printf '\211PNG\r\n\032\nimg' > .vesper-run/outbox/new.png`)
 	if !strings.Contains(reply, "err=<nil>") {
 		t.Fatal(reply)
 	}
@@ -407,7 +407,7 @@ func TestImageHarvestQuota(t *testing.T) {
 	if err := e.pool.QueryRow(e.ctx, `SELECT payload->>'detail' FROM run_events WHERE run_id=$1 AND payload->>'state'='chat_images_skipped'`, e.chatRun(chat.ID).ID).Scan(&detail); err != nil || detail != "quota" {
 		t.Fatalf("skip reason %q, %v", detail, err)
 	}
-	if _, err := os.Stat(filepath.Join(e.runner.Backend.WorkspaceDir(e.chatRun(chat.ID).ID.String()), ".lazyagents", "outbox", "new.png")); err != nil {
+	if _, err := os.Stat(filepath.Join(e.runner.Backend.WorkspaceDir(e.chatRun(chat.ID).ID.String()), ".vesper-run", "outbox", "new.png")); err != nil {
 		t.Fatalf("the unharvested image should stay in the outbox: %v", err)
 	}
 	for k := range blobs.m {

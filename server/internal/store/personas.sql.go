@@ -651,7 +651,7 @@ func (q *Queries) MarkDefaultPersona(ctx context.Context, arg MarkDefaultPersona
 }
 
 const notifyChatsUpdated = `-- name: NotifyChatsUpdated :exec
-SELECT pg_notify('lazyagents_changes', json_build_object('type', 'chat.updated', 'ids', $1::text[])::text)
+SELECT pg_notify('vesper_changes', json_build_object('type', 'chat.updated', 'ids', $1::text[])::text)
 `
 
 // chat.updated for chats whose embedded persona summary changed without a

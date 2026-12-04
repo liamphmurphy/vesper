@@ -477,7 +477,7 @@ func TestSupportedFileFiltering(t *testing.T) {
 		{".git/hooks/pre-commit.js", false},
 		{"web/dist/bundle.js", false},
 		{"macos/.build/checkouts/foo.swift", false},
-		{".lazyagents/tmp.go", false},
+		{".vesper-run/tmp.go", false},
 		{"third_party/lib/a.go", false},
 		{"README.md", false},
 	}
@@ -706,5 +706,16 @@ func TestCacheResolveDirDirtyColdStartDoesNotPoisonCommitCache(t *testing.T) {
 	}
 	if !hit || hitIdx != cleanIdx {
 		t.Fatalf("expected warm cache hit returning clean base")
+	}
+}
+
+func TestSupportedFileIgnoresScratchDirsNotVesperConfig(t *testing.T) {
+	if !SupportedFile(".vesper/helper.go") {
+		t.Error("expected .vesper/ config directory files to stay indexed")
+	}
+	for _, excluded := range []string{".vesper-run/tmp.go", ".lazyagents/tmp.go"} {
+		if SupportedFile(excluded) {
+			t.Errorf("expected scratch path %q to be excluded from codegraph", excluded)
+		}
 	}
 }

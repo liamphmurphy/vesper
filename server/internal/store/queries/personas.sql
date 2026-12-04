@@ -141,7 +141,7 @@ ON CONFLICT DO NOTHING RETURNING *;
 -- name: NotifyChatsUpdated :exec
 -- chat.updated for chats whose embedded persona summary changed without a
 -- chat_sessions write (rename, colour, avatar). Delivered on commit.
-SELECT pg_notify('lazyagents_changes', json_build_object('type', 'chat.updated', 'ids', sqlc.arg(ids)::text[])::text);
+SELECT pg_notify('vesper_changes', json_build_object('type', 'chat.updated', 'ids', sqlc.arg(ids)::text[])::text);
 
 -- name: SetPersonaAvatar :one
 -- Points the persona at a stored avatar, or clears it (and any SVG character) with both args null.

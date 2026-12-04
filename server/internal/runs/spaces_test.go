@@ -52,8 +52,8 @@ func TestSpaceFilesPaths(t *testing.T) {
 		{ID: uuid.New(), Title: "Diagram", Body: "<svg/>", ContentType: "image/svg+xml"},
 		{ID: uuid.New(), Title: "!!!", Body: "x"},
 	})
-	want := []string{".lazyagents/context/space-1-etc-passwd.md", ".lazyagents/context/space-2-bloodwork-oct-2026-pdf.pdf",
-		".lazyagents/context/space-3-diagram.svg", ".lazyagents/context/space-4-source.md"}
+	want := []string{".vesper-run/context/space-1-etc-passwd.md", ".vesper-run/context/space-2-bloodwork-oct-2026-pdf.pdf",
+		".vesper-run/context/space-3-diagram.svg", ".vesper-run/context/space-4-source.md"}
 	for i, f := range files {
 		if f.Path != want[i] {
 			t.Errorf("path %d = %s, want %s", i, f.Path, want[i])
@@ -71,7 +71,7 @@ func TestSpaceSection(t *testing.T) {
 	files := SpaceFiles([]store.ChatSpaceSource{source("Training plan", 500), long})
 	got := SpaceSection(sp, files)
 	for _, want := range []string{"## Space: Health", "Workouts and food", "### Space instructions", "````text\nBe my coach.\n```\nbreak out\n````",
-		"Read the ones that bear on the person's message", "`.lazyagents/context/space-1-training-plan.md`: pasted text \"Training plan\"",
+		"Read the ones that bear on the person's message", "`.vesper-run/context/space-1-training-plan.md`: pasted text \"Training plan\"",
 		"search inside them", "web page \"Creatine study\" (about 20005 tokens)", "### Space memory", "stays in \"Health\""} {
 		if !strings.Contains(got, want) {
 			t.Errorf("section lacks %q:\n%s", want, got)

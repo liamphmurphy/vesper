@@ -45,10 +45,10 @@ func TestSubagentTypes(t *testing.T) {
 					t.Errorf("%s: SubagentGuide missing %q: %q", c.name, token, guide)
 				}
 			}
-			wantAgy := c.harness == HarnessAntigravity
-			for _, token := range []string{"mcp_lazyagents_run_subagent", "mcp_lazyagents_run_subagents", "invoke_subagent", "run_workflow", "schedule"} {
-				if strings.Contains(guide, token) != wantAgy {
-					t.Errorf("%s: SubagentGuide contains %q = %v, want %v", c.name, token, !wantAgy, wantAgy)
+			// agentdef.SubagentGuide stays vendor-agnostic; harness adapters add harness-specific MCP prefixes.
+			for _, token := range []string{"mcp_vesper_run_subagent", "mcp_lazyagents_run_subagent", "invoke_subagent"} {
+				if strings.Contains(guide, token) {
+					t.Errorf("%s: SubagentGuide unexpectedly contains vendor token %q: %q", c.name, token, guide)
 				}
 			}
 		}

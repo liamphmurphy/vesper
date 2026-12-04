@@ -83,7 +83,7 @@ func ListOverStdio(name string, input io.Writer, output io.Reader) ([]Model, err
 			return nil, err
 		}
 	} else {
-		if err := send.Encode(map[string]any{"id": 1, "method": "initialize", "params": map[string]any{"clientInfo": map[string]string{"name": "lazyagents_models", "version": "1.0"}, "capabilities": map[string]any{}}}); err != nil {
+		if err := send.Encode(map[string]any{"id": 1, "method": "initialize", "params": map[string]any{"clientInfo": map[string]string{"name": "vesper_models", "version": "1.0"}, "capabilities": map[string]any{}}}); err != nil {
 			return nil, err
 		}
 	}

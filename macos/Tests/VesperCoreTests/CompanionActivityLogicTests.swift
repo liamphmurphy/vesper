@@ -68,7 +68,7 @@ final class CompanionActivityLogicTests: XCTestCase {
                 "file_path": "/work/repo/src/app.swift", "old_string": "a\nb\nc", "new_string": "a\nB\nc\nd",
             ]),
             try toolCall(3, tool: "Write", input: ["file_path": "/work/repo/new.txt", "content": "one\ntwo\n"]),
-            try toolCall(4, tool: "mcp__lazyagents__Edit", input: [
+            try toolCall(4, tool: "mcp__vesper__Edit", input: [
                 "file_path": "/work/repo/src/app.swift", "old_string": "x", "new_string": "y",
             ]),
             try toolCall(5, tool: "Bash", input: ["command": "ls"]),

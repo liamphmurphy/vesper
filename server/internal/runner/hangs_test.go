@@ -160,7 +160,7 @@ type setupScriptBackend struct {
 }
 
 func (b *setupScriptBackend) Start(ctx context.Context, id string, spec runner.ExecSpec) (runner.Process, error) {
-	setup := strings.HasPrefix(spec.Name, "lazyagents-setup-")
+	setup := strings.HasPrefix(spec.Name, "vesper-setup-")
 	if setup {
 		spec.Argv = []string{"sh", "-c", b.script}
 	}

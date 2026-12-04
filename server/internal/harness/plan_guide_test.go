@@ -20,6 +20,10 @@ func TestChatAgentsMDPlanGuideOnlyWithoutANativePlanTool(t *testing.T) {
 		if got := strings.Contains(md, "set_plan"); got != tc.want {
 			t.Errorf("%s chat mentions set_plan = %v, want %v", tc.harness, got, tc.want)
 		}
+		wantAgyDecl := tc.harness == agentdef.HarnessAntigravity
+		if got := strings.Contains(md, "mcp_vesper_set_plan"); got != wantAgyDecl {
+			t.Errorf("%s chat mentions mcp_vesper_set_plan = %v, want %v", tc.harness, got, wantAgyDecl)
+		}
 	}
 	for _, opt := range []string{agentdef.OptionNoMCP, agentdef.OptionNoTools, agentdef.OptionAside} {
 		chat := explorerSpec(opt, "true")

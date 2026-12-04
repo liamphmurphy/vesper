@@ -231,7 +231,7 @@ func TestPlaygroundSavedSpecAndInferredDocument(t *testing.T) {
 	}); code != 200 {
 		t.Fatalf("start: %d %v", code, out)
 	}
-	if code, out := do("POST", "/api/v1/agent/tools/set_playground_openapi", token, map[string]any{"path": ".lazyagents/playground/openapi.json", "inferred": true, "commit": "9f17116"}); code != 200 {
+	if code, out := do("POST", "/api/v1/agent/tools/set_playground_openapi", token, map[string]any{"path": ".vesper-run/playground/openapi.json", "inferred": true, "commit": "9f17116"}); code != 200 {
 		t.Fatalf("set document: %d %v", code, out)
 	}
 	if code, out := do("POST", "/api/v1/agent/tools/set_playground_openapi", token, map[string]any{"path": "../escape.json"}); code != 422 {
@@ -239,7 +239,7 @@ func TestPlaygroundSavedSpecAndInferredDocument(t *testing.T) {
 	}
 	_, view := do("GET", "/api/v1/chats/"+first+"/playground", "", nil)
 	pg := view["playground"].(map[string]any)
-	if pg["openapi"] != ".lazyagents/playground/openapi.json" || pg["openapi_inferred"] != true || pg["openapi_commit"] != "9f17116" || view["saved_spec"] != true {
+	if pg["openapi"] != ".vesper-run/playground/openapi.json" || pg["openapi_inferred"] != true || pg["openapi_commit"] != "9f17116" || view["saved_spec"] != true {
 		t.Fatalf("first chat's view %v", view)
 	}
 	if procs := pg["processes"].([]any); procs[0].(map[string]any)["port"] != float64(0) {

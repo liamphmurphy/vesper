@@ -204,7 +204,7 @@ func listenForChanges(t *testing.T, pool *pgxpool.Pool) *atomic.Int64 {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := conn.Exec(t.Context(), "LISTEN lazyagents_changes"); err != nil {
+	if _, err := conn.Exec(t.Context(), "LISTEN vesper_changes"); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())

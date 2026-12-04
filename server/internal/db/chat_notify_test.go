@@ -36,7 +36,7 @@ func TestChatNotifyPayload(t *testing.T) {
 	conn, err := pool.Acquire(ctx)
 	must(err)
 	defer conn.Release()
-	_, err = conn.Exec(ctx, `LISTEN lazyagents_changes`)
+	_, err = conn.Exec(ctx, `LISTEN vesper_changes`)
 	must(err)
 
 	expect := func(what, wantID string) {
@@ -55,6 +55,12 @@ func TestChatNotifyPayload(t *testing.T) {
 			must(json.Unmarshal([]byte(n.Payload), &p))
 			if p.Type != "chat.updated" {
 				continue // other tables' triggers
+			}
+			// DELETE on chat_sessions runs self-referencing ON DELETE SET NULL
+			// FK cascades whose 0-row UPDATE can emit ids:[] before the delete
+			// trigger depending on pg_trigger OID order.
+			if what == "session delete" && len(p.IDs) == 0 {
+				continue
 			}
 			if len(p.IDs) != 1 || p.IDs[0] != wantID {
 				t.Fatalf("%s: ids = %v, want [%s]", what, p.IDs, wantID)

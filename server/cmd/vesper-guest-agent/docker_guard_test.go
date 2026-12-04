@@ -349,7 +349,7 @@ func TestDockerGuardRefusesEscapesFromTheVM(t *testing.T) {
 		"privileged":            {"Privileged": true},
 		"host network":          {"NetworkMode": "host"},
 		"another's network":     {"NetworkMode": "container:abc"},
-		"service network":       {"NetworkMode": "lazyagents-svc-run-1"},
+		"service network":       {"NetworkMode": "vesper-svc-run-1"},
 		"host pid":              {"PidMode": "host"},
 		"cap add":               {"CapAdd": []any{"SYS_ADMIN"}},
 		"devices":               {"Devices": []any{map[string]any{"PathOnHost": "/dev/vda"}}},
@@ -377,7 +377,7 @@ func TestDockerGuardRefusesEscapesFromTheVM(t *testing.T) {
 		}
 	}
 	code, _ := c.do(http.MethodPost, "/containers/create", map[string]any{"Image": "alpine",
-		"NetworkingConfig": map[string]any{"EndpointsConfig": map[string]any{"lazyagents-svc-run-1": map[string]any{}}}})
+		"NetworkingConfig": map[string]any{"EndpointsConfig": map[string]any{"vesper-svc-run-1": map[string]any{}}}})
 	if code != http.StatusForbidden {
 		t.Errorf("endpoint on a network the turn didn't create: %d, want 403", code)
 	}
@@ -535,13 +535,13 @@ func TestDockerGuardLabelsBuildsAndImports(t *testing.T) {
 	if code, _ := c.do(http.MethodPost, "/build?t=app:dev", nil); code >= 400 {
 		t.Fatalf("classic build refused: %d", code)
 	}
-	if !engine.reached("POST /build?labels=%7B%22dev.lazyagents.proxy%22%3A%22run-1%22%7D") {
+	if !engine.reached("POST /build?labels=%7B%22dev.vesper.proxy%22%3A%22run-1%22%7D") {
 		t.Errorf("build must carry the turn's label; engine saw %v", engine.seen)
 	}
 	if code, _ := c.do(http.MethodPost, "/images/create?fromSrc=-&repo=tiny&tag=test", nil); code >= 400 {
 		t.Fatalf("docker import refused: %d", code)
 	}
-	if !engine.reached("POST /images/create?changes=LABEL+dev.lazyagents.proxy%3Drun-1") {
+	if !engine.reached("POST /images/create?changes=LABEL+dev.vesper.proxy%3Drun-1") {
 		t.Errorf("import must carry the turn's label; engine saw %v", engine.seen)
 	}
 
@@ -602,7 +602,7 @@ func TestDockerGuardBlocksCaseInsensitiveJSONSmuggling(t *testing.T) {
 	for name, raw := range map[string]string{
 		"lowercase hostconfig privileged": `{"Image":"alpine","hostconfig":{"privileged":true}}`,
 		"lowercase hostconfig binds":      `{"Image":"alpine","hostconfig":{"binds":["/:/host"]}}`,
-		"lowercase networkingconfig":      `{"Image":"alpine","networkingconfig":{"endpointsconfig":{"lazyagents-svc-run-1":{}}}}`,
+		"lowercase networkingconfig":      `{"Image":"alpine","networkingconfig":{"endpointsconfig":{"vesper-svc-run-1":{}}}}`,
 		"lowercase mount volumeoptions":   `{"Image":"alpine","hostconfig":{"mounts":[{"type":"volume","target":"/h","volumeoptions":{"driverconfig":{"name":"local","options":{"type":"none","o":"bind","device":"/"}}}}]}}`,
 	} {
 		if code, out := c.doRaw(http.MethodPost, "/containers/create", raw); code != http.StatusForbidden {

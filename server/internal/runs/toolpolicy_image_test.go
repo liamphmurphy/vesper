@@ -64,7 +64,7 @@ func TestToolPolicyImageJobs(t *testing.T) {
 		return ToolDecisionLite{d.Reason}
 	}
 	cp := func(sid string) map[string]any {
-		return map[string]any{"command": "cp /home/u/.codex/generated_images/" + sid + "/exec-0a1b.png .lazyagents/outbox/exec-0a1b.png"}
+		return map[string]any{"command": "cp /home/u/.codex/generated_images/" + sid + "/exec-0a1b.png .vesper-run/outbox/exec-0a1b.png"}
 	}
 	const chatDenied = "This chat can't use that tool: it only reads project context (the persona's abilities don't include it)"
 

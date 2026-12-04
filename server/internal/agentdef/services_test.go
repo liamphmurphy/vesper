@@ -21,14 +21,15 @@ func TestServicesValidate(t *testing.T) {
 		t.Fatalf("valid service refused: %v", err)
 	}
 	for name, mutate := range map[string]func(*Service){
-		"bad name":        func(s *Service) { s.Name = "Postgres DB" },
-		"no image":        func(s *Service) { s.Image = "" },
-		"image flags":     func(s *Service) { s.Image = "--privileged postgres" },
-		"relative tmpfs":  func(s *Service) { s.Tmpfs = []string{"data"} },
-		"root tmpfs":      func(s *Service) { s.Tmpfs = []string{"/"} },
-		"token override":  func(s *Service) { s.Expose = map[string]string{"LAZYAGENTS_TOKEN": "x"} },
-		"git credentials": func(s *Service) { s.Expose = map[string]string{"gh_token": "x"} },
-		"bad env name":    func(s *Service) { s.Env = map[string]string{"A-B": "x"} },
+		"bad name":              func(s *Service) { s.Name = "Postgres DB" },
+		"no image":              func(s *Service) { s.Image = "" },
+		"image flags":           func(s *Service) { s.Image = "--privileged postgres" },
+		"relative tmpfs":        func(s *Service) { s.Tmpfs = []string{"data"} },
+		"root tmpfs":            func(s *Service) { s.Tmpfs = []string{"/"} },
+		"vesper token override": func(s *Service) { s.Expose = map[string]string{"VESPER_TOKEN": "x"} },
+		"token override":        func(s *Service) { s.Expose = map[string]string{"LAZYAGENTS_TOKEN": "x"} },
+		"git credentials":       func(s *Service) { s.Expose = map[string]string{"gh_token": "x"} },
+		"bad env name":          func(s *Service) { s.Env = map[string]string{"A-B": "x"} },
 	} {
 		s := pg()
 		mutate(&s)

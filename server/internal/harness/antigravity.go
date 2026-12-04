@@ -20,9 +20,9 @@ var agyPolicyHook []byte
 var agyLauncher []byte
 
 const (
-	agyPolicyPath = ".lazyagents/agy-policy.py"
-	agyConfigPath = ".lazyagents/agy-config.json"
-	agyLaunchPath = ".lazyagents/agy-launch.py"
+	agyPolicyPath = ".vesper-run/agy-policy.py"
+	agyConfigPath = ".vesper-run/agy-config.json"
+	agyLaunchPath = ".vesper-run/agy-launch.py"
 )
 
 // Antigravity runs `agy -p … --output-format stream-json`. Its contract
@@ -43,7 +43,7 @@ type Antigravity struct{}
 
 func (Antigravity) Name() string { return agentdef.HarnessAntigravity }
 
-// agyConfig is .lazyagents/agy-config.json, which agy_launch.py installs.
+// agyConfig is .vesper-run/agy-config.json, which agy_launch.py installs.
 type agyConfig struct {
 	// Install is set in a turn container, whose home is the turn's own.
 	Install      bool           `json:"install"`
@@ -58,14 +58,14 @@ func agyConfigPathForTag(tag string) string {
 	if tag == "" {
 		return agyConfigPath
 	}
-	return filepath.ToSlash(filepath.Join(".lazyagents", tag+"-agy-config.json"))
+	return filepath.ToSlash(filepath.Join(".vesper-run", tag+"-agy-config.json"))
 }
 
 func agyPolicyPathForTag(tag string) string {
 	if tag == "" {
 		return agyPolicyPath
 	}
-	return filepath.ToSlash(filepath.Join(".lazyagents", tag+"-agy-policy.py"))
+	return filepath.ToSlash(filepath.Join(".vesper-run", tag+"-agy-policy.py"))
 }
 
 type agyConfigBuild struct {
@@ -89,8 +89,8 @@ func buildAgyConfig(ws Workspace, t Turn) (agyConfigBuild, error) {
 			return agyConfigBuild{}, absErr
 		}
 		env = map[string]string{
-			"LAZYAGENTS_POLICY_HOOK_PATH":    hookPath,
-			"LAZYAGENTS_POLICY_HOOK_COMMAND": "python3 '" + strings.ReplaceAll(hookPath, "'", "'\"'\"'") + "'",
+			"VESPER_POLICY_HOOK_PATH":    hookPath,
+			"VESPER_POLICY_HOOK_COMMAND": "python3 '" + strings.ReplaceAll(hookPath, "'", "'\"'\"'") + "'",
 		}
 	} else {
 		env, err = hookEnvironmentAt(ws, policyRel)
@@ -121,14 +121,14 @@ func buildAgyConfig(ws Workspace, t Turn) (agyConfigBuild, error) {
 	}
 	toolTimeout := agentdef.CapsOf(agentdef.HarnessAntigravity).MCPToolTimeoutSec
 	if !noMCP {
-		addServer(lazyagentsServer, ws.MCPURL, true, toolTimeout)
+		addServer(vesperMCPServer, ws.MCPURL, true, toolTimeout)
 		// agy lists MCP tools lazily (the model reads a schema file before its
 		// first call); core tools load up front, plus codegraph tools on coding turns.
 		eager := map[string]any{}
 		for _, name := range agentdef.EagerToolsForSpec(spec) {
 			eager[name] = map[string]any{"eager": true}
 		}
-		servers[lazyagentsServer].(map[string]any)["tools"] = eager
+		servers[vesperMCPServer].(map[string]any)["tools"] = eager
 		for _, m := range spec.MCPServers {
 			if m.Connector {
 				addServer(m.Name, ws.MCPURL+"/connectors/"+m.Name, true, toolTimeout)
@@ -139,7 +139,7 @@ func buildAgyConfig(ws Workspace, t Turn) (agyConfigBuild, error) {
 	}
 
 	cfg := agyConfig{
-		Install: ws.ContainerSandbox, IsolatedHome: t.ConfigTag != "", TokenEnv: tokenEnv, HookCommand: env["LAZYAGENTS_POLICY_HOOK_COMMAND"], MCPServers: servers,
+		Install: ws.ContainerSandbox, IsolatedHome: t.ConfigTag != "", TokenEnv: tokenEnv, HookCommand: env["VESPER_POLICY_HOOK_COMMAND"], MCPServers: servers,
 		Settings: map[string]any{
 			"toolPermission":        "request-review",
 			"agentMode":             "",    // Default mode; agy 1.5.7+ otherwise defaults to "auto" (which forces terminal sandbox)
@@ -281,8 +281,8 @@ func hookEnvironmentAt(ws Workspace, rel string) (map[string]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("harness: resolve policy hook path: %w", err)
 	}
-	env["LAZYAGENTS_POLICY_HOOK_PATH"] = hookPath
-	env["LAZYAGENTS_POLICY_HOOK_COMMAND"] = "python3 '" + strings.ReplaceAll(hookPath, "'", "'\"'\"'") + "'"
+	env["VESPER_POLICY_HOOK_PATH"] = hookPath
+	env["VESPER_POLICY_HOOK_COMMAND"] = "python3 '" + strings.ReplaceAll(hookPath, "'", "'\"'\"'") + "'"
 	return env, nil
 }
 
@@ -502,7 +502,7 @@ func (p *agyParser) step(s agyStep) []Event {
 			_ = json.Unmarshal(s.ToolInfo.Parameters, &input)
 		}
 		tool, canon := antigravityTool(name, input)
-		tool = strings.TrimPrefix(strings.TrimPrefix(tool, "mcp__"+lazyagentsServer+"_"), "_") // Vesper's own tools read as in Codex's events
+		tool = agyVesperToolName(tool) // Vesper's own tools read as in Codex's events
 		if !p.called[s.StepIndex] && (s.ToolInfo != nil || ended) {
 			p.called[s.StepIndex] = true
 			p.activity.reset()

@@ -34,7 +34,7 @@ const (
 var commitRe = regexp.MustCompile(`^[0-9a-f]{40,64}$`)
 
 // codeChangePathspec leaves out what Vesper itself writes into the workspace.
-var codeChangePathspec = []string{"--", ".", ":(exclude,top).lazyagents", ":(exclude,top)AGENTS.md"}
+var codeChangePathspec = []string{"--", ".", ":(exclude,top).vesper-run", ":(exclude,top).lazyagents", ":(exclude,top)AGENTS.md"}
 
 // gitCmd runs git in the run's workspace on any backend and returns stdout
 // (read up to limit; the rest is drained) and the exit code.
@@ -46,7 +46,7 @@ func (r *Runner) gitCmd(ctx context.Context, runID string, env map[string]string
 	for k, v := range env {
 		e[k] = v
 	}
-	proc, err := r.Backend.Start(ctx, runID, ExecSpec{Name: "lazyagents-git-" + runID + "-" + uuid.NewString()[:8], Argv: argv, Env: e, Dir: gitDirectory(ctx)})
+	proc, err := r.Backend.Start(ctx, runID, ExecSpec{Name: "vesper-git-" + runID + "-" + uuid.NewString()[:8], Argv: argv, Env: e, Dir: gitDirectory(ctx)})
 	if err != nil {
 		return nil, false, -1, err
 	}

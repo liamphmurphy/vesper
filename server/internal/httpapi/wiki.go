@@ -213,7 +213,7 @@ type exportZip struct {
 }
 
 func (e exportZip) VisitExportWikiResponse(w http.ResponseWriter) error {
-	w.Header().Set("Content-Disposition", `attachment; filename="lazyagents-wiki.zip"`)
+	w.Header().Set("Content-Disposition", `attachment; filename="vesper-wiki.zip"`)
 	return e.ExportWiki200ApplicationzipResponse.VisitExportWikiResponse(w)
 }
 

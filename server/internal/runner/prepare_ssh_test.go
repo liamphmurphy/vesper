@@ -26,11 +26,11 @@ func TestSetupScriptSSH(t *testing.T) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	if st, err := os.Stat(dir + "/.lazyagents/ssh/id"); err != nil || st.Mode().Perm() != 0o600 {
+	if st, err := os.Stat(dir + "/.vesper-run/ssh/id"); err != nil || st.Mode().Perm() != 0o600 {
 		t.Fatalf("key file: %v %v", st, err)
 	}
 	cfg, _ := exec.Command("git", "-C", dir, "config", "core.sshCommand").Output()
-	if !strings.Contains(string(cfg), "-i "+dir+"/.lazyagents/ssh/id") || !strings.Contains(string(cfg), "IdentitiesOnly=yes") {
+	if !strings.Contains(string(cfg), "-i "+dir+"/.vesper-run/ssh/id") || !strings.Contains(string(cfg), "IdentitiesOnly=yes") {
 		t.Fatalf("core.sshCommand = %q", cfg)
 	}
 }
@@ -57,7 +57,7 @@ func TestSetupScriptClonesIntoWorkspaceWithLazyagentsDir(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			if name == "with-lazyagents" {
-				if err := os.MkdirAll(dir+"/.lazyagents/context", 0o755); err != nil {
+				if err := os.MkdirAll(dir+"/.vesper-run/context", 0o755); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -74,7 +74,7 @@ func TestSetupScriptClonesIntoWorkspaceWithLazyagentsDir(t *testing.T) {
 			if strings.TrimSpace(string(br)) != "me/feat" {
 				t.Fatalf("branch = %q", br)
 			}
-			if _, err := os.Stat(dir + "/.lazyagents/clone"); err == nil {
+			if _, err := os.Stat(dir + "/.vesper-run/clone"); err == nil {
 				t.Fatal("temporary clone dir left behind")
 			}
 		})
@@ -138,7 +138,7 @@ func TestSetupScriptStacksOnEpicBranch(t *testing.T) {
 	}
 }
 
-// With LAZYAGENTS_SSH_DIR set (the Docker backend's home volume), nothing of
+// With VESPER_SSH_DIR set (the Docker backend's home volume), nothing of
 // the key lands in the checkout, which may be a folder on the person's machine.
 func TestSetupScriptSSHDirKeepsKeyOutOfCheckout(t *testing.T) {
 	dir, err := filepath.EvalSymlinks(t.TempDir())
@@ -155,8 +155,8 @@ func TestSetupScriptSSHDirKeepsKeyOutOfCheckout(t *testing.T) {
 	if b, err := os.ReadFile(sshDir + "/id"); err != nil || strings.TrimSpace(string(b)) != "KEYDATA" {
 		t.Fatalf("key in ssh dir: %q %v", b, err)
 	}
-	if _, err := os.Stat(dir + "/.lazyagents/ssh"); !os.IsNotExist(err) {
-		t.Fatalf(".lazyagents/ssh in the checkout: %v", err)
+	if _, err := os.Stat(dir + "/.vesper-run/ssh"); !os.IsNotExist(err) {
+		t.Fatalf(".vesper-run/ssh in the checkout: %v", err)
 	}
 	cfg, _ := exec.Command("git", "-C", dir, "config", "core.sshCommand").Output()
 	if !strings.Contains(string(cfg), "-i "+sshDir+"/id") || !strings.Contains(string(cfg), "UserKnownHostsFile="+sshDir+"/known_hosts") {

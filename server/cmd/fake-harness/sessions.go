@@ -115,11 +115,11 @@ func parseCodexConfigArgs(args []string) (mcpURL, tokenEnv, mcpApproval string) 
 		k, v, _ := strings.Cut(kv, "=")
 		v = strings.Trim(v, `"`)
 		switch k {
-		case "mcp_servers.lazyagents.url":
+		case "mcp_servers.vesper.url", "mcp_servers.lazyagents.url":
 			mcpURL = v
-		case "mcp_servers.lazyagents.bearer_token_env_var":
+		case "mcp_servers.vesper.bearer_token_env_var", "mcp_servers.lazyagents.bearer_token_env_var":
 			tokenEnv = v
-		case "mcp_servers.lazyagents.default_tools_approval_mode":
+		case "mcp_servers.vesper.default_tools_approval_mode", "mcp_servers.lazyagents.default_tools_approval_mode":
 			mcpApproval = v
 		}
 	}
@@ -301,7 +301,7 @@ func runCodexAppServer(args []string) (turnPrompt, turnResume, turnModel, mcpURL
 				"secondary": map[string]any{"usedPercent": 72, "windowDurationMins": 10080, "resetsAt": time.Now().Add(120 * time.Hour).Unix()}}}})
 		case "hooks/list":
 			writeOutJSON(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"data": []any{map[string]any{"errors": []any{}, "hooks": []any{map[string]any{
-				"enabled": true, "source": "sessionFlags", "handlerType": "command", "command": os.Getenv("LAZYAGENTS_POLICY_HOOK_COMMAND"),
+				"enabled": true, "source": "sessionFlags", "handlerType": "command", "command": os.Getenv("VESPER_POLICY_HOOK_COMMAND"),
 				"eventName": "preToolUse", "matcher": "*", "trustStatus": "untrusted",
 			}}}}}})
 		case "thread/start":
@@ -600,11 +600,11 @@ func emitCodexAppServer(v map[string]any) {
 }
 
 func codexSessionCountPeek() int {
-	if os.Getenv("LAZYAGENTS_SUBAGENT_JOB_ID") != "" {
+	if os.Getenv("VESPER_SUBAGENT_JOB_ID") != "" {
 		return 1
 	}
 	counts := map[string]int{}
-	raw, _ := os.ReadFile(".lazyagents/fake-codex-usage.json")
+	raw, _ := os.ReadFile(".vesper-run/fake-codex-usage.json")
 	_ = json.Unmarshal(raw, &counts)
 	return counts[session]
 }

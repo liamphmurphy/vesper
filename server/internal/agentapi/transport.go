@@ -397,7 +397,7 @@ func MCPHandler(d Deps, version string, log *slog.Logger) http.Handler {
 	}
 	servers := map[string]*mcp.Server{}
 	for profile, text := range profileInstructions {
-		srv := mcp.NewServer(&mcp.Implementation{Name: "lazyagents", Version: version}, &mcp.ServerOptions{Instructions: text})
+		srv := mcp.NewServer(&mcp.Implementation{Name: agentdef.ReservedMCPName, Version: version}, &mcp.ServerOptions{Instructions: text})
 		eagerCode := profileEagerCode(profile)
 		for _, t := range profileTools(profile) {
 			t.addMCP(srv, d, eagerCode)

@@ -53,7 +53,7 @@ func TestAgyProbe(t *testing.T) {
 		p := newAgyProbe(t, bin)
 		file := filepath.Join(p.ws, "notes.txt")
 		p.gemini.script(
-			agyReply{text: "I'll check the tickets.", call: agyCall("call_mcp_tool", map[string]any{"ServerName": "lazyagents", "ToolName": "list_tickets", "Arguments": map[string]any{"q": "probe"}})},
+			agyReply{text: "I'll check the tickets.", call: agyCall("call_mcp_tool", map[string]any{"ServerName": "vesper", "ToolName": "list_tickets", "Arguments": map[string]any{"q": "probe"}})},
 			agyReply{call: agyCall("read_file", map[string]any{"Path": file})},
 			agyReply{call: agyCall("run_command", map[string]any{"CommandLine": "go test ./...", "toolSummary": "Run tests", "WaitMsBeforeAsync": 500})},
 			// The policy allows this write: the static deny rule must stop it.
@@ -68,13 +68,13 @@ func TestAgyProbe(t *testing.T) {
 
 		// Vesper's eager tools are declared to the model up front; the rest of
 		// the server stays lazy, behind a schema read (LAZYAGENTS-254).
-		if first := p.gemini.firstRequest(); !strings.Contains(first, `"name":"mcp_lazyagents_list_tickets"`) || strings.Contains(first, "zebra_ref") {
+		if first := p.gemini.firstRequest(); !strings.Contains(first, `"name":"mcp_vesper_list_tickets"`) || strings.Contains(first, "zebra_ref") {
 			t.Error("list_tickets (eager) must be declared to the model and read_page (lazy) must not")
 		}
 		if !strings.Contains(p.gemini.firstRequest(), "probe-skill (") || !strings.Contains(p.gemini.firstRequest(), "Zebra-unicorn probe skill.") {
 			t.Error("agy must list the skill Vesper wrote under .agents/skills to the model")
 		}
-		if got := p.policy.tools(); strings.Join(got, " ") != "mcp__lazyagents__list_tickets Read Bash Write Agent" {
+		if got := p.policy.tools(); strings.Join(got, " ") != "mcp__vesper__list_tickets Read Bash Write Agent" {
 			t.Errorf("the hook must send Vesper's tool names, got %v", got)
 		}
 		if p.mcp.calls("tools/call") != 1 || !p.mcp.bearer("probe-token") {
@@ -218,7 +218,7 @@ func TestAgyProbe(t *testing.T) {
 
 	runACPTurn := func(t *testing.T, p *agyProbe, spec agentdef.Resolved, turn Turn, check PolicyFunc) (Result, []Event) {
 		t.Helper()
-		ws := Workspace{Dir: p.ws, MCPURL: p.vesperURL + "/mcp", Token: "probe-token", TokenEnv: "LAZYAGENTS_TOKEN", ContainerSandbox: true}
+		ws := Workspace{Dir: p.ws, MCPURL: p.vesperURL + "/mcp", Token: "probe-token", TokenEnv: "VESPER_TOKEN", ContainerSandbox: true}
 		inv, err := (Antigravity{}).SessionInvocation(ws, turn)
 		if err != nil {
 			t.Fatal(err)
@@ -427,8 +427,8 @@ func TestAgyProbe(t *testing.T) {
 		p.gemini.script(
 			agyReply{call: agyCall("run_workflow", map[string]any{"Description": "Fan out", "Script": "print('hi')"})},
 			agyReply{call: agyCall("schedule", map[string]any{"DurationSeconds": 60, "Prompt": "check later"})},
-			agyReply{call: agyCall("mcp_lazyagents_run_subagent", map[string]any{"type": "explorer", "role": "Scope Reader", "prompt": "find notes", "toolSummary": "Explore notes"})},
-			agyReply{call: agyCall("mcp_lazyagents_run_subagents", map[string]any{"tasks": []any{map[string]any{"type": "explorer", "role": "Reader A", "prompt": "a"}, map[string]any{"type": "explorer", "role": "Reader B", "prompt": "b"}}, "toolSummary": "Explore batch"})},
+			agyReply{call: agyCall("mcp_vesper_run_subagent", map[string]any{"type": "explorer", "role": "Scope Reader", "prompt": "find notes", "toolSummary": "Explore notes"})},
+			agyReply{call: agyCall("mcp_vesper_run_subagents", map[string]any{"tasks": []any{map[string]any{"type": "explorer", "role": "Reader A", "prompt": "a"}, map[string]any{"type": "explorer", "role": "Reader B", "prompt": "b"}}, "toolSummary": "Explore batch"})},
 			agyReply{text: "Delegated cleanly."},
 		)
 		s := spec("repo:read", "allowed", "repo:write", "allowed", "tests:run", "allowed")
@@ -449,13 +449,13 @@ func TestAgyProbe(t *testing.T) {
 				break
 			}
 		}
-		for _, wantTool := range []string{"mcp_lazyagents_run_subagent", "mcp_lazyagents_run_subagents"} {
+		for _, wantTool := range []string{"mcp_vesper_run_subagent", "mcp_vesper_run_subagents"} {
 			if !strings.Contains(modelReq, `"name":"`+wantTool+`"`) {
 				t.Errorf("%s must be declared eagerly in ACP mode", wantTool)
 			}
 		}
 		gotTools := p.policy.tools()
-		for _, want := range []string{"Agent", "schedule", "mcp__lazyagents_run_subagent", "mcp__lazyagents_run_subagents"} {
+		for _, want := range []string{"Agent", "schedule", "mcp__vesper_run_subagent", "mcp__vesper_run_subagents"} {
 			if !slices.Contains(gotTools, want) {
 				t.Errorf("policy hook did not receive %q: got %v", want, gotTools)
 			}
@@ -710,7 +710,7 @@ func (p *agyProbe) run(t *testing.T, spec agentdef.Resolved, record string) agyO
 
 func (p *agyProbe) runWithSettings(t *testing.T, spec agentdef.Resolved, record, settingsJSON string) agyOutcome {
 	t.Helper()
-	inv, err := (Antigravity{}).Invocation(Workspace{Dir: p.ws, MCPURL: p.vesperURL + "/mcp", Token: "probe-token", TokenEnv: "LAZYAGENTS_TOKEN", ContainerSandbox: true},
+	inv, err := (Antigravity{}).Invocation(Workspace{Dir: p.ws, MCPURL: p.vesperURL + "/mcp", Token: "probe-token", TokenEnv: "VESPER_TOKEN", ContainerSandbox: true},
 		Turn{Spec: spec, Prompt: "Do the probe task."})
 	if err != nil {
 		t.Fatal(err)

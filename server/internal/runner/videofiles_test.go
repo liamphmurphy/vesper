@@ -15,7 +15,7 @@ import (
 	"testing"
 )
 
-const testVideoDir = ".lazyagents/videos/0193c3d4-0000-7000-8000-000000000001"
+const testVideoDir = ".vesper-run/videos/0193c3d4-0000-7000-8000-000000000001"
 
 // videoFixture is a job directory with the files a renderer writes, plus
 // what must never be read: a link out of the workspace, a hidden file, an
