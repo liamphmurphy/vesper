@@ -5344,6 +5344,7 @@ extension API {
         public var autoModel: Swift.Bool?
         /// Per-chat auto-compaction threshold in context tokens (0 disables auto-compaction; null inherits the server default)
         public var autoRolloverTokens: APINullable<Swift.Int>?
+        public var budgetPausedReason: BudgetPausedReason?
         /// The address picked for this chat's commits. Absent until one is picked, or once it is no longer one of the creator's emails; commits then use their primary email.
         public var commitEmail: Swift.String?
         /// Optional user focus note saved with /compact for the next turn
@@ -5352,6 +5353,11 @@ extension API {
         public var compactPending: Swift.Bool?
         /// Current segment's last reported context window size in tokens
         public var contextTokens: Swift.Int?
+        /// Self-contained task brief written by the Coordinator when spawning this thread
+        public var coordinatorBrief: Swift.String?
+        public var coordinatorResolutionNote: Swift.String?
+        public var coordinatorState: SpaceCoordinatorState?
+        public var coordinatorTier: SpaceCoordinatorTier?
         public var createdAt: Swift.String
         /// The run serving the current harness segment; its events show live activity
         public var currentRunId: Swift.String?
@@ -5367,12 +5373,16 @@ extension API {
         public var forkedFromMessageId: APINullable<Swift.String>?
         public var harness: Harness
         public var id: Swift.String
+        /// True when this chat is its Space's active Space Coordinator
+        public var isCoordinator: Swift.Bool?
         public var lastMessageAt: Swift.String?
         public var messageCount: Swift.Int
         /// The model the next turn uses
         public var model: Swift.String
         /// Set on an aside: the chat whose running reply it answers a question about
         public var parentChatId: Swift.String?
+        /// Set on a Space Coordinator child thread: the Coordinator chat that spawned it
+        public var parentCoordinatorChatId: Swift.String?
         /// Every persona in the chat: the host first, then the ones mentioned in (by @name or an approved proposal), in the order they joined
         public var participants: [PersonaSummary]?
         /// Repository selected for the next turn while a reply is running
@@ -5401,6 +5411,10 @@ extension API {
         public var temporary: Swift.Bool?
         /// Defaults to the start of the first message
         public var title: Swift.String
+        /// Per-thread soft token budget cap
+        public var tokenBudgetCap: Swift.Int?
+        /// Cumulative input + output tokens recorded across this thread's runs
+        public var tokensUsed: Swift.Int?
         /// Assistant replies newer than the person's read position (POST /chats/{id}/read)
         public var unread: Swift.Int
         public var updatedAt: Swift.String
@@ -5409,16 +5423,29 @@ extension API {
         /// The folder on the person's machine holding the current run's checkout, while it exists; absent for a checkout on the run's disk image inside the microVM
         public var workspacePath: Swift.String?
 
+        public struct BudgetPausedReason: APIStringEnum {
+            public let rawValue: Swift.String
+            public init(rawValue: Swift.String) { self.rawValue = rawValue }
+            public static let tokenCap = BudgetPausedReason(rawValue: "token_cap")
+            public static let rateLimit = BudgetPausedReason(rawValue: "rate_limit")
+            public static let allKnown: [BudgetPausedReason] = [tokenCap, rateLimit]
+        }
+
         public init(
             agent: AgentRef,
             anchorMessageId: Swift.String? = nil,
             archived: Swift.Bool,
             autoModel: Swift.Bool? = nil,
             autoRolloverTokens: APINullable<Swift.Int>? = nil,
+            budgetPausedReason: BudgetPausedReason? = nil,
             commitEmail: Swift.String? = nil,
             compactFocus: Swift.String? = nil,
             compactPending: Swift.Bool? = nil,
             contextTokens: Swift.Int? = nil,
+            coordinatorBrief: Swift.String? = nil,
+            coordinatorResolutionNote: Swift.String? = nil,
+            coordinatorState: SpaceCoordinatorState? = nil,
+            coordinatorTier: SpaceCoordinatorTier? = nil,
             createdAt: Swift.String,
             currentRunId: Swift.String? = nil,
             effectiveAutoRolloverTokens: Swift.Int? = nil,
@@ -5428,10 +5455,12 @@ extension API {
             forkedFromMessageId: APINullable<Swift.String>? = nil,
             harness: Harness,
             id: Swift.String,
+            isCoordinator: Swift.Bool? = nil,
             lastMessageAt: Swift.String? = nil,
             messageCount: Swift.Int,
             model: Swift.String,
             parentChatId: Swift.String? = nil,
+            parentCoordinatorChatId: Swift.String? = nil,
             participants: [PersonaSummary]? = nil,
             pendingRepoUrl: Swift.String? = nil,
             persona: PersonaSummary? = nil,
@@ -5447,6 +5476,8 @@ extension API {
             state: ChatState,
             temporary: Swift.Bool? = nil,
             title: Swift.String,
+            tokenBudgetCap: Swift.Int? = nil,
+            tokensUsed: Swift.Int? = nil,
             unread: Swift.Int,
             updatedAt: Swift.String,
             workBranches: [Swift.String]? = nil,
@@ -5457,10 +5488,15 @@ extension API {
             self.archived = archived
             self.autoModel = autoModel
             self.autoRolloverTokens = autoRolloverTokens
+            self.budgetPausedReason = budgetPausedReason
             self.commitEmail = commitEmail
             self.compactFocus = compactFocus
             self.compactPending = compactPending
             self.contextTokens = contextTokens
+            self.coordinatorBrief = coordinatorBrief
+            self.coordinatorResolutionNote = coordinatorResolutionNote
+            self.coordinatorState = coordinatorState
+            self.coordinatorTier = coordinatorTier
             self.createdAt = createdAt
             self.currentRunId = currentRunId
             self.effectiveAutoRolloverTokens = effectiveAutoRolloverTokens
@@ -5470,10 +5506,12 @@ extension API {
             self.forkedFromMessageId = forkedFromMessageId
             self.harness = harness
             self.id = id
+            self.isCoordinator = isCoordinator
             self.lastMessageAt = lastMessageAt
             self.messageCount = messageCount
             self.model = model
             self.parentChatId = parentChatId
+            self.parentCoordinatorChatId = parentCoordinatorChatId
             self.participants = participants
             self.pendingRepoUrl = pendingRepoUrl
             self.persona = persona
@@ -5489,6 +5527,8 @@ extension API {
             self.state = state
             self.temporary = temporary
             self.title = title
+            self.tokenBudgetCap = tokenBudgetCap
+            self.tokensUsed = tokensUsed
             self.unread = unread
             self.updatedAt = updatedAt
             self.workBranches = workBranches
@@ -5501,10 +5541,15 @@ extension API {
             case archived
             case autoModel = "auto_model"
             case autoRolloverTokens = "auto_rollover_tokens"
+            case budgetPausedReason = "budget_paused_reason"
             case commitEmail = "commit_email"
             case compactFocus = "compact_focus"
             case compactPending = "compact_pending"
             case contextTokens = "context_tokens"
+            case coordinatorBrief = "coordinator_brief"
+            case coordinatorResolutionNote = "coordinator_resolution_note"
+            case coordinatorState = "coordinator_state"
+            case coordinatorTier = "coordinator_tier"
             case createdAt = "created_at"
             case currentRunId = "current_run_id"
             case effectiveAutoRolloverTokens = "effective_auto_rollover_tokens"
@@ -5514,10 +5559,12 @@ extension API {
             case forkedFromMessageId = "forked_from_message_id"
             case harness
             case id
+            case isCoordinator = "is_coordinator"
             case lastMessageAt = "last_message_at"
             case messageCount = "message_count"
             case model
             case parentChatId = "parent_chat_id"
+            case parentCoordinatorChatId = "parent_coordinator_chat_id"
             case participants
             case pendingRepoUrl = "pending_repo_url"
             case persona
@@ -5533,6 +5580,8 @@ extension API {
             case state
             case temporary
             case title
+            case tokenBudgetCap = "token_budget_cap"
+            case tokensUsed = "tokens_used"
             case unread
             case updatedAt = "updated_at"
             case workBranches = "work_branches"
@@ -5546,10 +5595,15 @@ extension API {
             self.archived = try c.decode(Swift.Bool.self, forKey: .archived)
             self.autoModel = try c.decodeIfPresent(Swift.Bool.self, forKey: .autoModel)
             self.autoRolloverTokens = try c.decodeNullable(Swift.Int.self, forKey: .autoRolloverTokens)
+            self.budgetPausedReason = try c.decodeIfPresent(BudgetPausedReason.self, forKey: .budgetPausedReason)
             self.commitEmail = try c.decodeIfPresent(Swift.String.self, forKey: .commitEmail)
             self.compactFocus = try c.decodeIfPresent(Swift.String.self, forKey: .compactFocus)
             self.compactPending = try c.decodeIfPresent(Swift.Bool.self, forKey: .compactPending)
             self.contextTokens = try c.decodeIfPresent(Swift.Int.self, forKey: .contextTokens)
+            self.coordinatorBrief = try c.decodeIfPresent(Swift.String.self, forKey: .coordinatorBrief)
+            self.coordinatorResolutionNote = try c.decodeIfPresent(Swift.String.self, forKey: .coordinatorResolutionNote)
+            self.coordinatorState = try c.decodeIfPresent(SpaceCoordinatorState.self, forKey: .coordinatorState)
+            self.coordinatorTier = try c.decodeIfPresent(SpaceCoordinatorTier.self, forKey: .coordinatorTier)
             self.createdAt = try c.decode(Swift.String.self, forKey: .createdAt)
             self.currentRunId = try c.decodeIfPresent(Swift.String.self, forKey: .currentRunId)
             self.effectiveAutoRolloverTokens = try c.decodeIfPresent(Swift.Int.self, forKey: .effectiveAutoRolloverTokens)
@@ -5559,10 +5613,12 @@ extension API {
             self.forkedFromMessageId = try c.decodeNullable(Swift.String.self, forKey: .forkedFromMessageId)
             self.harness = try c.decode(Harness.self, forKey: .harness)
             self.id = try c.decode(Swift.String.self, forKey: .id)
+            self.isCoordinator = try c.decodeIfPresent(Swift.Bool.self, forKey: .isCoordinator)
             self.lastMessageAt = try c.decodeIfPresent(Swift.String.self, forKey: .lastMessageAt)
             self.messageCount = try c.decode(Swift.Int.self, forKey: .messageCount)
             self.model = try c.decode(Swift.String.self, forKey: .model)
             self.parentChatId = try c.decodeIfPresent(Swift.String.self, forKey: .parentChatId)
+            self.parentCoordinatorChatId = try c.decodeIfPresent(Swift.String.self, forKey: .parentCoordinatorChatId)
             self.participants = try c.decodeIfPresent([PersonaSummary].self, forKey: .participants)
             self.pendingRepoUrl = try c.decodeIfPresent(Swift.String.self, forKey: .pendingRepoUrl)
             self.persona = try c.decodeIfPresent(PersonaSummary.self, forKey: .persona)
@@ -5578,6 +5634,8 @@ extension API {
             self.state = try c.decode(ChatState.self, forKey: .state)
             self.temporary = try c.decodeIfPresent(Swift.Bool.self, forKey: .temporary)
             self.title = try c.decode(Swift.String.self, forKey: .title)
+            self.tokenBudgetCap = try c.decodeIfPresent(Swift.Int.self, forKey: .tokenBudgetCap)
+            self.tokensUsed = try c.decodeIfPresent(Swift.Int.self, forKey: .tokensUsed)
             self.unread = try c.decode(Swift.Int.self, forKey: .unread)
             self.updatedAt = try c.decode(Swift.String.self, forKey: .updatedAt)
             self.workBranches = try c.decodeIfPresent([Swift.String].self, forKey: .workBranches)
@@ -5591,10 +5649,15 @@ extension API {
             try c.encode(archived, forKey: .archived)
             try c.encodeIfPresent(autoModel, forKey: .autoModel)
             try c.encodeIfPresent(autoRolloverTokens, forKey: .autoRolloverTokens)
+            try c.encodeIfPresent(budgetPausedReason, forKey: .budgetPausedReason)
             try c.encodeIfPresent(commitEmail, forKey: .commitEmail)
             try c.encodeIfPresent(compactFocus, forKey: .compactFocus)
             try c.encodeIfPresent(compactPending, forKey: .compactPending)
             try c.encodeIfPresent(contextTokens, forKey: .contextTokens)
+            try c.encodeIfPresent(coordinatorBrief, forKey: .coordinatorBrief)
+            try c.encodeIfPresent(coordinatorResolutionNote, forKey: .coordinatorResolutionNote)
+            try c.encodeIfPresent(coordinatorState, forKey: .coordinatorState)
+            try c.encodeIfPresent(coordinatorTier, forKey: .coordinatorTier)
             try c.encode(createdAt, forKey: .createdAt)
             try c.encodeIfPresent(currentRunId, forKey: .currentRunId)
             try c.encodeIfPresent(effectiveAutoRolloverTokens, forKey: .effectiveAutoRolloverTokens)
@@ -5604,10 +5667,12 @@ extension API {
             try c.encodeIfPresent(forkedFromMessageId, forKey: .forkedFromMessageId)
             try c.encode(harness, forKey: .harness)
             try c.encode(id, forKey: .id)
+            try c.encodeIfPresent(isCoordinator, forKey: .isCoordinator)
             try c.encodeIfPresent(lastMessageAt, forKey: .lastMessageAt)
             try c.encode(messageCount, forKey: .messageCount)
             try c.encode(model, forKey: .model)
             try c.encodeIfPresent(parentChatId, forKey: .parentChatId)
+            try c.encodeIfPresent(parentCoordinatorChatId, forKey: .parentCoordinatorChatId)
             try c.encodeIfPresent(participants, forKey: .participants)
             try c.encodeIfPresent(pendingRepoUrl, forKey: .pendingRepoUrl)
             try c.encodeIfPresent(persona, forKey: .persona)
@@ -5623,6 +5688,8 @@ extension API {
             try c.encode(state, forKey: .state)
             try c.encodeIfPresent(temporary, forKey: .temporary)
             try c.encode(title, forKey: .title)
+            try c.encodeIfPresent(tokenBudgetCap, forKey: .tokenBudgetCap)
+            try c.encodeIfPresent(tokensUsed, forKey: .tokensUsed)
             try c.encode(unread, forKey: .unread)
             try c.encode(updatedAt, forKey: .updatedAt)
             try c.encodeIfPresent(workBranches, forKey: .workBranches)
@@ -5636,6 +5703,13 @@ extension API {
         public var color: ChatSpaceColor
         /// Connectors chats here may use; empty is none
         public var connectorIds: [Swift.String]
+        /// Pinned Space Coordinator chat id when Coordinator mode is enabled
+        public var coordinatorChatId: Swift.String?
+        public var coordinatorDefaultTier: SpaceCoordinatorTier?
+        /// Maximum active parallel child threads in this space
+        public var coordinatorMaxParallel: Swift.Int?
+        /// Default per-child-thread soft token budget cap; absent when uncapped
+        public var coordinatorThreadBudgetTokens: Swift.Int?
         public var createdAt: Swift.String
         public var description: Swift.String
         public var id: Swift.String
@@ -5672,6 +5746,10 @@ extension API {
             chatCount: Swift.Int,
             color: ChatSpaceColor,
             connectorIds: [Swift.String],
+            coordinatorChatId: Swift.String? = nil,
+            coordinatorDefaultTier: SpaceCoordinatorTier? = nil,
+            coordinatorMaxParallel: Swift.Int? = nil,
+            coordinatorThreadBudgetTokens: Swift.Int? = nil,
             createdAt: Swift.String,
             description: Swift.String,
             id: Swift.String,
@@ -5696,6 +5774,10 @@ extension API {
             self.chatCount = chatCount
             self.color = color
             self.connectorIds = connectorIds
+            self.coordinatorChatId = coordinatorChatId
+            self.coordinatorDefaultTier = coordinatorDefaultTier
+            self.coordinatorMaxParallel = coordinatorMaxParallel
+            self.coordinatorThreadBudgetTokens = coordinatorThreadBudgetTokens
             self.createdAt = createdAt
             self.description = description
             self.id = id
@@ -5722,6 +5804,10 @@ extension API {
             case chatCount = "chat_count"
             case color
             case connectorIds = "connector_ids"
+            case coordinatorChatId = "coordinator_chat_id"
+            case coordinatorDefaultTier = "coordinator_default_tier"
+            case coordinatorMaxParallel = "coordinator_max_parallel"
+            case coordinatorThreadBudgetTokens = "coordinator_thread_budget_tokens"
             case createdAt = "created_at"
             case description
             case id
@@ -5749,6 +5835,10 @@ extension API {
             self.chatCount = try c.decode(Swift.Int.self, forKey: .chatCount)
             self.color = try c.decode(ChatSpaceColor.self, forKey: .color)
             self.connectorIds = try c.decodeIfPresent([Swift.String].self, forKey: .connectorIds) ?? []
+            self.coordinatorChatId = try c.decodeIfPresent(Swift.String.self, forKey: .coordinatorChatId)
+            self.coordinatorDefaultTier = try c.decodeIfPresent(SpaceCoordinatorTier.self, forKey: .coordinatorDefaultTier)
+            self.coordinatorMaxParallel = try c.decodeIfPresent(Swift.Int.self, forKey: .coordinatorMaxParallel)
+            self.coordinatorThreadBudgetTokens = try c.decodeIfPresent(Swift.Int.self, forKey: .coordinatorThreadBudgetTokens)
             self.createdAt = try c.decode(Swift.String.self, forKey: .createdAt)
             self.description = try c.decode(Swift.String.self, forKey: .description)
             self.id = try c.decode(Swift.String.self, forKey: .id)
@@ -5776,6 +5866,10 @@ extension API {
             try c.encode(chatCount, forKey: .chatCount)
             try c.encode(color, forKey: .color)
             try c.encode(connectorIds, forKey: .connectorIds)
+            try c.encodeIfPresent(coordinatorChatId, forKey: .coordinatorChatId)
+            try c.encodeIfPresent(coordinatorDefaultTier, forKey: .coordinatorDefaultTier)
+            try c.encodeIfPresent(coordinatorMaxParallel, forKey: .coordinatorMaxParallel)
+            try c.encodeIfPresent(coordinatorThreadBudgetTokens, forKey: .coordinatorThreadBudgetTokens)
             try c.encode(createdAt, forKey: .createdAt)
             try c.encode(description, forKey: .description)
             try c.encode(id, forKey: .id)
@@ -6021,8 +6115,15 @@ extension API {
     }
 
     public struct ChatSpacePatch: Codable, Sendable, Equatable {
+        /// Remove the default per-child-thread soft token cap
+        public var clearCoordinatorThreadBudget: Swift.Bool?
         public var color: ChatSpaceColor?
         public var connectorIds: [Swift.String]?
+        public var coordinatorDefaultTier: SpaceCoordinatorTier?
+        /// Enable (creating/pinning coordinator_chat_id) or disable Space Coordinator mode
+        public var coordinatorEnabled: Swift.Bool?
+        public var coordinatorMaxParallel: Swift.Int?
+        public var coordinatorThreadBudgetTokens: Swift.Int?
         public var description: Swift.String?
         public var instructions: Swift.String?
         public var name: Swift.String?
@@ -6033,8 +6134,13 @@ extension API {
         public var spaceMemory: Swift.Bool?
 
         public init(
+            clearCoordinatorThreadBudget: Swift.Bool? = nil,
             color: ChatSpaceColor? = nil,
             connectorIds: [Swift.String]? = nil,
+            coordinatorDefaultTier: SpaceCoordinatorTier? = nil,
+            coordinatorEnabled: Swift.Bool? = nil,
+            coordinatorMaxParallel: Swift.Int? = nil,
+            coordinatorThreadBudgetTokens: Swift.Int? = nil,
             description: Swift.String? = nil,
             instructions: Swift.String? = nil,
             name: Swift.String? = nil,
@@ -6042,8 +6148,13 @@ extension API {
             project: Swift.String? = nil,
             spaceMemory: Swift.Bool? = nil
         ) {
+            self.clearCoordinatorThreadBudget = clearCoordinatorThreadBudget
             self.color = color
             self.connectorIds = connectorIds
+            self.coordinatorDefaultTier = coordinatorDefaultTier
+            self.coordinatorEnabled = coordinatorEnabled
+            self.coordinatorMaxParallel = coordinatorMaxParallel
+            self.coordinatorThreadBudgetTokens = coordinatorThreadBudgetTokens
             self.description = description
             self.instructions = instructions
             self.name = name
@@ -6053,8 +6164,13 @@ extension API {
         }
 
         enum CodingKeys: Swift.String, CodingKey {
+            case clearCoordinatorThreadBudget = "clear_coordinator_thread_budget"
             case color
             case connectorIds = "connector_ids"
+            case coordinatorDefaultTier = "coordinator_default_tier"
+            case coordinatorEnabled = "coordinator_enabled"
+            case coordinatorMaxParallel = "coordinator_max_parallel"
+            case coordinatorThreadBudgetTokens = "coordinator_thread_budget_tokens"
             case description
             case instructions
             case name
@@ -6065,8 +6181,13 @@ extension API {
 
         public init(from decoder: any Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.clearCoordinatorThreadBudget = try c.decodeIfPresent(Swift.Bool.self, forKey: .clearCoordinatorThreadBudget)
             self.color = try c.decodeIfPresent(ChatSpaceColor.self, forKey: .color)
             self.connectorIds = try c.decodeIfPresent([Swift.String].self, forKey: .connectorIds)
+            self.coordinatorDefaultTier = try c.decodeIfPresent(SpaceCoordinatorTier.self, forKey: .coordinatorDefaultTier)
+            self.coordinatorEnabled = try c.decodeIfPresent(Swift.Bool.self, forKey: .coordinatorEnabled)
+            self.coordinatorMaxParallel = try c.decodeIfPresent(Swift.Int.self, forKey: .coordinatorMaxParallel)
+            self.coordinatorThreadBudgetTokens = try c.decodeIfPresent(Swift.Int.self, forKey: .coordinatorThreadBudgetTokens)
             self.description = try c.decodeIfPresent(Swift.String.self, forKey: .description)
             self.instructions = try c.decodeIfPresent(Swift.String.self, forKey: .instructions)
             self.name = try c.decodeIfPresent(Swift.String.self, forKey: .name)
@@ -6077,8 +6198,13 @@ extension API {
 
         public func encode(to encoder: any Encoder) throws {
             var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encodeIfPresent(clearCoordinatorThreadBudget, forKey: .clearCoordinatorThreadBudget)
             try c.encodeIfPresent(color, forKey: .color)
             try c.encodeIfPresent(connectorIds, forKey: .connectorIds)
+            try c.encodeIfPresent(coordinatorDefaultTier, forKey: .coordinatorDefaultTier)
+            try c.encodeIfPresent(coordinatorEnabled, forKey: .coordinatorEnabled)
+            try c.encodeIfPresent(coordinatorMaxParallel, forKey: .coordinatorMaxParallel)
+            try c.encodeIfPresent(coordinatorThreadBudgetTokens, forKey: .coordinatorThreadBudgetTokens)
             try c.encodeIfPresent(description, forKey: .description)
             try c.encodeIfPresent(instructions, forKey: .instructions)
             try c.encodeIfPresent(name, forKey: .name)
@@ -13637,6 +13763,8 @@ extension API {
         public var agent: AgentRef?
         /// The mockup or wiki page under review
         public var artifactId: Swift.String?
+        /// Chat session associated with this attention item, if any
+        public var chatId: Swift.String?
         /// When the item last changed; the wait starts here
         public var createdAt: Swift.String
         public var href: Swift.String
@@ -13651,6 +13779,8 @@ extension API {
         public var resolved: Swift.Bool
         /// The run to reply to, retry or cancel
         public var runId: Swift.String?
+        /// Space associated with this attention item, if any
+        public var spaceId: Swift.String?
         public var summary: Swift.String
         public var ticketKey: Swift.String
         public var title: Swift.String
@@ -13678,12 +13808,15 @@ extension API {
             public static let secretExpiring = Kind(rawValue: "secret_expiring")
             public static let merged = Kind(rawValue: "merged")
             public static let prApproved = Kind(rawValue: "pr_approved")
-            public static let allKnown: [Kind] = [approval, question, blocked, stalled, prCiFailed, prReviewComments, mockup, planning, review, dispatch, mention, suggestion, workflowGate, scheduled, connectorApproval, secretApproval, secretExpiring, merged, prApproved]
+            public static let budgetPaused = Kind(rawValue: "budget_paused")
+            public static let spaceMemoryProposal = Kind(rawValue: "space_memory_proposal")
+            public static let allKnown: [Kind] = [approval, question, blocked, stalled, prCiFailed, prReviewComments, mockup, planning, review, dispatch, mention, suggestion, workflowGate, scheduled, connectorApproval, secretApproval, secretExpiring, merged, prApproved, budgetPaused, spaceMemoryProposal]
         }
 
         public init(
             agent: AgentRef? = nil,
             artifactId: Swift.String? = nil,
+            chatId: Swift.String? = nil,
             createdAt: Swift.String,
             href: Swift.String,
             id: Swift.String,
@@ -13693,12 +13826,14 @@ extension API {
             read: Swift.Bool,
             resolved: Swift.Bool,
             runId: Swift.String? = nil,
+            spaceId: Swift.String? = nil,
             summary: Swift.String,
             ticketKey: Swift.String,
             title: Swift.String
         ) {
             self.agent = agent
             self.artifactId = artifactId
+            self.chatId = chatId
             self.createdAt = createdAt
             self.href = href
             self.id = id
@@ -13708,6 +13843,7 @@ extension API {
             self.read = read
             self.resolved = resolved
             self.runId = runId
+            self.spaceId = spaceId
             self.summary = summary
             self.ticketKey = ticketKey
             self.title = title
@@ -13716,6 +13852,7 @@ extension API {
         enum CodingKeys: Swift.String, CodingKey {
             case agent
             case artifactId = "artifact_id"
+            case chatId = "chat_id"
             case createdAt = "created_at"
             case href
             case id
@@ -13725,6 +13862,7 @@ extension API {
             case read
             case resolved
             case runId = "run_id"
+            case spaceId = "space_id"
             case summary
             case ticketKey = "ticket_key"
             case title
@@ -13734,6 +13872,7 @@ extension API {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             self.agent = try c.decodeIfPresent(AgentRef.self, forKey: .agent)
             self.artifactId = try c.decodeIfPresent(Swift.String.self, forKey: .artifactId)
+            self.chatId = try c.decodeIfPresent(Swift.String.self, forKey: .chatId)
             self.createdAt = try c.decode(Swift.String.self, forKey: .createdAt)
             self.href = try c.decode(Swift.String.self, forKey: .href)
             self.id = try c.decode(Swift.String.self, forKey: .id)
@@ -13743,6 +13882,7 @@ extension API {
             self.read = try c.decode(Swift.Bool.self, forKey: .read)
             self.resolved = try c.decode(Swift.Bool.self, forKey: .resolved)
             self.runId = try c.decodeIfPresent(Swift.String.self, forKey: .runId)
+            self.spaceId = try c.decodeIfPresent(Swift.String.self, forKey: .spaceId)
             self.summary = try c.decode(Swift.String.self, forKey: .summary)
             self.ticketKey = try c.decode(Swift.String.self, forKey: .ticketKey)
             self.title = try c.decode(Swift.String.self, forKey: .title)
@@ -13752,6 +13892,7 @@ extension API {
             var c = encoder.container(keyedBy: CodingKeys.self)
             try c.encodeIfPresent(agent, forKey: .agent)
             try c.encodeIfPresent(artifactId, forKey: .artifactId)
+            try c.encodeIfPresent(chatId, forKey: .chatId)
             try c.encode(createdAt, forKey: .createdAt)
             try c.encode(href, forKey: .href)
             try c.encode(id, forKey: .id)
@@ -13761,6 +13902,7 @@ extension API {
             try c.encode(read, forKey: .read)
             try c.encode(resolved, forKey: .resolved)
             try c.encodeIfPresent(runId, forKey: .runId)
+            try c.encodeIfPresent(spaceId, forKey: .spaceId)
             try c.encode(summary, forKey: .summary)
             try c.encode(ticketKey, forKey: .ticketKey)
             try c.encode(title, forKey: .title)
@@ -16870,6 +17012,11 @@ extension API {
     public struct NewChatSpace: Codable, Sendable, Equatable {
         public var color: ChatSpaceColor?
         public var connectorIds: [Swift.String]?
+        public var coordinatorDefaultTier: SpaceCoordinatorTier?
+        /// Enable an orchestration-only Space Coordinator chat for this space
+        public var coordinatorEnabled: Swift.Bool?
+        public var coordinatorMaxParallel: Swift.Int?
+        public var coordinatorThreadBudgetTokens: Swift.Int?
         public var description: Swift.String?
         public var instructions: Swift.String?
         public var name: Swift.String
@@ -16881,6 +17028,10 @@ extension API {
         public init(
             color: ChatSpaceColor? = nil,
             connectorIds: [Swift.String]? = nil,
+            coordinatorDefaultTier: SpaceCoordinatorTier? = nil,
+            coordinatorEnabled: Swift.Bool? = nil,
+            coordinatorMaxParallel: Swift.Int? = nil,
+            coordinatorThreadBudgetTokens: Swift.Int? = nil,
             description: Swift.String? = nil,
             instructions: Swift.String? = nil,
             name: Swift.String,
@@ -16891,6 +17042,10 @@ extension API {
         ) {
             self.color = color
             self.connectorIds = connectorIds
+            self.coordinatorDefaultTier = coordinatorDefaultTier
+            self.coordinatorEnabled = coordinatorEnabled
+            self.coordinatorMaxParallel = coordinatorMaxParallel
+            self.coordinatorThreadBudgetTokens = coordinatorThreadBudgetTokens
             self.description = description
             self.instructions = instructions
             self.name = name
@@ -16903,6 +17058,10 @@ extension API {
         enum CodingKeys: Swift.String, CodingKey {
             case color
             case connectorIds = "connector_ids"
+            case coordinatorDefaultTier = "coordinator_default_tier"
+            case coordinatorEnabled = "coordinator_enabled"
+            case coordinatorMaxParallel = "coordinator_max_parallel"
+            case coordinatorThreadBudgetTokens = "coordinator_thread_budget_tokens"
             case description
             case instructions
             case name
@@ -16916,6 +17075,10 @@ extension API {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             self.color = try c.decodeIfPresent(ChatSpaceColor.self, forKey: .color)
             self.connectorIds = try c.decodeIfPresent([Swift.String].self, forKey: .connectorIds)
+            self.coordinatorDefaultTier = try c.decodeIfPresent(SpaceCoordinatorTier.self, forKey: .coordinatorDefaultTier)
+            self.coordinatorEnabled = try c.decodeIfPresent(Swift.Bool.self, forKey: .coordinatorEnabled)
+            self.coordinatorMaxParallel = try c.decodeIfPresent(Swift.Int.self, forKey: .coordinatorMaxParallel)
+            self.coordinatorThreadBudgetTokens = try c.decodeIfPresent(Swift.Int.self, forKey: .coordinatorThreadBudgetTokens)
             self.description = try c.decodeIfPresent(Swift.String.self, forKey: .description)
             self.instructions = try c.decodeIfPresent(Swift.String.self, forKey: .instructions)
             self.name = try c.decode(Swift.String.self, forKey: .name)
@@ -16929,6 +17092,10 @@ extension API {
             var c = encoder.container(keyedBy: CodingKeys.self)
             try c.encodeIfPresent(color, forKey: .color)
             try c.encodeIfPresent(connectorIds, forKey: .connectorIds)
+            try c.encodeIfPresent(coordinatorDefaultTier, forKey: .coordinatorDefaultTier)
+            try c.encodeIfPresent(coordinatorEnabled, forKey: .coordinatorEnabled)
+            try c.encodeIfPresent(coordinatorMaxParallel, forKey: .coordinatorMaxParallel)
+            try c.encodeIfPresent(coordinatorThreadBudgetTokens, forKey: .coordinatorThreadBudgetTokens)
             try c.encodeIfPresent(description, forKey: .description)
             try c.encodeIfPresent(instructions, forKey: .instructions)
             try c.encode(name, forKey: .name)
@@ -22504,7 +22671,7 @@ extension API {
         public var prUrl: Swift.String?
         /// Project of the ticket, plan or chat
         public var projectKey: Swift.String?
-        /// What the run works on: a ticket, a plan or a chat
+        /// What the run works on: a ticket, a plan, a chat or a Space Coordinator
         public var purpose: Purpose
         /// Allowed scopes in the run's frozen definition
         public var scopes: [Swift.String]
@@ -22536,17 +22703,18 @@ extension API {
             public static let allKnown: [Mode] = [managed, unmanaged]
         }
 
-        /// What the run works on: a ticket, a plan or a chat
+        /// What the run works on: a ticket, a plan, a chat or a Space Coordinator
         public struct Purpose: APIStringEnum {
             public let rawValue: Swift.String
             public init(rawValue: Swift.String) { self.rawValue = rawValue }
             public static let ticket = Purpose(rawValue: "ticket")
             public static let planning = Purpose(rawValue: "planning")
             public static let chat = Purpose(rawValue: "chat")
+            public static let spaceCoordinator = Purpose(rawValue: "space_coordinator")
             public static let research = Purpose(rawValue: "research")
             public static let workflow = Purpose(rawValue: "workflow")
             public static let learning = Purpose(rawValue: "learning")
-            public static let allKnown: [Purpose] = [ticket, planning, chat, research, workflow, learning]
+            public static let allKnown: [Purpose] = [ticket, planning, chat, spaceCoordinator, research, workflow, learning]
         }
 
         public struct State: APIStringEnum {
@@ -24710,6 +24878,575 @@ extension API {
             try c.encodeIfPresent(startedAt, forKey: .startedAt)
             try c.encode(state, forKey: .state)
             try c.encode(title, forKey: .title)
+        }
+    }
+
+    public struct SpaceCoordinatorDigest: Codable, Sendable, Equatable {
+        public var branches: [Swift.String]?
+        public var budgetPausedReason: Swift.String?
+        public var filesChanged: [Swift.String]?
+        public var outcome: Swift.String
+        public var pendingApprovals: Swift.Int
+        public var prNumber: Swift.Int?
+        public var prState: Swift.String?
+        public var prUrl: Swift.String?
+        public var summary: Swift.String
+        public var taintSources: [Swift.String]?
+        public var tainted: Swift.Bool
+        public var tokenBudgetCap: Swift.Int?
+        public var tokensUsed: Swift.Int
+        public var updatedAt: Swift.String
+
+        public init(
+            branches: [Swift.String]? = nil,
+            budgetPausedReason: Swift.String? = nil,
+            filesChanged: [Swift.String]? = nil,
+            outcome: Swift.String,
+            pendingApprovals: Swift.Int,
+            prNumber: Swift.Int? = nil,
+            prState: Swift.String? = nil,
+            prUrl: Swift.String? = nil,
+            summary: Swift.String,
+            taintSources: [Swift.String]? = nil,
+            tainted: Swift.Bool,
+            tokenBudgetCap: Swift.Int? = nil,
+            tokensUsed: Swift.Int,
+            updatedAt: Swift.String
+        ) {
+            self.branches = branches
+            self.budgetPausedReason = budgetPausedReason
+            self.filesChanged = filesChanged
+            self.outcome = outcome
+            self.pendingApprovals = pendingApprovals
+            self.prNumber = prNumber
+            self.prState = prState
+            self.prUrl = prUrl
+            self.summary = summary
+            self.taintSources = taintSources
+            self.tainted = tainted
+            self.tokenBudgetCap = tokenBudgetCap
+            self.tokensUsed = tokensUsed
+            self.updatedAt = updatedAt
+        }
+
+        enum CodingKeys: Swift.String, CodingKey {
+            case branches
+            case budgetPausedReason = "budget_paused_reason"
+            case filesChanged = "files_changed"
+            case outcome
+            case pendingApprovals = "pending_approvals"
+            case prNumber = "pr_number"
+            case prState = "pr_state"
+            case prUrl = "pr_url"
+            case summary
+            case taintSources = "taint_sources"
+            case tainted
+            case tokenBudgetCap = "token_budget_cap"
+            case tokensUsed = "tokens_used"
+            case updatedAt = "updated_at"
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.branches = try c.decodeIfPresent([Swift.String].self, forKey: .branches)
+            self.budgetPausedReason = try c.decodeIfPresent(Swift.String.self, forKey: .budgetPausedReason)
+            self.filesChanged = try c.decodeIfPresent([Swift.String].self, forKey: .filesChanged)
+            self.outcome = try c.decode(Swift.String.self, forKey: .outcome)
+            self.pendingApprovals = try c.decode(Swift.Int.self, forKey: .pendingApprovals)
+            self.prNumber = try c.decodeIfPresent(Swift.Int.self, forKey: .prNumber)
+            self.prState = try c.decodeIfPresent(Swift.String.self, forKey: .prState)
+            self.prUrl = try c.decodeIfPresent(Swift.String.self, forKey: .prUrl)
+            self.summary = try c.decode(Swift.String.self, forKey: .summary)
+            self.taintSources = try c.decodeIfPresent([Swift.String].self, forKey: .taintSources)
+            self.tainted = try c.decode(Swift.Bool.self, forKey: .tainted)
+            self.tokenBudgetCap = try c.decodeIfPresent(Swift.Int.self, forKey: .tokenBudgetCap)
+            self.tokensUsed = try c.decode(Swift.Int.self, forKey: .tokensUsed)
+            self.updatedAt = try c.decode(Swift.String.self, forKey: .updatedAt)
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encodeIfPresent(branches, forKey: .branches)
+            try c.encodeIfPresent(budgetPausedReason, forKey: .budgetPausedReason)
+            try c.encodeIfPresent(filesChanged, forKey: .filesChanged)
+            try c.encode(outcome, forKey: .outcome)
+            try c.encode(pendingApprovals, forKey: .pendingApprovals)
+            try c.encodeIfPresent(prNumber, forKey: .prNumber)
+            try c.encodeIfPresent(prState, forKey: .prState)
+            try c.encodeIfPresent(prUrl, forKey: .prUrl)
+            try c.encode(summary, forKey: .summary)
+            try c.encodeIfPresent(taintSources, forKey: .taintSources)
+            try c.encode(tainted, forKey: .tainted)
+            try c.encodeIfPresent(tokenBudgetCap, forKey: .tokenBudgetCap)
+            try c.encode(tokensUsed, forKey: .tokensUsed)
+            try c.encode(updatedAt, forKey: .updatedAt)
+        }
+    }
+
+    public struct SpaceCoordinatorState: APIStringEnum {
+        public let rawValue: Swift.String
+        public init(rawValue: Swift.String) { self.rawValue = rawValue }
+        public static let working = SpaceCoordinatorState(rawValue: "working")
+        public static let waitingOnYou = SpaceCoordinatorState(rawValue: "waiting_on_you")
+        public static let readyForReview = SpaceCoordinatorState(rawValue: "ready_for_review")
+        public static let pausedBudget = SpaceCoordinatorState(rawValue: "paused_budget")
+        public static let resolved = SpaceCoordinatorState(rawValue: "resolved")
+        public static let allKnown: [SpaceCoordinatorState] = [working, waitingOnYou, readyForReview, pausedBudget, resolved]
+    }
+
+    public struct SpaceCoordinatorThread: Codable, Sendable, Equatable {
+        public var branches: [Swift.String]?
+        public var brief: Swift.String?
+        public var budgetPausedReason: BudgetPausedReason?
+        public var chatId: Swift.String
+        /// idle: waiting for the person; running: a turn is queued or executing; failed: the last turn failed (posting again retries)
+        public var chatState: ChatState
+        public var coordinatorState: SpaceCoordinatorState
+        public var createdAt: Swift.String
+        public var digest: SpaceCoordinatorDigest?
+        public var harness: Swift.String
+        public var model: Swift.String
+        public var pendingApprovals: Swift.Int
+        public var personaColor: Swift.String?
+        public var personaId: Swift.String?
+        public var personaName: Swift.String?
+        public var prNumber: Swift.Int?
+        public var prState: Swift.String?
+        public var prUrl: Swift.String?
+        public var repoUrl: Swift.String?
+        public var resolutionNote: Swift.String?
+        public var tainted: Swift.Bool
+        public var tier: SpaceCoordinatorTier
+        public var title: Swift.String
+        public var tokenBudgetCap: Swift.Int?
+        public var tokensUsed: Swift.Int
+        public var updatedAt: Swift.String
+
+        public struct BudgetPausedReason: APIStringEnum {
+            public let rawValue: Swift.String
+            public init(rawValue: Swift.String) { self.rawValue = rawValue }
+            public static let tokenCap = BudgetPausedReason(rawValue: "token_cap")
+            public static let rateLimit = BudgetPausedReason(rawValue: "rate_limit")
+            public static let allKnown: [BudgetPausedReason] = [tokenCap, rateLimit]
+        }
+
+        public init(
+            branches: [Swift.String]? = nil,
+            brief: Swift.String? = nil,
+            budgetPausedReason: BudgetPausedReason? = nil,
+            chatId: Swift.String,
+            chatState: ChatState,
+            coordinatorState: SpaceCoordinatorState,
+            createdAt: Swift.String,
+            digest: SpaceCoordinatorDigest? = nil,
+            harness: Swift.String,
+            model: Swift.String,
+            pendingApprovals: Swift.Int,
+            personaColor: Swift.String? = nil,
+            personaId: Swift.String? = nil,
+            personaName: Swift.String? = nil,
+            prNumber: Swift.Int? = nil,
+            prState: Swift.String? = nil,
+            prUrl: Swift.String? = nil,
+            repoUrl: Swift.String? = nil,
+            resolutionNote: Swift.String? = nil,
+            tainted: Swift.Bool,
+            tier: SpaceCoordinatorTier,
+            title: Swift.String,
+            tokenBudgetCap: Swift.Int? = nil,
+            tokensUsed: Swift.Int,
+            updatedAt: Swift.String
+        ) {
+            self.branches = branches
+            self.brief = brief
+            self.budgetPausedReason = budgetPausedReason
+            self.chatId = chatId
+            self.chatState = chatState
+            self.coordinatorState = coordinatorState
+            self.createdAt = createdAt
+            self.digest = digest
+            self.harness = harness
+            self.model = model
+            self.pendingApprovals = pendingApprovals
+            self.personaColor = personaColor
+            self.personaId = personaId
+            self.personaName = personaName
+            self.prNumber = prNumber
+            self.prState = prState
+            self.prUrl = prUrl
+            self.repoUrl = repoUrl
+            self.resolutionNote = resolutionNote
+            self.tainted = tainted
+            self.tier = tier
+            self.title = title
+            self.tokenBudgetCap = tokenBudgetCap
+            self.tokensUsed = tokensUsed
+            self.updatedAt = updatedAt
+        }
+
+        enum CodingKeys: Swift.String, CodingKey {
+            case branches
+            case brief
+            case budgetPausedReason = "budget_paused_reason"
+            case chatId = "chat_id"
+            case chatState = "chat_state"
+            case coordinatorState = "coordinator_state"
+            case createdAt = "created_at"
+            case digest
+            case harness
+            case model
+            case pendingApprovals = "pending_approvals"
+            case personaColor = "persona_color"
+            case personaId = "persona_id"
+            case personaName = "persona_name"
+            case prNumber = "pr_number"
+            case prState = "pr_state"
+            case prUrl = "pr_url"
+            case repoUrl = "repo_url"
+            case resolutionNote = "resolution_note"
+            case tainted
+            case tier
+            case title
+            case tokenBudgetCap = "token_budget_cap"
+            case tokensUsed = "tokens_used"
+            case updatedAt = "updated_at"
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.branches = try c.decodeIfPresent([Swift.String].self, forKey: .branches)
+            self.brief = try c.decodeIfPresent(Swift.String.self, forKey: .brief)
+            self.budgetPausedReason = try c.decodeIfPresent(BudgetPausedReason.self, forKey: .budgetPausedReason)
+            self.chatId = try c.decode(Swift.String.self, forKey: .chatId)
+            self.chatState = try c.decode(ChatState.self, forKey: .chatState)
+            self.coordinatorState = try c.decode(SpaceCoordinatorState.self, forKey: .coordinatorState)
+            self.createdAt = try c.decode(Swift.String.self, forKey: .createdAt)
+            self.digest = try c.decodeIfPresent(SpaceCoordinatorDigest.self, forKey: .digest)
+            self.harness = try c.decode(Swift.String.self, forKey: .harness)
+            self.model = try c.decode(Swift.String.self, forKey: .model)
+            self.pendingApprovals = try c.decode(Swift.Int.self, forKey: .pendingApprovals)
+            self.personaColor = try c.decodeIfPresent(Swift.String.self, forKey: .personaColor)
+            self.personaId = try c.decodeIfPresent(Swift.String.self, forKey: .personaId)
+            self.personaName = try c.decodeIfPresent(Swift.String.self, forKey: .personaName)
+            self.prNumber = try c.decodeIfPresent(Swift.Int.self, forKey: .prNumber)
+            self.prState = try c.decodeIfPresent(Swift.String.self, forKey: .prState)
+            self.prUrl = try c.decodeIfPresent(Swift.String.self, forKey: .prUrl)
+            self.repoUrl = try c.decodeIfPresent(Swift.String.self, forKey: .repoUrl)
+            self.resolutionNote = try c.decodeIfPresent(Swift.String.self, forKey: .resolutionNote)
+            self.tainted = try c.decode(Swift.Bool.self, forKey: .tainted)
+            self.tier = try c.decode(SpaceCoordinatorTier.self, forKey: .tier)
+            self.title = try c.decode(Swift.String.self, forKey: .title)
+            self.tokenBudgetCap = try c.decodeIfPresent(Swift.Int.self, forKey: .tokenBudgetCap)
+            self.tokensUsed = try c.decode(Swift.Int.self, forKey: .tokensUsed)
+            self.updatedAt = try c.decode(Swift.String.self, forKey: .updatedAt)
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encodeIfPresent(branches, forKey: .branches)
+            try c.encodeIfPresent(brief, forKey: .brief)
+            try c.encodeIfPresent(budgetPausedReason, forKey: .budgetPausedReason)
+            try c.encode(chatId, forKey: .chatId)
+            try c.encode(chatState, forKey: .chatState)
+            try c.encode(coordinatorState, forKey: .coordinatorState)
+            try c.encode(createdAt, forKey: .createdAt)
+            try c.encodeIfPresent(digest, forKey: .digest)
+            try c.encode(harness, forKey: .harness)
+            try c.encode(model, forKey: .model)
+            try c.encode(pendingApprovals, forKey: .pendingApprovals)
+            try c.encodeIfPresent(personaColor, forKey: .personaColor)
+            try c.encodeIfPresent(personaId, forKey: .personaId)
+            try c.encodeIfPresent(personaName, forKey: .personaName)
+            try c.encodeIfPresent(prNumber, forKey: .prNumber)
+            try c.encodeIfPresent(prState, forKey: .prState)
+            try c.encodeIfPresent(prUrl, forKey: .prUrl)
+            try c.encodeIfPresent(repoUrl, forKey: .repoUrl)
+            try c.encodeIfPresent(resolutionNote, forKey: .resolutionNote)
+            try c.encode(tainted, forKey: .tainted)
+            try c.encode(tier, forKey: .tier)
+            try c.encode(title, forKey: .title)
+            try c.encodeIfPresent(tokenBudgetCap, forKey: .tokenBudgetCap)
+            try c.encode(tokensUsed, forKey: .tokensUsed)
+            try c.encode(updatedAt, forKey: .updatedAt)
+        }
+    }
+
+    public struct SpaceCoordinatorThreadsResponse: Codable, Sendable, Equatable {
+        public var activeCount: Swift.Int
+        public var coordinatorChatId: Swift.String?
+        public var defaultBudgetCap: Swift.Int?
+        public var defaultTier: SpaceCoordinatorTier
+        public var maxParallel: Swift.Int
+        public var spaceId: Swift.String
+        public var threads: [SpaceCoordinatorThread]
+
+        public init(
+            activeCount: Swift.Int,
+            coordinatorChatId: Swift.String? = nil,
+            defaultBudgetCap: Swift.Int? = nil,
+            defaultTier: SpaceCoordinatorTier,
+            maxParallel: Swift.Int,
+            spaceId: Swift.String,
+            threads: [SpaceCoordinatorThread]
+        ) {
+            self.activeCount = activeCount
+            self.coordinatorChatId = coordinatorChatId
+            self.defaultBudgetCap = defaultBudgetCap
+            self.defaultTier = defaultTier
+            self.maxParallel = maxParallel
+            self.spaceId = spaceId
+            self.threads = threads
+        }
+
+        enum CodingKeys: Swift.String, CodingKey {
+            case activeCount = "active_count"
+            case coordinatorChatId = "coordinator_chat_id"
+            case defaultBudgetCap = "default_budget_cap"
+            case defaultTier = "default_tier"
+            case maxParallel = "max_parallel"
+            case spaceId = "space_id"
+            case threads
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.activeCount = try c.decode(Swift.Int.self, forKey: .activeCount)
+            self.coordinatorChatId = try c.decodeIfPresent(Swift.String.self, forKey: .coordinatorChatId)
+            self.defaultBudgetCap = try c.decodeIfPresent(Swift.Int.self, forKey: .defaultBudgetCap)
+            self.defaultTier = try c.decode(SpaceCoordinatorTier.self, forKey: .defaultTier)
+            self.maxParallel = try c.decode(Swift.Int.self, forKey: .maxParallel)
+            self.spaceId = try c.decode(Swift.String.self, forKey: .spaceId)
+            self.threads = try c.decodeIfPresent([SpaceCoordinatorThread].self, forKey: .threads) ?? []
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(activeCount, forKey: .activeCount)
+            try c.encodeIfPresent(coordinatorChatId, forKey: .coordinatorChatId)
+            try c.encodeIfPresent(defaultBudgetCap, forKey: .defaultBudgetCap)
+            try c.encode(defaultTier, forKey: .defaultTier)
+            try c.encode(maxParallel, forKey: .maxParallel)
+            try c.encode(spaceId, forKey: .spaceId)
+            try c.encode(threads, forKey: .threads)
+        }
+    }
+
+    public struct SpaceCoordinatorTier: APIStringEnum {
+        public let rawValue: Swift.String
+        public init(rawValue: Swift.String) { self.rawValue = rawValue }
+        public static let auto = SpaceCoordinatorTier(rawValue: "auto")
+        public static let fast = SpaceCoordinatorTier(rawValue: "fast")
+        public static let standard = SpaceCoordinatorTier(rawValue: "standard")
+        public static let deep = SpaceCoordinatorTier(rawValue: "deep")
+        public static let allKnown: [SpaceCoordinatorTier] = [auto, fast, standard, deep]
+    }
+
+    public struct SpaceMemoryProposal: Codable, Sendable, Equatable {
+        public var coordinatorChatId: Swift.String
+        public var createdAt: Swift.String
+        public var decidedAt: Swift.String?
+        public var fact: Swift.String
+        public var id: Swift.String
+        public var memoryId: Swift.String?
+        public var runId: Swift.String?
+        public var spaceId: Swift.String
+        public var state: State
+        public var title: Swift.String
+        public var why: Swift.String
+
+        public struct State: APIStringEnum {
+            public let rawValue: Swift.String
+            public init(rawValue: Swift.String) { self.rawValue = rawValue }
+            public static let pending = State(rawValue: "pending")
+            public static let approved = State(rawValue: "approved")
+            public static let rejected = State(rawValue: "rejected")
+            public static let allKnown: [State] = [pending, approved, rejected]
+        }
+
+        public init(
+            coordinatorChatId: Swift.String,
+            createdAt: Swift.String,
+            decidedAt: Swift.String? = nil,
+            fact: Swift.String,
+            id: Swift.String,
+            memoryId: Swift.String? = nil,
+            runId: Swift.String? = nil,
+            spaceId: Swift.String,
+            state: State,
+            title: Swift.String,
+            why: Swift.String
+        ) {
+            self.coordinatorChatId = coordinatorChatId
+            self.createdAt = createdAt
+            self.decidedAt = decidedAt
+            self.fact = fact
+            self.id = id
+            self.memoryId = memoryId
+            self.runId = runId
+            self.spaceId = spaceId
+            self.state = state
+            self.title = title
+            self.why = why
+        }
+
+        enum CodingKeys: Swift.String, CodingKey {
+            case coordinatorChatId = "coordinator_chat_id"
+            case createdAt = "created_at"
+            case decidedAt = "decided_at"
+            case fact
+            case id
+            case memoryId = "memory_id"
+            case runId = "run_id"
+            case spaceId = "space_id"
+            case state
+            case title
+            case why
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.coordinatorChatId = try c.decode(Swift.String.self, forKey: .coordinatorChatId)
+            self.createdAt = try c.decode(Swift.String.self, forKey: .createdAt)
+            self.decidedAt = try c.decodeIfPresent(Swift.String.self, forKey: .decidedAt)
+            self.fact = try c.decode(Swift.String.self, forKey: .fact)
+            self.id = try c.decode(Swift.String.self, forKey: .id)
+            self.memoryId = try c.decodeIfPresent(Swift.String.self, forKey: .memoryId)
+            self.runId = try c.decodeIfPresent(Swift.String.self, forKey: .runId)
+            self.spaceId = try c.decode(Swift.String.self, forKey: .spaceId)
+            self.state = try c.decode(State.self, forKey: .state)
+            self.title = try c.decode(Swift.String.self, forKey: .title)
+            self.why = try c.decode(Swift.String.self, forKey: .why)
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(coordinatorChatId, forKey: .coordinatorChatId)
+            try c.encode(createdAt, forKey: .createdAt)
+            try c.encodeIfPresent(decidedAt, forKey: .decidedAt)
+            try c.encode(fact, forKey: .fact)
+            try c.encode(id, forKey: .id)
+            try c.encodeIfPresent(memoryId, forKey: .memoryId)
+            try c.encodeIfPresent(runId, forKey: .runId)
+            try c.encode(spaceId, forKey: .spaceId)
+            try c.encode(state, forKey: .state)
+            try c.encode(title, forKey: .title)
+            try c.encode(why, forKey: .why)
+        }
+    }
+
+    public struct SpaceMemoryProposalDecision: Codable, Sendable, Equatable {
+        public var decision: Decision
+
+        public struct Decision: APIStringEnum {
+            public let rawValue: Swift.String
+            public init(rawValue: Swift.String) { self.rawValue = rawValue }
+            public static let approve = Decision(rawValue: "approve")
+            public static let reject = Decision(rawValue: "reject")
+            public static let allKnown: [Decision] = [approve, reject]
+        }
+
+        public init(
+            decision: Decision
+        ) {
+            self.decision = decision
+        }
+
+        enum CodingKeys: Swift.String, CodingKey {
+            case decision
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.decision = try c.decode(Decision.self, forKey: .decision)
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(decision, forKey: .decision)
+        }
+    }
+
+    public struct SpaceMemoryProposalList: Codable, Sendable, Equatable {
+        public var proposals: [SpaceMemoryProposal]
+
+        public init(
+            proposals: [SpaceMemoryProposal]
+        ) {
+            self.proposals = proposals
+        }
+
+        enum CodingKeys: Swift.String, CodingKey {
+            case proposals
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.proposals = try c.decodeIfPresent([SpaceMemoryProposal].self, forKey: .proposals) ?? []
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(proposals, forKey: .proposals)
+        }
+    }
+
+    public struct SpaceThreadBudgetDecision: Codable, Sendable, Equatable {
+        public var action: Action
+        /// Additional tokens above current spend/cap when action is continue (defaults to 50000)
+        public var addTokens: Swift.Int?
+        /// Optional follow-up message to queue immediately after continuing
+        public var message: Swift.String?
+        /// When action is stop, mark the thread resolved instead of ready_for_review
+        public var resolve: Swift.Bool?
+        /// Remove the thread's token cap when action is continue
+        public var uncap: Swift.Bool?
+
+        public struct Action: APIStringEnum {
+            public let rawValue: Swift.String
+            public init(rawValue: Swift.String) { self.rawValue = rawValue }
+            public static let `continue` = Action(rawValue: "continue")
+            public static let stop = Action(rawValue: "stop")
+            public static let allKnown: [Action] = [`continue`, stop]
+        }
+
+        public init(
+            action: Action,
+            addTokens: Swift.Int? = nil,
+            message: Swift.String? = nil,
+            resolve: Swift.Bool? = nil,
+            uncap: Swift.Bool? = nil
+        ) {
+            self.action = action
+            self.addTokens = addTokens
+            self.message = message
+            self.resolve = resolve
+            self.uncap = uncap
+        }
+
+        enum CodingKeys: Swift.String, CodingKey {
+            case action
+            case addTokens = "add_tokens"
+            case message
+            case resolve
+            case uncap
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.action = try c.decode(Action.self, forKey: .action)
+            self.addTokens = try c.decodeIfPresent(Swift.Int.self, forKey: .addTokens)
+            self.message = try c.decodeIfPresent(Swift.String.self, forKey: .message)
+            self.resolve = try c.decodeIfPresent(Swift.Bool.self, forKey: .resolve)
+            self.uncap = try c.decodeIfPresent(Swift.Bool.self, forKey: .uncap)
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(action, forKey: .action)
+            try c.encodeIfPresent(addTokens, forKey: .addTokens)
+            try c.encodeIfPresent(message, forKey: .message)
+            try c.encodeIfPresent(resolve, forKey: .resolve)
+            try c.encodeIfPresent(uncap, forKey: .uncap)
         }
     }
 
@@ -26882,10 +27619,11 @@ extension API {
             public static let ticket = Purpose(rawValue: "ticket")
             public static let planning = Purpose(rawValue: "planning")
             public static let chat = Purpose(rawValue: "chat")
+            public static let spaceCoordinator = Purpose(rawValue: "space_coordinator")
             public static let research = Purpose(rawValue: "research")
             public static let workflow = Purpose(rawValue: "workflow")
             public static let learning = Purpose(rawValue: "learning")
-            public static let allKnown: [Purpose] = [ticket, planning, chat, research, workflow, learning]
+            public static let allKnown: [Purpose] = [ticket, planning, chat, spaceCoordinator, research, workflow, learning]
         }
 
         public init(
@@ -29002,6 +29740,15 @@ extension API {
         }
     }
 
+    public struct ListChatSpaceMemoryProposalsState: APIStringEnum {
+        public let rawValue: Swift.String
+        public init(rawValue: Swift.String) { self.rawValue = rawValue }
+        public static let pending = ListChatSpaceMemoryProposalsState(rawValue: "pending")
+        public static let approved = ListChatSpaceMemoryProposalsState(rawValue: "approved")
+        public static let rejected = ListChatSpaceMemoryProposalsState(rawValue: "rejected")
+        public static let allKnown: [ListChatSpaceMemoryProposalsState] = [pending, approved, rejected]
+    }
+
     public struct ListChatSpaceRepositoriesResponse: Codable, Sendable, Equatable {
         public var repositories: [ChatSpaceRepository]
 
@@ -30701,10 +31448,11 @@ extension API {
         public static let ticket = ListRunsPurpose(rawValue: "ticket")
         public static let planning = ListRunsPurpose(rawValue: "planning")
         public static let chat = ListRunsPurpose(rawValue: "chat")
+        public static let spaceCoordinator = ListRunsPurpose(rawValue: "space_coordinator")
         public static let research = ListRunsPurpose(rawValue: "research")
         public static let workflow = ListRunsPurpose(rawValue: "workflow")
         public static let learning = ListRunsPurpose(rawValue: "learning")
-        public static let allKnown: [ListRunsPurpose] = [ticket, planning, chat, research, workflow, learning]
+        public static let allKnown: [ListRunsPurpose] = [ticket, planning, chat, spaceCoordinator, research, workflow, learning]
     }
 
     public struct ListRunsResponse: Codable, Sendable, Equatable {

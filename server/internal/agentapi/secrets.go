@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -252,10 +253,20 @@ func requestSecretApproval(ctx context.Context, d Deps, chatID uuid.UUID, person
 	if err != nil {
 		return "", errors.New("Couldn't ask the person for approval.")
 	}
+	if err := runs.SyncCoordinatorChildState(logged, d.Q, chatID); err != nil {
+		slog.Warn("sync coordinator child state on secret approval", "chat_id", chatID, "err", err)
+	}
 	refusal := awaitDecision(ctx, func(ctx context.Context) (string, error) {
 		cur, err := d.Q.GetUserSecretApproval(ctx, a.ID)
 		return cur.State, err
-	}, func() { _ = d.Q.ExpireUserSecretApproval(logged, a.ID) })
+	}, func() {
+		if err := d.Q.ExpireUserSecretApproval(logged, a.ID); err != nil {
+			slog.Warn("expire user secret approval", "id", a.ID, "err", err)
+		}
+		if err := runs.SyncCoordinatorChildState(logged, d.Q, chatID); err != nil {
+			slog.Warn("sync coordinator child state on secret expire", "chat_id", chatID, "err", err)
+		}
+	})
 	return refusal, nil
 }
 

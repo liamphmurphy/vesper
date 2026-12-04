@@ -112,10 +112,14 @@ func (s *Server) toSpaces(ctx context.Context, spaces []store.ChatSpace) ([]api.
 		if lastActivity.IsZero() {
 			lastActivity = sp.UpdatedAt
 		}
+		maxParallel := int(sp.CoordinatorMaxParallel)
+		defaultTier := api.SpaceCoordinatorTier(sp.CoordinatorDefaultTier)
 		item := api.ChatSpace{Id: sp.ID, Name: sp.Name, Description: sp.Description, Color: api.ChatSpaceColor(sp.Color), Instructions: sp.Instructions,
 			PersonaId: sp.PersonaID, ConnectorIds: sp.ConnectorIds, SpaceMemory: sp.SpaceMemory, ChatCount: int(st.ChatCount), SourceCount: int(st.SourceCount),
 			MemoryCount: int(st.MemoryCount), RepoCount: &repoCount, KnowledgeCount: &knowledgeCount, OpenTaskCount: &openTaskCount,
-			Repositories: &repos, KnowledgeLinks: &links, InlineTokens: runs.SpaceInlineTokens(sources), LastActivityAt: &lastActivity, CreatedAt: sp.CreatedAt, UpdatedAt: sp.UpdatedAt}
+			Repositories: &repos, KnowledgeLinks: &links, InlineTokens: runs.SpaceInlineTokens(sources), LastActivityAt: &lastActivity,
+			CoordinatorChatId: sp.CoordinatorChatID, CoordinatorDefaultTier: &defaultTier, CoordinatorThreadBudgetTokens: sp.CoordinatorThreadBudgetTokens,
+			CoordinatorMaxParallel: &maxParallel, CreatedAt: sp.CreatedAt, UpdatedAt: sp.UpdatedAt}
 		if sp.PersonaID != nil {
 			if p, ok := personasByID[*sp.PersonaID]; ok {
 				item.Persona = &api.ChatSpacePersonaRef{Id: p.ID, Name: p.Name, Color: p.Color, AvatarUrl: personaAvatarURL(p)}
@@ -166,7 +170,12 @@ func (s *Server) CreateChatSpace(ctx context.Context, req api.CreateChatSpaceReq
 	}
 	b := req.Body
 	in := runs.SpaceInput{Name: &b.Name, Description: b.Description, Instructions: b.Instructions, PersonaID: b.PersonaId, Project: b.Project,
-		ConnectorIDs: b.ConnectorIds, SpaceMemory: b.SpaceMemory}
+		ConnectorIDs: b.ConnectorIds, SpaceMemory: b.SpaceMemory, CoordinatorEnabled: b.CoordinatorEnabled,
+		CoordinatorThreadBudgetTokens: b.CoordinatorThreadBudgetTokens, CoordinatorMaxParallel: b.CoordinatorMaxParallel}
+	if b.CoordinatorDefaultTier != nil {
+		tier := string(*b.CoordinatorDefaultTier)
+		in.CoordinatorDefaultTier = &tier
+	}
 	if w := b.Work; w != nil {
 		if b.Project != nil {
 			return nil, apperr.Invalid("project", "a space that tracks work files tickets under its own key")
@@ -208,7 +217,13 @@ func (s *Server) UpdateChatSpace(ctx context.Context, req api.UpdateChatSpaceReq
 		return nil, apperr.Invalid("body", "required")
 	}
 	b := req.Body
-	in := runs.SpaceInput{Name: b.Name, Description: b.Description, Instructions: b.Instructions, Project: b.Project, ConnectorIDs: b.ConnectorIds, SpaceMemory: b.SpaceMemory}
+	in := runs.SpaceInput{Name: b.Name, Description: b.Description, Instructions: b.Instructions, Project: b.Project, ConnectorIDs: b.ConnectorIds, SpaceMemory: b.SpaceMemory,
+		CoordinatorEnabled: b.CoordinatorEnabled, CoordinatorThreadBudgetTokens: b.CoordinatorThreadBudgetTokens,
+		ClearCoordinatorThreadBudget: deref(b.ClearCoordinatorThreadBudget), CoordinatorMaxParallel: b.CoordinatorMaxParallel}
+	if b.CoordinatorDefaultTier != nil {
+		tier := string(*b.CoordinatorDefaultTier)
+		in.CoordinatorDefaultTier = &tier
+	}
 	if b.Color != nil {
 		in.Color = (*string)(b.Color)
 	}
@@ -677,9 +692,11 @@ func (s *Server) ListMyCanvases(ctx context.Context, _ api.ListMyCanvasesRequest
 	return out, nil
 }
 
-// chatSpaceRefs renders the spaces the chats are in, by space id.
-func (s *Server) chatSpaceRefs(ctx context.Context, chats []store.ChatSession) (map[uuid.UUID]api.ChatSpaceRef, error) {
+// chatSpaceRefs renders the spaces the chats are in, by space id, along with
+// each space's active coordinator_chat_id (if Coordinator mode is enabled).
+func (s *Server) chatSpaceRefs(ctx context.Context, chats []store.ChatSession) (map[uuid.UUID]api.ChatSpaceRef, map[uuid.UUID]uuid.UUID, error) {
 	out := map[uuid.UUID]api.ChatSpaceRef{}
+	coordBySpace := map[uuid.UUID]uuid.UUID{}
 	var ids []uuid.UUID
 	for _, c := range chats {
 		if c.SpaceID != nil && !slices.Contains(ids, *c.SpaceID) {
@@ -687,16 +704,16 @@ func (s *Server) chatSpaceRefs(ctx context.Context, chats []store.ChatSession) (
 		}
 	}
 	if len(ids) == 0 {
-		return out, nil
+		return out, coordBySpace, nil
 	}
 	u, _, ws := me(ctx)
 	spaces, err := s.Q.ChatSpacesByIDs(ctx, store.ChatSpacesByIDsParams{Ids: ids, WorkspaceID: ws, UserID: u.ID})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	stats, err := s.Q.ChatSpaceStats(ctx, ids)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	sources := map[uuid.UUID]int{}
 	for _, st := range stats {
@@ -705,8 +722,11 @@ func (s *Server) chatSpaceRefs(ctx context.Context, chats []store.ChatSession) (
 	for _, sp := range spaces {
 		out[sp.ID] = api.ChatSpaceRef{Id: sp.ID, Name: sp.Name, Color: api.ChatSpaceColor(sp.Color), SpaceMemory: sp.SpaceMemory,
 			SourceCount: sources[sp.ID], HasInstructions: strings.TrimSpace(sp.Instructions) != ""}
+		if sp.CoordinatorChatID != nil {
+			coordBySpace[sp.ID] = *sp.CoordinatorChatID
+		}
 	}
-	return out, nil
+	return out, coordBySpace, nil
 }
 
 // chatSpaceFilter resolves GET /chats?space= to ListChatsForUser's filter.

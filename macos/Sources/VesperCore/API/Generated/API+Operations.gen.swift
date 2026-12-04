@@ -516,6 +516,31 @@ extension API {
         )
     }
 
+    /// List Space Coordinator child threads with live status, spend, approvals, and digests
+    ///
+    /// `GET /chat-spaces/{spaceId}/coordinator/threads`
+    public static func listChatSpaceCoordinatorThreads(spaceId: Swift.String, states: Swift.String? = nil, limit: Swift.Int? = nil) -> APIRequest<SpaceCoordinatorThreadsResponse> {
+        var _query: [URLQueryItem] = []
+        APIQuery.append(&_query, "states", states)
+        APIQuery.append(&_query, "limit", limit)
+        return APIRequest(
+            method: "GET", template: "/chat-spaces/{spaceId}/coordinator/threads",
+            path: "/api/v1/chat-spaces/\(APIPath.escape(spaceId))/coordinator/threads",
+            query: _query, headers: [:], body: nil, decode: .json
+        )
+    }
+
+    /// Continue with more tokens (or uncap) or stop a budget-paused Space Coordinator child thread
+    ///
+    /// `POST /chat-spaces/{spaceId}/coordinator/threads/{chatId}/budget`
+    public static func decideSpaceThreadBudget(spaceId: Swift.String, chatId: Swift.String, body: SpaceThreadBudgetDecision) -> APIRequest<ChatSession> {
+        return APIRequest(
+            method: "POST", template: "/chat-spaces/{spaceId}/coordinator/threads/{chatId}/budget",
+            path: "/api/v1/chat-spaces/\(APIPath.escape(spaceId))/coordinator/threads/\(APIPath.escape(chatId))/budget",
+            query: [], headers: [:], body: APIRequestBody.json(body), decode: .json
+        )
+    }
+
     /// Live Knowledge folders and pages linked to a space
     ///
     /// `GET /chat-spaces/{spaceId}/knowledge`
@@ -557,6 +582,31 @@ extension API {
             method: "DELETE", template: "/chat-spaces/{spaceId}/knowledge/{linkId}",
             path: "/api/v1/chat-spaces/\(APIPath.escape(spaceId))/knowledge/\(APIPath.escape(linkId))",
             query: [], headers: [:], body: nil, decode: .empty
+        )
+    }
+
+    /// List Space memory proposals staged by the Space Coordinator
+    ///
+    /// `GET /chat-spaces/{spaceId}/memory-proposals`
+    public static func listChatSpaceMemoryProposals(spaceId: Swift.String, state: ListChatSpaceMemoryProposalsState? = nil, limit: Swift.Int? = nil) -> APIRequest<SpaceMemoryProposalList> {
+        var _query: [URLQueryItem] = []
+        APIQuery.append(&_query, "state", state)
+        APIQuery.append(&_query, "limit", limit)
+        return APIRequest(
+            method: "GET", template: "/chat-spaces/{spaceId}/memory-proposals",
+            path: "/api/v1/chat-spaces/\(APIPath.escape(spaceId))/memory-proposals",
+            query: _query, headers: [:], body: nil, decode: .json
+        )
+    }
+
+    /// Approve (writing into Space memory) or reject a pending Space memory proposal
+    ///
+    /// `POST /chat-spaces/{spaceId}/memory-proposals/{proposalId}/decide`
+    public static func decideChatSpaceMemoryProposal(spaceId: Swift.String, proposalId: Swift.String, body: SpaceMemoryProposalDecision) -> APIRequest<SpaceMemoryProposal> {
+        return APIRequest(
+            method: "POST", template: "/chat-spaces/{spaceId}/memory-proposals/{proposalId}/decide",
+            path: "/api/v1/chat-spaces/\(APIPath.escape(spaceId))/memory-proposals/\(APIPath.escape(proposalId))/decide",
+            query: [], headers: [:], body: APIRequestBody.json(body), decode: .json
         )
     }
 
@@ -2507,9 +2557,10 @@ extension API {
     /// Attention items for the local user, including resolved history
     ///
     /// `GET /inbox`
-    public static func listInbox(project: Swift.String? = nil) -> APIRequest<ListInboxResponse> {
+    public static func listInbox(project: Swift.String? = nil, spaceId: Swift.String? = nil) -> APIRequest<ListInboxResponse> {
         var _query: [URLQueryItem] = []
         APIQuery.append(&_query, "project", project)
+        APIQuery.append(&_query, "space_id", spaceId)
         return APIRequest(
             method: "GET", template: "/inbox",
             path: "/api/v1/inbox",

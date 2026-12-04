@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -115,10 +116,20 @@ func awaitConnectorApproval(ctx context.Context, d Deps, conn store.Connector, c
 	if err != nil {
 		return "Couldn't ask the person for approval."
 	}
+	if err := runs.SyncCoordinatorChildState(store0, d.Q, chat.ID); err != nil {
+		slog.Warn("sync coordinator child state on connector approval", "chat_id", chat.ID, "err", err)
+	}
 	return awaitDecision(ctx, func(ctx context.Context) (string, error) {
 		cur, err := d.Q.GetConnectorApproval(ctx, a.ID)
 		return cur.State, err
-	}, func() { _ = d.Q.ExpireConnectorApproval(store0, a.ID) })
+	}, func() {
+		if err := d.Q.ExpireConnectorApproval(store0, a.ID); err != nil {
+			slog.Warn("expire connector approval", "id", a.ID, "err", err)
+		}
+		if err := runs.SyncCoordinatorChildState(store0, d.Q, chat.ID); err != nil {
+			slog.Warn("sync coordinator child state on connector expire", "chat_id", chat.ID, "err", err)
+		}
+	})
 }
 
 // awaitDecision polls an approval until the person decides or the wait runs
