@@ -69,17 +69,36 @@ func (s *Server) evalsRoutes(mux *http.ServeMux) {
 			s.responseError(w, r, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"suites": suites})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"suites":  suites,
+			"presets": evals.BuiltinPresetSummaries(),
+		})
 	})
 
 	mux.HandleFunc("POST /api/v1/evals/suites", func(w http.ResponseWriter, r *http.Request) {
 		u, _, ws := me(r.Context())
-		var body evals.CreateSuiteInput
+		var body struct {
+			Preset string `json:"preset,omitempty"`
+			evals.CreateSuiteInput
+		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20)).Decode(&body); err != nil {
 			s.responseError(w, r, apperr.Invalid("body", "invalid JSON"))
 			return
 		}
-		suite, err := s.evalsService().CreateSuite(r.Context(), ws, u.ID, body)
+		if presetID := strings.TrimSpace(body.Preset); presetID != "" {
+			suite, created, err := s.evalsService().InstallPreset(r.Context(), ws, u.ID, presetID)
+			if err != nil {
+				s.responseError(w, r, err)
+				return
+			}
+			status := http.StatusOK
+			if created {
+				status = http.StatusCreated
+			}
+			writeJSON(w, status, suite)
+			return
+		}
+		suite, err := s.evalsService().CreateSuite(r.Context(), ws, u.ID, body.CreateSuiteInput)
 		if err != nil {
 			s.responseError(w, r, err)
 			return
