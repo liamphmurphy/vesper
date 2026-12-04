@@ -20,7 +20,7 @@ func TestLocalHarnessInvocation(t *testing.T) {
 		Dir:      "/workspace/repo",
 		MCPURL:   "http://127.0.0.1:8000/mcp",
 		Token:    "vsp_tok_123",
-		TokenEnv: "LAZYAGENTS_TOKEN",
+		TokenEnv: "VESPER_TOKEN",
 	}
 	turn := Turn{
 		Spec: agentdef.Resolved{
@@ -64,7 +64,7 @@ func TestLocalHarnessInvocation(t *testing.T) {
 		"VESPER_LOCAL_SESSION_ID":    "sess-42",
 		"VESPER_LOCAL_SYSTEM_APPEND": "Be concise.",
 		"VESPER_LOCAL_READONLY":      "1",
-		"LAZYAGENTS_TOKEN":           "vsp_tok_123",
+		"VESPER_TOKEN":           "vsp_tok_123",
 	}
 	for k, want := range wantEnv {
 		if got := inv.Env[k]; got != want {
@@ -72,7 +72,7 @@ func TestLocalHarnessInvocation(t *testing.T) {
 		}
 	}
 
-	promptBytes, ok := inv.Files[".lazyagents/turn1-local-prompt.txt"]
+	promptBytes, ok := inv.Files[".vesper-run/turn1-local-prompt.txt"]
 	if !ok || string(promptBytes) != "Explain this package." {
 		t.Fatalf("unexpected prompt file: ok=%v content=%q", ok, string(promptBytes))
 	}

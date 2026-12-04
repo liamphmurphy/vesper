@@ -18,7 +18,7 @@ import (
 // their bytes and names never go into run events or logs.
 
 // referenceDir holds a chat workspace's reference images, one per role.
-const referenceDir = ".lazyagents/references/"
+const referenceDir = ".vesper-run/references/"
 
 // referenceRoles are the roles in the order they are delivered.
 var referenceRoles = []string{runs.ReferencePersona, runs.ReferencePerson}

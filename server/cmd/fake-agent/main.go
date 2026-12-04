@@ -1,7 +1,7 @@
 // Command fake-agent plays an agent over the real Agent API (MCP), so the
 // whole loop can be demoed and tested without an LLM or API keys:
 //
-//	LAZYAGENTS_TOKEN=vsp_… go run ./cmd/fake-agent -url http://localhost:8000/mcp -ticket PAY-214
+//	VESPER_TOKEN=vsp_… go run ./cmd/fake-agent -url http://localhost:8000/mcp -ticket PAY-214
 //
 // It claims the ticket, reads its context, posts a plan, runs "tests",
 // requests db:migrate approval and waits for a person to approve it in the
@@ -37,9 +37,12 @@ func main() {
 		"SQL to request approval for (db:migrate)")
 	pace := flag.Duration("pace", 700*time.Millisecond, "pause between steps so people can watch")
 	flag.Parse()
-	token := os.Getenv("LAZYAGENTS_TOKEN")
+	token := os.Getenv("VESPER_TOKEN")
 	if token == "" {
-		log.Fatal("set LAZYAGENTS_TOKEN (mint one on the agent's Tokens tab)")
+		token = os.Getenv("LAZYAGENTS_TOKEN")
+	}
+	if token == "" {
+		log.Fatal("set VESPER_TOKEN (mint one on the agent's Tokens tab)")
 	}
 
 	ctx := context.Background()

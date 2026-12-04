@@ -312,7 +312,7 @@ func TestChatPushRequestIsStagedThenShipped(t *testing.T) {
 	if _, err := e.runs.SetChatRepository(e.ctx, e.ws, e.me.ID, chat.ID, "acme/alpha", nil); err != nil {
 		t.Fatal(err)
 	}
-	dir := ".lazyagents/repos/acme/alpha"
+	dir := ".vesper-run/repos/acme/alpha"
 	reply := e.postSh(chat.ID, "cd "+dir+" && git checkout -q -b feat/push-me && echo hi > new.txt && git add new.txt && git commit -qm 'Add new' && echo wip >> README.md && echo token=${GH_TOKEN:-none}")
 	if !strings.Contains(reply, "err=<nil>") || !strings.Contains(reply, "token=none") {
 		t.Fatalf("the turn must hold no token: %s", reply)
@@ -444,7 +444,7 @@ func TestChatCodeReviewTreeSnapshotAndCleanup(t *testing.T) {
 	if _, err := e.runs.SetChatRepository(e.ctx, e.ws, e.me.ID, chat.ID, "acme/alpha", nil); err != nil {
 		t.Fatal(err)
 	}
-	dir := ".lazyagents/repos/acme/alpha"
+	dir := ".vesper-run/repos/acme/alpha"
 	cmd := strings.Join([]string{
 		"cd " + dir,
 		"git checkout -q -b feat/tree-view",
@@ -457,8 +457,8 @@ func TestChatCodeReviewTreeSnapshotAndCleanup(t *testing.T) {
 		"git add -A",
 		`git commit -qm 'branch changes'`,
 		`printf 'uncommitted line\n' > untracked.txt`,
-		`mkdir -p .lazyagents/secret`,
-		`printf 'hidden\n' > .lazyagents/secret/leak.txt`,
+		`mkdir -p .vesper-run/secret`,
+		`printf 'hidden\n' > .vesper-run/secret/leak.txt`,
 		`printf 'instructions\n' > AGENTS.md`,
 	}, " && ")
 	reply := e.postSh(chat.ID, cmd)
@@ -497,7 +497,7 @@ func TestChatCodeReviewTreeSnapshotAndCleanup(t *testing.T) {
 		t.Fatalf("untracked.txt = %+v (ok=%v)", f, ok)
 	}
 	// Deleted / renamed-from / workspace-excluded files are omitted from tree
-	for _, excluded := range []string{"old.txt", "gone.txt", "AGENTS.md", ".lazyagents/secret/leak.txt"} {
+	for _, excluded := range []string{"old.txt", "gone.txt", "AGENTS.md", ".vesper-run/secret/leak.txt"} {
 		if _, ok := byPath[excluded]; ok {
 			t.Fatalf("%s must not be in tree", excluded)
 		}
@@ -591,7 +591,7 @@ func TestChatPushRequestStageFailurePreservesRemoteReason(t *testing.T) {
 	if _, err := e.runs.SetChatRepository(e.ctx, e.ws, e.me.ID, chat.ID, "acme/alpha", nil); err != nil {
 		t.Fatal(err)
 	}
-	dir := ".lazyagents/repos/acme/alpha"
+	dir := ".vesper-run/repos/acme/alpha"
 	reply := e.postSh(chat.ID, "cd "+dir+" && git checkout -q -b feat/push-fail && echo hi > new.txt && git add new.txt && git commit -qm 'Add new'")
 	if !strings.Contains(reply, "err=<nil>") {
 		t.Fatalf("setup command failed: %s", reply)
@@ -648,7 +648,7 @@ func setupAlphaChatEnv(t *testing.T) (env, string, *fakeGitHub, *httptest.Server
 	if _, err := e.runs.SetChatRepository(e.ctx, e.ws, e.me.ID, chat.ID, "acme/alpha", nil); err != nil {
 		t.Fatal(err)
 	}
-	return e, bare, gh, srv, chat, ".lazyagents/repos/acme/alpha"
+	return e, bare, gh, srv, chat, ".vesper-run/repos/acme/alpha"
 }
 
 func listCheckpointRefs(t *testing.T, bare string) []string {

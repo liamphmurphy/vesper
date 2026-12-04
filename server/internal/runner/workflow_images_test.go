@@ -195,7 +195,7 @@ func TestWorkflowImagePipeline(t *testing.T) {
 	e.waitRun(run.ID, "done")
 	msgs := e.chatMsgs(run.ChatID)
 	last := msgs[len(msgs)-1]
-	if last.Role != "assistant" || strings.Contains(last.BodyMd, ".lazyagents/outbox") {
+	if last.Role != "assistant" || strings.Contains(last.BodyMd, ".vesper-run/outbox") {
 		t.Fatalf("%+v", last)
 	}
 	atts, err := e.q.ListChatAttachmentsForMessages(e.ctx, []uuid.UUID{last.ID})
@@ -258,7 +258,7 @@ func TestWorkflowImageToolPolicy(t *testing.T) {
 		}
 		return d.Decision
 	}
-	cp := map[string]any{"command": "cp /home/x/.codex/generated_images/thread-1/a.png .lazyagents/outbox/a.png"}
+	cp := map[string]any{"command": "cp /home/x/.codex/generated_images/thread-1/a.png .vesper-run/outbox/a.png"}
 	if got := check("Bash", cp); got != "allow" {
 		t.Fatalf("copying to the outbox: %s", got)
 	}

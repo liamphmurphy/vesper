@@ -79,8 +79,8 @@ func TestChatInstructionsFitEveryHarness(t *testing.T) {
 					t.Errorf("%q is a skill now, not inline", moved)
 				}
 			}
-			if strings.Contains(section, ".lazyagents/skills/") {
-				t.Error("every harness discovers its skills natively: no index pointing at .lazyagents/skills")
+			if strings.Contains(section, ".vesper-run/skills/") {
+				t.Error("every harness discovers its skills natively: no index pointing at .vesper-run/skills")
 			}
 			// get_run's efficiency summary reads what each turn started with.
 			var bytes, skills int

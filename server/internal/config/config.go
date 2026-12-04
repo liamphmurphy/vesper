@@ -151,11 +151,11 @@ func Load() (Config, error) {
 		Addr:        env("API_ADDR", ":8000"),
 		DatabaseURL: env("DATABASE_URL", "postgres://lazyagents:lazyagents@localhost:5432/lazyagents?sslmode=disable"),
 		Blob: Blob{
-			Dir:            env("BLOB_DIR", ".lazyagents/blobs"),
+			Dir:            env("BLOB_DIR", ".vesper-run/blobs"),
 			Buckets:        splitList(env("BLOB_BUCKETS", "artifacts,run-logs")),
 			ArtifactBucket: env("BLOB_ARTIFACT_BUCKET", "artifacts"),
 		},
-		Version:        env("LAZYAGENTS_VERSION", "dev"),
+		Version:        env("VESPER_VERSION", env("LAZYAGENTS_VERSION", "dev")),
 		LocalUserName:  env("LOCAL_USER_NAME", "Local user"),
 		LocalUserEmail: env("LOCAL_USER_EMAIL", "me@localhost"),
 		SecretsKey:     env("SECRETS_KEY", ""),
@@ -177,8 +177,8 @@ func Load() (Config, error) {
 	}
 	r := Runner{
 		Backend:        env("RUNNER_BACKEND", "microvm"),
-		DataDir:        env("RUNNER_DATA_DIR", ".lazyagents/runs"),
-		VMDir:          env("RUNNER_VM_DIR", ".lazyagents/vm"),
+		DataDir:        env("RUNNER_DATA_DIR", ".vesper-run/runs"),
+		VMDir:          env("RUNNER_VM_DIR", ".vesper-run/vm"),
 		KernelPath:     env("RUNNER_KERNEL_PATH", ""),
 		RootfsPath:     env("RUNNER_ROOTFS_PATH", ""),
 		ClaudeBin:      env("RUNNER_CLAUDE_BIN", ""),

@@ -112,7 +112,7 @@ func (e *chatEnv) generatedStep(t *testing.T, blobs *fakeBlobs, wf, chat string)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := e.runs.SubmitWorkflowOutput(t.Context(), agent, "A map ![map](.lazyagents/outbox/map.png)", ""); err != nil {
+	if err := e.runs.SubmitWorkflowOutput(t.Context(), agent, "A map ![map](.vesper-run/outbox/map.png)", ""); err != nil {
 		t.Fatal(err)
 	}
 	e.setRunState(t, agent, "completed")
@@ -184,7 +184,7 @@ func TestWorkflowImagesReachOutputs(t *testing.T) {
 	}, [][2]string{{"start", "gen"}, {"gen", "check"}, {"check", "ok"}, {"ok", "lib"}, {"ok", "page"}, {"ok", "tick"}})
 	chat := e.newChat(map[string]any{"persona_id": e.imagePersona(t, "Painter", true)})["id"].(string)
 	id, im := e.generatedStep(t, blobs, wf, chat)
-	run := e.finishWFStep(t, id, "check", "PASS ![map](.lazyagents/outbox/map.png)")
+	run := e.finishWFStep(t, id, "check", "PASS ![map](.vesper-run/outbox/map.png)")
 
 	gate := e.wfStep(run, "ok")
 	shown, _ := gate["images"].([]any)

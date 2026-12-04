@@ -719,7 +719,8 @@ public struct ChatTurnActivity: Sendable, Equatable {
         case "propose_pr_gate_settings":
             return ChatStatusInfo(kind: .persona, phrase: "proposing PR quality gate settings")
         case "Read", "read", "read_file", "LS", "list", "list_dir":
-            if let fp = input["file_path"]?.stringValue, fp.contains(".lazyagents/attachments/generated/") {
+            if let fp = input["file_path"]?.stringValue,
+               fp.contains(".vesper-run/attachments/generated/") || fp.contains(".lazyagents/attachments/generated/") {
                 return ChatStatusInfo(kind: .imageView, phrase: "looking at the image")
             }
             return ChatStatusInfo(kind: .readingCode, phrase: "reading the code")
@@ -2086,7 +2087,7 @@ public struct ChatTurnActivity: Sendable, Equatable {
 
     private static func shellStatus(_ command: String) -> ChatStatusInfo {
         let c = command.lowercased()
-        if c.contains(".lazyagents/outbox") { return ChatStatusInfo(kind: .image, phrase: "saving the image") }
+        if c.contains(".vesper-run/outbox") || c.contains(".lazyagents/outbox") { return ChatStatusInfo(kind: .image, phrase: "saving the image") }
         if c.contains("git ") && c.contains(" push") { return ChatStatusInfo(kind: .push, phrase: "pushing its branch") }
         if c.contains("git ") && c.contains(" commit") { return ChatStatusInfo(kind: .commit, phrase: "committing changes") }
         if c.contains("gh pr") { return ChatStatusInfo(kind: .pullRequest, phrase: "preparing a pull request") }

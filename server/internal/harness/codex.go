@@ -29,7 +29,7 @@ func codexHookRelPath(tag string) string {
 	if tag == "" {
 		return toolHookPath
 	}
-	return path.Join(".lazyagents", tag+"-tool-policy.py")
+	return path.Join(".vesper-run", tag+"-tool-policy.py")
 }
 
 type codexConfigBuild struct {
@@ -48,8 +48,8 @@ func codexHookEnv(ws Workspace, rel string, noTools bool) (map[string]string, er
 		}
 		command := "python3 '" + strings.ReplaceAll(hookPath, "'", "'\"'\"'") + "'"
 		return map[string]string{
-			"LAZYAGENTS_POLICY_HOOK_PATH":    hookPath,
-			"LAZYAGENTS_POLICY_HOOK_COMMAND": command,
+			"VESPER_POLICY_HOOK_PATH":    hookPath,
+			"VESPER_POLICY_HOOK_COMMAND": command,
 		}, nil
 	}
 	return hookEnvironmentAt(ws, rel)
@@ -67,7 +67,7 @@ func buildCodexConfig(ws Workspace, t Turn, includeCacheInPerm bool) (codexConfi
 	if !noMCP && ws.TokenEnv != "" && ws.Token != "" {
 		env[ws.TokenEnv] = ws.Token
 	}
-	command := env["LAZYAGENTS_POLICY_HOOK_COMMAND"]
+	command := env["VESPER_POLICY_HOOK_COMMAND"]
 	sandbox := spec.HarnessOptions["sandbox"]
 	if sandbox == "" {
 		sandbox = "workspace-write"
@@ -130,7 +130,7 @@ func buildCodexConfig(ws Workspace, t Turn, includeCacheInPerm bool) (codexConfi
 		// is a built-in base; a bad base or access value fails config load).
 		cfg = append(cfg,
 			`default_permissions="vesper-image-outbox"`,
-			`permissions.vesper-image-outbox={extends=":read-only",filesystem={":workspace_roots"={".lazyagents/outbox"="write"}}}`,
+			`permissions.vesper-image-outbox={extends=":read-only",filesystem={":workspace_roots"={".vesper-run/outbox"="write"}}}`,
 		)
 	} else {
 		cfg = append(cfg, "sandbox_mode="+tomlString(sandbox))

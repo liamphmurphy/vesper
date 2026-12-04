@@ -26,7 +26,7 @@ import (
 // "" when skipping is fine (a person running go test locally).
 func requiredBy() string {
 	switch {
-	case os.Getenv("LAZYAGENTS_RUN_ID") != "":
+	case os.Getenv("VESPER_RUN_ID") != "" || os.Getenv("LAZYAGENTS_RUN_ID") != "":
 		return "a Vesper run"
 	case os.Getenv("CI") != "":
 		return "CI"

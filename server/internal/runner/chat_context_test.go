@@ -15,7 +15,7 @@ import (
 )
 
 // Context refs attached to a message are delivered as generated-name files
-// under .lazyagents/context/ for that turn and listed in the turn's prompt.
+// under .vesper-run/context/ for that turn and listed in the turn's prompt.
 func TestChatContextRefsAreDeliveredPerTurn(t *testing.T) {
 	e := setup(t)
 	t.Setenv("FAKE_HARNESS_MODE", "chat")
@@ -58,7 +58,7 @@ func TestChatContextRefsAreDeliveredPerTurn(t *testing.T) {
 	reply := msgs[1].BodyMd // the fake harness echoes the prompt it received
 	name := regexp.MustCompile(`^chat-turn-\d+-ref-\d+\.md$`)
 	for i, want := range []string{body, key} {
-		file := ".lazyagents/context/chat-turn-1-ref-" + string(rune('1'+i)) + ".md"
+		file := ".vesper-run/context/chat-turn-1-ref-" + string(rune('1'+i)) + ".md"
 		if !strings.Contains(reply, file) || !name.MatchString(filepath.Base(file)) {
 			t.Fatalf("prompt does not list %s:\n%s", file, reply)
 		}
@@ -90,7 +90,7 @@ func TestChatContextRefsAreDeliveredPerTurn(t *testing.T) {
 	e.until("third reply", func() bool { return e.chat(chat.ID).State == "idle" })
 	msgs, _ = e.q.ListChatMessages(e.ctx, store.ListChatMessagesParams{SessionID: chat.ID, Limit: 20})
 	third := msgs[5].BodyMd
-	file := ".lazyagents/context/chat-turn-3-ref-1.md"
+	file := ".vesper-run/context/chat-turn-3-ref-1.md"
 	if !strings.Contains(third, file) || strings.Contains(third, "no longer available") {
 		t.Fatalf("third prompt: %s", third)
 	}

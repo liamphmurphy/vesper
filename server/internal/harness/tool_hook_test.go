@@ -34,7 +34,7 @@ func TestPolicyHookFailsClosed(t *testing.T) {
 				t.Fatal(err)
 			}
 			cmd := exec.Command("python3", file)
-			cmd.Env = append(os.Environ(), "LAZYAGENTS_POLICY_URL="+s.URL, "LAZYAGENTS_POLICY_TOKEN=fake-run-token")
+			cmd.Env = append(os.Environ(), "VESPER_POLICY_URL="+s.URL, "VESPER_POLICY_TOKEN=fake-run-token")
 			cmd.Stdin = strings.NewReader(`{"tool_name":"Bash","tool_input":{"command":"go test ./..."}}`)
 			out, err := cmd.CombinedOutput()
 			if err != nil {
@@ -112,7 +112,7 @@ func TestPolicyHookWithRelativeWorkspace(t *testing.T) {
 		t.Fatal(err)
 	}
 	workspace := filepath.Join(t.TempDir(), "run's workspace with spaces")
-	if err := os.MkdirAll(filepath.Join(workspace, ".lazyagents"), 0700); err != nil {
+	if err := os.MkdirAll(filepath.Join(workspace, ".vesper-run"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	relative, err := filepath.Rel(cwd, workspace)
@@ -126,7 +126,7 @@ func TestPolicyHookWithRelativeWorkspace(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				path := inv.Env["LAZYAGENTS_POLICY_HOOK_PATH"]
+				path := inv.Env["VESPER_POLICY_HOOK_PATH"]
 				expected, err := filepath.Abs(filepath.Join(workspace, toolHookPath))
 				if err != nil {
 					t.Fatal(err)
@@ -137,7 +137,7 @@ func TestPolicyHookWithRelativeWorkspace(t *testing.T) {
 				if err := os.WriteFile(filepath.Join(workspace, toolHookPath), inv.Files[toolHookPath], 0600); err != nil {
 					t.Fatal(err)
 				}
-				cmd := exec.Command("sh", "-c", inv.Env["LAZYAGENTS_POLICY_HOOK_COMMAND"]+" --check")
+				cmd := exec.Command("sh", "-c", inv.Env["VESPER_POLICY_HOOK_COMMAND"]+" --check")
 				cmd.Dir = workspace
 				cmd.Env = os.Environ()
 				for key, value := range inv.Env {
@@ -159,8 +159,8 @@ func TestPolicyHookWithRelativeWorkspace(t *testing.T) {
 }
 
 func TestCodexPreflightRejectsHookGroupErrors(t *testing.T) {
-	raw := json.RawMessage(`{"data":[{"errors":["invalid config"],"hooks":[{"enabled":true,"source":"sessionFlags","handlerType":"command","command":"python3 '/ws/.lazyagents/tool-policy.py'","eventName":"preToolUse","matcher":"*","trustStatus":"untrusted"}]}]}`)
-	if err := validateCodexHooks(raw, "python3 '/ws/.lazyagents/tool-policy.py'"); err == nil {
+	raw := json.RawMessage(`{"data":[{"errors":["invalid config"],"hooks":[{"enabled":true,"source":"sessionFlags","handlerType":"command","command":"python3 '/ws/.vesper-run/tool-policy.py'","eventName":"preToolUse","matcher":"*","trustStatus":"untrusted"}]}]}`)
+	if err := validateCodexHooks(raw, "python3 '/ws/.vesper-run/tool-policy.py'"); err == nil {
 		t.Fatal("expected group error in hooks/list to be rejected")
 	}
 }

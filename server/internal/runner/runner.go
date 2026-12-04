@@ -203,7 +203,7 @@ type Runner struct {
 	codeGraphVecs     *codegraph.VectorCache
 }
 
-const tokenEnv = "LAZYAGENTS_TOKEN"
+const tokenEnv = "VESPER_TOKEN"
 
 func (r *Runner) q() *store.Queries { return store.New(r.Pool) }
 
@@ -2048,8 +2048,8 @@ func (r *Runner) turn(ctx context.Context, turn store.RunTurn) {
 	// Only secrets and the token are scrubbed from events, not every env
 	// value (the ticket key is in env too).
 	sensitive := sensitiveEnv(env)
-	env["LAZYAGENTS_RUN_ID"] = c.run.ID.String()
-	env["LAZYAGENTS_TICKET"] = c.ticket.Key
+	env["VESPER_RUN_ID"] = c.run.ID.String()
+	env["VESPER_TICKET"] = c.ticket.Key
 	if !runs.IsChatPurpose(c.run.Purpose) || allowedScope(c.spec, "repo:write") {
 		// After sensitiveEnv: the person's name and email aren't secrets to
 		// scrub from the transcript.

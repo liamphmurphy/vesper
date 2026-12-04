@@ -17,11 +17,11 @@ import (
 )
 
 // Delegated runs work in git worktrees of the parent's checkout (see the
-// runs package doc): .lazyagents/worktrees/<child run id>, on the branch
-// <parent branch>--<handle>-<first 8 of the child run id>. .lazyagents/ is
+// runs package doc): .vesper-run/worktrees/<child run id>, on the branch
+// <parent branch>--<handle>-<first 8 of the child run id>. .vesper-run/ is
 // git-excluded, so worktrees never show up in the parent's status.
 
-const worktreesDir = ".lazyagents/worktrees"
+const worktreesDir = ".vesper-run/worktrees"
 
 // errDirtyParent is why a delegated run can't start while the main agent has
 // uncommitted work: the worktree would be cut from HEAD without it.
@@ -93,8 +93,8 @@ fi
 cd ` + wt + `
 echo "PREV $(git rev-parse HEAD)"
 if git merge-base --is-ancestor HEAD ` + pb + `; then git merge -q --ff-only ` + pb + ` >/dev/null; else echo DIVERGED; fi
-mkdir -p .lazyagents/context
-if [ -f AGENTS.md ] && ! grep -qE '(vesper|lazyagents):start' AGENTS.md; then cp AGENTS.md .lazyagents/AGENTS.repo.md; fi
+mkdir -p .vesper-run/context
+if [ -f AGENTS.md ] && ! grep -qE '(vesper|lazyagents):start' AGENTS.md; then cp AGENTS.md .vesper-run/AGENTS.repo.md; fi
 if git ls-files --error-unmatch AGENTS.md >/dev/null 2>&1; then git update-index --skip-worktree AGENTS.md; fi
 git rev-parse HEAD
 `

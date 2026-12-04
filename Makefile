@@ -134,7 +134,7 @@ build: build-server worker-deps ## Build server and design-worker
 
 reset: ## Stop the dev Postgres and delete all local dev data (.dev/pgdata, blobs)
 	-@scripts/dev-postgres.sh stop
-	rm -rf .dev/pgdata .dev/postgres.log server/.lazyagents/blobs
+	rm -rf .dev/pgdata .dev/postgres.log server/.vesper-run/blobs server/.lazyagents/blobs
 
 # The native macOS app lives in macos/.
 mac-app: ## Auto-rebuild VM images if needed, build Vesper.app, and install to /Applications

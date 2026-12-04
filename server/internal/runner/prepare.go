@@ -76,7 +76,7 @@ func runCommitEnv(ctx context.Context, q *store.Queries, c runCtx) (map[string]s
 
 // SSHKeyEnv is the env var the git:ssh secret is injected as. It is not
 // GIT_SSH, which git itself reads as the path of an ssh program.
-const SSHKeyEnv = "LAZYAGENTS_SSH_KEY"
+const SSHKeyEnv = "VESPER_SSH_KEY"
 
 // githubHostKeys pins GitHub's published SSH host keys so clones never
 // trust-on-first-use (docs.github.com: GitHub's SSH key fingerprints).
@@ -88,17 +88,17 @@ github.com ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAA
 // microVM backend points it at the run's home directory, so a key never lands in
 // a checkout that may be a folder on the person's machine; the fake backend
 // leaves it unset.
-const SSHDirEnv = "LAZYAGENTS_SSH_DIR"
+const SSHDirEnv = "VESPER_SSH_DIR"
 
 // sshSetup writes the pinned known_hosts (and the key when injected) under
-// $LAZYAGENTS_SSH_DIR, or .lazyagents/ssh, which stays out of git, and points
+// $VESPER_SSH_DIR, or .vesper-run/ssh, which stays out of git, and points
 // git at them. Without an injected key ssh falls back to its default keys or
 // agent.
-var sshSetup = `sshdir="${` + SSHDirEnv + `:-$PWD/.lazyagents/ssh}"
+var sshSetup = `sshdir="${` + SSHDirEnv + `:-$PWD/.vesper-run/ssh}"
 mkdir -p "$sshdir"
 chmod 700 "$sshdir"
-cat > "$sshdir/known_hosts" <<'LAZYAGENTS_KNOWN_HOSTS'
-` + githubHostKeys + `LAZYAGENTS_KNOWN_HOSTS
+cat > "$sshdir/known_hosts" <<'VESPER_KNOWN_HOSTS'
+` + githubHostKeys + `VESPER_KNOWN_HOSTS
 sshopts="-o UserKnownHostsFile=$sshdir/known_hosts -o StrictHostKeyChecking=yes -o HostKeyAlgorithms=ssh-ed25519,ecdsa-sha2-nistp256 -o BatchMode=yes"
 if [ -n "${` + SSHKeyEnv + `:-}" ]; then
   (umask 077; printf '%s\n' "$` + SSHKeyEnv + `" > "$sshdir/id")
@@ -107,12 +107,13 @@ fi
 export GIT_SSH_COMMAND="ssh $sshopts"
 `
 
-// keepOurFilesOutOfGit: our files never get committed. .lazyagents/ is
-// excluded and a tracked AGENTS.md is marked skip-worktree while we write our
-// section into it.
-const keepOurFilesOutOfGit = `mkdir -p .lazyagents/context
+// keepOurFilesOutOfGit: our files never get committed. .vesper-run/ (and legacy
+// .lazyagents/) are excluded and a tracked AGENTS.md is marked skip-worktree
+// while we write our section into it.
+const keepOurFilesOutOfGit = `mkdir -p .vesper-run/context
+grep -qx '.vesper-run/' .git/info/exclude 2>/dev/null || echo '.vesper-run/' >> .git/info/exclude
 grep -qx '.lazyagents/' .git/info/exclude 2>/dev/null || echo '.lazyagents/' >> .git/info/exclude
-if [ -f AGENTS.md ] && ! grep -qE '(vesper|lazyagents):start' AGENTS.md; then cp AGENTS.md .lazyagents/AGENTS.repo.md; fi
+if [ -f AGENTS.md ] && ! grep -qE '(vesper|lazyagents):start' AGENTS.md; then cp AGENTS.md .vesper-run/AGENTS.repo.md; fi
 if git ls-files --error-unmatch AGENTS.md >/dev/null 2>&1; then git update-index --skip-worktree AGENTS.md; else grep -qx 'AGENTS.md' .git/info/exclude || echo 'AGENTS.md' >> .git/info/exclude; fi
 `
 
@@ -156,9 +157,9 @@ func SetupScriptWithCheckpoint(repoURL, baseBranch, epicBranch, checkpoint, bran
 		if baseBranch != "" {
 			cloneBranch = "--branch " + shellQuote(baseBranch) + " -- "
 		}
-		// .lazyagents/ may already exist (ssh setup on the fake backend, context
+		// .vesper-run/ may already exist (ssh setup on the fake backend, context
 		// files), so clone beside it and move .git in.
-		const dest = ".lazyagents/clone"
+		const dest = ".vesper-run/clone"
 		q := shellQuote(repoURL)
 		b.WriteString("  rm -rf " + dest + "\n")
 		b.WriteString(`  if [ -n "${GH_TOKEN:-}" ]; then git -c credential.helper= -c "credential.helper=$helper" clone --quiet --no-checkout ` + cloneBranch + q + " " + dest + "; else git clone --quiet --no-checkout " + cloneBranch + q + " " + dest + "; fi\n")
@@ -217,7 +218,7 @@ func ChatRepoSetupScript(repoURL string, branches []string, authorName, authorEm
 	q := shellQuote(repoURL)
 	b.WriteString("if [ ! -d .git ]; then\n")
 	b.WriteString("  echo '→ cloning " + strings.ReplaceAll(repoURL, "'", "") + "'\n")
-	const dest = ".lazyagents/clone"
+	const dest = ".vesper-run/clone"
 	b.WriteString("  rm -rf " + dest + "\n")
 	b.WriteString(`  if [ -n "$token" ]; then git -c credential.helper= -c "credential.helper=$helper" clone --quiet --no-checkout -- ` + q + " " + dest + "; else git clone --quiet --no-checkout -- " + q + " " + dest + "; fi\n")
 	b.WriteString("  mv " + dest + "/.git .git\n")
@@ -234,7 +235,7 @@ func ChatRepoSetupScript(repoURL string, branches []string, authorName, authorEm
 	b.WriteString("printf '%s\\n' " + chatPrePushHook(branches) + " > .git/hooks/pre-push\n")
 	b.WriteString("chmod +x .git/hooks/pre-push\n")
 	b.WriteString(keepOurFilesOutOfGit)
-	b.WriteString("mkdir -p .lazyagents/outbox\n")
+	b.WriteString("mkdir -p .vesper-run/outbox\n")
 	b.WriteString(dependencySetupScript())
 	b.WriteString(`echo "→ workspace ready on branch $(git symbolic-ref --quiet --short HEAD 2>/dev/null || echo '(none)')"` + "\n")
 	return b.String()
@@ -256,7 +257,7 @@ func chatPrePushHook(known []string) string { return repositories.PrePushHook(kn
 // file, which a delegated run's worktree uses too), writes AGENTS.md (our section above the repo's own) and then
 // execs the harness, so every harness reads the same instructions file.
 var TurnWrapper = []string{"sh", "-c",
-	`if [ -f .lazyagents/skills-exclude.txt ] && [ -e .git ]; then ex=$(git rev-parse --git-path info/exclude); mkdir -p "$(dirname "$ex")"; while read -r p; do grep -qxF "$p" "$ex" 2>/dev/null || echo "$p" >> "$ex"; done < .lazyagents/skills-exclude.txt; fi; cat .lazyagents/agents-section.md > AGENTS.md && if [ -f .lazyagents/AGENTS.repo.md ]; then printf '\n' >> AGENTS.md && cat .lazyagents/AGENTS.repo.md >> AGENTS.md; fi && exec "$@"`,
+	`if [ -f .vesper-run/skills-exclude.txt ] && [ -e .git ]; then ex=$(git rev-parse --git-path info/exclude); mkdir -p "$(dirname "$ex")"; while read -r p; do grep -qxF "$p" "$ex" 2>/dev/null || echo "$p" >> "$ex"; done < .vesper-run/skills-exclude.txt; fi; cat .vesper-run/agents-section.md > AGENTS.md && if [ -f .vesper-run/AGENTS.repo.md ]; then printf '\n' >> AGENTS.md && cat .vesper-run/AGENTS.repo.md >> AGENTS.md; elif [ -f .lazyagents/AGENTS.repo.md ]; then printf '\n' >> AGENTS.md && cat .lazyagents/AGENTS.repo.md >> AGENTS.md; fi && exec "$@"`,
 	"lazyagents-turn"}
 
 var fileSlug = regexp.MustCompile(`[^a-z0-9]+`)
@@ -270,7 +271,7 @@ func contextName(typ, title string) string {
 	if typ == "mockup" {
 		ext = ".svg"
 	}
-	return ".lazyagents/context/" + typ + "-" + s + ext
+	return ".vesper-run/context/" + typ + "-" + s + ext
 }
 
 // ContextFile is one file delivered into the workspace.
@@ -364,15 +365,15 @@ const (
 	ClaudeOAuthEnv = "CLAUDE_CODE_OAUTH_TOKEN"
 	// ClaudeAuthEnv and ClaudeAuthScopeEnv only travel from SecretEnv to the
 	// backend: the microVM turns them into ~/.claude/.credentials.json.
-	ClaudeAuthEnv      = "LAZYAGENTS_CLAUDE_AUTH"
-	ClaudeAuthScopeEnv = "LAZYAGENTS_CLAUDE_AUTH_SCOPE"
+	ClaudeAuthEnv      = "VESPER_CLAUDE_AUTH"
+	ClaudeAuthScopeEnv = "VESPER_CLAUDE_AUTH_SCOPE"
 	// CodexAuthEnv and CodexAuthScopeEnv only travel from SecretEnv to the
 	// backend: the microVM turns them into ~/.codex/auth.json.
-	CodexAuthEnv      = "LAZYAGENTS_CODEX_AUTH"
-	CodexAuthScopeEnv = "LAZYAGENTS_CODEX_AUTH_SCOPE"
+	CodexAuthEnv      = "VESPER_CODEX_AUTH"
+	CodexAuthScopeEnv = "VESPER_CODEX_AUTH_SCOPE"
 	// AntigravityAuthEnv only travels from SecretEnv to the microVM backend,
 	// which unpacks its credential files into $HOME.
-	AntigravityAuthEnv = "LAZYAGENTS_ANTIGRAVITY_AUTH"
+	AntigravityAuthEnv = "VESPER_ANTIGRAVITY_AUTH"
 )
 
 // HarnessKey is the API-key secret and env vars a resolved spec authenticates
@@ -603,7 +604,7 @@ func PlanningContextFile(ctx context.Context, q *store.Queries, run store.Run) (
 	if v.BodyMd == nil {
 		return nil, apperr.Invalid("source", "planning source is not markdown")
 	}
-	return &ContextFile{Path: ".lazyagents/planning-source.md", Body: []byte(*v.BodyMd), ArtifactID: *p.ArtifactID, VersionID: p.SourceVersionID}, nil
+	return &ContextFile{Path: ".vesper-run/planning-source.md", Body: []byte(*v.BodyMd), ArtifactID: *p.ArtifactID, VersionID: p.SourceVersionID}, nil
 }
 
 // PlanningRefFiles delivers what the person attached when starting a plan, at
@@ -634,7 +635,7 @@ func PlanningRefFiles(ctx context.Context, q *store.Queries, run store.Run) ([]C
 
 // ChatTurnContext delivers the references attached to a chat turn's message.
 // File names are generated from the turn and position, never from the ref
-// itself, so a title or path can't escape .lazyagents/context/. prompt is the
+// itself, so a title or path can't escape .vesper-run/context/. prompt is the
 // text appended to the turn's prompt to list the files. A reference that no
 // longer resolves (deleted since it was queued) is named in the prompt but
 // not delivered.
@@ -673,7 +674,7 @@ func ChatTurnContext(ctx context.Context, q *store.Queries, run store.Run, turn 
 			}
 			return nil, "", err
 		}
-		path := fmt.Sprintf(".lazyagents/context/chat-turn-%d-ref-%d.md", turn.Seq, i+1)
+		path := fmt.Sprintf(".vesper-run/context/chat-turn-%d-ref-%d.md", turn.Seq, i+1)
 		files = append(files, ContextFile{Path: path, Body: []byte(d[0].Body), ArtifactID: derefID(d[0].ArtifactID)})
 		fmt.Fprintf(&b, "- `%s`: %s %q\n", path, ref.Kind, d[0].Title)
 	}
@@ -684,7 +685,7 @@ func ChatTurnContext(ctx context.Context, q *store.Queries, run store.Run, turn 
 const maxChatAttachmentTurnBytes = runs.MaxChatAttachments * runs.MaxChatAttachmentBytes
 
 // chatTurnAttachments delivers the files uploaded with a chat turn's message
-// under .lazyagents/attachments/. Paths come from the turn and position plus
+// under .vesper-run/attachments/. Paths come from the turn and position plus
 // the sanitized upload name, so a name can't escape that directory. A file
 // whose bytes are gone (or with no attachment store) is named as unavailable.
 // A zip is unpacked into a folder of its own: its files come back in unpacked,
@@ -710,7 +711,7 @@ func (r *Runner) chatTurnAttachments(ctx context.Context, q *store.Queries, turn
 		if name == "" || strings.HasPrefix(name, ".") {
 			name = "file" + name
 		}
-		p := fmt.Sprintf(".lazyagents/attachments/turn-%d/%d-%s", turn.Seq, i+1, name)
+		p := fmt.Sprintf(".vesper-run/attachments/turn-%d/%d-%s", turn.Seq, i+1, name)
 		total += a.SizeBytes
 		if r.Attachments == nil || total > maxChatAttachmentTurnBytes {
 			fmt.Fprintf(&b, "- %q (%s): not available\n", a.Filename, a.ContentType)

@@ -64,8 +64,8 @@ func TestIsolatedSubagentSessionConfigs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantClaudeMCP := ".lazyagents/" + tag + "-mcp.json"
-	if flag(cInv.Argv, "--mcp-config") != wantClaudeMCP || flag(cInv.Argv, "--settings") != ".lazyagents/"+tag+"-claude-settings.json" {
+	wantClaudeMCP := ".vesper-run/" + tag + "-mcp.json"
+	if flag(cInv.Argv, "--mcp-config") != wantClaudeMCP || flag(cInv.Argv, "--settings") != ".vesper-run/"+tag+"-claude-settings.json" {
 		t.Fatalf("claude tagged argv = %v", cInv.Argv)
 	}
 	var cMCP struct {
@@ -82,7 +82,7 @@ func TestIsolatedSubagentSessionConfigs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantCodexHook := ".lazyagents/" + tag + "-tool-policy.py"
+	wantCodexHook := ".vesper-run/" + tag + "-tool-policy.py"
 	if len(xInv.Files[wantCodexHook]) == 0 || xInv.Files[toolHookPath] != nil {
 		t.Fatalf("codex tagged hook files missing %s: %v", wantCodexHook, xInv.Files)
 	}
@@ -99,8 +99,8 @@ func TestIsolatedSubagentSessionConfigs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantAgyCfg := ".lazyagents/" + tag + "-agy-config.json"
-	wantAgyPolicy := ".lazyagents/" + tag + "-agy-policy.py"
+	wantAgyCfg := ".vesper-run/" + tag + "-agy-config.json"
+	wantAgyPolicy := ".vesper-run/" + tag + "-agy-policy.py"
 	if flag(aInv.Argv, "--config") != wantAgyCfg || len(aInv.Files[wantAgyPolicy]) == 0 || aInv.Files[agyConfigPath] != nil {
 		t.Fatalf("agy tagged invocation = %v", aInv.Argv)
 	}
@@ -122,8 +122,8 @@ func TestSubagentNoParentTokenLeak(t *testing.T) {
 
 	assertNoParentToken := func(t *testing.T, name string, inv Invocation) {
 		t.Helper()
-		if v := inv.Env["LAZYAGENTS_TOKEN"]; v != "" {
-			t.Errorf("%s leaked LAZYAGENTS_TOKEN=%q", name, v)
+		if v := inv.Env["VESPER_TOKEN"]; v != "" {
+			t.Errorf("%s leaked VESPER_TOKEN=%q", name, v)
 		}
 		if v := inv.Env["VESPER_LOCAL_MCP_TOKEN"]; v != "" {
 			t.Errorf("%s leaked VESPER_LOCAL_MCP_TOKEN=%q", name, v)
@@ -153,12 +153,12 @@ func TestSubagentNoParentTokenLeak(t *testing.T) {
 		ContainerSandbox: true,
 	}
 	// Defense-in-depth workspace: even if a caller passes OptionNoMCP with ws.Token still set,
-	// LAZYAGENTS_TOKEN must never be emitted and PolicyToken must win for LAZYAGENTS_POLICY_TOKEN.
+	// VESPER_TOKEN must never be emitted and PolicyToken must win for VESPER_POLICY_TOKEN.
 	defenseWS := Workspace{
 		Dir:              "/workspace",
 		MCPURL:           "http://api:8000/mcp",
 		Token:            parentToken,
-		TokenEnv:         "LAZYAGENTS_TOKEN",
+		TokenEnv:         "VESPER_TOKEN",
 		PolicyToken:      policyToken,
 		ContainerSandbox: true,
 	}
@@ -177,11 +177,11 @@ func TestSubagentNoParentTokenLeak(t *testing.T) {
 			t.Fatalf("%s claude: %v", wsCase.label, err)
 		}
 		assertNoParentToken(t, wsCase.label+"/claude", cInv)
-		if v := cInv.Env["LAZYAGENTS_POLICY_TOKEN"]; v != "" {
-			t.Errorf("%s/claude SessionInvocation unexpectedly set LAZYAGENTS_POLICY_TOKEN=%q", wsCase.label, v)
+		if v := cInv.Env["VESPER_POLICY_TOKEN"]; v != "" {
+			t.Errorf("%s/claude SessionInvocation unexpectedly set VESPER_POLICY_TOKEN=%q", wsCase.label, v)
 		}
 
-		// Codex SessionInvocation: no LAZYAGENTS_TOKEN, LAZYAGENTS_POLICY_TOKEN uses PolicyToken.
+		// Codex SessionInvocation: no VESPER_TOKEN, VESPER_POLICY_TOKEN uses PolicyToken.
 		xs := explorerSpec(agentdef.OptionNoMCP, "true", agentdef.OptionSubagents, "false")
 		xs.Harness, xs.Model = agentdef.HarnessCodex, "gpt-5-mini"
 		xInv, err := (Codex{}).SessionInvocation(wsCase.ws, Turn{Spec: xs, Prompt: "read x", ConfigTag: tag})
@@ -189,11 +189,11 @@ func TestSubagentNoParentTokenLeak(t *testing.T) {
 			t.Fatalf("%s codex: %v", wsCase.label, err)
 		}
 		assertNoParentToken(t, wsCase.label+"/codex", xInv)
-		if got := xInv.Env["LAZYAGENTS_POLICY_TOKEN"]; got != policyToken {
-			t.Errorf("%s/codex LAZYAGENTS_POLICY_TOKEN = %q, want %q", wsCase.label, got, policyToken)
+		if got := xInv.Env["VESPER_POLICY_TOKEN"]; got != policyToken {
+			t.Errorf("%s/codex VESPER_POLICY_TOKEN = %q, want %q", wsCase.label, got, policyToken)
 		}
 
-		// Antigravity SessionInvocation: no LAZYAGENTS_TOKEN, empty token_env in config, LAZYAGENTS_POLICY_TOKEN uses PolicyToken.
+		// Antigravity SessionInvocation: no VESPER_TOKEN, empty token_env in config, VESPER_POLICY_TOKEN uses PolicyToken.
 		as := explorerSpec(agentdef.OptionNoMCP, "true", agentdef.OptionSubagents, "false")
 		as.Harness, as.Model = agentdef.HarnessAntigravity, "gemini-3.8-flash"
 		aInv, err := (Antigravity{}).SessionInvocation(wsCase.ws, Turn{Spec: as, Prompt: "read x", ConfigTag: tag})
@@ -201,20 +201,20 @@ func TestSubagentNoParentTokenLeak(t *testing.T) {
 			t.Fatalf("%s agy: %v", wsCase.label, err)
 		}
 		assertNoParentToken(t, wsCase.label+"/agy", aInv)
-		if got := aInv.Env["LAZYAGENTS_POLICY_TOKEN"]; got != policyToken {
-			t.Errorf("%s/agy LAZYAGENTS_POLICY_TOKEN = %q, want %q", wsCase.label, got, policyToken)
+		if got := aInv.Env["VESPER_POLICY_TOKEN"]; got != policyToken {
+			t.Errorf("%s/agy VESPER_POLICY_TOKEN = %q, want %q", wsCase.label, got, policyToken)
 		}
 		var aCfg struct {
 			TokenEnv string `json:"token_env"`
 		}
-		if err := json.Unmarshal(aInv.Files[".lazyagents/"+tag+"-agy-config.json"], &aCfg); err != nil {
+		if err := json.Unmarshal(aInv.Files[".vesper-run/"+tag+"-agy-config.json"], &aCfg); err != nil {
 			t.Fatalf("%s/agy config decode: %v", wsCase.label, err)
 		}
 		if aCfg.TokenEnv != "" {
 			t.Errorf("%s/agy config token_env = %q, want empty", wsCase.label, aCfg.TokenEnv)
 		}
 
-		// LocalHarness Invocation: no LAZYAGENTS_TOKEN or VESPER_LOCAL_MCP_TOKEN.
+		// LocalHarness Invocation: no VESPER_TOKEN or VESPER_LOCAL_MCP_TOKEN.
 		ls := explorerSpec(agentdef.OptionNoMCP, "true", agentdef.OptionSubagents, "false")
 		ls.Harness, ls.Model = agentdef.HarnessLocal, "qwen3"
 		lInv, err := NewLocalHarness().Invocation(wsCase.ws, Turn{Spec: ls, Prompt: "read x", ConfigTag: tag})

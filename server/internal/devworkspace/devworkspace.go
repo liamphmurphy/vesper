@@ -302,10 +302,11 @@ func writeCredentialHelperPrelude(b *strings.Builder) {
 helper=""
 cleanup_helper() { [ -n "$helper" ] && rm -f "$helper"; }
 trap cleanup_helper EXIT
-if [ -n "${LAZYAGENTS_SSH_KEY:-}" ]; then
+ssh_key="${VESPER_SSH_KEY:-${LAZYAGENTS_SSH_KEY:-}}"
+if [ -n "$ssh_key" ]; then
   mkdir -p /home/node/.ssh
   chmod 700 /home/node/.ssh
-  (umask 077; printf '%s\n' "$LAZYAGENTS_SSH_KEY" > /home/node/.ssh/id_vesper)
+  (umask 077; printf '%s\n' "$ssh_key" > /home/node/.ssh/id_vesper)
   cat > /home/node/.ssh/known_hosts <<'VESPER_KNOWN_HOSTS'
 ` + githubHostKeys + `VESPER_KNOWN_HOSTS
   rm -f /home/node/.ssh/cm-*

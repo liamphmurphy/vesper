@@ -657,7 +657,7 @@ func imageOutboxTool(in ToolCheck, sessions []string) bool {
 			return false
 		}
 	}
-	const outbox = ".lazyagents/outbox"
+	const outbox = ".vesper-run/outbox"
 	clean := func(p string) bool {
 		return p != "" && !slices.Contains(strings.Split(p, "/"), "..") && !slices.Contains(strings.Split(p, "/"), ".")
 	}

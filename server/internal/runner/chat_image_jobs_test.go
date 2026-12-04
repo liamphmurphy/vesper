@@ -131,7 +131,7 @@ func TestChatImageJobMakesImageWithCodex(t *testing.T) {
 		t.Fatalf("follow-up reply %+v", msgs[2])
 	}
 	follow := msgs[2].BodyMd
-	for _, want := range []string{"seen=1", "isn't available while you react", `Prompt: "a red fox"`, "`.lazyagents/attachments/generated/turn-1/1-" + atts[0].Filename + "`", "Open each image file"} {
+	for _, want := range []string{"seen=1", "isn't available while you react", `Prompt: "a red fox"`, "`.vesper-run/attachments/generated/turn-1/1-" + atts[0].Filename + "`", "Open each image file"} {
 		if !strings.Contains(follow, want) {
 			t.Fatalf("follow-up lacks %q:\n%s", want, follow)
 		}

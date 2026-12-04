@@ -125,7 +125,7 @@ def filter_env(cwd):
     return env, 0
 
 def is_excluded(p):
-    return p == b"" or p == b"AGENTS.md" or p == b".lazyagents" or p.startswith(b".lazyagents/")
+    return p == b"" or p == b"AGENTS.md" or p == b".vesper-run" or p.startswith(b".vesper-run/") or p == b".lazyagents" or p.startswith(b".lazyagents/")
 
 def parse_numstat_meta(b):
     if not b:
@@ -173,7 +173,7 @@ def run_code_changes(cwd, fenv, base, pathspec, diff_limit, untracked_limit, max
     tracked_count, changed_paths, renamed_old, changed_binary = parse_numstat_meta(numstat)
     seen = 0
     for f in ls_others.split(b"\x00"):
-        if f == b"" or f == b"AGENTS.md" or f.startswith(b".lazyagents/"):
+        if f == b"" or f == b"AGENTS.md" or f.startswith(b".vesper-run/") or f.startswith(b".lazyagents/"):
             continue
         if tracked_count + seen >= max_files or seen >= max_files:
             break

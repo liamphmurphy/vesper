@@ -31,7 +31,7 @@ func TestNativeSkillsAndPolicyHooks(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(inv.Files[toolHookPath]) == 0 || inv.Env["LAZYAGENTS_POLICY_TOKEN"] != ws.Token || inv.Env["LAZYAGENTS_POLICY_URL"] != "http://api:8000/api/v1/agent/tool-policy" {
+		if len(inv.Files[toolHookPath]) == 0 || inv.Env["VESPER_POLICY_TOKEN"] != ws.Token || inv.Env["VESPER_POLICY_URL"] != "http://api:8000/api/v1/agent/tool-policy" {
 			t.Fatalf("%s missing authenticated policy", h.Name())
 		}
 	}

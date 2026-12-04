@@ -60,10 +60,10 @@ func (e env) lifecycle(runID uuid.UUID, state string) []map[string]any {
 	return out
 }
 
-// contextFiles are the files delivered to a run's .lazyagents/context.
+// contextFiles are the files delivered to a run's .vesper-run/context.
 func (e env) contextFiles(run store.Run) []string {
 	e.t.Helper()
-	entries, err := os.ReadDir(filepath.Join(e.runner.Backend.WorkspaceDir(run.ID.String()), ".lazyagents", "context"))
+	entries, err := os.ReadDir(filepath.Join(e.runner.Backend.WorkspaceDir(run.ID.String()), ".vesper-run", "context"))
 	if err != nil {
 		e.t.Fatal(err)
 	}

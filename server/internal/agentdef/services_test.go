@@ -26,7 +26,8 @@ func TestServicesValidate(t *testing.T) {
 		"image flags":     func(s *Service) { s.Image = "--privileged postgres" },
 		"relative tmpfs":  func(s *Service) { s.Tmpfs = []string{"data"} },
 		"root tmpfs":      func(s *Service) { s.Tmpfs = []string{"/"} },
-		"token override":  func(s *Service) { s.Expose = map[string]string{"LAZYAGENTS_TOKEN": "x"} },
+		"vesper token override": func(s *Service) { s.Expose = map[string]string{"VESPER_TOKEN": "x"} },
+		"token override":        func(s *Service) { s.Expose = map[string]string{"LAZYAGENTS_TOKEN": "x"} },
 		"git credentials": func(s *Service) { s.Expose = map[string]string{"gh_token": "x"} },
 		"bad env name":    func(s *Service) { s.Env = map[string]string{"A-B": "x"} },
 	} {

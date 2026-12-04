@@ -140,9 +140,9 @@ func agyArgs(args []string) (prompt, model, conversation string) {
 }
 
 // agyMCP reads the lazyagents server from the config the launcher would have
-// installed (.lazyagents/agy-config.json). The token comes from the environment.
+// installed (.vesper-run/agy-config.json). The token comes from the environment.
 func agyMCP() (url string, headers map[string]string, err error) {
-	raw, err := os.ReadFile(".lazyagents/agy-config.json")
+	raw, err := os.ReadFile(".vesper-run/agy-config.json")
 	if err != nil {
 		return "", nil, err
 	}

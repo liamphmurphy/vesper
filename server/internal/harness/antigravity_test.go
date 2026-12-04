@@ -178,7 +178,7 @@ func TestAntigravityInvocation(t *testing.T) {
 	if slices.Contains(inv.Argv, "--dangerously-skip-permissions") {
 		t.Fatal("approving every tool would defeat the policy hook and the deny rules")
 	}
-	if inv.Env["LAZYAGENTS_TOKEN"] != "la_tok" || inv.Env["LAZYAGENTS_POLICY_TOKEN"] != "la_tok" || !strings.HasSuffix(inv.Env["LAZYAGENTS_POLICY_HOOK_COMMAND"], "agy-policy.py'") {
+	if inv.Env["VESPER_TOKEN"] != "la_tok" || inv.Env["VESPER_POLICY_TOKEN"] != "la_tok" || !strings.HasSuffix(inv.Env["VESPER_POLICY_HOOK_COMMAND"], "agy-policy.py'") {
 		t.Fatalf("env = %v", inv.Env)
 	}
 	if _, hasProvider := cfg.Settings["modelProvider"]; hasProvider || cfg.Settings["toolPermission"] != "request-review" || cfg.Settings["agentMode"] != "" || cfg.Settings["enableTerminalSandbox"] != false || cfg.Install {
@@ -310,8 +310,8 @@ func TestAntigravityConnectorsAndInstallInContainers(t *testing.T) {
 }
 
 func TestAntigravityReferenceImagesAreNamedInThePrompt(t *testing.T) {
-	inv, _ := agyInvocation(t, spec("repo:read", "allowed"), Turn{Prompt: "draw", Images: []string{".lazyagents/references/persona.png"}})
-	if p := inv.Argv[slices.Index(inv.Argv, "-p")+1]; !strings.Contains(p, ".lazyagents/references/persona.png") {
+	inv, _ := agyInvocation(t, spec("repo:read", "allowed"), Turn{Prompt: "draw", Images: []string{".vesper-run/references/persona.png"}})
+	if p := inv.Argv[slices.Index(inv.Argv, "-p")+1]; !strings.Contains(p, ".vesper-run/references/persona.png") {
 		t.Fatalf("prompt = %q", p)
 	}
 }
@@ -345,7 +345,7 @@ func TestAgyPolicyHookAgreesWithTheParser(t *testing.T) {
 		event, _ := json.Marshal(map[string]any{"toolCall": map[string]any{"name": name, "args": args}})
 		cmd := exec.Command("python3", "-I", script)
 		cmd.Stdin = strings.NewReader(string(event))
-		cmd.Env = []string{"LAZYAGENTS_POLICY_URL=" + url, "LAZYAGENTS_POLICY_TOKEN=la_tok"}
+		cmd.Env = []string{"VESPER_POLICY_URL=" + url, "VESPER_POLICY_TOKEN=la_tok"}
 		out, err := cmd.Output()
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
@@ -455,7 +455,7 @@ func TestAntigravitySkillsAreNative(t *testing.T) {
 	if len(inv.Files[".agents/skills/review/SKILL.md"]) == 0 || !strings.Contains(string(inv.Files[SkillsExcludeFile]), "/.agents/skills/review/") {
 		t.Fatalf("files = %v", slices.Collect(maps.Keys(inv.Files)))
 	}
-	if _, ok := inv.Files[".lazyagents/skills/review/SKILL.md"]; ok {
+	if _, ok := inv.Files[".vesper-run/skills/review/SKILL.md"]; ok {
 		t.Fatal("a second copy outside the native location")
 	}
 	s.Harness = agentdef.HarnessAntigravity
@@ -508,7 +508,7 @@ func TestAntigravityImageSessionUsesStreamJSON(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Contains(acpInv.Argv, "acp") || acpInv.Env["LAZYAGENTS_AGY_ACP"] != "1" {
+	if !slices.Contains(acpInv.Argv, "acp") || acpInv.Env["VESPER_AGY_ACP"] != "1" {
 		t.Fatalf("normal session must use ACP: argv=%v env=%v", acpInv.Argv, acpInv.Env)
 	}
 
@@ -530,8 +530,8 @@ func TestAntigravityImageSessionUsesStreamJSON(t *testing.T) {
 	if flag(streamInv.Argv, "--output-format") != "stream-json" || flag(streamInv.Argv, "-p") != "Generate one image" || flag(streamInv.Argv, "--model") != "gemini-4-carbon" {
 		t.Fatalf("image session argv = %v", streamInv.Argv)
 	}
-	if streamInv.Env["LAZYAGENTS_AGY_ACP"] != "" {
-		t.Fatalf("image session must not set LAZYAGENTS_AGY_ACP: %q", streamInv.Env["LAZYAGENTS_AGY_ACP"])
+	if streamInv.Env["VESPER_AGY_ACP"] != "" {
+		t.Fatalf("image session must not set VESPER_AGY_ACP: %q", streamInv.Env["VESPER_AGY_ACP"])
 	}
 
 	savedPath := "/home/node/.gemini/antigravity-cli/brain/sub-1/portrait.png"
@@ -596,7 +596,7 @@ func TestAgyStopHookWaitsForBackgroundTasks(t *testing.T) {
 		raw, _ := json.Marshal(payload)
 		cmd := exec.Command("python3", "-I", script)
 		cmd.Stdin = strings.NewReader(string(raw))
-		cmd.Env = append([]string{"LAZYAGENTS_AGY_ACP=1"}, extraEnv...)
+		cmd.Env = append([]string{"VESPER_AGY_ACP=1"}, extraEnv...)
 		start := time.Now()
 		out, err := cmd.Output()
 		elapsed := time.Since(start)
@@ -635,7 +635,7 @@ func TestAgyStopHookWaitsForBackgroundTasks(t *testing.T) {
 		"terminationReason":     "NO_TOOL_CALL",
 		"artifactDirectoryPath": artDir,
 		"executionNum":          0,
-	}, "LAZYAGENTS_AGY_STOP_WAIT_SECONDS=5")
+	}, "VESPER_AGY_STOP_WAIT_SECONDS=5")
 	if d["decision"] != "continue" || !strings.Contains(d["reason"].(string), "finished") {
 		t.Fatalf("undelivered notification got %v", d)
 	}
@@ -650,7 +650,7 @@ func TestAgyStopHookWaitsForBackgroundTasks(t *testing.T) {
 		"terminationReason":     "NO_TOOL_CALL",
 		"artifactDirectoryPath": t.TempDir(),
 		"executionNum":          0,
-	}, "LAZYAGENTS_AGY_STOP_WAIT_SECONDS=0.25")
+	}, "VESPER_AGY_STOP_WAIT_SECONDS=0.25")
 	if d["decision"] != "continue" || !strings.Contains(d["reason"].(string), "still running") {
 		t.Fatalf("timeout slice got %v", d)
 	}
@@ -682,8 +682,8 @@ func TestAgyLauncherInstallsStopHookInACPOnly(t *testing.T) {
 		}
 		cfg := agyConfig{
 			Install:     true,
-			TokenEnv:    "LAZYAGENTS_TOKEN",
-			HookCommand: "python3 /workspace/.lazyagents/agy-policy.py",
+			TokenEnv:    "VESPER_TOKEN",
+			HookCommand: "python3 /workspace/.vesper-run/agy-policy.py",
 			Settings:    map[string]any{"toolPermission": "request-review"},
 			MCPServers:  map[string]any{},
 		}
@@ -694,7 +694,7 @@ func TestAgyLauncherInstallsStopHookInACPOnly(t *testing.T) {
 		cmd := exec.Command(python, "-I", script, "agy")
 		cmd.Env = []string{"HOME=" + home, "PATH=" + binDir}
 		if acp {
-			cmd.Env = append(cmd.Env, "LAZYAGENTS_AGY_ACP=1")
+			cmd.Env = append(cmd.Env, "VESPER_AGY_ACP=1")
 		}
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("launch acp=%v failed: %v\n%s", acp, err, out)

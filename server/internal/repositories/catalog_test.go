@@ -37,7 +37,7 @@ func TestCanonicalRepositoryIdentity(t *testing.T) {
 			t.Fatalf("accepted %q as %s", raw, u)
 		}
 	}
-	if got := Directory("https://github.com/acme/app.git"); got != ".lazyagents/repos/acme/app" {
+	if got := Directory("https://github.com/acme/app.git"); got != ".vesper-run/repos/acme/app" {
 		t.Fatal(got)
 	}
 }

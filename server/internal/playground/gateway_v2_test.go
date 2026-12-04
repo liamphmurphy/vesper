@@ -83,16 +83,16 @@ func TestGatewayPrefersTheDocumentTheAppServes(t *testing.T) {
 }
 
 func TestGatewayFallsBackToTheDeclaredOrInferredDocument(t *testing.T) {
-	backend := &fakeBackend{files: map[string]string{".lazyagents/playground/openapi.json": `{"openapi":"3.1.0","paths":{"/inferred":{}}}`}}
+	backend := &fakeBackend{files: map[string]string{".vesper-run/playground/openapi.json": `{"openapi":"3.1.0","paths":{"/inferred":{}}}`}}
 	// The app serves JSON on a well-known path that isn't a document.
 	h, live, _ := newAppGateway(t, map[string]string{"/openapi.json": `{"status":"ok"}`}, backend, OpenAPIRef{})
 	if rec := request(h, http.MethodGet, "/__vesper/openapi", signedIn); rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "/v3/api-docs") {
 		t.Fatalf("with no document: %d %s", rec.Code, rec.Body)
 	}
 	// The persona inferred one: the API tab reads it without a restart.
-	live.SetOpenAPI(OpenAPIRef{Path: ".lazyagents/playground/openapi.json", Inferred: true, Commit: "9f17116"})
+	live.SetOpenAPI(OpenAPIRef{Path: ".vesper-run/playground/openapi.json", Inferred: true, Commit: "9f17116"})
 	rec := request(h, http.MethodGet, "/__vesper/openapi", signedIn)
-	if src := rec.Header().Get("X-Vesper-Spec-Source"); rec.Code != 200 || src != "inferred:.lazyagents/playground/openapi.json@9f17116" {
+	if src := rec.Header().Get("X-Vesper-Spec-Source"); rec.Code != 200 || src != "inferred:.vesper-run/playground/openapi.json@9f17116" {
 		t.Fatalf("inferred: %d %q %s", rec.Code, src, rec.Body)
 	}
 }

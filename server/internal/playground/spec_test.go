@@ -67,7 +67,8 @@ func TestValidateRefusesWhatCouldEscapeOrCollide(t *testing.T) {
 		"route to the gateway":        func(s *Spec) { s.Routes = append(s.Routes, Route{Path: "/__vesper/logs", Process: "api"}) },
 		"route to a service":          func(s *Spec) { s.Routes[0].Process = "postgres" },
 		"dirty route":                 func(s *Spec) { s.Routes[0].Path = "/api/../admin" },
-		"runner env":                  func(s *Spec) { s.Env["LAZYAGENTS_RUN_ID"] = "x" },
+		"vesper runner env":           func(s *Spec) { s.Env["VESPER_RUN_ID"] = "x" },
+		"legacy runner env":           func(s *Spec) { s.Env["LAZYAGENTS_RUN_ID"] = "x" },
 		"openapi outside":             func(s *Spec) { s.OpenAPI = "../secrets.json" },
 		"openapi not a spec":          func(s *Spec) { s.OpenAPI = "README.md" },
 		"empty setup":                 func(s *Spec) { s.Setup = []string{" "} },
@@ -114,7 +115,7 @@ func TestBackgroundProcessesServeNothing(t *testing.T) {
 
 func TestValidateChecksNixPackagesAndTheInferredCommit(t *testing.T) {
 	ok := Spec{Processes: []Process{{Name: "web", Command: "y", Port: 1}}, NixPackages: []string{"nixpkgs#protobuf"},
-		OpenAPI: ".lazyagents/playground/openapi.json", OpenAPIInferred: true, OpenAPICommit: "9f17116"}
+		OpenAPI: ".vesper-run/playground/openapi.json", OpenAPIInferred: true, OpenAPICommit: "9f17116"}
 	if err := ok.Validate(); err != nil {
 		t.Fatal(err)
 	}

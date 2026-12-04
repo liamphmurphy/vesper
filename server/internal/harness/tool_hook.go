@@ -15,7 +15,7 @@ var toolHook []byte
 //go:embed no_tools_hook.py
 var noToolsHook []byte
 
-const toolHookPath = ".lazyagents/tool-policy.py"
+const toolHookPath = ".vesper-run/tool-policy.py"
 
 func (ws Workspace) policyToken() string {
 	if ws.PolicyToken != "" {
@@ -40,7 +40,7 @@ func hookEnvironment(ws Workspace) (map[string]string, error) {
 	// otherwise be appended to itself. Container paths are already absolute.
 	command := "python3 '" + strings.ReplaceAll(hookPath, "'", "'\"'\"'") + "'"
 	return map[string]string{
-		"LAZYAGENTS_POLICY_URL": u.String(), "LAZYAGENTS_POLICY_TOKEN": ws.policyToken(),
-		"LAZYAGENTS_POLICY_HOOK_PATH": hookPath, "LAZYAGENTS_POLICY_HOOK_COMMAND": command,
+		"VESPER_POLICY_URL": u.String(), "VESPER_POLICY_TOKEN": ws.policyToken(),
+		"VESPER_POLICY_HOOK_PATH": hookPath, "VESPER_POLICY_HOOK_COMMAND": command,
 	}, nil
 }

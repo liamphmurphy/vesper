@@ -218,7 +218,7 @@ func TestAgyProbe(t *testing.T) {
 
 	runACPTurn := func(t *testing.T, p *agyProbe, spec agentdef.Resolved, turn Turn, check PolicyFunc) (Result, []Event) {
 		t.Helper()
-		ws := Workspace{Dir: p.ws, MCPURL: p.vesperURL + "/mcp", Token: "probe-token", TokenEnv: "LAZYAGENTS_TOKEN", ContainerSandbox: true}
+		ws := Workspace{Dir: p.ws, MCPURL: p.vesperURL + "/mcp", Token: "probe-token", TokenEnv: "VESPER_TOKEN", ContainerSandbox: true}
 		inv, err := (Antigravity{}).SessionInvocation(ws, turn)
 		if err != nil {
 			t.Fatal(err)
@@ -710,7 +710,7 @@ func (p *agyProbe) run(t *testing.T, spec agentdef.Resolved, record string) agyO
 
 func (p *agyProbe) runWithSettings(t *testing.T, spec agentdef.Resolved, record, settingsJSON string) agyOutcome {
 	t.Helper()
-	inv, err := (Antigravity{}).Invocation(Workspace{Dir: p.ws, MCPURL: p.vesperURL + "/mcp", Token: "probe-token", TokenEnv: "LAZYAGENTS_TOKEN", ContainerSandbox: true},
+	inv, err := (Antigravity{}).Invocation(Workspace{Dir: p.ws, MCPURL: p.vesperURL + "/mcp", Token: "probe-token", TokenEnv: "VESPER_TOKEN", ContainerSandbox: true},
 		Turn{Spec: spec, Prompt: "Do the probe task."})
 	if err != nil {
 		t.Fatal(err)

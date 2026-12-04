@@ -330,7 +330,7 @@ func TestApprovalRoundTrip(t *testing.T) {
 	// The workspace is a git checkout on the branch, with our files excluded.
 	wsDir := filepath.Join(e.dir, "work", "runs", run.ID.String(), "workspace")
 	agentsMD, err := os.ReadFile(filepath.Join(wsDir, "AGENTS.md"))
-	if err != nil || !strings.Contains(string(agentsMD), "Vesper run: PAY-214") || !strings.Contains(string(agentsMD), ".lazyagents/context/") {
+	if err != nil || !strings.Contains(string(agentsMD), "Vesper run: PAY-214") || !strings.Contains(string(agentsMD), ".vesper-run/context/") {
 		t.Fatalf("AGENTS.md: %v\n%s", err, agentsMD)
 	}
 	if out, _ := exec.Command("git", "-C", wsDir, "status", "--porcelain").CombinedOutput(); strings.TrimSpace(string(out)) != "" {
@@ -753,7 +753,7 @@ func TestDelegatedRunWorksInWorktreeOfParentWorkspace(t *testing.T) {
 	var ct runs.Contract
 	var ck runs.Checks
 	if json.Unmarshal(kids[0].Contract, &ct) != nil || json.Unmarshal(kids[0].Checks, &ck) != nil ||
-		ct.Worktree != ".lazyagents/worktrees/"+kids[0].ID.String() || !ck.Merged || ck.Branch != ct.Branch {
+		ct.Worktree != ".vesper-run/worktrees/"+kids[0].ID.String() || !ck.Merged || ck.Branch != ct.Branch {
 		t.Fatalf("contract %s checks %s", kids[0].Contract, kids[0].Checks)
 	}
 	tk, _ := tracker.Get(e.ctx, e.q, e.ws, "PAY-214")

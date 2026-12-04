@@ -170,7 +170,7 @@ func (r *Runner) snapshot(ctx context.Context, runID string, env map[string]stri
 }
 
 func isWorkspaceExcluded(p string) bool {
-	return p == "" || p == "AGENTS.md" || p == ".lazyagents" || strings.HasPrefix(p, ".lazyagents/")
+	return p == "" || p == "AGENTS.md" || p == ".vesper-run" || strings.HasPrefix(p, ".vesper-run/") || p == ".lazyagents" || strings.HasPrefix(p, ".lazyagents/")
 }
 
 func extractAddedContent(patch string) string {
@@ -533,7 +533,7 @@ func chatSetupCredentialsDone(c runCtx) string {
 	if c.run.Purpose != "chat" || !allowedScope(c.spec, "repo:write") {
 		return ""
 	}
-	return `rm -f "${` + SSHDirEnv + `:-$PWD/.lazyagents/ssh}/id"` + "\n" +
+	return `rm -f "${` + SSHDirEnv + `:-$PWD/.vesper-run/ssh}/id"` + "\n" +
 		"unset GH_TOKEN GITHUB_TOKEN " + envName("git:pat") + " " + SSHKeyEnv + "\n" +
 		"export GIT_TERMINAL_PROMPT=0\n"
 }

@@ -18,9 +18,9 @@ import (
 // so any persona (or memory) read panics.
 func TestAgentsSectionPlanningLoadsNoPersona(t *testing.T) {
 	spec := agentdef.Resolved{Harness: agentdef.HarnessClaudeCode, Model: "opus-5.5", Instructions: "Be careful."}
-	paths := []string{".lazyagents/context/adr.md"}
+	paths := []string{".vesper-run/context/adr.md"}
 	got, _, _, err := agentsSection(context.Background(), nil, runCtx{run: store.Run{Purpose: "planning"}, spec: spec}, append([]string{}, paths...))
-	if want := "Be careful.\nRead these context files first:\n.lazyagents/context/adr.md"; err != nil || string(got) != want {
+	if want := "Be careful.\nRead these context files first:\n.vesper-run/context/adr.md"; err != nil || string(got) != want {
 		t.Fatalf("err=%v\n%s", err, got)
 	}
 }
@@ -51,7 +51,7 @@ func TestAgentsSectionTicketRunVoice(t *testing.T) {
 	}
 	spec := agentdef.Resolved{Harness: agentdef.HarnessClaudeCode, Model: "opus-5.5", Instructions: "Be careful.",
 		Scopes: []agentdef.ResolvedScope{{Scope: "repo:write", Mode: agentdef.Allowed}}}
-	paths := []string{".lazyagents/context/adr.md"}
+	paths := []string{".vesper-run/context/adr.md"}
 	parent := uuid.New()
 	section := func(agent uuid.UUID, parentRun *uuid.UUID) string {
 		t.Helper()

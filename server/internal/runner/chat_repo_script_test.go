@@ -18,7 +18,7 @@ func TestChatRepoSetupScript(t *testing.T) {
 		`.git/hooks/pre-push`, `known='\''refs/heads/vesper/pair-1a2b3c4d refs/heads/feat/add-search'\''`,
 		`pattern='\''^(feat|fix|chore|docs|refactor|test|perf|build|ci|style)/`, `chmod +x .git/hooks/pre-push`,
 		`git config user.name 'Ada Lovelace'`, `git config user.email 'ada@example.com'`,
-		`.lazyagents/' >> .git/info/exclude`, `mkdir -p .lazyagents/outbox`,
+		`.vesper-run/' >> .git/info/exclude`, `mkdir -p .vesper-run/outbox`,
 	} {
 		if !strings.Contains(s, want) {
 			t.Errorf("script missing %q:\n%s", want, s)
@@ -37,7 +37,7 @@ func TestChatRepoSetupScript(t *testing.T) {
 	}
 	// Hosts the persona's owner picked never receive the workspace's token.
 	for _, url := range []string{"https://git.example.com/a/b", "git@github.com:a/b", "/tmp/repo"} {
-		if s := runner.ChatRepoSetupScript(url, nil, "X (Vesper)", "x@personas.lazyagents.local"); !strings.Contains(s, `token=""`+"\n") {
+		if s := runner.ChatRepoSetupScript(url, nil, "X (Vesper)", "x@personas.vesper.local"); !strings.Contains(s, `token=""`+"\n") {
 			t.Errorf("%s may receive the git token", url)
 		}
 	}
@@ -84,7 +84,7 @@ func TestChatRepoSetupScriptAddsLaterToken(t *testing.T) {
 // one: the identity is set on every turn, not only by the first clone.
 func TestChatRepoSetupScriptUpdatesAuthor(t *testing.T) {
 	dir := gitInit(t)
-	for _, c := range [][]string{{"user.name", "Pair (Vesper)"}, {"user.email", "pair@personas.lazyagents.local"}} {
+	for _, c := range [][]string{{"user.name", "Pair (Vesper)"}, {"user.email", "pair@personas.vesper.local"}} {
 		if out, err := exec.Command("git", "-C", dir, "config", c[0], c[1]).CombinedOutput(); err != nil {
 			t.Fatalf("git config: %v\n%s", err, out)
 		}

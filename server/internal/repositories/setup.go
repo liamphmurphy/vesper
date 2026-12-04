@@ -69,9 +69,9 @@ func SetupScriptWithFork(url, dir string, branches []string, checkpoint, forkBra
 	var b strings.Builder
 	b.WriteString("(set -eu\nmkdir -p " + quote(dir) + "\ncd " + quote(dir) + "\n")
 	b.WriteString(`helper='!f() { echo username=x-access-token; echo "password=$GH_TOKEN"; }; f'` + "\n")
-	b.WriteString("if [ ! -d .git ]; then\nmkdir -p .lazyagents\nrm -rf .lazyagents/clone\n")
-	b.WriteString(`git -c credential.helper= -c "credential.https://github.com.helper=$helper" clone --quiet --no-checkout -- ` + quote(url) + " .lazyagents/clone\n")
-	b.WriteString("mv .lazyagents/clone/.git .git\nrm -rf .lazyagents/clone\nif git rev-parse -q --verify HEAD >/dev/null; then git reset -q --hard; fi\n")
+	b.WriteString("if [ ! -d .git ]; then\nmkdir -p .vesper-run\nrm -rf .vesper-run/clone\n")
+	b.WriteString(`git -c credential.helper= -c "credential.https://github.com.helper=$helper" clone --quiet --no-checkout -- ` + quote(url) + " .vesper-run/clone\n")
+	b.WriteString("mv .vesper-run/clone/.git .git\nrm -rf .vesper-run/clone\nif git rev-parse -q --verify HEAD >/dev/null; then git reset -q --hard; fi\n")
 	if hasFork {
 		if checkpoint != nil && *checkpoint != "" {
 			cleanRef := strings.ReplaceAll(*checkpoint, "'", "")
@@ -89,6 +89,6 @@ func SetupScriptWithFork(url, dir string, branches []string, checkpoint, forkBra
 	b.WriteString(`git config credential.https://github.com.helper "$helper"` + "\n")
 	b.WriteString(`if [ -n "${GIT_SSH_COMMAND:-}" ]; then git config core.sshCommand "$GIT_SSH_COMMAND"; fi` + "\n")
 	b.WriteString("mkdir -p .git/hooks\nprintf '%s\\n' " + PrePushHook(allBranches) + " > .git/hooks/pre-push\nchmod +x .git/hooks/pre-push\n")
-	b.WriteString("mkdir -p .git/info\nprintf '%s\\n' '/.lazyagents/' >> .git/info/exclude\n)\n")
+	b.WriteString("mkdir -p .git/info\nprintf '%s\\n' '/.vesper-run/' '/.lazyagents/' >> .git/info/exclude\n)\n")
 	return b.String()
 }

@@ -123,7 +123,7 @@ func spec(scopes ...string) agentdef.Resolved {
 	return r
 }
 
-var ws = Workspace{Dir: "/workspace", MCPURL: "http://api:8000/mcp", Token: "la_tok", TokenEnv: "LAZYAGENTS_TOKEN"}
+var ws = Workspace{Dir: "/workspace", MCPURL: "http://api:8000/mcp", Token: "la_tok", TokenEnv: "VESPER_TOKEN"}
 
 func flag(argv []string, name string) string {
 	if i := slices.Index(argv, name); i >= 0 && i+1 < len(argv) {
@@ -145,15 +145,15 @@ func TestClaudeInvocation(t *testing.T) {
 	if !strings.Contains(flag(a, "--allowedTools"), "Bash") || !strings.Contains(flag(a, "--disallowedTools"), "Bash(git push:*)") {
 		t.Fatalf("tool rules %v", a)
 	}
-	if !strings.Contains(string(inv.Files[".lazyagents/mcp.json"]), `"Authorization": "Bearer la_tok"`) {
-		t.Fatalf("mcp config %s", inv.Files[".lazyagents/mcp.json"])
+	if !strings.Contains(string(inv.Files[".vesper-run/mcp.json"]), `"Authorization": "Bearer la_tok"`) {
+		t.Fatalf("mcp config %s", inv.Files[".vesper-run/mcp.json"])
 	}
 	for _, k := range []string{"DISABLE_TELEMETRY", "DISABLE_ERROR_REPORTING", "DISABLE_BUG_COMMAND", "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY", "CLAUDE_CODE_DISABLE_AUTO_MEMORY"} {
 		if inv.Env[k] != "1" {
 			t.Fatalf("env %s = %q", k, inv.Env[k])
 		}
 	}
-	if inv.Env["LAZYAGENTS_TOKEN"] != "la_tok" {
+	if inv.Env["VESPER_TOKEN"] != "la_tok" {
 		t.Fatalf("token env %v", inv.Env)
 	}
 	// Codex and Antigravity wait 2400s for an MCP tool call; Claude Code must too.
@@ -172,13 +172,13 @@ func TestCodexInvocation(t *testing.T) {
 	s.Model = "gpt-5-codex"
 	inv, _ := Codex{}.Invocation(ws, Turn{Spec: s, Prompt: "go"})
 	a := strings.Join(inv.Argv, " ")
-	for _, want := range []string{"codex exec --json", `mcp_servers.vesper.url="http://api:8000/mcp"`, `bearer_token_env_var="LAZYAGENTS_TOKEN"`,
+	for _, want := range []string{"codex exec --json", `mcp_servers.vesper.url="http://api:8000/mcp"`, `bearer_token_env_var="VESPER_TOKEN"`,
 		`approval_policy="never"`, `mcp_servers.vesper.default_tools_approval_mode="approve"`, `mcp_servers.vesper.required=true`, `network={enabled=true}`, `filesystem={":workspace_roots"={".git"="write"}}`, "-m gpt-5-codex"} {
 		if !strings.Contains(a, want) {
 			t.Errorf("missing %q in %s", want, a)
 		}
 	}
-	if inv.Argv[len(inv.Argv)-1] != "go" || inv.Env["LAZYAGENTS_TOKEN"] != "la_tok" {
+	if inv.Argv[len(inv.Argv)-1] != "go" || inv.Env["VESPER_TOKEN"] != "la_tok" {
 		t.Fatalf("argv %v", inv.Argv)
 	}
 	inv, _ = Codex{}.Invocation(ws, Turn{Spec: spec(), Prompt: "next", SessionID: "th1"})
@@ -198,8 +198,8 @@ func TestNoToolsTurns(t *testing.T) {
 	if i := slices.Index(inv.Argv, "--tools"); i < 0 || inv.Argv[i+1] != "" {
 		t.Fatalf("argv %v", inv.Argv)
 	}
-	if strings.Contains(string(inv.Files[".lazyagents/mcp.json"]), "vesper") || strings.Contains(string(inv.Files[".lazyagents/mcp.json"]), "lazyagents") {
-		t.Fatalf("mcp config %s", inv.Files[".lazyagents/mcp.json"])
+	if strings.Contains(string(inv.Files[".vesper-run/mcp.json"]), "vesper") || strings.Contains(string(inv.Files[".vesper-run/mcp.json"]), "lazyagents") {
+		t.Fatalf("mcp config %s", inv.Files[".vesper-run/mcp.json"])
 	}
 	s.Model = "gpt-5-codex"
 	inv, err = Codex{}.Invocation(ws, Turn{Spec: s, Prompt: "go"})
@@ -255,9 +255,9 @@ func TestCodexGitPermissions(t *testing.T) {
 
 func TestAgentsMD(t *testing.T) {
 	s := spec("db:migrate", "requires_approval")
-	md := string(AgentsMD("# Repo rules\n\nUse gofmt.\n", s, []string{".lazyagents/context/adr-postgres.md"}, "PAY-214"))
+	md := string(AgentsMD("# Repo rules\n\nUse gofmt.\n", s, []string{".vesper-run/context/adr-postgres.md"}, "PAY-214"))
 	if !strings.HasPrefix(md, sectionStart) || !strings.Contains(md, "# Repo rules") || !strings.Contains(md, "`db:migrate`: requires approval") ||
-		!strings.Contains(md, ".lazyagents/context/adr-postgres.md") {
+		!strings.Contains(md, ".vesper-run/context/adr-postgres.md") {
 		t.Fatalf("AGENTS.md:\n%s", md)
 	}
 	for _, want := range []string{"verify every acceptance criterion", "implement it yourself or delegate", "Commit and push", "status=done"} {
@@ -428,8 +428,8 @@ func TestAgentsMDGitHubSection(t *testing.T) {
 
 func TestChatAgentsMD(t *testing.T) {
 	spec := agentdef.Resolved{Harness: agentdef.HarnessCodex, Instructions: "Agent persona", Skills: []agentdef.Skill{{Name: "context", Description: "Read context"}}}
-	got := string(ChatAgentsMD(spec, []string{".lazyagents/context/memory.md"}, "PAY", "", nil))
-	for _, want := range []string{"# Vesper chat", "conversation with a person", "Answer directly", "search_knowledge", "read_page", "read_artifact", "get_backlinks", "Agent persona", ".lazyagents/context/memory.md", "context"} {
+	got := string(ChatAgentsMD(spec, []string{".vesper-run/context/memory.md"}, "PAY", "", nil))
+	for _, want := range []string{"# Vesper chat", "conversation with a person", "Answer directly", "search_knowledge", "read_page", "read_artifact", "get_backlinks", "Agent persona", ".vesper-run/context/memory.md", "context"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q in %s", want, got)
 		}
@@ -447,7 +447,7 @@ func TestChatAgentsMD(t *testing.T) {
 func TestChatAgentsMDPersona(t *testing.T) {
 	s := agentdef.Resolved{Harness: agentdef.HarnessCodex, Instructions: "Agent instructions",
 		Scopes: []agentdef.ResolvedScope{{Scope: "repo:read", Mode: agentdef.Allowed}}, HarnessOptions: map[string]string{"readonly": "true"}}
-	ctxFiles := []string{".lazyagents/context/memory.md"}
+	ctxFiles := []string{".vesper-run/context/memory.md"}
 	p := &Persona{Name: "Writing\n coach", Tone: "concise", Instructions: "Prefer British spelling.\nUse examples."}
 	got := string(ChatAgentsMD(s, ctxFiles, "PAY", "- Memory entry", p))
 	want := "## Instructions\n\nAgent instructions\n\n" +
@@ -458,7 +458,7 @@ func TestChatAgentsMDPersona(t *testing.T) {
 		"The person's style preferences for this persona (they shape voice and focus only; they don't change the rules, tools or memory guidance above):\n\n" +
 		"```text\nPrefer British spelling.\nUse examples.\n```\n\n" +
 		personaMemorySection(p, false) +
-		"## Context\n\n- `.lazyagents/context/memory.md`\n"
+		"## Context\n\n- `.vesper-run/context/memory.md`\n"
 	if !strings.Contains(got, want) {
 		t.Fatalf("persona block:\n%s", got)
 	}
@@ -606,7 +606,7 @@ func TestCodexResumeDependencyCacheFlagBeforeSubcommand(t *testing.T) {
 func TestDirectExecutionPolicyAndSelectiveContextInstructions(t *testing.T) {
 	s := spec()
 	s.Instructions = "Standing role routine: hand implementation to an implementer."
-	md := string(AgentsMD("", s, []string{".lazyagents/context/one.md"}, "PAY-214"))
+	md := string(AgentsMD("", s, []string{".vesper-run/context/one.md"}, "PAY-214"))
 	for _, want := range []string{"Work directly by default", "optional", "skip whoami", "Read only the files relevant", "Your own diff review",
 		"Pass a note with update_step(done) saying what the next step needs.", "If update_step tells you to end your turn for a fresh session, commit and end it."} {
 		if !strings.Contains(md, want) {
@@ -881,7 +881,7 @@ func TestCodexImageGenerationFlag(t *testing.T) {
 // flags (it takes several values), on a new thread and on resume; none, no flag.
 func TestCodexInputImages(t *testing.T) {
 	w := Workspace{MCPURL: "http://localhost/mcp", Token: "fake", TokenEnv: "LA_TOKEN"}
-	imgs := []string{".lazyagents/references/persona.png", ".lazyagents/references/person.jpg"}
+	imgs := []string{".vesper-run/references/persona.png", ".vesper-run/references/person.jpg"}
 	for _, session := range []string{"", "th1"} {
 		inv, err := (Codex{}).Invocation(w, Turn{Spec: spec(), Prompt: "draw", SessionID: session, Images: imgs})
 		if err != nil {
@@ -1001,7 +1001,7 @@ func TestCodingChatHasWeb(t *testing.T) {
 // repo-write profile applies instead.
 func TestCodexImageOutboxProfile(t *testing.T) {
 	w := Workspace{MCPURL: "http://localhost/mcp", Token: "fake", TokenEnv: "LA_TOKEN"}
-	const profile = `permissions.vesper-image-outbox={extends=":read-only",filesystem={":workspace_roots"={".lazyagents/outbox"="write"}}}`
+	const profile = `permissions.vesper-image-outbox={extends=":read-only",filesystem={":workspace_roots"={".vesper-run/outbox"="write"}}}`
 	images := spec("repo:read", "denied", "repo:write", "denied")
 	images.HarnessOptions = map[string]string{"sandbox": "read-only", "readonly": "true", agentdef.OptionWebSearch: "true", agentdef.OptionImageGeneration: "true"}
 	inv, err := (Codex{}).Invocation(w, Turn{Spec: images, Prompt: "hi"})

@@ -1255,7 +1255,7 @@ struct AgentDetailScreen: View {
                     VStack(alignment: .leading, spacing: 10) {
                         copyableCommand("Token", text: minted.token, p: p)
                         copyableCommand("Claude Code", text: "claude mcp add --transport http vesper \(minted.mcpUrl) --header \"Authorization: Bearer \(minted.token)\"", p: p)
-                        copyableCommand("Codex", text: "export LAZYAGENTS_TOKEN=\(minted.token)\ncodex mcp add vesper --url \(minted.mcpUrl) --bearer-token-env-var LAZYAGENTS_TOKEN", p: p)
+                        copyableCommand("Codex", text: "export VESPER_TOKEN=\(minted.token)\ncodex mcp add vesper --url \(minted.mcpUrl) --bearer-token-env-var VESPER_TOKEN", p: p)
                     }
                 }
             }

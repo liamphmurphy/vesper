@@ -115,7 +115,7 @@ forbidden_patterns:
 	if _, err := e.runs.SetChatRepository(e.ctx, e.ws, e.me.ID, chat.ID, "acme/alpha", nil); err != nil {
 		t.Fatal(err)
 	}
-	dir := ".lazyagents/repos/acme/alpha"
+	dir := ".vesper-run/repos/acme/alpha"
 
 	// Case 1: Branch violates base .vesper/gates.yaml forbidden_patterns AND tries to
 	// delete .vesper/gates.yaml on the PR head to bypass it!
@@ -278,8 +278,8 @@ func TestRunnerInTurnPRGateInferAndRunJobs(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// First turn clones the repo into .lazyagents/repos/acme/demo.
-	dir := ".lazyagents/repos/acme/demo"
+	// First turn clones the repo into .vesper-run/repos/acme/demo.
+	dir := ".vesper-run/repos/acme/demo"
 	e.postSh(chat.ID, "cd "+dir+" && ls")
 	run := e.chatRun(chat.ID)
 
@@ -507,7 +507,7 @@ commands:
 	if _, err := e.runs.SetChatRepository(e.ctx, e.ws, e.me.ID, chat.ID, "acme/gatedb", nil); err != nil {
 		t.Fatal(err)
 	}
-	dir := ".lazyagents/repos/acme/gatedb"
+	dir := ".vesper-run/repos/acme/gatedb"
 
 	e.postSh(chat.ID, "cd "+dir+" && git checkout -q -b feat/db-gate && printf '// change\\n' >> app.go && printf '// test\\n' >> app_test.go && git add -A && git commit -qm 'Change with DB gate'")
 	run := e.chatRun(chat.ID)
@@ -596,7 +596,7 @@ func TestRunnerPRGatesBaseTreeInferenceAndOffPresetInternalGuard(t *testing.T) {
 	must(err)
 	_, err = e.runs.SetChatRepository(e.ctx, e.ws, e.me.ID, chat.ID, "acme/mono", nil)
 	must(err)
-	dir := ".lazyagents/repos/acme/mono"
+	dir := ".vesper-run/repos/acme/mono"
 
 	// 1. Staging auto-infers backend/go.mod from baseSHA via git ls-tree (not hardcoded paths).
 	e.postSh(chat.ID, "cd "+dir+" && git checkout -q -b feat/backend && printf '// edit\\n' >> backend/app.go && git add -A && git commit -qm 'Edit backend'")
@@ -734,7 +734,7 @@ commands:
 	must(err)
 	_, err = e.runs.SetChatRepository(e.ctx, e.ws, e.me.ID, chat.ID, "acme/alpha", nil)
 	must(err)
-	dir := ".lazyagents/repos/acme/alpha"
+	dir := ".vesper-run/repos/acme/alpha"
 	goodBody := "## Problem\nP\n## Change\nC\n## Verification\nV\n## Risk\nR"
 
 	// Helper: wait for a queued pr_gate_job to complete and touch markerFile so
@@ -1034,7 +1034,7 @@ func TestRunnerDraftFirstBackupBeforeTier2AndReadyPromotion(t *testing.T) {
 	must(err)
 	_, err = e.runs.SetChatRepository(e.ctx, e.ws, e.me.ID, chat.ID, "acme/alpha", nil)
 	must(err)
-	dir := ".lazyagents/repos/acme/alpha"
+	dir := ".vesper-run/repos/acme/alpha"
 	goodBody := "## Problem\nP\n## Change\nC\n## Verification\nV\n## Risk\nR"
 
 	signalWhenDone := func(jobID uuid.UUID) string {

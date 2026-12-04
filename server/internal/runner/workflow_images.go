@@ -18,7 +18,7 @@ import (
 )
 
 // workflowImageDir holds the images a workflow step receives from earlier steps.
-const workflowImageDir = ".lazyagents/workflow-images/"
+const workflowImageDir = ".vesper-run/workflow-images/"
 
 // workflowTurnImages prepares a workflow step's workspace: the images from
 // earlier steps, as real image inputs, and the outbox of a step that makes
@@ -28,7 +28,7 @@ func (r *Runner) workflowTurnImages(ctx context.Context, q *store.Queries, c run
 	files = map[string][]byte{}
 	if c.spec.HarnessOptions[agentdef.OptionImageGeneration] == "true" {
 		// The directory the step may write to; dot files are never harvested.
-		files[".lazyagents/outbox/.keep"] = []byte{}
+		files[".vesper-run/outbox/.keep"] = []byte{}
 	}
 	images, err := runs.WorkflowStepInputImages(ctx, q, c.run.ID)
 	if err != nil {

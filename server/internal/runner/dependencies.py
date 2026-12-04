@@ -8,8 +8,8 @@ import subprocess
 import sys
 
 
-REPORT_PREFIX = 'LAZYAGENTS_ENVIRONMENT='
-report = {'status': 'unconfigured', 'manifest': '.lazyagents-deps.json',
+REPORT_PREFIX = 'VESPER_ENVIRONMENT='
+report = {'status': 'unconfigured', 'manifest': '.vesper/deps.json',
           'tools': [], 'caches': [], 'packages': [],
           'go_modules': [], 'npm_projects': [], 'playwright': []}
 
@@ -48,10 +48,15 @@ def inspect_caches():
 
 def main():
     root = Path.cwd().resolve()
-    manifest = root / '.lazyagents-deps.json'
+    manifest = root / '.vesper' / 'deps.json'
     if not manifest.exists():
-        inspect_tools(['git', 'gh', 'go', 'node', 'npm', 'python3', 'rg', 'make', 'sqlc'])
-        return
+        legacy_manifest = root / '.lazyagents-deps.json'
+        if legacy_manifest.exists():
+            manifest = legacy_manifest
+            report['manifest'] = '.lazyagents-deps.json'
+        else:
+            inspect_tools(['git', 'gh', 'go', 'node', 'npm', 'python3', 'rg', 'make', 'sqlc'])
+            return
     config = json.loads(manifest.read_text())
     allowed = {'version', 'required_tools', 'go_modules', 'npm_projects', 'playwright'}
     if not isinstance(config, dict) or set(config) - allowed or config.get('version') != 1:
@@ -102,9 +107,13 @@ def main():
         digest = hashlib.sha256(lock.read_bytes() + package.read_bytes())
         for command in (['node', '--version'], ['npm', '--version']):
             digest.update(subprocess.check_output(command))
-        stamp = directory_path / 'node_modules' / '.lazyagents-dependencies'
+        stamp = directory_path / 'node_modules' / '.vesper-dependencies'
+        legacy_stamp = directory_path / 'node_modules' / '.lazyagents-dependencies'
         expected = digest.hexdigest()
-        if not stamp.exists() or stamp.read_text() != expected:
+        stamped = (stamp.exists() and stamp.read_text() == expected) or (
+            legacy_stamp.exists() and legacy_stamp.read_text() == expected
+        )
+        if not stamped:
             run(['npm', 'ci', '--include=dev', '--no-audit', '--no-fund'], directory_path)
             stamp.write_text(expected)
         else:
@@ -115,7 +124,10 @@ def main():
         for dependency in sorted(direct)[:200]:
             version = locked.get('node_modules/' + dependency, {}).get('version', direct[dependency])
             report['packages'].append({'project': name, 'ecosystem': 'npm', 'name': dependency, 'version': version})
-    browsers_on_demand = os.environ.get('LAZYAGENTS_PLAYWRIGHT_BROWSERS') == 'on-demand'
+    browsers_on_demand = (
+        os.environ.get('VESPER_PLAYWRIGHT_BROWSERS') == 'on-demand'
+        or os.environ.get('LAZYAGENTS_PLAYWRIGHT_BROWSERS') == 'on-demand'
+    )
     for name in values('playwright'):
         directory_path = directory(name)
         cli = directory_path / 'node_modules' / 'playwright' / 'cli.js'

@@ -24,7 +24,7 @@ type ClaudeCode struct {
 func (ClaudeCode) Name() string { return agentdef.HarnessClaudeCode }
 
 const (
-	claudeMCPFile = ".lazyagents/mcp.json"
+	claudeMCPFile = ".vesper-run/mcp.json"
 )
 
 // claudePrivacyEnv keeps the CLI from sending anything beyond the model
@@ -49,9 +49,9 @@ type mcpEntry struct {
 
 func claudeConfigPath(tag, base string) string {
 	if tag == "" {
-		return path.Join(".lazyagents", base)
+		return path.Join(".vesper-run", base)
 	}
-	return path.Join(".lazyagents", tag+"-"+base)
+	return path.Join(".vesper-run", tag+"-"+base)
 }
 
 type claudeConfig struct {
@@ -170,7 +170,7 @@ func buildClaudeConfig(ws Workspace, t Turn, commandHook bool) (claudeConfig, er
 	files[mcpFile] = cfg
 	if commandHook {
 		files[toolHookPath] = toolHook
-		settingsDoc := map[string]any{"hooks": map[string]any{"PreToolUse": []any{map[string]any{"matcher": "*", "hooks": []any{map[string]any{"type": "command", "command": env["LAZYAGENTS_POLICY_HOOK_COMMAND"], "timeout": 20}}}}}}
+		settingsDoc := map[string]any{"hooks": map[string]any{"PreToolUse": []any{map[string]any{"matcher": "*", "hooks": []any{map[string]any{"type": "command", "command": env["VESPER_POLICY_HOOK_COMMAND"], "timeout": 20}}}}}}
 		settings, _ := json.Marshal(settingsDoc)
 		files[settingsFile] = settings
 	} else {
@@ -575,7 +575,7 @@ func blockText(raw json.RawMessage) string {
 
 func (p *claudeParser) Result() Result { return p.res }
 
-const claudeInputFile = ".lazyagents/claude-input.jsonl"
+const claudeInputFile = ".vesper-run/claude-input.jsonl"
 
 func claudeUserMessage(prompt string, images []InlineImage) any {
 	if len(images) == 0 {

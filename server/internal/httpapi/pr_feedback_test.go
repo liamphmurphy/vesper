@@ -69,7 +69,7 @@ func TestPRFeedbackInboxAPIAndResumeActions(t *testing.T) {
 		t.Fatal("chat not found")
 	}
 	if _, err := e.q.AttachChatRepository(ctx, store.AttachChatRepositoryParams{
-		ChatID: chatRow.ID, RepoUrl: repoURL, Directory: ".lazyagents/repos/acme/alpha",
+		ChatID: chatRow.ID, RepoUrl: repoURL, Directory: ".vesper-run/repos/acme/alpha",
 	}); err != nil {
 		t.Fatal(err)
 	}

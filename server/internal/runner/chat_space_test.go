@@ -55,13 +55,13 @@ func TestChatSpaceContextPerTurn(t *testing.T) {
 	}
 	e.until("first reply", func() bool { return e.chat(chat.ID).State == "idle" })
 	md := read(chat.ID, "AGENTS.md")
-	for _, want := range []string{"## Space: Health", "Act as my training coach.", "`.lazyagents/context/space-1-training-plan.md`: pasted text \"Training plan\"",
+	for _, want := range []string{"## Space: Health", "Act as my training coach.", "`.vesper-run/context/space-1-training-plan.md`: pasted text \"Training plan\"",
 		"### Space memory", "[other, this space] Protein target", "Prefers metric units"} {
 		if !strings.Contains(md, want) {
 			t.Errorf("missing %q in:\n%s", want, md)
 		}
 	}
-	if got := read(chat.ID, ".lazyagents/context/space-1-training-plan.md"); got != "Lift Mon, Wed, Fri." {
+	if got := read(chat.ID, ".vesper-run/context/space-1-training-plan.md"); got != "Lift Mon, Wed, Fri." {
 		t.Fatalf("source file %q", got)
 	}
 

@@ -804,7 +804,7 @@ func (r *Runner) executePRGates(ctx context.Context, c runCtx, in prGateExecInpu
 }
 
 func (r *Runner) preparePRGateWorktree(ctx context.Context, runID uuid.UUID, repoDir, commitSHA string) (string, func(), error) {
-	wtRel := path.Join(".lazyagents/pr-gate-worktrees", uuid.NewString()[:8])
+	wtRel := path.Join(".vesper-run/pr-gate-worktrees", uuid.NewString()[:8])
 	qRepo := shellQuote(repoDir)
 	qWtRel := shellQuote(wtRel)
 	qSHA := shellQuote(commitSHA)
@@ -861,7 +861,7 @@ func (r *Runner) checkCleanWorktree(ctx context.Context, c runCtx, dir string) p
 		}
 		p := strings.TrimSpace(raw[3:])
 		p = strings.Trim(p, `"`)
-		if p == "" || strings.HasPrefix(p, ".lazyagents/") || p == ".lazyagents" {
+		if p == "" || strings.HasPrefix(p, ".vesper-run/") || p == ".vesper-run" || strings.HasPrefix(p, ".lazyagents/") || p == ".lazyagents" {
 			continue
 		}
 		dirty = append(dirty, strings.TrimSpace(raw[:2])+" "+p)

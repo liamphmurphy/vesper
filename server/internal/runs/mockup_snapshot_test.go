@@ -147,9 +147,9 @@ func TestReviewSnapshotLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	svgFile := runner.ContextFile{Path: ".lazyagents/context/mockup-checkout.svg", Body: []byte(testSVG), ArtifactID: mockup}
+	svgFile := runner.ContextFile{Path: ".vesper-run/context/mockup-checkout.svg", Body: []byte(testSVG), ArtifactID: mockup}
 	files := runner.MockupSnapshotFiles(ctx, q, blobs, "artifacts", ticket, []runner.ContextFile{svgFile})
-	if len(files) != 1 || files[0].Path != ".lazyagents/context/mockup-checkout.png" {
+	if len(files) != 1 || files[0].Path != ".vesper-run/context/mockup-checkout.png" {
 		t.Fatalf("snapshot files = %+v", files)
 	}
 	o, _ := blobs.Get(ctx, "artifacts", *second.ReviewSnapshotKey)

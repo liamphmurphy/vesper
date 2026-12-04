@@ -37,8 +37,8 @@ func TestChatSwitchesRepositoriesAndRecoversBothCheckouts(t *testing.T) {
 		}
 	}
 	selectRepo("acme/alpha")
-	alpha := ".lazyagents/repos/acme/alpha"
-	beta := ".lazyagents/repos/acme/beta"
+	alpha := ".vesper-run/repos/acme/alpha"
+	beta := ".vesper-run/repos/acme/beta"
 	reply := e.postSh(chat.ID, "cd "+alpha+" && git checkout -q -b feat/alpha-work && echo alpha > same.txt && git add same.txt && git commit -qm alpha && git push -q -u origin feat/alpha-work && echo alpha-unsaved > pending.txt")
 	if !strings.Contains(reply, "err=<nil>") {
 		t.Fatal(reply)

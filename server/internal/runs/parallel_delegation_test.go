@@ -219,7 +219,7 @@ func TestParallelDelegationRulesAndWake(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Give d1 a worktree, a branch and a session, as the runner would.
-	raw, _ := json.Marshal(runs.Contract{AllowedPaths: []string{"docs/"}, Branch: "atlas/pay-214--scribe-abc", Worktree: ".lazyagents/worktrees/" + d1.Run.ID.String()})
+	raw, _ := json.Marshal(runs.Contract{AllowedPaths: []string{"docs/"}, Branch: "atlas/pay-214--scribe-abc", Worktree: ".vesper-run/worktrees/" + d1.Run.ID.String()})
 	if _, err := q.SetRunContract(ctx, store.SetRunContractParams{ID: d1.Run.ID, Contract: raw}); err != nil {
 		t.Fatal(err)
 	}

@@ -240,7 +240,7 @@ func (r *Runner) cleanupTicketCheckpoints(ctx context.Context, c runCtx, token s
 const chatStrayFilesScript = `if [ -d .git ] && git remote get-url origin >/dev/null 2>&1 && git rev-parse -q --verify HEAD >/dev/null; then exit 0; fi
 for f in * .[!.]* ..?*; do
   [ -e "$f" ] || continue
-  case "$f" in AGENTS.md|CLAUDE.md|.lazyagents|.claude|.codex|.agents) ;; *) printf '%s\n' "$f" ;; esac
+  case "$f" in AGENTS.md|CLAUDE.md|.vesper-run|.lazyagents|.claude|.codex|.agents) ;; *) printf '%s\n' "$f" ;; esac
 done`
 
 // checkpointChat saves a chat's work before its workspace is given up: a

@@ -28,7 +28,7 @@ const (
 	stagedMarker  = "vesper-staged "
 	baseMarker    = "vesper-base "
 	bundleMarker  = "vesper-bundled"
-	pushRoot      = ".lazyagents/push"
+	pushRoot      = ".vesper-run/push"
 	bundleRefName = "refs/vesper/push"
 )
 

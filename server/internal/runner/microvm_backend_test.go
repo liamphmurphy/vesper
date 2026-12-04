@@ -98,9 +98,9 @@ test -z "${` + ClaudeAuthEnv + `:-}"
 test -z "${` + AntigravityAuthEnv + `:-}"
 test "$(curl -fsS http://api.vesper.internal/mcp)" = "backend-mcp-ok"
 printf '%s' '` + refreshedCodex + `' > /home/node/.codex/auth.json
-mkdir -p /home/node/.nix-profile /workspace/.lazyagents/outbox /workspace/video
+mkdir -p /home/node/.nix-profile /workspace/.vesper-run/outbox /workspace/video
 printf '{"version":2}' > /home/node/.nix-profile/manifest.json
-printf 'pngbytes' > /workspace/.lazyagents/outbox/shot.png
+printf 'pngbytes' > /workspace/.vesper-run/outbox/shot.png
 printf 'jpgbytes' > /workspace/video/preview.jpg
 printf 'render()' > /workspace/render.py
 echo "turn-ok"
@@ -541,9 +541,9 @@ func TestMicroVMStartResolvesRelativeDirAndFiles(t *testing.T) {
 		{
 			name:     "empty dir defaults to workspace root",
 			dir:      "",
-			files:    map[string][]byte{".lazyagents/cfg.json": []byte("{}")},
+			files:    map[string][]byte{".vesper-run/cfg.json": []byte("{}")},
 			wantDir:  "/workspace",
-			wantFile: "/workspace/.lazyagents/cfg.json",
+			wantFile: "/workspace/.vesper-run/cfg.json",
 		},
 		{
 			name:     "dot dir resolves to workspace root",
@@ -554,10 +554,10 @@ func TestMicroVMStartResolvesRelativeDirAndFiles(t *testing.T) {
 		},
 		{
 			name:     "subagent worktree relative dir resolves under /workspace and scopes files",
-			dir:      ".lazyagents/subagent-worktrees/job-123",
-			files:    map[string][]byte{".lazyagents/agy-launch.py": []byte("#!/usr/bin/env python3\n")},
-			wantDir:  "/workspace/.lazyagents/subagent-worktrees/job-123",
-			wantFile: "/workspace/.lazyagents/subagent-worktrees/job-123/.lazyagents/agy-launch.py",
+			dir:      ".vesper-run/subagent-worktrees/job-123",
+			files:    map[string][]byte{".vesper-run/agy-launch.py": []byte("#!/usr/bin/env python3\n")},
+			wantDir:  "/workspace/.vesper-run/subagent-worktrees/job-123",
+			wantFile: "/workspace/.vesper-run/subagent-worktrees/job-123/.vesper-run/agy-launch.py",
 		},
 		{
 			name:     "benign double dots in path segment are allowed",

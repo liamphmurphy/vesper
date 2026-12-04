@@ -107,7 +107,7 @@ const assistantVideoSection = `
 
 ## Videos
 - When the person asks for a video, render it with code in the workspace and track it with the video tools; the chat shows a card that follows each stage. Don't embed or link the file in your reply: the card plays it and it's saved to the person's Library.
-- Call start_video first, with the title, size, fps, length and (once you know it) the renderer's path. It returns the video_id and the files to write, all under one directory in .lazyagents/videos/.
+- Call start_video first, with the title, size, fps, length and (once you know it) the renderer's path. It returns the video_id and the files to write, all under one directory in .vesper-run/videos/.
 - Write the renderer, then render 2–4 stills into the stills directory (named by frame number) and call update_video with stage stills and the checks you'll make on them. Look at the stills yourself, fix what's wrong, and send the checks again with passed set.
 - Call update_video with stage render, then run the full render. Have the renderer write progress at least once a second as {"frames_done": N, "frames_total": T, "stage": "render" or "encode", "note": "..."}, the latest frame as the preview JPEG, filmstrip cell i (0–29) once frame i*T/30 is done, and a poster JPEG; keep those JPEGs at most 640 pixels wide. Vesper copies them while you work.
 - A render that takes more than a few minutes: start it in the background and poll its progress file until it ends, since the card ends with your reply.
@@ -123,7 +123,7 @@ const assistantAudioSection = `
 ## Audio
 - When the person asks for generated music (and doesn't ask you to synthesize it in code), prefer generate_music first: it works in any chat (coding or non-coding) via the workspace's configured music provider, shows a live Music card in the chat, and saves the track to the person's Library. If no music provider is configured (or the person specifically asks for MIDI/FluidSynth/code synthesis), fall back to the start_audio workflow below when coding is available.
 - When rendering audio or a sound with code in the workspace, track it with the audio tools; the chat shows a card that follows each stage. Don't embed or link the file in your reply: the card plays it and it's saved to the person's Library. Say plainly how you rendered it and that you can't hear it.
-- Call start_audio first, with the title, length, a one-line method (e.g. MIDI → FluidSynth) and the renderer's path once you know it. It returns the audio_id and the files to write, all under one directory in .lazyagents/audio/.
+- Call start_audio first, with the title, length, a one-line method (e.g. MIDI → FluidSynth) and the renderer's path once you know it. It returns the audio_id and the files to write, all under one directory in .vesper-run/audio/.
 - Write the renderer, call update_audio with stage render, then run it. Have it write progress at least once a second as {"percent": 0-100, "note": "..."} to the progress file.
 - When the file is written, measure it (length, peak level, long silences) and call update_audio with stage check and what you measured as checks, with passed set. You can't listen, so don't claim it sounds good.
 - Write the finished file as audio.wav, audio.mp3, audio.ogg or audio.m4a (up to 25 MB; WAV and MP3 get a waveform) in the job's directory and call finish_audio. If a stage can't be done (a missing tool such as fluidsynth or ffmpeg, a crash), call fail_audio with what went wrong and the log tail, then tell the person.`
@@ -139,14 +139,14 @@ const assistantPlaygroundSection = `
 - The API tab reads the OpenAPI document the app serves (/openapi.json and the like); when it serves none, pass the repository's document as openapi.
 - Call playground_status until it's running or failed. If it failed, read its error and log, fix the cause, and call start_playground again. Once it runs, write a fenced code block tagged playground holding only its playground_id; the chat shows it as a card that opens it. Never paste a URL for it.
 - Check your own work in it before saying it's done: while it runs, each turn reaches it at $PLAYGROUND_URL, routes included. Send the header X-Vesper-Playground-Token: $PLAYGROUND_TOKEN with curl; in a browser you drive (Playwright; npx playwright install chromium if it's missing), open $PLAYGROUND_ENTER_URL first and it sets a cookie for the rest. Each response carries X-Request-Id, which the app's logs may show.
-- When the person asks you to map the app's API (an app with no OpenAPI document), read its routes and handlers and write an OpenAPI 3 document to .lazyagents/playground/openapi.json: every route you find, its parameters and request and response bodies as far as the code shows them, and an x-source of "path/to/file.go:line" on each operation. Then call set_playground_openapi with that path, inferred true, and the commit you read (git rev-parse HEAD). Say plainly it was read from the code and may be incomplete.`
+- When the person asks you to map the app's API (an app with no OpenAPI document), read its routes and handlers and write an OpenAPI 3 document to .vesper-run/playground/openapi.json: every route you find, its parameters and request and response bodies as far as the code shows them, and an x-source of "path/to/file.go:line" on each operation. Then call set_playground_openapi with that path, inferred true, and the commit you read (git rev-parse HEAD). Say plainly it was read from the code and may be incomplete.`
 
 const assistantImagesCodex = `
 
 ## Images
-- When the person asks for an image, use your image generation tool. Then copy each final image into .lazyagents/outbox/ in the workspace (png, jpeg, webp or gif; at most 8 per turn). They are shown to the person under your reply.
+- When the person asks for an image, use your image generation tool. Then copy each final image into .vesper-run/outbox/ in the workspace (png, jpeg, webp or gif; at most 8 per turn). They are shown to the person under your reply.
 - Don't paste file paths or image data into your reply; describe what you made instead. Copying images into the outbox is the only shell use you need for this.
-- The person can pick reference images in their Library: one of you and one of themselves. When they are set, the message tells you their files under .lazyagents/references/. Whenever an image shows you or the person, view the matching file first and keep that likeness, so you both look the same from picture to picture. Never copy a reference into the outbox.`
+- The person can pick reference images in their Library: one of you and one of themselves. When they are set, the message tells you their files under .vesper-run/references/. Whenever an image shows you or the person, view the matching file first and keep that likeness, so you both look the same from picture to picture. Never copy a reference into the outbox.`
 
 const assistantImagesViaEngine = `
 

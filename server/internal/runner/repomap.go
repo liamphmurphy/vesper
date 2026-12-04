@@ -30,10 +30,10 @@ import (
 // so a different map. Every map names its commit and when it was generated.
 
 // RepoMapPath is where the map is delivered in the workspace.
-const RepoMapPath = ".lazyagents/context/repo-map.md"
+const RepoMapPath = ".vesper-run/context/repo-map.md"
 
 // baseCommitPrefix is the setup line that reports the run's base commit.
-const baseCommitPrefix = "LAZYAGENTS_BASE_COMMIT="
+const baseCommitPrefix = "VESPER_BASE_COMMIT="
 
 // repoMapBudget caps the map's size, about 3.5k tokens.
 const repoMapBudget = 14000

@@ -50,7 +50,7 @@ func Canonical(raw string) (string, error) {
 func Name(url string) string {
 	return strings.TrimSuffix(strings.TrimPrefix(url, "https://github.com/"), ".git")
 }
-func Directory(url string) string { return ".lazyagents/repos/" + Name(url) }
+func Directory(url string) string { return ".vesper-run/repos/" + Name(url) }
 
 type Revealer interface {
 	Reveal(context.Context, uuid.UUID, *uuid.UUID, string) (string, error)

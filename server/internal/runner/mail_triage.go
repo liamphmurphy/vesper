@@ -166,7 +166,7 @@ func (r *Runner) runMailTriageBatch(ctx context.Context, due store.NextMailTriag
 		failAll(err.Error())
 		return err
 	}
-	files := map[string][]byte{".lazyagents/agents-section.md": []byte(mailTriageInstructions)}
+	files := map[string][]byte{".vesper-run/agents-section.md": []byte(mailTriageInstructions)}
 	for k, v := range inv.Files {
 		files[k] = v
 	}

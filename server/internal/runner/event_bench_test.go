@@ -7,8 +7,8 @@ import (
 
 func benchEventPayloads() (map[string]map[string]any, map[string]string) {
 	env := map[string]string{
-		"LAZYAGENTS_TOKEN": "vsp_" + strings.Repeat("a1B2", 10), "ANTHROPIC_API_KEY": "sk-ant-" + strings.Repeat("x9", 20),
-		"GH_TOKEN": "ghp_" + strings.Repeat("Q", 36), "LAZYAGENTS_API": "http://127.0.0.1:8080", "HOOK_SOCKET": "/tmp/vesper/hook.sock",
+		"VESPER_TOKEN": "vsp_" + strings.Repeat("a1B2", 10), "ANTHROPIC_API_KEY": "sk-ant-" + strings.Repeat("x9", 20),
+		"GH_TOKEN": "ghp_" + strings.Repeat("Q", 36), "VESPER_API": "http://127.0.0.1:8080", "HOOK_SOCKET": "/tmp/vesper/hook.sock",
 		"DISABLE_TELEMETRY": "1", "codex_access": "", "codex_refresh": "", "codex_id": "",
 	}
 	file := strings.Repeat("func handler(w http.ResponseWriter, r *http.Request) {\n\tw.Write([]byte(\"ok\"))\n}\n", 250)

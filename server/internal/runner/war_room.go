@@ -270,7 +270,7 @@ func (r *Runner) runWarRoomHarnessTurn(ctx context.Context, wsID uuid.UUID, hNam
 	if err != nil {
 		return "", err
 	}
-	files := map[string][]byte{".lazyagents/agents-section.md": []byte(sysPrompt)}
+	files := map[string][]byte{".vesper-run/agents-section.md": []byte(sysPrompt)}
 	for k, v := range inv.Files {
 		files[k] = v
 	}

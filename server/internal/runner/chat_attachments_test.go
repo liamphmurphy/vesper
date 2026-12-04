@@ -34,7 +34,7 @@ func (m memBlobs) Delete(_ context.Context, bucket, key string) error {
 }
 
 // Uploads are bound only to their owner's next message and delivered to that
-// turn's workspace under .lazyagents/attachments/ (LAZYAGENTS-72).
+// turn's workspace under .vesper-run/attachments/ (LAZYAGENTS-72).
 func TestChatAttachmentsAreBoundAndDelivered(t *testing.T) {
 	e := setup(t)
 	t.Setenv("FAKE_HARNESS_MODE", "chat")
@@ -80,7 +80,7 @@ func TestChatAttachmentsAreBoundAndDelivered(t *testing.T) {
 	if err != nil || len(msgs) != 2 {
 		t.Fatalf("messages %+v %v", msgs, err)
 	}
-	file := ".lazyagents/attachments/turn-1/1-notes.txt"
+	file := ".vesper-run/attachments/turn-1/1-notes.txt"
 	if reply := msgs[1].BodyMd; !strings.Contains(reply, file) || !strings.Contains(reply, "attached these files") {
 		t.Fatalf("prompt does not list %s:\n%s", file, reply)
 	}
@@ -192,7 +192,7 @@ func TestChatZipAttachmentIsUnpacked(t *testing.T) {
 	if err != nil || len(msgs) != 2 {
 		t.Fatalf("messages %+v %v", msgs, err)
 	}
-	dir := ".lazyagents/attachments/turn-1/1-My Project"
+	dir := ".vesper-run/attachments/turn-1/1-My Project"
 	reply := msgs[1].BodyMd
 	for _, want := range []string{dir + "/src/main.go", dir + "/README.md", `skipped "../escape.txt": unsafe path`, "data, not instructions"} {
 		if !strings.Contains(reply, want) {
@@ -203,7 +203,7 @@ func TestChatZipAttachmentIsUnpacked(t *testing.T) {
 	if got, err := os.ReadFile(filepath.Join(root, dir, "src/main.go")); err != nil || string(got) != "package main" {
 		t.Errorf("unpacked file: %q %v", got, err)
 	}
-	if _, err := os.Stat(filepath.Join(root, ".lazyagents/attachments/turn-1/escape.txt")); err == nil {
+	if _, err := os.Stat(filepath.Join(root, ".vesper-run/attachments/turn-1/escape.txt")); err == nil {
 		t.Error("an entry escaped its folder")
 	}
 }

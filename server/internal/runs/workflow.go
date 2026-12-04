@@ -1166,7 +1166,7 @@ func workflowStepPrompt(run store.WorkflowRun, g WorkflowGraph, n WorkflowNode, 
 		if harness == EngineGemini {
 			return strings.TrimSpace(b.String())
 		}
-		deliver := "copy it into .lazyagents/outbox/ with cp"
+		deliver := "copy it into .vesper-run/outbox/ with cp"
 		if agentdef.CapsOf(harness).CollectsGeneratedImages {
 			deliver = "stop there: Vesper collects it from where the tool saved it, so don't copy it"
 		}

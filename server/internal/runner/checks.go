@@ -48,7 +48,7 @@ func parseStatus(out string) []string {
 		if i := strings.LastIndex(f, " -> "); i >= 0 {
 			f = f[i+4:]
 		}
-		if f = strings.Trim(f, `"`); !strings.HasPrefix(f, ".lazyagents/") {
+		if f = strings.Trim(f, `"`); !strings.HasPrefix(f, ".vesper-run/") && !strings.HasPrefix(f, ".lazyagents/") {
 			files = append(files, f)
 		}
 	}

@@ -23,7 +23,7 @@ type Workspace struct {
 	Dir                string // absolute path of the checkout, e.g. /workspace
 	MCPURL             string // the Vesper MCP endpoint, reachable from the turn
 	Token              string // the run's agent token (vsp_…)
-	TokenEnv           string // env var that carries it, e.g. LAZYAGENTS_TOKEN
+	TokenEnv           string // env var that carries it, e.g. VESPER_TOKEN
 	PolicyToken        string // optional policy-only token for tool hooks; defaults to Token when empty
 	// ContainerSandbox means the container is the isolation boundary: Docker
 	// blocks the namespaces Codex's own sandbox (bwrap) needs.
@@ -399,7 +399,7 @@ func ChatAgentsMDInSpace(spec agentdef.Resolved, contextFiles []string, _ string
 		// A persona that can code (runs.ChatSpec): the instructions below say where.
 		b.WriteString("Work on code only as the Instructions allow.")
 	case spec.HarnessOptions[agentdef.OptionImageGeneration] == "true":
-		b.WriteString("Do not modify files or run shell commands, except to copy generated images into `.lazyagents/outbox/`.")
+		b.WriteString("Do not modify files or run shell commands, except to copy generated images into `.vesper-run/outbox/`.")
 	default:
 		b.WriteString("Do not modify files or run shell commands.")
 	}
@@ -422,7 +422,7 @@ func ChatAgentsMDInSpace(spec agentdef.Resolved, contextFiles []string, _ string
 	if spec.HarnessOptions[agentdef.OptionWebSearch] == "true" {
 		b.WriteString(webGuide(agentdef.CapsOf(spec.Harness).SearchResultURLs))
 	}
-	b.WriteString("Files the person attaches are listed in their message under `.lazyagents/attachments/`; read them with your file-reading tool.\n\n")
+	b.WriteString("Files the person attaches are listed in their message under `.vesper-run/attachments/`; read them with your file-reading tool.\n\n")
 	if temporary {
 		b.WriteString(temporaryChatGuide)
 	} else {

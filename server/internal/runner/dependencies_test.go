@@ -14,7 +14,7 @@ import (
 func TestDependencySetup(t *testing.T) {
 	root := t.TempDir()
 	bin := filepath.Join(root, "bin")
-	for _, dir := range []string{bin, filepath.Join(root, "web"), filepath.Join(root, "server")} {
+	for _, dir := range []string{bin, filepath.Join(root, ".vesper"), filepath.Join(root, "web"), filepath.Join(root, "server")} {
 		if err := os.MkdirAll(dir, 0755); err != nil {
 			t.Fatal(err)
 		}
@@ -31,7 +31,7 @@ func TestDependencySetup(t *testing.T) {
 	write("server/go.mod", "module test\n")
 	write("web/package.json", `{"dependencies":{"example":"^1.0.0"}}`)
 	write("web/package-lock.json", `{"packages":{"node_modules/example":{"version":"1.2.3"}}}`)
-	write(".lazyagents-deps.json", `{"version":1,"required_tools":["go","npm"],"go_modules":["server"],"npm_projects":["web"]}`)
+	write(".vesper/deps.json", `{"version":1,"required_tools":["go","npm"],"go_modules":["server"],"npm_projects":["web"]}`)
 	run := func() ([]byte, error) {
 		cmd := exec.Command("python3", "-c", dependencySetup)
 		cmd.Dir = root
@@ -42,7 +42,7 @@ func TestDependencySetup(t *testing.T) {
 	readReport := func(out []byte) map[string]any {
 		t.Helper()
 		for _, line := range strings.Split(string(out), "\n") {
-			if value, ok := strings.CutPrefix(line, "LAZYAGENTS_ENVIRONMENT="); ok {
+			if value, ok := strings.CutPrefix(line, "VESPER_ENVIRONMENT="); ok {
 				var report map[string]any
 				if err := json.Unmarshal([]byte(value), &report); err != nil {
 					t.Fatal(err)
@@ -60,7 +60,7 @@ func TestDependencySetup(t *testing.T) {
 		}
 		lastReport = readReport(out)
 	}
-	if lastReport["status"] != "ready" || len(lastReport["tools"].([]any)) != 2 {
+	if lastReport["status"] != "ready" || lastReport["manifest"] != ".vesper/deps.json" || len(lastReport["tools"].([]any)) != 2 {
 		t.Fatal(lastReport)
 	}
 	packages := lastReport["packages"].([]any)
@@ -83,7 +83,19 @@ func TestDependencySetup(t *testing.T) {
 	if string(b) != "install\ninstall\n" {
 		t.Fatalf("did not refresh changed lock: %s", b)
 	}
-	write(".lazyagents-deps.json", `{"version":1,"required_tools":["not-a-real-tool-lazyagents"]}`)
+	// Legacy .lazyagents-deps.json fallback keeps older repos working.
+	if err := os.Remove(filepath.Join(root, ".vesper", "deps.json")); err != nil {
+		t.Fatal(err)
+	}
+	write(".lazyagents-deps.json", `{"version":1,"required_tools":["go"]}`)
+	if out, err := run(); err != nil {
+		t.Fatalf("legacy fallback: %v %s", err, out)
+	} else if rep := readReport(out); rep["status"] != "ready" || rep["manifest"] != ".lazyagents-deps.json" {
+		t.Fatalf("legacy fallback report = %+v", rep)
+	}
+	_ = os.Remove(filepath.Join(root, ".lazyagents-deps.json"))
+
+	write(".vesper/deps.json", `{"version":1,"required_tools":["not-a-real-tool-vesper"]}`)
 	out, err := run()
 	if err == nil || !strings.Contains(string(out), "missing required tool") {
 		t.Fatalf("%v %s", err, out)
@@ -92,11 +104,11 @@ func TestDependencySetup(t *testing.T) {
 	if failed["status"] != "failed" || failed["error"] == nil {
 		t.Fatal(failed)
 	}
-	write(".lazyagents-deps.json", `{"version":1,"npm_projects":["../escape"]}`)
+	write(".vesper/deps.json", `{"version":1,"npm_projects":["../escape"]}`)
 	if out, err := run(); err == nil || !strings.Contains(string(out), "inside the checkout") {
 		t.Fatalf("%v %s", err, out)
 	}
-	write(".lazyagents-deps.json", `{"version":1,"npm_projects":["web"]}`)
+	write(".vesper/deps.json", `{"version":1,"npm_projects":["web"]}`)
 	write("bin/npm", "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 12; else exit 42; fi\n")
 	if out, err := run(); err == nil || !strings.Contains(string(out), "Environment setup failed") {
 		t.Fatalf("%v %s", err, out)
@@ -138,7 +150,7 @@ func TestChatDependencySetupLeavesBrowsersToFirstUse(t *testing.T) {
 	root := t.TempDir()
 	bin := filepath.Join(root, "bin")
 	cli := filepath.Join(root, "web", "node_modules", "playwright")
-	for _, dir := range []string{bin, cli} {
+	for _, dir := range []string{bin, filepath.Join(root, ".vesper"), cli} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -154,7 +166,7 @@ func TestChatDependencySetupLeavesBrowsersToFirstUse(t *testing.T) {
 	write("web/package.json", `{}`, 0o644)
 	write("web/package-lock.json", `{}`, 0o644)
 	write("web/node_modules/playwright/cli.js", "", 0o644)
-	write(".lazyagents-deps.json", `{"version":1,"npm_projects":["web"],"playwright":["web"]}`, 0o644)
+	write(".vesper/deps.json", `{"version":1,"npm_projects":["web"],"playwright":["web"]}`, 0o644)
 	browserLog := filepath.Join(root, "browsers")
 	run := func(script string) string {
 		t.Helper()

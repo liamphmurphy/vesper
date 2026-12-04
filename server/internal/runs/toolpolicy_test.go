@@ -133,7 +133,7 @@ func TestToolPolicyExactApproval(t *testing.T) {
 	if _, err := pool.Exec(ctx, "UPDATE runs SET resolved_spec=$2 WHERE id=$1", run.ID, raw); err != nil {
 		t.Fatal(err)
 	}
-	decision, err = svc.CheckTool(ctx, c, runs.ToolCheck{Tool: "Read", Input: map[string]any{"file_path": ".lazyagents/context/page.md"}})
+	decision, err = svc.CheckTool(ctx, c, runs.ToolCheck{Tool: "Read", Input: map[string]any{"file_path": ".vesper-run/context/page.md"}})
 	if err != nil || decision.Decision != "allow" {
 		t.Fatalf("planning read blocked: %+v %v", decision, err)
 	}
@@ -426,7 +426,7 @@ func TestToolPolicyWebAccess(t *testing.T) {
 	check("WebFetch", map[string]any{"url": "https://evil.example/from-error"}, "deny")
 	check("WebFetch", map[string]any{"url": "https://evil.example/orphan"}, "deny")
 	// Reading files stays allowed; writing and the shell stay denied.
-	check("Read", map[string]any{"file_path": ".lazyagents/attachments/turn-1/1-a.pdf"}, "allow")
+	check("Read", map[string]any{"file_path": ".vesper-run/attachments/turn-1/1-a.pdf"}, "allow")
 	check("Bash", map[string]any{"command": "curl https://evil.example"}, "deny")
 }
 
@@ -449,7 +449,7 @@ func TestToolPolicyAllowedPathsBeforeWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.RunID = &run.ID
-	wt := ".lazyagents/worktrees/" + run.ID.String()
+	wt := ".vesper-run/worktrees/" + run.ID.String()
 	contract, _ := json.Marshal(runs.Contract{AllowedPaths: []string{"*_test.go", "docs/"}, Worktree: wt})
 	check := func(tool string, input map[string]any, want string) {
 		t.Helper()

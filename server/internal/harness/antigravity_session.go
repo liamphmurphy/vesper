@@ -42,7 +42,7 @@ func (Antigravity) SessionInvocation(ws Workspace, t Turn) (Invocation, error) {
 	if err != nil {
 		return Invocation{}, err
 	}
-	b.env["LAZYAGENTS_AGY_ACP"] = "1"
+	b.env["VESPER_AGY_ACP"] = "1"
 	argv := []string{"python3", agyLaunchPath}
 	if t.ConfigTag != "" {
 		argv = append(argv, "--config", b.configRel)

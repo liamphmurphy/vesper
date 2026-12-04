@@ -34,7 +34,7 @@ const (
 var commitRe = regexp.MustCompile(`^[0-9a-f]{40,64}$`)
 
 // codeChangePathspec leaves out what Vesper itself writes into the workspace.
-var codeChangePathspec = []string{"--", ".", ":(exclude,top).lazyagents", ":(exclude,top)AGENTS.md"}
+var codeChangePathspec = []string{"--", ".", ":(exclude,top).vesper-run", ":(exclude,top).lazyagents", ":(exclude,top)AGENTS.md"}
 
 // gitCmd runs git in the run's workspace on any backend and returns stdout
 // (read up to limit; the rest is drained) and the exit code.

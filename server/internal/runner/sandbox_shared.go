@@ -77,7 +77,7 @@ const (
 	PlaygroundHost = "playground"
 	// playgroundProfile holds the Nix packages a playground installs, in the
 	// workspace (git-excluded) so every one of its containers sees them.
-	playgroundProfile = workspacePath + "/.lazyagents/playground-profile"
+	playgroundProfile = workspacePath + "/.vesper-run/playground-profile"
 )
 
 var (

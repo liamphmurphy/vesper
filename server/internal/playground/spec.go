@@ -213,7 +213,8 @@ func validEnv(field string, env map[string]string) error {
 		if !envNameRe.MatchString(k) {
 			return invalid("%s: %q isn't an environment variable name", field, k)
 		}
-		if strings.HasPrefix(strings.ToUpper(k), "LAZYAGENTS_") {
+		upper := strings.ToUpper(k)
+		if strings.HasPrefix(upper, "VESPER_") || strings.HasPrefix(upper, "LAZYAGENTS_") {
 			return invalid("%s: %s is reserved for the runner", field, k)
 		}
 		if len(v) > maxEnvValue {

@@ -21,8 +21,8 @@ Then, in the repo, ask it to work a ticket:
 ## Codex
 
 ```sh
-export LAZYAGENTS_TOKEN=vsp_…
-codex mcp add vesper --url http://localhost:8080/mcp --bearer-token-env-var LAZYAGENTS_TOKEN
+export VESPER_TOKEN=vsp_…
+codex mcp add vesper --url http://localhost:8080/mcp --bearer-token-env-var VESPER_TOKEN
 ```
 
 ## The scripted agent
@@ -32,7 +32,7 @@ handy for demos and for checking a deployment end to end:
 
 ```sh
 cd server
-LAZYAGENTS_TOKEN=la_… go run ./cmd/fake-agent -url http://localhost:8080/mcp -ticket PAY-214
+VESPER_TOKEN=vsp_… go run ./cmd/fake-agent -url http://localhost:8080/mcp -ticket PAY-214
 ```
 
 It stops at `request_approval`: approve the `db:migrate` request on PAY-214 in
