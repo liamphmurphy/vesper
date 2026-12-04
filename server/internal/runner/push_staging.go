@@ -190,6 +190,9 @@ func (r *Runner) stage(ctx context.Context, c runCtx, req store.PushRequest, dir
 		return req, &pushreq.Refusal{Reason: "Couldn't stage " + req.Branch + ": " + lastLine(out, err)}
 	}
 	if !strings.Contains(out, bundleMarker) {
+		if promoted, ok, perr := r.stageExistingDraftPromotion(ctx, c, req, dir, token); ok || perr != nil {
+			return promoted, perr
+		}
 		return req, &pushreq.Refusal{Reason: req.Branch + " has no commits GitHub doesn't already have. Commit the work, then ask again."}
 	}
 	out, err = r.runScript(ctx, c.run.ID, "lazyagents-push-stage", PushBundleScript(bundlePath(id), stageDir(id), url, staging, true, r.isolatesGit()), map[string]string{"GH_TOKEN": token})
@@ -215,7 +218,7 @@ func (r *Runner) stage(ctx context.Context, c runCtx, req store.PushRequest, dir
 		r.Log.Warn("staged diff", "id", id, "err", err)
 		files = []CodeChange{}
 	}
-	gateReport := r.evaluatePushGates(ctx, c, req, dir, base, head, files, func(bctx context.Context, relPath string) ([]byte, bool) {
+	gateReport := r.evaluatePushGates(ctx, c, req, dir, baseBranch, base, head, token, files, func(bctx context.Context, relPath string) ([]byte, bool) {
 		b, _, code, gerr := r.gitCmd(inRepository(bctx, stageDir(id)), c.run.ID.String(), nil, prGateMaxFileBytes, "show", base+":"+relPath)
 		if gerr != nil || code != 0 {
 			return nil, false
@@ -232,6 +235,73 @@ func (r *Runner) stage(ctx context.Context, c runCtx, req store.PushRequest, dir
 	filesJSON, _ := json.Marshal(files)
 	return r.q().SetPushRequestStaged(ctx, store.SetPushRequestStagedParams{ID: req.ID, BaseBranch: &baseBranch, BaseSha: &base,
 		HeadSha: &head, StagingRef: &staging, Commits: commitsJSON, Files: filesJSON, GateReport: gateReport})
+}
+
+// stageExistingDraftPromotion handles a non-draft request_push whose branch tip
+// is already on GitHub as an open draft PR (for example after draft-first backup
+// or a prior draft push followed by git fetch), staging it for gate evaluation
+// and ready-for-review promotion without requiring an extra empty commit.
+func (r *Runner) stageExistingDraftPromotion(ctx context.Context, c runCtx, req store.PushRequest, dir, token string) (store.PushRequest, bool, error) {
+	if req.Draft {
+		return req, false, nil
+	}
+	owner, name, ok := pushreq.ParseRepo(req.RepoUrl)
+	if !ok {
+		return req, false, nil
+	}
+	runID := c.run.ID.String()
+	rc := inRepository(ctx, dir)
+	head := r.gitLine(rc, runID, "rev-parse", "--verify", "-q", "refs/heads/"+req.Branch)
+	if !commitRe.MatchString(head) {
+		return req, false, nil
+	}
+	gh := &pushreq.GitHub{BaseURL: r.Cfg.GitHubAPIURL, Token: token}
+	pr, err := gh.OpenPullRequest(ctx, owner, name, req.Branch)
+	if err != nil || pr == nil || !pr.Draft || pr.Head.SHA != head {
+		return req, false, nil
+	}
+	baseBranch := strings.TrimSpace(pr.Base.Ref)
+	if baseBranch == "" {
+		if sym := r.gitLine(rc, runID, "symbolic-ref", "-q", "refs/remotes/origin/HEAD"); sym != "" {
+			baseBranch = strings.TrimPrefix(sym, "refs/remotes/origin/")
+		}
+	}
+	if baseBranch == "" || baseBranch == req.Branch {
+		return req, false, nil
+	}
+	base := r.gitLine(rc, runID, "merge-base", "origin/"+baseBranch, head)
+	if !commitRe.MatchString(base) && commitRe.MatchString(pr.Base.SHA) {
+		base = pr.Base.SHA
+	}
+	if !commitRe.MatchString(base) {
+		return req, false, nil
+	}
+	commits := r.commitList(rc, runID, base, head)
+	files, derr := r.commitChanges(rc, runID, base, head, map[string]string{"GH_TOKEN": token})
+	if derr != nil {
+		r.Log.Warn("draft promotion diff", "id", req.ID, "err", derr)
+		files = []CodeChange{}
+	}
+	gateReport := r.evaluatePushGates(ctx, c, req, dir, baseBranch, base, head, token, files, func(bctx context.Context, relPath string) ([]byte, bool) {
+		b, _, code, gerr := r.gitCmd(inRepository(bctx, dir), runID, nil, prGateMaxFileBytes, "show", base+":"+relPath)
+		if gerr != nil || code != 0 {
+			return nil, false
+		}
+		return b, true
+	}, func(bctx context.Context) []string {
+		b, _, code, gerr := r.gitCmd(inRepository(bctx, dir), runID, nil, 512<<10, "ls-tree", "-r", "--name-only", base)
+		if gerr != nil || code != 0 {
+			return nil
+		}
+		return splitNonEmptyLines(b)
+	})
+	commitsJSON, _ := json.Marshal(commits)
+	filesJSON, _ := json.Marshal(files)
+	staged, err := r.q().SetPushRequestStaged(ctx, store.SetPushRequestStagedParams{
+		ID: req.ID, BaseBranch: &baseBranch, BaseSha: &base,
+		HeadSha: &head, Commits: commitsJSON, Files: filesJSON, GateReport: gateReport,
+	})
+	return staged, true, err
 }
 
 // commitChanges is the diff between two commits of a repository the runner

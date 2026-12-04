@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"path"
 	"path/filepath"
 	"strings"
@@ -18,7 +19,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/liamphmurphy/vesper/server/internal/agentapi"
+	"github.com/liamphmurphy/vesper/server/internal/personas"
 	"github.com/liamphmurphy/vesper/server/internal/prgates"
+	"github.com/liamphmurphy/vesper/server/internal/pushreq"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 )
 
@@ -138,6 +141,7 @@ func reusedTier2Result(cached prgates.GateResult) prgates.GateResult {
 
 type prGateExecInput struct {
 	RunID           uuid.UUID
+	ChatID          uuid.UUID
 	PushRequestID   *uuid.UUID
 	UserID          uuid.UUID
 	Policy          prgates.Policy
@@ -145,11 +149,13 @@ type prGateExecInput struct {
 	RepoURL         string
 	Dir             string
 	Branch          string
+	BaseBranch      string
 	BaseSHA         string
 	HeadSHA         string
 	Title           string
 	Body            string
 	Draft           bool
+	GitToken        string
 	Files           []prgates.DiffFile
 	Staging         bool
 	ReadBaseFile    func(ctx context.Context, relPath string) ([]byte, bool)
@@ -209,10 +215,12 @@ func (r *Runner) startPRGatesWorker(ctx context.Context, c runCtx, dir string) f
 }
 
 func (r *Runner) runPRGateJob(ctx context.Context, c runCtx, job store.PrGateJob, defaultDir string) {
-	finCtx, cancel := context.WithTimeout(context.Background(), controlTimeout)
-	defer cancel()
-
+	// Finalize with a fresh timeout at write time: the job itself can run for
+	// minutes, so an entry-scoped controlTimeout (3s) expires before completion
+	// and leaves pr_gate_jobs stuck in 'running' until the caller's poll timeout.
 	fail := func(err error) {
+		finCtx, cancel := context.WithTimeout(context.Background(), controlTimeout)
+		defer cancel()
 		if ferr := r.q().FailPRGateJob(finCtx, store.FailPRGateJobParams{
 			ID:    job.ID,
 			Error: err.Error(),
@@ -281,6 +289,8 @@ func (r *Runner) runPRGateJob(ctx context.Context, c runCtx, job store.PrGateJob
 		fail(fmt.Errorf("marshal pr gate result: %w", err))
 		return
 	}
+	finCtx, cancel := context.WithTimeout(context.Background(), controlTimeout)
+	defer cancel()
 	if err := r.q().CompletePRGateJob(finCtx, store.CompletePRGateJobParams{
 		ID:     job.ID,
 		Result: raw,
@@ -297,13 +307,25 @@ func (r *Runner) runInTurnPRGates(ctx context.Context, c runCtx, userID uuid.UUI
 	if branch == "" {
 		branch = r.gitLine(rc, runID, "rev-parse", "--abbrev-ref", "HEAD")
 	}
-	headSHA := r.gitLine(rc, runID, "rev-parse", "--verify", "-q", "HEAD")
-	baseSHA := r.gitLine(rc, runID, "merge-base", "HEAD", "origin/HEAD")
+	headSHA := ""
+	if branch != "" && branch != "HEAD" {
+		headSHA = r.gitLine(rc, runID, "rev-parse", "--verify", "-q", "refs/heads/"+branch)
+	}
+	if headSHA == "" {
+		headSHA = r.gitLine(rc, runID, "rev-parse", "--verify", "-q", "HEAD")
+	}
+	baseSHA := r.gitLine(rc, runID, "merge-base", headSHA, "origin/HEAD")
 	if baseSHA == "" {
 		baseSHA = r.gitLine(rc, runID, "config", "--get", "vesper.base")
 	}
 	if baseSHA == "" {
 		baseSHA = r.gitLine(rc, runID, "rev-parse", "--verify", "-q", "HEAD~1")
+	}
+	var chatID uuid.UUID
+	if r.Pool != nil {
+		if chat, cerr := r.q().ChatSessionForRun(ctx, &c.run.ID); cerr == nil {
+			chatID = chat.ID
+		}
 	}
 
 	var diffFiles []prgates.DiffFile
@@ -332,6 +354,7 @@ func (r *Runner) runInTurnPRGates(ctx context.Context, c runCtx, userID uuid.UUI
 
 	return r.executePRGates(ctx, c, prGateExecInput{
 		RunID:        c.run.ID,
+		ChatID:       chatID,
 		UserID:       userID,
 		Policy:       params.Policy,
 		PersonaName:  params.PersonaName,
@@ -361,7 +384,7 @@ func (r *Runner) evaluatePushGates(
 	ctx context.Context,
 	c runCtx,
 	req store.PushRequest,
-	dir, baseSHA, headSHA string,
+	dir, baseBranch, baseSHA, headSHA, token string,
 	changes []CodeChange,
 	readBaseFile func(ctx context.Context, relPath string) ([]byte, bool),
 	listBasePaths func(ctx context.Context) []string,
@@ -401,6 +424,7 @@ func (r *Runner) evaluatePushGates(
 	reqID := req.ID
 	report := r.executePRGates(ctx, c, prGateExecInput{
 		RunID:         c.run.ID,
+		ChatID:        req.ChatID,
 		PushRequestID: &reqID,
 		UserID:        req.UserID,
 		Policy:        policy,
@@ -408,11 +432,13 @@ func (r *Runner) evaluatePushGates(
 		RepoURL:       req.RepoUrl,
 		Dir:           dir,
 		Branch:        req.Branch,
+		BaseBranch:    baseBranch,
 		BaseSHA:       baseSHA,
 		HeadSHA:       headSHA,
 		Title:         req.Title,
 		Body:          req.Body,
 		Draft:         req.Draft,
+		GitToken:      token,
 		Files:         diffFiles,
 		Staging:       true,
 		ReadBaseFile:  readBaseFile,
@@ -469,6 +495,7 @@ func (r *Runner) executePRGates(ctx context.Context, c runCtx, in prGateExecInpu
 	//   3. Auto-inferred baseline commands from repo manifests
 	var repoOverride prgates.RepoConfig
 	repoStorage := prgates.StorageUnset
+	repoAutoPush := false
 	if in.UserID != uuid.Nil && in.RepoURL != "" {
 		if pol, err := r.q().GetRepositoryPushPolicy(ctx, store.GetRepositoryPushPolicyParams{
 			UserID:  in.UserID,
@@ -476,6 +503,7 @@ func (r *Runner) executePRGates(ctx context.Context, c runCtx, in prGateExecInpu
 		}); err == nil {
 			repoOverride = prgates.ParseRepoConfigJSON(pol.GateConfig)
 			repoStorage = prgates.NormalizeGateStorage(pol.GateStorage)
+			repoAutoPush = pol.AutoPush
 		}
 	}
 
@@ -543,7 +571,8 @@ func (r *Runner) executePRGates(ctx context.Context, c runCtx, in prGateExecInpu
 
 	emit("started")
 
-	if storageViolation := prgates.CheckGateStoragePolicy(repoStorage, in.Files); storageViolation != nil {
+	storageViolation := prgates.CheckGateStoragePolicy(repoStorage, in.Files)
+	if storageViolation != nil {
 		report.SetCheck(*storageViolation)
 		emit("check_done")
 	}
@@ -613,9 +642,14 @@ func (r *Runner) executePRGates(ctx context.Context, c runCtx, in prGateExecInpu
 			return prgates.CheckTestPaired(resolved.Config, in.Files)
 		})
 	}
+	secretsChecked := false
+	secretsFailed := false
 	if in.Policy.NoSecretsAndPatterns {
 		runCheck(prgates.GateNoSecretsAndPatterns, "No secrets or forbidden patterns", 1, "security", resolved.PrimarySource, "", func() prgates.GateResult {
-			return prgates.CheckSecretsAndPatterns(resolved.Config, in.Files)
+			res := prgates.CheckSecretsAndPatterns(resolved.Config, in.Files)
+			secretsChecked = true
+			secretsFailed = res.Status == prgates.StatusFailed
+			return res
 		})
 	}
 
@@ -626,6 +660,19 @@ func (r *Runner) executePRGates(ctx context.Context, c runCtx, in prGateExecInpu
 	// worktree at HeadSHA so Tier 2 commands and CodeGraph verify the right tree.
 	verifyDir := in.Dir
 	needTier2 := in.Policy.Build || in.Policy.Lint || in.Policy.Tests || in.Policy.CodegenSync || in.Policy.NoUnwiredExports
+
+	// Back up committed work as a draft PR BEFORE slow Tier 2 checks start on
+	// auto-push repos (never if secrets/forbidden patterns failed or gates.yaml
+	// was modified/violated) so no work is lost if gates stall, crash, or fail.
+	if needTier2 && repoAutoPush && !report.ConfigModified && storageViolation == nil && personas.ValidWorkBranch(in.Branch) && commitRe.MatchString(in.HeadSHA) {
+		if !secretsChecked {
+			secretsFailed = prgates.CheckSecretsAndPatterns(resolved.Config, in.Files).Status == prgates.StatusFailed
+			secretsChecked = true
+		}
+		if !secretsFailed {
+			r.backupDraftPRBeforeTier2(ctx, c, in, &report, emit)
+		}
+	}
 	validSHAs := commitRe.MatchString(in.BaseSHA) && commitRe.MatchString(in.HeadSHA)
 	currentHead := ""
 	if needTier2 && commitRe.MatchString(in.HeadSHA) && (in.Staging || c.prGateCache != nil) {
@@ -1049,7 +1096,7 @@ func prGateEventPayload(report prgates.Report, phase string) map[string]any {
 		}
 		checks = append(checks, item)
 	}
-	return map[string]any{
+	payload := map[string]any{
 		"state":           "pr_gates",
 		"phase":           phase,
 		"status":          report.Status,
@@ -1067,6 +1114,140 @@ func prGateEventPayload(report prgates.Report, phase string) map[string]any {
 		"total_count":     report.TotalCount,
 		"checks":          checks,
 	}
+	if report.DraftPRURL != "" {
+		payload["draft_pr_url"] = report.DraftPRURL
+	}
+	if report.DraftPRNumber > 0 {
+		payload["draft_pr_number"] = report.DraftPRNumber
+	}
+	return payload
+}
+
+// backupDraftPRBeforeTier2 pushes committed branch objects to GitHub via the
+// token-isolated bundle path and opens (or fast-forwards) a draft PR before
+// slow Tier 2 checks run. Best-effort: failures are logged and never abort gates.
+func (r *Runner) backupDraftPRBeforeTier2(ctx context.Context, c runCtx, in prGateExecInput, report *prgates.Report, emit func(phase string)) {
+	httpsURL, ok := pushreq.HTTPSURL(in.RepoURL)
+	if !ok {
+		return
+	}
+	owner, name, ok := pushreq.ParseRepo(in.RepoURL)
+	if !ok {
+		return
+	}
+	token := in.GitToken
+	if token == "" {
+		var err error
+		token, err = r.gitToken(ctx, c)
+		if err != nil || token == "" {
+			return
+		}
+	}
+	gh := &pushreq.GitHub{BaseURL: r.Cfg.GitHubAPIURL, Token: token}
+	baseBranch := strings.TrimSpace(in.BaseBranch)
+	tempRef := ""
+	if !in.Staging {
+		var err error
+		baseBranch, tempRef, err = r.pushBranchObjectsForDraftBackup(ctx, c, in.Dir, in.Branch, httpsURL, token)
+		if err != nil {
+			r.Log.Warn("draft backup bundle push failed", "branch", in.Branch, "err", err)
+			return
+		}
+		if tempRef != "" {
+			defer func() {
+				_ = gh.DeleteBranch(context.WithoutCancel(ctx), owner, name, tempRef)
+			}()
+		}
+		if baseBranch == "" {
+			if existing, perr := gh.OpenPullRequest(ctx, owner, name, in.Branch); perr == nil && existing != nil && existing.Base.Ref != "" {
+				baseBranch = existing.Base.Ref
+			} else if sym := r.gitLine(inRepository(ctx, in.Dir), c.run.ID.String(), "symbolic-ref", "-q", "refs/remotes/origin/HEAD"); sym != "" {
+				baseBranch = strings.TrimPrefix(sym, "refs/remotes/origin/")
+			}
+		}
+	}
+	if baseBranch == "" || baseBranch == in.Branch {
+		return
+	}
+	res, err := pushreq.EnsureDraftPR(ctx, gh, in.RepoURL, in.Branch, baseBranch, in.HeadSHA, in.Title, in.Body)
+	if err != nil {
+		r.Log.Warn("draft backup PR before gates failed", "branch", in.Branch, "err", err)
+		return
+	}
+	if res.PRURL == "" {
+		return
+	}
+	report.DraftPRURL = res.PRURL
+	report.DraftPRNumber = res.PRNumber
+	if in.PushRequestID != nil && r.Pool != nil {
+		n := int32(res.PRNumber)
+		prState := res.PRState
+		if err := r.q().SetPushRequestDraftPR(ctx, store.SetPushRequestDraftPRParams{
+			ID:       *in.PushRequestID,
+			PrUrl:    &res.PRURL,
+			PrNumber: &n,
+			PrState:  &prState,
+		}); err != nil {
+			r.Log.Warn("record draft backup PR on push request", "id", *in.PushRequestID, "err", err)
+		}
+	}
+	if in.ChatID != uuid.Nil && r.Pool != nil {
+		if err := r.q().AddChatWorkBranch(ctx, store.AddChatWorkBranchParams{
+			ChatID:  in.ChatID,
+			RepoUrl: in.RepoURL,
+			Branch:  in.Branch,
+		}); err != nil {
+			r.Log.Warn("record work branch on draft backup", "chat", in.ChatID, "branch", in.Branch, "err", err)
+		}
+	}
+	emit("draft_backed_up")
+}
+
+// pushBranchObjectsForDraftBackup transfers new commits on branch to a temporary
+// staging ref on GitHub using the same two-step token-isolated bundle path as
+// push staging, returning the remote's default branch name and temporary ref.
+func (r *Runner) pushBranchObjectsForDraftBackup(ctx context.Context, c runCtx, dir, branch, httpsURL, token string) (baseBranch, tempRef string, err error) {
+	id := "draft-" + uuid.NewString()
+	guestBundle := bundlePath(id)
+	tempBare := stageDir(id)
+	staging := pushreq.StagingPrefix + id
+	defer func() {
+		_, _ = r.runScript(context.WithoutCancel(ctx), c.run.ID, "lazyagents-draft-cleanup", "rm -rf "+shellQuote(tempBare)+" "+shellQuote(guestBundle), nil)
+	}()
+
+	out, err := r.runScript(ctx, c.run.ID, "lazyagents-draft-bundle", BundleScript(dir, "refs/heads/"+branch, guestBundle), nil)
+	if err != nil {
+		return "", "", fmt.Errorf("bundle %s: %s", branch, lastLine(out, err))
+	}
+	if !strings.Contains(out, bundleMarker) {
+		// Commit objects are already on GitHub; caller will resolve baseBranch and ensure the draft PR.
+		return "", "", nil
+	}
+
+	if r.usesHostGitAuth() {
+		hostTmp, err := os.MkdirTemp("", "vesper-draft-*")
+		if err != nil {
+			return "", "", err
+		}
+		defer os.RemoveAll(hostTmp)
+		hostBundle := filepath.Join(hostTmp, "draft.bundle")
+		if err := copyGuestFileToHost(ctx, r.Backend, c.run.ID.String(), guestBundle, hostBundle, maxHostBundleBytes); err != nil {
+			return "", "", fmt.Errorf("read draft bundle: %w", err)
+		}
+		hostBare := filepath.Join(hostTmp, "draft.git")
+		out, err = r.runHostPushBundle(ctx, hostBundle, hostBare, httpsURL, staging, token, true)
+		if err != nil {
+			return "", "", fmt.Errorf("push draft bundle: %s", PushErrorDetail(out, err))
+		}
+		return markerValue(out, stagedMarker), staging, nil
+	}
+
+	out, err = r.runScript(ctx, c.run.ID, "lazyagents-draft-push", PushBundleScript(guestBundle, tempBare, httpsURL, staging, true, r.isolatesGit()), map[string]string{"GH_TOKEN": token})
+	redactedOut := redact(out, map[string]string{"GH_TOKEN": token})
+	if err != nil {
+		return "", "", fmt.Errorf("push draft bundle: %s", PushErrorDetail(redactedOut, err))
+	}
+	return markerValue(out, stagedMarker), staging, nil
 }
 
 func gateReportBlocksAutoShip(raw []byte) bool {

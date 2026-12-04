@@ -182,6 +182,9 @@ func (r *Runner) stageOnHost(ctx context.Context, c runCtx, req store.PushReques
 		return req, &pushreq.Refusal{Reason: "Couldn't stage " + req.Branch + ": " + lastLine(out, err)}
 	}
 	if !strings.Contains(out, bundleMarker) {
+		if promoted, ok, perr := r.stageExistingDraftPromotion(ctx, c, req, dir, token); ok || perr != nil {
+			return promoted, perr
+		}
 		return req, &pushreq.Refusal{Reason: req.Branch + " has no commits GitHub doesn't already have. Commit the work, then ask again."}
 	}
 
@@ -217,7 +220,7 @@ func (r *Runner) stageOnHost(ctx context.Context, c runCtx, req store.PushReques
 		r.Log.Warn("staged diff", "id", id, "err", derr)
 		files = []CodeChange{}
 	}
-	gateReport := r.evaluatePushGates(ctx, c, req, dir, base, head, files, func(bctx context.Context, relPath string) ([]byte, bool) {
+	gateReport := r.evaluatePushGates(ctx, c, req, dir, baseBranch, base, head, token, files, func(bctx context.Context, relPath string) ([]byte, bool) {
 		b, _, code, gerr := hostGitCmd(bctx, hostBare, prGateMaxFileBytes, "show", base+":"+relPath)
 		if gerr != nil || code != 0 {
 			return nil, false
