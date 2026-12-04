@@ -67,7 +67,8 @@
     "http",
     "pdf",
     "subagent",
-    "choices"
+    "choices",
+    "script"
   ],
   "uniqueScenes": [
     "thinking",
@@ -125,7 +126,8 @@
     "database",
     "http",
     "pdf",
-    "subagent"
+    "subagent",
+    "script"
   ],
   "splitAliases": {
     "writing-reply": "writing-code",
@@ -1125,6 +1127,174 @@
         46,
         51,
         54,
+        88,
+        100
+      ]
+    },
+    "scene-js-node0": {
+      "duration": 4.8,
+      "easing": "ease-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        20,
+        28,
+        34,
+        88,
+        100
+      ]
+    },
+    "scene-js-node1": {
+      "duration": 4.8,
+      "easing": "ease-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        26,
+        34,
+        40,
+        88,
+        100
+      ]
+    },
+    "scene-js-node2": {
+      "duration": 4.8,
+      "easing": "ease-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        32,
+        40,
+        46,
+        88,
+        100
+      ]
+    },
+    "scene-js-node3": {
+      "duration": 4.8,
+      "easing": "ease-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        38,
+        46,
+        52,
+        88,
+        100
+      ]
+    },
+    "scene-js-ok0": {
+      "duration": 4.8,
+      "easing": "ease-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        50,
+        56,
+        60,
+        88,
+        100
+      ]
+    },
+    "scene-js-ok1": {
+      "duration": 4.8,
+      "easing": "ease-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        56,
+        62,
+        66,
+        88,
+        100
+      ]
+    },
+    "scene-js-ok2": {
+      "duration": 4.8,
+      "easing": "ease-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        68,
+        74,
+        78,
+        88,
+        100
+      ]
+    },
+    "scene-js-ok3": {
+      "duration": 4.8,
+      "easing": "ease-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        74,
+        80,
+        84,
+        88,
+        100
+      ]
+    },
+    "scene-js-out0": {
+      "duration": 4.8,
+      "easing": "ease-in-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        4,
+        6,
+        22,
+        88,
+        100
+      ]
+    },
+    "scene-js-out1": {
+      "duration": 4.8,
+      "easing": "ease-in-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        10,
+        12,
+        28,
+        88,
+        100
+      ]
+    },
+    "scene-js-out2": {
+      "duration": 4.8,
+      "easing": "ease-in-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        16,
+        18,
+        34,
+        88,
+        100
+      ]
+    },
+    "scene-js-out3": {
+      "duration": 4.8,
+      "easing": "ease-in-out",
+      "direction": "normal",
+      "fillMode": "both",
+      "stops": [
+        0,
+        22,
+        24,
+        40,
         88,
         100
       ]

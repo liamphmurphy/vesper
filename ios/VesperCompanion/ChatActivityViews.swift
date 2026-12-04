@@ -58,6 +58,7 @@ extension ActivitySceneKind {
         case .pdf: "doc.richtext"
         case .subagent: "person.2.wave.2"
         case .choices: "list.bullet.circle"
+        case .script: "curlybraces"
         }
     }
 

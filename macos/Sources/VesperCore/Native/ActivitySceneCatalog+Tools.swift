@@ -20,6 +20,7 @@ extension ActivitySceneCatalog {
         .pdf: pdfScene,
         .subagent: subagentScene,
         .choices: choicesScene,
+        .script: scriptScene,
     ]
 
     // MARK: - persona
@@ -1017,4 +1018,85 @@ extension ActivitySceneCatalog {
             ),
         ]
     )
+
+    // MARK: - script
+    private static let scriptToolRows: [Double] = [10, 22, 34, 46]
+
+    private static let scriptScene = ActivitySceneDefinition(
+        kind: .script,
+        nodes: [
+            .path(
+                d: scriptToolRows.map { scriptConnectorPath(to: $0) }.joined(separator: " "),
+                style: SceneStyle.line.withStrokeWidth(1.3).withDash([2.5, 2.5]).withOpacity(0.45)
+            ),
+        ] + scriptConnectors + [
+            .rect(x: 10, y: 10, width: 44, height: 36, rx: 5, style: SceneStyle.paper.withStroke(.accent, width: 1.5)),
+            .path(
+                d: "M19 18c-2 0-3 1-3 3v4.5c0 1.5-1 2.5-2 2.5 1 0 2 1 2 2.5v4.5c0 2 1 3 3 3 M45 18c2 0 3 1 3 3v4.5c0 1.5 1 2.5 2 2.5-1 0-2 1-2 2.5v4.5c0 2-1 3-3 3",
+                style: SceneStyle.lineAccent.withStrokeWidth(1.4)
+            ),
+            .path(d: "M22 22H38 M25 28H42 M22 34H33", style: SceneStyle.line.withStrokeWidth(1.5)),
+        ] + scriptToolNodes + scriptDoneBadges
+    )
+
+    private static func scriptConnectorPath(to cy: Double) -> String {
+        "M54 28C72 28 78 \(fmt(cy)) 95 \(fmt(cy))"
+    }
+
+    private static let scriptConnectors: [SceneNode] =
+        zip(scriptToolRows, [0.04, 0.1, 0.16, 0.22]).enumerated().map { i, item in
+            let (cy, s) = item
+            return .path(
+                d: scriptConnectorPath(to: cy),
+                style: SceneStyle.lineAccent.withStrokeWidth(1.6).withPathLengthOne().withOrigin(.center).withAnimation(
+                    storyAnim("scene-js-out\(i)", easing: .easeInOut, [
+                        .at(0.0, opacity: 0, dashOffset: 1),
+                        .at(s, opacity: 0, dashOffset: 1),
+                        .at(s + 0.02, opacity: 1),
+                        .at(s + 0.18, opacity: 1, dashOffset: 0),
+                        .at(0.88, opacity: 1, dashOffset: 0),
+                        .at(1.0, opacity: 0, dashOffset: 0),
+                    ])
+                )
+            )
+        }
+
+    private static let scriptToolNodes: [SceneNode] =
+        zip(scriptToolRows, [0.2, 0.26, 0.32, 0.38]).enumerated().map { i, item in
+            let (cy, s) = item
+            return .group(
+                style: SceneStyle.none.withOrigin(.center).withAnimation(
+                    storyAnim("scene-js-node\(i)", [
+                        .at(0.0, scale: 0.8, opacity: 0.45),
+                        .at(s, scale: 0.8, opacity: 0.45),
+                        .at(s + 0.08, scale: 1.12, opacity: 1),
+                        .at(s + 0.14, identityTransform: true, opacity: 1),
+                        .at(0.88, identityTransform: true, opacity: 1),
+                        .at(1.0, opacity: 0.45),
+                    ])
+                ),
+                children: [
+                    .rect(x: 96, y: cy - 5, width: 10, height: 10, rx: 2.5, style: SceneStyle.paper.withStroke(.accent, width: 1.4)),
+                    .rect(x: 99, y: cy - 2, width: 4, height: 4, rx: 1, style: .accent),
+                ]
+            )
+        }
+
+    private static let scriptDoneBadges: [SceneNode] =
+        zip(scriptToolRows, [0.5, 0.56, 0.68, 0.74]).enumerated().map { i, item in
+            let (cy, s) = item
+            return .group(
+                style: SceneStyle.none.withOrigin(.center).withAnimation(
+                    storyAnim("scene-js-ok\(i)", [
+                        .at(0.0, scale: 0),
+                        .at(s, scale: 0),
+                        .at(s + 0.06, scale: 1.3),
+                        .at(s + 0.1, scale: 1),
+                        .at(0.88, scale: 1),
+                        .at(1.0, scale: 0),
+                    ])
+                ),
+                children: doneBadge(x: 110, y: cy - 4)
+            )
+        }
 }

@@ -17,7 +17,7 @@ extension CharacterState {
              .runs, .schedule:
             return .reading
         case .writingCode, .tests, .build, .install, .terminal, .github, .commit, .push, .pullRequest,
-             .repoAttach, .playground, .customApp, .database, .http, .workflow:
+             .repoAttach, .playground, .customApp, .database, .http, .workflow, .script:
             return .coding
         case .writingReply, .canvas, .canvasComment, .design, .image, .video, .videoRender, .audioRender,
              .chart, .diagram, .app, .pdf, .persona, .space, .tickets, .financeSort:
