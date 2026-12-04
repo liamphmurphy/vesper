@@ -201,7 +201,7 @@ func parseOutboxTar(r io.Reader) ([]OutboxFile, error) {
 // outboxExec runs argv in the run's workspace on a start-only backend and returns
 // its stdout and stderr.
 func outboxExec(ctx context.Context, b Backend, runID string, argv ...string) (stdout, stderr []byte, err error) {
-	proc, err := b.Start(ctx, runID, ExecSpec{Name: "lazyagents-outbox-" + runID + "-" + uuid.NewString()[:8], Argv: argv})
+	proc, err := b.Start(ctx, runID, ExecSpec{Name: "vesper-outbox-" + runID + "-" + uuid.NewString()[:8], Argv: argv})
 	if err != nil {
 		return nil, nil, err
 	}

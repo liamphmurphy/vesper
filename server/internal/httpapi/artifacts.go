@@ -71,7 +71,7 @@ func readForm(mr *multipart.Reader) (*form, error) {
 				f.close()
 				return nil, apperr.Invalid("file", "send one file per request")
 			}
-			tmp, err := os.CreateTemp("", "lazyagents-upload-*")
+			tmp, err := os.CreateTemp("", "vesper-upload-*")
 			if err != nil {
 				f.close()
 				return nil, err

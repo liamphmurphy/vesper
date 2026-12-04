@@ -281,7 +281,7 @@ func (r *Runner) runChatImageJob(ctx context.Context, c runCtx, turn store.RunTu
 		return finish(imageOutboxUnreadable)
 	}
 	proc, err := r.Backend.Start(ctx, wsID(c.run), ExecSpec{
-		Name: fmt.Sprintf("lazyagents-image-%s-%d-%s", c.run.ID, turn.Seq, job.ID.String()),
+		Name: fmt.Sprintf("vesper-image-%s-%d-%s", c.run.ID, turn.Seq, job.ID.String()),
 		Argv: append(append([]string{}, TurnWrapper...), inv.Argv...), Env: env, Dir: dir, Files: files,
 	})
 	if err != nil {

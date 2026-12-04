@@ -90,7 +90,7 @@ echo "BASE_SHA $(git rev-parse HEAD)"
 
 	pctx, cancel := context.WithTimeout(ctx, subagentWorktreePrepTimeout)
 	defer cancel()
-	out, code, err := r.execIn(pctx, ws, parentDir, "lazyagents-subwt-prep-"+jobID.String(), script, env)
+	out, code, err := r.execIn(pctx, ws, parentDir, "vesper-subwt-prep-"+jobID.String(), script, env)
 	if err != nil {
 		return subagentWorktree{}, fmt.Errorf("prepare subagent worktree: %w", err)
 	}
@@ -120,7 +120,7 @@ echo "BASE_SHA $(git rev-parse HEAD)"
 		cScript := "git worktree remove --force " + qSub + " >/dev/null 2>&1 || true\n" +
 			"rm -rf " + qSub + "\n" +
 			"git worktree prune >/dev/null 2>&1 || true\n"
-		if _, _, cerr := r.execIn(cctx, ws, parentDir, "lazyagents-subwt-clean-"+jobID.String(), cScript, env); cerr != nil {
+		if _, _, cerr := r.execIn(cctx, ws, parentDir, "vesper-subwt-clean-"+jobID.String(), cScript, env); cerr != nil {
 			r.Log.Debug("cleanup subagent worktree", "job", jobID, "err", cerr)
 		}
 	}
@@ -248,7 +248,7 @@ echo "===END_DIFF==="
 
 	sctx, cancel := context.WithTimeout(ctx, subagentWorktreeSynthTimeout)
 	defer cancel()
-	out, code, err := r.execIn(sctx, ws, parentDir, "lazyagents-subwt-synth-"+idStr, script, env)
+	out, code, err := r.execIn(sctx, ws, parentDir, "vesper-subwt-synth-"+idStr, script, env)
 	if err != nil {
 		return subagentSynthResult{}, fmt.Errorf("synthesize subagent worktree: %w", err)
 	}

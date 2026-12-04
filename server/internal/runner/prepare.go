@@ -258,7 +258,7 @@ func chatPrePushHook(known []string) string { return repositories.PrePushHook(kn
 // execs the harness, so every harness reads the same instructions file.
 var TurnWrapper = []string{"sh", "-c",
 	`if [ -f .vesper-run/skills-exclude.txt ] && [ -e .git ]; then ex=$(git rev-parse --git-path info/exclude); mkdir -p "$(dirname "$ex")"; while read -r p; do grep -qxF "$p" "$ex" 2>/dev/null || echo "$p" >> "$ex"; done < .vesper-run/skills-exclude.txt; fi; cat .vesper-run/agents-section.md > AGENTS.md && if [ -f .vesper-run/AGENTS.repo.md ]; then printf '\n' >> AGENTS.md && cat .vesper-run/AGENTS.repo.md >> AGENTS.md; elif [ -f .lazyagents/AGENTS.repo.md ]; then printf '\n' >> AGENTS.md && cat .lazyagents/AGENTS.repo.md >> AGENTS.md; fi && exec "$@"`,
-	"lazyagents-turn"}
+	"vesper-turn"}
 
 var fileSlug = regexp.MustCompile(`[^a-z0-9]+`)
 

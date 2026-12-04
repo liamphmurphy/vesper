@@ -328,7 +328,7 @@ func (r *Runner) runGitBatch(ctx context.Context, runID string, req gitBatchRequ
 		return nil, err
 	}
 	proc, err := r.Backend.Start(ctx, runID, ExecSpec{
-		Name: "lazyagents-git-" + runID + "-" + uuid.NewString()[:8],
+		Name: "vesper-git-" + runID + "-" + uuid.NewString()[:8],
 		Argv: []string{"python3", "-c", gitBatchScript, string(reqJSON)},
 		Env:  map[string]string{"GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"},
 		Dir:  gitDirectory(ctx),

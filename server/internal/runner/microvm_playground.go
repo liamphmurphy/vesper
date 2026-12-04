@@ -548,7 +548,7 @@ func (b *MicroVM) attachPlaygroundProxy(spec ExecSpec, env map[string]string, eg
 	}
 	var pgNet string
 	for _, n := range spec.Networks {
-		if strings.HasPrefix(n, "lazyagents-play-") {
+		if strings.HasPrefix(n, "vesper-play-") || strings.HasPrefix(n, "lazyagents-play-") {
 			pgNet = n
 			break
 		}

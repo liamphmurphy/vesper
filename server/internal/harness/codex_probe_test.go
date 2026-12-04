@@ -172,7 +172,7 @@ func TestCodexProbe(t *testing.T) {
 			t.Fatalf("expected Bash in policy hook checks, got %v (events=%v)", got, evs1)
 		}
 		if mcp.calls("initialize") != 0 {
-			t.Fatalf("expected OptionNoMCP not to initialize lazyagents MCP server, got %d calls", mcp.calls("initialize"))
+			t.Fatalf("expected OptionNoMCP not to initialize vesper MCP server, got %d calls", mcp.calls("initialize"))
 		}
 		if !api.sawText("CODEX_SYSTEM_APPEND") {
 			t.Errorf("developerInstructions SystemAppend missing from API request")

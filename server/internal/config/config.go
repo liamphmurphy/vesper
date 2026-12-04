@@ -149,7 +149,7 @@ type Blob struct {
 func Load() (Config, error) {
 	c := Config{
 		Addr:        env("API_ADDR", ":8000"),
-		DatabaseURL: env("DATABASE_URL", "postgres://lazyagents:lazyagents@localhost:5432/lazyagents?sslmode=disable"),
+		DatabaseURL: env("DATABASE_URL", "postgres://vesper:vesper@localhost:5432/vesper?sslmode=disable"),
 		Blob: Blob{
 			Dir:            env("BLOB_DIR", ".vesper-run/blobs"),
 			Buckets:        splitList(env("BLOB_BUCKETS", "artifacts,run-logs")),

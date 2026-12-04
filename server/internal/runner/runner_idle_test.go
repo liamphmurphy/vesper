@@ -63,10 +63,10 @@ func TestClassifyRunnerNotify(t *testing.T) {
 		{"vesper_work", "scheduled_task", false, true, false},
 		{"vesper_work", "slot_limit", false, false, true},
 		{"vesper_work", "knowledge_import", false, false, false},
-		{"lazyagents_changes", `{"type":"run.updated","ids":["1"]}`, true, true, false},
-		{"lazyagents_changes", `{"type":"chat.updated","ids":["1"]}`, true, false, false},
-		{"lazyagents_changes", `{"type":"playground.updated","ids":["1"]}`, true, false, false},
-		{"lazyagents_changes", `{"type":"ticket.updated","ids":["1"]}`, false, false, false},
+		{"vesper_changes", `{"type":"run.updated","ids":["1"]}`, true, true, false},
+		{"vesper_changes", `{"type":"chat.updated","ids":["1"]}`, true, false, false},
+		{"vesper_changes", `{"type":"playground.updated","ids":["1"]}`, true, false, false},
+		{"vesper_changes", `{"type":"ticket.updated","ids":["1"]}`, false, false, false},
 	}
 	for _, tc := range cases {
 		tick, sched, slotCap := classifyRunnerNotify(tc.channel, tc.payload)
@@ -97,15 +97,15 @@ func TestWorkNotifyTriggersFireOnVesperWork(t *testing.T) {
 	if _, err := conn.Exec(ctx, "LISTEN vesper_work"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := conn.Exec(ctx, "LISTEN lazyagents_changes"); err != nil {
+	if _, err := conn.Exec(ctx, "LISTEN vesper_changes"); err != nil {
 		t.Fatal(err)
 	}
 
-	// Normal heartbeat writes must NOT fire slot_limit or lazyagents_changes.
+	// Normal heartbeat writes must NOT fire slot_limit or vesper_changes.
 	if err := q.Heartbeat(ctx, store.HeartbeatParams{ID: "r-idle", Backend: "fake", MaxConcurrent: 2, Running: 0, Version: "dev"}); err != nil {
 		t.Fatal(err)
 	}
-	// Updating slot_limit MUST fire vesper_work:'slot_limit' without touching lazyagents_changes.
+	// Updating slot_limit MUST fire vesper_work:'slot_limit' without touching vesper_changes.
 	limit := int32(1)
 	if err := q.SetRunnerSlotLimit(ctx, &limit); err != nil {
 		t.Fatal(err)
@@ -232,7 +232,7 @@ func TestIdleMicroVMRunnerDoesNotSelfNotify(t *testing.T) {
 	if _, err := conn.Exec(ctx, "LISTEN vesper_work"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := conn.Exec(ctx, "LISTEN lazyagents_changes"); err != nil {
+	if _, err := conn.Exec(ctx, "LISTEN vesper_changes"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -263,7 +263,7 @@ func TestIdleMicroVMRunnerDoesNotSelfNotify(t *testing.T) {
 	}()
 
 	// Wait for LISTEN to attach and the initial wake Tick to complete, then
-	// ensure zero vesper_work / lazyagents_changes notifications are emitted.
+	// ensure zero vesper_work / vesper_changes notifications are emitted.
 	quietCtx, quietCancel := context.WithTimeout(ctx, 400*time.Millisecond)
 	defer quietCancel()
 	if n, err := conn.Conn().WaitForNotification(quietCtx); !errors.Is(err, context.DeadlineExceeded) {
@@ -298,7 +298,7 @@ func TestIdleClaimsDoNotFireVesperWork(t *testing.T) {
 	if _, err := conn.Exec(ctx, "LISTEN vesper_work"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := conn.Exec(ctx, "LISTEN lazyagents_changes"); err != nil {
+	if _, err := conn.Exec(ctx, "LISTEN vesper_changes"); err != nil {
 		t.Fatal(err)
 	}
 

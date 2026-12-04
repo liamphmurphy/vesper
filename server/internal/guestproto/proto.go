@@ -158,7 +158,7 @@ type StartDockerdReq struct {
 
 // DockerGuardLabel marks everything a turn creates through its Docker guard;
 // its value is the turn's key. It matches the Docker backend's proxy label.
-const DockerGuardLabel = "dev.lazyagents.proxy"
+const DockerGuardLabel = "dev.vesper.proxy"
 
 // DockerGuardReq names a turn's Docker guard by the turn's key.
 type DockerGuardReq struct {

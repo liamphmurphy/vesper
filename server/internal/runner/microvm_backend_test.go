@@ -264,7 +264,7 @@ func TestVZCredentialSweepSparesRunningTurn(t *testing.T) {
 	auth := `{"claudeAiOauth":{"accessToken":"sk-ant-oat01-test","refreshToken":"sk-ant-ort01-test","expiresAt":4070908800000,"scopes":["user:inference"]}}`
 
 	turn, err := b.Start(ctx, runID, ExecSpec{
-		Name: "lazyagents-turn-" + runID + "-1",
+		Name: "vesper-turn-" + runID + "-1",
 		Argv: []string{"sh", "-c", `exec 2>&1; while [ ! -e /tmp/swept ]; do sleep 0.1; done; cat /home/node/.claude/.credentials.json`},
 		Env:  map[string]string{ClaudeAuthEnv: auth},
 	})
@@ -274,7 +274,7 @@ func TestVZCredentialSweepSparesRunningTurn(t *testing.T) {
 	turnOut := make(chan []byte, 1)
 	go func() { b, _ := io.ReadAll(turn.Stdout()); turnOut <- b }()
 
-	other, err := b.Start(ctx, runID, ExecSpec{Name: "lazyagents-git-" + runID, Argv: []string{"true"}})
+	other, err := b.Start(ctx, runID, ExecSpec{Name: "vesper-git-" + runID, Argv: []string{"true"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -340,7 +340,7 @@ func TestVZAgySweepKeepsConversation(t *testing.T) {
 		}
 	}
 	const cli = "/home/node/.gemini/antigravity-cli"
-	run("lazyagents-turn", map[string]string{AntigravityAuthEnv: `{"v":1,"files":{".gemini/antigravity-cli/oauth_creds.json":"login"}}`},
+	run("vesper-turn", map[string]string{AntigravityAuthEnv: `{"v":1,"files":{".gemini/antigravity-cli/oauth_creds.json":"login"}}`},
 		`test -s `+cli+`/oauth_creds.json && mkdir -p `+cli+`/conversations `+cli+`/brain/c1 /home/node/.gemini/config && `+
 			`echo turn1 > `+cli+`/conversations/c1.pb && echo plan > `+cli+`/brain/c1/task.md && echo db > `+cli+`/conversation_summaries.db && `+
 			`echo token > /home/node/.gemini/config/mcp_config.json && echo unknown > `+cli+`/new_login.bin`)

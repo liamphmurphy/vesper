@@ -45,7 +45,7 @@ func types(evs []Event) string {
 
 func TestClaudeTurn(t *testing.T) {
 	evs, res := parse(t, ClaudeCode{}, "claude-turn.jsonl", "")
-	// Vesper's own tools lose Claude Code's mcp__lazyagents__ prefix, as in Codex's and agy's events.
+	// Vesper's own tools lose Claude Code's mcp__vesper__ (or legacy mcp__lazyagents__) prefix, as in Codex's and agy's events.
 	want := "lifecycle message tool_call:claim_ticket tool_result:claim_ticket message tool_call:Bash tool_result:Bash message usage tool_call:Bash"
 	if types(evs) != want {
 		t.Fatalf("events:\n got %s\nwant %s", types(evs), want)

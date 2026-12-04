@@ -271,7 +271,7 @@ func (r *Runner) runSubagentJob(ctx context.Context, c runCtx, job store.Subagen
 		// coarse timestamp prefix (~65s bucket), so parallel subagents would share
 		// one microVM cgroup and the first finisher's cgroup.kill would SIGKILL
 		// (exit 137) every sibling still running in the batch.
-		Name:     fmt.Sprintf("lazyagents-subagent-%s", job.ID.String()),
+		Name:     fmt.Sprintf("vesper-subagent-%s", job.ID.String()),
 		Argv:     inv.Argv,
 		Env:      env,
 		Dir:      execDir,

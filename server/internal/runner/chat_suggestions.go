@@ -154,7 +154,7 @@ func (r *Runner) generateChatSuggestions(ctx context.Context, due store.NextChat
 		env[k] = v
 	}
 	proc, err := r.Backend.Start(ctx, workspace, ExecSpec{
-		Name: "lazyagents-" + workspace,
+		Name: "vesper-" + workspace,
 		Argv: append(append([]string{}, TurnWrapper...), inv.Argv...), Env: env, Files: files,
 	})
 	if err != nil {

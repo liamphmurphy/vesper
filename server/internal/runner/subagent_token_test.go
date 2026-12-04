@@ -7,18 +7,18 @@ import (
 func TestSanitizeSubagentEnv(t *testing.T) {
 	const parentTok = "vsp_parent_live_mcp_token_abc123"
 	base := map[string]string{
-		"PATH":                           "/usr/bin",
+		"PATH":                       "/usr/bin",
 		"VESPER_RUN_ID":              "run-1",
 		"VESPER_TOKEN":               parentTok,
-		"CUSTOM_TOKEN_ENV":               parentTok,
+		"CUSTOM_TOKEN_ENV":           parentTok,
 		"VESPER_POLICY_TOKEN":        parentTok,
 		"VESPER_POLICY_URL":          "http://api:8000/api/v1/agent/tool-policy",
 		"VESPER_POLICY_HOOK_PATH":    "/workspace/.vesper-run/tool-policy.py",
 		"VESPER_POLICY_HOOK_COMMAND": "python3 '/workspace/.vesper-run/tool-policy.py'",
-		"VESPER_LOCAL_MCP_TOKEN":         parentTok,
-		"VESPER_LOCAL_MCP_URL":           "http://api:8000/mcp",
-		"EMBEDDED_AUTH_HEADER":           "Bearer " + parentTok,
-		"GIT_AUTHOR_NAME":                "Atlas",
+		"VESPER_LOCAL_MCP_TOKEN":     parentTok,
+		"VESPER_LOCAL_MCP_URL":       "http://api:8000/mcp",
+		"EMBEDDED_AUTH_HEADER":       "Bearer " + parentTok,
+		"GIT_AUTHOR_NAME":            "Atlas",
 	}
 
 	got := sanitizeSubagentEnv(base, parentTok, "CUSTOM_TOKEN_ENV")

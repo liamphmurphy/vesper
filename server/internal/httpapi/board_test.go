@@ -108,7 +108,7 @@ func TestBoardAndEpicCriteriaHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer listener.Release()
-	if _, err = listener.Exec(ctx, "LISTEN lazyagents_changes"); err != nil {
+	if _, err = listener.Exec(ctx, "LISTEN vesper_changes"); err != nil {
 		t.Fatal(err)
 	}
 	call("PATCH", "/tickets/BOARD-1", fmt.Sprintf(`{"revision":%d}`, revision), 200, &ticket)

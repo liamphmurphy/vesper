@@ -25454,7 +25454,7 @@ extension API {
     public struct SpaceWork: Codable, Sendable, Equatable {
         public var archived: Swift.Bool
         public var defaultBranch: Swift.String
-        /// Ticket key prefix, e.g. LAZYAGENTS
+        /// Ticket key prefix, e.g. VESPER
         public var key: Swift.String
         public var repoUrl: Swift.String?
         /// For PUT /projects/{key}, which edits the repository, branch and archiving

@@ -55,7 +55,7 @@ type TurnDocker struct {
 // errProxyOff means this runner has no sockets directory shared with turns.
 var errProxyOff = errors.New("this runner has no per-turn Docker API")
 
-func proxyNetworkName(key string) string { return "lazyagents-dkr-" + key }
+func proxyNetworkName(key string) string { return "vesper-dkr-" + key }
 
 var (
 	// ServiceReadyTimeout bounds how long a service may take to pass its
@@ -66,9 +66,9 @@ var (
 	servicePoll        = 500 * time.Millisecond
 )
 
-func serviceNetworkName(key string) string { return "lazyagents-svc-" + key }
+func serviceNetworkName(key string) string { return "vesper-svc-" + key }
 
-func serviceContainerName(key, service string) string { return "lazyagents-svc-" + key + "-" + service }
+func serviceContainerName(key, service string) string { return "vesper-svc-" + key + "-" + service }
 
 const (
 	playgroundSetup = "setup"
@@ -136,7 +136,7 @@ func playgroundKey(id uuid.UUID) string {
 
 // Names stay within a 63-character DNS label: the runner reaches each
 // process by its container name.
-func playgroundNetwork(id uuid.UUID) string { return "lazyagents-play-" + playgroundKey(id) }
+func playgroundNetwork(id uuid.UUID) string { return "vesper-play-" + playgroundKey(id) }
 
 // nixInstallScript installs pkgs into the playground profile, unless the
 // last install there was of the same packages and the profile still holds

@@ -938,7 +938,7 @@ type recordingSubagentBackend struct {
 }
 
 func (b *recordingSubagentBackend) Start(ctx context.Context, runID string, spec runner.ExecSpec) (runner.Process, error) {
-	if strings.HasPrefix(spec.Name, "lazyagents-subagent-") {
+	if strings.HasPrefix(spec.Name, "vesper-subagent-") {
 		b.mu.Lock()
 		b.names = append(b.names, spec.Name)
 		b.mu.Unlock()
@@ -979,8 +979,8 @@ func TestSubagentParallelBatchUsesUniqueExecNames(t *testing.T) {
 		if seen[name] {
 			t.Fatalf("duplicate subagent ExecSpec.Name %q across parallel batch: %v", name, names)
 		}
-		// "lazyagents-subagent-" (20) + full UUID (36) = 56 chars.
-		if len(name) < len("lazyagents-subagent-")+36 {
+		// "vesper-subagent-" (16) + full UUID (36) = 52 chars.
+		if len(name) < len("vesper-subagent-")+36 {
 			t.Fatalf("subagent ExecSpec.Name %q appears truncated; expected full UUID", name)
 		}
 		seen[name] = true
@@ -996,7 +996,7 @@ type recordingExecBackend struct {
 
 func (b *recordingExecBackend) Start(ctx context.Context, runID string, spec runner.ExecSpec) (runner.Process, error) {
 	b.mu.Lock()
-	if strings.HasPrefix(spec.Name, "lazyagents-subagent-") {
+	if strings.HasPrefix(spec.Name, "vesper-subagent-") {
 		cp := spec
 		cp.Env = maps.Clone(spec.Env)
 		cp.Argv = append([]string(nil), spec.Argv...)

@@ -591,7 +591,7 @@ func main() {
 		return
 	}
 	// In-turn Vesper MCP subagents run with OptionNoMCP ("true"), so handle them
-	// before opening any lazyagents MCP server config.
+	// before opening any vesper MCP server config.
 	if jobID := os.Getenv("VESPER_SUBAGENT_JOB_ID"); jobID != "" {
 		if codex {
 			items++

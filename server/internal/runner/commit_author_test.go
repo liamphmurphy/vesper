@@ -18,7 +18,7 @@ type commitBackend struct {
 }
 
 func (b *commitBackend) Start(ctx context.Context, id string, spec runner.ExecSpec) (runner.Process, error) {
-	if strings.HasPrefix(spec.Name, "lazyagents-turn-") {
+	if strings.HasPrefix(spec.Name, "vesper-turn-") {
 		b.mu.Lock()
 		b.turns = append(b.turns, maps.Clone(spec.Env))
 		b.mu.Unlock()

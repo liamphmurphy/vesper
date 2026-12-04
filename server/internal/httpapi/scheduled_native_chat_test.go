@@ -281,7 +281,7 @@ func TestScheduledRealtimeTriggerEmitsScheduledUpdated(t *testing.T) {
 		_ = conn.Conn().Close(context.Background())
 		conn.Release()
 	}()
-	if _, err := conn.Exec(ctx, "LISTEN lazyagents_changes"); err != nil {
+	if _, err := conn.Exec(ctx, "LISTEN vesper_changes"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -296,7 +296,7 @@ func TestScheduledRealtimeTriggerEmitsScheduledUpdated(t *testing.T) {
 	}
 	quietCancel()
 
-	// Creating a scheduled task must emit scheduled.updated on lazyagents_changes.
+	// Creating a scheduled task must emit scheduled.updated on vesper_changes.
 	created := e.want("POST", "/scheduled-tasks", map[string]any{
 		"name":         "Realtime Check",
 		"kind":         "prompt",

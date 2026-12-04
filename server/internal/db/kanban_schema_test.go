@@ -169,7 +169,7 @@ func TestKanbanNotifyPayload(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Release()
-	if _, err := conn.Exec(ctx, `LISTEN lazyagents_changes`); err != nil {
+	if _, err := conn.Exec(ctx, `LISTEN vesper_changes`); err != nil {
 		t.Fatal(err)
 	}
 

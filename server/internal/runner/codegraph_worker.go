@@ -244,7 +244,7 @@ func (r *Runner) resolveCodeGraphIndex(ctx context.Context, ws, dir string, env 
 echo "===STATUS==="
 git -c core.quotepath=false status --porcelain -uall 2>/dev/null || true
 `
-	out, _, err := r.execIn(ctx, ws, dir, "lazyagents-cg-status-"+uuid.NewString(), statusScript, env)
+	out, _, err := r.execIn(ctx, ws, dir, "vesper-cg-status-"+uuid.NewString(), statusScript, env)
 	if err != nil {
 		return nil, false, fmt.Errorf("codegraph git status: %w", err)
 	}
@@ -596,7 +596,7 @@ for root, dirs, files in os.walk("."):
             sys.exit(0)
 PY
 `, codegraph.MaxFileSize, codegraph.MaxFiles)
-	out, code, err := r.execIn(ctx, ws, dir, "lazyagents-cg-all-"+uuid.NewString(), script, env)
+	out, code, err := r.execIn(ctx, ws, dir, "vesper-cg-all-"+uuid.NewString(), script, env)
 	if err != nil {
 		return nil, fmt.Errorf("codegraph read files: %w", err)
 	}
@@ -626,7 +626,7 @@ for rel in json.loads(%q):
     sys.stdout.write(base64.b64encode(data).decode("ascii") + "\n")
 PY
 `, codegraph.MaxFileSize, string(pathsJSON))
-	out, code, err := r.execIn(ctx, ws, dir, "lazyagents-cg-dirty-"+uuid.NewString(), script, env)
+	out, code, err := r.execIn(ctx, ws, dir, "vesper-cg-dirty-"+uuid.NewString(), script, env)
 	if err != nil {
 		return nil, fmt.Errorf("codegraph read dirty files: %w", err)
 	}
@@ -677,7 +677,7 @@ for rel in paths:
     sys.stdout.write(base64.b64encode(data).decode("ascii") + "\n")
 PY
 `, string(reqJSON), codegraph.MaxFileSize)
-	out, code, err := r.execIn(ctx, ws, dir, "lazyagents-cg-head-"+uuid.NewString(), script, env)
+	out, code, err := r.execIn(ctx, ws, dir, "vesper-cg-head-"+uuid.NewString(), script, env)
 	if err != nil {
 		return nil, fmt.Errorf("codegraph read commit blobs: %w", err)
 	}
@@ -1001,7 +1001,7 @@ for ln in matches:
 PY
 `, string(reqJSON))
 
-	out, code, execErr := r.execIn(ctx, ws, dir, "lazyagents-cg-grep-"+uuid.NewString(), script, env)
+	out, code, execErr := r.execIn(ctx, ws, dir, "vesper-cg-grep-"+uuid.NewString(), script, env)
 	if execErr != nil {
 		return "", "", "", "", "", fmt.Errorf("codegraph grep: %w", execErr)
 	}

@@ -373,7 +373,7 @@ func (r *Runner) listenOnce(ctx context.Context, wake, scheduleWake, slotLimitWa
 		_ = conn.Conn().Close(context.Background())
 		conn.Release()
 	}()
-	if _, err := conn.Exec(ctx, "LISTEN lazyagents_changes"); err != nil {
+	if _, err := conn.Exec(ctx, "LISTEN vesper_changes"); err != nil {
 		return
 	}
 	if _, err := conn.Exec(ctx, "LISTEN vesper_work"); err != nil {
@@ -430,7 +430,7 @@ func classifyRunnerNotify(channel, payload string) (wakeTick, wakeSchedule, wake
 }
 
 func shouldWakeRunner(payload string) bool {
-	tick, _, _ := classifyRunnerNotify("lazyagents_changes", payload)
+	tick, _, _ := classifyRunnerNotify("vesper_changes", payload)
 	return tick
 }
 
@@ -1413,7 +1413,7 @@ func (r *Runner) start(ctx context.Context, run store.Run) {
 		r.addTiming(run.ID, time.Since(setupStart), 0, 0)
 	} else {
 		proc, err := r.Backend.Start(ctx, run.ID.String(), ExecSpec{
-			Name: "lazyagents-setup-" + run.ID.String(), Argv: []string{"sh", "-c", script}, Env: env,
+			Name: "vesper-setup-" + run.ID.String(), Argv: []string{"sh", "-c", script}, Env: env,
 		})
 		if err != nil {
 			fail("Couldn't start the workspace setup: " + err.Error())
@@ -2197,7 +2197,7 @@ func (r *Runner) turn(ctx context.Context, turn store.RunTurn) {
 			}()
 		}
 		proc, err = r.Backend.Start(startCtx, wsID(c.run), ExecSpec{
-			Name: fmt.Sprintf("lazyagents-turn-%s-%d", c.run.ID, turn.Seq), Argv: argv, Env: turnEnv, Dir: dir, Files: files, Networks: networks,
+			Name: fmt.Sprintf("vesper-turn-%s-%d", c.run.ID, turn.Seq), Argv: argv, Env: turnEnv, Dir: dir, Files: files, Networks: networks,
 		})
 		if err != nil {
 			if procCancel != nil {

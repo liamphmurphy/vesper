@@ -174,7 +174,7 @@ func (r *Runner) runMailTriageBatch(ctx context.Context, due store.NextMailTriag
 		env[k] = v
 	}
 	proc, err := r.Backend.Start(ctx, workspace, ExecSpec{
-		Name:  "lazyagents-" + workspace,
+		Name:  "vesper-" + workspace,
 		Argv:  append(append([]string{}, TurnWrapper...), inv.Argv...),
 		Env:   env,
 		Files: files,

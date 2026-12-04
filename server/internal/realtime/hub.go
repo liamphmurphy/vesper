@@ -139,7 +139,7 @@ func (h *Hub) listen(ctx context.Context, pool *pgxpool.Pool) {
 		return
 	}
 	defer conn.Release()
-	if _, err = conn.Exec(ctx, "LISTEN lazyagents_changes"); err != nil {
+	if _, err = conn.Exec(ctx, "LISTEN vesper_changes"); err != nil {
 		return
 	}
 	// Also recover changes missed while the listener was disconnected.

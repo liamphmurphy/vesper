@@ -41,7 +41,7 @@ var kindLabels = map[string]string{
 	"push_request":       "Push request",
 }
 
-// Dispatcher listens to Postgres `lazyagents_changes` notifications and pushes
+// Dispatcher listens to Postgres `vesper_changes` notifications and pushes
 // newly appearing Needs You items (approvals, questions, push requests, failed runs)
 // to registered companion devices via Service.
 //
@@ -81,7 +81,7 @@ func (d *Dispatcher) log() *slog.Logger {
 	return slog.Default()
 }
 
-// Run listens on `lazyagents_changes` until ctx is canceled.
+// Run listens on `vesper_changes` until ctx is canceled.
 func (d *Dispatcher) Run(ctx context.Context) {
 	if d.Pool == nil || d.Service == nil {
 		return
@@ -106,7 +106,7 @@ func (d *Dispatcher) listen(ctx context.Context) {
 	}
 	defer conn.Release()
 
-	if _, err := conn.Exec(ctx, "LISTEN lazyagents_changes"); err != nil {
+	if _, err := conn.Exec(ctx, "LISTEN vesper_changes"); err != nil {
 		return
 	}
 

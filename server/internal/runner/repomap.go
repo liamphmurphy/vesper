@@ -434,7 +434,7 @@ func (r *Runner) repoMapFile(ctx context.Context, q *store.Queries, c runCtx, en
 	if m, ok := r.repoMaps.get(key); ok {
 		return &ContextFile{Path: RepoMapPath, Body: []byte(m)}, nil
 	}
-	out, err := r.runScript(ctx, c.run.ID, "lazyagents-repo-map", repoMapScript(commit), env)
+	out, err := r.runScript(ctx, c.run.ID, "vesper-repo-map", repoMapScript(commit), env)
 	if err != nil {
 		return nil, err
 	}

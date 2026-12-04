@@ -168,7 +168,7 @@ func (r *Runner) checkpoint(ctx context.Context, runID uuid.UUID) error {
 	if r.usesHostGitAuth() {
 		out, err = r.pushCheckpointOnHost(ctx, c.run.ID, ".", branch, *c.project.RepoUrl, env["GH_TOKEN"], nil)
 	} else {
-		out, err = r.runScript(ctx, c.run.ID, "lazyagents-checkpoint", CheckpointScript(branch), env)
+		out, err = r.runScript(ctx, c.run.ID, "vesper-checkpoint", CheckpointScript(branch), env)
 	}
 	if err != nil {
 		return r.checkpointFailed(ctx, c, err)
@@ -320,7 +320,7 @@ func (r *Runner) checkpointChat(ctx context.Context, run store.Run) error {
 		}
 	}
 
-	out, err := r.runScript(ctx, c.run.ID, "lazyagents-chat-files", chatStrayFilesScript, nil)
+	out, err := r.runScript(ctx, c.run.ID, "vesper-chat-files", chatStrayFilesScript, nil)
 	if err != nil {
 		return r.checkpointFailed(ctx, c, err)
 	}
@@ -476,16 +476,16 @@ func (r *Runner) pushChatCheckpoint(ctx context.Context, c runCtx, chatID uuid.U
 	}
 	dir := shellQuote(repo.Directory)
 	script := "if [ ! -d " + shellQuote(repo.Directory+"/.git") + " ]; then echo vesper-checkpoint-absent; exit 0; fi\n(cd " + dir + "\n" + ChatCheckpointCommitScript() + ")\n"
-	commitOut, err := r.runScript(ctx, c.run.ID, "lazyagents-checkpoint", script, nil)
+	commitOut, err := r.runScript(ctx, c.run.ID, "vesper-checkpoint", script, nil)
 	if err != nil || strings.Contains(commitOut, "vesper-checkpoint-absent") {
 		return commitOut, err
 	}
 	bundle := pushRoot + "/checkpoint-" + c.run.ID.String() + ".bundle"
 	bare := pushRoot + "/checkpoint-" + c.run.ID.String() + ".git"
 	defer func() {
-		_, _ = r.runScript(context.WithoutCancel(ctx), c.run.ID, "lazyagents-checkpoint-cleanup", "rm -rf "+shellQuote(bundle)+" "+shellQuote(bare), nil)
+		_, _ = r.runScript(context.WithoutCancel(ctx), c.run.ID, "vesper-checkpoint-cleanup", "rm -rf "+shellQuote(bundle)+" "+shellQuote(bare), nil)
 	}()
-	out, err := r.runScript(ctx, c.run.ID, "lazyagents-checkpoint-bundle", BundleScript(repo.Directory, chatCheckpointRef, bundle), nil)
+	out, err := r.runScript(ctx, c.run.ID, "vesper-checkpoint-bundle", BundleScript(repo.Directory, chatCheckpointRef, bundle), nil)
 	if err != nil {
 		return out, err
 	}
@@ -504,7 +504,7 @@ func (r *Runner) pushChatCheckpoint(ctx context.Context, c runCtx, chatID uuid.U
 			pushEnv = map[string]string{"GH_TOKEN": env["GH_TOKEN"]}
 		}
 	}
-	out, err = r.runScript(ctx, c.run.ID, "lazyagents-checkpoint-push", PushCheckpointBundleScript(bundle, bare, url, branch, r.isolatesGit()), pushEnv)
+	out, err = r.runScript(ctx, c.run.ID, "vesper-checkpoint-push", PushCheckpointBundleScript(bundle, bare, url, branch, r.isolatesGit()), pushEnv)
 	if err != nil {
 		return out, err
 	}

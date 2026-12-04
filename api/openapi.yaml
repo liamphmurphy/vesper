@@ -8125,7 +8125,7 @@ components:
       description: The work a space tracks (its tickets, epics, runs and repository); absent when the space doesn't track work
       required: [key, default_branch, archived, revision]
       properties:
-        key: { type: string, description: "Ticket key prefix, e.g. LAZYAGENTS" }
+        key: { type: string, description: "Ticket key prefix, e.g. VESPER" }
         repo_url: { type: string }
         default_branch: { type: string }
         archived: { type: boolean }

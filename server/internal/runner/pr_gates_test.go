@@ -410,7 +410,7 @@ type gateSvcBackend struct {
 }
 
 func (b *gateSvcBackend) Start(ctx context.Context, runID string, spec runner.ExecSpec) (runner.Process, error) {
-	if strings.HasPrefix(spec.Name, "lazyagents-pr-gate-") {
+	if strings.HasPrefix(spec.Name, "vesper-pr-gate-") {
 		b.mu.Lock()
 		envCopy := make(map[string]string, len(spec.Env))
 		for k, v := range spec.Env {
@@ -536,7 +536,7 @@ commands:
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if len(b.gateEnvs) == 0 {
-		t.Fatal("expected at least one lazyagents-pr-gate exec")
+		t.Fatal("expected at least one vesper-pr-gate exec")
 	}
 	lastEnv := b.gateEnvs[len(b.gateEnvs)-1]
 	lastNets := b.gateNets[len(b.gateNets)-1]
@@ -642,7 +642,7 @@ type countingGateBackend struct {
 }
 
 func (b *countingGateBackend) Start(ctx context.Context, runID string, spec runner.ExecSpec) (runner.Process, error) {
-	if strings.HasPrefix(spec.Name, "lazyagents-pr-gate-") && spec.Env["VESPER_HEAD_SHA"] != "" {
+	if strings.HasPrefix(spec.Name, "vesper-pr-gate-") && spec.Env["VESPER_HEAD_SHA"] != "" {
 		b.mu.Lock()
 		b.tier2Commands++
 		b.mu.Unlock()

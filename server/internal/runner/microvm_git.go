@@ -174,10 +174,10 @@ func (r *Runner) stageOnHost(ctx context.Context, c runCtx, req store.PushReques
 	staging := pushreq.StagingBranch(req.ID)
 	guestBundle := bundlePath(id)
 	defer func() {
-		_, _ = r.runScript(context.WithoutCancel(ctx), c.run.ID, "lazyagents-push-cleanup", "rm -rf "+shellQuote(stageDir(id))+" "+shellQuote(guestBundle), nil)
+		_, _ = r.runScript(context.WithoutCancel(ctx), c.run.ID, "vesper-push-cleanup", "rm -rf "+shellQuote(stageDir(id))+" "+shellQuote(guestBundle), nil)
 	}()
 
-	out, err := r.runScript(ctx, c.run.ID, "lazyagents-push-bundle", BundleScript(dir, "refs/heads/"+req.Branch, guestBundle), nil)
+	out, err := r.runScript(ctx, c.run.ID, "vesper-push-bundle", BundleScript(dir, "refs/heads/"+req.Branch, guestBundle), nil)
 	if err != nil {
 		return req, &pushreq.Refusal{Reason: "Couldn't stage " + req.Branch + ": " + lastLine(out, err)}
 	}
@@ -328,15 +328,15 @@ func (r *Runner) pushCheckpointOnHost(ctx context.Context, runUUID uuid.UUID, di
 	runID := runUUID.String()
 	commitScript := "if [ ! -d " + shellQuote(pathOrDot(dir, ".git")) + " ]; then echo vesper-checkpoint-absent; exit 0; fi\n" +
 		"(cd " + shellQuote(pathOrDot(dir, "")) + "\n" + ChatCheckpointCommitScript() + ")\n"
-	commitOut, err := r.runScript(ctx, runUUID, "lazyagents-checkpoint", commitScript, nil)
+	commitOut, err := r.runScript(ctx, runUUID, "vesper-checkpoint", commitScript, nil)
 	if err != nil || strings.Contains(commitOut, "vesper-checkpoint-absent") {
 		return commitOut, err
 	}
 	guestBundle := pushRoot + "/checkpoint-" + runID + ".bundle"
 	defer func() {
-		_, _ = r.runScript(context.WithoutCancel(ctx), runUUID, "lazyagents-checkpoint-cleanup", "rm -f "+shellQuote(guestBundle), nil)
+		_, _ = r.runScript(context.WithoutCancel(ctx), runUUID, "vesper-checkpoint-cleanup", "rm -f "+shellQuote(guestBundle), nil)
 	}()
-	out, err := r.runScript(ctx, runUUID, "lazyagents-checkpoint-bundle", BundleScript(pathOrDot(dir, ""), chatCheckpointRef, guestBundle), nil)
+	out, err := r.runScript(ctx, runUUID, "vesper-checkpoint-bundle", BundleScript(pathOrDot(dir, ""), chatCheckpointRef, guestBundle), nil)
 	if err != nil {
 		return out, err
 	}

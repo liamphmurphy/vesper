@@ -64,7 +64,7 @@ func TestLocalHarnessInvocation(t *testing.T) {
 		"VESPER_LOCAL_SESSION_ID":    "sess-42",
 		"VESPER_LOCAL_SYSTEM_APPEND": "Be concise.",
 		"VESPER_LOCAL_READONLY":      "1",
-		"VESPER_TOKEN":           "vsp_tok_123",
+		"VESPER_TOKEN":               "vsp_tok_123",
 	}
 	for k, want := range wantEnv {
 		if got := inv.Env[k]; got != want {

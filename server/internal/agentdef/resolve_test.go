@@ -126,14 +126,14 @@ func TestScalarsAppendsAndBudget(t *testing.T) {
 
 func TestValidation(t *testing.T) {
 	cases := map[string]Spec{
-		"harness":  {Harness: "aider", Model: "x"},
-		"model":    {Harness: "codex"},
-		"scope":    {Model: "x", Scopes: map[string]Mode{"Repo Write": Allowed}},
-		"mode":     {Model: "x", Scopes: map[string]Mode{"repo:write": "sometimes"}},
-		"budget":   {Model: "x", Budget: Budget{MaxRuntime: "two hours"}},
+		"harness":         {Harness: "aider", Model: "x"},
+		"model":           {Harness: "codex"},
+		"scope":           {Model: "x", Scopes: map[string]Mode{"Repo Write": Allowed}},
+		"mode":            {Model: "x", Scopes: map[string]Mode{"repo:write": "sometimes"}},
+		"budget":          {Model: "x", Budget: Budget{MaxRuntime: "two hours"}},
 		"reserved":        {Model: "x", MCPServers: []MCPServer{{Name: "vesper", URL: "http://x"}}},
 		"legacy_reserved": {Model: "x", MCPServers: []MCPServer{{Name: "lazyagents", URL: "http://x"}}},
-		"url":      {Model: "x", MCPServers: []MCPServer{{Name: "files", URL: "file:///etc"}}},
+		"url":             {Model: "x", MCPServers: []MCPServer{{Name: "files", URL: "file:///etc"}}},
 	}
 	for name, s := range cases {
 		if err := s.Normalize(); err == nil {

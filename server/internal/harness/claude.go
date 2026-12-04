@@ -240,7 +240,7 @@ func (ClaudeCode) Invocation(ws Workspace, t Turn) (Invocation, error) {
 		c.files[c.inputFile] = input
 		// Images need the stream-json message form, read from stdin (checked
 		// against claude 2.1.311), so the prompt moves out of the arguments.
-		argv = append([]string{"sh", "-c", `exec "$@" < ` + c.inputFile, "lazyagents-claude-input", argv[0], argv[1]}, argv[3:]...)
+		argv = append([]string{"sh", "-c", `exec "$@" < ` + c.inputFile, "vesper-claude-input", argv[0], argv[1]}, argv[3:]...)
 		argv = append(argv, "--input-format", "stream-json")
 	}
 	return Invocation{

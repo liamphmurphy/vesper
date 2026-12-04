@@ -334,7 +334,7 @@ func TestEncryptedSavedPostgresConnectionLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateConnection: %v", err)
 	}
-	if strings.Contains(created.HostLabel, "lazyagents") || strings.Contains(created.HostLabel, "@") {
+	if strings.Contains(created.HostLabel, "vesper") || strings.Contains(created.HostLabel, "lazyagents") || strings.Contains(created.HostLabel, "@") {
 		t.Fatalf("HostLabel leaked credentials: %q", created.HostLabel)
 	}
 	if created.DatabaseName == "" {
