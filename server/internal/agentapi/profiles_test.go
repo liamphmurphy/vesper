@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/liamphmurphy/vesper/server/internal/agentdef"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 )
 
@@ -74,6 +75,14 @@ func TestAsideToolsOnlyRead(t *testing.T) {
 		}
 	}
 	for _, n := range chatTools {
+		// Code Mode's tools are neither: an aside never has Code Mode, and a
+		// script can't call them (asideTools are what scripts call).
+		if slices.Contains(agentdef.CodeModeTools, n) {
+			if slices.Contains(asideTools, n) {
+				t.Errorf("Code Mode tool %q is readable in an aside, so scripts could call it", n)
+			}
+			continue
+		}
 		if !slices.Contains(asideTools, n) && !slices.Contains(asideRefused, n) {
 			t.Errorf("chat tool %q is neither readable in an aside nor refused there", n)
 		}
@@ -87,7 +96,7 @@ func TestAsideProfile(t *testing.T) {
 	if got := profileFor(run(`{"harness_options":{"aside":"true"}}`)); got != profileAside {
 		t.Fatalf("aside run profile %q", got)
 	}
-	if got := profileFor(run(`{"harness_options":{"sandbox":"read-only"}}`)); got != profileChat {
+	if got := profileFor(run(`{"harness_options":{"sandbox":"read-only","code_mode":"true"}}`)); got != profileChat {
 		t.Fatalf("chat run profile %q", got)
 	}
 	if got := profileFor(run(`not json`)); got != profileAside {
@@ -97,6 +106,40 @@ func TestAsideProfile(t *testing.T) {
 		if !slices.Contains(asideTools, tl.Name) {
 			t.Errorf("aside profile serves %s", tl.Name)
 		}
+	}
+}
+
+// Code Mode's tools are served, and loaded up front, only to chats that have
+// it; a persona that turned it off and every other run kind go without.
+func TestCodeModeProfiles(t *testing.T) {
+	run := func(spec string) store.Run { return store.Run{Purpose: "chat", ResolvedSpec: []byte(spec)} }
+	for spec, want := range map[string]string{
+		`{"harness_options":{"code_mode":"true"}}`: profileChat,
+		`{"harness_options":{}}`:                   profileChatNoScript,
+		`{"harness_options":{"code_mode":"true"},"scopes":[{"scope":"repo:read","mode":"allowed"}]}`: profileChatCode,
+		`{"harness_options":{},"scopes":[{"scope":"repo:read","mode":"allowed"}]}`:                   profileChatCodeNoScript,
+	} {
+		if got := profileFor(run(spec)); got != want {
+			t.Errorf("profileFor(%s) = %q, want %q", spec, got, want)
+		}
+	}
+	serves := func(profile, tool string) bool {
+		return slices.ContainsFunc(profileTools(profile), func(tl Tool) bool { return tl.Name == tool })
+	}
+	for _, tool := range agentdef.CodeModeTools {
+		for _, p := range []string{profileChat, profileChatCode} {
+			if !serves(p, tool) {
+				t.Errorf("%s profile doesn't serve %s", p, tool)
+			}
+		}
+		for _, p := range []string{profileChatNoScript, profileChatCodeNoScript, profileAside, profileLead, profilePlanning, profileSubagent} {
+			if serves(p, tool) {
+				t.Errorf("%s profile serves %s", p, tool)
+			}
+		}
+	}
+	if profileInstructions[profileChatNoScript] == "" || !profileEagerCode(profileChatCodeNoScript) {
+		t.Fatal("no-script chat profiles must mirror the chat profiles")
 	}
 }
 

@@ -382,6 +382,9 @@ func ChatAgentsMDInSpace(spec agentdef.Resolved, contextFiles []string, _ string
 	} else {
 		b.WriteString(" Do not delegate work.\n\n")
 	}
+	if guide := agentdef.CodeModeGuide(spec); guide != "" {
+		b.WriteString("## Scripts\n\n" + guide + "\n\n")
+	}
 	if guide := agentdef.PlanGuide(spec); guide != "" {
 		b.WriteString(guide + "\n")
 	}
