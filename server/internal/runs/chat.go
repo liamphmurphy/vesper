@@ -47,6 +47,9 @@ type ChatCaps struct {
 	// Aside is a chat answering a question about its parent's running reply:
 	// it reads, and changes nothing (see chat_asides.go).
 	Aside bool
+	// CodeMode gives the chat run_script (agentdef.OptionCodeMode): on unless
+	// the persona answering turned it off.
+	CodeMode bool
 }
 
 // Coding reports whether the chat may write and run code in its workspace.
@@ -127,6 +130,8 @@ func ChatSpec(r agentdef.Resolved, caps ChatCaps) agentdef.Resolved {
 	}
 	if caps.Aside {
 		r.HarnessOptions[agentdef.OptionAside] = "true"
+	} else if caps.CodeMode {
+		r.HarnessOptions[agentdef.OptionCodeMode] = "true"
 	}
 	r.Repository = nil
 	r.Fallbacks = nil // A chat segment never switches harness or model implicitly.
@@ -146,11 +151,11 @@ func chatCaps(ctx context.Context, q *store.Queries, chat store.ChatSession) (Ch
 	}
 	id := ChatSpeakerID(chat)
 	if id == nil {
-		return ChatCaps{}, nil
+		return ChatCaps{CodeMode: true}, nil
 	}
 	p, err := q.GetPersona(ctx, store.GetPersonaParams{ID: *id, WorkspaceID: chat.WorkspaceID, UserID: chat.CreatedBy})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return ChatCaps{}, nil
+		return ChatCaps{CodeMode: true}, nil
 	}
 	if err != nil {
 		return ChatCaps{}, err
@@ -174,7 +179,7 @@ func chatCaps(ctx context.Context, q *store.Queries, chat store.ChatSession) (Ch
 	if err != nil {
 		return ChatCaps{}, err
 	}
-	return ChatCaps{Code: code, RepoURL: deref(chat.RepoUrl), WorkBranches: chat.WorkBranches, Images: p.CanGenerateImages, Connectors: slugs, Secrets: len(secrets) > 0, CustomApps: customApps}, nil
+	return ChatCaps{Code: code, RepoURL: deref(chat.RepoUrl), WorkBranches: chat.WorkBranches, Images: p.CanGenerateImages, Connectors: slugs, Secrets: len(secrets) > 0, CustomApps: customApps, CodeMode: p.CodeMode}, nil
 }
 
 // customAppMCPsForChat is the custom apps whose MCP servers a chat is given: an
@@ -241,7 +246,7 @@ func sameWorkspace(a, b agentdef.Resolved) bool {
 
 // refreshedOptions are the harness options a chat's capabilities set that a
 // segment can change between turns: each invocation reads them afresh.
-var refreshedOptions = []string{agentdef.OptionWebSearch}
+var refreshedOptions = []string{agentdef.OptionWebSearch, agentdef.OptionCodeMode}
 
 // refreshChatSpec is the segment's spec with want's capabilities and
 // instructions, keeping what the segment chose itself (model, effort, and
@@ -306,6 +311,9 @@ func capabilityChanges(before, after agentdef.Resolved) []string {
 	}
 	if a, b := after.Mode("wiki:write"), before.Mode("wiki:write"); a != b {
 		changes = append(changes, "your wiki:write permission is now "+string(a))
+	}
+	if on := agentdef.CodeModeOn(after); on != agentdef.CodeModeOn(before) {
+		changes = append(changes, map[bool]string{true: "you may now use run_script (Code Mode)", false: "you may no longer use run_script (Code Mode)"}[on])
 	}
 	return changes
 }
@@ -378,7 +386,7 @@ func sameCapabilities(a, b agentdef.Resolved) bool {
 			modes[scope] = r.Mode(scope)
 		}
 		opts := map[string]string{}
-		for _, k := range []string{"sandbox", "readonly", agentdef.OptionImageGeneration, agentdef.OptionWebSearch, agentdef.OptionAside} {
+		for _, k := range []string{"sandbox", "readonly", agentdef.OptionImageGeneration, agentdef.OptionWebSearch, agentdef.OptionAside, agentdef.OptionCodeMode} {
 			opts[k] = r.HarnessOptions[k]
 		}
 		connectors := []string{}
@@ -1026,18 +1034,23 @@ func startChatTurnWithOptions(ctx context.Context, q *store.Queries, chat store.
 			}
 			if !changed && !caps.Aside {
 				// Tools Vesper gained or dropped since the segment last heard.
-				prompt = toolNotice(run.ChatToolNames, ChatTools) + prompt
+				spec, err := Spec(run)
+				if err != nil {
+					return chat, run, turn, err
+				}
+				tools := ChatToolsFor(spec)
+				prompt = toolNotice(run.ChatToolNames, tools) + prompt
 				var added, removed []string
 				if run.ChatToolNames != nil {
-					added, removed = missingFrom(ChatTools, run.ChatToolNames), missingFrom(run.ChatToolNames, ChatTools)
+					added, removed = missingFrom(tools, run.ChatToolNames), missingFrom(run.ChatToolNames, tools)
 				}
 				if note := refreshNote(seen, added, removed); note != "" {
 					if _, err = q.AppendChatMessage(ctx, store.AppendChatMessageParams{SessionID: chat.ID, Role: "system", BodyMd: note, RunID: &run.ID, ContextRefs: []byte("[]"), Citations: []byte("[]")}); err != nil {
 						return chat, run, turn, err
 					}
 				}
-				if !slices.Equal(run.ChatToolNames, ChatTools) {
-					if err = q.SetRunChatTools(ctx, store.SetRunChatToolsParams{ID: run.ID, Names: ChatTools}); err != nil {
+				if !slices.Equal(run.ChatToolNames, tools) {
+					if err = q.SetRunChatTools(ctx, store.SetRunChatToolsParams{ID: run.ID, Names: tools}); err != nil {
 						return chat, run, turn, err
 					}
 				}
@@ -1188,7 +1201,7 @@ func startChatTurnWithOptions(ctx context.Context, q *store.Queries, chat store.
 		}
 		if !caps.Aside {
 			// A fresh session lists its tools itself; later messages compare against these.
-			if err = q.SetRunChatTools(ctx, store.SetRunChatToolsParams{ID: run.ID, Names: ChatTools}); err != nil {
+			if err = q.SetRunChatTools(ctx, store.SetRunChatToolsParams{ID: run.ID, Names: ChatToolsFor(spec)}); err != nil {
 				return chat, run, turn, err
 			}
 		}

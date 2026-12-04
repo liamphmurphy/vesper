@@ -78,7 +78,19 @@ type Request struct {
 	// pages, PR threads). A script that read one is marked tainted.
 	Untrusted func(tool string) bool
 	Invoke    Invoker
-	Limits    Limits
+	// Observe, when set, hears each tool call start and finish, from the
+	// goroutines that run them, so it may be called concurrently.
+	Observe func(CallEvent)
+	Limits  Limits
+}
+
+// CallEvent is a tool call starting (Done false, with its arguments) or
+// finishing. ID is its index in Result.ToolCalls.
+type CallEvent struct {
+	ID   int
+	Done bool
+	Args json.RawMessage
+	Call
 }
 
 // Call is one tool call a script made.

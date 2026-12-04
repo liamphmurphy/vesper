@@ -12117,6 +12117,7 @@ components:
         name: { type: string }
         in_chat_list: { type: boolean, description: "Offered in the chat switcher and the @ menu. A chat opened from its profile works either way." }
         suggest_followups: { type: boolean, description: "Whether this persona may offer up to 3 clickable follow-up prompts above the composer after replies (defaults to true)" }
+        code_mode: { type: boolean, description: "Whether its chats get Code Mode: run_script, which runs read-only Vesper tool calls from one short script (defaults to true)" }
         work: { $ref: "#/components/schemas/PersonaWork" }
         handle: { type: string, description: "Its @handle for tickets and runs; absent for a persona that has never worked" }
         work_model: { type: string, description: "The model its runs use; absent when it doesn't work" }
@@ -12196,6 +12197,7 @@ components:
         default_model: { type: string, maxLength: 100, description: "Default model for new chats and work; must be paired with default_harness unless auto/empty" }
         default_effort: { $ref: "#/components/schemas/ChatEffort" }
         suggest_followups: { type: boolean, default: true, description: "Whether this persona may offer up to 3 follow-up prompts after replies (defaults to true)" }
+        code_mode: { type: boolean, default: true, description: "Whether its chats get Code Mode (run_script); defaults to true" }
     PersonaPatch:
       type: object
       required: [revision]
@@ -12206,6 +12208,7 @@ components:
         voice_style: { type: string, maxLength: 200 }
         in_chat_list: { type: boolean }
         suggest_followups: { type: boolean, description: "Whether this persona may offer up to 3 follow-up prompts after replies" }
+        code_mode: { type: boolean, description: "Whether its chats get Code Mode (run_script)" }
         work: { $ref: "#/components/schemas/PersonaWork" }
         name: { type: string, minLength: 1, maxLength: 60 }
         tone: { $ref: "#/components/schemas/PersonaTone" }

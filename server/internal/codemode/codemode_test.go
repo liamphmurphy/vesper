@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -234,5 +235,26 @@ func TestRunReturnsWhenTheCallerCancels(t *testing.T) {
 	_, err := Run(ctx, Request{Code: "await tools.read_page({});", Tools: []string{"read_page"}, Invoke: echo(time.Hour)})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("Run error = %v, want context.Canceled", err)
+	}
+}
+
+func TestRunReportsEachCallStartingAndFinishing(t *testing.T) {
+	var mu sync.Mutex
+	var events []CallEvent
+	res := run(t, Request{
+		Observe: func(e CallEvent) { mu.Lock(); events = append(events, e); mu.Unlock() },
+		Code:    `await Promise.all([tools.read_page({ ref: "a" }), tools.search_knowledge({ q: "b" })]);`,
+	})
+	wantStatus(t, res, StatusOK, "")
+	starts, finishes := map[int]string{}, map[int]bool{}
+	for _, e := range events {
+		if e.Done {
+			finishes[e.ID] = e.OK
+		} else {
+			starts[e.ID] = string(e.Args)
+		}
+	}
+	if len(starts) != 2 || starts[0] != `{"ref":"a"}` || starts[1] != `{"q":"b"}` || !finishes[0] || !finishes[1] {
+		t.Fatalf("starts %v finishes %v", starts, finishes)
 	}
 }

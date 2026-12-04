@@ -22,3 +22,11 @@ func TestChatAgentsMDOmitsProjectAndWorkInstructions(t *testing.T) {
 		}
 	}
 }
+
+func TestChatAgentsMDGuidesScriptsOnlyWithCodeMode(t *testing.T) {
+	on := string(ChatAgentsMD(agentdef.Resolved{HarnessOptions: map[string]string{agentdef.OptionCodeMode: "true"}}, nil, "", "", nil))
+	off := string(ChatAgentsMD(agentdef.Resolved{}, nil, "", "", nil))
+	if !strings.Contains(on, "## Scripts") || !strings.Contains(on, "run_script") || strings.Contains(off, "run_script") {
+		t.Fatalf("Scripts section with Code Mode:\n%s\nwithout:\n%s", on, off)
+	}
+}

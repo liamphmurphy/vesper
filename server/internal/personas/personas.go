@@ -70,6 +70,8 @@ type NewInput struct {
 	// SuggestFollowups controls whether this persona may offer up to 3
 	// clickable follow-up prompts after replies (nil defaults to true).
 	SuggestFollowups *bool
+	// CodeMode controls whether its chats get run_script (nil defaults to true).
+	CodeMode *bool
 	// PRGates configures persona-level check-listable PR quality gates.
 	PRGates *prgates.Policy
 }
@@ -93,6 +95,8 @@ type Patch struct {
 	// SuggestFollowups controls whether this persona may offer up to 3
 	// clickable follow-up prompts above the composer after replies.
 	SuggestFollowups *bool
+	// CodeMode turns run_script on or off for its chats.
+	CodeMode *bool
 	// DefaultHarness/DefaultModel/DefaultEffort update the persona's default
 	// harness, model, and reasoning effort (empty / "auto" clears back to Auto).
 	DefaultHarness, DefaultModel, DefaultEffort *string
@@ -361,6 +365,7 @@ func CreateLocked(ctx context.Context, q *store.Queries, o Owner, in NewInput) (
 		CanCreateConnectors: in.Connectors != nil && *in.Connectors,
 		DefaultHarness:      defHarness, DefaultModel: defModel, DefaultEffort: defEffort,
 		SuggestFollowups: in.SuggestFollowups,
+		CodeMode:         in.CodeMode,
 		PrGates:          prGatesRaw,
 	})
 	if err == nil {
@@ -535,6 +540,7 @@ func (s *Service) Update(ctx context.Context, o Owner, id uuid.UUID, p Patch) (s
 			CanCode: p.Code, CanGenerateImages: p.Images, CanCreatePersonas: p.Personas, CanCreateSvgs: p.SVG, CanCreateWorkflows: p.Workflows, CanCreateConnectors: p.Connectors, Repos: repos,
 			InChatList:       p.InChatList,
 			SuggestFollowups: p.SuggestFollowups,
+			CodeMode:         p.CodeMode,
 			DefaultHarness:   nextHarness, DefaultModel: nextModel, DefaultEffort: nextEffort,
 			VoiceMode: p.VoiceMode, VoiceName: p.VoiceName, VoiceStyle: p.VoiceStyle,
 			PrGates: prGatesRaw,
@@ -585,7 +591,7 @@ func (s *Service) Update(ctx context.Context, o Owner, id uuid.UUID, p Patch) (s
 				return e
 			}
 		}
-		if out.Name != cur.Name || out.Color != cur.Color || out.CanCode != cur.CanCode || out.CanGenerateImages != cur.CanGenerateImages || out.CanCreatePersonas != cur.CanCreatePersonas || out.CanCreateSvgs != cur.CanCreateSvgs || out.CanCreateWorkflows != cur.CanCreateWorkflows {
+		if out.Name != cur.Name || out.Color != cur.Color || out.CanCode != cur.CanCode || out.CanGenerateImages != cur.CanGenerateImages || out.CanCreatePersonas != cur.CanCreatePersonas || out.CanCreateSvgs != cur.CanCreateSvgs || out.CanCreateWorkflows != cur.CanCreateWorkflows || out.CodeMode != cur.CodeMode {
 			return NotifyChats(ctx, q, id)
 		}
 		return nil

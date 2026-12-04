@@ -1,6 +1,7 @@
 package runs
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -64,5 +65,24 @@ func TestRefreshNote(t *testing.T) {
 		if !strings.Contains(n, part) {
 			t.Errorf("note %q lacks %q", n, part)
 		}
+	}
+}
+
+// Code Mode follows the persona: on unless turned off, never in an aside, and
+// a change mid-chat refreshes the segment in place and is announced.
+func TestChatSpecCodeMode(t *testing.T) {
+	base := agentdef.Resolved{Harness: agentdef.HarnessClaudeCode}
+	on, off := ChatSpec(base, ChatCaps{CodeMode: true}), ChatSpec(base, ChatCaps{})
+	if !agentdef.CodeModeOn(on) || agentdef.CodeModeOn(off) || agentdef.CodeModeOn(ChatSpec(base, ChatCaps{CodeMode: true, Aside: true})) {
+		t.Fatal("ChatSpec doesn't follow ChatCaps.CodeMode")
+	}
+	if !slices.Contains(ChatToolsFor(on), "run_script") || slices.ContainsFunc(ChatToolsFor(off), func(n string) bool { return slices.Contains(agentdef.CodeModeTools, n) }) {
+		t.Fatal("ChatToolsFor doesn't follow Code Mode")
+	}
+	if !sameWorkspace(on, off) || sameCapabilities(on, off) {
+		t.Fatal("turning Code Mode off must refresh the segment in place")
+	}
+	if got := refreshChatSpec(on, off); agentdef.CodeModeOn(got) || !strings.Contains(capabilityNotice(on, got), "no longer use run_script") {
+		t.Fatalf("refresh kept Code Mode or didn't say so: %q", capabilityNotice(on, got))
 	}
 }

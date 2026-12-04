@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
@@ -101,6 +102,8 @@ type Tool struct {
 	// register adds the tool to an MCP server and returns a REST invoker.
 	call   func(ctx context.Context, d Deps, c agents.Caller, raw json.RawMessage) (any, error)
 	addMCP func(srv mcpServer, d Deps, eagerCode bool)
+	// schema is the tool's input schema, which search_tools describes.
+	schema func() *jsonschema.Schema
 }
 
 // TicketArg is shared by tools that act on a run: optional when the caller
@@ -1546,6 +1549,8 @@ var Tools = []Tool{
 	define("infer_repo_gates", "Inspect the active repository's build/test/CI manifests, any existing .vesper/gates.yaml, and Vesper's saved gate storage preference to detect stacks, draft tailored gate rules, and tell you whether to ask the person (in-repo .vesper/gates.yaml vs internal Vesper storage) before writing .vesper/gates.yaml.", inferRepoGatesTool),
 	define("validate_gates_yaml", "Validate a candidate .vesper/gates.yaml document (schema, regex syntax, relative dirs, limits) and optionally dry-run when_changed filters and forbidden_patterns against sample paths and added lines.", validateGatesYAMLTool),
 	define("run_pr_gates", "Run the persona's active (or specified preset/policy) PR quality gates in the credential-free workspace before calling request_push, streaming live gate progress into chat and returning pass/fail receipts.", runPRGatesTool),
+	define("run_script", runScriptDescription, runScriptTool),
+	define("search_tools", "Find the read-only Vesper tools a run_script script can call as tools.<name>(args): each match's name, summary and TypeScript-style signature with parameter notes. Leave query empty to list them all by name.", searchToolsTool),
 	define("propose_pr_gate_settings", "Propose updated PR quality gate checkboxes/preset for a persona and/or per-repository gate storage preference ('internal' or 'repo') and internal gate commands/patterns as an interactive approval card in chat (nothing is changed until the person approves).", proposePRGateSettingsTool),
 }
 
