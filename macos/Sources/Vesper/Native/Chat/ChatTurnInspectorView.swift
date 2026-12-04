@@ -21,6 +21,8 @@ struct ChatTurnInspectorView: View {
     var onOpenDesign: (String) -> Void = { _ in }
     var onOpenCanvas: (String) -> Void = { _ in }
     var onOpenRollback: () -> Void = {}
+    /// A `run_script` call to expand and scroll to ("Open in Inspector" on a script step).
+    var focusScriptId: String? = nil
 
     @State private var mode: Mode = .overview
     @State private var expandedPaths: Set<String> = []
@@ -93,13 +95,32 @@ struct ChatTurnInspectorView: View {
                     .id("code:\(chatId)")
             } else {
                 let current = summary
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
-                        statusHeader(summary: current, p: p)
-                        filesSection(summary: current, p: p)
-                        previewsSection(summary: current, p: p)
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 14) {
+                            statusHeader(summary: current, p: p)
+                            filesSection(summary: current, p: p)
+                            previewsSection(summary: current, p: p)
+                            ChatTurnInspectorScriptsSection(
+                                session: chat,
+                                messages: messages,
+                                focusScriptId: focusScriptId
+                            )
+                        }
+                        .padding(14)
                     }
-                    .padding(14)
+                    .task(id: focusScriptId) {
+                        guard let focusScriptId else { return }
+                        // The card appears once the run's events load, so try again a little later
+                        // rather than polling (which would fight the person's own scrolling).
+                        for delay in [150, 800] {
+                            try? await Task.sleep(for: .milliseconds(delay))
+                            guard !Task.isCancelled else { return }
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                proxy.scrollTo(ChatTurnInspectorScriptsSection.anchorId(focusScriptId), anchor: .top)
+                            }
+                        }
+                    }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .background(p.background)
@@ -112,6 +133,10 @@ struct ChatTurnInspectorView: View {
                 onConsumeStartInReview()
             }
             await loadCheckpointCount()
+        }
+        .onChange(of: focusScriptId, initial: true) { _, focus in
+            // Scripts live on the Overview tab.
+            if focus != nil { mode = .overview }
         }
         .onChange(of: startInReview) { _, requested in
             if requested {
