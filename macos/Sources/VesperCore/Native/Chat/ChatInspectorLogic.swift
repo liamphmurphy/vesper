@@ -5,6 +5,7 @@ public enum ChatInspectorLogic {
     public static let modelId = "chat"
     public static let landingModelId = "chat-landing"
     public static let runsTabId = "runs"
+    public static let coordinatorTabId = "coordinator"
     public static let turnTabId = "turn"
     public static let designTabId = "design"
     public static let canvasTabId = "canvas"
@@ -38,6 +39,8 @@ public enum ChatInspectorLogic {
         public var forceShowCode: Bool
         public var startingPlayground: Bool
         public var scheduledTask: API.ScheduledTask?
+        public var coordinatorThreadCount: Int
+        public var coordinatorWaitingCount: Int
 
         public init(
             chatId: String?,
@@ -57,7 +60,9 @@ public enum ChatInspectorLogic {
             threadMessageId: String? = nil,
             forceShowCode: Bool = false,
             startingPlayground: Bool = false,
-            scheduledTask: API.ScheduledTask? = nil
+            scheduledTask: API.ScheduledTask? = nil,
+            coordinatorThreadCount: Int = 0,
+            coordinatorWaitingCount: Int = 0
         ) {
             self.chatId = chatId
             self.session = session
@@ -77,6 +82,8 @@ public enum ChatInspectorLogic {
             self.forceShowCode = forceShowCode
             self.startingPlayground = startingPlayground
             self.scheduledTask = scheduledTask
+            self.coordinatorThreadCount = coordinatorThreadCount
+            self.coordinatorWaitingCount = coordinatorWaitingCount
         }
     }
 
@@ -467,6 +474,24 @@ public enum ChatInspectorLogic {
 
         let hasRuns = input.scheduledTask != nil || input.session?.scheduledTask != nil
         var tabs: [InspectorTab] = []
+
+        if input.session?.isCoordinator == true {
+            let badge: NavBadge? = if input.coordinatorWaitingCount > 0 {
+                NavBadge(text: "\(input.coordinatorWaitingCount)", tone: .warning)
+            } else if input.coordinatorThreadCount > 0 {
+                NavBadge(text: "\(input.coordinatorThreadCount)")
+            } else {
+                nil
+            }
+            tabs.append(InspectorTab(
+                id: coordinatorTabId,
+                label: "Threads",
+                icon: "sparkles",
+                kind: .native,
+                width: .regular,
+                badge: badge
+            ))
+        }
 
         if hasRuns {
             let runsBusy = isRunning

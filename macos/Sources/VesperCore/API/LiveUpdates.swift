@@ -92,7 +92,7 @@ public enum LiveUpdates {
         "knowledge": ["knowledge", "wiki"],
         "project": ["projects", "planning", "bootstrap", "tickets", "boards", "inbox", "search"],
         "inbox": ["inbox", "bootstrap"],
-        "chat": ["chats", "canvases", "videos", "audio", "push-requests", "pr-gate-proposals", "mission", "dock"],
+        "chat": ["chats", "canvases", "videos", "audio", "push-requests", "pr-gate-proposals", "mission", "dock", "inbox"],
         "design": ["canvases"],
         "video": ["videos"],
         "audio": ["audio"],

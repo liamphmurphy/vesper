@@ -38,6 +38,8 @@ public enum InboxLogic {
         ("pr_feedback", "PR feedback", ["pr_ci_failed", "pr_review_comments"]),
         ("mockup", "Mockups", ["mockup"]),
         ("planning", "Proposals", ["planning"]),
+        ("budget_paused", "Budget paused", ["budget_paused"]),
+        ("space_memory_proposal", "Space memory", ["space_memory_proposal"]),
         ("review", "Reviews", ["review"]),
         ("dispatch", "Dispatch", ["dispatch"]),
         ("mention", "Mentions", ["mention"]),
@@ -55,6 +57,7 @@ public enum InboxLogic {
         "mention": ("Mention", .info), "suggestion": ("Wiki edit", .info), "workflow_gate": ("Workflow", .human),
         "scheduled": ("Scheduled", .info), "connector_approval": ("Connector", .human),
         "secret_approval": ("Secret", .human), "secret_expiring": ("Expiring", .human),
+        "budget_paused": ("Budget paused", .human), "space_memory_proposal": ("Space memory", .human),
         "merged": ("Merged", .info), "pr_approved": ("Approved", .info),
     ]
 

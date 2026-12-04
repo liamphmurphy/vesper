@@ -10,6 +10,7 @@ public enum NotificationLogic {
         "mention": "Mention", "suggestion": "Wiki edit", "workflow_gate": "Workflow gate", "scheduled": "Scheduled task",
         "connector_approval": "Connector approval", "secret_approval": "Secret approval",
         "secret_expiring": "Secret expiring", "merged": "PR merged", "pr_approved": "PR approved",
+        "budget_paused": "Budget paused", "space_memory_proposal": "Space memory",
     ]
 
     static let notifiableKinds = Set(NotificationKind.all)
@@ -59,9 +60,9 @@ public enum NotificationLogic {
 
     public static func shouldRefreshInbox(forEvent type: String) -> Bool {
         if type == "reset" { return true }
-        if type == RunLogic.streamedEventsHint { return false }
+        if type == RunLogic.streamedEventsHint || type == "chat.delta" || type == "run.event" { return false }
         let entity = type.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? ""
-        return ["inbox", "run", "approval", "ticket", "workflow", "pr_feedback", "scheduled"].contains(entity)
+        return ["inbox", "run", "approval", "ticket", "workflow", "pr_feedback", "scheduled", "chat"].contains(entity)
     }
 
     // MARK: Quiet hours, grouping, actions
