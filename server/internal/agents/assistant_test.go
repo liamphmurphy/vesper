@@ -121,6 +121,23 @@ func TestAssistantCodingChatChecksConflictsBeforePush(t *testing.T) {
 	}
 }
 
+func TestAssistantCodingChatAvoidsDuplicateGateRuns(t *testing.T) {
+	coding := agents.AssistantInstructionsFor(true, false, nil, false, false)
+	for _, want := range []string{
+		"run only fast targeted tests while iterating",
+		"let run_pr_gates execute the full gate suite",
+		"staging reuses passing clean-worktree gate results",
+	} {
+		if !strings.Contains(coding, want) {
+			t.Errorf("coding instructions missing %q", want)
+		}
+	}
+	nonCoding := agents.AssistantInstructionsFor(false, false, nil, false, false)
+	if strings.Contains(nonCoding, "run_pr_gates") {
+		t.Errorf("non-coding instructions should not mention run_pr_gates")
+	}
+}
+
 func TestAssistantInstructionsSpacesAndNoWorkReferences(t *testing.T) {
 	for _, want := range []string{"list_spaces", "create_space"} {
 		if !strings.Contains(agents.AssistantInstructions, want) {

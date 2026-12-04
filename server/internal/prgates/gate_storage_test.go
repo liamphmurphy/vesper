@@ -119,3 +119,53 @@ func TestPromptMarkdownGateStorage(t *testing.T) {
 		t.Fatalf("repo prompt missing in-repo notice:\n%s", repoPrompt)
 	}
 }
+
+func TestPromptMarkdownDedupeGuidanceAndConfiguredCommands(t *testing.T) {
+	// Fast preset has no Tier 2 command gates -> no duplicate-run guidance or command list.
+	fastPrompt := PresetPolicy(PresetFast).PromptMarkdown("Judy", &RepoConfig{
+		Version: 1,
+		Commands: CommandSet{
+			Tests: []CommandSpec{{Name: "Go tests", Run: "go test ./..."}},
+		},
+	}, StorageInternal)
+	if strings.Contains(fastPrompt, "Avoid duplicate runs") {
+		t.Fatalf("fast preset should not emit duplicate-run guidance:\n%s", fastPrompt)
+	}
+	if strings.Contains(fastPrompt, "Configured repo gate commands") {
+		t.Fatalf("fast preset should not list disabled test commands:\n%s", fastPrompt)
+	}
+
+	// Standard preset enables build, lint, tests — NOT codegen.
+	stdCfg := &RepoConfig{
+		Version: 1,
+		Commands: CommandSet{
+			Build:   []CommandSpec{{Name: "Server build", Dir: "server", Run: "go build ./..."}},
+			Tests:   []CommandSpec{{Name: "Changed tests", Run: "make test-server-changed\necho done"}},
+			Codegen: []CommandSpec{{Name: "Codegen", Run: "make gen-check"}},
+		},
+	}
+	stdInternal := PresetPolicy(PresetStandard).PromptMarkdown("Judy", stdCfg, StorageInternal)
+	for _, want := range []string{
+		"Configured repo gate commands (already run by `run_pr_gates`)",
+		"- build: `go build ./...` (Server build) [dir: server]",
+		"- tests: `make test-server-changed …` (Changed tests)",
+		"Avoid duplicate runs",
+		"staging reuses passing clean-worktree gate results for the same commit",
+	} {
+		if !strings.Contains(stdInternal, want) {
+			t.Errorf("standard internal prompt missing %q:\n%s", want, stdInternal)
+		}
+	}
+	if strings.Contains(stdInternal, "make gen-check") {
+		t.Errorf("disabled codegen command should not be surfaced:\n%s", stdInternal)
+	}
+	if strings.Contains(stdInternal, "check `.vesper/gates.yaml` if present") {
+		t.Errorf("internal storage prompt should not tell persona to check .vesper/gates.yaml:\n%s", stdInternal)
+	}
+
+	// Repo storage without DB overrides still emits duplicate-run guidance and points to .vesper/gates.yaml.
+	stdRepo := PresetPolicy(PresetStandard).PromptMarkdown("Judy", nil, StorageRepo)
+	if !strings.Contains(stdRepo, "Avoid duplicate runs") || !strings.Contains(stdRepo, "check `.vesper/gates.yaml` if present") {
+		t.Fatalf("standard repo prompt missing dedupe guidance or gates.yaml hint:\n%s", stdRepo)
+	}
+}
