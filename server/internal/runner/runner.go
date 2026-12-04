@@ -705,13 +705,13 @@ func (r *Runner) load(ctx context.Context, runID uuid.UUID) (runCtx, error) {
 		if c.ticket, err = q.GetTicketByID(ctx, *c.run.TicketID); err != nil {
 			return c, err
 		}
-	} else if c.run.Purpose == "chat" {
+	} else if runs.IsChatPurpose(c.run.Purpose) {
 		chat, err := q.ChatSessionForRun(ctx, &c.run.ID)
 		if err != nil {
 			return c, err
 		}
 		selected := ""
-		if chat.RepoUrl != nil {
+		if c.run.Purpose == runs.PurposeChat && chat.RepoUrl != nil {
 			selected = *chat.RepoUrl
 		}
 		c.chatRepoAtStart = &selected
@@ -882,7 +882,7 @@ func (r *Runner) flushRunEvents(ctx context.Context, runID uuid.UUID, ch <-chan 
 // end finishes a run the runner had to stop (failure or a guard), with a
 // timeline entry and the workspace removed.
 func (r *Runner) end(ctx context.Context, c runCtx, state, outcome, verb string) {
-	if c.run.Purpose == "chat" {
+	if runs.IsChatPurpose(c.run.Purpose) {
 		r.failChat(ctx, c, outcome)
 		return
 	}
@@ -1286,7 +1286,7 @@ func (r *Runner) start(ctx context.Context, run store.Run) {
 		return
 	}
 
-	if c.run.Purpose == "chat" {
+	if runs.IsChatPurpose(c.run.Purpose) {
 		plan = ChatSecretPlan(plan, c.spec)
 	}
 	key, _ := HarnessKey(c.spec)
@@ -1311,7 +1311,7 @@ func (r *Runner) start(ctx context.Context, run store.Run) {
 			env[SSHKeyEnv] = v
 		}
 	}
-	if c.run.Purpose == "chat" {
+	if runs.IsChatPurpose(c.run.Purpose) {
 		if !allowedScope(c.spec, "repo:write") {
 			ScrubChatGitEnv(env, "")
 		}
@@ -1327,7 +1327,7 @@ func (r *Runner) start(ctx context.Context, run store.Run) {
 			return
 		}
 	}
-	if c.run.Purpose == "chat" {
+	if runs.IsChatPurpose(c.run.Purpose) {
 		chat, e := r.q().ChatSessionForRun(ctx, &c.run.ID)
 		if e != nil {
 			fail("Could not find the chat for recovery.")
@@ -1382,7 +1382,7 @@ func (r *Runner) start(ctx context.Context, run store.Run) {
 	if r.wantsRepoMap(c) {
 		script += "\n" + baseCommitScript(base, epic)
 	}
-	if c.run.Purpose == "chat" {
+	if runs.IsChatPurpose(c.run.Purpose) {
 		if script, err = chatSetupScript(ctx, r.q(), c); err != nil {
 			fail("Couldn't prepare the chat workspace: " + err.Error())
 			return
@@ -1392,7 +1392,7 @@ func (r *Runner) start(ctx context.Context, run store.Run) {
 	// time, report the files a first recipe is inferred from.
 	testRepo := testEnvRepo(ctx, r.q(), c)
 	recipe, hasRecipe := r.loadTestEnv(ctx, c, testRepo)
-	if c.run.Purpose == "chat" {
+	if runs.IsChatPurpose(c.run.Purpose) {
 		script += "\n" + chatSetupCredentialsDone(c) + r.chatTestEnvironmentScript(ctx, c)
 	} else {
 		script += "\n" + recipe.NixInstallScript()
@@ -1407,7 +1407,7 @@ func (r *Runner) start(ctx context.Context, run store.Run) {
 		baseCommit string
 		baseRef    string
 	)
-	if c.spec.Harness == agentdef.HarnessLocal && c.run.Purpose == "chat" && !allowedScope(c.spec, "repo:write") {
+	if c.spec.Harness == agentdef.HarnessLocal && runs.IsChatPurpose(c.run.Purpose) && !allowedScope(c.spec, "repo:write") {
 		// Pure conversation local-model chats run in-process on the runner host
 		// and don't need to boot a microVM just to run mkdir.
 		r.addTiming(run.ID, time.Since(setupStart), 0, 0)
@@ -1426,7 +1426,7 @@ func (r *Runner) start(ctx context.Context, run store.Run) {
 		if ctx.Err() != nil {
 			return
 		}
-		if c.run.Purpose == "chat" && r.finishStoppedChatSetup(ctx, c) {
+		if runs.IsChatPurpose(c.run.Purpose) && r.finishStoppedChatSetup(ctx, c) {
 			return
 		}
 		if expired {
@@ -1454,7 +1454,7 @@ func (r *Runner) start(ctx context.Context, run store.Run) {
 			})
 		}
 	}
-	if c.run.Purpose == "chat" {
+	if runs.IsChatPurpose(c.run.Purpose) {
 		r.recordRecoveredChatCheckpoints(ctx, run.ID, output)
 	}
 	if baseCommit != "" {
@@ -1465,7 +1465,7 @@ func (r *Runner) start(ctx context.Context, run store.Run) {
 	err = pgx.BeginFunc(ctx, r.Pool, func(tx pgx.Tx) error {
 		q := store.New(tx)
 		var chat store.ChatSession
-		if c.run.Purpose == "chat" {
+		if runs.IsChatPurpose(c.run.Purpose) {
 			var err error
 			chat, err = lockRunChat(ctx, q, c.run)
 			if err != nil {
@@ -1479,7 +1479,7 @@ func (r *Runner) start(ctx context.Context, run store.Run) {
 		if token := executionToken(ctx); token != nil && (cur.ExecutionToken == nil || *cur.ExecutionToken != *token || cur.ExecutionExpiresAt == nil || !cur.ExecutionExpiresAt.After(time.Now())) {
 			return errors.New("setup execution lease was lost")
 		}
-		if c.run.Purpose == "chat" && cur.State == "paused" {
+		if runs.IsChatPurpose(c.run.Purpose) && cur.State == "paused" {
 			vol := run.ID.String()
 			if err := q.SetRunWorkspace(ctx, store.SetRunWorkspaceParams{ID: run.ID, WorkspaceVolume: &vol}); err != nil {
 				return err
@@ -1609,7 +1609,7 @@ func (r *Runner) turn(ctx context.Context, turn store.RunTurn) {
 		r.Log.Error("load run", "run", turn.RunID, "err", err)
 		return
 	}
-	if c.run.Purpose == "ticket" || c.run.Purpose == "chat" {
+	if c.run.Purpose == "ticket" || runs.IsChatPurpose(c.run.Purpose) {
 		// Once the turn has settled the run's state: see advanceChatTicketRuns.
 		defer func() {
 			qctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), controlTimeout)
@@ -1620,7 +1620,7 @@ func (r *Runner) turn(ctx context.Context, turn store.RunTurn) {
 	q := r.q()
 	log := r.Log.With("run", c.run.ID, "ticket", c.ticket.Key, "turn", turn.Seq)
 	if c.run.State != "running" {
-		if c.run.Purpose == "chat" && c.run.State == "paused" {
+		if runs.IsChatPurpose(c.run.Purpose) && c.run.State == "paused" {
 			r.finishChatTurn(ctx, c, turn, harness.Result{}, 130, nil, nil, chatTurnCode{}, chatImages{})
 			return
 		}
@@ -1628,7 +1628,7 @@ func (r *Runner) turn(ctx context.Context, turn store.RunTurn) {
 		return
 	}
 
-	if c.run.Purpose == "chat" && c.run.WorkspaceVolume != nil {
+	if runs.IsChatPurpose(c.run.Purpose) && c.run.WorkspaceVolume != nil {
 		// Started on the other backend: nothing of it is here to continue.
 		has, err := r.Backend.HasWorkspace(ctx, wsID(c.run))
 		if err == nil && !has && r.restartChatSegment(ctx, c, turn, 0, nil) {
@@ -1643,7 +1643,7 @@ func (r *Runner) turn(ctx context.Context, turn store.RunTurn) {
 		maxRuntime, _ = time.ParseDuration(c.spec.Budget.MaxRuntime)
 	}
 	var used time.Duration
-	if c.run.Purpose != "chat" {
+	if !runs.IsChatPurpose(c.run.Purpose) {
 		act, err := q.RunActiveSeconds(ctx, c.run.ID)
 		if err != nil {
 			log.Error("budget", "err", err)
@@ -1676,7 +1676,7 @@ func (r *Runner) turn(ctx context.Context, turn store.RunTurn) {
 		c.run.HarnessSessionID = nil
 	}
 	// Enforce local-only privacy locks before any harness selection or cloud fallback.
-	if c.run.Purpose == "chat" {
+	if runs.IsChatPurpose(c.run.Purpose) {
 		if chatSess, cerr := q.ChatSessionForRun(ctx, &c.run.ID); cerr == nil {
 			lmSvc := &localmodel.Service{Pool: r.Pool}
 			if verr := lmSvc.ValidateHarnessForScope(ctx, c.run.WorkspaceID, c.spec.Harness, chatSess.SpaceID, runs.ChatSpeakerID(chatSess), &chatSess.ID); verr != nil {
@@ -1729,14 +1729,14 @@ func (r *Runner) turn(ctx context.Context, turn store.RunTurn) {
 	}
 	plan, err := PlanSecrets(ctx, q, c.run.WorkspaceID, &c.project.ID, c.spec)
 	if err != nil {
-		if c.run.Purpose == "chat" {
+		if runs.IsChatPurpose(c.run.Purpose) {
 			r.failChat(ctx, c, "Could not load chat credentials.")
 			return
 		}
 		log.Error("secrets", "err", err)
 		return
 	}
-	if c.run.Purpose == "chat" {
+	if runs.IsChatPurpose(c.run.Purpose) {
 		plan = ChatSecretPlan(plan, c.spec)
 	}
 	env, err := SecretEnv(ctx, r.Secrets, c.run.WorkspaceID, &c.project.ID, plan)
@@ -1744,13 +1744,13 @@ func (r *Runner) turn(ctx context.Context, turn store.RunTurn) {
 		r.end(ctx, c, "failed", "Couldn't decrypt secrets: "+err.Error(), runs.VerbRunFailed)
 		return
 	}
-	if c.run.Purpose == "chat" {
+	if runs.IsChatPurpose(c.run.Purpose) {
 		if !allowedScope(c.spec, "repo:write") {
 			ScrubChatGitEnv(env, "")
 		}
 	}
 
-	if c.run.Purpose == "chat" {
+	if runs.IsChatPurpose(c.run.Purpose) {
 		// A runner that died mid image step left its job running, which would
 		// keep granting the step's allowances to this turn.
 		if err := q.FailStaleChatImageJobs(ctx, c.run.ID); err != nil {
@@ -1761,7 +1761,7 @@ func (r *Runner) turn(ctx context.Context, turn store.RunTurn) {
 	expires := time.Now().Add(24 * time.Hour)
 	token, tok, err := agents.IssueToken(ctx, q, c.agent.ID, "run", "run "+c.run.ID.String()[:8]+" turn "+fmt.Sprint(turn.Seq), &c.run.ID, nil, &expires)
 	if err != nil {
-		if c.run.Purpose == "chat" {
+		if runs.IsChatPurpose(c.run.Purpose) {
 			r.failChat(ctx, c, "Could not issue a chat turn token.")
 			return
 		}
@@ -1898,7 +1898,7 @@ func (r *Runner) turn(ctx context.Context, turn store.RunTurn) {
 		prompt += r.checkoutSection(ctx, c, env)
 	}
 	var unpackedFiles map[string][]byte // a zip's files: delivered, but not listed in ## Context
-	if c.run.Purpose == "chat" {
+	if runs.IsChatPurpose(c.run.Purpose) {
 		// The files this turn's message attached, listed in its prompt.
 		refFiles, refPrompt, err := ChatTurnContext(ctx, q, c.run, turn)
 		if err != nil {
@@ -1934,7 +1934,7 @@ func (r *Runner) turn(ctx context.Context, turn store.RunTurn) {
 	}
 	// Reference images aren't context files: they stay out of the AGENTS.md list.
 	var refFiles map[string][]byte
-	if c.run.Purpose == "chat" {
+	if runs.IsChatPurpose(c.run.Purpose) {
 		var refPrompt string
 		refFiles, refPrompt = r.chatTurnReferences(ctx, q, c)
 		// The image follow-up can't make images, so it doesn't need the hint.
@@ -1950,7 +1950,7 @@ func (r *Runner) turn(ctx context.Context, turn store.RunTurn) {
 	for k, v := range unpackedFiles {
 		files[k] = v
 	}
-	if c.run.Purpose == "chat" {
+	if runs.IsChatPurpose(c.run.Purpose) {
 		// The space's sources; its instructions list them, not ## Context.
 		spaceFiles, err := r.spaceSourceFiles(ctx, q, c.run)
 		if err != nil {
@@ -2050,12 +2050,12 @@ func (r *Runner) turn(ctx context.Context, turn store.RunTurn) {
 	sensitive := sensitiveEnv(env)
 	env["LAZYAGENTS_RUN_ID"] = c.run.ID.String()
 	env["LAZYAGENTS_TICKET"] = c.ticket.Key
-	if c.run.Purpose != "chat" || allowedScope(c.spec, "repo:write") {
+	if !runs.IsChatPurpose(c.run.Purpose) || allowedScope(c.spec, "repo:write") {
 		// After sensitiveEnv: the person's name and email aren't secrets to
 		// scrub from the transcript.
 		ident, err := runCommitEnv(ctx, q, c)
 		if err != nil {
-			if c.run.Purpose == "chat" {
+			if runs.IsChatPurpose(c.run.Purpose) {
 				r.failChat(ctx, c, "Could not load the chat's commit author.")
 			} else {
 				r.end(ctx, c, "failed", "Could not load the commit author: "+err.Error(), runs.VerbRunFailed)
@@ -2089,7 +2089,7 @@ func (r *Runner) turn(ctx context.Context, turn store.RunTurn) {
 			if ctx.Err() != nil {
 				return // shutting down: the turn re-runs on the next runner start
 			}
-			if c.run.Purpose == "chat" {
+			if runs.IsChatPurpose(c.run.Purpose) {
 				r.failChat(ctx, c, failure)
 				return
 			}
@@ -2123,7 +2123,7 @@ func (r *Runner) turn(ctx context.Context, turn store.RunTurn) {
 		firstTextMS     atomic.Int64
 	)
 	firstTextMS.Store(-1)
-	if c.run.Purpose == "chat" {
+	if runs.IsChatPurpose(c.run.Purpose) {
 		if chatSess, cerr := q.ChatSessionForRun(ctx, &c.run.ID); cerr == nil {
 			c.chatID = chatSess.ID
 			c.streamer = newChatDeltaStreamer(r.Events, chatSess.ID, c.run.ID, turn.ID, sensitive)
@@ -2213,9 +2213,9 @@ func (r *Runner) turn(ctx context.Context, turn store.RunTurn) {
 			return
 		}
 		// The first turn delivers context files: each counts as one read (§6.5).
-		if turn.Trigger == "start" || (c.run.Purpose == "chat" && turn.Seq == 1) {
+		if turn.Trigger == "start" || (runs.IsChatPurpose(c.run.Purpose) && turn.Seq == 1) {
 			now := time.Now()
-			if c.run.Purpose == "chat" {
+			if runs.IsChatPurpose(c.run.Purpose) {
 				// Delivered context still counts as a read, but sits just before the turn so
 				// it isn't cited as something the assistant looked up (see runs.ChatCitations).
 				now = turn.StartedAt.Add(-time.Millisecond)
@@ -2294,7 +2294,7 @@ func (r *Runner) turn(ctx context.Context, turn store.RunTurn) {
 	stopReview()
 	harnessDur := time.Since(harnessStart)
 	r.addTiming(c.run.ID, 0, harnessDur, 0)
-	if c.run.Purpose == "chat" {
+	if runs.IsChatPurpose(c.run.Purpose) {
 		totalMS := max(int64(0), time.Since(turn.StartedAt).Milliseconds())
 		effort := c.spec.HarnessOptions["effort"]
 		ftMS := firstTextMS.Load()
@@ -2350,7 +2350,7 @@ func (r *Runner) turn(ctx context.Context, turn store.RunTurn) {
 		r.markProviderLimited(ctx, c, limitMsg)
 	}
 	r.recordUsage(ctx, c, res.RateLimits)
-	if code != 0 && res.Error == "" && (c.run.ParentRunID != nil || c.run.Purpose == "chat") {
+	if code != 0 && res.Error == "" && (c.run.ParentRunID != nil || runs.IsChatPurpose(c.run.Purpose)) {
 		// A session the CLI can't resume is reported on stderr only.
 		for _, line := range strings.Split(string(raw), "\n") {
 			if strings.HasPrefix(line, "[stderr] ") && sessionGone.MatchString(line) {
@@ -2360,7 +2360,7 @@ func (r *Runner) turn(ctx context.Context, turn store.RunTurn) {
 		}
 	}
 	logKey := r.saveLog(ctx, c.run.ID, turn.Seq, raw)
-	if c.run.Purpose == "chat" {
+	if runs.IsChatPurpose(c.run.Purpose) {
 		if ctx.Err() == nil {
 			if session != "" && (code != 0 || res.IsError) && sessionGone.MatchString(res.Error) && r.restartChatSegment(ctx, c, turn, code, logKey) {
 				return
@@ -2567,7 +2567,7 @@ func (r *Runner) runSession(ctx context.Context, c runCtx, sh harness.SessionHar
 	for len(streamErrors) > 0 {
 		readErr = errors.Join(readErr, <-streamErrors)
 	}
-	if expired && c.run.Purpose != "chat" {
+	if expired && !runs.IsChatPurpose(c.run.Purpose) {
 		endCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), controlTimeout)
 		r.end(endCtx, c, "cancelled", "Stopped: reached the "+c.spec.Budget.MaxRuntime+" runtime limit.", runs.VerbRunCancelled)
 		cancel()

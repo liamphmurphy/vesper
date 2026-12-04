@@ -99,7 +99,7 @@ func (r *Runner) finishLocalTurn(
 
 	var firstTextMS atomic.Int64
 	firstTextMS.Store(-1)
-	if c.run.Purpose == "chat" {
+	if runs.IsChatPurpose(c.run.Purpose) {
 		if chatSess, cerr := q.ChatSessionForRun(ctx, &c.run.ID); cerr == nil {
 			c.chatID = chatSess.ID
 			c.streamer = newChatDeltaStreamer(r.Events, chatSess.ID, c.run.ID, turn.ID, sensitive)
@@ -134,7 +134,7 @@ func (r *Runner) finishLocalTurn(
 
 	harnessDur := time.Since(harnessStart)
 	r.addTiming(c.run.ID, 0, harnessDur, 0)
-	if c.run.Purpose == "chat" {
+	if runs.IsChatPurpose(c.run.Purpose) {
 		totalMS := max(int64(0), time.Since(turn.StartedAt).Milliseconds())
 		ftMS := firstTextMS.Load()
 		r.Log.Info("chat_turn_timing",
@@ -168,7 +168,7 @@ func (r *Runner) finishLocalTurn(
 	}
 
 	logKey := r.saveLog(ctx, c.run.ID, turn.Seq, raw)
-	if c.run.Purpose == "chat" {
+	if runs.IsChatPurpose(c.run.Purpose) {
 		if ctx.Err() == nil {
 			r.finishChatTurn(ctx, c, turn, res, code, waitErr, logKey, chatTurnCode{}, chatImages{})
 		}
@@ -239,7 +239,7 @@ func (r *Runner) runLocalTurn(
 
 	systemPrompt := r.localSystemPrompt(ctx, q, c, section, compact)
 	var history []localmodel.ChatMessage
-	if c.run.Purpose == "chat" && c.chatID != uuid.Nil {
+	if runs.IsChatPurpose(c.run.Purpose) && c.chatID != uuid.Nil {
 		budget := localStandardHistoryChars
 		if compact {
 			budget = localCompactHistoryChars
@@ -349,7 +349,7 @@ func (r *Runner) runLocalTurn(
 
 	expired, _ := stopSupervise()
 	stopSupervise = nil
-	if expired && c.run.Purpose != "chat" {
+	if expired && !runs.IsChatPurpose(c.run.Purpose) {
 		endCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), controlTimeout)
 		r.end(endCtx, c, "cancelled", "Stopped: reached the "+c.spec.Budget.MaxRuntime+" runtime limit.", runs.VerbRunCancelled)
 		cancel()
@@ -482,7 +482,7 @@ func (r *Runner) localSystemPrompt(ctx context.Context, q *store.Queries, c runC
 	if !compact {
 		return clipRunes(strings.TrimSpace(string(section)), localStandardSystemChars)
 	}
-	if c.run.Purpose == "chat" && q != nil {
+	if runs.IsChatPurpose(c.run.Purpose) && q != nil {
 		if persona, err := chatPersona(ctx, q, c.run); err == nil && persona != nil {
 			var b strings.Builder
 			b.WriteString("You are ")

@@ -981,6 +981,26 @@ func startChatTurnWithOptions(ctx context.Context, q *store.Queries, chat store.
 	if effort == "" {
 		effort = chatmodels.AutoEffort(chat.WorkspaceID, chat.Harness, chat.Model, level)
 	}
+	coordChat, err := isCoordinatorChat(ctx, q, chat)
+	if err != nil {
+		return chat, run, turn, err
+	}
+	wantPurpose := PurposeChat
+	if coordChat {
+		wantPurpose = PurposeSpaceCoordinator
+	}
+	buildSpec := func(base agentdef.Resolved, caps ChatCaps) agentdef.Resolved {
+		if coordChat {
+			return SpaceCoordinatorSpec(base, caps)
+		}
+		return ChatSpec(base, caps)
+	}
+	toolsFor := func(spec agentdef.Resolved) []string {
+		if coordChat {
+			return CoordinatorToolsFor(spec)
+		}
+		return ChatToolsFor(spec)
+	}
 	if !fresh {
 		var err error
 		run, err = q.LockRun(ctx, *chat.CurrentRunID)
@@ -997,12 +1017,12 @@ func startChatTurnWithOptions(ctx context.Context, q *store.Queries, chat store.
 		}
 		// The segment's frozen spec was built from the speaker's capabilities
 		// and instructions then. If they have changed since (an edit, another
-		// persona answering, or a Vesper update), the next message picks them
-		// up: in place, keeping the CLI session, unless the change needs a
-		// different workspace, which only a fresh segment gets.
-		changed := false
+		// persona answering, coordinator toggle, or a Vesper update), the next
+		// message picks them up: in place, keeping the CLI session, unless the
+		// change needs a different workspace or purpose, which only a fresh segment gets.
+		changed := run.Purpose != wantPurpose
 		var seen []string // permission changes refreshed in place, for the person's note
-		if chat.Harness == run.Harness {
+		if !changed && chat.Harness == run.Harness {
 			_, base, err := assistantSpec(ctx, q, chat.WorkspaceID, project)
 			if err != nil {
 				return chat, run, turn, err
@@ -1012,7 +1032,7 @@ func startChatTurnWithOptions(ctx context.Context, q *store.Queries, chat store.
 			if err != nil {
 				return chat, run, turn, err
 			}
-			want := ChatSpec(base, caps)
+			want := buildSpec(base, caps)
 			switch {
 			case !sameWorkspace(want, have):
 				changed = true
@@ -1038,7 +1058,7 @@ func startChatTurnWithOptions(ctx context.Context, q *store.Queries, chat store.
 				if err != nil {
 					return chat, run, turn, err
 				}
-				tools := ChatToolsFor(spec)
+				tools := toolsFor(spec)
 				prompt = toolNotice(run.ChatToolNames, tools) + prompt
 				var added, removed []string
 				if run.ChatToolNames != nil {
@@ -1184,7 +1204,7 @@ func startChatTurnWithOptions(ctx context.Context, q *store.Queries, chat store.
 			return chat, run, turn, err
 		}
 		spec.Harness, spec.Model = chat.Harness, chat.Model
-		spec = ChatSpec(spec, caps)
+		spec = buildSpec(spec, caps)
 		if effort != "" {
 			spec.HarnessOptions["effort"] = effort
 		}
@@ -1192,7 +1212,7 @@ func startChatTurnWithOptions(ctx context.Context, q *store.Queries, chat store.
 		if err != nil {
 			return chat, run, turn, err
 		}
-		run, err = q.CreateRun(ctx, store.CreateRunParams{WorkspaceID: chat.WorkspaceID, AgentID: a.ID, Mode: "managed", State: "queued", ResolvedSpec: raw, DefinitionVersionID: a.CurrentDefinitionVersionID, Harness: spec.Harness, Model: spec.Model, Purpose: "chat"})
+		run, err = q.CreateRun(ctx, store.CreateRunParams{WorkspaceID: chat.WorkspaceID, AgentID: a.ID, Mode: "managed", State: "queued", ResolvedSpec: raw, DefinitionVersionID: a.CurrentDefinitionVersionID, Harness: spec.Harness, Model: spec.Model, Purpose: wantPurpose})
 		if err != nil {
 			return chat, run, turn, err
 		}
@@ -1201,7 +1221,7 @@ func startChatTurnWithOptions(ctx context.Context, q *store.Queries, chat store.
 		}
 		if !caps.Aside {
 			// A fresh session lists its tools itself; later messages compare against these.
-			if err = q.SetRunChatTools(ctx, store.SetRunChatToolsParams{ID: run.ID, Names: ChatToolsFor(spec)}); err != nil {
+			if err = q.SetRunChatTools(ctx, store.SetRunChatToolsParams{ID: run.ID, Names: toolsFor(spec)}); err != nil {
 				return chat, run, turn, err
 			}
 		}
@@ -1266,7 +1286,7 @@ func startChatTurnWithOptions(ctx context.Context, q *store.Queries, chat store.
 	if chat.Effort == "" {
 		params.EffortLevel = &level
 	}
-	turn, err := q.StartTurn(ctx, params)
+	turn, err = q.StartTurn(ctx, params)
 	if err != nil {
 		return chat, run, turn, err
 	}
@@ -1274,7 +1294,7 @@ func startChatTurnWithOptions(ctx context.Context, q *store.Queries, chat store.
 	if err != nil {
 		return chat, run, turn, err
 	}
-	return chat, run, turn, event(ctx, q, run.ID, "lifecycle", map[string]any{"state": state, "purpose": "chat", "chat_id": chat.ID})
+	return chat, run, turn, event(ctx, q, run.ID, "lifecycle", map[string]any{"state": state, "purpose": run.Purpose, "chat_id": chat.ID})
 }
 
 // CancelChat stops only the current turn. While its process exits, new posts

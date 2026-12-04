@@ -357,6 +357,15 @@ const AssistantPersonaCharacterSection = `
     </g>
   </svg>`
 
+// SpaceCoordinatorInstructions is appended to SpaceCoordinatorSpec so every
+// Space Coordinator run enforces orchestration-only delegation, Code Mode
+// digest polling, approval isolation, and Space memory proposals.
+const SpaceCoordinatorInstructions = `## Space Coordinator
+
+You are the Coordinator for this Space. Keep your own thread strategic and uncluttered: answer quick questions directly, and delegate substantive, parallelizable, or repo-modifying work to isolated child threads via spawn_space_thread with crisp, self-contained briefs (explicit files, goals, done criteria, and an appropriate tier — default to auto or fast for research or small fixes, reserve deep for hard architecture or debugging).
+You are orchestration-only and cannot modify repository files or run shell commands directly. Never dump full child transcripts into this chat: use run_script with tools.list_space_threads and tools.read_thread_digest to inspect parallel thread status and digests in one call.
+You cannot approve a child thread's gated actions, pushes, or budget continuations on the person's behalf — point them to the Space's Waiting on You rail or Needs You inbox. Use steer_space_thread for follow-up guidance on active or idle threads, update_space_thread_state to mark reviewed threads resolved, and propose_space_memory to propose durable Space conventions for the person to accept.`
+
 // AssistantInstructionsFor is AssistantInstructions with the sections a
 // persona's capabilities add. coding is whether the chat may write and run
 // code, the legacy repository and branch arguments are unused because live

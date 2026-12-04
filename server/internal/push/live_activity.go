@@ -427,7 +427,7 @@ func (r liveActivityRunSnapshot) eligibleForStart(now time.Time) bool {
 	if !isRunLive(r.State) {
 		return false
 	}
-	if r.Purpose != "chat" {
+	if r.Purpose != "chat" && r.Purpose != "space_coordinator" {
 		return true
 	}
 	return r.ToolCalls > 0 || r.StepsTotal > 0 || RunNeedsAttention(r.State, r.WaitReason) || now.Sub(r.StartedAt) >= liveActivityChatGracePeriod
@@ -656,7 +656,7 @@ func (d *Dispatcher) queryLiveActivityRuns(ctx context.Context, workspaceID uuid
 		LEFT JOIN LATERAL (
 			SELECT c.id AS chat_id, c.title
 			FROM chat_sessions c
-			WHERE r.purpose = 'chat' AND (
+			WHERE r.purpose IN ('chat', 'space_coordinator') AND (
 				c.current_run_id = r.id
 				OR c.id IN (SELECT m.session_id FROM chat_messages m WHERE m.run_id = r.id)
 			)

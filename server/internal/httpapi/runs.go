@@ -58,7 +58,7 @@ func (s *Server) toRuns(ctx context.Context, ws uuid.UUID, rows []store.Run) ([]
 			learningIDs = append(learningIDs, r.ID)
 		case runs.PurposeWorkflow:
 			workflowIDs = append(workflowIDs, r.ID)
-		case "chat":
+		case "chat", runs.PurposeSpaceCoordinator:
 			chatIDs = append(chatIDs, r.ID)
 		}
 	}
@@ -189,7 +189,7 @@ func (s *Server) toRuns(ctx context.Context, ws uuid.UUID, rows []store.Run) ([]
 			if m, ok := workflowByRun[r.ID]; ok {
 				addProjectID(i, runs.ProjectIDOrNil(m.ProjectID))
 			}
-		case r.Purpose == "chat":
+		case runs.IsChatPurpose(r.Purpose):
 			if m, ok := chatByRun[r.ID]; ok {
 				addProjectID(i, runs.ProjectIDOrNil(m.ProjectID))
 			}
@@ -263,7 +263,7 @@ func (s *Server) toRuns(ctx context.Context, ws uuid.UUID, rows []store.Run) ([]
 			if m, ok := workflowByRun[r.ID]; ok {
 				out.ChatId, out.WorkTitle = &m.ChatID, &m.Title
 			}
-		case r.Purpose == "chat":
+		case runs.IsChatPurpose(r.Purpose):
 			// A chat run without its session (deleted chat) still renders.
 			if m, ok := chatByRun[r.ID]; ok {
 				out.ChatId, out.WorkTitle = &m.ChatID, &m.Title
@@ -448,7 +448,7 @@ func (s *Server) readableRun(ctx context.Context, id uuid.UUID) (store.Run, erro
 			return r, apperr.ErrNotFound
 		}
 	}
-	if r.Purpose == "chat" {
+	if runs.IsChatPurpose(r.Purpose) {
 		owns, err := s.Q.OwnsChatRun(ctx, store.OwnsChatRunParams{WorkspaceID: ws, Viewer: u.ID, RunID: r.ID})
 		if err != nil {
 			return r, err

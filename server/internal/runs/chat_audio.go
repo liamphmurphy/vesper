@@ -228,7 +228,7 @@ func (s *Service) ChatTurnForMusic(ctx context.Context, ws, runID uuid.UUID) (st
 	if err != nil {
 		return run, store.ChatSession{}, store.RunTurn{}, err
 	}
-	if run.Purpose != "chat" {
+	if !IsChatPurpose(run.Purpose) {
 		return run, store.ChatSession{}, store.RunTurn{}, apperr.Conflict("generate_music only works in a chat")
 	}
 	if run.State != "running" {

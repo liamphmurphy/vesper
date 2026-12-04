@@ -414,7 +414,7 @@ func (s *Service) ProposePersona(ctx context.Context, ws, runID uuid.UUID, in Pe
 		if err != nil {
 			return err
 		}
-		if run.Purpose != "chat" || run.State != "running" {
+		if !IsChatPurpose(run.Purpose) || run.State != "running" {
 			return apperr.Conflict("propose_persona only works while you are answering a message in a chat")
 		}
 		found, err := q.ChatSessionForRun(ctx, &run.ID)
@@ -716,7 +716,7 @@ func (s *Service) ProposePersonaCharacter(ctx context.Context, ws, runID uuid.UU
 		if err != nil {
 			return err
 		}
-		if run.Purpose != "chat" || run.State != "running" {
+		if !IsChatPurpose(run.Purpose) || run.State != "running" {
 			return apperr.Conflict("propose_persona_character only works while you are answering a message in a chat")
 		}
 		found, err := q.ChatSessionForRun(ctx, &run.ID)

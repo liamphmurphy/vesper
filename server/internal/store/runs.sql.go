@@ -445,10 +445,10 @@ func (q *Queries) CacheUsageForRuns(ctx context.Context, runIds []uuid.UUID) ([]
 }
 
 const chatSessionOfRun = `-- name: ChatSessionOfRun :one
-SELECT id, workspace_id, project_id, title, created_by, agent_id, harness, model, current_run_id, state, archived, revision, created_at, updated_at, last_message_at, persona_id, repo_url, effort, speaker_persona_id, queued_persona_ids, relay_turns, relay_limit, interrupt_message_id, last_read_seq, hidden, connector_ids, space_id, work_branches, commit_email, secret_ids, temporary, pending_repo_url, parent_chat_id, auto_model, anchor_message_id, second_opinion, last_assistant_seq, compact_pending, compact_focus, auto_rollover_tokens, forked_from_chat_id, forked_from_message_id, local_only FROM (
-  SELECT id, workspace_id, project_id, title, created_by, agent_id, harness, model, current_run_id, state, archived, revision, created_at, updated_at, last_message_at, persona_id, repo_url, effort, speaker_persona_id, queued_persona_ids, relay_turns, relay_limit, interrupt_message_id, last_read_seq, hidden, connector_ids, space_id, work_branches, commit_email, secret_ids, temporary, pending_repo_url, parent_chat_id, auto_model, anchor_message_id, second_opinion, last_assistant_seq, compact_pending, compact_focus, auto_rollover_tokens, forked_from_chat_id, forked_from_message_id, local_only FROM chat_sessions WHERE current_run_id = $1::uuid
+SELECT id, workspace_id, project_id, title, created_by, agent_id, harness, model, current_run_id, state, archived, revision, created_at, updated_at, last_message_at, persona_id, repo_url, effort, speaker_persona_id, queued_persona_ids, relay_turns, relay_limit, interrupt_message_id, last_read_seq, hidden, connector_ids, space_id, work_branches, commit_email, secret_ids, temporary, pending_repo_url, parent_chat_id, auto_model, anchor_message_id, second_opinion, last_assistant_seq, compact_pending, compact_focus, auto_rollover_tokens, forked_from_chat_id, forked_from_message_id, local_only, parent_coordinator_chat_id, coordinator_state, coordinator_brief, coordinator_tier, coordinator_resolution_note, coordinator_digest, token_budget_cap, budget_paused_reason FROM (
+  SELECT id, workspace_id, project_id, title, created_by, agent_id, harness, model, current_run_id, state, archived, revision, created_at, updated_at, last_message_at, persona_id, repo_url, effort, speaker_persona_id, queued_persona_ids, relay_turns, relay_limit, interrupt_message_id, last_read_seq, hidden, connector_ids, space_id, work_branches, commit_email, secret_ids, temporary, pending_repo_url, parent_chat_id, auto_model, anchor_message_id, second_opinion, last_assistant_seq, compact_pending, compact_focus, auto_rollover_tokens, forked_from_chat_id, forked_from_message_id, local_only, parent_coordinator_chat_id, coordinator_state, coordinator_brief, coordinator_tier, coordinator_resolution_note, coordinator_digest, token_budget_cap, budget_paused_reason FROM chat_sessions WHERE current_run_id = $1::uuid
   UNION ALL
-  SELECT s.id, s.workspace_id, s.project_id, s.title, s.created_by, s.agent_id, s.harness, s.model, s.current_run_id, s.state, s.archived, s.revision, s.created_at, s.updated_at, s.last_message_at, s.persona_id, s.repo_url, s.effort, s.speaker_persona_id, s.queued_persona_ids, s.relay_turns, s.relay_limit, s.interrupt_message_id, s.last_read_seq, s.hidden, s.connector_ids, s.space_id, s.work_branches, s.commit_email, s.secret_ids, s.temporary, s.pending_repo_url, s.parent_chat_id, s.auto_model, s.anchor_message_id, s.second_opinion, s.last_assistant_seq, s.compact_pending, s.compact_focus, s.auto_rollover_tokens, s.forked_from_chat_id, s.forked_from_message_id, s.local_only FROM chat_messages m JOIN chat_sessions s ON s.id = m.session_id WHERE m.run_id = $1::uuid
+  SELECT s.id, s.workspace_id, s.project_id, s.title, s.created_by, s.agent_id, s.harness, s.model, s.current_run_id, s.state, s.archived, s.revision, s.created_at, s.updated_at, s.last_message_at, s.persona_id, s.repo_url, s.effort, s.speaker_persona_id, s.queued_persona_ids, s.relay_turns, s.relay_limit, s.interrupt_message_id, s.last_read_seq, s.hidden, s.connector_ids, s.space_id, s.work_branches, s.commit_email, s.secret_ids, s.temporary, s.pending_repo_url, s.parent_chat_id, s.auto_model, s.anchor_message_id, s.second_opinion, s.last_assistant_seq, s.compact_pending, s.compact_focus, s.auto_rollover_tokens, s.forked_from_chat_id, s.forked_from_message_id, s.local_only, s.parent_coordinator_chat_id, s.coordinator_state, s.coordinator_brief, s.coordinator_tier, s.coordinator_resolution_note, s.coordinator_digest, s.token_budget_cap, s.budget_paused_reason FROM chat_messages m JOIN chat_sessions s ON s.id = m.session_id WHERE m.run_id = $1::uuid
 ) matched
 LIMIT 1
 `
@@ -501,6 +501,14 @@ func (q *Queries) ChatSessionOfRun(ctx context.Context, runID uuid.UUID) (ChatSe
 		&i.ForkedFromChatID,
 		&i.ForkedFromMessageID,
 		&i.LocalOnly,
+		&i.ParentCoordinatorChatID,
+		&i.CoordinatorState,
+		&i.CoordinatorBrief,
+		&i.CoordinatorTier,
+		&i.CoordinatorResolutionNote,
+		&i.CoordinatorDigest,
+		&i.TokenBudgetCap,
+		&i.BudgetPausedReason,
 	)
 	return i, err
 }
@@ -1628,7 +1636,7 @@ LEFT JOIN tickets t ON t.id = r.ticket_id
 LEFT JOIN planning_sessions ps ON ps.run_id = r.id
 LEFT JOIN LATERAL (
   SELECT c.project_id FROM chat_sessions c
-  WHERE r.purpose = 'chat' AND (c.current_run_id = r.id OR c.id IN (SELECT m.session_id FROM chat_messages m WHERE m.run_id = r.id))
+  WHERE r.purpose IN ('chat', 'space_coordinator') AND (c.current_run_id = r.id OR c.id IN (SELECT m.session_id FROM chat_messages m WHERE m.run_id = r.id))
   LIMIT 1
 ) cs ON true
 WHERE r.workspace_id = $1
@@ -1637,7 +1645,7 @@ WHERE r.workspace_id = $1
   AND r.state = ANY($3::text[])
   AND ($4::uuid IS NULL OR r.agent_id = $4)
   AND ($5::text IS NULL OR r.purpose = $5)
-  AND (NOT $6::bool OR r.purpose NOT IN ('chat', 'research', 'workflow', 'learning'))
+  AND (NOT $6::bool OR r.purpose NOT IN ('chat', 'space_coordinator', 'research', 'workflow', 'learning'))
   AND ($7::uuid IS NULL OR coalesce(t.project_id, ps.project_id, cs.project_id) = $7)
 ORDER BY r.started_at DESC, r.id DESC
 LIMIT 51 OFFSET $8::int

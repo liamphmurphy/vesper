@@ -150,7 +150,7 @@ func (s *Service) checkToolWithRun(ctx context.Context, c Caller, run store.Run,
 		}
 		return ToolDecision{Decision: "allow"}, nil
 	}
-	if WebTool(in.Tool) && (run.Purpose == "chat" || run.Purpose == PurposeResearch || run.Purpose == PurposeWorkflow) && spec.HarnessOptions[agentdef.OptionWebSearch] == "true" {
+	if WebTool(in.Tool) && (IsChatPurpose(run.Purpose) || run.Purpose == PurposeResearch || run.Purpose == PurposeWorkflow) && spec.HarnessOptions[agentdef.OptionWebSearch] == "true" {
 		if in.Tool != "WebFetch" {
 			return ToolDecision{Decision: "allow"}, nil
 		}
@@ -182,7 +182,7 @@ func (s *Service) checkToolWithRun(ctx context.Context, c Caller, run store.Run,
 	imageSession := spec.HarnessOptions[agentdef.OptionImageGeneration] == "true"
 	var stepSessions []string
 	stepRunning := false
-	if run.Purpose == "chat" && !imageSession {
+	if IsChatPurpose(run.Purpose) && !imageSession {
 		jobs, err := q.RunningChatImageJobs(ctx, run.ID)
 		if err != nil {
 			return ToolDecision{}, err
@@ -206,7 +206,7 @@ func (s *Service) checkToolWithRun(ctx context.Context, c Caller, run store.Run,
 		}
 		return ToolDecision{Decision: "allow"}, nil
 	}
-	if (run.Purpose == "chat" || (run.Purpose == PurposeWorkflow && imageSession)) && (imageSession || stepRunning) {
+	if (IsChatPurpose(run.Purpose) || (run.Purpose == PurposeWorkflow && imageSession)) && (imageSession || stepRunning) {
 		sessions := stepSessions
 		if imageSession && run.HarnessSessionID != nil {
 			sessions = append(sessions, *run.HarnessSessionID)
@@ -222,7 +222,7 @@ func (s *Service) checkToolWithRun(ctx context.Context, c Caller, run store.Run,
 		return deny("This run has no sub agents; do the work yourself")
 	}
 	if in.Tool == "schedule" {
-		if run.Purpose == "chat" {
+		if IsChatPurpose(run.Purpose) {
 			return deny("Headless turns end when you stop calling tools, so built-in timers and cron jobs don't survive. For a standing job, use the Vesper MCP tool `create_scheduled_task` instead.")
 		}
 		return deny("Headless turns end when you stop calling tools, so built-in timers and cron jobs are disabled.")
@@ -231,6 +231,9 @@ func (s *Service) checkToolWithRun(ctx context.Context, c Caller, run store.Run,
 	if (spec.HarnessOptions["readonly"] == "true" || stepRunning) && len(scopes) > 0 {
 		if len(scopes) == 1 && scopes[0] == "repo:read" {
 			return ToolDecision{Decision: "allow"}, nil
+		}
+		if run.Purpose == PurposeSpaceCoordinator {
+			return deny("A Space Coordinator is orchestration-only and cannot modify files or run shell commands directly; spawn a child thread with spawn_space_thread instead")
 		}
 		if run.Purpose == "chat" {
 			return deny("This chat can't use that tool: it only reads project context (the persona's abilities don't include it)")
@@ -357,7 +360,7 @@ func (s *Service) waitLiveToolApproval(ctx context.Context, c Caller, run store.
 		}
 		ticketID = &t.ID
 		epicID = t.EpicID
-	case run.Purpose == "chat":
+	case IsChatPurpose(run.Purpose):
 		chat, err := q.ChatSessionForRun(ctx, &run.ID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return store.ApprovalRequest{}, "This action requires approval; chat session unavailable", nil

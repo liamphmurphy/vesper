@@ -22,7 +22,7 @@ WITH base AS (
   LEFT JOIN planning_sessions ps ON ps.run_id = r.id
   LEFT JOIN LATERAL (
     SELECT c.id, c.project_id FROM chat_sessions c
-    WHERE r.purpose = 'chat' AND (c.current_run_id = r.id OR c.id IN (SELECT m.session_id FROM chat_messages m WHERE m.run_id = r.id))
+    WHERE r.purpose IN ('chat', 'space_coordinator') AND (c.current_run_id = r.id OR c.id IN (SELECT m.session_id FROM chat_messages m WHERE m.run_id = r.id))
     LIMIT 1
   ) cs ON true
   WHERE r.workspace_id = sqlc.arg(workspace_id)
@@ -36,7 +36,7 @@ replies AS (
     trunc(coalesce((m.usage->>'cost_usd')::float8, 0) * 1000000::float8)::bigint AS cost,
     coalesce((m.usage->>'input_tokens')::bigint, 0) + coalesce((m.usage->>'output_tokens')::bigint, 0) AS tokens
   FROM chat_messages m JOIN base b ON b.id = m.run_id
-  WHERE b.purpose = 'chat' AND m.role <> 'user' AND m.usage IS NOT NULL
+  WHERE b.purpose IN ('chat', 'space_coordinator') AND m.role <> 'user' AND m.usage IS NOT NULL
 ),
 split AS (
   SELECT b.id AS run_id, (rt.run_id IS NOT NULL AND rt.cost <= b.cost_usd_micros AND rt.tokens <= b.tokens) AS ok,

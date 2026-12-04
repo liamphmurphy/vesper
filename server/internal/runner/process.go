@@ -98,7 +98,7 @@ func (r *Runner) supervise(ctx context.Context, c runCtx, proc Process, runtime 
 	go func() {
 		defer workers.Done()
 		interval := time.Second
-		if c.run.Purpose == "chat" {
+		if runs.IsChatPurpose(c.run.Purpose) {
 			interval = 300 * time.Millisecond
 		}
 		t := time.NewTicker(interval)
@@ -122,7 +122,7 @@ func (r *Runner) supervise(ctx context.Context, c runCtx, proc Process, runtime 
 				case <-ctx.Done():
 					return
 				}
-				if c.run.Purpose == "chat" && run.State == "running" && control != nil && control() != nil {
+				if runs.IsChatPurpose(c.run.Purpose) && run.State == "running" && control != nil && control() != nil {
 					sctx, sstop := context.WithTimeout(ctx, controlTimeout)
 					steer, serr := r.q().ClaimNextChatSteer(sctx, c.run.ID)
 					sstop()
@@ -180,7 +180,7 @@ func (r *Runner) supervise(ctx context.Context, c runCtx, proc Process, runtime 
 				}
 			case state := <-states:
 				switch {
-				case state == "failed" || state == "cancelled" || (state == "paused" && c.run.Purpose == "chat"):
+				case state == "failed" || state == "cancelled" || (state == "paused" && runs.IsChatPurpose(c.run.Purpose)):
 					_ = proc.Kill()
 					return
 				case state == "paused" && graceTimer == nil:

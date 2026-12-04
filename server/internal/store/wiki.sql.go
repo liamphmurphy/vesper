@@ -1059,7 +1059,7 @@ JOIN agents a ON a.id = r.agent_id
 LEFT JOIN tickets t ON t.id = ru.ticket_id
 LEFT JOIN LATERAL (
   SELECT s.id, s.title FROM chat_sessions s
-  WHERE ru.purpose = 'chat' AND s.workspace_id = ru.workspace_id AND s.created_by = $2::uuid
+  WHERE ru.purpose IN ('chat', 'space_coordinator') AND s.workspace_id = ru.workspace_id AND s.created_by = $2::uuid
     AND (s.current_run_id = ru.id OR EXISTS (SELECT 1 FROM chat_messages m WHERE m.session_id = s.id AND m.run_id = ru.id))
   LIMIT 1
 ) cs ON true

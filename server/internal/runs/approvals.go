@@ -395,7 +395,7 @@ func (s *Service) SetRunControl(ctx context.Context, ws, userID, runID uuid.UUID
 	if action == "retry" {
 		return s.retry(ctx, ws, userID, run)
 	}
-	if run.Purpose == "chat" {
+	if IsChatPurpose(run.Purpose) {
 		if action != "cancel" {
 			return store.Run{}, apperr.Conflict("chat runs resume through messages; only cancel is supported")
 		}
