@@ -15,6 +15,7 @@ final class NeedsYouStore {
     /// failure isn't mistaken for "nothing waiting".
     private(set) var failedKinds: [CompanionNeedsYouLogic.Kind] = []
     private(set) var busy: Set<String> = []
+    private(set) var spaceNamesById: [String: String] = [:]
 
     var total: Int { CompanionNeedsYouLogic.total(items) }
     var client: APIClient? { connection.apiClient }
@@ -63,10 +64,14 @@ final class NeedsYouStore {
         async let calendar = store.refetch(Self.calendarReq)
         async let knowledge = store.refetch(Self.knowledgeReq)
         async let decisions = store.refetch(Self.decisionsReq)
+        async let spacesEntry = store.refetch(API.listChatSpaces())
 
         let inbox = await inboxResult
-        let (pushEntry, prEntry, draftEntry, calendarEntry, knowledgeEntry, decisionEntry) =
-            await (pushes, prFeed, drafts, calendar, knowledge, decisions)
+        let (pushEntry, prEntry, draftEntry, calendarEntry, knowledgeEntry, decisionEntry, loadedSpaces) =
+            await (pushes, prFeed, drafts, calendar, knowledge, decisions, spacesEntry)
+        if let spaces = loadedSpaces.data?.spaces {
+            spaceNamesById = Dictionary(uniqueKeysWithValues: spaces.map { ($0.id, $0.name) })
+        }
 
         var failed: [CompanionNeedsYouLogic.Kind] = []
         var next = items
@@ -145,6 +150,36 @@ final class NeedsYouStore {
 
     func markDone(_ item: InboxItem) async -> Bool {
         await perform(item.id) { try await $0.send(InboxTray.readRequest(item.id)) }
+    }
+
+    func decideSpaceThreadBudget(
+        itemId: String,
+        spaceId: String,
+        chatId: String,
+        body: API.SpaceThreadBudgetDecision
+    ) async -> Bool {
+        await perform(itemId) { client in
+            _ = try await client.send(
+                API.decideSpaceThreadBudget(spaceId: spaceId, chatId: chatId, body: body)
+            )
+        }
+    }
+
+    func decideSpaceMemoryProposal(
+        itemId: String,
+        spaceId: String,
+        proposalId: String,
+        approve: Bool
+    ) async -> Bool {
+        await perform(itemId) { client in
+            _ = try await client.send(
+                API.decideChatSpaceMemoryProposal(
+                    spaceId: spaceId,
+                    proposalId: proposalId,
+                    body: API.SpaceMemoryProposalDecision(decision: approve ? .approve : .reject)
+                )
+            )
+        }
     }
 
     func decidePush(

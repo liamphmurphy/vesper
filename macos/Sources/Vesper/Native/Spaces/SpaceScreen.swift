@@ -41,6 +41,8 @@ struct SpaceScreen: View {
     @State private var editError: String?
     @State private var deleting = false
     @State private var syncingBranches = false
+    @State private var coordinatorDraft = ""
+    @State private var sendingCoordinator = false
     @State private var watchedKeys: [QueryKey] = []
 
     private static let personasRequest = API.listPersonas()
@@ -113,6 +115,15 @@ struct SpaceScreen: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 22) {
                         headerSection(space: space, p: p)
+
+                        if let coordinatorChatId = space.coordinatorChatId, !coordinatorChatId.isEmpty {
+                            coordinatorHubSection(
+                                space: space,
+                                coordinatorChatId: coordinatorChatId,
+                                spaceChats: spaceChats,
+                                p: p
+                            )
+                        }
 
                         composerCard(
                             space: space,
@@ -285,6 +296,111 @@ struct SpaceScreen: View {
                         .lineLimit(1)
                 }
                 Spacer()
+            }
+        }
+    }
+
+    // MARK: - Space Coordinator Hub
+
+    private func coordinatorHubSection(
+        space: API.ChatSpace,
+        coordinatorChatId: String,
+        spaceChats: [API.ChatSession],
+        p: NativePalette
+    ) -> some View {
+        let coordinatorChat = spaceChats.first(where: { $0.id == coordinatorChatId })
+        let isRunning = coordinatorChat?.state == .running
+
+        return VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 10) {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(p.accent)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text("Space Coordinator")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(p.text)
+                            if isRunning {
+                                Circle()
+                                    .fill(theme.swiftUIColor("state-done", fallback: .green))
+                                    .frame(width: 6, height: 6)
+                                Text("Running")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(theme.swiftUIColor("state-done", fallback: .green))
+                            }
+                        }
+                        if let preview = coordinatorChat?.preview?.trimmingCharacters(in: .whitespacesAndNewlines), !preview.isEmpty {
+                            Text(preview)
+                                .font(.system(size: 12))
+                                .foregroundStyle(p.secondaryText)
+                                .lineLimit(1)
+                        } else {
+                            Text("Delegate parallel isolated threads across \(space.name).")
+                                .font(.system(size: 12))
+                                .foregroundStyle(p.tertiaryText)
+                        }
+                    }
+                    Spacer(minLength: 8)
+                    Button {
+                        context.navigate("/chat/\(coordinatorChatId)")
+                    } label: {
+                        HStack(spacing: 5) {
+                            Text("Open Coordinator")
+                            Image(systemName: "arrow.right")
+                                .font(.system(size: 10.5, weight: .semibold))
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                }
+
+                HStack(spacing: 8) {
+                    TextField("Give the Coordinator a goal to delegate\u{2026}", text: $coordinatorDraft)
+                        .textFieldStyle(.roundedBorder)
+                        .disabled(sendingCoordinator)
+                        .onSubmit {
+                            sendToCoordinator(coordinatorChatId: coordinatorChatId)
+                        }
+                    Button(sendingCoordinator ? "Sending\u{2026}" : "Send") {
+                        sendToCoordinator(coordinatorChatId: coordinatorChatId)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.regular)
+                    .disabled(sendingCoordinator || coordinatorDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            .padding(14)
+            .background(p.surface, in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(p.accent.opacity(0.35)))
+
+            SpaceCoordinatorRailView(spaceId: space.id, compact: false)
+        }
+    }
+
+    private func sendToCoordinator(coordinatorChatId: String) {
+        let trimmed = coordinatorDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !sendingCoordinator else { return }
+        sendingCoordinator = true
+        Task {
+            defer { sendingCoordinator = false }
+            do {
+                _ = try await context.store.mutate(
+                    API.postChatMessage(
+                        id: coordinatorChatId,
+                        body: API.NewChatMessage(body: trimmed)
+                    ),
+                    invalidating: QueryInvalidation(resources: ["chats", "spaces", "chat-spaces"])
+                )
+                coordinatorDraft = ""
+                context.navigate("/chat/\(coordinatorChatId)")
+            } catch {
+                context.showToast(ToastItemModel(
+                    id: "space.coordinator.send",
+                    title: (error as? APIError)?.userMessage ?? error.localizedDescription,
+                    tone: .error
+                ))
             }
         }
     }
@@ -719,7 +835,7 @@ struct SpaceScreen: View {
         spacesCount: Int,
         chatsCount: Int
     ) -> String {
-        "\(space?.id ?? "")|\(space?.name ?? "")|\(space?.instructions.count ?? 0)|\(space?.spaceMemory ?? false)|\(space?.personaId ?? "")|\(space?.sourceCount ?? 0)|\(sources.count)|\(reposCount)|\(linksCount)|\(branchesCount)|\(activeBranchesCount)|\(personasCount)|\(spacesCount)|\(chatsCount)|\(editing)|\(inspectorOpen)|\(inspectorTabId)"
+        "\(space?.id ?? "")|\(space?.name ?? "")|\(space?.coordinatorChatId ?? "")|\(space?.instructions.count ?? 0)|\(space?.spaceMemory ?? false)|\(space?.personaId ?? "")|\(space?.sourceCount ?? 0)|\(sources.count)|\(reposCount)|\(linksCount)|\(branchesCount)|\(activeBranchesCount)|\(personasCount)|\(spacesCount)|\(chatsCount)|\(editing)|\(inspectorOpen)|\(inspectorTabId)"
     }
 
     private func publishChrome(

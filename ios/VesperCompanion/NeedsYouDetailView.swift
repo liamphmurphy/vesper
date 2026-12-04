@@ -128,6 +128,9 @@ private struct InboxItemDetail: View {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
                         NeedsYouPill(text: InboxLogic.kind(item.kind).label)
+                        if let spaceId = item.spaceId, !spaceId.isEmpty {
+                            NeedsYouPill(text: store.spaceNamesById[spaceId] ?? "Space")
+                        }
                         if let key = item.ticketKey, !key.isEmpty {
                             Text(key)
                                 .font(.caption.monospaced().weight(.semibold))
@@ -168,7 +171,61 @@ private struct InboxItemDetail: View {
                 }
             }
             Section {
-                if CompanionNeedsYouLogic.canDecide(item) {
+                if item.kind == "budget_paused",
+                   let spaceId = item.spaceId, !spaceId.isEmpty,
+                   let chatId = SpaceCoordinatorLogic.budgetPausedChatId(fromInboxItemId: item.id) {
+                    ActionButton(
+                        title: "Continue (+\(SpacesLogic.formatTokens(SpaceCoordinatorLogic.defaultContinueTokens)) tokens)",
+                        systemImage: "play.fill",
+                        prominent: true,
+                        disabled: busy
+                    ) {
+                        await store.decideSpaceThreadBudget(
+                            itemId: item.id,
+                            spaceId: spaceId,
+                            chatId: chatId,
+                            body: API.SpaceThreadBudgetDecision(
+                                action: .`continue`,
+                                addTokens: SpaceCoordinatorLogic.defaultContinueTokens
+                            )
+                        )
+                    }
+                    ActionButton(title: "Continue Uncapped", systemImage: "infinity", disabled: busy) {
+                        await store.decideSpaceThreadBudget(
+                            itemId: item.id,
+                            spaceId: spaceId,
+                            chatId: chatId,
+                            body: API.SpaceThreadBudgetDecision(action: .`continue`, uncap: true)
+                        )
+                    }
+                    ActionButton(title: "Stop & Summarize", systemImage: "stop.circle", role: .destructive, disabled: busy) {
+                        await store.decideSpaceThreadBudget(
+                            itemId: item.id,
+                            spaceId: spaceId,
+                            chatId: chatId,
+                            body: API.SpaceThreadBudgetDecision(action: .stop)
+                        )
+                    }
+                } else if item.kind == "space_memory_proposal",
+                          let spaceId = item.spaceId, !spaceId.isEmpty,
+                          let proposalId = SpaceCoordinatorLogic.memoryProposalId(fromInboxItemId: item.id) {
+                    ActionButton(title: "Approve Space Memory", systemImage: "checkmark", prominent: true, disabled: busy) {
+                        await store.decideSpaceMemoryProposal(
+                            itemId: item.id,
+                            spaceId: spaceId,
+                            proposalId: proposalId,
+                            approve: true
+                        )
+                    }
+                    ActionButton(title: "Reject", systemImage: "xmark", role: .destructive, disabled: busy) {
+                        await store.decideSpaceMemoryProposal(
+                            itemId: item.id,
+                            spaceId: spaceId,
+                            proposalId: proposalId,
+                            approve: false
+                        )
+                    }
+                } else if CompanionNeedsYouLogic.canDecide(item) {
                     ActionButton(title: "Approve", systemImage: "checkmark", prominent: true, disabled: busy) {
                         await store.decide(item, approve: true)
                     }

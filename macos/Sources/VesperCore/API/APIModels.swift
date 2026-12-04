@@ -79,6 +79,7 @@ public struct InboxItem: Sendable, Codable, Equatable {
     public var needsYou: Bool
     public var agent: AgentRef?
     public var runId: String?
+    public var spaceId: String?
 
     enum CodingKeys: String, CodingKey {
         case id, kind, title, summary, href, resolved, read, agent
@@ -86,12 +87,13 @@ public struct InboxItem: Sendable, Codable, Equatable {
         case createdAt = "created_at"
         case needsYou = "needs_you"
         case runId = "run_id"
+        case spaceId = "space_id"
     }
 
     public init(
         id: String, kind: String, title: String, summary: String? = nil, href: String = "", ticketKey: String? = nil,
         createdAt: String = "", resolved: Bool = false, read: Bool = false, needsYou: Bool = false,
-        agent: AgentRef? = nil, runId: String? = nil
+        agent: AgentRef? = nil, runId: String? = nil, spaceId: String? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -105,6 +107,7 @@ public struct InboxItem: Sendable, Codable, Equatable {
         self.needsYou = needsYou
         self.agent = agent
         self.runId = runId
+        self.spaceId = spaceId
     }
 
     public init(from decoder: Decoder) throws {
@@ -121,6 +124,7 @@ public struct InboxItem: Sendable, Codable, Equatable {
         needsYou = try c.decodeIfPresent(Bool.self, forKey: .needsYou) ?? false
         agent = try c.decodeIfPresent(AgentRef.self, forKey: .agent)
         runId = try c.decodeIfPresent(String.self, forKey: .runId)
+        spaceId = try c.decodeIfPresent(String.self, forKey: .spaceId)
     }
 }
 

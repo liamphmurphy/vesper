@@ -282,9 +282,21 @@ private struct NeedsYouContent: View {
             }
             let subtitle = RailItemActions.subtitle(item)
             let kind = NotificationLogic.kindLabels[item.kind]
-            if !subtitle.isEmpty || kind != nil {
-                Text([kind, subtitle].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            if !subtitle.isEmpty || kind != nil || !(item.spaceId ?? "").isEmpty {
+                HStack(spacing: 6) {
+                    if !subtitle.isEmpty || kind != nil {
+                        Text([kind, subtitle].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    if let sid = item.spaceId, !sid.isEmpty {
+                        Text("Space")
+                            .font(.system(size: 9.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Color.primary.opacity(0.07), in: Capsule())
+                    }
+                }
             }
             if let summary = item.summary?.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty {
                 Text(summary).font(.caption).foregroundStyle(.secondary).lineLimit(2)

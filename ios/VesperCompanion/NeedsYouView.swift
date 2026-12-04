@@ -78,7 +78,10 @@ struct NeedsYouView: View {
         case .inbox:
             ForEach(store.items.inbox, id: \.id) { item in
                 NavigationLink(value: NeedsYouRoute.inbox(item.id)) {
-                    InboxItemRow(item: item)
+                    InboxItemRow(
+                        item: item,
+                        spaceName: item.spaceId.flatMap { store.spaceNamesById[$0] }
+                    )
                 }
             }
         case .pushes:

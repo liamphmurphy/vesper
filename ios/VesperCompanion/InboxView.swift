@@ -7,11 +7,17 @@ extension InboxItem: @retroactive Identifiable {}
 /// and opening happen on the item's detail screen.
 struct InboxItemRow: View {
     let item: InboxItem
+    var spaceName: String? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
                 NeedsYouPill(text: InboxLogic.kind(item.kind).label, tint: tint)
+                if let spaceName, !spaceName.isEmpty {
+                    NeedsYouPill(text: spaceName, tint: .secondary)
+                } else if let spaceId = item.spaceId, !spaceId.isEmpty {
+                    NeedsYouPill(text: "Space", tint: .secondary)
+                }
                 if let key = item.ticketKey, !key.isEmpty {
                     Text(key)
                         .font(.caption.monospaced().weight(.semibold))
