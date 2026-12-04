@@ -32,7 +32,7 @@ func personChatScope(ctx context.Context, d Deps, c agents.Caller, tool string) 
 	if err != nil {
 		return nil, err
 	}
-	if run.Purpose != "chat" {
+	if !runs.IsChatPurpose(run.Purpose) {
 		return nil, refuse
 	}
 	return chatScopeFor(ctx, d, c)

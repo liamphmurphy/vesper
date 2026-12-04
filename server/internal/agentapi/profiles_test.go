@@ -7,12 +7,13 @@ import (
 	"testing"
 
 	"github.com/liamphmurphy/vesper/server/internal/agentdef"
+	"github.com/liamphmurphy/vesper/server/internal/runs"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 )
 
 // A renamed tool must not silently drop out of a profile.
 func TestProfileToolsExist(t *testing.T) {
-	for name, list := range map[string][]string{"chat": chatTools, "planning": planningTools, "subagent": subagentTools, "lead hidden": leadHidden} {
+	for name, list := range map[string][]string{"chat": chatTools, "space_coordinator": coordinatorTools, "planning": planningTools, "subagent": subagentTools, "lead hidden": leadHidden} {
 		for _, n := range list {
 			if _, ok := ByName[n]; !ok {
 				t.Errorf("%s profile lists %q, which isn't in Tools", name, n)
@@ -28,7 +29,7 @@ func TestBoardToolsLeadOnly(t *testing.T) {
 		if _, ok := ByName[tool]; !ok {
 			t.Fatalf("%s isn't in Tools", tool)
 		}
-		for name, list := range map[string][]string{"chat": chatTools, "planning": planningTools, "subagent": subagentTools, "lead hidden": leadHidden} {
+		for name, list := range map[string][]string{"chat": chatTools, "space_coordinator": coordinatorTools, "planning": planningTools, "subagent": subagentTools, "lead hidden": leadHidden} {
 			if slices.Contains(list, tool) {
 				t.Errorf("%s profile allows %s", name, tool)
 			}
@@ -198,14 +199,14 @@ var leadOnlyOrInternalTools = []string{
 
 func TestEveryRegisteredToolHasExplicitProfile(t *testing.T) {
 	explicit := map[string]bool{}
-	for _, list := range [][]string{chatTools, planningTools, subagentTools, researchTools, learningTools, workflowTools, leadOnlyOrInternalTools} {
+	for _, list := range [][]string{chatTools, coordinatorTools, planningTools, subagentTools, researchTools, learningTools, workflowTools, leadOnlyOrInternalTools} {
 		for _, n := range list {
 			explicit[n] = true
 		}
 	}
 	for _, tl := range Tools {
 		if !explicit[tl.Name] {
-			t.Errorf("registered tool %q is not classified in any profile (runs.ChatTools, planningTools, subagentTools, researchTools, learningTools, workflowTools, or leadOnlyOrInternalTools)", tl.Name)
+			t.Errorf("registered tool %q is not classified in any profile (runs.ChatTools, runs.CoordinatorTools, planningTools, subagentTools, researchTools, learningTools, workflowTools, or leadOnlyOrInternalTools)", tl.Name)
 		}
 	}
 	for _, n := range leadOnlyOrInternalTools {
@@ -214,6 +215,66 @@ func TestEveryRegisteredToolHasExplicitProfile(t *testing.T) {
 		}
 		if slices.Contains(chatTools, n) {
 			t.Errorf("leadOnlyOrInternalTools lists chat tool %q", n)
+		}
+	}
+}
+
+func TestSpaceCoordinatorProfileAndScriptAllowlist(t *testing.T) {
+	coordRun := func(spec string) store.Run {
+		return store.Run{Purpose: runs.PurposeSpaceCoordinator, ResolvedSpec: []byte(spec)}
+	}
+	if got := profileFor(coordRun(`{"harness_options":{"code_mode":"true"}}`)); got != profileSpaceCoordinator {
+		t.Fatalf("coordinator profile with code_mode = %q, want %q", got, profileSpaceCoordinator)
+	}
+	if got := profileFor(coordRun(`{"harness_options":{}}`)); got != profileSpaceCoordinatorNoScript {
+		t.Fatalf("coordinator profile without code_mode = %q, want %q", got, profileSpaceCoordinatorNoScript)
+	}
+
+	serves := func(profile, tool string) bool {
+		return slices.ContainsFunc(profileTools(profile), func(tl Tool) bool { return tl.Name == tool })
+	}
+	for _, tool := range runs.CoordinatorOnlyTools {
+		for _, p := range []string{profileSpaceCoordinator, profileSpaceCoordinatorNoScript} {
+			if !serves(p, tool) {
+				t.Errorf("%s profile missing coordinator tool %s", p, tool)
+			}
+		}
+		for _, p := range []string{profileChat, profileChatCode, profileChatNoScript, profileChatCodeNoScript, profileAside, profilePlanning, profileSubagent, profileLead, profileResearch, profileLearning, profileWorkflow, profileWorkflowWeb} {
+			if serves(p, tool) {
+				t.Errorf("non-coordinator profile %s serves coordinator tool %s", p, tool)
+			}
+		}
+	}
+	for _, tool := range agentdef.CodeModeTools {
+		if !serves(profileSpaceCoordinator, tool) {
+			t.Errorf("profileSpaceCoordinator missing %s", tool)
+		}
+		if serves(profileSpaceCoordinatorNoScript, tool) {
+			t.Errorf("profileSpaceCoordinatorNoScript serves %s", tool)
+		}
+	}
+	for _, excluded := range []string{"request_push", "use_repository", "start_playground", "run_pr_gates"} {
+		if serves(profileSpaceCoordinator, excluded) {
+			t.Errorf("orchestration-only profileSpaceCoordinator must not serve %s", excluded)
+		}
+	}
+
+	// Code Mode script allowlist: coordinators get list_space_threads and
+	// read_thread_digest (read-only), never coordinator write tools; ordinary
+	// chats get none of the coordinator tools in run_script.
+	chatScript := scriptToolsFor(store.Run{Purpose: runs.PurposeChat})
+	coordScript := scriptToolsFor(store.Run{Purpose: runs.PurposeSpaceCoordinator})
+	for _, tool := range runs.CoordinatorReadTools {
+		if !slices.Contains(coordScript, tool) {
+			t.Errorf("coordinator script tools missing read-only tool %s", tool)
+		}
+		if slices.Contains(chatScript, tool) {
+			t.Errorf("ordinary chat script tools must not include coordinator tool %s", tool)
+		}
+	}
+	for _, tool := range runs.CoordinatorWriteTools {
+		if slices.Contains(coordScript, tool) || slices.Contains(chatScript, tool) {
+			t.Errorf("mutating coordinator tool %s must never be callable inside run_script", tool)
 		}
 	}
 }

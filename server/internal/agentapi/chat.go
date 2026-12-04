@@ -66,7 +66,7 @@ func chatScopeFor(ctx context.Context, d Deps, c agents.Caller) (*chatScope, err
 	if run.Purpose == runs.PurposeWorkflow {
 		return workflowScope(ctx, d, run)
 	}
-	if run.Purpose != "chat" {
+	if !runs.IsChatPurpose(run.Purpose) {
 		return nil, nil
 	}
 	chat, err := d.Q.ChatSessionForRun(ctx, c.RunID)

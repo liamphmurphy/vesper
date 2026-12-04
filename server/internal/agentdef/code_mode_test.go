@@ -24,4 +24,17 @@ func TestCodeModeOption(t *testing.T) {
 	if validOptions("harness_options", map[string]string{OptionCodeMode: "true"}) == nil {
 		t.Error("a definition may not set code_mode")
 	}
+	if validOptions("harness_options", map[string]string{OptionSpaceCoordinator: "true"}) == nil {
+		t.Error("a definition may not set space_coordinator")
+	}
+	coord := Resolved{HarnessOptions: map[string]string{OptionCodeMode: "true", OptionSpaceCoordinator: "true"}}
+	eager := EagerToolsForSpec(coord)
+	for _, want := range []string{"run_script", "search_tools", "list_space_threads", "read_thread_digest", "spawn_space_thread"} {
+		if !slices.Contains(eager, want) {
+			t.Errorf("EagerToolsForSpec(coordinator) missing %q", want)
+		}
+	}
+	if slices.Contains(EagerToolsForSpec(on), "spawn_space_thread") {
+		t.Error("ordinary chat spec must not eager-load coordinator tools")
+	}
 }

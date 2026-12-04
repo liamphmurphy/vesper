@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -20,9 +21,22 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/store"
 )
 
-// scriptTools are the tools a run_script script may call: an aside's, which
-// only read. A tool added to Vesper stays out until it is classified there.
+// scriptTools are the tools a regular chat's run_script script may call: an
+// aside's, which only read. A tool added to Vesper stays out until it is
+// classified there.
 var scriptTools = asideTools
+
+// coordinatorScriptTools adds the Space Coordinator's read-only thread
+// inspection tools (list_space_threads, read_thread_digest) for coordinator
+// runs only, keeping them out of regular chats and asides.
+var coordinatorScriptTools = append(slices.Clone(asideTools), runs.CoordinatorReadTools...)
+
+func scriptToolsFor(run store.Run) []string {
+	if run.Purpose == runs.PurposeSpaceCoordinator {
+		return coordinatorScriptTools
+	}
+	return scriptTools
+}
 
 // untrustedScriptTools return content from outside the workspace: web pages,
 // pull request threads and CI logs, video transcripts, saved web pages and
@@ -62,14 +76,22 @@ func runScriptTool(ctx context.Context, d Deps, c agents.Caller, in RunScriptIn)
 	note := scriptEvents(ctx, d, run.ID)
 	limits := codemode.Limits{Timeout: time.Duration(in.TimeoutMs) * time.Millisecond, MaxToolCalls: in.MaxToolCalls}.Normalized()
 	note("started", map[string]any{"code": in.Code, "timeout_ms": limits.Timeout.Milliseconds(), "max_tool_calls": limits.MaxToolCalls, "max_parallel": codemode.MaxConcurrentCalls})
+	var digestTainted atomic.Bool
 	res, err := codemode.Run(ctx, codemode.Request{
-		Code:      in.Code,
-		Tools:     scriptTools,
-		Untrusted: untrustedScriptTool,
+		Code:  in.Code,
+		Tools: scriptToolsFor(run),
+		Untrusted: func(name string) bool {
+			return untrustedScriptTool(name) || (name == "read_thread_digest" && digestTainted.Load())
+		},
 		Invoke: func(ctx context.Context, tool string, args json.RawMessage) (json.RawMessage, error) {
 			out, err := scriptTool(tool).call(ctx, d, c, args)
 			if err != nil {
 				return nil, toolError(d, tool, c, err)
+			}
+			if tool == "read_thread_digest" {
+				if dig, ok := out.(runs.SpaceThreadDigest); ok && dig.Tainted {
+					digestTainted.Store(true)
+				}
 			}
 			return json.Marshal(out)
 		},
@@ -111,8 +133,9 @@ func scriptEventResult(p map[string]any, result json.RawMessage) {
 	p["result_preview"] = clipRunes(string(result), 2000)
 }
 
-// codeModeRun is the caller's chat run, refusing anything else: Code Mode is
-// for chats whose persona hasn't turned it off, and never for an aside.
+// codeModeRun is the caller's chat or Space Coordinator run, refusing anything
+// else: Code Mode is for chats whose persona hasn't turned it off, and never
+// for an aside.
 func codeModeRun(ctx context.Context, d Deps, c agents.Caller) (store.Run, error) {
 	if c.RunID == nil {
 		return store.Run{}, apperr.Conflict("run_script works only in chats")
@@ -121,7 +144,7 @@ func codeModeRun(ctx context.Context, d Deps, c agents.Caller) (store.Run, error
 	if err != nil {
 		return store.Run{}, err
 	}
-	if run.Purpose != "chat" {
+	if !runs.IsChatPurpose(run.Purpose) {
 		return store.Run{}, apperr.Conflict("run_script works only in chats")
 	}
 	if spec, err := runs.Spec(run); err != nil || !agentdef.CodeModeOn(spec) {
@@ -163,7 +186,8 @@ type ScriptToolInfo struct {
 const maxToolMatches = 12
 
 func searchToolsTool(ctx context.Context, d Deps, c agents.Caller, in SearchToolsIn) (any, error) {
-	if _, err := codeModeRun(ctx, d, c); err != nil {
+	run, err := codeModeRun(ctx, d, c)
+	if err != nil {
 		return nil, err
 	}
 	words := strings.Fields(strings.ToLower(in.Query))
@@ -172,7 +196,7 @@ func searchToolsTool(ctx context.Context, d Deps, c agents.Caller, in SearchTool
 		score int
 	}
 	var matches []match
-	for _, name := range scriptTools {
+	for _, name := range scriptToolsFor(run) {
 		t := scriptTool(name)
 		summary, _, _ := strings.Cut(t.Description, ". ")
 		m := match{info: ScriptToolInfo{Name: name, Summary: strings.TrimSuffix(summary, ".")}}

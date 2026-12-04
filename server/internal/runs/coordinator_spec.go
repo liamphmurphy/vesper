@@ -103,6 +103,7 @@ func SpaceCoordinatorSpec(r agentdef.Resolved, caps ChatCaps) agentdef.Resolved 
 	caps.WorkBranches = nil
 	caps.Aside = false
 	spec := ChatSpec(r, caps)
+	spec.HarnessOptions[agentdef.OptionSpaceCoordinator] = "true"
 	spec.Instructions += "\n\n" + agents.SpaceCoordinatorInstructions
 	return spec
 }
