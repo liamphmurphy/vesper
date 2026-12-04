@@ -61,6 +61,7 @@ final class ChatScreenModel {
     var stoppingChatId: String? = nil
     var submittingChatId: String? = nil
     var mutatingScheduleTaskId: String? = nil
+    var decidingBudget = false
     var scrollToMessageRequest: ChatScrollMessageRequest?
     var focusedTurnMessageId: String?
     var contextPopoverToken = 0
@@ -255,7 +256,14 @@ struct ChatScreen: View {
                     }
                 }
                 .safeAreaInset(edge: .bottom, spacing: 0) {
-                    ChatComposerSlot(
+                    VStack(spacing: 0) {
+                        if let session,
+                           session.parentCoordinatorChatId != nil,
+                           session.coordinatorState == .pausedBudget,
+                           let spaceId = session.space?.id {
+                            coordinatorPausedBudgetBanner(session: session, spaceId: spaceId)
+                        }
+                        ChatComposerSlot(
                         chatId: chatId,
                         session: session,
                         personas: personas,
@@ -339,6 +347,7 @@ struct ChatScreen: View {
                         },
                         livePlan: livePlan
                     )
+                    }
                 }
             }
         }
@@ -504,6 +513,15 @@ struct ChatScreen: View {
         }
         .onChange(of: theme) { _, next in model.theme = next }
         .onChange(of: colorScheme) { _, next in model.colorScheme = next }
+        .onChange(of: "\(chatId ?? "")|\(session?.isCoordinator == true ? "1" : "0")|\(session?.space?.id ?? "")") { _, _ in
+            guard session?.isCoordinator == true, let spaceId = session?.space?.id, !spaceId.isEmpty else { return }
+            context.store.load(API.listChatSpaceCoordinatorThreads(spaceId: spaceId))
+            context.store.load(API.listChatSpaceMemoryProposals(spaceId: spaceId, state: .pending))
+            if model.inspectorTabId.isEmpty {
+                model.inspectorTabId = ChatInspectorLogic.coordinatorTabId
+                model.inspectorOpen = true
+            }
+        }
         .onDisappear {
             if let chatId {
                 ChatCompanions.companion(for: chatId).leaveChat()
@@ -783,6 +801,12 @@ struct ChatScreen: View {
 
         return HStack(spacing: 10) {
             if let session {
+                if let parentId = session.parentCoordinatorChatId, !parentId.isEmpty {
+                    coordinatorChildBreadcrumb(session: session, parentCoordinatorChatId: parentId)
+                } else if session.isCoordinator == true {
+                    coordinatorHeaderPill(session: session)
+                }
+
                 WorkPersonaAvatarView(
                     id: session.persona?.id,
                     handle: nil,
@@ -948,6 +972,181 @@ struct ChatScreen: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
         .background(p.background)
+    }
+
+    // MARK: - Space Coordinator Chrome
+
+    private func coordinatorHeaderPill(session: API.ChatSession) -> some View {
+        let p = theme.palette
+        return HStack(spacing: 6) {
+            HStack(spacing: 4) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 10, weight: .semibold))
+                Text("Coordinator")
+            }
+            .font(.system(size: theme.pointSize(.micro), weight: .semibold))
+            .foregroundStyle(p.accent)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(p.accent.opacity(0.14), in: Capsule())
+
+            if let space = session.space {
+                ChatSpaceHeaderChip(space: space) {
+                    context.navigate("/spaces/\(space.id)")
+                }
+            }
+        }
+    }
+
+    private func coordinatorChildBreadcrumb(session: API.ChatSession, parentCoordinatorChatId: String) -> some View {
+        let p = theme.palette
+        let spaceName = session.space?.name ?? "Space"
+        let stateColor: Color = switch session.coordinatorState {
+        case .working: theme.swiftUIColor("state-done", fallback: .green)
+        case .waitingOnYou, .pausedBudget: theme.swiftUIColor("state-waiting", fallback: .orange)
+        case .readyForReview: p.accent
+        default: p.secondaryText
+        }
+
+        return HStack(spacing: 6) {
+            Button {
+                context.navigate("/chat/\(parentCoordinatorChatId)")
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "arrow.left")
+                        .font(.system(size: 10, weight: .semibold))
+                    Text("Coordinator \u{00B7} \(spaceName)")
+                        .lineLimit(1)
+                }
+                .font(.system(size: theme.pointSize(.small), weight: .medium))
+                .foregroundStyle(p.text)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+                .background(p.surface, in: Capsule())
+                .overlay(Capsule().stroke(p.border, lineWidth: 1))
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .help("Back to \(spaceName) Coordinator")
+
+            if let state = session.coordinatorState {
+                HStack(spacing: 4) {
+                    Circle().fill(stateColor).frame(width: 6, height: 6)
+                    Text(SpaceCoordinatorLogic.stateLabel(state))
+                }
+                .font(.system(size: theme.pointSize(.micro), weight: .medium))
+                .foregroundStyle(stateColor)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(stateColor.opacity(0.12), in: Capsule())
+            }
+
+            if let tier = session.coordinatorTier {
+                Text(SpaceCoordinatorLogic.tierLabel(tier))
+                    .font(.system(size: theme.pointSize(.micro), weight: .medium))
+                    .foregroundStyle(p.secondaryText)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(p.surface, in: Capsule())
+                    .overlay(Capsule().stroke(p.border, lineWidth: 1))
+            }
+
+            if session.tokenBudgetCap != nil || (session.tokensUsed ?? 0) > 0 {
+                Text(SpaceCoordinatorLogic.budgetLabel(used: session.tokensUsed ?? 0, cap: session.tokenBudgetCap))
+                    .font(.system(size: theme.pointSize(.micro)).monospacedDigit())
+                    .foregroundStyle(p.tertiaryText)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(p.surface, in: Capsule())
+                    .overlay(Capsule().stroke(p.border, lineWidth: 1))
+                    .help("Thread token spend vs. budget cap")
+            }
+        }
+    }
+
+    private func coordinatorPausedBudgetBanner(session: API.ChatSession, spaceId: String) -> some View {
+        let p = theme.palette
+        let warn = theme.swiftUIColor("state-waiting", fallback: .orange)
+        let reasonText = session.budgetPausedReason == .rateLimit
+            ? "Paused after hitting a provider rate limit."
+            : "Paused after reaching its token budget cap (\(SpaceCoordinatorLogic.budgetLabel(used: session.tokensUsed ?? 0, cap: session.tokenBudgetCap)))."
+
+        return HStack(spacing: 10) {
+            Image(systemName: "pause.circle.fill")
+                .foregroundStyle(warn)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Child thread paused")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(p.text)
+                Text(reasonText)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(p.secondaryText)
+            }
+            Spacer(minLength: 8)
+            Button("Continue (+\(SpacesLogic.formatTokens(SpaceCoordinatorLogic.defaultContinueTokens)))") {
+                decideChildBudget(
+                    spaceId: spaceId,
+                    chatId: session.id,
+                    body: API.SpaceThreadBudgetDecision(
+                        action: .`continue`,
+                        addTokens: SpaceCoordinatorLogic.defaultContinueTokens
+                    )
+                )
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+
+            Button("Uncap") {
+                decideChildBudget(
+                    spaceId: spaceId,
+                    chatId: session.id,
+                    body: API.SpaceThreadBudgetDecision(action: .`continue`, uncap: true)
+                )
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+
+            Button("Stop & summarize") {
+                decideChildBudget(
+                    spaceId: spaceId,
+                    chatId: session.id,
+                    body: API.SpaceThreadBudgetDecision(action: .stop)
+                )
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+
+            if model.decidingBudget {
+                ProgressView().controlSize(.mini)
+            }
+        }
+        .disabled(model.decidingBudget)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(warn.opacity(0.10))
+        .overlay(alignment: .top) {
+            Rectangle().fill(warn.opacity(0.35)).frame(height: 1)
+        }
+    }
+
+    private func decideChildBudget(spaceId: String, chatId: String, body: API.SpaceThreadBudgetDecision) {
+        guard !model.decidingBudget else { return }
+        model.decidingBudget = true
+        Task {
+            defer { model.decidingBudget = false }
+            do {
+                _ = try await context.store.mutate(
+                    API.decideSpaceThreadBudget(spaceId: spaceId, chatId: chatId, body: body),
+                    invalidating: QueryInvalidation(resources: ["chats", "chat-spaces", "spaces", "inbox"])
+                )
+            } catch {
+                context.showToast(ToastItemModel(
+                    id: "chat.budget.decide",
+                    title: (error as? APIError)?.userMessage ?? error.localizedDescription,
+                    tone: .error
+                ))
+            }
+        }
     }
 
     // MARK: - Empty / Start State
@@ -1166,6 +1365,18 @@ struct ChatScreen: View {
         let model = model
         let context = context
         context.inspectorView = { tabId in
+            if tabId == ChatInspectorLogic.coordinatorTabId,
+               let currentChatId = context.match.params["id"],
+               let spaceId = context.store.entry(API.getChat(id: currentChatId)).data?.space?.id,
+               !spaceId.isEmpty {
+                return AnyView(
+                    SpaceCoordinatorRailView(spaceId: spaceId, compact: true)
+                        .id("coordinator:\(spaceId)")
+                        .environment(context)
+                        .environment(\.vesperTheme, model.theme)
+                        .environment(\.colorScheme, model.colorScheme)
+                )
+            }
             if tabId == ChatInspectorLogic.runsTabId,
                let currentChatId = context.match.params["id"] {
                 return AnyView(
@@ -2225,6 +2436,16 @@ private struct ChatChromeBridge: View {
         let matchedScheduledTask = scheduledTasks.first(where: {
             $0.id == session?.scheduledTask?.id || (chatId != nil && $0.chatId == chatId)
         })
+        let coordinatorCounts: (total: Int, waiting: Int) = {
+            guard session?.isCoordinator == true, let spaceId = session?.space?.id, !spaceId.isEmpty else {
+                return (0, 0)
+            }
+            let threads = context.store.entry(API.listChatSpaceCoordinatorThreads(spaceId: spaceId)).data?.threads ?? []
+            let grouped = SpaceCoordinatorLogic.groupThreads(threads)
+            let pendingProposals = (context.store.entry(API.listChatSpaceMemoryProposals(spaceId: spaceId, state: .pending)).data?.proposals ?? [])
+                .filter { $0.state == .pending }.count
+            return (grouped.activeCount, grouped.waitingOnYou.count + pendingProposals)
+        }()
         let inspector = ChatInspectorLogic.buildInspectorModel(ChatInspectorLogic.Input(
             chatId: chatId,
             session: session,
@@ -2243,7 +2464,9 @@ private struct ChatChromeBridge: View {
             threadMessageId: model.threadMessageId,
             forceShowCode: model.forceShowCode,
             startingPlayground: model.startingPlayground,
-            scheduledTask: matchedScheduledTask
+            scheduledTask: matchedScheduledTask,
+            coordinatorThreadCount: coordinatorCounts.total,
+            coordinatorWaitingCount: coordinatorCounts.waiting
         ))
 
         let navigator: NavModel

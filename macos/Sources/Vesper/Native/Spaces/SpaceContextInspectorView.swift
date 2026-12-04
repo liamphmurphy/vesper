@@ -147,6 +147,84 @@ struct SpaceContextInspectorView: View {
                 }
             }
 
+            Toggle(isOn: Binding(
+                get: { space.coordinatorChatId != nil },
+                set: { enabled in patchSpace(API.ChatSpacePatch(coordinatorEnabled: enabled)) }
+            )) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Space Coordinator").font(.system(size: 12)).foregroundStyle(p.text)
+                    Text(space.coordinatorChatId != nil ? "Orchestrates parallel child threads" : "Opt in to parallel thread hub")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(p.tertiaryText)
+                }
+            }
+            .toggleStyle(.switch)
+            .controlSize(.mini)
+
+            if space.coordinatorChatId != nil {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("Default tier")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(p.secondaryText)
+                        Spacer()
+                        Picker("Default tier", selection: Binding(
+                            get: { space.coordinatorDefaultTier ?? .auto },
+                            set: { tier in patchSpace(API.ChatSpacePatch(coordinatorDefaultTier: tier)) }
+                        )) {
+                            ForEach(API.SpaceCoordinatorTier.allKnown, id: \.rawValue) { tier in
+                                Text(SpaceCoordinatorLogic.tierLabel(tier)).tag(tier)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                        .controlSize(.small)
+                    }
+
+                    HStack {
+                        Text("Max parallel")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(p.secondaryText)
+                        Spacer()
+                        Stepper(
+                            "\(space.coordinatorMaxParallel ?? 4)",
+                            value: Binding(
+                                get: { space.coordinatorMaxParallel ?? 4 },
+                                set: { next in patchSpace(API.ChatSpacePatch(coordinatorMaxParallel: next)) }
+                            ),
+                            in: 1...16
+                        )
+                        .font(.system(size: 11.5).monospacedDigit())
+                        .controlSize(.small)
+                    }
+
+                    HStack {
+                        Text("Thread budget")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(p.secondaryText)
+                        Spacer()
+                        Menu {
+                            Button("No cap") {
+                                patchSpace(API.ChatSpacePatch(clearCoordinatorThreadBudget: true))
+                            }
+                            ForEach(SpaceCoordinatorLogic.budgetPresets, id: \.self) { cap in
+                                Button("\(SpacesLogic.formatTokens(cap)) tokens") {
+                                    patchSpace(API.ChatSpacePatch(coordinatorThreadBudgetTokens: cap))
+                                }
+                            }
+                        } label: {
+                            Text(space.coordinatorThreadBudgetTokens.map { "\(SpacesLogic.formatTokens($0)) tok" } ?? "No cap")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(p.text)
+                        }
+                        .controlSize(.small)
+                    }
+                }
+                .padding(8)
+                .background(p.surface, in: RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border))
+            }
+
             let instr = space.instructions.trimmingCharacters(in: .whitespacesAndNewlines)
             if !instr.isEmpty {
                 Text(instr)
