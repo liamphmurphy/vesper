@@ -178,4 +178,169 @@ final class ChatLiveCaptionTests: XCTestCase {
         XCTAssertNil(activity.latestNarration, "The opening line isn't also a narration")
         XCTAssertTrue(activity.steps.allSatisfy { $0.intent == nil })
     }
+
+    func testStreamBlocksKeepAllSegmentsInOneColumnWithoutCaptionCliff() {
+        // 1. Fresh opening line streams at index 0.
+        let b0 = ChatLiveCaptionLogic.streamBlocks(closedSegments: [], liveText: "Checking the code.", confirmedOpening: nil)
+        XCTAssertEqual(b0, ChatLiveStreamBlocks(settled: [], hasLive: true))
+
+        // 2. If run_event opening arrives a beat before the delta reset, don't duplicate it.
+        let b0Overlap = ChatLiveCaptionLogic.streamBlocks(closedSegments: [], liveText: "Checking the code.", confirmedOpening: "Checking the code.")
+        XCTAssertEqual(b0Overlap, ChatLiveStreamBlocks(settled: [], hasLive: true))
+
+        // 3. Tool reset closes segment 0 in place at index 0.
+        let b1 = ChatLiveCaptionLogic.streamBlocks(closedSegments: ["Checking the code."], liveText: "", confirmedOpening: "Checking the code.")
+        XCTAssertEqual(b1, ChatLiveStreamBlocks(settled: ["Checking the code."], hasLive: false))
+
+        // 4. Short post-tool reply (<=170 chars) streams directly in the unified column at index 1
+        //    instead of getting trapped in a card caption slot, and stays at index 1 past 170 chars.
+        let shortPostTool = ChatLiveCaptionLogic.streamBlocks(
+            closedSegments: ["Checking the code."],
+            liveText: "Done — all 14 tests pass.",
+            confirmedOpening: "Checking the code."
+        )
+        XCTAssertEqual(shortPostTool, ChatLiveStreamBlocks(settled: ["Checking the code."], hasLive: true))
+
+        let longPostTool = "Done — " + String(repeating: "no teleporting past 170 chars! ", count: 8)
+        let afterCliff = ChatLiveCaptionLogic.streamBlocks(
+            closedSegments: ["Checking the code."],
+            liveText: longPostTool,
+            confirmedOpening: "Checking the code."
+        )
+        XCTAssertEqual(afterCliff, ChatLiveStreamBlocks(settled: ["Checking the code."], hasLive: true))
+
+        // 5. Mid-turn SSE reconnect after opening closed prepends confirmedOpening cleanly.
+        let reconnected = ChatLiveCaptionLogic.streamBlocks(
+            closedSegments: [],
+            liveText: "Running tests now.",
+            confirmedOpening: "Checking the code."
+        )
+        XCTAssertEqual(reconnected, ChatLiveStreamBlocks(settled: ["Checking the code."], hasLive: true))
+    }
+
+    func testCompactBottomDioramaOnlyWhenCalmlyDraftingWithVisibleText() {
+        // Actively drafting with text and no competing cockpit controls -> compact 38pt ribbon.
+        XCTAssertTrue(ChatLiveCaptionLogic.shouldCompactBottomDiorama(
+            hasVisibleText: true,
+            timingPhase: .writingReply,
+            isSettling: false,
+            isStopping: false,
+            awaitingApproval: false,
+            hasSandboxPrep: false,
+            hasSubagents: false,
+            hasActiveScript: false,
+            hasPRGateLive: false,
+            hasAlertNotices: false,
+            isQuietOrStuck: false,
+            stepsExpandedByUser: false
+        ))
+
+        // Harnesses that stream substantive prose without a `writing_reply` lifecycle event (e.g. local models)
+        // still compact cleanly once drafting prose and no tool is running.
+        XCTAssertTrue(ChatLiveCaptionLogic.shouldCompactBottomDiorama(
+            hasVisibleText: true,
+            isDraftingProse: true,
+            timingPhase: .thinking,
+            isSettling: false,
+            isStopping: false,
+            awaitingApproval: false,
+            hasSandboxPrep: false,
+            hasSubagents: false,
+            hasActiveScript: false,
+            hasPRGateLive: false,
+            hasAlertNotices: false,
+            isQuietOrStuck: false,
+            stepsExpandedByUser: false
+        ))
+
+        // Short opening lines (<160 chars) before a tool call stay in the steady 76pt diorama
+        // so a subsequent tool reset doesn't bounce 76pt -> 38pt -> 76pt.
+        let openingStore = ChatStreamStore(throttleInterval: .zero)
+        openingStore.handle(delta(1, "Let me check the logs.", reset: true))
+        XCTAssertEqual(openingStore.stream(for: "c1")?.hasAnyText, true)
+        XCTAssertEqual(openingStore.stream(for: "c1")?.isDraftingProse, false)
+        openingStore.handle(delta(2, "\n\nNow drafting a multi-paragraph answer."))
+        XCTAssertEqual(openingStore.stream(for: "c1")?.isDraftingProse, true)
+        openingStore.handle(delta(3, "", reset: true))
+        XCTAssertEqual(openingStore.stream(for: "c1")?.isDraftingProse, false)
+
+        // Still running a tool -> full 76pt diorama cockpit underneath text even if text is visible.
+        XCTAssertFalse(ChatLiveCaptionLogic.shouldCompactBottomDiorama(
+            hasVisibleText: true,
+            isDraftingProse: true,
+            timingPhase: .tool,
+            isSettling: false,
+            isStopping: false,
+            awaitingApproval: false,
+            hasSandboxPrep: false,
+            hasSubagents: false,
+            hasActiveScript: false,
+            hasPRGateLive: false,
+            hasAlertNotices: false,
+            isQuietOrStuck: false,
+            stepsExpandedByUser: false
+        ))
+
+        // Settling at turn end with text visible -> compact ribbon until atomic swap.
+        XCTAssertTrue(ChatLiveCaptionLogic.shouldCompactBottomDiorama(
+            hasVisibleText: true,
+            timingPhase: .tool,
+            isSettling: true,
+            isStopping: false,
+            awaitingApproval: false,
+            hasSandboxPrep: false,
+            hasSubagents: false,
+            hasActiveScript: false,
+            hasPRGateLive: false,
+            hasAlertNotices: false,
+            isQuietOrStuck: false,
+            stepsExpandedByUser: false
+        ))
+
+        // No text visible yet -> full diorama cockpit.
+        XCTAssertFalse(ChatLiveCaptionLogic.shouldCompactBottomDiorama(
+            hasVisibleText: false,
+            timingPhase: .writingReply,
+            isSettling: false,
+            isStopping: false,
+            awaitingApproval: false,
+            hasSandboxPrep: false,
+            hasSubagents: false,
+            hasActiveScript: false,
+            hasPRGateLive: false,
+            hasAlertNotices: false,
+            isQuietOrStuck: false,
+            stepsExpandedByUser: false
+        ))
+
+        // User expanded steps or PR gates/subagents active -> stay expanded.
+        XCTAssertFalse(ChatLiveCaptionLogic.shouldCompactBottomDiorama(
+            hasVisibleText: true,
+            timingPhase: .writingReply,
+            isSettling: false,
+            isStopping: false,
+            awaitingApproval: false,
+            hasSandboxPrep: false,
+            hasSubagents: false,
+            hasActiveScript: false,
+            hasPRGateLive: true,
+            hasAlertNotices: false,
+            isQuietOrStuck: false,
+            stepsExpandedByUser: false
+        ))
+        XCTAssertFalse(ChatLiveCaptionLogic.shouldCompactBottomDiorama(
+            hasVisibleText: true,
+            timingPhase: .writingReply,
+            isSettling: false,
+            isStopping: false,
+            awaitingApproval: false,
+            hasSandboxPrep: false,
+            hasSubagents: false,
+            hasActiveScript: false,
+            hasPRGateLive: false,
+            hasAlertNotices: false,
+            isQuietOrStuck: false,
+            stepsExpandedByUser: true
+        ))
+    }
 }

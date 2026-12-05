@@ -648,9 +648,18 @@ public final class ChatStreamingTurn {
     public private(set) var rawTextRevision: UInt64 = 0
     /// This turn's text segments that a tool call has already closed, oldest first (trimmed).
     /// A reset clears `rawText`, but the live card keeps showing what was said
-    /// (see `ChatLiveCaptionLogic.voice`), so a closed line never vanishes while its run
+    /// (see `ChatLiveCaptionLogic.streamBlocks`), so a closed line never vanishes while its run
     /// event is still on the way.
     public private(set) var closedSegments: [String] = []
+    /// Flips true once on the first non-empty token of a turn (and resets only on `turnChanged`),
+    /// so layout views can tell whether any text is visible without subscribing to every token delta.
+    public private(set) var hasAnyText: Bool = false
+    /// True once the active segment crosses the substantive-drafting threshold (160+ chars or a
+    /// paragraph break, matching server `writingReplyMinBytes`). Flips at most once per segment
+    /// (never per token), so every harness — including local models that don't emit `writing_reply`
+    /// lifecycle events — compacts the bottom diorama while drafting without bouncing on short
+    /// pre-tool opening lines.
+    public private(set) var isDraftingProse: Bool = false
 
     @ObservationIgnored public private(set) var rawText = ""
     @ObservationIgnored public private(set) var lastSeq = 0
@@ -672,6 +681,7 @@ public final class ChatStreamingTurn {
         if delta.reset || turnChanged {
             if turnChanged {
                 closedSegments = []
+                hasAnyText = false
             } else {
                 let closing = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !closing.isEmpty {
@@ -679,6 +689,7 @@ public final class ChatStreamingTurn {
                 }
             }
             rawText = ""
+            isDraftingProse = false
             isDone = false
             runId = delta.runId
             turnId = delta.turnId
@@ -697,6 +708,12 @@ public final class ChatStreamingTurn {
                 segmentStartedAt = now
             }
             rawText.append(delta.delta)
+            if !hasAnyText && !delta.delta.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                hasAnyText = true
+            }
+            if !isDraftingProse && (rawText.count >= ChatLiveCaptionLogic.draftingRibbonThreshold || rawText.contains("\n\n")) {
+                isDraftingProse = true
+            }
         }
         if delta.done {
             isDone = true
@@ -968,39 +985,71 @@ public final class ChatStreamStore {
         let persisted = message.bodyMd.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !persisted.isEmpty else { return false }
         if let active = streams[chatId] {
-            let activeTrimmed = active.rawText.trimmingCharacters(in: .whitespacesAndNewlines)
             let runMatches = active.runId.isEmpty || (message.runId ?? "").isEmpty || active.runId == message.runId
-            if runMatches && Self.matchesPersistedReply(streamed: activeTrimmed, persisted: persisted) {
+            if runMatches && Self.matchesStreamedText(active.rawText, persisted: persisted) {
                 return true
             }
         }
         if let record = lastStreamedReplies[chatId] {
             let runMatches = record.runId.isEmpty || (message.runId ?? "").isEmpty || record.runId == message.runId
-            if runMatches && Self.matchesPersistedReply(streamed: record.trimmedText, persisted: persisted) {
+            if runMatches && Self.matchesStreamedText(record.trimmedText, persisted: persisted) {
                 return true
             }
         }
         return false
     }
 
-    /// Drops a chat's streaming buffer once the turn stops running, its persisted message arrives,
-    /// or a newer run/user turn supersedes a completed buffer. When `isAuthoritative` is false
-    /// (e.g. stale cached session while switching chats), active unfinished streams are preserved
-    /// until live session state lands.
+    /// True when the active stream for `chatId` is already represented in `messages` (or belongs
+    /// to a different run), allowing the transcript to swap from live to persisted on the exact
+    /// same frame with zero blank gap and zero duplicate rendering.
+    public func isSuperseded(chatId: String, runId: String?, messages: [API.ChatMessage]) -> Bool {
+        guard let turn = streams[chatId] else { return true }
+        return isSupersededByMessages(turn: turn, runId: runId, messages: messages)
+    }
+
+    /// Whether the transcript should keep rendering the live turn row across an idle transition
+    /// while waiting for `API.listChatMessages` to deliver the persisted reply row.
+    ///
+    /// Because `API.getChat` and `API.listChatMessages` refetch independently after `chat.updated`,
+    /// `isRunning` can flip `false` while `messages` is still stale (`messagesAuthoritative == false`).
+    /// Holding the live turn mounted until either the persisted reply matches (`streamSuperseded`)
+    /// or `messagesAuthoritative` confirms no reply arrived prevents the vanish-and-reappear flash.
+    public static func shouldKeepLiveTurnMounted(
+        isRunning: Bool,
+        wasShowingLiveTurn: Bool,
+        hasActiveStream: Bool,
+        streamSuperseded: Bool,
+        messagesAuthoritative: Bool
+    ) -> Bool {
+        if isRunning { return true }
+        if hasActiveStream {
+            return !streamSuperseded && !messagesAuthoritative
+        }
+        return wasShowingLiveTurn && !messagesAuthoritative
+    }
+
+    /// Drops a chat's streaming buffer once the turn stops running and its persisted message list
+    /// has caught up, its persisted reply arrives, or a newer run/user turn supersedes a completed
+    /// buffer. When `isAuthoritative` is false (stale cached session while switching chats) or
+    /// `messagesAuthoritative` is false (`getChat` flipped idle before `listChatMessages` finished),
+    /// active streams are held until the persisted row lands so text never flashes blank.
     public func reconcile(
         chatId: String,
         runId: String?,
         isRunning: Bool,
         messages: [API.ChatMessage],
-        isAuthoritative: Bool = true
+        isAuthoritative: Bool = true,
+        messagesAuthoritative: Bool = true
     ) {
         if !isRunning {
             if let existing = streams[chatId] {
-                if isAuthoritative || existing.isDone || isSupersededByMessages(turn: existing, runId: runId, messages: messages) {
+                if isSupersededByMessages(turn: existing, runId: runId, messages: messages) {
+                    clear(chatId: chatId, markCompleted: true)
+                } else if messagesAuthoritative && (isAuthoritative || existing.isDone) {
                     clear(chatId: chatId, markCompleted: true)
                 }
             }
-            if isAuthoritative, let runId {
+            if isAuthoritative && messagesAuthoritative, let runId {
                 ephemeralRunEvents.removeValue(forKey: runId)
             }
             return
@@ -1016,25 +1065,48 @@ public final class ChatStreamStore {
             return true
         }
         guard let last = messages.last else { return false }
-        if turn.isDone && last.role == .user {
-            return true
+        let trimmedStream = turn.rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if last.role == .user {
+            // Only treat a trailing user message as superseding a completed stream when that
+            // stream's reply is already persisted before the newer user message (e.g. a new turn
+            // started after a previous one finished in the background). Never wipe a turn that
+            // just received `chat.delta(done: true)` while waiting for its own persisted reply
+            // row to arrive after the triggering user message.
+            guard turn.isDone else { return false }
+            if let prevAssistant = messages.last(where: { $0.role == .assistant }) {
+                let matchesRun = turn.runId.isEmpty || (prevAssistant.runId ?? "").isEmpty || prevAssistant.runId == turn.runId
+                if matchesRun && Self.matchesStreamedText(turn.rawText, persisted: prevAssistant.bodyMd) {
+                    return true
+                }
+            }
+            return false
         }
         if last.role == .assistant {
             let matchesRun = turn.runId.isEmpty || (last.runId ?? "").isEmpty || last.runId == turn.runId
-            let trimmedStream = turn.rawText.trimmingCharacters(in: .whitespacesAndNewlines)
             if matchesRun {
                 if turn.isDone && trimmedStream.isEmpty {
                     return true
                 }
-                if Self.matchesPersistedReply(
-                    streamed: trimmedStream,
-                    persisted: last.bodyMd.trimmingCharacters(in: .whitespacesAndNewlines)
-                ) {
+                if Self.matchesStreamedText(turn.rawText, persisted: last.bodyMd) {
                     return true
                 }
             }
         }
         return false
+    }
+
+    private static func matchesStreamedText(_ rawText: String, persisted: String) -> Bool {
+        let persistedTrimmed = persisted.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawTrimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if matchesPersistedReply(streamed: rawTrimmed, persisted: persistedTrimmed) {
+            return true
+        }
+        // Server strips trailing silent fences (such as ```followups) before persisting. Compare
+        // against the prepared display markdown so short replies with followups still match.
+        let visible = ChatStreamingMarkdownLogic.prepareForDisplay(rawText)
+            .markdown
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return visible != rawTrimmed && matchesPersistedReply(streamed: visible, persisted: persistedTrimmed)
     }
 
     private static func matchesPersistedReply(streamed: String, persisted: String) -> Bool {

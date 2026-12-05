@@ -80,10 +80,11 @@ extension ActivitySceneKind {
 
 // MARK: - Live Working / Thinking Card (Matches Desktop ChatLiveActivityCardView)
 
-/// The running turn, laid out like the desktop's live cockpit: the speaker's animated character
-/// with a phase pill and live timer, then one card holding the tool's animated diorama scene beside
-/// (or, at phone width, above) the headline and the target in flight, then the plan and steps.
-struct ChatLiveActivityCardView: View {
+/// The running turn, laid out like the desktop's 3B text-first live cockpit: the speaker's
+/// animated character with a phase pill and live timer, then streamed prose pinned at the top,
+/// then the animated diorama card below (compacting to a 38pt ribbon while calmly drafting or
+/// settling so prose above never shifts vertically), then the thinking disclosure.
+struct ChatLiveActivityCardView<StreamedContent: View>: View {
     let speakerName: String
     let events: [API.RunEvent]
     let since: String?
@@ -96,10 +97,21 @@ struct ChatLiveActivityCardView: View {
     var client: APIClient? = nil
     /// The stop request is in flight: the scene winds down and the character goes still.
     var isStopping: Bool = false
+    /// True during the brief atomic handoff window after `session.state` flips idle while
+    /// `listChatMessages` is still delivering the persisted reply row.
+    var isSettling: Bool = false
+    /// Segment-boundary stream hints from `ChatStreamingTurn` so every harness can compact
+    /// the bottom diorama smoothly while drafting prose.
+    var isDraftingProse: Bool = false
+    var hasVisibleText: Bool = false
+    /// Renders `activity.openingLine` inline when callers do not supply a unified `streamedContent` canvas.
+    var showOpeningLine: Bool = true
+    @ViewBuilder var streamedContent: () -> StreamedContent
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var now = Date()
     @State private var showAllSteps = false
+    @State private var ribbonStepsExpanded = false
     @State private var showThinking = false
 
     private let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
@@ -114,12 +126,33 @@ struct ChatLiveActivityCardView: View {
         let displaySteps = showAllSteps ? activity.steps : folded.shown
         let planProgress = ChatTurnActivity.planProgress(steps: activity.steps, planned: activity.planned)
         let liveTimerMs = activity.phaseElapsedMs ?? activity.elapsedMs
-        let characterState = CharacterState.forActivity(activity.status.kind, awaiting: awaitingApproval, stopping: isStopping)
+        let effectiveHasVisibleText = hasVisibleText
+            || (activity.openingLine?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+        let effectiveSceneKind: ActivitySceneKind = (isDraftingProse || isSettling) && activity.timingPhase != .tool && activity.status.kind == .thinking
+            ? .writingReply
+            : activity.status.kind
+        let characterState = CharacterState.forActivity(effectiveSceneKind, awaiting: awaitingApproval, stopping: isStopping)
         let stageTint = stageTint(activity: activity)
         let activeThinkingDetail: String? = {
             if case .thinking(let detail) = activity.activePhase { return detail }
             return nil
         }()
+        let canCompactToRibbon = ChatLiveCaptionLogic.shouldCompactBottomDiorama(
+            hasVisibleText: effectiveHasVisibleText,
+            isDraftingProse: isDraftingProse,
+            timingPhase: activity.timingPhase,
+            isSettling: isSettling,
+            isStopping: isStopping,
+            awaitingApproval: awaitingApproval,
+            hasSandboxPrep: false,
+            hasSubagents: !activity.subagents.isEmpty,
+            hasActiveScript: activity.activeScript != nil,
+            hasPRGateLive: activity.prGateLive != nil,
+            hasAlertNotices: false,
+            isQuietOrStuck: activity.quiet,
+            stepsExpandedByUser: false
+        )
+        let useCompactRibbon = canCompactToRibbon && !ribbonStepsExpanded
 
         VStack(alignment: .leading, spacing: 8) {
             // Speaker header: animated character, phase pill, live timer, stop
@@ -131,14 +164,14 @@ struct ChatLiveActivityCardView: View {
                     client: client,
                     state: characterState,
                     size: 26,
-                    active: !isStopping
+                    active: !isStopping && !isSettling
                 )
                 Text(speakerName)
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(1)
 
                 HStack(spacing: 4) {
-                    LivePulseDot(color: stageTint, size: 5, active: !isStopping)
+                    LivePulseDot(color: stageTint, size: 5, active: !isStopping && !isSettling)
                     Text(phaseBadge(activity: activity))
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(stageTint)
@@ -155,7 +188,7 @@ struct ChatLiveActivityCardView: View {
 
                 Spacer(minLength: 4)
 
-                if let onStop {
+                if let onStop, !isSettling {
                     Button(role: .destructive, action: onStop) {
                         Image(systemName: "stop.circle.fill")
                             .font(.title3)
@@ -166,90 +199,37 @@ struct ChatLiveActivityCardView: View {
                 }
             }
 
-            // Opening line
-            if let opening = activity.openingLine, !opening.isEmpty {
+            // Streamed text stays pinned above the bottom diorama (0 pt vertical drift)
+            streamedContent()
+
+            if showOpeningLine, let opening = activity.openingLine, !opening.isEmpty {
                 Text(opening)
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
 
             VStack(alignment: .leading, spacing: 0) {
-                ActivitySceneStageSplitLayout {
-                    ActivitySceneView(
-                        kind: activity.status.kind,
-                        stopping: isStopping,
-                        width: 136,
-                        height: 76,
-                        stageStyle: .diorama(tint: stageTint, ambientPulse: !isStopping, fillWidth: true)
+                if useCompactRibbon {
+                    compactDraftingRibbon(
+                        activity: activity,
+                        sceneKind: effectiveSceneKind,
+                        stageTint: stageTint
                     )
-                    Rectangle()
-                        .fill(Color.secondary.opacity(0.18))
-                    telemetry(activity: activity)
-                }
-
-                // The harness sees a script as one tool call; its inner calls only show up here.
-                if let script = activity.activeScript {
-                    Divider()
-                    ChatLiveScriptView(script: script, now: now, live: !isStopping)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                }
-
-                // Plan checklist progress bar (when set_plan / TodoWrite was used)
-                if let plan = planProgress {
-                    Divider()
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Label("Plan", systemImage: "list.bullet.clipboard")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Text(plan.progressLabel)
-                                .font(.caption2.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                        }
-                        ProgressView(value: Double(plan.completed), total: Double(max(1, plan.total)))
-                            .tint(plan.failed > 0 ? .orange : .accentColor)
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                }
-
-                if !displaySteps.isEmpty {
-                    Divider()
-                    VStack(alignment: .leading, spacing: 6) {
-                        if !showAllSteps && folded.earlier > 0 {
-                            Button("Show \(folded.earlier) earlier step\(folded.earlier == 1 ? "" : "s")") {
-                                withAnimation(.easeInOut(duration: 0.2)) { showAllSteps = true }
-                            }
-                            .font(.caption.weight(.medium))
-                        }
-                        ForEach(displaySteps, id: \.key) { step in
-                            ChatTurnStepRowView(step: step, live: !isStopping)
-                        }
-                        if !showAllSteps && folded.later > 0 {
-                            Text("+\(folded.later) planned")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                                .padding(.leading, 22)
-                        }
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 9)
+                    .transition(.opacity)
+                } else {
+                    cockpitCard(
+                        activity: activity,
+                        sceneKind: effectiveSceneKind,
+                        stageTint: stageTint,
+                        planProgress: planProgress,
+                        folded: folded,
+                        displaySteps: displaySteps,
+                        canCollapseToRibbon: canCompactToRibbon && ribbonStepsExpanded
+                    )
+                    .transition(.opacity)
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: 12))
-            .background {
-                // The shadow sits on the static backdrop, not the container: shadowing the
-                // container would re-render the animated stage offscreen every frame.
-                RoundedRectangle(cornerRadius: 12)
-                    .fill(Color(.secondarySystemBackground))
-                    .shadow(color: isStopping ? .clear : stageTint.opacity(0.08), radius: 10, y: 2)
-            }
-            .overlay(
-                RoundedRectangle(cornerRadius: 12)
-                    .stroke(isStopping ? Color.secondary.opacity(0.25) : stageTint.opacity(0.28), lineWidth: 1)
-            )
+            .animation(reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.88), value: useCompactRibbon)
 
             // Collapsible live thinking blocks
             if !activity.thinkingBlocks.isEmpty || activeThinkingDetail != nil {
@@ -290,14 +270,183 @@ struct ChatLiveActivityCardView: View {
                 .padding(.horizontal, 4)
             }
         }
+        .onChange(of: since) { _, _ in
+            showAllSteps = false
+            ribbonStepsExpanded = false
+            now = Date()
+        }
+        .onChange(of: activity.timingPhase) { _, nextPhase in
+            if nextPhase == .tool {
+                ribbonStepsExpanded = false
+            }
+        }
         .onReceive(timer) { tick in
             now = tick
         }
     }
 
-    private func telemetry(activity: ChatTurnActivity) -> some View {
+    private func compactDraftingRibbon(
+        activity: ChatTurnActivity,
+        sceneKind: ActivitySceneKind,
+        stageTint: Color
+    ) -> some View {
+        let label: String = {
+            if isSettling {
+                if activity.toolCallCount > 0 {
+                    return "Finishing turn · \(activity.toolCallCount) \(activity.toolCallCount == 1 ? "tool" : "tools") done"
+                }
+                return "Finishing turn…"
+            }
+            if activity.toolCallCount > 0 {
+                return "Drafting reply · \(activity.toolCallCount) \(activity.toolCallCount == 1 ? "tool" : "tools") done"
+            }
+            return "Drafting reply…"
+        }()
+
+        return HStack(spacing: 0) {
+            ActivitySceneView(
+                kind: sceneKind,
+                stopping: isStopping || isSettling,
+                width: 56,
+                height: 36,
+                stageStyle: .diorama(tint: stageTint, ambientPulse: !isStopping && !isSettling, fillWidth: false)
+            )
+            Rectangle()
+                .fill(Color.secondary.opacity(0.18))
+                .frame(width: 1)
+
+            HStack(spacing: 8) {
+                Text(label)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                if !activity.steps.isEmpty {
+                    Button {
+                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
+                            ribbonStepsExpanded = true
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text("\(activity.steps.count) \(activity.steps.count == 1 ? "step" : "steps")")
+                            Image(systemName: "chevron.down")
+                                .font(.caption2.weight(.semibold))
+                        }
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 10)
+        }
+        .frame(height: 38)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .background {
+            RoundedRectangle(cornerRadius: 12)
+                .fill(Color(.secondarySystemBackground))
+        }
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(isSettling ? Color.secondary.opacity(0.25) : stageTint.opacity(0.24), lineWidth: 1)
+        )
+    }
+
+    private func cockpitCard(
+        activity: ChatTurnActivity,
+        sceneKind: ActivitySceneKind,
+        stageTint: Color,
+        planProgress: ChatPlanProgress?,
+        folded: (earlier: Int, shown: [ChatTurnStep], later: Int),
+        displaySteps: [ChatTurnStep],
+        canCollapseToRibbon: Bool
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ActivitySceneStageSplitLayout {
+                ActivitySceneView(
+                    kind: sceneKind,
+                    stopping: isStopping || isSettling,
+                    width: 136,
+                    height: 76,
+                    stageStyle: .diorama(tint: stageTint, ambientPulse: !isStopping && !isSettling, fillWidth: true)
+                )
+                Rectangle()
+                    .fill(Color.secondary.opacity(0.18))
+                telemetry(activity: activity, canCollapseToRibbon: canCollapseToRibbon)
+            }
+
+            // The harness sees a script as one tool call; its inner calls only show up here.
+            if let script = activity.activeScript {
+                Divider()
+                ChatLiveScriptView(script: script, now: now, live: !isStopping)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+            }
+
+            // Plan checklist progress bar (when set_plan / TodoWrite was used)
+            if let plan = planProgress {
+                Divider()
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Label("Plan", systemImage: "list.bullet.clipboard")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text(plan.progressLabel)
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    ProgressView(value: Double(plan.completed), total: Double(max(1, plan.total)))
+                        .tint(plan.failed > 0 ? .orange : .accentColor)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+            }
+
+            if !displaySteps.isEmpty {
+                Divider()
+                VStack(alignment: .leading, spacing: 6) {
+                    if !showAllSteps && folded.earlier > 0 {
+                        Button("Show \(folded.earlier) earlier step\(folded.earlier == 1 ? "" : "s")") {
+                            withAnimation(.easeInOut(duration: 0.2)) { showAllSteps = true }
+                        }
+                        .font(.caption.weight(.medium))
+                    }
+                    ForEach(displaySteps, id: \.key) { step in
+                        ChatTurnStepRowView(step: step, live: !isStopping)
+                    }
+                    if !showAllSteps && folded.later > 0 {
+                        Text("+\(folded.later) planned")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .padding(.leading, 22)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .background {
+            // The shadow sits on the static backdrop, not the container: shadowing the
+            // container would re-render the animated stage offscreen every frame.
+            RoundedRectangle(cornerRadius: 12)
+                .fill(Color(.secondarySystemBackground))
+                .shadow(color: (isStopping || isSettling) ? .clear : stageTint.opacity(0.08), radius: 10, y: 2)
+        }
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke((isStopping || isSettling) ? Color.secondary.opacity(0.25) : stageTint.opacity(0.28), lineWidth: 1)
+        )
+    }
+
+    private func telemetry(activity: ChatTurnActivity, canCollapseToRibbon: Bool) -> some View {
         let headline: String = {
             if isStopping { return "Stopping turn…" }
+            if isSettling { return "Finishing turn…" }
             if awaitingApproval { return "Waiting for your approval" }
             let raw = activity.status.phrase
             guard !raw.isEmpty else { return "Working on it…" }
@@ -305,10 +454,30 @@ struct ChatLiveActivityCardView: View {
         }()
 
         return VStack(alignment: .leading, spacing: 6) {
-            Text(headline)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(isStopping ? .secondary : .primary)
-                .lineLimit(2)
+            HStack(spacing: 6) {
+                Text(headline)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(isStopping ? .secondary : .primary)
+                    .lineLimit(2)
+
+                if canCollapseToRibbon {
+                    Spacer(minLength: 4)
+                    Button {
+                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
+                            ribbonStepsExpanded = false
+                        }
+                    } label: {
+                        HStack(spacing: 2) {
+                            Text("Compact")
+                            Image(systemName: "chevron.up")
+                                .font(.caption2.weight(.semibold))
+                        }
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
 
             if !isStopping, let target = activity.activeTarget, !target.isEmpty {
                 HStack(spacing: 5) {
@@ -376,6 +545,7 @@ struct ChatLiveActivityCardView: View {
     /// for tests and builds, else the persona's colour.
     private func stageTint(activity: ChatTurnActivity) -> Color {
         if isStopping { return .secondary }
+        if isSettling { return .green }
         if awaitingApproval || activity.quiet { return .orange }
         switch activity.status.kind {
         case .tests, .build: return .green
@@ -386,12 +556,47 @@ struct ChatLiveActivityCardView: View {
 
     private func phaseBadge(activity: ChatTurnActivity) -> String {
         if isStopping { return "Stopping" }
+        if isSettling { return "Finishing" }
         if awaitingApproval { return "Needs you" }
+        if isDraftingProse && activity.timingPhase != .tool { return "Drafting" }
         switch activity.timingPhase {
         case .thinking: return "Thinking"
         case .tool: return "Working"
         case .writingReply: return "Drafting"
         }
+    }
+}
+
+extension ChatLiveActivityCardView where StreamedContent == EmptyView {
+    init(
+        speakerName: String,
+        events: [API.RunEvent],
+        since: String?,
+        awaitingApproval: Bool,
+        onStop: (() -> Void)?,
+        persona: API.PersonaSummary? = nil,
+        harness: API.Harness? = nil,
+        client: APIClient? = nil,
+        isStopping: Bool = false,
+        isSettling: Bool = false,
+        isDraftingProse: Bool = false,
+        hasVisibleText: Bool = false,
+        showOpeningLine: Bool = true
+    ) {
+        self.speakerName = speakerName
+        self.events = events
+        self.since = since
+        self.awaitingApproval = awaitingApproval
+        self.onStop = onStop
+        self.persona = persona
+        self.harness = harness
+        self.client = client
+        self.isStopping = isStopping
+        self.isSettling = isSettling
+        self.isDraftingProse = isDraftingProse
+        self.hasVisibleText = hasVisibleText
+        self.showOpeningLine = showOpeningLine
+        self.streamedContent = { EmptyView() }
     }
 }
 

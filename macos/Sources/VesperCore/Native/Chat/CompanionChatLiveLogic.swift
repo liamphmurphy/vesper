@@ -106,4 +106,17 @@ public enum CompanionChatLiveLogic {
             confirmedOpening: confirmedOpening
         )
     }
+
+    /// Unified text-first blocks for a running turn (or empty when the stream belongs to another run).
+    @MainActor
+    public static func streamBlocks(stream: ChatStreamingTurn?, runId: String?, confirmedOpening: String?) -> ChatLiveStreamBlocks {
+        if let stream, let runId, !runId.isEmpty, !stream.runId.isEmpty, stream.runId != runId {
+            return ChatLiveCaptionLogic.streamBlocks(closedSegments: [], liveText: "", confirmedOpening: confirmedOpening)
+        }
+        return ChatLiveCaptionLogic.streamBlocks(
+            closedSegments: stream?.closedSegments ?? [],
+            liveText: stream?.rawText ?? "",
+            confirmedOpening: confirmedOpening
+        )
+    }
 }
