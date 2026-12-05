@@ -431,7 +431,7 @@ public enum OnboardingLogic {
             icon: "dashboard",
             badge: "Workbench",
             tagline: "Built-in power tools plus your own SQLite Custom Apps",
-            summary: "Open the Apps icon in the sidebar for Vesper’s built-in workbench tools—and ask any persona to scaffold sandboxed Custom Apps with their own SQLite database.",
+            summary: "Open Home in the sidebar for Vesper’s built-in workbench tools—and ask any persona to scaffold sandboxed Custom Apps with their own SQLite database.",
             highlights: [
                 "Build visual Workflows and recurring Scheduled automations",
                 "Study with guided Learn courses, inspect Reports, and test APIs in HTTP Client",
