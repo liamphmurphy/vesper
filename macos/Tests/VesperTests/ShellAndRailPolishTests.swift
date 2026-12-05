@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import Testing
 import VesperCore
 @testable import Vesper
@@ -251,5 +252,72 @@ struct ShellAndRailPolishTests {
         for icon in iconNames {
             #expect(SidebarIcons.table[icon] != nil, "Missing SidebarIcons.table entry for '\(icon)'")
         }
+    }
+
+    @Test("RailButton resolves custom palette tokens for active, hover, and idle states")
+    func railButtonResolvesCustomPaletteTokens() throws {
+        let theme = ThemeTokens(
+            mode: .dark,
+            colors: [
+                "accent": "#E05A47",
+                "text": "#F5F2EB",
+                "text-secondary": "#8F8B82",
+                "selected": "#33221F",
+                "hover": "#242220",
+            ]
+        )
+
+        let active = RailButton.resolvedColors(for: theme, isActive: true, hovering: false, isEnabled: true)
+        try assertRGBEqual(active.tint, theme.nsColor("accent", fallback: .controlAccentColor))
+        try assertRGBEqual(active.activeBar, theme.nsColor("accent", fallback: .controlAccentColor))
+        try assertRGBEqual(active.background, theme.nsColor("selected", fallback: .clear))
+
+        let hovered = RailButton.resolvedColors(for: theme, isActive: false, hovering: true, isEnabled: true)
+        try assertRGBEqual(hovered.tint, theme.nsColor("text", fallback: .labelColor))
+        try assertRGBEqual(hovered.background, theme.nsColor("hover", fallback: .clear))
+
+        let idle = RailButton.resolvedColors(for: theme, isActive: false, hovering: false, isEnabled: true)
+        try assertRGBEqual(idle.tint, theme.nsColor("text-secondary", fallback: .secondaryLabelColor))
+        #expect(idle.background == .clear)
+
+        let disabledHover = RailButton.resolvedColors(for: theme, isActive: false, hovering: true, isEnabled: false)
+        #expect(disabledHover.background == .clear)
+
+        let button = RailButton { _ in }
+        button.configure(RailItem(id: "settings", label: "Settings", icon: "gear", active: true), theme: theme)
+        try assertRGBEqual(try #require(button.contentTintColor), theme.nsColor("accent", fallback: .controlAccentColor))
+    }
+
+    @Test("Sidebar BadgeView and TabStripView activity dots resolve custom palette tokens")
+    func sidebarBadgesAndTabDotsUseCustomPalette() throws {
+        let theme = ThemeTokens(
+            mode: .dark,
+            colors: [
+                "accent": "#2E90FA",
+                "text-secondary": "#98A2B3",
+                "state-done": "#17B26A",
+                "state-progress": "#F79009",
+                "state-human": "#9E77ED",
+                "pill-blocked-fg": "#F04438",
+            ]
+        )
+
+        try assertRGBEqual(NSColor(BadgeView.toneColor(.accent, theme: theme)), theme.nsColor("accent", fallback: .controlAccentColor))
+        try assertRGBEqual(NSColor(BadgeView.toneColor(.neutral, theme: theme)), theme.nsColor("text-secondary", fallback: .secondaryLabelColor))
+        try assertRGBEqual(NSColor(BadgeView.toneColor(.done, theme: theme)), theme.nsColor("state-done", fallback: .systemGreen))
+        try assertRGBEqual(NSColor(BadgeView.toneColor(.danger, theme: theme)), theme.nsColor("pill-blocked-fg", fallback: .systemRed))
+
+        try assertRGBEqual(NSColor(TabStripView.activityColor(for: .running, theme: theme)), theme.nsColor("accent", fallback: .controlAccentColor))
+        try assertRGBEqual(NSColor(TabStripView.activityColor(for: .needsAttention, theme: theme)), theme.nsColor("state-progress", fallback: .systemOrange))
+        try assertRGBEqual(NSColor(TabStripView.activityColor(for: .unread, theme: theme)), theme.nsColor("state-human", fallback: .systemPurple))
+    }
+
+    private func assertRGBEqual(_ lhs: NSColor, _ rhs: NSColor, tolerance: CGFloat = 0.01) throws {
+        let a = try #require(lhs.usingColorSpace(.sRGB))
+        let b = try #require(rhs.usingColorSpace(.sRGB))
+        #expect(abs(a.redComponent - b.redComponent) < tolerance)
+        #expect(abs(a.greenComponent - b.greenComponent) < tolerance)
+        #expect(abs(a.blueComponent - b.blueComponent) < tolerance)
+        #expect(abs(a.alphaComponent - b.alphaComponent) < tolerance)
     }
 }

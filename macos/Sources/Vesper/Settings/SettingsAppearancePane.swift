@@ -11,6 +11,28 @@ struct SettingsAppearancePane: View {
     @State private var hexError: String?
     @State private var statusMessage: String?
     @State private var showAdvancedColors = false
+    @AppStorage(AppsHomeLogic.showSecondaryToolsDefaultsKey) private var showSecondaryTools = false
+    @AppStorage(AppsHomeLogic.pinnedSecondaryToolsDefaultsKey) private var pinnedSecondaryToolsRaw = ""
+    @State private var showPinnedToolsList = false
+
+    private var pinnedToolHrefs: Set<String> {
+        AppsHomeLogic.decodePinnedToolHrefs(pinnedSecondaryToolsRaw)
+    }
+
+    private func bindingForPinnedTool(_ href: String) -> Binding<Bool> {
+        Binding(
+            get: { pinnedToolHrefs.contains(href) },
+            set: { enabled in
+                var next = pinnedToolHrefs
+                if enabled {
+                    next.insert(href)
+                } else {
+                    next.remove(href)
+                }
+                pinnedSecondaryToolsRaw = AppsHomeLogic.encodePinnedToolHrefs(next)
+            }
+        )
+    }
 
     private var pref: AppearancePreference {
         aux.app?.settings.settings.effectiveAppearance ?? .macOSDefault
@@ -146,6 +168,47 @@ struct SettingsAppearancePane: View {
                 Text("Size of persona profile pictures in chat transcripts (24pt, 36pt, or 48pt). Narrow docked chat panels cap at Medium.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            }
+
+            SettingsCard(
+                "Navigation & Progressive Disclosure",
+                subtitle: "Keep Home calm by surfacing specialized tools only when you opt in."
+            ) {
+                Toggle("Show secondary & experimental tools in Home sidebar", isOn: $showSecondaryTools)
+                Text("Specialized tools (War Room, CodeGraph, DB Studio, Eval Lab, HTTP Client, Recorder, etc.) stay tucked away until opted in, and remain accessible anytime via \u{2318}K or Custom Apps.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                if !showSecondaryTools {
+                    Divider()
+                    let pinnedCount = pinnedToolHrefs.count
+                    let disclosureTitle = pinnedCount > 0
+                        ? "Pin individual tools to Home (\(pinnedCount) pinned)"
+                        : "Pin individual tools to Home"
+                    DisclosureGroup(disclosureTitle, isExpanded: $showPinnedToolsList) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            let tools = AppsHomeLogic.secondaryToolEntries(devWorkspaceEnabled: true)
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 185), spacing: 8)], spacing: 6) {
+                                ForEach(tools) { tool in
+                                    Toggle(isOn: bindingForPinnedTool(tool.href)) {
+                                        Label(tool.label, systemImage: SidebarIcons.symbolName(tool.icon))
+                                            .font(.callout)
+                                            .lineLimit(1)
+                                    }
+                                    .toggleStyle(.checkbox)
+                                }
+                            }
+                            if pinnedCount > 0 {
+                                Button("Clear pinned tools") {
+                                    pinnedSecondaryToolsRaw = ""
+                                }
+                                .controlSize(.small)
+                                .padding(.top, 2)
+                            }
+                        }
+                        .padding(.top, 6)
+                    }
+                }
             }
 
             SettingsCard("Color palette", subtitle: "Select a preset or customize every token for Dark and Light modes.") {
