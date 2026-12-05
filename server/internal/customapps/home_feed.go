@@ -27,26 +27,44 @@ type HomeFeedAction struct {
 	Kind  string `json:"kind,omitempty"` // "navigate" | "dismiss"
 }
 
-// HomeFeedCard is the declarative native SwiftUI payload produced by a Custom App's
-// manifest.home_feed hook. No WebKit/WKWebView is ever mounted on Home.
-type HomeFeedCard struct {
+// HomeFeedCardView is one toggleable sub-view inside a native Home card
+// (e.g. "Net Worth" vs "Budget Health").
+type HomeFeedCardView struct {
 	ID          string           `json:"id"`
-	AppID       uuid.UUID        `json:"app_id"`
-	Slug        string           `json:"slug"`
-	AppName     string           `json:"app_name"`
-	Category    string           `json:"category"`
-	Kind        string           `json:"kind"`
-	Title       string           `json:"title"`
+	Label       string           `json:"label"`
+	Kind        string           `json:"kind,omitempty"`
+	Title       string           `json:"title,omitempty"`
 	Subtitle    string           `json:"subtitle,omitempty"`
 	MetricValue string           `json:"metric_value,omitempty"`
 	MetricDelta string           `json:"metric_delta,omitempty"`
 	Items       []HomeFeedItem   `json:"items,omitempty"`
 	Sparkline   []float64        `json:"sparkline,omitempty"`
 	Accent      string           `json:"accent,omitempty"`
-	Href        string           `json:"href"`
+	Href        string           `json:"href,omitempty"`
 	Actions     []HomeFeedAction `json:"actions,omitempty"`
-	Priority    int              `json:"priority"`
-	UpdatedAt   time.Time        `json:"updated_at"`
+}
+
+// HomeFeedCard is the declarative native SwiftUI payload produced by a Custom App's
+// manifest.home_feed hook. No WebKit/WKWebView is ever mounted on Home.
+type HomeFeedCard struct {
+	ID          string             `json:"id"`
+	AppID       uuid.UUID          `json:"app_id"`
+	Slug        string             `json:"slug"`
+	AppName     string             `json:"app_name"`
+	Category    string             `json:"category"`
+	Kind        string             `json:"kind"`
+	Title       string             `json:"title"`
+	Subtitle    string             `json:"subtitle,omitempty"`
+	MetricValue string             `json:"metric_value,omitempty"`
+	MetricDelta string             `json:"metric_delta,omitempty"`
+	Items       []HomeFeedItem     `json:"items,omitempty"`
+	Sparkline   []float64          `json:"sparkline,omitempty"`
+	Accent      string             `json:"accent,omitempty"`
+	Href        string             `json:"href"`
+	Actions     []HomeFeedAction   `json:"actions,omitempty"`
+	Views       []HomeFeedCardView `json:"views,omitempty"`
+	Priority    int                `json:"priority"`
+	UpdatedAt   time.Time          `json:"updated_at"`
 }
 
 // EvaluateHomeFeed evaluates every enabled Custom App's declarative home_feed
@@ -109,19 +127,117 @@ func (s *Service) evaluateAppHomeCard(ctx context.Context, ws, userID uuid.UUID,
 		Priority:  priority,
 		UpdatedAt: app.UpdatedAt,
 	}
-	if strings.TrimSpace(hf.Query) == "" {
-		return card
+	if strings.TrimSpace(hf.Query) != "" {
+		res := s.evaluateHomeQuery(ctx, ws, userID, app.Slug, hf.Query)
+		applyHomeQueryPayload(res, &card.Title, &card.Subtitle, &card.MetricValue, &card.MetricDelta, &card.Href, &card.Accent, &card.Sparkline, &card.Items)
 	}
 
+	if len(hf.Views) > 0 {
+		views := make([]HomeFeedCardView, 0, len(hf.Views))
+		for i, vs := range hf.Views {
+			id := strings.TrimSpace(vs.ID)
+			if id == "" {
+				id = slugifyHomeViewID(vs.Label, i)
+			}
+			vKind := strings.TrimSpace(vs.Kind)
+			if vKind == "" {
+				vKind = kind
+			}
+			vTitle := strings.TrimSpace(vs.Title)
+			if vTitle == "" {
+				vTitle = title
+			}
+			vSubtitle := strings.TrimSpace(vs.Subtitle)
+			vAccent := strings.TrimSpace(vs.Accent)
+			if vAccent == "" {
+				vAccent = hf.Accent
+			}
+			vHref := strings.TrimSpace(vs.Href)
+			if vHref == "" {
+				vHref = card.Href
+			}
+			view := HomeFeedCardView{
+				ID:       id,
+				Label:    strings.TrimSpace(vs.Label),
+				Kind:     vKind,
+				Title:    vTitle,
+				Subtitle: vSubtitle,
+				Accent:   vAccent,
+				Href:     vHref,
+			}
+			if strings.TrimSpace(vs.Query) != "" {
+				res := s.evaluateHomeQuery(ctx, ws, userID, app.Slug, vs.Query)
+				applyHomeQueryPayload(res, &view.Title, &view.Subtitle, &view.MetricValue, &view.MetricDelta, &view.Href, &view.Accent, &view.Sparkline, &view.Items)
+			}
+			views = append(views, view)
+		}
+		card.Views = views
+
+		// When the app defines views without a top-level query, mirror the first view
+		// onto the top-level card so clients that only read flat fields still render cleanly.
+		if strings.TrimSpace(hf.Query) == "" && len(views) > 0 {
+			first := views[0]
+			if first.Kind != "" {
+				card.Kind = first.Kind
+			}
+			if first.Title != "" {
+				card.Title = first.Title
+			}
+			if first.Subtitle != "" {
+				card.Subtitle = first.Subtitle
+			}
+			if first.MetricValue != "" {
+				card.MetricValue = first.MetricValue
+			}
+			if first.MetricDelta != "" {
+				card.MetricDelta = first.MetricDelta
+			}
+			if len(first.Sparkline) > 0 {
+				card.Sparkline = first.Sparkline
+			}
+			if len(first.Items) > 0 {
+				card.Items = first.Items
+			}
+			if first.Accent != "" {
+				card.Accent = first.Accent
+			}
+			if first.Href != "" {
+				card.Href = first.Href
+			}
+		}
+	}
+
+	return card
+}
+
+type homeQueryOutcome struct {
+	res *SQLResult
+	err error
+}
+
+func (s *Service) evaluateHomeQuery(ctx context.Context, ws, userID uuid.UUID, slug, query string) homeQueryOutcome {
 	qctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 	defer cancel()
-	res, err := s.QuerySQL(qctx, ws, userID, app.Slug, hf.Query, nil)
+	res, err := s.QuerySQL(qctx, ws, userID, slug, query, nil)
 	if err != nil {
-		card.Subtitle = fmt.Sprintf("Home feed query unavailable: %v", err)
-		return card
+		return homeQueryOutcome{err: err}
 	}
-	if len(res.Rows) == 0 {
-		return card
+	return homeQueryOutcome{res: &res}
+}
+
+func applyHomeQueryPayload(
+	out homeQueryOutcome,
+	title, subtitle, metricValue, metricDelta, href, accent *string,
+	sparkline *[]float64,
+	items *[]HomeFeedItem,
+) {
+	if out.err != nil {
+		*subtitle = fmt.Sprintf("Home feed query unavailable: %v", out.err)
+		return
+	}
+	res := out.res
+	if res == nil || len(res.Rows) == 0 {
+		return
 	}
 
 	colNames := make(map[string]string, len(res.Columns))
@@ -177,25 +293,25 @@ func (s *Service) evaluateAppHomeCard(ctx context.Context, ws, userID uuid.UUID,
 	if len(res.Rows) == 1 && !hasCol("label") && hasCol("metric", "metric_value", "value", "items_json", "items", "sparkline", "sparkline_json", "title") {
 		row := res.Rows[0]
 		if v := cellStr(row, "title"); v != "" {
-			card.Title = v
+			*title = v
 		}
 		if v := cellStr(row, "subtitle", "detail"); v != "" {
-			card.Subtitle = v
+			*subtitle = v
 		}
 		if v := cellStr(row, "metric_value", "metric", "value"); v != "" {
-			card.MetricValue = v
+			*metricValue = v
 		}
 		if v := cellStr(row, "metric_delta", "delta"); v != "" {
-			card.MetricDelta = v
+			*metricDelta = v
 		}
 		if v := cellStr(row, "href"); strings.HasPrefix(v, "/") {
-			card.Href = v
+			*href = v
 		}
 		if v := cellStr(row, "accent"); v != "" {
-			card.Accent = v
+			*accent = v
 		}
 		if v := cellStr(row, "sparkline_json", "sparkline"); v != "" {
-			card.Sparkline = parseSparkline(v)
+			*sparkline = parseSparkline(v)
 		}
 		if v := cellStr(row, "items_json", "items"); v != "" {
 			var parsed []HomeFeedItem
@@ -203,15 +319,15 @@ func (s *Service) evaluateAppHomeCard(ctx context.Context, ws, userID uuid.UUID,
 				if len(parsed) > 5 {
 					parsed = parsed[:5]
 				}
-				card.Items = parsed
+				*items = parsed
 			}
 		}
-		return card
+		return
 	}
 
 	// Multi-row (or label/detail) result: map up to 5 rows into native list/checklist/timeline items.
 	maxRows := min(len(res.Rows), 5)
-	items := make([]HomeFeedItem, 0, maxRows)
+	built := make([]HomeFeedItem, 0, maxRows)
 	for i := 0; i < maxRows; i++ {
 		row := res.Rows[i]
 		label := cellStr(row, "label", "title", "name")
@@ -229,20 +345,19 @@ func (s *Service) evaluateAppHomeCard(ctx context.Context, ws, userID uuid.UUID,
 				detail = strings.TrimSpace(fmt.Sprint(v))
 			}
 		}
-		href := cellStr(row, "href")
-		if href != "" && !strings.HasPrefix(href, "/") {
-			href = ""
+		itemHref := cellStr(row, "href")
+		if itemHref != "" && !strings.HasPrefix(itemHref, "/") {
+			itemHref = ""
 		}
-		items = append(items, HomeFeedItem{
+		built = append(built, HomeFeedItem{
 			Label:  label,
 			Detail: detail,
 			Done:   cellBool(row, "done", "completed"),
 			Tone:   cellStr(row, "tone"),
-			Href:   href,
+			Href:   itemHref,
 		})
 	}
-	card.Items = items
-	return card
+	*items = built
 }
 
 func parseSparkline(raw string) []float64 {

@@ -1338,6 +1338,7 @@ type HomeCard struct {
 	DismissedAt   *time.Time
 	CreatedAt     time.Time
 	UpdatedAt     time.Time
+	ViewsJson     json.RawMessage
 }
 
 type HttpEnvironment struct {

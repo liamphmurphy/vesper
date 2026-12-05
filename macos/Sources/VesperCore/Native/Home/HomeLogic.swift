@@ -5,6 +5,64 @@ public enum HomeLogic {
     public static let navId = "home"
     public static let lensDefaultsKey = "VesperHomeActiveLens"
 
+    public static func cardViewDefaultsKey(for cardId: String) -> String {
+        "VesperHomeCardView:\(cardId)"
+    }
+
+    public struct ResolvedHomeCard: Sendable, Equatable {
+        public var activeViewId: String?
+        public var kind: String
+        public var title: String
+        public var subtitle: String?
+        public var metricValue: String?
+        public var metricDelta: String?
+        public var items: [HomeCardItem]
+        public var sparkline: [Double]
+        public var accent: String?
+        public var href: String?
+        public var actions: [HomeCardAction]
+    }
+
+    /// Resolves the effective display payload for a HomeCard given an optional
+    /// user-selected sub-view ID. When the card defines 2+ views, falls back to
+    /// the first view if `selectedViewId` is nil or no longer present.
+    public static func resolveCard(_ card: HomeCard, selectedViewId: String?) -> ResolvedHomeCard {
+        if let views = card.views, views.count >= 2 {
+            let active = views.first(where: { $0.id == selectedViewId }) ?? views[0]
+            let resolvedKind = (active.kind?.isEmpty == false) ? active.kind! : card.kind
+            let resolvedTitle = (active.title?.isEmpty == false) ? active.title! : card.title
+            let resolvedAccent = (active.accent?.isEmpty == false) ? active.accent : card.accent
+            let resolvedHref = (active.href?.isEmpty == false) ? active.href : card.href
+            let resolvedActions = (active.actions?.isEmpty == false) ? (active.actions ?? []) : (card.actions ?? [])
+            return ResolvedHomeCard(
+                activeViewId: active.id,
+                kind: resolvedKind,
+                title: resolvedTitle,
+                subtitle: active.subtitle,
+                metricValue: active.metricValue,
+                metricDelta: active.metricDelta,
+                items: active.items ?? [],
+                sparkline: active.sparkline ?? [],
+                accent: resolvedAccent,
+                href: resolvedHref,
+                actions: resolvedActions
+            )
+        }
+        return ResolvedHomeCard(
+            activeViewId: nil,
+            kind: card.kind,
+            title: card.title,
+            subtitle: card.subtitle,
+            metricValue: card.metricValue,
+            metricDelta: card.metricDelta,
+            items: card.items ?? [],
+            sparkline: card.sparkline ?? [],
+            accent: card.accent,
+            href: card.href,
+            actions: card.actions ?? []
+        )
+    }
+
     public struct SummaryPill: Sendable, Equatable, Identifiable {
         public var id: String
         public var label: String

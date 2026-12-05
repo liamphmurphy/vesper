@@ -67,22 +67,29 @@ func TestHomeFeedMCPToolsRoundTrip(t *testing.T) {
 		RunID: &runRow.ID,
 	}
 
-	// Post a Home card via MCP tool
+	// Post a Home card with toggleable views via MCP tool
 	res, err := ByName["post_home_card"].call(ctx, d, caller, json.RawMessage(`{
 		"source_id": "morning-brief",
 		"category": "personal",
-		"kind": "list",
-		"title": "Morning Digest",
-		"items": [{"label": "1 due decision review"}],
-		"accent": "teal",
+		"kind": "metric",
+		"title": "Finances",
+		"metric_value": "$296,157",
+		"accent": "green",
+		"views": [
+			{"label": "Net Worth", "kind": "metric", "title": "Finances — Net Worth", "metric_value": "$296,157", "sparkline": [1085, 1151, -747]},
+			{"label": "Budget Health", "kind": "list", "title": "Finances — Budget Health", "metric_value": "$8,448 / $7,050", "accent": "amber", "items": [{"label": "Fixed", "detail": "$2,125 / $2,590", "tone": "positive"}]}
+		],
 		"ttl_hours": 8
 	}`))
 	if err != nil {
 		t.Fatalf("post_home_card: %v", err)
 	}
 	posted := res.(map[string]any)["card"].(home.Card)
-	if posted.Title != "Morning Digest" || posted.Source != "persona" || posted.ExpiresAt == nil {
+	if posted.Title != "Finances" || posted.Source != "persona" || posted.ExpiresAt == nil {
 		t.Fatalf("unexpected posted card: %+v", posted)
+	}
+	if len(posted.Views) != 2 || posted.Views[0].ID != "net-worth" || posted.Views[1].ID != "budget-health" {
+		t.Fatalf("unexpected posted views: %+v", posted.Views)
 	}
 
 	// List Home feed via read-only MCP tool
@@ -91,8 +98,8 @@ func TestHomeFeedMCPToolsRoundTrip(t *testing.T) {
 		t.Fatalf("list_home_feed: %v", err)
 	}
 	cards := listed.(map[string]any)["cards"].([]home.Card)
-	if len(cards) != 1 || cards[0].ID != posted.ID {
-		t.Fatalf("expected 1 listed card, got %+v", cards)
+	if len(cards) != 1 || cards[0].ID != posted.ID || len(cards[0].Views) != 2 {
+		t.Fatalf("expected 1 listed card with 2 views, got %+v", cards)
 	}
 
 	// Dismiss via MCP tool

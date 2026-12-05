@@ -29,6 +29,7 @@ type postHomeCardIn struct {
 	Accent      string            `json:"accent,omitempty" jsonschema:"Optional accent color hint: accent, green, blue, amber, orange, pink, teal, red"`
 	Href        string            `json:"href,omitempty" jsonschema:"Optional internal Vesper path starting with / (e.g. /knowledge/..., /apps/..., /chat/...)"`
 	Actions     []home.CardAction `json:"actions,omitempty" jsonschema:"Up to 3 quick-action buttons with label and internal href"`
+	Views       []home.CardView   `json:"views,omitempty" jsonschema:"Optional 2-5 toggleable sub-views (e.g. Net Worth / Budget Health) rendered as a segmented pill inside the card"`
 	Priority    int               `json:"priority,omitempty" jsonschema:"Sort priority 0-100 (default 50)"`
 	TTLHours    *float64          `json:"ttl_hours,omitempty" jsonschema:"Hours until card auto-expires from Home (default 24h; keeps Home clean)"`
 }
@@ -103,6 +104,7 @@ func postHomeCardTool(ctx context.Context, d Deps, c agents.Caller, in postHomeC
 		Accent:      in.Accent,
 		Href:        in.Href,
 		Actions:     in.Actions,
+		Views:       in.Views,
 		Priority:    in.Priority,
 		TTLHours:    in.TTLHours,
 	})

@@ -68,6 +68,22 @@ type CardAction struct {
 	Kind  string `json:"kind,omitempty"`
 }
 
+// CardView is one toggleable sub-view inside a native Home card (e.g. Net Worth vs Budget Health).
+type CardView struct {
+	ID          string       `json:"id,omitempty"`
+	Label       string       `json:"label"`
+	Kind        string       `json:"kind,omitempty"`
+	Title       string       `json:"title,omitempty"`
+	Subtitle    string       `json:"subtitle,omitempty"`
+	MetricValue string       `json:"metric_value,omitempty"`
+	MetricDelta string       `json:"metric_delta,omitempty"`
+	Items       []CardItem   `json:"items,omitempty"`
+	Sparkline   []float64    `json:"sparkline,omitempty"`
+	Accent      string       `json:"accent,omitempty"`
+	Href        string       `json:"href,omitempty"`
+	Actions     []CardAction `json:"actions,omitempty"`
+}
+
 // Card is the unified native SwiftUI card representation for both stored
 // home_cards (Persona MCP / pushed Custom App cards) and live-evaluated
 // Custom App manifest.home_feed cards.
@@ -88,6 +104,7 @@ type Card struct {
 	Accent      string       `json:"accent,omitempty"`
 	Href        string       `json:"href,omitempty"`
 	Actions     []CardAction `json:"actions,omitempty"`
+	Views       []CardView   `json:"views,omitempty"`
 	Priority    int          `json:"priority"`
 	Dismissible bool         `json:"dismissible"`
 	ExpiresAt   *time.Time   `json:"expires_at,omitempty"`
@@ -112,6 +129,7 @@ type PostCardInput struct {
 	Accent      string       `json:"accent,omitempty"`
 	Href        string       `json:"href,omitempty"`
 	Actions     []CardAction `json:"actions,omitempty"`
+	Views       []CardView   `json:"views,omitempty"`
 	Priority    int          `json:"priority,omitempty"`
 	TTLHours    *float64     `json:"ttl_hours,omitempty"`
 	ExpiresAt   *time.Time   `json:"expires_at,omitempty"`
@@ -327,6 +345,11 @@ func (s *Service) PostCard(ctx context.Context, ws, userID uuid.UUID, in PostCar
 		actions = []CardAction{}
 	}
 
+	views, err := normalizeCardViews(in.Views)
+	if err != nil {
+		return Card{}, err
+	}
+
 	var expiresAt *time.Time
 	if in.ExpiresAt != nil {
 		t := in.ExpiresAt.UTC()
@@ -351,6 +374,10 @@ func (s *Service) PostCard(ctx context.Context, ws, userID uuid.UUID, in PostCar
 		return Card{}, err
 	}
 	actionsJSON, err := json.Marshal(actions)
+	if err != nil {
+		return Card{}, err
+	}
+	viewsJSON, err := json.Marshal(views)
 	if err != nil {
 		return Card{}, err
 	}
@@ -387,16 +414,17 @@ func (s *Service) PostCard(ctx context.Context, ws, userID uuid.UUID, in PostCar
 				    accent = $12,
 				    href = $13,
 				    actions_json = $14,
-				    priority = $15,
-				    expires_at = $16,
+				    views_json = $15,
+				    priority = $16,
+				    expires_at = $17,
 				    updated_at = now()
 				WHERE id = $1
 				RETURNING id, source, source_id, source_label, source_slug, category, kind,
 				          title, subtitle, metric_value, metric_delta, items_json, sparkline_json,
-				          accent, href, actions_json, priority, expires_at, created_at, updated_at
+				          accent, href, actions_json, views_json, priority, expires_at, created_at, updated_at
 			`, existingID, sourceLabel, sourceSlug, category, kind, title, subtitle,
 				strings.TrimSpace(in.MetricValue), strings.TrimSpace(in.MetricDelta),
-				itemsJSON, sparkJSON, accent, href, actionsJSON, priority, expiresAt)
+				itemsJSON, sparkJSON, accent, href, actionsJSON, viewsJSON, priority, expiresAt)
 			return scanStoredCard(row)
 		}
 	}
@@ -405,15 +433,125 @@ func (s *Service) PostCard(ctx context.Context, ws, userID uuid.UUID, in PostCar
 		INSERT INTO home_cards (
 			workspace_id, user_id, source, source_id, source_label, source_slug,
 			category, kind, title, subtitle, metric_value, metric_delta,
-			items_json, sparkline_json, accent, href, actions_json, priority, expires_at
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
+			items_json, sparkline_json, accent, href, actions_json, views_json, priority, expires_at
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
 		RETURNING id, source, source_id, source_label, source_slug, category, kind,
 		          title, subtitle, metric_value, metric_delta, items_json, sparkline_json,
-		          accent, href, actions_json, priority, expires_at, created_at, updated_at
+		          accent, href, actions_json, views_json, priority, expires_at, created_at, updated_at
 	`, ws, userID, source, sourceID, sourceLabel, sourceSlug,
 		category, kind, title, subtitle, strings.TrimSpace(in.MetricValue), strings.TrimSpace(in.MetricDelta),
-		itemsJSON, sparkJSON, accent, href, actionsJSON, priority, expiresAt)
+		itemsJSON, sparkJSON, accent, href, actionsJSON, viewsJSON, priority, expiresAt)
 	return scanStoredCard(row)
+}
+
+func normalizeCardViews(in []CardView) ([]CardView, error) {
+	if len(in) == 0 {
+		return []CardView{}, nil
+	}
+	if len(in) > 5 {
+		return nil, apperr.Invalid("views", "at most 5 views are supported per card")
+	}
+	seenIDs := make(map[string]struct{}, len(in))
+	out := make([]CardView, 0, len(in))
+	for i, v := range in {
+		label := strings.TrimSpace(v.Label)
+		if label == "" {
+			return nil, apperr.Invalid("views", "views[%d].label is required", i)
+		}
+		if utf8.RuneCountInString(label) > 32 {
+			return nil, apperr.Invalid("views", "views[%d].label exceeds 32 characters", i)
+		}
+		id := strings.TrimSpace(v.ID)
+		if id == "" {
+			id = slugifyViewID(label, i)
+		}
+		if utf8.RuneCountInString(id) > 48 {
+			return nil, apperr.Invalid("views", "views[%d].id exceeds 48 characters", i)
+		}
+		if _, dup := seenIDs[id]; dup {
+			return nil, apperr.Invalid("views", "views[%d].id %q is duplicated", i, id)
+		}
+		seenIDs[id] = struct{}{}
+
+		vKind := strings.ToLower(strings.TrimSpace(v.Kind))
+		if vKind != "" {
+			switch vKind {
+			case "metric", "list", "timeline", "alert", "checklist":
+			default:
+				return nil, apperr.Invalid("views", "views[%d].kind must be metric, list, timeline, alert, or checklist", i)
+			}
+		}
+		vTitle := strings.TrimSpace(v.Title)
+		if utf8.RuneCountInString(vTitle) > 160 {
+			return nil, apperr.Invalid("views", "views[%d].title exceeds 160 characters", i)
+		}
+		vSubtitle := strings.TrimSpace(v.Subtitle)
+		if utf8.RuneCountInString(vSubtitle) > 320 {
+			return nil, apperr.Invalid("views", "views[%d].subtitle exceeds 320 characters", i)
+		}
+		vAccent := strings.ToLower(strings.TrimSpace(v.Accent))
+		if vAccent != "" {
+			switch vAccent {
+			case "accent", "green", "blue", "amber", "orange", "pink", "teal", "red":
+			default:
+				return nil, apperr.Invalid("views", "views[%d].accent is invalid", i)
+			}
+		}
+		vHref := strings.TrimSpace(v.Href)
+		if vHref != "" && !strings.HasPrefix(vHref, "/") {
+			return nil, apperr.Invalid("views", "views[%d].href must be an internal path starting with /", i)
+		}
+		vItems := v.Items
+		if len(vItems) > 8 {
+			vItems = vItems[:8]
+		}
+		vSpark := v.Sparkline
+		if len(vSpark) > 24 {
+			vSpark = vSpark[len(vSpark)-24:]
+		}
+		vActions := v.Actions
+		if len(vActions) > 3 {
+			vActions = vActions[:3]
+		}
+		out = append(out, CardView{
+			ID:          id,
+			Label:       label,
+			Kind:        vKind,
+			Title:       vTitle,
+			Subtitle:    vSubtitle,
+			MetricValue: strings.TrimSpace(v.MetricValue),
+			MetricDelta: strings.TrimSpace(v.MetricDelta),
+			Items:       vItems,
+			Sparkline:   vSpark,
+			Accent:      vAccent,
+			Href:        vHref,
+			Actions:     vActions,
+		})
+	}
+	return out, nil
+}
+
+func slugifyViewID(label string, idx int) string {
+	var b strings.Builder
+	prevDash := false
+	for _, r := range strings.ToLower(label) {
+		switch {
+		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'):
+			b.WriteRune(r)
+			prevDash = false
+		case !prevDash && b.Len() > 0:
+			b.WriteByte('-')
+			prevDash = true
+		}
+	}
+	out := strings.Trim(b.String(), "-")
+	if out == "" {
+		return fmt.Sprintf("view-%d", idx+1)
+	}
+	if len(out) > 48 {
+		out = out[:48]
+	}
+	return out
 }
 
 // DismissCard marks a stored Home card dismissed so it no longer appears on /home.
@@ -483,6 +621,40 @@ func (s *Service) ListCards(ctx context.Context, ws, userID uuid.UUID, lens stri
 			for i, a := range ac.Actions {
 				actions[i] = CardAction{Label: a.Label, Href: a.Href, Kind: a.Kind}
 			}
+			var views []CardView
+			if len(ac.Views) > 0 {
+				views = make([]CardView, len(ac.Views))
+				for i, v := range ac.Views {
+					vItems := make([]CardItem, len(v.Items))
+					for j, it := range v.Items {
+						vItems[j] = CardItem{
+							Label:  it.Label,
+							Detail: it.Detail,
+							Done:   it.Done,
+							Tone:   it.Tone,
+							Href:   it.Href,
+						}
+					}
+					vActions := make([]CardAction, len(v.Actions))
+					for j, a := range v.Actions {
+						vActions[j] = CardAction{Label: a.Label, Href: a.Href, Kind: a.Kind}
+					}
+					views[i] = CardView{
+						ID:          v.ID,
+						Label:       v.Label,
+						Kind:        v.Kind,
+						Title:       v.Title,
+						Subtitle:    v.Subtitle,
+						MetricValue: v.MetricValue,
+						MetricDelta: v.MetricDelta,
+						Items:       vItems,
+						Sparkline:   v.Sparkline,
+						Accent:      v.Accent,
+						Href:        v.Href,
+						Actions:     vActions,
+					}
+				}
+			}
 			liveBySlug[ac.Slug] = Card{
 				ID:          ac.ID,
 				Source:      "custom_app",
@@ -500,6 +672,7 @@ func (s *Service) ListCards(ctx context.Context, ws, userID uuid.UUID, lens stri
 				Accent:      ac.Accent,
 				Href:        ac.Href,
 				Actions:     actions,
+				Views:       views,
 				Priority:    ac.Priority,
 				Dismissible: false,
 				CreatedAt:   ac.UpdatedAt,
@@ -973,7 +1146,7 @@ func (s *Service) listStoredCards(ctx context.Context, ws, userID uuid.UUID) ([]
 	rows, err := s.Pool.Query(ctx, `
 		SELECT id, source, source_id, source_label, source_slug, category, kind,
 		       title, subtitle, metric_value, metric_delta, items_json, sparkline_json,
-		       accent, href, actions_json, priority, expires_at, created_at, updated_at
+		       accent, href, actions_json, views_json, priority, expires_at, created_at, updated_at
 		FROM home_cards
 		WHERE workspace_id = $1 AND user_id = $2
 		  AND dismissed_at IS NULL
@@ -1007,11 +1180,12 @@ func scanStoredCard(r rowScanner) (Card, error) {
 		itemsRaw   []byte
 		sparkRaw   []byte
 		actionsRaw []byte
+		viewsRaw   []byte
 	)
 	if err := r.Scan(
 		&id, &c.Source, &c.SourceID, &c.SourceLabel, &c.SourceSlug,
 		&c.Category, &c.Kind, &c.Title, &c.Subtitle, &c.MetricValue, &c.MetricDelta,
-		&itemsRaw, &sparkRaw, &c.Accent, &c.Href, &actionsRaw,
+		&itemsRaw, &sparkRaw, &c.Accent, &c.Href, &actionsRaw, &viewsRaw,
 		&c.Priority, &c.ExpiresAt, &c.CreatedAt, &c.UpdatedAt,
 	); err != nil {
 		return Card{}, err
@@ -1026,6 +1200,9 @@ func scanStoredCard(r rowScanner) (Card, error) {
 	}
 	if len(actionsRaw) > 0 {
 		_ = json.Unmarshal(actionsRaw, &c.Actions)
+	}
+	if len(viewsRaw) > 0 {
+		_ = json.Unmarshal(viewsRaw, &c.Views)
 	}
 	return c, nil
 }

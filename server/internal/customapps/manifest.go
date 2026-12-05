@@ -81,16 +81,28 @@ type MountRequest struct {
 
 type Mounts map[string]string
 
+type HomeFeedViewSpec struct {
+	ID       string `json:"id,omitempty" jsonschema:"Optional stable view identifier (defaults to slugified label)"`
+	Label    string `json:"label" jsonschema:"Short toggle pill label (e.g. 'Net Worth', 'Budget Health')"`
+	Kind     string `json:"kind,omitempty" jsonschema:"Optional layout override: metric, list, timeline, alert, or checklist"`
+	Title    string `json:"title,omitempty" jsonschema:"Optional view title override"`
+	Subtitle string `json:"subtitle,omitempty" jsonschema:"Optional view subtitle override"`
+	Accent   string `json:"accent,omitempty" jsonschema:"Optional accent color override (accent, green, blue, amber, orange, pink, teal, red)"`
+	Href     string `json:"href,omitempty" jsonschema:"Optional internal Vesper path override starting with /"`
+	Query    string `json:"query,omitempty" jsonschema:"Optional read-only SQLite SELECT query for this view"`
+}
+
 type HomeFeedSpec struct {
-	Enabled        bool   `json:"enabled"`
-	Category       string `json:"category,omitempty" jsonschema:"Optional Home lens category: personal, engineering, or general (default general)"`
-	Kind           string `json:"kind,omitempty" jsonschema:"Native SwiftUI card layout: metric, list, timeline, alert, or checklist (default list)"`
-	Title          string `json:"title,omitempty" jsonschema:"Fallback card title when query returns no title column"`
-	Subtitle       string `json:"subtitle,omitempty" jsonschema:"Fallback card subtitle"`
-	Accent         string `json:"accent,omitempty" jsonschema:"Optional accent color hint (accent, green, blue, amber, pink, teal, red)"`
-	Query          string `json:"query,omitempty" jsonschema:"Optional read-only SQLite SELECT query run against the app's own SQLite database to populate the native Home card"`
-	Priority       int    `json:"priority,omitempty" jsonschema:"Sort priority 0-100 (default 50)"`
-	RefreshSeconds int    `json:"refresh_seconds,omitempty"`
+	Enabled        bool               `json:"enabled"`
+	Category       string             `json:"category,omitempty" jsonschema:"Optional Home lens category: personal, engineering, or general (default general)"`
+	Kind           string             `json:"kind,omitempty" jsonschema:"Native SwiftUI card layout: metric, list, timeline, alert, or checklist (default list)"`
+	Title          string             `json:"title,omitempty" jsonschema:"Fallback card title when query returns no title column"`
+	Subtitle       string             `json:"subtitle,omitempty" jsonschema:"Fallback card subtitle"`
+	Accent         string             `json:"accent,omitempty" jsonschema:"Optional accent color hint (accent, green, blue, amber, pink, teal, red)"`
+	Query          string             `json:"query,omitempty" jsonschema:"Optional read-only SQLite SELECT query run against the app's own SQLite database to populate the native Home card"`
+	Views          []HomeFeedViewSpec `json:"views,omitempty" jsonschema:"Optional 2-5 toggleable sub-views (e.g. Net Worth / Budget Health) rendered as a segmented pill inside the native Home card"`
+	Priority       int                `json:"priority,omitempty" jsonschema:"Sort priority 0-100 (default 50)"`
+	RefreshSeconds int                `json:"refresh_seconds,omitempty"`
 }
 
 type Manifest struct {
@@ -594,7 +606,102 @@ func NormalizeHomeFeedSpec(in HomeFeedSpec) (HomeFeedSpec, error) {
 	if in.RefreshSeconds < 0 {
 		in.RefreshSeconds = 0
 	}
+	if len(in.Views) > 5 {
+		return HomeFeedSpec{}, apperr.Invalid("manifest", "home_feed.views supports at most 5 views")
+	}
+	if len(in.Views) > 0 {
+		seenIDs := make(map[string]struct{}, len(in.Views))
+		views := make([]HomeFeedViewSpec, len(in.Views))
+		for i, v := range in.Views {
+			v.Label = strings.TrimSpace(v.Label)
+			if v.Label == "" {
+				return HomeFeedSpec{}, apperr.Invalid("manifest", "home_feed.views[%d].label is required", i)
+			}
+			if utf8.RuneCountInString(v.Label) > 32 {
+				return HomeFeedSpec{}, apperr.Invalid("manifest", "home_feed.views[%d].label exceeds 32 characters", i)
+			}
+			v.ID = strings.TrimSpace(v.ID)
+			if v.ID == "" {
+				v.ID = slugifyHomeViewID(v.Label, i)
+			}
+			if utf8.RuneCountInString(v.ID) > 48 {
+				return HomeFeedSpec{}, apperr.Invalid("manifest", "home_feed.views[%d].id exceeds 48 characters", i)
+			}
+			if _, dup := seenIDs[v.ID]; dup {
+				return HomeFeedSpec{}, apperr.Invalid("manifest", "home_feed.views[%d].id %q is duplicated", i, v.ID)
+			}
+			seenIDs[v.ID] = struct{}{}
+
+			v.Kind = strings.ToLower(strings.TrimSpace(v.Kind))
+			if v.Kind == "" {
+				v.Kind = in.Kind
+			}
+			switch v.Kind {
+			case "metric", "list", "timeline", "alert", "checklist":
+			default:
+				return HomeFeedSpec{}, apperr.Invalid("manifest", "home_feed.views[%d].kind must be metric, list, timeline, alert, or checklist", i)
+			}
+			v.Title = strings.TrimSpace(v.Title)
+			if utf8.RuneCountInString(v.Title) > 120 {
+				return HomeFeedSpec{}, apperr.Invalid("manifest", "home_feed.views[%d].title exceeds 120 characters", i)
+			}
+			v.Subtitle = strings.TrimSpace(v.Subtitle)
+			if utf8.RuneCountInString(v.Subtitle) > 240 {
+				return HomeFeedSpec{}, apperr.Invalid("manifest", "home_feed.views[%d].subtitle exceeds 240 characters", i)
+			}
+			v.Accent = strings.ToLower(strings.TrimSpace(v.Accent))
+			if v.Accent != "" {
+				switch v.Accent {
+				case "accent", "green", "blue", "amber", "orange", "pink", "teal", "red":
+				default:
+					return HomeFeedSpec{}, apperr.Invalid("manifest", "home_feed.views[%d].accent invalid", i)
+				}
+			}
+			v.Href = strings.TrimSpace(v.Href)
+			if v.Href != "" && !strings.HasPrefix(v.Href, "/") {
+				return HomeFeedSpec{}, apperr.Invalid("manifest", "home_feed.views[%d].href must start with /", i)
+			}
+			v.Query = strings.TrimSpace(v.Query)
+			if v.Query != "" {
+				if len(v.Query) > 4000 {
+					return HomeFeedSpec{}, apperr.Invalid("manifest", "home_feed.views[%d].query exceeds 4000 characters", i)
+				}
+				readOnly, err := ClassifySQL(v.Query)
+				if err != nil {
+					return HomeFeedSpec{}, apperr.Invalid("manifest", "home_feed.views[%d].query invalid SQL: %v", i, err)
+				}
+				if !readOnly {
+					return HomeFeedSpec{}, apperr.Invalid("manifest", "home_feed.views[%d].query must be read-only SQL", i)
+				}
+			}
+			views[i] = v
+		}
+		in.Views = views
+	}
 	return in, nil
+}
+
+func slugifyHomeViewID(label string, idx int) string {
+	var b strings.Builder
+	prevDash := false
+	for _, r := range strings.ToLower(label) {
+		switch {
+		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'):
+			b.WriteRune(r)
+			prevDash = false
+		case !prevDash && b.Len() > 0:
+			b.WriteByte('-')
+			prevDash = true
+		}
+	}
+	out := strings.Trim(b.String(), "-")
+	if out == "" {
+		return "view-" + string(rune('1'+idx))
+	}
+	if len(out) > 48 {
+		out = out[:48]
+	}
+	return out
 }
 
 func decodeMounts(raw json.RawMessage) Mounts {

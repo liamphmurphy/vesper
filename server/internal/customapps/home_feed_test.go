@@ -40,6 +40,37 @@ func TestNormalizeHomeFeedSpecRejectsWritesAndInvalidFields(t *testing.T) {
 	if spec.Category != "personal" || spec.Kind != "metric" || spec.Accent != "green" || spec.Priority != 50 {
 		t.Fatalf("unexpected normalized spec: %+v", spec)
 	}
+
+	// Reject write SQL inside a view's query
+	if _, err := customapps.NormalizeHomeFeedSpec(customapps.HomeFeedSpec{
+		Enabled:  true,
+		Category: "personal",
+		Kind:     "metric",
+		Views: []customapps.HomeFeedViewSpec{
+			{Label: "Net Worth", Query: "SELECT '$100' AS metric_value"},
+			{Label: "Bad View", Query: "UPDATE ledger SET amount = 0"},
+		},
+	}); err == nil {
+		t.Fatal("expected write SQL in home_feed.views[].query to be rejected")
+	}
+
+	// Normalize multi-view spec with auto-slugified IDs
+	multi, err := customapps.NormalizeHomeFeedSpec(customapps.HomeFeedSpec{
+		Enabled:  true,
+		Category: "personal",
+		Kind:     "metric",
+		Accent:   "green",
+		Views: []customapps.HomeFeedViewSpec{
+			{Label: "Net Worth", Query: "SELECT '$300k' AS metric_value"},
+			{Label: "Budget Health", Kind: "list", Accent: "amber", Query: "SELECT 'Flex' AS label, '$6,250 / $3,720' AS detail"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NormalizeHomeFeedSpec multi-view: %v", err)
+	}
+	if len(multi.Views) != 2 || multi.Views[0].ID != "net-worth" || multi.Views[1].ID != "budget-health" || multi.Views[1].Kind != "list" {
+		t.Fatalf("unexpected normalized views: %+v", multi.Views)
+	}
 }
 
 func TestEvaluateHomeFeedRunsReadOnlySQLIntoNativeCards(t *testing.T) {
@@ -135,5 +166,60 @@ func TestEvaluateHomeFeedRunsReadOnlySQLIntoNativeCards(t *testing.T) {
 	watch := bySlug["watch-home"]
 	if watch.Title != "Unwatched queue" || len(watch.Items) != 2 || watch.Items[0].Label != "OG Crew — Truth or Drink" || watch.Items[0].Detail != "42m" {
 		t.Fatalf("unexpected watch card: %+v", watch)
+	}
+
+	// 3. Multi-view app evaluating separate SQLite queries per toggleable view
+	if _, err := svc.Create(ctx, u.WorkspaceID, u.ID, customapps.CreateInput{
+		Slug:     "finances-multi",
+		Name:     "Finances Multi",
+		Template: "blank",
+		Files: map[string]string{
+			"app.tsx": "export default function App() { return null; }\n",
+		},
+		Manifest: &customapps.Manifest{
+			Entry: "app.tsx",
+			HomeFeed: &customapps.HomeFeedSpec{
+				Enabled:  true,
+				Category: "personal",
+				Kind:     "metric",
+				Accent:   "green",
+				Priority: 85,
+				Views: []customapps.HomeFeedViewSpec{
+					{
+						Label: "Net Worth",
+						Kind:  "metric",
+						Query: "SELECT 'Finances — Net Worth' AS title, '$296,157' AS metric_value, '[100, 120, 110]' AS sparkline_json",
+					},
+					{
+						Label:  "Budget Health",
+						Kind:   "list",
+						Accent: "amber",
+						Query:  "SELECT 'Finances — Budget Health' AS title, '$8,426 / $7,050' AS metric_value, '[{\"label\":\"Fixed\",\"detail\":\"$2,125 / $2,590\",\"tone\":\"positive\"}]' AS items_json",
+					},
+				},
+			},
+		},
+	}); err != nil {
+		t.Fatalf("Create finances-multi: %v", err)
+	}
+	cards2, _, err := svc.EvaluateHomeFeed(ctx, u.WorkspaceID, u.ID)
+	if err != nil {
+		t.Fatalf("EvaluateHomeFeed multi-view: %v", err)
+	}
+	var multi customapps.HomeFeedCard
+	for _, c := range cards2 {
+		if c.Slug == "finances-multi" {
+			multi = c
+			break
+		}
+	}
+	if len(multi.Views) != 2 || multi.Views[0].ID != "net-worth" || multi.Views[0].MetricValue != "$296,157" || len(multi.Views[0].Sparkline) != 3 {
+		t.Fatalf("unexpected multi-view[0]: %+v", multi.Views)
+	}
+	if multi.Views[1].ID != "budget-health" || multi.Views[1].Accent != "amber" || len(multi.Views[1].Items) != 1 || multi.Views[1].Items[0].Tone != "positive" {
+		t.Fatalf("unexpected multi-view[1]: %+v", multi.Views)
+	}
+	if multi.MetricValue != "$296,157" {
+		t.Fatalf("expected top-level fallback metric from first view, got %+v", multi)
 	}
 }

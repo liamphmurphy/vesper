@@ -323,6 +323,56 @@ public struct HomeCardAction: Codable, Sendable, Equatable {
     }
 }
 
+public struct HomeCardViewOption: Codable, Sendable, Equatable, Identifiable {
+    public var id: String
+    public var label: String
+    public var kind: String?
+    public var title: String?
+    public var subtitle: String?
+    public var metricValue: String?
+    public var metricDelta: String?
+    public var items: [HomeCardItem]?
+    public var sparkline: [Double]?
+    public var accent: String?
+    public var href: String?
+    public var actions: [HomeCardAction]?
+
+    enum CodingKeys: String, CodingKey {
+        case id, label, kind, title, subtitle
+        case metricValue = "metric_value"
+        case metricDelta = "metric_delta"
+        case items, sparkline, accent, href, actions
+    }
+
+    public init(
+        id: String,
+        label: String,
+        kind: String? = nil,
+        title: String? = nil,
+        subtitle: String? = nil,
+        metricValue: String? = nil,
+        metricDelta: String? = nil,
+        items: [HomeCardItem]? = nil,
+        sparkline: [Double]? = nil,
+        accent: String? = nil,
+        href: String? = nil,
+        actions: [HomeCardAction]? = nil
+    ) {
+        self.id = id
+        self.label = label
+        self.kind = kind
+        self.title = title
+        self.subtitle = subtitle
+        self.metricValue = metricValue
+        self.metricDelta = metricDelta
+        self.items = items
+        self.sparkline = sparkline
+        self.accent = accent
+        self.href = href
+        self.actions = actions
+    }
+}
+
 public struct HomeCard: Codable, Sendable, Equatable, Identifiable {
     public var id: String
     public var source: String
@@ -340,6 +390,7 @@ public struct HomeCard: Codable, Sendable, Equatable, Identifiable {
     public var accent: String?
     public var href: String?
     public var actions: [HomeCardAction]?
+    public var views: [HomeCardViewOption]?
     public var priority: Int
     public var dismissible: Bool
     public var expiresAt: String?
@@ -354,7 +405,7 @@ public struct HomeCard: Codable, Sendable, Equatable, Identifiable {
         case category, kind, title, subtitle
         case metricValue = "metric_value"
         case metricDelta = "metric_delta"
-        case items, sparkline, accent, href, actions, priority, dismissible
+        case items, sparkline, accent, href, actions, views, priority, dismissible
         case expiresAt = "expires_at"
         case createdAt = "created_at"
         case updatedAt = "updated_at"
@@ -377,6 +428,7 @@ public struct HomeCard: Codable, Sendable, Equatable, Identifiable {
         accent: String? = nil,
         href: String? = nil,
         actions: [HomeCardAction]? = nil,
+        views: [HomeCardViewOption]? = nil,
         priority: Int = 50,
         dismissible: Bool = false,
         expiresAt: String? = nil,
@@ -399,6 +451,7 @@ public struct HomeCard: Codable, Sendable, Equatable, Identifiable {
         self.accent = accent
         self.href = href
         self.actions = actions
+        self.views = views
         self.priority = priority
         self.dismissible = dismissible
         self.expiresAt = expiresAt

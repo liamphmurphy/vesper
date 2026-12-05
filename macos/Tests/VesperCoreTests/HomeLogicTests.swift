@@ -59,4 +59,67 @@ final class HomeLogicTests: XCTestCase {
         XCTAssertEqual(HomeLogic.destination(for: .navActivate(navigatorId: HomeLogic.navId, itemId: "nav:/mission")), "/mission")
         XCTAssertEqual(HomeLogic.destination(for: .navActivate(navigatorId: HomeLogic.navId, itemId: "nav:/apps/finance")), "/apps/finance")
     }
+
+    func testResolveCardSwitchesViewsAndFallsBackCleanly() {
+        let card = HomeCard(
+            id: "app:finances",
+            source: "custom_app",
+            sourceLabel: "Finances",
+            category: "personal",
+            kind: "metric",
+            title: "Finances",
+            accent: "green",
+            href: "/apps/finances",
+            actions: [HomeCardAction(label: "Open Finances", href: "/apps/finances")],
+            views: [
+                HomeCardViewOption(
+                    id: "net-worth",
+                    label: "Net Worth",
+                    kind: "metric",
+                    title: "Finances — Net Worth",
+                    subtitle: "Assets $300k · Liabilities $3.8k",
+                    metricValue: "$296,157",
+                    metricDelta: "Nov: -$747 net",
+                    sparkline: [1085, 1151, -747],
+                    accent: "green"
+                ),
+                HomeCardViewOption(
+                    id: "budget-health",
+                    label: "Budget Health",
+                    kind: "list",
+                    title: "Finances — Budget Health",
+                    subtitle: "Nov 2026 · $3,540 left to budget",
+                    metricValue: "$8,448 / $7,050",
+                    items: [
+                        HomeCardItem(label: "Fixed", detail: "$2,125 / $2,590", tone: "positive"),
+                        HomeCardItem(label: "Flexible", detail: "$6,250 / $3,720", tone: "danger")
+                    ],
+                    accent: "amber"
+                )
+            ]
+        )
+
+        // Nil or unknown selection defaults to first view (Net Worth)
+        let defaultView = HomeLogic.resolveCard(card, selectedViewId: nil)
+        XCTAssertEqual(defaultView.activeViewId, "net-worth")
+        XCTAssertEqual(defaultView.title, "Finances — Net Worth")
+        XCTAssertEqual(defaultView.metricValue, "$296,157")
+        XCTAssertEqual(defaultView.sparkline, [1085, 1151, -747])
+        XCTAssertTrue(defaultView.items.isEmpty)
+        XCTAssertEqual(defaultView.href, "/apps/finances")
+        XCTAssertEqual(defaultView.actions.count, 1)
+
+        // Switching to Budget Health uses its list items and does not leak Net Worth sparkline
+        let budgetView = HomeLogic.resolveCard(card, selectedViewId: "budget-health")
+        XCTAssertEqual(budgetView.activeViewId, "budget-health")
+        XCTAssertEqual(budgetView.kind, "list")
+        XCTAssertEqual(budgetView.accent, "amber")
+        XCTAssertTrue(budgetView.sparkline.isEmpty)
+        XCTAssertEqual(budgetView.items.count, 2)
+        XCTAssertEqual(budgetView.items[1].tone, "danger")
+
+        // Unknown view ID falls back safely to first view
+        let fallbackView = HomeLogic.resolveCard(card, selectedViewId: "missing")
+        XCTAssertEqual(fallbackView.activeViewId, "net-worth")
+    }
 }

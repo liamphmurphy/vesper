@@ -11,10 +11,15 @@ struct HomeCardView: View {
     let onDismiss: ((String) -> Void)?
 
     @State private var isHovered = false
+    @State private var selectedViewId: String?
+
+    private var resolved: HomeLogic.ResolvedHomeCard {
+        HomeLogic.resolveCard(card, selectedViewId: selectedViewId)
+    }
 
     private var accentColor: Color {
         let p = theme.palette
-        switch (card.accent ?? "").lowercased() {
+        switch (resolved.accent ?? "").lowercased() {
         case "green": return theme.swiftUIColor("state-done", fallback: .green)
         case "blue": return Color(.sRGB, red: 0.31, green: 0.65, blue: 0.99, opacity: 1)
         case "amber", "orange": return theme.swiftUIColor("state-waiting", fallback: .orange)
@@ -43,7 +48,8 @@ struct HomeCardView: View {
 
     var body: some View {
         let p = theme.palette
-        let isAlert = card.kind == "alert"
+        let current = resolved
+        let isAlert = current.kind == "alert"
 
         VStack(alignment: .leading, spacing: 8) {
             // Kicker header row
@@ -64,7 +70,7 @@ struct HomeCardView: View {
 
                 Spacer(minLength: 6)
 
-                if let href = card.href, !href.isEmpty {
+                if let href = current.href, !href.isEmpty {
                     Button {
                         onNavigate(href)
                     } label: {
@@ -76,13 +82,43 @@ struct HomeCardView: View {
                 }
             }
 
+            // Optional segmented sub-view toggle (e.g. Net Worth | Budget Health)
+            if let views = card.views, views.count >= 2 {
+                HStack(spacing: 2) {
+                    ForEach(views) { option in
+                        let active = current.activeViewId == option.id
+                        Button {
+                            withAnimation(.easeOut(duration: 0.14)) {
+                                selectedViewId = option.id
+                                UserDefaults.standard.set(option.id, forKey: HomeLogic.cardViewDefaultsKey(for: card.id))
+                            }
+                        } label: {
+                            Text(option.label)
+                                .font(.system(size: 10.5, weight: active ? .semibold : .medium))
+                                .foregroundStyle(active ? p.text : p.secondaryText)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 3.5)
+                                .background(active ? p.selected : Color.clear, in: Capsule())
+                                .overlay(
+                                    Capsule().stroke(active ? accentColor.opacity(0.5) : Color.clear, lineWidth: 1)
+                                )
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(2)
+                .background(p.surface, in: Capsule())
+                .overlay(Capsule().stroke(p.border, lineWidth: 1))
+            }
+
             // Title + optional metric value
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(card.title)
+                Text(current.title)
                     .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(p.text)
                     .lineLimit(2)
-                if let metric = card.metricValue, !metric.isEmpty {
+                if let metric = current.metricValue, !metric.isEmpty {
                     Spacer(minLength: 6)
                     Text(metric)
                         .font(.system(size: 14, weight: .bold, design: .monospaced))
@@ -90,7 +126,7 @@ struct HomeCardView: View {
                 }
             }
 
-            if let subtitle = card.subtitle, !subtitle.isEmpty {
+            if let subtitle = current.subtitle, !subtitle.isEmpty {
                 Text(subtitle)
                     .font(.system(size: 11.5))
                     .foregroundStyle(p.secondaryText)
@@ -98,11 +134,11 @@ struct HomeCardView: View {
             }
 
             // Native SwiftUI sparkline + delta (for metric cards)
-            if let spark = card.sparkline, spark.count >= 2 {
+            if current.sparkline.count >= 2 {
                 HStack(alignment: .bottom, spacing: 10) {
-                    HomeSparklineView(values: spark, color: accentColor)
+                    HomeSparklineView(values: current.sparkline, color: accentColor)
                         .frame(height: 22)
-                    if let delta = card.metricDelta, !delta.isEmpty {
+                    if let delta = current.metricDelta, !delta.isEmpty {
                         Text(delta)
                             .font(.system(size: 10.5, weight: .semibold))
                             .foregroundStyle(accentColor)
@@ -110,31 +146,31 @@ struct HomeCardView: View {
                     }
                 }
                 .padding(.top, 2)
-            } else if let delta = card.metricDelta, !delta.isEmpty {
+            } else if let delta = current.metricDelta, !delta.isEmpty {
                 Text(delta)
                     .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(accentColor)
             }
 
             // List / Checklist / Timeline items
-            if let items = card.items, !items.isEmpty {
+            if !current.items.isEmpty {
                 VStack(alignment: .leading, spacing: 5) {
-                    ForEach(Array(items.prefix(5).enumerated()), id: \.offset) { _, item in
-                        itemRow(item, p: p)
+                    ForEach(Array(current.items.prefix(5).enumerated()), id: \.offset) { _, item in
+                        itemRow(item, kind: current.kind, fallbackHref: current.href, p: p)
                     }
                 }
                 .padding(.top, 2)
             }
 
             // Actions + Dismiss row
-            let actions = card.actions ?? []
+            let actions = current.actions
             if !actions.isEmpty || (card.dismissible && onDismiss != nil) {
                 HStack(spacing: 6) {
                     ForEach(Array(actions.prefix(3).enumerated()), id: \.offset) { idx, act in
                         Button(act.label) {
                             if let href = act.href, !href.isEmpty {
                                 onNavigate(href)
-                            } else if let href = card.href, !href.isEmpty {
+                            } else if let href = current.href, !href.isEmpty {
                                 onNavigate(href)
                             }
                         }
@@ -182,17 +218,40 @@ struct HomeCardView: View {
         .contentShape(RoundedRectangle(cornerRadius: 10))
         .onHover { isHovered = $0 }
         .onTapGesture {
-            if let href = card.href, !href.isEmpty {
+            if let href = current.href, !href.isEmpty {
                 onNavigate(href)
             }
+        }
+        .onAppear {
+            if selectedViewId == nil {
+                selectedViewId = UserDefaults.standard.string(forKey: HomeLogic.cardViewDefaultsKey(for: card.id))
+            }
+        }
+        .onChange(of: card.id) { _, nextId in
+            selectedViewId = UserDefaults.standard.string(forKey: HomeLogic.cardViewDefaultsKey(for: nextId))
         }
         .animation(.easeOut(duration: 0.14), value: isHovered)
     }
 
+    private func toneColor(_ tone: String?, fallback: Color) -> Color {
+        switch (tone ?? "").lowercased() {
+        case "danger", "red", "negative":
+            return theme.swiftUIColor("pill-blocked-fg", fallback: .red)
+        case "warning", "amber", "orange":
+            return theme.swiftUIColor("state-waiting", fallback: .orange)
+        case "positive", "done", "green":
+            return theme.swiftUIColor("state-done", fallback: .green)
+        default:
+            return fallback
+        }
+    }
+
     @ViewBuilder
-    private func itemRow(_ item: HomeCardItem, p: NativePalette) -> some View {
-        let isChecklist = card.kind == "checklist" || item.done != nil
+    private func itemRow(_ item: HomeCardItem, kind: String, fallbackHref: String?, p: NativePalette) -> some View {
+        let isChecklist = kind == "checklist" || item.done != nil
         let isDone = item.done == true
+        let dotColor = toneColor(item.tone, fallback: accentColor.opacity(0.85))
+        let detailColor = toneColor(item.tone, fallback: p.tertiaryText)
         HStack(spacing: 7) {
             if isChecklist {
                 Image(systemName: isDone ? "checkmark.circle.fill" : "circle")
@@ -200,7 +259,7 @@ struct HomeCardView: View {
                     .foregroundStyle(isDone ? theme.swiftUIColor("state-done", fallback: .green) : p.tertiaryText)
             } else {
                 Circle()
-                    .fill(accentColor.opacity(0.85))
+                    .fill(dotColor)
                     .frame(width: 5, height: 5)
             }
             Text(item.label)
@@ -212,7 +271,7 @@ struct HomeCardView: View {
             if let detail = item.detail, !detail.isEmpty {
                 Text(detail)
                     .font(.system(size: 10.5, design: .monospaced))
-                    .foregroundStyle(p.tertiaryText)
+                    .foregroundStyle(detailColor)
                     .lineLimit(1)
             }
         }
@@ -220,7 +279,7 @@ struct HomeCardView: View {
         .onTapGesture {
             if let href = item.href, !href.isEmpty {
                 onNavigate(href)
-            } else if let href = card.href, !href.isEmpty {
+            } else if let href = fallbackHref, !href.isEmpty {
                 onNavigate(href)
             }
         }
