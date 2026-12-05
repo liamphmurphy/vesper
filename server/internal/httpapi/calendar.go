@@ -387,12 +387,50 @@ func (s *Server) calendarRoutes(mux *http.ServeMux) {
 		u, _, ws := me(r.Context())
 		q := r.URL.Query()
 		limit, _ := strconv.Atoi(q.Get("limit"))
-		items, err := s.calendarService().ListProposals(r.Context(), ws, u.ID, q.Get("status"), limit)
+		var sessionID *uuid.UUID
+		if rawSession := strings.TrimSpace(q.Get("session_id")); rawSession != "" {
+			parsed, err := uuid.Parse(rawSession)
+			if err != nil {
+				s.responseError(w, r, apperr.Invalid("session_id", "must be a UUID"))
+				return
+			}
+			sessionID = &parsed
+		}
+		items, err := s.calendarService().ListProposalsForSession(r.Context(), ws, u.ID, q.Get("status"), sessionID, limit)
 		if err != nil {
 			s.responseError(w, r, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"proposals": items})
+	})
+
+	mux.HandleFunc("POST /api/v1/calendar/proposals/approve-batch", func(w http.ResponseWriter, r *http.Request) {
+		u, _, ws := me(r.Context())
+		var body struct {
+			IDs []uuid.UUID `json:"ids"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			s.responseError(w, r, apperr.Invalid("body", "invalid JSON: %v", err))
+			return
+		}
+		res, err := s.calendarService().ApproveProposalsBatch(r.Context(), ws, u.ID, body.IDs)
+		if err != nil {
+			s.responseError(w, r, err)
+			return
+		}
+		bumped := map[uuid.UUID]struct{}{}
+		for _, item := range res.Approved {
+			if item.Proposal.SessionID != nil {
+				sid := *item.Proposal.SessionID
+				if _, ok := bumped[sid]; !ok {
+					bumped[sid] = struct{}{}
+					if _, berr := s.Q.BumpChatRevision(r.Context(), sid); berr != nil && s.Log != nil {
+						s.Log.Warn("bump chat revision after batch calendar approval", "chat", sid, "err", berr)
+					}
+				}
+			}
+		}
+		writeJSON(w, http.StatusOK, res)
 	})
 
 	mux.HandleFunc("POST /api/v1/calendar/proposals/{id}/approve", func(w http.ResponseWriter, r *http.Request) {
@@ -406,6 +444,11 @@ func (s *Server) calendarRoutes(mux *http.ServeMux) {
 		if err != nil {
 			s.responseError(w, r, err)
 			return
+		}
+		if res.Proposal.SessionID != nil {
+			if _, berr := s.Q.BumpChatRevision(r.Context(), *res.Proposal.SessionID); berr != nil && s.Log != nil {
+				s.Log.Warn("bump chat revision after calendar approval", "chat", *res.Proposal.SessionID, "err", berr)
+			}
 		}
 		writeJSON(w, http.StatusOK, res)
 	})
@@ -421,6 +464,11 @@ func (s *Server) calendarRoutes(mux *http.ServeMux) {
 		if err != nil {
 			s.responseError(w, r, err)
 			return
+		}
+		if p.SessionID != nil {
+			if _, berr := s.Q.BumpChatRevision(r.Context(), *p.SessionID); berr != nil && s.Log != nil {
+				s.Log.Warn("bump chat revision after calendar rejection", "chat", *p.SessionID, "err", berr)
+			}
 		}
 		writeJSON(w, http.StatusOK, p)
 	})
