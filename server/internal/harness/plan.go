@@ -15,14 +15,16 @@ type PlanStep struct {
 	ID     string `json:"id"`
 	Title  string `json:"title"`
 	Status string `json:"status"`
+	Detail string `json:"detail,omitempty"`
 }
 
 // PlanToolName is Vesper's own plan tool, for harnesses that have none.
 const PlanToolName = "set_plan"
 
 const (
-	planMaxSteps      = 50
-	planMaxTitleRunes = 300
+	planMaxSteps       = 50
+	planMaxTitleRunes  = 300
+	planMaxDetailRunes = 200
 )
 
 // planEvent is the lifecycle event the chat's checklist reads: always the
@@ -58,6 +60,14 @@ func planTitle(s string) string {
 	s = strings.Join(strings.Fields(s), " ")
 	if r := []rune(s); len(r) > planMaxTitleRunes {
 		s = string(r[:planMaxTitleRunes])
+	}
+	return s
+}
+
+func planDetail(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if r := []rune(s); len(r) > planMaxDetailRunes {
+		s = string(r[:planMaxDetailRunes])
 	}
 	return s
 }
@@ -169,7 +179,12 @@ func (t *planTracker) apply(call planCall, output string) ([]PlanStep, bool) {
 		for _, s := range in.Steps {
 			status, keep := planStatus(s.Status)
 			if title := planTitle(s.Title); keep && title != "" {
-				steps = append(steps, PlanStep{ID: strconv.Itoa(len(steps) + 1), Title: title, Status: status})
+				steps = append(steps, PlanStep{
+					ID:     strconv.Itoa(len(steps) + 1),
+					Title:  title,
+					Status: status,
+					Detail: planDetail(s.Detail),
+				})
 			}
 		}
 		return steps, true
@@ -244,6 +259,7 @@ type SetPlanInput struct {
 	Steps []struct {
 		Title  string `json:"title"`
 		Status string `json:"status"`
+		Detail string `json:"detail,omitempty"`
 	} `json:"steps"`
 }
 

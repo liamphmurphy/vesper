@@ -58,7 +58,61 @@ func drainProcess(proc Process, readers *sync.WaitGroup, cancelReads context.Can
 	return err
 }
 
+// lineEmitWriter tees written bytes into w while emitting each completed line
+// (delimited by \n or \r, capped at maxLineBytes) to onLine under mu.
+type lineEmitWriter struct {
+	w      io.Writer
+	mu     *sync.Mutex
+	onLine func(string)
+	buf    []byte
+}
+
+const maxStreamLineBytes = 4096
+
+func (lw *lineEmitWriter) Write(p []byte) (int, error) {
+	n, err := lw.w.Write(p)
+	if lw.onLine == nil {
+		return n, err
+	}
+	for _, b := range p {
+		if b == '\n' || b == '\r' {
+			if len(lw.buf) > 0 {
+				line := string(lw.buf)
+				lw.buf = lw.buf[:0]
+				lw.mu.Lock()
+				lw.onLine(line)
+				lw.mu.Unlock()
+			}
+			continue
+		}
+		lw.buf = append(lw.buf, b)
+		if len(lw.buf) >= maxStreamLineBytes {
+			line := string(lw.buf)
+			lw.buf = lw.buf[:0]
+			lw.mu.Lock()
+			lw.onLine(line)
+			lw.mu.Unlock()
+		}
+	}
+	return n, err
+}
+
+func (lw *lineEmitWriter) Flush() {
+	if lw.onLine == nil || len(lw.buf) == 0 {
+		return
+	}
+	line := string(lw.buf)
+	lw.buf = lw.buf[:0]
+	lw.mu.Lock()
+	lw.onLine(line)
+	lw.mu.Unlock()
+}
+
 func captureProcess(ctx context.Context, proc Process) (string, int, error) {
+	return captureProcessStreaming(ctx, proc, nil)
+}
+
+func captureProcessStreaming(ctx context.Context, proc Process, onLine func(string)) (string, int, error) {
 	done := make(chan struct{})
 	stopped := make(chan struct{})
 	go func() {
@@ -71,16 +125,23 @@ func captureProcess(ctx context.Context, proc Process) (string, int, error) {
 	}()
 	var out [2]captureWriter
 	var readErr [2]error
+	var emitMu sync.Mutex
+	writers := [2]lineEmitWriter{
+		{w: &out[0], mu: &emitMu, onLine: onLine},
+		{w: &out[1], mu: &emitMu, onLine: onLine},
+	}
 	var readers sync.WaitGroup
 	for i, rd := range []io.Reader{proc.Stdout(), proc.Stderr()} {
 		readers.Add(1)
 		go func() {
 			defer readers.Done()
-			_, readErr[i] = io.Copy(&out[i], rd)
+			_, readErr[i] = io.Copy(&writers[i], rd)
 		}()
 	}
 	code, err := proc.Wait()
 	drainErr := drainProcess(proc, &readers, nil)
+	writers[0].Flush()
+	writers[1].Flush()
 	close(done)
 	<-stopped
 	return out[0].String() + out[1].String(), code, errors.Join(err, drainErr, readErr[0], readErr[1])

@@ -784,11 +784,15 @@ public final class ChatStreamStore {
         var persistedCounts: [String: Int] = [:]
         persistedCounts.reserveCapacity(persisted.count)
         var lastPersistedEpoch: TimeInterval = 0
+        var lastPersistedPRGateEpoch: TimeInterval = 0
         for ev in persisted {
             persistedCounts[Self.eventDedupKey(ev), default: 0] += 1
             let ep = APIDate.epoch(ev.at)
             if ep > lastPersistedEpoch {
                 lastPersistedEpoch = ep
+            }
+            if Self.isPRGateLifecycle(ev), ep > lastPersistedPRGateEpoch {
+                lastPersistedPRGateEpoch = ep
             }
         }
         var newer: [ChatRunEvent] = []
@@ -799,6 +803,15 @@ public final class ChatStreamStore {
                 continue
             }
             let ep = APIDate.epoch(ev.at)
+            if Self.isEphemeralPRGateProgress(ev) {
+                // Only apply an ephemeral progress frame if no persisted pr_gates
+                // transition (check_done / finished) landed at or after it.
+                if lastPersistedPRGateEpoch > 0 && ep > 0 && ep <= lastPersistedPRGateEpoch {
+                    continue
+                }
+                newer.append(ev)
+                continue
+            }
             if lastPersistedEpoch > 0 && ep > 0 && ep < lastPersistedEpoch - 0.25 {
                 continue
             }
@@ -806,6 +819,14 @@ public final class ChatStreamStore {
         }
         if newer.isEmpty { return persisted }
         return persisted + newer
+    }
+
+    private static func isPRGateLifecycle(_ ev: ChatRunEvent) -> Bool {
+        ev.type == "lifecycle" && ev.payload["state"]?.stringValue == "pr_gates"
+    }
+
+    private static func isEphemeralPRGateProgress(_ ev: ChatRunEvent) -> Bool {
+        isPRGateLifecycle(ev) && ev.payload["phase"]?.stringValue == "progress"
     }
 
     private static func eventDedupKey(_ ev: ChatRunEvent) -> String {
@@ -920,6 +941,11 @@ public final class ChatStreamStore {
                 payload: push.payload
             )
             var list = ephemeralRunEvents[push.runId] ?? []
+            if Self.isEphemeralPRGateProgress(ev) {
+                // Coalesce consecutive ephemeral PR gate progress ticks so a long build
+                // never blows through maxEphemeralEventsPerRun and evicts earlier events.
+                list.removeAll(where: Self.isEphemeralPRGateProgress)
+            }
             list.append(ev)
             if list.count > Self.maxEphemeralEventsPerRun {
                 list.removeFirst(list.count - Self.maxEphemeralEventsPerRun)

@@ -12764,6 +12764,18 @@ components:
     PRGateCheckStatus:
       type: string
       enum: [pending, running, passed, failed, skipped]
+    PRGateSubcommand:
+      type: object
+      required: [name, status]
+      properties:
+        name: { type: string }
+        command: { type: string }
+        status: { $ref: "#/components/schemas/PRGateCheckStatus" }
+        duration_ms: { type: integer }
+        progress_label: { type: string }
+        progress_done: { type: integer }
+        progress_total: { type: integer }
+        active_detail: { type: string }
     PRGateCheckResult:
       type: object
       required: [id, name, tier, category, status, blocking]
@@ -12779,6 +12791,16 @@ components:
         source: { type: string }
         duration_ms: { type: integer }
         blocking: { type: boolean }
+        started_at: { type: string, format: date-time }
+        last_output_at: { type: string, format: date-time }
+        progress_label: { type: string }
+        progress_done: { type: integer }
+        progress_total: { type: integer }
+        active_detail: { type: string }
+        tail_lines: { type: array, items: { type: string } }
+        tail_total_lines: { type: integer }
+        reused: { type: boolean }
+        subcommands: { type: array, items: { $ref: "#/components/schemas/PRGateSubcommand" } }
     PRGateReport:
       type: object
       required: [status, passed_count, failed_count, skipped_count, running_count, total_count, block_auto_push, require_override, checks]
@@ -12790,6 +12812,8 @@ components:
         branch: { type: string }
         config_source: { type: string }
         config_modified: { type: boolean }
+        draft_pr_url: { type: string }
+        draft_pr_number: { type: integer }
         started_at: { type: string, format: date-time }
         finished_at: { type: string, format: date-time }
         duration_ms: { type: integer }

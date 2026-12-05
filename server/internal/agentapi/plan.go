@@ -18,6 +18,7 @@ type SetPlanIn struct {
 type SetPlanStep struct {
 	Title  string `json:"title" jsonschema:"One short sentence"`
 	Status string `json:"status,omitempty" jsonschema:"pending (default), in_progress, completed or failed"`
+	Detail string `json:"detail,omitempty" jsonschema:"Optional short live note (e.g. which test suite or check this step is waiting on)"`
 }
 
 var setPlanStatuses = []string{"", "pending", "in_progress", "completed", "failed"}

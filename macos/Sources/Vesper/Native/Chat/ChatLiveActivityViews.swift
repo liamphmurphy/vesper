@@ -1143,6 +1143,7 @@ struct ChatLiveActivityCardView: View {
     @State private var watchedKey: QueryKey?
     @State private var now = Date()
     @State private var showAllSteps = false
+    @State private var cancellingTurn = false
 
     /// Fallback refetch interval when SSE `run.events` has been quiet; normal updates arrive immediately via SSE.
     private static let sseFallbackStaleSeconds: TimeInterval = 8.0
@@ -1314,12 +1315,28 @@ struct ChatLiveActivityCardView: View {
                             .padding(.vertical, 9)
                     }
 
+                    // Inline runner environment notices (conflict recovery, service failures, Docker unavailable)
+                    let alertNotices = activity.runnerNotices.filter { $0.tone == .warning || $0.tone == .danger }
+                    if !alertNotices.isEmpty {
+                        Divider()
+                        ChatRunnerNoticeBannersView(notices: alertNotices)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                    }
+
                     // Live animated PR quality gates checklist (mid-turn run_pr_gates or Runner.stage)
                     if let prGateLive = activity.prGateLive {
                         Divider()
-                        ChatPRGatesWorkingSectionView(state: prGateLive, live: !isStopping)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 10)
+                        ChatPRGatesWorkingSectionView(
+                            state: prGateLive,
+                            live: !isStopping,
+                            now: now,
+                            onInspectLogs: { context.showLogs() },
+                            onCancelTurn: { cancelActiveTurn() },
+                            onOpenDraftPR: { context.openExternal($0) }
+                        )
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
                     }
 
                     // Smart plan deduplication: when ChatPinnedPlanChecklistBar is already visible
@@ -1431,6 +1448,11 @@ struct ChatLiveActivityCardView: View {
             return raw.prefix(1).uppercased() + raw.dropFirst() + "…"
         }()
 
+        let positiveNotices = activity.runnerNotices.filter { $0.tone == .positive }
+        let draftPRNum = activity.prGateLive?.draftPRNumber
+        let draftPRUrl = activity.prGateLive?.draftPRURL
+        let hasEnvChips = !positiveNotices.isEmpty || (draftPRNum != nil && (draftPRUrl?.isEmpty == false))
+
         return VStack(alignment: .leading, spacing: 6) {
             Text(headline)
                 .font(.system(size: theme.pointSize(.body), weight: .semibold))
@@ -1442,6 +1464,15 @@ struct ChatLiveActivityCardView: View {
                     .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: target)
             }
 
+            if !isStopping, hasEnvChips {
+                ChatRunnerEnvChipsRow(
+                    notices: positiveNotices,
+                    draftPRNumber: draftPRNum,
+                    draftPRURL: draftPRUrl,
+                    onOpenDraftPR: { context.openExternal($0) }
+                )
+            }
+
             ChatLiveVoiceSlot(
                 chatId: chatId,
                 runId: runId,
@@ -1451,19 +1482,63 @@ struct ChatLiveActivityCardView: View {
                 onTextGrowth: onLiveTextGrowth
             )
 
-            if activity.quiet && !isStopping {
-                HStack(spacing: 5) {
-                    Image(systemName: "hourglass")
-                        .font(.system(size: 10, weight: .semibold))
-                    Text("Still working — no new events for a bit.")
-                        .font(.system(size: theme.pointSize(.micro), weight: .medium))
+            // Two-tier heartbeat escalation for non-PR-gate long-running commands
+            // (active PR gate cards render their own richer inline heartbeat & controls).
+            if !isStopping, activity.prGateLive?.isRunning != true {
+                if let liveness = activity.liveness, liveness.isQuiet {
+                    HStack(spacing: 8) {
+                        ChatLivenessHeartbeatBadgeView(liveness: liveness, animate: false)
+                        if liveness.isStuck {
+                            Button("Inspect logs") {
+                                context.showLogs()
+                            }
+                            .buttonStyle(.plain)
+                            .font(.system(size: theme.pointSize(.micro), weight: .semibold))
+                            .foregroundStyle(p.text)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2.5)
+                            .background(theme.swiftUIColor("surface-sunken", fallback: p.surface), in: RoundedRectangle(cornerRadius: 5))
+                            .overlay(RoundedRectangle(cornerRadius: 5).stroke(p.border))
+
+                            Button(cancellingTurn ? "Cancelling…" : "Cancel") {
+                                cancelActiveTurn()
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(cancellingTurn)
+                            .font(.system(size: theme.pointSize(.micro), weight: .semibold))
+                            .foregroundStyle(theme.swiftUIColor("pill-blocked-fg", fallback: .red))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2.5)
+                            .background(theme.swiftUIColor("pill-blocked-fg", fallback: .red).opacity(0.14), in: RoundedRectangle(cornerRadius: 5))
+                            .overlay(RoundedRectangle(cornerRadius: 5).stroke(theme.swiftUIColor("pill-blocked-fg", fallback: .red).opacity(0.38)))
+                        }
+                    }
+                } else if activity.quiet {
+                    HStack(spacing: 5) {
+                        Image(systemName: "hourglass")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text("Still working — no new events for a bit.")
+                            .font(.system(size: theme.pointSize(.micro), weight: .medium))
+                    }
+                    .foregroundStyle(theme.swiftUIColor("state-human", fallback: .orange))
                 }
-                .foregroundStyle(theme.swiftUIColor("state-human", fallback: .orange))
             }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 11)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func cancelActiveTurn() {
+        guard !cancellingTurn else { return }
+        cancellingTurn = true
+        Task {
+            _ = try? await context.store.mutate(
+                API.cancelChatTurn(id: chatId),
+                invalidating: QueryInvalidation(resources: ["chats"])
+            )
+            cancellingTurn = false
+        }
     }
 
     private func resolvedStageTint(
@@ -1472,7 +1547,10 @@ struct ChatLiveActivityCardView: View {
         palette p: NativePalette
     ) -> Color {
         if isStopping { return p.tertiaryText }
-        if awaiting || activity.quiet {
+        if activity.liveness?.isStuck == true {
+            return theme.swiftUIColor("pill-blocked-fg", fallback: .red)
+        }
+        if awaiting || activity.quiet || activity.liveness?.isQuiet == true {
             return theme.swiftUIColor("state-human", fallback: theme.swiftUIColor("state-progress", fallback: .orange))
         }
         switch activity.status.kind {
@@ -1524,6 +1602,112 @@ struct ChatLiveActivityCardView: View {
                 if isStale {
                     _ = await context.store.refetch(req)
                 }
+            }
+        }
+    }
+}
+
+// MARK: - Runner Environment Chips & Inline Notices
+
+/// Compact positive environment chips inside the live cockpit telemetry pane
+/// (e.g. `Postgres ready`, clickable `Draft PR #820 backed up`).
+private struct ChatRunnerEnvChipsRow: View {
+    @Environment(\.vesperTheme) private var theme
+
+    let notices: [ChatRunnerNotice]
+    let draftPRNumber: Int?
+    let draftPRURL: String?
+    let onOpenDraftPR: (String) -> Void
+
+    var body: some View {
+        let p = theme.palette
+        let done = theme.swiftUIColor("state-done", fallback: .green)
+
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 5) {
+                ForEach(notices) { notice in
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(done)
+                            .frame(width: 5, height: 5)
+                        Text(notice.title)
+                            .font(.system(size: theme.pointSize(.micro), weight: .medium))
+                            .foregroundStyle(p.secondaryText)
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 6.5)
+                    .padding(.vertical, 2)
+                    .background(done.opacity(theme.mode == .dark ? 0.12 : 0.08), in: Capsule())
+                    .overlay(Capsule().stroke(done.opacity(0.24), lineWidth: 0.75))
+                    .help(notice.detail ?? notice.title)
+                }
+
+                if let num = draftPRNumber, num > 0, let url = draftPRURL, !url.isEmpty {
+                    Button {
+                        onOpenDraftPR(url)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "checkmark.shield")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(p.accent)
+                            Text("Draft PR #\(num) backed up")
+                                .font(.system(size: theme.pointSize(.micro), weight: .medium))
+                                .foregroundStyle(p.accent)
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 6.5)
+                        .padding(.vertical, 2)
+                        .background(p.accent.opacity(theme.mode == .dark ? 0.14 : 0.09), in: Capsule())
+                        .overlay(Capsule().stroke(p.accent.opacity(0.28), lineWidth: 0.75))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Open draft backup PR #\(num)")
+                }
+            }
+        }
+    }
+}
+
+/// Inline warning/failure banners surfaced inside the cockpit card when the runner
+/// recovers from a stale Docker container conflict or fails to start test services.
+private struct ChatRunnerNoticeBannersView: View {
+    @Environment(\.vesperTheme) private var theme
+
+    let notices: [ChatRunnerNotice]
+
+    var body: some View {
+        let p = theme.palette
+        let warn = theme.swiftUIColor("state-human", fallback: .orange)
+        let danger = theme.swiftUIColor("pill-blocked-fg", fallback: .red)
+
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(notices) { notice in
+                let toneColor = notice.tone == .danger ? danger : warn
+                let icon = notice.tone == .danger ? "xmark.octagon.fill" : "exclamationmark.triangle.fill"
+                HStack(alignment: .top, spacing: 7) {
+                    Image(systemName: icon)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(toneColor)
+                        .padding(.top, 1)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(notice.title)
+                            .font(.system(size: theme.pointSize(.small), weight: .semibold))
+                            .foregroundStyle(p.text)
+                        if let detail = notice.detail, !detail.isEmpty {
+                            Text(detail)
+                                .font(.system(size: theme.pointSize(.micro)))
+                                .foregroundStyle(p.secondaryText)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    Spacer(minLength: 4)
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 7)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(toneColor.opacity(theme.mode == .dark ? 0.11 : 0.07), in: RoundedRectangle(cornerRadius: 7))
+                .overlay(RoundedRectangle(cornerRadius: 7).stroke(toneColor.opacity(0.32), lineWidth: 1))
             }
         }
     }

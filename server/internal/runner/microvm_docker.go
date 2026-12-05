@@ -265,20 +265,26 @@ func (b *MicroVM) startGuestServices(ctx context.Context, client *guestproto.Cli
 		}
 
 		cname := serviceContainerName(key, s.Name)
-		var created struct {
-			ID string `json:"Id"`
-		}
-		if _, _, err := b.dockerDo(ctx, hc, http.MethodPost, "/containers/create?name="+url.QueryEscape(cname), body, &created); err != nil {
+		createdID, recovered, err := b.createGuestServiceContainer(ctx, hc, cname, body)
+		if err != nil {
 			stop()
 			return nil, fmt.Errorf("service %s create: %w", s.Name, err)
 		}
-		started = append(started, created.ID)
-		if _, _, err := b.dockerDo(ctx, hc, http.MethodPost, "/containers/"+url.PathEscape(created.ID)+"/start", nil, nil); err != nil {
+		if recovered {
+			b.logger().Warn("removed stale guest service container after name conflict", "service", s.Name, "container", cname)
+			notifyServiceNotice(ctx, serviceNotice{
+				Kind:    "services_recovered",
+				Service: s.Name,
+				Detail:  fmt.Sprintf("Removed stale %s container from an interrupted turn retry", s.Name),
+			})
+		}
+		started = append(started, createdID)
+		if _, _, err := b.dockerDo(ctx, hc, http.MethodPost, "/containers/"+url.PathEscape(createdID)+"/start", nil, nil); err != nil {
 			stop()
 			return nil, fmt.Errorf("service %s start: %w", s.Name, err)
 		}
 
-		ip, err := b.waitGuestServiceReady(ctx, hc, created.ID, netName, s)
+		ip, err := b.waitGuestServiceReady(ctx, hc, createdID, netName, s)
 		if err != nil {
 			stop()
 			return nil, fmt.Errorf("service %s: %w", s.Name, err)
@@ -293,6 +299,32 @@ func (b *MicroVM) startGuestServices(ctx context.Context, client *guestproto.Cli
 		return nil, fmt.Errorf("register guest service DNS aliases: %w", err)
 	}
 	return stop, nil
+}
+
+// createGuestServiceContainer creates a named guest service container,
+// recovering cleanly from HTTP 409 name conflicts left behind when an earlier
+// turn attempt was interrupted or restarted before cleanup could run.
+func (b *MicroVM) createGuestServiceContainer(ctx context.Context, hc *http.Client, cname string, body map[string]any) (string, bool, error) {
+	createPath := "/containers/create?name=" + url.QueryEscape(cname)
+	var created struct {
+		ID string `json:"Id"`
+	}
+	code, _, err := b.dockerDo(ctx, hc, http.MethodPost, createPath, body, &created)
+	if err == nil {
+		return created.ID, false, nil
+	}
+	if code != http.StatusConflict {
+		return "", false, err
+	}
+	delPath := "/containers/" + url.PathEscape(cname) + "?force=true&v=true"
+	if _, _, delErr := b.dockerDo(ctx, hc, http.MethodDelete, delPath, nil, nil); delErr != nil {
+		return "", false, fmt.Errorf("remove stale container %s after conflict: %w", cname, delErr)
+	}
+	created.ID = ""
+	if _, _, retryErr := b.dockerDo(ctx, hc, http.MethodPost, createPath, body, &created); retryErr != nil {
+		return "", false, retryErr
+	}
+	return created.ID, true, nil
 }
 
 func (b *MicroVM) waitGuestServiceReady(ctx context.Context, hc *http.Client, id, netName string, s agentdef.Service) (string, error) {

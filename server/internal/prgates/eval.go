@@ -22,19 +22,42 @@ const (
 	StatusSkipped = "skipped"
 )
 
+// SubcommandResult tracks one sub-command inside a Tier 2 gate (for example
+// Go server build, macOS Swift build, and iOS Simulator build inside "build").
+type SubcommandResult struct {
+	Name          string `json:"name"`
+	Command       string `json:"command,omitempty"`
+	Status        string `json:"status"`
+	DurationMs    int64  `json:"duration_ms,omitempty"`
+	ProgressLabel string `json:"progress_label,omitempty"`
+	ProgressDone  int    `json:"progress_done,omitempty"`
+	ProgressTotal int    `json:"progress_total,omitempty"`
+	ActiveDetail  string `json:"active_detail,omitempty"`
+}
+
 // GateResult records the outcome of one check-listable gate.
 type GateResult struct {
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	Tier       int    `json:"tier"`
-	Category   string `json:"category"`
-	Status     string `json:"status"`
-	Summary    string `json:"summary,omitempty"`
-	Detail     string `json:"detail,omitempty"`
-	Command    string `json:"command,omitempty"`
-	Source     string `json:"source,omitempty"`
-	DurationMs int64  `json:"duration_ms,omitempty"`
-	Blocking   bool   `json:"blocking"`
+	ID             string             `json:"id"`
+	Name           string             `json:"name"`
+	Tier           int                `json:"tier"`
+	Category       string             `json:"category"`
+	Status         string             `json:"status"`
+	Summary        string             `json:"summary,omitempty"`
+	Detail         string             `json:"detail,omitempty"`
+	Command        string             `json:"command,omitempty"`
+	Source         string             `json:"source,omitempty"`
+	DurationMs     int64              `json:"duration_ms,omitempty"`
+	Blocking       bool               `json:"blocking"`
+	StartedAt      *time.Time         `json:"started_at,omitempty"`
+	LastOutputAt   *time.Time         `json:"last_output_at,omitempty"`
+	ProgressLabel  string             `json:"progress_label,omitempty"`
+	ProgressDone   int                `json:"progress_done,omitempty"`
+	ProgressTotal  int                `json:"progress_total,omitempty"`
+	ActiveDetail   string             `json:"active_detail,omitempty"`
+	TailLines      []string           `json:"tail_lines,omitempty"`
+	TailTotalLines int                `json:"tail_total_lines,omitempty"`
+	Reused         bool               `json:"reused,omitempty"`
+	Subcommands    []SubcommandResult `json:"subcommands,omitempty"`
 }
 
 // Report is the full live progress snapshot and final verification receipt for

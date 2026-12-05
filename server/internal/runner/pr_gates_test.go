@@ -1362,3 +1362,307 @@ commands:
 		t.Fatalf("case 5 coordinator_state = %v, want %q", gotChat5.CoordinatorState, runs.CoordinatorStatePausedBudget)
 	}
 }
+
+func TestRunnerPRGatesLargeDiffOver50FilesReusesCacheAndSetsVesperRunID(t *testing.T) {
+	for _, name := range []string{"GH_TOKEN", "GITHUB_TOKEN", "GIT_PAT"} {
+		t.Setenv(name, "")
+		os.Unsetenv(name)
+	}
+	e := setup(t)
+	cb := &countingGateBackend{Fake: e.runner.Backend.(*runner.Fake)}
+	e.runner.Backend = cb
+	t.Setenv("FAKE_HARNESS_MODE", "chat")
+
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	bare := bareRepo(t)
+	gitIn(t, bare, "symbolic-ref", "HEAD", "refs/heads/main")
+	seedDir := t.TempDir()
+	gitIn(t, seedDir, "clone", "-q", bare, ".")
+	gitIn(t, seedDir, "config", "user.email", "test@example.com")
+	gitIn(t, seedDir, "config", "user.name", "Test")
+	must(os.MkdirAll(filepath.Join(seedDir, ".vesper"), 0o755))
+	gatesYAML := `version: 1
+commands:
+  tests:
+    - name: Verify env and uncapped changed files
+      run: |
+        test -n "$VESPER_RUN_ID"
+        printf '%s\n' "$VESPER_CHANGED_FILES" | grep -qx 'pkg55/file55_test.go'
+`
+	must(os.WriteFile(filepath.Join(seedDir, ".vesper", "gates.yaml"), []byte(gatesYAML), 0o644))
+	must(os.WriteFile(filepath.Join(seedDir, "README.md"), []byte("# repo\n"), 0o644))
+	gitIn(t, seedDir, "add", ".vesper/gates.yaml", "README.md")
+	gitIn(t, seedDir, "commit", "-qm", "Add base gates.yaml")
+	gitIn(t, seedDir, "push", "-q", "origin", "main")
+
+	config := filepath.Join(t.TempDir(), "gitconfig")
+	if out, err := exec.Command("git", "config", "--file", config, "url."+bare+".insteadOf", "https://github.com/acme/alpha.git").CombinedOutput(); err != nil {
+		t.Fatalf("rewrite: %v %s", err, out)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", config)
+	sec := e.runner.Secrets.(*secrets.Service)
+	_, err := sec.Set(e.ctx, e.ws, e.me.ID, secrets.SetInput{Name: "git:pat", Value: "ghp_testtoken123"})
+	must(err)
+
+	gh := &fakeGitHub{t: t, bare: bare}
+	srv := httptest.NewServer(gh)
+	t.Cleanup(srv.Close)
+	e.runner.Cfg.GitHubAPIURL = srv.URL
+
+	repoURL := "https://github.com/acme/alpha.git"
+	_, err = e.q.SetRepositoryPushPolicy(e.ctx, store.SetRepositoryPushPolicyParams{
+		WorkspaceID: e.ws, UserID: e.me.ID, RepoUrl: repoURL, AutoPush: true,
+	})
+	must(err)
+
+	p := e.persona("LargeDiffBot", true, false)
+	pol := prgates.Policy{
+		Preset:        prgates.PresetCustom,
+		CleanWorktree: true,
+		Tests:         true,
+	}
+	polBytes, err := pol.MarshalJSONBytes()
+	must(err)
+	_, err = e.q.SetPersonaPRGates(e.ctx, store.SetPersonaPRGatesParams{
+		ID: p.ID, WorkspaceID: e.ws, UserID: e.me.ID, PrGates: polBytes,
+	})
+	must(err)
+
+	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{PersonaID: &p.ID})
+	must(err)
+	_, err = e.runs.SetChatRepository(e.ctx, e.ws, e.me.ID, chat.ID, "acme/alpha", nil)
+	must(err)
+	dir := ".vesper-run/repos/acme/alpha"
+
+	// Create 55 files (> CodeChangeMaxFiles=50) including pkg55/file55_test.go.
+	makeFiles := "cd " + dir + " && git checkout -q -b feat/large-diff && " +
+		"i=1; while [ $i -le 55 ]; do d=$(printf 'pkg%02d' $i); f=$(printf 'file%02d_test.go' $i); mkdir -p \"$d\"; printf 'package p\\n' > \"$d/$f\"; i=$((i+1)); done && " +
+		"git add -A && git commit -qm 'Add 55 test files'"
+	e.postSh(chat.ID, makeFiles)
+	run := e.chatRun(chat.ID)
+	cb.resetCount()
+
+	goodBody := "## Problem\nP\n## Change\nC\n## Verification\nV\n## Risk\nR"
+	runParams, _ := json.Marshal(agentapi.PRGateRunJobParams{
+		Repository:  repoURL,
+		Directory:   dir,
+		Branch:      "feat/large-diff",
+		Policy:      pol,
+		PersonaName: "LargeDiffBot",
+		Title:       "Add 55 files",
+		Body:        goodBody,
+		UserID:      e.me.ID.String(),
+	})
+	job, err := e.q.CreatePRGateJob(e.ctx, store.CreatePRGateJobParams{RunID: run.ID, Op: "run", Params: runParams})
+	must(err)
+	req, err := e.q.CreatePushRequest(e.ctx, store.CreatePushRequestParams{
+		WorkspaceID: e.ws, UserID: e.me.ID, ChatID: chat.ID, RunID: &run.ID,
+		PersonaID: &p.ID, AgentID: run.AgentID, RepoUrl: repoURL, Branch: "feat/large-diff", Title: "Add 55 files", Body: goodBody,
+	})
+	must(err)
+
+	marker := filepath.Join(t.TempDir(), "done-large")
+	go func() {
+		deadline := time.Now().Add(15 * time.Second)
+		for time.Now().Before(deadline) {
+			if j, jerr := e.q.GetPRGateJob(e.ctx, job.ID); jerr == nil && (j.Status == "completed" || j.Status == "failed") {
+				_ = os.WriteFile(marker, []byte(j.Status), 0o644)
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		_ = os.WriteFile(marker, []byte("timeout"), 0o644)
+	}()
+	e.postSh(chat.ID, "i=0; while [ ! -f '"+marker+"' ] && [ $i -lt 500 ]; do sleep 0.02; i=$((i+1)); done")
+
+	doneJob, err := e.q.GetPRGateJob(e.ctx, job.ID)
+	must(err)
+	if doneJob.Status != "completed" {
+		t.Fatalf("pr_gate_job status=%q err=%q", doneJob.Status, doneJob.Error)
+	}
+	staged, err := e.q.GetPushRequest(e.ctx, store.GetPushRequestParams{ID: req.ID, WorkspaceID: e.ws, UserID: e.me.ID})
+	must(err)
+	if staged.State != "pushed" {
+		t.Fatalf("staged state=%q err=%v report=%s", staged.State, staged.Error, staged.GateReport)
+	}
+	if got := cb.count(); got != 1 {
+		t.Fatalf("Tier 2 gate command executions = %d, want 1 (staging must reuse cache for >50 changed files)", got)
+	}
+	var displayFiles []runner.CodeChange
+	must(json.Unmarshal(staged.Files, &displayFiles))
+	if len(displayFiles) != runner.CodeChangeMaxFiles {
+		t.Fatalf("stored push_requests.files len = %d, want UI budget cap %d", len(displayFiles), runner.CodeChangeMaxFiles)
+	}
+	var rep prgates.Report
+	must(json.Unmarshal(staged.GateReport, &rep))
+	reused := false
+	for _, ch := range rep.Checks {
+		if ch.ID == prgates.GateTests && ch.Status == prgates.StatusPassed && strings.Contains(ch.Summary, "(reused from run_pr_gates)") {
+			reused = true
+		}
+	}
+	if !reused {
+		t.Fatalf("expected tests gate to be reused in staging report for 55-file diff: %+v", rep.Checks)
+	}
+}
+
+type captureEventPublisher struct {
+	mu     sync.Mutex
+	frames []any
+}
+
+func (p *captureEventPublisher) PublishEphemeral(payload any) {
+	p.mu.Lock()
+	p.frames = append(p.frames, payload)
+	p.mu.Unlock()
+}
+
+func (p *captureEventPublisher) snapshot() []any {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := make([]any, len(p.frames))
+	copy(out, p.frames)
+	return out
+}
+
+func TestRunnerPRGatesStreamsEphemeralProgressWithoutDBSpam(t *testing.T) {
+	for _, name := range []string{"GH_TOKEN", "GITHUB_TOKEN", "GIT_PAT"} {
+		t.Setenv(name, "")
+		os.Unsetenv(name)
+	}
+	e := setup(t)
+	pub := &captureEventPublisher{}
+	e.runner.Events = pub
+	t.Setenv("FAKE_HARNESS_MODE", "chat")
+
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	bare := bareRepo(t)
+	gitIn(t, bare, "symbolic-ref", "HEAD", "refs/heads/main")
+	seedDir := t.TempDir()
+	gitIn(t, seedDir, "clone", "-q", bare, ".")
+	gitIn(t, seedDir, "config", "user.email", "test@example.com")
+	gitIn(t, seedDir, "config", "user.name", "Test")
+	must(os.MkdirAll(filepath.Join(seedDir, ".vesper"), 0o755))
+	gatesYAML := `version: 1
+commands:
+  tests:
+    - name: Go server tests
+      run: |
+        echo "Testing Go packages:"
+        echo "  ./internal/alpha"
+        echo "  ./internal/beta"
+        echo "ok  	github.com/acme/repo/internal/alpha	0.100s"
+        sleep 1.7
+        echo "ok  	github.com/acme/repo/internal/beta	0.200s"
+    - name: Swift tests
+      run: echo "✔ Test \"smoke\" passed"
+`
+	must(os.WriteFile(filepath.Join(seedDir, ".vesper", "gates.yaml"), []byte(gatesYAML), 0o644))
+	must(os.WriteFile(filepath.Join(seedDir, "app.go"), []byte("package app\n"), 0o644))
+	gitIn(t, seedDir, "add", ".vesper/gates.yaml", "app.go")
+	gitIn(t, seedDir, "commit", "-qm", "Add streaming test gates")
+	gitIn(t, seedDir, "push", "-q", "origin", "main")
+
+	config := filepath.Join(t.TempDir(), "gitconfig")
+	if out, err := exec.Command("git", "config", "--file", config, "url."+bare+".insteadOf", "https://github.com/acme/alpha.git").CombinedOutput(); err != nil {
+		t.Fatalf("rewrite: %v %s", err, out)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", config)
+	sec := e.runner.Secrets.(*secrets.Service)
+	_, err := sec.Set(e.ctx, e.ws, e.me.ID, secrets.SetInput{Name: "git:pat", Value: "ghp_testtoken123"})
+	must(err)
+
+	p := e.persona("StreamBot", true, false)
+	pol := prgates.Policy{Preset: prgates.PresetCustom, Tests: true}
+	polBytes, err := pol.MarshalJSONBytes()
+	must(err)
+	_, err = e.q.SetPersonaPRGates(e.ctx, store.SetPersonaPRGatesParams{
+		ID: p.ID, WorkspaceID: e.ws, UserID: e.me.ID, PrGates: polBytes,
+	})
+	must(err)
+
+	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{PersonaID: &p.ID})
+	must(err)
+	_, err = e.runs.SetChatRepository(e.ctx, e.ws, e.me.ID, chat.ID, "acme/alpha", nil)
+	must(err)
+	dir := ".vesper-run/repos/acme/alpha"
+	e.postSh(chat.ID, "cd "+dir+" && git checkout -q -b feat/stream && printf '// edit\\n' >> app.go && git add app.go && git commit -qm 'Trigger tests'")
+	run := e.chatRun(chat.ID)
+
+	runParams, _ := json.Marshal(agentapi.PRGateRunJobParams{
+		Repository:  "https://github.com/acme/alpha.git",
+		Directory:   dir,
+		Branch:      "feat/stream",
+		Policy:      pol,
+		PersonaName: "StreamBot",
+		UserID:      e.me.ID.String(),
+	})
+	job, err := e.q.CreatePRGateJob(e.ctx, store.CreatePRGateJobParams{RunID: run.ID, Op: "run", Params: runParams})
+	must(err)
+	marker := filepath.Join(t.TempDir(), "done-stream")
+	go func() {
+		deadline := time.Now().Add(15 * time.Second)
+		for time.Now().Before(deadline) {
+			if j, jerr := e.q.GetPRGateJob(e.ctx, job.ID); jerr == nil && (j.Status == "completed" || j.Status == "failed") {
+				_ = os.WriteFile(marker, []byte(j.Status), 0o644)
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		_ = os.WriteFile(marker, []byte("timeout"), 0o644)
+	}()
+	e.postSh(chat.ID, "i=0; while [ ! -f '"+marker+"' ] && [ $i -lt 500 ]; do sleep 0.02; i=$((i+1)); done")
+
+	doneJob, err := e.q.GetPRGateJob(e.ctx, job.ID)
+	must(err)
+	if doneJob.Status != "completed" {
+		t.Fatalf("job status=%q err=%q", doneJob.Status, doneJob.Error)
+	}
+	var rep prgates.Report
+	must(json.Unmarshal(doneJob.Result, &rep))
+	if len(rep.Checks) != 1 || len(rep.Checks[0].Subcommands) != 2 {
+		t.Fatalf("expected 1 check with 2 subcommand timings, got %+v", rep.Checks)
+	}
+	if rep.Checks[0].Subcommands[0].Name != "Go server tests" || rep.Checks[0].Subcommands[1].Name != "Swift tests" {
+		t.Fatalf("unexpected subcommands: %+v", rep.Checks[0].Subcommands)
+	}
+
+	// Verify ephemeral progress frames carried parsed Go package progress and live tail.
+	sawLiveProgress := false
+	for _, f := range pub.snapshot() {
+		raw, _ := json.Marshal(f)
+		s := string(raw)
+		if strings.Contains(s, `"phase":"progress"`) && strings.Contains(s, `1 / 2 Go pkgs`) && strings.Contains(s, `"tail_lines"`) {
+			sawLiveProgress = true
+			break
+		}
+	}
+	if !sawLiveProgress {
+		t.Fatalf("expected ephemeral pr_gates progress frame with parsed Go pkgs & tail_lines; got %d frames", len(pub.snapshot()))
+	}
+
+	// Verify Postgres run_events was NOT spammed with ephemeral phase="progress" rows.
+	evts, err := e.q.ListRunEvents(e.ctx, store.ListRunEventsParams{RunID: run.ID, Seq: 0})
+	must(err)
+	for _, ev := range evts {
+		if ev.Type != "lifecycle" {
+			continue
+		}
+		var pl map[string]any
+		if json.Unmarshal(ev.Payload, &pl) == nil && pl["state"] == "pr_gates" && pl["phase"] == "progress" {
+			t.Fatalf("ephemeral progress frame must not be persisted to run_events: %s", string(ev.Payload))
+		}
+	}
+}

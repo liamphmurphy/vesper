@@ -215,12 +215,13 @@ func (r *Runner) stageOnHost(ctx context.Context, c runCtx, req store.PushReques
 		return req, &pushreq.Refusal{Reason: req.Branch + " shares no history with the repository on GitHub."}
 	}
 	commits := hostCommitList(ctx, hostBare, base, head)
-	files, derr := hostCommitChanges(ctx, hostBare, base, head, map[string]string{"GH_TOKEN": token})
+	displayFiles, allFiles, derr := hostCommitChanges(ctx, hostBare, base, head, map[string]string{"GH_TOKEN": token})
 	if derr != nil {
 		r.Log.Warn("staged diff", "id", id, "err", derr)
-		files = []CodeChange{}
+		displayFiles = []CodeChange{}
+		allFiles = []CodeChange{}
 	}
-	gateReport := r.evaluatePushGates(ctx, c, req, dir, baseBranch, base, head, token, files, func(bctx context.Context, relPath string) ([]byte, bool) {
+	gateReport := r.evaluatePushGates(ctx, c, req, dir, baseBranch, base, head, token, allFiles, func(bctx context.Context, relPath string) ([]byte, bool) {
 		b, _, code, gerr := hostGitCmd(bctx, hostBare, prGateMaxFileBytes, "show", base+":"+relPath)
 		if gerr != nil || code != 0 {
 			return nil, false
@@ -234,7 +235,7 @@ func (r *Runner) stageOnHost(ctx context.Context, c runCtx, req store.PushReques
 		return splitNonEmptyLines(b)
 	})
 	commitsJSON, _ := json.Marshal(commits)
-	filesJSON, _ := json.Marshal(files)
+	filesJSON, _ := json.Marshal(displayFiles)
 	return r.q().SetPushRequestStaged(ctx, store.SetPushRequestStagedParams{
 		ID: req.ID, BaseBranch: &baseBranch, BaseSha: &base,
 		HeadSha: &head, StagingRef: &staging, Commits: commitsJSON, Files: filesJSON, GateReport: gateReport,
@@ -284,31 +285,25 @@ func hostCommitList(ctx context.Context, bareDir, base, head string) []pushreq.C
 	return parseCommitList(out)
 }
 
-func hostCommitChanges(ctx context.Context, bareDir, from, to string, env map[string]string) ([]CodeChange, error) {
+func hostCommitChanges(ctx context.Context, bareDir, from, to string, env map[string]string) (display []CodeChange, all []CodeChange, err error) {
 	args := func(mode ...string) []string {
 		a := append([]string{"diff", "--no-ext-diff", "--no-textconv", "-M", "--src-prefix=a/", "--dst-prefix=b/"}, mode...)
 		return append(a, from, to, "--")
 	}
 	numstat, cut, code, err := hostGitCmd(ctx, bareDir, 1<<20, args("--numstat", "-z")...)
 	if err != nil || code != 0 || cut {
-		return nil, fmt.Errorf("git diff --numstat: exit %d: %v", code, err)
+		return nil, nil, fmt.Errorf("git diff --numstat: exit %d: %v", code, err)
 	}
 	patch, patchCut, code, err := hostGitCmd(ctx, bareDir, codeDiffReadLimit, args("-p", "--unified=3")...)
 	if err != nil || code != 0 {
-		return nil, fmt.Errorf("git diff -p: exit %d: %v", code, err)
+		return nil, nil, fmt.Errorf("git diff -p: exit %d: %v", code, err)
 	}
 	changes, err := ParseCodeChanges(numstat, string(patch), patchCut)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	changes = ApplyCodeChangeBudget(changes)
-	for i := range changes {
-		if changes[i].Patch != nil {
-			p := redact(*changes[i].Patch, env)
-			changes[i].Patch = &p
-		}
-	}
-	return changes, nil
+	display, all = redactAndBudgetCodeChanges(changes, env)
+	return display, all, nil
 }
 
 func pathOrDot(dir, suffix string) string {
