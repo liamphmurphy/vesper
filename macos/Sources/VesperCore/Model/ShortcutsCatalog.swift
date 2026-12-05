@@ -84,6 +84,10 @@ public enum KeyboardShortcutsCatalog: Sendable {
             ("Clear the selected item until it changes", ["X"]),
             ("Close the tray, or leave the reply box", ["Esc"]),
         ]),
+        ShortcutSection(title: "PR Workbench", items: [
+            ("Next / previous stop in the review guide", ["⌥", "⌘", "↓", "↑"]),
+            ("Mark the current file viewed and go on", ["⌥", "⌘", "V"]),
+        ]),
         ShortcutSection(title: "Inbox", items: [
             ("Next / previous item", ["J", "K"]),
             ("Open the item's page", ["↵"]),

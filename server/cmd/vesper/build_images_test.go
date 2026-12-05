@@ -112,6 +112,7 @@ func TestBuildImagesAutoDetect(t *testing.T) {
 		"deploy/agent-base",
 		"server/cmd/vesper-guest-agent",
 		"server/cmd/vesper-mac",
+		"server/cmd/vesper-screenshot",
 		"server/internal/guestproto",
 		"server/internal/macclient",
 		"server/internal/runner/microvm",

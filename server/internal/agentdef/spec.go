@@ -445,6 +445,12 @@ func EagerToolsForSpec(spec Resolved) []string {
 // costs seconds of latency, so independent lookups belong in one turn.
 const BatchExplorationGuide = "Explore in batches: use code_symbols/code_definition/code_callers for Go/Swift/TS/JS symbols, code_search for concepts, and code_grep (not raw grep) for literals/configs/SQL. Combine independent reads in one turn and stop exploring once you know where the change goes."
 
+// ScreenshotGuide is the one line every coding prompt (chat and ticket run, on
+// every harness) carries about looking at a UI change. An agent that can't
+// see what it built leaves the person to be its eyes; both commands are plain
+// shell, so they work the same on every harness.
+const ScreenshotGuide = "After changing something a person looks at (a page, a screen, a component), look at it yourself before calling it done. `screenshot URL -o shot.png` saves a PNG of a web page this VM can reach, such as your dev server (`screenshot --help` lists the viewport and dark-mode options). If `VESPER_MACOS` is set, `mac --screenshot shot.png` saves the macOS VM's display, so open your app there first (`mac open build/MyApp.app`). Open the PNG with your file-reading tool, fix what looks wrong, and say plainly when you couldn't take one."
+
 // Efforts are the allowed values of the "effort" harness option.
 var Efforts = []string{"low", "medium", "high", "xhigh", "max"}
 

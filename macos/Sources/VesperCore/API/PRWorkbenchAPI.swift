@@ -1062,14 +1062,279 @@ public struct PRLinkedPushRequest: Codable, Sendable, Equatable, Hashable, Ident
     }
 }
 
+// MARK: - Guided Review
+
+/// Something that backs, or is missing behind, a guide stop.
+public struct PRGuideEvidence: Codable, Sendable, Equatable, Hashable {
+    /// `"test"`, `"no_test"`, `"finding"` or `"thread"`.
+    public var kind: String
+    public var label: String
+    /// The file to open for a `"test"`.
+    public var path: String
+
+    enum CodingKeys: String, CodingKey {
+        case kind, label, path
+    }
+
+    public init(kind: String = "", label: String = "", path: String = "") {
+        self.kind = kind
+        self.label = label
+        self.path = path
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? ""
+        label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
+        path = try c.decodeIfPresent(String.self, forKey: .path) ?? ""
+    }
+}
+
+/// One hunk worth reading, with the reasons for its rank.
+public struct PRGuideStop: Codable, Sendable, Equatable, Hashable, Identifiable {
+    public var id: String
+    public var path: String
+    public var hunk: Int
+    public var line: Int
+    public var endLine: Int
+    public var additions: Int
+    public var deletions: Int
+    public var risk: Int
+    /// `"high"`, `"medium"` or `"low"`.
+    public var level: String
+    public var reasons: [String]
+    public var evidence: [PRGuideEvidence]
+
+    enum CodingKeys: String, CodingKey {
+        case id, path, hunk, line, additions, deletions, risk, level, reasons, evidence
+        case endLine = "end_line"
+    }
+
+    public init(
+        id: String = "",
+        path: String = "",
+        hunk: Int = 0,
+        line: Int = 0,
+        endLine: Int = 0,
+        additions: Int = 0,
+        deletions: Int = 0,
+        risk: Int = 0,
+        level: String = "low",
+        reasons: [String] = [],
+        evidence: [PRGuideEvidence] = []
+    ) {
+        self.id = id
+        self.path = path
+        self.hunk = hunk
+        self.line = line
+        self.endLine = endLine
+        self.additions = additions
+        self.deletions = deletions
+        self.risk = risk
+        self.level = level
+        self.reasons = reasons
+        self.evidence = evidence
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+        path = try c.decodeIfPresent(String.self, forKey: .path) ?? ""
+        hunk = try c.decodeIfPresent(Int.self, forKey: .hunk) ?? 0
+        line = try c.decodeIfPresent(Int.self, forKey: .line) ?? 0
+        endLine = try c.decodeIfPresent(Int.self, forKey: .endLine) ?? 0
+        additions = try c.decodeIfPresent(Int.self, forKey: .additions) ?? 0
+        deletions = try c.decodeIfPresent(Int.self, forKey: .deletions) ?? 0
+        risk = try c.decodeIfPresent(Int.self, forKey: .risk) ?? 0
+        level = try c.decodeIfPresent(String.self, forKey: .level) ?? "low"
+        reasons = try c.decodeIfPresent([String].self, forKey: .reasons) ?? []
+        evidence = try c.decodeIfPresent([PRGuideEvidence].self, forKey: .evidence) ?? []
+    }
+}
+
+/// One changed file's category, risk and view state in the guide.
+public struct PRGuideFile: Codable, Sendable, Equatable, Hashable, Identifiable {
+    public var id: String { path }
+    public var path: String
+    /// `"code"`, `"test"`, `"docs"`, `"config"` or `"mechanical"`.
+    public var category: String
+    /// Why a mechanical file needs no reading (`"Lockfile"`, `"Generated code"`…).
+    public var mechanicalReason: String
+    public var risk: Int
+    public var level: String
+    public var stops: Int
+    /// Identifies the file's diff; marking the file viewed records it.
+    public var patchHash: String
+    /// `"unviewed"`, `"viewed"`, or `"changed"` (viewed, and the diff has changed since).
+    public var view: String
+    public var viewedAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case path, category, risk, level, stops, view
+        case mechanicalReason = "mechanical_reason"
+        case patchHash = "patch_hash"
+        case viewedAt = "viewed_at"
+    }
+
+    public init(
+        path: String = "",
+        category: String = "code",
+        mechanicalReason: String = "",
+        risk: Int = 0,
+        level: String = "low",
+        stops: Int = 0,
+        patchHash: String = "",
+        view: String = "unviewed",
+        viewedAt: String = ""
+    ) {
+        self.path = path
+        self.category = category
+        self.mechanicalReason = mechanicalReason
+        self.risk = risk
+        self.level = level
+        self.stops = stops
+        self.patchHash = patchHash
+        self.view = view
+        self.viewedAt = viewedAt
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        path = try c.decodeIfPresent(String.self, forKey: .path) ?? ""
+        category = try c.decodeIfPresent(String.self, forKey: .category) ?? "code"
+        mechanicalReason = try c.decodeIfPresent(String.self, forKey: .mechanicalReason) ?? ""
+        risk = try c.decodeIfPresent(Int.self, forKey: .risk) ?? 0
+        level = try c.decodeIfPresent(String.self, forKey: .level) ?? "low"
+        stops = try c.decodeIfPresent(Int.self, forKey: .stops) ?? 0
+        patchHash = try c.decodeIfPresent(String.self, forKey: .patchHash) ?? ""
+        view = try c.decodeIfPresent(String.self, forKey: .view) ?? "unviewed"
+        viewedAt = try c.decodeIfPresent(String.self, forKey: .viewedAt) ?? ""
+    }
+}
+
+/// Counts for the guide's progress line.
+public struct PRGuideSummary: Codable, Sendable, Equatable, Hashable {
+    public var files: Int
+    public var viewed: Int
+    public var changedSinceViewed: Int
+    public var mechanical: Int
+    public var stops: Int
+    public var highRiskStops: Int
+    public var failingChecks: [String]
+    public var passingChecks: Int
+    public var pendingChecks: Int
+
+    enum CodingKeys: String, CodingKey {
+        case files, viewed, mechanical, stops
+        case changedSinceViewed = "changed_since_viewed"
+        case highRiskStops = "high_risk_stops"
+        case failingChecks = "failing_checks"
+        case passingChecks = "passing_checks"
+        case pendingChecks = "pending_checks"
+    }
+
+    public init(
+        files: Int = 0,
+        viewed: Int = 0,
+        changedSinceViewed: Int = 0,
+        mechanical: Int = 0,
+        stops: Int = 0,
+        highRiskStops: Int = 0,
+        failingChecks: [String] = [],
+        passingChecks: Int = 0,
+        pendingChecks: Int = 0
+    ) {
+        self.files = files
+        self.viewed = viewed
+        self.changedSinceViewed = changedSinceViewed
+        self.mechanical = mechanical
+        self.stops = stops
+        self.highRiskStops = highRiskStops
+        self.failingChecks = failingChecks
+        self.passingChecks = passingChecks
+        self.pendingChecks = pendingChecks
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        files = try c.decodeIfPresent(Int.self, forKey: .files) ?? 0
+        viewed = try c.decodeIfPresent(Int.self, forKey: .viewed) ?? 0
+        changedSinceViewed = try c.decodeIfPresent(Int.self, forKey: .changedSinceViewed) ?? 0
+        mechanical = try c.decodeIfPresent(Int.self, forKey: .mechanical) ?? 0
+        stops = try c.decodeIfPresent(Int.self, forKey: .stops) ?? 0
+        highRiskStops = try c.decodeIfPresent(Int.self, forKey: .highRiskStops) ?? 0
+        failingChecks = try c.decodeIfPresent([String].self, forKey: .failingChecks) ?? []
+        passingChecks = try c.decodeIfPresent(Int.self, forKey: .passingChecks) ?? 0
+        pendingChecks = try c.decodeIfPresent(Int.self, forKey: .pendingChecks) ?? 0
+    }
+}
+
+/// The reading order and review progress for one pull request: hunks ranked
+/// riskiest first, files that need no reading set aside, and what the reviewer
+/// has already viewed.
+public struct PRReviewGuide: Codable, Sendable, Equatable, Hashable {
+    public var headSha: String
+    public var stops: [PRGuideStop]
+    public var files: [PRGuideFile]
+    public var summary: PRGuideSummary
+
+    enum CodingKeys: String, CodingKey {
+        case stops, files, summary
+        case headSha = "head_sha"
+    }
+
+    public init(
+        headSha: String = "",
+        stops: [PRGuideStop] = [],
+        files: [PRGuideFile] = [],
+        summary: PRGuideSummary = PRGuideSummary()
+    ) {
+        self.headSha = headSha
+        self.stops = stops
+        self.files = files
+        self.summary = summary
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        headSha = try c.decodeIfPresent(String.self, forKey: .headSha) ?? ""
+        stops = try c.decodeIfPresent([PRGuideStop].self, forKey: .stops) ?? []
+        files = try c.decodeIfPresent([PRGuideFile].self, forKey: .files) ?? []
+        summary = try c.decodeIfPresent(PRGuideSummary.self, forKey: .summary) ?? PRGuideSummary()
+    }
+}
+
+/// Response of `PUT /api/v1/github/prs/{owner}/{repo}/{number}/viewed`.
+public struct PRFileViewedResponse: Codable, Sendable, Equatable, Hashable {
+    public var path: String
+    public var view: String
+
+    enum CodingKeys: String, CodingKey {
+        case path, view
+    }
+
+    public init(path: String = "", view: String = "unviewed") {
+        self.path = path
+        self.view = view
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        path = try c.decodeIfPresent(String.self, forKey: .path) ?? ""
+        view = try c.decodeIfPresent(String.self, forKey: .view) ?? "unviewed"
+    }
+}
+
 /// Response envelope returned by `GET /api/v1/github/prs/{owner}/{repo}/{number}`.
 public struct PRDetailEnvelope: Codable, Sendable, Equatable, Hashable {
     public var pr: PRDetail
     public var activeReview: PRActiveReviewState
     public var linkedPushRequest: PRLinkedPushRequest?
+    /// Nil from a server that predates guided review.
+    public var guide: PRReviewGuide?
 
     enum CodingKeys: String, CodingKey {
-        case pr
+        case pr, guide
         case activeReview = "active_review"
         case linkedPushRequest = "linked_push_request"
     }
@@ -1077,11 +1342,13 @@ public struct PRDetailEnvelope: Codable, Sendable, Equatable, Hashable {
     public init(
         pr: PRDetail = PRDetail(),
         activeReview: PRActiveReviewState = PRActiveReviewState(),
-        linkedPushRequest: PRLinkedPushRequest? = nil
+        linkedPushRequest: PRLinkedPushRequest? = nil,
+        guide: PRReviewGuide? = nil
     ) {
         self.pr = pr
         self.activeReview = activeReview
         self.linkedPushRequest = linkedPushRequest
+        self.guide = guide
     }
 
     public init(from decoder: any Decoder) throws {
@@ -1089,6 +1356,7 @@ public struct PRDetailEnvelope: Codable, Sendable, Equatable, Hashable {
         pr = try c.decodeIfPresent(PRDetail.self, forKey: .pr) ?? PRDetail()
         activeReview = try c.decodeIfPresent(PRActiveReviewState.self, forKey: .activeReview) ?? PRActiveReviewState()
         linkedPushRequest = try c.decodeIfPresent(PRLinkedPushRequest.self, forKey: .linkedPushRequest)
+        guide = try c.decodeIfPresent(PRReviewGuide.self, forKey: .guide)
     }
 }
 
@@ -1395,6 +1663,17 @@ private struct PRResolveThreadBody: Codable, Sendable, Equatable {
     }
 }
 
+private struct PRFileViewedBody: Codable, Sendable, Equatable {
+    var path: String
+    var patchHash: String
+    var viewed: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case path, viewed
+        case patchHash = "patch_hash"
+    }
+}
+
 private struct PRFixLoopBody: Codable, Sendable, Equatable {
     var mode: String
     var extraInstructions: String
@@ -1439,6 +1718,24 @@ public enum PRWorkbenchAPI {
             method: "GET",
             template: "/github/prs/{owner}/{repo}/{number}",
             path: "/api/v1/github/prs/\(APIPath.escape(owner))/\(APIPath.escape(repo))/\(number)",
+            decode: .json
+        )
+    }
+
+    /// 2b. `PUT /api/v1/github/prs/{owner}/{repo}/{number}/viewed`
+    public static func setFileViewed(
+        owner: String,
+        repo: String,
+        number: Int,
+        path: String,
+        patchHash: String,
+        viewed: Bool
+    ) -> APIRequest<PRFileViewedResponse> {
+        APIRequest(
+            method: "PUT",
+            template: "/github/prs/{owner}/{repo}/{number}/viewed",
+            path: "/api/v1/github/prs/\(APIPath.escape(owner))/\(APIPath.escape(repo))/\(number)/viewed",
+            body: .json(PRFileViewedBody(path: path, patchHash: patchHash, viewed: viewed)),
             decode: .json
         )
     }
