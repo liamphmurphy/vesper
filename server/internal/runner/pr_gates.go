@@ -22,6 +22,7 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/personas"
 	"github.com/liamphmurphy/vesper/server/internal/prgates"
 	"github.com/liamphmurphy/vesper/server/internal/pushreq"
+	"github.com/liamphmurphy/vesper/server/internal/runs"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 )
 
@@ -798,6 +799,14 @@ func (r *Runner) executePRGates(ctx context.Context, c runCtx, in prGateExecInpu
 		}
 	}
 
+	if in.Staging {
+		if c.remediationAttempt > 0 {
+			report.RemediationAttempt = c.remediationAttempt
+		}
+		if in.Policy.AutoRemediates() {
+			report.MaxRemediationAttempts = in.Policy.EffectiveMaxRemediationAttempts()
+		}
+	}
 	report.Recount(true)
 	emit("finished")
 	return report
@@ -1120,6 +1129,12 @@ func prGateEventPayload(report prgates.Report, phase string) map[string]any {
 	if report.DraftPRNumber > 0 {
 		payload["draft_pr_number"] = report.DraftPRNumber
 	}
+	if report.RemediationAttempt > 0 {
+		payload["remediation_attempt"] = report.RemediationAttempt
+	}
+	if report.MaxRemediationAttempts > 0 {
+		payload["max_remediation_attempts"] = report.MaxRemediationAttempts
+	}
 	return payload
 }
 
@@ -1262,4 +1277,113 @@ func gateReportBlocksAutoShip(raw []byte) bool {
 		return true
 	}
 	return rep.Status == prgates.StatusFailed && rep.BlockAutoPush
+}
+
+// consecutivePRGateRemediations counts how many consecutive pr_gate_remediation
+// turns end at seq (0 for a human-triggered turn, 1 for the first automatic
+// remediation turn, etc.).
+func consecutivePRGateRemediations(ctx context.Context, q *store.Queries, runID uuid.UUID, seq int32) (int, error) {
+	triggers, err := q.RecentRunTurnTriggers(ctx, store.RecentRunTurnTriggersParams{
+		RunID: runID,
+		Seq:   seq,
+	})
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, tr := range triggers {
+		if tr != runs.TriggerPRGateRemediation {
+			break
+		}
+		n++
+	}
+	return n, nil
+}
+
+// planPRGateRemediation decides whether any staged pending push request from
+// this turn should trigger an automatic bounded pr_gate_remediation follow-up
+// turn, respecting persona settings, tamper protection, and coordinator token
+// budget caps.
+func planPRGateRemediation(
+	ctx context.Context,
+	q *store.Queries,
+	chat store.ChatSession,
+	run store.Run,
+	turn store.RunTurn,
+	stagedPushes []store.PushRequest,
+) (prompt string, nextAttempt int, maxAttempts int, ok bool, err error) {
+	if len(stagedPushes) == 0 {
+		return "", 0, 0, false, nil
+	}
+	if chat.ParentCoordinatorChatID != nil && chat.TokenBudgetCap != nil {
+		totalTokens, terr := q.ChatTotalTokens(ctx, chat.ID)
+		if terr != nil {
+			return "", 0, 0, false, terr
+		}
+		if totalTokens >= *chat.TokenBudgetCap {
+			return "", 0, 0, false, nil
+		}
+	}
+	usedAttempts, err := consecutivePRGateRemediations(ctx, q, run.ID, turn.Seq)
+	if err != nil {
+		return "", 0, 0, false, err
+	}
+	nextAttempt = usedAttempts + 1
+	fallbackPersona := chatSpeaker(chat)
+	personaCache := map[uuid.UUID]prgates.Policy{}
+	var targets []prgates.RemediationTarget
+	for _, pr := range stagedPushes {
+		if pr.State != "pending" || len(pr.GateReport) == 0 {
+			continue
+		}
+		var rep prgates.Report
+		if json.Unmarshal(pr.GateReport, &rep) != nil || !prgates.CanAutoRemediate(rep) {
+			continue
+		}
+		pid := pr.PersonaID
+		if pid == nil {
+			pid = fallbackPersona
+		}
+		if pid == nil {
+			continue
+		}
+		pol, cached := personaCache[*pid]
+		if !cached {
+			persona, perr := q.GetPersona(ctx, store.GetPersonaParams{
+				ID:          *pid,
+				WorkspaceID: chat.WorkspaceID,
+				UserID:      chat.CreatedBy,
+			})
+			if perr != nil {
+				continue
+			}
+			pol = prgates.ParsePolicy(persona.PrGates)
+			personaCache[*pid] = pol
+		}
+		if !pol.AnyEnabled() || !pol.AutoRemediates() {
+			continue
+		}
+		capAttempts := pol.EffectiveMaxRemediationAttempts()
+		if nextAttempt > capAttempts {
+			continue
+		}
+		if maxAttempts == 0 || capAttempts < maxAttempts {
+			maxAttempts = capAttempts
+		}
+		targets = append(targets, prgates.RemediationTarget{
+			Repository: pr.RepoUrl,
+			Branch:     pr.Branch,
+			Title:      pr.Title,
+			Draft:      pr.Draft,
+			Report:     rep,
+		})
+	}
+	if len(targets) == 0 {
+		return "", 0, 0, false, nil
+	}
+	prompt, err = prgates.FormatRemediationPrompt(targets, nextAttempt, maxAttempts, true)
+	if err != nil {
+		return "", 0, 0, false, nil
+	}
+	return prompt, nextAttempt, maxAttempts, true, nil
 }
