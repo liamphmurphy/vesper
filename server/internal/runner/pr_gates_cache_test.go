@@ -13,7 +13,14 @@ func TestPRGateTier2CacheOnlyStoresPassed(t *testing.T) {
 
 	cache.put("k-fail", prgates.GateResult{Status: prgates.StatusFailed, Summary: "boom"})
 	cache.put("k-skip", prgates.GateResult{Status: prgates.StatusSkipped, Summary: "skipped"})
-	cache.put("k-pass", prgates.GateResult{Status: prgates.StatusPassed, Summary: "1/1 passed (Go tests)"})
+	cache.put("k-pass", prgates.GateResult{
+		Status:  prgates.StatusPassed,
+		Summary: "1/1 passed (Go tests)",
+		Subcommands: []prgates.SubcommandResult{
+			{Name: "Go tests", Status: prgates.StatusPassed, DurationMs: 4200},
+		},
+		TailLines: []string{"transient"},
+	})
 
 	if _, ok := cache.get("k-fail"); ok {
 		t.Fatal("failed gate result must not be cached")
@@ -27,6 +34,15 @@ func TestPRGateTier2CacheOnlyStoresPassed(t *testing.T) {
 	}
 
 	reused := reusedTier2Result(got)
+	if !reused.Reused {
+		t.Fatal("expected reused.Reused = true")
+	}
+	if len(reused.Subcommands) != 1 || reused.Subcommands[0].Name != "Go tests" {
+		t.Fatalf("expected reused result to keep subcommand timings, got %+v", reused.Subcommands)
+	}
+	if len(reused.TailLines) != 0 {
+		t.Fatalf("expected reused result to clear transient tail_lines, got %+v", reused.TailLines)
+	}
 	if reused.Summary != "1/1 passed (Go tests) (reused from run_pr_gates)" {
 		t.Fatalf("reused summary = %q", reused.Summary)
 	}

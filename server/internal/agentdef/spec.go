@@ -318,7 +318,7 @@ func PlanGuide(spec Resolved) string {
 	if slices.Contains(NativePlanHarnesses, spec.Harness) || o[OptionNoTools] == "true" || o[OptionNoMCP] == "true" || o[OptionAside] == "true" {
 		return ""
 	}
-	return "When a turn's work takes several steps, keep its checklist with `set_plan`: send the whole list when you start, then again as each step starts, finishes or fails. The person sees it above the message box while you work. Skip it for quick answers."
+	return "When a turn's work takes several steps, keep its checklist with `set_plan`: send the whole list when you start, then again as each step starts, finishes or fails (add optional `detail` on an active step when waiting on a long build or test run). The person sees it above the message box while you work. Skip it for quick answers."
 }
 
 // SubagentTierRoutingOn reports whether tier routing instructions and tier

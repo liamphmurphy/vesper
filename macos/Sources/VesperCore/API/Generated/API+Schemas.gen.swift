@@ -18432,85 +18432,145 @@ extension API {
     }
 
     public struct PRGateCheckResult: Codable, Sendable, Equatable {
+        public var activeDetail: Swift.String?
         public var blocking: Swift.Bool
         public var category: Swift.String
         public var command: Swift.String?
         public var detail: Swift.String?
         public var durationMs: Swift.Int?
         public var id: Swift.String
+        public var lastOutputAt: Swift.String?
         public var name: Swift.String
+        public var progressDone: Swift.Int?
+        public var progressLabel: Swift.String?
+        public var progressTotal: Swift.Int?
+        public var reused: Swift.Bool?
         public var source: Swift.String?
+        public var startedAt: Swift.String?
         public var status: PRGateCheckStatus
+        public var subcommands: [PRGateSubcommand]?
         public var summary: Swift.String?
+        public var tailLines: [Swift.String]?
+        public var tailTotalLines: Swift.Int?
         public var tier: Swift.Int
 
         public init(
+            activeDetail: Swift.String? = nil,
             blocking: Swift.Bool,
             category: Swift.String,
             command: Swift.String? = nil,
             detail: Swift.String? = nil,
             durationMs: Swift.Int? = nil,
             id: Swift.String,
+            lastOutputAt: Swift.String? = nil,
             name: Swift.String,
+            progressDone: Swift.Int? = nil,
+            progressLabel: Swift.String? = nil,
+            progressTotal: Swift.Int? = nil,
+            reused: Swift.Bool? = nil,
             source: Swift.String? = nil,
+            startedAt: Swift.String? = nil,
             status: PRGateCheckStatus,
+            subcommands: [PRGateSubcommand]? = nil,
             summary: Swift.String? = nil,
+            tailLines: [Swift.String]? = nil,
+            tailTotalLines: Swift.Int? = nil,
             tier: Swift.Int
         ) {
+            self.activeDetail = activeDetail
             self.blocking = blocking
             self.category = category
             self.command = command
             self.detail = detail
             self.durationMs = durationMs
             self.id = id
+            self.lastOutputAt = lastOutputAt
             self.name = name
+            self.progressDone = progressDone
+            self.progressLabel = progressLabel
+            self.progressTotal = progressTotal
+            self.reused = reused
             self.source = source
+            self.startedAt = startedAt
             self.status = status
+            self.subcommands = subcommands
             self.summary = summary
+            self.tailLines = tailLines
+            self.tailTotalLines = tailTotalLines
             self.tier = tier
         }
 
         enum CodingKeys: Swift.String, CodingKey {
+            case activeDetail = "active_detail"
             case blocking
             case category
             case command
             case detail
             case durationMs = "duration_ms"
             case id
+            case lastOutputAt = "last_output_at"
             case name
+            case progressDone = "progress_done"
+            case progressLabel = "progress_label"
+            case progressTotal = "progress_total"
+            case reused
             case source
+            case startedAt = "started_at"
             case status
+            case subcommands
             case summary
+            case tailLines = "tail_lines"
+            case tailTotalLines = "tail_total_lines"
             case tier
         }
 
         public init(from decoder: any Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.activeDetail = try c.decodeIfPresent(Swift.String.self, forKey: .activeDetail)
             self.blocking = try c.decode(Swift.Bool.self, forKey: .blocking)
             self.category = try c.decode(Swift.String.self, forKey: .category)
             self.command = try c.decodeIfPresent(Swift.String.self, forKey: .command)
             self.detail = try c.decodeIfPresent(Swift.String.self, forKey: .detail)
             self.durationMs = try c.decodeIfPresent(Swift.Int.self, forKey: .durationMs)
             self.id = try c.decode(Swift.String.self, forKey: .id)
+            self.lastOutputAt = try c.decodeIfPresent(Swift.String.self, forKey: .lastOutputAt)
             self.name = try c.decode(Swift.String.self, forKey: .name)
+            self.progressDone = try c.decodeIfPresent(Swift.Int.self, forKey: .progressDone)
+            self.progressLabel = try c.decodeIfPresent(Swift.String.self, forKey: .progressLabel)
+            self.progressTotal = try c.decodeIfPresent(Swift.Int.self, forKey: .progressTotal)
+            self.reused = try c.decodeIfPresent(Swift.Bool.self, forKey: .reused)
             self.source = try c.decodeIfPresent(Swift.String.self, forKey: .source)
+            self.startedAt = try c.decodeIfPresent(Swift.String.self, forKey: .startedAt)
             self.status = try c.decode(PRGateCheckStatus.self, forKey: .status)
+            self.subcommands = try c.decodeIfPresent([PRGateSubcommand].self, forKey: .subcommands)
             self.summary = try c.decodeIfPresent(Swift.String.self, forKey: .summary)
+            self.tailLines = try c.decodeIfPresent([Swift.String].self, forKey: .tailLines)
+            self.tailTotalLines = try c.decodeIfPresent(Swift.Int.self, forKey: .tailTotalLines)
             self.tier = try c.decode(Swift.Int.self, forKey: .tier)
         }
 
         public func encode(to encoder: any Encoder) throws {
             var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encodeIfPresent(activeDetail, forKey: .activeDetail)
             try c.encode(blocking, forKey: .blocking)
             try c.encode(category, forKey: .category)
             try c.encodeIfPresent(command, forKey: .command)
             try c.encodeIfPresent(detail, forKey: .detail)
             try c.encodeIfPresent(durationMs, forKey: .durationMs)
             try c.encode(id, forKey: .id)
+            try c.encodeIfPresent(lastOutputAt, forKey: .lastOutputAt)
             try c.encode(name, forKey: .name)
+            try c.encodeIfPresent(progressDone, forKey: .progressDone)
+            try c.encodeIfPresent(progressLabel, forKey: .progressLabel)
+            try c.encodeIfPresent(progressTotal, forKey: .progressTotal)
+            try c.encodeIfPresent(reused, forKey: .reused)
             try c.encodeIfPresent(source, forKey: .source)
+            try c.encodeIfPresent(startedAt, forKey: .startedAt)
             try c.encode(status, forKey: .status)
+            try c.encodeIfPresent(subcommands, forKey: .subcommands)
             try c.encodeIfPresent(summary, forKey: .summary)
+            try c.encodeIfPresent(tailLines, forKey: .tailLines)
+            try c.encodeIfPresent(tailTotalLines, forKey: .tailTotalLines)
             try c.encode(tier, forKey: .tier)
         }
     }
@@ -18834,6 +18894,8 @@ extension API {
         public var checks: [PRGateCheckResult]
         public var configModified: Swift.Bool?
         public var configSource: Swift.String?
+        public var draftPrNumber: Swift.Int?
+        public var draftPrUrl: Swift.String?
         public var durationMs: Swift.Int?
         public var failedCount: Swift.Int
         public var finishedAt: Swift.String?
@@ -18866,6 +18928,8 @@ extension API {
             checks: [PRGateCheckResult],
             configModified: Swift.Bool? = nil,
             configSource: Swift.String? = nil,
+            draftPrNumber: Swift.Int? = nil,
+            draftPrUrl: Swift.String? = nil,
             durationMs: Swift.Int? = nil,
             failedCount: Swift.Int,
             finishedAt: Swift.String? = nil,
@@ -18887,6 +18951,8 @@ extension API {
             self.checks = checks
             self.configModified = configModified
             self.configSource = configSource
+            self.draftPrNumber = draftPrNumber
+            self.draftPrUrl = draftPrUrl
             self.durationMs = durationMs
             self.failedCount = failedCount
             self.finishedAt = finishedAt
@@ -18910,6 +18976,8 @@ extension API {
             case checks
             case configModified = "config_modified"
             case configSource = "config_source"
+            case draftPrNumber = "draft_pr_number"
+            case draftPrUrl = "draft_pr_url"
             case durationMs = "duration_ms"
             case failedCount = "failed_count"
             case finishedAt = "finished_at"
@@ -18934,6 +19002,8 @@ extension API {
             self.checks = try c.decodeIfPresent([PRGateCheckResult].self, forKey: .checks) ?? []
             self.configModified = try c.decodeIfPresent(Swift.Bool.self, forKey: .configModified)
             self.configSource = try c.decodeIfPresent(Swift.String.self, forKey: .configSource)
+            self.draftPrNumber = try c.decodeIfPresent(Swift.Int.self, forKey: .draftPrNumber)
+            self.draftPrUrl = try c.decodeIfPresent(Swift.String.self, forKey: .draftPrUrl)
             self.durationMs = try c.decodeIfPresent(Swift.Int.self, forKey: .durationMs)
             self.failedCount = try c.decode(Swift.Int.self, forKey: .failedCount)
             self.finishedAt = try c.decodeIfPresent(Swift.String.self, forKey: .finishedAt)
@@ -18958,6 +19028,8 @@ extension API {
             try c.encode(checks, forKey: .checks)
             try c.encodeIfPresent(configModified, forKey: .configModified)
             try c.encodeIfPresent(configSource, forKey: .configSource)
+            try c.encodeIfPresent(draftPrNumber, forKey: .draftPrNumber)
+            try c.encodeIfPresent(draftPrUrl, forKey: .draftPrUrl)
             try c.encodeIfPresent(durationMs, forKey: .durationMs)
             try c.encode(failedCount, forKey: .failedCount)
             try c.encodeIfPresent(finishedAt, forKey: .finishedAt)
@@ -18973,6 +19045,72 @@ extension API {
             try c.encodeIfPresent(startedAt, forKey: .startedAt)
             try c.encode(status, forKey: .status)
             try c.encode(totalCount, forKey: .totalCount)
+        }
+    }
+
+    public struct PRGateSubcommand: Codable, Sendable, Equatable {
+        public var activeDetail: Swift.String?
+        public var command: Swift.String?
+        public var durationMs: Swift.Int?
+        public var name: Swift.String
+        public var progressDone: Swift.Int?
+        public var progressLabel: Swift.String?
+        public var progressTotal: Swift.Int?
+        public var status: PRGateCheckStatus
+
+        public init(
+            activeDetail: Swift.String? = nil,
+            command: Swift.String? = nil,
+            durationMs: Swift.Int? = nil,
+            name: Swift.String,
+            progressDone: Swift.Int? = nil,
+            progressLabel: Swift.String? = nil,
+            progressTotal: Swift.Int? = nil,
+            status: PRGateCheckStatus
+        ) {
+            self.activeDetail = activeDetail
+            self.command = command
+            self.durationMs = durationMs
+            self.name = name
+            self.progressDone = progressDone
+            self.progressLabel = progressLabel
+            self.progressTotal = progressTotal
+            self.status = status
+        }
+
+        enum CodingKeys: Swift.String, CodingKey {
+            case activeDetail = "active_detail"
+            case command
+            case durationMs = "duration_ms"
+            case name
+            case progressDone = "progress_done"
+            case progressLabel = "progress_label"
+            case progressTotal = "progress_total"
+            case status
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.activeDetail = try c.decodeIfPresent(Swift.String.self, forKey: .activeDetail)
+            self.command = try c.decodeIfPresent(Swift.String.self, forKey: .command)
+            self.durationMs = try c.decodeIfPresent(Swift.Int.self, forKey: .durationMs)
+            self.name = try c.decode(Swift.String.self, forKey: .name)
+            self.progressDone = try c.decodeIfPresent(Swift.Int.self, forKey: .progressDone)
+            self.progressLabel = try c.decodeIfPresent(Swift.String.self, forKey: .progressLabel)
+            self.progressTotal = try c.decodeIfPresent(Swift.Int.self, forKey: .progressTotal)
+            self.status = try c.decode(PRGateCheckStatus.self, forKey: .status)
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encodeIfPresent(activeDetail, forKey: .activeDetail)
+            try c.encodeIfPresent(command, forKey: .command)
+            try c.encodeIfPresent(durationMs, forKey: .durationMs)
+            try c.encode(name, forKey: .name)
+            try c.encodeIfPresent(progressDone, forKey: .progressDone)
+            try c.encodeIfPresent(progressLabel, forKey: .progressLabel)
+            try c.encodeIfPresent(progressTotal, forKey: .progressTotal)
+            try c.encode(status, forKey: .status)
         }
     }
 

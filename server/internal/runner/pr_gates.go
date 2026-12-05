@@ -136,6 +136,13 @@ func prGateTier2UnwiredKey(dir, baseSHA, headSHA string, testGlobs, ignoreGlobs,
 
 func reusedTier2Result(cached prgates.GateResult) prgates.GateResult {
 	out := cached
+	out.Reused = true
+	out.TailLines = nil
+	out.TailTotalLines = 0
+	out.ActiveDetail = ""
+	if len(cached.Subcommands) > 0 {
+		out.Subcommands = append([]prgates.SubcommandResult(nil), cached.Subcommands...)
+	}
 	const tag = "(reused from run_pr_gates)"
 	if out.Summary == "" {
 		out.Summary = "Passed " + tag
@@ -478,6 +485,9 @@ func (r *Runner) evaluateOffPresetPushGates(ctx context.Context, req store.PushR
 }
 
 func (r *Runner) executePRGates(ctx context.Context, c runCtx, in prGateExecInput) prgates.Report {
+	if c.chatID == uuid.Nil && in.ChatID != uuid.Nil {
+		c.chatID = in.ChatID
+	}
 	report := prgates.NewPendingReport(in.Policy, in.PersonaName, in.RepoURL, in.Branch)
 	if len(report.Checks) == 0 {
 		report.Recount(true)
@@ -554,18 +564,61 @@ func (r *Runner) executePRGates(ctx context.Context, c runCtx, in prGateExecInpu
 	resolved := prgates.Resolve(repoOverride, checkedIn, inferred, inferredLabel)
 	report.ConfigSource = resolved.PrimarySource
 
+	var reportMu sync.Mutex
+	var lastStagingPushUpdate time.Time
+
 	emit := func(phase string) {
-		payloadBytes, _ := json.Marshal(prGateEventPayload(report, phase))
+		reportMu.Lock()
+		payloadBytes, _ := json.Marshal(prGateEventPayload(report, phase, false))
+		var stagingBytes []byte
+		if in.PushRequestID != nil {
+			stagingBytes, _ = json.Marshal(report)
+			lastStagingPushUpdate = time.Now()
+		}
+		reportMu.Unlock()
+
 		r.eventJSON(ctx, in.RunID, "lifecycle", payloadBytes)
 		r.publishRunEvent(c, "lifecycle", payloadBytes)
-		if in.PushRequestID != nil {
-			if b, err := json.Marshal(report); err == nil {
-				if err := r.q().UpdatePushRequestGateReport(ctx, store.UpdatePushRequestGateReportParams{
-					ID:         *in.PushRequestID,
-					GateReport: b,
-				}); err != nil {
-					r.Log.Warn("update push gate report", "id", *in.PushRequestID, "err", err)
+		if in.PushRequestID != nil && len(stagingBytes) > 0 {
+			if err := r.q().UpdatePushRequestGateReport(ctx, store.UpdatePushRequestGateReportParams{
+				ID:         *in.PushRequestID,
+				GateReport: stagingBytes,
+			}); err != nil {
+				r.Log.Warn("update push gate report", "id", *in.PushRequestID, "err", err)
+			}
+		}
+	}
+
+	// emitProgress publishes throttled ephemeral live progress frames over SSE
+	// without inserting noisy rows into run_events. During post-turn push staging
+	// it also updates push_requests.gate_report at a slower cadence so the push
+	// request card can stream live sub-commands, progress, and output tail.
+	emitProgress := func(res prgates.GateResult, forceStagingUpdate bool) {
+		reportMu.Lock()
+		report.SetCheck(res)
+		payloadBytes, _ := json.Marshal(prGateEventPayload(report, "progress", true))
+		var stagingBytes []byte
+		if in.PushRequestID != nil && (forceStagingUpdate || time.Since(lastStagingPushUpdate) >= prGateStagingReportInterval) {
+			stagingRep := report
+			stagingRep.Checks = make([]prgates.GateResult, len(report.Checks))
+			copy(stagingRep.Checks, report.Checks)
+			for i := range stagingRep.Checks {
+				if len(stagingRep.Checks[i].TailLines) > prGateStagingTailMaxLines {
+					stagingRep.Checks[i].TailLines = append([]string(nil), stagingRep.Checks[i].TailLines[len(stagingRep.Checks[i].TailLines)-prGateStagingTailMaxLines:]...)
 				}
+			}
+			stagingBytes, _ = json.Marshal(stagingRep)
+			lastStagingPushUpdate = time.Now()
+		}
+		reportMu.Unlock()
+
+		r.publishRunEvent(c, "lifecycle", payloadBytes)
+		if in.PushRequestID != nil && len(stagingBytes) > 0 {
+			if err := r.q().UpdatePushRequestGateReport(ctx, store.UpdatePushRequestGateReportParams{
+				ID:         *in.PushRequestID,
+				GateReport: stagingBytes,
+			}); err != nil {
+				r.Log.Warn("update live push gate report", "id", *in.PushRequestID, "err", err)
 			}
 		}
 	}
@@ -574,22 +627,28 @@ func (r *Runner) executePRGates(ctx context.Context, c runCtx, in prGateExecInpu
 
 	storageViolation := prgates.CheckGateStoragePolicy(repoStorage, in.Files)
 	if storageViolation != nil {
+		reportMu.Lock()
 		report.SetCheck(*storageViolation)
+		reportMu.Unlock()
 		emit("check_done")
 	}
 
 	runCheck := func(id, name string, tier int, category, source, cmdLabel string, fn func() prgates.GateResult) {
-		start := time.Now()
+		start := time.Now().UTC()
+		reportMu.Lock()
 		report.SetCheck(prgates.GateResult{
-			ID:       id,
-			Name:     name,
-			Tier:     tier,
-			Category: category,
-			Status:   prgates.StatusRunning,
-			Command:  cmdLabel,
-			Source:   source,
-			Blocking: true,
+			ID:           id,
+			Name:         name,
+			Tier:         tier,
+			Category:     category,
+			Status:       prgates.StatusRunning,
+			Command:      cmdLabel,
+			Source:       source,
+			Blocking:     true,
+			StartedAt:    &start,
+			LastOutputAt: &start,
 		})
+		reportMu.Unlock()
 		emit("running")
 
 		res := fn()
@@ -605,9 +664,17 @@ func (r *Runner) executePRGates(ctx context.Context, c runCtx, in prGateExecInpu
 		if res.Command == "" {
 			res.Command = cmdLabel
 		}
+		if res.StartedAt == nil {
+			res.StartedAt = &start
+		}
 		res.DurationMs = max(0, time.Since(start).Milliseconds())
 		res.Blocking = true
+		res.TailLines = nil
+		res.TailTotalLines = 0
+		res.ActiveDetail = ""
+		reportMu.Lock()
 		report.SetCheck(res)
+		reportMu.Unlock()
 		emit("check_done")
 	}
 
@@ -751,7 +818,20 @@ func (r *Runner) executePRGates(ctx context.Context, c runCtx, in prGateExecInpu
 					return reusedTier2Result(cached)
 				}
 			}
-			res := r.runGateCommands(ctx, c, verifyDir, matched, changedPaths, in.BaseSHA, in.HeadSHA, src)
+			res := r.runGateCommands(ctx, c, verifyDir, matched, changedPaths, in.BaseSHA, in.HeadSHA, src, func(update prgates.GateResult, forceStaging bool) {
+				update.ID = id
+				update.Name = name
+				update.Tier = 2
+				update.Category = "verification"
+				update.Blocking = true
+				if update.Source == "" {
+					update.Source = src
+				}
+				if update.Command == "" {
+					update.Command = cmdLabel
+				}
+				emitProgress(update, forceStaging)
+			})
 			if canStoreTier2Cache && res.Status == prgates.StatusPassed && cacheKey != "" {
 				pendingCache = append(pendingCache, cachedTier2Entry{key: cacheKey, res: res})
 			}
@@ -892,7 +972,15 @@ func (r *Runner) checkCleanWorktree(ctx context.Context, c runCtx, dir string) p
 	}
 }
 
-func (r *Runner) runGateCommands(ctx context.Context, c runCtx, checkoutDir string, cmds []prgates.CommandSpec, changedPaths []string, baseSHA, headSHA, source string) prgates.GateResult {
+func (r *Runner) runGateCommands(
+	ctx context.Context,
+	c runCtx,
+	checkoutDir string,
+	cmds []prgates.CommandSpec,
+	changedPaths []string,
+	baseSHA, headSHA, source string,
+	onProgress func(update prgates.GateResult, forceStaging bool),
+) prgates.GateResult {
 	// Credential-free environment: include the turn's test-service endpoints
 	// (e.g. TEST_DATABASE_URL, DOCKER_HOST) and Docker networks so database
 	// tests inside PR gates run the same way they do during the turn and in CI.
@@ -903,8 +991,20 @@ func (r *Runner) runGateCommands(ctx context.Context, c runCtx, checkoutDir stri
 	env["VESPER_CHANGED_FILES"] = strings.Join(changedPaths, "\n")
 	env["VESPER_BASE_SHA"] = baseSHA
 	env["VESPER_HEAD_SHA"] = headSHA
+
+	gateStart := time.Now().UTC()
+	subcmds := make([]prgates.SubcommandResult, len(cmds))
+	for i, cmd := range cmds {
+		subcmds[i] = prgates.SubcommandResult{
+			Name:    cmd.Name,
+			Command: cmd.Run,
+			Status:  prgates.StatusPending,
+		}
+	}
+
 	var passedNames []string
-	for _, cmd := range cmds {
+	lastOut := gateStart
+	for i, cmd := range cmds {
 		timeout := time.Duration(cmd.TimeoutSeconds) * time.Second
 		if timeout <= 0 {
 			timeout = time.Duration(prgates.DefaultCommandTimeoutS) * time.Second
@@ -923,26 +1023,112 @@ func (r *Runner) runGateCommands(ctx context.Context, c runCtx, checkoutDir stri
 		}
 		script += cmd.Run + "\n"
 
-		out, err := r.runGateScript(ctx, c.run.ID, "vesper-pr-gate", script, env, networks, timeout)
+		cmdStart := time.Now().UTC()
+		subcmds[i].Status = prgates.StatusRunning
+		tracker := newLiveCommandTracker(env)
+
+		pushLive := func(forceStaging bool) {
+			if onProgress == nil {
+				return
+			}
+			snap := tracker.Snapshot(prGateLiveTailMaxLines)
+			subsCopy := append([]prgates.SubcommandResult(nil), subcmds...)
+			subsCopy[i].DurationMs = max(0, time.Since(cmdStart).Milliseconds())
+			subsCopy[i].ProgressLabel = snap.ProgressLabel
+			subsCopy[i].ProgressDone = snap.ProgressDone
+			subsCopy[i].ProgressTotal = snap.ProgressTotal
+			subsCopy[i].ActiveDetail = snap.ActiveDetail
+			lastAt := snap.LastOutputAt
+			onProgress(prgates.GateResult{
+				Status:         prgates.StatusRunning,
+				Command:        cmd.Run,
+				Source:         source,
+				DurationMs:     max(0, time.Since(gateStart).Milliseconds()),
+				StartedAt:      &gateStart,
+				LastOutputAt:   &lastAt,
+				ProgressLabel:  snap.ProgressLabel,
+				ProgressDone:   snap.ProgressDone,
+				ProgressTotal:  snap.ProgressTotal,
+				ActiveDetail:   snap.ActiveDetail,
+				TailLines:      snap.TailLines,
+				TailTotalLines: snap.TailTotalLines,
+				Subcommands:    subsCopy,
+			}, forceStaging)
+		}
+
+		pushLive(true)
+
+		stopTicker := make(chan struct{})
+		tickerDone := make(chan struct{})
+		go func() {
+			defer close(tickerDone)
+			tk := time.NewTicker(prGateLiveProgressInterval)
+			defer tk.Stop()
+			for {
+				select {
+				case <-stopTicker:
+					return
+				case <-ctx.Done():
+					return
+				case <-tk.C:
+					if tracker.ConsumeDirty() {
+						pushLive(false)
+					}
+				}
+			}
+		}()
+
+		out, err := r.runGateScriptStreaming(ctx, c.run.ID, "vesper-pr-gate", script, env, networks, timeout, tracker.ObserveLine)
+		close(stopTicker)
+		<-tickerDone
+
+		finalSnap := tracker.Snapshot(0)
+		lastOut = finalSnap.LastOutputAt
+		subcmds[i].DurationMs = max(0, time.Since(cmdStart).Milliseconds())
+		subcmds[i].ProgressLabel = finalSnap.ProgressLabel
+		subcmds[i].ProgressDone = finalSnap.ProgressDone
+		subcmds[i].ProgressTotal = finalSnap.ProgressTotal
+		subcmds[i].ActiveDetail = ""
+
 		if err != nil {
+			subcmds[i].Status = prgates.StatusFailed
 			detail := prgates.ClipTail(out, prGateOutputTailSize)
 			if detail == "" {
 				detail = err.Error()
 			}
 			return prgates.GateResult{
-				Status:  prgates.StatusFailed,
-				Summary: fmt.Sprintf("%s failed (%s)", cmd.Name, lastLine(out, err)),
-				Detail:  detail,
-				Command: cmd.Run,
-				Source:  source,
+				Status:       prgates.StatusFailed,
+				Summary:      fmt.Sprintf("%s failed (%s)", cmd.Name, lastLine(out, err)),
+				Detail:       detail,
+				Command:      cmd.Run,
+				Source:       source,
+				StartedAt:    &gateStart,
+				LastOutputAt: &lastOut,
+				Subcommands:  subcmds,
 			}
 		}
+		subcmds[i].Status = prgates.StatusPassed
 		passedNames = append(passedNames, cmd.Name)
+		if i+1 < len(cmds) && onProgress != nil {
+			subsCopy := append([]prgates.SubcommandResult(nil), subcmds...)
+			onProgress(prgates.GateResult{
+				Status:       prgates.StatusRunning,
+				Command:      cmd.Run,
+				Source:       source,
+				DurationMs:   max(0, time.Since(gateStart).Milliseconds()),
+				StartedAt:    &gateStart,
+				LastOutputAt: &lastOut,
+				Subcommands:  subsCopy,
+			}, true)
+		}
 	}
 	return prgates.GateResult{
-		Status:  prgates.StatusPassed,
-		Summary: fmt.Sprintf("%d/%d passed (%s)", len(passedNames), len(cmds), strings.Join(passedNames, ", ")),
-		Source:  source,
+		Status:       prgates.StatusPassed,
+		Summary:      fmt.Sprintf("%d/%d passed (%s)", len(passedNames), len(cmds), strings.Join(passedNames, ", ")),
+		Source:       source,
+		StartedAt:    &gateStart,
+		LastOutputAt: &lastOut,
+		Subcommands:  subcmds,
 	}
 }
 
@@ -965,6 +1151,10 @@ func codeChangesToDiffFiles(changes []CodeChange) []prgates.DiffFile {
 }
 
 func (r *Runner) runGateScript(ctx context.Context, runID uuid.UUID, name, script string, env map[string]string, networks []string, timeout time.Duration) (string, error) {
+	return r.runGateScriptStreaming(ctx, runID, name, script, env, networks, timeout, nil)
+}
+
+func (r *Runner) runGateScriptStreaming(ctx context.Context, runID uuid.UUID, name, script string, env map[string]string, networks []string, timeout time.Duration, onLine func(string)) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	if err := r.Backend.EnsureWorkspace(ctx, runID.String()); err != nil {
@@ -984,7 +1174,7 @@ func (r *Runner) runGateScript(ctx context.Context, runID uuid.UUID, name, scrip
 	if err != nil {
 		return "", err
 	}
-	output, code, err := captureProcess(ctx, proc)
+	output, code, err := captureProcessStreaming(ctx, proc, onLine)
 	output = redact(output, runEnv)
 	if err != nil {
 		return output, err
@@ -1101,7 +1291,7 @@ func splitNonEmptyLines(raw []byte) []string {
 	return out
 }
 
-func prGateEventPayload(report prgates.Report, phase string) map[string]any {
+func prGateEventPayload(report prgates.Report, phase string, includeTail bool) map[string]any {
 	checks := make([]map[string]any, 0, len(report.Checks))
 	for _, ch := range report.Checks {
 		item := map[string]any{
@@ -1126,6 +1316,62 @@ func prGateEventPayload(report prgates.Report, phase string) map[string]any {
 		}
 		if ch.DurationMs > 0 {
 			item["duration_ms"] = ch.DurationMs
+		}
+		if ch.StartedAt != nil {
+			item["started_at"] = ch.StartedAt.UTC().Format(time.RFC3339Nano)
+		}
+		if ch.LastOutputAt != nil {
+			item["last_output_at"] = ch.LastOutputAt.UTC().Format(time.RFC3339Nano)
+		}
+		if ch.ProgressLabel != "" {
+			item["progress_label"] = ch.ProgressLabel
+		}
+		if ch.ProgressDone > 0 {
+			item["progress_done"] = ch.ProgressDone
+		}
+		if ch.ProgressTotal > 0 {
+			item["progress_total"] = ch.ProgressTotal
+		}
+		if ch.ActiveDetail != "" {
+			item["active_detail"] = ch.ActiveDetail
+		}
+		if includeTail && len(ch.TailLines) > 0 {
+			item["tail_lines"] = ch.TailLines
+		}
+		if includeTail && ch.TailTotalLines > 0 {
+			item["tail_total_lines"] = ch.TailTotalLines
+		}
+		if ch.Reused {
+			item["reused"] = true
+		}
+		if len(ch.Subcommands) > 0 {
+			subs := make([]map[string]any, 0, len(ch.Subcommands))
+			for _, sc := range ch.Subcommands {
+				sm := map[string]any{
+					"name":   sc.Name,
+					"status": sc.Status,
+				}
+				if sc.Command != "" {
+					sm["command"] = sc.Command
+				}
+				if sc.DurationMs > 0 {
+					sm["duration_ms"] = sc.DurationMs
+				}
+				if sc.ProgressLabel != "" {
+					sm["progress_label"] = sc.ProgressLabel
+				}
+				if sc.ProgressDone > 0 {
+					sm["progress_done"] = sc.ProgressDone
+				}
+				if sc.ProgressTotal > 0 {
+					sm["progress_total"] = sc.ProgressTotal
+				}
+				if sc.ActiveDetail != "" {
+					sm["active_detail"] = sc.ActiveDetail
+				}
+				subs = append(subs, sm)
+			}
+			item["subcommands"] = subs
 		}
 		checks = append(checks, item)
 	}
