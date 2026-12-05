@@ -19,6 +19,7 @@ public struct DockedChatStarter: Sendable, Equatable, Identifiable {
 public enum WorkCompanionLogic {
     /// Server cuts message text at this marker (`server/internal/runs/chat_personas.go`).
     public static let knowledgeContextMarker = "\n\n<!-- vesper:knowledge-context -->\n"
+    public static let mapsContextMarker = "\n\n<!-- vesper:maps-context -->\n"
 
     public static func companionWelcome() -> (whereText: String, intro: String, starters: [DockedChatStarter]) {
         (
@@ -115,5 +116,88 @@ public enum WorkCompanionLogic {
                 ),
             ]
         )
+    }
+
+    public static func mapsWelcome(dateLabel: String) -> (whereText: String, intro: String, starters: [DockedChatStarter]) {
+        (
+            "on Map & Places \u{00B7} \(dateLabel)",
+            "Ask anything — I can route your day, pin places on the map with MapKit, or help with any other question.",
+            [
+                DockedChatStarter(
+                    icon: "point.topleft.down.curvedto.point.bottomright.up",
+                    title: "Route for today's events",
+                    prompt: "What's the route for all my events today? Draw it on the map."
+                ),
+                DockedChatStarter(
+                    icon: "cup.and.saucer",
+                    title: "Coffee near my stops",
+                    prompt: "Find good coffee spots near my stops today and pin them on the map."
+                ),
+                DockedChatStarter(
+                    icon: "map",
+                    title: "Plan a multi-stop route",
+                    prompt: "Help me plan a route from Home through my errands today and draw it on the map."
+                ),
+            ]
+        )
+    }
+
+    public static func mapsContextBody(
+        _ body: String,
+        dayKey: String,
+        isToday: Bool,
+        transportMode: String,
+        anchor: MapAnchorLogic.ResolvedAnchor,
+        events: [CalendarEvent],
+        savedPlaces: [SavedPlace],
+        timeZone: TimeZone = .current
+    ) -> String {
+        var lines: [String] = []
+        let dayNote = isToday ? "\(dayKey) (Today)" : dayKey
+        lines.append("Viewing Map & Places for \(dayNote) \u{00B7} transport mode: \(transportMode).")
+
+        if let coord = anchor.coordinate {
+            let sub = anchor.subtitle.isEmpty ? "" : " (\(anchor.subtitle))"
+            lines.append(String(format: "Starting anchor: %@%@ [%.5f, %.5f]", anchor.label, sub, coord.lat, coord.lng))
+        }
+
+        let activeEvents = events.filter { $0.status.lowercased() != "cancelled" }
+        if activeEvents.isEmpty {
+            lines.append("Calendar events on \(dayKey): none.")
+        } else {
+            lines.append("Calendar events on \(dayKey):")
+            for ev in activeEvents.prefix(20) {
+                let timeStr = CalendarLogic.formatTimeRange(
+                    startISO: ev.startAt,
+                    endISO: ev.endAt,
+                    allDay: ev.allDay,
+                    timeZone: timeZone
+                )
+                let locLabel = ev.locationTitle.isEmpty ? ev.location : ev.locationTitle
+                let locPart: String
+                if let lat = ev.locationLat, let lng = ev.locationLng {
+                    let addr = locLabel.isEmpty ? "" : " @ \(locLabel)"
+                    locPart = String(format: "%@ [%.5f, %.5f]", addr, lat, lng)
+                } else if !locLabel.isEmpty {
+                    locPart = " @ \(locLabel) (no coordinates yet)"
+                } else {
+                    locPart = " (no location)"
+                }
+                lines.append("- \(timeStr): \(ev.title)\(locPart)")
+            }
+        }
+
+        if !savedPlaces.isEmpty {
+            lines.append("Saved places:")
+            for place in savedPlaces.prefix(15) {
+                let addr = place.address.isEmpty ? "" : " — \(place.address)"
+                lines.append(String(format: "- %@ (%@)%@ [%.5f, %.5f]", place.label, place.kind, addr, place.lat, place.lng))
+            }
+        }
+
+        lines.append("To draw pins or routes directly on the live MapKit canvas, include a fenced ```map JSON block with pins and/or routes (lat/lon coordinates or \"query\"/\"address\" strings for MapKit to geocode and route).")
+
+        let suffix = "\(mapsContextMarker)\(lines.joined(separator: "\n"))"
+        return body.hasSuffix(suffix) ? body : "\(body)\(suffix)"
     }
 }
