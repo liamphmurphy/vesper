@@ -111,6 +111,51 @@ func TestAgentExecPipes(t *testing.T) {
 	}
 }
 
+// A bare argv[0] must resolve against the PATH the caller sent, not the
+// agent's own: the run's Nix tools (nix itself in
+// /nix/var/nix/profiles/default/bin, packages in ~/.nix-profile/bin) are only
+// on the requested PATH.
+func TestAgentExecResolvesArgv0OnRequestedPath(t *testing.T) {
+	ctx := context.Background()
+	c, _ := newTestAgentClient(t)
+
+	binDir := t.TempDir()
+	tool := filepath.Join(binDir, "vesper-test-only-tool")
+	if err := os.WriteFile(tool, []byte("#!/bin/sh\necho \"ran $1\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	proc, err := c.StartExec(ctx, guestproto.ExecReq{
+		Argv: []string{"vesper-test-only-tool", "ok"},
+		Env:  map[string]string{"PATH": binDir + ":/usr/bin:/bin"},
+	})
+	if err != nil {
+		t.Fatalf("StartExec: %v", err)
+	}
+	_ = proc.Stdin().Close()
+	out, _ := io.ReadAll(proc.Stdout())
+	exit, err := proc.Wait()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exit.Code != 0 || string(out) != "ran ok\n" {
+		t.Fatalf("exit=%d stdout=%q", exit.Code, out)
+	}
+}
+
+func TestAgentExecReportsMissingCommand(t *testing.T) {
+	ctx := context.Background()
+	c, _ := newTestAgentClient(t)
+
+	_, err := c.StartExec(ctx, guestproto.ExecReq{
+		Argv: []string{"vesper-no-such-command"},
+		Env:  map[string]string{"PATH": t.TempDir()},
+	})
+	if err == nil || !strings.Contains(err.Error(), "executable file not found") {
+		t.Fatalf("err = %v, want executable file not found", err)
+	}
+}
+
 // brokenListener fails every Accept, like a listening socket that went bad.
 type brokenListener struct {
 	mu    sync.Mutex
