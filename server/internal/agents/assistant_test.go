@@ -63,6 +63,18 @@ func TestEnsureAssistant(t *testing.T) {
 	}
 }
 
+// Coding chats are told how to look at a UI they changed and show it to the
+// person; chats that can't code have no shell to take a screenshot with.
+func TestAssistantCodingChatSaysHowToScreenshot(t *testing.T) {
+	coding := agents.AssistantInstructionsFor(true, false, nil, false, false)
+	if !strings.Contains(coding, agentdef.ScreenshotGuide) || !strings.Contains(coding, "compare-images") {
+		t.Fatal("coding chat isn't told how to take and show a screenshot")
+	}
+	if strings.Contains(agents.AssistantInstructionsFor(false, false, nil, false, false), agentdef.ScreenshotGuide) {
+		t.Fatal("a chat that can't code got the screenshot guide")
+	}
+}
+
 // Every persona is told how to write interactive apps, whatever its capabilities.
 // Coding chats batch independent lookups; chats that can't code aren't told to.
 func TestAssistantCodingChatBatchesExploration(t *testing.T) {
