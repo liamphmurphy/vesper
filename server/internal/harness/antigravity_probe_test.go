@@ -902,15 +902,6 @@ func (s *agyPolicyStub) tools() []string {
 	return append([]string(nil), s.seen...)
 }
 
-func (s *agyPolicyStub) input(i int) map[string]any {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if i >= len(s.inputs) {
-		return nil
-	}
-	return s.inputs[i]
-}
-
 func (s *agyPolicyStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Tool  string         `json:"tool"`

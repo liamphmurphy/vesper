@@ -23,10 +23,6 @@ type ClaudeCode struct {
 
 func (ClaudeCode) Name() string { return agentdef.HarnessClaudeCode }
 
-const (
-	claudeMCPFile = ".vesper-run/mcp.json"
-)
-
 // claudePrivacyEnv keeps the CLI from sending anything beyond the model
 // requests themselves (names checked against Claude Code 2.1.316). Vesper owns
 // memory, so the CLI's own auto-memory is off too: it would be a second,
@@ -574,8 +570,6 @@ func blockText(raw json.RawMessage) string {
 }
 
 func (p *claudeParser) Result() Result { return p.res }
-
-const claudeInputFile = ".vesper-run/claude-input.jsonl"
 
 func claudeUserMessage(prompt string, images []InlineImage) any {
 	if len(images) == 0 {

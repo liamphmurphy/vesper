@@ -653,11 +653,6 @@ func parseHeaderAddrList(val string) []string {
 	return out
 }
 
-func extractPlainSnippet(raw []byte) string {
-	snip, _ := extractPlainSnippetAndAttachments(raw)
-	return snip
-}
-
 func extractPlainSnippetAndAttachments(raw []byte) (string, bool) {
 	mr, err := gomail.CreateReader(bytes.NewReader(raw))
 	if err != nil {
