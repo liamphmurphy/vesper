@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"maps"
-	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -14,6 +13,7 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/links"
 	"github.com/liamphmurphy/vesper/server/internal/memory"
 	"github.com/liamphmurphy/vesper/server/internal/pageview"
+	"github.com/liamphmurphy/vesper/server/internal/runs"
 	"github.com/liamphmurphy/vesper/server/internal/semantic"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/tracker"
@@ -46,38 +46,9 @@ func (s *Server) ListInbox(ctx context.Context, req api.ListInboxRequestObject) 
 
 // inboxNeedsYou sorts an inbox item into the tray's Needs you tab (true, and
 // counted on the sidebar badge) or its Updates tab (false): news that asks the
-// person nothing. Failed scheduled runs elevate to Needs you so broken jobs
-// light up the Dock badge and rail; successful scheduled runs stay calm Updates.
-// A mention is news unless it asks a question, because a comment that asks
-// "@you can you check X?" is a question like any await_human.
+// person nothing.
 func inboxNeedsYou(kind, body string) bool {
-	switch kind {
-	case "scheduled":
-		return strings.HasPrefix(body, "Failed: ")
-	case "merged", "pr_approved":
-		return false
-	case "mention":
-		return asksQuestion(body)
-	}
-	return true
-}
-
-var (
-	codeFence  = regexp.MustCompile("(?s)```.*?(```|$)")
-	inlineCode = regexp.MustCompile("`[^`\n]*`")
-	quoteLine  = regexp.MustCompile(`(?m)^\s*>.*$`)
-	linkURL    = regexp.MustCompile(`https?://\S*[^\s?.,;:!)]`)
-)
-
-// asksQuestion: the text has a question mark outside code, links and quoted
-// lines (a URL's query string, a code sample or a quoted earlier message
-// doesn't ask anything).
-func asksQuestion(md string) bool {
-	md = codeFence.ReplaceAllString(md, "")
-	md = quoteLine.ReplaceAllString(md, "")
-	md = inlineCode.ReplaceAllString(md, "")
-	md = linkURL.ReplaceAllString(md, "")
-	return strings.Contains(md, "?")
+	return runs.InboxNeedsYou(kind, body)
 }
 
 // clip shortens s to at most n runes.
@@ -110,6 +81,130 @@ func (s *Server) UnreadInboxItem(ctx context.Context, req api.UnreadInboxItemReq
 		return nil, err
 	}
 	return api.UnreadInboxItem204Response{}, nil
+}
+
+const maxBulkInboxIDs = 500
+
+func validateInboxIDs(ids []string) ([]string, error) {
+	if len(ids) > maxBulkInboxIDs {
+		return nil, &tracker.ValidationError{Field: "ids", Msg: "at most 500 item ids"}
+	}
+	seen := make(map[string]struct{}, len(ids))
+	clean := make([]string, 0, len(ids))
+	for _, raw := range ids {
+		id := strings.TrimSpace(raw)
+		if len(id) == 0 || len(id) > 200 {
+			return nil, &tracker.ValidationError{Field: "ids", Msg: "invalid item id"}
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		clean = append(clean, id)
+	}
+	return clean, nil
+}
+
+func (s *Server) readAllInbox(
+	ctx context.Context,
+	ws, userID uuid.UUID,
+	explicitIDs *[]string,
+	scope api.ReadAllInboxItemsJSONBodyScope,
+	project *string,
+	spaceID *uuid.UUID,
+) ([]string, error) {
+	var ids []string
+	if explicitIDs != nil {
+		var err error
+		ids, err = validateInboxIDs(*explicitIDs)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		if scope == "" {
+			scope = api.ReadAllInboxItemsJSONBodyScopeAll
+		}
+		if !scope.Valid() {
+			return nil, &tracker.ValidationError{Field: "scope", Msg: "must be all, needs_you, or updates"}
+		}
+		rows, err := s.Q.ListInbox(ctx, store.ListInboxParams{
+			UserID:      userID,
+			WorkspaceID: ws,
+			Project:     project,
+			SpaceID:     spaceID,
+		})
+		if err != nil {
+			return nil, err
+		}
+		ids = make([]string, 0, len(rows))
+		for _, r := range rows {
+			if r.Resolved || r.Read {
+				continue
+			}
+			needsYou := inboxNeedsYou(r.Kind, r.Summary)
+			if scope == api.ReadAllInboxItemsJSONBodyScopeNeedsYou && !needsYou {
+				continue
+			}
+			if scope == api.ReadAllInboxItemsJSONBodyScopeUpdates && needsYou {
+				continue
+			}
+			ids = append(ids, r.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return []string{}, nil
+	}
+	if err := s.Q.ReadInboxItems(ctx, store.ReadInboxItemsParams{UserID: userID, ItemIds: ids}); err != nil {
+		return nil, err
+	}
+	return ids, nil
+}
+
+func (s *Server) ReadAllInboxItems(ctx context.Context, req api.ReadAllInboxItemsRequestObject) (api.ReadAllInboxItemsResponseObject, error) {
+	u, _, ws := me(ctx)
+	var (
+		explicitIDs *[]string
+		scope       api.ReadAllInboxItemsJSONBodyScope
+		project     *string
+		spaceID     *uuid.UUID
+	)
+	if req.Body != nil {
+		explicitIDs = req.Body.Ids
+		if req.Body.Scope != nil {
+			scope = *req.Body.Scope
+		}
+		project = req.Body.Project
+		if req.Body.SpaceId != nil {
+			id := uuid.UUID(*req.Body.SpaceId)
+			spaceID = &id
+		}
+	}
+	cleared, err := s.readAllInbox(ctx, ws, u.ID, explicitIDs, scope, project, spaceID)
+	if err != nil {
+		return nil, err
+	}
+	return api.ReadAllInboxItems200JSONResponse{
+		ClearedCount: len(cleared),
+		ClearedIds:   cleared,
+	}, nil
+}
+
+func (s *Server) UnreadAllInboxItems(ctx context.Context, req api.UnreadAllInboxItemsRequestObject) (api.UnreadAllInboxItemsResponseObject, error) {
+	if req.Body == nil || len(req.Body.Ids) == 0 {
+		return nil, &tracker.ValidationError{Field: "ids", Msg: "at least one item id is required"}
+	}
+	ids, err := validateInboxIDs(req.Body.Ids)
+	if err != nil {
+		return nil, err
+	}
+	if len(ids) == 0 {
+		return nil, &tracker.ValidationError{Field: "ids", Msg: "at least one item id is required"}
+	}
+	u, _, _ := me(ctx)
+	if err := s.Q.UnreadInboxItems(ctx, store.UnreadInboxItemsParams{UserID: u.ID, ItemIds: ids}); err != nil {
+		return nil, err
+	}
+	return api.UnreadAllInboxItems204Response{}, nil
 }
 func (s *Server) Search(ctx context.Context, req api.SearchRequestObject) (api.SearchResponseObject, error) {
 	ctx = pageview.IncludeAgents(ctx, deref(req.Params.IncludeAgent))

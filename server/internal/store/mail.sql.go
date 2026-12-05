@@ -174,7 +174,7 @@ INSERT INTO mail_triage_log (
   $1, $2, $3, $4, $5, $6, $7,
   $8, $9, $10, $11, $12, $13
 )
-RETURNING id, account_id, imap_uid, uid_validity, message_id, from_email, from_name, subject, source_folder, action, target_folder, tier, reason, dry_run, undone_at, created_at
+RETURNING id, account_id, imap_uid, uid_validity, message_id, from_email, from_name, subject, source_folder, action, target_folder, tier, reason, dry_run, undone_at, created_at, dismissed_at
 `
 
 type CreateMailTriageLogParams struct {
@@ -227,6 +227,7 @@ func (q *Queries) CreateMailTriageLog(ctx context.Context, arg CreateMailTriageL
 		&i.DryRun,
 		&i.UndoneAt,
 		&i.CreatedAt,
+		&i.DismissedAt,
 	)
 	return i, err
 }
@@ -292,6 +293,68 @@ func (q *Queries) DeleteMailRule(ctx context.Context, arg DeleteMailRuleParams) 
 	var id uuid.UUID
 	err := row.Scan(&id)
 	return id, err
+}
+
+const dismissAllMailTriageLog = `-- name: DismissAllMailTriageLog :many
+UPDATE mail_triage_log SET
+  dismissed_at = now()
+WHERE account_id = $1
+  AND dismissed_at IS NULL
+RETURNING id
+`
+
+func (q *Queries) DismissAllMailTriageLog(ctx context.Context, accountID uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, dismissAllMailTriageLog, accountID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const dismissMailTriageLogByIDs = `-- name: DismissMailTriageLogByIDs :many
+UPDATE mail_triage_log SET
+  dismissed_at = now()
+WHERE account_id = $1
+  AND dismissed_at IS NULL
+  AND id = ANY($2::uuid[])
+RETURNING id
+`
+
+type DismissMailTriageLogByIDsParams struct {
+	AccountID uuid.UUID
+	Ids       []uuid.UUID
+}
+
+func (q *Queries) DismissMailTriageLogByIDs(ctx context.Context, arg DismissMailTriageLogByIDsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, dismissMailTriageLogByIDs, arg.AccountID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const enqueueMailTriage = `-- name: EnqueueMailTriage :one
@@ -518,7 +581,7 @@ func (q *Queries) GetMailRule(ctx context.Context, arg GetMailRuleParams) (MailR
 }
 
 const getMailTriageLog = `-- name: GetMailTriageLog :one
-SELECT id, account_id, imap_uid, uid_validity, message_id, from_email, from_name, subject, source_folder, action, target_folder, tier, reason, dry_run, undone_at, created_at
+SELECT id, account_id, imap_uid, uid_validity, message_id, from_email, from_name, subject, source_folder, action, target_folder, tier, reason, dry_run, undone_at, created_at, dismissed_at
 FROM mail_triage_log
 WHERE id = $1
   AND account_id = $2
@@ -549,6 +612,7 @@ func (q *Queries) GetMailTriageLog(ctx context.Context, arg GetMailTriageLogPara
 		&i.DryRun,
 		&i.UndoneAt,
 		&i.CreatedAt,
+		&i.DismissedAt,
 	)
 	return i, err
 }
@@ -796,9 +860,10 @@ func (q *Queries) ListMailRules(ctx context.Context, accountID uuid.UUID) ([]Mai
 }
 
 const listMailTriageLog = `-- name: ListMailTriageLog :many
-SELECT id, account_id, imap_uid, uid_validity, message_id, from_email, from_name, subject, source_folder, action, target_folder, tier, reason, dry_run, undone_at, created_at
+SELECT id, account_id, imap_uid, uid_validity, message_id, from_email, from_name, subject, source_folder, action, target_folder, tier, reason, dry_run, undone_at, created_at, dismissed_at
 FROM mail_triage_log
 WHERE account_id = $1
+  AND dismissed_at IS NULL
 ORDER BY created_at DESC, id DESC
 LIMIT $2::int
 `
@@ -834,6 +899,7 @@ func (q *Queries) ListMailTriageLog(ctx context.Context, arg ListMailTriageLogPa
 			&i.DryRun,
 			&i.UndoneAt,
 			&i.CreatedAt,
+			&i.DismissedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -864,7 +930,7 @@ UPDATE mail_triage_log SET
 WHERE id = $1
   AND account_id = $2
   AND undone_at IS NULL
-RETURNING id, account_id, imap_uid, uid_validity, message_id, from_email, from_name, subject, source_folder, action, target_folder, tier, reason, dry_run, undone_at, created_at
+RETURNING id, account_id, imap_uid, uid_validity, message_id, from_email, from_name, subject, source_folder, action, target_folder, tier, reason, dry_run, undone_at, created_at, dismissed_at
 `
 
 type MarkMailTriageLogUndoneParams struct {
@@ -892,6 +958,7 @@ func (q *Queries) MarkMailTriageLogUndone(ctx context.Context, arg MarkMailTriag
 		&i.DryRun,
 		&i.UndoneAt,
 		&i.CreatedAt,
+		&i.DismissedAt,
 	)
 	return i, err
 }
@@ -927,6 +994,23 @@ func (q *Queries) NextMailTriageAccountDue(ctx context.Context, arg NextMailTria
 	var i NextMailTriageAccountDueRow
 	err := row.Scan(&i.AccountID, &i.WorkspaceID, &i.UserID)
 	return i, err
+}
+
+const restoreMailTriageLogByIDs = `-- name: RestoreMailTriageLogByIDs :exec
+UPDATE mail_triage_log SET
+  dismissed_at = NULL
+WHERE account_id = $1
+  AND id = ANY($2::uuid[])
+`
+
+type RestoreMailTriageLogByIDsParams struct {
+	AccountID uuid.UUID
+	Ids       []uuid.UUID
+}
+
+func (q *Queries) RestoreMailTriageLogByIDs(ctx context.Context, arg RestoreMailTriageLogByIDsParams) error {
+	_, err := q.db.Exec(ctx, restoreMailTriageLogByIDs, arg.AccountID, arg.Ids)
+	return err
 }
 
 const saveMailTriageDecision = `-- name: SaveMailTriageDecision :exec

@@ -562,6 +562,67 @@ func (s *Service) ListTriageLog(ctx context.Context, ws, user uuid.UUID, limit i
 	})
 }
 
+// ClearTriageLog dismisses Mail Butler triage log entries from Mission Control
+// without deleting historical rows. When ids is nil, all active entries for the
+// user's account are dismissed; when ids is non-nil and empty, nothing changes.
+func (s *Service) ClearTriageLog(ctx context.Context, ws, user uuid.UUID, ids []uuid.UUID, explicit bool) ([]uuid.UUID, error) {
+	acct, err := s.GetAccount(ctx, ws, user)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return []uuid.UUID{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if explicit {
+		if len(ids) == 0 {
+			return []uuid.UUID{}, nil
+		}
+		if len(ids) > 500 {
+			return nil, apperr.Invalid("ids", "at most 500 triage log ids")
+		}
+		cleared, err := s.queries().DismissMailTriageLogByIDs(ctx, store.DismissMailTriageLogByIDsParams{
+			AccountID: acct.ID,
+			Ids:       ids,
+		})
+		if err != nil {
+			return nil, err
+		}
+		if cleared == nil {
+			return []uuid.UUID{}, nil
+		}
+		return cleared, nil
+	}
+	cleared, err := s.queries().DismissAllMailTriageLog(ctx, acct.ID)
+	if err != nil {
+		return nil, err
+	}
+	if cleared == nil {
+		return []uuid.UUID{}, nil
+	}
+	return cleared, nil
+}
+
+// RestoreTriageLog restores previously dismissed triage log entries (Undo).
+func (s *Service) RestoreTriageLog(ctx context.Context, ws, user uuid.UUID, ids []uuid.UUID) error {
+	if len(ids) == 0 {
+		return apperr.Invalid("ids", "at least one triage log id is required")
+	}
+	if len(ids) > 500 {
+		return apperr.Invalid("ids", "at most 500 triage log ids")
+	}
+	acct, err := s.GetAccount(ctx, ws, user)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return s.queries().RestoreMailTriageLogByIDs(ctx, store.RestoreMailTriageLogByIDsParams{
+		AccountID: acct.ID,
+		Ids:       ids,
+	})
+}
+
 // UndoTriageLog moves a previously moved message back to its source folder
 // (unless it was a dry-run entry), marks the log entry undone, and optionally
 // adds a high-priority keep rule for the sender.

@@ -309,6 +309,22 @@ func (q *Queries) ReadInboxItem(ctx context.Context, arg ReadInboxItemParams) er
 	return err
 }
 
+const readInboxItems = `-- name: ReadInboxItems :exec
+INSERT INTO inbox_reads (user_id,item_id)
+SELECT $1::uuid, unnest($2::text[])
+ON CONFLICT (user_id,item_id) DO UPDATE SET read_at=clock_timestamp()
+`
+
+type ReadInboxItemsParams struct {
+	UserID  uuid.UUID
+	ItemIds []string
+}
+
+func (q *Queries) ReadInboxItems(ctx context.Context, arg ReadInboxItemsParams) error {
+	_, err := q.db.Exec(ctx, readInboxItems, arg.UserID, arg.ItemIds)
+	return err
+}
+
 const searchAttentionTargets = `-- name: SearchAttentionTargets :many
 WITH needle AS (SELECT lower(replace($7::text,'@','')) AS q)
 SELECT kind,id,title,href,status,detail,at,score::float8 AS score,total::int AS total FROM (
@@ -452,5 +468,21 @@ type UnreadInboxItemParams struct {
 
 func (q *Queries) UnreadInboxItem(ctx context.Context, arg UnreadInboxItemParams) error {
 	_, err := q.db.Exec(ctx, unreadInboxItem, arg.UserID, arg.ItemID)
+	return err
+}
+
+const unreadInboxItems = `-- name: UnreadInboxItems :exec
+DELETE FROM inbox_reads
+WHERE user_id=$1::uuid
+  AND item_id=ANY($2::text[])
+`
+
+type UnreadInboxItemsParams struct {
+	UserID  uuid.UUID
+	ItemIds []string
+}
+
+func (q *Queries) UnreadInboxItems(ctx context.Context, arg UnreadInboxItemsParams) error {
+	_, err := q.db.Exec(ctx, unreadInboxItems, arg.UserID, arg.ItemIds)
 	return err
 }

@@ -209,8 +209,18 @@ ORDER BY items.resolved, (rd.read_at IS NOT NULL AND rd.read_at>=items.created_a
 INSERT INTO inbox_reads (user_id,item_id) VALUES ($1,$2)
 ON CONFLICT (user_id,item_id) DO UPDATE SET read_at=clock_timestamp();
 
+-- name: ReadInboxItems :exec
+INSERT INTO inbox_reads (user_id,item_id)
+SELECT sqlc.arg(user_id)::uuid, unnest(sqlc.arg(item_ids)::text[])
+ON CONFLICT (user_id,item_id) DO UPDATE SET read_at=clock_timestamp();
+
 -- name: UnreadInboxItem :exec
 DELETE FROM inbox_reads WHERE user_id=$1 AND item_id=$2;
+
+-- name: UnreadInboxItems :exec
+DELETE FROM inbox_reads
+WHERE user_id=sqlc.arg(user_id)::uuid
+  AND item_id=ANY(sqlc.arg(item_ids)::text[]);
 
 -- name: SearchAttentionTargets :many
 -- Best matches first, at most per_kind of each kind so many chats or agents

@@ -1891,6 +1891,7 @@ type MailTriageLog struct {
 	DryRun       bool
 	UndoneAt     *time.Time
 	CreatedAt    time.Time
+	DismissedAt  *time.Time
 }
 
 type MailTriageQueue struct {
