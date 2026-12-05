@@ -34,7 +34,7 @@ const (
 var stopReasons = []string{StopByPerson, StopTabClosed, StopLeftPage, StopNeverShare}
 
 // ErrStopped is a snapshot for a share that has ended.
-var ErrStopped = apperr.Conflict("sharing this tab has stopped; share it again from Safari")
+var ErrStopped = apperr.Conflict("sharing this tab has stopped; share it again from the built-in browser")
 
 // Snapshot is what the extension read from a tab. Screenshot is a JPEG,
 // already decoded; nil when the share leaves screenshots out.
@@ -144,11 +144,11 @@ func startedNote(sh store.BrowserShare) string {
 	if title == "" {
 		title = sh.Url
 	}
-	until := "until you press Stop in Safari or here"
+	until := "until you press Stop in the built-in browser or here"
 	if sh.Until == "page" {
 		until = "until you leave that page"
 	}
-	return "You shared a Safari tab with this chat: " + mdLink(title, sh.Url) + ". It can be read with browser_snapshot " + until + "."
+	return "You shared a browser tab with this chat: " + mdLink(title, sh.Url) + ". It can be read with browser_snapshot " + until + "."
 }
 
 func appendSystem(ctx context.Context, q *store.Queries, chatID uuid.UUID, body string) error {
@@ -242,13 +242,13 @@ func (s *Service) Stop(ctx context.Context, userID, shareID uuid.UUID, reason st
 func stoppedNote(reason string) string {
 	switch reason {
 	case StopTabClosed:
-		return "Stopped sharing the Safari tab: it was closed."
+		return "Stopped sharing the browser tab: it was closed."
 	case StopLeftPage:
-		return "Stopped sharing the Safari tab: it left the shared page."
+		return "Stopped sharing the browser tab: it left the shared page."
 	case StopNeverShare:
-		return "Stopped sharing the Safari tab: it went to a site that is never shared, or a private window."
+		return "Stopped sharing the browser tab: it went to a site that is never shared, or a private window."
 	}
-	return "Stopped sharing the Safari tab."
+	return "Stopped sharing the browser tab."
 }
 
 func contains(xs []string, x string) bool {
@@ -265,7 +265,7 @@ func contains(xs []string, x string) bool {
 func (s *Service) Read(ctx context.Context, userID, chatID uuid.UUID, personaID *uuid.UUID) (store.BrowserShare, []byte, error) {
 	share, err := s.Q.ActiveBrowserShareForChat(ctx, store.ActiveBrowserShareForChatParams{ChatID: chatID, UserID: userID})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return share, nil, apperr.Conflict("no Safari tab is shared with this chat right now; the person shares one from the Vesper button in Safari's toolbar")
+		return share, nil, apperr.Conflict("no browser tab is shared with this chat right now; the person shares one from Vesper's built-in browser")
 	}
 	if err != nil {
 		return share, nil, err

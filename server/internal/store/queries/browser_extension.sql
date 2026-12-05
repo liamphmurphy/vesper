@@ -1,4 +1,4 @@
--- The Safari extension (docs/dev/safari-extension.md). Shares belong to one
+-- The built-in browser's tab sharing. Shares belong to one
 -- person: every query filters on user_id (and workspace_id where it has one).
 
 -- name: SetBrowserExtensionToken :exec
