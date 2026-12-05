@@ -234,8 +234,9 @@ struct NativeScreenRoot: View {
 
     @ViewBuilder private var screen: some View {
         switch context.match.screen {
+        case .home: HomeScreen()
         case .debugPlaceholder: DebugPlaceholderScreen()
-        case .inbox: InboxScreen()
+        case .inbox: InboxConsolidatedRedirectView()
         case .mission: MissionControlScreen()
         case .library: LibraryScreen()
         case .browser: BrowserScreen()

@@ -41,6 +41,10 @@ final class AppsAndSetupLogicTests: XCTestCase {
         XCTAssertFalse(LandingLogic.needsWizard(me: onboarded))
         XCTAssertEqual(
             LandingLogic.landingPath(me: onboarded, personas: [], defaultPersonaId: "p-default"),
+            "/home"
+        )
+        XCTAssertEqual(
+            LandingLogic.landingPath(me: onboarded, personas: [], defaultPersonaId: "p-default", preferChat: true),
             "/chat?new&persona=p-default"
         )
 

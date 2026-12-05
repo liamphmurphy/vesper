@@ -284,9 +284,17 @@ public enum LandingLogic {
         return best?.id ?? fallback
     }
 
-    public static func landingPath(me: API.User?, personas: [API.Persona], defaultPersonaId: String?) -> String {
+    public static func landingPath(
+        me: API.User?,
+        personas: [API.Persona],
+        defaultPersonaId: String?,
+        preferChat: Bool = false
+    ) -> String {
         if needsWizard(me: me) {
             return "/chat?new"
+        }
+        if !preferChat {
+            return "/home"
         }
         if let persona = mostUsedPersona(personas: personas, fallback: defaultPersonaId),
            let encoded = persona.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
