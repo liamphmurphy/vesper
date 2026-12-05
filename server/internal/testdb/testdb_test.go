@@ -1,9 +1,12 @@
 package testdb
 
 import (
+	"context"
 	"fmt"
 	"runtime"
 	"testing"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // recorder stands in for a test so New's skip or failure can be observed.
@@ -31,6 +34,21 @@ func callNew(r *recorder) {
 		New(r)
 	}()
 	<-done
+}
+
+// Test databases skip the wait for WAL to reach disk on commit, on every
+// connection to them.
+func TestNewSkipsDurableCommits(t *testing.T) {
+	for _, mk := range []func(testing.TB) *pgxpool.Pool{New, NewUnmigrated} {
+		pool := mk(t)
+		var got string
+		if err := pool.QueryRow(context.Background(), "SHOW synchronous_commit").Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got != "off" {
+			t.Fatalf("synchronous_commit = %q, want off", got)
+		}
+	}
 }
 
 func TestNewWithoutDatabase(t *testing.T) {
