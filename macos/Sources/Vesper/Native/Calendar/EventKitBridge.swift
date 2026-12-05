@@ -4,6 +4,7 @@ import os
 import VesperCore
 #if canImport(EventKit)
 import CoreGraphics
+import CoreLocation
 import EventKit
 #endif
 
@@ -385,6 +386,8 @@ final class EventKitBridge {
                 }
             }
 
+            let structuredLoc = ev.structuredLocation
+            let structuredGeo = structuredLoc?.geoLocation?.coordinate
             out.append(
                 EventKitSyncEventPayload(
                     externalId: externalId,
@@ -393,6 +396,9 @@ final class EventKitBridge {
                     title: ev.title ?? "(Untitled)",
                     notes: ev.notes,
                     location: ev.location,
+                    locationTitle: structuredLoc?.title,
+                    locationLat: structuredGeo?.latitude,
+                    locationLng: structuredGeo?.longitude,
                     url: ev.url?.absoluteString,
                     startAt: isoFormatter.string(from: startDate),
                     endAt: isoFormatter.string(from: endDate),
@@ -539,6 +545,13 @@ final class EventKitBridge {
         ekEvent.endDate = endDate
         ekEvent.isAllDay = allDay
         ekEvent.location = payload["location"]?.stringValue
+        if let lat = payload["location_lat"]?.doubleValue,
+           let lng = payload["location_lng"]?.doubleValue {
+            let locTitle = payload["location_title"]?.stringValue ?? payload["location"]?.stringValue ?? title
+            let structured = EKStructuredLocation(title: locTitle)
+            structured.geoLocation = CLLocation(latitude: lat, longitude: lng)
+            ekEvent.structuredLocation = structured
+        }
         ekEvent.notes = payload["notes"]?.stringValue
         if let urlString = payload["url"]?.stringValue, let url = URL(string: urlString) {
             ekEvent.url = url

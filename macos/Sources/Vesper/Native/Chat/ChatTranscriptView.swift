@@ -1921,6 +1921,9 @@ private struct ChatTranscriptProposalsSlot: View {
     private var prGateProposalsRequest: APIRequest<API.ListPRGateProposalsResponse> {
         API.listPRGateProposals(id: chatId)
     }
+    private var calendarProposalsRequest: APIRequest<CalendarProposalListResponse> {
+        CalendarAPI.listProposals(status: "pending", limit: 50, sessionId: chatId)
+    }
 
     var body: some View {
         let store = context.store
@@ -1942,6 +1945,7 @@ private struct ChatTranscriptProposalsSlot: View {
                 onSkillProposalsChanged: {
                     Task { await loadSkillProposals() }
                 },
+                calendarProposals: store.entry(calendarProposalsRequest).data?.proposals ?? [],
                 canvases: canvases
             )
         }
@@ -1975,6 +1979,7 @@ private struct ChatTranscriptProposalsSlot: View {
         track(personaProposalsRequest)
         track(characterProposalsRequest)
         track(prGateProposalsRequest)
+        track(calendarProposalsRequest)
         watched = keys
     }
 

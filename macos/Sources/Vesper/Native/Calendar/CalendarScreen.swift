@@ -1,3 +1,4 @@
+import MapKit
 import SwiftUI
 import VesperCore
 
@@ -122,6 +123,7 @@ struct CalendarScreen: View {
             title: "Calendar",
             subtitle: subtitle,
             toolbarItems: [
+                ShellToolbarItem(id: "calendar.maps", label: "Map & Places", icon: "map", kind: .button, accent: false, showsLabel: true),
                 ShellToolbarItem(id: "calendar.sync", label: eventKit.isSyncing ? "Syncing\u{2026}" : "Sync Apple", icon: "sync", kind: .button, disabled: eventKit.isSyncing, accent: false, showsLabel: true),
                 ShellToolbarItem(id: "calendar.sources", label: "Sources", icon: "server", kind: .button, accent: false, showsLabel: true),
                 ShellToolbarItem(id: "calendar.new_event", label: "New Event", icon: "plus", kind: .button, accent: true, showsLabel: true),
@@ -375,9 +377,17 @@ struct CalendarScreen: View {
                     .font(.system(size: theme.pointSize(.body), weight: .semibold))
                     .foregroundStyle(amberFg)
                 Spacer()
-                Text("Review before writing to your calendar")
-                    .vesperText(.small, theme)
-                    .foregroundStyle(theme.palette.secondaryText)
+                if proposals.count > 1 {
+                    Button("Approve All (\(proposals.count))") {
+                        approveAllProposals()
+                    }
+                    .buttonStyle(.vesper(.approve))
+                    .disabled(!busyProposalIds.isEmpty)
+                } else {
+                    Text("Review before writing to your calendar")
+                        .vesperText(.small, theme)
+                        .foregroundStyle(theme.palette.secondaryText)
+                }
             }
 
             VStack(alignment: .leading, spacing: 8) {
@@ -694,15 +704,33 @@ struct CalendarScreen: View {
                             .foregroundStyle(theme.palette.secondaryText)
                     }
 
-                    if !event.location.isEmpty {
-                        HStack(spacing: 4) {
-                            Image(systemName: "mappin.and.ellipse")
+                    if !event.location.isEmpty || !event.locationTitle.isEmpty {
+                        let displayLoc = event.locationTitle.isEmpty ? event.location : event.locationTitle
+                        let isVirtual = MapAnchorLogic.isVirtualLocation(event.location)
+                        HStack(spacing: 5) {
+                            Image(systemName: isVirtual ? "video" : "mappin.and.ellipse")
                                 .font(.system(size: 10))
-                            Text(event.location)
+                                .foregroundStyle(isVirtual ? theme.palette.secondaryText : theme.palette.accent)
+                            Text(displayLoc)
                                 .lineLimit(1)
+                                .foregroundStyle(isVirtual ? theme.palette.secondaryText : theme.palette.text)
+                            if !event.locationTitle.isEmpty && !event.location.isEmpty && event.location != event.locationTitle {
+                                Text("· \(event.location)")
+                                    .lineLimit(1)
+                                    .foregroundStyle(theme.palette.tertiaryText)
+                            }
+                            if let lat = event.locationLat, let lng = event.locationLng, !isVirtual {
+                                Button {
+                                    VesperMapKit.openInAppleMaps(title: displayLoc, lat: lat, lng: lng)
+                                } label: {
+                                    Text("Directions ↗")
+                                        .font(.system(size: 10.5, weight: .medium))
+                                        .foregroundStyle(theme.palette.accent)
+                                }
+                                .buttonStyle(.plain)
+                            }
                         }
                         .vesperText(.small, theme)
-                        .foregroundStyle(theme.palette.secondaryText)
                     }
                 }
 
@@ -729,6 +757,10 @@ struct CalendarScreen: View {
                     }
                     .padding(.top, 2)
                 }
+            }
+
+            if let lat = event.locationLat, let lng = event.locationLng, !MapAnchorLogic.isVirtualLocation(event.location) {
+                EventMiniMapThumbnail(lat: lat, lng: lng, pinColor: dotColor)
             }
         }
         .padding(12)
@@ -941,6 +973,8 @@ struct CalendarScreen: View {
     private func handleCommand(_ command: NativeCommand) {
         if case .toolbarAction(let itemId, _) = command {
             switch itemId {
+            case "calendar.maps":
+                context.navigate("/maps")
             case "calendar.sync":
                 syncAppleCalendar()
             case "calendar.sources":
@@ -1206,6 +1240,41 @@ struct CalendarScreen: View {
         }
     }
 
+    private func approveAllProposals() {
+        guard let client = context.store.client, !proposals.isEmpty else { return }
+        let ids = proposals.map(\.id)
+        for id in ids { busyProposalIds.insert(id) }
+        Task {
+            defer {
+                for id in ids { busyProposalIds.remove(id) }
+            }
+            do {
+                let res = try await client.send(CalendarAPI.approveProposalsBatch(ids: ids))
+                let approvedIds = Set(res.approved.map(\.proposal.id))
+                proposals.removeAll { approvedIds.contains($0.id) }
+                let count = res.approved.count
+                context.showToast(
+                    ToastItemModel(
+                        id: "calendar.proposal.approved.all",
+                        title: count == 1 ? "1 proposal approved" : "\(count) proposals approved",
+                        description: res.failed.isEmpty ? nil : "\(res.failed.count) could not be approved",
+                        tone: res.failed.isEmpty ? .success : .neutral
+                    )
+                )
+                await reloadAll()
+            } catch {
+                context.showToast(
+                    ToastItemModel(
+                        id: "calendar.proposal.all.err",
+                        title: "Couldn\u{2019}t approve proposals",
+                        description: (error as? APIError)?.userMessage,
+                        tone: .error
+                    )
+                )
+            }
+        }
+    }
+
     private func addQuickReminder() {
         let title = quickReminderTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty, let client = context.store.client, !addingReminder else { return }
@@ -1342,19 +1411,24 @@ struct CalendarScreen: View {
 
 // MARK: - New Event Sheet
 
-private struct NewCalendarEventSheet: View {
+struct NewCalendarEventSheet: View {
     @Environment(NativeScreenContext.self) private var context
     @Environment(\.vesperTheme) private var theme
     @Environment(\.dismiss) private var dismiss
 
     let initialStart: Date?
     let initialEnd: Date?
+    var initialPlace: ResolvedMapPlace? = nil
     let onCreated: (CalendarEvent) -> Void
 
     @State private var title = ""
     @State private var calendarName = "Calendar"
     @State private var colorHex = "#6366F1"
     @State private var location = ""
+    @State private var locationTitle = ""
+    @State private var selectedPlace: ResolvedMapPlace? = nil
+    @State private var placeCompleter = MapPlaceCompleter()
+    @State private var showSuggestions = false
     @State private var notes = ""
     @State private var allDay = false
     @State private var startDate = Date()
@@ -1453,11 +1527,87 @@ private struct NewCalendarEventSheet: View {
             }
 
             VStack(alignment: .leading, spacing: 6) {
-                Text("Location")
-                    .vesperText(.small, theme)
-                    .foregroundStyle(theme.palette.secondaryText)
-                TextField("Zoom, Room 4B, or address (optional)", text: $location)
+                HStack {
+                    Text("Location")
+                        .vesperText(.small, theme)
+                        .foregroundStyle(theme.palette.secondaryText)
+                    Spacer()
+                    if selectedPlace != nil {
+                        Text("✓ MapKit pin verified")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(theme.swiftUIColor("pill-done-fg", fallback: .green))
+                    }
+                }
+                TextField("Search place, address, or Zoom link (optional)", text: $location)
                     .textFieldStyle(.roundedBorder)
+                    .onChange(of: location) { _, next in
+                        if selectedPlace?.address != next && selectedPlace?.title != next {
+                            selectedPlace = nil
+                            locationTitle = ""
+                        }
+                        placeCompleter.query = next
+                        showSuggestions = !next.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            && !MapAnchorLogic.isVirtualLocation(next)
+                    }
+
+                if showSuggestions && !placeCompleter.suggestions.isEmpty {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(Array(placeCompleter.suggestions.prefix(4).enumerated()), id: \.offset) { _, item in
+                            Button {
+                                showSuggestions = false
+                                Task {
+                                    if let resolved = await placeCompleter.resolve(item) {
+                                        selectedPlace = resolved
+                                        locationTitle = resolved.title
+                                        location = resolved.address.isEmpty ? resolved.title : resolved.address
+                                    }
+                                }
+                            } label: {
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(item.title)
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(theme.palette.text)
+                                        .lineLimit(1)
+                                    if !item.subtitle.isEmpty {
+                                        Text(item.subtitle)
+                                            .font(.system(size: 10.5))
+                                            .foregroundStyle(theme.palette.secondaryText)
+                                            .lineLimit(1)
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 5)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(4)
+                    .background(theme.palette.surface, in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(theme.palette.border))
+                }
+
+                if let place = selectedPlace {
+                    HStack(spacing: 10) {
+                        EventMiniMapThumbnail(lat: place.lat, lng: place.lng, pinColor: Color(cssHex: colorHex) ?? theme.palette.accent)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(place.title)
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(theme.palette.text)
+                            Text(place.address)
+                                .font(.system(size: 11))
+                                .foregroundStyle(theme.palette.secondaryText)
+                                .lineLimit(2)
+                            Text(String(format: "%.4f, %.4f · Syncs to Apple Calendar", place.lat, place.lng))
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(theme.palette.tertiaryText)
+                        }
+                        Spacer()
+                    }
+                    .padding(8)
+                    .background(theme.swiftUIColor("surface-sunken", fallback: theme.palette.background), in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(theme.palette.border))
+                }
             }
 
             VStack(alignment: .leading, spacing: 6) {
@@ -1497,6 +1647,11 @@ private struct NewCalendarEventSheet: View {
             } else {
                 endDate = startDate.addingTimeInterval(3600)
             }
+            if let initialPlace {
+                selectedPlace = initialPlace
+                locationTitle = initialPlace.title
+                location = initialPlace.address.isEmpty ? initialPlace.title : initialPlace.address
+            }
         }
     }
 
@@ -1522,6 +1677,9 @@ private struct NewCalendarEventSheet: View {
                         calendarName: calendarName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : calendarName,
                         calendarColor: colorHex,
                         location: location.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : location,
+                        locationTitle: locationTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : locationTitle,
+                        locationLat: selectedPlace?.lat,
+                        locationLng: selectedPlace?.lng,
                         notes: notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : notes,
                         timezone: TimeZone.current.identifier
                     )

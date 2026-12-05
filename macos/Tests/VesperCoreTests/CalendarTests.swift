@@ -172,6 +172,70 @@ final class CalendarTests: XCTestCase {
         XCTAssertTrue(delSummary.detail.contains("Duplicate hold"))
     }
 
+    func testProposalDetailsAndBatchApprovalContracts() throws {
+        let utc = TimeZone(secondsFromGMT: 0)!
+        let proposal = CalendarProposal(
+            id: "prop-rich-1",
+            sessionId: "chat-123",
+            kind: "create_event",
+            payload: [
+                "title": .string("Product Roadmap Review"),
+                "start_at": .string("2026-12-06T14:00:00Z"),
+                "end_at": .string("2026-12-06T15:30:00Z"),
+                "all_day": .bool(false),
+                "calendar_name": .string("Work"),
+                "location": .string("Conf Room B"),
+                "notes": .string("Bring Q1 priorities"),
+            ],
+            reason: "Requested in planning chat"
+        )
+
+        let details = CalendarLogic.proposalDetails(proposal, timeZone: utc)
+        XCTAssertEqual(details.title, "Product Roadmap Review")
+        XCTAssertEqual(details.kindLabel, "New Event")
+        XCTAssertEqual(details.dateTimeText, "Sun, Dec 6 \u{00B7} 2:00 PM \u{2013} 3:30 PM")
+        XCTAssertEqual(details.calendarName, "Work")
+        XCTAssertEqual(details.location, "Conf Room B")
+        XCTAssertEqual(details.notes, "Bring Q1 priorities")
+        XCTAssertEqual(details.reason, "Requested in planning chat")
+        XCTAssertFalse(details.isAllDay)
+
+        let req = CalendarAPI.listProposals(status: "pending", limit: 50, sessionId: "chat-123")
+        XCTAssertEqual(req.path, "/api/v1/calendar/proposals")
+        XCTAssertTrue(req.query.contains(URLQueryItem(name: "session_id", value: "chat-123")))
+
+        let batchReq = CalendarAPI.approveProposalsBatch(ids: ["p1", "p2"])
+        XCTAssertEqual(batchReq.method, "POST")
+        XCTAssertEqual(batchReq.path, "/api/v1/calendar/proposals/approve-batch")
+
+        let batchJSON = """
+        {
+          "approved": [
+            {
+              "proposal": {
+                "id": "p1",
+                "kind": "create_event",
+                "status": "approved",
+                "payload": {"title": "Sync"},
+                "reason": "Team sync"
+              }
+            }
+          ],
+          "failed": [
+            {"id": "p2", "error": "proposal is already approved"}
+          ]
+        }
+        """
+        let decoded = try JSONDecoder().decode(
+            CalendarBatchApproveProposalsResponse.self,
+            from: Data(batchJSON.utf8)
+        )
+        XCTAssertEqual(decoded.approved.count, 1)
+        XCTAssertEqual(decoded.approved.first?.proposal.id, "p1")
+        XCTAssertEqual(decoded.failed.count, 1)
+        XCTAssertEqual(decoded.failed.first?.id, "p2")
+    }
+
     // MARK: - Codable Decoding & Round-Trip Tests
 
     func testCalendarModelsDecodingAndRoundTrip() throws {

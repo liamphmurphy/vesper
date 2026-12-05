@@ -99,6 +99,14 @@ public enum JSONValue: Sendable, Equatable, Hashable, Codable {
         if case .string(let s) = self { return s }
         return nil
     }
+
+    public var doubleValue: Double? {
+        switch self {
+        case .double(let d): return d
+        case .int(let i): return Double(i)
+        default: return nil
+        }
+    }
 }
 
 /// The answer of an operation with no body (204, or 2xx without content).

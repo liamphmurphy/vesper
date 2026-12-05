@@ -542,7 +542,7 @@ func (q *Queries) ListEnabledTriggersByKind(ctx context.Context, arg ListEnabled
 }
 
 const listRecentlyEndedCalendarEventsForTriggers = `-- name: ListRecentlyEndedCalendarEventsForTriggers :many
-SELECT id, workspace_id, user_id, source_id, external_id, calendar_name, calendar_color, title, notes, location, url, start_at, end_at, all_day, timezone, status, attendees_json, recurrence_rule, created_at, updated_at FROM calendar_events
+SELECT id, workspace_id, user_id, source_id, external_id, calendar_name, calendar_color, title, notes, location, url, start_at, end_at, all_day, timezone, status, attendees_json, recurrence_rule, created_at, updated_at, location_title, location_lat, location_lng FROM calendar_events
 WHERE workspace_id = $1
   AND user_id = $2
   AND status <> 'cancelled'
@@ -593,6 +593,9 @@ func (q *Queries) ListRecentlyEndedCalendarEventsForTriggers(ctx context.Context
 			&i.RecurrenceRule,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.LocationTitle,
+			&i.LocationLat,
+			&i.LocationLng,
 		); err != nil {
 			return nil, err
 		}
@@ -605,7 +608,7 @@ func (q *Queries) ListRecentlyEndedCalendarEventsForTriggers(ctx context.Context
 }
 
 const listUpcomingCalendarEventsForTriggers = `-- name: ListUpcomingCalendarEventsForTriggers :many
-SELECT id, workspace_id, user_id, source_id, external_id, calendar_name, calendar_color, title, notes, location, url, start_at, end_at, all_day, timezone, status, attendees_json, recurrence_rule, created_at, updated_at FROM calendar_events
+SELECT id, workspace_id, user_id, source_id, external_id, calendar_name, calendar_color, title, notes, location, url, start_at, end_at, all_day, timezone, status, attendees_json, recurrence_rule, created_at, updated_at, location_title, location_lat, location_lng FROM calendar_events
 WHERE workspace_id = $1
   AND user_id = $2
   AND status <> 'cancelled'
@@ -656,6 +659,9 @@ func (q *Queries) ListUpcomingCalendarEventsForTriggers(ctx context.Context, arg
 			&i.RecurrenceRule,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.LocationTitle,
+			&i.LocationLat,
+			&i.LocationLng,
 		); err != nil {
 			return nil, err
 		}

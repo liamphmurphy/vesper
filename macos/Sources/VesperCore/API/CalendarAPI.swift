@@ -133,6 +133,9 @@ public struct CalendarEvent: Codable, Sendable, Equatable, Hashable, Identifiabl
     public var title: String
     public var notes: String
     public var location: String
+    public var locationTitle: String
+    public var locationLat: Double?
+    public var locationLng: Double?
     public var url: String
     public var startAt: String
     public var endAt: String
@@ -146,6 +149,9 @@ public struct CalendarEvent: Codable, Sendable, Equatable, Hashable, Identifiabl
 
     enum CodingKeys: String, CodingKey {
         case id, title, notes, location, url, timezone, status, attendees
+        case locationTitle = "location_title"
+        case locationLat = "location_lat"
+        case locationLng = "location_lng"
         case workspaceId = "workspace_id"
         case userId = "user_id"
         case sourceId = "source_id"
@@ -171,6 +177,9 @@ public struct CalendarEvent: Codable, Sendable, Equatable, Hashable, Identifiabl
         title: String = "",
         notes: String = "",
         location: String = "",
+        locationTitle: String = "",
+        locationLat: Double? = nil,
+        locationLng: Double? = nil,
         url: String = "",
         startAt: String = "",
         endAt: String = "",
@@ -192,6 +201,9 @@ public struct CalendarEvent: Codable, Sendable, Equatable, Hashable, Identifiabl
         self.title = title
         self.notes = notes
         self.location = location
+        self.locationTitle = locationTitle
+        self.locationLat = locationLat
+        self.locationLng = locationLng
         self.url = url
         self.startAt = startAt
         self.endAt = endAt
@@ -216,6 +228,9 @@ public struct CalendarEvent: Codable, Sendable, Equatable, Hashable, Identifiabl
         title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
         notes = try c.decodeIfPresent(String.self, forKey: .notes) ?? ""
         location = try c.decodeIfPresent(String.self, forKey: .location) ?? ""
+        locationTitle = try c.decodeIfPresent(String.self, forKey: .locationTitle) ?? ""
+        locationLat = try c.decodeIfPresent(Double.self, forKey: .locationLat)
+        locationLng = try c.decodeIfPresent(Double.self, forKey: .locationLng)
         url = try c.decodeIfPresent(String.self, forKey: .url) ?? ""
         startAt = try c.decodeIfPresent(String.self, forKey: .startAt) ?? ""
         endAt = try c.decodeIfPresent(String.self, forKey: .endAt) ?? ""
@@ -462,6 +477,74 @@ public struct CalendarApproveProposalResponse: Codable, Sendable, Equatable, Has
     }
 }
 
+public struct CalendarBatchApproveProposalsBody: Codable, Sendable, Equatable, Hashable {
+    public var ids: [String]
+
+    public init(ids: [String]) {
+        self.ids = ids
+    }
+}
+
+public struct CalendarBatchProposalError: Codable, Sendable, Equatable, Hashable, Identifiable {
+    public var id: String
+    public var error: String
+
+    public init(id: String, error: String) {
+        self.id = id
+        self.error = error
+    }
+}
+
+public struct CalendarBatchApproveProposalsResponse: Codable, Sendable, Equatable, Hashable {
+    public var approved: [CalendarApproveProposalResponse]
+    public var failed: [CalendarBatchProposalError]
+
+    public init(
+        approved: [CalendarApproveProposalResponse] = [],
+        failed: [CalendarBatchProposalError] = []
+    ) {
+        self.approved = approved
+        self.failed = failed
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        approved = try c.decodeIfPresent([CalendarApproveProposalResponse].self, forKey: .approved) ?? []
+        failed = try c.decodeIfPresent([CalendarBatchProposalError].self, forKey: .failed) ?? []
+    }
+}
+
+public struct CalendarProposalDetails: Sendable, Equatable, Hashable {
+    public var title: String
+    public var kindLabel: String
+    public var dateTimeText: String?
+    public var calendarName: String?
+    public var location: String?
+    public var notes: String?
+    public var reason: String?
+    public var isAllDay: Bool
+
+    public init(
+        title: String,
+        kindLabel: String,
+        dateTimeText: String? = nil,
+        calendarName: String? = nil,
+        location: String? = nil,
+        notes: String? = nil,
+        reason: String? = nil,
+        isAllDay: Bool = false
+    ) {
+        self.title = title
+        self.kindLabel = kindLabel
+        self.dateTimeText = dateTimeText
+        self.calendarName = calendarName
+        self.location = location
+        self.notes = notes
+        self.reason = reason
+        self.isAllDay = isAllDay
+    }
+}
+
 public struct CalendarFocusState: Codable, Sendable, Equatable, Hashable {
     public var workspaceId: String
     public var userId: String
@@ -633,6 +716,9 @@ public struct EventKitSyncEventPayload: Codable, Sendable, Equatable, Hashable {
     public var title: String
     public var notes: String?
     public var location: String?
+    public var locationTitle: String?
+    public var locationLat: Double?
+    public var locationLng: Double?
     public var url: String?
     public var startAt: String
     public var endAt: String
@@ -644,6 +730,9 @@ public struct EventKitSyncEventPayload: Codable, Sendable, Equatable, Hashable {
 
     enum CodingKeys: String, CodingKey {
         case title, notes, location, url, timezone, status, attendees
+        case locationTitle = "location_title"
+        case locationLat = "location_lat"
+        case locationLng = "location_lng"
         case externalId = "external_id"
         case calendarName = "calendar_name"
         case calendarColor = "calendar_color"
@@ -660,6 +749,9 @@ public struct EventKitSyncEventPayload: Codable, Sendable, Equatable, Hashable {
         title: String,
         notes: String? = nil,
         location: String? = nil,
+        locationTitle: String? = nil,
+        locationLat: Double? = nil,
+        locationLng: Double? = nil,
         url: String? = nil,
         startAt: String,
         endAt: String,
@@ -675,6 +767,9 @@ public struct EventKitSyncEventPayload: Codable, Sendable, Equatable, Hashable {
         self.title = title
         self.notes = notes
         self.location = location
+        self.locationTitle = locationTitle
+        self.locationLat = locationLat
+        self.locationLng = locationLng
         self.url = url
         self.startAt = startAt
         self.endAt = endAt
@@ -867,6 +962,9 @@ public struct CreateCalendarEventBody: Codable, Sendable, Equatable {
     public var title: String
     public var notes: String?
     public var location: String?
+    public var locationTitle: String?
+    public var locationLat: Double?
+    public var locationLng: Double?
     public var url: String?
     public var startAt: String
     public var endAt: String
@@ -878,6 +976,9 @@ public struct CreateCalendarEventBody: Codable, Sendable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case title, notes, location, url, timezone, status, attendees
+        case locationTitle = "location_title"
+        case locationLat = "location_lat"
+        case locationLng = "location_lng"
         case sourceId = "source_id"
         case externalId = "external_id"
         case calendarName = "calendar_name"
@@ -896,6 +997,9 @@ public struct CreateCalendarEventBody: Codable, Sendable, Equatable {
         title: String,
         notes: String? = nil,
         location: String? = nil,
+        locationTitle: String? = nil,
+        locationLat: Double? = nil,
+        locationLng: Double? = nil,
         url: String? = nil,
         startAt: String,
         endAt: String,
@@ -912,6 +1016,9 @@ public struct CreateCalendarEventBody: Codable, Sendable, Equatable {
         self.title = title
         self.notes = notes
         self.location = location
+        self.locationTitle = locationTitle
+        self.locationLat = locationLat
+        self.locationLng = locationLng
         self.url = url
         self.startAt = startAt
         self.endAt = endAt
@@ -1156,6 +1263,9 @@ public enum CalendarAPI {
         calendarName: String? = nil,
         calendarColor: String? = nil,
         location: String? = nil,
+        locationTitle: String? = nil,
+        locationLat: Double? = nil,
+        locationLng: Double? = nil,
         notes: String? = nil,
         url: String? = nil,
         timezone: String? = nil,
@@ -1172,6 +1282,9 @@ public enum CalendarAPI {
                     title: title,
                     notes: notes,
                     location: location,
+                    locationTitle: locationTitle,
+                    locationLat: locationLat,
+                    locationLng: locationLng,
                     url: url,
                     startAt: startAt,
                     endAt: endAt,
@@ -1320,16 +1433,29 @@ public enum CalendarAPI {
     /// GET /api/v1/calendar/proposals
     public static func listProposals(
         status: String? = nil,
-        limit: Int? = nil
+        limit: Int? = nil,
+        sessionId: String? = nil
     ) -> APIRequest<CalendarProposalListResponse> {
         var params: [URLQueryItem] = []
         APIQuery.append(&params, "status", status)
         APIQuery.append(&params, "limit", limit)
+        APIQuery.append(&params, "session_id", sessionId)
         return APIRequest(
             method: "GET",
             template: "/calendar/proposals",
             path: "/api/v1/calendar/proposals",
             query: params,
+            decode: .json
+        )
+    }
+
+    /// POST /api/v1/calendar/proposals/approve-batch
+    public static func approveProposalsBatch(ids: [String]) -> APIRequest<CalendarBatchApproveProposalsResponse> {
+        APIRequest(
+            method: "POST",
+            template: "/calendar/proposals/approve-batch",
+            path: "/api/v1/calendar/proposals/approve-batch",
+            body: .json(CalendarBatchApproveProposalsBody(ids: ids)),
             decode: .json
         )
     }
@@ -1642,5 +1768,107 @@ public enum CalendarLogic: Sendable {
 
         let detail = parts.isEmpty ? proposal.kind.replacingOccurrences(of: "_", with: " ").capitalized : parts.joined(separator: " \u{00B7} ")
         return (title: title, detail: detail)
+    }
+
+    /// Human-readable short badge label for a calendar proposal kind.
+    public static func proposalKindLabel(_ kind: String) -> String {
+        switch kind {
+        case "create_event": return "New Event"
+        case "update_event": return "Update Event"
+        case "delete_event": return "Delete Event"
+        case "create_reminder": return "New Reminder"
+        case "complete_reminder": return "Complete Reminder"
+        default: return kind.replacingOccurrences(of: "_", with: " ").capitalized
+        }
+    }
+
+    /// Extracts structured display fields for rendering a calendar proposal in chat cards and review modals.
+    public static func proposalDetails(
+        _ proposal: CalendarProposal,
+        timeZone: TimeZone = .current
+    ) -> CalendarProposalDetails {
+        let payload = proposal.payload
+        let rawTitle = payload["title"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title: String
+        if let rawTitle, !rawTitle.isEmpty {
+            title = rawTitle
+        } else {
+            title = proposalKindLabel(proposal.kind)
+        }
+
+        let isAllDay: Bool = {
+            if case .bool(let b) = payload["all_day"] { return b }
+            return false
+        }()
+
+        let resolvedTZ: TimeZone = {
+            if let tzName = payload["timezone"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !tzName.isEmpty,
+               let parsed = TimeZone(identifier: tzName) {
+                return parsed
+            }
+            return timeZone
+        }()
+
+        var dateTimeText: String?
+        switch proposal.kind {
+        case "create_event", "update_event":
+            let startISO = payload["start_at"]?.stringValue ?? ""
+            let endISO = payload["end_at"]?.stringValue ?? ""
+            if !startISO.isEmpty {
+                let range = formatTimeRange(startISO: startISO, endISO: endISO, allDay: isAllDay, timeZone: resolvedTZ)
+                if let startDate = APIDate.parse(startISO) {
+                    let df = DateFormatter()
+                    df.locale = Locale(identifier: "en_US_POSIX")
+                    df.timeZone = resolvedTZ
+                    df.dateFormat = "EEE, MMM d"
+                    dateTimeText = "\(df.string(from: startDate)) \u{00B7} \(range)"
+                } else {
+                    dateTimeText = range
+                }
+            }
+        case "create_reminder":
+            if let dueISO = payload["due_at"]?.stringValue, let dueDate = APIDate.parse(dueISO) {
+                let df = DateFormatter()
+                df.locale = Locale(identifier: "en_US_POSIX")
+                df.timeZone = resolvedTZ
+                df.dateFormat = "EEE, MMM d, h:mm a"
+                dateTimeText = "Due \(df.string(from: dueDate))"
+            }
+        default:
+            break
+        }
+
+        let calendarName: String? = {
+            let key = proposal.kind == "create_reminder" ? "list_name" : "calendar_name"
+            let raw = payload[key]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (raw?.isEmpty == false) ? raw : nil
+        }()
+
+        let location: String? = {
+            let raw = payload["location"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (raw?.isEmpty == false) ? raw : nil
+        }()
+
+        let notes: String? = {
+            let raw = payload["notes"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (raw?.isEmpty == false) ? raw : nil
+        }()
+
+        let reason: String? = {
+            let raw = proposal.reason.trimmingCharacters(in: .whitespacesAndNewlines)
+            return raw.isEmpty ? nil : raw
+        }()
+
+        return CalendarProposalDetails(
+            title: title,
+            kindLabel: proposalKindLabel(proposal.kind),
+            dateTimeText: dateTimeText,
+            calendarName: calendarName,
+            location: location,
+            notes: notes,
+            reason: reason,
+            isAllDay: isAllDay
+        )
     }
 }
