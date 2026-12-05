@@ -670,4 +670,93 @@ final class CalendarTests: XCTestCase {
         XCTAssertEqual(spec?.routes[0].waypoints.count, 3)
         XCTAssertEqual(spec?.routes[0].waypoints[2].query, "Guardian Games, Portland OR")
     }
+
+    // MARK: - Saved Place Matching & Calendar Event QOL Tests
+
+    func testSavedPlaceMatcherQuickPickAndSearchRanking() {
+        let places = [
+            SavedPlace(id: "fav-2", label: "Guardian Games", kind: "saved", locationTitle: "Guardian Games", address: "345 SE Taylor St, Portland, OR", lat: 45.5150, lng: -122.6623),
+            SavedPlace(id: "stay-1", label: "Hotel Monaco", kind: "stay", locationTitle: "Kimpton Hotel Monaco", address: "1101 4th Ave, Seattle, WA", lat: 47.6069, lng: -122.3336),
+            SavedPlace(id: "work-1", label: "HQ", kind: "work", locationTitle: "Downtown Office", address: "100 SW Main St, Portland, OR", lat: 45.5160, lng: -122.6750),
+            SavedPlace(id: "home-1", label: "Home", kind: "home", locationTitle: "Pearl District", address: "1100 NW Glisan St, Portland, OR", lat: 45.5267, lng: -122.6821),
+            SavedPlace(id: "fav-1", label: "Coffee Shop", kind: "saved", locationTitle: "Heart Coffee Roasters", address: "537 SW 12th Ave, Portland, OR", lat: 45.5219, lng: -122.6836),
+        ]
+
+        // Quick-pick ordering prioritizes Home -> Work -> Stay -> Favorites (alphabetical).
+        let quick = SavedPlaceMatcher.sortedForQuickPick(places)
+        XCTAssertEqual(quick.map(\.id), ["home-1", "work-1", "stay-1", "fav-1", "fav-2"])
+
+        // Exact matches recognize Home/Work aliases, custom labels, locationTitle, and addresses.
+        XCTAssertEqual(SavedPlaceMatcher.exactMatch(for: "home", in: places)?.id, "home-1")
+        XCTAssertEqual(SavedPlaceMatcher.exactMatch(for: "My Home", in: places)?.id, "home-1")
+        XCTAssertEqual(SavedPlaceMatcher.exactMatch(for: "work", in: places)?.id, "work-1")
+        XCTAssertEqual(SavedPlaceMatcher.exactMatch(for: "office", in: places)?.id, "work-1")
+        XCTAssertEqual(SavedPlaceMatcher.exactMatch(for: "guardian games", in: places)?.id, "fav-2")
+        XCTAssertEqual(SavedPlaceMatcher.exactMatch(for: "Heart Coffee Roasters", in: places)?.id, "fav-1")
+        XCTAssertNil(SavedPlaceMatcher.exactMatch(for: "Unknown Spot", in: places))
+
+        // Partial/prefix matching surfaces saved places cleanly while typing.
+        XCTAssertEqual(SavedPlaceMatcher.matching(query: "ho", in: places).first?.id, "home-1")
+        XCTAssertEqual(SavedPlaceMatcher.matching(query: "heart", in: places).map(\.id), ["fav-1"])
+        XCTAssertEqual(SavedPlaceMatcher.matching(query: "glisan", in: places).map(\.id), ["home-1"])
+        XCTAssertEqual(SavedPlaceMatcher.matching(query: "hotel", in: places).map(\.id), ["stay-1"])
+        XCTAssertEqual(SavedPlaceMatcher.kindLabel("stay"), "Trip Stay")
+        XCTAssertEqual(SavedPlaceMatcher.kindSymbol("home"), "house.fill")
+    }
+
+    func testCalendarEventDraftDefaultTimesAndAllDayToggle() {
+        let cal = Self.utcCalendar
+        let now = APIDate.parse("2026-12-05T16:12:45Z")!
+
+        // Today rounds up to the next clean 30-minute mark (:30) with 1h duration.
+        let todayRange = CalendarEventDraft.defaultTimeRange(forAnchor: now, now: now, calendar: cal)
+        XCTAssertEqual(CalendarLogic.isoString(from: todayRange.start), "2026-12-05T16:30:00Z")
+        XCTAssertEqual(CalendarLogic.isoString(from: todayRange.end), "2026-12-05T17:30:00Z")
+
+        // Past :30 rounds up to the next hour (:00).
+        let lateHour = APIDate.parse("2026-12-05T16:43:10Z")!
+        let nextHourRange = CalendarEventDraft.defaultTimeRange(forAnchor: lateHour, now: lateHour, calendar: cal)
+        XCTAssertEqual(CalendarLogic.isoString(from: nextHourRange.start), "2026-12-05T17:00:00Z")
+        XCTAssertEqual(CalendarLogic.isoString(from: nextHourRange.end), "2026-12-05T18:00:00Z")
+
+        // A different day defaults to 9:00 AM - 10:00 AM on that day.
+        let nextWeek = CalendarLogic.date(fromDayKey: "2026-12-12", calendar: cal)!
+        let futureRange = CalendarEventDraft.defaultTimeRange(forAnchor: nextWeek, now: now, calendar: cal)
+        XCTAssertEqual(CalendarLogic.isoString(from: futureRange.start), "2026-12-12T09:00:00Z")
+        XCTAssertEqual(CalendarLogic.isoString(from: futureRange.end), "2026-12-12T10:00:00Z")
+
+        // Toggling all-day ON normalizes to midnight..next midnight; toggling OFF snaps back to 9..10 AM.
+        let allDayOn = CalendarEventDraft.normalizedDatesForAllDayToggle(
+            allDay: true,
+            startDate: todayRange.start,
+            endDate: todayRange.end,
+            calendar: cal
+        )
+        XCTAssertEqual(CalendarLogic.isoString(from: allDayOn.start), "2026-12-05T00:00:00Z")
+        XCTAssertEqual(CalendarLogic.isoString(from: allDayOn.end), "2026-12-06T00:00:00Z")
+
+        let allDayOff = CalendarEventDraft.normalizedDatesForAllDayToggle(
+            allDay: false,
+            startDate: allDayOn.start,
+            endDate: allDayOn.end,
+            calendar: cal
+        )
+        XCTAssertEqual(CalendarLogic.isoString(from: allDayOff.start), "2026-12-05T09:00:00Z")
+        XCTAssertEqual(CalendarLogic.isoString(from: allDayOff.end), "2026-12-05T10:00:00Z")
+    }
+
+    func testKnownCalendarsDeduplicatesAndSorts() {
+        let events = [
+            CalendarEvent(id: "1", calendarName: "Work", calendarColor: "#10B981", title: "Standup"),
+            CalendarEvent(id: "2", calendarName: "work", calendarColor: "#EF4444", title: "Review"),
+            CalendarEvent(id: "3", calendarName: "Personal", calendarColor: "#3B82F6", title: "Gym"),
+        ]
+        let sources = [
+            CalendarSource(id: "s1", kind: "caldav", name: "Family", color: "#F59E0B"),
+            CalendarSource(id: "s2", kind: "eventkit", name: "Apple Calendar & Reminders", color: "#6366F1"),
+        ]
+        let known = CalendarLogic.knownCalendars(from: events, sources: sources)
+        XCTAssertEqual(known.map(\.name), ["Family", "Personal", "Work"])
+        XCTAssertEqual(known.first(where: { $0.name == "Work" })?.color, "#10B981")
+    }
 }

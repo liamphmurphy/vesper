@@ -26,6 +26,7 @@ struct CalendarScreen: View {
     @State private var reminders: [CalendarReminder] = []
     @State private var proposals: [CalendarProposal] = []
     @State private var sources: [CalendarSource] = []
+    @State private var savedPlaces: [SavedPlace] = []
     @State private var focusState = CalendarFocusState()
 
     // Free slots bar
@@ -40,11 +41,12 @@ struct CalendarScreen: View {
     @State private var addingReminder = false
     @FocusState private var quickReminderFocused: Bool
 
-    // Sheets
+    // Sheets & confirmations
     @State private var newEventSheetOpen = false
     @State private var newEventInitialStart: Date? = nil
     @State private var newEventInitialEnd: Date? = nil
     @State private var editingEvent: CalendarEvent? = nil
+    @State private var pendingDeleteEvent: CalendarEvent? = nil
     @State private var hoveredEventId: String? = nil
     @State private var sourcesSheetOpen = false
 
@@ -67,6 +69,7 @@ struct CalendarScreen: View {
         return active.filter { ev in
             ev.title.lowercased().contains(q)
                 || ev.location.lowercased().contains(q)
+                || ev.locationTitle.lowercased().contains(q)
                 || ev.calendarName.lowercased().contains(q)
                 || ev.notes.lowercased().contains(q)
                 || ev.attendees.contains { $0.name.lowercased().contains(q) || $0.email.lowercased().contains(q) }
@@ -212,9 +215,17 @@ struct CalendarScreen: View {
             context.onCommand = nil
         }
         .sheet(isPresented: $newEventSheetOpen) {
+            let known = CalendarLogic.knownCalendars(from: events, sources: sources)
+            let initialCalColor = selectedCalendarName.flatMap { sel in
+                known.first(where: { $0.name.caseInsensitiveCompare(sel) == .orderedSame })?.color
+            }
             NewCalendarEventSheet(
                 initialStart: newEventInitialStart,
-                initialEnd: newEventInitialEnd
+                initialEnd: newEventInitialEnd,
+                savedPlaces: savedPlaces,
+                knownCalendars: known,
+                initialCalendarName: selectedCalendarName,
+                initialCalendarColor: initialCalColor
             ) { created in
                 events.append(created)
                 Task { await reloadAll() }
@@ -225,6 +236,8 @@ struct CalendarScreen: View {
         .sheet(item: $editingEvent) { event in
             NewCalendarEventSheet(
                 editingEvent: event,
+                savedPlaces: savedPlaces,
+                knownCalendars: CalendarLogic.knownCalendars(from: events, sources: sources),
                 onSaved: { updated in
                     if let idx = events.firstIndex(where: { $0.id == updated.id }) {
                         events[idx] = updated
@@ -236,11 +249,37 @@ struct CalendarScreen: View {
                     if relatedContextEventId == deletedId {
                         relatedContextEventId = nil
                     }
+                    context.showToast(
+                        ToastItemModel(
+                            id: "calendar.ev.deleted.\(deletedId)",
+                            title: "Event deleted",
+                            tone: .neutral
+                        )
+                    )
                     Task { await reloadAll() }
                 }
             )
             .environment(context)
             .environment(\.vesperTheme, theme)
+        }
+        .alert(
+            "Delete Event?",
+            isPresented: Binding(
+                get: { pendingDeleteEvent != nil },
+                set: { open in if !open { pendingDeleteEvent = nil } }
+            ),
+            presenting: pendingDeleteEvent
+        ) { event in
+            Button("Delete", role: .destructive) {
+                pendingDeleteEvent = nil
+                deleteEvent(event)
+            }
+            Button("Cancel", role: .cancel) {
+                pendingDeleteEvent = nil
+            }
+        } message: { event in
+            let title = event.title.isEmpty ? "(Untitled)" : event.title
+            Text("Remove \u{201C}\(title)\u{201D} from Vesper Calendar?")
         }
         .sheet(isPresented: $sourcesSheetOpen) {
             CalendarSourcesSheet(
@@ -259,6 +298,35 @@ struct CalendarScreen: View {
 
     private var statusHeaderStrip: some View {
         HStack(spacing: 10) {
+            HStack(spacing: 4) {
+                Button {
+                    shiftAnchor(by: -1)
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 11, weight: .semibold))
+                        .frame(width: 22, height: 22)
+                }
+                .buttonStyle(.vesper())
+                .help(agendaRange == .day ? "Previous day" : "Previous week")
+
+                Button("Today") {
+                    anchorDate = Calendar.current.startOfDay(for: Date())
+                }
+                .buttonStyle(.vesper())
+                .disabled(Calendar.current.isDateInToday(anchorDate))
+                .help("Jump to today")
+
+                Button {
+                    shiftAnchor(by: 1)
+                } label: {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .frame(width: 22, height: 22)
+                }
+                .buttonStyle(.vesper())
+                .help(agendaRange == .day ? "Next day" : "Next week")
+            }
+
             Text(dateWindowLabel)
                 .font(.system(size: theme.pointSize(.heading), weight: .semibold))
                 .foregroundStyle(theme.palette.text)
@@ -499,9 +567,7 @@ struct CalendarScreen: View {
                         Button("Sync Apple Calendar") { syncAppleCalendar() }
                             .buttonStyle(.vesper())
                         Button {
-                            newEventInitialStart = nil
-                            newEventInitialEnd = nil
-                            newEventSheetOpen = true
+                            openNewEvent()
                         } label: {
                             Label("New Event", systemImage: "plus")
                         }
@@ -518,7 +584,7 @@ struct CalendarScreen: View {
                 LazyVStack(alignment: .leading, spacing: 16) {
                     ForEach(grouped, id: \.dayKey) { section in
                         VStack(alignment: .leading, spacing: 8) {
-                            HStack {
+                            HStack(spacing: 8) {
                                 Text(CalendarLogic.formatDayHeader(section.dayKey))
                                     .font(.system(size: theme.pointSize(.body), weight: .semibold))
                                     .foregroundStyle(theme.palette.text)
@@ -526,6 +592,20 @@ struct CalendarScreen: View {
                                 Text("\(section.events.count) event\(section.events.count == 1 ? "" : "s")")
                                     .vesperText(.small, theme)
                                     .foregroundStyle(theme.palette.tertiaryText)
+                                Button {
+                                    openNewEvent(forDay: CalendarLogic.date(fromDayKey: section.dayKey))
+                                } label: {
+                                    Image(systemName: "plus")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .foregroundStyle(theme.palette.secondaryText)
+                                        .frame(width: 20, height: 20)
+                                        .background(
+                                            theme.swiftUIColor("surface-sunken", fallback: theme.palette.surface),
+                                            in: Circle()
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                                .help("New event on \(CalendarLogic.formatDayHeader(section.dayKey))")
                             }
 
                             VStack(spacing: 8) {
@@ -717,7 +797,7 @@ struct CalendarScreen: View {
                     .help("Edit event")
 
                     Button {
-                        deleteEvent(event)
+                        pendingDeleteEvent = event
                     } label: {
                         Image(systemName: "trash")
                             .font(.system(size: 11))
@@ -765,6 +845,29 @@ struct CalendarScreen: View {
                         }
                         .vesperText(.small, theme)
                     }
+
+                    if let parsedURL = URL(string: event.url.trimmingCharacters(in: .whitespacesAndNewlines)),
+                       let scheme = parsedURL.scheme?.lowercased(),
+                       scheme == "http" || scheme == "https" {
+                        Link(destination: parsedURL) {
+                            HStack(spacing: 3) {
+                                Image(systemName: "link")
+                                    .font(.system(size: 9.5))
+                                Text(parsedURL.host ?? "Link")
+                                    .lineLimit(1)
+                            }
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(theme.palette.accent)
+                        }
+                    }
+                }
+
+                let trimmedNotes = event.notes.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmedNotes.isEmpty {
+                    Text(trimmedNotes.replacingOccurrences(of: "\n", with: " "))
+                        .vesperText(.small, theme)
+                        .foregroundStyle(theme.palette.tertiaryText)
+                        .lineLimit(1)
                 }
 
                 if !event.attendees.isEmpty {
@@ -1029,9 +1132,7 @@ struct CalendarScreen: View {
             case "calendar.sources":
                 sourcesSheetOpen = true
             case "calendar.new_event":
-                newEventInitialStart = nil
-                newEventInitialEnd = nil
-                newEventSheetOpen = true
+                openNewEvent()
             default:
                 break
             }
@@ -1042,9 +1143,7 @@ struct CalendarScreen: View {
         case .syncApple:
             syncAppleCalendar()
         case .newEvent:
-            newEventInitialStart = nil
-            newEventInitialEnd = nil
-            newEventSheetOpen = true
+            openNewEvent()
         case .newReminder:
             quickReminderFocused = true
         case .openSources:
@@ -1078,6 +1177,18 @@ struct CalendarScreen: View {
         case .toggleCompletedReminders:
             showCompletedReminders.toggle()
         }
+    }
+
+    private func openNewEvent(forDay day: Date? = nil, start: Date? = nil, end: Date? = nil) {
+        if let start {
+            newEventInitialStart = start
+            newEventInitialEnd = end ?? start.addingTimeInterval(3600)
+        } else {
+            let defaults = CalendarEventDraft.defaultTimeRange(forAnchor: day ?? anchorDate)
+            newEventInitialStart = defaults.start
+            newEventInitialEnd = defaults.end
+        }
+        newEventSheetOpen = true
     }
 
     private func shiftAnchor(by delta: Int) {
@@ -1114,13 +1225,17 @@ struct CalendarScreen: View {
             async let propReq = client.send(CalendarAPI.listProposals(status: "pending", limit: 100))
             async let srcReq = client.send(CalendarAPI.listSources())
             async let focusReq = client.send(CalendarAPI.getFocusState())
+            async let placesReq = try? client.send(CalendarAPI.listPlaces())
 
-            let (evRes, remRes, propRes, srcRes, focusRes) = try await (evReq, remReq, propReq, srcReq, focusReq)
+            let (evRes, remRes, propRes, srcRes, focusRes, placesRes) = try await (evReq, remReq, propReq, srcReq, focusReq, placesReq)
             events = evRes.events
             reminders = remRes.reminders
             proposals = propRes.proposals
             sources = srcRes.sources
             focusState = focusRes
+            if let placesRes {
+                savedPlaces = placesRes.places
+            }
             loading = false
         } catch is CancellationError {
             return
@@ -1402,6 +1517,16 @@ struct CalendarScreen: View {
             do {
                 _ = try await client.send(CalendarAPI.deleteEvent(id: event.id))
                 events.removeAll { $0.id == event.id }
+                if relatedContextEventId == event.id {
+                    relatedContextEventId = nil
+                }
+                context.showToast(
+                    ToastItemModel(
+                        id: "calendar.ev.deleted.\(event.id)",
+                        title: "Event deleted",
+                        tone: .neutral
+                    )
+                )
             } catch {
                 context.showToast(
                     ToastItemModel(
@@ -1466,6 +1591,7 @@ struct NewCalendarEventSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     let editingEvent: CalendarEvent?
+    let knownCalendars: [(name: String, color: String)]
     let onSaved: (CalendarEvent) -> Void
     let onDeleted: ((String) -> Void)?
 
@@ -1475,6 +1601,8 @@ struct NewCalendarEventSheet: View {
     @State private var location: String
     @State private var locationTitle: String
     @State private var selectedPlace: ResolvedMapPlace?
+    @State private var selectedSavedPlaceId: String?
+    @State private var loadedSavedPlaces: [SavedPlace]
     @State private var placeCompleter = MapPlaceCompleter()
     @State private var showSuggestions = false
     @State private var ignoreNextLocationChange = false
@@ -1489,24 +1617,40 @@ struct NewCalendarEventSheet: View {
     @State private var errorMessage: String?
 
     private let baseColorSwatches = ["#6366F1", "#10B981", "#F59E0B", "#EF4444", "#3B82F6", "#EC4899"]
+    private let quickDurationMinutes = [15, 30, 60, 120]
 
     init(
         initialStart: Date?,
         initialEnd: Date?,
         initialPlace: ResolvedMapPlace? = nil,
+        savedPlaces: [SavedPlace] = [],
+        knownCalendars: [(name: String, color: String)] = [],
+        initialCalendarName: String? = nil,
+        initialCalendarColor: String? = nil,
         onCreated: @escaping (CalendarEvent) -> Void
     ) {
-        let start = initialStart ?? Date()
+        let fallbackRange = CalendarEventDraft.defaultTimeRange(forAnchor: Date())
+        let start = initialStart ?? fallbackRange.start
         let end = (initialEnd != nil && initialEnd! > start) ? initialEnd! : start.addingTimeInterval(3600)
+        let calName = initialCalendarName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let calColor = initialCalendarColor?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matchedSavedId: String? = initialPlace.flatMap { place in
+            savedPlaces.first(where: {
+                $0.id == place.id || MapAnchorLogic.haversineMiles(.init(lat: $0.lat, lng: $0.lng), place.anchorCoordinate) < 0.02
+            })?.id
+        }
         self.editingEvent = nil
+        self.knownCalendars = knownCalendars
         self.onSaved = onCreated
         self.onDeleted = nil
         _title = State(initialValue: "")
-        _calendarName = State(initialValue: "Calendar")
-        _colorHex = State(initialValue: "#6366F1")
+        _calendarName = State(initialValue: (calName?.isEmpty == false) ? calName! : "Calendar")
+        _colorHex = State(initialValue: (calColor?.isEmpty == false) ? calColor! : "#6366F1")
         _location = State(initialValue: initialPlace.map { $0.address.isEmpty ? $0.title : $0.address } ?? "")
         _locationTitle = State(initialValue: initialPlace?.title ?? "")
         _selectedPlace = State(initialValue: initialPlace)
+        _selectedSavedPlaceId = State(initialValue: matchedSavedId)
+        _loadedSavedPlaces = State(initialValue: savedPlaces)
         _url = State(initialValue: "")
         _notes = State(initialValue: "")
         _allDay = State(initialValue: false)
@@ -1517,6 +1661,8 @@ struct NewCalendarEventSheet: View {
 
     init(
         editingEvent: CalendarEvent,
+        savedPlaces: [SavedPlace] = [],
+        knownCalendars: [(name: String, color: String)] = [],
         onSaved: @escaping (CalendarEvent) -> Void,
         onDeleted: ((String) -> Void)? = nil
     ) {
@@ -1532,7 +1678,13 @@ struct NewCalendarEventSheet: View {
                 lng: lng
             )
         }()
+        let matchedSavedId: String? = existingPlace.flatMap { place in
+            savedPlaces.first(where: {
+                MapAnchorLogic.haversineMiles(.init(lat: $0.lat, lng: $0.lng), place.anchorCoordinate) < 0.02
+            })?.id
+        }
         self.editingEvent = editingEvent
+        self.knownCalendars = knownCalendars
         self.onSaved = onSaved
         self.onDeleted = onDeleted
         _title = State(initialValue: draft.title)
@@ -1541,6 +1693,8 @@ struct NewCalendarEventSheet: View {
         _location = State(initialValue: draft.location)
         _locationTitle = State(initialValue: draft.locationTitle)
         _selectedPlace = State(initialValue: existingPlace)
+        _selectedSavedPlaceId = State(initialValue: matchedSavedId)
+        _loadedSavedPlaces = State(initialValue: savedPlaces)
         _url = State(initialValue: draft.url)
         _notes = State(initialValue: draft.notes)
         _allDay = State(initialValue: draft.allDay)
@@ -1553,6 +1707,16 @@ struct NewCalendarEventSheet: View {
         editingEvent != nil
     }
 
+    private var quickPickPlaces: [SavedPlace] {
+        Array(SavedPlaceMatcher.sortedForQuickPick(loadedSavedPlaces).prefix(6))
+    }
+
+    private var matchingSavedPlaces: [SavedPlace] {
+        let trimmed = location.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !MapAnchorLogic.isVirtualLocation(trimmed) else { return [] }
+        return SavedPlaceMatcher.matching(query: trimmed, in: loadedSavedPlaces, limit: 4)
+    }
+
     private var colorSwatches: [String] {
         let normalized = colorHex.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalized.isEmpty,
@@ -1561,6 +1725,10 @@ struct NewCalendarEventSheet: View {
             return baseColorSwatches
         }
         return [normalized] + baseColorSwatches
+    }
+
+    private var currentDurationMinutes: Int {
+        Int(round(endDate.timeIntervalSince(startDate) / 60.0))
     }
 
     private var currentDraft: CalendarEventDraft {
@@ -1582,7 +1750,7 @@ struct NewCalendarEventSheet: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text(isEditing ? "Edit Calendar Event" : "New Calendar Event")
                     .vesperText(.heading, theme)
@@ -1591,247 +1759,447 @@ struct NewCalendarEventSheet: View {
                     .buttonStyle(.vesper())
                     .keyboardShortcut(.cancelAction)
             }
+            .padding(.horizontal, 20)
+            .padding(.top, 18)
+            .padding(.bottom, 12)
 
-            if let errorMessage {
-                Text(errorMessage)
-                    .vesperText(.small, theme)
-                    .foregroundStyle(theme.swiftUIColor("pill-blocked-fg", fallback: .red))
-            }
+            Divider().overlay(theme.palette.border)
 
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Title")
-                    .vesperText(.small, theme)
-                    .foregroundStyle(theme.palette.secondaryText)
-                TextField("Design review, 1:1, focus block\u{2026}", text: $title)
-                    .textFieldStyle(.roundedBorder)
-            }
-
-            Toggle("All-day event", isOn: $allDay)
-                .toggleStyle(.checkbox)
-
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Starts")
-                        .vesperText(.small, theme)
-                        .foregroundStyle(theme.palette.secondaryText)
-                    DatePicker(
-                        "",
-                        selection: $startDate,
-                        displayedComponents: allDay ? [.date] : [.date, .hourAndMinute]
-                    )
-                    .labelsHidden()
-                    .onChange(of: startDate) { oldStart, newStart in
-                        endDate = CalendarEventDraft.adjustedEndDate(
-                            oldStart: oldStart,
-                            newStart: newStart,
-                            currentEnd: endDate,
-                            allDay: allDay
-                        )
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if let errorMessage {
+                        Text(errorMessage)
+                            .vesperText(.small, theme)
+                            .foregroundStyle(theme.swiftUIColor("pill-blocked-fg", fallback: .red))
                     }
-                }
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Ends")
-                        .vesperText(.small, theme)
-                        .foregroundStyle(theme.palette.secondaryText)
-                    DatePicker(
-                        "",
-                        selection: $endDate,
-                        in: startDate...,
-                        displayedComponents: allDay ? [.date] : [.date, .hourAndMinute]
-                    )
-                    .labelsHidden()
-                }
-            }
 
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Calendar")
-                        .vesperText(.small, theme)
-                        .foregroundStyle(theme.palette.secondaryText)
-                    TextField("Calendar", text: $calendarName)
-                        .textFieldStyle(.roundedBorder)
-                }
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Title")
+                            .vesperText(.small, theme)
+                            .foregroundStyle(theme.palette.secondaryText)
+                        TextField("Design review, 1:1, focus block\u{2026}", text: $title)
+                            .textFieldStyle(.roundedBorder)
+                    }
 
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Color")
-                        .vesperText(.small, theme)
-                        .foregroundStyle(theme.palette.secondaryText)
-                    HStack(spacing: 6) {
-                        ForEach(colorSwatches, id: \.self) { hex in
-                            Button {
-                                colorHex = hex
-                            } label: {
-                                Circle()
-                                    .fill(Color(cssHex: hex) ?? theme.palette.accent)
-                                    .frame(width: 18, height: 18)
-                                    .overlay(
-                                        Circle()
-                                            .stroke(
-                                                theme.palette.text,
-                                                lineWidth: colorHex.caseInsensitiveCompare(hex) == .orderedSame ? 2 : 0
-                                            )
-                                            .padding(-2)
-                                    )
-                            }
-                            .buttonStyle(.plain)
+                    Toggle("All-day event", isOn: $allDay)
+                        .toggleStyle(.checkbox)
+                        .onChange(of: allDay) { _, nextAllDay in
+                            let normalized = CalendarEventDraft.normalizedDatesForAllDayToggle(
+                                allDay: nextAllDay,
+                                startDate: startDate,
+                                endDate: endDate
+                            )
+                            startDate = normalized.start
+                            endDate = normalized.end
                         }
-                    }
-                    .padding(.top, 4)
-                }
-            }
 
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text("Location")
-                        .vesperText(.small, theme)
-                        .foregroundStyle(theme.palette.secondaryText)
-                    Spacer()
-                    if selectedPlace != nil {
-                        Text("✓ MapKit pin verified")
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(theme.swiftUIColor("pill-done-fg", fallback: .green))
-                    }
-                }
-                TextField("Search place, address, or Zoom link (optional)", text: $location)
-                    .textFieldStyle(.roundedBorder)
-                    .onChange(of: location) { _, next in
-                        if ignoreNextLocationChange {
-                            ignoreNextLocationChange = false
-                            return
-                        }
-                        if selectedPlace?.address != next && selectedPlace?.title != next {
-                            selectedPlace = nil
-                            locationTitle = ""
-                        }
-                        placeCompleter.query = next
-                        showSuggestions = !next.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                            && !MapAnchorLogic.isVirtualLocation(next)
-                    }
-
-                if showSuggestions && !placeCompleter.suggestions.isEmpty {
-                    VStack(alignment: .leading, spacing: 2) {
-                        ForEach(Array(placeCompleter.suggestions.prefix(4).enumerated()), id: \.offset) { _, item in
-                            Button {
-                                showSuggestions = false
-                                Task {
-                                    if let resolved = await placeCompleter.resolve(item) {
-                                        selectedPlace = resolved
-                                        locationTitle = resolved.title
-                                        ignoreNextLocationChange = true
-                                        location = resolved.address.isEmpty ? resolved.title : resolved.address
-                                        placeCompleter.suggestions = []
-                                    }
-                                }
-                            } label: {
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(item.title)
-                                        .font(.system(size: 12, weight: .semibold))
-                                        .foregroundStyle(theme.palette.text)
-                                        .lineLimit(1)
-                                    if !item.subtitle.isEmpty {
-                                        Text(item.subtitle)
-                                            .font(.system(size: 10.5))
-                                            .foregroundStyle(theme.palette.secondaryText)
-                                            .lineLimit(1)
-                                    }
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 5)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(4)
-                    .background(theme.palette.surface, in: RoundedRectangle(cornerRadius: 8))
-                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(theme.palette.border))
-                }
-
-                if let place = selectedPlace {
-                    HStack(spacing: 10) {
-                        EventMiniMapThumbnail(lat: place.lat, lng: place.lng, pinColor: Color(cssHex: colorHex) ?? theme.palette.accent)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(place.title)
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(theme.palette.text)
-                            Text(place.address)
-                                .font(.system(size: 11))
-                                .foregroundStyle(theme.palette.secondaryText)
-                                .lineLimit(2)
-                            Text(String(format: "%.4f, %.4f · Syncs to Apple Calendar", place.lat, place.lng))
-                                .font(.system(size: 10, design: .monospaced))
-                                .foregroundStyle(theme.palette.tertiaryText)
-                        }
-                        Spacer()
-                    }
-                    .padding(8)
-                    .background(theme.swiftUIColor("surface-sunken", fallback: theme.palette.background), in: RoundedRectangle(cornerRadius: 8))
-                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(theme.palette.border))
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text("URL")
-                        .vesperText(.small, theme)
-                        .foregroundStyle(theme.palette.secondaryText)
-                    Spacer()
-                    if let parsedURL = URL(string: url.trimmingCharacters(in: .whitespacesAndNewlines)),
-                       let scheme = parsedURL.scheme?.lowercased(),
-                       scheme == "http" || scheme == "https" {
-                        Link("Open \u{2197}", destination: parsedURL)
-                            .font(.system(size: 10.5, weight: .medium))
-                    }
-                }
-                TextField("Meeting link or webpage (optional)", text: $url)
-                    .textFieldStyle(.roundedBorder)
-            }
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Notes")
-                    .vesperText(.small, theme)
-                    .foregroundStyle(theme.palette.secondaryText)
-                TextEditor(text: $notes)
-                    .font(.system(size: theme.pointSize(.body)))
-                    .frame(height: 70)
-                    .scrollContentBackground(.hidden)
-                    .padding(6)
-                    .background(
-                        theme.swiftUIColor("surface-sunken", fallback: theme.palette.surface),
-                        in: RoundedRectangle(cornerRadius: 6)
-                    )
-                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(theme.palette.border))
-            }
-
-            if let event = editingEvent, !event.attendees.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Attendees (\(event.attendees.count))")
-                        .vesperText(.small, theme)
-                        .foregroundStyle(theme.palette.secondaryText)
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 6) {
-                            ForEach(Array(event.attendees.enumerated()), id: \.offset) { _, attendee in
-                                let label = attendee.name.isEmpty ? attendee.email : attendee.name
-                                Text(label)
-                                    .font(.system(size: 11))
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Starts")
+                                    .vesperText(.small, theme)
                                     .foregroundStyle(theme.palette.secondaryText)
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 2)
+                                DatePicker(
+                                    "",
+                                    selection: $startDate,
+                                    displayedComponents: allDay ? [.date] : [.date, .hourAndMinute]
+                                )
+                                .labelsHidden()
+                                .onChange(of: startDate) { oldStart, newStart in
+                                    endDate = CalendarEventDraft.adjustedEndDate(
+                                        oldStart: oldStart,
+                                        newStart: newStart,
+                                        currentEnd: endDate,
+                                        allDay: allDay
+                                    )
+                                }
+                            }
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Ends")
+                                    .vesperText(.small, theme)
+                                    .foregroundStyle(theme.palette.secondaryText)
+                                DatePicker(
+                                    "",
+                                    selection: $endDate,
+                                    in: startDate...,
+                                    displayedComponents: allDay ? [.date] : [.date, .hourAndMinute]
+                                )
+                                .labelsHidden()
+                            }
+                        }
+
+                        if !allDay {
+                            HStack(spacing: 6) {
+                                Text("Duration")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(theme.palette.tertiaryText)
+                                ForEach(quickDurationMinutes, id: \.self) { mins in
+                                    let label = mins >= 60 ? "\(mins / 60)h" : "\(mins)m"
+                                    let active = currentDurationMinutes == mins
+                                    Button(label) {
+                                        endDate = startDate.addingTimeInterval(Double(mins) * 60)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .font(.system(size: 11, weight: active ? .semibold : .regular, design: .monospaced))
+                                    .foregroundStyle(active ? theme.palette.accent : theme.palette.secondaryText)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
                                     .background(
-                                        theme.swiftUIColor("surface-sunken", fallback: theme.palette.background),
+                                        active
+                                            ? theme.swiftUIColor("accent-soft", fallback: theme.palette.selected)
+                                            : theme.swiftUIColor("surface-sunken", fallback: theme.palette.surface),
                                         in: Capsule()
                                     )
+                                    .overlay(
+                                        Capsule().stroke(
+                                            active ? theme.palette.accent.opacity(0.45) : theme.palette.border
+                                        )
+                                    )
+                                }
                             }
                         }
                     }
-                }
-            }
 
-            if let event = editingEvent, event.sourceId != nil {
-                Text("Synced from external calendar \u{00B7} edits save in Vesper.")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(theme.palette.tertiaryText)
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Calendar")
+                                .vesperText(.small, theme)
+                                .foregroundStyle(theme.palette.secondaryText)
+                            HStack(spacing: 6) {
+                                TextField("Calendar", text: $calendarName)
+                                    .textFieldStyle(.roundedBorder)
+                                if !knownCalendars.isEmpty {
+                                    Menu {
+                                        ForEach(knownCalendars, id: \.name) { cal in
+                                            Button {
+                                                calendarName = cal.name
+                                                colorHex = cal.color
+                                            } label: {
+                                                Text(cal.name)
+                                            }
+                                        }
+                                    } label: {
+                                        Image(systemName: "chevron.up.chevron.down")
+                                            .font(.system(size: 10, weight: .semibold))
+                                            .foregroundStyle(theme.palette.secondaryText)
+                                            .frame(width: 24, height: 22)
+                                            .background(theme.palette.surface, in: RoundedRectangle(cornerRadius: 5))
+                                            .overlay(RoundedRectangle(cornerRadius: 5).stroke(theme.palette.border))
+                                    }
+                                    .menuStyle(.borderlessButton)
+                                    .fixedSize()
+                                    .help("Choose an existing calendar")
+                                }
+                            }
+                        }
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Color")
+                                .vesperText(.small, theme)
+                                .foregroundStyle(theme.palette.secondaryText)
+                            HStack(spacing: 6) {
+                                ForEach(colorSwatches, id: \.self) { hex in
+                                    Button {
+                                        colorHex = hex
+                                    } label: {
+                                        Circle()
+                                            .fill(Color(cssHex: hex) ?? theme.palette.accent)
+                                            .frame(width: 18, height: 18)
+                                            .overlay(
+                                                Circle()
+                                                    .stroke(
+                                                        theme.palette.text,
+                                                        lineWidth: colorHex.caseInsensitiveCompare(hex) == .orderedSame ? 2 : 0
+                                                    )
+                                                    .padding(-2)
+                                            )
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.top, 4)
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("Location")
+                                .vesperText(.small, theme)
+                                .foregroundStyle(theme.palette.secondaryText)
+                            Spacer()
+                            if selectedSavedPlaceId != nil {
+                                Text("✓ Saved place")
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .foregroundStyle(theme.swiftUIColor("pill-done-fg", fallback: .green))
+                            } else if selectedPlace != nil {
+                                Text("✓ MapKit pin verified")
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .foregroundStyle(theme.swiftUIColor("pill-done-fg", fallback: .green))
+                            }
+                        }
+
+                        if !quickPickPlaces.isEmpty {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 6) {
+                                    ForEach(quickPickPlaces) { place in
+                                        let isPicked = selectedSavedPlaceId == place.id
+                                        Button {
+                                            applySavedPlace(place)
+                                        } label: {
+                                            HStack(spacing: 4) {
+                                                Image(systemName: SavedPlaceMatcher.kindSymbol(place.kind))
+                                                    .font(.system(size: 9.5, weight: .semibold))
+                                                Text(place.label.isEmpty ? SavedPlaceMatcher.kindLabel(place.kind) : place.label)
+                                                    .font(.system(size: 11, weight: isPicked ? .semibold : .medium))
+                                                    .lineLimit(1)
+                                            }
+                                            .foregroundStyle(isPicked ? theme.palette.accent : theme.palette.secondaryText)
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 3.5)
+                                            .background(
+                                                isPicked
+                                                    ? theme.swiftUIColor("accent-soft", fallback: theme.palette.selected)
+                                                    : theme.swiftUIColor("surface-sunken", fallback: theme.palette.surface),
+                                                in: Capsule()
+                                            )
+                                            .overlay(
+                                                Capsule().stroke(
+                                                    isPicked ? theme.palette.accent.opacity(0.5) : theme.palette.border
+                                                )
+                                            )
+                                        }
+                                        .buttonStyle(.plain)
+                                        .help(place.address.isEmpty ? place.label : place.address)
+                                    }
+                                }
+                            }
+                        }
+
+                        HStack(spacing: 6) {
+                            TextField("Search Home, favorite place, address, or Zoom link", text: $location)
+                                .textFieldStyle(.roundedBorder)
+                                .onChange(of: location) { _, next in
+                                    if ignoreNextLocationChange {
+                                        ignoreNextLocationChange = false
+                                        return
+                                    }
+                                    if selectedPlace?.address != next && selectedPlace?.title != next {
+                                        selectedPlace = nil
+                                        selectedSavedPlaceId = nil
+                                        locationTitle = ""
+                                    }
+                                    placeCompleter.query = next
+                                    showSuggestions = !next.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                        && !MapAnchorLogic.isVirtualLocation(next)
+                                }
+                                .onSubmit {
+                                    if let exact = SavedPlaceMatcher.exactMatch(for: location, in: loadedSavedPlaces) {
+                                        applySavedPlace(exact)
+                                    }
+                                }
+
+                            if !location.isEmpty || selectedPlace != nil {
+                                Button {
+                                    clearLocation()
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(theme.palette.tertiaryText)
+                                }
+                                .buttonStyle(.plain)
+                                .help("Clear location")
+                            }
+                        }
+
+                        let savedMatches = matchingSavedPlaces
+                        let mapSuggestions = Array(placeCompleter.suggestions.prefix(4))
+                        if showSuggestions && (!savedMatches.isEmpty || !mapSuggestions.isEmpty) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                ForEach(savedMatches) { place in
+                                    Button {
+                                        applySavedPlace(place)
+                                    } label: {
+                                        HStack(spacing: 8) {
+                                            Image(systemName: SavedPlaceMatcher.kindSymbol(place.kind))
+                                                .font(.system(size: 11, weight: .semibold))
+                                                .foregroundStyle(theme.palette.accent)
+                                                .frame(width: 16)
+                                            VStack(alignment: .leading, spacing: 1) {
+                                                HStack(spacing: 6) {
+                                                    Text(place.label.isEmpty ? SavedPlaceMatcher.kindLabel(place.kind) : place.label)
+                                                        .font(.system(size: 12, weight: .semibold))
+                                                        .foregroundStyle(theme.palette.text)
+                                                        .lineLimit(1)
+                                                    Text(SavedPlaceMatcher.kindLabel(place.kind))
+                                                        .font(.system(size: 9.5, weight: .semibold))
+                                                        .foregroundStyle(theme.palette.accent)
+                                                        .padding(.horizontal, 5)
+                                                        .padding(.vertical, 1)
+                                                        .background(
+                                                            theme.swiftUIColor("accent-soft", fallback: theme.palette.selected),
+                                                            in: Capsule()
+                                                        )
+                                                }
+                                                let subtitle = place.address.isEmpty ? place.locationTitle : place.address
+                                                if !subtitle.isEmpty {
+                                                    Text(subtitle)
+                                                        .font(.system(size: 10.5))
+                                                        .foregroundStyle(theme.palette.secondaryText)
+                                                        .lineLimit(1)
+                                                }
+                                            }
+                                            Spacer()
+                                        }
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 5)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+
+                                if !savedMatches.isEmpty && !mapSuggestions.isEmpty {
+                                    Divider().overlay(theme.palette.border).padding(.vertical, 2)
+                                }
+
+                                ForEach(Array(mapSuggestions.enumerated()), id: \.offset) { _, item in
+                                    Button {
+                                        showSuggestions = false
+                                        Task {
+                                            if let resolved = await placeCompleter.resolve(item) {
+                                                selectedPlace = resolved
+                                                selectedSavedPlaceId = nil
+                                                locationTitle = resolved.title
+                                                ignoreNextLocationChange = true
+                                                location = resolved.address.isEmpty ? resolved.title : resolved.address
+                                                placeCompleter.suggestions = []
+                                            }
+                                        }
+                                    } label: {
+                                        HStack(spacing: 8) {
+                                            Image(systemName: "mappin.and.ellipse")
+                                                .font(.system(size: 11))
+                                                .foregroundStyle(theme.palette.tertiaryText)
+                                                .frame(width: 16)
+                                            VStack(alignment: .leading, spacing: 1) {
+                                                Text(item.title)
+                                                    .font(.system(size: 12, weight: .semibold))
+                                                    .foregroundStyle(theme.palette.text)
+                                                    .lineLimit(1)
+                                                if !item.subtitle.isEmpty {
+                                                    Text(item.subtitle)
+                                                        .font(.system(size: 10.5))
+                                                        .foregroundStyle(theme.palette.secondaryText)
+                                                        .lineLimit(1)
+                                                }
+                                            }
+                                            Spacer()
+                                        }
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 5)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(4)
+                            .background(theme.palette.surface, in: RoundedRectangle(cornerRadius: 8))
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(theme.palette.border))
+                        }
+
+                        if let place = selectedPlace {
+                            HStack(spacing: 10) {
+                                EventMiniMapThumbnail(lat: place.lat, lng: place.lng, pinColor: Color(cssHex: colorHex) ?? theme.palette.accent)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(place.title)
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(theme.palette.text)
+                                    if !place.address.isEmpty && place.address != place.title {
+                                        Text(place.address)
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(theme.palette.secondaryText)
+                                            .lineLimit(2)
+                                    }
+                                    Text(String(format: "%.4f, %.4f · Syncs to Apple Calendar", place.lat, place.lng))
+                                        .font(.system(size: 10, design: .monospaced))
+                                        .foregroundStyle(theme.palette.tertiaryText)
+                                }
+                                Spacer()
+                            }
+                            .padding(8)
+                            .background(theme.swiftUIColor("surface-sunken", fallback: theme.palette.background), in: RoundedRectangle(cornerRadius: 8))
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(theme.palette.border))
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("URL")
+                                .vesperText(.small, theme)
+                                .foregroundStyle(theme.palette.secondaryText)
+                            Spacer()
+                            if let parsedURL = URL(string: url.trimmingCharacters(in: .whitespacesAndNewlines)),
+                               let scheme = parsedURL.scheme?.lowercased(),
+                               scheme == "http" || scheme == "https" {
+                                Link("Open \u{2197}", destination: parsedURL)
+                                    .font(.system(size: 10.5, weight: .medium))
+                            }
+                        }
+                        TextField("Meeting link or webpage (optional)", text: $url)
+                            .textFieldStyle(.roundedBorder)
+                    }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Notes")
+                            .vesperText(.small, theme)
+                            .foregroundStyle(theme.palette.secondaryText)
+                        TextEditor(text: $notes)
+                            .font(.system(size: theme.pointSize(.body)))
+                            .frame(height: 70)
+                            .scrollContentBackground(.hidden)
+                            .padding(6)
+                            .background(
+                                theme.swiftUIColor("surface-sunken", fallback: theme.palette.surface),
+                                in: RoundedRectangle(cornerRadius: 6)
+                            )
+                            .overlay(RoundedRectangle(cornerRadius: 6).stroke(theme.palette.border))
+                    }
+
+                    if let event = editingEvent, !event.attendees.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Attendees (\(event.attendees.count))")
+                                .vesperText(.small, theme)
+                                .foregroundStyle(theme.palette.secondaryText)
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 6) {
+                                    ForEach(Array(event.attendees.enumerated()), id: \.offset) { _, attendee in
+                                        let label = attendee.name.isEmpty ? attendee.email : attendee.name
+                                        Text(label)
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(theme.palette.secondaryText)
+                                            .padding(.horizontal, 7)
+                                            .padding(.vertical, 2)
+                                            .background(
+                                                theme.swiftUIColor("surface-sunken", fallback: theme.palette.background),
+                                                in: Capsule()
+                                            )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if let event = editingEvent, event.sourceId != nil {
+                        Text("Synced from external calendar \u{00B7} edits save in Vesper.")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(theme.palette.tertiaryText)
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 14)
             }
+            .frame(maxHeight: 540)
+
+            Divider().overlay(theme.palette.border)
 
             HStack {
                 if let event = editingEvent {
@@ -1849,12 +2217,62 @@ struct NewCalendarEventSheet: View {
                 .disabled(saving || deleting || !currentDraft.canSave)
                 .keyboardShortcut(.defaultAction)
             }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 14)
         }
-        .padding(20)
-        .frame(width: 460)
+        .frame(width: 480)
+        .task {
+            if loadedSavedPlaces.isEmpty, let client = context.store.client {
+                if let resp = try? await client.send(CalendarAPI.listPlaces()) {
+                    loadedSavedPlaces = resp.places
+                    if selectedSavedPlaceId == nil, let place = selectedPlace {
+                        selectedSavedPlaceId = resp.places.first(where: {
+                            MapAnchorLogic.haversineMiles(.init(lat: $0.lat, lng: $0.lng), place.anchorCoordinate) < 0.02
+                        })?.id
+                    }
+                }
+            }
+        }
+    }
+
+    private func applySavedPlace(_ place: SavedPlace) {
+        let resolvedTitle = place.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? (place.locationTitle.isEmpty ? SavedPlaceMatcher.kindLabel(place.kind) : place.locationTitle)
+            : place.label
+        selectedPlace = ResolvedMapPlace(
+            id: "saved-\(place.id)",
+            title: resolvedTitle,
+            address: place.address,
+            lat: place.lat,
+            lng: place.lng
+        )
+        selectedSavedPlaceId = place.id
+        locationTitle = resolvedTitle
+        ignoreNextLocationChange = true
+        location = place.address.isEmpty ? resolvedTitle : place.address
+        showSuggestions = false
+        placeCompleter.suggestions = []
+    }
+
+    private func clearLocation() {
+        ignoreNextLocationChange = true
+        location = ""
+        locationTitle = ""
+        selectedPlace = nil
+        selectedSavedPlaceId = nil
+        showSuggestions = false
+        placeCompleter.suggestions = []
     }
 
     private func saveEvent() {
+        // If the user typed "Home", "Work", or a saved place's label without clicking the dropdown,
+        // resolve its saved address and coordinates before persisting.
+        if selectedPlace == nil,
+           !MapAnchorLogic.isVirtualLocation(location),
+           let exact = SavedPlaceMatcher.exactMatch(for: location, in: loadedSavedPlaces) {
+            applySavedPlace(exact)
+        }
+
         let draft = currentDraft
         guard draft.canSave, let client = context.store.client else { return }
         saving = true
