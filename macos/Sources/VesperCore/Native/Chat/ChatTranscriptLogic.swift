@@ -6,23 +6,27 @@ public enum ChatContextMarker {
     public static let legacyWork = "\n\n<!-- vesper:work-context -->\n"
     public static let knowledge = "\n\n<!-- vesper:knowledge-context -->\n"
     public static let customApp = "\n\n<!-- vesper:custom-app-context -->\n"
+    public static let maps = "\n\n<!-- vesper:maps-context -->\n"
     public static let scheduledPromptNote = "\n\n(Vesper: this is a scheduled task and nobody is watching it run. Don't ask questions: do the work and end with the result, which goes to the person's Inbox.)"
-    static let all = [knowledge, legacyWork, customApp, scheduledPromptNote]
+    static let all = [knowledge, legacyWork, customApp, maps, scheduledPromptNote]
 }
 
 public struct ChatStrippedContext: Sendable, Equatable, Hashable {
     public var typedBody: String
     public var knowledgeContextLines: [String]
     public var customAppContextLines: [String]
+    public var mapsContextLines: [String]
 
     public init(
         typedBody: String,
         knowledgeContextLines: [String] = [],
-        customAppContextLines: [String] = []
+        customAppContextLines: [String] = [],
+        mapsContextLines: [String] = []
     ) {
         self.typedBody = typedBody
         self.knowledgeContextLines = knowledgeContextLines
         self.customAppContextLines = customAppContextLines
+        self.mapsContextLines = mapsContextLines
     }
 }
 
@@ -125,7 +129,12 @@ public enum ChatTranscriptLogic {
         let cleaned = body.replacingOccurrences(of: ChatContextMarker.scheduledPromptNote, with: "")
         struct MarkerHit { let kind: String; let range: Range<String.Index> }
         var hits: [MarkerHit] = []
-        for (kind, marker) in [("work", ChatContextMarker.legacyWork), ("knowledge", ChatContextMarker.knowledge), ("customApp", ChatContextMarker.customApp)] {
+        for (kind, marker) in [
+            ("work", ChatContextMarker.legacyWork),
+            ("knowledge", ChatContextMarker.knowledge),
+            ("customApp", ChatContextMarker.customApp),
+            ("maps", ChatContextMarker.maps),
+        ] {
             if let range = cleaned.range(of: marker) {
                 hits.append(MarkerHit(kind: kind, range: range))
             }
@@ -136,6 +145,7 @@ public enum ChatTranscriptLogic {
         let typed = String(cleaned[..<hits[0].range.lowerBound])
         var knowledge: [String] = []
         var customApp: [String] = []
+        var maps: [String] = []
 
         for (i, hit) in hits.enumerated() {
             let end = i + 1 < hits.count ? hits[i + 1].range.lowerBound : cleaned.endIndex
@@ -146,13 +156,15 @@ public enum ChatTranscriptLogic {
             switch hit.kind {
             case "work": break
             case "knowledge": knowledge.append(contentsOf: lines)
+            case "maps": maps.append(contentsOf: lines)
             default: customApp.append(contentsOf: lines)
             }
         }
         return ChatStrippedContext(
             typedBody: typed,
             knowledgeContextLines: knowledge,
-            customAppContextLines: customApp
+            customAppContextLines: customApp,
+            mapsContextLines: maps
         )
     }
 

@@ -29,6 +29,7 @@ func TestPersonaMentions(t *testing.T) {
 		{"Explain this\n\n<!-- vesper:knowledge-context -->\nSelected passage:\n> @Ada", []uuid.UUID{}},
 		{"@Writing coach, explain this\n\n<!-- vesper:knowledge-context -->\n> @Ada Lovelace", []uuid.UUID{bea.ID}},
 		{"Is this safe?\n\n<!-- vesper:work-context -->\nViewing run \"Ask @Ada\"", []uuid.UUID{}},
+		{"What's the route today?\n\n<!-- vesper:maps-context -->\n- 10:00 AM: Coffee with @Ada", []uuid.UUID{}},
 	}
 	for _, c := range cases {
 		if got := PersonaMentions(c.body, ps); !slices.Equal(got, c.want) {

@@ -457,6 +457,15 @@ final class CalendarTests: XCTestCase {
         XCTAssertEqual(createEv.method, "POST")
         XCTAssertEqual(createEv.pathAndQuery, "/api/v1/calendar/events")
 
+        let updateEv = CalendarAPI.updateEvent(
+            id: "ev-1",
+            title: "Standup (Updated)",
+            clearCoords: true
+        )
+        XCTAssertEqual(updateEv.method, "PATCH")
+        XCTAssertEqual(updateEv.pathAndQuery, "/api/v1/calendar/events/ev-1")
+        XCTAssertNotNil(updateEv.body)
+
         let delEv = CalendarAPI.deleteEvent(id: "ev-1")
         XCTAssertEqual(delEv.method, "DELETE")
         XCTAssertEqual(delEv.pathAndQuery, "/api/v1/calendar/events/ev-1")
@@ -508,5 +517,157 @@ final class CalendarTests: XCTestCase {
         let setFocus = CalendarAPI.setFocusState(mode: "Deep Work", active: true, suppressNotifications: true)
         XCTAssertEqual(setFocus.method, "PUT")
         XCTAssertEqual(setFocus.pathAndQuery, "/api/v1/calendar/focus")
+    }
+
+    // MARK: - Event Edit Draft Tests
+
+    func testCalendarEventDraftPreservesFieldsAndClearsCoordsWhenLocationRemoved() throws {
+        let original = CalendarEvent(
+            id: "ev-42",
+            calendarName: "Work",
+            calendarColor: "#10B981",
+            title: "Coffee with Alex",
+            notes: "Bring laptop",
+            location: "537 SW 12th Ave, Portland, OR",
+            locationTitle: "Heart Coffee Roasters",
+            locationLat: 45.5219,
+            locationLng: -122.6836,
+            url: "https://example.com/meet",
+            startAt: "2026-12-05T17:00:00Z",
+            endAt: "2026-12-05T18:00:00Z",
+            allDay: false,
+            timezone: "America/Los_Angeles"
+        )
+
+        var draft = CalendarEventDraft(event: original)
+        XCTAssertEqual(draft.title, "Coffee with Alex")
+        XCTAssertEqual(draft.calendarName, "Work")
+        XCTAssertEqual(draft.calendarColor, "#10B981")
+        XCTAssertEqual(draft.locationTitle, "Heart Coffee Roasters")
+        XCTAssertEqual(draft.locationLat, 45.5219)
+        XCTAssertEqual(draft.locationLng, -122.6836)
+        XCTAssertEqual(draft.url, "https://example.com/meet")
+        XCTAssertEqual(draft.notes, "Bring laptop")
+        XCTAssertTrue(draft.canSave)
+
+        // Keeping coordinates does not set clearCoords.
+        let keepBody = draft.makeUpdateBody(against: original)
+        XCTAssertNil(keepBody.clearCoords)
+        XCTAssertEqual(keepBody.locationLat, 45.5219)
+        XCTAssertEqual(keepBody.locationLng, -122.6836)
+
+        // Clearing location, notes, url, and coordinates sends explicit empty strings + clearCoords = true.
+        draft.title = "  Virtual Sync  "
+        draft.location = ""
+        draft.locationTitle = ""
+        draft.locationLat = nil
+        draft.locationLng = nil
+        draft.notes = ""
+        draft.url = ""
+
+        let clearBody = draft.makeUpdateBody(against: original)
+        XCTAssertEqual(clearBody.title, "Virtual Sync")
+        XCTAssertEqual(clearBody.location, "")
+        XCTAssertEqual(clearBody.locationTitle, "")
+        XCTAssertEqual(clearBody.notes, "")
+        XCTAssertEqual(clearBody.url, "")
+        XCTAssertEqual(clearBody.clearCoords, true)
+        XCTAssertNil(clearBody.locationLat)
+        XCTAssertNil(clearBody.locationLng)
+
+        // Moving start past end preserves original duration (1 hour).
+        let oldStart = draft.startDate
+        let newStart = oldStart.addingTimeInterval(7200)
+        let shiftedEnd = CalendarEventDraft.adjustedEndDate(
+            oldStart: oldStart,
+            newStart: newStart,
+            currentEnd: draft.endDate,
+            allDay: false
+        )
+        XCTAssertEqual(shiftedEnd.timeIntervalSince(newStart), 3600, accuracy: 0.5)
+    }
+
+    // MARK: - Maps Dock Context & Persona Map Overlay Extraction Tests
+
+    func testMapsContextBodyAndStripContext() {
+        let anchor = MapAnchorLogic.ResolvedAnchor(
+            source: .home,
+            label: "Home",
+            subtitle: "1100 NW Glisan St",
+            coordinate: .init(lat: 45.5267, lng: -122.6821)
+        )
+        let events = [
+            CalendarEvent(
+                id: "ev-1",
+                title: "Coffee with Alex",
+                location: "537 SW 12th Ave",
+                locationTitle: "Heart Coffee Roasters",
+                locationLat: 45.5219,
+                locationLng: -122.6836,
+                startAt: "2026-12-05T17:00:00Z",
+                endAt: "2026-12-05T18:00:00Z"
+            ),
+        ]
+        let saved = [
+            SavedPlace(id: "pl-1", label: "Home", kind: "home", address: "1100 NW Glisan St", lat: 45.5267, lng: -122.6821),
+        ]
+
+        let body = WorkCompanionLogic.mapsContextBody(
+            "What's the route for all my events today?",
+            dayKey: "2026-12-05",
+            isToday: true,
+            transportMode: "Driving",
+            anchor: anchor,
+            events: events,
+            savedPlaces: saved,
+            timeZone: TimeZone(secondsFromGMT: 0)!
+        )
+        XCTAssertTrue(body.contains("<!-- vesper:maps-context -->"))
+        XCTAssertTrue(body.contains("Coffee with Alex"))
+        XCTAssertTrue(body.contains("Heart Coffee Roasters"))
+        XCTAssertTrue(body.contains("45.52190, -122.68360"))
+
+        let stripped = ChatTranscriptLogic.stripContext(body)
+        XCTAssertEqual(stripped.typedBody, "What's the route for all my events today?")
+        XCTAssertFalse(stripped.mapsContextLines.isEmpty)
+    }
+
+    func testMapCanvasOverlaySpecExtractsCoordsAndQueryWaypoints() {
+        let markdown = """
+        Here is your route for today's events:
+
+        ```map
+        {
+          "title": "Today's Events Route",
+          "transport": "driving",
+          "pins": [
+            {"label": "Home", "lat": 45.5267, "lon": -122.6821},
+            {"label": "Heart Coffee", "query": "Heart Coffee Roasters, Portland OR", "detail": "10:00 AM"}
+          ],
+          "routes": [
+            {
+              "label": "Today's Stops",
+              "points": [
+                {"label": "Home", "lat": 45.5267, "lon": -122.6821},
+                {"label": "Heart Coffee", "query": "Heart Coffee Roasters, Portland OR"},
+                "Guardian Games, Portland OR"
+              ]
+            }
+          ]
+        }
+        ```
+        """
+
+        let spec = MapCanvasOverlaySpec.extractLatest(from: markdown)
+        XCTAssertNotNil(spec)
+        XCTAssertEqual(spec?.title, "Today's Events Route")
+        XCTAssertEqual(spec?.transport, "driving")
+        XCTAssertEqual(spec?.pins.count, 2)
+        XCTAssertEqual(spec?.pins[0].lat, 45.5267)
+        XCTAssertNil(spec?.pins[1].lat)
+        XCTAssertEqual(spec?.pins[1].query, "Heart Coffee Roasters, Portland OR")
+        XCTAssertEqual(spec?.routes.count, 1)
+        XCTAssertEqual(spec?.routes[0].waypoints.count, 3)
+        XCTAssertEqual(spec?.routes[0].waypoints[2].query, "Guardian Games, Portland OR")
     }
 }
