@@ -441,7 +441,7 @@ type SetBrowserExtensionTokenParams struct {
 	TokenHash []byte
 }
 
-// The Safari extension (docs/dev/safari-extension.md). Shares belong to one
+// The built-in browser's tab sharing. Shares belong to one
 // person: every query filters on user_id (and workspace_id where it has one).
 func (q *Queries) SetBrowserExtensionToken(ctx context.Context, arg SetBrowserExtensionTokenParams) error {
 	_, err := q.db.Exec(ctx, setBrowserExtensionToken, arg.UserID, arg.TokenHash)

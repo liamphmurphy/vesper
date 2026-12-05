@@ -31,12 +31,6 @@ func newExecTracker() *execTracker {
 	return &execTracker{tracked: make(map[int]struct{})}
 }
 
-func (e *execTracker) track(pid int) {
-	e.mu.Lock()
-	e.tracked[pid] = struct{}{}
-	e.mu.Unlock()
-}
-
 func (e *execTracker) untrack(pid int) {
 	e.mu.Lock()
 	delete(e.tracked, pid)

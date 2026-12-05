@@ -16,7 +16,6 @@ playground gateway keeps the `vesper_session` cookie for the outer Vesper.
       "healthcheck": ["CMD-SHELL", "pg_isready -U vesper -d vesper"] }
   ],
   "setup": [
-    "(cd web && { [ -d node_modules ] || npm ci; })",
     "(mkdir -p .vesper-run/pgbin && cd server && go build -o ../.vesper-run/pgbin/vesper ./cmd/vesper && go build -o ../.vesper-run/pgbin/fake-harness ./cmd/fake-harness)",
     "(cd .vesper-run/pgbin && ln -sf fake-harness claude && ln -sf fake-harness codex && ln -sf fake-harness agy)"
   ],
@@ -28,22 +27,19 @@ playground gateway keeps the `vesper_session` cookie for the outer Vesper.
                "RUNNER_BACKEND": "fake", "RUNNER_MCP_URL": "http://localhost:8000/mcp", "RUNNER_DATA_DIR": "/tmp/runs",
                "RUNNER_CLAUDE_BIN": "/workspace/.vesper-run/pgbin/claude", "RUNNER_CODEX_BIN": "/workspace/.vesper-run/pgbin/codex",
                "RUNNER_ANTIGRAVITY_BIN": "/workspace/.vesper-run/pgbin/agy",
-               "FAKE_HARNESS_MODE": "chat-read" } },
-    { "name": "web", "dir": "web", "port": 3000, "command": "npm run dev -- --host 0.0.0.0 --port 3000",
-      "env": { "API_INTERNAL_URL": "http://api:8000" } }
+               "FAKE_HARNESS_MODE": "chat-read" } }
   ],
   "routes": [
     { "path": "/api", "process": "api" },
     { "path": "/events", "process": "api" },
-    { "path": "/mcp", "process": "api" },
-    { "path": "/", "process": "web" }
+    { "path": "/mcp", "process": "api" }
   ],
   "openapi": "api/openapi.yaml"
 }
 ```
 
-- Keep the `/` route: a path no route matches goes to the first process,
-  which is `api`, so without it the pages come from the Go API.
+- Vesper's UI is the native Mac app, so a playground serves the API only:
+  the person explores it through the OpenAPI document.
 - `VESPER_NO_SIGNIN=1` serves the API as the seeded local user with no
   session. The API refuses to start with it unless `PUBLIC_URL` is a
   loopback address, which the default (`http://localhost:8080`) is. Never set
@@ -59,8 +55,7 @@ playground gateway keeps the `vesper_session` cookie for the outer Vesper.
 - Wrap each setup command in `( … )` so a `cd` stays inside it, and keep each
   process's `dir` one that already exists: Docker creates a missing one as
   root, and nothing can write there afterwards.
-- The first start compiles the API and starts the Vite dev server, which takes a
-  minute. Call `playground_status` until it's running, and read `log` if it
+- The first start compiles the API, which takes a minute. Call `playground_status` until it's running, and read `log` if it
   failed.
 
 ## Headless mode

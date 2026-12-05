@@ -200,14 +200,6 @@
           "summary": "Backend: auto"
         },
         {
-          "id": "safari_extension",
-          "name": "Safari Extension Pairing",
-          "category": "integrations",
-          "status": "warn",
-          "summary": "No active Safari extension paired",
-          "detail": "Open Vesper Settings → Browser Extension to pair Safari for read-only snapshots."
-        },
-        {
           "id": "local_models",
           "name": "Local Models (Ollama / MLX)",
           "category": "runtime",

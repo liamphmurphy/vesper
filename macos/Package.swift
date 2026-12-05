@@ -10,6 +10,7 @@ let package = Package(
         .executable(name: "Vesper", targets: ["Vesper"]),
         .executable(name: "vesper-matte", targets: ["VesperMatte"]),
         .executable(name: "vesper-embed", targets: ["VesperEmbed"]),
+        .executable(name: "vesper-pdf", targets: ["VesperPDF"]),
     ],
     targets: [
         // Logic with no AppKit UI, unit-tested.
@@ -84,6 +85,16 @@ let package = Package(
             name: "VesperEmbedTests",
             dependencies: ["VesperEmbed"],
             path: "Tests/VesperEmbedTests"
+        ),
+        // Offline WebKit + PDFKit HTML-to-PDF helper invoked by the Go server (render_pdf).
+        .executableTarget(
+            name: "VesperPDF",
+            path: "Sources/VesperPDF"
+        ),
+        .testTarget(
+            name: "VesperPDFTests",
+            dependencies: ["VesperPDF"],
+            path: "Tests/VesperPDFTests"
         ),
     ]
 )

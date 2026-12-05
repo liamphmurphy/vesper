@@ -449,14 +449,6 @@ func (p *parser) peek() token {
 	return p.toks[p.pos]
 }
 
-func (p *parser) peekAt(offset int) token {
-	idx := p.pos + offset
-	if idx < 0 || idx >= len(p.toks) {
-		return token{kind: tokEOF}
-	}
-	return p.toks[idx]
-}
-
 func (p *parser) next() token {
 	tok := p.peek()
 	if p.pos < len(p.toks) {

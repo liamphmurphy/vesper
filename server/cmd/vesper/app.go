@@ -43,6 +43,7 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/memory"
 	"github.com/liamphmurphy/vesper/server/internal/metrics"
 	"github.com/liamphmurphy/vesper/server/internal/msgbridge"
+	"github.com/liamphmurphy/vesper/server/internal/pdfrender"
 	"github.com/liamphmurphy/vesper/server/internal/pgembed"
 	"github.com/liamphmurphy/vesper/server/internal/prsync"
 	"github.com/liamphmurphy/vesper/server/internal/push"
@@ -279,6 +280,7 @@ func runApp(ctx context.Context, log *slog.Logger, args []string) error {
 		Blobs:                  blobs,
 		ArtifactBucket:         blobCfg.ArtifactBucket,
 		DesignWorker:           &designs.Worker{URL: designWorkerURL, Token: designToken},
+		PDF:                    &pdfrender.Native{FontsDir: pdfFontsDir(workerDir)},
 		Log:                    log,
 		Usage:                  &usage.Service{Q: q, Log: log, Queued: true},
 		Exporter:               exporter(appCfg, pool, log),
@@ -665,9 +667,6 @@ func startDesignWorker(ctx context.Context, log *slog.Logger, workerDir, designT
 		"PORT=" + strconv.Itoa(port),
 		"DESIGN_WORKER_TOKEN=" + designToken,
 	}
-	if os.Getenv("VESPER_NODE_RUN_AS_NODE") == "1" {
-		cmd.Env = append(cmd.Env, "ELECTRON_RUN_AS_NODE=1")
-	}
 
 	var lf *os.File
 	if logPath != "" {
@@ -729,6 +728,15 @@ func startDesignWorker(ctx context.Context, log *slog.Logger, workerDir, designT
 		}
 	}
 	return port, stopFn, nil
+}
+
+// pdfFontsDir is where the design worker's bundled fonts live, which the PDF
+// renderer serves too; empty lets pdfrender look for them itself.
+func pdfFontsDir(workerDir string) string {
+	if workerDir == "" {
+		return ""
+	}
+	return filepath.Join(workerDir, "fonts")
 }
 
 func resolveDesignWorkerDir(exeDir string) string {
