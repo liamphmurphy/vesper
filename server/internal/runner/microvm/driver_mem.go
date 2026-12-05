@@ -113,18 +113,19 @@ func (v *MemVM) Pause(ctx context.Context) error {
 }
 
 func (v *MemVM) Resume(ctx context.Context) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if v.stopped {
 		return errors.New("microvm: vm stopped")
 	}
-	if v.paused {
-		v.paused = false
-		v.resumeCount++
+	if !v.paused {
+		return nil
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	v.paused = false
+	v.resumeCount++
 	return nil
 }
 

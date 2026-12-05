@@ -436,16 +436,18 @@ func (v *vzVM) Pause(ctx context.Context) error {
 }
 
 func (v *vzVM) Resume(ctx context.Context) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
 	v.pauseMu.Lock()
 	defer v.pauseMu.Unlock()
 	if v.stopped {
 		return errors.New("microvm: cannot resume stopped VM")
 	}
+	// A running VM needs nothing, even for a caller that gave up: failing here
+	// would make acquireVM reboot a VM another turn is using.
 	if !v.paused {
 		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	if v.vm.CanResume() {
 		if err := v.vm.Resume(); err != nil {
