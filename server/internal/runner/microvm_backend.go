@@ -493,7 +493,15 @@ func (b *MicroVM) acquireVM(ctx context.Context, runID string) (*runVM, error) {
 		var pausedDur time.Duration
 		var resumedVM microvm.VM
 		if p, ok := rvm.vm.(microvm.Pauser); ok {
-			if err := p.Resume(ctx); err != nil {
+			if err := p.Resume(ctx); err != nil && ctx.Err() != nil {
+				// The caller gave up, not the VM: leave it paused for the
+				// next turn and restore the idle stop this call cancelled.
+				if rvm.activeTurns == 0 {
+					b.armIdleTimer(rvm, rvm.vmGen)
+				}
+				rvm.mu.Unlock()
+				return nil, err
+			} else if err != nil {
 				b.logger().Warn("microvm: resume paused vm failed; rebooting", "run", runID, "err", err)
 				deadVM, deadEg := rvm.vm, rvm.egress
 				rvm.vm = nil
@@ -893,6 +901,14 @@ func (b *MicroVM) Start(ctx context.Context, runID string, spec ExecSpec) (Proce
 			b.releaseVM(rvm)
 		}
 	}()
+	// Read the VM once under the lock and keep it: a resume failure or
+	// stopRunVM can clear these fields while this process starts or runs.
+	rvm.mu.Lock()
+	vm, eg := rvm.vm, rvm.egress
+	rvm.mu.Unlock()
+	if vm == nil {
+		return nil, errors.New("microvm: VM stopped")
+	}
 
 	// heldPaths are the credentials this process writes; sweepPaths are
 	// removed after it exits unless a process still running holds them.
@@ -973,23 +989,23 @@ func (b *MicroVM) Start(ctx context.Context, runID string, spec ExecSpec) (Proce
 	// An SSH-URL checkout fetches through the same host proxy as an HTTPS
 	// one (rewriteGitInsteadOfEnv), so the deploy key never enters the VM.
 	if gitPAT != "" || spec.Env[SSHKeyEnv] != "" || b.GitUpstreamBase != "" {
-		if rvm.egress != nil {
-			rvm.egress.SetGitHandler(newGitUploadProxy(b.GitUpstreamBase, gitPAT))
+		if eg != nil {
+			eg.SetGitHandler(newGitUploadProxy(b.GitUpstreamBase, gitPAT))
 			gitProxySet = true
 		}
 		rewriteGitInsteadOfEnv(env, b.GitRewriteFrom)
 	}
-	pgProxySet := b.attachPlaygroundProxy(spec, env, rvm.egress)
+	pgProxySet := b.attachPlaygroundProxy(spec, env, eg)
 	// Only the handler is attached here; the macOS VM boots on the first
 	// `mac` call, never for a turn that doesn't make one. A turn whose persona
 	// policy disables mac sets MacOSEnv="0" to suppress attachment.
 	if spec.Env[MacOSEnv] == "0" {
 		delete(env, MacOSEnv)
-		if rvm.egress != nil {
-			rvm.egress.SetMacHandler(nil)
+		if eg != nil {
+			eg.SetMacHandler(nil)
 		}
-	} else if b.MacOS != nil && rvm.egress != nil {
-		rvm.egress.SetMacHandler(b.MacOS.Handler(runID))
+	} else if b.MacOS != nil && eg != nil {
+		eg.SetMacHandler(b.MacOS.Handler(runID))
 		env[MacOSEnv] = "1"
 	}
 
@@ -1000,7 +1016,7 @@ func (b *MicroVM) Start(ctx context.Context, runID string, spec ExecSpec) (Proce
 		rvm.holdCredentials(heldPaths)
 		rvm.credMu.Unlock()
 	}
-	rp, err := rvm.vm.Client().StartExec(ctx, guestproto.ExecReq{
+	rp, err := vm.Client().StartExec(ctx, guestproto.ExecReq{
 		Argv:             spec.Argv,
 		Env:              env,
 		Dir:              dir,
@@ -1014,11 +1030,11 @@ func (b *MicroVM) Start(ctx context.Context, runID string, spec ExecSpec) (Proce
 	if err != nil {
 		// The files may have been written before the exec failed.
 		b.releaseCredentials(rvm, heldPaths, sweepPaths)
-		if gitProxySet && rvm.egress != nil {
-			rvm.egress.SetGitHandler(b.GitHandler)
+		if gitProxySet && eg != nil {
+			eg.SetGitHandler(b.GitHandler)
 		}
-		if pgProxySet && rvm.egress != nil {
-			rvm.egress.SetPlaygroundHandler(nil)
+		if pgProxySet && eg != nil {
+			eg.SetPlaygroundHandler(nil)
 		}
 		return nil, err
 	}
@@ -1026,6 +1042,8 @@ func (b *MicroVM) Start(ctx context.Context, runID string, spec ExecSpec) (Proce
 	return &microvmProc{
 		b:           b,
 		rvm:         rvm,
+		vm:          vm,
+		eg:          eg,
 		rp:          rp,
 		claudeAuth:  claudeAuth,
 		claudeScope: claudeScope,
@@ -1041,6 +1059,8 @@ func (b *MicroVM) Start(ctx context.Context, runID string, spec ExecSpec) (Proce
 type microvmProc struct {
 	b           *MicroVM
 	rvm         *runVM
+	vm          microvm.VM
+	eg          *microvm.Egress
 	rp          *guestproto.RemoteProcess
 	claudeAuth  string
 	claudeScope string
@@ -1067,11 +1087,11 @@ func (p *microvmProc) NixManifest() []byte   { return p.nixManifest }
 
 func (p *microvmProc) Wait() (int, error) {
 	defer func() {
-		if p.gitProxySet && p.rvm.egress != nil {
-			p.rvm.egress.SetGitHandler(p.b.GitHandler)
+		if p.gitProxySet && p.eg != nil {
+			p.eg.SetGitHandler(p.b.GitHandler)
 		}
-		if p.pgProxySet && p.rvm.egress != nil {
-			p.rvm.egress.SetPlaygroundHandler(nil)
+		if p.pgProxySet && p.eg != nil {
+			p.eg.SetPlaygroundHandler(nil)
 		}
 		if hostDir, ok := p.b.hostWorkspacePath(p.rvm.runID); ok {
 			p.b.ensureSafeHostGitConfig(hostDir)
@@ -1083,7 +1103,7 @@ func (p *microvmProc) Wait() (int, error) {
 	cctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	client := p.rvm.vm.Client()
+	client := p.vm.Client()
 	if b, rerr := client.ReadFile(cctx, path.Join(homePath, ".nix-profile/manifest.json"), maxNixManifestBytes); rerr == nil {
 		p.nixManifest = b
 	}
