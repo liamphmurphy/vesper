@@ -212,4 +212,190 @@ final class PRGatesLiveActivityTests: XCTestCase {
         XCTAssertFalse(PRGateConfigDisplay.canRemediateGates(autoFixed))
         XCTAssertEqual(PRGateConfigDisplay.remediationStatusLabel(for: autoFixed), "Auto-fixed (attempt 1/2)")
     }
+
+    func testFoldsStreamingPRGateProgressSubcommandsLivenessAndTail() throws {
+        let lastOutputStr = "2026-12-05T03:00:00Z"
+        let startedStr = "2026-12-05T02:58:00Z"
+        let events: [ChatRunEvent] = [
+            ChatRunEvent(
+                seq: 1,
+                type: "lifecycle",
+                at: lastOutputStr,
+                payload: [
+                    "state": .string("pr_gates"),
+                    "phase": .string("progress"),
+                    "status": .string("running"),
+                    "draft_pr_url": .string("https://github.com/acme/vesper/pull/820"),
+                    "draft_pr_number": .int(820),
+                    "passed_count": .int(1),
+                    "failed_count": .int(0),
+                    "skipped_count": .int(0),
+                    "running_count": .int(1),
+                    "total_count": .int(2),
+                    "checks": .array([
+                        .object([
+                            "id": .string("build"),
+                            "name": .string("Build / typecheck passes"),
+                            "tier": .int(2),
+                            "category": .string("verification"),
+                            "status": .string("passed"),
+                            "duration_ms": .int(56_000),
+                            "blocking": .bool(true),
+                            "subcommands": .array([
+                                .object(["name": .string("Go server build"), "status": .string("passed"), "duration_ms": .int(8_000)]),
+                                .object(["name": .string("macOS Swift build"), "status": .string("passed"), "duration_ms": .int(48_000)]),
+                            ]),
+                        ]),
+                        .object([
+                            "id": .string("tests"),
+                            "name": .string("Tests pass"),
+                            "tier": .int(2),
+                            "category": .string("verification"),
+                            "status": .string("running"),
+                            "blocking": .bool(true),
+                            "started_at": .string(startedStr),
+                            "last_output_at": .string(lastOutputStr),
+                            "progress_label": .string("47 / 62 Go pkgs"),
+                            "progress_done": .int(47),
+                            "progress_total": .int(62),
+                            "active_detail": .string("In flight: internal/runner · internal/httpapi"),
+                            "tail_lines": .array([
+                                .string("ok\tinternal/prgates\t0.42s"),
+                                .string("ok\tinternal/harness\t0.18s"),
+                            ]),
+                            "tail_total_lines": .int(94),
+                            "subcommands": .array([
+                                .object(["name": .string("Changed Go server tests"), "status": .string("running"), "duration_ms": .int(120_000)]),
+                                .object(["name": .string("macOS Swift tests"), "status": .string("pending")]),
+                            ]),
+                        ]),
+                    ]),
+                ]
+            ),
+        ]
+
+        let activeNow = try XCTUnwrap(APIDate.parse("2026-12-05T03:00:05Z"))
+        let folded = ChatTurnActivity.fold(events: events, since: startedStr, now: activeNow)
+        XCTAssertEqual(folded.activeTarget, "Tests pass · 47 / 62 Go pkgs")
+
+        let live = try XCTUnwrap(folded.prGateLive)
+        XCTAssertEqual(live.draftPRNumber, 820)
+        XCTAssertEqual(live.draftPRURL, "https://github.com/acme/vesper/pull/820")
+        XCTAssertEqual(live.checks[0].compactSubcommandBreakdown, "Go server 8s · macOS Swift 48s")
+
+        let active = try XCTUnwrap(live.activeCheck)
+        XCTAssertEqual(active.progressLabel, "47 / 62 Go pkgs")
+        XCTAssertEqual(active.progressDone, 47)
+        XCTAssertEqual(active.progressTotal, 62)
+        XCTAssertEqual(active.activeDetail, "In flight: internal/runner · internal/httpapi")
+        XCTAssertEqual(active.tailLines.count, 2)
+        XCTAssertEqual(active.tailTotalLines, 94)
+        XCTAssertEqual(active.subcommands.count, 2)
+        XCTAssertEqual(active.liveness(now: activeNow), .active(secondsAgo: 5))
+        XCTAssertEqual(active.liveness(now: activeNow)?.badgeLabel, "Active · output 5s ago")
+
+        // Escalate at 2m 15s (amber) and 5m 18s (red stuck).
+        let amberNow = try XCTUnwrap(APIDate.parse("2026-12-05T03:02:15Z"))
+        XCTAssertEqual(active.liveness(now: amberNow), .quietAmber(secondsAgo: 135))
+        XCTAssertEqual(active.liveness(now: amberNow)?.badgeLabel, "Quiet 2m 15s · still running")
+
+        let stuckNow = try XCTUnwrap(APIDate.parse("2026-12-05T03:05:18Z"))
+        XCTAssertEqual(active.liveness(now: stuckNow), .stuckRed(secondsAgo: 318))
+        XCTAssertEqual(active.liveness(now: stuckNow)?.badgeLabel, "Quiet 5m 18s · may be stuck")
+        XCTAssertTrue(active.liveness(now: stuckNow)?.isStuck == true)
+    }
+
+    func testFoldsRunnerNoticesAndSetPlanStepDetail() throws {
+        let events: [ChatRunEvent] = [
+            ChatRunEvent(
+                seq: 1,
+                type: "lifecycle",
+                at: "2026-12-05T03:00:01Z",
+                payload: [
+                    "state": .string("services_recovered"),
+                    "service": .string("postgres"),
+                    "reason": .string("Removed stale container after restart conflict"),
+                ]
+            ),
+            ChatRunEvent(
+                seq: 2,
+                type: "lifecycle",
+                at: "2026-12-05T03:00:03Z",
+                payload: [
+                    "state": .string("services_ready"),
+                    "services": .array([.string("postgres")]),
+                    "ms": .int(2_100),
+                ]
+            ),
+            ChatRunEvent(
+                seq: 3,
+                type: "lifecycle",
+                at: "2026-12-05T03:00:04Z",
+                payload: [
+                    "state": .string("plan"),
+                    "source": .string("set_plan"),
+                    "steps": .array([
+                        .object(["id": .string("1"), "title": .string("Fix runner bugs"), "status": .string("completed")]),
+                        .object(["id": .string("2"), "title": .string("Run PR gates"), "status": .string("in_progress"), "detail": .string("Waiting on internal/runner Go suite")]),
+                    ]),
+                ]
+            ),
+        ]
+
+        let now = try XCTUnwrap(APIDate.parse("2026-12-05T03:00:10Z"))
+        let folded = ChatTurnActivity.fold(events: events, since: "2026-12-05T03:00:00Z", now: now)
+
+        XCTAssertEqual(folded.runnerNotices.count, 2)
+        XCTAssertEqual(folded.runnerNotices[0].kind, .serviceRecovered)
+        XCTAssertEqual(folded.runnerNotices[0].tone, .warning)
+        XCTAssertEqual(folded.runnerNotices[1].kind, .serviceReady)
+        XCTAssertEqual(folded.runnerNotices[1].tone, .positive)
+        XCTAssertEqual(folded.runnerNotices[1].title, "Postgres ready")
+
+        let plan = try XCTUnwrap(ChatTurnActivity.planProgress(steps: folded.steps, planned: folded.planned))
+        XCTAssertEqual(plan.activeStep?.title, "Run PR gates")
+        XCTAssertEqual(plan.activeStep?.detail, "Waiting on internal/runner Go suite")
+    }
+
+    func testDecodesEnrichedPRGateReportWithSubcommandsAndReusedFlag() throws {
+        let json = """
+        {
+          "status": "passed",
+          "preset": "standard",
+          "draft_pr_url": "https://github.com/acme/vesper/pull/820",
+          "draft_pr_number": 820,
+          "duration_ms": 400,
+          "passed_count": 2,
+          "failed_count": 0,
+          "skipped_count": 0,
+          "running_count": 0,
+          "total_count": 2,
+          "block_auto_push": true,
+          "require_override": true,
+          "checks": [
+            {
+              "id": "build",
+              "name": "Build / typecheck passes",
+              "tier": 2,
+              "category": "verification",
+              "status": "passed",
+              "summary": "2/2 passed (reused from run_pr_gates)",
+              "reused": true,
+              "duration_ms": 2,
+              "blocking": true,
+              "subcommands": [
+                { "name": "Go server build", "status": "passed", "duration_ms": 8000 },
+                { "name": "macOS Swift build", "status": "passed", "duration_ms": 48000 }
+              ]
+            }
+          ]
+        }
+        """
+        let report = try JSONDecoder().decode(API.PRGateReport.self, from: Data(json.utf8))
+        XCTAssertEqual(report.draftPrNumber, 820)
+        let check = try XCTUnwrap(report.checks.first.map(ChatPRGateCheck.init(from:)))
+        XCTAssertTrue(check.reused)
+        XCTAssertEqual(check.subcommands.count, 2)
+        XCTAssertEqual(check.compactSubcommandBreakdown, "Go server 8s · macOS Swift 48s")
+    }
 }

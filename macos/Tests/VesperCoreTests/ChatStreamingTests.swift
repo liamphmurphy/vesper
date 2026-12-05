@@ -710,4 +710,83 @@ final class ChatStreamingTests: XCTestCase {
         XCTAssertEqual(turn?.segmentGeneration, 2)
         XCTAssertEqual(turn?.segmentStartedAt, Date(timeIntervalSince1970: 1_008))
     }
+
+    func testChatStreamStoreCoalescesEphemeralPRGateProgressAndRespectsPersistedCompletion() {
+        let store = ChatStreamStore(throttleInterval: .zero)
+
+        // Initial tool call followed by 25 ephemeral PR gate progress ticks.
+        store.handle(ServerEvent(
+            type: "run.event",
+            ids: ["r1"],
+            runEvent: RunEventPushPayload(
+                runId: "r1",
+                chatId: "c1",
+                eventType: "tool_call",
+                at: "2026-12-05T03:00:00.000000Z",
+                payload: ["id": .string("tc-1"), "tool": .string("run_pr_gates")]
+            )
+        ))
+        for i in 1...25 {
+            store.handle(ServerEvent(
+                type: "run.event",
+                ids: ["r1"],
+                runEvent: RunEventPushPayload(
+                    runId: "r1",
+                    chatId: "c1",
+                    eventType: "lifecycle",
+                    at: String(format: "2026-12-05T03:00:%02d.000000Z", i),
+                    payload: [
+                        "state": .string("pr_gates"),
+                        "phase": .string("progress"),
+                        "status": .string("running"),
+                        "checks": .array([
+                            .object(["id": .string("tests"), "name": .string("Tests pass"), "status": .string("running"), "progress_label": .string("\(i) / 25 Go pkgs")]),
+                        ]),
+                    ]
+                )
+            ))
+        }
+
+        // Only the initial tool_call + latest coalesced progress frame are stored.
+        XCTAssertEqual(store.ephemeralEvents(for: "r1").count, 2)
+
+        // Merged against an older persisted "running" event, the newer progress frame wins.
+        let persistedRunning = [
+            ChatRunEvent(
+                seq: 1,
+                type: "lifecycle",
+                at: "2026-12-05T03:00:01.000000Z",
+                payload: [
+                    "state": .string("pr_gates"),
+                    "phase": .string("running"),
+                    "status": .string("running"),
+                    "checks": .array([.object(["id": .string("tests"), "name": .string("Tests pass"), "status": .string("running")])]),
+                ]
+            ),
+        ]
+        let mergedRunning = store.mergedEvents(persisted: persistedRunning, runId: "r1")
+        let foldedLive = ChatTurnActivity.fold(events: mergedRunning, since: "2026-12-05T03:00:00Z")
+        XCTAssertEqual(foldedLive.prGateLive?.activeCheck?.progressLabel, "25 / 25 Go pkgs")
+
+        // Once a newer persisted "finished" event arrives, the older ephemeral progress frame is ignored.
+        let persistedFinished = persistedRunning + [
+            ChatRunEvent(
+                seq: 2,
+                type: "lifecycle",
+                at: "2026-12-05T03:00:30.000000Z",
+                payload: [
+                    "state": .string("pr_gates"),
+                    "phase": .string("finished"),
+                    "status": .string("passed"),
+                    "passed_count": .int(1),
+                    "total_count": .int(1),
+                    "checks": .array([.object(["id": .string("tests"), "name": .string("Tests pass"), "status": .string("passed")])]),
+                ]
+            ),
+        ]
+        let mergedDone = store.mergedEvents(persisted: persistedFinished, runId: "r1")
+        let foldedDone = ChatTurnActivity.fold(events: mergedDone, since: "2026-12-05T03:00:00Z")
+        XCTAssertEqual(foldedDone.prGateLive?.status, "passed")
+        XCTAssertFalse(foldedDone.prGateLive?.isRunning ?? true)
+    }
 }
