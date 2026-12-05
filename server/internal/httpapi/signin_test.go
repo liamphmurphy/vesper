@@ -70,6 +70,7 @@ func signIn(t *testing.T, q *store.Queries, h http.Handler) *http.Cookie {
 // Anything that can reach the API, an agent container included, used to act
 // as the person. Now only a signed-in browser can.
 func TestPersonFacingAPIRequiresBrowserSession(t *testing.T) {
+	t.Parallel()
 	q, h := newSignedInServer(t)
 
 	for _, path := range []string{"/api/v1/bootstrap", "/api/v1/secrets", "/events"} {
@@ -108,6 +109,7 @@ func TestPersonFacingAPIRequiresBrowserSession(t *testing.T) {
 }
 
 func TestSignInLinkWorksOnce(t *testing.T) {
+	t.Parallel()
 	q, h := newSignedInServer(t)
 	code, err := auth.NewSignInCode(context.Background(), q)
 	if err != nil {
@@ -137,6 +139,7 @@ func TestSignInLinkWorksOnce(t *testing.T) {
 // browser sends it the session cookie (SameSite counts sites, not ports) and
 // its scripts could otherwise write through the API as the person.
 func TestPersonFacingAPIRefusesCrossOriginWrites(t *testing.T) {
+	t.Parallel()
 	q, h := newSignedInServer(t)
 	cookie := signIn(t, q, h)
 	send := func(method, site string) *httptest.ResponseRecorder {

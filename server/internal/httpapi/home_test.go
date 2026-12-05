@@ -6,6 +6,7 @@ import (
 )
 
 func TestHomeSummaryAndCardsLifecycle(t *testing.T) {
+	t.Parallel()
 	e, _ := newAvatarEnv(t)
 
 	// Initial summary works deterministically with empty workspace.

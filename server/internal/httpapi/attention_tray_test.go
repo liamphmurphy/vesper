@@ -18,6 +18,7 @@ import (
 // The tray's routing rule (LAZYAGENTS-162): news goes to Updates, and a
 // mention that asks a question goes to Needs you like any other question.
 func TestInboxNeedsYou(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		kind, body string
 		want       bool
@@ -52,6 +53,7 @@ func TestInboxNeedsYou(t *testing.T) {
 }
 
 func TestInboxTraySections(t *testing.T) {
+	t.Parallel()
 	pool := testdb.New(t)
 	ctx := context.Background()
 	if _, err := seed.Run(ctx, pool, seed.Options{Demo: true, Artifacts: &artifacts.Service{Pool: pool}}); err != nil {

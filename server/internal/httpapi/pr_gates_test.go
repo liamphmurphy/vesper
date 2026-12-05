@@ -17,6 +17,7 @@ import (
 )
 
 func TestPersonaPRGatesCRUDAndCatalog(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 
 	// Catalog lists all 10 gates and 4 presets.
@@ -67,6 +68,7 @@ func TestPersonaPRGatesCRUDAndCatalog(t *testing.T) {
 }
 
 func TestRepositoryPushPolicyPreservesGateConfig(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	repo := "https://github.com/acme/alpha.git"
 
@@ -127,6 +129,7 @@ func TestRepositoryPushPolicyPreservesGateConfig(t *testing.T) {
 }
 
 func TestPRGateProposalFlowAndMCPTools(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	ctx := context.Background()
 	ws := e.me.WorkspaceID
@@ -279,6 +282,7 @@ func TestPRGateProposalFlowAndMCPTools(t *testing.T) {
 }
 
 func TestDecidePushRequestEnforcesOverrideOnFailedGates(t *testing.T) {
+	t.Parallel()
 	var sec *secrets.Service
 	e := newChatEnvServer(t, nil, func(s *Server) {
 		sec = &secrets.Service{Q: s.Q, Box: testBox(t)}
@@ -348,6 +352,7 @@ func TestDecidePushRequestEnforcesOverrideOnFailedGates(t *testing.T) {
 }
 
 func TestRemediatePushRequestGatesEndpoint(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	ctx := context.Background()
 	ws := e.me.WorkspaceID

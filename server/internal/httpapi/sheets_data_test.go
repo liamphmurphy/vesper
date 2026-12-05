@@ -8,6 +8,7 @@ import (
 )
 
 func TestSheetsBidirectionalBasesFeedsChartsPivotAndMCPFlow(t *testing.T) {
+	t.Parallel()
 	e := newChatEnvServer(t, nil, nil)
 
 	// 1. Seed a Knowledge page and a Knowledge Base.

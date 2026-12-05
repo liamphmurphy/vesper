@@ -21,6 +21,7 @@ func slideThemeBody(name, bg string) map[string]any {
 }
 
 func TestSlideThemeLifecycle(t *testing.T) {
+	t.Parallel()
 	e := newSlidesEnv(t)
 	if got := e.want("GET", "/slide-themes", nil, http.StatusOK)["themes"].([]any); len(got) != 0 {
 		t.Fatalf("new person has themes: %v", got)
@@ -71,6 +72,7 @@ func TestSlideThemeLifecycle(t *testing.T) {
 // Saved themes are the owner's alone: another person's are neither listed nor
 // changeable (404), and their persona can't apply them.
 func TestSlideThemeOwnerIsolation(t *testing.T) {
+	t.Parallel()
 	e := newSlidesEnv(t)
 	ctx := t.Context()
 	other := e.otherUser()
@@ -114,6 +116,7 @@ func TestSlideThemeOwnerIsolation(t *testing.T) {
 // keeps its copy when the saved theme is deleted, and the theme works in
 // every deck.
 func TestPersonaSetsThemeByName(t *testing.T) {
+	t.Parallel()
 	e := newSlidesEnv(t)
 	saved := e.want("POST", "/slide-themes", slideThemeBody("Acme brand", "#FFFFFF"), http.StatusCreated)
 	setTheme := func(id, chat, name string) {

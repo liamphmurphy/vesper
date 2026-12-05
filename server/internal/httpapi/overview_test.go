@@ -16,6 +16,7 @@ import (
 )
 
 func TestPhaseSevenOverviews(t *testing.T) {
+	t.Parallel()
 	pool := testdb.New(t)
 	ctx := context.Background()
 	q := store.New(pool)
@@ -159,6 +160,7 @@ func TestPhaseSevenOverviews(t *testing.T) {
 }
 
 func TestEmptyDashboard(t *testing.T) {
+	t.Parallel()
 	pool := testdb.New(t)
 	ctx := context.Background()
 	if _, err := seed.Run(ctx, pool, seed.Options{}); err != nil {

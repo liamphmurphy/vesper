@@ -12,6 +12,7 @@ import (
 )
 
 func TestKnowledgeQueriesCaptureAndTools(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	ctx := t.Context()
 	page := e.want("POST", "/knowledge/pages", map[string]any{"title": "Harbour [notes]", "body_md": "# Harbour\n\nA paragraph. ^arrival\n\n[[Missing page]]\n", "properties": map[string]any{"tags": []string{"campaign"}, "role": "location"}}, 200)
@@ -91,6 +92,7 @@ func TestKnowledgeQueriesCaptureAndTools(t *testing.T) {
 func fmtJSON(v any) string { b, _ := json.Marshal(v); return string(b) }
 
 func TestScheduledLibrarianProducesSuggestionsAndNeedsYou(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	ctx := t.Context()
 	e.want("POST", "/knowledge/pages", map[string]any{"title": "Harbour", "path": "Librarian/Harbour", "body_md": "# Harbour\n\nA place by the sea."}, 200)
@@ -138,6 +140,7 @@ func TestScheduledLibrarianProducesSuggestionsAndNeedsYou(t *testing.T) {
 }
 
 func TestKnowledgePageWordCount(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 
 	body := "# Chapter 1\n\nIt's a well-known fact—really.\n\n```go\nfunc ignored() {}\n```\n\n![[map.png]]\nSee [[Lore/Umbra|the Umbra]].\n"

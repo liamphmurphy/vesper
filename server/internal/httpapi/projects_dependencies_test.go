@@ -22,6 +22,7 @@ import (
 )
 
 func TestProjectManagementAndDependencies(t *testing.T) {
+	t.Parallel()
 	pool := testdb.New(t)
 	ctx := context.Background()
 	q := store.New(pool)
@@ -263,6 +264,7 @@ func TestProjectManagementAndDependencies(t *testing.T) {
 }
 
 func TestPlanningDependencyAcceptance(t *testing.T) {
+	t.Parallel()
 	pool := testdb.New(t)
 	ctx := context.Background()
 	q := store.New(pool)
@@ -345,6 +347,7 @@ func TestPlanningDependencyAcceptance(t *testing.T) {
 }
 
 func TestProjectAndDependencyWorkspaceBoundaries(t *testing.T) {
+	t.Parallel()
 	pool := testdb.New(t)
 	ctx := context.Background()
 	q := store.New(pool)
@@ -424,6 +427,7 @@ func TestProjectAndDependencyWorkspaceBoundaries(t *testing.T) {
 }
 
 func TestLegacyRunRepositoryFreezesBeforeProjectEdit(t *testing.T) {
+	t.Parallel()
 	pool := testdb.New(t)
 	ctx := context.Background()
 	q := store.New(pool)

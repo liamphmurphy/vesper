@@ -9,6 +9,7 @@ import (
 )
 
 func TestChatWorkbenchLineSteerLifecycleAndVisualCaptures(t *testing.T) {
+	t.Parallel()
 	e, s3 := newAvatarEnv(t)
 	ctx := t.Context()
 

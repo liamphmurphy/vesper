@@ -22,6 +22,7 @@ import (
 // The wiki indexes: pattern tag filter and facet, ADR status and open
 // questions, and which runs and chats read a page.
 func TestWikiIndexes(t *testing.T) {
+	t.Parallel()
 	pool := testdb.New(t)
 	ctx := context.Background()
 	q := store.New(pool)

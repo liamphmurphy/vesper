@@ -25,6 +25,7 @@ import (
 
 // A chat run's token reaches context and tracker tools across every project.
 func TestChatRunToolAuthorization(t *testing.T) {
+	t.Parallel()
 	pool := testdb.New(t)
 	ctx := context.Background()
 	q := store.New(pool)

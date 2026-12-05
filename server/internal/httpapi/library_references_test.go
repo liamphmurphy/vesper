@@ -70,6 +70,7 @@ func (e *chatEnv) libraryRefs() map[string]string {
 // person have at most one reference, a new one replaces the old, and only the
 // owner can set one, for their own personas.
 func TestLibraryUploadAndReferences(t *testing.T) {
+	t.Parallel()
 	e, s3 := newAvatarEnv(t)
 	code, me := e.uploadLibrary("Me at the beach.png", avatarPNG(t))
 	if code != http.StatusCreated || me["title"] != "Me at the beach" || me["content_type"] != "image/png" || me["chat_id"] != nil || me["reference"] != nil || me["source"] != "upload" {
@@ -141,6 +142,7 @@ func TestLibraryUploadAndReferences(t *testing.T) {
 // persona and themselves, stores them on the job, and refuses the rest with a
 // message the model can act on.
 func TestGenerateImageReferences(t *testing.T) {
+	t.Parallel()
 	pool := testdb.New(t)
 	ctx := context.Background()
 	q := store.New(pool)

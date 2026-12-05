@@ -6,6 +6,7 @@ import (
 )
 
 func TestWeekStartIsMondayUTC(t *testing.T) {
+	t.Parallel()
 	monday := time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC)
 	next := time.Date(2026, 11, 9, 0, 0, 0, 0, time.UTC)
 	for _, c := range []struct {

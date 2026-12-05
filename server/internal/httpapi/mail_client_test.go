@@ -28,6 +28,7 @@ func (f *syncTestIMAP) SetMessageFlags(_ context.Context, _ string, _ uint32, _,
 }
 
 func TestMailClientAccountsSyncRadarAndMCPFlow(t *testing.T) {
+	t.Parallel()
 	rawKey := make([]byte, 32)
 	_, _ = rand.Read(rawKey)
 	box, err := secrets.NewBox(base64.StdEncoding.EncodeToString(rawKey))

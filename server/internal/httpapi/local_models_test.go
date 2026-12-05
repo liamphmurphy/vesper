@@ -10,6 +10,7 @@ import (
 )
 
 func TestLocalModelsPrivacyLockAndMCPFlow(t *testing.T) {
+	t.Parallel()
 	// Fake local Ollama / MLX OpenAI-compatible server.
 	localSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/models" {

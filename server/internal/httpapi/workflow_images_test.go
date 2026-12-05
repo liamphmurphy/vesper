@@ -47,6 +47,7 @@ func imageStepGraph(config map[string]any) ([]map[string]any, [][2]string) {
 }
 
 func TestWorkflowImageStepNeedsAPersonaThatCan(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	wf := e.publishGraph(t, func() []map[string]any {
 		n, _ := imageStepGraph(map[string]any{"persona_id": e.imagePersona(t, "Plain", false)})
@@ -69,6 +70,7 @@ func TestWorkflowImageStepNeedsAPersonaThatCan(t *testing.T) {
 }
 
 func TestWorkflowImageStepFailsClearlyWithoutCodex(t *testing.T) {
+	t.Parallel()
 	e := newChatEnvWith(t, func(s *runs.Service) {
 		s.ModelDiscovery = func(ctx context.Context, h, key string) ([]chatmodels.Model, error) {
 			if h == "codex" || h == "antigravity" {
@@ -87,6 +89,7 @@ func TestWorkflowImageStepFailsClearlyWithoutCodex(t *testing.T) {
 }
 
 func TestWorkflowImageSettingIsValidated(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	id := e.want("POST", "/workflows", map[string]any{"name": "Bad"}, http.StatusCreated)["id"].(string)
 	nodes, edges := imageStepGraph(map[string]any{"agent_handle": "atlas"})
@@ -140,6 +143,7 @@ func getStatus(t *testing.T, url string) int {
 }
 
 func TestWorkflowImageReadsAreAuthorized(t *testing.T) {
+	t.Parallel()
 	e, blobs := newImageOutputsEnv(t)
 	nodes, edges := imageStepGraph(map[string]any{})
 	nodes[2] = wfNode("post", "gate", "Hold", map[string]any{})
@@ -172,6 +176,7 @@ func TestWorkflowImageReadsAreAuthorized(t *testing.T) {
 // A text-only Verify passes the image on; a gate shows it; the Library keeps
 // it as an image; wiki and ticket outputs leave it out with no broken link.
 func TestWorkflowImagesReachOutputs(t *testing.T) {
+	t.Parallel()
 	e, blobs := newImageOutputsEnv(t)
 	wf := e.publishGraph(t, []map[string]any{
 		wfNode("start", "trigger", "Start", map[string]any{}),
@@ -215,6 +220,7 @@ func TestWorkflowImagesReachOutputs(t *testing.T) {
 }
 
 func TestTextOnlyWorkflowIsUnchanged(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	wf := e.publishedWorkflow(t)
 	chat := e.newChat(nil)["id"].(string)

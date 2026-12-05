@@ -40,12 +40,13 @@ func upstreamMCP(t *testing.T) *httptest.Server {
 	add("write_thing", false)
 	add("drop_thing", false)
 	h := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, &mcp.StreamableHTTPOptions{DisableLocalhostProtection: true}))
-	t.Cleanup(h.Close)
+	releaseOnCleanup(t, h.Close)
 	return h
 }
 
 // A run reaches only what its persona was granted, with each tool's permission enforced.
 func TestConnectorProxyEnforcesPermissions(t *testing.T) {
+	t.Parallel()
 	pool := testdb.New(t)
 	ctx := context.Background()
 	q := store.New(pool)
@@ -59,7 +60,7 @@ func TestConnectorProxyEnforcesPermissions(t *testing.T) {
 	rs := &runs.Service{Pool: pool, Tracker: tr, Artifacts: arts}
 	srv := &Server{AnonymousAPI: true, Pool: pool, Q: q, Tracker: tr, Runs: rs, Artifacts: arts, Wiki: &wiki.Service{Pool: pool, Artifacts: arts, Tracker: tr}, PublicURL: "http://localhost"}
 	vesper := httptest.NewServer(srv.Handler())
-	t.Cleanup(vesper.Close)
+	releaseOnCleanup(t, vesper.Close)
 	up := upstreamMCP(t)
 	svc := srv.connectors()
 
@@ -195,6 +196,7 @@ func (b runBearer) RoundTrip(r *http.Request) (*http.Response, error) {
 
 // A task overdue by many periods runs once, then waits for its next time.
 func TestScheduledTaskCatchesUpOnce(t *testing.T) {
+	t.Parallel()
 	pool := testdb.New(t)
 	ctx := context.Background()
 	q := store.New(pool)
@@ -260,6 +262,7 @@ func TestScheduledTaskCatchesUpOnce(t *testing.T) {
 // Scheduled tasks default to unlimited time and spend, but enforce optional
 // per-task caps when configured.
 func TestScheduledTaskUnlimitedAndConfiguredCaps(t *testing.T) {
+	t.Parallel()
 	pool := testdb.New(t)
 	ctx := context.Background()
 	q := store.New(pool)
@@ -350,6 +353,7 @@ func TestScheduledTaskUnlimitedAndConfiguredCaps(t *testing.T) {
 // A scheduled task attached to a project launches its hidden chat in that
 // project's space so the run inherits space repositories and context.
 func TestScheduledTaskLaunchesInProjectSpace(t *testing.T) {
+	t.Parallel()
 	pool := testdb.New(t)
 	ctx := context.Background()
 	q := store.New(pool)

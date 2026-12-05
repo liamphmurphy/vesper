@@ -8,6 +8,7 @@ import (
 // (including the one it opens on), and an app's own list. Others' chats and
 // bad scopes are refused.
 func TestDockChats(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	page := e.want("POST", "/knowledge/pages", map[string]any{"title": "Harbour", "body_md": "By the sea."}, 200)
 	scope := "page:" + page["id"].(string)

@@ -28,6 +28,7 @@ import (
 // project, and filters by state, agent, project and purpose. Personal
 // Assistant chat runs are never listed: they belong to Chat.
 func TestListRuns(t *testing.T) {
+	t.Parallel()
 	pool := testdb.New(t)
 	ctx := context.Background()
 	q := store.New(pool)
@@ -190,6 +191,7 @@ func TestListRuns(t *testing.T) {
 }
 
 func TestListRunEventsAndBatchHydration(t *testing.T) {
+	t.Parallel()
 	pool := testdb.New(t)
 	ctx := context.Background()
 	q := store.New(pool)
@@ -357,6 +359,7 @@ func TestListRunEventsAndBatchHydration(t *testing.T) {
 // ?since=<RFC3339> returns only the active turn's window and ?after=<seq> keeps
 // paginating forward from the cursor.
 func TestListRunEventsLongRunAndSince(t *testing.T) {
+	t.Parallel()
 	pool := testdb.New(t)
 	ctx := context.Background()
 	q := store.New(pool)

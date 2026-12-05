@@ -16,6 +16,7 @@ import (
 // approving stores it as the new persona's avatar: cropped, scaled down and
 // re-encoded, however large the generated image was.
 func TestApprovingAProposalSetsItsAvatar(t *testing.T) {
+	t.Parallel()
 	e, fake := newAvatarEnv(t)
 	ctx := context.Background()
 	ws := e.me.WorkspaceID
@@ -113,6 +114,7 @@ func TestApprovingAProposalSetsItsAvatar(t *testing.T) {
 // A picture that can't be made into an avatar doesn't undo the approval: the
 // persona is created without one.
 func TestApprovingAProposalWithABrokenPicture(t *testing.T) {
+	t.Parallel()
 	e, fake := newAvatarEnv(t)
 	ctx := context.Background()
 	ws := e.me.WorkspaceID

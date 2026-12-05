@@ -11,6 +11,7 @@ import (
 )
 
 func TestPacksInspectAndCapabilityProfilesWithSeededData(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	ctx := t.Context()
 	ws := e.me.WorkspaceID

@@ -16,6 +16,7 @@ import (
 )
 
 func TestSignInLifecycle(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := testdb.New(t)
 	if _, err := seed.Run(ctx, pool, seed.Options{}); err != nil {

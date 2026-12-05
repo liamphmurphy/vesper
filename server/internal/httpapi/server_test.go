@@ -16,6 +16,7 @@ type pingFunc func(context.Context) error
 func (f pingFunc) Ping(ctx context.Context) error { return f(ctx) }
 
 func TestHealth(t *testing.T) {
+	t.Parallel()
 	ok := pingFunc(func(context.Context) error { return nil })
 	bad := pingFunc(func(context.Context) error { return errors.New("connection refused") })
 

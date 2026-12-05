@@ -21,6 +21,7 @@ import (
 // saves finished tracks to the Library linked to the chat run/turn, and
 // returns structured failure details on provider errors (429/403).
 func TestGenerateMusicTool(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	reg := media.NewRegistry()
 	ctrl := &fake.Controller{}
@@ -43,7 +44,7 @@ func TestGenerateMusicTool(t *testing.T) {
 		s.ArtifactBucket = avatarBucket
 		srv = s
 	})
-	t.Cleanup(func() {
+	releaseOnCleanup(t, func() {
 		if srv != nil {
 			srv.CloseMedia()
 		}

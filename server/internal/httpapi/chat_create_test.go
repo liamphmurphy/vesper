@@ -22,6 +22,7 @@ import (
 // A chat sets up spaces, scheduled tasks and learning modules for its person,
 // owned by them and answered by the chat's persona, with no capability needed.
 func TestChatCreatesSpacesTasksAndModules(t *testing.T) {
+	t.Parallel()
 	pool := testdb.New(t)
 	ctx := context.Background()
 	q := store.New(pool)
@@ -154,6 +155,7 @@ func TestChatCreatesSpacesTasksAndModules(t *testing.T) {
 // when creating or updating a scheduled task, clear it with "", or inherit the
 // current chat's space when omitted.
 func TestChatScheduledTaskSpace(t *testing.T) {
+	t.Parallel()
 	pool := testdb.New(t)
 	ctx := context.Background()
 	q := store.New(pool)

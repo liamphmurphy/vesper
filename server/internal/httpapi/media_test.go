@@ -68,6 +68,7 @@ func newMediaEnv(t *testing.T, withBox bool) (*chatEnv, *fake.Controller) {
 }
 
 func TestMediaProviderEndpoints(t *testing.T) {
+	t.Parallel()
 	e, ctrl := newMediaEnv(t, true)
 
 	snap := e.want("GET", "/media/providers", nil, http.StatusOK)
@@ -133,6 +134,7 @@ func TestMediaProviderEndpoints(t *testing.T) {
 }
 
 func TestMediaProviderRequiresSecretsKey(t *testing.T) {
+	t.Parallel()
 	e, _ := newMediaEnv(t, false)
 	e.want("PUT", "/media/providers/fake", map[string]any{
 		"secrets": map[string]any{"api_key": "sk-no-key"},
@@ -140,6 +142,7 @@ func TestMediaProviderRequiresSecretsKey(t *testing.T) {
 }
 
 func TestMediaProviderVideoAndTTSDefaults(t *testing.T) {
+	t.Parallel()
 	reg := media.NewRegistry()
 	ctrl := &fake.Controller{}
 	fake.RegisterVideo(reg, ctrl)
@@ -176,6 +179,7 @@ func TestMediaProviderVideoAndTTSDefaults(t *testing.T) {
 }
 
 func TestImageEngineIncludesGeminiMediaProvider(t *testing.T) {
+	t.Parallel()
 	reg := media.NewRegistry()
 	ctrl := &fake.Controller{}
 	fake.RegisterImage(reg, "gemini", ctrl)

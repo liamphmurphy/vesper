@@ -59,6 +59,7 @@ func (e *chatEnv) uploadSource(space, filename string, data []byte) (int, map[st
 // A space's defaults fill in new chats, its chats stay out of the plain chat
 // list, and settings edits, validation and deletion behave.
 func TestChatSpacesAndTheirChats(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	nora := e.want("POST", "/personas", map[string]any{"name": "Nora"}, http.StatusCreated)["id"].(string)
 
@@ -143,6 +144,7 @@ func TestChatSpacesAndTheirChats(t *testing.T) {
 
 // Sources: pasted text, a page, a canvas, Library items and uploads become
 // snapshots; long ones are searched; files keep their bytes in the bucket.
+// Not parallel: swaps the package-level spacePages.
 func TestChatSpaceSources(t *testing.T) {
 	e, fake := newAvatarEnv(t)
 	old := spacePages
@@ -236,6 +238,7 @@ func TestChatSpaceSources(t *testing.T) {
 
 // The memory manager names a space's entries and can keep to one space.
 func TestMemoriesBySpace(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	id := e.want("POST", "/chat-spaces", map[string]any{"name": "Novel"}, http.StatusCreated)["id"].(string)
 	ctx := context.Background()
@@ -258,6 +261,7 @@ func TestMemoriesBySpace(t *testing.T) {
 // every persona even after switching the default persona; explicit persona_id
 // still filters, and plain GET /chats keeps defaulting to the default persona.
 func TestListSpaceChatsIgnoresDefaultPersona(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	alice := e.want("POST", "/personas", map[string]any{"name": "Alice", "is_default": true}, http.StatusCreated)["id"].(string)
 	bob := e.want("POST", "/personas", map[string]any{"name": "Bob"}, http.StatusCreated)["id"].(string)

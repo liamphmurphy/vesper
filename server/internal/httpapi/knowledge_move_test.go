@@ -12,6 +12,7 @@ import (
 // Save to Knowledge moves an ordinary chat canvas into a private page with
 // its history, authors, comments and chat, and leaves no canvas behind.
 func TestSaveCanvasToKnowledgeMovesWithoutACopy(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	ctx := t.Context()
 	chat := e.newChat(nil)
@@ -61,6 +62,7 @@ func TestSaveCanvasToKnowledgeMovesWithoutACopy(t *testing.T) {
 
 // Addresses from before the merge resolve to the page that holds them now.
 func TestLegacyDocsAndWikiAddressesResolveToPages(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	ctx := t.Context()
 	wikiPage := e.want("POST", "/knowledge/pages", map[string]any{"title": "Rollback runbook", "path": "Payments/Rollback runbook", "body_md": "Steps.", "audience": "shared"}, 200)
@@ -91,6 +93,7 @@ func TestLegacyDocsAndWikiAddressesResolveToPages(t *testing.T) {
 // The whole-vault graph lists the viewer's pages, the links between them and
 // links to pages that don't exist yet; agent pages only when asked for.
 func TestKnowledgeNetworkFollowsAudience(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	ctx := t.Context()
 	a := e.want("POST", "/knowledge/pages", map[string]any{"title": "Harbour", "path": "Net/Harbour", "body_md": "See [[Net/Tower]] and [[Nowhere yet]]."}, 200)
@@ -123,6 +126,7 @@ func TestKnowledgeNetworkFollowsAudience(t *testing.T) {
 
 // A page's chat can be one of the person's own chats, never someone else's.
 func TestAttachPageChatOnlyFromOwnChats(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	ctx := t.Context()
 	page := e.want("POST", "/knowledge/pages", map[string]any{"title": "Harbour", "body_md": "Notes."}, 200)

@@ -11,6 +11,7 @@ import (
 )
 
 func TestListChatSuggestions(t *testing.T) {
+	t.Parallel()
 	s, h := newServer(t)
 	ctx := context.Background()
 	if _, err := seed.Run(ctx, s.Pool, seed.Options{Demo: true}); err != nil {

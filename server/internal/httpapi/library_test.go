@@ -17,6 +17,7 @@ import (
 // attachment sweep keeps the shared object), and its object goes only when
 // nothing holds it any more.
 func TestLibraryKeepsGeneratedImages(t *testing.T) {
+	t.Parallel()
 	e, s3 := newAvatarEnv(t)
 	chat := e.newChat(nil)
 	chatID := uuid.MustParse(chat["id"].(string))
@@ -104,6 +105,7 @@ func TestLibraryKeepsGeneratedImages(t *testing.T) {
 // While its chat still shows the image, removing it from the Library keeps
 // the object.
 func TestLibraryDeleteKeepsChatImage(t *testing.T) {
+	t.Parallel()
 	e, s3 := newAvatarEnv(t)
 	chat := e.newChat(nil)
 	chatID := uuid.MustParse(chat["id"].(string))
@@ -133,6 +135,7 @@ func TestLibraryDeleteKeepsChatImage(t *testing.T) {
 // A diagram is saved only on request, once per content, and only from the
 // caller's own assistant replies.
 func TestLibrarySavesDiagrams(t *testing.T) {
+	t.Parallel()
 	e, s3 := newAvatarEnv(t)
 	chat := e.newChat(nil)
 	chatID := uuid.MustParse(chat["id"].(string))
@@ -196,6 +199,7 @@ func TestLibrarySavesDiagrams(t *testing.T) {
 // Bulk delete removes every matching caller-owned item in one call, ignores
 // missing or other users' IDs, and deletes blobs only once nothing holds them.
 func TestLibraryBulkDelete(t *testing.T) {
+	t.Parallel()
 	e, s3 := newAvatarEnv(t)
 	ctx := t.Context()
 	png := []byte("\x89PNG\r\n\x1a\nbytes")

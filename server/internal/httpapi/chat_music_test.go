@@ -36,7 +36,7 @@ func newChatMusicEnv(t *testing.T, configure bool) (*chatEnv, *fake.Controller) 
 		s.ArtifactBucket = avatarBucket
 		srv = s
 	})
-	t.Cleanup(func() {
+	releaseOnCleanup(t, func() {
 		if srv != nil {
 			srv.CloseMedia()
 		}
@@ -71,6 +71,7 @@ func waitForAudioJob(t *testing.T, e *chatEnv, chatID, audioID string) map[strin
 }
 
 func TestChatMusicHappyPath(t *testing.T) {
+	t.Parallel()
 	e, ctrl := newChatMusicEnv(t, true)
 	chat := e.newChat(nil)
 	chatID := chat["id"].(string)
@@ -123,6 +124,7 @@ func TestChatMusicHappyPath(t *testing.T) {
 }
 
 func TestChatMusicStop(t *testing.T) {
+	t.Parallel()
 	e, ctrl := newChatMusicEnv(t, true)
 	ctrl.BlockCh = make(chan struct{})
 	defer close(ctrl.BlockCh)
@@ -142,6 +144,7 @@ func TestChatMusicStop(t *testing.T) {
 }
 
 func TestChatMusicErrorMappingAndValidation(t *testing.T) {
+	t.Parallel()
 	// Unconfigured provider returns 409.
 	unconfEnv, _ := newChatMusicEnv(t, false)
 	c0 := unconfEnv.newChat(nil)

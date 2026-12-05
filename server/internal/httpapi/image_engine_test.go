@@ -11,6 +11,7 @@ import (
 )
 
 func TestImageEngineSettingAndPersonaOverride(t *testing.T) {
+	t.Parallel()
 	e := newChatEnvServer(t, func(rs *runs.Service) {
 		rs.ModelDiscovery = func(_ context.Context, h, _ string) ([]chatmodels.Model, error) {
 			if h == agentdef.HarnessCodex {

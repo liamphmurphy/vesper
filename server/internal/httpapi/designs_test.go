@@ -112,6 +112,7 @@ func (e *designsEnv) count(sql string, args ...any) int {
 // saved against its current version (409 when stale), duplicated with fresh
 // ids and its images, and deleted with its images queued for the sweep.
 func TestDesignLifecycle(t *testing.T) {
+	t.Parallel()
 	e := newDesignsEnv(t)
 	blank, _ := e.design(map[string]any{})
 	id, _ := e.design(map[string]any{"title": "  Checkout  flow ", "starter": "mobile-flow"})
@@ -183,6 +184,7 @@ func TestDesignLifecycle(t *testing.T) {
 // Deleting a chat-created design must not delete the conversation or siblings,
 // even in an app space. A general chat survives deletion of its last canvas too.
 func TestDesignDeletePreservesSharedChat(t *testing.T) {
+	t.Parallel()
 	for _, appSpace := range []bool{false, true} {
 		t.Run(fmt.Sprintf("appSpace=%v", appSpace), func(t *testing.T) {
 			e := newDesignsEnv(t)
@@ -231,6 +233,7 @@ func TestDesignDeletePreservesSharedChat(t *testing.T) {
 }
 
 func TestDesignDeleteDedicatedChat(t *testing.T) {
+	t.Parallel()
 	e := newDesignsEnv(t)
 	id, chat := e.design(map[string]any{})
 	e.want("DELETE", "/designs/"+id, nil, http.StatusNoContent)
@@ -241,6 +244,7 @@ func TestDesignDeleteDedicatedChat(t *testing.T) {
 
 // Designs get a 2 MB body cap; documents keep 512 KB.
 func TestDesignBodyCap(t *testing.T) {
+	t.Parallel()
 	e := newDesignsEnv(t)
 	id, chat := e.design(map[string]any{})
 	big := e.minimal()
@@ -287,6 +291,7 @@ func TestDesignBodyCap(t *testing.T) {
 
 // canvas.Patch applies design ops against the current version only.
 func TestDesignPatchStaleBase(t *testing.T) {
+	t.Parallel()
 	e := newDesignsEnv(t)
 	id, chat := e.design(map[string]any{})
 	e.save(id, 1, e.minimal())
@@ -309,6 +314,7 @@ func isConflict(err error) bool {
 // Another person's design is 404 on every endpoint, as is a canvas that
 // isn't a design.
 func TestDesignOwnerIsolation(t *testing.T) {
+	t.Parallel()
 	e := newDesignsEnv(t)
 	ctx := t.Context()
 	other := e.otherUser()
@@ -362,6 +368,7 @@ func TestDesignOwnerIsolation(t *testing.T) {
 // the person accepts some ops and rejects others with a reason, and the
 // accepted ones are applied on the current version as one new version.
 func TestDesignProposalReview(t *testing.T) {
+	t.Parallel()
 	e := newDesignsEnv(t)
 	ctx := t.Context()
 	id, chat := e.design(map[string]any{})
@@ -473,6 +480,7 @@ func TestDesignProposalReview(t *testing.T) {
 // With direct edit on, a persona patch applies at once as a version by the
 // persona and is recorded as applied; paused, it's refused.
 func TestDesignDirectEditAndPause(t *testing.T) {
+	t.Parallel()
 	e := newDesignsEnv(t)
 	ctx := t.Context()
 	id, chat := e.design(map[string]any{})
@@ -514,6 +522,7 @@ func TestDesignDirectEditAndPause(t *testing.T) {
 }
 
 func TestDesignImageChecks(t *testing.T) {
+	t.Parallel()
 	e := newDesignsEnv(t)
 	id, _ := e.design(map[string]any{})
 	if code, out := e.uploadTo("/designs/"+id+"/assets", pngSized(t, 4097, 2, 1)); code != http.StatusUnprocessableEntity || !strings.Contains(out["message"].(string), "4096") {
@@ -538,6 +547,7 @@ func TestDesignImageChecks(t *testing.T) {
 // chats, spaces and canvases go, their images are queued for the sweep, and
 // it applies again.
 func TestDesignsMigrationRollsBackAndReapplies(t *testing.T) {
+	t.Parallel()
 	e := newDesignsEnv(t)
 	ctx := t.Context()
 	id, _ := e.design(map[string]any{"starter": "diagram"})
@@ -584,6 +594,7 @@ func TestDesignsMigrationRollsBackAndReapplies(t *testing.T) {
 // design_flows answers the acceptance design's prototype as JSON and Mermaid,
 // for the design's own chat only, and refuses canvases that aren't designs.
 func TestDesignFlowsTool(t *testing.T) {
+	t.Parallel()
 	e := newDesignsEnv(t)
 	id, chat := e.design(map[string]any{})
 	raw, err := os.ReadFile("../../../docs/design/fixtures/acceptance-design.json")

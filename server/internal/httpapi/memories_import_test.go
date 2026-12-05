@@ -26,6 +26,7 @@ type importResult struct {
 // folds near-duplicate titles into the existing entry, reports bad entries by
 // index without failing the batch, and bounds the batch size.
 func TestImportMemories(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s, h := newServer(t)
 	if _, err := seed.Run(ctx, s.Pool, seed.Options{Demo: true}); err != nil {

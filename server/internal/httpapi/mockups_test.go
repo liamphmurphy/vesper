@@ -31,6 +31,7 @@ import (
 const httpSVG = `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200"><rect width="320" height="200"/><text x="10" y="20">Login</text></svg>`
 
 func TestMockupHTTP(t *testing.T) {
+	t.Parallel()
 	pool := testdb.New(t)
 	ctx := context.Background()
 	arts := &artifacts.Service{Pool: pool}
@@ -205,6 +206,7 @@ func TestMockupHTTP(t *testing.T) {
 }
 
 func TestMockupAgentTools(t *testing.T) {
+	t.Parallel()
 	pool := testdb.New(t)
 	ctx := context.Background()
 	arts := &artifacts.Service{Pool: pool}
@@ -283,6 +285,7 @@ func TestMockupAgentTools(t *testing.T) {
 }
 
 func TestCreateArtifactWithTicketKey(t *testing.T) {
+	t.Parallel()
 	pool := testdb.New(t)
 	ctx := context.Background()
 	arts := &artifacts.Service{Pool: pool}
@@ -343,6 +346,7 @@ func TestCreateArtifactWithTicketKey(t *testing.T) {
 // A review can carry the PNG the reviewer saw; it's served back, named on the
 // version, and refused when it's of other source.
 func TestMockupReviewSnapshotHTTP(t *testing.T) {
+	t.Parallel()
 	pool := testdb.New(t)
 	ctx := context.Background()
 	blobs := blob.New(config.Blob{Dir: t.TempDir(), Buckets: []string{"artifacts"}})
@@ -416,6 +420,7 @@ func TestMockupReviewSnapshotHTTP(t *testing.T) {
 // ticket's), remembers the chat, and returns a ```mockup card; only that chat
 // revises it, and the person's review is posted into it.
 func TestChatCreateMockupCardAndReview(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	ctx := t.Context()
 	ws := e.me.WorkspaceID

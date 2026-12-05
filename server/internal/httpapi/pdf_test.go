@@ -20,6 +20,7 @@ import (
 // into Knowledge directly (attach_to_knowledge) or later (attach_file library_item_id)
 // or via ![[library:<id>]].
 func TestRenderPDFToolAndKnowledgePlacement(t *testing.T) {
+	t.Parallel()
 	fakePDF := []byte("%PDF-1.4\n1 0 obj\n<< /Type /Page >>\nendobj\n2 0 obj\n<< /Type /Page >>\nendobj\n%%EOF\n")
 	fakePNG := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
 
@@ -166,6 +167,7 @@ func TestRenderPDFToolAndKnowledgePlacement(t *testing.T) {
 }
 
 func TestRenderPDFEmbedsKnowledgeAndLibraryImages(t *testing.T) {
+	t.Parallel()
 	fakePDF := []byte("%PDF-1.4\n1 0 obj\n<< /Type /Page >>\nendobj\n%%EOF\n")
 	fakePNG := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0x00, 0x00, 0x00, 0x0d, 'I', 'H', 'D', 'R'}
 	fakeJPEG := []byte{0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0xff, 0xd9}

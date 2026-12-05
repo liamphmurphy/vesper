@@ -56,6 +56,7 @@ func (e *chatEnv) defaultCount() int {
 }
 
 func TestPersonaCRUDAndValidation(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	e.onlyChatPersonas()
 	def := e.myDefaultPersona()
@@ -136,6 +137,7 @@ func TestPersonaCRUDAndValidation(t *testing.T) {
 }
 
 func TestPersonaDefaultSwapAndDeleteOfDefault(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	e.onlyChatPersonas()
 	assistant := e.myDefaultPersona()["id"].(string)
@@ -198,6 +200,7 @@ func TestPersonaDefaultSwapAndDeleteOfDefault(t *testing.T) {
 
 // TestPersonaConcurrentSetDefault: racing default swaps never leave two defaults (or none).
 func TestPersonaConcurrentSetDefault(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	var personas []string
 	for i := range 5 {
@@ -237,6 +240,7 @@ func TestPersonaConcurrentSetDefault(t *testing.T) {
 }
 
 func TestChatPersonaGroupingAndOwnership(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	e.onlyChatPersonas()
 	assistant := e.myDefaultPersona()["id"].(string)
@@ -342,6 +346,7 @@ func TestChatPersonaGroupingAndOwnership(t *testing.T) {
 }
 
 func TestPersonaCapabilitiesAndRepos(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	plain := e.want("POST", "/personas", map[string]any{"name": "Plain"}, http.StatusCreated)
 	if c := plain["capabilities"].(map[string]any); c["code"] != false || c["images"] != false {
@@ -401,6 +406,7 @@ func TestPersonaCapabilitiesAndRepos(t *testing.T) {
 }
 
 func TestChatRepoSelection(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	mk := func(name string, code bool, repos ...string) string {
 		return e.want("POST", "/personas", map[string]any{"name": name, "capabilities": map[string]any{"code": code, "images": false}, "repos": repos}, http.StatusCreated)["id"].(string)
@@ -447,6 +453,7 @@ func TestChatRepoSelection(t *testing.T) {
 // a handle), and turning it off archives it, refused while the persona holds open tickets.
 // Renaming the persona renames its work. Taking tickets is the only work.
 func TestPersonaWork(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	ctx := context.Background()
 	p := e.want("POST", "/personas", map[string]any{"name": "Dr. Mara"}, http.StatusCreated)
@@ -492,6 +499,7 @@ func TestPersonaWork(t *testing.T) {
 }
 
 func TestPersonaDefaultModelAndWorkSync(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	ctx := context.Background()
 
@@ -592,6 +600,7 @@ func TestPersonaDefaultModelAndWorkSync(t *testing.T) {
 }
 
 func TestPersonaStateMediaRemovedAndGeminiKept(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	def := e.myDefaultPersona()
 	id := def["id"].(string)

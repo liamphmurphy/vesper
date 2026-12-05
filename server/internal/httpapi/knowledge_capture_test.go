@@ -12,6 +12,7 @@ import (
 // Templates fill {{title}}, {{date}} and {{properties.*}}, from the built-in
 // D&D set over REST and from any page used as a template by a persona.
 func TestTemplatesFillTitleDateAndProperties(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	today := time.Now().UTC().Format("2006-01-02")
 	templates := e.want("GET", "/knowledge/templates", nil, 200)["templates"].(map[string]any)
@@ -42,6 +43,7 @@ func TestTemplatesFillTitleDateAndProperties(t *testing.T) {
 // A literature note made from a saved link or a video transcript records its
 // source as properties; a saved link also supplies the title and a first body.
 func TestLiteratureNotesFromSavedLinksAndTranscripts(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	ctx := t.Context()
 	link, err := e.q.CreateLibraryLink(ctx, store.CreateLibraryLinkParams{WorkspaceID: e.me.WorkspaceID, UserID: e.me.ID, Title: "How to take smart notes", Url: "https://example.com/smart-notes", Site: "example.com", Note: "For the Zettelkasten setup"})
@@ -79,6 +81,7 @@ func TestLiteratureNotesFromSavedLinksAndTranscripts(t *testing.T) {
 // A new Knowledge page or capture may start empty, as an Obsidian note does;
 // a persona still can't blank a page with write_note.
 func TestEmptyPagesAllowedButNotBlankedByPersonas(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	page := e.want("POST", "/knowledge/pages", map[string]any{"title": "Untitled", "body_md": ""}, 200)
 	if page["body_md"] != "" {
@@ -102,6 +105,7 @@ func TestEmptyPagesAllowedButNotBlankedByPersonas(t *testing.T) {
 // same change at once can't both apply it, and undoing a persona's direct
 // edit keeps the person's own later edit.
 func TestPageReviewEdgeCases(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	page := e.want("POST", "/knowledge/pages", map[string]any{"title": "Harbour", "body_md": "First.\n\nMiddle.\n\nLast.\n"}, 200)
 	id := page["id"].(string)

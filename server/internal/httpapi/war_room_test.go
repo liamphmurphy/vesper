@@ -14,6 +14,7 @@ import (
 )
 
 func TestWarRoomHTTPQueuesForRunnerAndPersistsModels(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	ctx := t.Context()
 
@@ -80,6 +81,7 @@ func TestWarRoomHTTPQueuesForRunnerAndPersistsModels(t *testing.T) {
 }
 
 func TestWarRoomHTTPAndMCPEndToEnd(t *testing.T) {
+	t.Parallel()
 	e := newChatEnvServer(t, nil, func(s *Server) {
 		s.WarRoomRunner = warroom.DefaultPersonaRunner
 	})

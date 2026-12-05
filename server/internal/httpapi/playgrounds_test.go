@@ -24,6 +24,7 @@ import (
 // that could reach outside the workspace are refused, and a chat that can't
 // run code can't start one.
 func TestChatPlaygroundToolsAndAPI(t *testing.T) {
+	t.Parallel()
 	pool := testdb.New(t)
 	ctx := context.Background()
 	q := store.New(pool)
@@ -164,6 +165,7 @@ func TestChatPlaygroundToolsAndAPI(t *testing.T) {
 // inferred lives in one workspace only, so it isn't kept. The persona can
 // point the API tab at a document it inferred.
 func TestPlaygroundSavedSpecAndInferredDocument(t *testing.T) {
+	t.Parallel()
 	pool := testdb.New(t)
 	ctx := context.Background()
 	q := store.New(pool)

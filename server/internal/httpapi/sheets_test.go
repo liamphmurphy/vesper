@@ -9,6 +9,7 @@ import (
 )
 
 func TestSheetsHTTPAndMCPFlow(t *testing.T) {
+	t.Parallel()
 	e := newChatEnvServer(t, nil, nil)
 
 	// 1. Create a workbook over HTTP with initial formulas.
@@ -118,6 +119,7 @@ func TestSheetsHTTPAndMCPFlow(t *testing.T) {
 }
 
 func TestSheetKnowledgePageIntegration(t *testing.T) {
+	t.Parallel()
 	e := newChatEnvServer(t, nil, nil)
 
 	created := e.want("POST", "/sheets", map[string]any{

@@ -29,6 +29,7 @@ func get(h http.Handler, path string) *httptest.ResponseRecorder {
 
 // With no login, every request acts as the workspace's first user.
 func TestRequestsActAsLocalUser(t *testing.T) {
+	t.Parallel()
 	s, h := newServer(t)
 
 	if rec := get(h, "/api/v1/bootstrap"); rec.Code != http.StatusServiceUnavailable {
@@ -54,6 +55,7 @@ func TestRequestsActAsLocalUser(t *testing.T) {
 }
 
 func TestPlainSeedCreatesLocalUser(t *testing.T) {
+	t.Parallel()
 	s, h := newServer(t)
 	if _, err := seed.Run(context.Background(), s.Pool, seed.Options{UserName: "Liam Murphy"}); err != nil {
 		t.Fatal(err)
@@ -72,6 +74,7 @@ func TestPlainSeedCreatesLocalUser(t *testing.T) {
 }
 
 func TestFreshBootHasOnlyTheOwnerAndFullyEnabledAssistant(t *testing.T) {
+	t.Parallel()
 	s, h := newServer(t)
 	ctx := context.Background()
 	if _, err := seed.Run(ctx, s.Pool, seed.Options{}); err != nil {

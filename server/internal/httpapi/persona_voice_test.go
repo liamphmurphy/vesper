@@ -61,6 +61,7 @@ func (e *chatEnv) speech(chatID, msgID string, query ...string) (*http.Response,
 }
 
 func TestReplySpeechUsesThePersonasVoiceAndCaches(t *testing.T) {
+	t.Parallel()
 	e, ctrl := newVoiceEnv(t, true)
 	p := e.want("POST", "/personas", map[string]any{"name": "Laura"}, http.StatusCreated)
 	pid := p["id"].(string)
@@ -116,6 +117,7 @@ func TestReplySpeechUsesThePersonasVoiceAndCaches(t *testing.T) {
 }
 
 func TestReplySpeechSpeaksTheLeadAndRestSeparately(t *testing.T) {
+	t.Parallel()
 	e, ctrl := newVoiceEnv(t, true)
 	p := e.want("POST", "/personas", map[string]any{"name": "Iris"}, http.StatusCreated)
 	pid := p["id"].(string)
@@ -163,6 +165,7 @@ func TestReplySpeechSpeaksTheLeadAndRestSeparately(t *testing.T) {
 }
 
 func TestReplySpeechStreamReturnsPCMAndCachesWAV(t *testing.T) {
+	t.Parallel()
 	e, ctrl := newVoiceEnv(t, true)
 	p := e.want("POST", "/personas", map[string]any{"name": "Iris"}, http.StatusCreated)
 	pid := p["id"].(string)
@@ -207,6 +210,7 @@ func TestReplySpeechStreamReturnsPCMAndCachesWAV(t *testing.T) {
 }
 
 func TestReplySpeechStreamUsesPreSynthesizedBrokerClip(t *testing.T) {
+	t.Parallel()
 	broker := speech.NewBroker(0)
 	defer broker.Close()
 
@@ -265,6 +269,7 @@ func TestReplySpeechStreamUsesPreSynthesizedBrokerClip(t *testing.T) {
 }
 
 func TestPersonaVoicesPreviewAndValidation(t *testing.T) {
+	t.Parallel()
 	e, ctrl := newVoiceEnv(t, false)
 	p := e.want("POST", "/personas", map[string]any{"name": "Iris"}, http.StatusCreated)
 	pid := p["id"].(string)
@@ -299,6 +304,7 @@ func TestPersonaVoicesPreviewAndValidation(t *testing.T) {
 }
 
 func TestReplySpeechStreamSaysWhenTheVoiceIsOutOfQuota(t *testing.T) {
+	t.Parallel()
 	e, ctrl := newVoiceEnv(t, true)
 	ctrl.SpeechErr = &media.ProviderError{Kind: media.ErrKindQuota, RetryAfter: 2 * time.Hour, Message: "Gemini's daily limit of 100 requests is used up. It resets at midnight Pacific time."}
 	p := e.want("POST", "/personas", map[string]any{"name": "Iris"}, http.StatusCreated)

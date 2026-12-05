@@ -65,6 +65,7 @@ func (e *chatEnv) job(t *testing.T, chat string) map[string]any {
 var oneFinding = []runs.ResearchFinding{{Claim: "Kokoro is fast", Sources: []runs.ResearchSource{{Title: "Repo", URL: "https://github.com/hexgrad/kokoro"}}}}
 
 func TestResearchStartsOneReadOnlyRunPerQuestionAndRejectsBadPlans(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	chat := e.newChat(nil)["id"].(string)
 	msg := e.planMessage(t, chat)
@@ -113,6 +114,7 @@ func indexOf(h, n string) int {
 }
 
 func TestResearchRunsThroughToAReport(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	ctx := t.Context()
 	chat := e.newChat(nil)["id"].(string)
@@ -179,6 +181,7 @@ func TestResearchRunsThroughToAReport(t *testing.T) {
 }
 
 func TestResearchSpendLimitStopsResearchersUnlimitedDoesNot(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	ctx := t.Context()
 	run := func(extra map[string]any) (string, []uuid.UUID) {
@@ -212,6 +215,7 @@ func TestResearchSpendLimitStopsResearchersUnlimitedDoesNot(t *testing.T) {
 }
 
 func TestResearchStopAndFinish(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	ctx := t.Context()
 	start := func() (string, string, []uuid.UUID) {
@@ -244,6 +248,7 @@ func TestResearchStopAndFinish(t *testing.T) {
 }
 
 func TestResearchRunsQueueBehindOtherWork(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	ctx := context.Background()
 	chat := e.newChat(nil)["id"].(string)
@@ -262,6 +267,7 @@ func TestResearchRunsQueueBehindOtherWork(t *testing.T) {
 
 // A report written in a space's chat joins the space's sources.
 func TestResearchReportInASpaceBecomesASource(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	ctx := t.Context()
 	space := e.want("POST", "/chat-spaces", map[string]any{"name": "Voice", "project": "PAY"}, http.StatusCreated)["id"].(string)

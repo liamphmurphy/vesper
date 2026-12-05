@@ -11,6 +11,7 @@ import (
 // A coding turn's file changes are stored on the assistant message and
 // rendered as code_changes, left out when there are none.
 func TestChatMessageCodeChanges(t *testing.T) {
+	t.Parallel()
 	e, _ := newAvatarEnv(t)
 	chat := e.newChat(nil)
 	chatID := uuid.MustParse(chat["id"].(string))

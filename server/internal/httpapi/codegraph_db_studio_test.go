@@ -16,6 +16,7 @@ import (
 )
 
 func TestCodeGraphExplorerHTTPAndMCPEndToEnd(t *testing.T) {
+	t.Parallel()
 	// Build a temporary mini Go repo with a known package edge + caller + dead symbol.
 	repoDir := t.TempDir()
 	mustWrite := func(rel, content string) {
@@ -146,6 +147,7 @@ func TestHandleScore(t *testing.T) { _ = HandleScore() }
 }
 
 func TestDBStudioHTTPAndMCPEndToEnd(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	ctx := t.Context()
 

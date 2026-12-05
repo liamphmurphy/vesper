@@ -13,6 +13,7 @@ import (
 // Exercise the actual REST/MCP tool boundary: identity must come from chat
 // ownership, and caller-supplied audience/owner fields never grant sharing.
 func TestWikiAudienceToolBoundary(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	ctx := t.Context()
 	ws := e.me.WorkspaceID
@@ -89,6 +90,7 @@ func TestWikiAudienceToolBoundary(t *testing.T) {
 }
 
 func TestWikiAudienceSavesUsePageID(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	shared := e.want("POST", "/wiki/pages", map[string]any{"path": "Overlapping path", "body_md": "Shared body", "audience": "shared"}, 201)
 	private := e.want("POST", "/wiki/pages", map[string]any{"path": "Overlapping path", "body_md": "Private body"}, 201)
@@ -105,6 +107,7 @@ func TestWikiAudienceSavesUsePageID(t *testing.T) {
 }
 
 func TestWikiAudienceMentionEditsUseSourceID(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	target := e.want("POST", "/wiki/pages", map[string]any{"path": "Mention target", "body_md": "Target", "audience": "shared"}, 201)
 	shared := e.want("POST", "/wiki/pages", map[string]any{"path": "Mention overlap", "body_md": "See Mention target", "audience": "shared"}, 201)
@@ -119,6 +122,7 @@ func TestWikiAudienceMentionEditsUseSourceID(t *testing.T) {
 }
 
 func TestWikiAudienceLibraryIncludesOwnedPrivatePages(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	private := e.want("POST", "/wiki/pages", map[string]any{"path": "Libraryprivateneedle175", "body_md": "Private sentinel"}, 201)
 	out := e.want("GET", "/artifacts?type=note&q=Libraryprivateneedle175", nil, 200)
@@ -143,6 +147,7 @@ func TestWikiAudienceLibraryIncludesOwnedPrivatePages(t *testing.T) {
 // The owner authorizes a deterministic terminal write at the gate. The model
 // never gets a person viewer or the existing private body as step context.
 func TestWikiAudienceWorkflowTerminalWritesAsOwner(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"replace", "append"} {
 		t.Run(mode, func(t *testing.T) {
 			e := newChatEnv(t)
@@ -191,6 +196,7 @@ func TestWikiAudienceWorkflowTerminalWritesAsOwner(t *testing.T) {
 }
 
 func TestWikiAudiencePropertyReaders(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	page := e.want("POST", "/wiki/pages", map[string]any{"path": "Private metadata page", "body_md": "Private metadata body", "aliases": []string{"Private metadata alias 175"}, "tags": []string{"privatetag175"}}, 201)
 	id := uuid.MustParse(page["id"].(string))
@@ -216,6 +222,7 @@ func TestWikiAudiencePropertyReaders(t *testing.T) {
 }
 
 func TestWikiAudiencePersonaCreatesInAgentAndMovesToPersonal(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	chat := e.newChat(nil)
 	personaToken := e.canvasToken(uuid.MustParse(chat["id"].(string)))

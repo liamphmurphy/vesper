@@ -55,6 +55,7 @@ func (m *memObjects) Delete(_ context.Context, bucket, key string) error {
 // Cancel on the dry-run screen ends a previewed import without writing
 // anything, and the canceled job can no longer be confirmed.
 func TestCancelPreviewedVaultImport(t *testing.T) {
+	t.Parallel()
 	var srv *Server
 	e := newChatEnvServer(t, nil, func(s *Server) { s.Wiki.Objects = &memObjects{}; srv = s })
 	ctx := t.Context()
@@ -100,6 +101,7 @@ func TestCancelPreviewedVaultImport(t *testing.T) {
 // import_vault starts a dry run from a zip the person sent in chat, and only
 // a dry run: nothing is imported until they confirm.
 func TestImportVaultToolStartsDryRunFromChatAttachment(t *testing.T) {
+	t.Parallel()
 	var srv *Server
 	objects := &memObjects{}
 	e := newChatEnvServer(t, nil, func(s *Server) { s.Wiki.Objects = objects; srv = s })

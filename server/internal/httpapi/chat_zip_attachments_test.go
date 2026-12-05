@@ -53,6 +53,7 @@ func zipOf(t *testing.T, files map[string]string) []byte {
 // A chat takes a zip, but only a real one with files in it: a renamed file or
 // an empty archive is refused when attached, not after the message is sent.
 func TestChatAttachmentTakesZipFiles(t *testing.T) {
+	t.Parallel()
 	e, _ := newAvatarEnv(t)
 
 	code, out := e.uploadChatFile("project.zip", zipOf(t, map[string]string{"a.txt": "hello"}))

@@ -14,6 +14,7 @@ import (
 )
 
 func TestRunScriptInAChat(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	chat := uuid.MustParse(e.newChat(nil)["id"].(string))
 	token := e.canvasToken(chat)
@@ -98,6 +99,7 @@ func TestRunScriptInAChat(t *testing.T) {
 }
 
 func TestCodeModeFollowsThePersona(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	persona := e.want("POST", "/personas", map[string]any{"name": "Archivist", "tone": "concise", "color": "#9b8cff"}, http.StatusCreated)
 	if persona["code_mode"] != true {

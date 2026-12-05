@@ -13,6 +13,7 @@ import (
 )
 
 func TestChatRepositoryAccessIsNotPersonaAllowlist(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	p := e.want("POST", "/personas", map[string]any{"name": "Repo coder", "capabilities": map[string]any{"code": true, "images": false}}, 201)
 	chat := e.want("POST", "/chats", map[string]any{"persona_id": p["id"], "repo_url": "https://github.com/acme/unlisted"}, 201)
@@ -30,6 +31,7 @@ func TestChatRepositoryAccessIsNotPersonaAllowlist(t *testing.T) {
 }
 
 func TestRepositorySelectionQueuesAndChecksCapabilities(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	p := e.want("POST", "/personas", map[string]any{"name": "Coder", "capabilities": map[string]any{"code": true, "images": false}}, 201)
 	c := e.want("POST", "/chats", map[string]any{"persona_id": p["id"], "repo_url": "acme/first"}, 201)
@@ -56,6 +58,7 @@ func TestRepositorySelectionQueuesAndChecksCapabilities(t *testing.T) {
 }
 
 func TestRepositorySourcesAndLegacyAliases(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	p := e.want("POST", "/personas", map[string]any{"name": "Legacy coder", "capabilities": map[string]any{"code": true, "images": false}, "repos": []string{"git@github.com:Acme/App.git"}}, 201)
 	c := e.want("POST", "/chats", map[string]any{"persona_id": p["id"]}, 201)
@@ -73,6 +76,7 @@ func TestRepositorySourcesAndLegacyAliases(t *testing.T) {
 }
 
 func TestRepositoryToolUsesFrozenAndCurrentCodingPermissions(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	p := e.want("POST", "/personas", map[string]any{"name": "Tool coder", "capabilities": map[string]any{"code": true, "images": false}}, 201)
 	c := e.want("POST", "/chats", map[string]any{"persona_id": p["id"], "message": map[string]any{"body": "work in another repository"}}, 201)
@@ -122,6 +126,7 @@ func TestRepositoryToolUsesFrozenAndCurrentCodingPermissions(t *testing.T) {
 }
 
 func TestRepositoryPlaygroundUsesSelectedCheckoutAndEnvironment(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	ctx := t.Context()
 	p := e.want("POST", "/personas", map[string]any{"name": "Playground coder", "capabilities": map[string]any{"code": true, "images": false}}, 201)

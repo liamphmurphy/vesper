@@ -83,6 +83,7 @@ func courseLesson(key, objective string) runs.LessonSubmission {
 // A module goes the whole way: scoped, edited, approved, researched, written,
 // reviewed with one rewrite, then studied without the key reaching the browser early.
 func TestCourseLifecycle(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	ctx := context.Background()
 
@@ -319,6 +320,7 @@ func TestCourseLifecycle(t *testing.T) {
 
 // Stopping a build ends every run it has going.
 func TestCourseStop(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	code, created := e.do("POST", "/learn/courses", map[string]any{"project": "PAY", "topic": "T", "level": "new", "minutes_budget": 60, "harness": "claude-code"})
 	if code != http.StatusCreated {
@@ -338,6 +340,7 @@ func TestCourseStop(t *testing.T) {
 
 // One person can't see another's module.
 func TestCourseMissing(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	if code, _ := e.do("GET", "/learn/courses/"+uuid.NewString(), nil); code != http.StatusNotFound {
 		t.Fatalf("got %d", code)
@@ -405,6 +408,7 @@ func courseLessons(c map[string]any) map[string]map[string]any {
 // learner nears the end of what's built, from how they did, while they keep
 // studying; a part that's stopped or fails is dropped and can be tried again.
 func TestCourseInParts(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	ctx := t.Context()
 	code, created := e.do("POST", "/learn/courses", map[string]any{"project": "PAY", "topic": "Postgres internals", "level": "some", "minutes_budget": 1200, "harness": "claude-code"})

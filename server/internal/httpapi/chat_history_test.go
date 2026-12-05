@@ -26,6 +26,7 @@ func (e *personaChatEnv) hits(token string, args map[string]any) []any {
 // not in this chat, another persona's chats (unless any_persona) or a
 // temporary chat; read_chat opens a hit under the same rules.
 func TestSearchChatsStaysInThePersonasOwnChats(t *testing.T) {
+	t.Parallel()
 	e := newPersonaChatEnv(t)
 	gwenPast, _ := e.chat(e.gwen, false, "We compared Kokoro and Cartesia for the voice feature.")
 	coachPast, _ := e.chat(e.coach, false, "Kokoro has a cheaper plan than Cartesia.")
@@ -66,6 +67,7 @@ func TestSearchChatsStaysInThePersonasOwnChats(t *testing.T) {
 // inspect prior reports. Non-scheduled hidden chats (asides, internal containers)
 // stay hidden.
 func TestScheduledRunChatsReadableByReadChatAndSearchChats(t *testing.T) {
+	t.Parallel()
 	e := newPersonaChatEnv(t)
 	ctx := context.Background()
 	sched := runs.Schedule{Frequency: "daily", AtTime: "09:00", Timezone: "UTC", MonthDay: 1, Weekdays: []int32{}}

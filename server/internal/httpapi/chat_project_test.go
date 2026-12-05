@@ -20,6 +20,7 @@ import (
 // A chat with no default project reads workspace content, lists spaces, and
 // refuses removed Work-mode tools.
 func TestChatWithoutProjectReadsEveryProject(t *testing.T) {
+	t.Parallel()
 	pool := testdb.New(t)
 	ctx := context.Background()
 	q := store.New(pool)

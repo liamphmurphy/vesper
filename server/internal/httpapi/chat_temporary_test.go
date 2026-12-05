@@ -100,6 +100,7 @@ func (e *personaChatEnv) call(token, name string, args any) (int, map[string]any
 
 // A temporary chat's persona can't reach the person's memory or past chats.
 func TestTemporaryChatHasNoMemoryOrHistory(t *testing.T) {
+	t.Parallel()
 	e := newPersonaChatEnv(t)
 	_, normal := e.chat(e.gwen, false, "Kokoro")
 	if code, out := e.call(normal, "save_memory", map[string]any{"title": "Lives with two cats"}); code != 200 {
@@ -122,6 +123,7 @@ func TestTemporaryChatHasNoMemoryOrHistory(t *testing.T) {
 // The sweep deletes a temporary chat once it has sat idle past the cutoff,
 // and leaves normal chats and recently active temporary ones alone.
 func TestIdleTemporaryChatsAreDeleted(t *testing.T) {
+	t.Parallel()
 	e := newPersonaChatEnv(t)
 	ctx := context.Background()
 	tmp, _ := e.chat(e.gwen, true, "Kokoro")
@@ -156,6 +158,7 @@ func TestIdleTemporaryChatsAreDeleted(t *testing.T) {
 // The API starts a temporary chat, says so, and keeps it out of the person's
 // own chat search.
 func TestTemporaryChatAPI(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	tmp := e.newChat(map[string]any{"temporary": true})
 	if tmp["temporary"] != true {

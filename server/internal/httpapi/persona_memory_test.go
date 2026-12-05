@@ -27,6 +27,7 @@ import (
 // API lists everything, labelled with persona_id, and filters by about and
 // persona_id.
 func TestPersonaMemoryTools(t *testing.T) {
+	t.Parallel()
 	pool := testdb.New(t)
 	ctx := context.Background()
 	q := store.New(pool)

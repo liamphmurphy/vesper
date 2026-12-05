@@ -17,6 +17,7 @@ import (
 // notice and one follow-up turn per piece of news, never while the chat is
 // mid-reply, and nothing for a run the person cancelled.
 func TestChatTicketRunNews(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	ctx := context.Background()
 	ws := e.me.WorkspaceID

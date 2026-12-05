@@ -60,6 +60,7 @@ func (s *stubCustomAppVM) NotifyAppWindowClosed(id uuid.UUID) {
 func (s *stubCustomAppVM) SetAppRPCHandler(http.Handler) {}
 
 func TestCustomAppVMEndpoints(t *testing.T) {
+	t.Parallel()
 	pool := testdb.New(t)
 	if _, err := seed.Run(context.Background(), pool, seed.Options{}); err != nil {
 		t.Fatal(err)

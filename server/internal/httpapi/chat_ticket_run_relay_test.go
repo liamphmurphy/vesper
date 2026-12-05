@@ -21,6 +21,7 @@ import (
 // (commit ef4e2968), so a chat token invoking reply_to_run must be refused by
 // the chat allowlist.
 func TestReplyToRunRefusedInChats(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	ctx := context.Background()
 	ws := e.me.WorkspaceID

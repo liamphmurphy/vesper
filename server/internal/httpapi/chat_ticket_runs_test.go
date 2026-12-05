@@ -15,6 +15,7 @@ import (
 // A persona's ```dispatch card starts a ticket's run only when the person
 // presses Start: as them, once per card, in any project, and the chat lists it.
 func TestStartChatTicketRun(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	ctx := context.Background()
 	ws := e.me.WorkspaceID
@@ -89,6 +90,7 @@ func TestStartChatTicketRun(t *testing.T) {
 // The tray gets what the agent is doing (the tool and, for a shell, only its
 // capped command) and any approval the run waits on.
 func TestChatTicketRunTrayFields(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	ctx := context.Background()
 	ws := e.me.WorkspaceID

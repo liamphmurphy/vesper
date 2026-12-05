@@ -7,6 +7,7 @@ import (
 )
 
 func TestChatDevSessionLifecycle(t *testing.T) {
+	t.Parallel()
 	e, _ := newAvatarEnv(t)
 
 	chat := e.newChat(nil)

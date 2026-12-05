@@ -15,6 +15,7 @@ import (
 // restores and edits follow the controls, and review decisions and controls
 // only go the cautious way.
 func TestPersonaKnowledgeTools(t *testing.T) {
+	t.Parallel()
 	objects := &memObjects{}
 	e := newChatEnvServer(t, nil, func(s *Server) { s.Wiki.Objects = objects })
 	chat := e.newChat(nil)

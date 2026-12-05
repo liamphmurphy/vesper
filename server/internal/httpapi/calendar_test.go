@@ -8,6 +8,7 @@ import (
 )
 
 func TestCalendarRemindersFocusHTTPAndMCPFlow(t *testing.T) {
+	t.Parallel()
 	e := newChatEnvServer(t, nil, nil)
 
 	// 1. Ingest EventKit sync batch from macOS bridge.

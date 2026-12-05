@@ -15,6 +15,7 @@ import (
 )
 
 func TestCustomAppsHTTPInvokeAndCapabilities(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 
 	// Reserved built-in routes are refused; "finance" is explicitly allowed.
@@ -162,6 +163,7 @@ func TestCustomAppsHTTPInvokeAndCapabilities(t *testing.T) {
 }
 
 func TestCustomAppMCPToolsAndScope(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 
 	otherChat := uuid.MustParse(e.newChat(nil)["id"].(string))
@@ -245,6 +247,7 @@ func TestCustomAppMCPToolsAndScope(t *testing.T) {
 
 // Personas can patch one file with find/replace edits and read large apps a file at a time.
 func TestCustomAppAgentEditsAndFileSelection(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	token := e.canvasToken(uuid.MustParse(e.newChat(nil)["id"].(string)))
 
@@ -312,6 +315,7 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestCustomAppImageProxy(t *testing.T) {
+	t.Parallel()
 	pngBytes := []byte{
 		0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n',
 		0x00, 0x00, 0x00, 0x0d, 'I', 'H', 'D', 'R',
@@ -422,6 +426,7 @@ func TestCustomAppImageProxy(t *testing.T) {
 }
 
 func TestValidateCustomAppAPIRequestAllowlist(t *testing.T) {
+	t.Parallel()
 	blocked := []string{
 		"/api/v1/companion/pairing-code",
 		"/api/v1/sign-in",
@@ -475,6 +480,7 @@ func TestValidateCustomAppAPIRequestAllowlist(t *testing.T) {
 }
 
 func TestCustomAppAPIProxyDeniesFolderSyncs(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 
 	e.want("POST", "/custom-apps", map[string]any{
@@ -531,6 +537,7 @@ func TestCustomAppAPIProxyDeniesFolderSyncs(t *testing.T) {
 }
 
 func TestCustomAppMCPBatchSQLAndNixProfileSync(t *testing.T) {
+	t.Parallel()
 	e := newChatEnvServer(t, nil, func(s *Server) {
 		s.CustomAppNixResolve = func(_ context.Context, pkg string) (string, error) {
 			return t.TempDir(), nil

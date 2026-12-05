@@ -15,6 +15,7 @@ import (
 // Canceled tickets are closed work: they leave the attention list, the ready
 // view, the overview queue, planning readiness and agents' open-ticket counts.
 func TestCanceledTicketsLeaveAttentionAndViews(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := testdb.New(t)
 	if _, err := seed.Run(ctx, pool, seed.Options{Demo: true}); err != nil {

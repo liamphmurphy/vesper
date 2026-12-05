@@ -16,6 +16,7 @@ import (
 )
 
 func TestOpenDevWorkspaceBranch(t *testing.T) {
+	t.Parallel()
 	pool := testdb.New(t)
 	ctx := context.Background()
 	q := store.New(pool)
@@ -96,6 +97,7 @@ func TestOpenDevWorkspaceBranch(t *testing.T) {
 }
 
 func TestStopStackDevWorkspacesLeavesEnabledStopped(t *testing.T) {
+	t.Parallel()
 	pool := testdb.New(t)
 	ctx := context.Background()
 	q := store.New(pool)

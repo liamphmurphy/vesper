@@ -68,6 +68,7 @@ func (e *chatEnv) advanceWorkflows(t *testing.T) {
 }
 
 func TestWorkflowPublishNeedsAValidGraph(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	created := e.want("POST", "/workflows", map[string]any{"name": "Empty"}, http.StatusCreated)
 	if len(created["issues"].([]any)) == 0 || created["published_version"].(float64) != 0 {
@@ -77,6 +78,7 @@ func TestWorkflowPublishNeedsAValidGraph(t *testing.T) {
 }
 
 func TestWorkflowRunsToAGateThenWritesTheWikiOnApproval(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	wf := e.publishedWorkflow(t)
 	chat := e.newChat(nil)["id"].(string)
@@ -138,6 +140,7 @@ func TestWorkflowRunsToAGateThenWritesTheWikiOnApproval(t *testing.T) {
 }
 
 func TestWorkflowRequestChangesRerunsAsANewAttemptUpToTheLimit(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	wf := e.publishedWorkflow(t)
 	chat := e.newChat(nil)["id"].(string)
@@ -175,6 +178,7 @@ func TestWorkflowRequestChangesRerunsAsANewAttemptUpToTheLimit(t *testing.T) {
 }
 
 func TestWorkflowStepThatSubmitsNothingFailsTheRun(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	wf := e.publishedWorkflow(t)
 	chat := e.newChat(nil)["id"].(string)
@@ -188,6 +192,7 @@ func TestWorkflowStepThatSubmitsNothingFailsTheRun(t *testing.T) {
 }
 
 func TestWorkflowStartFromAReplyOnlyOnceAndOnlyIfProposed(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	wf := e.publishedWorkflow(t)
 	chat := e.newChat(nil)["id"].(string)
@@ -206,6 +211,7 @@ func TestWorkflowStartFromAReplyOnlyOnceAndOnlyIfProposed(t *testing.T) {
 }
 
 func TestWorkflowRunKeepsTheGraphItStartedWith(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	wf := e.publishedWorkflow(t)
 	chat := e.newChat(nil)["id"].(string)
@@ -225,6 +231,7 @@ func TestWorkflowRunKeepsTheGraphItStartedWith(t *testing.T) {
 }
 
 func TestWorkflowProposalAppliesOnlyWhenThePersonSays(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	wf := e.publishedWorkflow(t)
 	id := uuid.MustParse(wf)
@@ -255,6 +262,7 @@ func TestWorkflowProposalAppliesOnlyWhenThePersonSays(t *testing.T) {
 }
 
 func TestWorkflowNoteListsOnlyPublished(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	e.want("POST", "/workflows", map[string]any{"name": "Draft only"}, http.StatusCreated)
 	wf := e.publishedWorkflow(t)

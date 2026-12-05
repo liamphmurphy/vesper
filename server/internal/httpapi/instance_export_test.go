@@ -29,6 +29,7 @@ func (noBlobs) Put(context.Context, string, string, io.Reader, int64, string) er
 func (noBlobs) EnsureBucket(context.Context, string) error                          { return nil }
 
 func TestExportInstanceDownloadsAnArchive(t *testing.T) {
+	t.Parallel()
 	e := newChatEnvServer(t, nil, func(s *Server) {
 		s.Exporter = &transfer.Exporter{Pool: s.Pool, Blobs: noBlobs{}, AppVersion: "test"}
 	})
@@ -72,12 +73,14 @@ func TestExportInstanceDownloadsAnArchive(t *testing.T) {
 }
 
 func TestExportInstanceNeedsSetup(t *testing.T) {
+	t.Parallel()
 	e := newChatEnvServer(t, nil, nil) // no Exporter
 	e.want("GET", "/instance/export", nil, http.StatusConflict)
 }
 
 // The archive holds every secret and table, so a signed-out request gets nothing.
 func TestExportInstanceRequiresSignIn(t *testing.T) {
+	t.Parallel()
 	_, h := newSignedInServer(t)
 	if rec := getWithCookie(h, "/api/v1/instance/export", nil); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("signed out: GET /instance/export = %d, want 401", rec.Code)
@@ -85,6 +88,7 @@ func TestExportInstanceRequiresSignIn(t *testing.T) {
 }
 
 func TestBackupEncryptionLifecycleAndEncryptedExport(t *testing.T) {
+	t.Parallel()
 	e := newChatEnvServer(t, nil, func(s *Server) {
 		s.Secrets = &secrets.Service{Q: s.Q, Box: testBox(t)}
 		s.Exporter = &transfer.Exporter{Pool: s.Pool, Blobs: noBlobs{}, AppVersion: "test"}
@@ -200,6 +204,7 @@ func TestBackupEncryptionLifecycleAndEncryptedExport(t *testing.T) {
 }
 
 func TestBackupEncryptionRequiresSecretsKeyAndFailsClosed(t *testing.T) {
+	t.Parallel()
 	box := testBox(t)
 	e := newChatEnvServer(t, nil, func(s *Server) {
 		s.Secrets = &secrets.Service{Q: s.Q, Box: nil}
@@ -227,6 +232,7 @@ func TestBackupEncryptionRequiresSecretsKeyAndFailsClosed(t *testing.T) {
 }
 
 func TestBackupEncryptionRequiresSignIn(t *testing.T) {
+	t.Parallel()
 	_, h := newSignedInServer(t)
 	for _, method := range []string{http.MethodGet, http.MethodPut, http.MethodDelete} {
 		var body io.Reader

@@ -11,6 +11,7 @@ import (
 )
 
 func TestRecordingsCopilotDiarizationAndMCPFlow(t *testing.T) {
+	t.Parallel()
 	e := newChatEnvServer(t, nil, nil)
 
 	// 1. Create a meeting recording with attendees & auto_detected=true.

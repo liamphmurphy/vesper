@@ -24,6 +24,7 @@ import (
 // A ticket run that follows a failed one learns how it ended, what it planned
 // and where its work was saved, and sees nothing from other tickets.
 func TestTicketRunReadsPriorAttempts(t *testing.T) {
+	t.Parallel()
 	pool := testdb.New(t)
 	ctx := context.Background()
 	q := store.New(pool)

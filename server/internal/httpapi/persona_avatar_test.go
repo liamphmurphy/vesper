@@ -172,6 +172,7 @@ func (e *chatEnv) getAvatar(id string) (*http.Response, []byte) {
 }
 
 func TestPersonaAvatarUploadServeAndReplace(t *testing.T) {
+	t.Parallel()
 	e, fake := newAvatarEnv(t)
 	ctx := context.Background()
 	p := e.want("POST", "/personas", map[string]any{"name": "Work"}, http.StatusCreated)
@@ -279,6 +280,7 @@ func TestPersonaAvatarUploadServeAndReplace(t *testing.T) {
 }
 
 func TestPersonaAvatarRejectsUnsafeUploads(t *testing.T) {
+	t.Parallel()
 	e, fake := newAvatarEnv(t)
 	id := e.want("POST", "/personas", map[string]any{"name": "Work"}, http.StatusCreated)["id"].(string)
 	pngImg, jpegImg := avatarPNG(t), avatarJPEG(t)
@@ -335,6 +337,7 @@ func TestPersonaAvatarRejectsUnsafeUploads(t *testing.T) {
 }
 
 func TestPersonaAvatarIsOwnerOnly(t *testing.T) {
+	t.Parallel()
 	e, fake := newAvatarEnv(t)
 	ctx := context.Background()
 	stranger := e.strangerPersona()

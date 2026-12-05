@@ -16,6 +16,7 @@ import (
 )
 
 func TestReaderAnnotationsProgressAndMedia(t *testing.T) {
+	t.Parallel()
 	// Wire fake article & YouTube servers on the retention service.
 	articleSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -143,6 +144,7 @@ func TestReaderAnnotationsProgressAndMedia(t *testing.T) {
 }
 
 func TestRetentionCardsQueueReviewCourseSeedAndMCPTools(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	ctx := t.Context()
 

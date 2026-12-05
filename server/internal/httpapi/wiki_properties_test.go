@@ -17,6 +17,7 @@ import (
 )
 
 func TestWikiPropertiesAPI(t *testing.T) {
+	t.Parallel()
 	pool := testdb.New(t)
 	ctx := context.Background()
 	q := store.New(pool)

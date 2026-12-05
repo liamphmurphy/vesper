@@ -19,6 +19,7 @@ import (
 )
 
 func TestBoardAndEpicCriteriaHTTP(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := testdb.New(t)
 	q := store.New(pool)

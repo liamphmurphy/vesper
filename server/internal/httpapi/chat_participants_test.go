@@ -8,6 +8,7 @@ import (
 )
 
 func TestChatParticipantManagement(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 
 	host := e.want("POST", "/personas", map[string]any{"name": "Judy"}, http.StatusCreated)

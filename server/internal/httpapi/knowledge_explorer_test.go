@@ -24,6 +24,7 @@ func (e *chatEnv) pagePath(id string) string {
 // Deleting a page leaves [[links]] to it in place as unresolved links, which
 // reattach if a page by that name is made again.
 func TestDeletingAPageUnresolvesLinksToIt(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	harbour := e.want("POST", "/knowledge/pages", map[string]any{"title": "Harbour", "path": "Places/Harbour", "body_md": "Ferries."}, 200)["id"].(string)
 	e.want("POST", "/knowledge/pages", map[string]any{"title": "Log", "path": "Notes/Log", "body_md": "Docked at [[Harbour]]."}, 200)
@@ -47,6 +48,7 @@ func TestDeletingAPageUnresolvesLinksToIt(t *testing.T) {
 // Renaming a folder moves every page under it, nested ones too, and links
 // into it keep resolving; a clash anywhere moves nothing.
 func TestMovingAFolderMovesEveryPageUnderIt(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	mara := e.want("POST", "/knowledge/pages", map[string]any{"title": "Mara", "path": "Campaign/NPCs/Mara", "body_md": "Harbour master."}, 200)["id"].(string)
 	bren := e.want("POST", "/knowledge/pages", map[string]any{"title": "Bren", "path": "Campaign/NPCs/Retired/Bren", "body_md": "Old sailor."}, 200)["id"].(string)
@@ -82,6 +84,7 @@ func TestMovingAFolderMovesEveryPageUnderIt(t *testing.T) {
 // Deleting a folder deletes the pages under it and nothing beside it, and
 // never reaches into agent knowledge from the person's view.
 func TestDeletingAFolderDeletesOnlyItsPages(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	mara := e.want("POST", "/knowledge/pages", map[string]any{"title": "Mara", "path": "Campaign/NPCs/Mara", "body_md": "Harbour master."}, 200)["id"].(string)
 	bren := e.want("POST", "/knowledge/pages", map[string]any{"title": "Bren", "path": "Campaign/NPCs/Retired/Bren", "body_md": "Old sailor."}, 200)["id"].(string)
