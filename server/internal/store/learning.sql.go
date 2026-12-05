@@ -498,7 +498,7 @@ func (q *Queries) LearningSourceForRun(ctx context.Context, arg LearningSourceFo
 
 const listLearningAttempts = `-- name: ListLearningAttempts :many
 SELECT a.id, a.check_id, a.user_id, a.response, a.correct, a.confidence, a.created_at FROM learning_attempts a JOIN learning_checks k ON k.id = a.check_id JOIN learning_lessons l ON l.id = k.lesson_id
-WHERE l.course_id = $1 AND a.user_id = $2 ORDER BY a.id
+WHERE l.course_id = $1 AND a.user_id = $2 ORDER BY a.created_at, a.id
 `
 
 type ListLearningAttemptsParams struct {
@@ -507,6 +507,7 @@ type ListLearningAttemptsParams struct {
 }
 
 // Oldest first, so the first with a verdict is what "right first try" reads.
+// By time: uuid_v7 ids made within the same millisecond sort at random.
 func (q *Queries) ListLearningAttempts(ctx context.Context, arg ListLearningAttemptsParams) ([]LearningAttempt, error) {
 	rows, err := q.db.Query(ctx, listLearningAttempts, arg.CourseID, arg.UserID)
 	if err != nil {

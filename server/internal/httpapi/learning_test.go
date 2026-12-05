@@ -276,6 +276,13 @@ func TestCourseLifecycle(t *testing.T) {
 	if out := attempt("secretright"); out["correct"] != true || out["reveal"] == nil {
 		t.Fatalf("right: %v", out)
 	}
+	// Attempts made within one millisecond get uuid_v7 ids ordered only by
+	// their random tails; give the miss the larger id, as can happen then.
+	if _, err := e.pool.Exec(ctx, `UPDATE learning_attempts SET id = CASE WHEN correct
+		THEN '00000000-0000-7000-8000-000000000001'::uuid ELSE 'ffffffff-ffff-7fff-bfff-ffffffffffff'::uuid END
+		WHERE check_id = $1`, check); err != nil {
+		t.Fatal(err)
+	}
 	c = e.courseState(t, id)
 	for _, l := range c["lessons"].([]any) {
 		if m := l.(map[string]any); m["key"] == "tuples" && m["progress"] != "complete" {
