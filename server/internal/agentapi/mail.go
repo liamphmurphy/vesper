@@ -3,6 +3,7 @@ package agentapi
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -325,5 +326,43 @@ func mailUndoMove(ctx context.Context, d Deps, c agents.Caller, in MailUndoMoveI
 		"from_email":  row.FromEmail,
 		"subject":     row.Subject,
 		"pinned_rule": in.PinSender,
+	}, nil
+}
+
+type MailClearTriageLogIn struct {
+	IDs []string `json:"ids,omitempty" jsonschema:"Optional specific triage log UUIDs to dismiss; omit to clear all active Mail Butler triage log entries from Mission Control"`
+}
+
+func mailClearTriageLog(ctx context.Context, d Deps, c agents.Caller, in MailClearTriageLogIn) (any, error) {
+	s, err := requireMailChatScope(ctx, d, c, "mail_clear_triage_log")
+	if err != nil {
+		return nil, err
+	}
+	var ids []uuid.UUID
+	explicit := len(in.IDs) > 0
+	if explicit {
+		if len(in.IDs) > 500 {
+			return nil, apperr.Invalid("ids", "at most 500 triage log ids")
+		}
+		ids = make([]uuid.UUID, len(in.IDs))
+		for i, raw := range in.IDs {
+			id, err := uuid.Parse(strings.TrimSpace(raw))
+			if err != nil {
+				return nil, apperr.Invalid("ids", "invalid UUID %q", raw)
+			}
+			ids[i] = id
+		}
+	}
+	cleared, err := d.Mail.ClearTriageLog(ctx, c.Agent.WorkspaceID, s.UserID, ids, explicit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, len(cleared))
+	for i, id := range cleared {
+		out[i] = id.String()
+	}
+	return map[string]any{
+		"cleared_count": len(out),
+		"cleared_ids":   out,
 	}, nil
 }
