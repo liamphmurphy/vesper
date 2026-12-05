@@ -58,7 +58,16 @@ struct TabStripView: View {
         return min(maxTabWidth, max(minTabWidth, fit))
     }
 
+    static func activityColor(for status: TabActivityStatus, theme: ThemeTokens) -> Color {
+        switch status {
+        case .running: theme.palette.accent
+        case .needsAttention: theme.swiftUIColor("state-progress", fallback: .orange)
+        case .unread: theme.swiftUIColor("state-human", fallback: .purple)
+        }
+    }
+
     var body: some View {
+        let activeTheme = model.list.active?.state.theme ?? ThemeTokens(mode: .dark)
         HStack(spacing: 4) {
             GeometryReader { geo in
                 let tabs = model.list.items
@@ -99,13 +108,17 @@ struct TabStripView: View {
                 }
             }
             Button(action: actions.newTab) {
-                Image(systemName: "plus").font(.system(size: 12, weight: .medium)).frame(width: 24, height: 24)
+                Image(systemName: "plus")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(activeTheme.palette.secondaryText)
+                    .frame(width: 24, height: 24)
             }
             .buttonStyle(.plain)
             .hoverTooltip("New Tab", hint: "⌘T", highlightHover: true, cornerRadius: 6)
         }
         .frame(height: 28)
         .padding(.horizontal, 2)
+        .environment(\.vesperTheme, activeTheme)
     }
 
     private func edgeFadeMask(overflow: TabStripLogic.Overflow, width: CGFloat) -> some View {
@@ -127,6 +140,7 @@ private struct TabCell: View {
     let tab: WebContentController
     let active: Bool
     let actions: TabStripActions
+    @Environment(\.vesperTheme) private var theme
     @State private var hovering = false
 
     private var iconName: String {
@@ -144,6 +158,7 @@ private struct TabCell: View {
     }
 
     var body: some View {
+        let p = theme.palette
         let activity = displayedActivity
         let tooltipText = TabStripLogic.tooltip(
             title: tab.displayTitle,
@@ -154,7 +169,7 @@ private struct TabCell: View {
             HStack(spacing: 6) {
                 Image(systemName: iconName)
                     .font(.system(size: 11))
-                    .foregroundStyle(active ? .primary : .secondary)
+                    .foregroundStyle(active ? p.text : p.secondaryText)
                     .frame(width: 14, height: 14)
                     .overlay(alignment: .topTrailing) {
                         if let activity {
@@ -166,13 +181,16 @@ private struct TabCell: View {
                     .font(.system(size: 12, weight: activity == .unread ? .medium : .regular))
                     .lineLimit(1)
                     .truncationMode(.tail)
-                    .foregroundStyle(active || activity == .unread ? .primary : .secondary)
+                    .foregroundStyle(active || activity == .unread ? p.text : p.secondaryText)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .hoverTooltip(tooltipText)
 
             Button { actions.close(tab) } label: {
-                Image(systemName: "xmark").font(.system(size: 9, weight: .semibold)).frame(width: 16, height: 16)
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(p.secondaryText)
+                    .frame(width: 16, height: 16)
             }
             .buttonStyle(.plain)
             .opacity(active || hovering ? 1 : 0)
@@ -180,7 +198,7 @@ private struct TabCell: View {
         }
         .padding(.horizontal, 8)
         .frame(height: 24)
-        .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(active ? 0.14 : hovering ? 0.07 : 0)))
+        .background(RoundedRectangle(cornerRadius: 6).fill(active ? p.selected : hovering ? p.hover : .clear))
         .contentShape(RoundedRectangle(cornerRadius: 6))
         .onHover { hovering = $0 }
         .onTapGesture { actions.select(tab) }
@@ -205,15 +223,12 @@ private struct TabCell: View {
 
 private struct TabActivityDot: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.vesperTheme) private var theme
     let status: TabActivityStatus
     @State private var pulsing = false
 
     private var color: Color {
-        switch status {
-        case .running: .accentColor
-        case .needsAttention: .orange
-        case .unread: .purple
-        }
+        TabStripView.activityColor(for: status, theme: theme)
     }
 
     var body: some View {

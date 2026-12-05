@@ -256,73 +256,38 @@ public struct ResolveFolderSyncConflictBody: Encodable, Sendable, Equatable {
 
 public enum FolderSyncAPI {
     public static func list() -> APIRequest<KnowledgeFolderSyncsResponse> {
-        APIRequest(
-            method: "GET",
-            template: "/knowledge/folder-syncs",
-            path: "/api/v1/knowledge/folder-syncs",
-            decode: .json
-        )
+        .get("/knowledge/folder-syncs")
     }
 
     public static func create(_ body: CreateFolderSyncBody) -> APIRequest<FolderSyncMutationResponse> {
-        APIRequest(
-            method: "POST",
-            template: "/knowledge/folder-syncs",
-            path: "/api/v1/knowledge/folder-syncs",
-            body: .json(body),
-            decode: .json
-        )
+        .post("/knowledge/folder-syncs", body: .json(body))
     }
 
     public static func update(id: String, body: UpdateFolderSyncBody) -> APIRequest<KnowledgeFolderSync> {
-        APIRequest(
-            method: "PATCH",
-            template: "/knowledge/folder-syncs/{id}",
-            path: "/api/v1/knowledge/folder-syncs/\(APIPath.escape(id))",
-            body: .json(body),
-            decode: .json
-        )
+        .patch("/knowledge/folder-syncs/\(APIPath.escape(id))", template: "/knowledge/folder-syncs/{id}", body: .json(body))
     }
 
     public static func delete(id: String) -> APIRequest<APIEmpty> {
-        APIRequest(
-            method: "DELETE",
-            template: "/knowledge/folder-syncs/{id}",
-            path: "/api/v1/knowledge/folder-syncs/\(APIPath.escape(id))",
-            decode: .empty
-        )
+        .delete("/knowledge/folder-syncs/\(APIPath.escape(id))", template: "/knowledge/folder-syncs/{id}", decode: .empty)
     }
 
     public static func syncNow(id: String) -> APIRequest<FolderSyncMutationResponse> {
-        APIRequest(
-            method: "POST",
-            template: "/knowledge/folder-syncs/{id}/sync",
-            path: "/api/v1/knowledge/folder-syncs/\(APIPath.escape(id))/sync",
-            decode: .json
-        )
+        .post("/knowledge/folder-syncs/\(APIPath.escape(id))/sync", template: "/knowledge/folder-syncs/{id}/sync")
     }
 
     public static func conflicts(syncId: String, status: String = "open") -> APIRequest<FolderSyncConflictsResponse> {
-        var query: [URLQueryItem] = []
-        if !status.isEmpty {
-            query.append(URLQueryItem(name: "status", value: status))
-        }
-        return APIRequest(
-            method: "GET",
+        .get(
+            "/knowledge/folder-syncs/\(APIPath.escape(syncId))/conflicts",
             template: "/knowledge/folder-syncs/{id}/conflicts",
-            path: "/api/v1/knowledge/folder-syncs/\(APIPath.escape(syncId))/conflicts",
-            query: query,
-            decode: .json
+            query: APIQuery.items(("status", status.isEmpty ? nil : status))
         )
     }
 
     public static func resolveConflict(conflictId: String, resolution: String) -> APIRequest<FolderSyncConflict> {
-        APIRequest(
-            method: "POST",
+        .post(
+            "/knowledge/folder-syncs/conflicts/\(APIPath.escape(conflictId))/resolve",
             template: "/knowledge/folder-syncs/conflicts/{conflict_id}/resolve",
-            path: "/api/v1/knowledge/folder-syncs/conflicts/\(APIPath.escape(conflictId))/resolve",
-            body: .json(ResolveFolderSyncConflictBody(resolution: resolution)),
-            decode: .json
+            body: .json(ResolveFolderSyncConflictBody(resolution: resolution))
         )
     }
 }

@@ -712,19 +712,11 @@ public enum SheetsAPI {
         spaceId: String? = nil,
         limit: Int? = nil
     ) -> APIRequest<SheetWorkbookListResponse> {
-        var params: [URLQueryItem] = []
-        if let query, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            APIQuery.append(&params, "q", query)
-        }
-        APIQuery.append(&params, "space_id", spaceId)
-        APIQuery.append(&params, "limit", limit)
-        return APIRequest(
-            method: "GET",
-            template: "/sheets",
-            path: "/api/v1/sheets",
-            query: params,
-            decode: .json
-        )
+        .get("/sheets", query: APIQuery.items(
+            ("q", query.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }),
+            ("space_id", spaceId),
+            ("limit", limit)
+        ))
     }
 
     /// POST /api/v1/sheets
@@ -734,29 +726,17 @@ public enum SheetsAPI {
         spaceId: String? = nil,
         sheets: [SheetTab]? = nil
     ) -> APIRequest<SheetWorkbookDetail> {
-        let body = CreateSheetWorkbookBody(
+        .post("/sheets", body: .json(CreateSheetWorkbookBody(
             title: title,
             description: description,
             spaceId: spaceId,
             sheets: sheets
-        )
-        return APIRequest(
-            method: "POST",
-            template: "/sheets",
-            path: "/api/v1/sheets",
-            body: .json(body),
-            decode: .json
-        )
+        )))
     }
 
     /// GET /api/v1/sheets/{id}
     public static func getWorkbook(id: String) -> APIRequest<SheetWorkbookDetail> {
-        APIRequest(
-            method: "GET",
-            template: "/sheets/{id}",
-            path: "/api/v1/sheets/\(APIPath.escape(id))",
-            decode: .json
-        )
+        .get("/sheets/\(APIPath.escape(id))", template: "/sheets/{id}")
     }
 
     /// PATCH /api/v1/sheets/{id}
@@ -765,24 +745,16 @@ public enum SheetsAPI {
         title: String? = nil,
         description: String? = nil
     ) -> APIRequest<SheetWorkbookDetail> {
-        let body = UpdateSheetWorkbookMetaBody(title: title, description: description)
-        return APIRequest(
-            method: "PATCH",
+        .patch(
+            "/sheets/\(APIPath.escape(id))",
             template: "/sheets/{id}",
-            path: "/api/v1/sheets/\(APIPath.escape(id))",
-            body: .json(body),
-            decode: .json
+            body: .json(UpdateSheetWorkbookMetaBody(title: title, description: description))
         )
     }
 
     /// DELETE /api/v1/sheets/{id} (204 No Content)
     public static func deleteWorkbook(id: String) -> APIRequest<APIEmpty> {
-        APIRequest(
-            method: "DELETE",
-            template: "/sheets/{id}",
-            path: "/api/v1/sheets/\(APIPath.escape(id))",
-            decode: .empty
-        )
+        .delete("/sheets/\(APIPath.escape(id))", template: "/sheets/{id}", decode: .empty)
     }
 
     /// POST /api/v1/sheets/{id}/mutate
@@ -791,13 +763,10 @@ public enum SheetsAPI {
         baseVersion: Int? = nil,
         ops: [SheetOp]
     ) -> APIRequest<SheetWorkbookDetail> {
-        let body = MutateSheetWorkbookBody(baseVersion: baseVersion, ops: ops)
-        return APIRequest(
-            method: "POST",
+        .post(
+            "/sheets/\(APIPath.escape(id))/mutate",
             template: "/sheets/{id}/mutate",
-            path: "/api/v1/sheets/\(APIPath.escape(id))/mutate",
-            body: .json(body),
-            decode: .json
+            body: .json(MutateSheetWorkbookBody(baseVersion: baseVersion, ops: ops))
         )
     }
 
@@ -808,13 +777,10 @@ public enum SheetsAPI {
         csv: String,
         baseVersion: Int? = nil
     ) -> APIRequest<SheetWorkbookDetail> {
-        let body = ImportSheetCSVBody(sheetName: sheet, csv: csv, baseVersion: baseVersion)
-        return APIRequest(
-            method: "POST",
+        .post(
+            "/sheets/\(APIPath.escape(id))/import-csv",
             template: "/sheets/{id}/import-csv",
-            path: "/api/v1/sheets/\(APIPath.escape(id))/import-csv",
-            body: .json(body),
-            decode: .json
+            body: .json(ImportSheetCSVBody(sheetName: sheet, csv: csv, baseVersion: baseVersion))
         )
     }
 
@@ -823,13 +789,10 @@ public enum SheetsAPI {
         id: String,
         sheet: String? = nil
     ) -> APIRequest<Data> {
-        var params: [URLQueryItem] = []
-        APIQuery.append(&params, "sheet", sheet)
-        return APIRequest(
-            method: "GET",
+        .get(
+            "/sheets/\(APIPath.escape(id))/export-csv",
             template: "/sheets/{id}/export-csv",
-            path: "/api/v1/sheets/\(APIPath.escape(id))/export-csv",
-            query: params,
+            query: APIQuery.items(("sheet", sheet)),
             decode: .raw
         )
     }
@@ -839,11 +802,9 @@ public enum SheetsAPI {
         workbookId: String,
         proposalId: String
     ) -> APIRequest<ApplySheetProposalResult> {
-        APIRequest(
-            method: "POST",
-            template: "/sheets/{id}/proposals/{pid}/apply",
-            path: "/api/v1/sheets/\(APIPath.escape(workbookId))/proposals/\(APIPath.escape(proposalId))/apply",
-            decode: .json
+        .post(
+            "/sheets/\(APIPath.escape(workbookId))/proposals/\(APIPath.escape(proposalId))/apply",
+            template: "/sheets/{id}/proposals/{pid}/apply"
         )
     }
 
@@ -852,11 +813,9 @@ public enum SheetsAPI {
         workbookId: String,
         proposalId: String
     ) -> APIRequest<SheetProposal> {
-        APIRequest(
-            method: "POST",
-            template: "/sheets/{id}/proposals/{pid}/reject",
-            path: "/api/v1/sheets/\(APIPath.escape(workbookId))/proposals/\(APIPath.escape(proposalId))/reject",
-            decode: .json
+        .post(
+            "/sheets/\(APIPath.escape(workbookId))/proposals/\(APIPath.escape(proposalId))/reject",
+            template: "/sheets/{id}/proposals/{pid}/reject"
         )
     }
 
@@ -866,13 +825,10 @@ public enum SheetsAPI {
         sheet: String,
         formula: String
     ) -> APIRequest<EvaluatedSheetCell> {
-        let body = EvaluateSheetFormulaBody(sheet: sheet, formula: formula)
-        return APIRequest(
-            method: "POST",
+        .post(
+            "/sheets/\(APIPath.escape(workbookId))/evaluate",
             template: "/sheets/{id}/evaluate",
-            path: "/api/v1/sheets/\(APIPath.escape(workbookId))/evaluate",
-            body: .json(body),
-            decode: .json
+            body: .json(EvaluateSheetFormulaBody(sheet: sheet, formula: formula))
         )
     }
 }

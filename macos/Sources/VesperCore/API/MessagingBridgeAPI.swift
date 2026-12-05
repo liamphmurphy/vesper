@@ -103,24 +103,38 @@ public struct MessagingBridgeTestResponse: Codable, Sendable, Equatable {
     }
 }
 
+public enum MessagingBridgeAPI {
+    public static func getConfig() -> APIRequest<MessagingBridgeConfigResponse> {
+        .get("/messaging-bridge/config")
+    }
+
+    public static func updateConfig(_ config: MessagingBridgeConfig) -> APIRequest<MessagingBridgeConfigResponse> {
+        .put("/messaging-bridge/config", body: .json(config))
+    }
+
+    public static func sendTestAlert() -> APIRequest<MessagingBridgeTestResponse> {
+        .post("/messaging-bridge/test")
+    }
+
+    public static func listTriage() -> APIRequest<MessagingBridgeTriageListResponse> {
+        .get("/messaging-bridge/triage")
+    }
+}
+
 extension APIClient {
     public func getMessagingBridgeConfig() async throws -> MessagingBridgeConfigResponse {
-        try await get("/api/v1/messaging-bridge/config")
+        try await send(MessagingBridgeAPI.getConfig())
     }
 
     public func updateMessagingBridgeConfig(_ config: MessagingBridgeConfig) async throws -> MessagingBridgeConfigResponse {
-        let body = try JSONEncoder().encode(config)
-        let data = try await request("PUT", "/api/v1/messaging-bridge/config", body: body)
-        return try JSONDecoder().decode(MessagingBridgeConfigResponse.self, from: data)
+        try await send(MessagingBridgeAPI.updateConfig(config))
     }
 
     public func sendMessagingBridgeTestAlert() async throws -> MessagingBridgeTestResponse {
-        let data = try await request("POST", "/api/v1/messaging-bridge/test")
-        return try JSONDecoder().decode(MessagingBridgeTestResponse.self, from: data)
+        try await send(MessagingBridgeAPI.sendTestAlert())
     }
 
     public func listMessagingBridgeTriage() async throws -> [MessagingBridgeTriageItem] {
-        let resp: MessagingBridgeTriageListResponse = try await get("/api/v1/messaging-bridge/triage")
-        return resp.items
+        try await send(MessagingBridgeAPI.listTriage()).items
     }
 }

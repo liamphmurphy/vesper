@@ -747,12 +747,7 @@ public enum EvalsAPI {
 
     /// GET /api/v1/evals/suites
     public static func listSuites() -> APIRequest<EvalSuitesResponse> {
-        APIRequest(
-            method: "GET",
-            template: "/evals/suites",
-            path: "/api/v1/evals/suites",
-            decode: .json
-        )
+        .get("/evals/suites")
     }
 
     /// POST /api/v1/evals/suites
@@ -761,23 +756,12 @@ public enum EvalsAPI {
         description: String = "",
         cases: [EvalCase] = []
     ) -> APIRequest<EvalSuite> {
-        APIRequest(
-            method: "POST",
-            template: "/evals/suites",
-            path: "/api/v1/evals/suites",
-            body: .json(CreateEvalSuiteBody(name: name, description: description, cases: cases)),
-            decode: .json
-        )
+        .post("/evals/suites", body: .json(CreateEvalSuiteBody(name: name, description: description, cases: cases)))
     }
 
     /// GET /api/v1/evals/suites/{id}
     public static func getSuite(id: String) -> APIRequest<EvalSuite> {
-        APIRequest(
-            method: "GET",
-            template: "/evals/suites/{id}",
-            path: "/api/v1/evals/suites/\(APIPath.escape(id))",
-            decode: .json
-        )
+        .get("/evals/suites/\(APIPath.escape(id))", template: "/evals/suites/{id}")
     }
 
     /// PATCH /api/v1/evals/suites/{id}
@@ -787,23 +771,16 @@ public enum EvalsAPI {
         description: String? = nil,
         cases: [EvalCase]? = nil
     ) -> APIRequest<EvalSuite> {
-        APIRequest(
-            method: "PATCH",
+        .patch(
+            "/evals/suites/\(APIPath.escape(id))",
             template: "/evals/suites/{id}",
-            path: "/api/v1/evals/suites/\(APIPath.escape(id))",
-            body: .json(UpdateEvalSuiteBody(name: name, description: description, cases: cases)),
-            decode: .json
+            body: .json(UpdateEvalSuiteBody(name: name, description: description, cases: cases))
         )
     }
 
     /// DELETE /api/v1/evals/suites/{id} (204 No Content)
     public static func deleteSuite(id: String) -> APIRequest<APIEmpty> {
-        APIRequest(
-            method: "DELETE",
-            template: "/evals/suites/{id}",
-            path: "/api/v1/evals/suites/\(APIPath.escape(id))",
-            decode: .empty
-        )
+        .delete("/evals/suites/\(APIPath.escape(id))", template: "/evals/suites/{id}", decode: .empty)
     }
 
     // --- Chat Capture ---
@@ -816,12 +793,10 @@ public enum EvalsAPI {
         name: String = "",
         assertions: [EvalAssertion] = []
     ) -> APIRequest<EvalCaptureChatResponse> {
-        APIRequest(
-            method: "POST",
+        .post(
+            "/evals/suites/\(APIPath.escape(suiteId))/capture-chat",
             template: "/evals/suites/{id}/capture-chat",
-            path: "/api/v1/evals/suites/\(APIPath.escape(suiteId))/capture-chat",
-            body: .json(CaptureEvalChatBody(chatId: chatId, messageSeq: messageSeq, name: name, assertions: assertions)),
-            decode: .json
+            body: .json(CaptureEvalChatBody(chatId: chatId, messageSeq: messageSeq, name: name, assertions: assertions))
         )
     }
 
@@ -829,12 +804,7 @@ public enum EvalsAPI {
 
     /// GET /api/v1/evals/suites/{id}/runs
     public static func listRuns(suiteId: String) -> APIRequest<EvalRunsResponse> {
-        APIRequest(
-            method: "GET",
-            template: "/evals/suites/{id}/runs",
-            path: "/api/v1/evals/suites/\(APIPath.escape(suiteId))/runs",
-            decode: .json
-        )
+        .get("/evals/suites/\(APIPath.escape(suiteId))/runs", template: "/evals/suites/{id}/runs")
     }
 
     /// POST /api/v1/evals/suites/{id}/runs
@@ -846,49 +816,28 @@ public enum EvalsAPI {
         effort: String = "",
         personaId: String? = nil
     ) -> APIRequest<EvalRunDetail> {
-        APIRequest(
-            method: "POST",
+        .post(
+            "/evals/suites/\(APIPath.escape(suiteId))/runs",
             template: "/evals/suites/{id}/runs",
-            path: "/api/v1/evals/suites/\(APIPath.escape(suiteId))/runs",
-            body: .json(ExecuteEvalRunBody(label: label, harness: harness, model: model, effort: effort, personaId: personaId)),
-            decode: .json
+            body: .json(ExecuteEvalRunBody(label: label, harness: harness, model: model, effort: effort, personaId: personaId))
         )
     }
 
     /// GET /api/v1/evals/runs/{runId}
     public static func getRun(runId: String) -> APIRequest<EvalRunDetail> {
-        APIRequest(
-            method: "GET",
-            template: "/evals/runs/{runId}",
-            path: "/api/v1/evals/runs/\(APIPath.escape(runId))",
-            decode: .json
-        )
+        .get("/evals/runs/\(APIPath.escape(runId))", template: "/evals/runs/{runId}")
     }
 
     /// DELETE /api/v1/evals/runs/{runId} (204 No Content)
     public static func deleteRun(runId: String) -> APIRequest<APIEmpty> {
-        APIRequest(
-            method: "DELETE",
-            template: "/evals/runs/{runId}",
-            path: "/api/v1/evals/runs/\(APIPath.escape(runId))",
-            decode: .empty
-        )
+        .delete("/evals/runs/\(APIPath.escape(runId))", template: "/evals/runs/{runId}", decode: .empty)
     }
 
     // --- Comparison ---
 
     /// GET /api/v1/evals/compare?baseline=...&candidate=...
     public static func compareRuns(baselineId: String, candidateId: String) -> APIRequest<EvalRunComparison> {
-        var params: [URLQueryItem] = []
-        APIQuery.append(&params, "baseline", baselineId)
-        APIQuery.append(&params, "candidate", candidateId)
-        return APIRequest(
-            method: "GET",
-            template: "/evals/compare",
-            path: "/api/v1/evals/compare",
-            query: params,
-            decode: .json
-        )
+        .get("/evals/compare", query: APIQuery.items(("baseline", baselineId), ("candidate", candidateId)))
     }
 }
 

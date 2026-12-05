@@ -161,7 +161,9 @@ public enum HomeLogic {
         summary: HomeSummary?,
         spaces: [API.ChatSpace],
         lens: HomeLens,
-        devWorkspaceEnabled: Bool = false
+        devWorkspaceEnabled: Bool = false,
+        showSecondaryTools: Bool = false,
+        optedInToolHrefs: Set<String> = []
     ) -> NavModel {
         let counts = summary?.counts ?? HomeCounts()
         let waitingBadge = counts.totalWaiting > 0 ? "\(counts.totalWaiting)" : nil
@@ -170,19 +172,30 @@ public enum HomeLogic {
         let remBadge = remTotal > 0 ? "\(remTotal)" : nil
         let mailBadge = counts.mailFollowups > 0 ? "\(counts.mailFollowups)" : nil
 
-        let primaryHrefs: Set<String> = ["/mission", "/calendar", "/mail", "/workflows"]
+        let extraTools = AppsHomeLogic.visibleSecondaryTools(
+            devWorkspaceEnabled: devWorkspaceEnabled,
+            showAllSecondary: showSecondaryTools,
+            optedInHrefs: optedInToolHrefs
+        )
+
+        var primaryItems: [NavItem] = [
+            NavItem(id: "nav:/home", title: "Home", icon: "home", href: "/home"),
+            NavItem(id: "nav:/mission", title: "Mission Control", icon: "inbox", trailing: waitingBadge, href: "/mission"),
+            NavItem(id: "nav:/calendar", title: "Calendar", icon: "calendar", trailing: eventsBadge, href: "/calendar"),
+            NavItem(id: "nav:/maps", title: "Map & Places", icon: "map", href: "/maps"),
+            NavItem(id: "nav:/reminders", title: "Reminders", icon: "checklist", trailing: remBadge, href: "/calendar"),
+            NavItem(id: "nav:/mail", title: "Mail Butler", icon: "mail", trailing: mailBadge, href: "/mail"),
+            NavItem(id: "nav:/workflows", title: "Workflows", icon: "bolt", href: "/workflows"),
+            NavItem(id: "nav:/apps", title: "Custom Apps", icon: "dashboard", href: "/apps"),
+        ]
+        if extraTools.isEmpty {
+            primaryItems.append(
+                NavItem(id: "nav:more-tools", title: "More tools\u{2026}", icon: "more", href: "/apps")
+            )
+        }
 
         var sections: [NavSection] = [
-            NavSection(id: "primary", items: [
-                NavItem(id: "nav:/home", title: "Home", icon: "home", href: "/home"),
-                NavItem(id: "nav:/mission", title: "Mission Control", icon: "inbox", trailing: waitingBadge, href: "/mission"),
-                NavItem(id: "nav:/calendar", title: "Calendar", icon: "calendar", trailing: eventsBadge, href: "/calendar"),
-                NavItem(id: "nav:/maps", title: "Map & Places", icon: "map", href: "/maps"),
-                NavItem(id: "nav:/reminders", title: "Reminders", icon: "checklist", trailing: remBadge, href: "/calendar"),
-                NavItem(id: "nav:/mail", title: "Mail Butler", icon: "mail", trailing: mailBadge, href: "/mail"),
-                NavItem(id: "nav:/workflows", title: "Workflows", icon: "bolt", href: "/workflows"),
-                NavItem(id: "nav:/apps", title: "Custom Apps", icon: "dashboard", href: "/apps"),
-            ]),
+            NavSection(id: "primary", items: primaryItems),
         ]
 
         let homeApps = summary?.homeApps ?? []
@@ -202,8 +215,6 @@ public enum HomeLogic {
             ))
         }
 
-        let extraTools = AppsHomeLogic.toolEntries(devWorkspaceEnabled: devWorkspaceEnabled)
-            .filter { !primaryHrefs.contains($0.href) }
         if !extraTools.isEmpty {
             sections.append(NavSection(
                 id: "tools",
@@ -217,7 +228,7 @@ public enum HomeLogic {
                     )
                 },
                 collapsible: true,
-                collapsed: true
+                collapsed: false
             ))
         }
 
@@ -251,6 +262,7 @@ public enum HomeLogic {
             return "/chat?new"
         case .navActivate(navId, let itemId, _):
             if itemId == "nav:/reminders" { return "/calendar" }
+            if itemId == "nav:more-tools" { return "/apps" }
             if itemId.hasPrefix("nav:") {
                 return String(itemId.dropFirst(4))
             }

@@ -896,93 +896,49 @@ public enum ReaderRetentionAPI {
         query: String? = nil,
         limit: Int? = nil
     ) -> APIRequest<ReaderAnnotationListResponse> {
-        var params: [URLQueryItem] = []
-        APIQuery.append(&params, "source_kind", sourceKind)
-        APIQuery.append(&params, "source_id", sourceId)
-        APIQuery.append(&params, "q", query)
-        APIQuery.append(&params, "limit", limit)
-        return APIRequest(
-            method: "GET",
-            template: "/reader/annotations",
-            path: "/api/v1/reader/annotations",
-            query: params,
-            decode: .json
-        )
+        .get("/reader/annotations", query: APIQuery.items(
+            ("source_kind", sourceKind),
+            ("source_id", sourceId),
+            ("q", query),
+            ("limit", limit)
+        ))
     }
 
     /// POST /api/v1/reader/annotations
     public static func createAnnotation(_ body: CreateReaderAnnotationBody) -> APIRequest<ReaderAnnotation> {
-        APIRequest(
-            method: "POST",
-            template: "/reader/annotations",
-            path: "/api/v1/reader/annotations",
-            body: .json(body),
-            decode: .json
-        )
+        .post("/reader/annotations", body: .json(body))
     }
 
     /// PATCH /api/v1/reader/annotations/{id}
     public static func updateAnnotation(id: String, _ body: UpdateReaderAnnotationBody) -> APIRequest<ReaderAnnotation> {
-        APIRequest(
-            method: "PATCH",
-            template: "/reader/annotations/{id}",
-            path: "/api/v1/reader/annotations/\(APIPath.escape(id))",
-            body: .json(body),
-            decode: .json
-        )
+        .patch("/reader/annotations/\(APIPath.escape(id))", template: "/reader/annotations/{id}", body: .json(body))
     }
 
     /// DELETE /api/v1/reader/annotations/{id} (204 No Content)
     public static func deleteAnnotation(id: String) -> APIRequest<APIEmpty> {
-        APIRequest(
-            method: "DELETE",
-            template: "/reader/annotations/{id}",
-            path: "/api/v1/reader/annotations/\(APIPath.escape(id))",
-            decode: .empty
-        )
+        .delete("/reader/annotations/\(APIPath.escape(id))", template: "/reader/annotations/{id}", decode: .empty)
     }
 
     // --- Reading Progress ---
 
     /// GET /api/v1/reader/progress
     public static func getProgress(sourceKind: String, sourceId: String) -> APIRequest<ReaderProgress> {
-        var params: [URLQueryItem] = []
-        APIQuery.append(&params, "source_kind", sourceKind)
-        APIQuery.append(&params, "source_id", sourceId)
-        return APIRequest(
-            method: "GET",
-            template: "/reader/progress",
-            path: "/api/v1/reader/progress",
-            query: params,
-            decode: .json
-        )
+        .get("/reader/progress", query: APIQuery.items(
+            ("source_kind", sourceKind),
+            ("source_id", sourceId)
+        ))
     }
 
     /// PUT /api/v1/reader/progress
     public static func upsertProgress(_ body: UpsertReaderProgressBody) -> APIRequest<ReaderProgress> {
-        APIRequest(
-            method: "PUT",
-            template: "/reader/progress",
-            path: "/api/v1/reader/progress",
-            body: .json(body),
-            decode: .json
-        )
+        .put("/reader/progress", body: .json(body))
     }
 
     // --- Offline Article & Timed Video Transcript ---
 
     /// GET /api/v1/reader/article
     public static func getArticle(itemId: String? = nil, url: String? = nil) -> APIRequest<ReaderArticleView> {
-        var params: [URLQueryItem] = []
-        APIQuery.append(&params, "item_id", itemId)
-        APIQuery.append(&params, "url", url)
-        return APIRequest(
-            method: "GET",
-            template: "/reader/article",
-            path: "/api/v1/reader/article",
-            query: params,
-            decode: .json
-        )
+        .get("/reader/article", query: APIQuery.items(("item_id", itemId), ("url", url)))
     }
 
     /// GET /api/v1/reader/transcript
@@ -991,17 +947,7 @@ public enum ReaderRetentionAPI {
         url: String? = nil,
         lang: String? = nil
     ) -> APIRequest<ReaderTranscriptView> {
-        var params: [URLQueryItem] = []
-        APIQuery.append(&params, "item_id", itemId)
-        APIQuery.append(&params, "url", url)
-        APIQuery.append(&params, "lang", lang)
-        return APIRequest(
-            method: "GET",
-            template: "/reader/transcript",
-            path: "/api/v1/reader/transcript",
-            query: params,
-            decode: .json
-        )
+        .get("/reader/transcript", query: APIQuery.items(("item_id", itemId), ("url", url), ("lang", lang)))
     }
 
     // --- FSRS-5 Active Retention ---
@@ -1015,66 +961,34 @@ public enum ReaderRetentionAPI {
         query: String? = nil,
         limit: Int? = nil
     ) -> APIRequest<RetentionCardListResponse> {
-        var params: [URLQueryItem] = []
-        APIQuery.append(&params, "deck", deck)
-        APIQuery.append(&params, "state", state)
-        APIQuery.append(&params, "due_only", dueOnly)
-        APIQuery.append(&params, "include_suspended", includeSuspended)
-        APIQuery.append(&params, "q", query)
-        APIQuery.append(&params, "limit", limit)
-        return APIRequest(
-            method: "GET",
-            template: "/retention/cards",
-            path: "/api/v1/retention/cards",
-            query: params,
-            decode: .json
-        )
+        .get("/retention/cards", query: APIQuery.items(
+            ("deck", deck),
+            ("state", state),
+            ("due_only", dueOnly),
+            ("include_suspended", includeSuspended),
+            ("q", query),
+            ("limit", limit)
+        ))
     }
 
     /// POST /api/v1/retention/cards
     public static func createCard(_ body: CreateRetentionCardBody) -> APIRequest<RetentionCard> {
-        APIRequest(
-            method: "POST",
-            template: "/retention/cards",
-            path: "/api/v1/retention/cards",
-            body: .json(body),
-            decode: .json
-        )
+        .post("/retention/cards", body: .json(body))
     }
 
     /// PATCH /api/v1/retention/cards/{id}
     public static func updateCard(id: String, _ body: UpdateRetentionCardBody) -> APIRequest<RetentionCard> {
-        APIRequest(
-            method: "PATCH",
-            template: "/retention/cards/{id}",
-            path: "/api/v1/retention/cards/\(APIPath.escape(id))",
-            body: .json(body),
-            decode: .json
-        )
+        .patch("/retention/cards/\(APIPath.escape(id))", template: "/retention/cards/{id}", body: .json(body))
     }
 
     /// DELETE /api/v1/retention/cards/{id} (204 No Content)
     public static func deleteCard(id: String) -> APIRequest<APIEmpty> {
-        APIRequest(
-            method: "DELETE",
-            template: "/retention/cards/{id}",
-            path: "/api/v1/retention/cards/\(APIPath.escape(id))",
-            decode: .empty
-        )
+        .delete("/retention/cards/\(APIPath.escape(id))", template: "/retention/cards/{id}", decode: .empty)
     }
 
     /// GET /api/v1/retention/queue
     public static func getQueue(deck: String? = nil, limit: Int? = nil) -> APIRequest<RetentionQueueResponse> {
-        var params: [URLQueryItem] = []
-        APIQuery.append(&params, "deck", deck)
-        APIQuery.append(&params, "limit", limit)
-        return APIRequest(
-            method: "GET",
-            template: "/retention/queue",
-            path: "/api/v1/retention/queue",
-            query: params,
-            decode: .json
-        )
+        .get("/retention/queue", query: APIQuery.items(("deck", deck), ("limit", limit)))
     }
 
     /// POST /api/v1/retention/cards/{id}/review
@@ -1083,22 +997,18 @@ public enum ReaderRetentionAPI {
         rating: RetentionRating,
         durationMs: Int
     ) -> APIRequest<RetentionReviewResult> {
-        APIRequest(
-            method: "POST",
+        .post(
+            "/retention/cards/\(APIPath.escape(id))/review",
             template: "/retention/cards/{id}/review",
-            path: "/api/v1/retention/cards/\(APIPath.escape(id))/review",
-            body: .json(ReviewRetentionCardBody(rating: rating, durationMs: durationMs)),
-            decode: .json
+            body: .json(ReviewRetentionCardBody(rating: rating, durationMs: durationMs))
         )
     }
 
     /// POST /api/v1/retention/cards/from-course/{courseId}
     public static func seedCardsFromCourse(courseId: String) -> APIRequest<RetentionSeedCourseResult> {
-        APIRequest(
-            method: "POST",
-            template: "/retention/cards/from-course/{courseId}",
-            path: "/api/v1/retention/cards/from-course/\(APIPath.escape(courseId))",
-            decode: .json
+        .post(
+            "/retention/cards/from-course/\(APIPath.escape(courseId))",
+            template: "/retention/cards/from-course/{courseId}"
         )
     }
 
@@ -1109,12 +1019,10 @@ public enum ReaderRetentionAPI {
         back: String? = nil,
         deck: String? = nil
     ) -> APIRequest<RetentionCard> {
-        APIRequest(
-            method: "POST",
+        .post(
+            "/retention/cards/from-annotation/\(APIPath.escape(annotationId))",
             template: "/retention/cards/from-annotation/{annotationId}",
-            path: "/api/v1/retention/cards/from-annotation/\(APIPath.escape(annotationId))",
-            body: .json(CreateCardFromAnnotationBody(front: front, back: back, deck: deck)),
-            decode: .json
+            body: .json(CreateCardFromAnnotationBody(front: front, back: back, deck: deck))
         )
     }
 }

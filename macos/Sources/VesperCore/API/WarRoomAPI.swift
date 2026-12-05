@@ -1020,132 +1020,74 @@ public enum WarRoomAPI {
 
     /// 1. `GET /api/v1/war-room/sessions`
     public static func listSessions() -> APIRequest<WarRoomSessionListResponse> {
-        APIRequest(
-            method: "GET",
-            template: "/war-room/sessions",
-            path: "/api/v1/war-room/sessions",
-            decode: .json
-        )
+        APIRequest.get("/war-room/sessions")
     }
 
     /// 2. `POST /api/v1/war-room/sessions`
     public static func createSession(_ body: CreateWarRoomSessionRequest) -> APIRequest<WarRoomSessionDetail> {
-        APIRequest(
-            method: "POST",
-            template: "/war-room/sessions",
-            path: "/api/v1/war-room/sessions",
-            body: .json(body),
-            decode: .json
-        )
+        APIRequest.post("/war-room/sessions", body: .json(body))
     }
 
     /// 3. `GET /api/v1/war-room/sessions/{id}`
     public static func getSession(id: String) -> APIRequest<WarRoomSessionDetail> {
-        APIRequest(
-            method: "GET",
-            template: "/war-room/sessions/{id}",
-            path: "/api/v1/war-room/sessions/\(APIPath.escape(id))",
-            decode: .json
-        )
+        APIRequest.get("/war-room/sessions/\(APIPath.escape(id))", template: "/war-room/sessions/{id}")
     }
 
     /// 4. `DELETE /api/v1/war-room/sessions/{id}`
     public static func deleteSession(id: String) -> APIRequest<APIEmpty> {
-        APIRequest(
-            method: "DELETE",
-            template: "/war-room/sessions/{id}",
-            path: "/api/v1/war-room/sessions/\(APIPath.escape(id))",
-            decode: .empty
-        )
+        APIRequest.delete("/war-room/sessions/\(APIPath.escape(id))", template: "/war-room/sessions/{id}", decode: .empty)
     }
 
     /// 5. `POST /api/v1/war-room/sessions/{id}/run`
     public static func runSession(id: String, phase: String? = "all") -> APIRequest<WarRoomSessionDetail> {
-        APIRequest(
-            method: "POST",
+        APIRequest.post(
+            "/war-room/sessions/\(APIPath.escape(id))/run",
             template: "/war-room/sessions/{id}/run",
-            path: "/api/v1/war-room/sessions/\(APIPath.escape(id))/run",
-            body: .json(RunWarRoomDeliberationRequest(phase: phase)),
-            decode: .json
+            body: .json(RunWarRoomDeliberationRequest(phase: phase))
         )
     }
 
     /// 6. `POST /api/v1/war-room/sessions/{id}/commit`
     public static func commitDecision(sessionId: String, body: CommitWarRoomDecisionRequest) -> APIRequest<WarRoomDecisionEntry> {
-        APIRequest(
-            method: "POST",
+        APIRequest.post(
+            "/war-room/sessions/\(APIPath.escape(sessionId))/commit",
             template: "/war-room/sessions/{id}/commit",
-            path: "/api/v1/war-room/sessions/\(APIPath.escape(sessionId))/commit",
-            body: .json(body),
-            decode: .json
+            body: .json(body)
         )
     }
 
     /// 7. `GET /api/v1/war-room/decisions`
     public static func listDecisions(status: String? = nil) -> APIRequest<WarRoomDecisionListResponse> {
-        var params: [URLQueryItem] = []
-        if let status, !status.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            APIQuery.append(&params, "status", status)
-        }
-        return APIRequest(
-            method: "GET",
-            template: "/war-room/decisions",
-            path: "/api/v1/war-room/decisions",
-            query: params,
-            decode: .json
-        )
+        let statusParam = status.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+        return APIRequest.get("/war-room/decisions", query: APIQuery.items(("status", statusParam)))
     }
 
     /// 8. `POST /api/v1/war-room/decisions`
     public static func createStandaloneDecision(_ body: CommitWarRoomDecisionRequest) -> APIRequest<WarRoomDecisionEntry> {
-        APIRequest(
-            method: "POST",
-            template: "/war-room/decisions",
-            path: "/api/v1/war-room/decisions",
-            body: .json(body),
-            decode: .json
-        )
+        APIRequest.post("/war-room/decisions", body: .json(body))
     }
 
     /// 9. `GET /api/v1/war-room/decisions/due`
     public static func listDueDecisions() -> APIRequest<WarRoomDecisionListResponse> {
-        APIRequest(
-            method: "GET",
-            template: "/war-room/decisions/due",
-            path: "/api/v1/war-room/decisions/due",
-            decode: .json
-        )
+        APIRequest.get("/war-room/decisions/due")
     }
 
     /// 10. `POST /api/v1/war-room/decisions/{id}/outcome`
     public static func recordOutcome(decisionId: String, body: RecordWarRoomOutcomeRequest) -> APIRequest<WarRoomDecisionEntry> {
-        APIRequest(
-            method: "POST",
+        APIRequest.post(
+            "/war-room/decisions/\(APIPath.escape(decisionId))/outcome",
             template: "/war-room/decisions/{id}/outcome",
-            path: "/api/v1/war-room/decisions/\(APIPath.escape(decisionId))/outcome",
-            body: .json(body),
-            decode: .json
+            body: .json(body)
         )
     }
 
     /// 11. `GET /api/v1/war-room/calibration`
     public static func getCalibration() -> APIRequest<WarRoomCalibrationStats> {
-        APIRequest(
-            method: "GET",
-            template: "/war-room/calibration",
-            path: "/api/v1/war-room/calibration",
-            decode: .json
-        )
+        APIRequest.get("/war-room/calibration")
     }
 
     /// 12. `POST /api/v1/war-room/suggest-panel`
     public static func suggestPanel(_ body: SuggestWarRoomPanelRequest) -> APIRequest<SuggestWarRoomPanelResponse> {
-        APIRequest(
-            method: "POST",
-            template: "/war-room/suggest-panel",
-            path: "/api/v1/war-room/suggest-panel",
-            body: .json(body),
-            decode: .json
-        )
+        APIRequest.post("/war-room/suggest-panel", body: .json(body))
     }
 }

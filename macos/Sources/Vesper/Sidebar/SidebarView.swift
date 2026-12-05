@@ -178,19 +178,19 @@ private struct AreaButton: View {
     @State private var hovered = false
 
     var body: some View {
-        let accent = theme.palette.accent
+        let p = theme.palette
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 14, weight: selected ? .medium : .regular))
-                .foregroundStyle(selected ? accent : Color.secondary)
+                .foregroundStyle(selected ? p.accent : p.secondaryText)
                 .frame(maxWidth: .infinity, minHeight: 28)
                 .background(
                     RoundedRectangle(cornerRadius: 6)
-                        .fill(selected ? accent.opacity(0.16) : hovered ? Color.primary.opacity(0.08) : Color.clear)
+                        .fill(selected ? p.selected : hovered ? p.hover : Color.clear)
                 )
                 .overlay(alignment: .topTrailing) {
                     if let badge {
-                        Circle().fill((badge.tone ?? .neutral).color).frame(width: 6, height: 6).padding(.top, 4).padding(.trailing, 8)
+                        Circle().fill(BadgeView.toneColor(badge.tone, theme: theme)).frame(width: 6, height: 6).padding(.top, 4).padding(.trailing, 8)
                     }
                 }
                 .contentShape(Rectangle())
@@ -257,9 +257,14 @@ private struct NavHeader: View {
         }
         VStack(alignment: .leading, spacing: 6) {
             if nav.title != nil || nav.search != nil || !(nav.actions ?? []).isEmpty {
+                let p = theme.palette
                 HStack(spacing: 5) {
                     if let title = nav.title {
-                        Text(title).font(theme.scaledFont(size: 12, weight: .semibold)).lineLimit(1).layoutPriority(1)
+                        Text(title)
+                            .font(theme.scaledFont(size: 12, weight: .semibold))
+                            .foregroundStyle(p.text)
+                            .lineLimit(1)
+                            .layoutPriority(1)
                     }
                     if let promotedBadge {
                         BadgeView(text: promotedBadge.text, tone: promotedBadge.tone)
@@ -269,7 +274,7 @@ private struct NavHeader: View {
                         Button {
                             if searchOpen { closeSearch() } else { searchOpen = true }
                         } label: {
-                            Image(systemName: "magnifyingglass").foregroundStyle(searchOpen ? Color.accentColor : Color.secondary)
+                            Image(systemName: "magnifyingglass").foregroundStyle(searchOpen ? p.accent : p.secondaryText)
                         }
                         .buttonStyle(.borderless)
                         .help(searchOpen ? "Close search" : "Search")
@@ -350,6 +355,7 @@ private struct NavHeader: View {
 private struct ActionButton: View {
     let action: NavAction
     let onChoose: (String?) -> Void
+    @Environment(\.vesperTheme) private var theme
     @State private var hovered = false
 
     var body: some View {
@@ -383,6 +389,7 @@ private struct ActionButton: View {
     }
 
     @ViewBuilder private var buttonFace: some View {
+        let p = theme.palette
         let symbol = SidebarIcons.symbolName(action.icon)
         if action.showsLabel == true {
             let accent = action.accent == true
@@ -393,27 +400,27 @@ private struct ActionButton: View {
                     .font(.system(size: 11, weight: .medium))
                     .lineLimit(1)
             }
-            .foregroundStyle(accent ? Color.accentColor : Color.primary)
+            .foregroundStyle(accent ? p.accent : p.text)
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
             .background(
                 Capsule().fill(
                     accent
-                        ? Color.accentColor.opacity(hovered ? 0.22 : 0.14)
-                        : Color.primary.opacity(hovered ? 0.14 : 0.08)
+                        ? p.accent.opacity(hovered ? 0.22 : 0.14)
+                        : (hovered ? p.hover : p.hover.opacity(0.7))
                 )
             )
             .overlay(
                 Capsule().strokeBorder(
                     accent
-                        ? Color.accentColor.opacity(0.32)
-                        : Color.primary.opacity(hovered ? 0.22 : 0.14),
+                        ? p.accent.opacity(0.32)
+                        : p.border,
                     lineWidth: 0.5
                 )
             )
             .contentShape(Capsule())
         } else {
-            let tint = action.accent == true ? Color.accentColor : Color.secondary
+            let tint = action.accent == true ? p.accent : p.secondaryText
             Image(systemName: symbol).foregroundStyle(tint)
         }
     }
@@ -533,7 +540,7 @@ private struct NavSectionView: View {
                     HStack(spacing: 6) {
                         Text(title)
                             .font(theme.scaledFont(size: 11, weight: .semibold))
-                            .foregroundStyle(titleHovered ? Color.primary : Color.secondary)
+                            .foregroundStyle(titleHovered ? theme.palette.text : theme.palette.secondaryText)
                             .lineLimit(1)
                         if let badge = section.badge { BadgeView(text: badge.text, tone: badge.tone) }
                         Spacer(minLength: 0)
@@ -559,7 +566,7 @@ private struct NavSectionView: View {
     @ViewBuilder private var rows: some View {
         if section.items.isEmpty {
             if let empty = section.emptyText {
-                Text(empty).font(theme.font(.small)).foregroundStyle(.secondary)
+                Text(empty).font(theme.font(.small)).foregroundStyle(theme.palette.secondaryText)
                     .lineLimit(nil).fixedSize(horizontal: false, vertical: true).selectionDisabled()
             }
         } else {
@@ -631,32 +638,38 @@ private struct NavRowLabel: View {
     @Environment(\.vesperTheme) private var theme
 
     var body: some View {
+        let p = theme.palette
         let isActionRow = item.icon == "plus" && item.avatar == nil
         HStack(spacing: 7) {
             if let status = item.status {
-                Circle().fill(status.color).frame(width: 7, height: 7)
+                Circle().fill(BadgeView.toneColor(status, theme: theme)).frame(width: 7, height: 7)
             }
             if let avatar = item.avatar {
                 AvatarView(avatar: avatar)
             } else if let icon = item.icon {
                 Image(systemName: SidebarIcons.symbolName(icon))
                     .font(theme.scaledFont(size: isActionRow ? 10.5 : 12, weight: isActionRow ? .medium : .regular))
-                    .foregroundStyle(isSelected ? theme.palette.accent : Color.secondary)
+                    .foregroundStyle(isSelected ? p.accent : p.secondaryText)
                     .frame(width: isActionRow ? 12 : 16)
             }
             VStack(alignment: .leading, spacing: 1) {
                 Text(item.title)
                     .font(isActionRow ? theme.font(.small) : theme.font(.body))
-                    .foregroundStyle(isActionRow ? Color.secondary : Color.primary)
+                    .foregroundStyle(isActionRow ? p.secondaryText : p.text)
                     .lineLimit(1)
-                if let sub = item.subtitle { Text(sub).font(theme.scaledFont(size: 11)).foregroundStyle(.secondary).lineLimit(1) }
+                if let sub = item.subtitle {
+                    Text(sub)
+                        .font(theme.scaledFont(size: 11))
+                        .foregroundStyle(p.secondaryText)
+                        .lineLimit(1)
+                }
             }
             Spacer(minLength: 4)
             if let trailing = item.trailing {
                 Text(trailing)
                     .font(theme.scaledFont(size: 11))
                     .monospacedDigit()
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(p.secondaryText)
             }
             if let badge = item.badge { BadgeView(text: badge.text, tone: badge.tone) }
         }
@@ -690,13 +703,26 @@ struct AvatarView: View {
 struct BadgeView: View {
     let text: String?
     let tone: Tone?
+    @Environment(\.vesperTheme) private var theme
+
+    static func toneColor(_ tone: Tone?, theme: ThemeTokens) -> Color {
+        switch tone ?? .neutral {
+        case .neutral: theme.palette.secondaryText
+        case .accent: theme.palette.accent
+        case .done: theme.swiftUIColor("state-done", fallback: .green)
+        case .human: theme.swiftUIColor("state-human", fallback: .purple)
+        case .blocked: theme.swiftUIColor("pill-blocked-fg", fallback: .orange)
+        case .warning: theme.swiftUIColor("state-progress", fallback: .yellow)
+        case .danger: theme.swiftUIColor("pill-blocked-fg", fallback: .red)
+        }
+    }
 
     var body: some View {
-        let color = (tone ?? .neutral).color
+        let color = Self.toneColor(tone, theme: theme)
         if let text, !text.isEmpty {
             Text(text).font(.caption2.weight(.semibold)).foregroundStyle(.white)
                 .padding(.horizontal, 6).padding(.vertical, 1)
-                .background(Capsule().fill(tone == nil || tone == .neutral ? Color.secondary : color))
+                .background(Capsule().fill(color))
         } else {
             Circle().fill(color).frame(width: 7, height: 7)
         }

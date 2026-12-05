@@ -1698,27 +1698,14 @@ public enum PRWorkbenchAPI {
 
     /// 1. `GET /api/v1/github/prs`
     public static func listPRs(scope: String = "all", refresh: Bool = false) -> APIRequest<WorkbenchPRFeed> {
-        var params: [URLQueryItem] = []
-        APIQuery.append(&params, "scope", scope)
-        if refresh {
-            APIQuery.append(&params, "refresh", "1")
-        }
-        return APIRequest(
-            method: "GET",
-            template: "/github/prs",
-            path: "/api/v1/github/prs",
-            query: params,
-            decode: .json
-        )
+        APIRequest.get("/github/prs", query: APIQuery.items(("scope", scope), ("refresh", refresh ? "1" : nil)))
     }
 
     /// 2. `GET /api/v1/github/prs/{owner}/{repo}/{number}`
     public static func getPRDetail(owner: String, repo: String, number: Int) -> APIRequest<PRDetailEnvelope> {
-        APIRequest(
-            method: "GET",
-            template: "/github/prs/{owner}/{repo}/{number}",
-            path: "/api/v1/github/prs/\(APIPath.escape(owner))/\(APIPath.escape(repo))/\(number)",
-            decode: .json
+        APIRequest.get(
+            "/github/prs/\(APIPath.escape(owner))/\(APIPath.escape(repo))/\(number)",
+            template: "/github/prs/{owner}/{repo}/{number}"
         )
     }
 
@@ -1731,33 +1718,27 @@ public enum PRWorkbenchAPI {
         patchHash: String,
         viewed: Bool
     ) -> APIRequest<PRFileViewedResponse> {
-        APIRequest(
-            method: "PUT",
+        APIRequest.put(
+            "/github/prs/\(APIPath.escape(owner))/\(APIPath.escape(repo))/\(number)/viewed",
             template: "/github/prs/{owner}/{repo}/{number}/viewed",
-            path: "/api/v1/github/prs/\(APIPath.escape(owner))/\(APIPath.escape(repo))/\(number)/viewed",
-            body: .json(PRFileViewedBody(path: path, patchHash: patchHash, viewed: viewed)),
-            decode: .json
+            body: .json(PRFileViewedBody(path: path, patchHash: patchHash, viewed: viewed))
         )
     }
 
     /// 3. `GET /api/v1/github/prs/{owner}/{repo}/{number}/checks/{check_id}/log`
     public static func getCheckLog(owner: String, repo: String, number: Int, checkId: Int64) -> APIRequest<PRCheckRunLog> {
-        APIRequest(
-            method: "GET",
-            template: "/github/prs/{owner}/{repo}/{number}/checks/{check_id}/log",
-            path: "/api/v1/github/prs/\(APIPath.escape(owner))/\(APIPath.escape(repo))/\(number)/checks/\(checkId)/log",
-            decode: .json
+        APIRequest.get(
+            "/github/prs/\(APIPath.escape(owner))/\(APIPath.escape(repo))/\(number)/checks/\(checkId)/log",
+            template: "/github/prs/{owner}/{repo}/{number}/checks/{check_id}/log"
         )
     }
 
     /// 4. `POST /api/v1/github/prs/{owner}/{repo}/{number}/prereview`
     public static func runPreReview(owner: String, repo: String, number: Int, angles: [String]? = nil) -> APIRequest<PRPreReviewResponse> {
-        APIRequest(
-            method: "POST",
+        APIRequest.post(
+            "/github/prs/\(APIPath.escape(owner))/\(APIPath.escape(repo))/\(number)/prereview",
             template: "/github/prs/{owner}/{repo}/{number}/prereview",
-            path: "/api/v1/github/prs/\(APIPath.escape(owner))/\(APIPath.escape(repo))/\(number)/prereview",
-            body: .json(PRPreReviewBody(angles: angles)),
-            decode: .json
+            body: .json(PRPreReviewBody(angles: angles))
         )
     }
 
@@ -1773,10 +1754,9 @@ public enum PRWorkbenchAPI {
         title: String = "",
         prUrl: String = ""
     ) -> APIRequest<PRReviewRecord> {
-        APIRequest(
-            method: "PUT",
+        APIRequest.put(
+            "/github/prs/\(APIPath.escape(owner))/\(APIPath.escape(repo))/\(number)/review",
             template: "/github/prs/{owner}/{repo}/{number}/review",
-            path: "/api/v1/github/prs/\(APIPath.escape(owner))/\(APIPath.escape(repo))/\(number)/review",
             body: .json(PRDraftReviewBody(
                 event: event,
                 body: body,
@@ -1784,8 +1764,7 @@ public enum PRWorkbenchAPI {
                 baseSha: baseSha,
                 title: title,
                 prUrl: prUrl
-            )),
-            decode: .json
+            ))
         )
     }
 
@@ -1802,10 +1781,9 @@ public enum PRWorkbenchAPI {
         reviewId: String? = nil,
         headSha: String = ""
     ) -> APIRequest<PRReviewCommentRecord> {
-        APIRequest(
-            method: "POST",
+        APIRequest.post(
+            "/github/prs/\(APIPath.escape(owner))/\(APIPath.escape(repo))/\(number)/comments",
             template: "/github/prs/{owner}/{repo}/{number}/comments",
-            path: "/api/v1/github/prs/\(APIPath.escape(owner))/\(APIPath.escape(repo))/\(number)/comments",
             body: .json(PRAddCommentBody(
                 reviewId: reviewId,
                 path: path,
@@ -1814,8 +1792,7 @@ public enum PRWorkbenchAPI {
                 startLine: startLine,
                 body: body,
                 headSha: headSha
-            )),
-            decode: .json
+            ))
         )
     }
 
@@ -1827,44 +1804,30 @@ public enum PRWorkbenchAPI {
         side: String? = nil,
         startLine: Int? = nil
     ) -> APIRequest<PRReviewCommentRecord> {
-        APIRequest(
-            method: "PATCH",
+        APIRequest.patch(
+            "/github/prs/comments/\(APIPath.escape(commentId))",
             template: "/github/prs/comments/{id}",
-            path: "/api/v1/github/prs/comments/\(APIPath.escape(commentId))",
-            body: .json(PRUpdateCommentBody(body: body, line: line, side: side, startLine: startLine)),
-            decode: .json
+            body: .json(PRUpdateCommentBody(body: body, line: line, side: side, startLine: startLine))
         )
     }
 
     /// 7b. `DELETE /api/v1/github/prs/comments/{id}` (204 No Content)
     public static func deleteComment(commentId: String) -> APIRequest<APIEmpty> {
-        APIRequest(
-            method: "DELETE",
-            template: "/github/prs/comments/{id}",
-            path: "/api/v1/github/prs/comments/\(APIPath.escape(commentId))",
-            decode: .empty
-        )
+        APIRequest.delete("/github/prs/comments/\(APIPath.escape(commentId))", template: "/github/prs/comments/{id}", decode: .empty)
     }
 
     /// 8a. `POST /api/v1/github/prs/comments/{id}/promote`
     public static func promoteSuggestion(commentId: String, body: String = "") -> APIRequest<PRReviewCommentRecord> {
-        APIRequest(
-            method: "POST",
+        APIRequest.post(
+            "/github/prs/comments/\(APIPath.escape(commentId))/promote",
             template: "/github/prs/comments/{id}/promote",
-            path: "/api/v1/github/prs/comments/\(APIPath.escape(commentId))/promote",
-            body: .json(PRPromoteSuggestionBody(body: body)),
-            decode: .json
+            body: .json(PRPromoteSuggestionBody(body: body))
         )
     }
 
     /// 8b. `POST /api/v1/github/prs/comments/{id}/dismiss`
     public static func dismissSuggestion(commentId: String) -> APIRequest<PRReviewCommentRecord> {
-        APIRequest(
-            method: "POST",
-            template: "/github/prs/comments/{id}/dismiss",
-            path: "/api/v1/github/prs/comments/\(APIPath.escape(commentId))/dismiss",
-            decode: .json
-        )
+        APIRequest.post("/github/prs/comments/\(APIPath.escape(commentId))/dismiss", template: "/github/prs/comments/{id}/dismiss")
     }
 
     /// 9. `POST /api/v1/github/prs/reviews/{id}/submit`
@@ -1874,23 +1837,16 @@ public enum PRWorkbenchAPI {
         body: String = "",
         commitId: String = ""
     ) -> APIRequest<PRSubmitReviewResponse> {
-        APIRequest(
-            method: "POST",
+        APIRequest.post(
+            "/github/prs/reviews/\(APIPath.escape(reviewId))/submit",
             template: "/github/prs/reviews/{id}/submit",
-            path: "/api/v1/github/prs/reviews/\(APIPath.escape(reviewId))/submit",
-            body: .json(PRSubmitReviewBody(event: event, body: body, commitId: commitId)),
-            decode: .json
+            body: .json(PRSubmitReviewBody(event: event, body: body, commitId: commitId))
         )
     }
 
     /// 10. `POST /api/v1/github/prs/reviews/{id}/reject`
     public static func rejectReview(reviewId: String) -> APIRequest<PRReviewRecord> {
-        APIRequest(
-            method: "POST",
-            template: "/github/prs/reviews/{id}/reject",
-            path: "/api/v1/github/prs/reviews/\(APIPath.escape(reviewId))/reject",
-            decode: .json
-        )
+        APIRequest.post("/github/prs/reviews/\(APIPath.escape(reviewId))/reject", template: "/github/prs/reviews/{id}/reject")
     }
 
     /// 11a. `POST /api/v1/github/prs/{owner}/{repo}/{number}/threads/reply`
@@ -1901,12 +1857,10 @@ public enum PRWorkbenchAPI {
         inReplyToId: Int64,
         body: String
     ) -> APIRequest<PRReviewCommentItem> {
-        APIRequest(
-            method: "POST",
+        APIRequest.post(
+            "/github/prs/\(APIPath.escape(owner))/\(APIPath.escape(repo))/\(number)/threads/reply",
             template: "/github/prs/{owner}/{repo}/{number}/threads/reply",
-            path: "/api/v1/github/prs/\(APIPath.escape(owner))/\(APIPath.escape(repo))/\(number)/threads/reply",
-            body: .json(PRReplyThreadBody(inReplyToId: inReplyToId, body: body)),
-            decode: .json
+            body: .json(PRReplyThreadBody(inReplyToId: inReplyToId, body: body))
         )
     }
 
@@ -1918,12 +1872,10 @@ public enum PRWorkbenchAPI {
         threadNodeId: String,
         resolved: Bool
     ) -> APIRequest<PRResolveThreadResponse> {
-        APIRequest(
-            method: "POST",
+        APIRequest.post(
+            "/github/prs/\(APIPath.escape(owner))/\(APIPath.escape(repo))/\(number)/threads/resolve",
             template: "/github/prs/{owner}/{repo}/{number}/threads/resolve",
-            path: "/api/v1/github/prs/\(APIPath.escape(owner))/\(APIPath.escape(repo))/\(number)/threads/resolve",
-            body: .json(PRResolveThreadBody(threadNodeId: threadNodeId, resolved: resolved)),
-            decode: .json
+            body: .json(PRResolveThreadBody(threadNodeId: threadNodeId, resolved: resolved))
         )
     }
 
@@ -1935,12 +1887,10 @@ public enum PRWorkbenchAPI {
         mode: String = "all",
         extraInstructions: String = ""
     ) -> APIRequest<PRFixLoopResponse> {
-        APIRequest(
-            method: "POST",
+        APIRequest.post(
+            "/github/prs/\(APIPath.escape(owner))/\(APIPath.escape(repo))/\(number)/fix-loop",
             template: "/github/prs/{owner}/{repo}/{number}/fix-loop",
-            path: "/api/v1/github/prs/\(APIPath.escape(owner))/\(APIPath.escape(repo))/\(number)/fix-loop",
-            body: .json(PRFixLoopBody(mode: mode, extraInstructions: extraInstructions)),
-            decode: .json
+            body: .json(PRFixLoopBody(mode: mode, extraInstructions: extraInstructions))
         )
     }
 }

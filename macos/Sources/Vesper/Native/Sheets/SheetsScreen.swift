@@ -1,6 +1,4 @@
-import AppKit
 import SwiftUI
-import UniformTypeIdentifiers
 import VesperCore
 
 /// Native Sheets editor screen at `/sheets/:id` (Sheets lives in Knowledge; `/sheets` redirects
@@ -121,8 +119,8 @@ struct SheetsScreen: View {
 
 // MARK: - Workbook Editor (/sheets/:id)
 
-private struct SheetsWorkbookEditorView: View {
-    @Environment(NativeScreenContext.self) private var context
+struct SheetsWorkbookEditorView: View {
+    @Environment(NativeScreenContext.self) var context
     @Environment(\.vesperTheme) private var theme
 
     let workbookId: String
@@ -132,62 +130,62 @@ private struct SheetsWorkbookEditorView: View {
     let onNewWorkbook: () -> Void
     let onRequestDeleteWorkbook: (String) -> Void
 
-    @State private var detail: SheetWorkbookDetail?
-    @State private var loading = true
-    @State private var saving = false
-    @State private var errorMessage: String?
+    @State var detail: SheetWorkbookDetail? = nil
+    @State var loading = true
+    @State var saving = false
+    @State var errorMessage: String? = nil
 
-    @State private var activeSheetIndex = 0
-    @State private var selectedCell = "A1"
-    @State private var formulaInput = ""
-    @State private var editingCellRef: String?
-    @State private var inlineInput = ""
+    @State var activeSheetIndex = 0
+    @State var selectedCell = "A1"
+    @State var formulaInput = ""
+    @State var editingCellRef: String? = nil
+    @State var inlineInput = ""
 
-    @State private var livePreview: EvaluatedSheetCell?
-    @State private var evaluatingPreview = false
-    @State private var previewTask: Task<Void, Never>?
+    @State var livePreview: EvaluatedSheetCell? = nil
+    @State var evaluatingPreview = false
+    @State var previewTask: Task<Void, Never>? = nil
 
-    @State private var expandedProposalIds: Set<String> = []
-    @State private var busyProposalId: String?
+    @State var expandedProposalIds: Set<String> = []
+    @State var busyProposalId: String? = nil
 
-    @State private var importCSVOpen = false
-    @State private var newSheetOpen = false
+    @State var importCSVOpen = false
+    @State var newSheetOpen = false
     @State private var renameWorkbookOpen = false
-    @State private var deleteConfirmOpen = false
+    @State var deleteConfirmOpen = false
 
     // Pillar 4: Bidirectional Data Layer state
-    @State private var bindings: [SheetBaseBinding] = []
-    @State private var feeds: [SheetDataFeed] = []
-    @State private var charts: [SheetChartRecord] = []
-    @State private var evaluatedCharts: [String: SheetEvaluatedChart] = [:]
-    @State private var syncingBinding = false
-    @State private var baseBindingOpen = false
-    @State private var feedsImportOpen = false
+    @State var bindings: [SheetBaseBinding] = []
+    @State var feeds: [SheetDataFeed] = []
+    @State var charts: [SheetChartRecord] = []
+    @State var evaluatedCharts: [String: SheetEvaluatedChart] = [:]
+    @State var syncingBinding = false
+    @State var baseBindingOpen = false
+    @State var feedsImportOpen = false
     @State private var chartBuilderOpen = false
     @State private var editingChart: SheetChartRecord?
-    @State private var studioOpen = false
-    @State private var studioTab: StudioTab = .charts
+    @State var studioOpen = false
+    @State var studioTab: StudioTab = .charts
 
-    private enum StudioTab: String, CaseIterable {
+    enum StudioTab: String, CaseIterable {
         case charts = "Charts"
         case pivot = "Pivot Summary"
     }
 
     @FocusState private var formulaBarFocused: Bool
-    @FocusState private var inlineFieldFocused: Bool
+    @FocusState var inlineFieldFocused: Bool
 
-    private var activeBaseBinding: SheetBaseBinding? {
+    var activeBaseBinding: SheetBaseBinding? {
         guard let name = activeSheet?.name else { return nil }
         return bindings.first { $0.sheetName.caseInsensitiveCompare(name) == .orderedSame }
     }
 
-    private var activeSheet: SheetTab? {
+    var activeSheet: SheetTab? {
         guard let sheets = detail?.workbook.sheets, !sheets.isEmpty else { return nil }
         let idx = max(0, min(activeSheetIndex, sheets.count - 1))
         return sheets[idx]
     }
 
-    private var activeEvaluatedSheet: EvaluatedSheetTab? {
+    var activeEvaluatedSheet: EvaluatedSheetTab? {
         guard let evalSheets = detail?.evaluated.sheets, !evalSheets.isEmpty else { return nil }
         if let active = activeSheet,
            let matched = evalSheets.first(where: { $0.id == active.id || $0.name == active.name })
@@ -198,7 +196,7 @@ private struct SheetsWorkbookEditorView: View {
         return evalSheets[idx]
     }
 
-    private var selectedRawCell: SheetCell? {
+    var selectedRawCell: SheetCell? {
         activeSheet?.cells[selectedCell]
     }
 
@@ -210,7 +208,7 @@ private struct SheetsWorkbookEditorView: View {
         (detail?.proposals ?? []).filter { $0.status == "pending" }
     }
 
-    private var gridSize: (cols: Int, rows: Int) {
+    var gridSize: (cols: Int, rows: Int) {
         guard let sheet = activeSheet else { return (cols: 12, rows: 30) }
         return SheetsLogic.gridDimensions(for: sheet, minCols: 12, minRows: 30)
     }
@@ -402,92 +400,6 @@ private struct SheetsWorkbookEditorView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("This permanently deletes \"\(detail?.workbook.title ?? "")\" and all its sheets.")
-        }
-    }
-
-    // MARK: Native Shell Commands
-
-    private func handleCommand(_ command: NativeCommand) {
-        if case .toolbarAction(let itemId, _) = command {
-            switch itemId {
-            case "sheets.add_sheet":
-                newSheetOpen = true
-            case "sheets.link_base":
-                baseBindingOpen = true
-            case "sheets.feeds_import":
-                feedsImportOpen = true
-            case "sheets.charts":
-                if studioOpen && studioTab == .charts {
-                    studioOpen = false
-                } else {
-                    studioTab = .charts
-                    studioOpen = true
-                    Task { await refreshAllEvaluatedCharts() }
-                }
-            case "sheets.pivot":
-                if studioOpen && studioTab == .pivot {
-                    studioOpen = false
-                } else {
-                    studioTab = .pivot
-                    studioOpen = true
-                }
-            case "sheets.import_csv":
-                importCSVOpen = true
-            case "sheets.export_csv":
-                Task { await exportCurrentSheetCSV() }
-            case "sheets.refresh":
-                onRefreshWorkbooks()
-                Task {
-                    await loadWorkbook()
-                    await loadDataLayer()
-                }
-            default:
-                break
-            }
-            return
-        }
-        guard let action = SheetsNav.action(for: command) else { return }
-        switch action {
-        case .newWorkbook:
-            onNewWorkbook()
-        case .refresh:
-            onRefreshWorkbooks()
-            Task { await loadWorkbook() }
-        case .addSheet:
-            newSheetOpen = true
-        case .importCSV:
-            importCSVOpen = true
-        case .exportCSV:
-            Task { await exportCurrentSheetCSV() }
-        case .search(let query):
-            searchQuery = query
-        case .openHub(let newTab):
-            if newTab {
-                context.openInNewTab("/knowledge?kind=sheet")
-            } else {
-                context.navigate("/knowledge?kind=sheet")
-            }
-        case .openWorkbook(let id, let newTab):
-            if newTab {
-                context.openInNewTab("/sheets/\(id)")
-            } else {
-                context.navigate("/sheets/\(id)")
-            }
-        case .deleteWorkbook(let id):
-            if id == workbookId {
-                deleteConfirmOpen = true
-            } else {
-                onRequestDeleteWorkbook(id)
-            }
-        case .selectSheet(let index):
-            guard let sheets = detail?.workbook.sheets, sheets.indices.contains(index) else { return }
-            activeSheetIndex = index
-            selectedCell = "A1"
-            editingCellRef = nil
-            formulaInput = sheets[index].cells["A1"]?.raw ?? ""
-            livePreview = nil
-        case .focusProposal(let id):
-            expandedProposalIds.insert(id)
         }
     }
 
@@ -1253,823 +1165,5 @@ private struct SheetsWorkbookEditorView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
         .background(theme.palette.surface)
-    }
-
-    // MARK: Selection & Editing Helpers
-
-    private func selectCell(_ ref: String) {
-        if let editing = editingCellRef, editing != ref {
-            commitInlineEdit(ref: editing)
-        }
-        selectedCell = ref
-        formulaInput = activeSheet?.cells[ref]?.raw ?? ""
-        livePreview = nil
-    }
-
-    private func beginInlineEdit(ref: String) {
-        selectCell(ref)
-        inlineInput = activeSheet?.cells[ref]?.raw ?? ""
-        editingCellRef = ref
-        inlineFieldFocused = true
-    }
-
-    private func switchToSheet(index: Int) {
-        editingCellRef = nil
-        activeSheetIndex = index
-        selectedCell = "A1"
-        formulaInput = activeSheet?.cells["A1"]?.raw ?? ""
-        livePreview = nil
-    }
-
-    private func commitFormulaBar() {
-        let value = formulaInput
-        editingCellRef = nil
-        Task { await commitCellValue(ref: selectedCell, raw: value, advanceDown: false) }
-    }
-
-    private func commitInlineEdit(ref: String) {
-        let value = inlineInput
-        editingCellRef = nil
-        formulaInput = value
-        Task { await commitCellValue(ref: ref, raw: value, advanceDown: true) }
-    }
-
-    private func scheduleLiveFormulaPreview(_ text: String) {
-        previewTask?.cancel()
-        let trimmed = text.trimmingCharacters(in: .whitespaces)
-        guard trimmed.hasPrefix("="), let sheetName = activeSheet?.name else {
-            livePreview = nil
-            evaluatingPreview = false
-            return
-        }
-        previewTask = Task {
-            try? await Task.sleep(nanoseconds: 280_000_000)
-            guard !Task.isCancelled, let client = context.store.client else { return }
-            evaluatingPreview = true
-            defer { evaluatingPreview = false }
-            do {
-                let result = try await client.send(
-                    SheetsAPI.evaluateFormula(workbookId: workbookId, sheet: sheetName, formula: trimmed)
-                )
-                if !Task.isCancelled {
-                    livePreview = result
-                }
-            } catch {
-                // Keep quiet on transient preview errors while typing
-            }
-        }
-    }
-
-    // MARK: API Actions
-
-    private func loadWorkbook() async {
-        guard let client = context.store.client else {
-            errorMessage = APIError.unauthorized.userMessage
-            loading = false
-            return
-        }
-        loading = true
-        errorMessage = nil
-        do {
-            let loaded = try await client.send(SheetsAPI.getWorkbook(id: workbookId))
-            detail = loaded
-            if activeSheetIndex >= loaded.workbook.sheets.count {
-                activeSheetIndex = 0
-            }
-            formulaInput = activeSheet?.cells[selectedCell]?.raw ?? ""
-            livePreview = nil
-            loading = false
-        } catch is CancellationError {
-            return
-        } catch {
-            errorMessage = (error as? APIError)?.userMessage ?? error.localizedDescription
-            loading = false
-        }
-    }
-
-    private func commitCellValue(ref: String, raw: String, advanceDown: Bool) async {
-        guard let client = context.store.client,
-              let sheet = activeSheet,
-              let currentDetail = detail
-        else { return }
-
-        let existingRaw = sheet.cells[ref]?.raw ?? ""
-        if existingRaw == raw {
-            if advanceDown {
-                let next = SheetsLogic.moveSelection(
-                    from: ref, dx: 0, dy: 1, maxCols: gridSize.cols, maxRows: gridSize.rows
-                )
-                selectCell(next)
-            }
-            return
-        }
-
-        saving = true
-        defer { saving = false }
-        let op: SheetOp = raw.isEmpty
-            ? .clearCell(sheet: sheet.name, cell: ref)
-            : .setCell(sheet: sheet.name, cell: ref, raw: raw)
-
-        do {
-            let updated = try await client.send(
-                SheetsAPI.mutateWorkbook(id: workbookId, baseVersion: currentDetail.workbook.version, ops: [op])
-            )
-            detail = updated
-            livePreview = nil
-            if advanceDown {
-                let next = SheetsLogic.moveSelection(
-                    from: ref, dx: 0, dy: 1, maxCols: gridSize.cols, maxRows: gridSize.rows
-                )
-                selectCell(next)
-            } else {
-                formulaInput = activeSheet?.cells[selectedCell]?.raw ?? ""
-            }
-
-            // Refresh charts live after cell edit
-            if studioOpen && !charts.isEmpty {
-                Task { await refreshAllEvaluatedCharts() }
-            }
-
-            // Automatic 2-way writeback to Knowledge frontmatter when editing a bound sheet row > 1
-            if let binding = activeBaseBinding, binding.twoWay,
-               let parsed = SheetsLogic.parseCellRef(ref), parsed.row > 1
-            {
-                Task {
-                    await pushCellEditToKnowledge(binding: binding, ref: ref, raw: raw)
-                }
-            }
-        } catch {
-            context.showToast(
-                ToastItemModel(
-                    id: "sheets.mutate.err",
-                    title: "Couldn\u{2019}t save cell \(ref)",
-                    description: (error as? APIError)?.userMessage ?? error.localizedDescription,
-                    tone: .error
-                )
-            )
-        }
-    }
-
-    private func applyFormatKind(_ kind: String) {
-        var next = selectedRawCell?.format ?? SheetCellFormat()
-        next.kind = kind == "auto" ? nil : kind
-        if kind == "currency" && (next.currency ?? "").isEmpty {
-            next.currency = "USD"
-        }
-        Task { await applyCellFormat(next) }
-    }
-
-    private func toggleBoldFormat() {
-        var next = selectedRawCell?.format ?? SheetCellFormat()
-        next.bold.toggle()
-        Task { await applyCellFormat(next) }
-    }
-
-    private func applyCellFormat(_ format: SheetCellFormat) async {
-        guard let client = context.store.client,
-              let sheet = activeSheet,
-              let currentDetail = detail
-        else { return }
-        saving = true
-        defer { saving = false }
-        do {
-            let updated = try await client.send(
-                SheetsAPI.mutateWorkbook(
-                    id: workbookId,
-                    baseVersion: currentDetail.workbook.version,
-                    ops: [.setFormat(sheet: sheet.name, cell: selectedCell, format: format)]
-                )
-            )
-            detail = updated
-        } catch {
-            context.showToast(
-                ToastItemModel(
-                    id: "sheets.fmt.err",
-                    title: "Couldn\u{2019}t update format",
-                    description: (error as? APIError)?.userMessage ?? error.localizedDescription,
-                    tone: .error
-                )
-            )
-        }
-    }
-
-    private func addSheet(name: String) async {
-        guard let client = context.store.client,
-              let currentDetail = detail
-        else { return }
-        saving = true
-        defer { saving = false }
-        do {
-            let updated = try await client.send(
-                SheetsAPI.mutateWorkbook(
-                    id: workbookId,
-                    baseVersion: currentDetail.workbook.version,
-                    ops: [.addSheet(name: name)]
-                )
-            )
-            detail = updated
-            activeSheetIndex = max(0, updated.workbook.sheets.count - 1)
-            selectedCell = "A1"
-            formulaInput = ""
-            onRefreshWorkbooks()
-            context.showToast(ToastItemModel(id: "sheets.add", title: "Added sheet \"\(name)\"", tone: .success))
-        } catch {
-            context.showToast(
-                ToastItemModel(
-                    id: "sheets.add.err",
-                    title: "Couldn\u{2019}t add sheet",
-                    description: (error as? APIError)?.userMessage ?? error.localizedDescription,
-                    tone: .error
-                )
-            )
-        }
-    }
-
-    private func importCSV(sheetName: String, csv: String) async {
-        guard let client = context.store.client,
-              let currentDetail = detail
-        else { return }
-        saving = true
-        defer { saving = false }
-        do {
-            let updated = try await client.send(
-                SheetsAPI.importCSV(
-                    id: workbookId,
-                    sheet: sheetName,
-                    csv: csv,
-                    baseVersion: currentDetail.workbook.version
-                )
-            )
-            detail = updated
-            if let idx = updated.workbook.sheets.firstIndex(where: { $0.name.caseInsensitiveCompare(sheetName) == .orderedSame }) {
-                activeSheetIndex = idx
-            }
-            selectedCell = "A1"
-            formulaInput = activeSheet?.cells["A1"]?.raw ?? ""
-            onRefreshWorkbooks()
-            context.showToast(ToastItemModel(id: "sheets.csv.in", title: "Imported CSV into \"\(sheetName)\"", tone: .success))
-        } catch {
-            context.showToast(
-                ToastItemModel(
-                    id: "sheets.csv.in.err",
-                    title: "CSV import failed",
-                    description: (error as? APIError)?.userMessage ?? error.localizedDescription,
-                    tone: .error
-                )
-            )
-        }
-    }
-
-    private func exportCurrentSheetCSV() async {
-        guard let wb = detail?.workbook, let sheet = activeSheet else { return }
-
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = SheetsLogic.sanitizeExportFilename(wb.title, sheetName: sheet.name)
-        panel.allowedContentTypes = [.commaSeparatedText]
-        guard panel.runModal() == .OK, let destURL = panel.url else { return }
-
-        do {
-            let data: Data
-            if let client = context.store.client,
-               let serverData = try? await client.send(SheetsAPI.exportCSV(id: workbookId, sheet: sheet.name))
-            {
-                data = serverData
-            } else if let evaluated = activeEvaluatedSheet {
-                data = Data(SheetsLogic.formatCSV(from: evaluated).utf8)
-            } else {
-                data = Data()
-            }
-            try data.write(to: destURL, options: .atomic)
-            context.showToast(
-                ToastItemModel(id: "sheets.csv.out", title: "Exported \(destURL.lastPathComponent)", tone: .success)
-            )
-        } catch {
-            context.showToast(
-                ToastItemModel(
-                    id: "sheets.csv.out.err",
-                    title: "CSV export failed",
-                    description: error.localizedDescription,
-                    tone: .error
-                )
-            )
-        }
-    }
-
-    private func updateWorkbookMeta(title: String, description: String) async {
-        guard let client = context.store.client else { return }
-        saving = true
-        defer { saving = false }
-        do {
-            let updated = try await client.send(
-                SheetsAPI.updateWorkbookMeta(id: workbookId, title: title, description: description)
-            )
-            detail = updated
-            context.store.invalidate(KnowledgeAPI.invalidation)
-            onRefreshWorkbooks()
-            context.showToast(ToastItemModel(id: "sheets.meta", title: "Workbook updated", tone: .success))
-        } catch {
-            context.showToast(
-                ToastItemModel(
-                    id: "sheets.meta.err",
-                    title: "Couldn\u{2019}t update workbook",
-                    description: (error as? APIError)?.userMessage ?? error.localizedDescription,
-                    tone: .error
-                )
-            )
-        }
-    }
-
-    private func applyProposal(_ proposal: SheetProposal) async {
-        guard let client = context.store.client else { return }
-        busyProposalId = proposal.id
-        defer { busyProposalId = nil }
-        do {
-            let res = try await client.send(
-                SheetsAPI.applyProposal(workbookId: workbookId, proposalId: proposal.id)
-            )
-            detail = res.workbook
-            formulaInput = activeSheet?.cells[selectedCell]?.raw ?? ""
-            expandedProposalIds.remove(proposal.id)
-            context.store.invalidate(KnowledgeAPI.invalidation)
-            onRefreshWorkbooks()
-            context.showToast(
-                ToastItemModel(id: "sheets.prop.apply.\(proposal.id)", title: "Applied proposal", tone: .success)
-            )
-        } catch {
-            context.showToast(
-                ToastItemModel(
-                    id: "sheets.prop.apply.err",
-                    title: "Couldn\u{2019}t apply proposal",
-                    description: (error as? APIError)?.userMessage ?? error.localizedDescription,
-                    tone: .error
-                )
-            )
-        }
-    }
-
-    private func rejectProposal(_ proposal: SheetProposal) async {
-        guard let client = context.store.client else { return }
-        busyProposalId = proposal.id
-        defer { busyProposalId = nil }
-        do {
-            _ = try await client.send(
-                SheetsAPI.rejectProposal(workbookId: workbookId, proposalId: proposal.id)
-            )
-            detail?.proposals.removeAll { $0.id == proposal.id }
-            expandedProposalIds.remove(proposal.id)
-            context.store.invalidate(KnowledgeAPI.invalidation)
-            context.showToast(
-                ToastItemModel(id: "sheets.prop.reject.\(proposal.id)", title: "Proposal rejected", tone: .neutral)
-            )
-        } catch {
-            context.showToast(
-                ToastItemModel(
-                    id: "sheets.prop.reject.err",
-                    title: "Couldn\u{2019}t reject proposal",
-                    description: (error as? APIError)?.userMessage ?? error.localizedDescription,
-                    tone: .error
-                )
-            )
-        }
-    }
-
-    private func deleteWorkbook() async {
-        guard let client = context.store.client else { return }
-        do {
-            _ = try await client.send(SheetsAPI.deleteWorkbook(id: workbookId))
-            context.store.invalidate(KnowledgeAPI.invalidation)
-            onRefreshWorkbooks()
-            context.showToast(ToastItemModel(id: "sheets.delete", title: "Workbook deleted", tone: .success))
-            context.navigate("/knowledge?kind=sheet")
-        } catch {
-            context.showToast(
-                ToastItemModel(
-                    id: "sheets.delete.err",
-                    title: "Couldn\u{2019}t delete workbook",
-                    description: (error as? APIError)?.userMessage ?? error.localizedDescription,
-                    tone: .error
-                )
-            )
-        }
-    }
-
-    // MARK: Pillar 4 — Bidirectional Data Layer Actions
-
-    private func loadDataLayer() async {
-        guard let client = context.store.client else { return }
-        let wbId = workbookId
-        async let bindingsReq: SheetBaseBindingListResponse? = try? await client.send(SheetsDataAPI.listBindings(workbookId: wbId))
-        async let feedsReq: SheetDataFeedListResponse? = try? await client.send(SheetsDataAPI.listFeeds(workbookId: wbId))
-        async let chartsReq: SheetChartListResponse? = try? await client.send(SheetsDataAPI.listCharts(workbookId: wbId))
-
-        let (bRes, fRes, cRes) = await (bindingsReq, feedsReq, chartsReq)
-        if let bRes { bindings = bRes.bindings }
-        if let fRes { feeds = fRes.feeds }
-        if let cRes { charts = cRes.charts }
-        if studioOpen && studioTab == .charts {
-            await refreshAllEvaluatedCharts()
-        }
-    }
-
-    private func syncActiveBaseBinding(_ binding: SheetBaseBinding) async {
-        guard let client = context.store.client else { return }
-        syncingBinding = true
-        defer { syncingBinding = false }
-        do {
-            let res = try await client.send(
-                SheetsDataAPI.syncBinding(workbookId: workbookId, bindingId: binding.id)
-            )
-            detail = res.workbook
-            if let idx = bindings.firstIndex(where: { $0.id == res.binding.id }) {
-                bindings[idx] = res.binding
-            }
-            formulaInput = activeSheet?.cells[selectedCell]?.raw ?? ""
-            if studioOpen && !charts.isEmpty {
-                await refreshAllEvaluatedCharts()
-            }
-            context.showToast(ToastItemModel(
-                id: "sheets.base.sync.\(binding.id)",
-                title: "Synced \"\(res.binding.baseName)\"",
-                description: "\(res.rowsSynced) rows refreshed",
-                tone: .success
-            ))
-        } catch {
-            context.showToast(ToastItemModel(
-                id: "sheets.base.sync.err",
-                title: "Base sync failed",
-                description: (error as? APIError)?.userMessage ?? error.localizedDescription,
-                tone: .error
-            ))
-        }
-    }
-
-    private func pushCellEditToKnowledge(binding: SheetBaseBinding, ref: String, raw: String) async {
-        guard let client = context.store.client else { return }
-        // Ignore formula cells so we only push literal property values back to frontmatter.
-        if raw.trimmingCharacters(in: .whitespaces).hasPrefix("=") {
-            return
-        }
-        let value: JSONValue? = raw.isEmpty ? nil : .string(raw)
-        let edit = SheetBasePushEdit(cell: ref, value: value)
-        do {
-            let res = try await client.send(
-                SheetsDataAPI.pushBaseEdits(
-                    workbookId: workbookId,
-                    bindingId: binding.id,
-                    sheetName: binding.sheetName,
-                    edits: [edit]
-                )
-            )
-            if res.paused > 0 || res.suggested > 0 {
-                let firstReason = res.results.first(where: { $0.status == "paused" || $0.status == "suggested" })?.reason
-                context.showToast(ToastItemModel(
-                    id: "sheets.base.push.review.\(ref)",
-                    title: res.paused > 0 ? "Knowledge page is paused" : "Page requires review",
-                    description: firstReason ?? "Edit saved in sheet; Knowledge page frontmatter was not modified.",
-                    tone: .neutral
-                ))
-            } else if res.applied > 0, let outcome = res.results.first {
-                let prop = outcome.property ?? ref
-                context.showToast(ToastItemModel(
-                    id: "sheets.base.push.ok.\(ref)",
-                    title: "Synced \(prop) to Knowledge",
-                    description: outcome.pagePath,
-                    tone: .success
-                ))
-            }
-        } catch {
-            // Silently ignore read-only column refusals; surface unexpected API failures.
-            if let apiErr = error as? APIError {
-                context.showToast(ToastItemModel(
-                    id: "sheets.base.push.err.\(ref)",
-                    title: "Two-way sync notice",
-                    description: apiErr.userMessage,
-                    tone: .neutral
-                ))
-            }
-        }
-    }
-
-    private func refreshAllEvaluatedCharts() async {
-        guard context.store.client != nil else { return }
-        for chart in charts {
-            await refreshEvaluatedChart(chartId: chart.id)
-        }
-    }
-
-    private func refreshEvaluatedChart(chartId: String) async {
-        guard let client = context.store.client else { return }
-        if let evaluated = try? await client.send(
-            SheetsDataAPI.evaluateChart(workbookId: workbookId, chartId: chartId)
-        ) {
-            evaluatedCharts[chartId] = evaluated
-        }
-    }
-
-    private func deleteChart(_ chart: SheetChartRecord) async {
-        guard let client = context.store.client else { return }
-        do {
-            _ = try await client.send(SheetsDataAPI.deleteChart(workbookId: workbookId, chartId: chart.id))
-            charts.removeAll { $0.id == chart.id }
-            evaluatedCharts.removeValue(forKey: chart.id)
-            context.showToast(ToastItemModel(
-                id: "sheets.chart.del.\(chart.id)",
-                title: "Deleted chart \"\(chart.title)\"",
-                tone: .neutral
-            ))
-        } catch {
-            context.showToast(ToastItemModel(
-                id: "sheets.chart.del.err",
-                title: "Couldn\u{2019}t delete chart",
-                description: (error as? APIError)?.userMessage ?? error.localizedDescription,
-                tone: .error
-            ))
-        }
-    }
-}
-
-// MARK: - Modal Sheets
-
-private struct NewWorkbookSheet: View {
-    @Environment(NativeScreenContext.self) private var context
-    @Environment(\.vesperTheme) private var theme
-    @Environment(\.dismiss) private var dismiss
-
-    let onCreated: (SheetWorkbookDetail) -> Void
-
-    @State private var title = ""
-    @State private var description = ""
-    @State private var saving = false
-    @State private var errorMessage: String?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Text("New Workbook")
-                    .vesperText(.heading, theme)
-                Spacer()
-                Button("Cancel") { dismiss() }
-                    .buttonStyle(.vesper())
-                    .keyboardShortcut(.cancelAction)
-            }
-
-            if let errorMessage {
-                Text(errorMessage)
-                    .vesperText(.small, theme)
-                    .foregroundStyle(theme.swiftUIColor("pill-blocked-fg", fallback: .red))
-            }
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Title")
-                    .vesperText(.small, theme)
-                    .foregroundStyle(theme.palette.secondaryText)
-                TextField("Q4 Financial Model", text: $title)
-                    .textFieldStyle(.roundedBorder)
-            }
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Description (optional)")
-                    .vesperText(.small, theme)
-                    .foregroundStyle(theme.palette.secondaryText)
-                TextField("Revenue assumptions and scenario analysis", text: $description)
-                    .textFieldStyle(.roundedBorder)
-            }
-
-            HStack {
-                Spacer()
-                Button("Create Workbook") {
-                    createWorkbook()
-                }
-                .buttonStyle(.vesper(.primary))
-                .disabled(saving || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .keyboardShortcut(.defaultAction)
-            }
-        }
-        .padding(20)
-        .frame(width: 440)
-        .background(theme.palette.surface)
-    }
-
-    private func createWorkbook() {
-        guard let client = context.store.client else {
-            errorMessage = APIError.unauthorized.userMessage
-            return
-        }
-        saving = true
-        errorMessage = nil
-        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanDesc = description.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        Task {
-            defer { saving = false }
-            do {
-                let created = try await client.send(
-                    SheetsAPI.createWorkbook(title: cleanTitle, description: cleanDesc)
-                )
-                onCreated(created)
-            } catch {
-                errorMessage = (error as? APIError)?.userMessage ?? error.localizedDescription
-            }
-        }
-    }
-}
-
-private struct ImportCSVSheet: View {
-    @Environment(\.vesperTheme) private var theme
-    @Environment(\.dismiss) private var dismiss
-
-    let defaultSheetName: String
-    let onImport: (String, String) -> Void
-
-    @State private var sheetName = ""
-    @State private var csvText = ""
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Text("Import CSV")
-                    .vesperText(.heading, theme)
-                Spacer()
-                Button("Choose File\u{2026}") {
-                    pickCSVFile()
-                }
-                .buttonStyle(.vesper())
-                Button("Cancel") { dismiss() }
-                    .buttonStyle(.vesper())
-                    .keyboardShortcut(.cancelAction)
-            }
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Target Sheet Name")
-                    .vesperText(.small, theme)
-                    .foregroundStyle(theme.palette.secondaryText)
-                TextField("Imported", text: $sheetName)
-                    .textFieldStyle(.roundedBorder)
-            }
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text("CSV Data")
-                    .vesperText(.small, theme)
-                    .foregroundStyle(theme.palette.secondaryText)
-                TextEditor(text: $csvText)
-                    .font(.system(size: theme.pointSize(.small), design: .monospaced))
-                    .frame(height: 180)
-                    .scrollContentBackground(.hidden)
-                    .padding(6)
-                    .background(theme.palette.background, in: RoundedRectangle(cornerRadius: 6))
-                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(theme.palette.border))
-            }
-
-            HStack {
-                Spacer()
-                Button("Import") {
-                    let target = sheetName.trimmingCharacters(in: .whitespacesAndNewlines)
-                    onImport(target.isEmpty ? "Imported" : target, csvText)
-                }
-                .buttonStyle(.vesper(.primary))
-                .disabled(csvText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
-        }
-        .padding(20)
-        .frame(width: 520)
-        .background(theme.palette.surface)
-        .onAppear {
-            if sheetName.isEmpty {
-                sheetName = defaultSheetName
-            }
-        }
-    }
-
-    private func pickCSVFile() {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.commaSeparatedText, .plainText]
-        panel.allowsMultipleSelection = false
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        if let content = try? String(contentsOf: url, encoding: .utf8) {
-            csvText = content
-            let stem = url.deletingPathExtension().lastPathComponent
-            if !stem.isEmpty {
-                sheetName = stem
-            }
-        }
-    }
-}
-
-private struct AddSheetModal: View {
-    @Environment(\.vesperTheme) private var theme
-    @Environment(\.dismiss) private var dismiss
-
-    let existingNames: [String]
-    let onAdd: (String) -> Void
-
-    @State private var name = ""
-
-    private var trimmedName: String {
-        name.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private var isDuplicate: Bool {
-        existingNames.contains { $0.caseInsensitiveCompare(trimmedName) == .orderedSame }
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Text("Add Sheet")
-                    .vesperText(.heading, theme)
-                Spacer()
-                Button("Cancel") { dismiss() }
-                    .buttonStyle(.vesper())
-                    .keyboardShortcut(.cancelAction)
-            }
-
-            TextField("Sheet name", text: $name)
-                .textFieldStyle(.roundedBorder)
-
-            if isDuplicate {
-                Text("A sheet named \"\(trimmedName)\" already exists.")
-                    .vesperText(.small, theme)
-                    .foregroundStyle(theme.swiftUIColor("pill-blocked-fg", fallback: .red))
-            }
-
-            HStack {
-                Spacer()
-                Button("Add Sheet") {
-                    onAdd(trimmedName)
-                }
-                .buttonStyle(.vesper(.primary))
-                .disabled(trimmedName.isEmpty || isDuplicate)
-                .keyboardShortcut(.defaultAction)
-            }
-        }
-        .padding(20)
-        .frame(width: 360)
-        .background(theme.palette.surface)
-        .onAppear {
-            if name.isEmpty {
-                name = "Sheet\(existingNames.count + 1)"
-            }
-        }
-    }
-}
-
-private struct RenameWorkbookModal: View {
-    @Environment(\.vesperTheme) private var theme
-    @Environment(\.dismiss) private var dismiss
-
-    let initialTitle: String
-    let initialDescription: String
-    let onSave: (String, String) -> Void
-
-    @State private var title = ""
-    @State private var description = ""
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Text("Workbook Details")
-                    .vesperText(.heading, theme)
-                Spacer()
-                Button("Cancel") { dismiss() }
-                    .buttonStyle(.vesper())
-                    .keyboardShortcut(.cancelAction)
-            }
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Title")
-                    .vesperText(.small, theme)
-                    .foregroundStyle(theme.palette.secondaryText)
-                TextField("Title", text: $title)
-                    .textFieldStyle(.roundedBorder)
-            }
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Description")
-                    .vesperText(.small, theme)
-                    .foregroundStyle(theme.palette.secondaryText)
-                TextField("Description", text: $description)
-                    .textFieldStyle(.roundedBorder)
-            }
-
-            HStack {
-                Spacer()
-                Button("Save") {
-                    onSave(
-                        title.trimmingCharacters(in: .whitespacesAndNewlines),
-                        description.trimmingCharacters(in: .whitespacesAndNewlines)
-                    )
-                }
-                .buttonStyle(.vesper(.primary))
-                .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .keyboardShortcut(.defaultAction)
-            }
-        }
-        .padding(20)
-        .frame(width: 420)
-        .background(theme.palette.surface)
-        .onAppear {
-            title = initialTitle
-            description = initialDescription
-        }
     }
 }

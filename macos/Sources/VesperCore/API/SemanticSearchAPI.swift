@@ -519,54 +519,26 @@ public enum SemanticSearchAPI {
         limit: Int = 10,
         includeAgent: Bool = false
     ) -> APIRequest<SemanticRelatedResponse> {
-        var query: [URLQueryItem] = [
-            URLQueryItem(name: "kind", value: kind),
-            URLQueryItem(name: "id", value: id),
-            URLQueryItem(name: "limit", value: String(limit)),
-        ]
-        if includeAgent {
-            query.append(URLQueryItem(name: "include_agent", value: "true"))
-        }
-        return APIRequest(
-            method: "GET",
-            template: "/search/related",
-            path: "/api/v1/search/related",
-            query: query,
-            decode: .json
-        )
+        .get("/search/related", query: APIQuery.items(
+            ("kind", kind),
+            ("id", id),
+            ("limit", limit),
+            ("include_agent", includeAgent ? true : nil)
+        ))
     }
 
     public static func status() -> APIRequest<SemanticSearchStatus> {
-        APIRequest(
-            method: "GET",
-            template: "/search/status",
-            path: "/api/v1/search/status",
-            decode: .json
-        )
+        .get("/search/status")
     }
 
     public static func setPowerState(throttled: Bool) -> APIRequest<SemanticPowerStateResponse> {
-        APIRequest(
-            method: "POST",
-            template: "/search/power-state",
-            path: "/api/v1/search/power-state",
-            body: .json(SemanticPowerStateBody(throttled: throttled)),
-            decode: .json
-        )
+        .post("/search/power-state", body: .json(SemanticPowerStateBody(throttled: throttled)))
     }
 
     public static func contextPreferences(chatId: String? = nil) -> APIRequest<ContextPreferencesResponse> {
-        var query: [URLQueryItem] = []
-        if let chatId, !chatId.isEmpty {
-            query.append(URLQueryItem(name: "chat_id", value: chatId))
-        }
-        return APIRequest(
-            method: "GET",
-            template: "/search/context-preferences",
-            path: "/api/v1/search/context-preferences",
-            query: query,
-            decode: .json
-        )
+        .get("/search/context-preferences", query: APIQuery.items(
+            ("chat_id", chatId.flatMap { $0.isEmpty ? nil : $0 })
+        ))
     }
 
     public static func setContextPreference(
@@ -575,13 +547,7 @@ public enum SemanticSearchAPI {
         mode: String,
         chatId: String? = nil
     ) -> APIRequest<ContextPreferenceMutationResponse> {
-        APIRequest(
-            method: "PUT",
-            template: "/search/context-preferences",
-            path: "/api/v1/search/context-preferences",
-            body: .json(SetContextPreferenceBody(chatId: chatId, kind: kind, id: id, mode: mode)),
-            decode: .json
-        )
+        .put("/search/context-preferences", body: .json(SetContextPreferenceBody(chatId: chatId, kind: kind, id: id, mode: mode)))
     }
 
     public static func deleteContextPreference(
@@ -589,52 +555,33 @@ public enum SemanticSearchAPI {
         id: String,
         chatId: String? = nil
     ) -> APIRequest<APIEmpty> {
-        var query: [URLQueryItem] = [
-            URLQueryItem(name: "kind", value: kind),
-            URLQueryItem(name: "id", value: id),
-        ]
-        if let chatId, !chatId.isEmpty {
-            query.append(URLQueryItem(name: "chat_id", value: chatId))
-        }
-        return APIRequest(
-            method: "DELETE",
-            template: "/search/context-preferences",
-            path: "/api/v1/search/context-preferences",
-            query: query,
+        .delete(
+            "/search/context-preferences",
+            query: APIQuery.items(
+                ("kind", kind),
+                ("id", id),
+                ("chat_id", chatId.flatMap { $0.isEmpty ? nil : $0 })
+            ),
             decode: .empty
         )
     }
 
     public static func memoryInsights(status: String = "open", kind: String? = nil) -> APIRequest<MemoryInsightsResponse> {
-        var query = [URLQueryItem(name: "status", value: status)]
-        if let kind, !kind.isEmpty {
-            query.append(URLQueryItem(name: "kind", value: kind))
-        }
-        return APIRequest(
-            method: "GET",
-            template: "/memories/insights",
-            path: "/api/v1/memories/insights",
-            query: query,
-            decode: .json
-        )
+        .get("/memories/insights", query: APIQuery.items(
+            ("status", status),
+            ("kind", kind.flatMap { $0.isEmpty ? nil : $0 })
+        ))
     }
 
     public static func runMemorySleepPass() -> APIRequest<SleepPassResponse> {
-        APIRequest(
-            method: "POST",
-            template: "/memories/insights/run",
-            path: "/api/v1/memories/insights/run",
-            decode: .json
-        )
+        .post("/memories/insights/run")
     }
 
     public static func resolveMemoryInsight(id: String, action: String) -> APIRequest<MemoryInsight> {
-        APIRequest(
-            method: "POST",
+        .post(
+            "/memories/insights/\(APIPath.escape(id))/resolve",
             template: "/memories/insights/{id}/resolve",
-            path: "/api/v1/memories/insights/\(APIPath.escape(id))/resolve",
-            body: .json(ResolveMemoryInsightBody(action: action)),
-            decode: .json
+            body: .json(ResolveMemoryInsightBody(action: action))
         )
     }
 
@@ -644,32 +591,16 @@ public enum SemanticSearchAPI {
         spaceId: String? = nil,
         limit: Int = 15
     ) -> APIRequest<SemanticWorkspaceSearchResponse> {
-        var items = [
-            URLQueryItem(name: "q", value: query),
-            URLQueryItem(name: "limit", value: String(limit)),
-        ]
-        if !kinds.isEmpty {
-            items.append(URLQueryItem(name: "kinds", value: kinds.joined(separator: ",")))
-        }
-        if let spaceId, !spaceId.isEmpty {
-            items.append(URLQueryItem(name: "space_id", value: spaceId))
-        }
-        return APIRequest(
-            method: "GET",
-            template: "/search/workspace",
-            path: "/api/v1/search/workspace",
-            query: items,
-            decode: .json
-        )
+        .get("/search/workspace", query: APIQuery.items(
+            ("q", query),
+            ("limit", limit),
+            ("kinds", kinds.isEmpty ? nil : kinds.joined(separator: ",")),
+            ("space_id", spaceId.flatMap { $0.isEmpty ? nil : $0 })
+        ))
     }
 
     public static func sourceSettings() -> APIRequest<SemanticSourceSettingsResponse> {
-        APIRequest(
-            method: "GET",
-            template: "/search/source-settings",
-            path: "/api/v1/search/source-settings",
-            decode: .json
-        )
+        .get("/search/source-settings")
     }
 
     public static func updateSourceSetting(
@@ -678,27 +609,16 @@ public enum SemanticSearchAPI {
         localOnly: Bool,
         excludedFolders: [String]
     ) -> APIRequest<SemanticSourceSetting> {
-        APIRequest(
-            method: "PUT",
-            template: "/search/source-settings",
-            path: "/api/v1/search/source-settings",
-            body: .json(UpdateSemanticSourceSettingBody(
-                sourceKind: sourceKind,
-                enabled: enabled,
-                localOnly: localOnly,
-                excludedFolders: excludedFolders
-            )),
-            decode: .json
-        )
+        .put("/search/source-settings", body: .json(UpdateSemanticSourceSettingBody(
+            sourceKind: sourceKind,
+            enabled: enabled,
+            localOnly: localOnly,
+            excludedFolders: excludedFolders
+        )))
     }
 
     public static func reindex() -> APIRequest<SemanticReindexResponse> {
-        APIRequest(
-            method: "POST",
-            template: "/search/reindex",
-            path: "/api/v1/search/reindex",
-            decode: .json
-        )
+        .post("/search/reindex")
     }
 }
 

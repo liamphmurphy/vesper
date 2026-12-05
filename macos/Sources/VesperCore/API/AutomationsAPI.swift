@@ -373,50 +373,23 @@ public enum AutomationsAPI {
     )
 
     public static func listTriggers() -> APIRequest<WorkflowTriggersResponse> {
-        APIRequest(
-            method: "GET",
-            template: "/automations/triggers",
-            path: "/api/v1/automations/triggers",
-            decode: .json
-        )
+        .get("/automations/triggers")
     }
 
     public static func createTrigger(_ body: CreateTriggerBody) -> APIRequest<TriggerMutationResponse> {
-        APIRequest(
-            method: "POST",
-            template: "/automations/triggers",
-            path: "/api/v1/automations/triggers",
-            body: .json(body),
-            decode: .json
-        )
+        .post("/automations/triggers", body: .json(body))
     }
 
     public static func updateTrigger(id: String, body: UpdateTriggerBody) -> APIRequest<WorkflowTrigger> {
-        APIRequest(
-            method: "PATCH",
-            template: "/automations/triggers/{id}",
-            path: "/api/v1/automations/triggers/\(APIPath.escape(id))",
-            body: .json(body),
-            decode: .json
-        )
+        .patch("/automations/triggers/\(APIPath.escape(id))", template: "/automations/triggers/{id}", body: .json(body))
     }
 
     public static func deleteTrigger(id: String) -> APIRequest<APIEmpty> {
-        APIRequest(
-            method: "DELETE",
-            template: "/automations/triggers/{id}",
-            path: "/api/v1/automations/triggers/\(APIPath.escape(id))",
-            decode: .empty
-        )
+        .delete("/automations/triggers/\(APIPath.escape(id))", template: "/automations/triggers/{id}", decode: .empty)
     }
 
     public static func rotateSecret(id: String) -> APIRequest<TriggerMutationResponse> {
-        APIRequest(
-            method: "POST",
-            template: "/automations/triggers/{id}/rotate-secret",
-            path: "/api/v1/automations/triggers/\(APIPath.escape(id))/rotate-secret",
-            decode: .json
-        )
+        .post("/automations/triggers/\(APIPath.escape(id))/rotate-secret", template: "/automations/triggers/{id}/rotate-secret")
     }
 
     public static func testTrigger(
@@ -424,45 +397,32 @@ public enum AutomationsAPI {
         payload: [String: JSONValue]? = nil,
         dryRun: Bool = true
     ) -> APIRequest<TestTriggerResult> {
-        APIRequest(
-            method: "POST",
+        .post(
+            "/automations/triggers/\(APIPath.escape(id))/test",
             template: "/automations/triggers/{id}/test",
-            path: "/api/v1/automations/triggers/\(APIPath.escape(id))/test",
-            body: .json(TestTriggerBody(payload: payload, dryRun: dryRun)),
-            decode: .json
+            body: .json(TestTriggerBody(payload: payload, dryRun: dryRun))
         )
     }
 
     public static func listEvents(triggerId: String? = nil, limit: Int = 50) -> APIRequest<AutomationEventsResponse> {
-        var query = [URLQueryItem(name: "limit", value: String(limit))]
-        if let triggerId, !triggerId.isEmpty {
-            query.append(URLQueryItem(name: "trigger_id", value: triggerId))
-        }
-        return APIRequest(
-            method: "GET",
-            template: "/automations/events",
-            path: "/api/v1/automations/events",
-            query: query,
-            decode: .json
+        .get(
+            "/automations/events",
+            query: APIQuery.items(
+                ("limit", limit),
+                ("trigger_id", triggerId.flatMap { $0.isEmpty ? nil : $0 })
+            )
         )
     }
 
     public static func listTemplates() -> APIRequest<AutomationTemplatesResponse> {
-        APIRequest(
-            method: "GET",
-            template: "/automations/templates",
-            path: "/api/v1/automations/templates",
-            decode: .json
-        )
+        .get("/automations/templates")
     }
 
     public static func installTemplate(slug: String, spaceId: String? = nil) -> APIRequest<InstallTemplateResponse> {
-        APIRequest(
-            method: "POST",
+        .post(
+            "/automations/templates/\(APIPath.escape(slug))/install",
             template: "/automations/templates/{slug}/install",
-            path: "/api/v1/automations/templates/\(APIPath.escape(slug))/install",
-            body: .json(InstallTemplateBody(spaceId: spaceId)),
-            decode: .json
+            body: .json(InstallTemplateBody(spaceId: spaceId))
         )
     }
 }

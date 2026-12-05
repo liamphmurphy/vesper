@@ -93,44 +93,96 @@ public enum AppsHomeLogic {
     public static let openStandaloneMenu = "open-standalone"
     public static let deleteAppMenu = "delete-app"
 
-    public struct ToolEntry: Sendable, Equatable {
+    public static let showSecondaryToolsDefaultsKey = "VesperShowSecondaryTools"
+    public static let pinnedSecondaryToolsDefaultsKey = "VesperPinnedSecondaryTools"
+
+    public enum ToolTier: String, Sendable, Equatable {
+        case core
+        case secondary
+    }
+
+    public struct ToolEntry: Sendable, Equatable, Identifiable {
         public let href: String
         public let label: String
         public let icon: String
+        public let tier: ToolTier
 
-        public init(href: String, label: String, icon: String) {
-            self.href = href; self.label = label; self.icon = icon
+        public var id: String { href }
+
+        public init(href: String, label: String, icon: String, tier: ToolTier = .secondary) {
+            self.href = href
+            self.label = label
+            self.icon = icon
+            self.tier = tier
         }
     }
 
-    public static func toolEntries(devWorkspaceEnabled: Bool) -> [ToolEntry] {
+    public static func toolEntries(devWorkspaceEnabled: Bool, includeSecondary: Bool = true) -> [ToolEntry] {
         var tools: [ToolEntry] = [
-            ToolEntry(href: "/mission", label: "Mission Control", icon: "dashboard"),
-            ToolEntry(href: "/war-room", label: "War Room", icon: "scale"),
-            ToolEntry(href: "/prs", label: "PR Review Workbench", icon: "git"),
-            ToolEntry(href: "/codegraph", label: "CodeGraph", icon: "graph"),
-            ToolEntry(href: "/db-studio", label: "Database Studio", icon: "database"),
-            ToolEntry(href: "/calendar", label: "Calendar & Reminders", icon: "calendar"),
-            ToolEntry(href: "/recorder", label: "Meeting Recorder", icon: "mic"),
-            ToolEntry(href: "/mail", label: "Mail & Drafts", icon: "mail"),
-            ToolEntry(href: "/workflows", label: "Workflows", icon: "graph"),
-            ToolEntry(href: "/scheduled", label: "Scheduled", icon: "clock"),
-            ToolEntry(href: "/learn", label: "Learn", icon: "learn"),
-            ToolEntry(href: "/evals", label: "Eval Lab", icon: "compare"),
-            ToolEntry(href: "/reports", label: "Reports", icon: "dollar"),
-            ToolEntry(href: "/http", label: "HTTP Client", icon: "plug"),
+            ToolEntry(href: "/mission", label: "Mission Control", icon: "dashboard", tier: .core),
+            ToolEntry(href: "/war-room", label: "War Room", icon: "scale", tier: .secondary),
+            ToolEntry(href: "/prs", label: "PR Review Workbench", icon: "git", tier: .secondary),
+            ToolEntry(href: "/codegraph", label: "CodeGraph", icon: "graph", tier: .secondary),
+            ToolEntry(href: "/db-studio", label: "Database Studio", icon: "database", tier: .secondary),
+            ToolEntry(href: "/calendar", label: "Calendar & Reminders", icon: "calendar", tier: .core),
+            ToolEntry(href: "/recorder", label: "Meeting Recorder", icon: "mic", tier: .secondary),
+            ToolEntry(href: "/mail", label: "Mail & Drafts", icon: "mail", tier: .core),
+            ToolEntry(href: "/workflows", label: "Workflows", icon: "graph", tier: .core),
+            ToolEntry(href: "/scheduled", label: "Scheduled", icon: "clock", tier: .secondary),
+            ToolEntry(href: "/learn", label: "Learn", icon: "learn", tier: .secondary),
+            ToolEntry(href: "/evals", label: "Eval Lab", icon: "compare", tier: .secondary),
+            ToolEntry(href: "/reports", label: "Reports", icon: "dollar", tier: .secondary),
+            ToolEntry(href: "/http", label: "HTTP Client", icon: "plug", tier: .secondary),
         ]
         if devWorkspaceEnabled {
-            tools.append(ToolEntry(href: "/dev", label: "Dev workspace", icon: "terminal"))
+            tools.append(ToolEntry(href: "/dev", label: "Dev workspace", icon: "terminal", tier: .secondary))
         }
-        return tools
+        if includeSecondary {
+            return tools
+        }
+        return tools.filter { $0.tier == .core }
+    }
+
+    public static func secondaryToolEntries(devWorkspaceEnabled: Bool) -> [ToolEntry] {
+        toolEntries(devWorkspaceEnabled: devWorkspaceEnabled, includeSecondary: true)
+            .filter { $0.tier == .secondary }
+    }
+
+    public static func visibleSecondaryTools(
+        devWorkspaceEnabled: Bool,
+        showAllSecondary: Bool,
+        optedInHrefs: Set<String> = []
+    ) -> [ToolEntry] {
+        let secondary = secondaryToolEntries(devWorkspaceEnabled: devWorkspaceEnabled)
+        if showAllSecondary {
+            return secondary
+        }
+        guard !optedInHrefs.isEmpty else { return [] }
+        return secondary.filter { optedInHrefs.contains($0.href) }
+    }
+
+    public static func decodePinnedToolHrefs(_ raw: String) -> Set<String> {
+        Set(
+            raw.split(separator: ",")
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        )
+    }
+
+    public static func encodePinnedToolHrefs(_ hrefs: Set<String>) -> String {
+        hrefs
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .sorted()
+            .joined(separator: ",")
     }
 
     public static func navModel(
         apps: [API.CustomAppSummary],
         search: String = "",
         devWorkspaceEnabled: Bool = false,
-        loading: Bool = false
+        loading: Bool = false,
+        showSecondaryTools: Bool = true
     ) -> NavModel {
         let trimmed = search.trimmingCharacters(in: .whitespacesAndNewlines)
         let needle = trimmed.lowercased()
@@ -140,8 +192,21 @@ public enum AppsHomeLogic {
                 || $0.slug.lowercased().contains(needle)
                 || $0.description.lowercased().contains(needle)
         }
-        let filteredTools = toolEntries(devWorkspaceEnabled: devWorkspaceEnabled).filter {
-            needle.isEmpty || $0.label.lowercased().contains(needle)
+        let allTools = toolEntries(devWorkspaceEnabled: devWorkspaceEnabled, includeSecondary: true)
+        let filteredTools: [ToolEntry]
+        let collapsedSecondaryTools: [ToolEntry]
+        if !needle.isEmpty {
+            // Search always finds every tool regardless of progressive disclosure tier.
+            filteredTools = allTools.filter {
+                $0.label.lowercased().contains(needle) || $0.href.lowercased().contains(needle)
+            }
+            collapsedSecondaryTools = []
+        } else if showSecondaryTools {
+            filteredTools = allTools
+            collapsedSecondaryTools = []
+        } else {
+            filteredTools = allTools.filter { $0.tier == .core }
+            collapsedSecondaryTools = allTools.filter { $0.tier == .secondary }
         }
         let filteredStarters = starters.filter {
             needle.isEmpty || $0.label.lowercased().contains(needle) || $0.detail.lowercased().contains(needle)
@@ -176,19 +241,32 @@ public enum AppsHomeLogic {
             ),
         ]
 
+        func toolNavItem(_ tool: ToolEntry) -> NavItem {
+            NavItem(
+                id: "\(toolPrefix)\(tool.href)",
+                title: tool.label,
+                icon: tool.icon,
+                href: tool.href,
+                contextMenu: [MenuItem(id: openNewTabMenu, label: "Open in New Tab", icon: "external")]
+            )
+        }
+
         if !filteredTools.isEmpty {
             sections.append(NavSection(
                 id: "tools",
                 title: "Tools",
-                items: filteredTools.map { tool in
-                    NavItem(
-                        id: "\(toolPrefix)\(tool.href)",
-                        title: tool.label,
-                        icon: tool.icon,
-                        href: tool.href,
-                        contextMenu: [MenuItem(id: openNewTabMenu, label: "Open in New Tab", icon: "external")]
-                    )
-                }
+                items: filteredTools.map(toolNavItem)
+            ))
+        }
+
+        if !collapsedSecondaryTools.isEmpty {
+            sections.append(NavSection(
+                id: "secondary-tools",
+                title: "More tools",
+                items: collapsedSecondaryTools.map(toolNavItem),
+                collapsible: true,
+                collapsed: true,
+                badge: NavBadge(text: "\(collapsedSecondaryTools.count)")
             ))
         }
 
