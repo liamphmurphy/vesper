@@ -160,7 +160,8 @@ public enum HomeLogic {
     public static func navModel(
         summary: HomeSummary?,
         spaces: [API.ChatSpace],
-        lens: HomeLens
+        lens: HomeLens,
+        devWorkspaceEnabled: Bool = false
     ) -> NavModel {
         let counts = summary?.counts ?? HomeCounts()
         let waitingBadge = counts.totalWaiting > 0 ? "\(counts.totalWaiting)" : nil
@@ -168,6 +169,8 @@ public enum HomeLogic {
         let remTotal = counts.overdueReminders + counts.todayReminders
         let remBadge = remTotal > 0 ? "\(remTotal)" : nil
         let mailBadge = counts.mailFollowups > 0 ? "\(counts.mailFollowups)" : nil
+
+        let primaryHrefs: Set<String> = ["/mission", "/calendar", "/mail", "/workflows"]
 
         var sections: [NavSection] = [
             NavSection(id: "primary", items: [
@@ -178,6 +181,7 @@ public enum HomeLogic {
                 NavItem(id: "nav:/reminders", title: "Reminders", icon: "checklist", trailing: remBadge, href: "/calendar"),
                 NavItem(id: "nav:/mail", title: "Mail Butler", icon: "mail", trailing: mailBadge, href: "/mail"),
                 NavItem(id: "nav:/workflows", title: "Workflows", icon: "bolt", href: "/workflows"),
+                NavItem(id: "nav:/apps", title: "Custom Apps", icon: "dashboard", href: "/apps"),
             ]),
         ]
 
@@ -195,6 +199,25 @@ public enum HomeLogic {
                         href: app.href
                     )
                 }
+            ))
+        }
+
+        let extraTools = AppsHomeLogic.toolEntries(devWorkspaceEnabled: devWorkspaceEnabled)
+            .filter { !primaryHrefs.contains($0.href) }
+        if !extraTools.isEmpty {
+            sections.append(NavSection(
+                id: "tools",
+                title: "Tools",
+                items: extraTools.map { tool in
+                    NavItem(
+                        id: "nav:\(tool.href)",
+                        title: tool.label,
+                        icon: tool.icon,
+                        href: tool.href
+                    )
+                },
+                collapsible: true,
+                collapsed: true
             ))
         }
 

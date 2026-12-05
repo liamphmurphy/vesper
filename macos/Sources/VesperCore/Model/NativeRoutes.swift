@@ -72,17 +72,16 @@ public enum NativeScreen: String, Sendable, CaseIterable {
         }
     }
 
-    /// The sidebar area this screen belongs to: tools and app screens are under Apps,
+    /// The sidebar area this screen belongs to: tools and Custom Apps live under Home,
     /// Inbox and the PDF viewer under none.
     public var area: AreaId? {
         switch self {
-        case .home: .home
+        case .home, .workflows, .workflowEditor, .workflowRun, .scheduled, .learn, .learnCourse, .reports, .http, .dev, .appsHome, .appsRedirect, .customApp, .calendar, .maps, .recorder, .mail, .evals, .prWorkbench, .prWorkbenchDetail, .warRoom, .warRoomDetail, .codegraph, .dbStudio: .home
         case .chat, .chatDetail, .rootLanding: .chat
         case .spacesHome, .spaceNew, .spaceDetail: .spaces
         case .knowledge, .knowledgeGraph, .knowledgePage, .docEditor, .slidesEditor, .designEditor, .sheetDetail: .knowledge
         case .library, .artifactDetail, .artifactReview: .library
         case .browser: .browser
-        case .workflows, .workflowEditor, .workflowRun, .scheduled, .learn, .learnCourse, .reports, .http, .dev, .appsHome, .appsRedirect, .customApp, .calendar, .maps, .recorder, .mail, .evals, .prWorkbench, .prWorkbenchDetail, .warRoom, .warRoomDetail, .codegraph, .dbStudio: .apps
         case .inbox, .mission, .pdf, .setup, .agentDetail, .slidesPresent, .designPresent, .printKnowledge, .printArtifact, .debugPlaceholder, .markdownDebug, .scenesDebug, .embedsDebug: nil
         }
     }

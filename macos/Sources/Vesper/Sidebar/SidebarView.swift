@@ -126,7 +126,6 @@ struct SidebarView: View {
 // MARK: - Area bar
 
 /// The areas as one row of icons, pinned above the list (the old vertical rows took ~150pt of it).
-/// Apps pops up a menu of Custom Apps and Tools instead of expanding in place.
 private struct AreaBar: View {
     let shell: ShellModel
     let current: AreaId?
@@ -147,26 +146,16 @@ private struct AreaBar: View {
                     }
                 }
             }
-            AreaButton(label: "Apps", symbol: SidebarIcons.symbolName("dashboard"), badge: nil, selected: current == .apps) {
-                activate(href: "/apps", isAppsButton: true)
-            }
-            .contextMenu {
-                Button {
-                    openInNewTab("/apps")
-                } label: {
-                    Label("Open in New Tab", systemImage: SidebarIcons.symbolName("external"))
-                }
-            }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 4)
     }
 
-    private func activate(href: String, isAppsButton: Bool = false) {
+    private func activate(href: String) {
         switch SidebarTree.areaClick(
             href: href,
-            isAppsButton: isAppsButton,
-            hasApps: !shell.apps.isEmpty,
+            isAppsButton: false,
+            hasApps: false,
             commandClick: SidebarView.isCommandClick()
         ) {
         case .navigate(let path):
@@ -174,37 +163,8 @@ private struct AreaBar: View {
         case .openInNewTab(let path):
             openInNewTab(path)
         case .showAppsMenu:
-            popUpAppsMenu()
+            break
         }
-    }
-
-    private func openMenuPath(_ path: String) {
-        if SidebarView.isCommandClick() {
-            openInNewTab(path)
-        } else {
-            send(.navigate(path: path))
-        }
-    }
-
-    /// Custom Apps (the /apps page), then your apps and the tools as grouped items.
-    private func popUpAppsMenu() {
-        let menu = NSMenu()
-        menu.autoenablesItems = false
-        let hub = ClosureMenuItem(title: "Custom Apps", handler: { _ in openMenuPath("/apps") }, id: "apps")
-        hub.image = SidebarIcons.image("dashboard")
-        menu.addItem(hub)
-        for section in SidebarTree.appsMenuSections(shell.apps) {
-            menu.addItem(.separator())
-            let header = NSMenuItem(title: section.title, action: nil, keyEquivalent: "")
-            header.isEnabled = false
-            menu.addItem(header)
-            for app in section.apps {
-                let item = ClosureMenuItem(title: app.label, handler: { _ in openMenuPath(app.href) }, id: app.id)
-                item.image = SidebarIcons.image(app.icon)
-                menu.addItem(item)
-            }
-        }
-        menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
     }
 }
 
