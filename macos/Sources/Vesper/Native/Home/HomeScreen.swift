@@ -753,13 +753,6 @@ struct HomeScreen: View {
                 Text("For you")
                     .font(.system(size: 14.5, weight: .bold))
                     .foregroundStyle(p.text)
-                Text("Native Swift Cards")
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(p.tertiaryText)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(theme.swiftUIColor("surface-sunken", fallback: p.background), in: Capsule())
-                    .overlay(Capsule().stroke(p.border, lineWidth: 1))
                 Spacer()
                 Button("Custom Apps →") { context.navigate("/apps") }
                     .buttonStyle(.plain)
