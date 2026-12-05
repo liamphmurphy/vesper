@@ -99,9 +99,9 @@ Database tests need `TEST_DATABASE_URL` (a Postgres server they may create
 databases on); inside a Vesper run or on CI they fail without it rather than
 skip.
 
-- The whole server suite (`go test ./...` in `server`) takes about 4–5
-  minutes on a laptop, almost all of it in `internal/runner` and
-  `internal/httpapi`. While iterating, run only the package you changed,
+- The whole server suite (`go test ./...` in `server`) takes a few
+  minutes; `internal/runner`, `internal/httpapi` and `internal/runs` are
+  the slowest packages. While iterating, run only the package you changed,
   narrowed with `-run` in those two:
   `go test ./internal/runner -run 'TestChatAside'`. Run the full suite once,
   at the end.
@@ -112,3 +112,12 @@ skip.
   Don't `go build` it in a test.
 - A runner test that leaves a turn running (e.g. a held chat) must release it:
   `setup`'s cleanup waits up to 30s for in-flight turns, then fails the test.
+- `internal/runner` and `internal/httpapi` tests run in parallel: start a
+  new top-level test there with `t.Parallel()`. Leave it out only for a test that changes process-wide state (`t.Setenv`,
+  a package-level variable such as `ScriptTimeout`, the working directory);
+  Go runs those before the parallel ones.
+- Script the fake harness with `e.setenv("FAKE_HARNESS_MODE", "chat")`, not
+  `t.Setenv`: it reaches only this test's harness processes (through
+  `runner.Fake.Env`), and `t.Setenv` panics in a parallel test.
+- CI splits `internal/httpapi` and `internal/runner` into two jobs each by
+  test name; `make test-server-shard SHARD=runner-2` runs one part locally.
