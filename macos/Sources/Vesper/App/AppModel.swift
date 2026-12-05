@@ -270,15 +270,20 @@ final class AppModel {
         if !compactLayout { controller.window?.tabbingMode = .preferred }
     }
 
-    /// ⌘T and the tab bars' +: a new tab at the page the current tab shows (a Knowledge page, a
-    /// chat, a filtered list), so the person carries on from where they are. Home only when no
-    /// window is open to copy from.
+    /// ⌘T and the tab bars' +: always opens a new Home tab.
     func openNewTab(from window: NSWindow?) {
+        openVesperTab(path: "/home", nextTo: window)
+    }
+
+    /// ⌘⇧T: a new tab at the page the current tab shows (a Knowledge page, a chat, a filtered
+    /// list), so the person carries on from where they are. Home only when no window is open to
+    /// copy from.
+    func openNewTabFromCurrentPage(from window: NSWindow?) {
         let current = ((window ?? NSApp.keyWindow)?.windowController as? MainWindowController)?.content
         if let current, let copy = makeCopy(of: current) {
             place(copy, nextTo: window)
         } else {
-            openVesperTab(path: "/", nextTo: window)
+            openVesperTab(path: "/home", nextTo: window)
         }
     }
 

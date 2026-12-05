@@ -22,4 +22,13 @@ final class ShortcutsCatalogTests: XCTestCase {
         let none = KeyboardShortcutsCatalog.filter(query: "definitely-nonexistent-shortcut")
         XCTAssertTrue(none.isEmpty)
     }
+
+    func testWindowAndTabsShortcutsReflectHomeNewTabAndReopenMove() {
+        let section = KeyboardShortcutsCatalog.allSections.first { $0.title == "Window & Tabs" }
+        XCTAssertNotNil(section)
+        let byLabel = Dictionary(uniqueKeysWithValues: (section?.items ?? []).map { ($0.label, $0.keys) })
+        XCTAssertEqual(byLabel["New tab (Home)"], ["⌘", "T"])
+        XCTAssertEqual(byLabel["New tab from current page"], ["⌘", "⇧", "T"])
+        XCTAssertEqual(byLabel["Reopen closed tab"], ["⌘", "⌥", "T"])
+    }
 }
