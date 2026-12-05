@@ -57,6 +57,7 @@ final class HomeLogicTests: XCTestCase {
 
         XCTAssertEqual(HomeLogic.destination(for: .navAction(navigatorId: HomeLogic.navId, actionId: "quick-capture")), "/chat?new")
         XCTAssertEqual(HomeLogic.destination(for: .navActivate(navigatorId: HomeLogic.navId, itemId: "nav:/mission")), "/mission")
+        XCTAssertEqual(HomeLogic.destination(for: .navActivate(navigatorId: HomeLogic.navId, itemId: "nav:/maps")), "/maps")
         XCTAssertEqual(HomeLogic.destination(for: .navActivate(navigatorId: HomeLogic.navId, itemId: "nav:/apps/finance")), "/apps/finance")
     }
 }

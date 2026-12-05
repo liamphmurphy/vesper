@@ -73,6 +73,13 @@ struct RouteLegEstimate: Identifiable, Sendable, Equatable {
     }
 }
 
+/// Sendable autocomplete suggestion produced by `MKLocalSearchCompleter`.
+struct MapPlaceSuggestion: Identifiable, Sendable, Equatable, Hashable {
+    var id: String { "\(title)|\(subtitle)" }
+    let title: String
+    let subtitle: String
+}
+
 /// Observable `MKLocalSearchCompleter` bridge for live place autocomplete in New Event & Map search.
 @MainActor
 @Observable
@@ -89,7 +96,7 @@ final class MapPlaceCompleter: NSObject, MKLocalSearchCompleterDelegate {
         }
     }
 
-    var suggestions: [MKLocalSearchCompletion] = []
+    var suggestions: [MapPlaceSuggestion] = []
     var isResolving = false
 
     @ObservationIgnored private let completer = MKLocalSearchCompleter()
@@ -101,9 +108,11 @@ final class MapPlaceCompleter: NSObject, MKLocalSearchCompleterDelegate {
     }
 
     nonisolated func completerDidUpdateResults(_ completer: MKLocalSearchCompleter) {
-        let results = Array(completer.results.prefix(6))
+        let mapped = completer.results.prefix(6).map {
+            MapPlaceSuggestion(title: $0.title, subtitle: $0.subtitle)
+        }
         Task { @MainActor [weak self] in
-            self?.suggestions = results
+            self?.suggestions = mapped
         }
     }
 
@@ -113,32 +122,18 @@ final class MapPlaceCompleter: NSObject, MKLocalSearchCompleterDelegate {
         }
     }
 
-    func resolve(_ completion: MKLocalSearchCompletion) async -> ResolvedMapPlace? {
-        isResolving = true
-        defer { isResolving = false }
-        let request = MKLocalSearch.Request(completion: completion)
-        do {
-            let response = try await MKLocalSearch(request: request).start()
-            guard let item = response.mapItems.first else { return nil }
-            let coord = item.placemark.coordinate
-            let title = item.name ?? completion.title
-            let addr = [
-                item.placemark.subThoroughfare,
-                item.placemark.thoroughfare,
-                item.placemark.locality,
-                item.placemark.administrativeArea,
-            ]
-            .compactMap { $0 }
-            .joined(separator: " ")
+    func resolve(_ suggestion: MapPlaceSuggestion) async -> ResolvedMapPlace? {
+        let fullQuery = suggestion.subtitle.isEmpty ? suggestion.title : "\(suggestion.title), \(suggestion.subtitle)"
+        let matches = await search(query: fullQuery)
+        if let first = matches.first {
             return ResolvedMapPlace(
-                title: title,
-                address: addr.isEmpty ? completion.subtitle : addr,
-                lat: coord.latitude,
-                lng: coord.longitude
+                title: suggestion.title.isEmpty ? first.title : suggestion.title,
+                address: first.address.isEmpty ? suggestion.subtitle : first.address,
+                lat: first.lat,
+                lng: first.lng
             )
-        } catch {
-            return nil
         }
+        return nil
     }
 
     func search(query: String, region: MKCoordinateRegion? = nil) async -> [ResolvedMapPlace] {

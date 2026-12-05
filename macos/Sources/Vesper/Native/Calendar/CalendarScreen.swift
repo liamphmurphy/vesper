@@ -123,6 +123,7 @@ struct CalendarScreen: View {
             title: "Calendar",
             subtitle: subtitle,
             toolbarItems: [
+                ShellToolbarItem(id: "calendar.maps", label: "Map & Places", icon: "map", kind: .button, accent: false, showsLabel: true),
                 ShellToolbarItem(id: "calendar.sync", label: eventKit.isSyncing ? "Syncing\u{2026}" : "Sync Apple", icon: "sync", kind: .button, disabled: eventKit.isSyncing, accent: false, showsLabel: true),
                 ShellToolbarItem(id: "calendar.sources", label: "Sources", icon: "server", kind: .button, accent: false, showsLabel: true),
                 ShellToolbarItem(id: "calendar.new_event", label: "New Event", icon: "plus", kind: .button, accent: true, showsLabel: true),
@@ -964,6 +965,8 @@ struct CalendarScreen: View {
     private func handleCommand(_ command: NativeCommand) {
         if case .toolbarAction(let itemId, _) = command {
             switch itemId {
+            case "calendar.maps":
+                context.navigate("/maps")
             case "calendar.sync":
                 syncAppleCalendar()
             case "calendar.sources":
