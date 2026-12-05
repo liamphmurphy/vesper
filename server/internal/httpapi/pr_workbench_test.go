@@ -284,4 +284,18 @@ func TestPRWorkbenchGuidedReviewViewedMarksFollowTheDiff(t *testing.T) {
 	e.want("PUT", "/github/prs/acme/vesper/7/viewed", map[string]any{"path": login, "viewed": true}, http.StatusUnprocessableEntity)
 	e.want("PUT", "/github/prs/acme/vesper/7/viewed", map[string]any{"patch_hash": "abc", "viewed": true}, http.StatusUnprocessableEntity)
 
+	// Personas read the same guide, including the person's viewed marks.
+	chat := e.want("POST", "/chats", map[string]any{"title": "Guided review chat"}, http.StatusCreated)
+	token := e.canvasToken(uuid.MustParse(chat["id"].(string)))
+	code, out := e.tool(token, "get_pr_review_guide", map[string]any{"owner": "acme", "repo": "vesper", "number": 7, "max_stops": 1})
+	if code != 200 {
+		t.Fatalf("get_pr_review_guide %d %v", code, out)
+	}
+	toolGuide := out["guide"].(map[string]any)
+	if s := toolGuide["stops"].([]any); len(s) != 1 || s[0].(map[string]any)["path"] != login || out["stops_omitted"] != float64(1) {
+		t.Fatalf("get_pr_review_guide should return the riskiest stop and count the rest: %v", out)
+	}
+	if v := fileOf(toolGuide, "README.md")["view"]; v != "viewed" {
+		t.Fatalf("the persona's guide lost the person's viewed mark: %v", v)
+	}
 }

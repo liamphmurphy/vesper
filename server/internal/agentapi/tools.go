@@ -1528,6 +1528,7 @@ var Tools = []Tool{
 	define("list_folder_syncs", "List the person's mounted live two-way local Markdown/Obsidian folder sync bindings, synced file counts, and open conflict counts.", listFolderSyncsTool),
 	define("sync_folder_now", "Run an immediate two-way sync pass on one mounted local folder sync binding and return its pulled/pushed/conflict report.", syncFolderNowTool),
 	define("get_pr_diff", "Fetch a GitHub pull request's metadata, commits, changed files with unified diff patches, and existing review threads.", getPRDiffTool),
+	define("get_pr_review_guide", "Get the guided reading order for a GitHub pull request: its hunks ranked riskiest first with the reasons, the tests and findings behind each, the files that need no reading (lockfiles, generated code, renames, formatting), and which files the person has already viewed or that changed since they did.", getPRReviewGuideTool),
 	define("list_pr_checks", "Inspect GitHub Actions / check run statuses on a pull request and optionally fetch sanitized log snippets for failing checks.", listPRChecksTool),
 	define("propose_pr_review", "Stage an approval-gated GitHub PR review (Approve / Request Changes / Comment) with inline diff comments in Vesper's PR Workbench; never posts directly to GitHub until the person approves.", proposePRReviewTool),
 	define("draft_pr_thread_reply", "Stage a draft reply to an existing GitHub PR review comment in Vesper's PR Workbench for human review.", draftPRThreadReplyTool),
