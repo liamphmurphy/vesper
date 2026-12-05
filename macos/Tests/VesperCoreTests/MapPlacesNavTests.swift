@@ -80,6 +80,7 @@ struct MapPlacesNavTests {
         let savedSection = nav.sections[3]
         #expect(savedSection.items.count == 2)
         #expect(savedSection.items[1].trailing == "2026-12-10")
+        #expect(savedSection.actions?.first?.id == MapPlacesNav.addSavedActionId)
     }
 
     @Test("maps nav commands to MapPlacesNav actions")

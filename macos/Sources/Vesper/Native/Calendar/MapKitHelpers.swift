@@ -73,6 +73,40 @@ struct RouteLegEstimate: Identifiable, Sendable, Equatable {
     }
 }
 
+/// A single recommended route option returned by `MKDirections` (`requestsAlternateRoutes = true`).
+struct RouteRecommendation: Identifiable, Sendable, Equatable {
+    let id: String
+    let name: String
+    let travelSeconds: TimeInterval
+    let distanceMeters: Double
+    let hasTolls: Bool
+    let advisoryNotices: [String]
+    let polylineCoords: [MapAnchorLogic.Coordinate]
+    let isFastest: Bool
+
+    var travelMinutes: Int {
+        max(1, Int(round(travelSeconds / 60.0)))
+    }
+
+    var distanceMiles: Double {
+        distanceMeters / 1609.344
+    }
+
+    var formattedDistance: String {
+        String(format: "%.1f mi", distanceMiles)
+    }
+
+    var formattedDuration: String {
+        let mins = travelMinutes
+        if mins >= 60 {
+            let h = mins / 60
+            let m = mins % 60
+            return m == 0 ? "\(h)h" : "\(h)h \(m)m"
+        }
+        return "\(mins) min"
+    }
+}
+
 /// Sendable autocomplete suggestion produced by `MKLocalSearchCompleter`.
 struct MapPlaceSuggestion: Identifiable, Sendable, Equatable, Hashable {
     var id: String { "\(title)|\(subtitle)" }
@@ -217,6 +251,79 @@ enum VesperMapKit {
                 gapMinutes: gapMinutes
             )
         }
+    }
+
+    /// Calculates primary and alternate route recommendations between two spots using `MKDirections`.
+    static func calculateRouteRecommendations(
+        from origin: MapAnchorLogic.Coordinate,
+        to destination: MapAnchorLogic.Coordinate,
+        transport: MKDirectionsTransportType = .automobile
+    ) async -> [RouteRecommendation] {
+        let req = MKDirections.Request()
+        req.source = MKMapItem(placemark: MKPlacemark(coordinate: CLLocationCoordinate2D(latitude: origin.lat, longitude: origin.lng)))
+        req.destination = MKMapItem(placemark: MKPlacemark(coordinate: CLLocationCoordinate2D(latitude: destination.lat, longitude: destination.lng)))
+        req.transportType = transport
+        req.requestsAlternateRoutes = true
+        req.departureDate = Date()
+
+        do {
+            let response = try await MKDirections(request: req).calculate()
+            let sorted = response.routes.sorted { $0.expectedTravelTime < $1.expectedTravelTime }
+            return sorted.enumerated().map { idx, route in
+                let count = route.polyline.pointCount
+                var coords = [CLLocationCoordinate2D](repeating: kCLLocationCoordinate2DInvalid, count: count)
+                route.polyline.getCoordinates(&coords, range: NSRange(location: 0, length: count))
+                let mapped = coords.map { MapAnchorLogic.Coordinate(lat: $0.latitude, lng: $0.longitude) }
+                let label = route.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                return RouteRecommendation(
+                    id: "route-\(idx)-\(label)",
+                    name: label.isEmpty ? "Route \(idx + 1)" : label,
+                    travelSeconds: route.expectedTravelTime,
+                    distanceMeters: route.distance,
+                    hasTolls: route.hasTolls,
+                    advisoryNotices: route.advisoryNotices,
+                    polylineCoords: mapped,
+                    isFastest: idx == 0
+                )
+            }
+        } catch {
+            // Fallback straight-line estimate when offline or MKDirections fails.
+            let miles = MapAnchorLogic.haversineMiles(origin, destination)
+            let estSeconds = max(120, (miles / 28.0) * 3600.0)
+            return [
+                RouteRecommendation(
+                    id: "route-fallback",
+                    name: "Direct estimate",
+                    travelSeconds: estSeconds,
+                    distanceMeters: miles * 1609.344,
+                    hasTolls: false,
+                    advisoryNotices: ["Live road routing unavailable; showing straight-line estimate."],
+                    polylineCoords: [origin, destination],
+                    isFastest: true
+                ),
+            ]
+        }
+    }
+
+    static func regionFitting(_ coords: [MapAnchorLogic.Coordinate]) -> MKCoordinateRegion? {
+        guard let first = coords.first else { return nil }
+        var minLat = first.lat
+        var maxLat = first.lat
+        var minLng = first.lng
+        var maxLng = first.lng
+        for c in coords {
+            minLat = min(minLat, c.lat)
+            maxLat = max(maxLat, c.lat)
+            minLng = min(minLng, c.lng)
+            maxLng = max(maxLng, c.lng)
+        }
+        let center = CLLocationCoordinate2D(latitude: (minLat + maxLat) / 2.0, longitude: (minLng + maxLng) / 2.0)
+        let latDelta = max(0.02, (maxLat - minLat) * 1.45)
+        let lngDelta = max(0.02, (maxLng - minLng) * 1.45)
+        return MKCoordinateRegion(
+            center: center,
+            span: MKCoordinateSpan(latitudeDelta: latDelta, longitudeDelta: lngDelta)
+        )
     }
 
     static func openInAppleMaps(title: String, lat: Double, lng: Double) {
