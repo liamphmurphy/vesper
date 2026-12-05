@@ -131,6 +131,8 @@ final class PRGatesLiveActivityTests: XCTestCase {
             "total_count": 8,
             "block_auto_push": true,
             "require_override": true,
+            "remediation_attempt": 2,
+            "max_remediation_attempts": 2,
             "checks": [
               {
                 "id": "tests",
@@ -150,7 +152,14 @@ final class PRGatesLiveActivityTests: XCTestCase {
         XCTAssertEqual(decoded.gateReport?.failedCount, 1)
         XCTAssertEqual(decoded.gateReport?.configModified, true)
         XCTAssertEqual(decoded.gateReport?.requireOverride, true)
+        XCTAssertEqual(decoded.gateReport?.remediationAttempt, 2)
+        XCTAssertEqual(decoded.gateReport?.maxRemediationAttempts, 2)
         XCTAssertEqual(decoded.gateReport?.checks.first?.id, "tests")
+        XCTAssertTrue(PRGateConfigDisplay.canRemediateGates(decoded.gateReport))
+        XCTAssertEqual(
+            decoded.gateReport.flatMap(PRGateConfigDisplay.remediationStatusLabel(for:)),
+            "Auto-fix exhausted (2/2)"
+        )
     }
 
     func testPRGateConfigDisplayInspectionAndPresetDetection() {
@@ -179,14 +188,28 @@ final class PRGatesLiveActivityTests: XCTestCase {
         XCTAssertEqual(PRGateConfigDisplay.parseRequiredSections(" , "), PRGateConfigDisplay.defaultRequiredSections)
 
         var std = API.PersonaPRGates(
-            blockAutoPush: true, build: true, cleanWorktree: true, codegenSync: false,
+            autoRemediate: true, blockAutoPush: true, build: true, cleanWorktree: true, codegenSync: false,
             diffBudget: true, draftExempt: true, lint: true, maxChangedFiles: 15, maxChangedLines: 600,
-            maxTitleLength: 72, noSecretsAndPatterns: true, noUnwiredExports: false, prContract: true,
+            maxRemediationAttempts: 2, maxTitleLength: 72, noSecretsAndPatterns: true, noUnwiredExports: false, prContract: true,
             requireOverride: true, requiredSections: PRGateConfigDisplay.defaultRequiredSections,
             testPaired: true, tests: true
         )
         XCTAssertEqual(PRGateConfigDisplay.detectedPreset(for: std), .standard)
+        var disabledAuto = std
+        disabledAuto.autoRemediate = false
+        XCTAssertEqual(PRGateConfigDisplay.detectedPreset(for: disabledAuto), .custom)
+        var higherCap = std
+        higherCap.maxRemediationAttempts = 4
+        XCTAssertEqual(PRGateConfigDisplay.detectedPreset(for: higherCap), .custom)
         std.requiredSections = ["Summary", "Testing"]
         XCTAssertEqual(PRGateConfigDisplay.detectedPreset(for: std), .custom)
+
+        let autoFixed = API.PRGateReport(
+            blockAutoPush: true, checks: [], failedCount: 0, maxRemediationAttempts: 2,
+            passedCount: 3, remediationAttempt: 1, requireOverride: true, runningCount: 0,
+            skippedCount: 0, status: .passed, totalCount: 3
+        )
+        XCTAssertFalse(PRGateConfigDisplay.canRemediateGates(autoFixed))
+        XCTAssertEqual(PRGateConfigDisplay.remediationStatusLabel(for: autoFixed), "Auto-fixed (attempt 1/2)")
     }
 }

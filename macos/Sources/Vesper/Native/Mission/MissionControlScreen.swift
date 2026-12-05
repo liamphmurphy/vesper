@@ -919,6 +919,7 @@ struct MissionControlScreen: View {
                 if req.state == .pending {
                     let gatesFailed = req.gateReport?.status == .failed && req.gateReport?.requireOverride == true
                     let blocksAlways = req.gateReport?.status == .failed || req.gateReport?.configModified == true
+                    let canFixGates = PRGateConfigDisplay.canRemediateGates(req.gateReport)
 
                     HStack(spacing: 8) {
                         Button {
@@ -930,6 +931,14 @@ struct MissionControlScreen: View {
                         .disabled(isBusy)
 
                         Spacer()
+
+                        if canFixGates {
+                            Button("Fix failed gates") {
+                                remediatePushRequestGates(req, queueId: queueId)
+                            }
+                            .buttonStyle(.vesper(.primary))
+                            .disabled(isBusy)
+                        }
 
                         if !blocksAlways {
                             Button("Always allow repo") {
@@ -1450,6 +1459,24 @@ struct MissionControlScreen: View {
                 )
                 let label = decision == .deny ? "Push declined" : (res.prUrl != nil ? "PR opened" : "Branch pushed")
                 context.showToast(ToastItemModel(id: "mission.push.\(req.id)", title: label, tone: .success))
+            } catch {
+                errorMessage = (error as? APIError)?.userMessage ?? error.localizedDescription
+            }
+        }
+    }
+
+    private func remediatePushRequestGates(_ req: MissionPushRequest, queueId: String) {
+        guard !busyIds.contains(queueId) else { return }
+        busyIds.insert(queueId)
+        errorMessage = nil
+        Task {
+            defer { busyIds.remove(queueId) }
+            do {
+                _ = try await context.store.mutate(
+                    API.remediatePushRequestGates(id: req.id),
+                    invalidating: QueryInvalidation(resources: ["mission", "push-requests", "chats", "spaces"])
+                )
+                context.showToast(ToastItemModel(id: "mission.push.fix.\(req.id)", title: "Sent failed gates to chat", tone: .success))
             } catch {
                 errorMessage = (error as? APIError)?.userMessage ?? error.localizedDescription
             }
