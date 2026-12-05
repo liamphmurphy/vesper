@@ -94,6 +94,24 @@ Keychain and privacy grants survive rebuilds) or ad hoc (`-`) when unset.
   another's migration). If neither exists, generate 32 random bytes (base64). Never log it.
 - Never run two Vesper builds at the same time (one Postgres data dir).
 
+### Crash reports and diagnostics (MetricKit)
+
+There is no crash telemetry leaving the machine; MetricKit reports are kept locally.
+`VesperCore/Diagnostics/MetricKitCollector.swift` subscribes to `MXMetricManager` first thing
+at launch (`AppDelegate` on the Mac, `CompanionAppDelegate` on iOS) and also reads the past
+payloads it hasn't seen. `DiagnosticsStore` writes each payload's JSON as
+`2026-12-05T10-11-12Z-diagnostic.json` (or `-metric`), skips exact duplicates, and keeps the
+newest 50 files from the last 30 days.
+
+- Mac: `<data dir>/diagnostics/`. Help › Export Diagnostics… saves every report as one JSON
+  array (`[{"file", "kind", "payload"}]`); with none yet it says so and opens the folder.
+- iOS companion: `Application Support/Diagnostics` in the app container. More › Diagnostics
+  shows the count and shares the same combined export.
+- The system delivers payloads at most once a day, and only for builds and devices where
+  MetricKit collects (a crash caught by an attached debugger isn't reported). A crash is
+  delivered on the next launch, not as it happens. The collector uses `MXMetricManager`: its
+  replacement, `MetricManager`, needs macOS/iOS 27.
+
 ## Contracts
 
 ### Shell ↔ Go (`server/cmd/vesper/app.go`)
