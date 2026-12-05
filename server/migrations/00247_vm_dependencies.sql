@@ -55,11 +55,11 @@ CREATE TRIGGER realtime_change_del
 CREATE TRIGGER chat_change_ins
   AFTER INSERT ON public.vm_dependency_requests
   REFERENCING NEW TABLE AS new_rows
-  FOR EACH STATEMENT EXECUTE FUNCTION public.notify_chat_change('chat.updated', 'chat_id');
+  FOR EACH STATEMENT EXECUTE FUNCTION public.notify_entity_change('chat.updated', 'chat_id');
 CREATE TRIGGER chat_change_upd
   AFTER UPDATE ON public.vm_dependency_requests
   REFERENCING NEW TABLE AS new_rows
-  FOR EACH STATEMENT EXECUTE FUNCTION public.notify_chat_change('chat.updated', 'chat_id');
+  FOR EACH STATEMENT EXECUTE FUNCTION public.notify_entity_change('chat.updated', 'chat_id');
 
 CREATE TRIGGER work_notify
   AFTER INSERT OR UPDATE ON public.vm_dependency_requests
@@ -80,11 +80,11 @@ CREATE INDEX chat_vm_grants_chat ON chat_vm_grants (chat_id, kind, value);
 CREATE TRIGGER chat_change_ins
   AFTER INSERT ON public.chat_vm_grants
   REFERENCING NEW TABLE AS new_rows
-  FOR EACH STATEMENT EXECUTE FUNCTION public.notify_chat_change('chat.updated', 'chat_id');
+  FOR EACH STATEMENT EXECUTE FUNCTION public.notify_entity_change('chat.updated', 'chat_id');
 CREATE TRIGGER chat_change_del
   AFTER DELETE ON public.chat_vm_grants
   REFERENCING OLD TABLE AS old_rows
-  FOR EACH STATEMENT EXECUTE FUNCTION public.notify_chat_change('chat.updated', 'chat_id');
+  FOR EACH STATEMENT EXECUTE FUNCTION public.notify_entity_change('chat.updated', 'chat_id');
 
 -- Ephemeral runner-claimed maintenance jobs (prewarm_package, prune_cache).
 -- Excluded from instance export/import in server/internal/transfer/schema.go.
