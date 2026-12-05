@@ -941,7 +941,8 @@ struct MapPlacesScreen: View {
             prepareContextRefs: { $0 },
             onTurnCompleted: {
                 Task { await reloadData() }
-            }
+            },
+            suppressInlineMaps: true
         ) {
             HStack(spacing: 6) {
                 HStack(spacing: 4) {

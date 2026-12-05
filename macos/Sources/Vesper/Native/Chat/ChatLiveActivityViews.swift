@@ -1132,6 +1132,8 @@ struct ChatLiveActivityCardView: View {
     var isStopping: Bool = false
     /// The host pins this turn's plan above its composer, so the card can leave plan steps out.
     var pinsPlanBar: Bool = false
+    /// Omit inline ` ```map ` cards and placeholders because the host renders them on a main map canvas.
+    var suppressInlineMaps: Bool = false
     var morphId: String? = nil
     var morphNamespace: Namespace.ID? = nil
     var avatarSize: AppearanceChatAvatarSize? = nil
@@ -1280,6 +1282,7 @@ struct ChatLiveActivityCardView: View {
                     runId: runId,
                     chatEnteredAt: chatEnteredAt,
                     confirmedOpening: activity.openingLine,
+                    suppressInlineMaps: suppressInlineMaps,
                     onTextGrowth: onLiveTextGrowth
                 )
 
@@ -1409,6 +1412,7 @@ struct ChatLiveActivityCardView: View {
                     runId: runId,
                     chatEnteredAt: chatEnteredAt,
                     confirmedOpening: activity.openingLine,
+                    suppressInlineMaps: suppressInlineMaps,
                     onTextGrowth: onLiveTextGrowth
                 )
             }

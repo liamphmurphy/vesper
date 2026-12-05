@@ -1,4 +1,5 @@
 import AppKit
+import MapKit
 import Observation
 import SwiftUI
 import Testing
@@ -26,17 +27,18 @@ struct ChatLiveCaptionTests {
     private struct SlotsHost: View {
         let model: ChatLiveCaptionProbeModel
         let context: NativeScreenContext
+        var suppressInlineMaps: Bool = false
         let onFrames: ([String: CGRect]) -> Void
 
         var body: some View {
             VStack(alignment: .leading, spacing: 8) {
                 // `.distantFuture` makes streamed text count as already on screen, so it shows
                 // whole instead of pacing in on a timer the test would have to wait out.
-                ChatLiveOpeningSlot(chatId: "c1", runId: "r1", chatEnteredAt: .distantFuture, confirmedOpening: model.confirmedOpening, onTextGrowth: {})
+                ChatLiveOpeningSlot(chatId: "c1", runId: "r1", chatEnteredAt: .distantFuture, confirmedOpening: model.confirmedOpening, suppressInlineMaps: suppressInlineMaps, onTextGrowth: {})
                     .background(reporter("opening"))
                 ChatLiveVoiceSlot(chatId: "c1", runId: "r1", chatEnteredAt: .distantFuture, confirmedOpening: model.confirmedOpening, eventNarration: nil, onTextGrowth: {})
                     .background(reporter("caption"))
-                ChatLiveReplySlot(chatId: "c1", runId: "r1", chatEnteredAt: .distantFuture, confirmedOpening: model.confirmedOpening, onTextGrowth: {})
+                ChatLiveReplySlot(chatId: "c1", runId: "r1", chatEnteredAt: .distantFuture, confirmedOpening: model.confirmedOpening, suppressInlineMaps: suppressInlineMaps, onTextGrowth: {})
                     .background(reporter("reply"))
             }
             .frame(width: 520, alignment: .topLeading)
@@ -56,9 +58,16 @@ struct ChatLiveCaptionTests {
     private struct TranscriptHost: View {
         let session: API.ChatSession
         let context: NativeScreenContext
+        var suppressInlineMaps: Bool = false
 
         var body: some View {
-            ChatTranscriptView(chatId: "c1", session: session, knownPersonaNames: ["Judy"], onSendReply: { _ in nil })
+            ChatTranscriptView(
+                chatId: "c1",
+                session: session,
+                knownPersonaNames: ["Judy"],
+                suppressInlineMaps: suppressInlineMaps,
+                onSendReply: { _ in nil }
+            )
                 .environment(context)
                 .environment(\.vesperTheme, ThemeTokens(mode: .dark))
         }
@@ -109,6 +118,17 @@ struct ChatLiveCaptionTests {
         }
         for sub in root.subviews {
             found.append(contentsOf: textViews(containing: text, in: sub))
+        }
+        return found
+    }
+
+    private func mapViews(in root: NSView) -> [MKMapView] {
+        var found: [MKMapView] = []
+        if let mv = root as? MKMapView {
+            found.append(mv)
+        }
+        for sub in root.subviews {
+            found.append(contentsOf: mapViews(in: sub))
         }
         return found
     }
@@ -242,5 +262,106 @@ struct ChatLiveCaptionTests {
 
         #expect(textViews(containing: "Revenue climbed every month.", in: view).count == 1)
         #expect(textViews(containing: "\"categories\"", in: view).isEmpty, "Closed chart block must render natively mid-stream, never as raw JSON")
+    }
+
+    @Test("suppressInlineMaps omits map placeholder while streaming and inline map card after closing")
+    func streamingMapFenceSuppressedInMapsApp() async {
+        let streams = ChatStreamStore(throttleInterval: .zero)
+        let route = NativeRouteMatch(screen: .maps, path: "/maps", params: [:], query: [:])
+        let context = NativeScreenContext(match: route, store: QueryStore(), chatStreams: streams) { _, _ in }
+        let model = ChatLiveCaptionProbeModel()
+        var frames: [String: CGRect] = [:]
+        let (view, window) = await host(
+            SlotsHost(model: model, context: context, suppressInlineMaps: true) { frames = $0 },
+            width: 360,
+            height: 640
+        )
+        defer { window.close() }
+
+        let openMap = """
+        Here is your route to coffee:
+
+        ```map
+        {"title":"Coffee Run","pins":[{"label":"Home","lat":45.52,"lon":-122.68
+        """
+        streams.handle(delta(1, openMap, reset: true))
+        await eventually(view) { !textViews(containing: "Here is your route to coffee:", in: view).isEmpty }
+        await settle(view)
+
+        #expect(textViews(containing: "Here is your route to coffee:", in: view).count == 1)
+        #expect(textViews(containing: "Coffee Run", in: view).isEmpty)
+        #expect((frames["opening"]?.height ?? 0) < 120, "Map blueprint placeholder must not render when inline maps are suppressed")
+
+        streams.handle(delta(2, "}],\"routes\":[{\"label\":\"Drive\",\"points\":[[45.52,-122.68],[45.53,-122.67]]}]}\n```\n\nAbout 8 minutes by car.", reset: false))
+        await eventually(view) { !textViews(containing: "About 8 minutes by car.", in: view).isEmpty }
+        await settle(view)
+
+        #expect(textViews(containing: "About 8 minutes by car.", in: view).count == 1)
+        #expect(textViews(containing: "Coffee Run", in: view).isEmpty)
+        #expect((frames["opening"]?.height ?? 0) < 150, "Inline map card must not render in the Maps docked chat")
+    }
+
+    @Test("ChatTranscriptView omits inline map cards when suppressInlineMaps is enabled")
+    func transcriptSuppressesInlineMapCardForMapsHost() async {
+        let store = QueryStore()
+        let streams = ChatStreamStore(throttleInterval: .zero)
+        let session = API.ChatSession(
+            agent: API.AgentRef(colorIndex: 0, handle: "judy", id: "agent-1", name: "Judy"),
+            archived: false,
+            createdAt: "2026-12-05T10:00:00Z",
+            currentRunId: nil,
+            harness: .claudeCode,
+            id: "c1",
+            messageCount: 2,
+            model: "claude-opus-4-6",
+            revision: 2,
+            state: .idle,
+            title: "Map & Places",
+            unread: 0,
+            updatedAt: "2026-12-05T10:00:05Z"
+        )
+        let ask = API.ChatMessage(bodyMd: "Route me from Home to Coffee.", createdAt: "2026-12-05T10:00:00Z", id: "m1", role: .user, seq: 1)
+        let replyBody = """
+        Here is your morning coffee route.
+
+        ```map
+        {"title":"Coffee Route","pins":[{"label":"Home","lat":45.52,"lon":-122.68},{"label":"Heart Coffee","lat":45.53,"lon":-122.67}],"routes":[{"label":"Drive","points":[[45.52,-122.68],[45.53,-122.67]]}]}
+        ```
+        """
+        let reply = API.ChatMessage(bodyMd: replyBody, createdAt: "2026-12-05T10:00:05Z", id: "m2", role: .assistant, seq: 2)
+        store.setData(session, for: API.getChat(id: "c1"))
+        store.setData(API.ListChatMessagesResponse(hasMore: false, messages: [ask, reply]), for: API.listChatMessages(id: "c1", limit: 200))
+
+        // Regular Chat still renders the inline MKMapView card.
+        let chatContext = NativeScreenContext(
+            match: NativeRouteMatch(screen: .chatDetail, path: "/chat/c1", params: ["id": "c1"], query: [:]),
+            store: store,
+            chatStreams: streams
+        ) { _, _ in }
+        let (chatView, chatWindow) = await host(
+            TranscriptHost(session: session, context: chatContext, suppressInlineMaps: false),
+            width: 520,
+            height: 640
+        )
+        defer { chatWindow.close() }
+        await eventually(chatView) { !mapViews(in: chatView).isEmpty }
+        #expect(!mapViews(in: chatView).isEmpty, "Regular chat should still render inline ChatMapCardView")
+
+        // Map & Places docked chat omits the inline MKMapView card while keeping the prose.
+        let mapsContext = NativeScreenContext(
+            match: NativeRouteMatch(screen: .maps, path: "/maps", params: [:], query: [:]),
+            store: store,
+            chatStreams: streams
+        ) { _, _ in }
+        let (mapsView, mapsWindow) = await host(
+            TranscriptHost(session: session, context: mapsContext, suppressInlineMaps: true),
+            width: 360,
+            height: 640
+        )
+        defer { mapsWindow.close() }
+        await eventually(mapsView) { !textViews(containing: "Here is your morning coffee route.", in: mapsView).isEmpty }
+        await settle(mapsView)
+        #expect(textViews(containing: "Here is your morning coffee route.", in: mapsView).count == 1)
+        #expect(mapViews(in: mapsView).isEmpty, "Maps docked chat must not render duplicate inline MKMapView cards")
     }
 }

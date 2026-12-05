@@ -48,6 +48,8 @@ struct DockedChatView<ContextChips: View>: View {
     /// Drafted into this chat's composer without sending (see `ChatComposerPrefill`).
     var composerPrefill: ChatComposerPrefill? = nil
     var onComposerPrefillApplied: (@MainActor (Int) -> Void)? = nil
+    /// Omit inline ` ```map ` cards and placeholders because the host renders them on a main map canvas.
+    var suppressInlineMaps: Bool = false
     @ViewBuilder let contextChips: () -> ContextChips
 
     @State private var selectedHarness: API.Harness?
@@ -115,6 +117,7 @@ struct DockedChatView<ContextChips: View>: View {
                         isSendingMessage: submittingChatId == chatId,
                         isDocked: true,
                         pinsPlanBar: true,
+                        suppressInlineMaps: suppressInlineMaps,
                         onSendReply: { reply in
                             await sendDirectMessage(reply, chatId: chatId)
                         },
