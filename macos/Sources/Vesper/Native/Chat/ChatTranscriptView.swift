@@ -1893,6 +1893,7 @@ private struct ChatTranscriptProposalsSlot: View {
 
     @State private var watched: [QueryKey] = []
     @State private var skillProposals: [SkillProposal] = []
+    @State private var calendarProposals: [CalendarProposal] = []
 
     private var approvalsRequest: APIRequest<API.ChatToolApprovalList> {
         API.listChatToolApprovals(id: chatId)
@@ -1942,12 +1943,17 @@ private struct ChatTranscriptProposalsSlot: View {
                 onSkillProposalsChanged: {
                     Task { await loadSkillProposals() }
                 },
+                calendarProposals: calendarProposals,
+                onCalendarProposalsChanged: {
+                    Task { await loadCalendarProposals() }
+                },
                 canvases: canvases
             )
         }
         .task(id: chatId) {
             watch()
             await loadSkillProposals()
+            await loadCalendarProposals()
         }
         .onDisappear {
             for key in watched { context.store.stopObserving(key) }
@@ -1982,6 +1988,13 @@ private struct ChatTranscriptProposalsSlot: View {
         guard let client = context.store.client else { return }
         if let all = try? await client.listSkillProposals(status: "pending") {
             skillProposals = all.filter { $0.chatId == nil || $0.chatId == chatId }
+        }
+    }
+
+    private func loadCalendarProposals() async {
+        guard let client = context.store.client else { return }
+        if let resp = try? await client.send(CalendarAPI.listProposals(status: "pending")) {
+            calendarProposals = resp.proposals.filter { $0.sessionId == chatId }
         }
     }
 }

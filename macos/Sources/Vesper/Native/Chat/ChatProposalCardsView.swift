@@ -16,6 +16,8 @@ struct ChatProposalsSectionView: View {
     var prGateProposals: [API.PRGateProposal] = []
     var skillProposals: [SkillProposal] = []
     var onSkillProposalsChanged: (@MainActor () -> Void)? = nil
+    var calendarProposals: [CalendarProposal] = []
+    var onCalendarProposalsChanged: (@MainActor () -> Void)? = nil
     let canvases: [API.ChatCanvasSummary]
 
     private var visibleVMDepRequests: [API.VMDependencyRequest] {
@@ -29,6 +31,7 @@ struct ChatProposalsSectionView: View {
             || !personaProposals.isEmpty || !characterProposals.isEmpty
             || !prGateProposals.isEmpty
             || !skillProposals.isEmpty
+            || !calendarProposals.isEmpty
             || !canvases.isEmpty
     }
 
@@ -65,6 +68,11 @@ struct ChatProposalsSectionView: View {
                 ForEach(skillProposals) { proposal in
                     ChatSkillProposalCardView(proposal: proposal) {
                         onSkillProposalsChanged?()
+                    }
+                }
+                ForEach(calendarProposals) { proposal in
+                    ChatCalendarProposalCardView(proposal: proposal) {
+                        onCalendarProposalsChanged?()
                     }
                 }
                 if !canvases.isEmpty {
