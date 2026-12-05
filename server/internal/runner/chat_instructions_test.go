@@ -25,7 +25,7 @@ func TestChatInstructionsFitEveryHarness(t *testing.T) {
 	} {
 		t.Run(c.harness, func(t *testing.T) {
 			e := setup(t)
-			t.Setenv("FAKE_HARNESS_MODE", "chat")
+			e.setenv("FAKE_HARNESS_MODE", "chat")
 			if err := e.setOverride(agentdef.Override{Harness: c.harness, Model: c.model}); err != nil {
 				t.Fatal(err)
 			}

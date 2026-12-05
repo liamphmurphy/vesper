@@ -30,7 +30,7 @@ func TestRunnerPRGatesStageEnforcementAndTamperProtection(t *testing.T) {
 		os.Unsetenv(name)
 	}
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "chat")
+	e.setenv("FAKE_HARNESS_MODE", "chat")
 
 	// Prepare a bare repo whose base branch (main) has a real .vesper/gates.yaml.
 	bare := bareRepo(t)
@@ -245,7 +245,7 @@ forbidden_patterns:
 
 func TestRunnerInTurnPRGateInferAndRunJobs(t *testing.T) {
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "chat")
+	e.setenv("FAKE_HARNESS_MODE", "chat")
 
 	bare := bareRepo(t)
 	gitIn(t, bare, "symbolic-ref", "HEAD", "refs/heads/main")
@@ -429,7 +429,7 @@ func TestRunnerPRGatesReceivesTurnServiceEnvAndNetworks(t *testing.T) {
 		os.Unsetenv(name)
 	}
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "chat")
+	e.setenv("FAKE_HARNESS_MODE", "chat")
 	b := &gateSvcBackend{svcBackend: &svcBackend{Fake: e.runner.Backend.(*runner.Fake)}}
 	e.runner.Backend = b
 
@@ -563,7 +563,7 @@ func TestRunnerPRGatesBaseTreeInferenceAndOffPresetInternalGuard(t *testing.T) {
 		os.Unsetenv(name)
 	}
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "chat")
+	e.setenv("FAKE_HARNESS_MODE", "chat")
 
 	bare, seedDir := bareRepo(t), t.TempDir()
 	gitIn(t, bare, "symbolic-ref", "HEAD", "refs/heads/main")
@@ -674,7 +674,7 @@ func TestRunnerPRGatesStageReusesCleanInTurnTier2(t *testing.T) {
 		os.Unsetenv(name)
 	}
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "chat")
+	e.setenv("FAKE_HARNESS_MODE", "chat")
 	cb := &countingGateBackend{Fake: e.runner.Backend.(*runner.Fake)}
 	e.runner.Backend = cb
 
@@ -967,7 +967,7 @@ func TestRunnerDraftFirstBackupBeforeTier2AndReadyPromotion(t *testing.T) {
 		os.Unsetenv(name)
 	}
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "chat")
+	e.setenv("FAKE_HARNESS_MODE", "chat")
 
 	bare, seedDir := bareRepo(t), t.TempDir()
 	gitIn(t, bare, "symbolic-ref", "HEAD", "refs/heads/main")
@@ -1169,7 +1169,7 @@ func TestRunnerPRGatesAutoRemediationLoopAndGuards(t *testing.T) {
 		os.Unsetenv(name)
 	}
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "chat-gate-remediate")
+	e.setenv("FAKE_HARNESS_MODE", "chat-gate-remediate")
 
 	bare, seedDir := bareRepo(t), t.TempDir()
 	gitIn(t, bare, "symbolic-ref", "HEAD", "refs/heads/main")
@@ -1241,9 +1241,9 @@ commands:
 	_, err = e.runs.SetChatRepository(e.ctx, e.ws, e.me.ID, chat1.ID, "acme/alpha", nil)
 	must(err)
 
-	t.Setenv("FAKE_HARNESS_PUSH_BRANCH", "feat/auto-fix")
-	t.Setenv("FAKE_HARNESS_REMEDIATE_SH", "cd "+dir+" && git checkout -q feat/auto-fix && printf 'package app\\nfunc Hello() string { return \"fixed\" }\\n' > app.go && git add app.go && git commit -qm 'Fix lint violation'")
-	t.Setenv("FAKE_HARNESS_REMEDIATE_PUSH_BRANCH", "feat/auto-fix")
+	e.setenv("FAKE_HARNESS_PUSH_BRANCH", "feat/auto-fix")
+	e.setenv("FAKE_HARNESS_REMEDIATE_SH", "cd "+dir+" && git checkout -q feat/auto-fix && printf 'package app\\nfunc Hello() string { return \"fixed\" }\\n' > app.go && git add app.go && git commit -qm 'Fix lint violation'")
+	e.setenv("FAKE_HARNESS_REMEDIATE_PUSH_BRANCH", "feat/auto-fix")
 
 	reply1 := e.postSh(chat1.ID, "cd "+dir+" && git checkout -q -b feat/auto-fix && printf 'package app\\n// FORBIDDEN_LINT\\nfunc Hello() string { return \"bad\" }\\n' > app.go && git add app.go && git commit -qm 'Add lint violation'")
 	if !strings.Contains(reply1, "attempt 1 of 2") || !strings.Contains(reply1, "Lint & format clean") {
@@ -1275,9 +1275,9 @@ commands:
 	_, err = e.runs.SetChatRepository(e.ctx, e.ws, e.me.ID, chat2.ID, "acme/alpha", nil)
 	must(err)
 
-	t.Setenv("FAKE_HARNESS_PUSH_BRANCH", "feat/still-broken")
-	t.Setenv("FAKE_HARNESS_REMEDIATE_SH", "cd "+dir+" && git checkout -q feat/still-broken && printf '// FORBIDDEN_LINT retry\\n' >> app.go && git add app.go && git commit -qm 'Still failing lint'")
-	t.Setenv("FAKE_HARNESS_REMEDIATE_PUSH_BRANCH", "feat/still-broken")
+	e.setenv("FAKE_HARNESS_PUSH_BRANCH", "feat/still-broken")
+	e.setenv("FAKE_HARNESS_REMEDIATE_SH", "cd "+dir+" && git checkout -q feat/still-broken && printf '// FORBIDDEN_LINT retry\\n' >> app.go && git add app.go && git commit -qm 'Still failing lint'")
+	e.setenv("FAKE_HARNESS_REMEDIATE_PUSH_BRANCH", "feat/still-broken")
 
 	reply2 := e.postSh(chat2.ID, "cd "+dir+" && git checkout -q -b feat/still-broken && printf 'package app\\n// FORBIDDEN_LINT\\nfunc StillBad() {}\\n' > app.go && git add app.go && git commit -qm 'Initial lint failure'")
 	if !strings.Contains(reply2, "attempt 2 of 2") {
@@ -1306,9 +1306,9 @@ commands:
 	_, err = e.runs.SetChatRepository(e.ctx, e.ws, e.me.ID, chat3.ID, "acme/alpha", nil)
 	must(err)
 
-	t.Setenv("FAKE_HARNESS_PUSH_BRANCH", "feat/tamper-no-loop")
-	t.Setenv("FAKE_HARNESS_REMEDIATE_SH", "echo SHOULD_NOT_RUN")
-	t.Setenv("FAKE_HARNESS_REMEDIATE_PUSH_BRANCH", "")
+	e.setenv("FAKE_HARNESS_PUSH_BRANCH", "feat/tamper-no-loop")
+	e.setenv("FAKE_HARNESS_REMEDIATE_SH", "echo SHOULD_NOT_RUN")
+	e.setenv("FAKE_HARNESS_REMEDIATE_PUSH_BRANCH", "")
 
 	e.postSh(chat3.ID, "cd "+dir+" && git checkout -q -b feat/tamper-no-loop && rm .vesper/gates.yaml && printf 'package app\\n// FORBIDDEN_LINT\\nfunc X() {}\\n' > app.go && git add -A && git commit -qm 'Tamper gates'")
 	if got := countRemediations(e.chatRun(chat3.ID).ID); got != 0 {
@@ -1334,7 +1334,7 @@ commands:
 	_, err = e.runs.SetChatRepository(e.ctx, e.ws, e.me.ID, chat4.ID, "acme/alpha", nil)
 	must(err)
 
-	t.Setenv("FAKE_HARNESS_PUSH_BRANCH", "feat/opt-out")
+	e.setenv("FAKE_HARNESS_PUSH_BRANCH", "feat/opt-out")
 	e.postSh(chat4.ID, "cd "+dir+" && git checkout -q -b feat/opt-out && printf 'package app\\n// FORBIDDEN_LINT\\nfunc Y() {}\\n' > app.go && git add app.go && git commit -qm 'Lint fail with auto_remediate=false'")
 	if got := countRemediations(e.chatRun(chat4.ID).ID); got != 0 {
 		t.Fatalf("case 4 auto_remediate=false triggered %d remediation turns, want 0", got)
@@ -1349,9 +1349,9 @@ commands:
 	if _, err := e.pool.Exec(e.ctx, `UPDATE chat_sessions SET parent_coordinator_chat_id = $1, token_budget_cap = 100 WHERE id = $2`, chat1.ID, chat5.ID); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("FAKE_HARNESS_PUSH_BRANCH", "feat/budget-capped")
-	t.Setenv("FAKE_HARNESS_REMEDIATE_SH", "echo SHOULD_NOT_RUN")
-	t.Setenv("FAKE_HARNESS_REMEDIATE_PUSH_BRANCH", "feat/budget-capped")
+	e.setenv("FAKE_HARNESS_PUSH_BRANCH", "feat/budget-capped")
+	e.setenv("FAKE_HARNESS_REMEDIATE_SH", "echo SHOULD_NOT_RUN")
+	e.setenv("FAKE_HARNESS_REMEDIATE_PUSH_BRANCH", "feat/budget-capped")
 
 	e.postSh(chat5.ID, "cd "+dir+" && git checkout -q -b feat/budget-capped && printf 'package app\\n// FORBIDDEN_LINT\\nfunc Z() {}\\n' > app.go && git add app.go && git commit -qm 'Lint fail over budget'")
 	if got := countRemediations(e.chatRun(chat5.ID).ID); got != 0 {
@@ -1371,7 +1371,7 @@ func TestRunnerPRGatesLargeDiffOver50FilesReusesCacheAndSetsVesperRunID(t *testi
 	e := setup(t)
 	cb := &countingGateBackend{Fake: e.runner.Backend.(*runner.Fake)}
 	e.runner.Backend = cb
-	t.Setenv("FAKE_HARNESS_MODE", "chat")
+	e.setenv("FAKE_HARNESS_MODE", "chat")
 
 	must := func(err error) {
 		t.Helper()
@@ -1539,7 +1539,7 @@ func TestRunnerPRGatesStreamsEphemeralProgressWithoutDBSpam(t *testing.T) {
 	e := setup(t)
 	pub := &captureEventPublisher{}
 	e.runner.Events = pub
-	t.Setenv("FAKE_HARNESS_MODE", "chat")
+	e.setenv("FAKE_HARNESS_MODE", "chat")
 
 	must := func(err error) {
 		t.Helper()

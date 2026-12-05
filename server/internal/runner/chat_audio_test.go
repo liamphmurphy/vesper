@@ -15,8 +15,8 @@ import (
 func (e env) audioChat(t *testing.T, step string) (store.ChatSession, *putBlobs) {
 	t.Helper()
 	chat, blobs := e.videoChat(t, "")
-	t.Setenv("FAKE_HARNESS_MODE", "chat-audio")
-	t.Setenv("FAKE_AUDIO_STEP", step)
+	e.setenv("FAKE_HARNESS_MODE", "chat-audio")
+	e.setenv("FAKE_AUDIO_STEP", step)
 	return chat, blobs
 }
 
@@ -133,7 +133,7 @@ func TestChatAudioFinishedWithoutAFileFails(t *testing.T) {
 // A chat that can't run code can't start audio, and the agent is told why.
 func TestChatAudioNeedsACodingChat(t *testing.T) {
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "chat-audio")
+	e.setenv("FAKE_HARNESS_MODE", "chat-audio")
 	if err := e.setOverride(agentdef.Override{Harness: agentdef.HarnessClaudeCode, Model: "opus-5.5"}); err != nil {
 		t.Fatal(err)
 	}

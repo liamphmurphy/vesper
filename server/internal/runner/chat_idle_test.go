@@ -11,7 +11,7 @@ import (
 // conversation so far as a handoff.
 func TestIdleChatSegmentEndsAndFreesWorkspace(t *testing.T) {
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "chat")
+	e.setenv("FAKE_HARNESS_MODE", "chat")
 	chat := e.startChat("Message one")
 	e.until("first reply", func() bool { return e.chat(chat.ID).State == "idle" })
 	first := e.chatRun(chat.ID)
@@ -57,7 +57,7 @@ func TestIdleChatSegmentEndsAndFreesWorkspace(t *testing.T) {
 // workspace (unlike a cancelled ticket run, a chat has no unpushed work).
 func TestDeletedChatWorkspaceIsSwept(t *testing.T) {
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "chat")
+	e.setenv("FAKE_HARNESS_MODE", "chat")
 	chat := e.startChat("Hello")
 	e.until("reply", func() bool { return e.chat(chat.ID).State == "idle" })
 	run := e.chatRun(chat.ID)

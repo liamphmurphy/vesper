@@ -32,9 +32,9 @@ type wfImageEnv struct {
 func newWFImageEnv(t *testing.T) wfImageEnv {
 	t.Helper()
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "workflow-image")
+	e.setenv("FAKE_HARNESS_MODE", "workflow-image")
 	log := filepath.Join(t.TempDir(), "harness.log")
-	t.Setenv("FAKE_HARNESS_LOG", log)
+	e.setenv("FAKE_HARNESS_LOG", log)
 	if err := e.setOverride(agentdef.Override{Harness: agentdef.HarnessClaudeCode, Model: "opus-5.5"}); err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +147,7 @@ func (e wfImageEnv) calls() []harnessCall {
 // sees only the newest attempt's, and approving posts it to the chat.
 func TestWorkflowImagePipeline(t *testing.T) {
 	e := newWFImageEnv(t)
-	t.Setenv("FAKE_IMAGE_CONTENT", "bad")
+	e.setenv("FAKE_IMAGE_CONTENT", "bad")
 	run := e.start(t)
 	e.waitGate(run.ID, 1)
 
@@ -217,7 +217,7 @@ func TestWorkflowImageStepWithoutAnImageFails(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newWFImageEnv(t)
-			t.Setenv("FAKE_IMAGE_STEP", name)
+			e.setenv("FAKE_IMAGE_STEP", name)
 			run := e.waitRun(e.start(t).ID, "failed")
 			if !strings.Contains(run.Error, want) || !strings.HasPrefix(run.Error, "Generate:") {
 				t.Fatalf("%q", run.Error)
@@ -235,7 +235,7 @@ func TestWorkflowImageStepWithoutAnImageFails(t *testing.T) {
 // The image tool passes only for an image step, and only up to the limit.
 func TestWorkflowImageToolPolicy(t *testing.T) {
 	e := newWFImageEnv(t)
-	t.Setenv("FAKE_HARNESS_MODE", "slow")
+	e.setenv("FAKE_HARNESS_MODE", "slow")
 	run := e.start(t)
 	gen := e.steps(run.ID)["gen"]
 	if _, err := e.pool.Exec(e.ctx, `UPDATE runs SET state = 'running', harness_session_id = 'thread-1' WHERE id = $1`, *gen.AgentRunID); err != nil {
@@ -281,7 +281,7 @@ func TestWorkflowImageToolPolicy(t *testing.T) {
 func TestWorkflowImageStepOnAntigravity(t *testing.T) {
 	e := newWFImageEnv(t)
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("FAKE_IMAGE_CONTENT", "good")
+	e.setenv("FAKE_IMAGE_CONTENT", "good")
 	run := e.startGraph(t, runs.WorkflowGraph{Nodes: []runs.WorkflowNode{
 		{ID: "start", Type: runs.NodeTrigger, Title: "Start"},
 		{ID: "gen", Type: runs.NodeAgent, Title: "Generate", Config: runs.WorkflowConfig{Prompt: "Draw a map", Images: true, ImageEngine: runs.EngineAntigravity}},

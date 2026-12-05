@@ -17,15 +17,15 @@ func TestReviewReproRecheckClearsDone(t *testing.T) {
 	}{{"covers all", true}, {"partial", false}} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := setup(t)
-			t.Setenv("FAKE_HARNESS_MODE", "delegate_script")
-			t.Setenv("FAKE_HARNESS_DELEGATIONS", script(t, []args{
+			e.setenv("FAKE_HARNESS_MODE", "delegate_script")
+			e.setenv("FAKE_HARNESS_DELEGATIONS", script(t, []args{
 				{"task": "Review the change. FILE=checks/fix_test.sh", "allowed_paths": []string{"*_test.sh"}},
 			}))
-			t.Setenv("FAKE_HARNESS_CHILD_REPRO", "test -f checks/fix_test.sh && grep -q fixed app.txt")
+			e.setenv("FAKE_HARNESS_CHILD_REPRO", "test -f checks/fix_test.sh && grep -q fixed app.txt")
 			if tc.coversAll {
-				t.Setenv("FAKE_HARNESS_CHILD_COVERS_ALL", "1")
+				e.setenv("FAKE_HARNESS_CHILD_COVERS_ALL", "1")
 			}
-			t.Setenv("FAKE_HARNESS_RECHECK", "app.txt")
+			e.setenv("FAKE_HARNESS_RECHECK", "app.txt")
 			e.dispatch("PAY-214")
 			e.until("completed", e.state("PAY-214=completed"))
 			parent := e.run("PAY-214")
@@ -59,11 +59,11 @@ func TestReviewReproRecheckClearsDone(t *testing.T) {
 // branch is not merged and the main agent is told why.
 func TestPassingReproIsNotMerged(t *testing.T) {
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "delegate_script")
-	t.Setenv("FAKE_HARNESS_DELEGATIONS", script(t, []args{
+	e.setenv("FAKE_HARNESS_MODE", "delegate_script")
+	e.setenv("FAKE_HARNESS_DELEGATIONS", script(t, []args{
 		{"task": "Review the change. FILE=checks/fix_test.sh", "allowed_paths": []string{"*_test.sh"}},
 	}))
-	t.Setenv("FAKE_HARNESS_CHILD_REPRO", "true")
+	e.setenv("FAKE_HARNESS_CHILD_REPRO", "true")
 	e.dispatch("PAY-214")
 	e.until("completed", e.state("PAY-214=completed"))
 	parent := e.run("PAY-214")
@@ -91,14 +91,14 @@ func TestRecheckRefusesDirtyOrEditedTests(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := setup(t)
-			t.Setenv("FAKE_HARNESS_MODE", "delegate_script")
-			t.Setenv("FAKE_HARNESS_DELEGATIONS", script(t, []args{
+			e.setenv("FAKE_HARNESS_MODE", "delegate_script")
+			e.setenv("FAKE_HARNESS_DELEGATIONS", script(t, []args{
 				{"task": "Review the change. FILE=checks/fix_test.sh", "allowed_paths": []string{"*_test.sh"}},
 			}))
-			t.Setenv("FAKE_HARNESS_CHILD_REPRO", tc.repro)
-			t.Setenv("FAKE_HARNESS_CHILD_COVERS_ALL", "1")
-			t.Setenv("FAKE_HARNESS_RECHECK", tc.fix)
-			t.Setenv("FAKE_HARNESS_RECHECK_DIRTY", tc.dirty)
+			e.setenv("FAKE_HARNESS_CHILD_REPRO", tc.repro)
+			e.setenv("FAKE_HARNESS_CHILD_COVERS_ALL", "1")
+			e.setenv("FAKE_HARNESS_RECHECK", tc.fix)
+			e.setenv("FAKE_HARNESS_RECHECK_DIRTY", tc.dirty)
 			e.dispatch("PAY-214")
 			e.until("completed", e.state("PAY-214=completed"))
 			parent := e.run("PAY-214")

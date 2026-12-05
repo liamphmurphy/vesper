@@ -15,7 +15,7 @@ import (
 // the run in "running" with no turn, holding its agent's only slot forever.
 func TestShutdownMidTurnRequeuesTheTurn(t *testing.T) {
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "slow")
+	e.setenv("FAKE_HARNESS_MODE", "slow")
 	e.dispatch("PAY-224")
 	run := e.run("PAY-224")
 

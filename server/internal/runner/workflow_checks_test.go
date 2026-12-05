@@ -46,7 +46,7 @@ func decide(e wfImageEnv, run store.WorkflowRun, decision, note string) error {
 // passes reaches the gate; each attempt stays in the history.
 func TestWorkflowCheckRetriesThenPasses(t *testing.T) {
 	e := newWFImageEnv(t)
-	t.Setenv("FAKE_IMAGE_CONTENT", "bad")
+	e.setenv("FAKE_IMAGE_CONTENT", "bad")
 	run := e.startGraph(t, checkedGraph(func(check, gate *runs.WorkflowConfig) {
 		check.RetryFrom, gate.RequiresCheck, gate.RetryFrom = "gen", "check", "gen"
 	}))
@@ -75,7 +75,7 @@ func TestWorkflowCheckRetriesThenPasses(t *testing.T) {
 // Attempts run out: the run fails clearly and nothing is delivered.
 func TestWorkflowCheckStopsAtItsLimit(t *testing.T) {
 	e := newWFImageEnv(t)
-	t.Setenv("FAKE_CHECK_VERDICT", "fail")
+	e.setenv("FAKE_CHECK_VERDICT", "fail")
 	run := e.waitRun(e.startGraph(t, checkedGraph(func(check, _ *runs.WorkflowConfig) {
 		check.RetryFrom, check.MaxAttempts = "gen", 2
 	})).ID, "failed")
@@ -103,7 +103,7 @@ func TestWorkflowCheckNeedsAReadableVerdict(t *testing.T) {
 	for _, verdict := range []string{"missing", "PASS!!"} {
 		t.Run(verdict, func(t *testing.T) {
 			e := newWFImageEnv(t)
-			t.Setenv("FAKE_CHECK_VERDICT", verdict)
+			e.setenv("FAKE_CHECK_VERDICT", verdict)
 			run := e.waitRun(e.startGraph(t, checkedGraph(func(*runs.WorkflowConfig, *runs.WorkflowConfig) {})).ID, "failed")
 			s := e.steps(run.ID)["check"]
 			if s.CheckResult != "failed" || !strings.Contains(s.Note, "readable") || !strings.HasPrefix(s.Output, "PASS") {
@@ -118,8 +118,8 @@ func TestWorkflowCheckNeedsAReadableVerdict(t *testing.T) {
 // and a passing re-run unlocks it.
 func TestWorkflowGateTiedToAFailedCheck(t *testing.T) {
 	e := newWFImageEnv(t)
-	t.Setenv("FAKE_IMAGE_CONTENT", "bad")
-	t.Setenv("FAKE_CHECK_VERDICT", "fail")
+	e.setenv("FAKE_IMAGE_CONTENT", "bad")
+	e.setenv("FAKE_CHECK_VERDICT", "fail")
 	run := e.startGraph(t, checkedGraph(func(_, gate *runs.WorkflowConfig) { gate.RetryFrom, gate.RequiresCheck = "gen", "check" }))
 	e.waitGate(run.ID, 1)
 
@@ -132,7 +132,7 @@ func TestWorkflowGateTiedToAFailedCheck(t *testing.T) {
 	}
 	e.notDelivered(t, run)
 
-	t.Setenv("FAKE_CHECK_VERDICT", "")
+	e.setenv("FAKE_CHECK_VERDICT", "")
 	if err := decide(e, run, "changes", "Add a lava river"); err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +148,7 @@ func TestWorkflowGateTiedToAFailedCheck(t *testing.T) {
 
 func TestWorkflowGateTiedToAFailedCheckCanBeRejected(t *testing.T) {
 	e := newWFImageEnv(t)
-	t.Setenv("FAKE_CHECK_VERDICT", "fail")
+	e.setenv("FAKE_CHECK_VERDICT", "fail")
 	run := e.startGraph(t, checkedGraph(func(_, gate *runs.WorkflowConfig) { gate.RetryFrom, gate.RequiresCheck = "gen", "check" }))
 	e.waitGate(run.ID, 1)
 	if err := decide(e, run, "reject", ""); err != nil {
@@ -161,7 +161,7 @@ func TestWorkflowGateTiedToAFailedCheckCanBeRejected(t *testing.T) {
 // for a Reject that could be the only choice.
 func TestWorkflowGateWithNoWayPastAFailedCheckFailsTheRun(t *testing.T) {
 	e := newWFImageEnv(t)
-	t.Setenv("FAKE_CHECK_VERDICT", "fail")
+	e.setenv("FAKE_CHECK_VERDICT", "fail")
 	run := e.waitRun(e.startGraph(t, checkedGraph(func(_, gate *runs.WorkflowConfig) { gate.RequiresCheck = "check" })).ID, "failed")
 	if !strings.Contains(run.Error, "Verify didn't pass") {
 		t.Fatalf("%q", run.Error)

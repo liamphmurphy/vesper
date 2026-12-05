@@ -68,15 +68,15 @@ func harnessCalls(t *testing.T, path string) []map[string]any {
 func TestChatSuggestionsGeneratedOnceFromSafeContext(t *testing.T) {
 	e := setup(t)
 	log := filepath.Join(e.dir, "harness.log")
-	t.Setenv("FAKE_HARNESS_LOG", log)
-	t.Setenv("FAKE_HARNESS_MODE", "chat")
+	e.setenv("FAKE_HARNESS_LOG", log)
+	e.setenv("FAKE_HARNESS_MODE", "chat")
 	chat := e.startChat("Planning a dungeon crawl")
 	e.until("reply", func() bool { return e.chat(chat.ID).State == "idle" })
 	e.remember("project", "Writing a novel", "A sci-fi book about traded emotions")
 	e.remember("life", "Private diagnosis", "Something the grid must not show")
 
 	// A conversation that only just happened is left to settle.
-	t.Setenv("FAKE_HARNESS_MODE", "suggestions")
+	e.setenv("FAKE_HARNESS_MODE", "suggestions")
 	before := len(harnessCalls(t, log))
 	e.runner.Sweep(e.ctx)
 	e.runner.Wait()
@@ -141,8 +141,8 @@ func TestChatSuggestionsGeneratedOnceFromSafeContext(t *testing.T) {
 func TestChatSuggestionsBadAnswerKeepsNothingAndBacksOff(t *testing.T) {
 	e := setup(t)
 	log := filepath.Join(e.dir, "harness.log")
-	t.Setenv("FAKE_HARNESS_LOG", log)
-	t.Setenv("FAKE_HARNESS_MODE", "chat")
+	e.setenv("FAKE_HARNESS_LOG", log)
+	e.setenv("FAKE_HARNESS_MODE", "chat")
 	chat := e.startChat("Hello there")
 	e.until("reply", func() bool { return e.chat(chat.ID).State == "idle" })
 	before := len(harnessCalls(t, log))
@@ -191,14 +191,14 @@ func TestForgetClearsSuggestionsAndDiscardsInFlightBatch(t *testing.T) {
 // next sweep regenerates fresh starters without waiting out the 6h retry window.
 func TestClearingSuggestionsRegeneratesOnNextSweep(t *testing.T) {
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "chat")
+	e.setenv("FAKE_HARNESS_MODE", "chat")
 	keep := e.startChat("Keep working on the renderer")
 	gone := e.startChat("Throwaway question")
 	e.until("replies", func() bool {
 		return e.chat(keep.ID).State == "idle" && e.chat(gone.ID).State == "idle"
 	})
 
-	t.Setenv("FAKE_HARNESS_MODE", "suggestions")
+	e.setenv("FAKE_HARNESS_MODE", "suggestions")
 	e.backdateChats()
 	e.runner.Sweep(e.ctx)
 	e.runner.Wait()
@@ -245,8 +245,8 @@ func TestDeletingTemporaryOrHiddenChatKeepsSuggestions(t *testing.T) {
 	e := setup(t)
 	e.runner.Scheduled = e.runs
 	log := filepath.Join(e.dir, "harness.log")
-	t.Setenv("FAKE_HARNESS_LOG", log)
-	t.Setenv("FAKE_HARNESS_MODE", "chat")
+	e.setenv("FAKE_HARNESS_LOG", log)
+	e.setenv("FAKE_HARNESS_MODE", "chat")
 	keep := e.startChat("Regular conversation")
 	tempManual, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Project: "PAY", Title: "Temp manual", Temporary: true, Message: &runs.ChatMessageInput{Body: "Ephemeral 1"}})
 	if err != nil {
@@ -267,7 +267,7 @@ func TestDeletingTemporaryOrHiddenChatKeepsSuggestions(t *testing.T) {
 			e.chat(hidden.ID).State == "idle"
 	})
 
-	t.Setenv("FAKE_HARNESS_MODE", "suggestions")
+	e.setenv("FAKE_HARNESS_MODE", "suggestions")
 	e.backdateChats()
 	e.runner.Sweep(e.ctx)
 	e.runner.Wait()

@@ -36,7 +36,7 @@ func is(id *uuid.UUID, want uuid.UUID) bool { return id != nil && *id == want }
 // goes to whoever answered last.
 func TestMentionsBringPersonasIntoChat(t *testing.T) {
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "chat")
+	e.setenv("FAKE_HARNESS_MODE", "chat")
 	if err := e.setOverride(agentdef.Override{Harness: agentdef.HarnessClaudeCode, Model: "opus-5.5"}); err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +96,7 @@ func TestMentionsBringPersonasIntoChat(t *testing.T) {
 // person, unless that message asks for more ("talk up to 6 messages").
 func TestRelayLimitFollowsThePerson(t *testing.T) {
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "chat")
+	e.setenv("FAKE_HARNESS_MODE", "chat")
 	if err := e.setOverride(agentdef.Override{Harness: agentdef.HarnessClaudeCode, Model: "opus-5.5"}); err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +147,7 @@ func TestRelayLimitFollowsThePerson(t *testing.T) {
 // person approves, and the new persona then joins and introduces itself.
 func TestPersonaProposalNeedsApproval(t *testing.T) {
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "chat")
+	e.setenv("FAKE_HARNESS_MODE", "chat")
 	if err := e.setOverride(agentdef.Override{Harness: agentdef.HarnessClaudeCode, Model: "opus-5.5"}); err != nil {
 		t.Fatal(err)
 	}

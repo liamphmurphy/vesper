@@ -12,7 +12,7 @@ import (
 // repository, ends it, and the finished job hands the write-up to the chat.
 func TestResearchRunsEndAndHandTheWriteUpToTheChat(t *testing.T) {
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "chat")
+	e.setenv("FAKE_HARNESS_MODE", "chat")
 	chat := e.startChat("Compare local TTS")
 	e.until("first reply", func() bool { return e.chat(chat.ID).State == "idle" })
 	msg, err := e.q.AppendChatMessage(e.ctx, store.AppendChatMessageParams{SessionID: chat.ID, Role: "assistant",

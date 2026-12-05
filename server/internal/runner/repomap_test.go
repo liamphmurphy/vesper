@@ -89,7 +89,7 @@ func (e env) idleRun(key string) store.Run {
 // gets a new map that names the new commit.
 func TestTicketRunsGetARepoMapOfTheirBaseCommit(t *testing.T) {
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "idle")
+	e.setenv("FAKE_HARNESS_MODE", "idle")
 	e.runner.Cfg.RepoMap = true
 	commit := e.repoMapOrigin()
 	first := commit("main.go")
@@ -144,7 +144,7 @@ func TestTicketRunsGetARepoMapOfTheirBaseCommit(t *testing.T) {
 // did: no map, no base commit read.
 func TestRepoMapOffDeliversTheSameContext(t *testing.T) {
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "idle")
+	e.setenv("FAKE_HARNESS_MODE", "idle")
 	e.repoMapOrigin()
 	off := e.idleRun("PAY-214")
 	if e.runner.Cfg.RepoMap {

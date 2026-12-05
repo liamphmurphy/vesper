@@ -82,7 +82,7 @@ func TestChatThreadKeepsAnswering(t *testing.T) {
 // follow-up questions keep the second harness warm too.
 func TestRunnerSecondOpinionKeepsParentSessionUntouched(t *testing.T) {
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "chat")
+	e.setenv("FAKE_HARNESS_MODE", "chat")
 	e.runs.ModelDiscovery = func(_ context.Context, h, _ string) ([]chatmodels.Model, error) {
 		switch h {
 		case agentdef.HarnessClaudeCode:

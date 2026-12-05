@@ -70,7 +70,7 @@ func TestChatAutoRAGInjectsContextAndEmitsProvenanceEvent(t *testing.T) {
 	}
 
 	reader := e.persona("Ops Assistant", false, false)
-	t.Setenv("FAKE_HARNESS_MODE", "chat")
+	e.setenv("FAKE_HARNESS_MODE", "chat")
 	if err := (&agents.Service{Pool: e.pool}).SetOverride(e.ctx, e.ws, e.me.ID, e.assistant().Handle, "PAY", agentdef.Override{
 		Harness: agentdef.HarnessClaudeCode,
 		Budget:  agentdef.Budget{MaxTurns: 1, MaxRuntime: "5s"},
@@ -194,7 +194,7 @@ func TestChatAutoRAGUsesCleanUserMessageNotTurnScaffolding(t *testing.T) {
 
 	ada := e.persona("Ada", false, false)
 	bea := e.persona("Bea", false, false)
-	t.Setenv("FAKE_HARNESS_MODE", "chat")
+	e.setenv("FAKE_HARNESS_MODE", "chat")
 	if err := (&agents.Service{Pool: e.pool}).SetOverride(e.ctx, e.ws, e.me.ID, e.assistant().Handle, "PAY", agentdef.Override{
 		Harness: agentdef.HarnessClaudeCode,
 		Budget:  agentdef.Budget{MaxTurns: 1, MaxRuntime: "5s"},

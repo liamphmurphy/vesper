@@ -61,7 +61,7 @@ var codexFallback = agentdef.Fallback{Harness: agentdef.HarnessCodex, Model: "te
 
 func TestUsageLimitRecordsProviderLimit(t *testing.T) {
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "quota")
+	e.setenv("FAKE_HARNESS_MODE", "quota")
 	e.dispatch("PAY-214")
 	run := e.run("PAY-214")
 	e.setFallbacks(run.ID, run.ResolvedSpec, codexFallback)
@@ -79,8 +79,8 @@ func TestUsageLimitRecordsProviderLimit(t *testing.T) {
 func TestNewRunSkipsLimitedHarness(t *testing.T) {
 	e := setup(t)
 	logPath := filepath.Join(t.TempDir(), "log.jsonl")
-	t.Setenv("FAKE_HARNESS_LOG", logPath)
-	t.Setenv("FAKE_HARNESS_MODE", "complete")
+	e.setenv("FAKE_HARNESS_LOG", logPath)
+	e.setenv("FAKE_HARNESS_MODE", "complete")
 	e.dispatch("PAY-214")
 	run := e.run("PAY-214")
 	if run.Harness != agentdef.HarnessClaudeCode {
@@ -118,8 +118,8 @@ func TestNewRunSkipsLimitedHarness(t *testing.T) {
 func TestDelegatedChildSkipsLimitedHarness(t *testing.T) {
 	e := setup(t)
 	logPath := filepath.Join(t.TempDir(), "log.jsonl")
-	t.Setenv("FAKE_HARNESS_LOG", logPath)
-	t.Setenv("FAKE_HARNESS_MODE", "delegate")
+	e.setenv("FAKE_HARNESS_LOG", logPath)
+	e.setenv("FAKE_HARNESS_MODE", "delegate")
 	e.limit(agentdef.HarnessClaudeCode, time.Now().Add(time.Hour))
 	e.dispatch("PAY-214") // no fallback on the parent: it stays on the limited primary
 	patched := false
@@ -152,7 +152,7 @@ func TestDelegatedChildSkipsLimitedHarness(t *testing.T) {
 func TestResumedRunSwitchesWithHandoff(t *testing.T) {
 	e := setup(t)
 	logPath := filepath.Join(t.TempDir(), "log.jsonl")
-	t.Setenv("FAKE_HARNESS_LOG", logPath)
+	e.setenv("FAKE_HARNESS_LOG", logPath)
 	e.dispatch("PAY-214")
 	e.until("waiting for approval", e.state("PAY-214=waiting"))
 	run := e.run("PAY-214")
@@ -208,8 +208,8 @@ func TestExpiredOrUnusableLimitsAreIgnored(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			e := setup(t)
 			logPath := filepath.Join(t.TempDir(), "log.jsonl")
-			t.Setenv("FAKE_HARNESS_LOG", logPath)
-			t.Setenv("FAKE_HARNESS_MODE", "complete")
+			e.setenv("FAKE_HARNESS_LOG", logPath)
+			e.setenv("FAKE_HARNESS_MODE", "complete")
 			e.dispatch("PAY-214")
 			run := e.run("PAY-214")
 			e.setFallbacks(run.ID, run.ResolvedSpec, tc.fb...)
@@ -257,7 +257,7 @@ func (e env) setChain(id uuid.UUID, raw []byte, on int, chain ...agentdef.Fallba
 func TestRunReturnsToPrimaryWhenLimitExpires(t *testing.T) {
 	e := setup(t)
 	logPath := filepath.Join(t.TempDir(), "log.jsonl")
-	t.Setenv("FAKE_HARNESS_LOG", logPath)
+	e.setenv("FAKE_HARNESS_LOG", logPath)
 	e.dispatch("PAY-214")
 	e.until("waiting for approval", e.state("PAY-214=waiting"))
 	run := e.run("PAY-214")
@@ -301,10 +301,10 @@ func TestRunReturnsToPrimaryWhenLimitExpires(t *testing.T) {
 func TestExhaustedFallbackReturnsToAvailablePrimary(t *testing.T) {
 	e := setup(t)
 	logPath := filepath.Join(t.TempDir(), "log.jsonl")
-	t.Setenv("FAKE_HARNESS_LOG", logPath)
-	t.Setenv("FAKE_HARNESS_MODE", "quota")
-	t.Setenv("FAKE_HARNESS_CODEX_QUOTA", "1")
-	t.Setenv("FAKE_HARNESS_QUOTA_SLEEP", "2s")
+	e.setenv("FAKE_HARNESS_LOG", logPath)
+	e.setenv("FAKE_HARNESS_MODE", "quota")
+	e.setenv("FAKE_HARNESS_CODEX_QUOTA", "1")
+	e.setenv("FAKE_HARNESS_QUOTA_SLEEP", "2s")
 	e.dispatch("PAY-214")
 	run := e.run("PAY-214")
 	// On codex while claude (the primary) is still limited, so the turn starts there.
@@ -333,8 +333,8 @@ func TestExhaustedFallbackReturnsToAvailablePrimary(t *testing.T) {
 func TestAllTargetsLimitedHolds(t *testing.T) {
 	e := setup(t)
 	logPath := filepath.Join(t.TempDir(), "log.jsonl")
-	t.Setenv("FAKE_HARNESS_LOG", logPath)
-	t.Setenv("FAKE_HARNESS_MODE", "quota")
+	e.setenv("FAKE_HARNESS_LOG", logPath)
+	e.setenv("FAKE_HARNESS_MODE", "quota")
 	e.dispatch("PAY-214")
 	run := e.run("PAY-214")
 	e.setChain(run.ID, run.ResolvedSpec, 0, agentdef.Fallback{Harness: agentdef.HarnessClaudeCode, Model: "primary"}, codexFallback)

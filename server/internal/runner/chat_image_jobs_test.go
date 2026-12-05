@@ -28,10 +28,10 @@ import (
 // available in the catalog; the fake Claude turn asks for an image.
 func (e env) imageChat(t *testing.T, step string, prompt string) (store.ChatSession, string) {
 	t.Helper()
-	t.Setenv("FAKE_HARNESS_MODE", "chat-image")
-	t.Setenv("FAKE_IMAGE_STEP", step)
+	e.setenv("FAKE_HARNESS_MODE", "chat-image")
+	e.setenv("FAKE_IMAGE_STEP", step)
 	logPath := filepath.Join(t.TempDir(), "harness.log")
-	t.Setenv("FAKE_HARNESS_LOG", logPath)
+	e.setenv("FAKE_HARNESS_LOG", logPath)
 	if err := e.setOverride(agentdef.Override{Harness: agentdef.HarnessClaudeCode, Model: "opus-5.5"}); err != nil {
 		t.Fatal(err)
 	}
@@ -272,8 +272,8 @@ func TestChatImageJobDoesNotCollectTwice(t *testing.T) {
 // gets no follow-up turn: the request still ends with a reason the person
 // sees, instead of staying queued with nothing to show for it.
 func TestChatImageJobFailedTurnReportsQueuedRequest(t *testing.T) {
-	t.Setenv("FAKE_HARNESS_FAIL_AFTER_IMAGE", "1")
 	e := setup(t)
+	e.setenv("FAKE_HARNESS_FAIL_AFTER_IMAGE", "1")
 	chat, logPath := e.imageChat(t, "ok", "image: a fox")
 	const reason = "the reply failed before the image could be made"
 	run := e.chatRun(chat.ID)
@@ -348,7 +348,7 @@ func TestChatWithoutImageJobsHasNoFollowup(t *testing.T) {
 // A follow-up whose harness fails ends the chat in the normal failed state.
 func TestChatImageFollowupFailureFailsChat(t *testing.T) {
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_FAIL_FOLLOWUP", "1")
+	e.setenv("FAKE_HARNESS_FAIL_FOLLOWUP", "1")
 	chat, _ := e.imageChat(t, "ok", "image: a fox")
 	e.until("failed", func() bool { return e.chat(chat.ID).State == "failed" })
 	msgs := e.chatMsgs(chat.ID)

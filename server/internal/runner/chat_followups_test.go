@@ -17,8 +17,8 @@ import (
 func (e env) holdChat() (store.ChatSession, func()) {
 	e.t.Helper()
 	hold := filepath.Join(e.t.TempDir(), "release")
-	e.t.Setenv("FAKE_HARNESS_MODE", "chat")
-	e.t.Setenv("FAKE_HARNESS_HOLD", hold)
+	e.setenv("FAKE_HARNESS_MODE", "chat")
+	e.setenv("FAKE_HARNESS_HOLD", hold)
 	chat := e.startChat("held")
 	e.tickUntil("the held reply to start", func() bool { _, err := os.Stat(hold + ".started"); return err == nil })
 	var once sync.Once

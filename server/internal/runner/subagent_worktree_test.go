@@ -141,10 +141,10 @@ func TestSubagentWorktreeParallelDisjointSynthesis(t *testing.T) {
 		t.Fatal(err)
 	}
 	holdFile := filepath.Join(t.TempDir(), "release")
-	t.Setenv("FAKE_HARNESS_MODE", "subagent")
-	t.Setenv("FAKE_SUBAGENT_CALLS", string(calls))
-	t.Setenv("FAKE_SUBAGENT_BATCH", "1")
-	t.Setenv("FAKE_SUBAGENT_HOLD_AFTER", holdFile)
+	e.setenv("FAKE_HARNESS_MODE", "subagent")
+	e.setenv("FAKE_SUBAGENT_CALLS", string(calls))
+	e.setenv("FAKE_SUBAGENT_BATCH", "1")
+	e.setenv("FAKE_SUBAGENT_HOLD_AFTER", holdFile)
 
 	runWithHoldAfter(t, e, holdFile, func(wsDir string) {
 		alphaBytes, err := os.ReadFile(filepath.Join(wsDir, "pkg", "alpha.go"))
@@ -234,10 +234,10 @@ func TestSubagentWorktreeParallelConflictDetection(t *testing.T) {
 		t.Fatal(err)
 	}
 	holdFile := filepath.Join(t.TempDir(), "release")
-	t.Setenv("FAKE_HARNESS_MODE", "subagent")
-	t.Setenv("FAKE_SUBAGENT_CALLS", string(calls))
-	t.Setenv("FAKE_SUBAGENT_BATCH", "1")
-	t.Setenv("FAKE_SUBAGENT_HOLD_AFTER", holdFile)
+	e.setenv("FAKE_HARNESS_MODE", "subagent")
+	e.setenv("FAKE_SUBAGENT_CALLS", string(calls))
+	e.setenv("FAKE_SUBAGENT_BATCH", "1")
+	e.setenv("FAKE_SUBAGENT_HOLD_AFTER", holdFile)
 
 	runWithHoldAfter(t, e, holdFile, func(wsDir string) {
 		sharedBytes, err := os.ReadFile(filepath.Join(wsDir, "shared.txt"))
@@ -353,8 +353,8 @@ func RunGreeting(g Greeter, who string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("FAKE_HARNESS_MODE", "codegraph")
-	t.Setenv("FAKE_CODEGRAPH_STEPS", string(steps))
+	e.setenv("FAKE_HARNESS_MODE", "codegraph")
+	e.setenv("FAKE_CODEGRAPH_STEPS", string(steps))
 
 	e.dispatch("PAY-214")
 	e.until("completed", e.state("PAY-214=completed"))

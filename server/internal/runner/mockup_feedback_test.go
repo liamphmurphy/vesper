@@ -15,7 +15,7 @@ import (
 // turn (once), with the mockup_id a revision needs. Posting it starts no turn.
 func TestMockupReviewReachesTheNextChatTurn(t *testing.T) {
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "chat")
+	e.setenv("FAKE_HARNESS_MODE", "chat")
 	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Project: "PAY", Message: &runs.ChatMessageInput{Body: "Mock up the checkout"}})
 	if err != nil {
 		t.Fatal(err)

@@ -18,8 +18,8 @@ import (
 // fake turn renders a video as step says.
 func (e env) videoChat(t *testing.T, step string) (store.ChatSession, *putBlobs) {
 	t.Helper()
-	t.Setenv("FAKE_HARNESS_MODE", "chat-video")
-	t.Setenv("FAKE_VIDEO_STEP", step)
+	e.setenv("FAKE_HARNESS_MODE", "chat-video")
+	e.setenv("FAKE_VIDEO_STEP", step)
 	if err := e.setOverride(agentdef.Override{Harness: agentdef.HarnessClaudeCode, Model: "opus-5.5"}); err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +175,7 @@ func TestChatVideoWithoutStorageFails(t *testing.T) {
 // A chat that can't run code can't start a video.
 func TestChatVideoNeedsCodingChat(t *testing.T) {
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "chat-video")
+	e.setenv("FAKE_HARNESS_MODE", "chat-video")
 	if err := e.setOverride(agentdef.Override{Harness: agentdef.HarnessClaudeCode, Model: "opus-5.5"}); err != nil {
 		t.Fatal(err)
 	}

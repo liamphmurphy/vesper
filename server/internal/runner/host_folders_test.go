@@ -32,7 +32,7 @@ func TestRunnerUsesHostFoldersWhenTurnedOn(t *testing.T) {
 	e := setup(t)
 	backend := &hostFolderLocal{Fake: e.runner.Backend.(*runner.Fake), dir: "/Users/me/vesper/workspaces"}
 	e.runner.Backend = backend
-	t.Setenv("FAKE_HARNESS_MODE", "crash") // a failed run keeps its workspace
+	e.setenv("FAKE_HARNESS_MODE", "crash") // a failed run keeps its workspace
 
 	e.dispatch("PAY-224")
 	e.until("failed", e.state("PAY-224=failed"))

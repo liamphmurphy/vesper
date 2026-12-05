@@ -53,7 +53,7 @@ func (b *heldChatBackend) Start(ctx context.Context, id string, spec runner.Exec
 
 func TestChatCancelClaimBoundary(t *testing.T) {
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "chat")
+	e.setenv("FAKE_HARNESS_MODE", "chat")
 	ctx, cancel := context.WithTimeout(e.ctx, 20*time.Second)
 	defer cancel()
 	chat := e.startChat("Warm up")
@@ -227,7 +227,7 @@ func (b ignoreInterruptBackend) Start(ctx context.Context, id string, spec runne
 
 func TestChatStopDoesNotWaitForTicketGrace(t *testing.T) {
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "chat")
+	e.setenv("FAKE_HARNESS_MODE", "chat")
 	e.runner.Cfg.Grace = time.Minute
 	e.runner.Backend = ignoreInterruptBackend{e.runner.Backend}
 	chat := e.startChat("slow")

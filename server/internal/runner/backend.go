@@ -94,6 +94,11 @@ type Fake struct {
 	// {"claude": "/path/to/fake"}. It applies to the harness wherever it
 	// appears in argv (turns are wrapped in `sh -c … "$@"`).
 	Bins map[string]string
+	// Env, when set, returns NAME=value pairs layered over the runner's own
+	// environment for each process the fake starts, as if they had been set
+	// in it. Tests script the fake harness through it: the process
+	// environment is shared by tests running in parallel.
+	Env func() []string
 }
 
 // harnessPrograms are the CLIs adapters invoke.
@@ -188,6 +193,9 @@ func (l *Fake) Start(ctx context.Context, runID string, spec ExecSpec) (Process,
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.Dir = dir
 	cmd.Env = os.Environ()
+	if l.Env != nil {
+		cmd.Env = append(cmd.Env, l.Env()...)
+	}
 	cache := l.DependencyCacheDir()
 	if err := os.MkdirAll(cache, 0o755); err != nil {
 		return nil, err

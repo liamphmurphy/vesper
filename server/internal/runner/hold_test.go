@@ -38,8 +38,8 @@ func (e env) hasLifecycle(id uuid.UUID, state string) bool {
 func holdSetup(t *testing.T) (env, string) {
 	e := setup(t)
 	logPath := filepath.Join(t.TempDir(), "log.jsonl")
-	t.Setenv("FAKE_HARNESS_LOG", logPath)
-	t.Setenv("FAKE_HARNESS_MODE", "quota")
+	e.setenv("FAKE_HARNESS_LOG", logPath)
+	e.setenv("FAKE_HARNESS_MODE", "quota")
 	e.dispatch("PAY-214")
 	e.until("held", e.state("PAY-214=waiting_for_quota"))
 	return e, logPath
@@ -74,9 +74,9 @@ func TestHoldBacksOffWithoutResetTime(t *testing.T) {
 func TestHoldResumesAfterParsedReset(t *testing.T) {
 	e := setup(t)
 	logPath := filepath.Join(t.TempDir(), "log.jsonl")
-	t.Setenv("FAKE_HARNESS_LOG", logPath)
-	t.Setenv("FAKE_HARNESS_MODE", "quota")
-	t.Setenv("FAKE_HARNESS_QUOTA_MESSAGE", "You've hit your session limit · resets 9:20pm (UTC)")
+	e.setenv("FAKE_HARNESS_LOG", logPath)
+	e.setenv("FAKE_HARNESS_MODE", "quota")
+	e.setenv("FAKE_HARNESS_QUOTA_MESSAGE", "You've hit your session limit · resets 9:20pm (UTC)")
 	e.dispatch("PAY-214")
 	e.until("held", e.state("PAY-214=waiting_for_quota"))
 	run := e.run("PAY-214")
@@ -96,7 +96,7 @@ func TestHoldResumesAfterParsedReset(t *testing.T) {
 	if after, _ := e.q.RunActiveSeconds(e.ctx, run.ID); after.Seconds != active.Seconds {
 		t.Fatalf("held time counted against the runtime: %v then %v", active.Seconds, after.Seconds)
 	}
-	t.Setenv("FAKE_HARNESS_MODE", "complete")
+	e.setenv("FAKE_HARNESS_MODE", "complete")
 	e.due(run.ID)
 	e.until("completed", e.state("PAY-214=completed"))
 	lines := readHarnessLog(t, logPath)
@@ -129,7 +129,7 @@ func TestCancelDuringHold(t *testing.T) {
 func TestManualResumeDuringHold(t *testing.T) {
 	e, logPath := holdSetup(t)
 	run := e.run("PAY-214")
-	t.Setenv("FAKE_HARNESS_MODE", "complete")
+	e.setenv("FAKE_HARNESS_MODE", "complete")
 	e.control(run.ID, "resume")
 	e.until("completed", e.state("PAY-214=completed"))
 	if lines := readHarnessLog(t, logPath); len(lines) != 2 {
@@ -165,7 +165,7 @@ func TestMaxHoldAttemptsFails(t *testing.T) {
 
 func TestNonQuotaFailureIsNotHeld(t *testing.T) {
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "crash")
+	e.setenv("FAKE_HARNESS_MODE", "crash")
 	e.dispatch("PAY-214")
 	e.until("failed", e.state("PAY-214=failed"))
 	if got := e.run("PAY-214"); got.HoldAttempts != 0 {
@@ -194,7 +194,7 @@ func (e env) withRepo() string {
 func TestCheckpointRecoveredByNextRun(t *testing.T) {
 	e := setup(t)
 	bare := e.withRepo()
-	t.Setenv("FAKE_HARNESS_MODE", "quota")
+	e.setenv("FAKE_HARNESS_MODE", "quota")
 	e.dispatch("PAY-214")
 	e.until("held", e.state("PAY-214=waiting_for_quota"))
 	first := e.run("PAY-214")
@@ -206,7 +206,7 @@ func TestCheckpointRecoveredByNextRun(t *testing.T) {
 	if _, err := e.pool.Exec(e.ctx, "UPDATE tickets SET status = 'todo' WHERE key = 'PAY-214'"); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("FAKE_HARNESS_MODE", "complete")
+	e.setenv("FAKE_HARNESS_MODE", "complete")
 	e.dispatch("PAY-214")
 	second := e.run("PAY-214")
 	if second.ID == first.ID {
@@ -236,7 +236,7 @@ func TestCheckpointRecoveredByNextRun(t *testing.T) {
 func TestFailedCheckpointKeepsWorkspace(t *testing.T) {
 	e := setup(t)
 	bare := e.withRepo()
-	t.Setenv("FAKE_HARNESS_MODE", "quota")
+	e.setenv("FAKE_HARNESS_MODE", "quota")
 	e.dispatch("PAY-214")
 	e.until("held", e.state("PAY-214=waiting_for_quota"))
 	run := e.run("PAY-214")
@@ -262,7 +262,7 @@ func TestFailedCheckpointKeepsWorkspace(t *testing.T) {
 func TestCheckpointSkipsWorkAlreadyOnOrigin(t *testing.T) {
 	e := setup(t)
 	e.withRepo()
-	t.Setenv("FAKE_HARNESS_MODE", "complete")
+	e.setenv("FAKE_HARNESS_MODE", "complete")
 	e.dispatch("PAY-214")
 	e.until("completed", e.state("PAY-214=completed"))
 	run := e.run("PAY-214")
@@ -300,7 +300,7 @@ func TestTicketCheckpointDeletedAfterCompletedPR(t *testing.T) {
 	e.runner.Cfg.GitHubAPIURL = srv.URL
 
 	// Run 1 hits quota with uncommitted before-fallback.txt, then cancels.
-	t.Setenv("FAKE_HARNESS_MODE", "quota")
+	e.setenv("FAKE_HARNESS_MODE", "quota")
 	e.dispatch("PAY-214")
 	e.until("held", e.state("PAY-214=waiting_for_quota"))
 	first := e.run("PAY-214")
@@ -310,7 +310,7 @@ func TestTicketCheckpointDeletedAfterCompletedPR(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Run 2 recovers Run 1's checkpoint and pauses waiting for approval.
-	t.Setenv("FAKE_HARNESS_MODE", "approval")
+	e.setenv("FAKE_HARNESS_MODE", "approval")
 	e.dispatch("PAY-214")
 	second := e.run("PAY-214")
 	e.until("waiting for approval", e.state("PAY-214=waiting"))

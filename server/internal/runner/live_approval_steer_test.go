@@ -41,8 +41,8 @@ func requireToolApprovalOnRun(t *testing.T, e env, runID uuid.UUID) {
 func TestLiveToolApprovalInTurn(t *testing.T) {
 	runChatCase := func(t *testing.T, approve bool, wantReply string) {
 		t.Helper()
-		t.Setenv("FAKE_HARNESS_MODE", "tool-approval-live")
 		e := setup(t)
+		e.setenv("FAKE_HARNESS_MODE", "tool-approval-live")
 		e.runner.Cfg.ToolApprovalWait = 5 * time.Second
 		e.runner.Cfg.ToolApprovalPoll = 20 * time.Millisecond
 
@@ -101,8 +101,8 @@ func TestLiveToolApprovalInTurn(t *testing.T) {
 	})
 
 	t.Run("ticket_approve", func(t *testing.T) {
-		t.Setenv("FAKE_HARNESS_MODE", "tool-approval-live")
 		e := setup(t)
+		e.setenv("FAKE_HARNESS_MODE", "tool-approval-live")
 		e.runner.Cfg.ToolApprovalWait = 5 * time.Second
 		e.runner.Cfg.ToolApprovalPoll = 20 * time.Millisecond
 
@@ -151,8 +151,8 @@ func TestLiveChatSteering(t *testing.T) {
 	}
 
 	t.Run("claude_live", func(t *testing.T) {
-		t.Setenv("FAKE_HARNESS_MODE", "steer-live")
 		e := setup(t)
+		e.setenv("FAKE_HARNESS_MODE", "steer-live")
 		chat := e.startChat("start live")
 		runID := e.chatRun(chat.ID).ID
 		waitForOpeningText(t, e, runID)
@@ -182,8 +182,8 @@ func TestLiveChatSteering(t *testing.T) {
 	})
 
 	t.Run("codex_live", func(t *testing.T) {
-		t.Setenv("FAKE_HARNESS_MODE", "steer-live")
 		e := setup(t)
+		e.setenv("FAKE_HARNESS_MODE", "steer-live")
 		chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Project: "PAY"})
 		if err != nil {
 			t.Fatal(err)
@@ -209,10 +209,10 @@ func TestLiveChatSteering(t *testing.T) {
 	})
 
 	t.Run("codex_unsupported_fallback", func(t *testing.T) {
-		t.Setenv("FAKE_HARNESS_MODE", "steer-live")
-		t.Setenv("FAKE_HARNESS_REJECT_STEER", "1")
-		t.Setenv("FAKE_HARNESS_STEER_ON_RESUME", "1")
 		e := setup(t)
+		e.setenv("FAKE_HARNESS_MODE", "steer-live")
+		e.setenv("FAKE_HARNESS_REJECT_STEER", "1")
+		e.setenv("FAKE_HARNESS_STEER_ON_RESUME", "1")
 		chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Project: "PAY"})
 		if err != nil {
 			t.Fatal(err)
@@ -225,7 +225,7 @@ func TestLiveChatSteering(t *testing.T) {
 		waitForOpeningText(t, e, runID)
 
 		// Disable steer-on-resume before the resumed fallback turn starts so it answers right away.
-		t.Setenv("FAKE_HARNESS_STEER_ON_RESUME", "")
+		e.setenv("FAKE_HARNESS_STEER_ON_RESUME", "")
 		if _, _, err := e.runs.SteerChat(e.ctx, e.ws, e.me.ID, chat.ID, "fallback instruction"); err != nil {
 			t.Fatal(err)
 		}
@@ -249,8 +249,8 @@ func TestLiveChatSteering(t *testing.T) {
 	})
 
 	t.Run("antigravity_fallback", func(t *testing.T) {
-		t.Setenv("FAKE_HARNESS_MODE", "steer-live")
 		e := setup(t)
+		e.setenv("FAKE_HARNESS_MODE", "steer-live")
 		chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Project: "PAY"})
 		if err != nil {
 			t.Fatal(err)

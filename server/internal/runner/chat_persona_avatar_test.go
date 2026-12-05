@@ -20,7 +20,7 @@ import (
 // persona may create personas and, with images, make pictures.
 func (e env) proposalChat(t *testing.T, images bool, prompt string) store.ChatSession {
 	t.Helper()
-	t.Setenv("FAKE_HARNESS_MODE", "chat-image")
+	e.setenv("FAKE_HARNESS_MODE", "chat-image")
 	if err := e.setOverride(agentdef.Override{Harness: agentdef.HarnessClaudeCode, Model: "opus-5.5"}); err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +66,7 @@ func (e env) proposalAvatar(id uuid.UUID) (store.PersonaProposalAvatarsRow, bool
 // reference likeness and returns it for the avatar.
 func TestPersonaProposalWithAvatar(t *testing.T) {
 	e := setup(t)
-	t.Setenv("FAKE_IMAGE_STEP", "ok")
+	e.setenv("FAKE_IMAGE_STEP", "ok")
 	chat := e.proposalChat(t, true, "persona: Poet | a portrait of a poet with a quill")
 	prop := e.onlyProposal(chat.ID)
 	if prop.AvatarJobID == nil {
@@ -133,7 +133,7 @@ func TestPersonaProposalWithAvatar(t *testing.T) {
 // without one.
 func TestPersonaProposalAvatarFailed(t *testing.T) {
 	e := setup(t)
-	t.Setenv("FAKE_IMAGE_STEP", "moderation")
+	e.setenv("FAKE_IMAGE_STEP", "moderation")
 	chat := e.proposalChat(t, true, "persona: Poet | a portrait")
 	prop := e.onlyProposal(chat.ID)
 	if a, ok := e.proposalAvatar(prop.ID); !ok || a.AvatarState != runs.ProposalAvatarFailed || a.AttachmentID != nil {

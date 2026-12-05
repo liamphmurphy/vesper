@@ -249,7 +249,7 @@ func codingChatWithRecipe(e env, repo string) uuid.UUID {
 // still runs with them up.
 func TestCodingChatStartsServicesDuringSetup(t *testing.T) {
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "chat")
+	e.setenv("FAKE_HARNESS_MODE", "chat")
 	chat := codingChatWithRecipe(e, bareRepo(t))
 	b := &overlapBackend{svcBackend: &svcBackend{Fake: e.runner.Backend.(*runner.Fake)}, servicesCalled: make(chan struct{})}
 	e.runner.Backend = b
@@ -309,7 +309,7 @@ func (b *slowServicesBackend) Start(ctx context.Context, runID string, spec runn
 // shell commands wait for them and then see what they expose.
 func TestChatHarnessStartsBeforeServicesAreReady(t *testing.T) {
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "chat")
+	e.setenv("FAKE_HARNESS_MODE", "chat")
 	chat := codingChatWithRecipe(e, bareRepo(t))
 	b := &slowServicesBackend{svcBackend: &svcBackend{Fake: e.runner.Backend.(*runner.Fake)}, harnessStarted: make(chan struct{})}
 	e.runner.Backend = b
@@ -332,7 +332,7 @@ func TestChatHarnessStartsBeforeServicesAreReady(t *testing.T) {
 // Services that fail don't fail a gated turn: its shell commands say why.
 func TestGatedChatTurnSurvivesFailedServices(t *testing.T) {
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "chat")
+	e.setenv("FAKE_HARNESS_MODE", "chat")
 	chat := codingChatWithRecipe(e, bareRepo(t))
 	b := &svcBackend{Fake: e.runner.Backend.(*runner.Fake), fail: errors.New("service postgres: exited with code 1")}
 	e.runner.Backend = b
@@ -351,7 +351,7 @@ func TestGatedChatTurnSurvivesFailedServices(t *testing.T) {
 // abandoning them isn't reported as their failure.
 func TestQuickChatTurnDoesNotWaitForServices(t *testing.T) {
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "chat")
+	e.setenv("FAKE_HARNESS_MODE", "chat")
 	chat := codingChatWithRecipe(e, bareRepo(t))
 	b := &slowServicesBackend{svcBackend: &svcBackend{Fake: e.runner.Backend.(*runner.Fake)}, harnessStarted: make(chan struct{}), never: true}
 	e.runner.Backend = b
@@ -367,7 +367,7 @@ func TestQuickChatTurnDoesNotWaitForServices(t *testing.T) {
 // the failed turn, which never runs the harness.
 func TestCodingChatStopsServicesWhenSetupFails(t *testing.T) {
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "chat")
+	e.setenv("FAKE_HARNESS_MODE", "chat")
 	chat := codingChatWithRecipe(e, bareRepo(t))
 	b := &overlapBackend{svcBackend: &svcBackend{Fake: e.runner.Backend.(*runner.Fake)}, servicesCalled: make(chan struct{}), failSetup: true}
 	e.runner.Backend = b

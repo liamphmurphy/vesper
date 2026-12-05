@@ -274,7 +274,7 @@ func refOf[T any](v T) *T { return &v }
 // gateway (PLAYGROUND_URL), admitted by its token.
 func TestChatTurnsReachTheirRunningPlayground(t *testing.T) {
 	rig := setupPlaygrounds(t, 1)
-	t.Setenv("FAKE_HARNESS_MODE", "chat")
+	rig.setenv("FAKE_HARNESS_MODE", "chat")
 	p := rig.persona("Pair", true, false)
 	chat, err := rig.runs.StartChat(rig.ctx, rig.ws, rig.me.ID, runs.ChatInput{Project: "PAY", Title: "App", PersonaID: &p.ID, Message: &runs.ChatMessageInput{Body: "hi"}})
 	if err != nil {
