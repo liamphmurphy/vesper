@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"os"
@@ -297,5 +298,76 @@ func TestWarmVMPausesAfterDeflateAndResumesOnNextTurn(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("expected guest clock sync after paused resume")
+	}
+}
+
+// A caller whose context is already done (a code-review check after its turn
+// ended) must not reboot a VM another turn is using.
+func TestCancelledAcquireKeepsBusyVM(t *testing.T) {
+	drv := &microvm.MemDriver{Handler: okGuest}
+	b := spareBackend(t, drv)
+	b.SpareVMs = 0
+
+	busy, err := b.acquireVM(context.Background(), "r-busy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.releaseVM(busy)
+	busy.mu.Lock()
+	mvm := busy.vm.(*microvm.MemVM)
+	busy.mu.Unlock()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if rvm, err := b.acquireVM(ctx, "r-busy"); err == nil {
+		b.releaseVM(rvm)
+	}
+	busy.mu.Lock()
+	same := busy.vm == microvm.VM(mvm)
+	busy.mu.Unlock()
+	if mvm.Stopped() || !same {
+		t.Fatalf("busy VM stopped=%v, same VM=%v; want it left running", mvm.Stopped(), same)
+	}
+	if len(drv.Configs()) != 1 {
+		t.Fatalf("%d VMs booted, want 1", len(drv.Configs()))
+	}
+}
+
+// A cancelled caller leaves a paused VM paused for the next turn instead of
+// stopping it and booting another.
+func TestCancelledAcquireLeavesPausedVM(t *testing.T) {
+	drv := &microvm.MemDriver{Handler: okGuest}
+	b := spareBackend(t, drv)
+	b.SpareVMs = 0
+	b.CacheDropDelay = 10 * time.Millisecond
+	b.PauseSettleDelay = 10 * time.Millisecond
+
+	runTrue(t, b, "r-paused")
+	b.runsMu.Lock()
+	mvm := b.vms["r-paused"].vm.(*microvm.MemVM)
+	b.runsMu.Unlock()
+	waitFor(t, "warm VM to pause", mvm.Paused)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := b.acquireVM(ctx, "r-paused"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("acquire with a cancelled context: %v, want context.Canceled", err)
+	}
+	if mvm.Stopped() || !mvm.Paused() {
+		t.Fatalf("stopped=%v paused=%v; want the VM left paused", mvm.Stopped(), mvm.Paused())
+	}
+	b.runsMu.Lock()
+	rvm := b.vms["r-paused"]
+	b.runsMu.Unlock()
+	rvm.mu.Lock()
+	idle := rvm.idleTimer != nil
+	rvm.mu.Unlock()
+	if !idle {
+		t.Fatal("idle timer not re-armed after the cancelled acquire")
+	}
+
+	runTrue(t, b, "r-paused")
+	if mvm.ResumeCount() != 1 || len(drv.Configs()) != 1 {
+		t.Fatalf("resumes=%d booted=%d; want the same VM resumed once", mvm.ResumeCount(), len(drv.Configs()))
 	}
 }
