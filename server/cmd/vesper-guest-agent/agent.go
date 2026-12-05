@@ -650,6 +650,28 @@ func (s *agentServer) uniqueCgroupName(requested string) string {
 	return fmt.Sprintf("%s-%d", base, seq)
 }
 
+// lookPathIn resolves a bare command name against the child's PATH. exec.Command
+// alone searches the agent's own PATH (main.go sets only the system dirs), so
+// anything the caller put on the requested PATH, such as nix in
+// /nix/var/nix/profiles/default/bin, failed with "executable file not found".
+// Names containing a slash, and names not found, are returned unchanged so
+// exec.Command keeps its usual behaviour and error.
+func lookPathIn(name, pathEnv string) string {
+	if name == "" || strings.Contains(name, "/") {
+		return name
+	}
+	for _, dir := range filepath.SplitList(pathEnv) {
+		if dir == "" || !filepath.IsAbs(dir) {
+			continue
+		}
+		p := filepath.Join(dir, name)
+		if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() && st.Mode().Perm()&0o111 != 0 {
+			return p
+		}
+	}
+	return name
+}
+
 func (s *agentServer) handleExec(ctx context.Context, conn net.Conn, id uint32, in guestproto.ExecReq) {
 	if len(in.Argv) == 0 {
 		_ = writeRPCError(conn, id, "empty argv")
@@ -665,10 +687,6 @@ func (s *agentServer) handleExec(ctx context.Context, conn net.Conn, id uint32, 
 		s.log.Warn("cgroup setup failed", "name", cgName, "err", err)
 	}
 
-	cmd := exec.Command(in.Argv[0], in.Argv[1:]...)
-	if in.Dir != "" {
-		cmd.Dir = in.Dir
-	}
 	envMap := map[string]string{}
 	for _, kv := range os.Environ() {
 		if k, v, ok := strings.Cut(kv, "="); ok {
@@ -677,6 +695,11 @@ func (s *agentServer) handleExec(ctx context.Context, conn net.Conn, id uint32, 
 	}
 	for k, v := range in.Env {
 		envMap[k] = v
+	}
+	cmd := exec.Command(lookPathIn(in.Argv[0], envMap["PATH"]), in.Argv[1:]...)
+	cmd.Args[0] = in.Argv[0]
+	if in.Dir != "" {
+		cmd.Dir = in.Dir
 	}
 	cmd.Env = make([]string, 0, len(envMap))
 	for k, v := range envMap {
