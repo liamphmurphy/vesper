@@ -135,7 +135,8 @@ public struct NativeRouteRegistry: Sendable {
         NativeRoute("/library", .library),
         NativeRoute("/browser", .browser),
         NativeRoute("/pdf", .pdf),
-        // The Dev workspace terminal (SwiftTerm on the workspace's PTY socket).
+        // The Dev workspace terminal (SwiftTerm on the workspace's PTY socket or Step Into Run chat microVM).
+        NativeRoute("/dev/chat/:chatId", .dev),
         NativeRoute("/dev", .dev),
         // Native HTTP client workbench.
         NativeRoute("/http", .http),

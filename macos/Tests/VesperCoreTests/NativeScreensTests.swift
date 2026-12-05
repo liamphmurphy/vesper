@@ -96,6 +96,9 @@ final class NativeRoutesTests: XCTestCase {
     func testDevTerminalIsNative() {
         let standard = NativeRouteRegistry.standard(debug: false)
         XCTAssertEqual(standard.resolve("/dev")?.screen, .dev)
+        let stepIn = standard.resolve("/dev/chat/c-123")
+        XCTAssertEqual(stepIn?.screen, .dev)
+        XCTAssertEqual(stepIn?.params["chatId"], "c-123")
         XCTAssertNil(standard.resolve("/dev/anything"))
     }
 

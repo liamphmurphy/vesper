@@ -198,11 +198,83 @@ public enum DevTerminalLogic {
         enabled && terminalFocused && windowIsKey
     }
 
+    // MARK: - Step Into Run (chat-attached microVM PTY)
+
+    public static func chatSessionTone(_ state: API.ChatDevSession.State) -> String {
+        switch state {
+        case .attached: "done"
+        case .attaching, .handingBack: "human"
+        case .error: "blocked"
+        default: "neutral"
+        }
+    }
+
+    public static func chatSessionLabel(_ session: API.ChatDevSession) -> String {
+        let step = session.step?.value.flatMap { $0.isEmpty ? nil : $0 }
+        switch session.state {
+        case .attaching:
+            return step.map { "Attaching · \($0)" } ?? "Attaching microVM…"
+        case .attached:
+            return "Attached · microVM"
+        case .handingBack:
+            return step.map { "Handing back · \($0)" } ?? "Handing back…"
+        case .error:
+            return "Attach error"
+        default:
+            return session.available ? "Ready to attach" : "No active repository"
+        }
+    }
+
+    public static func chatSessionPill(connection: Connection, session: API.ChatDevSession) -> (label: String, tone: String) {
+        switch connection {
+        case .connected:
+            return ("microVM · vsock PTY", "done")
+        case .connecting:
+            return ("Connecting PTY…", chatSessionTone(session.state))
+        case .disconnected:
+            return (chatSessionLabel(session), chatSessionTone(session.state))
+        }
+    }
+
+    public static func isChatSessionBusy(_ session: API.ChatDevSession) -> Bool {
+        session.state == .attaching || session.state == .handingBack || session.action?.value != nil
+    }
+
+    public static func isChatSessionActive(_ session: API.ChatDevSession) -> Bool {
+        session.state == .attaching || session.state == .attached || session.state == .handingBack
+    }
+
+    public static func shortSha(_ sha: String) -> String {
+        let trimmed = sha.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.count <= 7 { return trimmed }
+        return String(trimmed.prefix(7))
+    }
+
+    public static func editedTotals(_ files: [API.ChatDevSessionEditedFile]) -> (files: Int, additions: Int, deletions: Int) {
+        var adds = 0
+        var dels = 0
+        for file in files {
+            adds += max(0, file.additions)
+            dels += max(0, file.deletions)
+        }
+        return (files.count, adds, dels)
+    }
+
+    public static func editedSummary(_ files: [API.ChatDevSessionEditedFile]) -> String {
+        guard !files.isEmpty else { return "Clean working tree" }
+        let totals = editedTotals(files)
+        let noun = totals.files == 1 ? "file" : "files"
+        return "\(totals.files) \(noun) · +\(totals.additions) −\(totals.deletions)"
+    }
+
     // MARK: - Sidebar NavModel
 
     public static let navId = "dev-workspace"
     public static let sendToChatItem = "action:send-to-chat"
-    public static let syncReposItem = "action:sync-repos"
+    public static let handBackItem = "action:hand-back"
+    public static let revertEditsItem = "action:revert-edits"
+    public static let detachItem = "action:detach"
+    public static let openChatItem = "action:open-chat"
     public static let reconnectItem = "action:reconnect"
     public static let startItem = "action:start"
     public static let fullscreenItem = "action:fullscreen"
@@ -246,16 +318,10 @@ public enum DevTerminalLogic {
                 } else if ws.state != .starting {
                     actionItems.append(NavItem(id: startItem, title: "Start container", icon: "play", disabled: actionPending))
                 }
-                actionItems.append(NavItem(
-                    id: syncReposItem,
-                    title: "Sync repositories",
-                    icon: "refresh",
-                    disabled: ws.state == .starting || actionPending
-                ))
                 actionItems.append(NavItem(id: shortcutsItem, title: "Keyboard shortcuts", icon: "bolt"))
             }
             actionItems.append(NavItem(id: settingsItem, title: "Workspace settings", icon: "gear", href: "/settings#dev-workspace"))
-            sections.append(NavSection(id: "actions", title: "Workspace", items: actionItems))
+            sections.append(NavSection(id: "actions", title: "Scratch workspace", items: actionItems))
 
             if ws.enabled && !ws.repos.isEmpty {
                 sections.append(NavSection(
@@ -284,9 +350,91 @@ public enum DevTerminalLogic {
         )
     }
 
+    public static func chatNavModel(
+        session: API.ChatDevSession?,
+        chatTitle: String? = nil,
+        connection: Connection,
+        actionPending: Bool = false
+    ) -> NavModel {
+        var sections: [NavSection] = []
+
+        if let session {
+            let status = chatSessionPill(connection: connection, session: session)
+            let tone: Tone = switch status.tone {
+            case "done": .done
+            case "human": .human
+            case "blocked": .blocked
+            default: .neutral
+            }
+            let branchLabel = session.branch.isEmpty ? "/workspace" : session.branch
+            let sha = shortSha(session.baseSha)
+            let subtitle = sha.isEmpty ? branchLabel : "\(branchLabel) \u{00B7} \(sha)"
+            sections.append(NavSection(id: "status", items: [
+                NavItem(
+                    id: "chat-dev-status",
+                    title: status.label,
+                    subtitle: subtitle,
+                    status: tone,
+                    disabled: true
+                ),
+            ]))
+
+            var actionItems: [NavItem] = []
+            let port = session.state == .attached ? session.port?.value : nil
+            let busy = isChatSessionBusy(session) || actionPending
+            if port != nil {
+                actionItems.append(NavItem(id: handBackItem, title: "Hand back & resume", icon: "play", disabled: busy))
+                if !session.editedFiles.isEmpty {
+                    actionItems.append(NavItem(id: revertEditsItem, title: "Revert my edits", icon: "refresh", disabled: busy))
+                }
+                actionItems.append(NavItem(id: sendToChatItem, title: "Send selection to chat", icon: "msg"))
+                if connection == .disconnected {
+                    actionItems.append(NavItem(id: reconnectItem, title: "Reconnect PTY", icon: "refresh"))
+                }
+                actionItems.append(NavItem(id: detachItem, title: "Detach from run", icon: "xmark", disabled: busy))
+                actionItems.append(NavItem(id: fullscreenItem, title: "Fullscreen", icon: "expand", trailing: fullscreenHint))
+            } else if session.available && !busy {
+                actionItems.append(NavItem(id: startItem, title: "Attach to run", icon: "play"))
+            }
+            actionItems.append(NavItem(id: openChatItem, title: "Back to chat", icon: "msg"))
+            actionItems.append(NavItem(id: shortcutsItem, title: "Keyboard shortcuts", icon: "bolt"))
+            sections.append(NavSection(id: "actions", title: "Step Into Run", items: actionItems))
+
+            if !session.editedFiles.isEmpty {
+                sections.append(NavSection(
+                    id: "edits",
+                    title: "Your edits",
+                    items: session.editedFiles.map { file in
+                        NavItem(
+                            id: "edit:\(file.path)",
+                            title: (file.path as NSString).lastPathComponent,
+                            subtitle: file.path,
+                            icon: "doc",
+                            trailing: "+\(file.additions) −\(file.deletions)",
+                            disabled: true
+                        )
+                    },
+                    badge: NavBadge(text: "\(session.editedFiles.count)")
+                ))
+            }
+        } else {
+            sections.append(NavSection(id: "loading", items: [], emptyText: "Attaching to run\u{2026}"))
+        }
+
+        let title = chatTitle.flatMap { $0.isEmpty ? nil : $0 } ?? "Step Into Run"
+        return NavModel(
+            id: navId,
+            title: title,
+            sections: sections
+        )
+    }
+
     public enum NavActionResult: Sendable, Equatable {
         case sendToChat
-        case syncRepos
+        case handBack
+        case revertEdits
+        case detach
+        case openChat
         case reconnect
         case start
         case fullscreen
@@ -298,7 +446,10 @@ public enum DevTerminalLogic {
         guard case .navActivate(navId, let itemId, _) = command else { return nil }
         switch itemId {
         case sendToChatItem: return .sendToChat
-        case syncReposItem: return .syncRepos
+        case handBackItem: return .handBack
+        case revertEditsItem: return .revertEdits
+        case detachItem: return .detach
+        case openChatItem: return .openChat
         case reconnectItem: return .reconnect
         case startItem: return .start
         case fullscreenItem: return .fullscreen

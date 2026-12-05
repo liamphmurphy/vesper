@@ -52,8 +52,8 @@ final class DevTerminalModel {
     }
 }
 
-/// /dev: the persistent Nix + LazyVim workspace's tmux session in a native terminal (SwiftTerm, vendored
-/// in macos/Vendor/SwiftTerm), replacing the web's xterm.js one on the same PTY socket.
+/// /dev and /dev/chat/:chatId: native SwiftTerm terminal on either a chat run's live microVM PTY
+/// (Step Into Run) or the standalone scratch Nix + LazyVim container.
 struct DevScreen: View {
     @Environment(NativeScreenContext.self) private var context
     @Environment(\.vesperTheme) private var theme
@@ -62,29 +62,267 @@ struct DevScreen: View {
     @State private var autoStarted = false
     @State private var secureKeyboardEnabled = DevSecureKeyboardEntry.isEnabled
 
-    private static let request = API.getDevWorkspace()
+    private static let workspaceRequest = API.getDevWorkspace()
+    private static let recentChatsRequest = API.listChats()
+
+    private var chatId: String? {
+        context.match.params["chatId"]
+    }
+
+    private var chatDevRequest: APIRequest<API.ChatDevSession>? {
+        chatId.map { API.getChatDevSession(id: $0) }
+    }
+
+    private var chatMetaRequest: APIRequest<API.ChatSession>? {
+        chatId.map { API.getChat(id: $0) }
+    }
 
     var body: some View {
-        let entry = context.store.entry(Self.request)
-        let currentChrome = buildChrome(workspace: entry.data)
+        if let chatId, let devReq = chatDevRequest {
+            stepIntoRunBody(chatId: chatId, devReq: devReq)
+        } else {
+            standaloneBody
+        }
+    }
+
+    // MARK: - Step Into Run (/dev/chat/:chatId)
+
+    @ViewBuilder
+    private func stepIntoRunBody(chatId: String, devReq: APIRequest<API.ChatDevSession>) -> some View {
+        let entry = context.store.entry(devReq)
+        let chatMeta = chatMetaRequest.flatMap { context.store.entry($0).data }
+        let currentChrome = buildChatChrome(session: entry.data, chatTitle: chatMeta?.title)
 
         Group {
+            if let session = entry.data {
+                chatWorkspace(chatId: chatId, session: session, chatTitle: chatMeta?.title)
+            } else if let error = entry.error {
+                QueryErrorView(message: "Couldn\u{2019}t load run terminal: \(error.userMessage)") {
+                    Task { _ = await context.store.refetch(devReq) }
+                }
+            } else {
+                GeometryReader { proxy in SkeletonBar(height: proxy.size.height) }.padding(16)
+            }
+        }
+        .task(id: chatId) {
+            autoStarted = false
+            context.store.load(devReq)
+            if let chatMetaRequest { context.store.load(chatMetaRequest) }
+        }
+        .task(id: "\(chatId)|\(entry.data?.available ?? false)|\(entry.data?.state.rawValue ?? "")|\(entry.data?.action?.value?.rawValue ?? "")") {
+            // Auto-attach when opening /dev/chat/:chatId for a chat whose session is currently stopped.
+            guard !autoStarted, !model.actionPending,
+                  let session = entry.data,
+                  session.available,
+                  session.state == .stopped,
+                  session.action?.value == nil else { return }
+            autoStarted = true
+            attachToChatRun(chatId: chatId)
+        }
+        .task(id: "\(chatId)|\(entry.data.map { DevTerminalLogic.isChatSessionBusy($0) } ?? false)|\(entry.data?.state == .attached)") {
+            guard let session = entry.data else { return }
+            if DevTerminalLogic.isChatSessionBusy(session) {
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(1.5))
+                    if Task.isCancelled { return }
+                    _ = await context.store.refetch(devReq)
+                }
+            } else if session.state == .attached {
+                // Keep dirty-file stats fresh while the person edits inside Neovim/tmux.
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(5))
+                    if Task.isCancelled { return }
+                    _ = await context.store.refetch(devReq)
+                }
+            }
+        }
+        .onChange(of: currentChrome, initial: true) { _, next in
+            context.chrome = next
+        }
+        .onAppear {
+            context.store.observe(devReq)
+            if let chatMetaRequest { context.store.observe(chatMetaRequest) }
+            context.chrome = currentChrome
+            context.onCommand = { command in
+                handleCommand(command)
+            }
+        }
+        .onDisappear {
+            context.onCommand = nil
+            context.store.stopObserving(devReq.key)
+            if let chatMetaRequest { context.store.stopObserving(chatMetaRequest.key) }
+            setFullscreen(false)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: DevSecureKeyboardEntry.didChange)) { _ in
+            secureKeyboardEnabled = DevSecureKeyboardEntry.isEnabled
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification)) { note in
+            guard model.fullscreen, model.enteredWindowFullScreen, (note.object as? NSWindow) === context.window()?.window else { return }
+            model.enteredWindowFullScreen = false
+            setFullscreen(false)
+        }
+        .sheet(isPresented: $model.shortcutsOpen, onDismiss: { model.focus() }) {
+            DevShortcutsSheet(groups: DevTerminalLogic.shortcutGroups(tmuxPrefix: nil))
+        }
+    }
+
+    private func chatWorkspace(chatId: String, session: API.ChatDevSession, chatTitle: String?) -> some View {
+        let port = session.state == .attached ? session.port?.value : nil
+        return VStack(spacing: 0) {
+            if !model.fullscreen {
+                chatHeader(chatId: chatId, session: session, chatTitle: chatTitle, port: port)
+            }
+            if session.state == .error, let error = session.error?.value, !error.isEmpty {
+                Text(error)
+                    .vesperText(.small, theme)
+                    .foregroundStyle(theme.swiftUIColor("pill-blocked-fg", fallback: .red))
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(theme.swiftUIColor("pill-blocked-bg", fallback: Color.red.opacity(0.1)))
+                    .overlay(alignment: .bottom) { Rectangle().fill(theme.palette.border).frame(height: 1) }
+            }
+            if let port {
+                DevTerminalRepresentable(model: model, port: port, client: context.store.client) { toggleFullscreen() }
+                    .id("chat-\(chatId)-\(port)-\(reconnectSeq)")
+                    .padding(4)
+            } else {
+                chatNotReady(chatId: chatId, session: session)
+            }
+        }
+        .background(gruvbox(DevTerminalTheme.chrome))
+        .clipShape(RoundedRectangle(cornerRadius: model.fullscreen ? 0 : 8))
+        .overlay {
+            if !model.fullscreen { RoundedRectangle(cornerRadius: 8).stroke(theme.palette.border) }
+        }
+        .overlay(alignment: .topTrailing) {
+            if model.fullscreen { fullscreenOverlay(port: port) }
+        }
+        .padding(model.fullscreen ? 0 : 12)
+    }
+
+    private func chatHeader(chatId: String, session: API.ChatDevSession, chatTitle: String?, port: Int?) -> some View {
+        let pill = DevTerminalLogic.chatSessionPill(connection: model.connection, session: session)
+        let busy = DevTerminalLogic.isChatSessionBusy(session) || model.actionPending
+        let branchLabel = session.branch.isEmpty ? "/workspace" : session.branch
+        let sha = DevTerminalLogic.shortSha(session.baseSha)
+
+        return HStack(spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: "terminal")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(theme.palette.accent)
+                Text(chatTitle.flatMap { $0.isEmpty ? nil : $0 } ?? "Step Into Run")
+                    .font(.system(size: theme.pointSize(.body), weight: .semibold))
+                    .lineLimit(1)
+                Text(sha.isEmpty ? branchLabel : "\(branchLabel) · \(sha)")
+                    .font(.system(size: theme.pointSize(.small), design: .monospaced))
+                    .foregroundStyle(theme.palette.tertiaryText)
+                    .lineLimit(1)
+                TonePill(label: pill.label, tone: pill.tone)
+                if !session.editedFiles.isEmpty {
+                    Text(DevTerminalLogic.editedSummary(session.editedFiles))
+                        .font(.system(size: theme.pointSize(.micro), weight: .medium, design: .monospaced))
+                        .foregroundStyle(theme.palette.accent)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(theme.palette.accent.opacity(0.14), in: Capsule())
+                        .lineLimit(1)
+                }
+            }
+            Spacer(minLength: 8)
+            HStack(spacing: 6) {
+                Button(model.sentNotice ? "Sent" : "Send to chat", action: sendToChat)
+                    .disabled(port == nil)
+                    .help("Attach the visible terminal output (and any selected text) to a chat")
+                if port != nil && model.connection == .disconnected {
+                    Button("Reconnect") { reconnectSeq += 1 }
+                }
+                if !session.editedFiles.isEmpty {
+                    Button("Revert") { handBackChatRun(chatId: chatId, revert: true) }
+                        .disabled(busy)
+                        .help("Discard uncommitted edits made since checkpoint \(sha)")
+                }
+                if port != nil {
+                    Button("Detach") { detachChatRun(chatId: chatId) }
+                        .disabled(busy)
+                        .help("Close the PTY without resuming the persona")
+                    Button("Hand back") { handBackChatRun(chatId: chatId, revert: false) }
+                        .buttonStyle(.vesper(.primary))
+                        .disabled(busy)
+                        .help("Snapshot your edits, detach the PTY, and resume the persona")
+                } else if session.available && !busy {
+                    Button("Attach") { attachToChatRun(chatId: chatId) }
+                        .buttonStyle(.vesper(.primary))
+                }
+                Button("Shortcuts") { model.shortcutsOpen = true }
+                Button(action: toggleFullscreen) {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                }
+                .disabled(port == nil)
+                .help("Toggle fullscreen (\(DevTerminalLogic.fullscreenHint))")
+            }
+            .buttonStyle(.vesper())
+        }
+        .vesperText(.body, theme)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(theme.palette.surface)
+        .overlay(alignment: .bottom) { Rectangle().fill(theme.palette.border).frame(height: 1) }
+    }
+
+    private func chatNotReady(chatId: String, session: API.ChatDevSession) -> some View {
+        let busy = DevTerminalLogic.isChatSessionBusy(session) || model.actionPending
+        return VStack(spacing: 12) {
+            Text(DevTerminalLogic.chatSessionLabel(session))
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(gruvbox(DevTerminalTheme.foreground))
+            Text(session.available
+                 ? "Attaching LazyVim + tmux directly into this chat run\u{2019}s microVM checkout with git checkpoint tracking."
+                 : "Attach a repository to this chat or run a coding turn first before stepping into its microVM.")
+                .font(.system(size: 13))
+                .foregroundStyle(gruvbox(DevTerminalTheme.mutedText))
+            HStack(spacing: 8) {
+                if session.available && !busy {
+                    Button("Attach to run") { attachToChatRun(chatId: chatId) }
+                        .buttonStyle(.vesper(.primary))
+                }
+                Button("Back to chat") { closeOrReturnToChat(chatId: chatId) }
+                    .buttonStyle(.vesper())
+            }
+        }
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: 440)
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    // MARK: - Standalone Scratch Workspace (/dev)
+
+    private var standaloneBody: some View {
+        let entry = context.store.entry(Self.workspaceRequest)
+        let recentChats = context.store.entry(Self.recentChatsRequest).data?.chats ?? []
+        let codingChats = recentChats.filter { !($0.repoUrl ?? "").isEmpty || $0.currentRunId != nil }.prefix(4)
+        let currentChrome = buildChrome(workspace: entry.data)
+
+        return Group {
             if let ws = entry.data {
                 if ws.enabled {
-                    workspace(ws)
+                    workspace(ws, codingChats: Array(codingChats))
                 } else {
-                    disabled
+                    disabled(codingChats: Array(codingChats))
                 }
             } else if let error = entry.error {
                 QueryErrorView(message: "Couldn\u{2019}t load dev workspace: \(error.userMessage)") {
-                    Task { _ = await context.store.refetch(Self.request) }
+                    Task { _ = await context.store.refetch(Self.workspaceRequest) }
                 }
             } else {
                 GeometryReader { proxy in SkeletonBar(height: proxy.size.height) }.padding(16)
             }
         }
         .task {
-            context.store.load(Self.request)
+            context.store.load(Self.workspaceRequest)
+            context.store.load(Self.recentChatsRequest)
         }
         .task(id: entry.data.map { "\($0.enabled)|\($0.state.rawValue)|\($0.action?.value?.rawValue ?? "")" } ?? "") {
             // Start an enabled, stopped dev workspace on demand when the user opens /dev rather
@@ -100,14 +338,15 @@ struct DevScreen: View {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(2))
                 if Task.isCancelled { return }
-                _ = await context.store.refetch(Self.request)
+                _ = await context.store.refetch(Self.workspaceRequest)
             }
         }
         .onChange(of: currentChrome, initial: true) { _, next in
             context.chrome = next
         }
         .onAppear {
-            context.store.observe(Self.request)
+            context.store.observe(Self.workspaceRequest)
+            context.store.observe(Self.recentChatsRequest)
             context.chrome = currentChrome
             context.onCommand = { command in
                 handleCommand(command)
@@ -115,7 +354,8 @@ struct DevScreen: View {
         }
         .onDisappear {
             context.onCommand = nil
-            context.store.stopObserving(Self.request.key)
+            context.store.stopObserving(Self.workspaceRequest.key)
+            context.store.stopObserving(Self.recentChatsRequest.key)
             setFullscreen(false)
         }
         .onReceive(NotificationCenter.default.publisher(for: DevSecureKeyboardEntry.didChange)) { _ in
@@ -147,6 +387,20 @@ struct DevScreen: View {
         )
     }
 
+    private func buildChatChrome(session: API.ChatDevSession?, chatTitle: String?) -> NativeChrome {
+        NativeChrome(
+            title: chatTitle.flatMap { $0.isEmpty ? nil : $0 } ?? "Step Into Run",
+            titleMenu: [MenuItem(id: "dev.secure-keyboard", label: "Secure Keyboard Entry", icon: "lock",
+                                 checked: secureKeyboardEnabled)],
+            navigator: DevTerminalLogic.chatNavModel(
+                session: session,
+                chatTitle: chatTitle,
+                connection: model.connection,
+                actionPending: model.actionPending
+            )
+        )
+    }
+
     private func handleCommand(_ command: NativeCommand) {
         if case .titleAction(menuItemId: "dev.secure-keyboard") = command {
             DevSecureKeyboardEntry.isEnabled.toggle()
@@ -155,9 +409,21 @@ struct DevScreen: View {
         guard let action = DevTerminalLogic.navAction(for: command) else { return }
         switch action {
         case .sendToChat: sendToChat()
-        case .syncRepos: run(.sync)
+        case .handBack:
+            if let chatId { handBackChatRun(chatId: chatId, revert: false) }
+        case .revertEdits:
+            if let chatId { handBackChatRun(chatId: chatId, revert: true) }
+        case .detach:
+            if let chatId { detachChatRun(chatId: chatId) }
+        case .openChat:
+            if let chatId { closeOrReturnToChat(chatId: chatId) }
         case .reconnect: reconnectSeq += 1
-        case .start: run(.start)
+        case .start:
+            if let chatId {
+                attachToChatRun(chatId: chatId)
+            } else {
+                run(.start)
+            }
         case .fullscreen: toggleFullscreen()
         case .shortcuts: model.shortcutsOpen = true
         case .settings: context.navigate("/settings#dev-workspace")
@@ -166,21 +432,28 @@ struct DevScreen: View {
 
     // MARK: States
 
-    private var disabled: some View {
-        VStack(spacing: 0) {
-            LibraryEmptyState(icon: "terminal", title: "Dev workspace is disabled",
-                              message: "Enable the persistent Nix + LazyVim workspace in Settings to spin up the container and auto-clone your repositories.")
+    private func disabled(codingChats: [API.ChatSession]) -> some View {
+        VStack(spacing: 12) {
+            LibraryEmptyState(icon: "terminal", title: "Scratch dev workspace is disabled",
+                              message: "Step Into Run attaches directly to any coding chat\u{2019}s microVM. Enable the scratch Nix + LazyVim container in Settings if you also want an ad-hoc terminal.")
+            if !codingChats.isEmpty {
+                activeCodingChatsStrip(codingChats)
+                    .frame(maxWidth: 560)
+            }
             Button("Configure in Settings") { context.navigate("/settings#dev-workspace") }
                 .buttonStyle(.vesper(.primary))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func workspace(_ ws: API.DevWorkspace) -> some View {
+    private func workspace(_ ws: API.DevWorkspace, codingChats: [API.ChatSession]) -> some View {
         let port = ws.state == .ready ? ws.port?.value : nil
         return VStack(spacing: 0) {
             if !model.fullscreen {
                 header(ws, port: port)
+                if !codingChats.isEmpty {
+                    activeCodingChatsStrip(codingChats)
+                }
             }
             if ws.state == .error, let error = ws.error?.value, !error.isEmpty {
                 Text(error)
@@ -211,11 +484,51 @@ struct DevScreen: View {
         .padding(model.fullscreen ? 0 : 16)
     }
 
+    private func activeCodingChatsStrip(_ chats: [API.ChatSession]) -> some View {
+        let p = theme.palette
+        return HStack(spacing: 8) {
+            Image(systemName: "bolt.horizontal.circle")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(p.accent)
+            Text("Step into a coding chat:")
+                .font(.system(size: theme.pointSize(.micro), weight: .semibold))
+                .foregroundStyle(p.secondaryText)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(chats, id: \.id) { chat in
+                        Button {
+                            context.navigate("/dev/chat/\(chat.id)")
+                        } label: {
+                            HStack(spacing: 4) {
+                                Circle()
+                                    .fill(chat.state == .running ? p.accent : p.tertiaryText)
+                                    .frame(width: 5, height: 5)
+                                Text(ChatNav.chatTitle(chat.title))
+                                    .lineLimit(1)
+                            }
+                            .font(.system(size: theme.pointSize(.micro), weight: .medium))
+                            .foregroundStyle(p.text)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(p.background, in: Capsule())
+                            .overlay(Capsule().stroke(p.border, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(p.surface)
+        .overlay(alignment: .bottom) { Rectangle().fill(p.border).frame(height: 1) }
+    }
+
     private func header(_ ws: API.DevWorkspace, port: Int?) -> some View {
         let pill = DevTerminalLogic.pill(connection: model.connection, enabled: ws.enabled, state: ws.state, step: ws.step?.value)
         return HStack(spacing: 10) {
             HStack(spacing: 10) {
-                Text("Dev workspace").font(.system(size: theme.pointSize(.body), weight: .semibold))
+                Text("Scratch workspace").font(.system(size: theme.pointSize(.body), weight: .semibold))
                 Text("/workspace")
                     .font(.system(size: theme.pointSize(.small), design: .monospaced))
                     .foregroundStyle(theme.palette.tertiaryText)
@@ -226,8 +539,6 @@ struct DevScreen: View {
                 Button(model.sentNotice ? "Sent to chat" : "Send to chat", action: sendToChat)
                     .disabled(port == nil)
                     .help("Attach the visible terminal output (and any selected text) to a chat")
-                Button("Sync repos") { run(.sync) }
-                    .disabled(ws.state == .starting || model.actionPending)
                 if port != nil && model.connection == .disconnected {
                     Button("Reconnect") { reconnectSeq += 1 }
                 }
@@ -314,11 +625,94 @@ struct DevScreen: View {
             defer { model.actionPending = false }
             do {
                 let ws = try await context.store.mutate(API.devWorkspaceAction(body: .init(action: action)))
-                context.store.setData(ws, for: Self.request)
+                context.store.setData(ws, for: Self.workspaceRequest)
             } catch {
-                context.showToast(ToastItemModel(id: "dev.action", title: "Couldn\u{2019}t \(action == .sync ? "sync repos" : "start the container")",
+                context.showToast(ToastItemModel(id: "dev.action", title: "Couldn\u{2019}t start the container",
                                                  description: (error as? APIError)?.userMessage ?? error.localizedDescription, tone: .error))
             }
+        }
+    }
+
+    private func attachToChatRun(chatId: String) {
+        model.actionPending = true
+        Task {
+            defer { model.actionPending = false }
+            do {
+                let session = try await context.store.mutate(
+                    API.attachChatDevSession(id: chatId, body: .init()),
+                    invalidating: QueryInvalidation(resources: ["chats"])
+                )
+                context.store.setData(session, for: API.getChatDevSession(id: chatId))
+            } catch {
+                context.showToast(ToastItemModel(
+                    id: "dev.chat.attach",
+                    title: "Couldn\u{2019}t attach to chat microVM",
+                    description: (error as? APIError)?.userMessage ?? error.localizedDescription,
+                    tone: .error
+                ))
+            }
+        }
+    }
+
+    private func handBackChatRun(chatId: String, revert: Bool, runGates: Bool = false) {
+        model.actionPending = true
+        Task {
+            defer { model.actionPending = false }
+            do {
+                let session = try await context.store.mutate(
+                    API.handBackChatDevSession(
+                        id: chatId,
+                        body: .init(message: nil, revert: revert, runGates: runGates)
+                    ),
+                    invalidating: QueryInvalidation(resources: ["chats"])
+                )
+                context.store.setData(session, for: API.getChatDevSession(id: chatId))
+                context.showToast(ToastItemModel(
+                    id: "dev.chat.handback",
+                    title: revert ? "Reverted human edits" : "Handed back to persona",
+                    tone: .success
+                ))
+                if !revert {
+                    closeOrReturnToChat(chatId: chatId)
+                }
+            } catch {
+                context.showToast(ToastItemModel(
+                    id: "dev.chat.handback",
+                    title: revert ? "Couldn\u{2019}t revert edits" : "Couldn\u{2019}t hand back run",
+                    description: (error as? APIError)?.userMessage ?? error.localizedDescription,
+                    tone: .error
+                ))
+            }
+        }
+    }
+
+    private func detachChatRun(chatId: String) {
+        model.actionPending = true
+        Task {
+            defer { model.actionPending = false }
+            do {
+                let session = try await context.store.mutate(
+                    API.detachChatDevSession(id: chatId),
+                    invalidating: QueryInvalidation(resources: ["chats"])
+                )
+                context.store.setData(session, for: API.getChatDevSession(id: chatId))
+                closeOrReturnToChat(chatId: chatId)
+            } catch {
+                context.showToast(ToastItemModel(
+                    id: "dev.chat.detach",
+                    title: "Couldn\u{2019}t detach from run",
+                    description: (error as? APIError)?.userMessage ?? error.localizedDescription,
+                    tone: .error
+                ))
+            }
+        }
+    }
+
+    private func closeOrReturnToChat(chatId: String) {
+        if let controller = context.window(), controller.isSplitActive {
+            controller.closeFocusedPane()
+        } else {
+            context.navigate("/chat/\(chatId)")
         }
     }
 

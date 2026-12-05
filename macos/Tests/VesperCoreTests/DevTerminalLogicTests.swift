@@ -162,15 +162,77 @@ final class DevTerminalLogicTests: XCTestCase {
         let actionIds = disconnected.sections[1].items.map(\.id)
         XCTAssertTrue(actionIds.contains(DevTerminalLogic.reconnectItem))
         XCTAssertTrue(actionIds.contains(DevTerminalLogic.sendToChatItem))
+        XCTAssertFalse(actionIds.contains("action:sync-repos"), "redundant repo-sync island action is retired")
 
-        XCTAssertEqual(
-            DevTerminalLogic.navAction(for: .navActivate(navigatorId: DevTerminalLogic.navId, itemId: DevTerminalLogic.syncReposItem)),
-            .syncRepos
-        )
         XCTAssertEqual(
             DevTerminalLogic.navAction(for: .navActivate(navigatorId: DevTerminalLogic.navId, itemId: DevTerminalLogic.fullscreenItem)),
             .fullscreen
         )
-        XCTAssertNil(DevTerminalLogic.navAction(for: .navActivate(navigatorId: "other", itemId: DevTerminalLogic.syncReposItem)))
+        XCTAssertEqual(
+            DevTerminalLogic.navAction(for: .navActivate(navigatorId: DevTerminalLogic.navId, itemId: DevTerminalLogic.handBackItem)),
+            .handBack
+        )
+        XCTAssertEqual(
+            DevTerminalLogic.navAction(for: .navActivate(navigatorId: DevTerminalLogic.navId, itemId: DevTerminalLogic.revertEditsItem)),
+            .revertEdits
+        )
+        XCTAssertEqual(
+            DevTerminalLogic.navAction(for: .navActivate(navigatorId: DevTerminalLogic.navId, itemId: DevTerminalLogic.detachItem)),
+            .detach
+        )
+        XCTAssertNil(DevTerminalLogic.navAction(for: .navActivate(navigatorId: "other", itemId: DevTerminalLogic.handBackItem)))
+    }
+
+    func testStepIntoRunSessionHelpersAndNavModel() {
+        let attached = API.ChatDevSession(
+            action: nil,
+            available: true,
+            baseSha: "9f3a1bcdef123456",
+            branch: "feat/step-into-run",
+            chatId: "chat-1",
+            checkpointSeq: 2,
+            editedFiles: [
+                API.ChatDevSessionEditedFile(additions: 11, deletions: 3, path: "server/internal/runner/step_into_run.go", status: .modified),
+                API.ChatDevSessionEditedFile(additions: 4, deletions: 0, path: "server/internal/runs/chat_dev_session.go", status: .modified),
+            ],
+            error: nil,
+            lastHandoffAt: nil,
+            port: .value(8095),
+            repoDir: "/workspace",
+            repoUrl: "https://github.com/o/vesper",
+            runId: .value("run-9"),
+            state: .attached,
+            step: nil,
+            updatedAt: "2026-12-05T03:00:00Z"
+        )
+
+        XCTAssertEqual(DevTerminalLogic.shortSha(attached.baseSha), "9f3a1bc")
+        XCTAssertEqual(DevTerminalLogic.editedSummary(attached.editedFiles), "2 files · +15 −3")
+        XCTAssertEqual(DevTerminalLogic.editedSummary([]), "Clean working tree")
+        XCTAssertTrue(DevTerminalLogic.isChatSessionActive(attached))
+        XCTAssertFalse(DevTerminalLogic.isChatSessionBusy(attached))
+
+        let connectedPill = DevTerminalLogic.chatSessionPill(connection: .connected, session: attached)
+        XCTAssertEqual(connectedPill.label, "microVM · vsock PTY")
+        XCTAssertEqual(connectedPill.tone, "done")
+
+        let nav = DevTerminalLogic.chatNavModel(session: attached, chatTitle: "Fix PTY bridge", connection: .connected)
+        XCTAssertEqual(nav.title, "Fix PTY bridge")
+        XCTAssertEqual(nav.sections.map(\.id), ["status", "actions", "edits"])
+        let actionIds = nav.sections[1].items.map(\.id)
+        XCTAssertTrue(actionIds.contains(DevTerminalLogic.handBackItem))
+        XCTAssertTrue(actionIds.contains(DevTerminalLogic.revertEditsItem))
+        XCTAssertTrue(actionIds.contains(DevTerminalLogic.detachItem))
+        XCTAssertEqual(nav.sections[2].items.count, 2)
+        XCTAssertEqual(nav.sections[2].items[0].trailing, "+11 −3")
+
+        var attaching = attached
+        attaching.state = .attaching
+        attaching.step = .value("Creating checkpoint")
+        XCTAssertTrue(DevTerminalLogic.isChatSessionBusy(attaching))
+        XCTAssertEqual(
+            DevTerminalLogic.chatSessionPill(connection: .disconnected, session: attaching).label,
+            "Attaching · Creating checkpoint"
+        )
     }
 }
