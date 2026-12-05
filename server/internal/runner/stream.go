@@ -90,25 +90,25 @@ func (s *chatDeltaStreamer) Push(delta string) {
 }
 
 // Reset marks a segment boundary (e.g. when a tool call begins after an opening
-// line). If tokens were already streamed in the current segment, it immediately
-// publishes a clear frame (Reset=true, Delta="") so clients hide the live reply
-// bubble while tools run instead of leaving the opening line stuck with a
-// "Streaming" badge.
+// line). Any buffered tail tokens from the closing segment are flushed first so
+// the last ≤40ms of words aren't dropped; then a clear frame (Reset=true,
+// Delta="") closes the segment on the client so it can settle in place.
 func (s *chatDeltaStreamer) Reset() {
 	if s == nil {
 		return
 	}
-	var clearEv *realtime.ChatDeltaEvent
+	var flushed, clearEv *realtime.ChatDeltaEvent
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
 		return
 	}
-	if s.timer != nil {
+	if s.buf.Len() > 0 {
+		flushed = s.takeLocked(false)
+	} else if s.timer != nil {
 		s.timer.Stop()
 		s.timer = nil
 	}
-	s.buf.Reset()
 	s.needReset = true
 	if s.segmentEmitted {
 		s.segmentEmitted = false
@@ -127,6 +127,9 @@ func (s *chatDeltaStreamer) Reset() {
 	}
 	s.mu.Unlock()
 
+	if flushed != nil {
+		s.pub.PublishEphemeral(*flushed)
+	}
 	if clearEv != nil {
 		s.pub.PublishEphemeral(*clearEv)
 	}
