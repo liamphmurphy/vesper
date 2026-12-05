@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -231,7 +232,7 @@ func (s *Service) SyncCalDAVSource(ctx context.Context, ws, user, sourceID uuid.
 
 	password, err := s.openPassword(ws, user, pwEnc)
 	if err != nil {
-		_, _ = s.Pool.Exec(ctx, `UPDATE calendar_sources SET last_error = $2, updated_at = now() WHERE id = $1`, sourceID, err.Error())
+		s.recordSourceError(ctx, sourceID, err)
 		return zero, err
 	}
 
@@ -246,7 +247,7 @@ func (s *Service) SyncCalDAVSource(ctx context.Context, ws, user, sourceID uuid.
 	client := &CalDAVClient{HTTPClient: s.HTTPClient}
 	parsed, err := client.FetchRange(ctx, caldavURL, username, password, start, end)
 	if err != nil {
-		_, _ = s.Pool.Exec(ctx, `UPDATE calendar_sources SET last_error = $2, updated_at = now() WHERE id = $1`, sourceID, err.Error())
+		s.recordSourceError(ctx, sourceID, err)
 		return zero, err
 	}
 
@@ -655,4 +656,10 @@ func queryApprovedProposalsForWriteback(ctx context.Context, q pgx.Tx, ws, user 
 		out = append(out, p)
 	}
 	return out, rows.Err()
+}
+
+func (s *Service) recordSourceError(ctx context.Context, sourceID uuid.UUID, syncErr error) {
+	if _, err := s.Pool.Exec(ctx, `UPDATE calendar_sources SET last_error = $2, updated_at = now() WHERE id = $1`, sourceID, syncErr.Error()); err != nil {
+		slog.Warn("record calendar source sync error", "source_id", sourceID, "err", err)
+	}
 }
