@@ -94,4 +94,25 @@ final class CompanionChatLiveLogicTests: XCTestCase {
         let current = CompanionChatLiveLogic.voice(stream: streams.stream(for: "c1"), runId: "r-old", confirmedOpening: nil)
         XCTAssertEqual(current.live, .opening)
     }
+
+    func testStreamBlocksIgnoresStreamOfAnotherRunAndPreservesConfirmedOpening() {
+        let streams = ChatStreamStore(throttleInterval: .zero)
+        streams.handle(ServerEvent(
+            type: "chat.delta",
+            chatDelta: ChatDeltaPayload(chatId: "c1", runId: "r-old", turnId: "t1", seq: 1, delta: "Old line")
+        ))
+        let stale = CompanionChatLiveLogic.streamBlocks(
+            stream: streams.stream(for: "c1"),
+            runId: "r-new",
+            confirmedOpening: "New opening"
+        )
+        XCTAssertEqual(stale, ChatLiveStreamBlocks(settled: ["New opening"], hasLive: false))
+
+        let current = CompanionChatLiveLogic.streamBlocks(
+            stream: streams.stream(for: "c1"),
+            runId: "r-old",
+            confirmedOpening: nil
+        )
+        XCTAssertEqual(current, ChatLiveStreamBlocks(settled: [], hasLive: true))
+    }
 }
