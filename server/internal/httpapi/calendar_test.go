@@ -185,6 +185,7 @@ func TestCalendarRemindersFocusHTTPAndMCPFlow(t *testing.T) {
 }
 
 func TestCalendarProposalsSessionFilterAndBatchApprove(t *testing.T) {
+	t.Parallel()
 	e := newChatEnvServer(t, nil, nil)
 
 	chatA := e.want("POST", "/chats", map[string]any{"title": "Sprint scheduling"}, http.StatusCreated)
