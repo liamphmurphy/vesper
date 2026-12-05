@@ -1561,6 +1561,7 @@ var Tools = []Tool{
 	define("propose_space_memory", "Stage a durable Space-level convention, decision, or preference as a Space memory proposal for the person to approve or reject in Needs You / the Space Hub.", proposeSpaceMemoryTool),
 	define("request_packages", "Install pinned nixpkgs packages (e.g. rustc, cargo, ffmpeg) into this microVM via Vesper's shared Nix binary cache, or request a runtime capability (vm:docker, vm:unfree, vm:mac). Auto-approved packages from the workspace toolbox or repo recipe install immediately without prompting; new packages pause cleanly until the person approves.", requestPackagesTool),
 	define("list_installed_packages", "Inspect Nix packages installed in this chat's microVM profile, active runtime capabilities (vm:docker, vm:unfree, vm:mac), pinned nixpkgs revision, persona dependency policy, workspace approved toolbox, and pending dependency requests.", listInstalledPackagesTool),
+	define("sync_workspace_edits", "Inspect manual edits made by the person in Step Into Run (/dev attached to this chat's microVM): returns the attached state, checkpoint base SHA, branch, edited files list, and unified diff handed back so you can build on their changes without overwriting them.", syncWorkspaceEditsTool),
 }
 
 // ByName indexes Tools.

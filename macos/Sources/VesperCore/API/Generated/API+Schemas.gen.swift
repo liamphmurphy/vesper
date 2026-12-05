@@ -4372,6 +4372,258 @@ extension API {
         }
     }
 
+    public struct ChatDevSession: Codable, Sendable, Equatable {
+        public var action: APINullable<Action>?
+        /// True when the chat has a run or attached repository that Step Into Run can mount
+        public var available: Swift.Bool
+        public var baseSha: Swift.String
+        public var branch: Swift.String
+        public var chatId: Swift.String
+        public var checkpointSeq: Swift.Int
+        public var editedFiles: [ChatDevSessionEditedFile]
+        public var error: APINullable<Swift.String>?
+        public var lastHandoffAt: APINullable<Swift.String>?
+        public var port: APINullable<Swift.Int>?
+        public var repoDir: Swift.String
+        public var repoUrl: Swift.String
+        public var runId: APINullable<Swift.String>?
+        public var state: State
+        public var step: APINullable<Swift.String>?
+        public var updatedAt: Swift.String
+
+        public struct Action: APIStringEnum {
+            public let rawValue: Swift.String
+            public init(rawValue: Swift.String) { self.rawValue = rawValue }
+            public static let attach = Action(rawValue: "attach")
+            public static let detach = Action(rawValue: "detach")
+            public static let handBack = Action(rawValue: "hand_back")
+            public static let revert = Action(rawValue: "revert")
+            public static let allKnown: [Action] = [attach, detach, handBack, revert]
+        }
+
+        public struct State: APIStringEnum {
+            public let rawValue: Swift.String
+            public init(rawValue: Swift.String) { self.rawValue = rawValue }
+            public static let stopped = State(rawValue: "stopped")
+            public static let attaching = State(rawValue: "attaching")
+            public static let attached = State(rawValue: "attached")
+            public static let handingBack = State(rawValue: "handing_back")
+            public static let error = State(rawValue: "error")
+            public static let allKnown: [State] = [stopped, attaching, attached, handingBack, error]
+        }
+
+        public init(
+            action: APINullable<Action>? = nil,
+            available: Swift.Bool,
+            baseSha: Swift.String,
+            branch: Swift.String,
+            chatId: Swift.String,
+            checkpointSeq: Swift.Int,
+            editedFiles: [ChatDevSessionEditedFile],
+            error: APINullable<Swift.String>? = nil,
+            lastHandoffAt: APINullable<Swift.String>? = nil,
+            port: APINullable<Swift.Int>? = nil,
+            repoDir: Swift.String,
+            repoUrl: Swift.String,
+            runId: APINullable<Swift.String>? = nil,
+            state: State,
+            step: APINullable<Swift.String>? = nil,
+            updatedAt: Swift.String
+        ) {
+            self.action = action
+            self.available = available
+            self.baseSha = baseSha
+            self.branch = branch
+            self.chatId = chatId
+            self.checkpointSeq = checkpointSeq
+            self.editedFiles = editedFiles
+            self.error = error
+            self.lastHandoffAt = lastHandoffAt
+            self.port = port
+            self.repoDir = repoDir
+            self.repoUrl = repoUrl
+            self.runId = runId
+            self.state = state
+            self.step = step
+            self.updatedAt = updatedAt
+        }
+
+        enum CodingKeys: Swift.String, CodingKey {
+            case action
+            case available
+            case baseSha = "base_sha"
+            case branch
+            case chatId = "chat_id"
+            case checkpointSeq = "checkpoint_seq"
+            case editedFiles = "edited_files"
+            case error
+            case lastHandoffAt = "last_handoff_at"
+            case port
+            case repoDir = "repo_dir"
+            case repoUrl = "repo_url"
+            case runId = "run_id"
+            case state
+            case step
+            case updatedAt = "updated_at"
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.action = try c.decodeNullable(Action.self, forKey: .action)
+            self.available = try c.decode(Swift.Bool.self, forKey: .available)
+            self.baseSha = try c.decode(Swift.String.self, forKey: .baseSha)
+            self.branch = try c.decode(Swift.String.self, forKey: .branch)
+            self.chatId = try c.decode(Swift.String.self, forKey: .chatId)
+            self.checkpointSeq = try c.decode(Swift.Int.self, forKey: .checkpointSeq)
+            self.editedFiles = try c.decodeIfPresent([ChatDevSessionEditedFile].self, forKey: .editedFiles) ?? []
+            self.error = try c.decodeNullable(Swift.String.self, forKey: .error)
+            self.lastHandoffAt = try c.decodeNullable(Swift.String.self, forKey: .lastHandoffAt)
+            self.port = try c.decodeNullable(Swift.Int.self, forKey: .port)
+            self.repoDir = try c.decode(Swift.String.self, forKey: .repoDir)
+            self.repoUrl = try c.decode(Swift.String.self, forKey: .repoUrl)
+            self.runId = try c.decodeNullable(Swift.String.self, forKey: .runId)
+            self.state = try c.decode(State.self, forKey: .state)
+            self.step = try c.decodeNullable(Swift.String.self, forKey: .step)
+            self.updatedAt = try c.decode(Swift.String.self, forKey: .updatedAt)
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encodeIfPresent(action, forKey: .action)
+            try c.encode(available, forKey: .available)
+            try c.encode(baseSha, forKey: .baseSha)
+            try c.encode(branch, forKey: .branch)
+            try c.encode(chatId, forKey: .chatId)
+            try c.encode(checkpointSeq, forKey: .checkpointSeq)
+            try c.encode(editedFiles, forKey: .editedFiles)
+            try c.encodeIfPresent(error, forKey: .error)
+            try c.encodeIfPresent(lastHandoffAt, forKey: .lastHandoffAt)
+            try c.encodeIfPresent(port, forKey: .port)
+            try c.encode(repoDir, forKey: .repoDir)
+            try c.encode(repoUrl, forKey: .repoUrl)
+            try c.encodeIfPresent(runId, forKey: .runId)
+            try c.encode(state, forKey: .state)
+            try c.encodeIfPresent(step, forKey: .step)
+            try c.encode(updatedAt, forKey: .updatedAt)
+        }
+    }
+
+    public struct ChatDevSessionAttachRequest: Codable, Sendable, Equatable {
+        /// Optional repository URL to open in tmux when the chat has multiple checkouts
+        public var repository: APINullable<Swift.String>?
+
+        public init(
+            repository: APINullable<Swift.String>? = nil
+        ) {
+            self.repository = repository
+        }
+
+        enum CodingKeys: Swift.String, CodingKey {
+            case repository
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.repository = try c.decodeNullable(Swift.String.self, forKey: .repository)
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encodeIfPresent(repository, forKey: .repository)
+        }
+    }
+
+    public struct ChatDevSessionEditedFile: Codable, Sendable, Equatable {
+        public var additions: Swift.Int
+        public var deletions: Swift.Int
+        public var path: Swift.String
+        public var status: Status
+
+        public struct Status: APIStringEnum {
+            public let rawValue: Swift.String
+            public init(rawValue: Swift.String) { self.rawValue = rawValue }
+            public static let added = Status(rawValue: "added")
+            public static let modified = Status(rawValue: "modified")
+            public static let deleted = Status(rawValue: "deleted")
+            public static let untracked = Status(rawValue: "untracked")
+            public static let allKnown: [Status] = [added, modified, deleted, untracked]
+        }
+
+        public init(
+            additions: Swift.Int,
+            deletions: Swift.Int,
+            path: Swift.String,
+            status: Status
+        ) {
+            self.additions = additions
+            self.deletions = deletions
+            self.path = path
+            self.status = status
+        }
+
+        enum CodingKeys: Swift.String, CodingKey {
+            case additions
+            case deletions
+            case path
+            case status
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.additions = try c.decode(Swift.Int.self, forKey: .additions)
+            self.deletions = try c.decode(Swift.Int.self, forKey: .deletions)
+            self.path = try c.decode(Swift.String.self, forKey: .path)
+            self.status = try c.decode(Status.self, forKey: .status)
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(additions, forKey: .additions)
+            try c.encode(deletions, forKey: .deletions)
+            try c.encode(path, forKey: .path)
+            try c.encode(status, forKey: .status)
+        }
+    }
+
+    public struct ChatDevSessionHandBackRequest: Codable, Sendable, Equatable {
+        /// Optional follow-up instruction to resume the persona with once human edits are synced
+        public var message: APINullable<Swift.String>?
+        /// When true, discard uncommitted edits made since base_sha instead of handing them to the persona
+        public var revert: Swift.Bool?
+        /// When true, ask the resumed persona turn to run PR quality gates after syncing edits
+        public var runGates: Swift.Bool?
+
+        public init(
+            message: APINullable<Swift.String>? = nil,
+            revert: Swift.Bool? = nil,
+            runGates: Swift.Bool? = nil
+        ) {
+            self.message = message
+            self.revert = revert
+            self.runGates = runGates
+        }
+
+        enum CodingKeys: Swift.String, CodingKey {
+            case message
+            case revert
+            case runGates = "run_gates"
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.message = try c.decodeNullable(Swift.String.self, forKey: .message)
+            self.revert = try c.decodeIfPresent(Swift.Bool.self, forKey: .revert)
+            self.runGates = try c.decodeIfPresent(Swift.Bool.self, forKey: .runGates)
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encodeIfPresent(message, forKey: .message)
+            try c.encodeIfPresent(revert, forKey: .revert)
+            try c.encodeIfPresent(runGates, forKey: .runGates)
+        }
+    }
+
     /// Reasoning effort; absent means the harness's own default
     public struct ChatEffort: APIStringEnum {
         public let rawValue: Swift.String

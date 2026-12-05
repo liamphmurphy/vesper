@@ -1195,6 +1195,50 @@ extension API {
         )
     }
 
+    /// Current Step Into Run (/dev microVM co-editing) state for this chat
+    ///
+    /// `GET /chats/{id}/dev-session`
+    public static func getChatDevSession(id: Swift.String) -> APIRequest<ChatDevSession> {
+        return APIRequest(
+            method: "GET", template: "/chats/{id}/dev-session",
+            path: "/api/v1/chats/\(APIPath.escape(id))/dev-session",
+            query: [], headers: [:], body: nil, decode: .json
+        )
+    }
+
+    /// Detach the Step Into Run PTY without discarding edits or starting a turn
+    ///
+    /// `DELETE /chats/{id}/dev-session`
+    public static func detachChatDevSession(id: Swift.String) -> APIRequest<ChatDevSession> {
+        return APIRequest(
+            method: "DELETE", template: "/chats/{id}/dev-session",
+            path: "/api/v1/chats/\(APIPath.escape(id))/dev-session",
+            query: [], headers: [:], body: nil, decode: .json
+        )
+    }
+
+    /// Step Into Run — pause an active turn at a checkpoint and attach /dev LazyVim & tmux to the run microVM
+    ///
+    /// `POST /chats/{id}/dev-session/attach`
+    public static func attachChatDevSession(id: Swift.String, body: ChatDevSessionAttachRequest? = nil) -> APIRequest<ChatDevSession> {
+        return APIRequest(
+            method: "POST", template: "/chats/{id}/dev-session/attach",
+            path: "/api/v1/chats/\(APIPath.escape(id))/dev-session/attach",
+            query: [], headers: [:], body: body.map { APIRequestBody.json($0) }, decode: .json
+        )
+    }
+
+    /// Hand control back from /dev to the persona (or revert manual edits)
+    ///
+    /// `POST /chats/{id}/dev-session/hand-back`
+    public static func handBackChatDevSession(id: Swift.String, body: ChatDevSessionHandBackRequest? = nil) -> APIRequest<ChatDevSession> {
+        return APIRequest(
+            method: "POST", template: "/chats/{id}/dev-session/hand-back",
+            path: "/api/v1/chats/\(APIPath.escape(id))/dev-session/hand-back",
+            query: [], headers: [:], body: body.map { APIRequestBody.json($0) }, decode: .json
+        )
+    }
+
     /// Replace your last message and redo its turn
     ///
     /// Removes everything after your newest message, replaces its text and

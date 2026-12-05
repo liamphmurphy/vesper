@@ -6667,6 +6667,78 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
         default: { $ref: "#/components/responses/Error" }
 
+  /chats/{id}/dev-session:
+    parameters:
+      - { $ref: "#/components/parameters/ChatId" }
+    get:
+      operationId: getChatDevSession
+      summary: Current Step Into Run (/dev microVM co-editing) state for this chat
+      tags: [chats]
+      responses:
+        "200":
+          description: Current chat dev session state
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChatDevSession" }
+        "404": { $ref: "#/components/responses/Error" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: detachChatDevSession
+      summary: Detach the Step Into Run PTY without discarding edits or starting a turn
+      tags: [chats]
+      responses:
+        "200":
+          description: Updated chat dev session
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChatDevSession" }
+        "404": { $ref: "#/components/responses/Error" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /chats/{id}/dev-session/attach:
+    parameters:
+      - { $ref: "#/components/parameters/ChatId" }
+    post:
+      operationId: attachChatDevSession
+      summary: Step Into Run — pause an active turn at a checkpoint and attach /dev LazyVim & tmux to the run microVM
+      tags: [chats]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ChatDevSessionAttachRequest" }
+      responses:
+        "200":
+          description: Attaching or attached dev session
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChatDevSession" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /chats/{id}/dev-session/hand-back:
+    parameters:
+      - { $ref: "#/components/parameters/ChatId" }
+    post:
+      operationId: handBackChatDevSession
+      summary: Hand control back from /dev to the persona (or revert manual edits)
+      tags: [chats]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ChatDevSessionHandBackRequest" }
+      responses:
+        "200":
+          description: Handing back dev session
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChatDevSession" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        default: { $ref: "#/components/responses/Error" }
+
   /chats/{id}/compact:
     parameters:
       - { $ref: "#/components/parameters/ChatId" }
@@ -10957,6 +11029,46 @@ components:
         captures:
           type: array
           items: { $ref: "#/components/schemas/ChatVisualCapture" }
+    ChatDevSessionEditedFile:
+      type: object
+      required: [path, additions, deletions, status]
+      properties:
+        path: { type: string }
+        additions: { type: integer }
+        deletions: { type: integer }
+        status: { type: string, enum: [added, modified, deleted, untracked] }
+    ChatDevSession:
+      type: object
+      required: [chat_id, available, state, repo_url, repo_dir, branch, base_sha, checkpoint_seq, edited_files, updated_at]
+      properties:
+        chat_id: { type: string, format: uuid }
+        run_id: { type: string, format: uuid, nullable: true }
+        available: { type: boolean, description: "True when the chat has a run or attached repository that Step Into Run can mount" }
+        state: { type: string, enum: [stopped, attaching, attached, handing_back, error] }
+        action: { type: string, enum: [attach, detach, hand_back, revert], nullable: true }
+        port: { type: integer, nullable: true }
+        repo_url: { type: string }
+        repo_dir: { type: string }
+        branch: { type: string }
+        base_sha: { type: string }
+        checkpoint_seq: { type: integer }
+        edited_files:
+          type: array
+          items: { $ref: "#/components/schemas/ChatDevSessionEditedFile" }
+        last_handoff_at: { type: string, format: date-time, nullable: true }
+        step: { type: string, nullable: true }
+        error: { type: string, nullable: true }
+        updated_at: { type: string, format: date-time }
+    ChatDevSessionAttachRequest:
+      type: object
+      properties:
+        repository: { type: string, nullable: true, description: "Optional repository URL to open in tmux when the chat has multiple checkouts" }
+    ChatDevSessionHandBackRequest:
+      type: object
+      properties:
+        message: { type: string, nullable: true, description: "Optional follow-up instruction to resume the persona with once human edits are synced" }
+        revert: { type: boolean, description: "When true, discard uncommitted edits made since base_sha instead of handing them to the persona" }
+        run_gates: { type: boolean, description: "When true, ask the resumed persona turn to run PR quality gates after syncing edits" }
     ChatToolApprovalList:
       type: object
       required: [approvals]

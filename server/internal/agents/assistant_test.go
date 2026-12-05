@@ -70,6 +70,9 @@ func TestAssistantCodingChatSaysHowToScreenshot(t *testing.T) {
 	if !strings.Contains(coding, agentdef.ScreenshotGuide) || !strings.Contains(coding, "compare-images") {
 		t.Fatal("coding chat isn't told how to take and show a screenshot")
 	}
+	if !strings.Contains(coding, "sync_workspace_edits") {
+		t.Fatal("coding chat isn't told how to inspect Step Into Run edits with sync_workspace_edits")
+	}
 	if strings.Contains(agents.AssistantInstructionsFor(false, false, nil, false, false), agentdef.ScreenshotGuide) {
 		t.Fatal("a chat that can't code got the screenshot guide")
 	}
