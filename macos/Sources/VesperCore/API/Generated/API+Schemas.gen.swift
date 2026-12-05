@@ -32400,6 +32400,89 @@ extension API {
         }
     }
 
+    public struct ReadAllInboxItemsBody: Codable, Sendable, Equatable {
+        public var ids: [Swift.String]?
+        public var project: Swift.String?
+        /// Which open inbox items to clear when ids is omitted (default all)
+        public var scope: Scope?
+        public var spaceId: Swift.String?
+
+        /// Which open inbox items to clear when ids is omitted (default all)
+        public struct Scope: APIStringEnum {
+            public let rawValue: Swift.String
+            public init(rawValue: Swift.String) { self.rawValue = rawValue }
+            public static let all = Scope(rawValue: "all")
+            public static let needsYou = Scope(rawValue: "needs_you")
+            public static let updates = Scope(rawValue: "updates")
+            public static let allKnown: [Scope] = [all, needsYou, updates]
+        }
+
+        public init(
+            ids: [Swift.String]? = nil,
+            project: Swift.String? = nil,
+            scope: Scope? = nil,
+            spaceId: Swift.String? = nil
+        ) {
+            self.ids = ids
+            self.project = project
+            self.scope = scope
+            self.spaceId = spaceId
+        }
+
+        enum CodingKeys: Swift.String, CodingKey {
+            case ids
+            case project
+            case scope
+            case spaceId = "space_id"
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.ids = try c.decodeIfPresent([Swift.String].self, forKey: .ids)
+            self.project = try c.decodeIfPresent(Swift.String.self, forKey: .project)
+            self.scope = try c.decodeIfPresent(Scope.self, forKey: .scope)
+            self.spaceId = try c.decodeIfPresent(Swift.String.self, forKey: .spaceId)
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encodeIfPresent(ids, forKey: .ids)
+            try c.encodeIfPresent(project, forKey: .project)
+            try c.encodeIfPresent(scope, forKey: .scope)
+            try c.encodeIfPresent(spaceId, forKey: .spaceId)
+        }
+    }
+
+    public struct ReadAllInboxItemsResponse: Codable, Sendable, Equatable {
+        public var clearedCount: Swift.Int
+        public var clearedIds: [Swift.String]
+
+        public init(
+            clearedCount: Swift.Int,
+            clearedIds: [Swift.String]
+        ) {
+            self.clearedCount = clearedCount
+            self.clearedIds = clearedIds
+        }
+
+        enum CodingKeys: Swift.String, CodingKey {
+            case clearedCount = "cleared_count"
+            case clearedIds = "cleared_ids"
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.clearedCount = try c.decode(Swift.Int.self, forKey: .clearedCount)
+            self.clearedIds = try c.decodeIfPresent([Swift.String].self, forKey: .clearedIds) ?? []
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(clearedCount, forKey: .clearedCount)
+            try c.encode(clearedIds, forKey: .clearedIds)
+        }
+    }
+
     public struct UnreadInboxItemBody: Codable, Sendable, Equatable {
         public var id: Swift.String
 
@@ -32421,6 +32504,30 @@ extension API {
         public func encode(to encoder: any Encoder) throws {
             var c = encoder.container(keyedBy: CodingKeys.self)
             try c.encode(id, forKey: .id)
+        }
+    }
+
+    public struct UnreadAllInboxItemsBody: Codable, Sendable, Equatable {
+        public var ids: [Swift.String]
+
+        public init(
+            ids: [Swift.String]
+        ) {
+            self.ids = ids
+        }
+
+        enum CodingKeys: Swift.String, CodingKey {
+            case ids
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.ids = try c.decodeIfPresent([Swift.String].self, forKey: .ids) ?? []
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(ids, forKey: .ids)
         }
     }
 
@@ -32670,6 +32777,84 @@ extension API {
         public func encode(to encoder: any Encoder) throws {
             var c = encoder.container(keyedBy: CodingKeys.self)
             try c.encode(title, forKey: .title)
+        }
+    }
+
+    public struct ClearMailTriageLogBody: Codable, Sendable, Equatable {
+        public var ids: [Swift.String]?
+
+        public init(
+            ids: [Swift.String]? = nil
+        ) {
+            self.ids = ids
+        }
+
+        enum CodingKeys: Swift.String, CodingKey {
+            case ids
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.ids = try c.decodeIfPresent([Swift.String].self, forKey: .ids)
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encodeIfPresent(ids, forKey: .ids)
+        }
+    }
+
+    public struct ClearMailTriageLogResponse: Codable, Sendable, Equatable {
+        public var clearedCount: Swift.Int
+        public var clearedIds: [Swift.String]
+
+        public init(
+            clearedCount: Swift.Int,
+            clearedIds: [Swift.String]
+        ) {
+            self.clearedCount = clearedCount
+            self.clearedIds = clearedIds
+        }
+
+        enum CodingKeys: Swift.String, CodingKey {
+            case clearedCount = "cleared_count"
+            case clearedIds = "cleared_ids"
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.clearedCount = try c.decode(Swift.Int.self, forKey: .clearedCount)
+            self.clearedIds = try c.decodeIfPresent([Swift.String].self, forKey: .clearedIds) ?? []
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(clearedCount, forKey: .clearedCount)
+            try c.encode(clearedIds, forKey: .clearedIds)
+        }
+    }
+
+    public struct RestoreMailTriageLogBody: Codable, Sendable, Equatable {
+        public var ids: [Swift.String]
+
+        public init(
+            ids: [Swift.String]
+        ) {
+            self.ids = ids
+        }
+
+        enum CodingKeys: Swift.String, CodingKey {
+            case ids
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.ids = try c.decodeIfPresent([Swift.String].self, forKey: .ids) ?? []
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(ids, forKey: .ids)
         }
     }
 

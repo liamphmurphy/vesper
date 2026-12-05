@@ -80,6 +80,9 @@ private struct NeedsYouContent: View {
     @State private var showHealth = false
     @State private var selection: String?
     @State private var busy: Set<String> = []
+    @State private var clearingAll = false
+    @State private var lastCleared: (label: String, ids: [String])?
+    @State private var clearError: String?
     @State private var messages: [String: String] = [:]
     @State private var drafts: [String: String] = [:]
     @State private var triageCodesByItemId: [String: String] = [:]
@@ -111,9 +114,24 @@ private struct NeedsYouContent: View {
                 }
                 .buttonStyle(.plain)
                 Spacer()
-                if !showHealth && tab == .updates && !inbox.tray.unread.isEmpty {
-                    Button("Mark all read") { inbox.tray.unread.forEach(services.railMarkRead) }
-                        .buttonStyle(.plain).font(.caption.weight(.medium)).foregroundStyle(Color.accentColor)
+                if !showHealth && tab == .needs && !inbox.tray.needs.isEmpty {
+                    Button(clearingAll ? "Clearing…" : "Clear all") {
+                        let ids = inbox.tray.needs.map(\.id)
+                        clearBulk(ids, label: ids.count == 1 ? "Cleared 1 item" : "Cleared \(ids.count) items")
+                    }
+                    .buttonStyle(.plain)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(Color.accentColor)
+                    .disabled(clearingAll)
+                } else if !showHealth && tab == .updates && !inbox.tray.unread.isEmpty {
+                    Button(clearingAll ? "Clearing…" : "Mark all read") {
+                        let ids = inbox.tray.unread
+                        clearBulk(ids, label: ids.count == 1 ? "Marked 1 read" : "Marked \(ids.count) read")
+                    }
+                    .buttonStyle(.plain)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(Color.accentColor)
+                    .disabled(clearingAll)
                 }
             }
             .padding(.horizontal, 10).padding(.top, 10).padding(.bottom, 8)
@@ -124,6 +142,51 @@ private struct NeedsYouContent: View {
                 triageCodesByItemId = map
             }
             Divider()
+            if !showHealth, let cleared = lastCleared {
+                HStack(spacing: 8) {
+                    Text(cleared.label)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Undo") { undoClear(cleared.ids) }
+                        .buttonStyle(.plain)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.accentColor)
+                        .disabled(clearingAll)
+                    Button {
+                        lastCleared = nil
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Dismiss")
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Color.primary.opacity(0.05))
+                Divider()
+            } else if !showHealth, let clearError {
+                HStack(spacing: 8) {
+                    Text(clearError)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .lineLimit(2)
+                    Spacer()
+                    Button {
+                        self.clearError = nil
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                Divider()
+            }
             if showHealth {
                 RuntimeHealthContent(services: services)
             } else if items.isEmpty {
@@ -386,6 +449,36 @@ private struct NeedsYouContent: View {
             let error = await work()
             busy.remove(item.id)
             messages[item.id] = error
+        }
+    }
+
+    private func clearBulk(_ ids: [String], label: String) {
+        guard !ids.isEmpty, !clearingAll else { return }
+        clearingAll = true
+        clearError = nil
+        Task { @MainActor in
+            let error = await services.railMarkAllRead(ids)
+            clearingAll = false
+            if let error {
+                clearError = error
+            } else {
+                lastCleared = (label, ids)
+            }
+        }
+    }
+
+    private func undoClear(_ ids: [String]) {
+        guard !ids.isEmpty, !clearingAll else { return }
+        clearingAll = true
+        clearError = nil
+        Task { @MainActor in
+            let error = await services.railMarkAllUnread(ids)
+            clearingAll = false
+            if let error {
+                clearError = error
+            } else {
+                lastCleared = nil
+            }
         }
     }
 }

@@ -2667,6 +2667,17 @@ extension API {
         )
     }
 
+    /// Mark multiple or all open inbox items read/done in one request
+    ///
+    /// `POST /inbox/read-all`
+    public static func readAllInboxItems(body: ReadAllInboxItemsBody? = nil) -> APIRequest<ReadAllInboxItemsResponse> {
+        return APIRequest(
+            method: "POST", template: "/inbox/read-all",
+            path: "/api/v1/inbox/read-all",
+            query: [], headers: [:], body: body.map { APIRequestBody.json($0) }, decode: .json
+        )
+    }
+
     /// Undo marking an inbox item done, so it is open again (if it is still unresolved)
     ///
     /// `POST /inbox/unread`
@@ -2674,6 +2685,17 @@ extension API {
         return APIRequest(
             method: "POST", template: "/inbox/unread",
             path: "/api/v1/inbox/unread",
+            query: [], headers: [:], body: APIRequestBody.json(body), decode: .empty
+        )
+    }
+
+    /// Undo marking multiple inbox items done so they reopen (if still unresolved)
+    ///
+    /// `POST /inbox/unread-all`
+    public static func unreadAllInboxItems(body: UnreadAllInboxItemsBody) -> APIRequest<APIEmpty> {
+        return APIRequest(
+            method: "POST", template: "/inbox/unread-all",
+            path: "/api/v1/inbox/unread-all",
             query: [], headers: [:], body: APIRequestBody.json(body), decode: .empty
         )
     }
@@ -3266,6 +3288,28 @@ extension API {
             method: "GET", template: "/mail/triage-log",
             path: "/api/v1/mail/triage-log",
             query: _query, headers: [:], body: nil, decode: .json
+        )
+    }
+
+    /// Dismiss Mail Butler triage log entries from Mission Control (preserving audit history)
+    ///
+    /// `POST /mail/triage-log/clear`
+    public static func clearMailTriageLog(body: ClearMailTriageLogBody? = nil) -> APIRequest<ClearMailTriageLogResponse> {
+        return APIRequest(
+            method: "POST", template: "/mail/triage-log/clear",
+            path: "/api/v1/mail/triage-log/clear",
+            query: [], headers: [:], body: body.map { APIRequestBody.json($0) }, decode: .json
+        )
+    }
+
+    /// Restore previously dismissed Mail Butler triage log entries (Undo)
+    ///
+    /// `POST /mail/triage-log/restore`
+    public static func restoreMailTriageLog(body: RestoreMailTriageLogBody) -> APIRequest<APIEmpty> {
+        return APIRequest(
+            method: "POST", template: "/mail/triage-log/restore",
+            path: "/api/v1/mail/triage-log/restore",
+            query: [], headers: [:], body: APIRequestBody.json(body), decode: .empty
         )
     }
 

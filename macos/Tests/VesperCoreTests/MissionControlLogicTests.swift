@@ -198,4 +198,80 @@ final class MissionControlLogicTests: XCTestCase {
         XCTAssertEqual(DeepLinks.parse("vesper://mission"), .ok(.navigate(path: "/mission")))
         XCTAssertEqual(DeepLinks.hrefToVesperLink("/mission"), "vesper://mission")
     }
+
+    func testClearPlanSkipsInFlightPushesAndFormatsConfirmation() {
+        let inboxOpen = API.InboxItem(
+            createdAt: "2026-11-29T01:00:00Z",
+            href: "/chat/c1",
+            id: "approval:a1",
+            kind: .approval,
+            needsYou: true,
+            project: "Vesper",
+            read: false,
+            resolved: false,
+            summary: "Run migration",
+            ticketKey: "",
+            title: "Approve migration"
+        )
+        let pendingPush = MissionPushRequest(
+            id: "pr-pending",
+            chatId: "c1",
+            repository: "https://github.com/liamphmurphy/vesper.git",
+            branch: "feat/a",
+            title: "Pending PR",
+            state: .pending,
+            createdAt: "2026-11-29T01:30:00Z"
+        )
+        let stagingPush = MissionPushRequest(
+            id: "pr-staging",
+            chatId: "c2",
+            repository: "https://github.com/liamphmurphy/vesper.git",
+            branch: "feat/b",
+            title: "Staging PR",
+            state: .staging,
+            createdAt: "2026-11-29T01:35:00Z"
+        )
+        let knowledge = PendingKnowledgeReview(
+            id: "ver-1",
+            pageId: "page-1",
+            pageTitle: "ADR",
+            pagePath: "Decisions/ADR",
+            changes: [KnowledgePageChange(raw: ["index": .int(0), "state": .string("pending")])],
+            createdAt: "2026-11-29T01:20:00Z"
+        )
+        let mailMoved = sampleMailEntry(id: "m1", action: .move, targetFolder: "Notifications")
+
+        let allQueue = MissionControlLogic.buildQueue(
+            inboxItems: [inboxOpen],
+            pushRequests: [pendingPush, stagingPush],
+            knowledgeReviews: [knowledge],
+            mailEntries: [mailMoved],
+            filter: .all
+        )
+        let plan = MissionControlLogic.clearPlan(for: allQueue.items, filter: .all)
+        XCTAssertEqual(plan.inboxIds, ["approval:a1"])
+        XCTAssertEqual(plan.pushRequestIds, ["pr-pending"]) // staging skipped
+        XCTAssertEqual(plan.knowledgeReviewIds, ["ver-1"])
+        XCTAssertEqual(plan.mailTriageIds, ["m1"])
+        XCTAssertEqual(plan.totalCount, 4)
+        XCTAssertTrue(plan.requiresConfirmation)
+        XCTAssertEqual(plan.confirmationTitle, "Clear 4 Mission Control items?")
+        XCTAssertTrue(plan.confirmationMessage.contains("decline 1 pending PR push"))
+        XCTAssertTrue(plan.confirmationMessage.contains("dismiss 1 Knowledge review (pages stay as-is)"))
+        XCTAssertEqual(plan.clearRequest.pushRequestIds, ["pr-pending"])
+
+        let inboxOnly = MissionControlLogic.buildQueue(
+            inboxItems: [inboxOpen],
+            pushRequests: [pendingPush],
+            knowledgeReviews: [knowledge],
+            mailEntries: [mailMoved],
+            filter: .inbox
+        )
+        let inboxPlan = MissionControlLogic.clearPlan(for: inboxOnly.items, filter: .inbox)
+        XCTAssertEqual(inboxPlan.totalCount, 1)
+        XCTAssertFalse(inboxPlan.requiresConfirmation)
+        XCTAssertEqual(inboxPlan.clearRequest.pushRequestIds, [])
+        XCTAssertEqual(inboxPlan.clearRequest.knowledgeReviewIds, [])
+        XCTAssertEqual(inboxPlan.clearRequest.mailTriageIds, [])
+    }
 }

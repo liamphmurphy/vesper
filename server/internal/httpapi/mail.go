@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/oapi-codegen/nullable"
+	openapi_types "github.com/oapi-codegen/runtime/types"
 
 	"github.com/liamphmurphy/vesper/server/internal/api"
 	"github.com/liamphmurphy/vesper/server/internal/apperr"
@@ -287,4 +289,44 @@ func (s *Server) UndoMailTriageLog(ctx context.Context, req api.UndoMailTriageLo
 		return nil, err
 	}
 	return api.UndoMailTriageLog200JSONResponse(toMailTriageLogEntry(row)), nil
+}
+
+func (s *Server) ClearMailTriageLog(ctx context.Context, req api.ClearMailTriageLogRequestObject) (api.ClearMailTriageLogResponseObject, error) {
+	u, _, ws := me(ctx)
+	var ids []uuid.UUID
+	explicit := false
+	if req.Body != nil && req.Body.Ids != nil {
+		explicit = true
+		ids = make([]uuid.UUID, len(*req.Body.Ids))
+		for i, id := range *req.Body.Ids {
+			ids[i] = uuid.UUID(id)
+		}
+	}
+	cleared, err := s.mailService().ClearTriageLog(ctx, ws, u.ID, ids, explicit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]openapi_types.UUID, len(cleared))
+	for i, id := range cleared {
+		out[i] = openapi_types.UUID(id)
+	}
+	return api.ClearMailTriageLog200JSONResponse{
+		ClearedCount: len(out),
+		ClearedIds:   out,
+	}, nil
+}
+
+func (s *Server) RestoreMailTriageLog(ctx context.Context, req api.RestoreMailTriageLogRequestObject) (api.RestoreMailTriageLogResponseObject, error) {
+	if req.Body == nil || len(req.Body.Ids) == 0 {
+		return nil, apperr.Invalid("ids", "at least one triage log id is required")
+	}
+	u, _, ws := me(ctx)
+	ids := make([]uuid.UUID, len(req.Body.Ids))
+	for i, id := range req.Body.Ids {
+		ids[i] = uuid.UUID(id)
+	}
+	if err := s.mailService().RestoreTriageLog(ctx, ws, u.ID, ids); err != nil {
+		return nil, err
+	}
+	return api.RestoreMailTriageLog204Response{}, nil
 }

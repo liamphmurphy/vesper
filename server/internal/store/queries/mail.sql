@@ -270,6 +270,7 @@ RETURNING *;
 SELECT *
 FROM mail_triage_log
 WHERE account_id = @account_id
+  AND dismissed_at IS NULL
 ORDER BY created_at DESC, id DESC
 LIMIT @row_limit::int;
 
@@ -286,3 +287,24 @@ WHERE id = @id
   AND account_id = @account_id
   AND undone_at IS NULL
 RETURNING *;
+
+-- name: DismissMailTriageLogByIDs :many
+UPDATE mail_triage_log SET
+  dismissed_at = now()
+WHERE account_id = @account_id
+  AND dismissed_at IS NULL
+  AND id = ANY(@ids::uuid[])
+RETURNING id;
+
+-- name: DismissAllMailTriageLog :many
+UPDATE mail_triage_log SET
+  dismissed_at = now()
+WHERE account_id = @account_id
+  AND dismissed_at IS NULL
+RETURNING id;
+
+-- name: RestoreMailTriageLogByIDs :exec
+UPDATE mail_triage_log SET
+  dismissed_at = NULL
+WHERE account_id = @account_id
+  AND id = ANY(@ids::uuid[]);

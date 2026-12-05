@@ -15,6 +15,7 @@ final class NeedsYouStore {
     /// failure isn't mistaken for "nothing waiting".
     private(set) var failedKinds: [CompanionNeedsYouLogic.Kind] = []
     private(set) var busy: Set<String> = []
+    private(set) var clearing = false
     private(set) var spaceNamesById: [String: String] = [:]
 
     var total: Int { CompanionNeedsYouLogic.total(items) }
@@ -150,6 +151,74 @@ final class NeedsYouStore {
 
     func markDone(_ item: InboxItem) async -> Bool {
         await perform(item.id) { try await $0.send(InboxTray.readRequest(item.id)) }
+    }
+
+    /// Marks all currently open Inbox Needs You items read/done in a single bulk request.
+    func clearInboxNeedsYou() async {
+        let ids = items.inbox.map(\.id)
+        guard let client = connection.apiClient, !ids.isEmpty, !clearing else { return }
+        clearing = true
+        defer { clearing = false }
+        do {
+            try await client.send(InboxTray.readAllRequest(ids))
+            errorMessage = nil
+            await load(silent: true)
+        } catch {
+            errorMessage = (error as? APIError)?.userMessage ?? error.localizedDescription
+        }
+    }
+
+    /// Clears all clearable Needs You items (Inbox marked done, pending pushes/Knowledge reviews/
+    /// PR reviews/mail drafts/calendar proposals declined or dismissed). Due War Room decisions
+    /// require an outcome and are left intact.
+    func clearAllNeedsYou() async {
+        let summary = CompanionNeedsYouLogic.clearSummary(items)
+        guard let client = connection.apiClient, !summary.isEmpty, !clearing else { return }
+        clearing = true
+        defer { clearing = false }
+        var firstError: Error?
+
+        if !summary.inboxIds.isEmpty || !summary.pushRequestIds.isEmpty || !summary.knowledgeReviewIds.isEmpty {
+            do {
+                _ = try await client.send(MissionAPI.clear(MissionClearRequest(
+                    scope: "all",
+                    inboxIds: summary.inboxIds,
+                    pushRequestIds: summary.pushRequestIds,
+                    knowledgeReviewIds: summary.knowledgeReviewIds,
+                    mailTriageIds: []
+                )))
+            } catch {
+                firstError = firstError ?? error
+            }
+        }
+        for id in summary.prReviewIds {
+            do {
+                _ = try await client.send(PRWorkbenchAPI.rejectReview(reviewId: id))
+            } catch {
+                firstError = firstError ?? error
+            }
+        }
+        for id in summary.mailDraftIds {
+            do {
+                _ = try await client.send(MailComposeAPI.rejectDraft(id: id))
+            } catch {
+                firstError = firstError ?? error
+            }
+        }
+        for id in summary.calendarProposalIds {
+            do {
+                _ = try await client.send(CalendarAPI.rejectProposal(id: id))
+            } catch {
+                firstError = firstError ?? error
+            }
+        }
+
+        if let firstError {
+            errorMessage = (firstError as? APIError)?.userMessage ?? firstError.localizedDescription
+        } else {
+            errorMessage = nil
+        }
+        await load(silent: true)
     }
 
     func decideSpaceThreadBudget(

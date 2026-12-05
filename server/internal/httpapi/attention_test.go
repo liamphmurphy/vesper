@@ -489,3 +489,128 @@ func TestInboxMentionsEscapedNameAndCommentIndexes(t *testing.T) {
 		t.Fatalf("expected comments_workspace_at_idx or comments_at_trgm_idx in EXPLAIN plan, got:\n%s", plan)
 	}
 }
+
+func TestReadAllAndUnreadAllInboxItems(t *testing.T) {
+	t.Parallel()
+	pool := testdb.New(t)
+	ctx := context.Background()
+	if _, err := seed.Run(ctx, pool, seed.Options{Demo: true, Artifacts: &artifacts.Service{Pool: pool}}); err != nil {
+		t.Fatal(err)
+	}
+	q := store.New(pool)
+	u, err := q.GetLocalUser(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := &tracker.Service{Pool: pool}
+	svc := &runs.Service{Pool: pool, Tracker: tr}
+	srv := &Server{AnonymousAPI: true, Pool: pool, Q: q, Tracker: tr, Runs: svc}
+	authctx := auth.WithUser(ctx, u)
+
+	// Create one asking mention (needs_you=true) and one merged PR event (needs_you=false).
+	tk, err := tracker.Get(ctx, q, u.WorkspaceID, "PAY-214")
+	if err != nil {
+		t.Fatal(err)
+	}
+	atlas, err := q.GetAgentByHandle(ctx, store.GetAgentByHandleParams{WorkspaceID: u.WorkspaceID, Handle: "atlas"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var askMentionID string
+	if err := pool.QueryRow(ctx, `INSERT INTO comments(workspace_id,ticket_id,author_type,author_id,body_md)
+		VALUES($1,$2,'agent',$3,$4) RETURNING 'mention:'||id`,
+		u.WorkspaceID, tk.ID, atlas.ID, "Can you check this, @"+strings.Split(u.Email, "@")[0]+"?").Scan(&askMentionID); err != nil {
+		t.Fatal(err)
+	}
+	var mergedID string
+	if err := pool.QueryRow(ctx, `INSERT INTO activity_events(workspace_id,ticket_id,actor_type,actor_id,verb,payload)
+		VALUES($1,$2,'agent',$3,'pr_merged','{"number":99}') RETURNING 'merged:'||id`,
+		u.WorkspaceID, tk.ID, atlas.ID).Scan(&mergedID); err != nil {
+		t.Fatal(err)
+	}
+
+	byID := func() map[string]api.InboxItem {
+		t.Helper()
+		res, err := srv.ListInbox(authctx, api.ListInboxRequestObject{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := map[string]api.InboxItem{}
+		for _, it := range res.(api.ListInbox200JSONResponse).Items {
+			m[it.Id] = it
+		}
+		return m
+	}
+
+	before := byID()
+	if !before[askMentionID].NeedsYou || before[askMentionID].Read {
+		t.Fatalf("expected asking mention open & needs_you: %+v", before[askMentionID])
+	}
+	if before[mergedID].NeedsYou || before[mergedID].Read {
+		t.Fatalf("expected merged PR open & updates: %+v", before[mergedID])
+	}
+
+	// Clearing scope=needs_you marks all open Needs You items read while leaving Updates unread.
+	needsScope := api.ReadAllInboxItemsJSONBodyScopeNeedsYou
+	res, err := srv.ReadAllInboxItems(authctx, api.ReadAllInboxItemsRequestObject{
+		Body: &api.ReadAllInboxItemsJSONRequestBody{Scope: &needsScope},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cleared := res.(api.ReadAllInboxItems200JSONResponse)
+	if cleared.ClearedCount == 0 || !slices.Contains(cleared.ClearedIds, askMentionID) {
+		t.Fatalf("expected asking mention in cleared_ids, got %+v", cleared)
+	}
+	if slices.Contains(cleared.ClearedIds, mergedID) {
+		t.Fatalf("updates item %s should not be cleared by needs_you scope", mergedID)
+	}
+	afterNeeds := byID()
+	if !afterNeeds[askMentionID].Read {
+		t.Fatalf("expected asking mention marked read")
+	}
+	if afterNeeds[mergedID].Read {
+		t.Fatalf("expected merged PR still unread")
+	}
+
+	// Undo via UnreadAllInboxItems reopens the cleared items.
+	if _, err := srv.UnreadAllInboxItems(authctx, api.UnreadAllInboxItemsRequestObject{
+		Body: &api.UnreadAllInboxItemsJSONRequestBody{Ids: cleared.ClearedIds},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	afterUndo := byID()
+	if afterUndo[askMentionID].Read {
+		t.Fatalf("expected asking mention reopened after unread-all")
+	}
+
+	// Explicit IDs clears only those IDs.
+	explicit := []string{mergedID}
+	res2, err := srv.ReadAllInboxItems(authctx, api.ReadAllInboxItemsRequestObject{
+		Body: &api.ReadAllInboxItemsJSONRequestBody{Ids: &explicit},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cleared2 := res2.(api.ReadAllInboxItems200JSONResponse)
+	if cleared2.ClearedCount != 1 || cleared2.ClearedIds[0] != mergedID {
+		t.Fatalf("unexpected explicit clear result: %+v", cleared2)
+	}
+	afterExplicit := byID()
+	if !afterExplicit[mergedID].Read || afterExplicit[askMentionID].Read {
+		t.Fatalf("explicit clear mismatch: merged.Read=%v ask.Read=%v", afterExplicit[mergedID].Read, afterExplicit[askMentionID].Read)
+	}
+
+	// Validation: invalid scope and empty unread-all are rejected.
+	badScope := api.ReadAllInboxItemsJSONBodyScope("bogus")
+	if _, err := srv.ReadAllInboxItems(authctx, api.ReadAllInboxItemsRequestObject{
+		Body: &api.ReadAllInboxItemsJSONRequestBody{Scope: &badScope},
+	}); err == nil {
+		t.Fatal("expected error for invalid scope")
+	}
+	if _, err := srv.UnreadAllInboxItems(authctx, api.UnreadAllInboxItemsRequestObject{
+		Body: &api.UnreadAllInboxItemsJSONRequestBody{Ids: []string{}},
+	}); err == nil {
+		t.Fatal("expected error for empty unread-all ids")
+	}
+}

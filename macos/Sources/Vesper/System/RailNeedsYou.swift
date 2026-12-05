@@ -87,6 +87,28 @@ extension SystemServices {
         Task { try? await sendRailCall(InboxTray.readRequest(id)) }
     }
 
+    /// Marks multiple inbox items read/done in a single bulk request. Returns nil on success.
+    func railMarkAllRead(_ ids: [String]) async -> String? {
+        guard !ids.isEmpty else { return nil }
+        do {
+            try await sendRailCall(InboxTray.readAllRequest(ids))
+            return nil
+        } catch {
+            return (error as? APIError)?.userMessage ?? "Couldn't clear items."
+        }
+    }
+
+    /// Reopens previously cleared inbox items in a single bulk request (Undo). Returns nil on success.
+    func railMarkAllUnread(_ ids: [String]) async -> String? {
+        guard !ids.isEmpty else { return nil }
+        do {
+            try await sendRailCall(InboxTray.unreadAllRequest(ids))
+            return nil
+        } catch {
+            return (error as? APIError)?.userMessage ?? "Couldn't undo clear."
+        }
+    }
+
     /// Reply to a question from the popover (a ticket comment mentioning the agent). nil on success.
     func railReply(_ item: InboxItem, text: String) async -> String? {
         guard let call = NotificationLogic.replyRequest(RailItemActions.alert(for: item), text) else { return "Couldn't send that." }

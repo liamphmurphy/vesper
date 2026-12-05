@@ -133,4 +133,30 @@ final class CompanionNeedsYouLogicTests: XCTestCase {
         ]
         XCTAssertEqual(CompanionNeedsYouLogic.stagedComments(comments, reviewId: "r").map(\.id), ["1", "2"])
     }
+
+    func testClearSummaryCountsClearableBucketsAndSkipsDecisions() {
+        let snapshot = CompanionNeedsYouLogic.Snapshot(
+            inbox: [inbox("approval:1", kind: "approval"), inbox("question:2", kind: "question")],
+            pushRequests: [
+                MissionPushRequest(id: "p1", chatId: "c1", repository: "o/r", branch: "b1", title: "T1", state: .pending),
+                MissionPushRequest(id: "p2", chatId: "c2", repository: "o/r", branch: "b2", title: "T2", state: .staging),
+            ],
+            prReviews: [PRReviewRecord(id: "rev1", status: "pending_approval")],
+            mailDrafts: [MailDraft(id: "d1", status: "pending_approval")],
+            calendarProposals: [CalendarProposal(id: "cal1", status: "pending")],
+            knowledgeReviews: [PendingKnowledgeReview(id: "k1", pageId: "pg1", pageTitle: "P", state: "suggested")],
+            decisions: [WarRoomDecisionEntry(id: "dec1", title: "D1", reviewDueAt: "2026-01-01T00:00:00Z")]
+        )
+        let summary = CompanionNeedsYouLogic.clearSummary(snapshot)
+        XCTAssertEqual(summary.inboxIds, ["approval:1", "question:2"])
+        XCTAssertEqual(summary.pushRequestIds, ["p1"])
+        XCTAssertEqual(summary.prReviewIds, ["rev1"])
+        XCTAssertEqual(summary.mailDraftIds, ["d1"])
+        XCTAssertEqual(summary.calendarProposalIds, ["cal1"])
+        XCTAssertEqual(summary.knowledgeReviewIds, ["k1"])
+        XCTAssertEqual(summary.skippedDecisionsCount, 1)
+        XCTAssertEqual(summary.inboxCount, 2)
+        XCTAssertEqual(summary.nonInboxClearableCount, 5)
+        XCTAssertEqual(summary.totalClearableCount, 7)
+    }
 }
