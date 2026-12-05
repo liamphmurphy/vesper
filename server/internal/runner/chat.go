@@ -244,11 +244,13 @@ func (r *Runner) dropImageBlobs(imgs []generatedImage) {
 }
 
 // chatTurnCode is what a coding chat's turn did in its repository: the
-// changes JSON for its reply, and the branches it has pushed.
+// changes JSON for its reply, the branches it has pushed, and any push
+// requests staged in this turn that remain pending.
 type chatTurnCode struct {
 	changes            []byte
 	branches           []string
 	repositoryBranches map[string][]string
+	stagedPushes       []store.PushRequest
 }
 
 func (r *Runner) finishChatTurn(ctx context.Context, c runCtx, turn store.RunTurn, res harness.Result, code int, waitErr error, logKey *string, work chatTurnCode, jobs chatImages) {
@@ -333,6 +335,8 @@ func (r *Runner) finishChatTurn(ctx context.Context, c runCtx, turn store.RunTur
 			return nil
 		}
 		state, followup := "idle", false
+		imageFollowup := false
+		remediationAttempt, remediationMax := 0, 0
 		replied, reply := false, ""
 		var suggestedPrompts []byte
 		var savedMsgID uuid.UUID
@@ -484,7 +488,26 @@ func (r *Runner) finishChatTurn(ctx context.Context, c runCtx, turn store.RunTur
 					if err := q.SetChatImageJobsFollowup(ctx, store.SetChatImageJobsFollowupParams{FollowupTurnID: &next.ID, RunID: run.ID, TurnID: turn.ID}); err != nil {
 						return err
 					}
+					imageFollowup = true
 					followup = true
+				}
+				if !followup && len(work.stagedPushes) > 0 && !(chat.ParentChatID != nil && chat.AnchorMessageID == nil) {
+					remPrompt, attempt, maxAttempts, shouldRemediate, rerr := planPRGateRemediation(ctx, q, chat, run, turn, work.stagedPushes)
+					if rerr != nil {
+						return rerr
+					}
+					if shouldRemediate {
+						if _, err := q.StartTurn(ctx, store.StartTurnParams{
+							RunID:        run.ID,
+							Trigger:      runs.TriggerPRGateRemediation,
+							InputMessage: remPrompt,
+						}); err != nil {
+							return err
+						}
+						followup = true
+						remediationAttempt = attempt
+						remediationMax = maxAttempts
+					}
 				}
 			}
 		}
@@ -494,8 +517,13 @@ func (r *Runner) finishChatTurn(ctx context.Context, c runCtx, turn store.RunTur
 			}
 		}
 		ended := map[string]any{"state": "turn_ended", "turn": turn.Seq, "exit_code": code}
-		if followup {
+		if imageFollowup {
 			ended["image_followup"] = true
+		}
+		if remediationAttempt > 0 {
+			ended["pr_gate_remediation"] = true
+			ended["remediation_attempt"] = remediationAttempt
+			ended["max_remediation_attempts"] = remediationMax
 		}
 		payload, _ := json.Marshal(ended)
 		if err = q.AddRunEvent(ctx, store.AddRunEventParams{RunID: run.ID, Type: "lifecycle", Payload: payload}); err != nil {

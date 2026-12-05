@@ -454,7 +454,8 @@ public enum PRWorkbenchNav: Sendable {
         search: String = "",
         selectedPR: PRDetail? = nil,
         activeComments: [PRReviewCommentRecord] = [],
-        selectedFilePath: String? = nil
+        selectedFilePath: String? = nil,
+        guide: PRReviewGuide? = nil
     ) -> NavModel {
         let refreshAction = NavAction(id: refreshActionId, label: "Refresh", icon: "refresh")
 
@@ -472,20 +473,27 @@ public enum PRWorkbenchNav: Sendable {
                 ]
             )
 
-            let fileItems: [NavItem] = pr.files.map { file in
+            let fileItems: [NavItem] = PRGuideLogic.readingOrder(pr.files, guide: guide).map { file in
                 let counts = PRWorkbenchLogic.fileAnnotationCounts(
                     for: file.filename,
                     comments: activeComments,
                     threads: pr.threads
                 )
                 let totalAnnotations = counts.suggestions + counts.drafts + counts.unresolvedThreads
-                let badge: NavBadge? = totalAnnotations > 0
-                    ? NavBadge(
+                let view = PRGuideLogic.file(file.filename, in: guide)?.view
+                // A file that changed since it was viewed says so ahead of its
+                // annotation count: it is the reason to open the file again.
+                let badge: NavBadge? = if view == PRGuideLogic.viewChanged {
+                    NavBadge(text: "Changed", tone: .human)
+                } else if totalAnnotations > 0 {
+                    NavBadge(
                         text: "\(totalAnnotations)",
                         tone: counts.unresolvedThreads > 0 ? .human : (counts.suggestions > 0 ? .accent : .done)
                     )
-                    : nil
-                let diffstat = "+\(file.additions) -\(file.deletions)"
+                } else {
+                    nil
+                }
+                let diffstat = (view == PRGuideLogic.viewViewed ? "\u{2713} " : "") + "+\(file.additions) -\(file.deletions)"
                 let dir: String? = {
                     guard let slash = file.filename.lastIndex(of: "/") else { return nil }
                     return String(file.filename[..<slash])

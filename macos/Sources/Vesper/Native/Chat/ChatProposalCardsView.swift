@@ -551,9 +551,15 @@ struct ChatPushRequestCardView: View {
 
             let gatesFailed = request.gateReport?.status == .failed && request.gateReport?.requireOverride == true
             let blocksAlways = request.gateReport?.status == .failed || request.gateReport?.configModified == true
+            let canFixGates = PRGateConfigDisplay.canRemediateGates(request.gateReport)
 
             HStack(spacing: 8) {
                 if request.state == .pending {
+                    if canFixGates {
+                        Button(busy ? "Sending…" : "Fix failed gates") { remediateGates() }
+                            .buttonStyle(.vesper(.primary))
+                            .disabled(busy)
+                    }
                     if gatesFailed {
                         Button("Override gates & push") { decide(.push, overrideGates: true) }
                             .buttonStyle(.vesper(.danger))
@@ -607,6 +613,23 @@ struct ChatPushRequestCardView: View {
                         id: request.id,
                         body: API.PushRequestDecision(decision: decision, overrideGates: overrideGates)
                     ),
+                    invalidating: QueryInvalidation(resources: ["chats", "inbox", "push-requests"])
+                )
+            } catch {
+                errorMessage = (error as? APIError)?.userMessage ?? error.localizedDescription
+            }
+            busy = false
+        }
+    }
+
+    private func remediateGates() {
+        guard !busy else { return }
+        busy = true
+        errorMessage = nil
+        Task {
+            do {
+                _ = try await context.store.mutate(
+                    API.remediatePushRequestGates(id: request.id),
                     invalidating: QueryInvalidation(resources: ["chats", "inbox", "push-requests"])
                 )
             } catch {

@@ -102,7 +102,7 @@ compute_rootfs_inputs_hash() {
     GOOS=linux GOARCH=arm64 CGO_ENABLED=0 \
       go -C "${repo_root}/server" list -deps \
       -f '{{if and (not .Standard) .Module .Module.Main}}{{$d := .Dir}}{{range .GoFiles}}{{$d}}/{{.}}{{"\n"}}{{end}}{{range .CgoFiles}}{{$d}}/{{.}}{{"\n"}}{{end}}{{range .SFiles}}{{$d}}/{{.}}{{"\n"}}{{end}}{{range .EmbedFiles}}{{$d}}/{{.}}{{"\n"}}{{end}}{{end}}' \
-      ./cmd/vesper-guest-agent ./cmd/vesper-mac \
+      ./cmd/vesper-guest-agent ./cmd/vesper-mac ./cmd/vesper-screenshot \
       | LC_ALL=C sort -u
   )"
   {
@@ -261,6 +261,10 @@ if [[ "${need_rootfs}" = true ]]; then
   GOOS=linux GOARCH=arm64 CGO_ENABLED=0 \
     go -C "${repo_root}/server" build -trimpath -ldflags="-s -w" \
     -o "${tmpdir}/mac" ./cmd/vesper-mac
+  echo "Cross-compiling screenshot (linux/arm64)..."
+  GOOS=linux GOARCH=arm64 CGO_ENABLED=0 \
+    go -C "${repo_root}/server" build -trimpath -ldflags="-s -w" \
+    -o "${tmpdir}/screenshot" ./cmd/vesper-screenshot
 
   echo "Building rootfs stage image..."
   docker build \

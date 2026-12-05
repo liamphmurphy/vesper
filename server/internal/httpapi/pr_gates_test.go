@@ -346,3 +346,159 @@ func TestDecidePushRequestEnforcesOverrideOnFailedGates(t *testing.T) {
 		t.Fatalf("denied = %v", denied)
 	}
 }
+
+func TestRemediatePushRequestGatesEndpoint(t *testing.T) {
+	e := newChatEnv(t)
+	ctx := context.Background()
+	ws := e.me.WorkspaceID
+
+	// Persona PR gates CRUD validates auto_remediate and max_remediation_attempts.
+	coding := e.want("POST", "/personas", map[string]any{
+		"name":         "RemediateBot",
+		"color":        "#4f8cff",
+		"capabilities": map[string]any{"code": true, "images": false},
+		"pr_gates": map[string]any{
+			"preset":                   "standard",
+			"auto_remediate":           true,
+			"max_remediation_attempts": 3,
+		},
+	}, http.StatusCreated)
+	pg := coding["pr_gates"].(map[string]any)
+	if pg["preset"] != "custom" || pg["auto_remediate"] != true || pg["max_remediation_attempts"].(float64) != 3 {
+		t.Fatalf("created pr_gates = %v", pg)
+	}
+	e.invalid("PATCH", "/personas/"+coding["id"].(string), map[string]any{
+		"revision": coding["revision"],
+		"pr_gates": map[string]any{
+			"preset":                   "standard",
+			"max_remediation_attempts": 9,
+		},
+	}, "pr_gates.max_remediation_attempts", "between")
+
+	codingID := uuid.MustParse(coding["id"].(string))
+	chat, err := e.runs.StartChat(ctx, ws, e.me.ID, runs.ChatInput{Project: "PAY", PersonaID: &codingID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	asst, err := e.q.GetAgentByHandle(ctx, store.GetAgentByHandleParams{WorkspaceID: ws, Handle: "assistant"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	makeStagedPush := func(chatID uuid.UUID, branch string, rep prgates.Report) store.PushRequest {
+		t.Helper()
+		reqRow, err := e.q.CreatePushRequest(ctx, store.CreatePushRequestParams{
+			WorkspaceID: ws, UserID: e.me.ID, ChatID: chatID, AgentID: asst.ID,
+			RepoUrl: "https://github.com/acme/alpha.git", Branch: branch, Title: "Fix " + branch, Body: "## Problem\nP",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := json.Marshal(rep)
+		base, head, ref, baseBranch := "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222", "vesper/stage-"+branch, "main"
+		staged, err := e.q.SetPushRequestStaged(ctx, store.SetPushRequestStagedParams{
+			ID: reqRow.ID, BaseBranch: &baseBranch, BaseSha: &base, HeadSha: &head, StagingRef: &ref,
+			Commits: []byte(`[]`), Files: []byte(`[]`), GateReport: raw,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return staged
+	}
+
+	// Passing push request is rejected (nothing to remediate).
+	passingReq := makeStagedPush(chat.ID, "feat/passing", prgates.Report{
+		Status:      prgates.StatusPassed,
+		PassedCount: 1,
+		TotalCount:  1,
+		Checks:      []prgates.GateResult{{ID: prgates.GateLint, Name: "Lint", Status: prgates.StatusPassed, Blocking: true}},
+	})
+	code, _ := e.do("POST", "/push-requests/"+passingReq.ID.String()+"/remediate-gates", nil)
+	if code != http.StatusConflict {
+		t.Fatalf("remediate passing push = %d, want 409", code)
+	}
+
+	// Failed pending push request queues a remediation message on the originating chat.
+	failedReq := makeStagedPush(chat.ID, "feat/needs-fix", prgates.Report{
+		Status:                 prgates.StatusFailed,
+		Preset:                 prgates.PresetStandard,
+		FailedCount:            1,
+		TotalCount:             1,
+		BlockAutoPush:          true,
+		RequireOverride:        true,
+		RemediationAttempt:     2,
+		MaxRemediationAttempts: 2,
+		Checks: []prgates.GateResult{{
+			ID:       prgates.GateLint,
+			Name:     "Lint & format clean",
+			Tier:     2,
+			Category: "verification",
+			Status:   prgates.StatusFailed,
+			Command:  "make lint-server",
+			Summary:  "go vet failed",
+			Detail:   "server/foo.go:12: unreachable code",
+			Blocking: true,
+		}},
+	})
+
+	// Verify listPushRequests decodes remediation metadata cleanly.
+	pushes := e.want("GET", "/chats/"+chat.ID.String()+"/push-requests", nil, http.StatusOK)["requests"].([]any)
+	foundMeta := false
+	for _, rawP := range pushes {
+		pm := rawP.(map[string]any)
+		if pm["id"] == failedReq.ID.String() {
+			gr := pm["gate_report"].(map[string]any)
+			if gr["remediation_attempt"].(float64) == 2 && gr["max_remediation_attempts"].(float64) == 2 {
+				foundMeta = true
+			}
+		}
+	}
+	if !foundMeta {
+		t.Fatalf("expected gate_report remediation metadata in listPushRequests: %v", pushes)
+	}
+
+	msg := e.want("POST", "/push-requests/"+failedReq.ID.String()+"/remediate-gates", nil, http.StatusCreated)
+	bodyMd := msg["body_md"].(string)
+	for _, want := range []string{"feat/needs-fix", "Lint & format clean", "make lint-server", "unreachable code", "run_pr_gates", "request_push"} {
+		if !strings.Contains(bodyMd, want) {
+			t.Fatalf("remediation message missing %q:\n%s", want, bodyMd)
+		}
+	}
+
+	// Repeating while chat is running is refused with 409.
+	code, body := e.do("POST", "/push-requests/"+failedReq.ID.String()+"/remediate-gates", nil)
+	rawBody, _ := json.Marshal(body)
+	if code != http.StatusConflict || !strings.Contains(string(rawBody), "wait for the current reply") {
+		t.Fatalf("remediate while running = %d %s, want 409", code, rawBody)
+	}
+
+	// Declined push request cannot be remediated.
+	e.want("POST", "/push-requests/"+failedReq.ID.String(), map[string]any{"decision": "deny"}, http.StatusOK)
+	code, _ = e.do("POST", "/push-requests/"+failedReq.ID.String()+"/remediate-gates", nil)
+	if code != http.StatusConflict {
+		t.Fatalf("remediate declined push = %d, want 409", code)
+	}
+
+	// Non-coding persona cannot remediate gates.
+	nonCoding := e.want("POST", "/personas", map[string]any{
+		"name":         "WriterOnly",
+		"color":        "#f0a000",
+		"capabilities": map[string]any{"code": false, "images": false},
+	}, http.StatusCreated)
+	nonCodingID := uuid.MustParse(nonCoding["id"].(string))
+	noCodeChat, err := e.runs.StartChat(ctx, ws, e.me.ID, runs.ChatInput{Project: "PAY", PersonaID: &nonCodingID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	noCodeReq := makeStagedPush(noCodeChat.ID, "feat/no-code", prgates.Report{
+		Status:      prgates.StatusFailed,
+		FailedCount: 1,
+		TotalCount:  1,
+		Checks:      []prgates.GateResult{{ID: prgates.GateTests, Name: "Tests pass", Status: prgates.StatusFailed, Blocking: true}},
+	})
+	code, body = e.do("POST", "/push-requests/"+noCodeReq.ID.String()+"/remediate-gates", nil)
+	rawBody, _ = json.Marshal(body)
+	if code != http.StatusConflict || !strings.Contains(string(rawBody), "cannot write code") {
+		t.Fatalf("remediate non-coding persona = %d %s, want 409", code, rawBody)
+	}
+}

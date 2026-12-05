@@ -3,6 +3,7 @@ import Foundation
 /// Pure helpers for persona PR quality gate presets and repository rule inspection.
 public enum PRGateConfigDisplay {
     public static let defaultRequiredSections = ["Problem", "Change", "Verification", "Risk"]
+    public static let defaultMaxRemediationAttempts = 2
 
     public struct CommandRow: Equatable, Identifiable, Sendable {
         public let id, category, name, run: String
@@ -72,6 +73,10 @@ public enum PRGateConfigDisplay {
         let defaultSecs = secs.count == defaultRequiredSections.count
             && zip(secs, defaultRequiredSections).allSatisfy { $0.caseInsensitiveCompare($1) == .orderedSame }
         if !(g.blockAutoPush ?? true) || !(g.requireOverride ?? true) { return .custom }
+        let autoRem = g.autoRemediate ?? true
+        if !autoRem || (g.maxRemediationAttempts ?? defaultMaxRemediationAttempts) != defaultMaxRemediationAttempts {
+            return .custom
+        }
         if on.pr && ((g.maxTitleLength ?? 72) != 72 || !defaultSecs) { return .custom }
         if (on.pr || on.db || on.t) && !(g.draftExempt ?? true) { return .custom }
         if on.pr && on.cw && on.sec && !on.db && !on.tp && !on.b && !on.l && !on.t && !on.cg && !on.ue { return .fast }
@@ -83,5 +88,24 @@ public enum PRGateConfigDisplay {
             return .strict
         }
         return .custom
+    }
+
+    public static func canRemediateGates(_ report: API.PRGateReport?) -> Bool {
+        guard let report else { return false }
+        return report.status == .failed && report.failedCount > 0
+    }
+
+    public static func remediationStatusLabel(for report: API.PRGateReport) -> String? {
+        guard let attempt = report.remediationAttempt, attempt > 0 else { return nil }
+        if let maxAttempts = report.maxRemediationAttempts, maxAttempts > 0 {
+            if report.status == .failed && attempt >= maxAttempts {
+                return "Auto-fix exhausted (\(attempt)/\(maxAttempts))"
+            }
+            if report.status == .passed {
+                return "Auto-fixed (attempt \(attempt)/\(maxAttempts))"
+            }
+            return "Auto-fix attempt \(attempt)/\(maxAttempts)"
+        }
+        return report.status == .passed ? "Auto-fixed (attempt \(attempt))" : "Auto-fix attempt \(attempt)"
     }
 }

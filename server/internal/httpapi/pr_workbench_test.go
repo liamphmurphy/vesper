@@ -160,3 +160,142 @@ func TestPRWorkbenchHTTPPreReviewGatingAndMCPFlow(t *testing.T) {
 		t.Fatalf("expected submitted review with 1 GitHub call, got %v count=%d", sub, submittedReviews.Load())
 	}
 }
+
+// A reviewer's viewed marks are kept per file and per diff: the guide in the
+// PR detail leads with the risky hunk, a viewed file stays viewed across a
+// push that didn't touch it, and one the push changed asks to be read again.
+func TestPRWorkbenchGuidedReviewViewedMarksFollowTheDiff(t *testing.T) {
+	var loginPatch atomic.Value
+	loginPatch.Store("@@ -10,0 +11,2 @@\n+func login(db DB) {\n+    go func() { refresh() }()")
+	ghServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/graphql":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{}})
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/vesper/pulls/7":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"number": 7, "title": "Refresh sessions in the background", "state": "open",
+				"html_url": "https://github.com/acme/vesper/pull/7", "additions": 3, "deletions": 0, "changed_files": 3,
+				"user": map[string]any{"login": "julia"},
+				"head": map[string]any{"ref": "feat/refresh", "sha": "abc1234567890"},
+				"base": map[string]any{"ref": "main", "sha": "def0000000000"},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/vesper/pulls/7/files":
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{"filename": "README.md", "status": "modified", "additions": 1, "deletions": 0, "patch": "@@ -1,0 +2,1 @@\n+Sessions refresh themselves."},
+				{"filename": "go.sum", "status": "modified", "additions": 1, "deletions": 0, "patch": "@@ -1,0 +2,1 @@\n+example.test/mod v1.0.0 h1:abc"},
+				{"filename": "server/internal/auth/login.go", "status": "modified", "additions": 2, "deletions": 0, "patch": loginPatch.Load().(string)},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/vesper/commits/abc1234567890/check-runs":
+			_ = json.NewEncoder(w).Encode(map[string]any{"check_runs": []map[string]any{
+				{"id": 1, "name": "go test", "status": "completed", "conclusion": "failure"},
+			}})
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/repos/acme/vesper/pulls/7/"):
+			_ = json.NewEncoder(w).Encode([]any{})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ghServer.Close()
+
+	rawKey := make([]byte, 32)
+	_, _ = rand.Read(rawKey)
+	box, err := secrets.NewBox(base64.StdEncoding.EncodeToString(rawKey))
+	if err != nil {
+		t.Fatalf("secrets box: %v", err)
+	}
+	e := newChatEnvServer(t, nil, func(s *Server) {
+		s.Secrets = &secrets.Service{Q: s.Q, Box: box}
+		s.GitHubAPIURL = ghServer.URL
+		s.GitHubPR = &githubpr.Service{BaseURL: ghServer.URL, HTTP: ghServer.Client()}
+	})
+	e.want("PUT", "/secrets", map[string]any{"name": "git:pat", "value": "ghp_testtoken1234567890"}, http.StatusOK)
+
+	const login = "server/internal/auth/login.go"
+	guideOf := func() map[string]any {
+		t.Helper()
+		detail := e.want("GET", "/github/prs/acme/vesper/7", nil, http.StatusOK)
+		guide, ok := detail["guide"].(map[string]any)
+		if !ok {
+			t.Fatalf("PR detail has no guide: %v", detail)
+		}
+		return guide
+	}
+	fileOf := func(guide map[string]any, path string) map[string]any {
+		t.Helper()
+		for _, f := range guide["files"].([]any) {
+			if f := f.(map[string]any); f["path"] == path {
+				return f
+			}
+		}
+		t.Fatalf("guide has no file %s: %v", path, guide["files"])
+		return nil
+	}
+	setViewed := func(path, hash string, viewed bool) {
+		t.Helper()
+		e.want("PUT", "/github/prs/acme/vesper/7/viewed", map[string]any{"path": path, "patch_hash": hash, "viewed": viewed}, http.StatusOK)
+	}
+
+	guide := guideOf()
+	stops := guide["stops"].([]any)
+	first := stops[0].(map[string]any)
+	if len(stops) != 2 || first["path"] != login || first["level"] != "high" {
+		t.Fatalf("want the untested auth hunk first and no stop for go.sum, got %v", stops)
+	}
+	if got := fileOf(guide, "go.sum"); got["category"] != "mechanical" || got["mechanical_reason"] != "Lockfile" {
+		t.Fatalf("go.sum = %v, want a mechanical lockfile", got)
+	}
+	summary := guide["summary"].(map[string]any)
+	if failing := summary["failing_checks"].([]any); len(failing) != 1 || failing[0] != "go test" {
+		t.Fatalf("summary %v doesn't name the failing check", summary)
+	}
+
+	for _, path := range []string{login, "README.md"} {
+		f := fileOf(guide, path)
+		if f["view"] != "unviewed" {
+			t.Fatalf("%s starts %v, want unviewed", path, f["view"])
+		}
+		setViewed(path, f["patch_hash"].(string), true)
+	}
+	guide = guideOf()
+	if v := guide["summary"].(map[string]any)["viewed"]; v != float64(2) {
+		t.Fatalf("viewed = %v after marking two files", v)
+	}
+
+	// A push rewrites the auth hunk and leaves the README alone.
+	loginPatch.Store("@@ -10,0 +11,2 @@\n+func login(db DB) {\n+    refresh()")
+	guide = guideOf()
+	if v := fileOf(guide, login)["view"]; v != "changed" {
+		t.Fatalf("the rewritten file is %v after the push, want changed", v)
+	}
+	if v := fileOf(guide, "README.md")["view"]; v != "viewed" {
+		t.Fatalf("the untouched file is %v after the push, want viewed", v)
+	}
+
+	// Viewing it again acknowledges the new diff; clearing the mark un-views it.
+	setViewed(login, fileOf(guide, login)["patch_hash"].(string), true)
+	if v := fileOf(guideOf(), login)["view"]; v != "viewed" {
+		t.Fatalf("re-viewed file is %v, want viewed", v)
+	}
+	setViewed(login, "", false)
+	if v := fileOf(guideOf(), login)["view"]; v != "unviewed" {
+		t.Fatalf("cleared file is %v, want unviewed", v)
+	}
+	e.want("PUT", "/github/prs/acme/vesper/7/viewed", map[string]any{"path": login, "viewed": true}, http.StatusUnprocessableEntity)
+	e.want("PUT", "/github/prs/acme/vesper/7/viewed", map[string]any{"patch_hash": "abc", "viewed": true}, http.StatusUnprocessableEntity)
+
+	// Personas read the same guide, including the person's viewed marks.
+	chat := e.want("POST", "/chats", map[string]any{"title": "Guided review chat"}, http.StatusCreated)
+	token := e.canvasToken(uuid.MustParse(chat["id"].(string)))
+	code, out := e.tool(token, "get_pr_review_guide", map[string]any{"owner": "acme", "repo": "vesper", "number": 7, "max_stops": 1})
+	if code != 200 {
+		t.Fatalf("get_pr_review_guide %d %v", code, out)
+	}
+	toolGuide := out["guide"].(map[string]any)
+	if s := toolGuide["stops"].([]any); len(s) != 1 || s[0].(map[string]any)["path"] != login || out["stops_omitted"] != float64(1) {
+		t.Fatalf("get_pr_review_guide should return the riskiest stop and count the rest: %v", out)
+	}
+	if v := fileOf(toolGuide, "README.md")["view"]; v != "viewed" {
+		t.Fatalf("the persona's guide lost the person's viewed mark: %v", v)
+	}
+}

@@ -42,7 +42,7 @@ func scriptToolsFor(run store.Run) []string {
 // pull request threads and CI logs, video transcripts, saved web pages and
 // links, HTTP responses, and the cross-app searches that include mail. Every
 // mail_ tool does too. A script that read one is marked tainted.
-var untrustedScriptTools = []string{"fetch_url", "get_pr_diff", "list_pr_checks", "get_video_transcript", "read_library_item", "list_saved_links", "search_workspace", "recall_context", "http_get_workspace"}
+var untrustedScriptTools = []string{"fetch_url", "get_pr_diff", "get_pr_review_guide", "list_pr_checks", "get_video_transcript", "read_library_item", "list_saved_links", "search_workspace", "recall_context", "http_get_workspace"}
 
 // scriptTool looks a script's tool up in ByName. It's set in init because
 // run_script is itself in Tools, which ByName is built from.

@@ -652,17 +652,18 @@ func (r *Runner) Wait() { r.wg.Wait() }
 // ---------------------------------------------------------------- context
 
 type runCtx struct {
-	run             store.Run
-	ticket          store.Ticket
-	agent           store.Agent
-	project         store.Project
-	spec            agentdef.Resolved
-	chatRepoAtStart *string
-	chatID          uuid.UUID
-	streamer        *chatDeltaStreamer
-	turnEnv         *turnEnvironment
-	prGateCache     *prGateTier2Cache
-	isolateGit      bool // see isolatedGitConfig
+	run                store.Run
+	ticket             store.Ticket
+	agent              store.Agent
+	project            store.Project
+	spec               agentdef.Resolved
+	chatRepoAtStart    *string
+	chatID             uuid.UUID
+	streamer           *chatDeltaStreamer
+	turnEnv            *turnEnvironment
+	prGateCache        *prGateTier2Cache
+	remediationAttempt int
+	isolateGit         bool // see isolatedGitConfig
 }
 
 func (c runCtx) caller() agents.Caller {
@@ -1945,8 +1946,8 @@ func (r *Runner) turn(ctx context.Context, turn store.RunTurn) {
 	if runs.IsChatPurpose(c.run.Purpose) {
 		var refPrompt string
 		refFiles, refPrompt = r.chatTurnReferences(ctx, q, c)
-		// The image follow-up can't make images, so it doesn't need the hint.
-		if turn.Trigger != runs.TriggerImageFollowup {
+		// Automatic follow-ups can't make images, so they don't need reference hints.
+		if turn.Trigger != runs.TriggerImageFollowup && turn.Trigger != runs.TriggerPRGateRemediation {
 			prompt += refPrompt
 		}
 	}
@@ -2381,11 +2382,17 @@ func (r *Runner) turn(ctx context.Context, turn store.RunTurn) {
 				return // shutting down: the turn re-runs on the next runner start
 			}
 			changes := r.chatRepositoryCodeChanges(ctx, c, repositoryBases, codeBase, sensitive, res, code, waitErr)
+			var stagedPushes []store.PushRequest
 			if allowedScope(c.spec, "repo:write") {
+				if n, rerr := consecutivePRGateRemediations(ctx, q, c.run.ID, turn.Seq); rerr != nil {
+					log.Warn("count pr gate remediations", "err", rerr)
+				} else {
+					c.remediationAttempt = n
+				}
 				r.saveCodeReviews(ctx, c, sensitive, false, reviewCache)
-				r.stagePushRequests(ctx, c)
+				stagedPushes = r.stagePushRequests(ctx, c)
 			}
-			r.finishChatTurn(ctx, c, turn, res, code, waitErr, logKey, chatTurnCode{changes: changes, repositoryBranches: r.chatRepositoryBranches(ctx, c)}, images)
+			r.finishChatTurn(ctx, c, turn, res, code, waitErr, logKey, chatTurnCode{changes: changes, repositoryBranches: r.chatRepositoryBranches(ctx, c), stagedPushes: stagedPushes}, images)
 		}
 		return
 	}

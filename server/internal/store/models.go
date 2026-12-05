@@ -2169,6 +2169,18 @@ type PrFeedback struct {
 	UpdatedAt         time.Time
 }
 
+type PrFileView struct {
+	ID          uuid.UUID
+	WorkspaceID uuid.UUID
+	UserID      uuid.UUID
+	RepoOwner   string
+	RepoName    string
+	PrNumber    int32
+	Path        string
+	PatchHash   string
+	ViewedAt    time.Time
+}
+
 type PrGateJob struct {
 	ID          uuid.UUID
 	RunID       uuid.UUID

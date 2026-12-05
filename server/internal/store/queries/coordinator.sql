@@ -160,7 +160,7 @@ direct_tools AS (
     AND (
       (e.payload->>'tool') LIKE 'mail_%'
       OR (e.payload->>'tool') IN (
-        'fetch_url', 'WebFetch', 'get_pr_diff', 'list_pr_checks', 'get_video_transcript',
+        'fetch_url', 'WebFetch', 'get_pr_diff', 'get_pr_review_guide', 'list_pr_checks', 'get_video_transcript',
         'read_library_item', 'list_saved_links', 'search_workspace', 'recall_context',
         'http_get_workspace', 'http_run_request', 'browser_snapshot', 'browser_observe'
       )

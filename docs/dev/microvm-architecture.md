@@ -259,6 +259,18 @@ in the Linux VM; the macOS VM only receives files and runs commands.
   errors to `/var/log/vesper-guest-agent.log` (read with `mac --agent-log`).
   When its vsock listener fails 20 times in a row it logs that and exits, so launchd (`KeepAlive`)
   restarts it instead of leaving a live process that refuses the host.
+- **Screenshots.** Both VMs can save a PNG of a UI, so an agent can look at
+  what it changed. In the Linux VM, `screenshot URL -o shot.png`
+  (`cmd/vesper-screenshot`, `/usr/local/bin/screenshot`) renders a page in the
+  headless Chromium the image ships in `/opt/vesper/browsers`; an image built
+  before that downloads the same build once per run. `mac --screenshot PATH`
+  captures the macOS VM's display (1280×800) and copies the PNG back. The
+  guest agent is a LaunchDaemon outside the login session, so the capture is
+  started inside that session with `launchctl asuser`, and its first use in a
+  VM records the agent's screen-recording grant in TCC and dismisses the
+  one-time alert macOS raises (`cmd/vesper-mac/screenshot.sh`). That relies on
+  the golden image running without SIP and with passwordless `sudo`, as the
+  Cirrus Labs images do.
 - **Trust.** The macOS VM has no NIC and no egress listeners: no network, no
   harness, no OAuth token, no git credential, no API. Its inputs are the run's
   own files and the commands its persona runs. SwiftPM packages that need

@@ -112,6 +112,72 @@ func getPRDiffTool(ctx context.Context, d Deps, c agents.Caller, in GetPRDiffIn)
 	}, nil
 }
 
+// ---- get_pr_review_guide ----
+
+type GetPRReviewGuideIn struct {
+	Owner    string `json:"owner" jsonschema:"GitHub repository owner (user or org)"`
+	Repo     string `json:"repo" jsonschema:"GitHub repository name"`
+	Number   int    `json:"number" jsonschema:"Pull request number"`
+	MaxStops int    `json:"max_stops,omitempty" jsonschema:"Optional cap on the hunks returned, riskiest first (default 25, at most 100)"`
+}
+
+func getPRReviewGuideTool(ctx context.Context, d Deps, c agents.Caller, in GetPRReviewGuideIn) (any, error) {
+	scope, err := personChatScope(ctx, d, c, "get_pr_review_guide")
+	if err != nil {
+		return nil, err
+	}
+	owner := strings.TrimSpace(in.Owner)
+	repo := strings.TrimSpace(in.Repo)
+	if owner == "" || repo == "" || in.Number <= 0 {
+		return nil, apperr.Invalid("pull_request", "owner, repo, and positive number are required")
+	}
+	token, err := prWorkbenchGitHubToken(ctx, d, c.Agent.WorkspaceID)
+	if err != nil {
+		return nil, err
+	}
+	gh := d.GitHubPR
+	if gh == nil {
+		gh = &githubpr.Service{}
+	}
+	detail, err := gh.GetPRDetail(ctx, token, owner, repo, in.Number)
+	if err != nil {
+		return nil, err
+	}
+	st, err := prWorkbenchStore(d)
+	if err != nil {
+		return nil, err
+	}
+	active, err := st.GetActiveReview(ctx, c.Agent.WorkspaceID, scope.UserID, owner, repo, in.Number)
+	if err != nil {
+		return nil, err
+	}
+	views, err := st.ListFileViews(ctx, c.Agent.WorkspaceID, scope.UserID, owner, repo, in.Number)
+	if err != nil {
+		return nil, err
+	}
+	guide := githubpr.BuildReviewGuide(detail, active.Comments, views)
+	maxStops := in.MaxStops
+	if maxStops <= 0 {
+		maxStops = 25
+	}
+	if maxStops > 100 {
+		maxStops = 100
+	}
+	omitted := 0
+	if len(guide.Stops) > maxStops {
+		omitted = len(guide.Stops) - maxStops
+		guide.Stops = guide.Stops[:maxStops]
+	}
+	return map[string]any{
+		"repository":    detail.Repository,
+		"number":        detail.Number,
+		"title":         detail.Title,
+		"url":           detail.URL,
+		"guide":         guide,
+		"stops_omitted": omitted,
+	}, nil
+}
+
 // ---- list_pr_checks ----
 
 type ListPRChecksIn struct {

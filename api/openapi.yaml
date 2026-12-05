@@ -4888,6 +4888,20 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/ChatMessage" }
         default: { $ref: "#/components/responses/Error" }
+  /push-requests/{id}/remediate-gates:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: remediatePushRequestGates
+      summary: Send failed PR quality gate details back to the originating chat so the persona fixes them on this branch
+      tags: [chats]
+      responses:
+        "201":
+          description: Remediation follow-up turn queued on the originating chat
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChatMessage" }
+        default: { $ref: "#/components/responses/Error" }
   /repository-push-policies:
     get:
       operationId: listRepositoryPushPolicies
@@ -12711,6 +12725,8 @@ components:
         no_unwired_exports: { type: boolean }
         block_auto_push: { type: boolean }
         require_override: { type: boolean }
+        auto_remediate: { type: boolean }
+        max_remediation_attempts: { type: integer }
     PRGateCommandSpec:
       type: object
       required: [name, run]
@@ -12784,6 +12800,8 @@ components:
         total_count: { type: integer }
         block_auto_push: { type: boolean }
         require_override: { type: boolean }
+        remediation_attempt: { type: integer }
+        max_remediation_attempts: { type: integer }
         checks: { type: array, items: { $ref: "#/components/schemas/PRGateCheckResult" } }
     PRGateProposal:
       type: object

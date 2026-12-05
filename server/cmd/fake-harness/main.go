@@ -851,6 +851,49 @@ func main() {
 		result(false, "Step done.")
 		return
 	}
+	// chat-gate-remediate: runs "sh: <cmd>" and optionally calls request_push;
+	// on an automatic pr_gate_remediation follow-up turn, runs
+	// FAKE_HARNESS_REMEDIATE_SH and optionally calls request_push again via MCP.
+	if os.Getenv("FAKE_HARNESS_MODE") == "chat-gate-remediate" {
+		goodBody := "## Problem\nP\n## Change\nC\n## Verification\nV\n## Risk\nR"
+		reply := "Chat reply: " + prompt
+		if strings.HasPrefix(prompt, "(Vesper: this is an automatic PR gate remediation follow-up") {
+			var shOut string
+			if cmd := os.Getenv("FAKE_HARNESS_REMEDIATE_SH"); cmd != "" {
+				out, err := exec.Command("sh", "-c", cmd).CombinedOutput()
+				shOut = fmt.Sprintf("remediate_sh(err=%v): %s", err, strings.TrimSpace(string(out)))
+			}
+			var pushOut map[string]any
+			if br := os.Getenv("FAKE_HARNESS_REMEDIATE_PUSH_BRANCH"); br != "" {
+				pushOut = call("request_push", map[string]any{
+					"branch": br,
+					"title":  "Remediate " + br,
+					"body":   goodBody,
+				})
+			}
+			reply = fmt.Sprintf("Remediation done (%s, push=%v)\n%s", shOut, pushOut["state"], prompt)
+		} else {
+			shellPrompt := prompt
+			if _, latest, ok := strings.Cut(prompt, "New message from the user (answer this one):\n"); ok {
+				shellPrompt = latest
+			}
+			if first, ok := strings.CutPrefix(shellPrompt, "sh: "); ok {
+				first, _, _ = strings.Cut(first, "\n")
+				out, err := exec.Command("sh", "-c", first).CombinedOutput()
+				reply = fmt.Sprintf("Shell reply (err=%v): %s", err, strings.TrimSpace(string(out)))
+			}
+			if br := os.Getenv("FAKE_HARNESS_PUSH_BRANCH"); br != "" {
+				call("request_push", map[string]any{
+					"branch": br,
+					"title":  "Initial " + br,
+					"body":   goodBody,
+				})
+			}
+		}
+		text(reply)
+		result(false, reply)
+		return
+	}
 	// chat-image: "image: <text>" asks for an image through MCP; any other prompt just answers.
 	if os.Getenv("FAKE_HARNESS_MODE") == "chat-image" {
 		reply := "Chat reply: " + prompt

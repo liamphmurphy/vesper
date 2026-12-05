@@ -18837,9 +18837,11 @@ extension API {
         public var durationMs: Swift.Int?
         public var failedCount: Swift.Int
         public var finishedAt: Swift.String?
+        public var maxRemediationAttempts: Swift.Int?
         public var passedCount: Swift.Int
         public var personaName: Swift.String?
         public var preset: Swift.String?
+        public var remediationAttempt: Swift.Int?
         public var repository: Swift.String?
         public var requireOverride: Swift.Bool
         public var runningCount: Swift.Int
@@ -18867,9 +18869,11 @@ extension API {
             durationMs: Swift.Int? = nil,
             failedCount: Swift.Int,
             finishedAt: Swift.String? = nil,
+            maxRemediationAttempts: Swift.Int? = nil,
             passedCount: Swift.Int,
             personaName: Swift.String? = nil,
             preset: Swift.String? = nil,
+            remediationAttempt: Swift.Int? = nil,
             repository: Swift.String? = nil,
             requireOverride: Swift.Bool,
             runningCount: Swift.Int,
@@ -18886,9 +18890,11 @@ extension API {
             self.durationMs = durationMs
             self.failedCount = failedCount
             self.finishedAt = finishedAt
+            self.maxRemediationAttempts = maxRemediationAttempts
             self.passedCount = passedCount
             self.personaName = personaName
             self.preset = preset
+            self.remediationAttempt = remediationAttempt
             self.repository = repository
             self.requireOverride = requireOverride
             self.runningCount = runningCount
@@ -18907,9 +18913,11 @@ extension API {
             case durationMs = "duration_ms"
             case failedCount = "failed_count"
             case finishedAt = "finished_at"
+            case maxRemediationAttempts = "max_remediation_attempts"
             case passedCount = "passed_count"
             case personaName = "persona_name"
             case preset
+            case remediationAttempt = "remediation_attempt"
             case repository
             case requireOverride = "require_override"
             case runningCount = "running_count"
@@ -18929,9 +18937,11 @@ extension API {
             self.durationMs = try c.decodeIfPresent(Swift.Int.self, forKey: .durationMs)
             self.failedCount = try c.decode(Swift.Int.self, forKey: .failedCount)
             self.finishedAt = try c.decodeIfPresent(Swift.String.self, forKey: .finishedAt)
+            self.maxRemediationAttempts = try c.decodeIfPresent(Swift.Int.self, forKey: .maxRemediationAttempts)
             self.passedCount = try c.decode(Swift.Int.self, forKey: .passedCount)
             self.personaName = try c.decodeIfPresent(Swift.String.self, forKey: .personaName)
             self.preset = try c.decodeIfPresent(Swift.String.self, forKey: .preset)
+            self.remediationAttempt = try c.decodeIfPresent(Swift.Int.self, forKey: .remediationAttempt)
             self.repository = try c.decodeIfPresent(Swift.String.self, forKey: .repository)
             self.requireOverride = try c.decode(Swift.Bool.self, forKey: .requireOverride)
             self.runningCount = try c.decode(Swift.Int.self, forKey: .runningCount)
@@ -18951,9 +18961,11 @@ extension API {
             try c.encodeIfPresent(durationMs, forKey: .durationMs)
             try c.encode(failedCount, forKey: .failedCount)
             try c.encodeIfPresent(finishedAt, forKey: .finishedAt)
+            try c.encodeIfPresent(maxRemediationAttempts, forKey: .maxRemediationAttempts)
             try c.encode(passedCount, forKey: .passedCount)
             try c.encodeIfPresent(personaName, forKey: .personaName)
             try c.encodeIfPresent(preset, forKey: .preset)
+            try c.encodeIfPresent(remediationAttempt, forKey: .remediationAttempt)
             try c.encodeIfPresent(repository, forKey: .repository)
             try c.encode(requireOverride, forKey: .requireOverride)
             try c.encode(runningCount, forKey: .runningCount)
@@ -19749,6 +19761,7 @@ extension API {
 
     /// Persona-level check-listable PR quality gates enforced on request_push and during independent runner staging.
     public struct PersonaPRGates: Codable, Sendable, Equatable {
+        public var autoRemediate: Swift.Bool?
         public var blockAutoPush: Swift.Bool?
         public var build: Swift.Bool?
         public var cleanWorktree: Swift.Bool?
@@ -19758,6 +19771,7 @@ extension API {
         public var lint: Swift.Bool?
         public var maxChangedFiles: Swift.Int?
         public var maxChangedLines: Swift.Int?
+        public var maxRemediationAttempts: Swift.Int?
         public var maxTitleLength: Swift.Int?
         public var noSecretsAndPatterns: Swift.Bool?
         public var noUnwiredExports: Swift.Bool?
@@ -19769,6 +19783,7 @@ extension API {
         public var tests: Swift.Bool?
 
         public init(
+            autoRemediate: Swift.Bool? = nil,
             blockAutoPush: Swift.Bool? = nil,
             build: Swift.Bool? = nil,
             cleanWorktree: Swift.Bool? = nil,
@@ -19778,6 +19793,7 @@ extension API {
             lint: Swift.Bool? = nil,
             maxChangedFiles: Swift.Int? = nil,
             maxChangedLines: Swift.Int? = nil,
+            maxRemediationAttempts: Swift.Int? = nil,
             maxTitleLength: Swift.Int? = nil,
             noSecretsAndPatterns: Swift.Bool? = nil,
             noUnwiredExports: Swift.Bool? = nil,
@@ -19788,6 +19804,7 @@ extension API {
             testPaired: Swift.Bool? = nil,
             tests: Swift.Bool? = nil
         ) {
+            self.autoRemediate = autoRemediate
             self.blockAutoPush = blockAutoPush
             self.build = build
             self.cleanWorktree = cleanWorktree
@@ -19797,6 +19814,7 @@ extension API {
             self.lint = lint
             self.maxChangedFiles = maxChangedFiles
             self.maxChangedLines = maxChangedLines
+            self.maxRemediationAttempts = maxRemediationAttempts
             self.maxTitleLength = maxTitleLength
             self.noSecretsAndPatterns = noSecretsAndPatterns
             self.noUnwiredExports = noUnwiredExports
@@ -19809,6 +19827,7 @@ extension API {
         }
 
         enum CodingKeys: Swift.String, CodingKey {
+            case autoRemediate = "auto_remediate"
             case blockAutoPush = "block_auto_push"
             case build
             case cleanWorktree = "clean_worktree"
@@ -19818,6 +19837,7 @@ extension API {
             case lint
             case maxChangedFiles = "max_changed_files"
             case maxChangedLines = "max_changed_lines"
+            case maxRemediationAttempts = "max_remediation_attempts"
             case maxTitleLength = "max_title_length"
             case noSecretsAndPatterns = "no_secrets_and_patterns"
             case noUnwiredExports = "no_unwired_exports"
@@ -19831,6 +19851,7 @@ extension API {
 
         public init(from decoder: any Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.autoRemediate = try c.decodeIfPresent(Swift.Bool.self, forKey: .autoRemediate)
             self.blockAutoPush = try c.decodeIfPresent(Swift.Bool.self, forKey: .blockAutoPush)
             self.build = try c.decodeIfPresent(Swift.Bool.self, forKey: .build)
             self.cleanWorktree = try c.decodeIfPresent(Swift.Bool.self, forKey: .cleanWorktree)
@@ -19840,6 +19861,7 @@ extension API {
             self.lint = try c.decodeIfPresent(Swift.Bool.self, forKey: .lint)
             self.maxChangedFiles = try c.decodeIfPresent(Swift.Int.self, forKey: .maxChangedFiles)
             self.maxChangedLines = try c.decodeIfPresent(Swift.Int.self, forKey: .maxChangedLines)
+            self.maxRemediationAttempts = try c.decodeIfPresent(Swift.Int.self, forKey: .maxRemediationAttempts)
             self.maxTitleLength = try c.decodeIfPresent(Swift.Int.self, forKey: .maxTitleLength)
             self.noSecretsAndPatterns = try c.decodeIfPresent(Swift.Bool.self, forKey: .noSecretsAndPatterns)
             self.noUnwiredExports = try c.decodeIfPresent(Swift.Bool.self, forKey: .noUnwiredExports)
@@ -19853,6 +19875,7 @@ extension API {
 
         public func encode(to encoder: any Encoder) throws {
             var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encodeIfPresent(autoRemediate, forKey: .autoRemediate)
             try c.encodeIfPresent(blockAutoPush, forKey: .blockAutoPush)
             try c.encodeIfPresent(build, forKey: .build)
             try c.encodeIfPresent(cleanWorktree, forKey: .cleanWorktree)
@@ -19862,6 +19885,7 @@ extension API {
             try c.encodeIfPresent(lint, forKey: .lint)
             try c.encodeIfPresent(maxChangedFiles, forKey: .maxChangedFiles)
             try c.encodeIfPresent(maxChangedLines, forKey: .maxChangedLines)
+            try c.encodeIfPresent(maxRemediationAttempts, forKey: .maxRemediationAttempts)
             try c.encodeIfPresent(maxTitleLength, forKey: .maxTitleLength)
             try c.encodeIfPresent(noSecretsAndPatterns, forKey: .noSecretsAndPatterns)
             try c.encodeIfPresent(noUnwiredExports, forKey: .noUnwiredExports)

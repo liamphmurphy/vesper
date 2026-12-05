@@ -27,4 +27,6 @@ RUN mkdir -p /dev /proc /sys /tmp /run /mnt \
 COPY vesper-guest-agent /sbin/init
 # `mac`: runs a command in the run's macOS guest VM (cmd/vesper-mac).
 COPY mac /usr/local/bin/mac
-RUN chmod 0755 /sbin/init /usr/local/bin/mac
+# `screenshot`: saves a PNG of a web page (cmd/vesper-screenshot).
+COPY screenshot /usr/local/bin/screenshot
+RUN chmod 0755 /sbin/init /usr/local/bin/mac /usr/local/bin/screenshot

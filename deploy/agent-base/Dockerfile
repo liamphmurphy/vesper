@@ -93,6 +93,13 @@ ENV AGY_CLI_DISABLE_AUTO_UPDATE=1
 ARG PLAYWRIGHT_VERSION=1.65.1
 RUN npx --yes playwright@${PLAYWRIGHT_VERSION} install-deps chromium
 
+# `screenshot` (cmd/vesper-screenshot) needs a browser in every run, whatever
+# the project uses, so the small headless build ships in the image, apart from
+# the projects' PLAYWRIGHT_BROWSERS_PATH.
+RUN PLAYWRIGHT_BROWSERS_PATH=/opt/vesper/browsers \
+    npx --yes playwright@${PLAYWRIGHT_VERSION} install chromium-headless-shell \
+ && chmod -R a+rX /opt/vesper/browsers
+
 # The node user (uid 1000) runs turns. A new named volume copies /workspace's
 # ownership from the image, so the agent can write to it.
 RUN mkdir -p /cache /workspace && chown node:node /cache /workspace

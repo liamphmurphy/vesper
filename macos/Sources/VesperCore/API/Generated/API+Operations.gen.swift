@@ -3809,6 +3809,17 @@ extension API {
         )
     }
 
+    /// Send failed PR quality gate details back to the originating chat so the persona fixes them on this branch
+    ///
+    /// `POST /push-requests/{id}/remediate-gates`
+    public static func remediatePushRequestGates(id: Swift.String) -> APIRequest<ChatMessage> {
+        return APIRequest(
+            method: "POST", template: "/push-requests/{id}/remediate-gates",
+            path: "/api/v1/push-requests/\(APIPath.escape(id))/remediate-gates",
+            query: [], headers: [:], body: nil, decode: .json
+        )
+    }
+
     /// `GET /repositories`
     public static func searchRepositories(q: Swift.String? = nil, refresh: Swift.Bool? = nil) -> APIRequest<[RepositoryEntry]> {
         var _query: [URLQueryItem] = []

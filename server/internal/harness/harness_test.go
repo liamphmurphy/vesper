@@ -623,6 +623,23 @@ func TestDirectExecutionPolicyAndSelectiveContextInstructions(t *testing.T) {
 	}
 }
 
+// Every run that tests is told how to look at a UI it changed, on every
+// harness: the commands are shell, not harness tools.
+func TestAgentsMDSaysHowToScreenshot(t *testing.T) {
+	for _, command := range []string{"`screenshot URL -o shot.png`", "`mac --screenshot shot.png`", "`VESPER_MACOS`"} {
+		if !strings.Contains(agentdef.ScreenshotGuide, command) {
+			t.Fatalf("screenshot guide missing %s: %q", command, agentdef.ScreenshotGuide)
+		}
+	}
+	s := spec("repo:read", "allowed")
+	if md := string(AgentsMD("", s, nil, "PAY-214")); !strings.Contains(md, agentdef.ScreenshotGuide) {
+		t.Fatal("ticket run isn't told how to take a screenshot")
+	}
+	if md := string(SubagentAgentsMD("", s, nil, "PAY-214")); !strings.Contains(md, agentdef.ScreenshotGuide) {
+		t.Fatal("delegated run isn't told how to take a screenshot")
+	}
+}
+
 // Every ticket run that can read code is told to batch independent lookups:
 // serial one-lookup turns were most of LAZYAGENTS-251's time to first edit.
 func TestAgentsMDBatchesExploration(t *testing.T) {

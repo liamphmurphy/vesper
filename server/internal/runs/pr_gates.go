@@ -14,10 +14,15 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/apperr"
 	"github.com/liamphmurphy/vesper/server/internal/personas"
 	"github.com/liamphmurphy/vesper/server/internal/prgates"
+	"github.com/liamphmurphy/vesper/server/internal/repositories"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 )
 
 const (
+	// TriggerPRGateRemediation is the run_turns trigger for an automatic bounded
+	// follow-up turn started by the runner when staging PR quality gates fail.
+	TriggerPRGateRemediation = "pr_gate_remediation"
+
 	MaxPendingPRGateProposals   = 10
 	MaxPRGateProposalSummaryLen = 800
 )
@@ -267,6 +272,83 @@ func (s *Service) DecidePRGateProposal(ctx context.Context, ws, user, chatID, id
 		return SyncCoordinatorChildState(ctx, q, chat.ID)
 	})
 	return out, err
+}
+
+// RemediatePushRequestGates posts a focused prompt to the originating chat
+// instructing the persona to fix failed PR quality gates on a pending push
+// request's branch and submit an updated request_push.
+func (s *Service) RemediatePushRequestGates(ctx context.Context, ws, userID, pushReqID uuid.UUID) (store.ChatMessage, error) {
+	var msg store.ChatMessage
+	err := s.tx(ctx, func(q *store.Queries) error {
+		pr, err := q.GetPushRequest(ctx, store.GetPushRequestParams{ID: pushReqID, WorkspaceID: ws, UserID: userID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return apperr.ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if pr.State != "pending" {
+			return apperr.Conflict("this push request is no longer waiting")
+		}
+		var rep prgates.Report
+		if len(pr.GateReport) == 0 || json.Unmarshal(pr.GateReport, &rep) != nil || rep.Status != prgates.StatusFailed || rep.FailedCount == 0 {
+			return apperr.Conflict("this push request has no failed PR quality gates to fix")
+		}
+		prompt, err := prgates.FormatRemediationPrompt([]prgates.RemediationTarget{{
+			Repository: pr.RepoUrl,
+			Branch:     pr.Branch,
+			Title:      pr.Title,
+			Draft:      pr.Draft,
+			Report:     rep,
+		}}, 0, 0, false)
+		if err != nil {
+			return err
+		}
+
+		chat, err := lockChat(ctx, q, ws, userID, pr.ChatID)
+		if err != nil {
+			return err
+		}
+		if chat.Archived {
+			return apperr.Conflict("restore the chat before sending")
+		}
+		if chat.State == "running" || chat.InterruptMessageID != nil {
+			return apperr.Conflict("wait for the current reply to finish before fixing failed PR gates")
+		}
+		caps, err := chatCaps(ctx, q, chat)
+		if err != nil {
+			return err
+		}
+		if !caps.Code {
+			return apperr.Conflict("this persona cannot write code")
+		}
+		if _, err := q.AttachChatRepository(ctx, store.AttachChatRepositoryParams{
+			ChatID: chat.ID, RepoUrl: pr.RepoUrl, Directory: repositories.Directory(pr.RepoUrl),
+		}); err != nil {
+			return err
+		}
+		if chat.RepoUrl == nil || *chat.RepoUrl != pr.RepoUrl || chat.PendingRepoUrl != nil {
+			if err := q.ClearPendingChatRepository(ctx, chat.ID); err != nil {
+				return err
+			}
+			if chat, err = q.ActivateChatRepository(ctx, store.ActivateChatRepositoryParams{ID: chat.ID, RepoUrl: pr.RepoUrl}); err != nil {
+				return err
+			}
+		}
+		if err := q.AddChatWorkBranch(ctx, store.AddChatWorkBranchParams{ChatID: chat.ID, RepoUrl: pr.RepoUrl, Branch: pr.Branch}); err != nil {
+			return err
+		}
+		if err := q.AddChatWorkBranches(ctx, store.AddChatWorkBranchesParams{ID: chat.ID, Branches: []string{pr.Branch}, MaxBranches: personas.MaxWorkBranches}); err != nil {
+			return err
+		}
+		if chat, err = q.GetChatSession(ctx, store.GetChatSessionParams{ID: chat.ID, WorkspaceID: ws}); err != nil {
+			return err
+		}
+
+		_, msg, err = postChatMessage(ctx, q, s.ChatCatalog(), chat, ChatMessageInput{Body: prompt}, s.HandoffChars)
+		return err
+	})
+	return msg, err
 }
 
 // canonicalizeChatRepo resolves a directory (e.g. "."), owner/repo slug, or

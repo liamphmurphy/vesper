@@ -147,12 +147,42 @@ func (s *Server) prWorkbenchRoutes(mux *http.ServeMux) {
 		if err != nil {
 			return nil, err
 		}
+		views, err := s.prWorkbenchStore().ListFileViews(r.Context(), ws, u.ID, owner, repo, number)
+		if err != nil {
+			return nil, err
+		}
 		linked := s.findLinkedPushRequest(r.Context(), ws, u.ID, owner, repo, number)
 		return map[string]any{
 			"pr":                  detail,
 			"active_review":       active,
 			"linked_push_request": linked,
+			"guide":               githubpr.BuildReviewGuide(detail, active.Comments, views),
 		}, nil
+	})
+
+	// 2b. Guided review: mark one changed file viewed (or not) at the diff the reviewer saw.
+	handle("PUT /api/v1/github/prs/{owner}/{repo}/{number}/viewed", http.StatusOK, func(r *http.Request) (any, error) {
+		u, _, ws := me(r.Context())
+		owner, repo, number, err := parsePRPathParams(r)
+		if err != nil {
+			return nil, err
+		}
+		var body struct {
+			Path      string `json:"path"`
+			PatchHash string `json:"patch_hash"`
+			Viewed    bool   `json:"viewed"`
+		}
+		if err := decodeWorkbenchJSON(r, &body, false); err != nil {
+			return nil, err
+		}
+		if err := s.prWorkbenchStore().SetFileViewed(r.Context(), ws, u.ID, owner, repo, number, body.Path, body.PatchHash, body.Viewed); err != nil {
+			return nil, err
+		}
+		view := githubpr.GuideViewUnviewed
+		if body.Viewed {
+			view = githubpr.GuideViewViewed
+		}
+		return map[string]any{"path": strings.TrimSpace(body.Path), "view": view}, nil
 	})
 
 	// 3. Check run log (Actions log or fallback check-run output/annotations).
