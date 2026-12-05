@@ -17,7 +17,6 @@ struct ChatProposalsSectionView: View {
     var skillProposals: [SkillProposal] = []
     var onSkillProposalsChanged: (@MainActor () -> Void)? = nil
     var calendarProposals: [CalendarProposal] = []
-    var onCalendarProposalsChanged: (@MainActor () -> Void)? = nil
     let canvases: [API.ChatCanvasSummary]
 
     private var visibleVMDepRequests: [API.VMDependencyRequest] {
@@ -70,10 +69,8 @@ struct ChatProposalsSectionView: View {
                         onSkillProposalsChanged?()
                     }
                 }
-                ForEach(calendarProposals) { proposal in
-                    ChatCalendarProposalCardView(proposal: proposal) {
-                        onCalendarProposalsChanged?()
-                    }
+                if !calendarProposals.isEmpty {
+                    ChatCalendarProposalsCardView(chatId: chatId, proposals: calendarProposals)
                 }
                 if !canvases.isEmpty {
                     ChatCanvasesStripView(chatId: chatId, canvases: canvases)

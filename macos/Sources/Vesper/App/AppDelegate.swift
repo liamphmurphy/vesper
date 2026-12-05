@@ -155,13 +155,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     // MARK: File / app menu actions
 
-    /// ⌘T and the system tab bar's +. When Browser is active, opens a new web tab inside Browser.
+    /// ⌘T and the system tab bar's +. When Browser is active, opens a new web tab inside Browser;
+    /// otherwise opens a new Home tab.
     @objc func newWindowForTab(_ sender: Any?) {
         if let c = app.keyController, c.isBrowserActive {
             _ = app.browser.newTab(isPrivate: false, select: true)
             return
         }
         app.openNewTab(from: NSApp.keyWindow)
+    }
+    /// ⌘⇧T: opens a new tab at the page the current tab shows (or Home when no tab is open).
+    @objc func newTabFromCurrentPage(_ sender: Any?) {
+        app.openNewTabFromCurrentPage(from: NSApp.keyWindow)
     }
     @objc func newWindowAction(_ sender: Any?) { app.newWindow() }
     @objc func reopenClosedTab(_ sender: Any?) {

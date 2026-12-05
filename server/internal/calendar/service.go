@@ -1656,6 +1656,11 @@ func (s *Service) CreateProposal(ctx context.Context, ws, user uuid.UUID, in Cre
 
 // ListProposals lists proposals optionally filtered by status ('pending', 'approved', 'rejected').
 func (s *Service) ListProposals(ctx context.Context, ws, user uuid.UUID, status string, limit int) ([]Proposal, error) {
+	return s.ListProposalsForSession(ctx, ws, user, status, nil, limit)
+}
+
+// ListProposalsForSession lists proposals optionally filtered by status and chat session_id.
+func (s *Service) ListProposalsForSession(ctx context.Context, ws, user uuid.UUID, status string, sessionID *uuid.UUID, limit int) ([]Proposal, error) {
 	if limit <= 0 {
 		limit = defaultProposalLimit
 	}
@@ -1664,27 +1669,27 @@ func (s *Service) ListProposals(ctx context.Context, ws, user uuid.UUID, status 
 	}
 
 	var (
-		rows pgx.Rows
-		err  error
+		clauses = []string{"workspace_id = $1", "user_id = $2"}
+		args    = []any{ws, user}
 	)
-	st := strings.ToLower(strings.TrimSpace(status))
-	if st != "" {
-		rows, err = s.Pool.Query(ctx, `
-			SELECT id, workspace_id, user_id, session_id, persona_id, kind, payload_json,
-			       reason, status, applied_event_id, applied_reminder_id, created_at, decided_at
-			FROM calendar_proposals
-			WHERE workspace_id = $1 AND user_id = $2 AND status = $3
-			ORDER BY created_at DESC
-			LIMIT $4`, ws, user, st, limit)
-	} else {
-		rows, err = s.Pool.Query(ctx, `
-			SELECT id, workspace_id, user_id, session_id, persona_id, kind, payload_json,
-			       reason, status, applied_event_id, applied_reminder_id, created_at, decided_at
-			FROM calendar_proposals
-			WHERE workspace_id = $1 AND user_id = $2
-			ORDER BY created_at DESC
-			LIMIT $3`, ws, user, limit)
+	if st := strings.ToLower(strings.TrimSpace(status)); st != "" {
+		args = append(args, st)
+		clauses = append(clauses, fmt.Sprintf("status = $%d", len(args)))
 	}
+	if sessionID != nil && *sessionID != uuid.Nil {
+		args = append(args, *sessionID)
+		clauses = append(clauses, fmt.Sprintf("session_id = $%d", len(args)))
+	}
+	args = append(args, limit)
+	query := fmt.Sprintf(`
+		SELECT id, workspace_id, user_id, session_id, persona_id, kind, payload_json,
+		       reason, status, applied_event_id, applied_reminder_id, created_at, decided_at
+		FROM calendar_proposals
+		WHERE %s
+		ORDER BY created_at DESC
+		LIMIT $%d`, strings.Join(clauses, " AND "), len(args))
+
+	rows, err := s.Pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1699,6 +1704,55 @@ func (s *Service) ListProposals(ctx context.Context, ws, user uuid.UUID, status 
 		out = append(out, p)
 	}
 	return out, rows.Err()
+}
+
+// BatchProposalError records a single proposal failure during a batch approval.
+type BatchProposalError struct {
+	ID    uuid.UUID `json:"id"`
+	Error string    `json:"error"`
+}
+
+// BatchApproveProposalsResult summarizes a multi-proposal approval request.
+type BatchApproveProposalsResult struct {
+	Approved []ApproveProposalResult `json:"approved"`
+	Failed   []BatchProposalError    `json:"failed"`
+}
+
+// ApproveProposalsBatch approves each requested pending proposal in order.
+// Individual failures (for example, a proposal already decided elsewhere) are
+// captured in Failed rather than rolling back earlier approvals.
+func (s *Service) ApproveProposalsBatch(ctx context.Context, ws, user uuid.UUID, ids []uuid.UUID) (BatchApproveProposalsResult, error) {
+	if len(ids) == 0 {
+		return BatchApproveProposalsResult{}, apperr.Invalid("ids", "at least one proposal id is required")
+	}
+	if len(ids) > maxProposalLimit {
+		return BatchApproveProposalsResult{}, apperr.Invalid("ids", "at most %d proposals may be approved at once", maxProposalLimit)
+	}
+
+	res := BatchApproveProposalsResult{
+		Approved: []ApproveProposalResult{},
+		Failed:   []BatchProposalError{},
+	}
+	seen := make(map[uuid.UUID]struct{}, len(ids))
+	for _, id := range ids {
+		if id == uuid.Nil {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		approved, err := s.ApproveProposal(ctx, ws, user, id)
+		if err != nil {
+			res.Failed = append(res.Failed, BatchProposalError{
+				ID:    id,
+				Error: err.Error(),
+			})
+			continue
+		}
+		res.Approved = append(res.Approved, approved)
+	}
+	return res, nil
 }
 
 // ApproveProposal atomically executes a pending proposal's mutation and marks it approved.

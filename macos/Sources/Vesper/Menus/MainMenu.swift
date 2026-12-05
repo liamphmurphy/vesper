@@ -54,8 +54,9 @@ enum MainMenu {
         // File
         _ = add("File", [
             item("New Tab", #selector(AppDelegate.newWindowForTab(_:)), "t"),
+            item("New Tab from Current Page", #selector(AppDelegate.newTabFromCurrentPage(_:)), "t", [.command, .shift]),
             item("New Window", #selector(AppDelegate.newWindowAction(_:)), "n"),
-            item("Reopen Closed Tab", #selector(AppDelegate.reopenClosedTab(_:)), "t", [.command, .shift]),
+            item("Reopen Closed Tab", #selector(AppDelegate.reopenClosedTab(_:)), "t", [.command, .option]),
             // Display only: the global shortcut is registered in Settings.
             item("Quick Capture…", #selector(AppDelegate.quickCapture(_:))),
             item("Screenshot to Chat…", #selector(AppDelegate.screenshotToChat(_:))),
