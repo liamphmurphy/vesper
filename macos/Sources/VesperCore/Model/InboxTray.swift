@@ -30,7 +30,7 @@ public struct InboxTrayItems: Equatable, Sendable {
 public enum InboxTray {
     /// Kinds in the Inbox's urgency order (web GROUPS).
     private static let groups: [[String]] = [
-        ["approval", "connector_approval", "secret_approval", "budget_paused"], ["secret_expiring"], ["scheduled"],
+        ["approval", "connector_approval", "secret_approval", "vm_dep_approval", "budget_paused"], ["secret_expiring"], ["scheduled"],
         ["question"], ["blocked", "stalled"], ["pr_ci_failed", "pr_review_comments"], ["space_memory_proposal"], ["mockup"], ["planning"], ["review"], ["dispatch"], ["mention"],
         ["suggestion"], ["merged"], ["pr_approved"],
     ]
@@ -72,7 +72,7 @@ public enum InboxTray {
         if kind == "dispatch" { return .dispatch }
         let labels = [
             "review": "Open review", "mockup": "Open review", "planning": "Review plan", "suggestion": "Review edit",
-            "workflow_gate": "Review", "connector_approval": "Review", "secret_approval": "Review",
+            "workflow_gate": "Review", "connector_approval": "Review", "secret_approval": "Review", "vm_dep_approval": "Review",
             "secret_expiring": "Replace", "pr_approved": "Open on GitHub",
             "pr_ci_failed": "Fix CI", "pr_review_comments": "Address comments",
             "blocked": "Open run", "stalled": "Open run", "scheduled": "Open chat",

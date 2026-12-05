@@ -847,6 +847,11 @@ struct ChatScreen: View {
                     .help("Temporary chat: no memory reads or writes, excluded from search, auto-deleted after 24h idle.")
                 }
 
+                if let vmDepsResp = context.store.entry(API.listChatVMDependencies(id: session.id)).data,
+                   let vmPill = VMDepsDisplay.headerPillSummary(response: vmDepsResp) {
+                    ChatVMHeaderPillView(response: vmDepsResp, summary: vmPill)
+                }
+
                 if let sched = session.scheduledTask {
                     ChatScheduleHeaderPill(
                         summary: sched,
@@ -2491,7 +2496,8 @@ private struct ChatChromeBridge: View {
             ChatCardDisplay.hasPendingChatApprovals(
                 toolApprovals: context.store.entry(API.listChatToolApprovals(id: id)).data?.approvals ?? [],
                 connectorApprovals: context.store.entry(API.listConnectorApprovals(id: id)).data?.approvals ?? [],
-                secretApprovals: context.store.entry(API.listApiSecretApprovals(id: id)).data?.approvals ?? []
+                secretApprovals: context.store.entry(API.listApiSecretApprovals(id: id)).data?.approvals ?? [],
+                vmDepRequests: context.store.entry(API.listChatVMDependencies(id: id)).data?.requests ?? []
             )
         } ?? false
         let tabActivity = TabStripLogic.chatTabActivity(

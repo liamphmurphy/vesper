@@ -232,8 +232,8 @@ private struct InboxItemDetail: View {
                     ActionButton(title: "Decline", systemImage: "xmark", role: .destructive, disabled: busy) {
                         await store.decide(item, approve: false)
                     }
-                } else if item.kind == "connector_approval" || item.kind == "secret_approval" {
-                    Text("Connector and secret approvals can only be decided on your Mac.")
+                } else if item.kind == "connector_approval" || item.kind == "secret_approval" || item.kind == "vm_dep_approval" {
+                    Text("Connector, secret, and microVM dependency approvals can only be decided on your Mac.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }

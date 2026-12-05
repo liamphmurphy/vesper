@@ -372,7 +372,7 @@ struct InboxScreen: View {
         if !done.isEmpty {
             Button(done.count > 1 ? "Reopen \(done.count)" : "Reopen") { reopen(done.map(\.id)) }
         }
-        if targets.count == 1, ["approval", "connector_approval", "secret_approval"].contains(item.kind.rawValue), InboxLogic.isOpen(item) {
+        if targets.count == 1, ["approval", "connector_approval", "secret_approval", "vm_dep_approval"].contains(item.kind.rawValue), InboxLogic.isOpen(item) {
             Divider()
             Button("Approve") { model.select(item.id, ids: ids); model.pane.approve?() }
             Button("Deny") { model.select(item.id, ids: ids); model.pane.deny?() }

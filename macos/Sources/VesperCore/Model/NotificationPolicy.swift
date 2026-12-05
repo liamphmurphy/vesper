@@ -8,7 +8,7 @@ public enum NotificationLogic {
         "pr_ci_failed": "CI failed", "pr_review_comments": "Review comments",
         "mockup": "Mockup review", "planning": "Proposal", "review": "Review ready", "dispatch": "Ready to start",
         "mention": "Mention", "suggestion": "Wiki edit", "workflow_gate": "Workflow gate", "scheduled": "Scheduled task",
-        "connector_approval": "Connector approval", "secret_approval": "Secret approval",
+        "connector_approval": "Connector approval", "secret_approval": "Secret approval", "vm_dep_approval": "VM dependency approval",
         "secret_expiring": "Secret expiring", "merged": "PR merged", "pr_approved": "PR approved",
         "budget_paused": "Budget paused", "space_memory_proposal": "Space memory",
     ]
@@ -158,6 +158,7 @@ public enum NotificationLogic {
         case "approval": return .runApprovals
         case "connector_approval": return .connectorApprovals
         case "secret_approval": return .secretApprovals
+        case "vm_dep_approval": return .vmCapabilities
         default: return nil
         }
     }

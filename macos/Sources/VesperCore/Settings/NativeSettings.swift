@@ -8,7 +8,7 @@ public enum NotificationKind {
     /// Inbox kinds the app can alert on, in the order Settings lists them.
     public static let all = [
         "approval", "question", "blocked", "stalled", "pr_ci_failed", "pr_review_comments", "mockup", "planning", "review", "workflow_gate",
-        "connector_approval", "secret_approval", "scheduled", "merged", "pr_approved",
+        "connector_approval", "secret_approval", "vm_dep_approval", "scheduled", "merged", "pr_approved",
     ]
 }
 
@@ -18,6 +18,7 @@ public enum TouchIdScope: String, Sendable, Codable, CaseIterable {
     case pushRequests = "push_requests"
     case connectorApprovals = "connector_approvals"
     case secretApprovals = "secret_approvals"
+    case vmCapabilities = "vm_capabilities"
 }
 
 public enum SleepPolicy: String, Sendable, Codable, CaseIterable { case keep, pause }

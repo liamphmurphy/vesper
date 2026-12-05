@@ -30,7 +30,7 @@ public enum InboxLogic {
 
     /// Groups in urgency order. Failed and stalled runs share one group.
     public static let groups: [(key: String, label: String, kinds: [String])] = [
-        ("approval", "Approvals", ["approval", "connector_approval", "secret_approval"]),
+        ("approval", "Approvals", ["approval", "connector_approval", "secret_approval", "vm_dep_approval"]),
         ("secrets", "Secrets", ["secret_expiring"]),
         ("scheduled", "Scheduled tasks", ["scheduled"]),
         ("question", "Questions", ["question"]),
@@ -56,7 +56,7 @@ public enum InboxLogic {
         "planning": ("Proposal", .human), "review": ("Review", .info), "dispatch": ("Dispatch", .info),
         "mention": ("Mention", .info), "suggestion": ("Wiki edit", .info), "workflow_gate": ("Workflow", .human),
         "scheduled": ("Scheduled", .info), "connector_approval": ("Connector", .human),
-        "secret_approval": ("Secret", .human), "secret_expiring": ("Expiring", .human),
+        "secret_approval": ("Secret", .human), "vm_dep_approval": ("VM Deps", .human), "secret_expiring": ("Expiring", .human),
         "budget_paused": ("Budget paused", .human), "space_memory_proposal": ("Space memory", .human),
         "merged": ("Merged", .info), "pr_approved": ("Approved", .info),
     ]
@@ -127,6 +127,14 @@ public enum InboxLogic {
         return id.isEmpty ? nil : id
     }
 
+    /// The VM dependency/capability approval's id from its inbox id ("vm_dep_approval:<uuid>").
+    public static func vmDepApprovalId(_ itemId: String) -> String? {
+        let prefix = "vm_dep_approval:"
+        guard itemId.hasPrefix(prefix) else { return nil }
+        let id = String(itemId.dropFirst(prefix.count))
+        return id.isEmpty ? nil : id
+    }
+
     /// Extracts the chat session id from a chat inbox href ("/chat/<id>" with optional query/fragment).
     public static func chatId(fromHref href: String) -> String? {
         let clean = href.split(separator: "#", maxSplits: 1).first
@@ -160,6 +168,7 @@ public enum InboxLogic {
         case "dispatch": "\(agent) is waiting for dispatch"
         case "mention": "\(agent) mentioned you"
         case "suggestion": "\(agent) suggested a wiki edit"
+        case "vm_dep_approval": "\(agent) needs a microVM package or capability"
         default: nil
         }
     }
@@ -167,7 +176,7 @@ public enum InboxLogic {
     /// The info pane's link label (detail-pane.tsx OPEN_LABEL).
     public static func openLabel(kind: String) -> String {
         switch kind {
-        case "workflow_gate", "connector_approval", "secret_approval": "Review \u{2197}"
+        case "workflow_gate", "connector_approval", "secret_approval", "vm_dep_approval": "Review \u{2197}"
         case "scheduled": "Open result \u{2197}"
         case "planning": "Review drafts \u{2197}"
         case "suggestion": "Review wiki edit \u{2197}"
