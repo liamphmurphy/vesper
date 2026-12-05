@@ -1,9 +1,8 @@
-// The design & PDF worker's HTTP surface on node:http. The Go API posts a design or PDF request
-// here with `Authorization: Bearer $DESIGN_WORKER_TOKEN` and receives PNGs, node boxes, inspect
-// output, imported nodes, or rendered PDFs.
+// The design worker's HTTP surface on node:http. The Go API posts a design request here with
+// `Authorization: Bearer $DESIGN_WORKER_TOKEN` and receives PNGs, node boxes, inspect output, or
+// imported nodes. (PDFs are rendered natively by vesper-pdf, server/internal/pdfrender.)
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { handleImport, handleInspect, handleLayout, handleRender } from "../lib/designs/worker.ts";
-import { handlePdf } from "../lib/pdf/render.ts";
 
 export const PREFIX = "/internal/designs";
 
@@ -12,7 +11,6 @@ const posts: Record<string, (req: Request) => Promise<Response>> = {
   [`${PREFIX}/layout`]: handleLayout,
   [`${PREFIX}/inspect`]: handleInspect,
   [`${PREFIX}/import`]: handleImport,
-  [`${PREFIX}/pdf`]: handlePdf,
 };
 
 const READ_LIMIT = 49 * 1024 * 1024;
