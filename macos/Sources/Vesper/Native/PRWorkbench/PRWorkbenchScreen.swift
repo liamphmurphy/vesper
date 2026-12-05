@@ -23,7 +23,7 @@ struct PRWorkbenchScreen: View {
     @State private var selectedFilePath: String?
     @State private var focusedLocation: JumpLocation?
     @State private var showInspector = true
-    @State private var inspectorTab: InspectorTab = .review
+    @State private var inspectorTab: InspectorTab = .guide
     @State private var showCommitsPopover = false
     @State private var showPRDescription = false
 
@@ -54,6 +54,12 @@ struct PRWorkbenchScreen: View {
     @State private var launchingFixLoop = false
     @State private var lastFixLoopResult: PRFixLoopResponse?
 
+    // Guided review
+    @State private var currentStopId: String?
+    /// Files the reviewer folded or unfolded by hand, overriding the guide's default.
+    @State private var foldOverrides: [String: Bool] = [:]
+    @State private var markingViewed: Set<String> = []
+
     // Transient error banner
     @State private var actionError: String?
 
@@ -81,6 +87,7 @@ struct PRWorkbenchScreen: View {
     }
 
     private enum InspectorTab: String, CaseIterable, Identifiable {
+        case guide
         case review
         case checks
         case preReview
@@ -88,8 +95,9 @@ struct PRWorkbenchScreen: View {
         var id: String { rawValue }
         var label: String {
             switch self {
+            case .guide: "Guide"
             case .review: "Review"
-            case .checks: "Checks & Logs"
+            case .checks: "Checks"
             case .preReview: "Pre-Review"
             }
         }
@@ -170,6 +178,9 @@ struct PRWorkbenchScreen: View {
             lastFixLoopResult = nil
             syncedDraftReviewId = nil
             actionError = nil
+            currentStopId = nil
+            foldOverrides = [:]
+            markingViewed = []
         }
         .onChange(of: envelope?.activeReview.draft?.id) { _, _ in
             syncDraftFields(from: envelope?.activeReview.draft)
@@ -228,7 +239,8 @@ struct PRWorkbenchScreen: View {
                 search: searchQuery,
                 selectedPR: pr,
                 activeComments: envelope?.activeReview.comments ?? [],
-                selectedFilePath: selectedFilePath
+                selectedFilePath: selectedFilePath,
+                guide: envelope?.guide
             )
             return NativeChrome(
                 title: "\(pr.repository)#\(pr.number)",
@@ -301,6 +313,7 @@ struct PRWorkbenchScreen: View {
                 context.navigate(path)
             }
         case .selectFile(let path):
+            foldOverrides[path] = false
             selectedFilePath = path
             focusedLocation = JumpLocation(path: path, line: 0)
         }
@@ -639,12 +652,12 @@ struct PRWorkbenchScreen: View {
                 }
 
                 HStack(spacing: 0) {
-                    diffWorkspace(target: target, pr: pr, active: active, p: p)
+                    diffWorkspace(target: target, pr: pr, active: active, guide: envelope.guide, p: p)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                     if showInspector {
                         Divider().overlay(p.border)
-                        rightInspector(target: target, pr: pr, active: active, linked: envelope.linkedPushRequest, p: p)
+                        rightInspector(target: target, pr: pr, active: active, linked: envelope.linkedPushRequest, guide: envelope.guide, p: p)
                             .frame(width: 340)
                             .frame(maxHeight: .infinity)
                     }
@@ -1001,6 +1014,7 @@ struct PRWorkbenchScreen: View {
         target: PRTarget,
         pr: PRDetail,
         active: PRActiveReviewState,
+        guide: PRReviewGuide?,
         p: NativePalette
     ) -> some View {
         let diffActions = PRDiffActions(
@@ -1046,14 +1060,23 @@ struct PRWorkbenchScreen: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 48)
                     } else {
-                        ForEach(pr.files) { file in
-                            PRDiffView(
-                                file: file,
-                                comments: active.comments,
-                                threads: pr.threads,
-                                focusedLine: focusedLocation?.path == file.filename ? focusedLocation?.line : nil,
-                                actions: diffActions
-                            )
+                        ForEach(PRGuideLogic.readingOrder(pr.files, guide: guide)) { file in
+                            let guideFile = PRGuideLogic.file(file.filename, in: guide)
+                            let folded = foldOverrides[file.filename] ?? PRGuideLogic.startsFolded(guideFile)
+                            VStack(alignment: .leading, spacing: 6) {
+                                if let guideFile {
+                                    guideFileBar(target: target, file: file, guideFile: guideFile, folded: folded, p: p)
+                                }
+                                if !folded {
+                                    PRDiffView(
+                                        file: file,
+                                        comments: active.comments,
+                                        threads: pr.threads,
+                                        focusedLine: focusedLocation?.path == file.filename ? focusedLocation?.line : nil,
+                                        actions: diffActions
+                                    )
+                                }
+                            }
                             .id("file:\(file.filename)")
                         }
                     }
@@ -1071,6 +1094,68 @@ struct PRWorkbenchScreen: View {
                 }
             }
         }
+    }
+
+    /// The guide's strip above a file's diff: its viewed mark, why it matters
+    /// or doesn't, and, when the diff is folded away, the file's name.
+    private func guideFileBar(
+        target: PRTarget,
+        file: PRFile,
+        guideFile: PRGuideFile,
+        folded: Bool,
+        p: NativePalette
+    ) -> some View {
+        let viewed = guideFile.view == PRGuideLogic.viewViewed
+        return HStack(spacing: 8) {
+            Button {
+                Task { await setViewed(target: target, guideFile: guideFile, viewed: !viewed) }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: viewed ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(viewed ? theme.swiftUIColor("pill-done-fg", fallback: .green) : p.tertiaryText)
+                    Text(viewed ? "Viewed" : "Mark viewed")
+                        .foregroundStyle(viewed ? p.secondaryText : p.text)
+                }
+                .font(.system(size: 11, weight: .medium))
+            }
+            .buttonStyle(.plain)
+            .disabled(markingViewed.contains(file.filename))
+            .accessibilityLabel(viewed ? "Viewed \(file.filename). Clear the mark" : "Mark \(file.filename) viewed")
+
+            if guideFile.view == PRGuideLogic.viewChanged {
+                TonePill(label: "Changed since you viewed it", tone: "human")
+            }
+            if guideFile.category == PRGuideLogic.categoryMechanical {
+                TonePill(label: guideFile.mechanicalReason.isEmpty ? "Needs no reading" : guideFile.mechanicalReason, tone: "neutral")
+            } else if guideFile.level != "low" {
+                TonePill(label: PRGuideLogic.levelLabel(guideFile.level), tone: PRGuideLogic.levelTone(guideFile.level))
+            }
+
+            if folded {
+                Text(file.filename)
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(p.secondaryText)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text("+\(file.additions) \u{2212}\(file.deletions)")
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(p.tertiaryText)
+            }
+
+            Spacer(minLength: 8)
+
+            Button(folded ? "Show diff" : "Hide diff") {
+                withAnimation(.easeInOut(duration: 0.14)) {
+                    foldOverrides[file.filename] = !folded
+                }
+            }
+            .buttonStyle(.borderless)
+            .font(.system(size: 11))
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(theme.swiftUIColor("surface-sunken", fallback: p.surface), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border))
     }
 
     private func prDescriptionCard(bodyText: String, p: NativePalette) -> some View {
@@ -1113,6 +1198,7 @@ struct PRWorkbenchScreen: View {
         pr: PRDetail,
         active: PRActiveReviewState,
         linked: PRLinkedPushRequest?,
+        guide: PRReviewGuide?,
         p: NativePalette
     ) -> some View {
         VStack(spacing: 0) {
@@ -1131,6 +1217,8 @@ struct PRWorkbenchScreen: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     switch inspectorTab {
+                    case .guide:
+                        guideInspectorTab(target: target, guide: guide, p: p)
                     case .review:
                         reviewInspectorTab(target: target, pr: pr, active: active, p: p)
                     case .checks:
@@ -1143,6 +1231,190 @@ struct PRWorkbenchScreen: View {
             }
         }
         .background(p.surface)
+    }
+
+    // MARK: Inspector Tab 0 — Guide
+
+    @ViewBuilder
+    private func guideInspectorTab(target: PRTarget, guide: PRReviewGuide?, p: NativePalette) -> some View {
+        if let guide {
+            let currentStop = guide.stops.first { $0.id == currentStopId }
+            let currentFile = currentStop.flatMap { PRGuideLogic.file($0.path, in: guide) }
+            let mechanical = guide.files.filter { $0.category == PRGuideLogic.categoryMechanical }
+
+            VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 5) {
+                    ProgressView(value: PRGuideLogic.progressFraction(guide))
+                        .tint(theme.swiftUIColor("pill-done-fg", fallback: .green))
+                    Text(PRGuideLogic.progressLine(guide.summary))
+                        .font(.system(size: 11))
+                        .foregroundStyle(p.secondaryText)
+                }
+
+                guideChecksLine(guide.summary, p: p)
+
+                HStack(spacing: 6) {
+                    Button {
+                        stepStop(-1, guide: guide)
+                    } label: {
+                        Image(systemName: "chevron.up")
+                    }
+                    .buttonStyle(.vesper(.outline))
+                    .controlSize(.small)
+                    .keyboardShortcut(.upArrow, modifiers: [.command, .option])
+                    .help("Previous stop (\u{2325}\u{2318}\u{2191})")
+                    .accessibilityLabel("Previous stop")
+
+                    Button(currentStop == nil ? "Start with the riskiest" : "Next stop") {
+                        stepStop(1, guide: guide)
+                    }
+                    .buttonStyle(.vesper(.primary))
+                    .controlSize(.small)
+                    .keyboardShortcut(.downArrow, modifiers: [.command, .option])
+                    .help("Next stop (\u{2325}\u{2318}\u{2193})")
+
+                    Spacer(minLength: 4)
+
+                    if let position = PRGuideLogic.position(of: currentStopId, in: guide) {
+                        Text("Stop \(position) of \(guide.stops.count)")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(p.tertiaryText)
+                    }
+                }
+                .disabled(guide.stops.isEmpty)
+
+                if let currentFile, currentFile.view != PRGuideLogic.viewViewed {
+                    Button("Mark this file viewed and go on") {
+                        Task { await setViewed(target: target, guideFile: currentFile, viewed: true) }
+                    }
+                    .buttonStyle(.vesper(.outline))
+                    .controlSize(.small)
+                    .keyboardShortcut("v", modifiers: [.command, .option])
+                    .help("Mark the file viewed (\u{2325}\u{2318}V)")
+                    .disabled(markingViewed.contains(currentFile.path))
+                }
+
+                Divider().overlay(p.border)
+
+                if guide.stops.isEmpty {
+                    Text("Nothing in this pull request needs a close read.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(p.secondaryText)
+                } else {
+                    Text("Reading order, riskiest first")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(p.text)
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(guide.stops) { stop in
+                            guideStopRow(stop, file: PRGuideLogic.file(stop.path, in: guide), isCurrent: stop.id == currentStopId, p: p)
+                        }
+                    }
+                }
+
+                if !mechanical.isEmpty {
+                    Divider().overlay(p.border)
+                    DisclosureGroup("Needs no reading (\(mechanical.count))") {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(mechanical) { file in
+                                HStack(spacing: 6) {
+                                    Text(ChatCodeReviewLogic.baseName(file.path))
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .foregroundStyle(p.secondaryText)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                    Spacer(minLength: 4)
+                                    Text(file.mechanicalReason)
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(p.tertiaryText)
+                                }
+                            }
+                        }
+                        .padding(.top, 6)
+                    }
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(p.secondaryText)
+                }
+            }
+        } else {
+            Text("This server doesn't provide a review guide yet. Update Vesper's server to get the riskiest-first reading order.")
+                .font(.system(size: 12))
+                .foregroundStyle(p.secondaryText)
+        }
+    }
+
+    @ViewBuilder
+    private func guideChecksLine(_ summary: PRGuideSummary, p: NativePalette) -> some View {
+        if !summary.failingChecks.isEmpty {
+            Button {
+                inspectorTab = .checks
+            } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Image(systemName: "xmark.octagon.fill")
+                    Text("Failing: \(summary.failingChecks.joined(separator: ", "))")
+                        .multilineTextAlignment(.leading)
+                }
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(theme.swiftUIColor("pill-blocked-fg", fallback: .red))
+            }
+            .buttonStyle(.plain)
+            .help("Open the checks")
+        } else if summary.pendingChecks > 0 {
+            Label("\(summary.pendingChecks) \(summary.pendingChecks == 1 ? "check" : "checks") still running", systemImage: "clock")
+                .font(.system(size: 11))
+                .foregroundStyle(p.secondaryText)
+        } else if summary.passingChecks > 0 {
+            Label("\(summary.passingChecks) \(summary.passingChecks == 1 ? "check" : "checks") passing", systemImage: "checkmark.circle")
+                .font(.system(size: 11))
+                .foregroundStyle(theme.swiftUIColor("pill-done-fg", fallback: .green))
+        }
+    }
+
+    private func guideStopRow(_ stop: PRGuideStop, file: PRGuideFile?, isCurrent: Bool, p: NativePalette) -> some View {
+        let viewed = file?.view == PRGuideLogic.viewViewed
+        return Button {
+            goToStop(stop)
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    TonePill(label: PRGuideLogic.levelLabel(stop.level), tone: PRGuideLogic.levelTone(stop.level))
+                    Text("\(ChatCodeReviewLogic.baseName(stop.path)):\(stop.line)")
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(p.text)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 4)
+                    if viewed {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(theme.swiftUIColor("pill-done-fg", fallback: .green))
+                    } else if file?.view == PRGuideLogic.viewChanged {
+                        TonePill(label: "Changed", tone: "human")
+                    }
+                }
+                if !stop.reasons.isEmpty {
+                    Text(stop.reasons.joined(separator: " \u{00B7} "))
+                        .font(.system(size: 11))
+                        .foregroundStyle(p.secondaryText)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                ForEach(Array(stop.evidence.enumerated()), id: \.offset) { _, evidence in
+                    Label(evidence.label, systemImage: PRGuideLogic.evidenceSymbol(evidence.kind))
+                        .font(.system(size: 11))
+                        .foregroundStyle(theme.swiftUIColor("pill-\(PRGuideLogic.evidenceTone(evidence.kind))-fg", fallback: .secondary))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
+            .padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(isCurrent ? theme.swiftUIColor("selected", fallback: p.surface) : p.background, in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(isCurrent ? p.accent : p.border))
+            .opacity(viewed && !isCurrent ? 0.6 : 1)
+            .contentShape(RoundedRectangle(cornerRadius: 8))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(PRGuideLogic.levelLabel(stop.level)): \(stop.path) line \(stop.line). \(stop.reasons.joined(separator: ", "))")
     }
 
     // MARK: Inspector Tab 1 — Review
@@ -1595,6 +1867,67 @@ struct PRWorkbenchScreen: View {
     private func jumpTo(path: String, line: Int) {
         selectedFilePath = path
         focusedLocation = JumpLocation(path: path, line: line)
+    }
+
+    private func goToStop(_ stop: PRGuideStop) {
+        currentStopId = stop.id
+        foldOverrides[stop.path] = false
+        jumpTo(path: stop.path, line: stop.line)
+    }
+
+    private func stepStop(_ step: Int, guide: PRReviewGuide) {
+        guard let stop = PRGuideLogic.stop(from: currentStopId, step: step, in: guide) else { return }
+        goToStop(stop)
+    }
+
+    /// Marks a file viewed (or clears the mark) at the diff on screen. The
+    /// cached guide is updated first so the screen answers at once; fetching
+    /// the pull request again would cost a round of GitHub calls per tick.
+    private func setViewed(target: PRTarget, guideFile: PRGuideFile, viewed: Bool) async {
+        let request = detailRequest(for: target)
+        guard let client = context.store.client,
+              let before = context.store.entry(request).data,
+              let guide = before.guide,
+              !markingViewed.contains(guideFile.path)
+        else { return }
+        actionError = nil
+        markingViewed.insert(guideFile.path)
+        defer { markingViewed.remove(guideFile.path) }
+
+        var optimistic = before
+        optimistic.guide = PRGuideLogic.settingViewed(viewed, path: guideFile.path, in: guide)
+        context.store.setData(optimistic, for: request)
+        // The guide's default now decides the fold: a viewed file folds away.
+        foldOverrides[guideFile.path] = nil
+        let wasCurrent = guide.stops.first { $0.id == currentStopId }?.path == guideFile.path
+
+        do {
+            _ = try await client.send(PRWorkbenchAPI.setFileViewed(
+                owner: target.owner,
+                repo: target.repo,
+                number: target.number,
+                path: guideFile.path,
+                patchHash: guideFile.patchHash,
+                viewed: viewed
+            ))
+            if viewed, wasCurrent, let next = optimistic.guide,
+               let stop = PRGuideLogic.stop(from: currentStopId, step: 1, in: next), stop.path != guideFile.path {
+                goToStop(stop)
+            }
+        } catch {
+            // Only undo this file's mark: other marks may have landed meanwhile.
+            if var current = context.store.entry(request).data, let currentGuide = current.guide {
+                var restored = currentGuide
+                if let index = restored.files.firstIndex(where: { $0.path == guideFile.path }) {
+                    restored.files[index] = guideFile
+                    restored.summary.viewed = restored.files.filter { $0.view == PRGuideLogic.viewViewed }.count
+                    restored.summary.changedSinceViewed = restored.files.filter { $0.view == PRGuideLogic.viewChanged }.count
+                }
+                current.guide = restored
+                context.store.setData(current, for: request)
+            }
+            actionError = "Couldn't save the viewed mark: \(error.localizedDescription)"
+        }
     }
 
     private func syncDraftFields(from draft: PRReviewRecord?) {
