@@ -477,23 +477,12 @@ public enum LocalModelsAPI {
 
     /// GET /api/v1/local-models/providers
     public static func listProviders() -> APIRequest<LocalModelsProvidersResponse> {
-        APIRequest(
-            method: "GET",
-            template: "/local-models/providers",
-            path: "/api/v1/local-models/providers",
-            decode: .json
-        )
+        .get("/local-models/providers")
     }
 
     /// POST /api/v1/local-models/providers
     public static func createProvider(_ body: CreateLocalModelProviderBody) -> APIRequest<LocalModelProviderResponse> {
-        APIRequest(
-            method: "POST",
-            template: "/local-models/providers",
-            path: "/api/v1/local-models/providers",
-            body: .json(body),
-            decode: .json
-        )
+        .post("/local-models/providers", body: .json(body))
     }
 
     /// POST /api/v1/local-models/providers
@@ -527,13 +516,7 @@ public enum LocalModelsAPI {
 
     /// PATCH /api/v1/local-models/providers/{id}
     public static func patchProvider(id: String, _ body: PatchLocalModelProviderBody) -> APIRequest<LocalModelProviderResponse> {
-        APIRequest(
-            method: "PATCH",
-            template: "/local-models/providers/{id}",
-            path: "/api/v1/local-models/providers/\(APIPath.escape(id))",
-            body: .json(body),
-            decode: .json
-        )
+        .patch("/local-models/providers/\(APIPath.escape(id))", template: "/local-models/providers/{id}", body: .json(body))
     }
 
     /// PATCH /api/v1/local-models/providers/{id}
@@ -569,75 +552,49 @@ public enum LocalModelsAPI {
 
     /// DELETE /api/v1/local-models/providers/{id} (204 No Content)
     public static func deleteProvider(id: String) -> APIRequest<APIEmpty> {
-        APIRequest(
-            method: "DELETE",
-            template: "/local-models/providers/{id}",
-            path: "/api/v1/local-models/providers/\(APIPath.escape(id))",
-            decode: .empty
-        )
+        .delete("/local-models/providers/\(APIPath.escape(id))", template: "/local-models/providers/{id}", decode: .empty)
     }
 
     /// POST /api/v1/local-models/providers/{id}/probe
     public static func probeProvider(id: String) -> APIRequest<LocalModelProviderResponse> {
-        APIRequest(
-            method: "POST",
-            template: "/local-models/providers/{id}/probe",
-            path: "/api/v1/local-models/providers/\(APIPath.escape(id))/probe",
-            decode: .json
-        )
+        .post("/local-models/providers/\(APIPath.escape(id))/probe", template: "/local-models/providers/{id}/probe")
     }
 
     /// GET /api/v1/local-models/status
     public static func getStatus() -> APIRequest<LocalModelsStatusResponse> {
-        APIRequest(
-            method: "GET",
-            template: "/local-models/status",
-            path: "/api/v1/local-models/status",
-            decode: .json
-        )
+        .get("/local-models/status")
     }
 
     /// PUT /api/v1/spaces/{id}/local-only
     public static func setSpaceLocalOnly(spaceId: String, localOnly: Bool) -> APIRequest<LocalOnlyToggleResponse> {
-        APIRequest(
-            method: "PUT",
+        .put(
+            "/spaces/\(APIPath.escape(spaceId))/local-only",
             template: "/spaces/{id}/local-only",
-            path: "/api/v1/spaces/\(APIPath.escape(spaceId))/local-only",
-            body: .json(SetLocalOnlyBody(localOnly: localOnly)),
-            decode: .json
+            body: .json(SetLocalOnlyBody(localOnly: localOnly))
         )
     }
 
     /// PUT /api/v1/personas/{id}/local-only
     public static func setPersonaLocalOnly(personaId: String, localOnly: Bool) -> APIRequest<LocalOnlyToggleResponse> {
-        APIRequest(
-            method: "PUT",
+        .put(
+            "/personas/\(APIPath.escape(personaId))/local-only",
             template: "/personas/{id}/local-only",
-            path: "/api/v1/personas/\(APIPath.escape(personaId))/local-only",
-            body: .json(SetLocalOnlyBody(localOnly: localOnly)),
-            decode: .json
+            body: .json(SetLocalOnlyBody(localOnly: localOnly))
         )
     }
 
     /// PUT /api/v1/chats/{id}/local-only
     public static func setChatLocalOnly(chatId: String, localOnly: Bool) -> APIRequest<LocalOnlyToggleResponse> {
-        APIRequest(
-            method: "PUT",
+        .put(
+            "/chats/\(APIPath.escape(chatId))/local-only",
             template: "/chats/{id}/local-only",
-            path: "/api/v1/chats/\(APIPath.escape(chatId))/local-only",
-            body: .json(SetLocalOnlyBody(localOnly: localOnly)),
-            decode: .json
+            body: .json(SetLocalOnlyBody(localOnly: localOnly))
         )
     }
 
     /// GET /api/v1/local-models/privacy-locks
     public static func getPrivacyLocks() -> APIRequest<LocalPrivacyLocksResponse> {
-        APIRequest(
-            method: "GET",
-            template: "/local-models/privacy-locks",
-            path: "/api/v1/local-models/privacy-locks",
-            decode: .json
-        )
+        .get("/local-models/privacy-locks")
     }
 }
 

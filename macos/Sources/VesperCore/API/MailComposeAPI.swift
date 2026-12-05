@@ -417,11 +417,9 @@ public enum MailComposeAPI {
 
     /// GET /api/v1/mail/messages/{folder}/{uid}
     public static func readThread(folder: String, uid: Int) -> APIRequest<MailThreadView> {
-        APIRequest(
-            method: "GET",
-            template: "/mail/messages/{folder}/{uid}",
-            path: "/api/v1/mail/messages/\(APIPath.escape(folder))/\(uid)",
-            decode: .json
+        APIRequest.get(
+            "/mail/messages/\(APIPath.escape(folder))/\(uid)",
+            template: "/mail/messages/{folder}/{uid}"
         )
     }
 
@@ -433,101 +431,58 @@ public enum MailComposeAPI {
         title: String = "",
         detail: String = ""
     ) -> APIRequest<API.LibraryItem> {
-        APIRequest(
-            method: "POST",
+        APIRequest.post(
+            "/mail/messages/\(APIPath.escape(folder))/\(uid)/attachments/\(APIPath.escape(partId))/save",
             template: "/mail/messages/{folder}/{uid}/attachments/{part}/save",
-            path: "/api/v1/mail/messages/\(APIPath.escape(folder))/\(uid)/attachments/\(APIPath.escape(partId))/save",
-            body: .json(SaveMailAttachmentBody(title: title, detail: detail)),
-            decode: .json
+            body: .json(SaveMailAttachmentBody(title: title, detail: detail))
         )
     }
 
     /// GET /api/v1/mail/smtp
     public static func getSMTPConfig() -> APIRequest<MailSMTPConfig> {
-        APIRequest(
-            method: "GET",
-            template: "/mail/smtp",
-            path: "/api/v1/mail/smtp",
-            decode: .json
-        )
+        APIRequest.get("/mail/smtp")
     }
 
     /// PUT /api/v1/mail/smtp
     public static func updateSMTPConfig(smtpHost: String, smtpPort: Int) -> APIRequest<MailSMTPConfig> {
-        APIRequest(
-            method: "PUT",
-            template: "/mail/smtp",
-            path: "/api/v1/mail/smtp",
-            body: .json(UpdateMailSMTPBody(smtpHost: smtpHost, smtpPort: smtpPort)),
-            decode: .json
-        )
+        APIRequest.put("/mail/smtp", body: .json(UpdateMailSMTPBody(smtpHost: smtpHost, smtpPort: smtpPort)))
     }
 
     /// GET /api/v1/mail/drafts
     public static func listDrafts(status: String? = nil, limit: Int? = nil) -> APIRequest<MailDraftsResponse> {
-        var params: [URLQueryItem] = []
-        APIQuery.append(&params, "status", status)
-        APIQuery.append(&params, "limit", limit)
-        return APIRequest(
-            method: "GET",
-            template: "/mail/drafts",
-            path: "/api/v1/mail/drafts",
-            query: params,
-            decode: .json
-        )
+        APIRequest.get("/mail/drafts", query: APIQuery.items(("status", status), ("limit", limit)))
     }
 
     /// POST /api/v1/mail/drafts
     public static func createDraft(_ input: MailDraftInput) -> APIRequest<MailDraft> {
-        APIRequest(
-            method: "POST",
-            template: "/mail/drafts",
-            path: "/api/v1/mail/drafts",
-            body: .json(input),
-            decode: .json
-        )
+        APIRequest.post("/mail/drafts", body: .json(input))
     }
 
     /// PATCH /api/v1/mail/drafts/{id}
     public static func updateDraft(id: String, _ input: MailDraftInput) -> APIRequest<MailDraft> {
-        APIRequest(
-            method: "PATCH",
-            template: "/mail/drafts/{id}",
-            path: "/api/v1/mail/drafts/\(APIPath.escape(id))",
-            body: .json(input),
-            decode: .json
-        )
+        APIRequest.patch("/mail/drafts/\(APIPath.escape(id))", template: "/mail/drafts/{id}", body: .json(input))
     }
 
     /// DELETE /api/v1/mail/drafts/{id} (204 No Content)
     public static func deleteDraft(id: String) -> APIRequest<APIEmpty> {
-        APIRequest(
-            method: "DELETE",
-            template: "/mail/drafts/{id}",
-            path: "/api/v1/mail/drafts/\(APIPath.escape(id))",
-            decode: .empty
-        )
+        APIRequest.delete("/mail/drafts/\(APIPath.escape(id))", template: "/mail/drafts/{id}", decode: .empty)
     }
 
     /// POST /api/v1/mail/drafts/{id}/approve (`mode`: `"imap_draft"` | `"send"`)
     public static func approveDraft(id: String, mode: String) -> APIRequest<MailDraft> {
-        APIRequest(
-            method: "POST",
+        APIRequest.post(
+            "/mail/drafts/\(APIPath.escape(id))/approve",
             template: "/mail/drafts/{id}/approve",
-            path: "/api/v1/mail/drafts/\(APIPath.escape(id))/approve",
-            body: .json(ApproveMailDraftBody(mode: mode)),
-            decode: .json
+            body: .json(ApproveMailDraftBody(mode: mode))
         )
     }
 
     /// POST /api/v1/mail/drafts/{id}/reject
     public static func rejectDraft(id: String, reason: String = "") -> APIRequest<MailDraft> {
-        APIRequest(
-            method: "POST",
+        APIRequest.post(
+            "/mail/drafts/\(APIPath.escape(id))/reject",
             template: "/mail/drafts/{id}/reject",
-            path: "/api/v1/mail/drafts/\(APIPath.escape(id))/reject",
-            body: .json(RejectMailDraftBody(reason: reason)),
-            decode: .json
+            body: .json(RejectMailDraftBody(reason: reason))
         )
     }
 

@@ -61,30 +61,46 @@ public struct SkillCuratorSkillInput: Codable, Sendable, Equatable {
     }
 }
 
-extension APIClient {
-    public func listSkillProposals(status: String = "pending") async throws -> [SkillProposal] {
-        let resp: SkillProposalListResponse = try await get("/api/v1/skill-proposals?status=\(status)")
-        return resp.proposals
+public enum SkillProposalsAPI {
+    public static func list(status: String = "pending") -> APIRequest<SkillProposalListResponse> {
+        .get("/skill-proposals", query: APIQuery.items(("status", status)))
     }
 
-    public func approveSkillProposal(id: String) async throws -> SkillProposal {
-        let data = try await request("POST", "/api/v1/skill-proposals/\(id)/approve")
-        return try JSONDecoder().decode(SkillProposalResolveResponse.self, from: data).proposal
+    public static func approve(id: String) -> APIRequest<SkillProposalResolveResponse> {
+        .post("/skill-proposals/\(APIPath.escape(id))/approve", template: "/skill-proposals/{id}/approve")
     }
 
-    public func rejectSkillProposal(id: String) async throws -> SkillProposal {
-        let data = try await request("POST", "/api/v1/skill-proposals/\(id)/reject")
-        return try JSONDecoder().decode(SkillProposalResolveResponse.self, from: data).proposal
+    public static func reject(id: String) -> APIRequest<SkillProposalResolveResponse> {
+        .post("/skill-proposals/\(APIPath.escape(id))/reject", template: "/skill-proposals/{id}/reject")
     }
 
-    public func runSkillCuratorPass(scope: String, targetId: String, skills: [SkillCuratorSkillInput]) async throws -> [SkillProposal] {
-        struct Body: Encodable {
+    public static func runCuratorPass(scope: String, targetId: String, skills: [SkillCuratorSkillInput]) -> APIRequest<SkillProposalListResponse> {
+        struct Body: Encodable, Sendable {
             let scope: String
             let target_id: String
             let skills: [SkillCuratorSkillInput]
         }
-        let body = try JSONEncoder().encode(Body(scope: scope, target_id: targetId, skills: skills))
-        let data = try await request("POST", "/api/v1/skill-proposals/curator-pass", body: body)
-        return try JSONDecoder().decode(SkillProposalListResponse.self, from: data).proposals
+        return .post(
+            "/skill-proposals/curator-pass",
+            body: .json(Body(scope: scope, target_id: targetId, skills: skills))
+        )
+    }
+}
+
+extension APIClient {
+    public func listSkillProposals(status: String = "pending") async throws -> [SkillProposal] {
+        try await send(SkillProposalsAPI.list(status: status)).proposals
+    }
+
+    public func approveSkillProposal(id: String) async throws -> SkillProposal {
+        try await send(SkillProposalsAPI.approve(id: id)).proposal
+    }
+
+    public func rejectSkillProposal(id: String) async throws -> SkillProposal {
+        try await send(SkillProposalsAPI.reject(id: id)).proposal
+    }
+
+    public func runSkillCuratorPass(scope: String, targetId: String, skills: [SkillCuratorSkillInput]) async throws -> [SkillProposal] {
+        try await send(SkillProposalsAPI.runCuratorPass(scope: scope, targetId: targetId, skills: skills)).proposals
     }
 }

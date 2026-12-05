@@ -1307,12 +1307,7 @@ public enum SheetsDataAPI {
 
     /// GET /api/v1/sheets/{id}/bindings
     public static func listBindings(workbookId: String) -> APIRequest<SheetBaseBindingListResponse> {
-        APIRequest(
-            method: "GET",
-            template: "/sheets/{id}/bindings",
-            path: "/api/v1/sheets/\(APIPath.escape(workbookId))/bindings",
-            decode: .json
-        )
+        .get("/sheets/\(APIPath.escape(workbookId))/bindings", template: "/sheets/{id}/bindings")
     }
 
     /// POST /api/v1/sheets/{id}/bindings
@@ -1325,40 +1320,34 @@ public enum SheetsDataAPI {
         columns: [String]? = nil,
         twoWay: Bool = true
     ) -> APIRequest<SheetBaseBindResult> {
-        let body = BindBaseRequestBody(
-            sheetName: sheetName,
-            baseId: baseId,
-            baseName: baseName,
-            queryJson: queryJson,
-            columns: columns,
-            twoWay: twoWay
-        )
-        return APIRequest(
-            method: "POST",
+        .post(
+            "/sheets/\(APIPath.escape(workbookId))/bindings",
             template: "/sheets/{id}/bindings",
-            path: "/api/v1/sheets/\(APIPath.escape(workbookId))/bindings",
-            body: .json(body),
-            decode: .json
+            body: .json(BindBaseRequestBody(
+                sheetName: sheetName,
+                baseId: baseId,
+                baseName: baseName,
+                queryJson: queryJson,
+                columns: columns,
+                twoWay: twoWay
+            ))
         )
     }
 
     /// DELETE /api/v1/sheets/{id}/bindings/{bid}
     public static func deleteBinding(workbookId: String, bindingId: String) -> APIRequest<APIEmpty> {
-        APIRequest(
-            method: "DELETE",
+        .delete(
+            "/sheets/\(APIPath.escape(workbookId))/bindings/\(APIPath.escape(bindingId))",
             template: "/sheets/{id}/bindings/{bid}",
-            path: "/api/v1/sheets/\(APIPath.escape(workbookId))/bindings/\(APIPath.escape(bindingId))",
             decode: .empty
         )
     }
 
     /// POST /api/v1/sheets/{id}/bindings/{bid}/sync
     public static func syncBinding(workbookId: String, bindingId: String) -> APIRequest<SheetBaseBindResult> {
-        APIRequest(
-            method: "POST",
-            template: "/sheets/{id}/bindings/{bid}/sync",
-            path: "/api/v1/sheets/\(APIPath.escape(workbookId))/bindings/\(APIPath.escape(bindingId))/sync",
-            decode: .json
+        .post(
+            "/sheets/\(APIPath.escape(workbookId))/bindings/\(APIPath.escape(bindingId))/sync",
+            template: "/sheets/{id}/bindings/{bid}/sync"
         )
     }
 
@@ -1369,13 +1358,10 @@ public enum SheetsDataAPI {
         sheetName: String? = nil,
         edits: [SheetBasePushEdit]
     ) -> APIRequest<SheetBasePushResult> {
-        let body = PushBaseEditsRequestBody(sheetName: sheetName, edits: edits)
-        return APIRequest(
-            method: "POST",
+        .post(
+            "/sheets/\(APIPath.escape(workbookId))/bindings/\(APIPath.escape(bindingId))/push",
             template: "/sheets/{id}/bindings/{bid}/push",
-            path: "/api/v1/sheets/\(APIPath.escape(workbookId))/bindings/\(APIPath.escape(bindingId))/push",
-            body: .json(body),
-            decode: .json
+            body: .json(PushBaseEditsRequestBody(sheetName: sheetName, edits: edits))
         )
     }
 
@@ -1387,19 +1373,13 @@ public enum SheetsDataAPI {
         sheet: String? = nil,
         range: String? = nil
     ) -> APIRequest<SheetRangeResult> {
-        var params: [URLQueryItem] = []
-        if let sheet, !sheet.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            APIQuery.append(&params, "sheet", sheet)
-        }
-        if let range, !range.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            APIQuery.append(&params, "range", range)
-        }
-        return APIRequest(
-            method: "GET",
+        .get(
+            "/sheets/\(APIPath.escape(workbookId))/range",
             template: "/sheets/{id}/range",
-            path: "/api/v1/sheets/\(APIPath.escape(workbookId))/range",
-            query: params,
-            decode: .json
+            query: APIQuery.items(
+                ("sheet", sheet.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }),
+                ("range", range.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 })
+            )
         )
     }
 
@@ -1416,32 +1396,24 @@ public enum SheetsDataAPI {
         categoryRules: [SheetCategoryRule]? = nil,
         autoCategorizeLocal: Bool = false
     ) -> APIRequest<SheetSmartImportResult> {
-        let body = ImportSmartRequestBody(
-            sheetName: sheetName,
-            kind: kind,
-            content: content,
-            contentBase64: contentBase64,
-            dedupColumns: dedupColumns,
-            categoryRules: categoryRules,
-            autoCategorizeLocal: autoCategorizeLocal
-        )
-        return APIRequest(
-            method: "POST",
+        .post(
+            "/sheets/\(APIPath.escape(workbookId))/import-smart",
             template: "/sheets/{id}/import-smart",
-            path: "/api/v1/sheets/\(APIPath.escape(workbookId))/import-smart",
-            body: .json(body),
-            decode: .json
+            body: .json(ImportSmartRequestBody(
+                sheetName: sheetName,
+                kind: kind,
+                content: content,
+                contentBase64: contentBase64,
+                dedupColumns: dedupColumns,
+                categoryRules: categoryRules,
+                autoCategorizeLocal: autoCategorizeLocal
+            ))
         )
     }
 
     /// GET /api/v1/sheets/{id}/feeds
     public static func listFeeds(workbookId: String) -> APIRequest<SheetDataFeedListResponse> {
-        APIRequest(
-            method: "GET",
-            template: "/sheets/{id}/feeds",
-            path: "/api/v1/sheets/\(APIPath.escape(workbookId))/feeds",
-            decode: .json
-        )
+        .get("/sheets/\(APIPath.escape(workbookId))/feeds", template: "/sheets/{id}/feeds")
     }
 
     /// POST /api/v1/sheets/{id}/feeds
@@ -1457,23 +1429,20 @@ public enum SheetsDataAPI {
         autoCategorizeLocal: Bool = false,
         scheduleMinutes: Int = 0
     ) -> APIRequest<SheetDataFeed> {
-        let body = CreateFeedRequestBody(
-            sheetName: sheetName,
-            name: name,
-            kind: kind,
-            httpRequestId: httpRequestId,
-            jsonPath: jsonPath,
-            dedupColumns: dedupColumns,
-            categoryRules: categoryRules,
-            autoCategorizeLocal: autoCategorizeLocal,
-            scheduleMinutes: scheduleMinutes
-        )
-        return APIRequest(
-            method: "POST",
+        .post(
+            "/sheets/\(APIPath.escape(workbookId))/feeds",
             template: "/sheets/{id}/feeds",
-            path: "/api/v1/sheets/\(APIPath.escape(workbookId))/feeds",
-            body: .json(body),
-            decode: .json
+            body: .json(CreateFeedRequestBody(
+                sheetName: sheetName,
+                name: name,
+                kind: kind,
+                httpRequestId: httpRequestId,
+                jsonPath: jsonPath,
+                dedupColumns: dedupColumns,
+                categoryRules: categoryRules,
+                autoCategorizeLocal: autoCategorizeLocal,
+                scheduleMinutes: scheduleMinutes
+            ))
         )
     }
 
@@ -1491,43 +1460,37 @@ public enum SheetsDataAPI {
         autoCategorizeLocal: Bool? = nil,
         scheduleMinutes: Int? = nil
     ) -> APIRequest<SheetDataFeed> {
-        let body = UpdateFeedRequestBody(
-            sheetName: sheetName,
-            name: name,
-            httpRequestId: httpRequestId,
-            clearHttpRequest: clearHttpRequest,
-            jsonPath: jsonPath,
-            dedupColumns: dedupColumns,
-            categoryRules: categoryRules,
-            autoCategorizeLocal: autoCategorizeLocal,
-            scheduleMinutes: scheduleMinutes
-        )
-        return APIRequest(
-            method: "PATCH",
+        .patch(
+            "/sheets/\(APIPath.escape(workbookId))/feeds/\(APIPath.escape(feedId))",
             template: "/sheets/{id}/feeds/{fid}",
-            path: "/api/v1/sheets/\(APIPath.escape(workbookId))/feeds/\(APIPath.escape(feedId))",
-            body: .json(body),
-            decode: .json
+            body: .json(UpdateFeedRequestBody(
+                sheetName: sheetName,
+                name: name,
+                httpRequestId: httpRequestId,
+                clearHttpRequest: clearHttpRequest,
+                jsonPath: jsonPath,
+                dedupColumns: dedupColumns,
+                categoryRules: categoryRules,
+                autoCategorizeLocal: autoCategorizeLocal,
+                scheduleMinutes: scheduleMinutes
+            ))
         )
     }
 
     /// DELETE /api/v1/sheets/{id}/feeds/{fid}
     public static func deleteFeed(workbookId: String, feedId: String) -> APIRequest<APIEmpty> {
-        APIRequest(
-            method: "DELETE",
+        .delete(
+            "/sheets/\(APIPath.escape(workbookId))/feeds/\(APIPath.escape(feedId))",
             template: "/sheets/{id}/feeds/{fid}",
-            path: "/api/v1/sheets/\(APIPath.escape(workbookId))/feeds/\(APIPath.escape(feedId))",
             decode: .empty
         )
     }
 
     /// POST /api/v1/sheets/{id}/feeds/{fid}/run
     public static func runFeed(workbookId: String, feedId: String) -> APIRequest<SheetRunFeedResult> {
-        APIRequest(
-            method: "POST",
-            template: "/sheets/{id}/feeds/{fid}/run",
-            path: "/api/v1/sheets/\(APIPath.escape(workbookId))/feeds/\(APIPath.escape(feedId))/run",
-            decode: .json
+        .post(
+            "/sheets/\(APIPath.escape(workbookId))/feeds/\(APIPath.escape(feedId))/run",
+            template: "/sheets/{id}/feeds/{fid}/run"
         )
     }
 
@@ -1535,12 +1498,7 @@ public enum SheetsDataAPI {
 
     /// GET /api/v1/sheets/{id}/charts
     public static func listCharts(workbookId: String) -> APIRequest<SheetChartListResponse> {
-        APIRequest(
-            method: "GET",
-            template: "/sheets/{id}/charts",
-            path: "/api/v1/sheets/\(APIPath.escape(workbookId))/charts",
-            decode: .json
-        )
+        .get("/sheets/\(APIPath.escape(workbookId))/charts", template: "/sheets/{id}/charts")
     }
 
     /// POST /api/v1/sheets/{id}/charts
@@ -1555,22 +1513,19 @@ public enum SheetsDataAPI {
         options: JSONValue? = nil,
         position: Int? = nil
     ) -> APIRequest<SheetChartRecord> {
-        let body = CreateChartRequestBody(
-            sheetName: sheetName,
-            title: title,
-            chartType: chartType,
-            rangeA1: rangeA1,
-            categoryCol: categoryCol,
-            valueCols: valueCols,
-            options: options,
-            position: position
-        )
-        return APIRequest(
-            method: "POST",
+        .post(
+            "/sheets/\(APIPath.escape(workbookId))/charts",
             template: "/sheets/{id}/charts",
-            path: "/api/v1/sheets/\(APIPath.escape(workbookId))/charts",
-            body: .json(body),
-            decode: .json
+            body: .json(CreateChartRequestBody(
+                sheetName: sheetName,
+                title: title,
+                chartType: chartType,
+                rangeA1: rangeA1,
+                categoryCol: categoryCol,
+                valueCols: valueCols,
+                options: options,
+                position: position
+            ))
         )
     }
 
@@ -1587,42 +1542,36 @@ public enum SheetsDataAPI {
         options: JSONValue? = nil,
         position: Int? = nil
     ) -> APIRequest<SheetChartRecord> {
-        let body = UpdateChartRequestBody(
-            sheetName: sheetName,
-            title: title,
-            chartType: chartType,
-            rangeA1: rangeA1,
-            categoryCol: categoryCol,
-            valueCols: valueCols,
-            options: options,
-            position: position
-        )
-        return APIRequest(
-            method: "PATCH",
+        .patch(
+            "/sheets/\(APIPath.escape(workbookId))/charts/\(APIPath.escape(chartId))",
             template: "/sheets/{id}/charts/{cid}",
-            path: "/api/v1/sheets/\(APIPath.escape(workbookId))/charts/\(APIPath.escape(chartId))",
-            body: .json(body),
-            decode: .json
+            body: .json(UpdateChartRequestBody(
+                sheetName: sheetName,
+                title: title,
+                chartType: chartType,
+                rangeA1: rangeA1,
+                categoryCol: categoryCol,
+                valueCols: valueCols,
+                options: options,
+                position: position
+            ))
         )
     }
 
     /// DELETE /api/v1/sheets/{id}/charts/{cid}
     public static func deleteChart(workbookId: String, chartId: String) -> APIRequest<APIEmpty> {
-        APIRequest(
-            method: "DELETE",
+        .delete(
+            "/sheets/\(APIPath.escape(workbookId))/charts/\(APIPath.escape(chartId))",
             template: "/sheets/{id}/charts/{cid}",
-            path: "/api/v1/sheets/\(APIPath.escape(workbookId))/charts/\(APIPath.escape(chartId))",
             decode: .empty
         )
     }
 
     /// GET /api/v1/sheets/{id}/charts/{cid}/data
     public static func evaluateChart(workbookId: String, chartId: String) -> APIRequest<SheetEvaluatedChart> {
-        APIRequest(
-            method: "GET",
-            template: "/sheets/{id}/charts/{cid}/data",
-            path: "/api/v1/sheets/\(APIPath.escape(workbookId))/charts/\(APIPath.escape(chartId))/data",
-            decode: .json
+        .get(
+            "/sheets/\(APIPath.escape(workbookId))/charts/\(APIPath.escape(chartId))/data",
+            template: "/sheets/{id}/charts/{cid}/data"
         )
     }
 
@@ -1630,12 +1579,6 @@ public enum SheetsDataAPI {
 
     /// POST /api/v1/sheets/{id}/pivot
     public static func queryPivot(workbookId: String, query: SheetPivotQuery) -> APIRequest<SheetPivotResult> {
-        APIRequest(
-            method: "POST",
-            template: "/sheets/{id}/pivot",
-            path: "/api/v1/sheets/\(APIPath.escape(workbookId))/pivot",
-            body: .json(query),
-            decode: .json
-        )
+        .post("/sheets/\(APIPath.escape(workbookId))/pivot", template: "/sheets/{id}/pivot", body: .json(query))
     }
 }

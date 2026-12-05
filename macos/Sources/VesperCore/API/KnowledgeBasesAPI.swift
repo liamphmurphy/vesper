@@ -527,54 +527,27 @@ public enum KnowledgeBasesAPI {
 
     /// GET /api/v1/knowledge/bases
     public static func listBases() -> APIRequest<KnowledgeBaseListResponse> {
-        APIRequest(
-            method: "GET",
-            template: "/knowledge/bases",
-            path: "/api/v1/knowledge/bases",
-            decode: .json
-        )
+        .get("/knowledge/bases")
     }
 
     /// GET /api/v1/knowledge/bases/{id}
     public static func getBase(id: String) -> APIRequest<KnowledgeBase> {
-        APIRequest(
-            method: "GET",
-            template: "/knowledge/bases/{id}",
-            path: "/api/v1/knowledge/bases/\(APIPath.escape(id))",
-            decode: .json
-        )
+        .get("/knowledge/bases/\(APIPath.escape(id))", template: "/knowledge/bases/{id}")
     }
 
     /// POST /api/v1/knowledge/bases
     public static func createBase(_ input: KnowledgeBaseInput) -> APIRequest<KnowledgeBase> {
-        APIRequest(
-            method: "POST",
-            template: "/knowledge/bases",
-            path: "/api/v1/knowledge/bases",
-            body: .json(input),
-            decode: .json
-        )
+        .post("/knowledge/bases", body: .json(input))
     }
 
     /// PUT /api/v1/knowledge/bases/{id}
     public static func updateBase(id: String, _ input: KnowledgeBaseInput) -> APIRequest<KnowledgeBase> {
-        APIRequest(
-            method: "PUT",
-            template: "/knowledge/bases/{id}",
-            path: "/api/v1/knowledge/bases/\(APIPath.escape(id))",
-            body: .json(input),
-            decode: .json
-        )
+        .put("/knowledge/bases/\(APIPath.escape(id))", template: "/knowledge/bases/{id}", body: .json(input))
     }
 
     /// DELETE /api/v1/knowledge/bases/{id}
     public static func deleteBase(id: String) -> APIRequest<KnowledgeBaseDeleteResponse> {
-        APIRequest(
-            method: "DELETE",
-            template: "/knowledge/bases/{id}",
-            path: "/api/v1/knowledge/bases/\(APIPath.escape(id))",
-            decode: .json
-        )
+        .delete("/knowledge/bases/\(APIPath.escape(id))", template: "/knowledge/bases/{id}")
     }
 
     /// POST /api/v1/knowledge/bases/query
@@ -582,34 +555,17 @@ public enum KnowledgeBasesAPI {
         spec: KnowledgeBaseSpec? = nil,
         raw: String? = nil
     ) -> APIRequest<KnowledgeBaseQueryResult> {
-        APIRequest(
-            method: "POST",
-            template: "/knowledge/bases/query",
-            path: "/api/v1/knowledge/bases/query",
-            body: .json(KnowledgeBaseQueryBody(spec: spec, raw: raw)),
-            decode: .json
-        )
+        .post("/knowledge/bases/query", body: .json(KnowledgeBaseQueryBody(spec: spec, raw: raw)))
     }
 
     /// GET /api/v1/knowledge/bases/{id}/rows
     public static func getBaseRows(id: String) -> APIRequest<KnowledgeBaseQueryResult> {
-        APIRequest(
-            method: "GET",
-            template: "/knowledge/bases/{id}/rows",
-            path: "/api/v1/knowledge/bases/\(APIPath.escape(id))/rows",
-            decode: .json
-        )
+        .get("/knowledge/bases/\(APIPath.escape(id))/rows", template: "/knowledge/bases/{id}/rows")
     }
 
     /// PATCH /api/v1/knowledge/bases/cells
     public static func updateCells(_ updates: [KnowledgeBaseCellUpdate]) -> APIRequest<KnowledgeBasePatchCellsResponse> {
-        APIRequest(
-            method: "PATCH",
-            template: "/knowledge/bases/cells",
-            path: "/api/v1/knowledge/bases/cells",
-            body: .json(KnowledgeBasePatchCellsBody(updates: updates)),
-            decode: .json
-        )
+        .patch("/knowledge/bases/cells", body: .json(KnowledgeBasePatchCellsBody(updates: updates)))
     }
 }
 
