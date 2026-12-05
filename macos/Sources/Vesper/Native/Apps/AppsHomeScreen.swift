@@ -6,12 +6,14 @@ import VesperCore
 struct AppsHomeScreen: View {
     @Environment(NativeScreenContext.self) private var context
     @Environment(\.vesperTheme) private var theme
+    @AppStorage(AppsHomeLogic.showSecondaryToolsDefaultsKey) private var showSecondaryTools = false
 
     @State private var showNewSheet = false
     @State private var initialTemplate: API.NewCustomApp.Template = .blank
     @State private var deleteTarget: API.CustomAppSummary?
     @State private var deletingSlug: String?
     @State private var navSearch = ""
+    @State private var showSecondaryDisclosure = false
     @State private var watchedKeys: [QueryKey] = []
 
     private static let listRequest = API.listCustomApps()
@@ -31,7 +33,8 @@ struct AppsHomeScreen: View {
                 apps: apps,
                 search: navSearch,
                 devWorkspaceEnabled: devEnabled,
-                loading: entry.isFetching && entry.data == nil
+                loading: entry.isFetching && entry.data == nil,
+                showSecondaryTools: showSecondaryTools
             )
         )
 
@@ -141,6 +144,8 @@ struct AppsHomeScreen: View {
                         }
                     }
                 }
+
+                secondaryToolsSection(devEnabled: devEnabled, p: p)
             }
             .frame(maxWidth: 1080, alignment: .leading)
             .padding(28)
@@ -194,6 +199,88 @@ struct AppsHomeScreen: View {
     private func openNew(template: API.NewCustomApp.Template) {
         initialTemplate = template
         showNewSheet = true
+    }
+
+    @ViewBuilder
+    private func secondaryToolsSection(devEnabled: Bool, p: NativePalette) -> some View {
+        let secondaryTools = AppsHomeLogic.secondaryToolEntries(devWorkspaceEnabled: devEnabled)
+        if !secondaryTools.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                if showSecondaryTools {
+                    HStack {
+                        Text("SECONDARY & EXPERIMENTAL TOOLS")
+                            .font(.system(size: 11, weight: .semibold))
+                            .tracking(0.5)
+                            .foregroundStyle(p.tertiaryText)
+                        Spacer()
+                        Text("Visible in Home sidebar")
+                            .font(.system(size: 11))
+                            .foregroundStyle(p.tertiaryText)
+                    }
+                    secondaryToolsGrid(secondaryTools, p: p)
+                } else {
+                    DisclosureGroup(isExpanded: $showSecondaryDisclosure) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("Specialized tools stay tucked away in Home until opted in under Settings \u{2192} Appearance, and remain accessible anytime here or via \u{2318}K.")
+                                .font(.system(size: 12))
+                                .foregroundStyle(p.secondaryText)
+                            secondaryToolsGrid(secondaryTools, p: p)
+                        }
+                        .padding(.top, 8)
+                    } label: {
+                        HStack(spacing: 8) {
+                            Text("SECONDARY & EXPERIMENTAL TOOLS")
+                                .font(.system(size: 11, weight: .semibold))
+                                .tracking(0.5)
+                                .foregroundStyle(p.tertiaryText)
+                            Text("\(secondaryTools.count)")
+                                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                                .foregroundStyle(p.secondaryText)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1)
+                                .background(p.surface, in: Capsule())
+                                .overlay(Capsule().stroke(p.border))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func secondaryToolsGrid(_ tools: [AppsHomeLogic.ToolEntry], p: NativePalette) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 190, maximum: 280), spacing: 10)], spacing: 10) {
+            ForEach(tools) { tool in
+                Button {
+                    context.navigate(tool.href)
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: SidebarIcons.symbolName(tool.icon))
+                            .font(.system(size: 13))
+                            .foregroundStyle(p.secondaryText)
+                            .frame(width: 26, height: 26)
+                            .background(theme.swiftUIColor("surface-raised", fallback: p.surface), in: RoundedRectangle(cornerRadius: 6))
+                            .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border))
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(tool.label)
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(p.text)
+                                .lineLimit(1)
+                            Text(tool.href)
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .foregroundStyle(p.tertiaryText)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 4)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(p.surface, in: RoundedRectangle(cornerRadius: 10))
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
     }
 
     private func handleCommand(_ cmd: NativeCommand) {

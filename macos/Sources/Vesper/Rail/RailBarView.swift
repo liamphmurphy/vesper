@@ -14,6 +14,8 @@ final class RailBarView: NSVisualEffectView {
     private let topStack = RailBarView.makeStack()
     private let middleStack = RailBarView.makeStack()
     private let footStack = RailBarView.makeStack()
+    private let edge = NSBox()
+    private let divider = NSBox()
     private var buttons: [String: RailButton] = [:]
     private var needsYou: NeedsYouPopover?
     private let menuPopover = RailMenuPopover()
@@ -29,8 +31,8 @@ final class RailBarView: NSVisualEffectView {
         setAccessibilityRole(.toolbar)
         setAccessibilityLabel("Right rail")
 
-        let edge = NSBox()
-        edge.boxType = .separator
+        edge.boxType = .custom
+        edge.borderWidth = 0
         edge.translatesAutoresizingMaskIntoConstraints = false
         // A separator box has an intrinsic height of 1 and hugs at 750, above the window's
         // stay-put priority (500). Pinned to the rail's full height, that would shrink the whole
@@ -38,9 +40,10 @@ final class RailBarView: NSVisualEffectView {
         edge.setContentHuggingPriority(.defaultLow, for: .vertical)
         addSubview(edge)
 
-        let divider = NSBox()
-        divider.boxType = .separator
+        divider.boxType = .custom
+        divider.borderWidth = 0
         divider.translatesAutoresizingMaskIntoConstraints = false
+        applySeparatorColors()
         let spacer = NSView()
         spacer.setContentHuggingPriority(.init(1), for: .vertical)
         spacer.setContentCompressionResistancePriority(.init(1), for: .vertical)
@@ -76,9 +79,23 @@ final class RailBarView: NSVisualEffectView {
         return stack
     }
 
+    private func applySeparatorColors() {
+        let separator = currentTheme.nsColor("border", fallback: .separatorColor)
+        edge.fillColor = separator
+        divider.fillColor = separator
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applySeparatorColors()
+    }
+
     /// Shows the page's rail, or nothing when it has none.
     func apply(_ model: RailModel?, theme: ThemeTokens? = nil) {
-        if let theme { currentTheme = theme }
+        if let theme {
+            currentTheme = theme
+            applySeparatorColors()
+        }
         guard let model else {
             needsYou?.close()
             isHidden = true
@@ -109,7 +126,7 @@ final class RailBarView: NSVisualEffectView {
         if item.kind == .needsYou {
             let popover = needsYou ?? NeedsYouPopover(services: services, navigate: { [weak self] path in self?.send(.navigate(path: path)) })
             needsYou = popover
-            popover.toggle(relativeTo: button)
+            popover.toggle(relativeTo: button, theme: currentTheme)
         } else if let menu = item.menu, !menu.isEmpty {
             // A popover that flies out to the left like Needs-you; clicking the same button again closes it.
             if menuPopover.isShown {
@@ -118,7 +135,7 @@ final class RailBarView: NSVisualEffectView {
                 if same { return }
             }
             let itemId = item.id
-            menuPopover.show(item, relativeTo: button) { [weak self] chosen in
+            menuPopover.show(item, relativeTo: button, theme: currentTheme) { [weak self] chosen in
                 self?.send(.railAction(itemId: itemId, menuItemId: chosen))
             }
         } else {
@@ -227,18 +244,21 @@ final class RailButton: NSButton {
         let key = "\(avatar.initials)|\(avatar.color ?? "")|\(avatar.imageUrl ?? "")"
         guard key != avatarKey else { return }
         avatarKey = key
-        image = Self.avatarImage(avatar, picture: nil)
+        let currentTheme = theme
+        image = Self.avatarImage(avatar, picture: nil, theme: currentTheme)
         avatarTask?.cancel()
         guard let url = avatar.imageUrl else { return }
         avatarTask = Task { @MainActor [weak self] in
             guard let picture = await AvatarImages.shared.image(for: url), !Task.isCancelled else { return }
-            self?.image = Self.avatarImage(avatar, picture: picture)
+            guard let self else { return }
+            self.image = Self.avatarImage(avatar, picture: picture, theme: self.theme)
         }
     }
 
     /// A 24pt circle: the picture, else the initials on the avatar's color.
-    static func avatarImage(_ avatar: Avatar, picture: NSImage?) -> NSImage {
+    static func avatarImage(_ avatar: Avatar, picture: NSImage?, theme: ThemeTokens = ThemeTokens(mode: .dark)) -> NSImage {
         let size = NSSize(width: 24, height: 24)
+        let neutralFallback = theme.nsColor("text-secondary", fallback: .secondaryLabelColor)
         let image = NSImage(size: size, flipped: false) { rect in
             let clip = NSBezierPath(ovalIn: rect)
             if let picture {
@@ -247,7 +267,7 @@ final class RailButton: NSButton {
                 picture.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1)
                 NSGraphicsContext.restoreGraphicsState()
             } else {
-                (avatar.color.flatMap { NSColor(Color(cssHex: $0) ?? .gray) } ?? NSColor.systemGray).setFill()
+                (avatar.color.flatMap { Color(cssHex: $0).map { NSColor($0) } } ?? neutralFallback).setFill()
                 clip.fill()
                 let text = NSAttributedString(
                     string: String(avatar.initials.prefix(2)),
@@ -261,19 +281,40 @@ final class RailButton: NSButton {
         return image
     }
 
+    struct AppearanceColors {
+        let tint: NSColor
+        let activeBar: NSColor
+        let background: NSColor
+    }
+
+    static func resolvedColors(
+        for theme: ThemeTokens,
+        isActive: Bool,
+        hovering: Bool,
+        isEnabled: Bool
+    ) -> AppearanceColors {
+        let accent = theme.nsColor("accent", fallback: .controlAccentColor)
+        let text = theme.nsColor("text", fallback: .labelColor)
+        let secondaryText = theme.nsColor("text-secondary", fallback: .secondaryLabelColor)
+        let tint: NSColor = isActive ? accent : (hovering ? text : secondaryText)
+        let selectedFill = theme.nsColor("selected", fallback: accent.withAlphaComponent(0.14))
+        let hoverFill = theme.nsColor("hover", fallback: text.withAlphaComponent(0.08))
+        let background: NSColor = isActive
+            ? selectedFill
+            : (hovering && isEnabled ? hoverFill : .clear)
+        return AppearanceColors(tint: tint, activeBar: accent, background: background)
+    }
+
     var isActiveBarVisible: Bool { !activeBar.isHidden }
 
     private func updateAppearance() {
         let isActive = item?.active == true
-        let accent = theme.nsColor("accent", fallback: .controlAccentColor)
-        contentTintColor = isActive ? accent : (hovering ? .labelColor : .secondaryLabelColor)
+        let colors = Self.resolvedColors(for: theme, isActive: isActive, hovering: hovering, isEnabled: isEnabled)
+        contentTintColor = colors.tint
         activeBar.isHidden = !isActive
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            activeBar.layer?.backgroundColor = accent.cgColor
-            let fill: NSColor = isActive
-                ? accent.withAlphaComponent(0.14)
-                : hovering && isEnabled ? NSColor.labelColor.withAlphaComponent(0.08) : .clear
-            layer?.backgroundColor = fill.cgColor
+            activeBar.layer?.backgroundColor = colors.activeBar.cgColor
+            layer?.backgroundColor = colors.background.cgColor
         }
         setAccessibilitySelected(isActive)
     }
@@ -357,7 +398,7 @@ private final class RailBadgeView: NSView {
     private static func resolvedColor(for tone: Tone, theme: ThemeTokens) -> NSColor {
         switch tone {
         case .neutral:
-            return .secondaryLabelColor
+            return theme.nsColor("text-secondary", fallback: .secondaryLabelColor)
         case .accent:
             return theme.nsColor("accent", fallback: .controlAccentColor)
         case .human:
@@ -437,7 +478,7 @@ private final class RailStatusDot: NSView {
         case .human, .warning:
             color = theme.nsColor("state-human", fallback: .systemOrange)
         case .neutral:
-            color = .secondaryLabelColor
+            color = theme.nsColor("text-secondary", fallback: .secondaryLabelColor)
         case nil:
             color = nil
         }

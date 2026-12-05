@@ -66,22 +66,37 @@ public struct RollbackExecuteResponse: Codable, Sendable, Equatable {
     }
 }
 
+public enum TurnCheckpointsAPI {
+    public static func list(chatId: String) -> APIRequest<TurnCheckpointListResponse> {
+        .get("/chats/\(APIPath.escape(chatId))/checkpoints", template: "/chats/{chatId}/checkpoints")
+    }
+
+    public static func preview(id: String) -> APIRequest<RollbackPreview> {
+        .get("/checkpoints/\(APIPath.escape(id))/preview", template: "/checkpoints/{id}/preview")
+    }
+
+    public static func executeRollback(id: String, selectedFiles: [String]) -> APIRequest<RollbackExecuteResponse> {
+        struct Body: Encodable, Sendable {
+            let selected_files: [String]
+        }
+        return .post(
+            "/checkpoints/\(APIPath.escape(id))/rollback",
+            template: "/checkpoints/{id}/rollback",
+            body: .json(Body(selected_files: selectedFiles))
+        )
+    }
+}
+
 extension APIClient {
     public func listTurnCheckpoints(chatId: String) async throws -> [TurnCheckpoint] {
-        let resp: TurnCheckpointListResponse = try await get("/api/v1/chats/\(chatId)/checkpoints")
-        return resp.checkpoints
+        try await send(TurnCheckpointsAPI.list(chatId: chatId)).checkpoints
     }
 
     public func previewTurnCheckpoint(id: String) async throws -> RollbackPreview {
-        try await get("/api/v1/checkpoints/\(id)/preview")
+        try await send(TurnCheckpointsAPI.preview(id: id))
     }
 
     public func executeTurnRollback(id: String, selectedFiles: [String]) async throws -> RollbackExecuteResponse {
-        struct Body: Encodable {
-            let selected_files: [String]
-        }
-        let body = try JSONEncoder().encode(Body(selected_files: selectedFiles))
-        let data = try await request("POST", "/api/v1/checkpoints/\(id)/rollback", body: body)
-        return try JSONDecoder().decode(RollbackExecuteResponse.self, from: data)
+        try await send(TurnCheckpointsAPI.executeRollback(id: id, selectedFiles: selectedFiles))
     }
 }

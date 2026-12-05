@@ -857,59 +857,30 @@ public struct CodeGraphDefinitionResponse: Codable, Sendable, Equatable, Hashabl
 public enum CodeGraphAPI: Sendable {
     /// GET /api/v1/codegraph/repos
     public static func listRepos() -> APIRequest<CodeGraphReposResponse> {
-        APIRequest(
-            method: "GET",
-            template: "/codegraph/repos",
-            path: "/api/v1/codegraph/repos",
-            decode: .json
-        )
+        .get("/codegraph/repos")
     }
 
     /// POST /api/v1/codegraph/repos
     public static func addRepo(_ input: CodeGraphAddRepoInput) -> APIRequest<CodeGraphRepo> {
-        APIRequest(
-            method: "POST",
-            template: "/codegraph/repos",
-            path: "/api/v1/codegraph/repos",
-            body: .json(input),
-            decode: .json
-        )
+        .post("/codegraph/repos", body: .json(input))
     }
 
     /// DELETE /api/v1/codegraph/repos/{id}
     public static func deleteRepo(id: String) -> APIRequest<APIEmpty> {
-        let escaped = APIPath.escape(id)
-        return APIRequest(
-            method: "DELETE",
-            template: "/codegraph/repos/{id}",
-            path: "/api/v1/codegraph/repos/\(escaped)",
-            decode: .empty
-        )
+        .delete("/codegraph/repos/\(APIPath.escape(id))", template: "/codegraph/repos/{id}", decode: .empty)
     }
 
     /// GET /api/v1/codegraph/packages
     public static func packageGraph(repo: String? = nil, prefix: String? = nil) -> APIRequest<CodeGraphPackagesResponse> {
-        var params: [URLQueryItem] = []
-        if let repo, !repo.isEmpty { APIQuery.append(&params, "repo", repo) }
-        if let prefix, !prefix.isEmpty { APIQuery.append(&params, "prefix", prefix) }
-        return APIRequest(
-            method: "GET",
-            template: "/codegraph/packages",
-            path: "/api/v1/codegraph/packages",
-            query: params,
-            decode: .json
-        )
+        .get("/codegraph/packages", query: APIQuery.items(
+            ("repo", repo.flatMap { $0.isEmpty ? nil : $0 }),
+            ("prefix", prefix.flatMap { $0.isEmpty ? nil : $0 })
+        ))
     }
 
     /// POST /api/v1/codegraph/blast-radius
     public static func blastRadius(_ input: BlastRadiusInput) -> APIRequest<CodeGraphBlastRadiusResponse> {
-        APIRequest(
-            method: "POST",
-            template: "/codegraph/blast-radius",
-            path: "/api/v1/codegraph/blast-radius",
-            body: .json(input),
-            decode: .json
-        )
+        .post("/codegraph/blast-radius", body: .json(input))
     }
 
     /// GET /api/v1/codegraph/dead-symbols
@@ -920,19 +891,13 @@ public enum CodeGraphAPI: Sendable {
         includeTests: Bool = false,
         limit: Int? = nil
     ) -> APIRequest<CodeGraphDeadSymbolsResponse> {
-        var params: [URLQueryItem] = []
-        if let repo, !repo.isEmpty { APIQuery.append(&params, "repo", repo) }
-        if let prefix, !prefix.isEmpty { APIQuery.append(&params, "prefix", prefix) }
-        if let language, !language.isEmpty { APIQuery.append(&params, "language", language) }
-        if includeTests { APIQuery.append(&params, "include_tests", true) }
-        if let limit, limit > 0 { APIQuery.append(&params, "limit", limit) }
-        return APIRequest(
-            method: "GET",
-            template: "/codegraph/dead-symbols",
-            path: "/api/v1/codegraph/dead-symbols",
-            query: params,
-            decode: .json
-        )
+        .get("/codegraph/dead-symbols", query: APIQuery.items(
+            ("repo", repo.flatMap { $0.isEmpty ? nil : $0 }),
+            ("prefix", prefix.flatMap { $0.isEmpty ? nil : $0 }),
+            ("language", language.flatMap { $0.isEmpty ? nil : $0 }),
+            ("include_tests", includeTests ? true : nil),
+            ("limit", limit.flatMap { $0 > 0 ? $0 : nil })
+        ))
     }
 
     /// GET /api/v1/codegraph/symbols
@@ -944,20 +909,14 @@ public enum CodeGraphAPI: Sendable {
         exportedOnly: Bool = false,
         limit: Int? = nil
     ) -> APIRequest<CodeGraphSymbolsResponse> {
-        var params: [URLQueryItem] = []
-        if let repo, !repo.isEmpty { APIQuery.append(&params, "repo", repo) }
-        if let query, !query.isEmpty { APIQuery.append(&params, "query", query) }
-        if let kind, !kind.isEmpty { APIQuery.append(&params, "kind", kind) }
-        if let prefix, !prefix.isEmpty { APIQuery.append(&params, "prefix", prefix) }
-        if exportedOnly { APIQuery.append(&params, "exported_only", true) }
-        if let limit, limit > 0 { APIQuery.append(&params, "limit", limit) }
-        return APIRequest(
-            method: "GET",
-            template: "/codegraph/symbols",
-            path: "/api/v1/codegraph/symbols",
-            query: params,
-            decode: .json
-        )
+        .get("/codegraph/symbols", query: APIQuery.items(
+            ("repo", repo.flatMap { $0.isEmpty ? nil : $0 }),
+            ("query", query.flatMap { $0.isEmpty ? nil : $0 }),
+            ("kind", kind.flatMap { $0.isEmpty ? nil : $0 }),
+            ("prefix", prefix.flatMap { $0.isEmpty ? nil : $0 }),
+            ("exported_only", exportedOnly ? true : nil),
+            ("limit", limit.flatMap { $0 > 0 ? $0 : nil })
+        ))
     }
 
     /// GET /api/v1/codegraph/definition
@@ -967,17 +926,11 @@ public enum CodeGraphAPI: Sendable {
         container: String? = nil,
         path: String? = nil
     ) -> APIRequest<CodeGraphDefinitionResponse> {
-        var params: [URLQueryItem] = []
-        if let repo, !repo.isEmpty { APIQuery.append(&params, "repo", repo) }
-        APIQuery.append(&params, "symbol", symbol)
-        if let container, !container.isEmpty { APIQuery.append(&params, "container", container) }
-        if let path, !path.isEmpty { APIQuery.append(&params, "path", path) }
-        return APIRequest(
-            method: "GET",
-            template: "/codegraph/definition",
-            path: "/api/v1/codegraph/definition",
-            query: params,
-            decode: .json
-        )
+        .get("/codegraph/definition", query: APIQuery.items(
+            ("repo", repo.flatMap { $0.isEmpty ? nil : $0 }),
+            ("symbol", symbol),
+            ("container", container.flatMap { $0.isEmpty ? nil : $0 }),
+            ("path", path.flatMap { $0.isEmpty ? nil : $0 })
+        ))
     }
 }

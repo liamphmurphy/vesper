@@ -138,34 +138,15 @@ public struct UpsertSavedPlaceBody: Codable, Sendable, Equatable {
 
 public extension CalendarAPI {
     static func listPlaces(kind: String? = nil) -> APIRequest<SavedPlaceListResponse> {
-        var params: [URLQueryItem] = []
-        APIQuery.append(&params, "kind", kind)
-        return APIRequest(
-            method: "GET",
-            template: "/calendar/places",
-            path: "/api/v1/calendar/places",
-            query: params,
-            decode: .json
-        )
+        .get("/calendar/places", query: APIQuery.items(("kind", kind)))
     }
 
     static func upsertPlace(_ body: UpsertSavedPlaceBody) -> APIRequest<SavedPlace> {
-        APIRequest(
-            method: "POST",
-            template: "/calendar/places",
-            path: "/api/v1/calendar/places",
-            body: .json(body),
-            decode: .json
-        )
+        .post("/calendar/places", body: .json(body))
     }
 
     static func deletePlace(id: String) -> APIRequest<APIEmpty> {
-        APIRequest(
-            method: "DELETE",
-            template: "/calendar/places/{id}",
-            path: "/api/v1/calendar/places/\(APIPath.escape(id))",
-            decode: .empty
-        )
+        .delete("/calendar/places/\(APIPath.escape(id))", template: "/calendar/places/{id}", decode: .empty)
     }
 }
 

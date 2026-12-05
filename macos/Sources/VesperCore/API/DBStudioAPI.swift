@@ -784,53 +784,27 @@ private struct ExportSheetBody: Encodable, Sendable {
 public enum DBStudioAPI: Sendable {
     /// GET /api/v1/db-studio/connections
     public static func listConnections() -> APIRequest<DBConnectionsResponse> {
-        APIRequest(
-            method: "GET",
-            template: "/db-studio/connections",
-            path: "/api/v1/db-studio/connections",
-            decode: .json
-        )
+        .get("/db-studio/connections")
     }
 
     /// POST /api/v1/db-studio/connections
     public static func createConnection(_ input: DBCreateConnectionInput) -> APIRequest<DBConnection> {
-        APIRequest(
-            method: "POST",
-            template: "/db-studio/connections",
-            path: "/api/v1/db-studio/connections",
-            body: .json(input),
-            decode: .json
-        )
+        .post("/db-studio/connections", body: .json(input))
     }
 
     /// DELETE /api/v1/db-studio/connections/{id} (204 No Content)
     public static func deleteConnection(id: String) -> APIRequest<APIEmpty> {
-        APIRequest(
-            method: "DELETE",
-            template: "/db-studio/connections/{id}",
-            path: "/api/v1/db-studio/connections/\(APIPath.escape(id))",
-            decode: .empty
-        )
+        .delete("/db-studio/connections/\(APIPath.escape(id))", template: "/db-studio/connections/{id}", decode: .empty)
     }
 
     /// POST /api/v1/db-studio/connections/{id}/test
     public static func testConnection(id: String) -> APIRequest<DBConnectionTestResult> {
-        APIRequest(
-            method: "POST",
-            template: "/db-studio/connections/{id}/test",
-            path: "/api/v1/db-studio/connections/\(APIPath.escape(id))/test",
-            decode: .json
-        )
+        .post("/db-studio/connections/\(APIPath.escape(id))/test", template: "/db-studio/connections/{id}/test")
     }
 
     /// GET /api/v1/db-studio/connections/{id}/schema
     public static func inspectSchema(connectionId: String) -> APIRequest<DBSchemaGraph> {
-        APIRequest(
-            method: "GET",
-            template: "/db-studio/connections/{id}/schema",
-            path: "/api/v1/db-studio/connections/\(APIPath.escape(connectionId))/schema",
-            decode: .json
-        )
+        .get("/db-studio/connections/\(APIPath.escape(connectionId))/schema", template: "/db-studio/connections/{id}/schema")
     }
 
     /// GET /api/v1/db-studio/connections/{id}/tables/{schema}/{table}/rows
@@ -843,22 +817,16 @@ public enum DBStudioAPI: Sendable {
         sortCol: String? = nil,
         sortDir: String? = nil
     ) -> APIRequest<DBQueryResult> {
-        var params: [URLQueryItem] = []
-        APIQuery.append(&params, "limit", String(limit))
-        APIQuery.append(&params, "offset", String(offset))
-        if let sortCol, !sortCol.isEmpty {
-            APIQuery.append(&params, "sort_col", sortCol)
-        }
-        if let sortDir, !sortDir.isEmpty {
-            APIQuery.append(&params, "sort_dir", sortDir)
-        }
         let safeSchema = schema.isEmpty ? "main" : schema
-        return APIRequest(
-            method: "GET",
+        return .get(
+            "/db-studio/connections/\(APIPath.escape(connectionId))/tables/\(APIPath.escape(safeSchema))/\(APIPath.escape(table))/rows",
             template: "/db-studio/connections/{id}/tables/{schema}/{table}/rows",
-            path: "/api/v1/db-studio/connections/\(APIPath.escape(connectionId))/tables/\(APIPath.escape(safeSchema))/\(APIPath.escape(table))/rows",
-            query: params,
-            decode: .json
+            query: APIQuery.items(
+                ("limit", limit),
+                ("offset", offset),
+                ("sort_col", sortCol.flatMap { $0.isEmpty ? nil : $0 }),
+                ("sort_dir", sortDir.flatMap { $0.isEmpty ? nil : $0 })
+            )
         )
     }
 
@@ -870,12 +838,10 @@ public enum DBStudioAPI: Sendable {
         maxRows: Int = 500,
         timeoutMs: Int = 10000
     ) -> APIRequest<DBQueryResult> {
-        APIRequest(
-            method: "POST",
+        .post(
+            "/db-studio/connections/\(APIPath.escape(connectionId))/query",
             template: "/db-studio/connections/{id}/query",
-            path: "/api/v1/db-studio/connections/\(APIPath.escape(connectionId))/query",
-            body: .json(RunQueryBody(sql: sql, readOnly: readOnly, maxRows: maxRows, timeoutMs: timeoutMs)),
-            decode: .json
+            body: .json(RunQueryBody(sql: sql, readOnly: readOnly, maxRows: maxRows, timeoutMs: timeoutMs))
         )
     }
 
@@ -885,12 +851,10 @@ public enum DBStudioAPI: Sendable {
         sql: String,
         analyze: Bool = true
     ) -> APIRequest<DBExplainPlan> {
-        APIRequest(
-            method: "POST",
+        .post(
+            "/db-studio/connections/\(APIPath.escape(connectionId))/explain",
             template: "/db-studio/connections/{id}/explain",
-            path: "/api/v1/db-studio/connections/\(APIPath.escape(connectionId))/explain",
-            body: .json(ExplainQueryBody(sql: sql, analyze: analyze)),
-            decode: .json
+            body: .json(ExplainQueryBody(sql: sql, analyze: analyze))
         )
     }
 
@@ -902,48 +866,27 @@ public enum DBStudioAPI: Sendable {
         columns: [String]? = nil,
         rows: [[AnyJSONValue]]? = nil
     ) -> APIRequest<DBExportSheetResponse> {
-        APIRequest(
-            method: "POST",
+        .post(
+            "/db-studio/connections/\(APIPath.escape(connectionId))/export-sheet",
             template: "/db-studio/connections/{id}/export-sheet",
-            path: "/api/v1/db-studio/connections/\(APIPath.escape(connectionId))/export-sheet",
-            body: .json(ExportSheetBody(title: title, sql: sql, columns: columns, rows: rows)),
-            decode: .json
+            body: .json(ExportSheetBody(title: title, sql: sql, columns: columns, rows: rows))
         )
     }
 
     /// GET /api/v1/db-studio/queries?connection_key=...
     public static func listSavedQueries(connectionKey: String? = nil) -> APIRequest<DBSavedQueriesResponse> {
-        var params: [URLQueryItem] = []
-        if let connectionKey, !connectionKey.isEmpty {
-            APIQuery.append(&params, "connection_key", connectionKey)
-        }
-        return APIRequest(
-            method: "GET",
-            template: "/db-studio/queries",
-            path: "/api/v1/db-studio/queries",
-            query: params,
-            decode: .json
-        )
+        .get("/db-studio/queries", query: APIQuery.items(
+            ("connection_key", connectionKey.flatMap { $0.isEmpty ? nil : $0 })
+        ))
     }
 
     /// POST /api/v1/db-studio/queries
     public static func saveQuery(_ input: DBSaveQueryInput) -> APIRequest<DBSavedQuery> {
-        APIRequest(
-            method: "POST",
-            template: "/db-studio/queries",
-            path: "/api/v1/db-studio/queries",
-            body: .json(input),
-            decode: .json
-        )
+        .post("/db-studio/queries", body: .json(input))
     }
 
     /// DELETE /api/v1/db-studio/queries/{id} (204 No Content)
     public static func deleteSavedQuery(id: String) -> APIRequest<APIEmpty> {
-        APIRequest(
-            method: "DELETE",
-            template: "/db-studio/queries/{id}",
-            path: "/api/v1/db-studio/queries/\(APIPath.escape(id))",
-            decode: .empty
-        )
+        .delete("/db-studio/queries/\(APIPath.escape(id))", template: "/db-studio/queries/{id}", decode: .empty)
     }
 }

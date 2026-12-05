@@ -96,6 +96,7 @@ final class WindowRootController: NSViewController, NSUserInterfaceValidations {
             guard let self else { return }
             if let applied = self.appliedRail, applied.model == model, applied.theme == theme { return }
             self.appliedRail = (model, theme)
+            self.pillModel.theme = theme
             self.railWidth?.constant = model == nil ? 0 : RailBarView.width
             self.rail?.apply(model, theme: theme)
         }
@@ -274,6 +275,7 @@ private final class FloatingStatusPillModel {
     var sawDownload = false
     var justFinished = false
     var expanded = false
+    var theme: ThemeTokens?
 }
 
 private struct ConnectingPillView: View {
@@ -281,35 +283,50 @@ private struct ConnectingPillView: View {
     let model: FloatingStatusPillModel
 
     var body: some View {
+        let theme = model.theme ?? app.effectiveTheme()
+        let p = theme.palette
         let prep = app.stack?.sandboxPrep
-        if model.justFinished && prep == nil {
-            HStack(spacing: 7) {
-                Image(systemName: "checkmark.circle.fill").font(.system(size: 12, weight: .semibold)).foregroundStyle(.green)
-                Text("Sandbox ready — runs are unlocked").font(.system(size: 11.5, weight: .semibold)).lineLimit(1)
+        Group {
+            if model.justFinished && prep == nil {
+                let doneColor = theme.swiftUIColor("state-done", fallback: .green)
+                HStack(spacing: 7) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(doneColor)
+                    Text("Sandbox ready — runs are unlocked")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(p.text)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 13).padding(.vertical, 6)
+                .background(.regularMaterial, in: Capsule())
+                .overlay(Capsule().stroke(doneColor.opacity(0.35), lineWidth: 0.9))
+                .shadow(color: .black.opacity(0.14), radius: 10, y: 3)
+                .allowsHitTesting(false)
+            } else if let prep, prep.stage != .warming || model.sawDownload {
+                sandboxPill(prep, theme: theme)
+            } else {
+                let subtitle = app.stack?.health.title ?? "Connecting…"
+                HStack(spacing: 7) {
+                    ProgressView().controlSize(.mini)
+                    Text(subtitle.isEmpty ? "Connecting…" : subtitle)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(p.secondaryText)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 12).padding(.vertical, 6)
+                .background(.regularMaterial, in: Capsule())
+                .overlay(Capsule().stroke(p.border, lineWidth: 0.75))
+                .shadow(color: .black.opacity(0.12), radius: 8, y: 2)
+                .allowsHitTesting(false)
             }
-            .padding(.horizontal, 13).padding(.vertical, 6)
-            .background(.regularMaterial, in: Capsule())
-            .overlay(Capsule().stroke(Color.green.opacity(0.35), lineWidth: 0.9))
-            .shadow(color: .black.opacity(0.14), radius: 10, y: 3)
-            .allowsHitTesting(false)
-        } else if let prep, prep.stage != .warming || model.sawDownload {
-            sandboxPill(prep)
-        } else {
-            let subtitle = app.stack?.health.title ?? "Connecting…"
-            HStack(spacing: 7) {
-                ProgressView().controlSize(.mini)
-                Text(subtitle.isEmpty ? "Connecting…" : subtitle)
-                    .font(.system(size: 11.5, weight: .medium)).foregroundStyle(.secondary).lineLimit(1)
-            }
-            .padding(.horizontal, 12).padding(.vertical, 6)
-            .background(.regularMaterial, in: Capsule())
-            .overlay(Capsule().stroke(Color.primary.opacity(0.1), lineWidth: 0.75))
-            .shadow(color: .black.opacity(0.12), radius: 8, y: 2)
-            .allowsHitTesting(false)
         }
+        .environment(\.vesperTheme, theme)
     }
 
-    private func sandboxPill(_ prep: SandboxPrepState) -> some View {
+    private func sandboxPill(_ prep: SandboxPrepState, theme: ThemeTokens) -> some View {
+        let p = theme.palette
+        let errorColor = theme.swiftUIColor("pill-blocked-fg", fallback: .red)
         let detail = prep.stage == .downloading
             ? [prep.bytesSummary, prep.etaText].compactMap { $0 }.joined(separator: " · ")
             : ""
@@ -318,59 +335,74 @@ private struct ConnectingPillView: View {
                 ZStack(alignment: .bottom) {
                     HStack(spacing: 8) {
                         if prep.stage == .failed {
-                            Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 11.5)).foregroundStyle(.red)
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(errorColor)
                         } else {
                             ProgressView().controlSize(.mini)
                         }
-                        Text(prep.pillHeadline).font(.system(size: 11.5, weight: .semibold)).lineLimit(1)
+                        Text(prep.pillHeadline)
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(p.text)
+                            .lineLimit(1)
                         if let pct = prep.percentInt, prep.stage == .downloading {
-                            Text("·").foregroundStyle(.tertiary)
-                            Text("\(pct)%").font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                                .monospacedDigit().foregroundStyle(Color.accentColor)
+                            Text("·").foregroundStyle(p.tertiaryText)
+                            Text("\(pct)%")
+                                .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                                .monospacedDigit()
+                                .foregroundStyle(p.accent)
                         }
                         if !detail.isEmpty {
-                            Text(detail).font(.system(size: 11, design: .monospaced))
-                                .monospacedDigit().foregroundStyle(.secondary).lineLimit(1)
+                            Text(detail)
+                                .font(.system(size: 11, design: .monospaced))
+                                .monospacedDigit()
+                                .foregroundStyle(p.secondaryText)
+                                .lineLimit(1)
                         }
                         Image(systemName: model.expanded ? "chevron.up" : "chevron.down")
-                            .font(.system(size: 9.5, weight: .semibold)).foregroundStyle(.tertiary)
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(p.tertiaryText)
                     }
                     .padding(.horizontal, 13).padding(.vertical, 7)
 
                     if let fraction = prep.fraction, prep.stage == .downloading || prep.stage == .verifying {
                         GeometryReader { geo in
                             ZStack(alignment: .leading) {
-                                Rectangle().fill(Color.primary.opacity(0.08))
-                                Rectangle().fill(Color.accentColor)
+                                Rectangle().fill(p.hover)
+                                Rectangle().fill(p.accent)
                                     .frame(width: max(0, geo.size.width * min(1, max(0, fraction))))
                             }
                         }.frame(height: 2)
                     }
                 }
                 .background(.regularMaterial, in: Capsule()).clipShape(Capsule())
-                .overlay(Capsule().stroke(prep.stage == .failed ? Color.red.opacity(0.4) : Color.primary.opacity(0.14), lineWidth: 0.8))
+                .overlay(Capsule().stroke(prep.stage == .failed ? errorColor.opacity(0.4) : p.border, lineWidth: 0.8))
                 .shadow(color: .black.opacity(0.18), radius: 10, y: 3)
             }
             .buttonStyle(.plain)
 
-            if model.expanded { sandboxDetailPopover(prep) }
+            if model.expanded { sandboxDetailPopover(prep, theme: theme) }
         }
     }
 
-    private func sandboxDetailPopover(_ prep: SandboxPrepState) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+    private func sandboxDetailPopover(_ prep: SandboxPrepState, theme: ThemeTokens) -> some View {
+        let p = theme.palette
+        return VStack(alignment: .leading, spacing: 8) {
             if prep.stage == .failed {
                 Text(prep.errorDetail ?? "The sandbox image couldn't be downloaded.")
-                    .font(.system(size: 11.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(p.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
             } else {
                 HStack(spacing: 10) {
-                    stageChip("Download", done: prep.stage != .downloading, active: prep.stage == .downloading)
-                    stageChip("Verify SHA-256", done: prep.stage == .warming, active: prep.stage == .verifying)
-                    stageChip("Warm VM", done: false, active: prep.stage == .warming)
+                    stageChip("Download", done: prep.stage != .downloading, active: prep.stage == .downloading, theme: theme)
+                    stageChip("Verify SHA-256", done: prep.stage == .warming, active: prep.stage == .verifying, theme: theme)
+                    stageChip("Warm VM", done: false, active: prep.stage == .warming, theme: theme)
                 }
                 Text(prep.rateText.map { "Transfer rate \($0) · One-time setup per release, resumes automatically." }
                      ?? "One-time setup per release. Safe to quit — downloads resume automatically.")
-                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                    .font(.system(size: 11))
+                    .foregroundStyle(p.secondaryText)
             }
             HStack(spacing: 8) {
                 Spacer(minLength: 0)
@@ -380,17 +412,20 @@ private struct ConnectingPillView: View {
         }
         .padding(11).frame(width: 340, alignment: .leading)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.primary.opacity(0.14), lineWidth: 0.8))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(p.border, lineWidth: 0.8))
         .shadow(color: .black.opacity(0.22), radius: 14, y: 5)
     }
 
-    private func stageChip(_ label: String, done: Bool, active: Bool) -> some View {
-        HStack(spacing: 4) {
+    private func stageChip(_ label: String, done: Bool, active: Bool, theme: ThemeTokens) -> some View {
+        let p = theme.palette
+        let doneColor = theme.swiftUIColor("state-done", fallback: .green)
+        return HStack(spacing: 4) {
             Image(systemName: done ? "checkmark.circle.fill" : (active ? "circle.inset.filled" : "circle"))
                 .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(done ? Color.green : (active ? Color.accentColor : Color.secondary))
-            Text(label).font(.system(size: 11, weight: active ? .semibold : .regular))
-                .foregroundStyle(active || done ? .primary : .secondary)
+                .foregroundStyle(done ? doneColor : (active ? p.accent : p.secondaryText))
+            Text(label)
+                .font(.system(size: 11, weight: active ? .semibold : .regular))
+                .foregroundStyle(active || done ? p.text : p.secondaryText)
         }
     }
 }

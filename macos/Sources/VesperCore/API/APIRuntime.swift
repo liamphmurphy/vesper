@@ -194,6 +194,124 @@ public struct APIRequest<Response: Sendable>: Sendable {
     public var key: QueryKey { QueryKey(path: path, template: template, query: APIQuery.encode(query)) }
 }
 
+extension APIRequest {
+    private static func normalizePath(_ route: String) -> String {
+        if route.hasPrefix("/api/v1/") || route == "/api/v1" { return route }
+        return route.hasPrefix("/") ? "/api/v1" + route : "/api/v1/" + route
+    }
+
+    private static func normalizeTemplate(_ route: String, _ template: String?) -> String {
+        if let template { return template }
+        if route.hasPrefix("/api/v1/") { return String(route.dropFirst("/api/v1".count)) }
+        return route.hasPrefix("/") ? route : "/" + route
+    }
+
+    public static func get(
+        _ route: String,
+        template: String? = nil,
+        query: [URLQueryItem] = [],
+        headers: [String: String] = [:],
+        decode: APIDecoding<Response>
+    ) -> APIRequest<Response> {
+        APIRequest(method: "GET", template: normalizeTemplate(route, template), path: normalizePath(route), query: query, headers: headers, decode: decode)
+    }
+
+    public static func post(
+        _ route: String,
+        template: String? = nil,
+        query: [URLQueryItem] = [],
+        headers: [String: String] = [:],
+        body: APIRequestBody? = nil,
+        decode: APIDecoding<Response>
+    ) -> APIRequest<Response> {
+        APIRequest(method: "POST", template: normalizeTemplate(route, template), path: normalizePath(route), query: query, headers: headers, body: body, decode: decode)
+    }
+
+    public static func put(
+        _ route: String,
+        template: String? = nil,
+        query: [URLQueryItem] = [],
+        headers: [String: String] = [:],
+        body: APIRequestBody? = nil,
+        decode: APIDecoding<Response>
+    ) -> APIRequest<Response> {
+        APIRequest(method: "PUT", template: normalizeTemplate(route, template), path: normalizePath(route), query: query, headers: headers, body: body, decode: decode)
+    }
+
+    public static func patch(
+        _ route: String,
+        template: String? = nil,
+        query: [URLQueryItem] = [],
+        headers: [String: String] = [:],
+        body: APIRequestBody? = nil,
+        decode: APIDecoding<Response>
+    ) -> APIRequest<Response> {
+        APIRequest(method: "PATCH", template: normalizeTemplate(route, template), path: normalizePath(route), query: query, headers: headers, body: body, decode: decode)
+    }
+
+    public static func delete(
+        _ route: String,
+        template: String? = nil,
+        query: [URLQueryItem] = [],
+        headers: [String: String] = [:],
+        body: APIRequestBody? = nil,
+        decode: APIDecoding<Response>
+    ) -> APIRequest<Response> {
+        APIRequest(method: "DELETE", template: normalizeTemplate(route, template), path: normalizePath(route), query: query, headers: headers, body: body, decode: decode)
+    }
+}
+
+extension APIRequest where Response: Decodable {
+    public static func get(
+        _ route: String,
+        template: String? = nil,
+        query: [URLQueryItem] = [],
+        headers: [String: String] = [:]
+    ) -> APIRequest<Response> {
+        .get(route, template: template, query: query, headers: headers, decode: .json)
+    }
+
+    public static func post(
+        _ route: String,
+        template: String? = nil,
+        query: [URLQueryItem] = [],
+        headers: [String: String] = [:],
+        body: APIRequestBody? = nil
+    ) -> APIRequest<Response> {
+        .post(route, template: template, query: query, headers: headers, body: body, decode: .json)
+    }
+
+    public static func put(
+        _ route: String,
+        template: String? = nil,
+        query: [URLQueryItem] = [],
+        headers: [String: String] = [:],
+        body: APIRequestBody? = nil
+    ) -> APIRequest<Response> {
+        .put(route, template: template, query: query, headers: headers, body: body, decode: .json)
+    }
+
+    public static func patch(
+        _ route: String,
+        template: String? = nil,
+        query: [URLQueryItem] = [],
+        headers: [String: String] = [:],
+        body: APIRequestBody? = nil
+    ) -> APIRequest<Response> {
+        .patch(route, template: template, query: query, headers: headers, body: body, decode: .json)
+    }
+
+    public static func delete(
+        _ route: String,
+        template: String? = nil,
+        query: [URLQueryItem] = [],
+        headers: [String: String] = [:],
+        body: APIRequestBody? = nil
+    ) -> APIRequest<Response> {
+        .delete(route, template: template, query: query, headers: headers, body: body, decode: .json)
+    }
+}
+
 /// Identifies a cached query: its path segments (after `/api/v1`) and query string. `resources` are
 /// the template's literal segments (`tickets`, `runs`, `board`…), which server change hints name.
 public struct QueryKey: Hashable, Sendable, CustomStringConvertible {
@@ -231,6 +349,7 @@ public protocol APIQueryValue: Sendable {
 
 extension String: APIQueryValue { public var apiQueryValues: [String] { [self] } }
 extension Int: APIQueryValue { public var apiQueryValues: [String] { [String(self)] } }
+extension Int64: APIQueryValue { public var apiQueryValues: [String] { [String(self)] } }
 extension Double: APIQueryValue { public var apiQueryValues: [String] { [String(self)] } }
 extension Bool: APIQueryValue { public var apiQueryValues: [String] { [self ? "true" : "false"] } }
 extension Array: APIQueryValue where Element: APIQueryValue {
@@ -245,6 +364,18 @@ public enum APIQuery {
     public static func append<V: APIQueryValue>(_ query: inout [URLQueryItem], _ name: String, _ value: V?) {
         guard let value else { return }
         for v in value.apiQueryValues { query.append(URLQueryItem(name: name, value: v)) }
+    }
+
+    /// Builds a query-item list from `(name, value)` pairs, omitting `nil` values.
+    public static func items(_ pairs: (String, (any APIQueryValue)?)...) -> [URLQueryItem] {
+        var out: [URLQueryItem] = []
+        for (name, value) in pairs {
+            guard let value else { continue }
+            for v in value.apiQueryValues {
+                out.append(URLQueryItem(name: name, value: v))
+            }
+        }
+        return out
     }
 
     public static func set<V: APIQueryValue>(_ headers: inout [String: String], _ name: String, _ value: V?) {
