@@ -9,6 +9,7 @@ import (
 )
 
 func TestParseMailTriageVerdictsSanitizesAndFallsBack(t *testing.T) {
+	t.Parallel()
 	id1 := uuid.NewString()
 	id2 := uuid.NewString()
 	id3 := uuid.NewString()
@@ -35,6 +36,7 @@ func TestParseMailTriageVerdictsSanitizesAndFallsBack(t *testing.T) {
 }
 
 func TestBuildMailTriagePromptIncludesInjectionBoundary(t *testing.T) {
+	t.Parallel()
 	acct := store.MailAccount{
 		DefaultFolder:  "Low Priority",
 		AllowedFolders: []string{"Low Priority", "Newsletters"},

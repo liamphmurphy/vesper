@@ -10,6 +10,7 @@ import (
 // The moderation classifier tells refusals from other failures, and keeps the
 // detail short, on one line and free of secrets.
 func TestClassifyImageFailure(t *testing.T) {
+	t.Parallel()
 	sensitive := map[string]string{"KEY": "sk-secret-123456"}
 	for _, tc := range []struct {
 		res  harness.Result
@@ -37,6 +38,7 @@ func TestClassifyImageFailure(t *testing.T) {
 
 // The person-visible message says whether moderation refused the image.
 func TestImageFailureMessage(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ kind, reason, want string }{
 		{imageFailError, "timed out", "Couldn't create the image: timed out."},
 		{imageFailModeration, "rejected by moderation", "The image request was rejected by moderation."},

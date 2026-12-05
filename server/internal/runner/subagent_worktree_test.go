@@ -97,26 +97,34 @@ func initTestOriginRepo(t *testing.T, files map[string]string) string {
 	return origin
 }
 
+// assertNoLeftoverSubagentWorktrees waits for the subagents' worktrees to be
+// removed. A job's worktree is removed after the job is recorded as done,
+// which is what lets the parent turn go on, so it can briefly outlive it.
 func assertNoLeftoverSubagentWorktrees(t *testing.T, wsDir string) {
 	t.Helper()
 	wtBase := filepath.Join(wsDir, ".vesper-run", "subagent-worktrees")
-	entries, err := os.ReadDir(wtBase)
-	if os.IsNotExist(err) {
-		return
-	}
-	if err != nil {
-		t.Fatalf("read subagent-worktrees dir: %v", err)
-	}
-	if len(entries) != 0 {
-		var names []string
-		for _, ent := range entries {
-			names = append(names, ent.Name())
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		entries, err := os.ReadDir(wtBase)
+		if os.IsNotExist(err) || (err == nil && len(entries) == 0) {
+			return
 		}
-		t.Fatalf("leftover subagent worktrees: %v", names)
+		if err != nil {
+			t.Fatalf("read subagent-worktrees dir: %v", err)
+		}
+		if time.Now().After(deadline) {
+			var names []string
+			for _, ent := range entries {
+				names = append(names, ent.Name())
+			}
+			t.Fatalf("leftover subagent worktrees: %v", names)
+		}
+		time.Sleep(25 * time.Millisecond)
 	}
 }
 
 func TestSubagentWorktreeParallelDisjointSynthesis(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	origin := initTestOriginRepo(t, map[string]string{
 		"README.md": "# Test Repo\n",
@@ -210,6 +218,7 @@ func TestSubagentWorktreeParallelDisjointSynthesis(t *testing.T) {
 }
 
 func TestSubagentWorktreeParallelConflictDetection(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	origin := initTestOriginRepo(t, map[string]string{
 		"shared.txt": "line 1\nline 2 original\nline 3\n",
@@ -289,6 +298,7 @@ func TestSubagentWorktreeParallelConflictDetection(t *testing.T) {
 }
 
 func TestCodeGraphMCPToolsEndToEnd(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	origin := initTestOriginRepo(t, map[string]string{
 		"greeter/greeter.go": `package greeter

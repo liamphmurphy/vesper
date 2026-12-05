@@ -38,6 +38,7 @@ func (e env) waitedOnChecks(run store.Run) bool {
 // A sub agent that leaves its work uncommitted gets the failure back in its own
 // session and fixes it; the main agent is woken once, with the passing result.
 func TestCheckFailureIsSentBackToTheSubAgent(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	logPath := filepath.Join(t.TempDir(), "log.jsonl")
 	e.setenv("FAKE_HARNESS_MODE", "delegate_script")
@@ -89,6 +90,7 @@ func TestCheckFailureIsSentBackToTheSubAgent(t *testing.T) {
 // A test command that keeps failing is sent back twice; the third result goes
 // to the main agent, once.
 func TestCheckFailureBouncesAreBounded(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.setenv("FAKE_HARNESS_MODE", "delegate_script")
 	e.setenv("FAKE_HARNESS_DELEGATIONS", script(t, []args{{"task": "Write FILE=docs/a.txt", "allowed_paths": []string{"docs/"}, "test_command": "echo still broken; exit 3"}}))
@@ -120,6 +122,7 @@ func TestCheckFailureBouncesAreBounded(t *testing.T) {
 
 // A delegation with nothing to check completes at once, as before.
 func TestEmptyContractCompletesWithoutChecksWait(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.setenv("FAKE_HARNESS_MODE", "delegate_script")
 	e.setenv("FAKE_HARNESS_DELEGATIONS", script(t, []args{{"task": "Write FILE=docs/a.txt"}}))
@@ -140,6 +143,7 @@ func TestEmptyContractCompletesWithoutChecksWait(t *testing.T) {
 // Cancelling the main agent while its sub agent waits on its checks cancels
 // the sub agent; the checks finishing afterwards change nothing.
 func TestCancelledParentCancelsChildWaitingOnChecks(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	hold := filepath.Join(t.TempDir(), "release")
 	e.setenv("FAKE_HARNESS_MODE", "delegate_script")

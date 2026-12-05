@@ -96,6 +96,7 @@ func lastSystemMessage(e env, chatID uuid.UUID) string {
 // harness blocked writing it and never sent the answer the runner waited on.
 // 1 MiB is past any OS pipe buffer; in a microVM a single byte was enough.
 func TestWarmSessionOpenDrainsStderr(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	warmClaude(t, e, `
 sys.stderr.write("warning: noisy startup\n" * 50000)
@@ -120,6 +121,7 @@ sys.stderr.flush()`)
 // Stopping a chat whose harness never finishes starting must stop it, not
 // wait out the turn's whole runtime budget.
 func TestWarmSessionOpenStopsOnCancel(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	warmClaude(t, e, `time.sleep(3600)`)
 
@@ -145,6 +147,7 @@ func TestWarmSessionOpenStopsOnCancel(t *testing.T) {
 // A harness that exits before answering `initialize` fails the turn with what
 // it printed, rather than a bare exit code.
 func TestWarmSessionOpenFailureReportsStderr(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	warmClaude(t, e, `
 sys.stderr.write("Error: unable to get local issuer certificate\n")

@@ -10,6 +10,7 @@ import (
 // workspace freed; the chat's next message starts a new segment with the
 // conversation so far as a handoff.
 func TestIdleChatSegmentEndsAndFreesWorkspace(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.setenv("FAKE_HARNESS_MODE", "chat")
 	chat := e.startChat("Message one")
@@ -56,6 +57,7 @@ func TestIdleChatSegmentEndsAndFreesWorkspace(t *testing.T) {
 // Deleting a chat cancels its segment; the sweep still removes the scratch
 // workspace (unlike a cancelled ticket run, a chat has no unpushed work).
 func TestDeletedChatWorkspaceIsSwept(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.setenv("FAKE_HARNESS_MODE", "chat")
 	chat := e.startChat("Hello")

@@ -17,6 +17,7 @@ import (
 )
 
 func TestRunnerAdaptivePollIntervals(t *testing.T) {
+	t.Parallel()
 	r := &Runner{}
 	active, idle := r.pollIntervals()
 	if active != time.Second || idle != 30*time.Second {
@@ -52,6 +53,7 @@ func TestRunnerAdaptivePollIntervals(t *testing.T) {
 }
 
 func TestClassifyRunnerNotify(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		channel, payload string
 		tick, sched, cap bool
@@ -78,6 +80,7 @@ func TestClassifyRunnerNotify(t *testing.T) {
 }
 
 func TestWorkNotifyTriggersFireOnVesperWork(t *testing.T) {
+	t.Parallel()
 	pool := testdb.New(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -213,6 +216,7 @@ func TestWorkNotifyTriggersFireOnVesperWork(t *testing.T) {
 }
 
 func TestIdleMicroVMRunnerDoesNotSelfNotify(t *testing.T) {
+	t.Parallel()
 	pool := testdb.New(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -275,6 +279,7 @@ func TestIdleMicroVMRunnerDoesNotSelfNotify(t *testing.T) {
 }
 
 func TestIdleClaimsDoNotFireVesperWork(t *testing.T) {
+	t.Parallel()
 	pool := testdb.New(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

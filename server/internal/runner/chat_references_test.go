@@ -52,6 +52,7 @@ func lastCodexLine(t *testing.T, logPath string) map[string]string {
 // them gets the reference files written into the Codex step's workspace and
 // attached to its prompt as images, and only the ones it asked for.
 func TestChatImageJobUsesReferences(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.setenv("FAKE_HARNESS_MODE", "chat-image")
 	e.setenv("FAKE_IMAGE_REFERENCES", "persona,person")
@@ -126,6 +127,7 @@ func TestChatImageJobUsesReferences(t *testing.T) {
 // generate_image refuses a reference the person hasn't set, so the model can
 // ask again without it; nothing is queued.
 func TestChatImageJobMissingReference(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.setenv("FAKE_IMAGE_REFERENCES", "person")
 	chat, logPath := e.imageChat(t, "ok", "image: me as a pirate")
@@ -146,6 +148,7 @@ func TestChatImageJobMissingReference(t *testing.T) {
 // A Codex chat that makes its own images gets the references in its
 // workspace each turn, named in the prompt; a cleared one is blanked.
 func TestCodexChatGetsReferences(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.setenv("FAKE_HARNESS_MODE", "chat")
 	logPath := filepath.Join(t.TempDir(), "harness.log")

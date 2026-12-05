@@ -13,6 +13,7 @@ import (
 // same session answers the new message together with the previous one and
 // what the stopped reply had written and called.
 func TestChatInterruptMergesStoppedReply(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.setenv("FAKE_HARNESS_MODE", "chat")
 	chat := e.startChat("Warm up")
@@ -70,6 +71,7 @@ func TestChatInterruptMergesStoppedReply(t *testing.T) {
 
 // Stop drops an interruption that is still waiting: nothing answers it.
 func TestChatStopDropsWaitingInterruption(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.setenv("FAKE_HARNESS_MODE", "chat")
 	chat := e.startChat("slow")

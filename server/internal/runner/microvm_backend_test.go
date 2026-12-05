@@ -22,6 +22,7 @@ import (
 )
 
 func TestMicroVMBackendContract(t *testing.T) {
+	t.Parallel()
 	b := &MicroVM{
 		Driver:             &microvm.MemDriver{},
 		StateDir:           t.TempDir(),
@@ -56,6 +57,7 @@ func TestMicroVMBackendContract(t *testing.T) {
 }
 
 func TestVZMicroVMBackendEndToEnd(t *testing.T) {
+	t.Parallel()
 	kernel, rootfs := requireRunnerVZImages(t)
 
 	apiMux := http.NewServeMux()
@@ -241,6 +243,7 @@ func requireRunnerVZImages(t *testing.T) (kernel, rootfs string) {
 // A process without logins that exits while a turn runs (the code review's
 // git batch in a coding chat) must not sweep the turn's Claude login.
 func TestVZCredentialSweepSparesRunningTurn(t *testing.T) {
+	t.Parallel()
 	kernel, rootfs := requireRunnerVZImages(t)
 	b := &MicroVM{
 		Driver:             microvm.NewVZDriver(),
@@ -308,6 +311,7 @@ func TestVZCredentialSweepSparesRunningTurn(t *testing.T) {
 // An agy turn's conversation outlives the turn, so the next one can resume it
 // with --conversation, while its login and the MCP token in its config don't.
 func TestVZAgySweepKeepsConversation(t *testing.T) {
+	t.Parallel()
 	kernel, rootfs := requireRunnerVZImages(t)
 	b := &MicroVM{
 		Driver:             microvm.NewVZDriver(),
@@ -351,6 +355,7 @@ func TestVZAgySweepKeepsConversation(t *testing.T) {
 // After a process exits, the guest is asked to remove agy's login and config
 // but not its conversations; if it can't list them, all of agy's home goes.
 func TestMicroVMSweepKeepsAgyConversation(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name       string
 		listFails  bool
@@ -423,6 +428,7 @@ func TestMicroVMSweepKeepsAgyConversation(t *testing.T) {
 }
 
 func TestAgySweepPaths(t *testing.T) {
+	t.Parallel()
 	// ~/.gemini after an agy 1.5.9 turn, walked two deep.
 	home := []guestproto.DirEntry{
 		{Rel: "config", IsDir: true},
@@ -469,6 +475,7 @@ func TestAgySweepPaths(t *testing.T) {
 }
 
 func TestCredentialHolds(t *testing.T) {
+	t.Parallel()
 	const claude = "/home/node/.claude/.credentials.json"
 	const agy = "/home/node/.gemini/oauth_creds.json"
 	sweep := []string{claude, "/home/node/.codex/auth.json", "/home/node/.gemini", "/home/node/.ssh"}
@@ -494,6 +501,7 @@ func TestCredentialHolds(t *testing.T) {
 }
 
 func TestMicroVMStartResolvesRelativeDirAndFiles(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var gotReqs []guestproto.ExecReq
 	drv := &microvm.MemDriver{Handler: func(_ context.Context, conn net.Conn) {

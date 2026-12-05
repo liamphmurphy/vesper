@@ -64,6 +64,7 @@ func withServices(e env, key string) {
 // A turn runs with its services up, sees what they expose, joins their
 // network, and they are stopped when it ends.
 func TestTurnRunsWithItsServices(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	b := &svcBackend{Fake: e.runner.Backend.(*runner.Fake)}
 	e.runner.Backend = b
@@ -85,6 +86,7 @@ func TestTurnRunsWithItsServices(t *testing.T) {
 
 // A service that can't start fails the run, saying which and why.
 func TestTurnFailsWhenItsServicesDont(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	b := &svcBackend{Fake: e.runner.Backend.(*runner.Fake), fail: errors.New("service postgres: exited with code 1")}
 	e.runner.Backend = b
@@ -98,6 +100,7 @@ func TestTurnFailsWhenItsServicesDont(t *testing.T) {
 
 // The fake runner can't start services: the turn runs anyway and says so.
 func TestFakeRunnerSkipsServices(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.dispatch("PAY-214")
 	withServices(e, "PAY-214")
@@ -133,6 +136,7 @@ func (b *learnBackend) Start(ctx context.Context, runID string, spec runner.Exec
 // turn's service before the first turn, and a tool the agent installs is
 // remembered for the next run.
 func TestTestEnvironmentIsInferredUsedAndLearned(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	repo := t.TempDir()
 	ci := "jobs:\n  test:\n    services:\n      postgres:\n        image: postgres:17-alpine\n        ports: [\"5432:5432\"]\n" +
@@ -248,6 +252,7 @@ func codingChatWithRecipe(e env, repo string) uuid.UUID {
 // services while its checkout is prepared rather than after, and the turn
 // still runs with them up.
 func TestCodingChatStartsServicesDuringSetup(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.setenv("FAKE_HARNESS_MODE", "chat")
 	chat := codingChatWithRecipe(e, bareRepo(t))
@@ -308,6 +313,7 @@ func (b *slowServicesBackend) Start(ctx context.Context, runID string, spec runn
 // A chat turn's persona starts while its services are still starting; its
 // shell commands wait for them and then see what they expose.
 func TestChatHarnessStartsBeforeServicesAreReady(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.setenv("FAKE_HARNESS_MODE", "chat")
 	chat := codingChatWithRecipe(e, bareRepo(t))
@@ -331,6 +337,7 @@ func TestChatHarnessStartsBeforeServicesAreReady(t *testing.T) {
 
 // Services that fail don't fail a gated turn: its shell commands say why.
 func TestGatedChatTurnSurvivesFailedServices(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.setenv("FAKE_HARNESS_MODE", "chat")
 	chat := codingChatWithRecipe(e, bareRepo(t))
@@ -350,6 +357,7 @@ func TestGatedChatTurnSurvivesFailedServices(t *testing.T) {
 // A turn that ends before its services are up doesn't wait for them, and
 // abandoning them isn't reported as their failure.
 func TestQuickChatTurnDoesNotWaitForServices(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.setenv("FAKE_HARNESS_MODE", "chat")
 	chat := codingChatWithRecipe(e, bareRepo(t))
@@ -366,6 +374,7 @@ func TestQuickChatTurnDoesNotWaitForServices(t *testing.T) {
 // Services started alongside a checkout that then fails are removed with
 // the failed turn, which never runs the harness.
 func TestCodingChatStopsServicesWhenSetupFails(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.setenv("FAKE_HARNESS_MODE", "chat")
 	chat := codingChatWithRecipe(e, bareRepo(t))

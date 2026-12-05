@@ -11,6 +11,7 @@ import (
 // checkout without another sub agent run, and Done then accepts the review's
 // changes_requested only when the reviewer said its tests cover every finding.
 func TestReviewReproRecheckClearsDone(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		coversAll bool
@@ -58,6 +59,7 @@ func TestReviewReproRecheckClearsDone(t *testing.T) {
 // A repro that already passes doesn't demonstrate the findings: the reviewer's
 // branch is not merged and the main agent is told why.
 func TestPassingReproIsNotMerged(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.setenv("FAKE_HARNESS_MODE", "delegate_script")
 	e.setenv("FAKE_HARNESS_DELEGATIONS", script(t, []args{
@@ -85,6 +87,7 @@ func TestPassingReproIsNotMerged(t *testing.T) {
 // HEAD) or after the main agent changed the reviewer's tests, so Done stays
 // refused.
 func TestRecheckRefusesDirtyOrEditedTests(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, fix, repro, dirty, want string }{
 		{"dirty", "app.txt", "test -f checks/fix_test.sh && grep -q fixed app.txt", "scratch.txt", "uncommitted changes (scratch.txt)"},
 		{"edited tests", "checks/fix_test.sh", "grep -q fixed checks/fix_test.sh", "", "The reviewer's test files differ from what it committed"},

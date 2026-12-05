@@ -81,6 +81,7 @@ func TestFakeEnvLayersOverProcessEnv(t *testing.T) {
 }
 
 func TestFakeStdinRoundTrip(t *testing.T) {
+	t.Parallel()
 	b := &Fake{Dir: t.TempDir()}
 	ctx := context.Background()
 	if err := b.EnsureWorkspace(ctx, "stdin-1"); err != nil {

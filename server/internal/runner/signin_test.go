@@ -184,6 +184,7 @@ func ended(s store.SignIn) bool {
 }
 
 func TestGitHubSignInStoresToken(t *testing.T) {
+	t.Parallel()
 	e := newSignInEnv(t, `echo '! First copy your one-time code: AB12-CD34' >&2
 echo 'Open this URL to continue in your web browser: https://github.com/login/device' >&2
 sleep 1
@@ -205,6 +206,7 @@ printf '\nVESPER_GH_TOKEN=gho_abcdefghijklmnop0123\n'`)
 }
 
 func TestCodexSignInStoresAuthFile(t *testing.T) {
+	t.Parallel()
 	e := newSignInEnv(t, `printf '1. Open this link\n   \033[94mhttps://auth.openai.com/codex/device\033[0m\n\n2. Enter this one-time code \033[90m(expires in 15 minutes)\033[0m\n   WXYZ-12345\n'
 sleep 1
 mkdir -p "$HOME/.codex"
@@ -225,6 +227,7 @@ printf '{"auth_mode":"chatgpt","tokens":{"refresh_token":"r","account_id":"a"}}'
 // Claude's page shows a code the person pastes back: it reaches the CLI's
 // terminal once, and the ~/.claude/.credentials.json file it saves is stored on exit.
 func TestClaudeSignInRelaysPastedCode(t *testing.T) {
+	t.Parallel()
 	e := newSignInEnv(t, `printf 'Browser\033[1Cdidn'"'"'t\033[1Copen?\r\n\033[32mhttps://claude.com/cai/oauth/authorize?code=true&state=x\033[0m\r\n\r\nPaste code here if prompted > '
 read code
 mkdir -p "$HOME/.claude"
@@ -262,6 +265,7 @@ printf '{"claudeAiOauth":{"accessToken":"sk-ant-oat01-%s","refreshToken":"sk-ant
 }
 
 func TestSignInCancelStopsTheCLI(t *testing.T) {
+	t.Parallel()
 	e := newSignInEnv(t, `echo '! First copy your one-time code: AB12-CD34'; echo 'https://github.com/login/device'; exec sleep 60`)
 	s := e.start(t, "github")
 	e.waitFor(t, s.ID, func(s store.SignIn) bool { return s.Url != "" })
@@ -278,6 +282,7 @@ func TestSignInCancelStopsTheCLI(t *testing.T) {
 }
 
 func TestSignInFailureHidesSecrets(t *testing.T) {
+	t.Parallel()
 	e := newSignInEnv(t, `echo 'one-time code: AB12-CD34 https://github.com/login/device'; sleep 1; echo 'oops gho_leakedleakedleaked'; exit 1`)
 	s := e.start(t, "github")
 	got := e.waitFor(t, s.ID, ended)
@@ -287,6 +292,7 @@ func TestSignInFailureHidesSecrets(t *testing.T) {
 }
 
 func TestExpireSignInsEndsOrphans(t *testing.T) {
+	t.Parallel()
 	e := newSignInEnv(t, `true`)
 	s, err := e.q.CreateSignIn(e.ctx, store.CreateSignInParams{WorkspaceID: e.ws, Provider: "codex", RequestedBy: e.me, ExpiresAt: time.Now().Add(time.Minute)})
 	if err != nil {
@@ -307,6 +313,7 @@ func TestExpireSignInsEndsOrphans(t *testing.T) {
 func ptr[T any](v T) *T { return &v }
 
 func TestTerminalText(t *testing.T) {
+	t.Parallel()
 	in := "\x1b7\x1b8Welcome\x1b[1Cto\x1b[3CClaude\r\n\x1b]0;title\x07\x1b[>0q\x1b[94mhttps://claude.com/x?a=1\x1b[0m"
 	if got := terminalText(in); got != "Welcome to   Claude\nhttps://claude.com/x?a=1" {
 		t.Fatalf("%q", got)
@@ -314,6 +321,7 @@ func TestTerminalText(t *testing.T) {
 }
 
 func TestSignInURLAllowed(t *testing.T) {
+	t.Parallel()
 	for link, want := range map[string]bool{
 		"https://claude.com/cai/oauth/authorize?x=1": true,
 		"https://claude.ai/oauth":                    true,
@@ -367,6 +375,7 @@ func (f *fakeSignInProc) Kill() error        { return nil }
 func (f *fakeSignInProc) Close()             {}
 
 func TestAntigravitySignInProvider(t *testing.T) {
+	t.Parallel()
 	prov, ok := signInProviders["antigravity"]
 	if !ok || !prov.pastes || !prov.tty {
 		t.Fatalf("unexpected antigravity provider config: %+v %v", prov, ok)
@@ -407,6 +416,7 @@ func (w *writeLog) Write(b []byte) (int, error) {
 }
 
 func TestTypeCodePressesEnterSeparately(t *testing.T) {
+	t.Parallel()
 	var w writeLog
 	start := time.Now()
 	if err := typeCode(context.Background(), &w, "abc#def"); err != nil {

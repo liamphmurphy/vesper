@@ -96,6 +96,7 @@ func (b *stubDepBackend) StartDockerProxy(_ context.Context, runID, _, _ string)
 }
 
 func TestVMDepsTickInstallsApprovedPackagesAndCapability(t *testing.T) {
+	t.Parallel()
 	pool := testdb.New(t)
 	ctx := context.Background()
 	arts := &artifacts.Service{Pool: pool}
@@ -265,6 +266,7 @@ func TestVMDepsTickInstallsApprovedPackagesAndCapability(t *testing.T) {
 }
 
 func TestVMDepsTickRunsCacheJobsAndUpdatesHeartbeat(t *testing.T) {
+	t.Parallel()
 	pool := testdb.New(t)
 	ctx := context.Background()
 	arts := &artifacts.Service{Pool: pool}

@@ -6,6 +6,7 @@ import (
 )
 
 func TestContextWriterThrottlesWrites(t *testing.T) {
+	t.Parallel()
 	var writes []int64
 	cw := &contextWriter{write: func(n int64) { writes = append(writes, n) }}
 	cw.observe(100)

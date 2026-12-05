@@ -17,6 +17,7 @@ import (
 // Context refs attached to a message are delivered as generated-name files
 // under .vesper-run/context/ for that turn and listed in the turn's prompt.
 func TestChatContextRefsAreDeliveredPerTurn(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.setenv("FAKE_HARNESS_MODE", "chat")
 	var art uuid.UUID

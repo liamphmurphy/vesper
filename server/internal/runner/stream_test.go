@@ -33,6 +33,7 @@ func (c *capturePublisher) deltas() []realtime.ChatDeltaEvent {
 }
 
 func TestChatDeltaStreamerImmediateFirstTokenCoalesceRedactAndReset(t *testing.T) {
+	t.Parallel()
 	pub := &capturePublisher{}
 	chatID, runID, turnID := uuid.New(), uuid.New(), uuid.New()
 	s := newChatDeltaStreamer(pub, chatID, runID, turnID, map[string]string{

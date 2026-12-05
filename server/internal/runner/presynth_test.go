@@ -20,6 +20,7 @@ import (
 // then as one request for the whole reply under the key the speech endpoint
 // uses, so the client joins it instead of paying for a second request.
 func TestOnlySpokenTurnsPreSynthesizeTheirWholeReply(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	k := make([]byte, 32)
 	_, _ = rand.Read(k)

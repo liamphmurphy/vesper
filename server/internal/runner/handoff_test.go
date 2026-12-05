@@ -11,6 +11,7 @@ import (
 
 // A long run's handoff is its state brief plus a short tail, not its history.
 func TestHandoffPromptOfLongRunStaysSmall(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.dispatch("PAY-214")
 	e.until("waiting for approval", e.state("PAY-214=waiting"))

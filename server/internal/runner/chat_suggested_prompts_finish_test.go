@@ -11,6 +11,7 @@ import (
 )
 
 func TestFinishChatTurnExtractsSuggestedPromptsAndStripsOpening(t *testing.T) {
+	t.Parallel()
 	r, c, turn := completionTest(t)
 	ctx := context.WithValue(context.Background(), executionKey{}, turn.ExecutionToken)
 	res := harness.Result{
@@ -46,6 +47,7 @@ func TestFinishChatTurnExtractsSuggestedPromptsAndStripsOpening(t *testing.T) {
 }
 
 func TestFinishChatTurnSuppressesSuggestedPromptsWhenFollowupQueued(t *testing.T) {
+	t.Parallel()
 	r, c, turn := completionTest(t)
 	ctx := context.WithValue(context.Background(), executionKey{}, turn.ExecutionToken)
 	chat, err := r.q().ChatSessionForRun(ctx, &c.run.ID)

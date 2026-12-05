@@ -20,6 +20,7 @@ import (
 )
 
 func TestMicroVMBalloonAndWarmTTL(t *testing.T) {
+	t.Parallel()
 	drv := &microvm.MemDriver{
 		Handler: func(_ context.Context, conn net.Conn) {
 			f, err := guestproto.ReadFrame(conn)
@@ -103,6 +104,7 @@ func TestMicroVMBalloonAndWarmTTL(t *testing.T) {
 }
 
 func TestMicroVMDeferredCacheDrop(t *testing.T) {
+	t.Parallel()
 	var drops atomic.Int32
 	drv := &microvm.MemDriver{
 		Handler: func(_ context.Context, conn net.Conn) {
@@ -208,6 +210,7 @@ func vzHelperRSSKiB() int64 {
 }
 
 func TestVZConcurrentRunsAndMemoryReclaim(t *testing.T) {
+	t.Parallel()
 	kernel, rootfs := requireRunnerVZImages(t)
 	ctx := context.Background()
 

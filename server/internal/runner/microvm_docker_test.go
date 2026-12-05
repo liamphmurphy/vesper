@@ -12,6 +12,7 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestCreateGuestServiceContainerRecoversFromNameConflict409(t *testing.T) {
+	t.Parallel()
 	b := &MicroVM{}
 	cname := serviceContainerName("run1-3", "postgres")
 	var calls []string
@@ -67,6 +68,7 @@ func TestCreateGuestServiceContainerRecoversFromNameConflict409(t *testing.T) {
 }
 
 func TestCreateGuestServiceContainerDoesNotDeleteOnNonConflictError(t *testing.T) {
+	t.Parallel()
 	b := &MicroVM{}
 	cname := serviceContainerName("run1-3", "postgres")
 	deleteCalled := false

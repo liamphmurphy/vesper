@@ -14,6 +14,7 @@ import (
 // message in that chat, and reaches the persona in the prompt of the next
 // turn (once), with the mockup_id a revision needs. Posting it starts no turn.
 func TestMockupReviewReachesTheNextChatTurn(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.setenv("FAKE_HARNESS_MODE", "chat")
 	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Project: "PAY", Message: &runs.ChatMessageInput{Body: "Mock up the checkout"}})

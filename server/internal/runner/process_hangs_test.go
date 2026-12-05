@@ -16,6 +16,7 @@ import (
 )
 
 func TestOversizedHarnessLineFailsWithoutBlockingWriter(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ stream, command string }{
 		{"stderr", "head -c 6291456 /dev/zero >&2"},
 		{"stdout", "head -c 34603008 /dev/zero"},
@@ -71,6 +72,7 @@ func (p *heldProcess) Kill() error         { p.once.Do(func() { close(p.killed) 
 func (p *heldProcess) Wait() (int, error)  { <-p.killed; return 137, nil }
 
 func TestWatchdogStopsProcessWhileDatabaseIsBlocked(t *testing.T) {
+	t.Parallel()
 	for _, runtime := range []bool{false, true} {
 		t.Run(map[bool]string{false: "shutdown", true: "runtime"}[runtime], func(t *testing.T) {
 			pool := testdb.New(t)

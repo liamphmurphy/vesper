@@ -40,6 +40,7 @@ func (s *spyEvents) PublishEphemeral(payload any) {
 }
 
 func TestChatLiveTokenStreamingViaFakeHarness(t *testing.T) {
+	t.Parallel()
 	for _, h := range []string{agentdef.HarnessClaudeCode, agentdef.HarnessAntigravity} {
 		t.Run(h, func(t *testing.T) {
 			testChatLiveTokenStreamingForHarness(t, h)

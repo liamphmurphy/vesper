@@ -12,6 +12,7 @@ import (
 // Git credentials stay on the host: the fetch proxy and host-side pushes use
 // them, so no form of one reaches a VM process's environment.
 func TestMicroVMKeepsGitCredentialsOnTheHost(t *testing.T) {
+	t.Parallel()
 	for _, k := range []string{SSHKeyEnv, "GH_TOKEN", "GITHUB_TOKEN", envName("git:pat"), ClaudeAuthEnv, CodexAuthEnv, AntigravityAuthEnv} {
 		if !hostOnlyEnv(k) {
 			t.Errorf("%s would enter the VM", k)
@@ -27,6 +28,7 @@ func TestMicroVMKeepsGitCredentialsOnTheHost(t *testing.T) {
 // With no SSH key in the VM, SSH remotes on github.com must fetch through
 // the host proxy like HTTPS ones. git itself resolves the URLs here.
 func TestMicroVMRoutesGitHubRemotesThroughTheProxy(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}

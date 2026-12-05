@@ -50,6 +50,7 @@ func (e env) switchSetup(h, model string) store.ChatSession {
 }
 
 func TestChatHarnessSwitchStartsFreshSegmentWithHandoff(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	chat := e.switchSetup(agentdef.HarnessClaudeCode, "opus-5.5")
 	first := e.chatRun(chat.ID)
@@ -99,6 +100,7 @@ func TestChatHarnessSwitchStartsFreshSegmentWithHandoff(t *testing.T) {
 }
 
 func TestChatModelSwitchKeepsSession(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ harness, from, to string }{
 		{agentdef.HarnessClaudeCode, "opus-5.5", "sonnet-5.5"},
 		{agentdef.HarnessCodex, "gpt-5.5", "gpt-5.4"},

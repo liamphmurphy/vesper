@@ -14,6 +14,7 @@ import (
 // claimed so the next runner's Recover re-runs it. Marking it done stranded
 // the run in "running" with no turn, holding its agent's only slot forever.
 func TestShutdownMidTurnRequeuesTheTurn(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.setenv("FAKE_HARNESS_MODE", "slow")
 	e.dispatch("PAY-224")
@@ -53,6 +54,7 @@ func TestShutdownMidTurnRequeuesTheTurn(t *testing.T) {
 // A run cancelled while it waits for a slot says so, rather than "ended
 // without an outcome", and the runner never sets it up.
 func TestCancelBeforeStartSaysWhy(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.dispatch("PAY-214")
 	run := e.run("PAY-214")
@@ -89,6 +91,7 @@ func (b *blockingCleanupBackend) Cleanup(ctx context.Context) error {
 // OnHeartbeat must only clear the startup state after the first heartbeat row
 // is in Postgres, so GET /api/v1/runner never flashes online=false, starting=false.
 func TestRunnerOnHeartbeatClearsStartingAfterRegistration(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	var starting atomic.Bool
 	starting.Store(true)

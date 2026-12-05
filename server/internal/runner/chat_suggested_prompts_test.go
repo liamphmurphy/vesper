@@ -14,6 +14,7 @@ import (
 // A persona with suggest_followups enabled receives the followups guidance in
 // AGENTS.md; turning the toggle off omits it on the very next turn.
 func TestChatFollowupPromptGuidanceRespectsPersonaToggle(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.setenv("FAKE_HARNESS_MODE", "chat")
 	if err := e.setOverride(agentdef.Override{Harness: agentdef.HarnessClaudeCode, Model: "opus-5.5"}); err != nil {

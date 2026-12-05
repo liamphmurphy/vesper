@@ -46,6 +46,7 @@ func holdSetup(t *testing.T) (env, string) {
 }
 
 func TestHoldBacksOffWithoutResetTime(t *testing.T) {
+	t.Parallel()
 	e, logPath := holdSetup(t)
 	run := e.run("PAY-214")
 	if run.HoldResetKnown || run.HoldAttempts != 1 || run.HoldUntil == nil {
@@ -72,6 +73,7 @@ func TestHoldBacksOffWithoutResetTime(t *testing.T) {
 }
 
 func TestHoldResumesAfterParsedReset(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	logPath := filepath.Join(t.TempDir(), "log.jsonl")
 	e.setenv("FAKE_HARNESS_LOG", logPath)
@@ -112,6 +114,7 @@ func TestHoldResumesAfterParsedReset(t *testing.T) {
 }
 
 func TestCancelDuringHold(t *testing.T) {
+	t.Parallel()
 	e, logPath := holdSetup(t)
 	run := e.run("PAY-214")
 	e.control(run.ID, "cancel")
@@ -127,6 +130,7 @@ func TestCancelDuringHold(t *testing.T) {
 }
 
 func TestManualResumeDuringHold(t *testing.T) {
+	t.Parallel()
 	e, logPath := holdSetup(t)
 	run := e.run("PAY-214")
 	e.setenv("FAKE_HARNESS_MODE", "complete")
@@ -141,6 +145,7 @@ func TestManualResumeDuringHold(t *testing.T) {
 }
 
 func TestMaxHoldTimeFails(t *testing.T) {
+	t.Parallel()
 	e, _ := holdSetup(t)
 	run := e.run("PAY-214")
 	// Not due yet: the limit applies even to a reset time beyond it.
@@ -154,6 +159,7 @@ func TestMaxHoldTimeFails(t *testing.T) {
 }
 
 func TestMaxHoldAttemptsFails(t *testing.T) {
+	t.Parallel()
 	e, _ := holdSetup(t)
 	e.runner.Cfg.MaxHoldAttempts = 1
 	e.due(e.run("PAY-214").ID)
@@ -164,6 +170,7 @@ func TestMaxHoldAttemptsFails(t *testing.T) {
 }
 
 func TestNonQuotaFailureIsNotHeld(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.setenv("FAKE_HARNESS_MODE", "crash")
 	e.dispatch("PAY-214")
@@ -192,6 +199,7 @@ func (e env) withRepo() string {
 }
 
 func TestCheckpointRecoveredByNextRun(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	bare := e.withRepo()
 	e.setenv("FAKE_HARNESS_MODE", "quota")
@@ -234,6 +242,7 @@ func TestCheckpointRecoveredByNextRun(t *testing.T) {
 }
 
 func TestFailedCheckpointKeepsWorkspace(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	bare := e.withRepo()
 	e.setenv("FAKE_HARNESS_MODE", "quota")
@@ -260,6 +269,7 @@ func TestFailedCheckpointKeepsWorkspace(t *testing.T) {
 }
 
 func TestCheckpointSkipsWorkAlreadyOnOrigin(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.withRepo()
 	e.setenv("FAKE_HARNESS_MODE", "complete")

@@ -9,6 +9,7 @@ import (
 )
 
 func TestSetupScriptSSH(t *testing.T) {
+	t.Parallel()
 	script := SetupScriptForBranch("", "", "feat", "A", "a@x", nil)
 	for _, want := range []string{"StrictHostKeyChecking=yes", "known_hosts", "core.sshCommand"} {
 		if !strings.Contains(script, want) {
@@ -36,6 +37,7 @@ func TestSetupScriptSSH(t *testing.T) {
 }
 
 func TestSetupScriptClonesIntoWorkspaceWithLazyagentsDir(t *testing.T) {
+	t.Parallel()
 	git := func(dir string, args ...string) {
 		t.Helper()
 		cmd := exec.Command("git", args...)
@@ -82,6 +84,7 @@ func TestSetupScriptClonesIntoWorkspaceWithLazyagentsDir(t *testing.T) {
 }
 
 func TestSetupScriptStacksOnEpicBranch(t *testing.T) {
+	t.Parallel()
 	git := func(dir string, args ...string) string {
 		t.Helper()
 		cmd := exec.Command("git", args...)
@@ -141,6 +144,7 @@ func TestSetupScriptStacksOnEpicBranch(t *testing.T) {
 // With VESPER_SSH_DIR set (the Docker backend's home volume), nothing of
 // the key lands in the checkout, which may be a folder on the person's machine.
 func TestSetupScriptSSHDirKeepsKeyOutOfCheckout(t *testing.T) {
+	t.Parallel()
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

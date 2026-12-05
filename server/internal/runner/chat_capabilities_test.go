@@ -48,6 +48,7 @@ func gitIn(t *testing.T, dir string, args ...string) string {
 // A coding chat gets the persona's repo on its own branch, can push that
 // branch and nothing else, and a fresh segment resumes the pushed work.
 func TestCodingChatRepoSetupPushAndResume(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.setenv("FAKE_HARNESS_MODE", "chat")
 	if err := e.setOverride(agentdef.Override{Harness: agentdef.HarnessClaudeCode, Model: "opus-5.5"}); err != nil {
@@ -141,6 +142,7 @@ func TestCodingChatRepoSetupPushAndResume(t *testing.T) {
 // turn on (even within a segment), and goes back to their primary once that
 // address leaves their profile.
 func TestCodingChatCommitsAsPickedEmail(t *testing.T) {
+	t.Parallel()
 	const commitAuthor = "git commit -q --allow-empty -m turn && git log -1 --format='author=%ae committer=%ce'"
 	e := setup(t)
 	e.setenv("FAKE_HARNESS_MODE", "chat")
@@ -208,6 +210,7 @@ func (e env) postSh(id uuid.UUID, command string) string {
 // generation, whose outbox the segment's setup makes) ends the segment, so the
 // next message runs with the new spec; an unchanged persona keeps resuming.
 func TestCapabilityChangeEndsSegment(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.setenv("FAKE_HARNESS_MODE", "chat")
 	if err := e.setOverride(agentdef.Override{Harness: agentdef.HarnessCodex, Model: "gpt-5.5"}); err != nil {
@@ -288,6 +291,7 @@ func (b *putBlobs) Delete(_ context.Context, bucket, key string) error {
 // stored and bound to the assistant message as generated attachments; other
 // files, links and extras past the limit are skipped.
 func TestImageHarvest(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.setenv("FAKE_HARNESS_MODE", "chat")
 	if err := e.setOverride(agentdef.Override{Harness: agentdef.HarnessCodex, Model: "gpt-5.5"}); err != nil {
@@ -379,6 +383,7 @@ func TestImageHarvest(t *testing.T) {
 // Generated images count toward their own per-person cap: past it nothing is
 // harvested, the file stays in the outbox, and the run records why.
 func TestImageHarvestQuota(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.setenv("FAKE_HARNESS_MODE", "chat")
 	if err := e.setOverride(agentdef.Override{Harness: agentdef.HarnessCodex, Model: "gpt-5.5"}); err != nil {
@@ -419,6 +424,7 @@ func TestImageHarvestQuota(t *testing.T) {
 
 // A reply keeps its svg-image fence only while its speaker has the capability.
 func TestChatSVGFenceFollowsCapability(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.setenv("FAKE_HARNESS_MODE", "chat")
 	ps := &personas.Service{Pool: e.pool}
@@ -448,6 +454,7 @@ func TestChatSVGFenceFollowsCapability(t *testing.T) {
 // CLI session resumes, and the model is told what changed so it doesn't rely
 // on what it concluded earlier in the conversation.
 func TestChatRefreshesToolsAndInstructionsInPlace(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.setenv("FAKE_HARNESS_MODE", "chat")
 	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Project: "PAY", Title: "Notes", Message: &runs.ChatMessageInput{Body: "one"}})

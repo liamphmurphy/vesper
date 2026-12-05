@@ -17,6 +17,7 @@ import (
 // turn of the same segment, a harness switch's fresh segment keeps it, and a
 // deleted persona falls back to the built-in Assistant (no persona section).
 func TestChatPersonaAppliesPerTurn(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.setenv("FAKE_HARNESS_MODE", "chat")
 	if err := e.setOverride(agentdef.Override{Harness: agentdef.HarnessClaudeCode, Model: "opus-5.5"}); err != nil {

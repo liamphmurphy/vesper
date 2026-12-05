@@ -17,6 +17,7 @@ import (
 // Planning runs render exactly as before and never load a persona: they get a nil Queries,
 // so any persona (or memory) read panics.
 func TestAgentsSectionPlanningLoadsNoPersona(t *testing.T) {
+	t.Parallel()
 	spec := agentdef.Resolved{Harness: agentdef.HarnessClaudeCode, Model: "opus-5.5", Instructions: "Be careful."}
 	paths := []string{".vesper-run/context/adr.md"}
 	got, _, _, err := agentsSection(context.Background(), nil, runCtx{run: store.Run{Purpose: "planning"}, spec: spec}, append([]string{}, paths...))
@@ -29,6 +30,7 @@ func TestAgentsSectionPlanningLoadsNoPersona(t *testing.T) {
 // brief, and is told which memory it may search; it never loads the persona's memory or the
 // chat persona block. A work record without a persona renders exactly as before.
 func TestAgentsSectionTicketRunVoice(t *testing.T) {
+	t.Parallel()
 	pool := testdb.New(t)
 	ctx := context.Background()
 	q := store.New(pool)

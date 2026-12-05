@@ -96,7 +96,7 @@ func setupWith(t *testing.T, mk backendFor) env {
 		ts.Listener = l
 	}
 	ts.Start()
-	t.Cleanup(ts.Close)
+	releaseOnCleanup(t, ts.Close)
 
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "fake-claude")
@@ -150,7 +150,7 @@ func setupWith(t *testing.T, mk backendFor) env {
 	}
 	// Let in-flight turns finish before their workspaces are removed: a turn
 	// still writing there fails TempDir's cleanup.
-	t.Cleanup(func() {
+	releaseOnCleanup(t, func() {
 		done := make(chan struct{})
 		go func() { r.Wait(); close(done) }()
 		select {
@@ -161,6 +161,18 @@ func setupWith(t *testing.T, mk backendFor) env {
 	})
 	atlas, _ := q.GetAgentByHandle(ctx, store.GetAgentByHandleParams{WorkspaceID: ws, Handle: "atlas"})
 	return env{t, ctx, pool, q, ws, me, rs, tr, r, dir, atlas, henv}
+}
+
+// releaseOnCleanup is t.Cleanup(f), but drops f once it has run. A parallel
+// test's *testing.T stays reachable until every parallel test in the package
+// has finished, and so do the cleanups it ran, so a plain t.Cleanup(ts.Close)
+// would keep each test's API server and runner alive for the whole run.
+func releaseOnCleanup(t testing.TB, f func()) {
+	t.Helper()
+	t.Cleanup(func() {
+		f()
+		f = nil
+	})
 }
 
 // harnessEnv is one test's environment for the processes its fake backend
@@ -322,6 +334,7 @@ func (e env) eventTypes(runID uuid.UUID) string {
 }
 
 func TestApprovalRoundTrip(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.dispatch("PAY-214")
 	if r := e.run("PAY-214"); r.State != "queued" || r.Mode != "managed" {
@@ -406,6 +419,7 @@ func TestApprovalRoundTrip(t *testing.T) {
 }
 
 func TestIdleNudgeThenPerson(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.setenv("FAKE_HARNESS_MODE", "idle")
 	e.setenv("FAKE_HARNESS_RESUME", "idle")
@@ -427,6 +441,7 @@ func TestIdleNudgeThenPerson(t *testing.T) {
 }
 
 func TestCrashFailsRun(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.setenv("FAKE_HARNESS_MODE", "crash")
 	e.dispatch("PAY-224")
@@ -452,6 +467,7 @@ func TestCrashFailsRun(t *testing.T) {
 }
 
 func TestRunRecordsContextTokens(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.setenv("FAKE_HARNESS_MODE", "complete")
 	e.setenv("FAKE_HARNESS_CONTEXT_TOKENS", "180000")
@@ -468,6 +484,7 @@ func TestRunRecordsContextTokens(t *testing.T) {
 }
 
 func TestPauseResumeAndGuards(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.setenv("FAKE_HARNESS_MODE", "slow")
 	e.dispatch("PAY-224")
@@ -542,6 +559,7 @@ func deref(s *string) string {
 // The exit criterion's second half (docs/dev/plan.md §9 Phase 5): a project override
 // switches the agent to Codex, and the same approval flow works there.
 func TestCodexOverride(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	svc := &agents.Service{Pool: e.pool}
 	p, _ := e.q.GetProjectByKey(e.ctx, store.GetProjectByKeyParams{WorkspaceID: e.ws, Key: "PAY"})
@@ -586,6 +604,7 @@ func TestCodexOverride(t *testing.T) {
 // Planning uses the same guarded fake binaries as execution tests. It has no
 // ticket, skips repo/setup work, and submits through the real MCP transport.
 func TestPlanningRun(t *testing.T) {
+	t.Parallel()
 	for _, harness := range []string{"claude-code", "codex"} {
 		t.Run(harness, func(t *testing.T) {
 			e := setup(t)
@@ -669,6 +688,7 @@ func TestPlanningRun(t *testing.T) {
 }
 
 func TestQueuedRunRechecksDependencies(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.setenv("FAKE_HARNESS_MODE", "complete")
 	blocker, err := e.tr.Create(e.ctx, e.ws, tracker.UserActor(e.me.ID), tracker.NewTicket{ProjectKey: "PAY", Title: "Prerequisite", Status: "done"})
@@ -701,6 +721,7 @@ func TestQueuedRunRechecksDependencies(t *testing.T) {
 }
 
 func TestApprovedRepositoryAndBaseBranchAreFrozen(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.setenv("FAKE_HARNESS_MODE", "idle")
 	origin := filepath.Join(e.dir, "origin")
@@ -763,6 +784,7 @@ func TestApprovedRepositoryAndBaseBranchAreFrozen(t *testing.T) {
 }
 
 func TestDelegatedRunWorksInWorktreeOfParentWorkspace(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.setenv("FAKE_HARNESS_MODE", "delegate")
 	report := "## Findings\n\n- child.txt:1 written as asked"
@@ -806,6 +828,7 @@ func TestDelegatedRunWorksInWorktreeOfParentWorkspace(t *testing.T) {
 }
 
 func TestDelegationChecksRunBeforeParentResumes(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.setenv("FAKE_HARNESS_MODE", "delegate_contract")
 	e.dispatch("PAY-214")
@@ -847,6 +870,7 @@ func TestDelegationChecksRunBeforeParentResumes(t *testing.T) {
 }
 
 func TestUsageFallbackPreservesWorkspace(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.setenv("FAKE_HARNESS_MODE", "quota")
 	e.dispatch("PAY-214")
@@ -888,6 +912,7 @@ func TestUsageFallbackPreservesWorkspace(t *testing.T) {
 }
 
 func TestFallbackStopsOnExhaustionOrUnrelatedErrors(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		mode, harness, model string
 		turns                int
@@ -920,6 +945,7 @@ func TestFallbackStopsOnExhaustionOrUnrelatedErrors(t *testing.T) {
 }
 
 func TestHarnessToolApprovalParity(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"claude-code", "codex"} {
 		t.Run(name, func(t *testing.T) {
 			e := setup(t)
@@ -964,6 +990,7 @@ func TestHarnessToolApprovalParity(t *testing.T) {
 }
 
 func TestEpicTicketStacksOnEpicBranch(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.setenv("FAKE_HARNESS_MODE", "idle")
 	origin := filepath.Join(e.dir, "origin")
@@ -1023,6 +1050,7 @@ func TestEpicTicketStacksOnEpicBranch(t *testing.T) {
 }
 
 func TestHarnessKeyMapping(t *testing.T) {
+	t.Parallel()
 	if k, err := runner.HarnessKey(agentdef.Resolved{Harness: agentdef.HarnessClaudeCode}); err != nil || k.Secret != "harness:anthropic" {
 		t.Errorf("claude mapping changed: %+v %v", k, err)
 	}
@@ -1035,6 +1063,7 @@ func TestHarnessKeyMapping(t *testing.T) {
 }
 
 func TestHeartbeatAppliesAndLiftsSlotLimit(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.runner.Heartbeat(e.ctx)
 	if got := e.runner.Capacity(); got != 2 {

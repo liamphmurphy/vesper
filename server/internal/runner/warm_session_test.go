@@ -82,6 +82,7 @@ func (p *stubWarmProc) Wait() (int, error) {
 }
 
 func TestWarmSessionFingerprint(t *testing.T) {
+	t.Parallel()
 	spec := agentdef.Resolved{
 		Harness:        agentdef.HarnessClaudeCode,
 		Model:          "claude-sonnet-4-6",
@@ -111,6 +112,7 @@ func TestWarmSessionFingerprint(t *testing.T) {
 }
 
 func TestWarmSessionPoolLifecycle(t *testing.T) {
+	t.Parallel()
 	var pool warmSessionPool
 	runID := uuid.New()
 	agentID := uuid.New()

@@ -183,6 +183,7 @@ func TestLocalChatAppleFoundationEndToEnd(t *testing.T) {
 }
 
 func TestLocalChatReportsUnreachableProviderCleanly(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.runner.Cfg.RequireHarnessKey = true
 	e.runs.RequireHarnessKey = true

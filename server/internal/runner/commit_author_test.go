@@ -27,6 +27,7 @@ func (b *commitBackend) Start(ctx context.Context, id string, spec runner.ExecSp
 }
 
 func TestTicketTurnsUseCurrentDispatcherCommitIdentity(t *testing.T) {
+	t.Parallel()
 	for _, legacy := range []bool{false, true} {
 		t.Run(map[bool]string{false: "dispatcher", true: "legacy local user"}[legacy], func(t *testing.T) {
 			e := setup(t)

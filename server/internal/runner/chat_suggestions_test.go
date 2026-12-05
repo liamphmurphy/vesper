@@ -66,6 +66,7 @@ func harnessCalls(t *testing.T, path string) []map[string]any {
 // A quiet chat earns a batch from the person's memory and own words, once;
 // sensitive memory types and assistant replies never reach the prompt.
 func TestChatSuggestionsGeneratedOnceFromSafeContext(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	log := filepath.Join(e.dir, "harness.log")
 	e.setenv("FAKE_HARNESS_LOG", log)
@@ -139,6 +140,7 @@ func TestChatSuggestionsGeneratedOnceFromSafeContext(t *testing.T) {
 // A bad answer keeps the batch the person already has, and waits out the
 // retry window rather than running again on every sweep.
 func TestChatSuggestionsBadAnswerKeepsNothingAndBacksOff(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	log := filepath.Join(e.dir, "harness.log")
 	e.setenv("FAKE_HARNESS_LOG", log)
@@ -162,6 +164,7 @@ func TestChatSuggestionsBadAnswerKeepsNothingAndBacksOff(t *testing.T) {
 // Forgetting clears what's on screen, and a generation already running can't
 // write back a batch that drew on the forgotten entry.
 func TestForgetClearsSuggestionsAndDiscardsInFlightBatch(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	o := memory.Owner{WorkspaceID: e.ws, UserID: e.me.ID}
 	saved, err := memory.New(e.q).Save(e.ctx, o, memory.Input{Title: "Forget me", Summary: "s", Body: "b", Type: "project"}, memory.Source{Label: "manual"})
@@ -190,6 +193,7 @@ func TestForgetClearsSuggestionsAndDiscardsInFlightBatch(t *testing.T) {
 // Deleting a chat or forgetting a memory clears the current batch, and the
 // next sweep regenerates fresh starters without waiting out the 6h retry window.
 func TestClearingSuggestionsRegeneratesOnNextSweep(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.setenv("FAKE_HARNESS_MODE", "chat")
 	keep := e.startChat("Keep working on the renderer")
@@ -242,6 +246,7 @@ func TestClearingSuggestionsRegeneratesOnNextSweep(t *testing.T) {
 // Temporary and hidden chats never feed into suggestions, so deleting or
 // sweeping them leaves the current batch intact.
 func TestDeletingTemporaryOrHiddenChatKeepsSuggestions(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.runner.Scheduled = e.runs
 	log := filepath.Join(e.dir, "harness.log")

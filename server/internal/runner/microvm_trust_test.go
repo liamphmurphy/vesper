@@ -111,6 +111,7 @@ var wantTrustEnv = map[string]string{
 }
 
 func TestMicroVMTrustsExtraCACerts(t *testing.T) {
+	t.Parallel()
 	extra := testCertPEM(t, "Zscaler Root CA")
 	b, g, _ := newTrustTestVM(t, extra)
 
@@ -137,6 +138,7 @@ func TestMicroVMTrustsExtraCACerts(t *testing.T) {
 }
 
 func TestMicroVMUtilityVMTrustsExtraCACerts(t *testing.T) {
+	t.Parallel()
 	extra := testCertPEM(t, "Zscaler Root CA")
 	wantBundle := imageBundle + "\n" + string(extra)
 
@@ -192,6 +194,7 @@ func TestMicroVMUtilityVMTrustsExtraCACerts(t *testing.T) {
 }
 
 func TestMicroVMNixConfTrustsExtraCACerts(t *testing.T) {
+	t.Parallel()
 	extra := testCertPEM(t, "Zscaler Root CA")
 	cs, err := microvm.NewCacheStore(microvm.CacheStoreConfig{Dir: t.TempDir()})
 	if err != nil {
@@ -225,6 +228,7 @@ func TestMicroVMNixConfTrustsExtraCACerts(t *testing.T) {
 }
 
 func TestMicroVMExtraCACertsInstallOncePerBundle(t *testing.T) {
+	t.Parallel()
 	extra := testCertPEM(t, "Zscaler Root CA")
 	b, g, drv := newTrustTestVM(t, extra)
 	vm, err := drv.Start(context.Background(), microvm.VMConfig{})
@@ -242,6 +246,7 @@ func TestMicroVMExtraCACertsInstallOncePerBundle(t *testing.T) {
 }
 
 func TestMicroVMWithoutExtraCACertsLeavesTrustAlone(t *testing.T) {
+	t.Parallel()
 	b, g, _ := newTrustTestVM(t, nil)
 
 	runTrue(t, b, "plain-run")
@@ -266,6 +271,7 @@ func TestMicroVMWithoutExtraCACertsLeavesTrustAlone(t *testing.T) {
 }
 
 func TestLoadExtraCACerts(t *testing.T) {
+	t.Parallel()
 	rootDER := testCertDER(t, "Zscaler Root CA")
 	intermediateDER := testCertDER(t, "Zscaler Intermediate")
 	root := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: rootDER})
@@ -331,6 +337,7 @@ func TestLoadExtraCACerts(t *testing.T) {
 }
 
 func TestLoadExtraCACertsMultipleFiles(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	rootDER := testCertDER(t, "Zscaler Root CA")
 	intDER := testCertDER(t, "Zscaler Intermediate")

@@ -39,6 +39,7 @@ func requireToolApprovalOnRun(t *testing.T, e env, runID uuid.UUID) {
 }
 
 func TestLiveToolApprovalInTurn(t *testing.T) {
+	t.Parallel()
 	runChatCase := func(t *testing.T, approve bool, wantReply string) {
 		t.Helper()
 		e := setup(t)
@@ -141,6 +142,7 @@ func TestLiveToolApprovalInTurn(t *testing.T) {
 }
 
 func TestLiveChatSteering(t *testing.T) {
+	t.Parallel()
 	waitForOpeningText := func(t *testing.T, e env, runID uuid.UUID) {
 		t.Helper()
 		e.tickUntil("live turn opening text", func() bool {

@@ -19,6 +19,7 @@ import (
 // PNG and its Inspect output (React) as context files. A frame the renderer
 // refuses still gets its markdown, with a note, and the run goes on.
 func TestTicketRunReceivesLinkedDesignFrames(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	png, _ := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
 	var mu sync.Mutex

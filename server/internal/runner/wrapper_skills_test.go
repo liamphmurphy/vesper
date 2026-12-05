@@ -11,6 +11,7 @@ import (
 // The wrapper must git-exclude skill files before the harness runs, so a
 // turn's `git add -A` can't commit them.
 func TestTurnWrapperExcludesSkills(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	run := func(name string, args ...string) string {
 		cmd := exec.Command(name, args...)

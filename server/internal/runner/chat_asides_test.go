@@ -14,6 +14,7 @@ import (
 // An aside is answered while the reply it asks about keeps running, from a
 // session that saw what the reply had written; it then ends its segment.
 func TestChatAsideAnswersDuringReply(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	chat, release := e.holdChat()
 	defer release()
@@ -50,6 +51,7 @@ func TestChatAsideAnswersDuringReply(t *testing.T) {
 // A thread on a finished message answers while nothing runs, waits for the
 // person's next reply instead of ending, and answers that too.
 func TestChatThreadKeepsAnswering(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Message: &runs.ChatMessageInput{Body: "compare kokoro and piper"}})
 	if err != nil {
@@ -81,6 +83,7 @@ func TestChatThreadKeepsAnswering(t *testing.T) {
 // ending or switching the parent chat's active session, and stays waiting so
 // follow-up questions keep the second harness warm too.
 func TestRunnerSecondOpinionKeepsParentSessionUntouched(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.setenv("FAKE_HARNESS_MODE", "chat")
 	e.runs.ModelDiscovery = func(_ context.Context, h, _ string) ([]chatmodels.Model, error) {

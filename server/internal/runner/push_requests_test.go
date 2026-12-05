@@ -539,6 +539,7 @@ func TestChatCodeReviewTreeSnapshotAndCleanup(t *testing.T) {
 }
 
 func TestPushErrorDetailPreservesRemoteReasons(t *testing.T) {
+	t.Parallel()
 	out := strings.Join([]string{
 		"vesper-base abc123",
 		"vesper-staged main",

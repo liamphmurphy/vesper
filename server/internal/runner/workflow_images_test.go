@@ -146,6 +146,7 @@ func (e wfImageEnv) calls() []harnessCall {
 // fails Verify from its bytes, the reviewer's note reaches a new image, Verify
 // sees only the newest attempt's, and approving posts it to the chat.
 func TestWorkflowImagePipeline(t *testing.T) {
+	t.Parallel()
 	e := newWFImageEnv(t)
 	e.setenv("FAKE_IMAGE_CONTENT", "bad")
 	run := e.start(t)
@@ -211,6 +212,7 @@ func TestWorkflowImagePipeline(t *testing.T) {
 }
 
 func TestWorkflowImageStepWithoutAnImageFails(t *testing.T) {
+	t.Parallel()
 	for name, want := range map[string]string{
 		"moderation": "rejected by moderation",
 		"empty":      "without producing an image",
@@ -234,6 +236,7 @@ func TestWorkflowImageStepWithoutAnImageFails(t *testing.T) {
 
 // The image tool passes only for an image step, and only up to the limit.
 func TestWorkflowImageToolPolicy(t *testing.T) {
+	t.Parallel()
 	e := newWFImageEnv(t)
 	e.setenv("FAKE_HARNESS_MODE", "slow")
 	run := e.start(t)
@@ -305,6 +308,7 @@ func TestWorkflowImageStepOnAntigravity(t *testing.T) {
 // A step that names an engine that isn't connected fails with its name, not
 // with Codex's.
 func TestWorkflowImageStepNamesAMissingEngine(t *testing.T) {
+	t.Parallel()
 	e := newWFImageEnv(t)
 	e.runs.ModelDiscovery = func(_ context.Context, h, _ string) ([]chatmodels.Model, error) {
 		if h == agentdef.HarnessAntigravity {
@@ -329,6 +333,7 @@ func TestWorkflowImageStepNamesAMissingEngine(t *testing.T) {
 // directly without spawning a Codex or Antigravity harness, and passes its
 // generated image downstream to Verify and the Gate.
 func TestWorkflowImageStepOnGeminiAPI(t *testing.T) {
+	t.Parallel()
 	e := newWFImageEnv(t)
 	k := make([]byte, 32)
 	_, _ = rand.Read(k)

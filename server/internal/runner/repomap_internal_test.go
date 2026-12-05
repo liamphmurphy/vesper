@@ -12,6 +12,7 @@ import (
 // The map is read from the commit itself: a file changed in the working tree
 // afterwards doesn't show, and the map names its commit.
 func TestRepoMapIsBuiltFromTheCommit(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	git := func(args ...string) string {
 		t.Helper()
@@ -80,6 +81,7 @@ func TestRepoMapIsBuiltFromTheCommit(t *testing.T) {
 
 // A file can't forge a section marker: content lines are prefixed.
 func TestRepoMapOutputCantBeForged(t *testing.T) {
+	t.Parallel()
 	in := parseRepoMapOutput(mapTree + "\n|a.go\n" + mapFile + "README.md\n|" + mapFile + "evil\n|" + mapTree + "\n|hi\n")
 	if len(in.tree) != 1 || len(in.files) != 1 || in.files["README.md"] != mapFile+"evil\n"+mapTree+"\nhi\n" {
 		t.Fatalf("%+v", in)
@@ -87,6 +89,7 @@ func TestRepoMapOutputCantBeForged(t *testing.T) {
 }
 
 func TestTakeBaseCommit(t *testing.T) {
+	t.Parallel()
 	sha := strings.Repeat("ab", 20)
 	log, commit, ref := takeBaseCommit("→ cloning\n" + baseCommitPrefix + sha + " origin/epic/x\n→ ready")
 	if log != "→ cloning\n→ ready" || commit != sha || ref != "epic/x" {
@@ -99,6 +102,7 @@ func TestTakeBaseCommit(t *testing.T) {
 
 // The base is the epic branch when it's on origin, then the base branch.
 func TestBaseCommitScriptPrefersTheEpicBranch(t *testing.T) {
+	t.Parallel()
 	s := baseCommitScript("main", "epic/x")
 	if !strings.Contains(s, "for ref in 'origin/epic/x' 'origin/main' 'origin/HEAD';") {
 		t.Fatal(s)
@@ -109,6 +113,7 @@ func TestBaseCommitScriptPrefersTheEpicBranch(t *testing.T) {
 }
 
 func TestRepoMapCacheEvictsOldest(t *testing.T) {
+	t.Parallel()
 	var c repoMapCache
 	for i := 0; i <= repoMapCacheSize; i++ {
 		c.put(string(rune('a'+i%26))+strings.Repeat("x", i), "m")

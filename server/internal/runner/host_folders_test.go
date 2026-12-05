@@ -29,6 +29,7 @@ func (h *hostFolderLocal) EnsureHostWorkspace(ctx context.Context, runID string)
 // A run gets a host folder only once the person turns it on, and the folder
 // is recorded on the run for the UI.
 func TestRunnerUsesHostFoldersWhenTurnedOn(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	backend := &hostFolderLocal{Fake: e.runner.Backend.(*runner.Fake), dir: "/Users/me/vesper/workspaces"}
 	e.runner.Backend = backend

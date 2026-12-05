@@ -51,6 +51,7 @@ func (e env) checkContinuedFresh(chat store.ChatSession, first store.Run, reply 
 // A chat whose workspace is on the other backend carries on from the
 // conversation so far, without trying to run where it can't.
 func TestChatWithWorkspaceElsewhereContinues(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.setenv("FAKE_HARNESS_MODE", "chat")
 	chat := e.startChat("Message one")
@@ -64,6 +65,7 @@ func TestChatWithWorkspaceElsewhereContinues(t *testing.T) {
 
 // A session the CLI can't resume, reported only on stderr, does the same.
 func TestChatWithLostSessionContinues(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.setenv("FAKE_HARNESS_MODE", "chat")
 	chat := e.startChat("Message one")
@@ -76,6 +78,7 @@ func TestChatWithLostSessionContinues(t *testing.T) {
 // A runner leaves alone a workspace that isn't on its backend, so the runner
 // that holds it can still save it.
 func TestSweepSkipsWorkspaceOnOtherBackend(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.setenv("FAKE_HARNESS_MODE", "chat")
 	chat := e.startChat("Hello")
@@ -104,6 +107,7 @@ func (e env) endIdleChat() {
 
 // Files a chat made with no repository to push to stay on disk.
 func TestIdleChatKeepsFilesItCannotSave(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.setenv("FAKE_HARNESS_MODE", "chat")
 	chat := e.startChat("Hello")
@@ -144,6 +148,7 @@ func (e env) codingChat(bare string) store.ChatSession {
 // A coding chat's unpushed work reaches a checkpoint branch before its
 // workspace goes.
 func TestIdleCodingChatCheckpointsUnpushedWork(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.setenv("FAKE_HARNESS_MODE", "chat")
 	bare := bareRepo(t)
@@ -167,6 +172,7 @@ func TestIdleCodingChatCheckpointsUnpushedWork(t *testing.T) {
 
 // If the work can't be pushed, the workspace stays.
 func TestIdleCodingChatKeepsWorkspaceWhenPushFails(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.setenv("FAKE_HARNESS_MODE", "chat")
 	bare := bareRepo(t)

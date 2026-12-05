@@ -60,6 +60,7 @@ func (e env) setFallbacks(id uuid.UUID, raw []byte, fb ...agentdef.Fallback) {
 var codexFallback = agentdef.Fallback{Harness: agentdef.HarnessCodex, Model: "test-fallback"}
 
 func TestUsageLimitRecordsProviderLimit(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.setenv("FAKE_HARNESS_MODE", "quota")
 	e.dispatch("PAY-214")
@@ -77,6 +78,7 @@ func TestUsageLimitRecordsProviderLimit(t *testing.T) {
 }
 
 func TestNewRunSkipsLimitedHarness(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	logPath := filepath.Join(t.TempDir(), "log.jsonl")
 	e.setenv("FAKE_HARNESS_LOG", logPath)
@@ -116,6 +118,7 @@ func TestNewRunSkipsLimitedHarness(t *testing.T) {
 }
 
 func TestDelegatedChildSkipsLimitedHarness(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	logPath := filepath.Join(t.TempDir(), "log.jsonl")
 	e.setenv("FAKE_HARNESS_LOG", logPath)
@@ -150,6 +153,7 @@ func TestDelegatedChildSkipsLimitedHarness(t *testing.T) {
 }
 
 func TestResumedRunSwitchesWithHandoff(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	logPath := filepath.Join(t.TempDir(), "log.jsonl")
 	e.setenv("FAKE_HARNESS_LOG", logPath)
@@ -192,6 +196,7 @@ func TestResumedRunSwitchesWithHandoff(t *testing.T) {
 }
 
 func TestExpiredOrUnusableLimitsAreIgnored(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name  string
 		limit func(e env)
@@ -255,6 +260,7 @@ func (e env) setChain(id uuid.UUID, raw []byte, on int, chain ...agentdef.Fallba
 }
 
 func TestRunReturnsToPrimaryWhenLimitExpires(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	logPath := filepath.Join(t.TempDir(), "log.jsonl")
 	e.setenv("FAKE_HARNESS_LOG", logPath)
@@ -299,6 +305,7 @@ func TestRunReturnsToPrimaryWhenLimitExpires(t *testing.T) {
 }
 
 func TestExhaustedFallbackReturnsToAvailablePrimary(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	logPath := filepath.Join(t.TempDir(), "log.jsonl")
 	e.setenv("FAKE_HARNESS_LOG", logPath)
@@ -331,6 +338,7 @@ func TestExhaustedFallbackReturnsToAvailablePrimary(t *testing.T) {
 }
 
 func TestAllTargetsLimitedHolds(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	logPath := filepath.Join(t.TempDir(), "log.jsonl")
 	e.setenv("FAKE_HARNESS_LOG", logPath)

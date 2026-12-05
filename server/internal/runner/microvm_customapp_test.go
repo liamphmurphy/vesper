@@ -108,6 +108,7 @@ func newTestCustomAppMicroVM(t *testing.T, agent *fakeGuestAgent) (*MicroVM, *mi
 }
 
 func TestCustomAppVMBootIsolationMountsAndPolicy(t *testing.T) {
+	t.Parallel()
 	agent := newFakeGuestAgent()
 	b, drv := newTestCustomAppMicroVM(t, agent)
 	ctx := context.Background()
@@ -214,6 +215,7 @@ func TestCustomAppVMBootIsolationMountsAndPolicy(t *testing.T) {
 }
 
 func TestCustomAppVMIdlePauseResumeStopAndLRUEviction(t *testing.T) {
+	t.Parallel()
 	agent := newFakeGuestAgent()
 	b, _ := newTestCustomAppMicroVM(t, agent)
 	ctx := context.Background()

@@ -65,6 +65,7 @@ func (e env) proposalAvatar(id uuid.UUID) (store.PersonaProposalAvatarsRow, bool
 // turn, approval waits for it, and approving makes it the new persona's
 // reference likeness and returns it for the avatar.
 func TestPersonaProposalWithAvatar(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.setenv("FAKE_IMAGE_STEP", "ok")
 	chat := e.proposalChat(t, true, "persona: Poet | a portrait of a poet with a quill")
@@ -132,6 +133,7 @@ func TestPersonaProposalWithAvatar(t *testing.T) {
 // A picture that wasn't made doesn't block the persona: approving creates it
 // without one.
 func TestPersonaProposalAvatarFailed(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.setenv("FAKE_IMAGE_STEP", "moderation")
 	chat := e.proposalChat(t, true, "persona: Poet | a portrait")
@@ -148,6 +150,7 @@ func TestPersonaProposalAvatarFailed(t *testing.T) {
 // Without the image permission, avatar_prompt is refused, so neither a
 // proposal nor an image job is left behind.
 func TestPersonaProposalAvatarNeedsImages(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	chat := e.proposalChat(t, false, "persona: Poet | a portrait")
 	if last := e.lastAssistant(chat.ID); !strings.Contains(last.BodyMd, "avatar_prompt can't be used") {

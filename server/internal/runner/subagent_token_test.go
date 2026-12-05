@@ -5,6 +5,7 @@ import (
 )
 
 func TestSanitizeSubagentEnv(t *testing.T) {
+	t.Parallel()
 	const parentTok = "vsp_parent_live_mcp_token_abc123"
 	base := map[string]string{
 		"PATH":                       "/usr/bin",

@@ -21,6 +21,7 @@ import (
 )
 
 func TestMicroVMGitUploadProxyUnit(t *testing.T) {
+	t.Parallel()
 	var seenAuth string
 	var seenPath string
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -83,6 +84,7 @@ func runVMTurn(t *testing.T, b *MicroVM, runID string, spec ExecSpec) (int, stri
 }
 
 func TestVZDockerdRootfsGuardAndServices(t *testing.T) {
+	t.Parallel()
 	kernel, rootfs := requireRunnerVZImages(t)
 	ctx := context.Background()
 
@@ -211,6 +213,7 @@ echo "DOCKERD_AND_GUARD_OK"
 }
 
 func TestVZDownwardCachesAndVirtioFSHostFolders(t *testing.T) {
+	t.Parallel()
 	kernel, rootfs := requireRunnerVZImages(t)
 	ctx := context.Background()
 
@@ -293,6 +296,7 @@ echo "CACHES_AND_VIRTIOFS_OK"
 }
 
 func TestVZHostGitCloneAndBundlePushNoTokenInVM(t *testing.T) {
+	t.Parallel()
 	kernel, rootfs := requireRunnerVZImages(t)
 	ctx := context.Background()
 

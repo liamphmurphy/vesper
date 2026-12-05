@@ -11,6 +11,7 @@ import (
 // A researcher is a real run: the runner claims it, runs one turn with no
 // repository, ends it, and the finished job hands the write-up to the chat.
 func TestResearchRunsEndAndHandTheWriteUpToTheChat(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.setenv("FAKE_HARNESS_MODE", "chat")
 	chat := e.startChat("Compare local TTS")

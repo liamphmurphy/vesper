@@ -12,6 +12,7 @@ import (
 )
 
 func TestRunnerRecordsEnvironmentOnSetupFailure(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	svc := &agents.Service{Pool: e.pool}
 	if err := svc.SetOverride(e.ctx, e.ws, e.me.ID, "atlas", "PAY", agentdef.Override{Setup: []string{"exit 79"}}); err != nil {
@@ -44,6 +45,7 @@ func TestRunnerRecordsEnvironmentOnSetupFailure(t *testing.T) {
 }
 
 func TestManagedClaimDoesNotRepeatWorkspaceContext(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.dispatch("PAY-214")
 	e.until("waiting for approval", e.state("PAY-214=waiting"))

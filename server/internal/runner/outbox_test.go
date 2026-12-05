@@ -41,6 +41,7 @@ func names(files []OutboxFile) string {
 }
 
 func TestLocalReadOutbox(t *testing.T) {
+	t.Parallel()
 	l := &Fake{Dir: t.TempDir()}
 	ctx := context.Background()
 	if err := l.EnsureWorkspace(ctx, "run"); err != nil {
@@ -70,6 +71,7 @@ func TestLocalReadOutbox(t *testing.T) {
 
 // An outbox that is itself a link out of the workspace is not followed.
 func TestLocalReadOutboxLinkedDirectory(t *testing.T) {
+	t.Parallel()
 	l := &Fake{Dir: t.TempDir()}
 	if err := l.EnsureWorkspace(context.Background(), "run"); err != nil {
 		t.Fatal(err)
@@ -92,6 +94,7 @@ func TestLocalReadOutboxLinkedDirectory(t *testing.T) {
 
 // The script a start-only backend (Docker) runs applies the same rules.
 func TestOutboxScriptAndTar(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	outboxFixture(t, dir)
 	ob := filepath.Join(dir, ".vesper-run", "outbox")
@@ -134,6 +137,7 @@ func TestOutboxScriptAndTar(t *testing.T) {
 
 // A linked .vesper-run or outbox directory is never entered by the script.
 func TestOutboxScriptLinkedDirectories(t *testing.T) {
+	t.Parallel()
 	outside := t.TempDir()
 	if err := os.WriteFile(filepath.Join(outside, "x.png"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
@@ -277,6 +281,7 @@ func (r *recordingBlobs) Delete(_ context.Context, bucket, key string) error {
 // Unbound images are removed through the store they were written to, even
 // when no separate attachment reader is configured.
 func TestDropImageBlobsUsesTheWritingStore(t *testing.T) {
+	t.Parallel()
 	b := &recordingBlobs{}
 	r := &Runner{Blobs: b, Cfg: Config{AttachmentBucket: "artifacts"}, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	r.dropImageBlobs([]generatedImage{{key: "k1"}, {key: "k2"}})

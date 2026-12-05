@@ -60,6 +60,7 @@ func (e env) videoJobs(chatID uuid.UUID) []store.ChatVideoJob {
 // preview and poster, stores the finished MP4 with what its boxes say, keeps
 // it in the Library and puts the job on the turn's reply.
 func TestChatVideoRendersAndSavesToLibrary(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	chat, blobs := e.videoChat(t, "ok")
 	reply := e.say(chat.ID, "video: Black cat on a rainy street")
@@ -128,6 +129,7 @@ func TestChatVideoRendersAndSavesToLibrary(t *testing.T) {
 
 // fail_video ends the job at its stage with the reason and log tail.
 func TestChatVideoAgentFails(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	chat, _ := e.videoChat(t, "fail")
 	reply := e.say(chat.ID, "video: Broken")
@@ -140,6 +142,7 @@ func TestChatVideoAgentFails(t *testing.T) {
 
 // A job the agent didn't finish fails when the reply ends, keeping what was copied.
 func TestChatVideoUnfinishedFailsAtTurnEnd(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	chat, _ := e.videoChat(t, "unfinished")
 	e.say(chat.ID, "video: Half done")
@@ -151,6 +154,7 @@ func TestChatVideoUnfinishedFailsAtTurnEnd(t *testing.T) {
 
 // finish_video without a file fails once the reply ends.
 func TestChatVideoMissingFileFails(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	chat, _ := e.videoChat(t, "empty")
 	e.say(chat.ID, "video: Nothing")
@@ -162,6 +166,7 @@ func TestChatVideoMissingFileFails(t *testing.T) {
 
 // A runner without storage fails a finished video instead of crashing.
 func TestChatVideoWithoutStorageFails(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	chat, _ := e.videoChat(t, "ok")
 	e.runner.Blobs, e.runner.Attachments = nil, nil
@@ -174,6 +179,7 @@ func TestChatVideoWithoutStorageFails(t *testing.T) {
 
 // A chat that can't run code can't start a video.
 func TestChatVideoNeedsCodingChat(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.setenv("FAKE_HARNESS_MODE", "chat-video")
 	if err := e.setOverride(agentdef.Override{Harness: agentdef.HarnessClaudeCode, Model: "opus-5.5"}); err != nil {

@@ -12,6 +12,7 @@ import (
 )
 
 func TestDependencySetup(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	bin := filepath.Join(root, "bin")
 	for _, dir := range []string{bin, filepath.Join(root, ".vesper"), filepath.Join(root, "web"), filepath.Join(root, "server")} {
@@ -116,6 +117,7 @@ func TestDependencySetup(t *testing.T) {
 }
 
 func TestLocalDependencyCachesAreSharedAcrossWorkspaces(t *testing.T) {
+	t.Parallel()
 	l := &Fake{Dir: t.TempDir()}
 	for _, id := range []string{"one", "two"} {
 		if err := l.EnsureWorkspace(context.Background(), id); err != nil {
@@ -147,6 +149,7 @@ func TestLocalDependencyCachesAreSharedAcrossWorkspaces(t *testing.T) {
 // A coding chat's setup leaves Playwright's browsers to the first browser
 // test; other setups (tickets, delegated worktrees) still install them.
 func TestChatDependencySetupLeavesBrowsersToFirstUse(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	bin := filepath.Join(root, "bin")
 	cli := filepath.Join(root, "web", "node_modules", "playwright")

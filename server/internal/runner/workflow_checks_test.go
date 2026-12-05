@@ -45,6 +45,7 @@ func decide(e wfImageEnv, run store.WorkflowRun, decision, note string) error {
 // A failing check re-runs Generate with its findings, and the retry that
 // passes reaches the gate; each attempt stays in the history.
 func TestWorkflowCheckRetriesThenPasses(t *testing.T) {
+	t.Parallel()
 	e := newWFImageEnv(t)
 	e.setenv("FAKE_IMAGE_CONTENT", "bad")
 	run := e.startGraph(t, checkedGraph(func(check, gate *runs.WorkflowConfig) {
@@ -74,6 +75,7 @@ func TestWorkflowCheckRetriesThenPasses(t *testing.T) {
 
 // Attempts run out: the run fails clearly and nothing is delivered.
 func TestWorkflowCheckStopsAtItsLimit(t *testing.T) {
+	t.Parallel()
 	e := newWFImageEnv(t)
 	e.setenv("FAKE_CHECK_VERDICT", "fail")
 	run := e.waitRun(e.startGraph(t, checkedGraph(func(check, _ *runs.WorkflowConfig) {
@@ -100,6 +102,7 @@ func TestWorkflowCheckStopsAtItsLimit(t *testing.T) {
 
 // A missing or unreadable verdict fails the check, whatever the text says.
 func TestWorkflowCheckNeedsAReadableVerdict(t *testing.T) {
+	t.Parallel()
 	for _, verdict := range []string{"missing", "PASS!!"} {
 		t.Run(verdict, func(t *testing.T) {
 			e := newWFImageEnv(t)
@@ -117,6 +120,7 @@ func TestWorkflowCheckNeedsAReadableVerdict(t *testing.T) {
 // Approve is refused while the tied check has failed. Request changes works
 // and a passing re-run unlocks it.
 func TestWorkflowGateTiedToAFailedCheck(t *testing.T) {
+	t.Parallel()
 	e := newWFImageEnv(t)
 	e.setenv("FAKE_IMAGE_CONTENT", "bad")
 	e.setenv("FAKE_CHECK_VERDICT", "fail")
@@ -147,6 +151,7 @@ func TestWorkflowGateTiedToAFailedCheck(t *testing.T) {
 }
 
 func TestWorkflowGateTiedToAFailedCheckCanBeRejected(t *testing.T) {
+	t.Parallel()
 	e := newWFImageEnv(t)
 	e.setenv("FAKE_CHECK_VERDICT", "fail")
 	run := e.startGraph(t, checkedGraph(func(_, gate *runs.WorkflowConfig) { gate.RetryFrom, gate.RequiresCheck = "gen", "check" }))
@@ -160,6 +165,7 @@ func TestWorkflowGateTiedToAFailedCheckCanBeRejected(t *testing.T) {
 // With Approve refused and no way to re-run, the run ends instead of waiting
 // for a Reject that could be the only choice.
 func TestWorkflowGateWithNoWayPastAFailedCheckFailsTheRun(t *testing.T) {
+	t.Parallel()
 	e := newWFImageEnv(t)
 	e.setenv("FAKE_CHECK_VERDICT", "fail")
 	run := e.waitRun(e.startGraph(t, checkedGraph(func(_, gate *runs.WorkflowConfig) { gate.RequiresCheck = "check" })).ID, "failed")

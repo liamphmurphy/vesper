@@ -13,6 +13,7 @@ import (
 )
 
 func TestChatCompletionRetriesWithoutRerunningHarness(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.setenv("FAKE_HARNESS_MODE", "chat")
 	chat := e.startChat("Answer once")
@@ -45,6 +46,7 @@ func TestChatCompletionRetriesWithoutRerunningHarness(t *testing.T) {
 }
 
 func TestTickRecoversChatAfterOldHeartbeatExpires(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.setenv("FAKE_HARNESS_MODE", "chat")
 	chat := e.startChat("Continue after a crash")
@@ -78,6 +80,7 @@ func TestTickRecoversChatAfterOldHeartbeatExpires(t *testing.T) {
 }
 
 func TestExpiredTurnLeaseRecoversEvenWhileRunnerIsLive(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.setenv("FAKE_HARNESS_MODE", "chat")
 	chat := e.startChat("Recover a vanished worker")
@@ -100,6 +103,7 @@ func TestExpiredTurnLeaseRecoversEvenWhileRunnerIsLive(t *testing.T) {
 }
 
 func TestLiveTurnLeaseSurvivesAnotherRunnersRecovery(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.setenv("FAKE_HARNESS_MODE", "chat")
 	chat := e.startChat("Do not reclaim this worker")
@@ -127,6 +131,7 @@ func TestLiveTurnLeaseSurvivesAnotherRunnersRecovery(t *testing.T) {
 }
 
 func TestPersistentCompletionFailureLeavesChatRetryable(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.setenv("FAKE_HARNESS_MODE", "chat")
 	chat := e.startChat("Answer")
@@ -172,6 +177,7 @@ func (b *setupScriptBackend) Start(ctx context.Context, id string, spec runner.E
 }
 
 func TestChatSetupDrainsOutputPastCaptureLimit(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	b := &setupScriptBackend{Backend: e.runner.Backend, script: "head -c 2097152 /dev/zero", started: make(chan runner.Process, 1)}
 	e.runner.Backend = b
@@ -191,6 +197,7 @@ func TestChatSetupDrainsOutputPastCaptureLimit(t *testing.T) {
 }
 
 func TestChatStopKillsWorkspaceSetup(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	b := &setupScriptBackend{Backend: e.runner.Backend, script: "sleep 30", started: make(chan runner.Process, 1)}
 	e.runner.Backend = b
@@ -241,6 +248,7 @@ func TestChatSetupTimeoutLeavesChatUsable(t *testing.T) {
 }
 
 func TestRecoveryDeliversMessageThatInterruptedDeadTurn(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.setenv("FAKE_HARNESS_MODE", "chat")
 	chat := e.startChat("Original question")

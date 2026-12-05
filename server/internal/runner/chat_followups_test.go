@@ -55,6 +55,7 @@ func roles(msgs []store.ChatMessage) string {
 // Follow-ups queued while a reply runs don't interrupt it; once it has
 // replied, each goes out in turn, in the order queued.
 func TestChatFollowupsSendAfterReply(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	chat, release := e.holdChat()
 	for _, body := range []string{"first follow-up", "second follow-up"} {
@@ -84,6 +85,7 @@ func TestChatFollowupsSendAfterReply(t *testing.T) {
 
 // Stopping the reply holds the queue: nothing is sent until the person says so.
 func TestChatStopHoldsFollowups(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	chat, release := e.holdChat()
 	defer release()

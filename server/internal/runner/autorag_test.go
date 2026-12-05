@@ -47,6 +47,7 @@ func (c *capturingEmbedder) allTexts() []string {
 }
 
 func TestChatAutoRAGInjectsContextAndEmitsProvenanceEvent(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	spy := &spyEvents{}
 	e.runner.Events = spy
@@ -159,6 +160,7 @@ func TestChatAutoRAGInjectsContextAndEmitsProvenanceEvent(t *testing.T) {
 }
 
 func TestChatAutoRAGUsesCleanUserMessageNotTurnScaffolding(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	capEmb := &capturingEmbedder{inner: semantic.NewLocalConceptEmbedder()}
 	sem := semantic.New(e.q, capEmb, nil)

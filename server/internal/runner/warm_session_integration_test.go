@@ -13,6 +13,7 @@ import (
 )
 
 func TestWarmChatSessionReusesProcessAcrossTurns(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.runner.Cfg.WarmSessionTTL = time.Minute
 	t.Cleanup(func() { e.runner.CloseWarmSessions() })

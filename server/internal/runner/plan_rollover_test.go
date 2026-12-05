@@ -27,6 +27,7 @@ func planRollover(t *testing.T, limit int64, tokens string) (env, store.Run, []m
 }
 
 func TestLargeLeadRollsOverAfterPlanStep(t *testing.T) {
+	t.Parallel()
 	e, run, lines := planRollover(t, 100000, "180000")
 	if len(lines) != 2 {
 		t.Fatalf("invocations %d: %+v", len(lines), lines)
@@ -76,6 +77,7 @@ func TestLargeLeadRollsOverAfterPlanStep(t *testing.T) {
 }
 
 func TestLeadWithoutRolloverAfterPlanStep(t *testing.T) {
+	t.Parallel()
 	for name, c := range map[string]struct {
 		limit  int64
 		tokens string

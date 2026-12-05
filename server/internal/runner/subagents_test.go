@@ -21,6 +21,7 @@ import (
 )
 
 func TestSubagentCrossHarnessE2E(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		harness string
 		model   string
@@ -191,6 +192,7 @@ func TestSubagentCrossHarnessE2E(t *testing.T) {
 }
 
 func TestSubagentConcurrencyLimit(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	holdDir := t.TempDir()
 	var callDefs []map[string]string
@@ -300,6 +302,7 @@ func TestSubagentConcurrencyLimit(t *testing.T) {
 }
 
 func TestSubagentCanceledWhenParentInterrupted(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	holdDir := t.TempDir()
 	var callDefs []map[string]string
@@ -384,6 +387,7 @@ func TestSubagentCanceledWhenParentInterrupted(t *testing.T) {
 }
 
 func TestSubagentConcurrencyLimitFromSettings(t *testing.T) {
+	t.Parallel()
 	runSubagentLimitCase := func(t *testing.T, configuredLimit, totalJobs int) {
 		t.Helper()
 		e := setup(t)
@@ -520,6 +524,7 @@ func TestSubagentConcurrencyLimitFromSettings(t *testing.T) {
 }
 
 func TestSubagentBatchConcurrencyLimit(t *testing.T) {
+	t.Parallel()
 	runBatchCase := func(t *testing.T, configuredLimit, totalJobs int) {
 		t.Helper()
 		e := setup(t)
@@ -692,6 +697,7 @@ func TestSubagentBatchConcurrencyLimit(t *testing.T) {
 }
 
 func TestSubagentTierSelectionAcrossHarnesses(t *testing.T) {
+	t.Parallel()
 	discovery := func(_ context.Context, h, _ string) ([]chatmodels.Model, error) {
 		switch h {
 		case agentdef.HarnessClaudeCode:
@@ -951,6 +957,7 @@ func (b *recordingSubagentBackend) Start(ctx context.Context, runID string, spec
 // ExecSpec.Name (full UUID) so the microVM guest agent never puts sibling
 // subagents into one cgroup where the first finisher SIGKILLs (exit 137) the rest.
 func TestSubagentParallelBatchUsesUniqueExecNames(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	rec := &recordingSubagentBackend{Backend: e.runner.Backend}
 	e.runner.Backend = rec
@@ -1013,6 +1020,7 @@ func (b *recordingExecBackend) Start(ctx context.Context, runID string, spec run
 // the parent run's live vsp_ MCP bearer token in VESPER_TOKEN,
 // VESPER_POLICY_TOKEN, or any other env var/config file.
 func TestSubagentEnvExcludesParentToken(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		harness          string
 		model            string
