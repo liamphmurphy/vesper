@@ -50,6 +50,9 @@ struct ChatDetailView: View {
     @State private var showLiveVoice = false
     @State private var dismissedSuggestedMessageId: String?
     @State private var sendingSuggestedPrompt = false
+    /// Anchors the live turn across the handoff window when `getChat` flips idle before
+    /// `listChatMessages` delivers the persisted reply row.
+    @State private var heldLiveTurn: (chatId: String, runId: String?, since: String?)? = nil
     @AppStorage(ChatSuggestedPromptsPreference.enabledKey) private var showSuggestedPrompts = true
 
     private static let liveBottomId = "live-activity-card"
@@ -81,6 +84,44 @@ struct ChatDetailView: View {
         let asides = store.entry(CompanionChatQueries.asides(chatId)).data?.asides ?? []
         let personas = store.entry(CompanionChatQueries.personas).data?.personas ?? []
         let isRunning = session?.state == .running
+        let sessionAuthoritative = chatEntry.hasData
+            && !chatEntry.isFromCache
+            && !chatEntry.isInvalidated
+            && !chatEntry.isFetching
+        let messagesAuthoritative = messagesEntry.hasData
+            && !messagesEntry.isFromCache
+            && !messagesEntry.isInvalidated
+            && !messagesEntry.isFetching
+            && (messagesEntry.data?.hasMore == true || (session?.messageCount ?? 0) <= messages.count)
+        let liveSince = ChatTurnActivity.runningSince(for: messages)
+        let effectiveLiveRunId = isRunning
+            ? session?.currentRunId
+            : (heldLiveTurn?.chatId == chatId ? (heldLiveTurn?.runId ?? session?.currentRunId) : session?.currentRunId)
+        let effectiveLiveSince = isRunning
+            ? liveSince
+            : (heldLiveTurn?.chatId == chatId ? (heldLiveTurn?.since ?? liveSince) : liveSince)
+        let showLiveTurn: Bool = {
+            if isRunning { return true }
+            let streams = CompanionChatStreamTap.shared.store
+            let activeStream = streams.stream(for: chatId)
+            let hasMatchingStream: Bool = {
+                guard let activeStream else { return false }
+                guard let effectiveLiveRunId, !effectiveLiveRunId.isEmpty, !activeStream.runId.isEmpty else { return true }
+                return activeStream.runId == effectiveLiveRunId
+            }()
+            let streamSuperseded = streams.isSuperseded(
+                chatId: chatId,
+                runId: effectiveLiveRunId,
+                messages: messages
+            )
+            return ChatStreamStore.shouldKeepLiveTurnMounted(
+                isRunning: false,
+                wasShowingLiveTurn: heldLiveTurn?.chatId == chatId,
+                hasActiveStream: hasMatchingStream,
+                streamSuperseded: streamSuperseded,
+                messagesAuthoritative: messagesAuthoritative
+            )
+        }()
         let title = session.map { $0.title.isEmpty ? initialTitle : $0.title } ?? initialTitle
         let loadError = (session == nil && messages.isEmpty) ? (chatEntry.error ?? messagesEntry.error)?.userMessage : nil
         let queuedDrafts = CompanionChatActionsLogic.queuedDrafts(connection.offlineQueue.items, chatId: chatId)
@@ -104,7 +145,10 @@ struct ChatDetailView: View {
                 toolApprovals: toolApprovals,
                 asides: asides,
                 personas: personas,
-                activeSuggestions: activeSuggestions
+                activeSuggestions: activeSuggestions,
+                showLiveTurn: showLiveTurn,
+                effectiveLiveRunId: effectiveLiveRunId,
+                effectiveLiveSince: effectiveLiveSince
             )
 
             if let toastText {
@@ -181,17 +225,32 @@ struct ChatDetailView: View {
         .task(id: runEventsKey(session: session, messages: messages)) {
             loadRunEvents(session: session, messages: messages)
         }
-        .onChange(of: reconcileKey(session: session, messages: messages), initial: true) { _, _ in
+        .onChange(
+            of: reconcileKey(
+                session: session,
+                messages: messages,
+                showLiveTurn: showLiveTurn,
+                sessionAuthoritative: sessionAuthoritative,
+                messagesAuthoritative: messagesAuthoritative
+            ),
+            initial: true
+        ) { _, _ in
+            if isRunning {
+                heldLiveTurn = (chatId: chatId, runId: session?.currentRunId, since: liveSince)
+            } else if !showLiveTurn {
+                heldLiveTurn = nil
+            }
             CompanionChatStreamTap.shared.store.reconcile(
                 chatId: chatId,
-                runId: session?.currentRunId,
+                runId: effectiveLiveRunId,
                 isRunning: isRunning,
                 messages: messages,
-                isAuthoritative: !chatEntry.isFromCache
+                isAuthoritative: sessionAuthoritative,
+                messagesAuthoritative: messagesAuthoritative
             )
         }
         .onChange(of: isRunning) { wasRunning, running in
-            if wasRunning, !running, let runId = session?.currentRunId, !runId.isEmpty {
+            if wasRunning, !running, let runId = effectiveLiveRunId, !runId.isEmpty {
                 Task { _ = await store.refetch(API.listRunEvents(id: runId)) }
             }
         }
@@ -256,7 +315,10 @@ struct ChatDetailView: View {
         toolApprovals: [API.Approval],
         asides: [API.ChatSession],
         personas: [API.Persona],
-        activeSuggestions: ActiveSuggestedPrompts?
+        activeSuggestions: ActiveSuggestedPrompts?,
+        showLiveTurn: Bool,
+        effectiveLiveRunId: String?,
+        effectiveLiveSince: String?
     ) -> some View {
         let isRunning = session?.state == .running
         let turnWindows = ChatTurnActivity.turnWindows(for: messages)
@@ -321,24 +383,30 @@ struct ChatDetailView: View {
                         }
                     }
 
-                    if isRunning, let session {
+                    if showLiveTurn, let session {
                         ChatLiveTurnSection(
                             chatId: chatId,
                             session: session,
+                            runId: effectiveLiveRunId ?? "",
                             store: store,
-                            since: liveSince,
+                            since: effectiveLiveSince,
                             messagesLoaded: !messages.isEmpty || session.messageCount == 0,
                             awaitingApproval: !toolApprovals.isEmpty,
+                            isStopping: stopping,
+                            isSettling: !isRunning,
+                            client: connection.apiClient,
                             onStop: { Task { await stopTurn() } }
                         )
                         .id(Self.liveBottomId)
 
-                        if !liveAsides.isEmpty {
+                        if isRunning, !liveAsides.isEmpty {
                             ChatAsideCardsView(connection: connection, parentChatId: chatId, asides: liveAsides, live: true)
                         }
 
-                        ForEach(placedPushes.live, id: \.id) { req in
-                            pushCard(req)
+                        if isRunning {
+                            ForEach(placedPushes.live, id: \.id) { req in
+                                pushCard(req)
+                            }
                         }
                     }
 
@@ -398,17 +466,6 @@ struct ChatDetailView: View {
         )
 
         VStack(alignment: .leading, spacing: 8) {
-            if !isUser, let runId = msg.runId, let events = runEvents(runId) {
-                let win = turnWindows[msg.id]
-                ChatTurnStepsCardView(
-                    events: events,
-                    outcome: .done,
-                    since: win?.since,
-                    until: win?.until,
-                    end: nil
-                )
-            }
-
             MessageRowView(
                 chatId: chatId,
                 message: msg,
@@ -444,6 +501,18 @@ struct ChatDetailView: View {
                 onFork: msg.role == .system ? nil : { forkTarget = MessageTarget(message: $0) },
                 onOpenAside: msg.role == .system ? nil : { threadTarget = ThreadTarget(id: $0.id) }
             )
+
+            // 3B Text-First + Bottom Activity: finished steps sit beneath the reply body.
+            if !isUser, let runId = msg.runId, let events = runEvents(runId) {
+                let win = turnWindows[msg.id]
+                ChatTurnStepsCardView(
+                    events: events,
+                    outcome: .done,
+                    since: win?.since,
+                    until: win?.until,
+                    end: nil
+                )
+            }
 
             if let thread {
                 threadChip(thread, messageId: msg.id, alignTrailing: isUser)
@@ -718,8 +787,15 @@ struct ChatDetailView: View {
         "\(session?.state.rawValue ?? "")|\(session?.currentRunId ?? "")|\(messages.count)|\(messages.last?.id ?? "")"
     }
 
-    private func reconcileKey(session: API.ChatSession?, messages: [API.ChatMessage]) -> String {
-        runEventsKey(session: session, messages: messages) + "|\(messages.last?.bodyMd.count ?? 0)"
+    private func reconcileKey(
+        session: API.ChatSession?,
+        messages: [API.ChatMessage],
+        showLiveTurn: Bool,
+        sessionAuthoritative: Bool,
+        messagesAuthoritative: Bool
+    ) -> String {
+        runEventsKey(session: session, messages: messages)
+            + "|\(messages.last?.bodyMd.count ?? 0)|\(showLiveTurn)|\(sessionAuthoritative)|\(messagesAuthoritative)"
     }
 
     /// Finished turns' steps never change, so each run's events load once and then come from the cache.
@@ -862,22 +938,23 @@ struct ChatDetailView: View {
 
 // MARK: - Live Turn
 
-/// The running turn: its working card fed by fetched and pushed run events, plus the text the
-/// persona is saying right now, placed by `ChatLiveCaptionLogic` (desktop PR #768): the first line
-/// above the card, later short lines as the card's caption, longer ones under it. It reads the
-/// live events and the token stream itself so a frame redraws only this section, not the transcript.
+/// The running turn (3B Text-First + Bottom Diorama): streamed prose renders in one continuous
+/// column under the speaker header while the animated diorama card rides underneath, compacting
+/// while calmly drafting or settling so text never disappears or bounces.
 private struct ChatLiveTurnSection: View {
     let chatId: String
     let session: API.ChatSession
+    let runId: String
     let store: QueryStore
     let since: String?
     let messagesLoaded: Bool
     let awaitingApproval: Bool
+    let isStopping: Bool
+    let isSettling: Bool
+    let client: APIClient?
     let onStop: () -> Void
 
     @State private var watchedKey: QueryKey?
-
-    private var runId: String { session.currentRunId ?? "" }
 
     private var request: APIRequest<API.RunEventList> {
         ChatTurnActivity.liveEventsRequest(runId: runId, since: since)
@@ -891,70 +968,39 @@ private struct ChatLiveTurnSection: View {
         let stream = streams.stream(for: chatId)
         // Reading the revision subscribes this section to every delta; `rawText` isn't observed.
         let _ = stream?.rawTextRevision
-        let voice = CompanionChatLiveLogic.voice(stream: stream, runId: runId, confirmedOpening: activity.openingLine)
+        let blocks = CompanionChatLiveLogic.streamBlocks(stream: stream, runId: runId, confirmedOpening: activity.openingLine)
         let liveDisplay = stream?.display ?? StreamingMarkdownDisplay()
+        let isDraftingProse = stream?.isDraftingProse == true && blocks.hasLive
+        let hasVisibleText = !blocks.isEmpty
 
-        VStack(alignment: .leading, spacing: 10) {
-            // The card shows the opening line once the run events have it; until then it streams here.
-            if activity.openingLine == nil {
-                if voice.live == .opening {
-                    liveMarkdown(liveDisplay)
-                } else if let opening = voice.settledOpening {
-                    ChatRichMarkdownView(markdown: opening)
+        ChatLiveActivityCardView(
+            speakerName: CompanionChatActionsLogic.speakerName(session),
+            events: events,
+            since: since,
+            awaitingApproval: awaitingApproval,
+            onStop: onStop,
+            persona: session.speaker ?? session.persona,
+            harness: session.harness,
+            client: client,
+            isStopping: isStopping,
+            isSettling: isSettling,
+            isDraftingProse: isDraftingProse,
+            hasVisibleText: hasVisibleText,
+            showOpeningLine: false
+        ) {
+            if !blocks.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(Array(blocks.settled.enumerated()), id: \.offset) { _, settled in
+                        ChatRichMarkdownView(markdown: settled)
+                    }
+                    if blocks.hasLive {
+                        liveMarkdown(liveDisplay)
+                    }
                 }
-            }
-
-            ChatLiveActivityCardView(
-                speakerName: CompanionChatActionsLogic.speakerName(session),
-                events: events,
-                since: since,
-                awaitingApproval: awaitingApproval,
-                onStop: onStop
-            )
-
-            if let caption = caption(voice: voice, display: liveDisplay, fallback: activity.latestNarration) {
-                captionView(caption, live: voice.live == .caption)
-            }
-
-            ForEach(Array(voice.settledReplies.enumerated()), id: \.offset) { _, reply in
-                ChatRichMarkdownView(markdown: reply)
-            }
-            if voice.live == .reply {
-                liveMarkdown(liveDisplay)
             }
         }
         .task(id: request.key) { observe() }
         .onDisappear(perform: stopObserving)
-    }
-
-    private func caption(voice: ChatLiveVoice, display: StreamingMarkdownDisplay, fallback: ChatDecisionNarration?) -> ChatDecisionNarration? {
-        if voice.live == .caption {
-            return ChatLiveCaptionLogic.captionNarration(display.markdown)
-        }
-        return voice.settledCaption.flatMap(ChatLiveCaptionLogic.captionNarration) ?? fallback
-    }
-
-    private func captionView(_ narration: ChatDecisionNarration, live: Bool) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: "quote.bubble.fill")
-                .font(.caption)
-                .foregroundStyle(Color.accentColor)
-                .symbolEffect(.pulse, isActive: live)
-            VStack(alignment: .leading, spacing: 2) {
-                if let tag = narration.tag {
-                    Text(tag.rawValue.capitalized)
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                }
-                Text(narration.text)
-                    .font(.callout)
-                    .foregroundStyle(.primary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-        }
-        .padding(10)
-        .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
-        .animation(.easeOut(duration: 0.15), value: narration.text)
     }
 
     @ViewBuilder
