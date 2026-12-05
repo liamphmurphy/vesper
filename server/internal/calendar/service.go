@@ -83,6 +83,9 @@ type Event struct {
 	Title          string     `json:"title"`
 	Notes          string     `json:"notes"`
 	Location       string     `json:"location"`
+	LocationTitle  string     `json:"location_title,omitempty"`
+	LocationLat    *float64   `json:"location_lat,omitempty"`
+	LocationLng    *float64   `json:"location_lng,omitempty"`
 	URL            string     `json:"url"`
 	StartAt        time.Time  `json:"start_at"`
 	EndAt          time.Time  `json:"end_at"`
@@ -113,6 +116,9 @@ type CreateEventInput struct {
 	Title          string     `json:"title"`
 	Notes          string     `json:"notes,omitempty"`
 	Location       string     `json:"location,omitempty"`
+	LocationTitle  string     `json:"location_title,omitempty"`
+	LocationLat    *float64   `json:"location_lat,omitempty"`
+	LocationLng    *float64   `json:"location_lng,omitempty"`
 	URL            string     `json:"url,omitempty"`
 	StartAt        time.Time  `json:"start_at"`
 	EndAt          time.Time  `json:"end_at"`
@@ -130,6 +136,10 @@ type UpdateEventInput struct {
 	Title          *string     `json:"title,omitempty"`
 	Notes          *string     `json:"notes,omitempty"`
 	Location       *string     `json:"location,omitempty"`
+	LocationTitle  *string     `json:"location_title,omitempty"`
+	LocationLat    *float64    `json:"location_lat,omitempty"`
+	LocationLng    *float64    `json:"location_lng,omitempty"`
+	ClearCoords    bool        `json:"clear_coords,omitempty"`
 	URL            *string     `json:"url,omitempty"`
 	StartAt        *time.Time  `json:"start_at,omitempty"`
 	EndAt          *time.Time  `json:"end_at,omitempty"`
@@ -276,6 +286,9 @@ type EventKitEventInput struct {
 	Title          string     `json:"title"`
 	Notes          string     `json:"notes,omitempty"`
 	Location       string     `json:"location,omitempty"`
+	LocationTitle  string     `json:"location_title,omitempty"`
+	LocationLat    *float64   `json:"location_lat,omitempty"`
+	LocationLng    *float64   `json:"location_lng,omitempty"`
 	URL            string     `json:"url,omitempty"`
 	StartAt        time.Time  `json:"start_at"`
 	EndAt          time.Time  `json:"end_at"`
@@ -758,12 +771,14 @@ func (s *Service) IngestEventKitSync(ctx context.Context, ws, user uuid.UUID, in
 		_, err := tx.Exec(ctx, `
 			INSERT INTO calendar_events (
 				workspace_id, user_id, source_id, external_id, calendar_name, calendar_color,
-				title, notes, location, url, start_at, end_at, all_day, timezone,
+				title, notes, location, location_title, location_lat, location_lng,
+				url, start_at, end_at, all_day, timezone,
 				status, attendees_json, recurrence_rule
 			) VALUES (
 				$1, $2, $3, $4, $5, $6,
-				$7, $8, $9, $10, $11, $12, $13, $14,
-				$15, $16, $17
+				$7, $8, $9, $10, $11, $12,
+				$13, $14, $15, $16, $17,
+				$18, $19, $20
 			)
 			ON CONFLICT (workspace_id, user_id, source_id, external_id) WHERE external_id <> ''
 			DO UPDATE SET
@@ -772,6 +787,9 @@ func (s *Service) IngestEventKitSync(ctx context.Context, ws, user uuid.UUID, in
 				title = EXCLUDED.title,
 				notes = EXCLUDED.notes,
 				location = EXCLUDED.location,
+				location_title = CASE WHEN EXCLUDED.location_title <> '' THEN EXCLUDED.location_title ELSE calendar_events.location_title END,
+				location_lat = COALESCE(EXCLUDED.location_lat, calendar_events.location_lat),
+				location_lng = COALESCE(EXCLUDED.location_lng, calendar_events.location_lng),
 				url = EXCLUDED.url,
 				start_at = EXCLUDED.start_at,
 				end_at = EXCLUDED.end_at,
@@ -782,7 +800,8 @@ func (s *Service) IngestEventKitSync(ctx context.Context, ws, user uuid.UUID, in
 				recurrence_rule = EXCLUDED.recurrence_rule,
 				updated_at = now()`,
 			ws, user, sourceID, extID, calName, calColor,
-			ev.Title, ev.Notes, ev.Location, ev.URL, ev.StartAt.UTC(), endAt.UTC(), ev.AllDay, tz,
+			ev.Title, ev.Notes, ev.Location, strings.TrimSpace(ev.LocationTitle), ev.LocationLat, ev.LocationLng,
+			ev.URL, ev.StartAt.UTC(), endAt.UTC(), ev.AllDay, tz,
 			normalizeEventStatus(ev.Status), attJSON, ev.RecurrenceRule,
 		)
 		if err != nil {
@@ -1001,7 +1020,7 @@ func (s *Service) ListEvents(ctx context.Context, ws, user uuid.UUID, f EventFil
 	}
 	if q := strings.TrimSpace(f.Query); q != "" {
 		pattern := "%" + q + "%"
-		clauses = append(clauses, fmt.Sprintf("(title ILIKE $%d OR notes ILIKE $%d OR location ILIKE $%d)", argIdx, argIdx, argIdx))
+		clauses = append(clauses, fmt.Sprintf("(title ILIKE $%d OR notes ILIKE $%d OR location ILIKE $%d OR location_title ILIKE $%d)", argIdx, argIdx, argIdx, argIdx))
 		args = append(args, pattern)
 		argIdx++
 	}
@@ -1009,7 +1028,8 @@ func (s *Service) ListEvents(ctx context.Context, ws, user uuid.UUID, f EventFil
 
 	sql := fmt.Sprintf(`
 		SELECT id, workspace_id, user_id, source_id, external_id, calendar_name, calendar_color,
-		       title, notes, location, url, start_at, end_at, all_day, timezone,
+		       title, notes, location, location_title, location_lat, location_lng,
+		       url, start_at, end_at, all_day, timezone,
 		       status, attendees_json, recurrence_rule, created_at, updated_at
 		FROM calendar_events
 		WHERE %s
@@ -1080,18 +1100,22 @@ func (s *Service) createEventQ(ctx context.Context, q queryRower, ws, user uuid.
 	row := q.QueryRow(ctx, `
 		INSERT INTO calendar_events (
 			workspace_id, user_id, source_id, external_id, calendar_name, calendar_color,
-			title, notes, location, url, start_at, end_at, all_day, timezone,
+			title, notes, location, location_title, location_lat, location_lng,
+			url, start_at, end_at, all_day, timezone,
 			status, attendees_json, recurrence_rule
 		) VALUES (
 			$1, $2, $3, $4, $5, $6,
-			$7, $8, $9, $10, $11, $12, $13, $14,
-			$15, $16, $17
+			$7, $8, $9, $10, $11, $12,
+			$13, $14, $15, $16, $17,
+			$18, $19, $20
 		)
 		RETURNING id, workspace_id, user_id, source_id, external_id, calendar_name, calendar_color,
-		          title, notes, location, url, start_at, end_at, all_day, timezone,
+		          title, notes, location, location_title, location_lat, location_lng,
+		          url, start_at, end_at, all_day, timezone,
 		          status, attendees_json, recurrence_rule, created_at, updated_at`,
 		ws, user, in.SourceID, strings.TrimSpace(in.ExternalID), calName, calColor,
-		title, in.Notes, in.Location, strings.TrimSpace(in.URL), in.StartAt.UTC(), endAt.UTC(),
+		title, in.Notes, in.Location, strings.TrimSpace(in.LocationTitle), in.LocationLat, in.LocationLng,
+		strings.TrimSpace(in.URL), in.StartAt.UTC(), endAt.UTC(),
 		in.AllDay, tz, status, attJSON, strings.TrimSpace(in.RecurrenceRule),
 	)
 	return scanEvent(row)
@@ -1106,7 +1130,8 @@ func (s *Service) updateEventQ(ctx context.Context, q queryRower, ws, user, id u
 	var zero Event
 	cur, err := scanEvent(q.QueryRow(ctx, `
 		SELECT id, workspace_id, user_id, source_id, external_id, calendar_name, calendar_color,
-		       title, notes, location, url, start_at, end_at, all_day, timezone,
+		       title, notes, location, location_title, location_lat, location_lng,
+		       url, start_at, end_at, all_day, timezone,
 		       status, attendees_json, recurrence_rule, created_at, updated_at
 		FROM calendar_events
 		WHERE id = $1 AND workspace_id = $2 AND user_id = $3`, id, ws, user))
@@ -1141,6 +1166,20 @@ func (s *Service) updateEventQ(ctx context.Context, q queryRower, ws, user, id u
 	}
 	if in.Location != nil {
 		cur.Location = *in.Location
+	}
+	if in.LocationTitle != nil {
+		cur.LocationTitle = strings.TrimSpace(*in.LocationTitle)
+	}
+	if in.ClearCoords {
+		cur.LocationLat = nil
+		cur.LocationLng = nil
+	} else {
+		if in.LocationLat != nil {
+			cur.LocationLat = in.LocationLat
+		}
+		if in.LocationLng != nil {
+			cur.LocationLng = in.LocationLng
+		}
 	}
 	if in.URL != nil {
 		cur.URL = strings.TrimSpace(*in.URL)
@@ -1182,15 +1221,18 @@ func (s *Service) updateEventQ(ctx context.Context, q queryRower, ws, user, id u
 	row := q.QueryRow(ctx, `
 		UPDATE calendar_events
 		SET calendar_name = $4, calendar_color = $5, title = $6, notes = $7,
-		    location = $8, url = $9, start_at = $10, end_at = $11, all_day = $12,
-		    timezone = $13, status = $14, attendees_json = $15, recurrence_rule = $16,
+		    location = $8, location_title = $9, location_lat = $10, location_lng = $11,
+		    url = $12, start_at = $13, end_at = $14, all_day = $15,
+		    timezone = $16, status = $17, attendees_json = $18, recurrence_rule = $19,
 		    updated_at = now()
 		WHERE id = $1 AND workspace_id = $2 AND user_id = $3
 		RETURNING id, workspace_id, user_id, source_id, external_id, calendar_name, calendar_color,
-		          title, notes, location, url, start_at, end_at, all_day, timezone,
+		          title, notes, location, location_title, location_lat, location_lng,
+		          url, start_at, end_at, all_day, timezone,
 		          status, attendees_json, recurrence_rule, created_at, updated_at`,
 		id, ws, user, cur.CalendarName, cur.CalendarColor, cur.Title, cur.Notes,
-		cur.Location, cur.URL, cur.StartAt.UTC(), cur.EndAt.UTC(), cur.AllDay,
+		cur.Location, cur.LocationTitle, cur.LocationLat, cur.LocationLng,
+		cur.URL, cur.StartAt.UTC(), cur.EndAt.UTC(), cur.AllDay,
 		cur.Timezone, cur.Status, attJSON, cur.RecurrenceRule,
 	)
 	return scanEvent(row)
@@ -1933,7 +1975,8 @@ func (s *Service) DailyBriefing(ctx context.Context, ws, user uuid.UUID, day tim
 
 	evRows, err := s.Pool.Query(ctx, `
 		SELECT id, workspace_id, user_id, source_id, external_id, calendar_name, calendar_color,
-		       title, notes, location, url, start_at, end_at, all_day, timezone,
+		       title, notes, location, location_title, location_lat, location_lng,
+		       url, start_at, end_at, all_day, timezone,
 		       status, attendees_json, recurrence_rule, created_at, updated_at
 		FROM calendar_events
 		WHERE workspace_id = $1 AND user_id = $2
@@ -2031,6 +2074,7 @@ func scanEvent(r rowScanner) (Event, error) {
 	err := r.Scan(
 		&ev.ID, &ev.WorkspaceID, &ev.UserID, &ev.SourceID, &ev.ExternalID,
 		&ev.CalendarName, &ev.CalendarColor, &ev.Title, &ev.Notes, &ev.Location,
+		&ev.LocationTitle, &ev.LocationLat, &ev.LocationLng,
 		&ev.URL, &ev.StartAt, &ev.EndAt, &ev.AllDay, &ev.Timezone,
 		&ev.Status, &attRaw, &ev.RecurrenceRule, &ev.CreatedAt, &ev.UpdatedAt,
 	)

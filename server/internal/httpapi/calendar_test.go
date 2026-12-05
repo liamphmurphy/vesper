@@ -106,6 +106,81 @@ func TestCalendarRemindersFocusHTTPAndMCPFlow(t *testing.T) {
 	if code != 200 || doneOut["reminder"].(map[string]any)["completed"] != true {
 		t.Fatalf("complete_reminder %d %v", code, doneOut)
 	}
+
+	// 4. Structured locations on propose_calendar_event (create + update_event) and saved_places (Home + dated stay).
+	code, locPropOut := e.tool(token, "propose_calendar_event", map[string]any{
+		"title":          "Coffee with Alex",
+		"start_at":       "2026-12-01T14:00:00Z",
+		"end_at":         "2026-12-01T14:45:00Z",
+		"location":       "537 SW 12th Ave, Portland, OR",
+		"location_title": "Heart Coffee Roasters",
+		"location_lat":   45.5219,
+		"location_lng":   -122.6836,
+		"reason":         "6 min drive from prior event",
+	})
+	if code != 200 || locPropOut["status"] != "pending" {
+		t.Fatalf("propose_calendar_event with location: %d %v", code, locPropOut)
+	}
+	locPropID := locPropOut["proposal_id"].(string)
+	locApproved := e.want("POST", "/calendar/proposals/"+locPropID+"/approve", nil, http.StatusOK)
+	createdEv := locApproved["event"].(map[string]any)
+	if createdEv["location_title"] != "Heart Coffee Roasters" || createdEv["location_lat"].(float64) != 45.5219 {
+		t.Fatalf("expected structured location on approved event: %v", createdEv)
+	}
+
+	// Propose updating an existing event's location from chat.
+	code, updPropOut := e.tool(token, "propose_calendar_event", map[string]any{
+		"event_id":       createdEv["id"].(string),
+		"location":       "345 SE Taylor St, Portland, OR",
+		"location_title": "Guardian Games",
+		"location_lat":   45.5150,
+		"location_lng":   -122.6623,
+		"reason":         "Moved location from chat",
+	})
+	if code != 200 || updPropOut["status"] != "pending" {
+		t.Fatalf("propose_calendar_event update_event: %d %v", code, updPropOut)
+	}
+	updApproved := e.want("POST", "/calendar/proposals/"+updPropOut["proposal_id"].(string)+"/approve", nil, http.StatusOK)
+	updatedEv := updApproved["event"].(map[string]any)
+	if updatedEv["location_title"] != "Guardian Games" {
+		t.Fatalf("expected updated location_title Guardian Games: %v", updatedEv)
+	}
+
+	// Save Home and a dated hotel stay via MCP + verify via HTTP & MCP.
+	code, homeOut := e.tool(token, "save_place", map[string]any{
+		"label":          "Home",
+		"kind":           "home",
+		"location_title": "Pearl District",
+		"address":        "1100 NW Glisan St, Portland, OR",
+		"lat":            45.5267,
+		"lng":            -122.6821,
+	})
+	if code != 200 || homeOut["place"] == nil {
+		t.Fatalf("save_place home: %d %v", code, homeOut)
+	}
+	code, stayOut := e.tool(token, "save_place", map[string]any{
+		"label":          "Hotel Monaco Seattle",
+		"kind":           "stay",
+		"location_title": "Kimpton Hotel Monaco",
+		"address":        "1101 4th Ave, Seattle, WA",
+		"lat":            47.6069,
+		"lng":            -122.3336,
+		"active_from":    "2026-12-12",
+		"active_to":      "2026-12-15",
+	})
+	if code != 200 || stayOut["place"] == nil {
+		t.Fatalf("save_place stay: %d %v", code, stayOut)
+	}
+	code, placesOut := e.tool(token, "list_saved_places", map[string]any{})
+	if code != 200 || int(placesOut["count"].(float64)) != 2 {
+		t.Fatalf("list_saved_places: %d %v", code, placesOut)
+	}
+	httpPlaces := e.want("GET", "/calendar/places", nil, http.StatusOK)
+	if len(httpPlaces["places"].([]any)) != 2 {
+		t.Fatalf("GET /calendar/places: %v", httpPlaces)
+	}
+	stayID := stayOut["place"].(map[string]any)["id"].(string)
+	e.want("DELETE", "/calendar/places/"+stayID, nil, http.StatusNoContent)
 }
 
 func TestCalendarProposalsSessionFilterAndBatchApprove(t *testing.T) {

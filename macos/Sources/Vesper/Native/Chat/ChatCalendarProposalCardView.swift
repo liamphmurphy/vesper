@@ -114,36 +114,43 @@ struct ChatCalendarProposalsCardView: View {
                 TonePill(label: details.kindLabel, tone: "human")
             }
 
-            VStack(alignment: .leading, spacing: 4) {
-                if let dateTime = details.dateTimeText {
-                    Label(dateTime, systemImage: "clock")
-                        .font(.system(size: theme.pointSize(.small)))
-                        .foregroundStyle(p.text)
-                }
-                HStack(spacing: 12) {
-                    if let cal = details.calendarName {
-                        Label(cal, systemImage: "calendar")
+            HStack(alignment: .top, spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    if let dateTime = details.dateTimeText {
+                        Label(dateTime, systemImage: "clock")
+                            .font(.system(size: theme.pointSize(.small)))
+                            .foregroundStyle(p.text)
+                    }
+                    HStack(spacing: 12) {
+                        if let cal = details.calendarName {
+                            Label(cal, systemImage: "calendar")
+                                .font(.system(size: theme.pointSize(.small)))
+                                .foregroundStyle(p.secondaryText)
+                        }
+                        if let loc = proposal.chatLocationLabel(fallback: details.location) {
+                            Label(loc, systemImage: "mappin.and.ellipse")
+                                .font(.system(size: theme.pointSize(.small)))
+                                .foregroundStyle(p.secondaryText)
+                                .lineLimit(1)
+                        }
+                    }
+                    if let reason = details.reason {
+                        Text(reason)
                             .font(.system(size: theme.pointSize(.small)))
                             .foregroundStyle(p.secondaryText)
+                            .lineLimit(2)
                     }
-                    if let loc = details.location {
-                        Label(loc, systemImage: "mappin.and.ellipse")
-                            .font(.system(size: theme.pointSize(.small)))
-                            .foregroundStyle(p.secondaryText)
-                            .lineLimit(1)
+                    if let notes = details.notes {
+                        Text(notes)
+                            .font(.system(size: theme.pointSize(.micro)))
+                            .foregroundStyle(p.tertiaryText)
+                            .lineLimit(2)
                     }
                 }
-                if let reason = details.reason {
-                    Text(reason)
-                        .font(.system(size: theme.pointSize(.small)))
-                        .foregroundStyle(p.secondaryText)
-                        .lineLimit(2)
-                }
-                if let notes = details.notes {
-                    Text(notes)
-                        .font(.system(size: theme.pointSize(.micro)))
-                        .foregroundStyle(p.tertiaryText)
-                        .lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                if let coords = proposal.chatLocationCoords {
+                    EventMiniMapThumbnail(lat: coords.lat, lng: coords.lng, pinColor: amberFg)
                 }
             }
 
@@ -170,6 +177,17 @@ struct ChatCalendarProposalsCardView: View {
                     ProgressView().controlSize(.small)
                 }
                 Spacer()
+
+                if let coords = proposal.chatLocationCoords {
+                    Button("Open in Apple Maps \u{2197}") {
+                        VesperMapKit.openInAppleMaps(
+                            title: proposal.chatLocationTitle ?? details.title,
+                            lat: coords.lat,
+                            lng: coords.lng
+                        )
+                    }
+                    .buttonStyle(.vesper())
+                }
             }
 
             if let errorMessage {
@@ -247,7 +265,7 @@ struct ChatCalendarProposalsCardView: View {
                                             .font(.system(size: theme.pointSize(.micro)))
                                             .foregroundStyle(p.tertiaryText)
                                     }
-                                    if let loc = details.location {
+                                    if let loc = proposal.chatLocationLabel(fallback: details.location) {
                                         Label(loc, systemImage: "mappin.and.ellipse")
                                             .font(.system(size: theme.pointSize(.micro)))
                                             .foregroundStyle(p.tertiaryText)
@@ -452,8 +470,22 @@ private struct ChatCalendarProposalModalSheet: View {
                     if let cal = details.calendarName {
                         detailRow(icon: "calendar", label: "Calendar", value: cal)
                     }
-                    if let loc = details.location {
+                    if let loc = proposal.chatLocationLabel(fallback: details.location) {
                         detailRow(icon: "mappin.and.ellipse", label: "Location", value: loc)
+                    }
+                    if let coords = proposal.chatLocationCoords {
+                        HStack(alignment: .center, spacing: 10) {
+                            EventMiniMapThumbnail(lat: coords.lat, lng: coords.lng, pinColor: amberFg)
+                            Button("Open in Apple Maps \u{2197}") {
+                                VesperMapKit.openInAppleMaps(
+                                    title: proposal.chatLocationTitle ?? details.title,
+                                    lat: coords.lat,
+                                    lng: coords.lng
+                                )
+                            }
+                            .buttonStyle(.vesper())
+                        }
+                        .padding(.leading, 26)
                     }
                     if let reason = details.reason {
                         detailRow(icon: "sparkles", label: "Why proposed", value: reason)
@@ -606,7 +638,7 @@ private struct ChatCalendarBatchReviewModalSheet: View {
                                         .font(.system(size: theme.pointSize(.micro)))
                                         .foregroundStyle(p.secondaryText)
                                 }
-                                if let loc = details.location {
+                                if let loc = proposal.chatLocationLabel(fallback: details.location) {
                                     Label(loc, systemImage: "mappin.and.ellipse")
                                         .font(.system(size: theme.pointSize(.micro)))
                                         .foregroundStyle(p.secondaryText)
@@ -651,5 +683,30 @@ private struct ChatCalendarBatchReviewModalSheet: View {
         }
         .frame(minWidth: 500, idealWidth: 560, maxWidth: 640, minHeight: 340, idealHeight: 460)
         .background(p.background)
+    }
+}
+
+// MARK: - Structured Location Helpers
+
+private extension CalendarProposal {
+    /// The named place (`location_title`) a persona attached to the proposal, if any.
+    var chatLocationTitle: String? {
+        let s = payload["location_title"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return s.isEmpty ? nil : s
+    }
+
+    /// Geocoded coordinates (`location_lat` / `location_lng`) when the proposal carries them.
+    var chatLocationCoords: (lat: Double, lng: Double)? {
+        guard let lat = payload["location_lat"]?.doubleValue,
+              let lng = payload["location_lng"]?.doubleValue
+        else { return nil }
+        return (lat, lng)
+    }
+
+    /// "Place · address" when both are known and differ, otherwise whichever exists.
+    func chatLocationLabel(fallback address: String?) -> String? {
+        guard let title = chatLocationTitle else { return address }
+        guard let address, !address.isEmpty, address != title else { return title }
+        return "\(title) \u{00B7} \(address)"
     }
 }

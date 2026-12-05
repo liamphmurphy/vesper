@@ -27,7 +27,7 @@ var workflowWebTools = []string{"submit_workflow_output"}
 var workflowScopeTools = map[string][]string{
 	"knowledge":        {"search_knowledge", "read_page", "read_artifact", "get_backlinks", "list_pages", "page_outline", "list_bases", "query_base"},
 	"workspace_search": {"search_workspace", "recall_context"},
-	"calendar":         {"list_calendar_events", "find_free_slots", "propose_calendar_event"},
+	"calendar":         {"list_calendar_events", "find_free_slots", "propose_calendar_event", "list_saved_places", "save_place"},
 	"reminders":        {"list_reminders", "create_reminder", "complete_reminder"},
 	"mail_read":        {"mail_search", "mail_list_messages", "mail_read_thread", "mail_triage_log", "mail_propose_draft"},
 	"recordings":       {"list_recordings", "read_recording", "search_transcripts", "update_recording_notes", "get_live_meeting_context", "append_meeting_note", "match_meeting_speakers", "extract_meeting_commitments"},

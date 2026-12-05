@@ -319,6 +319,9 @@ type CalendarEvent struct {
 	RecurrenceRule string
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
+	LocationTitle  string
+	LocationLat    *float64
+	LocationLng    *float64
 }
 
 type CalendarProposal struct {
@@ -2663,6 +2666,23 @@ type RunnerCacheJob struct {
 	Error       string
 	CreatedAt   time.Time
 	CompletedAt *time.Time
+}
+
+type SavedPlace struct {
+	ID            uuid.UUID
+	WorkspaceID   uuid.UUID
+	UserID        uuid.UUID
+	Label         string
+	Kind          string
+	LocationTitle string
+	Address       string
+	Lat           float64
+	Lng           float64
+	ActiveFrom    *time.Time
+	ActiveTo      *time.Time
+	Notes         string
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
 }
 
 type SavedView struct {

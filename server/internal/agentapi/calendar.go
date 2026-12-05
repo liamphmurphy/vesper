@@ -183,15 +183,19 @@ func findFreeSlotsTool(ctx context.Context, d Deps, c agents.Caller, in FindFree
 }
 
 type ProposeCalendarEventIn struct {
-	Title        string `json:"title" jsonschema:"Event title"`
-	StartAt      string `json:"start_at" jsonschema:"Start timestamp (RFC3339), or a YYYY-MM-DD date for an all-day event"`
-	EndAt        string `json:"end_at" jsonschema:"End timestamp (RFC3339), or the event's last YYYY-MM-DD date for an all-day event"`
-	AllDay       bool   `json:"all_day,omitempty" jsonschema:"True for an all-day event"`
-	CalendarName string `json:"calendar_name,omitempty" jsonschema:"Target calendar name (default 'Calendar')"`
-	Location     string `json:"location,omitempty" jsonschema:"Optional location or meeting link"`
-	Notes        string `json:"notes,omitempty" jsonschema:"Optional event notes or agenda"`
-	Timezone     string `json:"timezone,omitempty" jsonschema:"IANA time zone the event and any dates are in, e.g. America/Los_Angeles; pass the person's zone, default UTC"`
-	Reason       string `json:"reason,omitempty" jsonschema:"Short reason explaining why you are proposing this event"`
+	EventID       string   `json:"event_id,omitempty" jsonschema:"Optional existing event UUID to update (e.g. adding or changing its location) instead of creating a new event"`
+	Title         string   `json:"title,omitempty" jsonschema:"Event title (required when creating a new event)"`
+	StartAt       string   `json:"start_at,omitempty" jsonschema:"Start timestamp (RFC3339), or a YYYY-MM-DD date for an all-day event (required when creating a new event)"`
+	EndAt         string   `json:"end_at,omitempty" jsonschema:"End timestamp (RFC3339), or the event's last YYYY-MM-DD date for an all-day event (required when creating a new event)"`
+	AllDay        bool     `json:"all_day,omitempty" jsonschema:"True for an all-day event"`
+	CalendarName  string   `json:"calendar_name,omitempty" jsonschema:"Target calendar name (default 'Calendar')"`
+	Location      string   `json:"location,omitempty" jsonschema:"Optional address, place description, or meeting link"`
+	LocationTitle string   `json:"location_title,omitempty" jsonschema:"Optional short place name (e.g. 'Heart Coffee Roasters')"`
+	LocationLat   *float64 `json:"location_lat,omitempty" jsonschema:"Optional WGS84 latitude for structured map pin and driving routes"`
+	LocationLng   *float64 `json:"location_lng,omitempty" jsonschema:"Optional WGS84 longitude for structured map pin and driving routes"`
+	Notes         string   `json:"notes,omitempty" jsonschema:"Optional event notes or agenda"`
+	Timezone      string   `json:"timezone,omitempty" jsonschema:"IANA time zone the event and any dates are in, e.g. America/Los_Angeles; pass the person's zone, default UTC"`
+	Reason        string   `json:"reason,omitempty" jsonschema:"Short reason explaining why you are proposing this event or update"`
 }
 
 func proposeCalendarEventTool(ctx context.Context, d Deps, c agents.Caller, in ProposeCalendarEventIn) (any, error) {
@@ -207,31 +211,97 @@ func proposeCalendarEventTool(ctx context.Context, d Deps, c agents.Caller, in P
 	if err != nil {
 		return nil, err
 	}
-	startAt, err := parseFlexibleTime("start_at", in.StartAt, loc)
-	if err != nil || startAt == nil {
-		return nil, apperr.Invalid("start_at", "valid RFC3339 or YYYY-MM-DD start_at is required")
+
+	kind := "create_event"
+	var payload []byte
+	if rawID := strings.TrimSpace(in.EventID); rawID != "" {
+		evID, err := uuid.Parse(rawID)
+		if err != nil {
+			return nil, apperr.Invalid("event_id", "must be a UUID")
+		}
+		kind = "update_event"
+		upd := struct {
+			EventID uuid.UUID `json:"event_id"`
+			calendar.UpdateEventInput
+		}{EventID: evID}
+		if t := strings.TrimSpace(in.Title); t != "" {
+			upd.Title = &t
+		}
+		if in.StartAt != "" {
+			startAt, err := parseFlexibleTime("start_at", in.StartAt, loc)
+			if err != nil {
+				return nil, err
+			}
+			upd.StartAt = startAt
+		}
+		if in.EndAt != "" {
+			endAt, err := parseFlexibleEnd("end_at", in.EndAt, loc)
+			if err != nil {
+				return nil, err
+			}
+			upd.EndAt = endAt
+		}
+		if in.CalendarName != "" {
+			cn := in.CalendarName
+			upd.CalendarName = &cn
+		}
+		if in.Location != "" {
+			l := in.Location
+			upd.Location = &l
+		}
+		if in.LocationTitle != "" {
+			lt := in.LocationTitle
+			upd.LocationTitle = &lt
+		}
+		if in.LocationLat != nil {
+			upd.LocationLat = in.LocationLat
+		}
+		if in.LocationLng != nil {
+			upd.LocationLng = in.LocationLng
+		}
+		if in.Notes != "" {
+			n := in.Notes
+			upd.Notes = &n
+		}
+		if in.Timezone != "" {
+			tz := in.Timezone
+			upd.Timezone = &tz
+		}
+		payload, err = json.Marshal(upd)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		startAt, err := parseFlexibleTime("start_at", in.StartAt, loc)
+		if err != nil || startAt == nil {
+			return nil, apperr.Invalid("start_at", "valid RFC3339 or YYYY-MM-DD start_at is required")
+		}
+		endAt, err := parseFlexibleEnd("end_at", in.EndAt, loc)
+		if err != nil || endAt == nil {
+			return nil, apperr.Invalid("end_at", "valid RFC3339 or YYYY-MM-DD end_at is required")
+		}
+		payload, err = json.Marshal(calendar.CreateEventInput{
+			Title:         strings.TrimSpace(in.Title),
+			StartAt:       *startAt,
+			EndAt:         *endAt,
+			AllDay:        in.AllDay,
+			CalendarName:  in.CalendarName,
+			Location:      in.Location,
+			LocationTitle: in.LocationTitle,
+			LocationLat:   in.LocationLat,
+			LocationLng:   in.LocationLng,
+			Notes:         in.Notes,
+			Timezone:      in.Timezone,
+		})
+		if err != nil {
+			return nil, err
+		}
 	}
-	endAt, err := parseFlexibleEnd("end_at", in.EndAt, loc)
-	if err != nil || endAt == nil {
-		return nil, apperr.Invalid("end_at", "valid RFC3339 or YYYY-MM-DD end_at is required")
-	}
-	payload, err := json.Marshal(calendar.CreateEventInput{
-		Title:        strings.TrimSpace(in.Title),
-		StartAt:      *startAt,
-		EndAt:        *endAt,
-		AllDay:       in.AllDay,
-		CalendarName: in.CalendarName,
-		Location:     in.Location,
-		Notes:        in.Notes,
-		Timezone:     in.Timezone,
-	})
-	if err != nil {
-		return nil, err
-	}
+
 	prop, err := svc.CreateProposal(ctx, c.Agent.WorkspaceID, s.UserID, calendar.CreateProposalInput{
 		SessionID: &s.ChatID,
 		PersonaID: s.PersonaID,
-		Kind:      "create_event",
+		Kind:      kind,
 		Payload:   payload,
 		Reason:    in.Reason,
 	})
@@ -249,6 +319,83 @@ func proposeCalendarEventTool(ctx context.Context, d Deps, c agents.Caller, in P
 		"url":         "/calendar",
 		"note":        "Calendar event proposal queued for the person's approval right in this chat (and in Calendar).",
 	}, nil
+}
+
+type ListSavedPlacesIn struct {
+	Kind string `json:"kind,omitempty" jsonschema:"Optional filter: home, work, saved, or stay"`
+}
+
+func listSavedPlacesTool(ctx context.Context, d Deps, c agents.Caller, in ListSavedPlacesIn) (any, error) {
+	s, err := personChatScope(ctx, d, c, "list_saved_places")
+	if err != nil {
+		return nil, err
+	}
+	svc, err := requireCalendar(d)
+	if err != nil {
+		return nil, err
+	}
+	places, err := svc.ListSavedPlaces(ctx, c.Agent.WorkspaceID, s.UserID, in.Kind)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"places": places, "count": len(places)}, nil
+}
+
+type SavePlaceIn struct {
+	ID            string  `json:"id,omitempty" jsonschema:"Optional existing saved place UUID to update"`
+	Label         string  `json:"label" jsonschema:"Short label (e.g. 'Home', 'Hotel Monaco Seattle')"`
+	Kind          string  `json:"kind,omitempty" jsonschema:"home, work, saved (default), or stay (for dated hotels/trips)"`
+	LocationTitle string  `json:"location_title,omitempty" jsonschema:"Place name"`
+	Address       string  `json:"address,omitempty" jsonschema:"Street address"`
+	Lat           float64 `json:"lat" jsonschema:"WGS84 latitude"`
+	Lng           float64 `json:"lng" jsonschema:"WGS84 longitude"`
+	ActiveFrom    string  `json:"active_from,omitempty" jsonschema:"Optional start date YYYY-MM-DD (for dated hotel/trip stays)"`
+	ActiveTo      string  `json:"active_to,omitempty" jsonschema:"Optional end date YYYY-MM-DD (for dated hotel/trip stays)"`
+	Notes         string  `json:"notes,omitempty" jsonschema:"Optional notes"`
+}
+
+func savePlaceTool(ctx context.Context, d Deps, c agents.Caller, in SavePlaceIn) (any, error) {
+	s, err := personChatScope(ctx, d, c, "save_place")
+	if err != nil {
+		return nil, err
+	}
+	svc, err := requireCalendar(d)
+	if err != nil {
+		return nil, err
+	}
+	var idPtr *uuid.UUID
+	if raw := strings.TrimSpace(in.ID); raw != "" {
+		parsed, err := uuid.Parse(raw)
+		if err != nil {
+			return nil, apperr.Invalid("id", "must be a UUID")
+		}
+		idPtr = &parsed
+	}
+	var activeFrom, activeTo *string
+	if strings.TrimSpace(in.ActiveFrom) != "" {
+		v := strings.TrimSpace(in.ActiveFrom)
+		activeFrom = &v
+	}
+	if strings.TrimSpace(in.ActiveTo) != "" {
+		v := strings.TrimSpace(in.ActiveTo)
+		activeTo = &v
+	}
+	place, err := svc.UpsertSavedPlace(ctx, c.Agent.WorkspaceID, s.UserID, calendar.UpsertSavedPlaceInput{
+		ID:            idPtr,
+		Label:         in.Label,
+		Kind:          in.Kind,
+		LocationTitle: in.LocationTitle,
+		Address:       in.Address,
+		Lat:           in.Lat,
+		Lng:           in.Lng,
+		ActiveFrom:    activeFrom,
+		ActiveTo:      activeTo,
+		Notes:         in.Notes,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"place": place, "url": "/maps"}, nil
 }
 
 type ListRemindersIn struct {

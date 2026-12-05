@@ -56,6 +56,8 @@ final class NativeRoutesTests: XCTestCase {
 
     func testWorkflowRoutesAreNative() {
         let standard = NativeRouteRegistry.standard(debug: false)
+        XCTAssertEqual(standard.resolve("/calendar")?.screen, .calendar)
+        XCTAssertEqual(standard.resolve("/maps")?.screen, .maps)
         XCTAssertEqual(standard.resolve("/workflows")?.screen, .workflows)
         let wfRun = standard.resolve("/workflows/runs/wr-1")
         XCTAssertEqual(wfRun?.screen, .workflowRun)

@@ -133,6 +133,9 @@ public struct CalendarEvent: Codable, Sendable, Equatable, Hashable, Identifiabl
     public var title: String
     public var notes: String
     public var location: String
+    public var locationTitle: String
+    public var locationLat: Double?
+    public var locationLng: Double?
     public var url: String
     public var startAt: String
     public var endAt: String
@@ -146,6 +149,9 @@ public struct CalendarEvent: Codable, Sendable, Equatable, Hashable, Identifiabl
 
     enum CodingKeys: String, CodingKey {
         case id, title, notes, location, url, timezone, status, attendees
+        case locationTitle = "location_title"
+        case locationLat = "location_lat"
+        case locationLng = "location_lng"
         case workspaceId = "workspace_id"
         case userId = "user_id"
         case sourceId = "source_id"
@@ -171,6 +177,9 @@ public struct CalendarEvent: Codable, Sendable, Equatable, Hashable, Identifiabl
         title: String = "",
         notes: String = "",
         location: String = "",
+        locationTitle: String = "",
+        locationLat: Double? = nil,
+        locationLng: Double? = nil,
         url: String = "",
         startAt: String = "",
         endAt: String = "",
@@ -192,6 +201,9 @@ public struct CalendarEvent: Codable, Sendable, Equatable, Hashable, Identifiabl
         self.title = title
         self.notes = notes
         self.location = location
+        self.locationTitle = locationTitle
+        self.locationLat = locationLat
+        self.locationLng = locationLng
         self.url = url
         self.startAt = startAt
         self.endAt = endAt
@@ -216,6 +228,9 @@ public struct CalendarEvent: Codable, Sendable, Equatable, Hashable, Identifiabl
         title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
         notes = try c.decodeIfPresent(String.self, forKey: .notes) ?? ""
         location = try c.decodeIfPresent(String.self, forKey: .location) ?? ""
+        locationTitle = try c.decodeIfPresent(String.self, forKey: .locationTitle) ?? ""
+        locationLat = try c.decodeIfPresent(Double.self, forKey: .locationLat)
+        locationLng = try c.decodeIfPresent(Double.self, forKey: .locationLng)
         url = try c.decodeIfPresent(String.self, forKey: .url) ?? ""
         startAt = try c.decodeIfPresent(String.self, forKey: .startAt) ?? ""
         endAt = try c.decodeIfPresent(String.self, forKey: .endAt) ?? ""
@@ -701,6 +716,9 @@ public struct EventKitSyncEventPayload: Codable, Sendable, Equatable, Hashable {
     public var title: String
     public var notes: String?
     public var location: String?
+    public var locationTitle: String?
+    public var locationLat: Double?
+    public var locationLng: Double?
     public var url: String?
     public var startAt: String
     public var endAt: String
@@ -712,6 +730,9 @@ public struct EventKitSyncEventPayload: Codable, Sendable, Equatable, Hashable {
 
     enum CodingKeys: String, CodingKey {
         case title, notes, location, url, timezone, status, attendees
+        case locationTitle = "location_title"
+        case locationLat = "location_lat"
+        case locationLng = "location_lng"
         case externalId = "external_id"
         case calendarName = "calendar_name"
         case calendarColor = "calendar_color"
@@ -728,6 +749,9 @@ public struct EventKitSyncEventPayload: Codable, Sendable, Equatable, Hashable {
         title: String,
         notes: String? = nil,
         location: String? = nil,
+        locationTitle: String? = nil,
+        locationLat: Double? = nil,
+        locationLng: Double? = nil,
         url: String? = nil,
         startAt: String,
         endAt: String,
@@ -743,6 +767,9 @@ public struct EventKitSyncEventPayload: Codable, Sendable, Equatable, Hashable {
         self.title = title
         self.notes = notes
         self.location = location
+        self.locationTitle = locationTitle
+        self.locationLat = locationLat
+        self.locationLng = locationLng
         self.url = url
         self.startAt = startAt
         self.endAt = endAt
@@ -935,6 +962,9 @@ public struct CreateCalendarEventBody: Codable, Sendable, Equatable {
     public var title: String
     public var notes: String?
     public var location: String?
+    public var locationTitle: String?
+    public var locationLat: Double?
+    public var locationLng: Double?
     public var url: String?
     public var startAt: String
     public var endAt: String
@@ -946,6 +976,9 @@ public struct CreateCalendarEventBody: Codable, Sendable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case title, notes, location, url, timezone, status, attendees
+        case locationTitle = "location_title"
+        case locationLat = "location_lat"
+        case locationLng = "location_lng"
         case sourceId = "source_id"
         case externalId = "external_id"
         case calendarName = "calendar_name"
@@ -964,6 +997,9 @@ public struct CreateCalendarEventBody: Codable, Sendable, Equatable {
         title: String,
         notes: String? = nil,
         location: String? = nil,
+        locationTitle: String? = nil,
+        locationLat: Double? = nil,
+        locationLng: Double? = nil,
         url: String? = nil,
         startAt: String,
         endAt: String,
@@ -980,6 +1016,9 @@ public struct CreateCalendarEventBody: Codable, Sendable, Equatable {
         self.title = title
         self.notes = notes
         self.location = location
+        self.locationTitle = locationTitle
+        self.locationLat = locationLat
+        self.locationLng = locationLng
         self.url = url
         self.startAt = startAt
         self.endAt = endAt
@@ -1224,6 +1263,9 @@ public enum CalendarAPI {
         calendarName: String? = nil,
         calendarColor: String? = nil,
         location: String? = nil,
+        locationTitle: String? = nil,
+        locationLat: Double? = nil,
+        locationLng: Double? = nil,
         notes: String? = nil,
         url: String? = nil,
         timezone: String? = nil,
@@ -1240,6 +1282,9 @@ public enum CalendarAPI {
                     title: title,
                     notes: notes,
                     location: location,
+                    locationTitle: locationTitle,
+                    locationLat: locationLat,
+                    locationLng: locationLng,
                     url: url,
                     startAt: startAt,
                     endAt: endAt,

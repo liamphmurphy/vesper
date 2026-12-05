@@ -174,6 +174,7 @@ public enum HomeLogic {
                 NavItem(id: "nav:/home", title: "Home", icon: "home", href: "/home"),
                 NavItem(id: "nav:/mission", title: "Mission Control", icon: "inbox", trailing: waitingBadge, href: "/mission"),
                 NavItem(id: "nav:/calendar", title: "Calendar", icon: "calendar", trailing: eventsBadge, href: "/calendar"),
+                NavItem(id: "nav:/maps", title: "Map & Places", icon: "map", href: "/maps"),
                 NavItem(id: "nav:/reminders", title: "Reminders", icon: "checklist", trailing: remBadge, href: "/calendar"),
                 NavItem(id: "nav:/mail", title: "Mail Butler", icon: "mail", trailing: mailBadge, href: "/mail"),
                 NavItem(id: "nav:/workflows", title: "Workflows", icon: "bolt", href: "/workflows"),

@@ -274,6 +274,7 @@ struct NativeScreenRoot: View {
         case .printArtifact: PrintArtifactScreen()
         case .sheetDetail: SheetsScreen()
         case .calendar: CalendarScreen()
+        case .maps: MapPlacesScreen()
         case .recorder: RecorderScreen()
         case .mail: MailScreen()
         case .evals: EvalsScreen()

@@ -50,6 +50,7 @@ public enum NativeScreen: String, Sendable, CaseIterable {
     case printArtifact
     case sheetDetail
     case calendar
+    case maps
     case recorder
     case mail
     case evals
@@ -81,7 +82,7 @@ public enum NativeScreen: String, Sendable, CaseIterable {
         case .knowledge, .knowledgeGraph, .knowledgePage, .docEditor, .slidesEditor, .designEditor, .sheetDetail: .knowledge
         case .library, .artifactDetail, .artifactReview: .library
         case .browser: .browser
-        case .workflows, .workflowEditor, .workflowRun, .scheduled, .learn, .learnCourse, .reports, .http, .dev, .appsHome, .appsRedirect, .customApp, .calendar, .recorder, .mail, .evals, .prWorkbench, .prWorkbenchDetail, .warRoom, .warRoomDetail, .codegraph, .dbStudio: .apps
+        case .workflows, .workflowEditor, .workflowRun, .scheduled, .learn, .learnCourse, .reports, .http, .dev, .appsHome, .appsRedirect, .customApp, .calendar, .maps, .recorder, .mail, .evals, .prWorkbench, .prWorkbenchDetail, .warRoom, .warRoomDetail, .codegraph, .dbStudio: .apps
         case .inbox, .mission, .pdf, .setup, .agentDetail, .slidesPresent, .designPresent, .printKnowledge, .printArtifact, .debugPlaceholder, .markdownDebug, .scenesDebug, .embedsDebug: nil
         }
     }
@@ -147,6 +148,7 @@ public struct NativeRouteRegistry: Sendable {
         NativeRoute("/sheets", .appsRedirect),
         NativeRoute("/sheets/:id", .sheetDetail),
         NativeRoute("/calendar", .calendar),
+        NativeRoute("/maps", .maps),
         NativeRoute("/recorder", .recorder),
         NativeRoute("/mail", .mail),
         NativeRoute("/evals", .evals),
