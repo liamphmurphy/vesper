@@ -17,8 +17,8 @@ import (
 )
 
 const (
-	MaxHandoffDiffBytes   = 64 << 10
-	maxHandBackNoteRunes  = 8000
+	MaxHandoffDiffBytes  = 64 << 10
+	maxHandBackNoteRunes = 8000
 )
 
 // DevSessionEditedFile summarizes one file modified by the person while stepped

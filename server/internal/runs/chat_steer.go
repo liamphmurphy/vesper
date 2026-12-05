@@ -15,10 +15,10 @@ import (
 )
 
 const (
-	maxChatSteerRunes       = 20000
-	maxChatSteerFileRunes   = 500
-	maxChatSteerHunkRunes   = 2000
-	defaultChatSteersLimit  = 50
+	maxChatSteerRunes      = 20000
+	maxChatSteerFileRunes  = 500
+	maxChatSteerHunkRunes  = 2000
+	defaultChatSteersLimit = 50
 )
 
 // SteerAnchor binds a mid-turn steer to a specific file path and line range
