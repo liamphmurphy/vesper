@@ -140,6 +140,7 @@ final class ShellState {
     /// Fixed top-level areas shown in the sidebar and tab icons.
     static let fallbackShell = ShellModel(
         areas: [
+            ShellArea(id: .home, label: "Home", icon: "home", href: "/home"),
             ShellArea(id: .chat, label: "Chat", icon: "msg", href: "/chat"),
             ShellArea(id: .spaces, label: "Spaces", icon: "spaces", href: "/spaces"),
             ShellArea(id: .knowledge, label: "Knowledge", icon: "wiki", href: "/knowledge"),

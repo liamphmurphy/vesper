@@ -31,6 +31,7 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/designs"
 	"github.com/liamphmurphy/vesper/server/internal/evals"
 	"github.com/liamphmurphy/vesper/server/internal/githubpr"
+	"github.com/liamphmurphy/vesper/server/internal/home"
 	"github.com/liamphmurphy/vesper/server/internal/ingestguard"
 	"github.com/liamphmurphy/vesper/server/internal/links"
 	"github.com/liamphmurphy/vesper/server/internal/localmodel"
@@ -62,6 +63,7 @@ type Deps struct {
 	FolderSync     *wiki.FolderSyncService
 	Designs        *designs.Service
 	CustomApps     *customapps.Service
+	Home           *home.Service
 	Mail           *mail.Service
 	Semantic       *semantic.Service
 	Retention      *retention.Service
@@ -1562,6 +1564,9 @@ var Tools = []Tool{
 	define("request_packages", "Install pinned nixpkgs packages (e.g. rustc, cargo, ffmpeg) into this microVM via Vesper's shared Nix binary cache, or request a runtime capability (vm:docker, vm:unfree, vm:mac). Auto-approved packages from the workspace toolbox or repo recipe install immediately without prompting; new packages pause cleanly until the person approves.", requestPackagesTool),
 	define("list_installed_packages", "Inspect Nix packages installed in this chat's microVM profile, active runtime capabilities (vm:docker, vm:unfree, vm:mac), pinned nixpkgs revision, persona dependency policy, workspace approved toolbox, and pending dependency requests.", listInstalledPackagesTool),
 	define("sync_workspace_edits", "Inspect manual edits made by the person in Step Into Run (/dev attached to this chat's microVM): returns the attached state, checkpoint base SHA, branch, edited files list, and unified diff handed back so you can build on their changes without overwriting them.", syncWorkspaceEditsTool),
+	define("list_home_feed", "List active native SwiftUI cards on the person's Home Screen (/home), including ephemeral persona cards and live-evaluated Custom App home_feed cards, optionally filtered by lens (all, personal, engineering). Callable inside run_script.", listHomeFeedTool),
+	define("post_home_card", "Publish or update an ephemeral native SwiftUI card in the 'For you' feed on the person's Home Screen (/home) with category (personal, engineering, general), layout kind (metric, list, timeline, alert, checklist), optional sparkline/items/actions, and TTL expiry (default 24h).", postHomeCardTool),
+	define("dismiss_home_card", "Dismiss a stored ephemeral Home Screen card by ID so it no longer appears in the 'For you' feed on /home.", dismissHomeCardTool),
 }
 
 // ByName indexes Tools.

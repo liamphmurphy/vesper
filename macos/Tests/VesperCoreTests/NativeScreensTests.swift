@@ -107,6 +107,7 @@ final class NativeRoutesTests: XCTestCase {
     func testNativeScreensBelongToTheWebsAreas() {
         let standard = NativeRouteRegistry.standard(debug: true)
         let expected: [String: AreaId?] = [
+            "/home": .home,
             "/chat": .chat, "/chat/c1": .chat,
             "/spaces": .spaces, "/spaces/new": .spaces, "/spaces/sp-1": .spaces,
             "/knowledge": .knowledge, "/knowledge/graph": .knowledge, "/knowledge/p1": .knowledge, "/wiki/a/b": .knowledge,

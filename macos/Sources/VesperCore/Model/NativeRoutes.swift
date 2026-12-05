@@ -3,6 +3,7 @@ import Foundation
 /// A screen the Mac app draws natively instead of the web view. Each native-screen ticket adds its
 /// case and route; the placeholder only exists to prove the path end to end.
 public enum NativeScreen: String, Sendable, CaseIterable {
+    case home
     case debugPlaceholder
     case inbox
     case mission
@@ -74,6 +75,7 @@ public enum NativeScreen: String, Sendable, CaseIterable {
     /// Inbox and the PDF viewer under none.
     public var area: AreaId? {
         switch self {
+        case .home: .home
         case .chat, .chatDetail, .rootLanding: .chat
         case .spacesHome, .spaceNew, .spaceDetail: .spaces
         case .knowledge, .knowledgeGraph, .knowledgePage, .docEditor, .slidesEditor, .designEditor, .sheetDetail: .knowledge
@@ -130,6 +132,7 @@ public struct NativeRouteRegistry: Sendable {
         NativeRoute("/native-debug/scenes", .scenesDebug),
         NativeRoute("/native-debug/embeds", .embedsDebug),
         NativeRoute("/native-debug/:id", .debugPlaceholder),
+        NativeRoute("/home", .home),
         NativeRoute("/inbox", .inbox),
         NativeRoute("/mission", .mission),
         NativeRoute("/library", .library),
