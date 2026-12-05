@@ -58,6 +58,7 @@ const ownerCreds = `{"login":"Liam","password":"correct horse"}`
 // A fresh install is set up from the browser: no terminal, no sign-in link.
 // The first browser claims it, and from then on the open window is shut.
 func TestFirstRunSetupClaimsTheInstanceOnce(t *testing.T) {
+	t.Parallel()
 	_, h := newSignedInServer(t)
 
 	if got := readStatus(t, h, nil); got != (authStatus{}) {
@@ -92,6 +93,7 @@ func TestFirstRunSetupClaimsTheInstanceOnce(t *testing.T) {
 }
 
 func TestPasswordSignIn(t *testing.T) {
+	t.Parallel()
 	_, h := newSignedInServer(t)
 	if rec := postJSON(h, AuthSetupPath, ownerCreds, nil); rec.Code != http.StatusOK {
 		t.Fatalf("setup = %d %s", rec.Code, rec.Body)
@@ -122,6 +124,7 @@ func TestPasswordSignIn(t *testing.T) {
 // Before a password exists there's nothing to log in with, even the seeded
 // random hash: the owner hasn't chosen one.
 func TestLoginRefusedBeforeSetup(t *testing.T) {
+	t.Parallel()
 	_, h := newSignedInServer(t)
 	if rec := postJSON(h, AuthLoginPath, ownerCreds, nil); rec.Code != http.StatusUnauthorized {
 		t.Errorf("login before setup = %d, want 401", rec.Code)
@@ -134,6 +137,7 @@ func TestLoginRefusedBeforeSetup(t *testing.T) {
 // An install claimed before passwords existed stays closed to strangers, but
 // its signed-in browser can add a password for other devices.
 func TestClaimedInstallSetsPasswordOnlyWhenSignedIn(t *testing.T) {
+	t.Parallel()
 	pool := testdb.New(t)
 	if _, err := seed.Run(context.Background(), pool, seed.Options{UserName: "Liam"}); err != nil {
 		t.Fatal(err)
@@ -162,6 +166,7 @@ func TestClaimedInstallSetsPasswordOnlyWhenSignedIn(t *testing.T) {
 }
 
 func TestSetupValidatesAndRefusesCrossOrigin(t *testing.T) {
+	t.Parallel()
 	_, h := newSignedInServer(t)
 	for body, field := range map[string]string{
 		`{"login":"liam","password":"short"}`:            "password",
@@ -187,6 +192,7 @@ func TestSetupValidatesAndRefusesCrossOrigin(t *testing.T) {
 }
 
 func TestLoginThrottlesGuesses(t *testing.T) {
+	t.Parallel()
 	_, h := newSignedInServer(t)
 	if rec := postJSON(h, AuthSetupPath, ownerCreds, nil); rec.Code != http.StatusOK {
 		t.Fatalf("setup = %d", rec.Code)

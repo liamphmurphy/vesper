@@ -100,6 +100,7 @@ func (e *mediaTestEnv) waitDone(id string) map[string]any {
 	return nil
 }
 
+// Not parallel: newMediaTestEnv calls t.Setenv.
 func TestCustomAppMediaDownloadNeedsPermission(t *testing.T) {
 	e := newMediaTestEnv(t)
 
@@ -157,6 +158,7 @@ func (e *mediaTestEnv) get(path, rangeHeader string) (*http.Response, []byte) {
 	return res, b
 }
 
+// Not parallel: newMediaTestEnv calls t.Setenv.
 func TestCustomAppMediaContentServesRanges(t *testing.T) {
 	e := newMediaTestEnv(t)
 	e.allowMedia("allowed")
@@ -196,6 +198,7 @@ func TestCustomAppMediaContentServesRanges(t *testing.T) {
 	}
 }
 
+// Not parallel: newMediaTestEnv calls t.Setenv.
 func TestCustomAppMediaRelayServesLANRangesAndStops(t *testing.T) {
 	e := newMediaTestEnv(t)
 	e.allowMedia("allowed")

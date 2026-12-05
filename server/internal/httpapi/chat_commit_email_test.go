@@ -9,6 +9,7 @@ import (
 // or later (even mid-turn, without a revision), and shown only while it is
 // still theirs.
 func TestChatCommitEmail(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	e.want("PATCH", "/me", map[string]any{"emails": []string{e.me.Email, "Maya@Personal.example"}}, 200)
 	dev := e.want("POST", "/personas", map[string]any{

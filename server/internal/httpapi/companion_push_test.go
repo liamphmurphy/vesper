@@ -54,6 +54,7 @@ func testP8PEM(t *testing.T) string {
 }
 
 func TestCompanionAPNSConfigPushTokenAndDelivery(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := testdb.New(t)
 	q := store.New(pool)

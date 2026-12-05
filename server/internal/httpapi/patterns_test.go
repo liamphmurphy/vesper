@@ -21,6 +21,7 @@ import (
 )
 
 func TestFindPatternsEndpoint(t *testing.T) {
+	t.Parallel()
 	pool := testdb.New(t)
 	ctx := context.Background()
 	q := store.New(pool)
@@ -73,6 +74,7 @@ func TestFindPatternsEndpoint(t *testing.T) {
 
 // Agents find, propose, publish and reject patterns through the Agent API.
 func TestPatternTools(t *testing.T) {
+	t.Parallel()
 	pool := testdb.New(t)
 	ctx := context.Background()
 	q := store.New(pool)

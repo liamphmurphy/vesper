@@ -12,6 +12,7 @@ import (
 // Each step is logged with how long it took once the next one begins, and
 // the start as a whole once it ends, naming the step a failure happened in.
 func TestStepTimerLogsEachStepAndTheWholeStart(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		err  error

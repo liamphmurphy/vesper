@@ -8,6 +8,7 @@ import (
 )
 
 func TestEvalsHTTPAndMCPFlow(t *testing.T) {
+	t.Parallel()
 	e := newChatEnvServer(t, nil, nil)
 
 	// 1. Create a suite over HTTP with deterministic assertions.
@@ -79,6 +80,7 @@ func TestEvalsHTTPAndMCPFlow(t *testing.T) {
 }
 
 func TestEvalsCodeModePresetAndArmFlag(t *testing.T) {
+	t.Parallel()
 	e := newChatEnvServer(t, nil, nil)
 	chat := e.want("POST", "/chats", map[string]any{"title": "Code Mode Eval"}, http.StatusCreated)
 	token := e.canvasToken(uuid.MustParse(chat["id"].(string)))

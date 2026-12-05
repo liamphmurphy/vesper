@@ -70,6 +70,7 @@ func (e *chatEnv) chatSystemMessages(chat uuid.UUID) []string {
 // token replaced by a newer one are refused. (Elsewhere the token is just an
 // unknown header: signedIn only accepts the session cookie.)
 func TestBrowserExtensionTokenGatesItsRoutesOnly(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	for _, tok := range []string{"", "not-a-token", "vbx_" + strings.Repeat("a", 43)} {
 		if code, _ := e.extDo(tok, "GET", "config", nil); code != http.StatusUnauthorized {
@@ -92,6 +93,7 @@ func TestBrowserExtensionTokenGatesItsRoutesOnly(t *testing.T) {
 // browser_snapshot as untrusted content (with a JPEG when included), each read
 // lands in the popover's log, and leaving the page ends a page-only share.
 func TestBrowserShareLifecycle(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	token := e.extToken()
 	chat := uuid.MustParse(e.newChat(nil)["id"].(string))
@@ -147,6 +149,7 @@ func TestBrowserShareLifecycle(t *testing.T) {
 // Never-share sites (built in, or added by the person) and private windows are
 // refused before anything is stored, and adding a site ends a share showing it.
 func TestBrowserNeverShareIsEnforcedServerSide(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	token := e.extToken()
 	chat := uuid.MustParse(e.newChat(nil)["id"].(string))
@@ -199,6 +202,7 @@ func countChats(t *testing.T, e *chatEnv) int {
 // A share without a chat starts one with the chosen persona; sharing the same
 // tab elsewhere, or another tab with the same chat, ends the earlier share.
 func TestBrowserShareStartsChatAndReplacesEarlierShares(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	token := e.extToken()
 	persona := e.dockPersona("Meow")
@@ -228,6 +232,7 @@ func TestBrowserShareStartsChatAndReplacesEarlierShares(t *testing.T) {
 // Ask starts a chat whose first message quotes the selection as untrusted;
 // clip saves a Clippings literature note or a reading-list link.
 func TestBrowserAskAndClip(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	token := e.extToken()
 	asked := e.extWant(token, "POST", "ask", map[string]any{"prompt": "Review this pull request.", "url": "https://github.com/o/r/pull/1", "title": "Add search", "selection": "func search() {}"}, http.StatusCreated)

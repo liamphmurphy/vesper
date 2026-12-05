@@ -13,6 +13,7 @@ import (
 )
 
 func TestRunCacheBreakdownIncludesLegacyAndUnknownInput(t *testing.T) {
+	t.Parallel()
 	pool := testdb.New(t)
 	ctx := context.Background()
 	if _, err := seed.Run(ctx, pool, seed.Options{Demo: true}); err != nil {
@@ -60,6 +61,7 @@ func TestRunCacheBreakdownIncludesLegacyAndUnknownInput(t *testing.T) {
 }
 
 func TestCacheBreakdownClampsPartialCounters(t *testing.T) {
+	t.Parallel()
 	c, u, n := cacheBreakdown(100, 1000, 500)
 	if c != 100 || u != 0 || n != 0 {
 		t.Fatal(c, u, n)

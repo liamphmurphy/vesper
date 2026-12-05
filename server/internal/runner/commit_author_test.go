@@ -27,13 +27,14 @@ func (b *commitBackend) Start(ctx context.Context, id string, spec runner.ExecSp
 }
 
 func TestTicketTurnsUseCurrentDispatcherCommitIdentity(t *testing.T) {
+	t.Parallel()
 	for _, legacy := range []bool{false, true} {
 		t.Run(map[bool]string{false: "dispatcher", true: "legacy local user"}[legacy], func(t *testing.T) {
 			e := setup(t)
 			b := &commitBackend{Backend: e.runner.Backend}
 			e.runner.Backend = b
-			t.Setenv("FAKE_HARNESS_MODE", "idle")
-			t.Setenv("FAKE_HARNESS_RESUME", "idle")
+			e.setenv("FAKE_HARNESS_MODE", "idle")
+			e.setenv("FAKE_HARNESS_RESUME", "idle")
 			e.dispatch("PAY-224")
 			run := e.run("PAY-224")
 			owner := e.me
@@ -79,7 +80,7 @@ func TestTicketTurnsUseCurrentDispatcherCommitIdentity(t *testing.T) {
 			if _, err := e.pool.Exec(e.ctx, "UPDATE users SET email='updated@example.com' WHERE id=$1", owner.ID); err != nil {
 				t.Fatal(err)
 			}
-			t.Setenv("FAKE_HARNESS_RESUME", "")
+			e.setenv("FAKE_HARNESS_RESUME", "")
 			if err := e.runs.OnHumanComment(e.ctx, e.ws, "PAY-224", "@atlas please wrap up"); err != nil {
 				t.Fatal(err)
 			}

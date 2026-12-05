@@ -13,6 +13,7 @@ import (
 )
 
 func TestAppChatsStayInTheirApps(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	ctx := t.Context()
 	persona := e.want("POST", "/personas", map[string]any{"name": "Historian"}, http.StatusCreated)["id"].(string)
@@ -82,6 +83,7 @@ func TestAppChatsStayInTheirApps(t *testing.T) {
 }
 
 func TestPersonaDockChatsAssistantSeqAndProposalIndex(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	ctx := context.Background()
 

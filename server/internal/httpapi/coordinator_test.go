@@ -15,6 +15,7 @@ import (
 )
 
 func TestSpaceCoordinatorEndToEndHTTPAndCodeMode(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	ctx := t.Context()
 

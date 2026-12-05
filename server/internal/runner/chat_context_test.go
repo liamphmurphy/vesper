@@ -17,8 +17,9 @@ import (
 // Context refs attached to a message are delivered as generated-name files
 // under .vesper-run/context/ for that turn and listed in the turn's prompt.
 func TestChatContextRefsAreDeliveredPerTurn(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "chat")
+	e.setenv("FAKE_HARNESS_MODE", "chat")
 	var art uuid.UUID
 	var title, body, key string
 	if err := e.pool.QueryRow(e.ctx, `SELECT a.id, a.title, v.body_md FROM artifacts a JOIN artifact_versions v ON v.id=a.current_version_id

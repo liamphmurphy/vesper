@@ -28,6 +28,7 @@ import (
 // request_push only records what the persona asked for (the runner stages it
 // when the turn ends); the card can be declined, and pushing needs a token.
 func TestChatRequestPushAndDecide(t *testing.T) {
+	t.Parallel()
 	pool := testdb.New(t)
 	ctx := context.Background()
 	q := store.New(pool)
@@ -169,6 +170,7 @@ func TestChatRequestPushAndDecide(t *testing.T) {
 }
 
 func TestDecidePushRequestCleansUpCheckpointsAndSupersedeDiscardsStaging(t *testing.T) {
+	t.Parallel()
 	pool := testdb.New(t)
 	ctx := context.Background()
 	q := store.New(pool)
@@ -335,6 +337,7 @@ func TestDecidePushRequestCleansUpCheckpointsAndSupersedeDiscardsStaging(t *test
 func jsonText(v any) string { b, _ := json.Marshal(v); return string(b) }
 
 func TestGetChatCodeReviewTreeIsolationAndAccess(t *testing.T) {
+	t.Parallel()
 	pool := testdb.New(t)
 	ctx := context.Background()
 	q := store.New(pool)

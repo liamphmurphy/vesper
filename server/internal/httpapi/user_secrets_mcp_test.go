@@ -45,6 +45,7 @@ func testBox(t *testing.T) *secrets.Box {
 // A run uses a secret only through Vesper: it never sees the value, only
 // granted personas reach it, hosts and policies hold, and every use is logged.
 func TestSecretsToolEnforcesAccessAndNeverRevealsValue(t *testing.T) {
+	t.Parallel()
 	pool := testdb.New(t)
 	ctx := context.Background()
 	q := store.New(pool)
@@ -59,7 +60,7 @@ func TestSecretsToolEnforcesAccessAndNeverRevealsValue(t *testing.T) {
 	srv := &Server{AnonymousAPI: true, Pool: pool, Q: q, Tracker: tr, Runs: rs, Artifacts: arts, Wiki: &wiki.Service{Pool: pool, Artifacts: arts, Tracker: tr}, PublicURL: "http://localhost",
 		Secrets: &secrets.Service{Q: q, Box: testBox(t)}}
 	vesper := httptest.NewServer(srv.Handler())
-	t.Cleanup(vesper.Close)
+	releaseOnCleanup(t, vesper.Close)
 
 	const value = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJsaWFtIn0.c2lnbmF0dXJlLXRoYXQtaXMtc2VjcmV0"
 	var upstreamHits atomic.Int32
@@ -69,7 +70,7 @@ func TestSecretsToolEnforcesAccessAndNeverRevealsValue(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"method":"`+r.Method+`","auth":"`+r.Header.Get("Authorization")+`","body":`+string(append([]byte(`"`), append(bytes.ReplaceAll(body, []byte(`"`), []byte(`'`)), '"')...))+`}`)
 	}))
-	t.Cleanup(up.Close)
+	releaseOnCleanup(t, up.Close)
 
 	yes := true
 	persona, err := (&personas.Service{Pool: pool}).Create(ctx, personas.Owner{WorkspaceID: ws, UserID: me.ID}, personas.NewInput{Name: "Bot", Connectors: &yes})
@@ -209,6 +210,7 @@ func TestSecretsToolEnforcesAccessAndNeverRevealsValue(t *testing.T) {
 
 // A persona allowed to propose asks for a secret; adding it grants that persona.
 func TestProposeSecretGrantsTheProposer(t *testing.T) {
+	t.Parallel()
 	pool := testdb.New(t)
 	ctx := context.Background()
 	q := store.New(pool)
@@ -223,7 +225,7 @@ func TestProposeSecretGrantsTheProposer(t *testing.T) {
 	srv := &Server{AnonymousAPI: true, Pool: pool, Q: q, Tracker: tr, Runs: rs, Artifacts: arts, Wiki: &wiki.Service{Pool: pool, Artifacts: arts, Tracker: tr}, PublicURL: "http://localhost",
 		Secrets: &secrets.Service{Q: q, Box: testBox(t)}}
 	vesper := httptest.NewServer(srv.Handler())
-	t.Cleanup(vesper.Close)
+	releaseOnCleanup(t, vesper.Close)
 	yes := true
 	persona, err := (&personas.Service{Pool: pool}).Create(ctx, personas.Owner{WorkspaceID: ws, UserID: me.ID}, personas.NewInput{Name: "Bot", Connectors: &yes})
 	if err != nil {

@@ -30,6 +30,7 @@ func (e *chatEnv) conflict(method, path string, body any, contains string) {
 // tickets there, it can't be deleted from under its work, and it stops tracking only while
 // the work has no tickets (LAZYAGENTS-213).
 func TestSpaceTracksWork(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	sp := e.want("POST", "/chat-spaces", map[string]any{"name": "Side project", "color": "violet"}, http.StatusCreated)
 	id := sp["id"].(string)
@@ -90,6 +91,7 @@ func TestSpaceTracksWork(t *testing.T) {
 // A space can track work from the start; a bad key creates nothing. A project made the old way
 // comes with its space.
 func TestNewSpaceWithWork(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	before := len(e.want("GET", "/chat-spaces", nil, http.StatusOK)["spaces"].([]any))
 	e.invalid("POST", "/chat-spaces", map[string]any{"name": "Bad", "work": map[string]any{"key": "1x"}}, "key", "2–10 letters")
@@ -115,6 +117,7 @@ func TestNewSpaceWithWork(t *testing.T) {
 // A chat moves between spaces: it then files tickets where its new space does, unless the
 // same patch names a project; taking it out of a space leaves its project.
 func TestChatMovesBetweenSpaces(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	work := e.want("POST", "/chat-spaces", map[string]any{"name": "Work", "work": map[string]any{"key": "WRK"}}, http.StatusCreated)["id"].(string)
 	health := e.want("POST", "/chat-spaces", map[string]any{"name": "Health"}, http.StatusCreated)["id"].(string)

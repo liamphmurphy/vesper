@@ -57,11 +57,12 @@ func requireConflict(t *testing.T, err error) {
 }
 
 func TestChatTurnsResumeWithoutTools(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{agentdef.HarnessClaudeCode, agentdef.HarnessCodex} {
 		t.Run(name, func(t *testing.T) {
 			e := setup(t)
 			reader := e.persona("Read only", false, false)
-			t.Setenv("FAKE_HARNESS_MODE", "chat")
+			e.setenv("FAKE_HARNESS_MODE", "chat")
 			if err := (&agents.Service{Pool: e.pool}).SetOverride(e.ctx, e.ws, e.me.ID, e.assistant().Handle, "PAY", agentdef.Override{Harness: name, Setup: []string{"exit 79"}, Budget: agentdef.Budget{MaxTurns: 1, MaxRuntime: "3s"}}); err != nil {
 				t.Fatal(err)
 			}
@@ -146,6 +147,7 @@ func TestChatTurnsResumeWithoutTools(t *testing.T) {
 }
 
 func TestChatConcurrentPostsAndQueuedCancel(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Project: "PAY"})
 	if err != nil {
@@ -228,8 +230,9 @@ func TestChatConcurrentPostsAndQueuedCancel(t *testing.T) {
 }
 
 func TestChatCancelRunningAndRepost(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "chat")
+	e.setenv("FAKE_HARNESS_MODE", "chat")
 	chat := e.startChat("slow")
 	// Tick asynchronously: never block waiting for the intentionally slow process.
 	deadline := time.Now().Add(15 * time.Second)
@@ -266,6 +269,7 @@ func TestChatCancelRunningAndRepost(t *testing.T) {
 }
 
 func TestChatDoesNotOccupyTicketDispatchSlot(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	chat := e.startChat("Question")
 	chatRun := e.chatRun(chat.ID)
@@ -290,10 +294,11 @@ func TestChatDoesNotOccupyTicketDispatchSlot(t *testing.T) {
 }
 
 func TestChatFailureAndRuntimeLeaveChatUsable(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, body, runtime string }{{"quota", "quota", ""}, {"runtime", "slow", "150ms"}} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := setup(t)
-			t.Setenv("FAKE_HARNESS_MODE", "chat")
+			e.setenv("FAKE_HARNESS_MODE", "chat")
 			if tc.runtime != "" {
 				if err := (&agents.Service{Pool: e.pool}).SetOverride(e.ctx, e.ws, e.me.ID, e.assistant().Handle, "PAY", agentdef.Override{Budget: agentdef.Budget{MaxRuntime: tc.runtime}}); err != nil {
 					t.Fatal(err)
@@ -325,6 +330,7 @@ func TestChatFailureAndRuntimeLeaveChatUsable(t *testing.T) {
 }
 
 func TestChatValidationAndArchivedConflict(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	for _, body := range []string{" ", strings.Repeat("é", 100001)} {
 		_, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Project: "PAY", Message: &runs.ChatMessageInput{Body: body}})
@@ -353,6 +359,7 @@ func TestChatValidationAndArchivedConflict(t *testing.T) {
 }
 
 func TestChatRunnerRecovery(t *testing.T) {
+	t.Parallel()
 	for _, cancelTurn := range []bool{false, true} {
 		name := "interrupted"
 		if cancelTurn {
@@ -360,7 +367,7 @@ func TestChatRunnerRecovery(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			e := setup(t)
-			t.Setenv("FAKE_HARNESS_MODE", "chat")
+			e.setenv("FAKE_HARNESS_MODE", "chat")
 			chat := e.startChat("slow")
 			turnCtx, stop := context.WithCancel(e.ctx)
 			defer stop()
@@ -416,8 +423,9 @@ func TestChatRunnerRecovery(t *testing.T) {
 
 // A turn's citations are what that turn read; a turn without reads cites nothing.
 func TestChatTurnCitations(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "chat-read")
+	e.setenv("FAKE_HARNESS_MODE", "chat-read")
 	var art uuid.UUID
 	var anchor, label string
 	err := e.pool.QueryRow(e.ctx, `SELECT a.id, s.anchor, v.label FROM artifacts a JOIN artifact_versions v ON v.id = a.current_version_id
@@ -478,9 +486,10 @@ func (e *env) assistant() store.Agent {
 // A turn's opening line (text before its first tool call) is kept as its own
 // reply ahead of the answer; the answer keeps the turn's citations.
 func TestChatOpeningLinePersists(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "chat-read")
-	t.Setenv("FAKE_HARNESS_OPENING", "Let me read that for you.")
+	e.setenv("FAKE_HARNESS_MODE", "chat-read")
+	e.setenv("FAKE_HARNESS_OPENING", "Let me read that for you.")
 	var art uuid.UUID
 	if err := e.pool.QueryRow(e.ctx, `SELECT id FROM artifacts WHERE type = 'prd' AND project_id = (SELECT id FROM projects WHERE key = 'PAY') LIMIT 1`).Scan(&art); err != nil {
 		t.Fatal(err)

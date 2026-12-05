@@ -44,6 +44,7 @@ func tinyWAV(rate, seconds int) []byte {
 // them in the listing, seeks with byte ranges, can be renamed, and is
 // private to its owner.
 func TestLibraryAudioUploadPlayRename(t *testing.T) {
+	t.Parallel()
 	e, _ := newAvatarEnv(t)
 	wav := tinyWAV(8000, 2)
 	code, item := e.uploadLibrary("Voice memo.wav", wav)
@@ -86,6 +87,7 @@ func TestLibraryAudioUploadPlayRename(t *testing.T) {
 // The upload takes what it says it takes: a file must be the audio its name
 // claims, and an undecodable format is stored without a waveform.
 func TestLibraryAudioUploadChecksTheFile(t *testing.T) {
+	t.Parallel()
 	e, _ := newAvatarEnv(t)
 	if code, out := e.uploadLibrary("song.mp3", avatarPNG(t)); code != http.StatusUnprocessableEntity || !strings.Contains(fmt.Sprint(out), "isn't the mp3 audio file") {
 		t.Fatalf("PNG named .mp3: %d %v", code, out)
@@ -105,6 +107,7 @@ func TestLibraryAudioUploadChecksTheFile(t *testing.T) {
 // A chat's audio is listed with its stages and checks, plays by byte range from
 // the chat, and a stranger sees none of it.
 func TestChatAudioAPI(t *testing.T) {
+	t.Parallel()
 	e, s3 := newAvatarEnv(t)
 	ctx := t.Context()
 	chat := e.newChat(nil)

@@ -52,11 +52,12 @@ func lastCodexLine(t *testing.T, logPath string) map[string]string {
 // them gets the reference files written into the Codex step's workspace and
 // attached to its prompt as images, and only the ones it asked for.
 func TestChatImageJobUsesReferences(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "chat-image")
-	t.Setenv("FAKE_IMAGE_REFERENCES", "persona,person")
+	e.setenv("FAKE_HARNESS_MODE", "chat-image")
+	e.setenv("FAKE_IMAGE_REFERENCES", "persona,person")
 	logPath := filepath.Join(t.TempDir(), "harness.log")
-	t.Setenv("FAKE_HARNESS_LOG", logPath)
+	e.setenv("FAKE_HARNESS_LOG", logPath)
 	if err := e.setOverride(agentdef.Override{Harness: agentdef.HarnessClaudeCode, Model: "opus-5.5"}); err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +113,7 @@ func TestChatImageJobUsesReferences(t *testing.T) {
 
 	// Asking for the persona only leaves the person's photo out of the step's
 	// workspace (blanked, not just unattached).
-	t.Setenv("FAKE_IMAGE_REFERENCES", "persona")
+	e.setenv("FAKE_IMAGE_REFERENCES", "persona")
 	e.say(chat.ID, "image: just you")
 	step = lastCodexLine(t, logPath)
 	if step["images"] != ".vesper-run/references/persona.png=persona-likeness" || strings.Contains(step["full_prompt"], "person.jpg") {
@@ -126,8 +127,9 @@ func TestChatImageJobUsesReferences(t *testing.T) {
 // generate_image refuses a reference the person hasn't set, so the model can
 // ask again without it; nothing is queued.
 func TestChatImageJobMissingReference(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
-	t.Setenv("FAKE_IMAGE_REFERENCES", "person")
+	e.setenv("FAKE_IMAGE_REFERENCES", "person")
 	chat, logPath := e.imageChat(t, "ok", "image: me as a pirate")
 	if reply := e.chatMsgs(chat.ID)[1].BodyMd; !strings.Contains(reply, "making it (<nil>)") {
 		t.Fatalf("reply %q", reply)
@@ -146,10 +148,11 @@ func TestChatImageJobMissingReference(t *testing.T) {
 // A Codex chat that makes its own images gets the references in its
 // workspace each turn, named in the prompt; a cleared one is blanked.
 func TestCodexChatGetsReferences(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "chat")
+	e.setenv("FAKE_HARNESS_MODE", "chat")
 	logPath := filepath.Join(t.TempDir(), "harness.log")
-	t.Setenv("FAKE_HARNESS_LOG", logPath)
+	e.setenv("FAKE_HARNESS_LOG", logPath)
 	if err := e.setOverride(agentdef.Override{Harness: agentdef.HarnessCodex, Model: "gpt-5.5"}); err != nil {
 		t.Fatal(err)
 	}

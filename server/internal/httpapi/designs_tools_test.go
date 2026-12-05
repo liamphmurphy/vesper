@@ -96,7 +96,7 @@ func newDesignToolsEnv(t *testing.T) (*designsEnv, *stubWorker) {
 	blobs := f.Store
 	stub := &stubWorker{}
 	ws := httptest.NewServer(stub)
-	t.Cleanup(ws.Close)
+	releaseOnCleanup(t, ws.Close)
 	e := newChatEnvServer(t, nil, func(s *Server) {
 		s.Blobs = blobs
 		s.ArtifactBucket = avatarBucket
@@ -165,6 +165,7 @@ func findIn(nodes []any, id string) map[string]any {
 // boxes from the worker (and stored ones when it is down), tokens as
 // {token, value}, instance overrides and the links touching the nodes read.
 func TestDesignOutlineAndReadTools(t *testing.T) {
+	t.Parallel()
 	e, stub := newDesignToolsEnv(t)
 	id, _, token := e.acceptance()
 
@@ -240,6 +241,7 @@ func TestDesignOutlineAndReadTools(t *testing.T) {
 // The design tools refuse canvases that aren't designs, and designs outside
 // the chat.
 func TestDesignToolsRefuseOtherCanvases(t *testing.T) {
+	t.Parallel()
 	e, _ := newDesignToolsEnv(t)
 	_, _, token := e.acceptance()
 	other, _ := e.design(map[string]any{})
@@ -261,6 +263,7 @@ func TestDesignToolsRefuseOtherCanvases(t *testing.T) {
 // design_patch and canvas_patch on a design hold a suggestion and leave the
 // body alone; with direct edit on they write a version by the persona.
 func TestDesignPatchTools(t *testing.T) {
+	t.Parallel()
 	e, _ := newDesignToolsEnv(t)
 	id, _, token := e.acceptance()
 	op := func(name string) map[string]any {
@@ -331,6 +334,7 @@ func TestDesignPatchTools(t *testing.T) {
 // node that isn't there is refused, and a comment loses its target when the
 // node goes.
 func TestDesignComments(t *testing.T) {
+	t.Parallel()
 	e, _ := newDesignToolsEnv(t)
 	id, chat, token := e.acceptance()
 	base := "/chats/" + chat + "/canvases/" + id + "/comments"
@@ -402,6 +406,7 @@ func TestDesignComments(t *testing.T) {
 
 // A selection rides on a canvas ref to a design, and only there.
 func TestDesignSelectionRefs(t *testing.T) {
+	t.Parallel()
 	e, _ := newDesignToolsEnv(t)
 	id, chat, token := e.acceptance()
 	cv := uuid.MustParse(id)
@@ -460,6 +465,7 @@ func TestDesignSelectionRefs(t *testing.T) {
 // design_render and GET /designs/{id}/render go through the worker, posting
 // the design's images as data URIs; a broken worker is a message, not a crash.
 func TestDesignRender(t *testing.T) {
+	t.Parallel()
 	e, stub := newDesignToolsEnv(t)
 	id, _, token := e.acceptance()
 
@@ -534,6 +540,7 @@ var _ = store.ChatCanvas{}
 // design_create starts a design in the persona's own chat: the person's
 // Designs app lists it and the persona's design tools reach it there.
 func TestDesignCreateTool(t *testing.T) {
+	t.Parallel()
 	e, _ := newDesignToolsEnv(t)
 	_, chat, token := e.acceptance()
 	out := e.call(token, "design_create", map[string]any{"title": "  Onboarding  flow ", "starter": "mobile-flow"})
@@ -571,6 +578,7 @@ func TestDesignCreateTool(t *testing.T) {
 // design_components, design_tokens, design_inspect and design_link_ticket on
 // the acceptance design.
 func TestDesignLibraryTools(t *testing.T) {
+	t.Parallel()
 	e, stub := newDesignToolsEnv(t)
 	id, _, token := e.acceptance()
 
@@ -625,6 +633,7 @@ func TestDesignLibraryTools(t *testing.T) {
 // design unchanged until review), or as a version with direct edit on; text
 // the worker refuses comes back with its message and changes nothing.
 func TestDesignImportTool(t *testing.T) {
+	t.Parallel()
 	e, stub := newDesignToolsEnv(t)
 	id, _, token := e.acceptance()
 	chart := "flowchart LR\n  A --> B"

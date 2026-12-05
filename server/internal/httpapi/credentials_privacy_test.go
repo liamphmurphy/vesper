@@ -17,6 +17,7 @@ import (
 )
 
 func TestSecretResponsesAreMetadataOnly(t *testing.T) {
+	t.Parallel()
 	pool := testdb.New(t)
 	q := store.New(pool)
 	if _, err := seed.Run(context.Background(), pool, seed.Options{Demo: true, Artifacts: &artifacts.Service{Pool: pool}}); err != nil {

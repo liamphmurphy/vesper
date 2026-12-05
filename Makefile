@@ -72,16 +72,17 @@ gen-check: gen ## Fail if generated code is out of date
 
 test: test-server test-worker ## Run backend and design-worker tests
 
-# httpapi and runner take ~17-19 min on a 4-core machine, past go test's 10m default.
+# httpapi and runner are the slow packages; 30m leaves headroom over go test's 10m default.
 test-server: ## Run all Go server tests (database tests need TEST_DATABASE_URL)
 	cd server && go test -timeout 30m ./...
 
-test-server-shard: ## Run one CI server test shard (SHARD=httpapi|runner|other)
-	@cd server && case "$(SHARD)" in \
-	  httpapi) go test -timeout 30m ./internal/httpapi ;; \
-	  runner)  go test -timeout 30m ./internal/runner ;; \
-	  other)   go test -timeout 30m $$(go list ./... | grep -v -E 'internal/httpapi$$|internal/runner$$') ;; \
-	  *) echo "Usage: make test-server-shard SHARD=httpapi|runner|other" >&2; exit 2 ;; \
+# httpapi and runner are each split in two by test name (scripts/test-server-split.sh).
+test-server-shard: ## Run one CI server test shard (SHARD=httpapi-1|httpapi-2|runner-1|runner-2|other)
+	@case "$(SHARD)" in \
+	  httpapi-1|httpapi-2|runner-1|runner-2) \
+	    scripts/test-server-split.sh ./internal/$(word 1,$(subst -, ,$(SHARD))) $(word 2,$(subst -, ,$(SHARD))) 2 -timeout 30m ;; \
+	  other) cd server && go test -timeout 30m $$(go list ./... | grep -v -E 'internal/httpapi$$|internal/runner$$') ;; \
+	  *) echo "Usage: make test-server-shard SHARD=httpapi-1|httpapi-2|runner-1|runner-2|other" >&2; exit 2 ;; \
 	esac
 
 test-server-changed: ## Run Go tests for packages affected by changed files (uses VESPER_CHANGED_FILES or git diff)

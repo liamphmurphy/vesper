@@ -9,8 +9,9 @@ import (
 )
 
 func TestRunnerWakesOnNotify(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "chat")
+	e.setenv("FAKE_HARNESS_MODE", "chat")
 	e.runner.Cfg.Poll = 10 * time.Second
 
 	runCtx, stopRunner := context.WithCancel(e.ctx)

@@ -32,9 +32,9 @@ type wfImageEnv struct {
 func newWFImageEnv(t *testing.T) wfImageEnv {
 	t.Helper()
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "workflow-image")
+	e.setenv("FAKE_HARNESS_MODE", "workflow-image")
 	log := filepath.Join(t.TempDir(), "harness.log")
-	t.Setenv("FAKE_HARNESS_LOG", log)
+	e.setenv("FAKE_HARNESS_LOG", log)
 	if err := e.setOverride(agentdef.Override{Harness: agentdef.HarnessClaudeCode, Model: "opus-5.5"}); err != nil {
 		t.Fatal(err)
 	}
@@ -146,8 +146,9 @@ func (e wfImageEnv) calls() []harnessCall {
 // fails Verify from its bytes, the reviewer's note reaches a new image, Verify
 // sees only the newest attempt's, and approving posts it to the chat.
 func TestWorkflowImagePipeline(t *testing.T) {
+	t.Parallel()
 	e := newWFImageEnv(t)
-	t.Setenv("FAKE_IMAGE_CONTENT", "bad")
+	e.setenv("FAKE_IMAGE_CONTENT", "bad")
 	run := e.start(t)
 	e.waitGate(run.ID, 1)
 
@@ -211,13 +212,14 @@ func TestWorkflowImagePipeline(t *testing.T) {
 }
 
 func TestWorkflowImageStepWithoutAnImageFails(t *testing.T) {
+	t.Parallel()
 	for name, want := range map[string]string{
 		"moderation": "rejected by moderation",
 		"empty":      "without producing an image",
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newWFImageEnv(t)
-			t.Setenv("FAKE_IMAGE_STEP", name)
+			e.setenv("FAKE_IMAGE_STEP", name)
 			run := e.waitRun(e.start(t).ID, "failed")
 			if !strings.Contains(run.Error, want) || !strings.HasPrefix(run.Error, "Generate:") {
 				t.Fatalf("%q", run.Error)
@@ -234,8 +236,9 @@ func TestWorkflowImageStepWithoutAnImageFails(t *testing.T) {
 
 // The image tool passes only for an image step, and only up to the limit.
 func TestWorkflowImageToolPolicy(t *testing.T) {
+	t.Parallel()
 	e := newWFImageEnv(t)
-	t.Setenv("FAKE_HARNESS_MODE", "slow")
+	e.setenv("FAKE_HARNESS_MODE", "slow")
 	run := e.start(t)
 	gen := e.steps(run.ID)["gen"]
 	if _, err := e.pool.Exec(e.ctx, `UPDATE runs SET state = 'running', harness_session_id = 'thread-1' WHERE id = $1`, *gen.AgentRunID); err != nil {
@@ -281,7 +284,7 @@ func TestWorkflowImageToolPolicy(t *testing.T) {
 func TestWorkflowImageStepOnAntigravity(t *testing.T) {
 	e := newWFImageEnv(t)
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("FAKE_IMAGE_CONTENT", "good")
+	e.setenv("FAKE_IMAGE_CONTENT", "good")
 	run := e.startGraph(t, runs.WorkflowGraph{Nodes: []runs.WorkflowNode{
 		{ID: "start", Type: runs.NodeTrigger, Title: "Start"},
 		{ID: "gen", Type: runs.NodeAgent, Title: "Generate", Config: runs.WorkflowConfig{Prompt: "Draw a map", Images: true, ImageEngine: runs.EngineAntigravity}},
@@ -305,6 +308,7 @@ func TestWorkflowImageStepOnAntigravity(t *testing.T) {
 // A step that names an engine that isn't connected fails with its name, not
 // with Codex's.
 func TestWorkflowImageStepNamesAMissingEngine(t *testing.T) {
+	t.Parallel()
 	e := newWFImageEnv(t)
 	e.runs.ModelDiscovery = func(_ context.Context, h, _ string) ([]chatmodels.Model, error) {
 		if h == agentdef.HarnessAntigravity {
@@ -329,6 +333,7 @@ func TestWorkflowImageStepNamesAMissingEngine(t *testing.T) {
 // directly without spawning a Codex or Antigravity harness, and passes its
 // generated image downstream to Verify and the Gate.
 func TestWorkflowImageStepOnGeminiAPI(t *testing.T) {
+	t.Parallel()
 	e := newWFImageEnv(t)
 	k := make([]byte, 32)
 	_, _ = rand.Read(k)

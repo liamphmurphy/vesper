@@ -43,6 +43,7 @@ func (e *designsEnv) pendingProposals(id string) []any {
 // person sees no suggestion while it works, then one suggestion holding only
 // the net change, however many steps made it.
 func TestDesignTurnPublishesOneNetSuggestion(t *testing.T) {
+	t.Parallel()
 	e, _ := newDesignToolsEnv(t)
 	id, chat, token := e.acceptance()
 	turn := e.runningTurn(chat)
@@ -101,6 +102,7 @@ func TestDesignTurnPublishesOneNetSuggestion(t *testing.T) {
 // placeholder frames are only scaffolding in the draft, and with nothing of the
 // person's to change, the finished draft lands as the next version unreviewed.
 func TestPersonaFirstDraftLandsWithoutStarterFrames(t *testing.T) {
+	t.Parallel()
 	e, _ := newDesignToolsEnv(t)
 	chat := e.newChat(nil)["id"].(string)
 	token := e.canvasToken(uuid.MustParse(chat))
@@ -156,6 +158,7 @@ func mustJSON(t *testing.T, v any) string {
 // scaffolding: the persona's first draft replaces the placeholders without a
 // review listing their removal.
 func TestFirstDraftOnAnUntouchedStarterLandsDirectly(t *testing.T) {
+	t.Parallel()
 	e, _ := newDesignToolsEnv(t)
 	id, chat := e.design(map[string]any{"title": "Checkout", "starter": "mobile-flow"})
 	token := e.canvasToken(uuid.MustParse(chat))

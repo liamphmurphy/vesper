@@ -9,6 +9,7 @@ import (
 )
 
 func TestPRGateTier2CacheOnlyStoresPassed(t *testing.T) {
+	t.Parallel()
 	cache := newPRGateTier2Cache()
 
 	cache.put("k-fail", prgates.GateResult{Status: prgates.StatusFailed, Summary: "boom"})
@@ -52,6 +53,7 @@ func TestPRGateTier2CacheOnlyStoresPassed(t *testing.T) {
 }
 
 func TestPRGateTier2CommandKeySensitivity(t *testing.T) {
+	t.Parallel()
 	base := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	head := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	other := "cccccccccccccccccccccccccccccccccccccccc"
@@ -100,6 +102,7 @@ func TestPRGateTier2CommandKeySensitivity(t *testing.T) {
 }
 
 func TestRedactAndBudgetCodeChangesPreservesAllPathsForGates(t *testing.T) {
+	t.Parallel()
 	const total = CodeChangeMaxFiles + 15
 	in := make([]CodeChange, 0, total)
 	for i := 0; i < total; i++ {

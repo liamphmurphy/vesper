@@ -17,6 +17,7 @@ import (
 )
 
 func TestPRWorkbenchHTTPPreReviewGatingAndMCPFlow(t *testing.T) {
+	t.Parallel()
 	var submittedReviews atomic.Int32
 	ghServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -165,6 +166,7 @@ func TestPRWorkbenchHTTPPreReviewGatingAndMCPFlow(t *testing.T) {
 // PR detail leads with the risky hunk, a viewed file stays viewed across a
 // push that didn't touch it, and one the push changed asks to be read again.
 func TestPRWorkbenchGuidedReviewViewedMarksFollowTheDiff(t *testing.T) {
+	t.Parallel()
 	var loginPatch atomic.Value
 	loginPatch.Store("@@ -10,0 +11,2 @@\n+func login(db DB) {\n+    go func() { refresh() }()")
 	ghServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

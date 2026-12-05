@@ -287,7 +287,7 @@ func TestChatPushRequestIsStagedThenShipped(t *testing.T) {
 		os.Unsetenv(name)
 	}
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "chat")
+	e.setenv("FAKE_HARNESS_MODE", "chat")
 	bare := bareRepo(t)
 	gitIn(t, bare, "symbolic-ref", "HEAD", "refs/heads/main")
 	config := filepath.Join(t.TempDir(), "gitconfig")
@@ -427,7 +427,7 @@ func TestChatPushRequestIsStagedThenShipped(t *testing.T) {
 
 func TestChatCodeReviewTreeSnapshotAndCleanup(t *testing.T) {
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "chat")
+	e.setenv("FAKE_HARNESS_MODE", "chat")
 	bare := bareRepo(t)
 	gitIn(t, bare, "symbolic-ref", "HEAD", "refs/heads/main")
 	config := filepath.Join(t.TempDir(), "gitconfig")
@@ -539,6 +539,7 @@ func TestChatCodeReviewTreeSnapshotAndCleanup(t *testing.T) {
 }
 
 func TestPushErrorDetailPreservesRemoteReasons(t *testing.T) {
+	t.Parallel()
 	out := strings.Join([]string{
 		"vesper-base abc123",
 		"vesper-staged main",
@@ -566,7 +567,7 @@ func TestChatPushRequestStageFailurePreservesRemoteReason(t *testing.T) {
 		os.Unsetenv(name)
 	}
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "chat")
+	e.setenv("FAKE_HARNESS_MODE", "chat")
 	bare := bareRepo(t)
 	gitIn(t, bare, "symbolic-ref", "HEAD", "refs/heads/main")
 	hookPath := filepath.Join(bare, "hooks", "pre-receive")
@@ -623,7 +624,7 @@ func setupAlphaChatEnv(t *testing.T) (env, string, *fakeGitHub, *httptest.Server
 		os.Unsetenv(name)
 	}
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "chat")
+	e.setenv("FAKE_HARNESS_MODE", "chat")
 	bare := bareRepo(t)
 	gitIn(t, bare, "symbolic-ref", "HEAD", "refs/heads/main")
 	config := filepath.Join(t.TempDir(), "gitconfig")

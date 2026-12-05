@@ -3,6 +3,7 @@ package runner
 import "testing"
 
 func TestOpeningLine(t *testing.T) {
+	t.Parallel()
 	type ev struct {
 		typ string
 		p   map[string]any

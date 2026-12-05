@@ -10,6 +10,7 @@ import (
 )
 
 func TestChatMessageBookmarkToggleAndPersistence(t *testing.T) {
+	t.Parallel()
 	e, _ := newAvatarEnv(t)
 	chat := e.newChat(nil)
 	chatID := uuid.MustParse(chat["id"].(string))

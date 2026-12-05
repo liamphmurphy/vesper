@@ -20,6 +20,7 @@ import (
 )
 
 func TestAutomationsFolderSyncAndContextFabricHTTP(t *testing.T) {
+	t.Parallel()
 	pool := testdb.New(t)
 	ctx := t.Context()
 	q := store.New(pool)

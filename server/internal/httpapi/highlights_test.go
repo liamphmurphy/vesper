@@ -11,6 +11,7 @@ import (
 )
 
 func TestGetHighlights(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	ctx := context.Background()
 	exec := func(sql string, args ...any) {

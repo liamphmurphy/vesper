@@ -13,6 +13,7 @@ func str(p *string) string {
 }
 
 func TestParseCodeChanges(t *testing.T) {
+	t.Parallel()
 	const hunkA = "@@ -1,2 +1,3 @@\n a\n+b\n c\n"
 	const hunkB = "@@ -1 +1 @@\n-x\n+y\n@@ -10 +10,2 @@\n z\n+w\n"
 	patch := "diff --git a/mod.go b/mod.go\nindex 1..2 100644\n--- a/mod.go\n+++ b/mod.go\n" + hunkB +
@@ -61,6 +62,7 @@ func TestParseCodeChanges(t *testing.T) {
 }
 
 func TestParseCodeChangesErrorsAndCut(t *testing.T) {
+	t.Parallel()
 	if got, err := ParseCodeChanges(nil, "", false); err != nil || len(got) != 0 {
 		t.Fatalf("empty: %v %v", got, err)
 	}
@@ -86,6 +88,7 @@ func TestParseCodeChangesErrorsAndCut(t *testing.T) {
 }
 
 func TestUntrackedChange(t *testing.T) {
+	t.Parallel()
 	text := "diff --git a/n.txt b/n.txt\nnew file mode 100644\nindex 0..1\n--- /dev/null\n+++ b/n.txt\n@@ -0,0 +1,2 @@\n+one\n+two\n"
 	ch := UntrackedChange("n.txt", text, false)
 	if ch.Status != "added" || ch.Additions != 2 || ch.Deletions != 0 || ch.Binary || ch.Truncated || str(ch.Patch) != "@@ -0,0 +1,2 @@\n+one\n+two\n" {
@@ -101,6 +104,7 @@ func TestUntrackedChange(t *testing.T) {
 }
 
 func TestApplyCodeChangeBudget(t *testing.T) {
+	t.Parallel()
 	mk := func(n int) *string { s := strings.Repeat("x", n); return &s }
 	var in []CodeChange
 	in = append(in,
@@ -147,6 +151,7 @@ func TestApplyCodeChangeBudget(t *testing.T) {
 }
 
 func TestApplyCodeTreeBudgetWithChanged(t *testing.T) {
+	t.Parallel()
 	mk := func(s string) *string { return &s }
 	files := []CodeReviewFile{
 		{Path: "ok.txt", Size: 5, Content: mk("hello")},

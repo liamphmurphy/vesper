@@ -71,7 +71,7 @@ func newChatEnvServer(t *testing.T, tweak func(*runs.Service), tweakServer func(
 	hctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() { defer close(done); hub.Run(hctx, pool) }()
-	t.Cleanup(func() { cancel(); <-done })
+	releaseOnCleanup(t, func() { cancel(); <-done })
 	rs := &runs.Service{Pool: pool, Tracker: tr, Artifacts: arts, ModelDiscovery: testChatModels}
 	if tweak != nil {
 		tweak(rs)
@@ -82,7 +82,7 @@ func newChatEnvServer(t *testing.T, tweak func(*runs.Service), tweakServer func(
 		tweakServer(s)
 	}
 	ts := httptest.NewServer(s.Handler())
-	t.Cleanup(ts.Close)
+	releaseOnCleanup(t, ts.Close)
 	e := &chatEnv{t: t, pool: pool, q: q, srv: ts, hub: hub, me: me, runs: rs}
 	scan := func(dst any, sql string) {
 		if err := pool.QueryRow(ctx, sql).Scan(dst); err != nil {
@@ -153,6 +153,7 @@ func ids(list any, key string) []string {
 }
 
 func TestChatModelsCatalog(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	res, err := http.Get(e.srv.URL + "/api/v1/chat-models")
 	if err != nil {
@@ -192,6 +193,7 @@ func TestChatModelsCatalog(t *testing.T) {
 }
 
 func TestChatModelsReportsPendingDiscoveryAndRunnerCompletion(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	ctx := context.Background()
 	e.runs.RequireHarnessKey = true
@@ -240,6 +242,7 @@ func TestChatModelsReportsPendingDiscoveryAndRunnerCompletion(t *testing.T) {
 }
 
 func TestChatModelsUnavailableWithoutKey(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	ctx := context.Background()
 	cat := (&runs.Service{Pool: e.pool, RequireHarnessKey: true, ModelDiscovery: testChatModels}).ChatCatalog()
@@ -263,6 +266,7 @@ func TestChatModelsUnavailableWithoutKey(t *testing.T) {
 }
 
 func TestChatModelsIncludesConfiguredLocalProviders(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 
 	// Register on-device Apple Foundation Models provider.
@@ -337,6 +341,7 @@ func TestChatModelsIncludesConfiguredLocalProviders(t *testing.T) {
 }
 
 func TestChatLifecycleAndArchive(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	chat := e.newChat(map[string]any{"title": "Planning chat"})
 	// Every chat runs as the workspace's Personal Assistant.
@@ -426,6 +431,7 @@ func TestChatLifecycleAndArchive(t *testing.T) {
 }
 
 func TestChatUnknownAndForeignChatsAre404(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	other := uuid.New().String()
 	for _, c := range []struct{ method, path string }{
@@ -461,6 +467,7 @@ func TestChatUnknownAndForeignChatsAre404(t *testing.T) {
 }
 
 func TestChatMessagesPostCancelAndHistory(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	chat := e.newChat(map[string]any{"message": map[string]any{"body": "First question\nwith detail"}})
 	id := chat["id"].(string)
@@ -535,6 +542,7 @@ func TestChatMessagesPostCancelAndHistory(t *testing.T) {
 }
 
 func TestChatSelectionValidation(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	chat := e.newChat(nil)
 	id := chat["id"].(string)
@@ -579,6 +587,7 @@ func TestChatSelectionValidation(t *testing.T) {
 }
 
 func TestChatEffort(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	ctx := context.Background()
 	runEffort := func(id string) (runID, effort string) {
@@ -633,6 +642,7 @@ func TestChatEffort(t *testing.T) {
 // An automatic chat starts a fresh session on the tier its message calls for,
 // only moves up while the session runs, and stops routing once a model is picked.
 func TestChatAutoModel(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	ctx := context.Background()
 	e.want("GET", "/chat-models", nil, 200) // lists the catalog AutoModel routes within
@@ -693,6 +703,7 @@ func TestChatAutoModel(t *testing.T) {
 // Each reply shows the effort its turn ran at, even after a later turn changes
 // the run's, and an automatic chat's replies say why Vesper picked it.
 func TestChatRepliesShowTheirTurnsEffort(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	id := e.newChat(map[string]any{"harness": "claude-code", "model": "opus-5.5"})["id"].(string)
 	// reply stands in for the runner: it ends the latest turn with a reply.
@@ -759,6 +770,7 @@ func TestChatRepliesShowTheirTurnsEffort(t *testing.T) {
 }
 
 func TestChatContextRefsResolveAcrossWorkspace(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	id := e.newChat(nil)["id"].(string)
 	post := func(refs ...map[string]any) (int, map[string]any) {
@@ -892,6 +904,7 @@ func waitChat(ch <-chan map[string]any, id string, d time.Duration) bool {
 }
 
 func TestChatUpdatedReachesSSE(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	ctx := t.Context()
 	events := e.sseEvents(ctx)
@@ -938,6 +951,7 @@ func TestChatUpdatedReachesSSE(t *testing.T) {
 // Citation fields beyond target (version and section) survive the API so the
 // Sources footer can link to the exact version that was read (LAZYAGENTS-13).
 func TestChatMessageCitationFields(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	id := e.newChat(nil)["id"].(string)
 	cite := `[{"target":{"kind":"section","title":"Spec","anchor":"retries"},"artifact_id":"` + e.payArt.String() +
@@ -954,6 +968,7 @@ func TestChatMessageCitationFields(t *testing.T) {
 }
 
 func TestChatRunDetail(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	created := e.newChat(map[string]any{"message": map[string]any{"body": "hello"}})
 	runID, ok := created["current_run_id"].(string)
@@ -994,6 +1009,7 @@ func testChatModels(_ context.Context, harness, _ string) ([]chatmodels.Model, e
 // its turn_seq so the chat can keep the turn's steps beside it; a system note
 // with no turn (a switch, a persona joining) has none, and neither has effort.
 func TestFailedTurnSystemMessageCarriesItsTurn(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	id := e.newChat(map[string]any{"harness": "claude-code", "model": "opus-5.5"})["id"].(string)
 	e.want("POST", "/chats/"+id+"/messages", map[string]any{"body": "hi"}, http.StatusAccepted)
@@ -1035,6 +1051,7 @@ func TestFailedTurnSystemMessageCarriesItsTurn(t *testing.T) {
 }
 
 func TestChatSecondOpinionEndpoint(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	id := e.newChat(map[string]any{"harness": "claude-code", "model": "opus-5.5"})["id"].(string)
 	e.want("POST", "/chats/"+id+"/messages", map[string]any{"body": "check mutex usage"}, http.StatusAccepted)

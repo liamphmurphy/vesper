@@ -10,6 +10,7 @@ import (
 )
 
 func TestBuildHarnessActivity(t *testing.T) {
+	t.Parallel()
 	at := time.Date(2026, 11, 9, 18, 0, 0, 0, time.UTC)
 	resets := at.Add(3 * time.Hour)
 	running := []store.ActiveHarnessRunsRow{{Harness: "claude-code", Runs: 2}}
@@ -41,6 +42,7 @@ func TestBuildHarnessActivity(t *testing.T) {
 }
 
 func TestBuildHarnessActivityNoReadings(t *testing.T) {
+	t.Parallel()
 	got := buildHarnessActivity(map[string]bool{}, nil, nil, map[string]usage.Snapshot{}, map[string]bool{})
 	for _, a := range got {
 		if a.UsageAvailable || a.UsageCheckedAt != nil || a.Windows == nil {
@@ -50,6 +52,7 @@ func TestBuildHarnessActivityNoReadings(t *testing.T) {
 }
 
 func TestPersonaDockReportsConnectedHarnesses(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	connected := func() map[string]any {
 		out := map[string]any{}
@@ -74,6 +77,7 @@ func TestPersonaDockReportsConnectedHarnesses(t *testing.T) {
 }
 
 func TestPersonaDockQueuesUsageChecksOnDocker(t *testing.T) {
+	t.Parallel()
 	e := newChatEnvServer(t, nil, func(s *Server) { s.Usage = &usage.Service{Q: s.Q, Queued: true} })
 	ctx := context.Background()
 	if _, err := e.pool.Exec(ctx, `INSERT INTO secrets (workspace_id, name, nonce, ciphertext) VALUES ($1, 'harness:anthropic', '\x00', '\x00')`, e.me.WorkspaceID); err != nil {

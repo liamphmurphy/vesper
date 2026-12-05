@@ -13,8 +13,9 @@ import (
 )
 
 func TestChatCompletionRetriesWithoutRerunningHarness(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "chat")
+	e.setenv("FAKE_HARNESS_MODE", "chat")
 	chat := e.startChat("Answer once")
 	_, err := e.pool.Exec(e.ctx, `CREATE SEQUENCE fail_reply_once;
 	CREATE FUNCTION reject_first_reply() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
@@ -45,8 +46,9 @@ func TestChatCompletionRetriesWithoutRerunningHarness(t *testing.T) {
 }
 
 func TestTickRecoversChatAfterOldHeartbeatExpires(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "chat")
+	e.setenv("FAKE_HARNESS_MODE", "chat")
 	chat := e.startChat("Continue after a crash")
 	e.runner.Tick(e.ctx)
 	e.runner.Wait() // The abandoned turn had a fully prepared workspace.
@@ -78,8 +80,9 @@ func TestTickRecoversChatAfterOldHeartbeatExpires(t *testing.T) {
 }
 
 func TestExpiredTurnLeaseRecoversEvenWhileRunnerIsLive(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "chat")
+	e.setenv("FAKE_HARNESS_MODE", "chat")
 	chat := e.startChat("Recover a vanished worker")
 	e.runner.Tick(e.ctx)
 	e.runner.Wait()
@@ -100,8 +103,9 @@ func TestExpiredTurnLeaseRecoversEvenWhileRunnerIsLive(t *testing.T) {
 }
 
 func TestLiveTurnLeaseSurvivesAnotherRunnersRecovery(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "chat")
+	e.setenv("FAKE_HARNESS_MODE", "chat")
 	chat := e.startChat("Do not reclaim this worker")
 	e.runner.Tick(e.ctx)
 	e.runner.Wait()
@@ -127,8 +131,9 @@ func TestLiveTurnLeaseSurvivesAnotherRunnersRecovery(t *testing.T) {
 }
 
 func TestPersistentCompletionFailureLeavesChatRetryable(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "chat")
+	e.setenv("FAKE_HARNESS_MODE", "chat")
 	chat := e.startChat("Answer")
 	_, err := e.pool.Exec(e.ctx, `CREATE FUNCTION reject_replies() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
 	 IF NEW.role = 'assistant' THEN RAISE EXCEPTION 'injected completion failure'; END IF;
@@ -172,6 +177,7 @@ func (b *setupScriptBackend) Start(ctx context.Context, id string, spec runner.E
 }
 
 func TestChatSetupDrainsOutputPastCaptureLimit(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	b := &setupScriptBackend{Backend: e.runner.Backend, script: "head -c 2097152 /dev/zero", started: make(chan runner.Process, 1)}
 	e.runner.Backend = b
@@ -191,6 +197,7 @@ func TestChatSetupDrainsOutputPastCaptureLimit(t *testing.T) {
 }
 
 func TestChatStopKillsWorkspaceSetup(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	b := &setupScriptBackend{Backend: e.runner.Backend, script: "sleep 30", started: make(chan runner.Process, 1)}
 	e.runner.Backend = b
@@ -241,8 +248,9 @@ func TestChatSetupTimeoutLeavesChatUsable(t *testing.T) {
 }
 
 func TestRecoveryDeliversMessageThatInterruptedDeadTurn(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "chat")
+	e.setenv("FAKE_HARNESS_MODE", "chat")
 	chat := e.startChat("Original question")
 	e.runner.Tick(e.ctx)
 	e.runner.Wait()

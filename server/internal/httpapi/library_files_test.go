@@ -35,6 +35,7 @@ func zipBytes(t *testing.T, names ...string) []byte {
 // A file is described when it's stored, previewed on request, and only ever
 // downloaded: even inline, text or HTML never renders in the page.
 func TestLibraryFileUploadPreviewAndDownload(t *testing.T) {
+	t.Parallel()
 	e, _ := newAvatarEnv(t)
 	code, py := e.uploadLibrary("render_riff.py", []byte("import mido\n\nprint('riff')\n"))
 	if code != http.StatusCreated || py["kind"] != "file" || py["detail"] != "3 lines" || py["source"] != "upload" || py["title"] != "render_riff.py" {
@@ -91,6 +92,7 @@ func TestLibraryFileUploadPreviewAndDownload(t *testing.T) {
 // Executables and disk images are refused by name and by content, and a refusal
 // stores nothing.
 func TestLibraryFileUploadRefusesExecutables(t *testing.T) {
+	t.Parallel()
 	e, s3 := newAvatarEnv(t)
 	for name, data := range map[string][]byte{
 		"setup.exe":  []byte("not really"),
@@ -117,6 +119,7 @@ func TestLibraryFileUploadRefusesExecutables(t *testing.T) {
 // A persona hands over a file with save_file: it lands under Files, tied to the
 // chat and the persona, and the same checks apply.
 func TestSaveFileToolKeepsAPersonasFile(t *testing.T) {
+	t.Parallel()
 	e, _ := newAvatarEnv(t)
 	chat := uuid.MustParse(e.newChat(nil)["id"].(string))
 	token := e.canvasToken(chat)
@@ -164,6 +167,7 @@ func TestSaveFileToolKeepsAPersonasFile(t *testing.T) {
 
 // An export says whether its source changed since, and when it's gone.
 func TestExportsTellWhetherTheirSourceChanged(t *testing.T) {
+	t.Parallel()
 	e, fake := newAvatarEnv(t)
 	doc := e.want("POST", "/docs", map[string]any{"title": "Launch notes"}, http.StatusCreated)
 	id, chat := doc["id"].(string), doc["chat_id"].(string)
@@ -211,6 +215,7 @@ func TestExportsTellWhetherTheirSourceChanged(t *testing.T) {
 // A deck's PDF or PowerPoint export is kept as an export linked to the deck;
 // anything else is refused and stores nothing.
 func TestSaveDeckExportToLibrary(t *testing.T) {
+	t.Parallel()
 	e := newSlidesEnv(t)
 	id, chat := e.deck("Q4 planning")
 	save := func(name string, data []byte) (int, map[string]any) {

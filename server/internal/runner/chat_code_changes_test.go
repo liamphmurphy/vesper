@@ -72,8 +72,9 @@ func changesOf(t *testing.T, m store.ChatMessage) map[string]runner.CodeChange {
 // (committed and untracked), deleted and binary files, without our own files,
 // and nothing in the repository's config can run a program while it is read.
 func TestCodingChatCodeChanges(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "chat")
+	e.setenv("FAKE_HARNESS_MODE", "chat")
 	if err := e.setOverride(agentdef.Override{Harness: agentdef.HarnessClaudeCode, Model: "opus-5.5"}); err != nil {
 		t.Fatal(err)
 	}
@@ -153,8 +154,9 @@ func TestCodingChatCodeChanges(t *testing.T) {
 
 // A turn in a chat without a repository never touches git.
 func TestChatWithoutRepoHasNoCodeChanges(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "chat")
+	e.setenv("FAKE_HARNESS_MODE", "chat")
 	chat := e.startChat("hi")
 	e.until("reply", func() bool { return e.chat(chat.ID).State == "idle" })
 	if msg := e.lastAssistant(chat.ID); string(msg.CodeChanges) != "[]" {
@@ -166,8 +168,9 @@ func TestChatWithoutRepoHasNoCodeChanges(t *testing.T) {
 // code, in an empty workspace with nothing to push to. A chat whose
 // repository the persona stopped listing gets no shell at all.
 func TestCodingChatWithoutRepoUsesScratchWorkspace(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "chat")
+	e.setenv("FAKE_HARNESS_MODE", "chat")
 	p := e.persona("Scratch", true, false)
 	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Project: "PAY", Title: "scratch", PersonaID: &p.ID})
 	if err != nil {
@@ -204,7 +207,7 @@ func TestCodingChatGitCredentials(t *testing.T) {
 		os.Unsetenv(name)
 	}
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "chat")
+	e.setenv("FAKE_HARNESS_MODE", "chat")
 	if err := e.setOverride(agentdef.Override{Harness: agentdef.HarnessClaudeCode, Model: "opus-5.5"}); err != nil {
 		t.Fatal(err)
 	}
@@ -290,6 +293,7 @@ func TestCodingChatGitCredentials(t *testing.T) {
 }
 
 func TestChatSecretPlanAndScrub(t *testing.T) {
+	t.Parallel()
 	spec := agentdef.Resolved{Harness: agentdef.HarnessCodex}
 	plan := []runner.SecretDecision{
 		{Name: "harness:openai", Injected: true}, {Name: "git:pat", Injected: true}, {Name: "git:ssh", Injected: true},

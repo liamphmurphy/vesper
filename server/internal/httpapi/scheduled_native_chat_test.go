@@ -15,6 +15,7 @@ import (
 )
 
 func TestScheduledPersistentRecurringThreadLifecycle(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	ctx := t.Context()
 
@@ -197,6 +198,7 @@ func TestScheduledPersistentRecurringThreadLifecycle(t *testing.T) {
 }
 
 func TestScheduledAttachExistingChatAndFreshChatAutoPromote(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	ctx := t.Context()
 
@@ -269,6 +271,7 @@ func TestScheduledAttachExistingChatAndFreshChatAutoPromote(t *testing.T) {
 }
 
 func TestScheduledRealtimeTriggerEmitsScheduledUpdated(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()

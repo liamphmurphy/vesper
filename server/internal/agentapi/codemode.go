@@ -167,7 +167,7 @@ func scriptEvents(ctx context.Context, d Deps, runID uuid.UUID) func(phase strin
 			err = d.Q.AddRunEvent(ctx, store.AddRunEventParams{RunID: runID, Type: "script", Payload: raw})
 		}
 		if err != nil {
-			logger.Warn("run_script event", "run", runID, "phase", phase, "err", err)
+			logger.Load().Warn("run_script event", "run", runID, "phase", phase, "err", err)
 		}
 	}
 }

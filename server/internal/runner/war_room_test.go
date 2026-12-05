@@ -16,6 +16,7 @@ import (
 )
 
 func TestRunnerWarRoomExecutesRealModelAndNeverFallsBack(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.runner.Cfg.RequireHarnessKey = true
 
@@ -184,6 +185,7 @@ func TestRunnerWarRoomExecutesRealModelAndNeverFallsBack(t *testing.T) {
 }
 
 func TestRunnerWarRoomFailsVisiblyWhenNoHarnessConfigured(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.runner.Cfg.RequireHarnessKey = true
 

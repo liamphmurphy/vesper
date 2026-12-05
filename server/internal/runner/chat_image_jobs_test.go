@@ -28,10 +28,10 @@ import (
 // available in the catalog; the fake Claude turn asks for an image.
 func (e env) imageChat(t *testing.T, step string, prompt string) (store.ChatSession, string) {
 	t.Helper()
-	t.Setenv("FAKE_HARNESS_MODE", "chat-image")
-	t.Setenv("FAKE_IMAGE_STEP", step)
+	e.setenv("FAKE_HARNESS_MODE", "chat-image")
+	e.setenv("FAKE_IMAGE_STEP", step)
 	logPath := filepath.Join(t.TempDir(), "harness.log")
-	t.Setenv("FAKE_HARNESS_LOG", logPath)
+	e.setenv("FAKE_HARNESS_LOG", logPath)
 	if err := e.setOverride(agentdef.Override{Harness: agentdef.HarnessClaudeCode, Model: "opus-5.5"}); err != nil {
 		t.Fatal(err)
 	}
@@ -97,6 +97,7 @@ func (e env) turns(runID uuid.UUID) []store.RunTurn {
 // leaves the chat's own harness session alone. One automatic follow-up turn
 // then shows the assistant the image with its prompt to react to.
 func TestChatImageJobMakesImageWithCodex(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	chat, logPath := e.imageChat(t, "ok", "image: a red fox")
 	msgs := e.chatMsgs(chat.ID)
@@ -192,6 +193,7 @@ func TestChatImageJobMakesImageWithCodex(t *testing.T) {
 const fakeRefusal = "I can't create that image: the request was blocked by the safety system under the content policy."
 
 func TestChatImageJobFailures(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ step, kind, reason, system, label string }{
 		{"fail", "error", "Codex couldn't finish the image", "Couldn't create the image: Codex couldn't finish the image.", "Failed (error)"},
 		// A clean exit with nothing made passes on what Codex said, the only
@@ -272,8 +274,9 @@ func TestChatImageJobDoesNotCollectTwice(t *testing.T) {
 // gets no follow-up turn: the request still ends with a reason the person
 // sees, instead of staying queued with nothing to show for it.
 func TestChatImageJobFailedTurnReportsQueuedRequest(t *testing.T) {
-	t.Setenv("FAKE_HARNESS_FAIL_AFTER_IMAGE", "1")
+	t.Parallel()
 	e := setup(t)
+	e.setenv("FAKE_HARNESS_FAIL_AFTER_IMAGE", "1")
 	chat, logPath := e.imageChat(t, "ok", "image: a fox")
 	const reason = "the reply failed before the image could be made"
 	run := e.chatRun(chat.ID)
@@ -307,6 +310,7 @@ func (unreadableOutbox) ReadOutbox(context.Context, string) ([]runner.OutboxFile
 // An outbox the runner can't read is reported as such, not as a step that
 // made nothing: the image may well be sitting there.
 func TestChatImageJobUnreadableOutbox(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.runner.Backend = unreadableOutbox{e.runner.Backend}
 	chat, _ := e.imageChat(t, "ok", "image: a fox")
@@ -322,6 +326,7 @@ func TestChatImageJobUnreadableOutbox(t *testing.T) {
 
 // A hung step is killed at the timeout and reported as such.
 func TestChatImageJobTimeout(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.runner.Cfg.ChatImageTimeout = 1500 * time.Millisecond
 	chat, _ := e.imageChat(t, "hang", "image: a fox")
@@ -336,6 +341,7 @@ func TestChatImageJobTimeout(t *testing.T) {
 
 // A turn that asked for no image gets no follow-up: the chat idles after its reply.
 func TestChatWithoutImageJobsHasNoFollowup(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	chat, _ := e.imageChat(t, "ok", "hello there")
 	msgs := e.chatMsgs(chat.ID)
@@ -347,8 +353,9 @@ func TestChatWithoutImageJobsHasNoFollowup(t *testing.T) {
 
 // A follow-up whose harness fails ends the chat in the normal failed state.
 func TestChatImageFollowupFailureFailsChat(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_FAIL_FOLLOWUP", "1")
+	e.setenv("FAKE_HARNESS_FAIL_FOLLOWUP", "1")
 	chat, _ := e.imageChat(t, "ok", "image: a fox")
 	e.until("failed", func() bool { return e.chat(chat.ID).State == "failed" })
 	msgs := e.chatMsgs(chat.ID)
@@ -458,6 +465,7 @@ func (e env) withFakeGeminiImage(t *testing.T) *fake.Controller {
 // launching Codex or Antigravity, passes Library reference images inline, and
 // feeds the generated image into the automatic follow-up turn.
 func TestChatImageJobMakesImageWithGeminiAPI(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	ctrl := e.withFakeGeminiImage(t)
 	chat, logPath := e.imageChat(t, "ok", "image: a neon fox")
@@ -494,6 +502,7 @@ func TestChatImageJobMakesImageWithGeminiAPI(t *testing.T) {
 }
 
 func TestChatImageJobGeminiModerationRefusal(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	ctrl := e.withFakeGeminiImage(t)
 	ctrl.ImageErr = func(media.ImageRequest) error {

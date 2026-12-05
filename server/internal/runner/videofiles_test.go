@@ -66,6 +66,7 @@ var wantVideoPaths = []string{"poster.jpg", "preview.jpg", "progress.json", "ren
 // The host reader takes only the files a renderer reports through, never a
 // link, hidden or oversized file, and skips what it already copied.
 func TestLocalReadVideoFiles(t *testing.T) {
+	t.Parallel()
 	l := &Fake{Dir: t.TempDir()}
 	ws := l.WorkspaceDir("run")
 	videoFixture(t, ws)
@@ -111,6 +112,7 @@ func TestLocalReadVideoFiles(t *testing.T) {
 
 // The script a start-only backend (Docker) runs applies the same rules.
 func TestVideoFilesScriptAndTar(t *testing.T) {
+	t.Parallel()
 	ws := t.TempDir()
 	videoFixture(t, ws)
 	run := func(known map[string]string) ([]VideoFile, string) {
@@ -156,6 +158,7 @@ func TestVideoFilesScriptAndTar(t *testing.T) {
 
 // The streamed-file script reports a missing file apart from other failures.
 func TestWorkspaceFileScript(t *testing.T) {
+	t.Parallel()
 	ws := t.TempDir()
 	if err := os.WriteFile(filepath.Join(ws, "v.mp4"), []byte("MP4"), 0o644); err != nil {
 		t.Fatal(err)

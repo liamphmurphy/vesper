@@ -3,6 +3,7 @@ package runner
 import "testing"
 
 func TestFrameSlot(t *testing.T) {
+	t.Parallel()
 	for rel, want := range map[string]struct {
 		kind string
 		idx  int
@@ -21,6 +22,7 @@ func TestFrameSlot(t *testing.T) {
 }
 
 func TestCleanProgress(t *testing.T) {
+	t.Parallel()
 	p := cleanProgress(videoProgress{FramesDone: 900, FramesTotal: 450, Note: " H.264\nCRF 18 "})
 	if p.FramesDone != 450 || p.FramesTotal != 450 || p.Note != "H.264 CRF 18" {
 		t.Fatalf("%+v", p)
@@ -31,6 +33,7 @@ func TestCleanProgress(t *testing.T) {
 }
 
 func TestScriptTail(t *testing.T) {
+	t.Parallel()
 	n, tail := scriptTail("a\nb\n\n\nc\nd\ne\nf\ng\n\n")
 	if n != 9 || tail != "b\nc\nd\ne\nf\ng" {
 		t.Fatalf("%d %q", n, tail)
@@ -41,6 +44,7 @@ func TestScriptTail(t *testing.T) {
 }
 
 func TestVideoFilename(t *testing.T) {
+	t.Parallel()
 	if got := videoFilename("Black cat — on a rainy street!"); got != "black-cat-on-a-rainy-street.mp4" {
 		t.Fatal(got)
 	}

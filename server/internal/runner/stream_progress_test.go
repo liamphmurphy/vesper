@@ -14,6 +14,7 @@ import (
 )
 
 func TestLiveCommandTrackerGoPackagesAndInFlight(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 5, 3, 0, 0, 0, time.UTC)
 	tracker := newLiveCommandTrackerWithClock(map[string]string{"GH_TOKEN": "ghp_supersecret"}, func() time.Time { return now })
 
@@ -63,6 +64,7 @@ func TestLiveCommandTrackerGoPackagesAndInFlight(t *testing.T) {
 }
 
 func TestLiveCommandTrackerSwiftXcodeAndNixParsers(t *testing.T) {
+	t.Parallel()
 	t.Run("swift build and tests", func(t *testing.T) {
 		tr := newLiveCommandTracker(nil)
 		tr.ObserveLine("[42/128] Compiling VesperCore ChatTurnActivity.swift")
@@ -127,6 +129,7 @@ func (p *fakeStreamProcess) Wait() (int, error)    { return p.code, nil }
 func (p *fakeStreamProcess) Kill() error           { return nil }
 
 func TestCaptureProcessStreamingHandlesNewlinesCarriageReturnsAndTrailingLine(t *testing.T) {
+	t.Parallel()
 	proc := &fakeStreamProcess{
 		stdout: bytes.NewBufferString("line-1\nline-2\ntrailing-no-nl"),
 		stderr: bytes.NewBufferString("step-1\rstep-2\r"),
@@ -151,6 +154,7 @@ func TestCaptureProcessStreamingHandlesNewlinesCarriageReturnsAndTrailingLine(t 
 }
 
 func TestPRGateEventPayloadIncludesLiveFieldsAndRespectsIncludeTail(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 5, 3, 15, 0, 0, time.UTC)
 	rep := prgates.Report{
 		Status:        prgates.StatusRunning,

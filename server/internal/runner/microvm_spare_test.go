@@ -99,6 +99,7 @@ func (b *MicroVM) firstSpare() *microvm.MemVM {
 // A new run takes the spare instead of booting a VM, and a replacement
 // spare boots, idling at IdleMemoryMB.
 func TestNewRunClaimsSpareVM(t *testing.T) {
+	t.Parallel()
 	drv := &microvm.MemDriver{Handler: okGuest}
 	b := spareBackend(t, drv)
 	b.WarmSpares()
@@ -144,6 +145,7 @@ func TestNewRunClaimsSpareVM(t *testing.T) {
 // A run with a host-folder workspace needs its share at boot, so it leaves
 // the spare alone and boots its own VM.
 func TestHostFolderRunLeavesSpareVM(t *testing.T) {
+	t.Parallel()
 	drv := &microvm.MemDriver{Handler: okGuest}
 	b := spareBackend(t, drv)
 	b.HostWorkspaces = t.TempDir()
@@ -168,6 +170,7 @@ func TestHostFolderRunLeavesSpareVM(t *testing.T) {
 // A spare booted before the cache drives changed is discarded, and the run
 // boots with the current drives.
 func TestStaleSpareVMIsDiscarded(t *testing.T) {
+	t.Parallel()
 	drv := &microvm.MemDriver{Handler: okGuest}
 	b := spareBackend(t, drv)
 	cacheDir := t.TempDir()
@@ -209,6 +212,7 @@ func TestStaleSpareVMIsDiscarded(t *testing.T) {
 
 // Closing the backend stops the spare, removes its disks, and boots no more.
 func TestCloseStopsSpareVMs(t *testing.T) {
+	t.Parallel()
 	drv := &microvm.MemDriver{Handler: okGuest}
 	b := spareBackend(t, drv)
 	b.WarmSpares()
@@ -234,6 +238,7 @@ func TestCloseStopsSpareVMs(t *testing.T) {
 
 // Without SpareVMs nothing boots ahead of a run.
 func TestNoSpareVMsByDefault(t *testing.T) {
+	t.Parallel()
 	drv := &microvm.MemDriver{Handler: okGuest}
 	b := spareBackend(t, drv)
 	b.SpareVMs = 0
@@ -247,6 +252,7 @@ func TestNoSpareVMsByDefault(t *testing.T) {
 // Idle warm VMs pause after cache drop + settle delay, resume on the next turn,
 // and resync guest wall-clock time when resumed after ClockSyncAfter.
 func TestWarmVMPausesAfterDeflateAndResumesOnNextTurn(t *testing.T) {
+	t.Parallel()
 	synced := make(chan []string, 4)
 	drv := &microvm.MemDriver{
 		Handler: func(_ context.Context, conn net.Conn) {
@@ -304,6 +310,7 @@ func TestWarmVMPausesAfterDeflateAndResumesOnNextTurn(t *testing.T) {
 // A caller whose context is already done (a code-review check after its turn
 // ended) must not reboot a VM another turn is using.
 func TestCancelledAcquireKeepsBusyVM(t *testing.T) {
+	t.Parallel()
 	drv := &microvm.MemDriver{Handler: okGuest}
 	b := spareBackend(t, drv)
 	b.SpareVMs = 0
@@ -336,6 +343,7 @@ func TestCancelledAcquireKeepsBusyVM(t *testing.T) {
 // A cancelled caller leaves a paused VM paused for the next turn instead of
 // stopping it and booting another.
 func TestCancelledAcquireLeavesPausedVM(t *testing.T) {
+	t.Parallel()
 	drv := &microvm.MemDriver{Handler: okGuest}
 	b := spareBackend(t, drv)
 	b.SpareVMs = 0

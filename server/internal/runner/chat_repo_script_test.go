@@ -11,6 +11,7 @@ import (
 )
 
 func TestChatRepoSetupScript(t *testing.T) {
+	t.Parallel()
 	s := runner.ChatRepoSetupScript("https://github.com/acme/app.git", []string{"vesper/pair-1a2b3c4d", "feat/add-search"}, "Ada Lovelace", "ada@example.com")
 	for _, want := range []string{
 		`clone --quiet --no-checkout -- 'https://github.com/acme/app.git'`,
@@ -65,6 +66,7 @@ func TestChatRepoSetupScript(t *testing.T) {
 // A token added after the workspace was cloned still reaches git: the
 // credential helper is set on every turn, not only by the first clone.
 func TestChatRepoSetupScriptAddsLaterToken(t *testing.T) {
+	t.Parallel()
 	dir := gitInit(t)
 	run := func(token string) string {
 		t.Helper()
@@ -83,6 +85,7 @@ func TestChatRepoSetupScriptAddsLaterToken(t *testing.T) {
 // A workspace cloned under an earlier author identity commits as the current
 // one: the identity is set on every turn, not only by the first clone.
 func TestChatRepoSetupScriptUpdatesAuthor(t *testing.T) {
+	t.Parallel()
 	dir := gitInit(t)
 	for _, c := range [][]string{{"user.name", "Pair (Vesper)"}, {"user.email", "pair@personas.vesper.local"}} {
 		if out, err := exec.Command("git", "-C", dir, "config", c[0], c[1]).CombinedOutput(); err != nil {
@@ -122,6 +125,7 @@ func runScript(t *testing.T, dir, script, token string) {
 // default branch, misnamed branches, tags, someone else's branch and deletes
 // are refused.
 func TestChatPrePushHook(t *testing.T) {
+	t.Parallel()
 	seed := gitInit(t)
 	git := func(dir string, args ...string) string {
 		t.Helper()

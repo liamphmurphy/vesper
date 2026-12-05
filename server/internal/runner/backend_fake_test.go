@@ -46,7 +46,42 @@ func TestFakeRefusesHarnessWithoutStandIn(t *testing.T) {
 	}
 }
 
+// Env scripts the processes the fake starts without touching the test
+// process's environment, which parallel tests share; the turn's own
+// ExecSpec.Env still wins, as it does over the process environment.
+func TestFakeEnvLayersOverProcessEnv(t *testing.T) {
+	t.Parallel()
+	b := &Fake{Dir: t.TempDir(), Env: func() []string {
+		return []string{"FAKE_ENV_PROBE=from-fake", "PATH=/fake/bin:/usr/bin:/bin", "FAKE_ENV_SPEC=from-fake"}
+	}}
+	ctx := context.Background()
+	if err := b.EnsureWorkspace(ctx, "env-1"); err != nil {
+		t.Fatal(err)
+	}
+	p, err := b.Start(ctx, "env-1", ExecSpec{
+		Argv: []string{"sh", "-c", `printf '%s|%s|%s' "$FAKE_ENV_PROBE" "$PATH" "$FAKE_ENV_SPEC"`},
+		Env:  map[string]string{"FAKE_ENV_SPEC": "from-spec"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := io.ReadAll(p.Stdout())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, err := p.Wait(); err != nil || code != 0 {
+		t.Fatalf("sh exit %d, %v", code, err)
+	}
+	if want := "from-fake|/fake/bin:/usr/bin:/bin|from-spec"; string(out) != want {
+		t.Fatalf("child env = %q, want %q", out, want)
+	}
+	if os.Getenv("FAKE_ENV_PROBE") != "" {
+		t.Fatal("Env leaked into the test process")
+	}
+}
+
 func TestFakeStdinRoundTrip(t *testing.T) {
+	t.Parallel()
 	b := &Fake{Dir: t.TempDir()}
 	ctx := context.Background()
 	if err := b.EnsureWorkspace(ctx, "stdin-1"); err != nil {

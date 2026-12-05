@@ -18,15 +18,16 @@ func planRollover(t *testing.T, limit int64, tokens string) (env, store.Run, []m
 	e.runner.Cfg.RolloverContextTokens = limit
 	e.runs.RolloverContextTokens = limit
 	logPath := filepath.Join(t.TempDir(), "log.jsonl")
-	t.Setenv("FAKE_HARNESS_MODE", "plan_rollover")
-	t.Setenv("FAKE_HARNESS_LOG", logPath)
-	t.Setenv("FAKE_HARNESS_CONTEXT_TOKENS", tokens)
+	e.setenv("FAKE_HARNESS_MODE", "plan_rollover")
+	e.setenv("FAKE_HARNESS_LOG", logPath)
+	e.setenv("FAKE_HARNESS_CONTEXT_TOKENS", tokens)
 	e.dispatch("PAY-214")
 	e.until("completed", e.state("PAY-214=completed"))
 	return e, e.run("PAY-214"), readLog(t, logPath)
 }
 
 func TestLargeLeadRollsOverAfterPlanStep(t *testing.T) {
+	t.Parallel()
 	e, run, lines := planRollover(t, 100000, "180000")
 	if len(lines) != 2 {
 		t.Fatalf("invocations %d: %+v", len(lines), lines)
@@ -76,6 +77,7 @@ func TestLargeLeadRollsOverAfterPlanStep(t *testing.T) {
 }
 
 func TestLeadWithoutRolloverAfterPlanStep(t *testing.T) {
+	t.Parallel()
 	for name, c := range map[string]struct {
 		limit  int64
 		tokens string

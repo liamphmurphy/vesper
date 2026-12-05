@@ -188,6 +188,7 @@ func readGuest(t *testing.T, g *MacOSGuests, rel string) (string, bool) {
 }
 
 func TestMacOSGuestBootsOnlyOnFirstCall(t *testing.T) {
+	t.Parallel()
 	drv := &microvm.MemDriver{Handler: localGuest}
 	g := newTestMacGuests(t, drv)
 	c, _ := macClient(t, g, "run-1")
@@ -221,6 +222,7 @@ func TestMacOSGuestBootsOnlyOnFirstCall(t *testing.T) {
 }
 
 func TestMacOSGuestSyncsRunsAndPulls(t *testing.T) {
+	t.Parallel()
 	drv := &microvm.MemDriver{Handler: localGuest}
 	g := newTestMacGuests(t, drv)
 	c, _ := macClient(t, g, "run-1")
@@ -309,6 +311,7 @@ func TestMacOSGuestSyncsRunsAndPulls(t *testing.T) {
 }
 
 func TestMacOSGuestSyncKeepsOtherCheckouts(t *testing.T) {
+	t.Parallel()
 	drv := &microvm.MemDriver{Handler: localGuest}
 	g := newTestMacGuests(t, drv)
 	c, _ := macClient(t, g, "run-1")
@@ -333,6 +336,7 @@ func TestMacOSGuestSyncKeepsOtherCheckouts(t *testing.T) {
 }
 
 func TestMacOSGuestRejectsPathsOutsideTheWorkspace(t *testing.T) {
+	t.Parallel()
 	g := newTestMacGuests(t, &microvm.MemDriver{Handler: localGuest})
 	srv := httptest.NewServer(g.Handler("run-1"))
 	defer srv.Close()
@@ -356,6 +360,7 @@ func TestMacOSGuestRejectsPathsOutsideTheWorkspace(t *testing.T) {
 }
 
 func TestMacOSGuestSlotsWaitThenEvictIdle(t *testing.T) {
+	t.Parallel()
 	drv := &microvm.MemDriver{Handler: localGuest}
 	g := newTestMacGuests(t, drv)
 	g.IdleTTL = time.Hour
@@ -416,6 +421,7 @@ func TestMacOSGuestSlotsWaitThenEvictIdle(t *testing.T) {
 }
 
 func TestMacOSGuestReplacesAVMThatStoppedAnswering(t *testing.T) {
+	t.Parallel()
 	drv := &microvm.MemDriver{Handler: localGuest}
 	g := newTestMacGuests(t, drv)
 	g.IdleTTL = time.Hour
@@ -443,6 +449,7 @@ func TestMacOSGuestReplacesAVMThatStoppedAnswering(t *testing.T) {
 }
 
 func TestMacOSGuestKeepsADeadVMAnotherCallIsUsing(t *testing.T) {
+	t.Parallel()
 	drv := &microvm.MemDriver{Handler: localGuest}
 	g := newTestMacGuests(t, drv)
 	g.IdleTTL = time.Hour
@@ -470,6 +477,7 @@ func TestMacOSGuestKeepsADeadVMAnotherCallIsUsing(t *testing.T) {
 }
 
 func TestMacOSGuestStopsWhenIdle(t *testing.T) {
+	t.Parallel()
 	drv := &microvm.MemDriver{Handler: localGuest}
 	g := newTestMacGuests(t, drv)
 	g.IdleTTL = 50 * time.Millisecond
@@ -491,6 +499,7 @@ func TestMacOSGuestStopsWhenIdle(t *testing.T) {
 }
 
 func TestMicroVMTurnsGetMacHandlerWithoutBooting(t *testing.T) {
+	t.Parallel()
 	drv := &microvm.MemDriver{Handler: okGuest}
 	b := spareBackend(t, drv)
 	b.SpareVMs = 0
@@ -599,6 +608,7 @@ func acquireWithin(t *testing.T, g *MacOSGuests, runID string, limit time.Durati
 }
 
 func TestMacOSGuestBootGivesUpWhenTheGuestNeverAnswers(t *testing.T) {
+	t.Parallel()
 	never := make(chan struct{})
 	t.Cleanup(func() { close(never) })
 	drv := &microvm.MemDriver{Handler: execGuest(func(net.Conn) { <-never })}
@@ -615,6 +625,7 @@ func TestMacOSGuestBootGivesUpWhenTheGuestNeverAnswers(t *testing.T) {
 }
 
 func TestMacOSGuestFailedBootDoesntWaitOnAStuckStop(t *testing.T) {
+	t.Parallel()
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
 	drv := &stuckStopDriver{
@@ -709,6 +720,7 @@ func filesGuest(files map[string]guestFile, exec func(net.Conn)) func(context.Co
 }
 
 func TestMacOSGuestFailedBootCarriesTheAgentLog(t *testing.T) {
+	t.Parallel()
 	drv := &microvm.MemDriver{Handler: logGuest("boot\npanic: exec went wrong\n", func(conn net.Conn) { _ = conn.Close() })}
 	g := newTestMacGuests(t, drv)
 	c, _ := macClient(t, g, "run-1")
@@ -725,6 +737,7 @@ func TestMacOSGuestFailedBootCarriesTheAgentLog(t *testing.T) {
 }
 
 func TestMacOSGuestAgentLogReturnsItsTail(t *testing.T) {
+	t.Parallel()
 	head := strings.Repeat("old line\n", 20000) // well past the tail limit
 	drv := &microvm.MemDriver{Handler: logGuest(head+"newest line\n", nil)}
 	g := newTestMacGuests(t, drv)
@@ -748,6 +761,7 @@ func TestMacOSGuestAgentLogReturnsItsTail(t *testing.T) {
 }
 
 func TestMacOSGuestAgentLogShowsTheNewestPanicReport(t *testing.T) {
+	t.Parallel()
 	base := time.Date(2026, 11, 20, 16, 0, 0, 0, time.UTC)
 	reports := "/Library/Logs/DiagnosticReports/"
 	drv := &microvm.MemDriver{Handler: filesGuest(map[string]guestFile{
@@ -777,6 +791,7 @@ func TestMacOSGuestAgentLogShowsTheNewestPanicReport(t *testing.T) {
 }
 
 func TestMacOSGuestFailedBootFallsBackToTheLogReadAtBoot(t *testing.T) {
+	t.Parallel()
 	// The agent serves its log until the first exec, which takes it down for
 	// good, so the log can't be read after the failure.
 	var dead atomic.Bool

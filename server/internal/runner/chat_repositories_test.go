@@ -13,7 +13,7 @@ import (
 
 func TestChatSwitchesRepositoriesAndRecoversBothCheckouts(t *testing.T) {
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "chat")
+	e.setenv("FAKE_HARNESS_MODE", "chat")
 	// Rewrite GitHub URLs to independent local origins, exercising real clones,
 	// pushes and branch hooks without using network or real credentials.
 	a, b := bareRepo(t), bareRepo(t)

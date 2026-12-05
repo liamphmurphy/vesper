@@ -18,6 +18,7 @@ import (
 )
 
 func TestMicroVMRunMountsPersistentNixStartsDaemonAndPinsRegistry(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var startedNixDaemon int
 	files := map[string][]byte{}

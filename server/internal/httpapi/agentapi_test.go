@@ -43,6 +43,7 @@ func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 // TestAgentAPIOverMCP drives PAY-214 the way an unmanaged Claude Code
 // session would: through a real MCP client against the full HTTP handler.
 func TestAgentAPIOverMCP(t *testing.T) {
+	t.Parallel()
 	pool := testdb.New(t)
 	staging := testdb.New(t)
 	ctx := context.Background()

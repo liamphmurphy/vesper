@@ -75,6 +75,12 @@ func create(t testing.TB, migrate bool) *pgxpool.Pool {
 	if _, err := admin.Exec(ctx, create); err != nil {
 		t.Fatalf("testdb: create: %v", err)
 	}
+	// The database is thrown away, so a commit needn't wait for its WAL to
+	// reach disk. A clone doesn't inherit the template's settings, so this
+	// is set on each database.
+	if _, err := admin.Exec(ctx, "ALTER DATABASE "+name+" SET synchronous_commit = off"); err != nil {
+		t.Fatalf("testdb: configure: %v", err)
+	}
 
 	pool, err := db.Open(ctx, dbURL(base, name))
 	if err != nil {

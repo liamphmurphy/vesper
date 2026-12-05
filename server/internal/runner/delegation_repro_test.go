@@ -11,21 +11,22 @@ import (
 // checkout without another sub agent run, and Done then accepts the review's
 // changes_requested only when the reviewer said its tests cover every finding.
 func TestReviewReproRecheckClearsDone(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		coversAll bool
 	}{{"covers all", true}, {"partial", false}} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := setup(t)
-			t.Setenv("FAKE_HARNESS_MODE", "delegate_script")
-			t.Setenv("FAKE_HARNESS_DELEGATIONS", script(t, []args{
+			e.setenv("FAKE_HARNESS_MODE", "delegate_script")
+			e.setenv("FAKE_HARNESS_DELEGATIONS", script(t, []args{
 				{"task": "Review the change. FILE=checks/fix_test.sh", "allowed_paths": []string{"*_test.sh"}},
 			}))
-			t.Setenv("FAKE_HARNESS_CHILD_REPRO", "test -f checks/fix_test.sh && grep -q fixed app.txt")
+			e.setenv("FAKE_HARNESS_CHILD_REPRO", "test -f checks/fix_test.sh && grep -q fixed app.txt")
 			if tc.coversAll {
-				t.Setenv("FAKE_HARNESS_CHILD_COVERS_ALL", "1")
+				e.setenv("FAKE_HARNESS_CHILD_COVERS_ALL", "1")
 			}
-			t.Setenv("FAKE_HARNESS_RECHECK", "app.txt")
+			e.setenv("FAKE_HARNESS_RECHECK", "app.txt")
 			e.dispatch("PAY-214")
 			e.until("completed", e.state("PAY-214=completed"))
 			parent := e.run("PAY-214")
@@ -58,12 +59,13 @@ func TestReviewReproRecheckClearsDone(t *testing.T) {
 // A repro that already passes doesn't demonstrate the findings: the reviewer's
 // branch is not merged and the main agent is told why.
 func TestPassingReproIsNotMerged(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "delegate_script")
-	t.Setenv("FAKE_HARNESS_DELEGATIONS", script(t, []args{
+	e.setenv("FAKE_HARNESS_MODE", "delegate_script")
+	e.setenv("FAKE_HARNESS_DELEGATIONS", script(t, []args{
 		{"task": "Review the change. FILE=checks/fix_test.sh", "allowed_paths": []string{"*_test.sh"}},
 	}))
-	t.Setenv("FAKE_HARNESS_CHILD_REPRO", "true")
+	e.setenv("FAKE_HARNESS_CHILD_REPRO", "true")
 	e.dispatch("PAY-214")
 	e.until("completed", e.state("PAY-214=completed"))
 	parent := e.run("PAY-214")
@@ -85,20 +87,21 @@ func TestPassingReproIsNotMerged(t *testing.T) {
 // HEAD) or after the main agent changed the reviewer's tests, so Done stays
 // refused.
 func TestRecheckRefusesDirtyOrEditedTests(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, fix, repro, dirty, want string }{
 		{"dirty", "app.txt", "test -f checks/fix_test.sh && grep -q fixed app.txt", "scratch.txt", "uncommitted changes (scratch.txt)"},
 		{"edited tests", "checks/fix_test.sh", "grep -q fixed checks/fix_test.sh", "", "The reviewer's test files differ from what it committed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := setup(t)
-			t.Setenv("FAKE_HARNESS_MODE", "delegate_script")
-			t.Setenv("FAKE_HARNESS_DELEGATIONS", script(t, []args{
+			e.setenv("FAKE_HARNESS_MODE", "delegate_script")
+			e.setenv("FAKE_HARNESS_DELEGATIONS", script(t, []args{
 				{"task": "Review the change. FILE=checks/fix_test.sh", "allowed_paths": []string{"*_test.sh"}},
 			}))
-			t.Setenv("FAKE_HARNESS_CHILD_REPRO", tc.repro)
-			t.Setenv("FAKE_HARNESS_CHILD_COVERS_ALL", "1")
-			t.Setenv("FAKE_HARNESS_RECHECK", tc.fix)
-			t.Setenv("FAKE_HARNESS_RECHECK_DIRTY", tc.dirty)
+			e.setenv("FAKE_HARNESS_CHILD_REPRO", tc.repro)
+			e.setenv("FAKE_HARNESS_CHILD_COVERS_ALL", "1")
+			e.setenv("FAKE_HARNESS_RECHECK", tc.fix)
+			e.setenv("FAKE_HARNESS_RECHECK_DIRTY", tc.dirty)
 			e.dispatch("PAY-214")
 			e.until("completed", e.state("PAY-214=completed"))
 			parent := e.run("PAY-214")

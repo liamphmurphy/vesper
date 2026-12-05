@@ -19,6 +19,7 @@ import (
 )
 
 func TestHTTPClientCRUDAPI(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := testdb.New(t)
 	arts := &artifacts.Service{Pool: pool}

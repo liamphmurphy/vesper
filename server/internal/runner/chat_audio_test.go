@@ -15,8 +15,8 @@ import (
 func (e env) audioChat(t *testing.T, step string) (store.ChatSession, *putBlobs) {
 	t.Helper()
 	chat, blobs := e.videoChat(t, "")
-	t.Setenv("FAKE_HARNESS_MODE", "chat-audio")
-	t.Setenv("FAKE_AUDIO_STEP", step)
+	e.setenv("FAKE_HARNESS_MODE", "chat-audio")
+	e.setenv("FAKE_AUDIO_STEP", step)
 	return chat, blobs
 }
 
@@ -33,6 +33,7 @@ func (e env) audioJobs(chatID uuid.UUID) []store.ChatAudioJob {
 // finished WAV with the length and waveform read from the file, keeps it in
 // the Library and puts the job on the turn's reply.
 func TestChatAudioRendersAndSavesToLibrary(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	chat, blobs := e.audioChat(t, "ok")
 	reply := e.say(chat.ID, "audio: Metal riff demo")
@@ -83,6 +84,7 @@ func TestChatAudioRendersAndSavesToLibrary(t *testing.T) {
 
 // A format the server can't decode is still kept, with the planned length and no waveform.
 func TestChatAudioUndecodableFormatKeepsNoWaveform(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	chat, _ := e.audioChat(t, "ogg")
 	e.say(chat.ID, "audio: Field recording")
@@ -98,6 +100,7 @@ func TestChatAudioUndecodableFormatKeepsNoWaveform(t *testing.T) {
 
 // fail_audio ends the job at its stage with the reason and log tail.
 func TestChatAudioAgentFails(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	chat, _ := e.audioChat(t, "fail")
 	reply := e.say(chat.ID, "audio: Broken")
@@ -110,6 +113,7 @@ func TestChatAudioAgentFails(t *testing.T) {
 
 // A job the agent didn't finish fails when the reply ends, at the stage it reached.
 func TestChatAudioUnfinishedFailsAtTurnEnd(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	chat, _ := e.audioChat(t, "unfinished")
 	e.say(chat.ID, "audio: Half done")
@@ -121,6 +125,7 @@ func TestChatAudioUnfinishedFailsAtTurnEnd(t *testing.T) {
 
 // finish_audio without a file fails once the reply ends, naming where it looked.
 func TestChatAudioFinishedWithoutAFileFails(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	chat, _ := e.audioChat(t, "empty")
 	e.say(chat.ID, "audio: Nothing written")
@@ -132,8 +137,9 @@ func TestChatAudioFinishedWithoutAFileFails(t *testing.T) {
 
 // A chat that can't run code can't start audio, and the agent is told why.
 func TestChatAudioNeedsACodingChat(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "chat-audio")
+	e.setenv("FAKE_HARNESS_MODE", "chat-audio")
 	if err := e.setOverride(agentdef.Override{Harness: agentdef.HarnessClaudeCode, Model: "opus-5.5"}); err != nil {
 		t.Fatal(err)
 	}

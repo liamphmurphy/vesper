@@ -18,6 +18,7 @@ import (
 // (24,000 bytes per rule file) reads Vesper's section from always-on rule
 // files instead of AGENTS.md (LAZYAGENTS-253).
 func TestChatInstructionsFitEveryHarness(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ harness, model, skills string }{
 		{agentdef.HarnessClaudeCode, "opus-5.5", ".claude/skills"},
 		{agentdef.HarnessCodex, "gpt-5.5", ".agents/skills"},
@@ -25,7 +26,7 @@ func TestChatInstructionsFitEveryHarness(t *testing.T) {
 	} {
 		t.Run(c.harness, func(t *testing.T) {
 			e := setup(t)
-			t.Setenv("FAKE_HARNESS_MODE", "chat")
+			e.setenv("FAKE_HARNESS_MODE", "chat")
 			if err := e.setOverride(agentdef.Override{Harness: c.harness, Model: c.model}); err != nil {
 				t.Fatal(err)
 			}

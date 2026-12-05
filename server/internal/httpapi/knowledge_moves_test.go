@@ -12,6 +12,7 @@ import (
 // persona controls: direct pages move at once, paused and review-first pages
 // refuse, and a folder with one refused page moves nothing.
 func TestPersonaMovesPagesAndFolders(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	harbour := e.want("POST", "/knowledge/pages", map[string]any{"title": "Harbour", "path": "Inbox/Harbour", "body_md": "A place by the sea."}, 200)
 	first := e.want("POST", "/knowledge/pages", map[string]any{"title": "One", "path": "Campaign/Sessions/One", "body_md": "First session."}, 200)

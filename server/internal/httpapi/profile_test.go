@@ -14,6 +14,7 @@ import (
 )
 
 func TestProfileUpdateAndValidation(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	got := e.want("GET", "/me", nil, 200)
 	if got["id"] != e.me.ID.String() {
@@ -53,6 +54,7 @@ func TestProfileUpdateAndValidation(t *testing.T) {
 // The profile's addresses: editable, several of them, the first the primary,
 // and only shown to their owner.
 func TestProfileEmails(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	got := e.want("GET", "/me", nil, 200)
 	if fmt.Sprint(got["emails"]) != "["+e.me.Email+"]" {
@@ -93,6 +95,7 @@ func TestProfileEmails(t *testing.T) {
 }
 
 func TestProfileAvatar(t *testing.T) {
+	t.Parallel()
 	e, fake := newAvatarEnv(t)
 	ctx := context.Background()
 	prefix := fmt.Sprintf("%s/users/%s/%s/avatar/", avatarBucket, e.me.WorkspaceID, e.me.ID)

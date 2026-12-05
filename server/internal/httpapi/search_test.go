@@ -43,6 +43,7 @@ func hasTitle(hits []map[string]any, title string) bool {
 // chat named for it out, a folder's name finds its pages, every type reports
 // how many matched, and spaces, courses, scheduled tasks and canvases are found.
 func TestSearchCapsEachTypeAndFindsEveryKind(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	ctx := context.Background()
 	for i := range 20 {

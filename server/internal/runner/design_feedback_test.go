@@ -18,8 +18,9 @@ import (
 // design's chat when they resolve it, and reaches the persona in the prompt of
 // the next turn (once). A selection ref delivers a short context file.
 func TestDesignReviewFeedbackAndSelectionReachTheNextTurn(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "chat")
+	e.setenv("FAKE_HARNESS_MODE", "chat")
 	svc := &designs.Service{Pool: e.pool, Runs: e.runs}
 	cv, chat, err := svc.Create(e.ctx, e.ws, e.me.ID, "Checkout", "mobile-flow", "")
 	if err != nil {
@@ -104,8 +105,9 @@ func TestDesignReviewFeedbackAndSelectionReachTheNextTurn(t *testing.T) {
 // changes to the mobile-flow starter's first frame, a turn with a selection
 // that acts on it, and a turn that quotes the person's review feedback.
 func TestFakeHarnessDesignReview(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "design-review")
+	e.setenv("FAKE_HARNESS_MODE", "design-review")
 	svc := &designs.Service{Pool: e.pool, Runs: e.runs}
 	cv, chat, err := svc.Create(e.ctx, e.ws, e.me.ID, "Checkout", "mobile-flow", "")
 	if err != nil {

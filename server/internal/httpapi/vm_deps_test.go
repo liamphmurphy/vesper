@@ -14,6 +14,7 @@ import (
 )
 
 func TestVMDepsWorkspaceConfigToolboxAndPrune(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s, h := newServer(t)
 	if _, err := seed.Run(ctx, s.Pool, seed.Options{Demo: true}); err != nil {
@@ -94,6 +95,7 @@ func TestVMDepsWorkspaceConfigToolboxAndPrune(t *testing.T) {
 }
 
 func TestPersonaVMDepsAndChatApprovalDecisions(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s, h := newServer(t)
 	if _, err := seed.Run(ctx, s.Pool, seed.Options{Demo: true}); err != nil {

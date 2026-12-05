@@ -45,6 +45,7 @@ func initCodeGraphTestRepo(t *testing.T, dir string, files map[string]string) {
 }
 
 func TestCodeGraphWorkerDirtyColdStartCachesCleanHead(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		fallback bool
@@ -153,6 +154,7 @@ func TestCodeGraphWorkerDirtyColdStartCachesCleanHead(t *testing.T) {
 }
 
 func TestResolveCodeGraphWithFetchersReadHeadFallbackAndNonCodeDirty(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	cache := codegraph.NewCache(4)
 
@@ -209,6 +211,7 @@ func (b *countingExecBackend) Start(ctx context.Context, ws string, spec ExecSpe
 }
 
 func TestCodeGraphWorkerGrepBothBackends(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		fallback bool

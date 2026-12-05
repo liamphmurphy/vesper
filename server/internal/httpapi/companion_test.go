@@ -22,6 +22,7 @@ import (
 )
 
 func TestCompanionPairingAuthAndRevocation(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := testdb.New(t)
 	q := store.New(pool)
@@ -130,6 +131,7 @@ func TestCompanionPairingAuthAndRevocation(t *testing.T) {
 }
 
 func TestCompanionBearerAuthStreamsSSEEvents(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -191,6 +193,7 @@ func TestCompanionBearerAuthStreamsSSEEvents(t *testing.T) {
 }
 
 func TestCompanionDisabledRejectsExistingTokensAndPairing(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := testdb.New(t)
 	q := store.New(pool)
@@ -273,6 +276,7 @@ func TestCompanionDisabledRejectsExistingTokensAndPairing(t *testing.T) {
 }
 
 func TestCompanionBearerTokenRestrictedFromAdminAndExportRoutes(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := testdb.New(t)
 	q := store.New(pool)

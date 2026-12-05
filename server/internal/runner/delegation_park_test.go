@@ -12,6 +12,7 @@ import (
 )
 
 func TestDelegationReportParksWithLiveChild(t *testing.T) {
+	t.Parallel()
 	pool := testdb.New(t)
 	ctx := context.Background()
 	if _, err := seed.Run(ctx, pool, seed.Options{Demo: true}); err != nil {

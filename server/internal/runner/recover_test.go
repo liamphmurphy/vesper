@@ -12,6 +12,7 @@ import (
 // A restarted runner gets a new host-pid id: Recover must still requeue turns
 // left running by a runner that stopped heartbeating, but not a live one's.
 func TestRecoverReclaimsDeadRunnersTurns(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	if _, err := e.pool.Exec(e.ctx, `INSERT INTO runners (id, backend, max_concurrent, running, version) VALUES ('other-live', 'fake', 1, 1, 'test')`); err != nil {
 		t.Fatal(err)
@@ -55,6 +56,7 @@ func TestRecoverReclaimsDeadRunnersTurns(t *testing.T) {
 // Runs an older runner stranded (running, their turn finished, nothing queued)
 // get a resume turn; a live runner's run between turns is left alone.
 func TestRecoverResumesStrandedRuns(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	if _, err := e.pool.Exec(e.ctx, `INSERT INTO runners (id, backend, max_concurrent, running, version) VALUES ('other-live', 'fake', 1, 1, 'test')`); err != nil {
 		t.Fatal(err)

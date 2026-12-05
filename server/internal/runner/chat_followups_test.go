@@ -17,8 +17,8 @@ import (
 func (e env) holdChat() (store.ChatSession, func()) {
 	e.t.Helper()
 	hold := filepath.Join(e.t.TempDir(), "release")
-	e.t.Setenv("FAKE_HARNESS_MODE", "chat")
-	e.t.Setenv("FAKE_HARNESS_HOLD", hold)
+	e.setenv("FAKE_HARNESS_MODE", "chat")
+	e.setenv("FAKE_HARNESS_HOLD", hold)
 	chat := e.startChat("held")
 	e.tickUntil("the held reply to start", func() bool { _, err := os.Stat(hold + ".started"); return err == nil })
 	var once sync.Once
@@ -55,6 +55,7 @@ func roles(msgs []store.ChatMessage) string {
 // Follow-ups queued while a reply runs don't interrupt it; once it has
 // replied, each goes out in turn, in the order queued.
 func TestChatFollowupsSendAfterReply(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	chat, release := e.holdChat()
 	for _, body := range []string{"first follow-up", "second follow-up"} {
@@ -84,6 +85,7 @@ func TestChatFollowupsSendAfterReply(t *testing.T) {
 
 // Stopping the reply holds the queue: nothing is sent until the person says so.
 func TestChatStopHoldsFollowups(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	chat, release := e.holdChat()
 	defer release()

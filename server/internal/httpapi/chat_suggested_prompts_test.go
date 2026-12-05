@@ -11,6 +11,7 @@ import (
 )
 
 func TestChatMessageSuggestedPromptsAndPersonaToggle(t *testing.T) {
+	t.Parallel()
 	e, _ := newAvatarEnv(t)
 	ctx := t.Context()
 

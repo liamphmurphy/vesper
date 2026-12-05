@@ -19,6 +19,7 @@ func (e *chatEnv) addReply(t *testing.T, chat, body string) {
 }
 
 func TestEditLastMessageRedoesTheTurn(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	id := e.newChat(map[string]any{"message": map[string]any{"body": "first"}})["id"].(string)
 	// Not while it's running.
@@ -48,6 +49,7 @@ func TestEditLastMessageRedoesTheTurn(t *testing.T) {
 }
 
 func TestEditLastMessageRegeneratesWithEffortOverride(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	id := e.newChat(map[string]any{"message": map[string]any{"body": "explain quicksort"}})["id"].(string)
 	e.want("POST", "/chats/"+id+"/cancel", nil, 200)
@@ -71,6 +73,7 @@ func TestEditLastMessageRegeneratesWithEffortOverride(t *testing.T) {
 }
 
 func TestChatSearchFindsOwnMessagesWithAMarkedSnippet(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	chat := e.newChat(nil)["id"].(string)
 	e.addReply(t, chat, "We compared Kokoro and Cartesia for the voice feature.")
@@ -101,6 +104,7 @@ func TestChatSearchFindsOwnMessagesWithAMarkedSnippet(t *testing.T) {
 }
 
 func TestStaleLinkPreviewsAreSwept(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	ctx := t.Context()
 	for _, u := range []string{"https://old.example", "https://new.example"} {

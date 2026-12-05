@@ -29,7 +29,7 @@ func newKnowledgeAssetsEnv(t *testing.T) (*designsEnv, *Server) {
 	f := newFakeBlobs(t)
 	blobs := f.Store
 	ws := httptest.NewServer(&stubWorker{})
-	t.Cleanup(ws.Close)
+	releaseOnCleanup(t, ws.Close)
 	var srv *Server
 	e := newChatEnvServer(t, nil, func(s *Server) {
 		s.Blobs = blobs
@@ -91,6 +91,7 @@ func (e *chatEnv) linksFrom(id string) map[string]store.KnowledgeLink {
 // page, heading and block embeds come back with their content from the page
 // API; a run reading the page never receives a private embed's content.
 func TestKnowledgeLinksBlocksAndEmbedsOverTheAPI(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	runbook := e.want("POST", "/knowledge/pages", map[string]any{"title": "Runbook", "audience": "shared", "body_md": strings.Join([]string{
 		"# Runbook", "", "Intro.", "", "## Roll back", "", "Stop the writers.", "", "Restart the ledger and wait. ^restart", "", "- check the queues ^queues", "", "## Verify", "", "All green.",
@@ -184,6 +185,7 @@ func (e *designsEnv) assetObjects() []string {
 // reuses the stored file, a file embed resolves through the page API, and
 // the sweep deletes an attachment no page uses (and keeps one a page uses).
 func TestKnowledgeAttachmentsReuseEmbedAndSweep(t *testing.T) {
+	t.Parallel()
 	e, s := newKnowledgeAssetsEnv(t)
 	ctx := t.Context()
 	png := avatarPNG(t)
@@ -251,6 +253,7 @@ func TestKnowledgeAttachmentsReuseEmbedAndSweep(t *testing.T) {
 // Criterion 5 through the page API: a Designs frame and a Library image embed
 // in a page for their owner; a run reading the page gets neither.
 func TestKnowledgeEmbedsDesignFrameAndLibraryItemOverTheAPI(t *testing.T) {
+	t.Parallel()
 	e, _ := newKnowledgeAssetsEnv(t)
 	designID, _, _ := e.acceptance()
 	_, body := e.current(designID)
@@ -301,6 +304,7 @@ func (e *designsEnv) uploadAssetQuery(name string, data []byte) (int, map[string
 }
 
 func TestKnowledgeAssetUploadQueryFilenameAndSniffing(t *testing.T) {
+	t.Parallel()
 	e, _ := newKnowledgeAssetsEnv(t)
 	png := avatarPNG(t)
 

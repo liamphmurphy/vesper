@@ -15,6 +15,7 @@ import (
 )
 
 func TestParseArch(t *testing.T) {
+	t.Parallel()
 	cases := map[string]string{
 		"nix done\nx86_64\n":  "x86_64-linux",
 		"nix done\naarch64\n": "aarch64-linux",
@@ -30,6 +31,7 @@ func TestParseArch(t *testing.T) {
 }
 
 func TestDevWorkspaceHandlerRejectsUnauthenticated(t *testing.T) {
+	t.Parallel()
 	r := &Runner{Cfg: Config{Playgrounds: PlaygroundConfig{Origins: []string{"http://localhost:8080"}}}}
 	h := r.devWorkspaceHandler(uuid.New())
 	req := httptest.NewRequest(http.MethodGet, "/ws", nil)
@@ -44,6 +46,7 @@ func TestDevWorkspaceHandlerRejectsUnauthenticated(t *testing.T) {
 // The session cookie is SameSite=Strict, so a playground on a neighbouring
 // port of the same host still sends it: only Vesper's pages may connect.
 func TestDevWorkspaceHandlerRejectsOtherOrigins(t *testing.T) {
+	t.Parallel()
 	r := &Runner{Cfg: Config{Playgrounds: PlaygroundConfig{Origins: []string{"http://localhost:8080"}}}}
 	h := r.devWorkspaceHandler(uuid.New())
 	for _, origin := range []string{"", "http://localhost:8091", "https://evil.example"} {
@@ -61,6 +64,7 @@ func TestDevWorkspaceHandlerRejectsOtherOrigins(t *testing.T) {
 }
 
 func TestGatewayCustomHandlerLifecycle(t *testing.T) {
+	t.Parallel()
 	gw := &playground.Gateway{}
 	const port = 8090
 	gw.RegisterCustomHandler(port, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -104,6 +108,7 @@ func (s *stubDevWorkspaceBackend) ExecDevWorkspaceScript(_ context.Context, _ st
 }
 
 func TestSyncDevWorkspaceReposBatchesAndReportsProgress(t *testing.T) {
+	t.Parallel()
 	repos := make([]devworkspace.RepoSpec, 560)
 	for i := range repos {
 		repos[i] = devworkspace.RepoSpec{

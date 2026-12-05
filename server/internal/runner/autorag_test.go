@@ -47,6 +47,7 @@ func (c *capturingEmbedder) allTexts() []string {
 }
 
 func TestChatAutoRAGInjectsContextAndEmitsProvenanceEvent(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	spy := &spyEvents{}
 	e.runner.Events = spy
@@ -70,7 +71,7 @@ func TestChatAutoRAGInjectsContextAndEmitsProvenanceEvent(t *testing.T) {
 	}
 
 	reader := e.persona("Ops Assistant", false, false)
-	t.Setenv("FAKE_HARNESS_MODE", "chat")
+	e.setenv("FAKE_HARNESS_MODE", "chat")
 	if err := (&agents.Service{Pool: e.pool}).SetOverride(e.ctx, e.ws, e.me.ID, e.assistant().Handle, "PAY", agentdef.Override{
 		Harness: agentdef.HarnessClaudeCode,
 		Budget:  agentdef.Budget{MaxTurns: 1, MaxRuntime: "5s"},
@@ -159,6 +160,7 @@ func TestChatAutoRAGInjectsContextAndEmitsProvenanceEvent(t *testing.T) {
 }
 
 func TestChatAutoRAGUsesCleanUserMessageNotTurnScaffolding(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	capEmb := &capturingEmbedder{inner: semantic.NewLocalConceptEmbedder()}
 	sem := semantic.New(e.q, capEmb, nil)
@@ -194,7 +196,7 @@ func TestChatAutoRAGUsesCleanUserMessageNotTurnScaffolding(t *testing.T) {
 
 	ada := e.persona("Ada", false, false)
 	bea := e.persona("Bea", false, false)
-	t.Setenv("FAKE_HARNESS_MODE", "chat")
+	e.setenv("FAKE_HARNESS_MODE", "chat")
 	if err := (&agents.Service{Pool: e.pool}).SetOverride(e.ctx, e.ws, e.me.ID, e.assistant().Handle, "PAY", agentdef.Override{
 		Harness: agentdef.HarnessClaudeCode,
 		Budget:  agentdef.Budget{MaxTurns: 1, MaxRuntime: "5s"},

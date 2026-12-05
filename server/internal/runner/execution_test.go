@@ -53,6 +53,7 @@ func completionTest(t *testing.T) (*Runner, runCtx, store.RunTurn) {
 }
 
 func TestChatCompletionIsIdempotent(t *testing.T) {
+	t.Parallel()
 	r, c, turn := completionTest(t)
 	ctx := context.WithValue(context.Background(), executionKey{}, turn.ExecutionToken)
 	res := harness.Result{Final: "Only once", Usage: harness.Usage{ToolCalls: 2, InputTokens: 10}}
@@ -74,6 +75,7 @@ func TestChatCompletionIsIdempotent(t *testing.T) {
 }
 
 func TestLostExecutionCannotCompleteOrFailNewOwnersTurn(t *testing.T) {
+	t.Parallel()
 	r, c, turn := completionTest(t)
 	ctx := context.WithValue(context.Background(), executionKey{}, turn.ExecutionToken)
 	newToken := uuid.New()
@@ -97,6 +99,7 @@ func TestLostExecutionCannotCompleteOrFailNewOwnersTurn(t *testing.T) {
 }
 
 func TestLeaseLossStopsProcessBeforeReclaim(t *testing.T) {
+	t.Parallel()
 	r, _, turn := completionTest(t)
 	expires := time.Now().Add(15*time.Second + 100*time.Millisecond)
 	if _, err := r.Pool.Exec(context.Background(), "UPDATE run_turns SET execution_expires_at=$2 WHERE id=$1", turn.ID, expires); err != nil {
@@ -133,6 +136,7 @@ func TestLeaseLossStopsProcessBeforeReclaim(t *testing.T) {
 }
 
 func TestExecutionLeaseRenewsWhileWorkerRuns(t *testing.T) {
+	t.Parallel()
 	r, _, turn := completionTest(t)
 	r.execute(context.Background(), turn.ID, true, turn.ExecutionToken, turn.ExecutionExpiresAt, func(ctx context.Context) {
 		deadline := time.NewTimer(12 * time.Second)

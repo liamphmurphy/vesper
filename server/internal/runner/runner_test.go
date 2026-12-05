@@ -49,6 +49,9 @@ type env struct {
 	runner *runner.Runner
 	dir    string
 	atlas  store.Agent
+	// harness holds this test's fake-harness settings (FAKE_HARNESS_MODE
+	// and the like) and its PATH; see setenv.
+	harness *harnessEnv
 }
 
 func setup(t *testing.T) env { return setupWith(t, nil) }
@@ -93,7 +96,7 @@ func setupWith(t *testing.T, mk backendFor) env {
 		ts.Listener = l
 	}
 	ts.Start()
-	t.Cleanup(ts.Close)
+	releaseOnCleanup(t, ts.Close)
 
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "fake-claude")
@@ -131,10 +134,12 @@ func setupWith(t *testing.T, mk backendFor) env {
 			}
 		}
 	}
-	t.Setenv("PATH", safe)
-	var backend runner.Backend = &runner.Fake{Dir: filepath.Join(dir, "work"), Bins: map[string]string{"claude": bin, "codex": bin, "agy": filepath.Join(dir, "agy")}}
+	henv := &harnessEnv{vars: map[string]string{"PATH": safe}}
+	var backend runner.Backend = &runner.Fake{Dir: filepath.Join(dir, "work"), Bins: map[string]string{"claude": bin, "codex": bin, "agy": filepath.Join(dir, "agy")}, Env: henv.environ}
 	mcpURL := ts.URL + "/mcp"
 	if mk != nil {
+		// Other backends take their environment from this process.
+		t.Setenv("PATH", safe)
 		backend, mcpURL = mk(t, dir, bin, ts.URL)
 	}
 	r := &runner.Runner{
@@ -145,7 +150,7 @@ func setupWith(t *testing.T, mk backendFor) env {
 	}
 	// Let in-flight turns finish before their workspaces are removed: a turn
 	// still writing there fails TempDir's cleanup.
-	t.Cleanup(func() {
+	releaseOnCleanup(t, func() {
 		done := make(chan struct{})
 		go func() { r.Wait(); close(done) }()
 		select {
@@ -155,7 +160,50 @@ func setupWith(t *testing.T, mk backendFor) env {
 		}
 	})
 	atlas, _ := q.GetAgentByHandle(ctx, store.GetAgentByHandleParams{WorkspaceID: ws, Handle: "atlas"})
-	return env{t, ctx, pool, q, ws, me, rs, tr, r, dir, atlas}
+	return env{t, ctx, pool, q, ws, me, rs, tr, r, dir, atlas, henv}
+}
+
+// releaseOnCleanup is t.Cleanup(f), but drops f once it has run. A parallel
+// test's *testing.T stays reachable until every parallel test in the package
+// has finished, and so do the cleanups it ran, so a plain t.Cleanup(ts.Close)
+// would keep each test's API server and runner alive for the whole run.
+func releaseOnCleanup(t testing.TB, f func()) {
+	t.Helper()
+	t.Cleanup(func() {
+		f()
+		f = nil
+	})
+}
+
+// harnessEnv is one test's environment for the processes its fake backend
+// starts. It replaces t.Setenv, which can't be used in parallel tests: the
+// process environment is shared by every test in the binary.
+type harnessEnv struct {
+	mu   sync.Mutex
+	vars map[string]string
+}
+
+func (h *harnessEnv) set(k, v string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.vars[k] = v
+}
+
+func (h *harnessEnv) environ() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	out := make([]string, 0, len(h.vars))
+	for k, v := range h.vars {
+		out = append(out, k+"="+v)
+	}
+	return out
+}
+
+// setenv sets a variable for the harness processes this test starts from
+// now on, such as FAKE_HARNESS_MODE, for the rest of the test.
+func (e env) setenv(k, v string) {
+	e.t.Helper()
+	e.harness.set(k, v)
 }
 
 // fakeHarnessDir holds the fake harness, built once per test binary for each
@@ -286,6 +334,7 @@ func (e env) eventTypes(runID uuid.UUID) string {
 }
 
 func TestApprovalRoundTrip(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.dispatch("PAY-214")
 	if r := e.run("PAY-214"); r.State != "queued" || r.Mode != "managed" {
@@ -370,9 +419,10 @@ func TestApprovalRoundTrip(t *testing.T) {
 }
 
 func TestIdleNudgeThenPerson(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "idle")
-	t.Setenv("FAKE_HARNESS_RESUME", "idle")
+	e.setenv("FAKE_HARNESS_MODE", "idle")
+	e.setenv("FAKE_HARNESS_RESUME", "idle")
 	e.dispatch("PAY-224")
 	e.until("handed to a person", func() bool {
 		r := e.run("PAY-224")
@@ -383,7 +433,7 @@ func TestIdleNudgeThenPerson(t *testing.T) {
 		t.Fatalf("turns %+v", turns)
 	}
 	// An @mention resumes it; this time the agent finishes.
-	t.Setenv("FAKE_HARNESS_RESUME", "")
+	e.setenv("FAKE_HARNESS_RESUME", "")
 	if err := e.runs.OnHumanComment(e.ctx, e.ws, "PAY-224", "@atlas please wrap up"); err != nil {
 		t.Fatal(err)
 	}
@@ -391,8 +441,9 @@ func TestIdleNudgeThenPerson(t *testing.T) {
 }
 
 func TestCrashFailsRun(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "crash")
+	e.setenv("FAKE_HARNESS_MODE", "crash")
 	e.dispatch("PAY-224")
 	e.until("failed", e.state("PAY-224=failed"))
 	r := e.run("PAY-224")
@@ -410,15 +461,16 @@ func TestCrashFailsRun(t *testing.T) {
 		t.Fatalf("last activity %s", evs[len(evs)-1].Verb)
 	}
 	// A failed run can be dispatched again.
-	t.Setenv("FAKE_HARNESS_MODE", "complete")
+	e.setenv("FAKE_HARNESS_MODE", "complete")
 	e.dispatch("PAY-224")
 	e.until("completed", e.state("PAY-224=completed"))
 }
 
 func TestRunRecordsContextTokens(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "complete")
-	t.Setenv("FAKE_HARNESS_CONTEXT_TOKENS", "180000")
+	e.setenv("FAKE_HARNESS_MODE", "complete")
+	e.setenv("FAKE_HARNESS_CONTEXT_TOKENS", "180000")
 	e.dispatch("PAY-224")
 	e.until("completed", e.state("PAY-224=completed"))
 	if r := e.run("PAY-224"); r.ContextTokens != 180000 {
@@ -432,8 +484,9 @@ func TestRunRecordsContextTokens(t *testing.T) {
 }
 
 func TestPauseResumeAndGuards(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "slow")
+	e.setenv("FAKE_HARNESS_MODE", "slow")
 	e.dispatch("PAY-224")
 	run := e.run("PAY-224")
 	// Tick in the background while the slow turn runs.
@@ -484,7 +537,7 @@ func TestPauseResumeAndGuards(t *testing.T) {
 
 	// The turn guard: a run frozen with max_turns 1 is stopped before the
 	// nudge turn would run.
-	t.Setenv("FAKE_HARNESS_MODE", "idle")
+	e.setenv("FAKE_HARNESS_MODE", "idle")
 	e.dispatch("PAY-224")
 	next := e.run("PAY-224")
 	if _, err := e.pool.Exec(e.ctx, `UPDATE runs SET resolved_spec = jsonb_set(resolved_spec, '{budget,max_turns}', '1') WHERE id = $1`, next.ID); err != nil {
@@ -506,6 +559,7 @@ func deref(s *string) string {
 // The exit criterion's second half (docs/dev/plan.md §9 Phase 5): a project override
 // switches the agent to Codex, and the same approval flow works there.
 func TestCodexOverride(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	svc := &agents.Service{Pool: e.pool}
 	p, _ := e.q.GetProjectByKey(e.ctx, store.GetProjectByKeyParams{WorkspaceID: e.ws, Key: "PAY"})
@@ -550,10 +604,11 @@ func TestCodexOverride(t *testing.T) {
 // Planning uses the same guarded fake binaries as execution tests. It has no
 // ticket, skips repo/setup work, and submits through the real MCP transport.
 func TestPlanningRun(t *testing.T) {
+	t.Parallel()
 	for _, harness := range []string{"claude-code", "codex"} {
 		t.Run(harness, func(t *testing.T) {
 			e := setup(t)
-			t.Setenv("FAKE_HARNESS_MODE", "planning")
+			e.setenv("FAKE_HARNESS_MODE", "planning")
 			svc := &agents.Service{Pool: e.pool}
 			if err := svc.SetOverride(e.ctx, e.ws, e.me.ID, "atlas", "PAY", agentdef.Override{Harness: harness, Setup: []string{"exit 79"}}); err != nil {
 				t.Fatal(err)
@@ -633,8 +688,9 @@ func TestPlanningRun(t *testing.T) {
 }
 
 func TestQueuedRunRechecksDependencies(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "complete")
+	e.setenv("FAKE_HARNESS_MODE", "complete")
 	blocker, err := e.tr.Create(e.ctx, e.ws, tracker.UserActor(e.me.ID), tracker.NewTicket{ProjectKey: "PAY", Title: "Prerequisite", Status: "done"})
 	if err != nil {
 		t.Fatal(err)
@@ -665,8 +721,9 @@ func TestQueuedRunRechecksDependencies(t *testing.T) {
 }
 
 func TestApprovedRepositoryAndBaseBranchAreFrozen(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "idle")
+	e.setenv("FAKE_HARNESS_MODE", "idle")
 	origin := filepath.Join(e.dir, "origin")
 	if err := os.MkdirAll(origin, 0700); err != nil {
 		t.Fatal(err)
@@ -727,10 +784,11 @@ func TestApprovedRepositoryAndBaseBranchAreFrozen(t *testing.T) {
 }
 
 func TestDelegatedRunWorksInWorktreeOfParentWorkspace(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "delegate")
+	e.setenv("FAKE_HARNESS_MODE", "delegate")
 	report := "## Findings\n\n- child.txt:1 written as asked"
-	t.Setenv("FAKE_HARNESS_CHILD_REPORT", report)
+	e.setenv("FAKE_HARNESS_CHILD_REPORT", report)
 	e.dispatch("PAY-214")
 	e.until("completed", e.state("PAY-214=completed"))
 	parent := e.run("PAY-214")
@@ -770,8 +828,9 @@ func TestDelegatedRunWorksInWorktreeOfParentWorkspace(t *testing.T) {
 }
 
 func TestDelegationChecksRunBeforeParentResumes(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "delegate_contract")
+	e.setenv("FAKE_HARNESS_MODE", "delegate_contract")
 	e.dispatch("PAY-214")
 	e.until("completed", e.state("PAY-214=completed"))
 	parent := e.run("PAY-214")
@@ -811,8 +870,9 @@ func TestDelegationChecksRunBeforeParentResumes(t *testing.T) {
 }
 
 func TestUsageFallbackPreservesWorkspace(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "quota")
+	e.setenv("FAKE_HARNESS_MODE", "quota")
 	e.dispatch("PAY-214")
 	run := e.run("PAY-214")
 	var spec agentdef.Resolved
@@ -852,6 +912,7 @@ func TestUsageFallbackPreservesWorkspace(t *testing.T) {
 }
 
 func TestFallbackStopsOnExhaustionOrUnrelatedErrors(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		mode, harness, model string
 		turns                int
@@ -862,7 +923,7 @@ func TestFallbackStopsOnExhaustionOrUnrelatedErrors(t *testing.T) {
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
 			e := setup(t)
-			t.Setenv("FAKE_HARNESS_MODE", tc.mode)
+			e.setenv("FAKE_HARNESS_MODE", tc.mode)
 			e.dispatch("PAY-214")
 			run := e.run("PAY-214")
 			var spec agentdef.Resolved
@@ -884,12 +945,13 @@ func TestFallbackStopsOnExhaustionOrUnrelatedErrors(t *testing.T) {
 }
 
 func TestHarnessToolApprovalParity(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"claude-code", "codex"} {
 		t.Run(name, func(t *testing.T) {
 			e := setup(t)
 			e.runner.Cfg.ToolApprovalWait = 100 * time.Millisecond
 			e.runner.Cfg.ToolApprovalPoll = 20 * time.Millisecond
-			t.Setenv("FAKE_HARNESS_MODE", "policy")
+			e.setenv("FAKE_HARNESS_MODE", "policy")
 			e.dispatch("PAY-214")
 			run := e.run("PAY-214")
 			var spec agentdef.Resolved
@@ -928,8 +990,9 @@ func TestHarnessToolApprovalParity(t *testing.T) {
 }
 
 func TestEpicTicketStacksOnEpicBranch(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "idle")
+	e.setenv("FAKE_HARNESS_MODE", "idle")
 	origin := filepath.Join(e.dir, "origin")
 	if err := os.MkdirAll(origin, 0700); err != nil {
 		t.Fatal(err)
@@ -987,6 +1050,7 @@ func TestEpicTicketStacksOnEpicBranch(t *testing.T) {
 }
 
 func TestHarnessKeyMapping(t *testing.T) {
+	t.Parallel()
 	if k, err := runner.HarnessKey(agentdef.Resolved{Harness: agentdef.HarnessClaudeCode}); err != nil || k.Secret != "harness:anthropic" {
 		t.Errorf("claude mapping changed: %+v %v", k, err)
 	}
@@ -999,6 +1063,7 @@ func TestHarnessKeyMapping(t *testing.T) {
 }
 
 func TestHeartbeatAppliesAndLiftsSlotLimit(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	e.runner.Heartbeat(e.ctx)
 	if got := e.runner.Capacity(); got != 2 {

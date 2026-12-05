@@ -13,6 +13,7 @@ import (
 // A document started in the Docs app is a text canvas in its own chat, kept
 // out of the chat list and the Spaces menu, and found again by its id.
 func TestCreateDoc(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 
 	doc := e.want("POST", "/docs", map[string]any{"title": "  Trip   plan "}, http.StatusCreated)
@@ -62,6 +63,7 @@ func TestCreateDoc(t *testing.T) {
 // The review mark only moves forward, and only to a version the document has,
 // so a stale tab can't reopen a review the person already finished.
 func TestMarkDocReviewed(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	doc := e.want("POST", "/docs", map[string]any{"title": "Plan"}, http.StatusCreated)
 	id, chat := doc["id"].(string), doc["chat_id"].(string)
@@ -86,6 +88,7 @@ func TestMarkDocReviewed(t *testing.T) {
 // Saving to the Library copies the text as it is now; saving the same text
 // again returns that copy, and an edit makes a new one.
 func TestSaveDocToLibrary(t *testing.T) {
+	t.Parallel()
 	e, fake := newAvatarEnv(t)
 	doc := e.want("POST", "/docs", map[string]any{"title": "Trip / plan"}, http.StatusCreated)
 	id, chat := doc["id"].(string), doc["chat_id"].(string)
@@ -115,6 +118,7 @@ func TestSaveDocToLibrary(t *testing.T) {
 // Promoting publishes the document as it is now, with a line saying where it
 // came from; it never overwrites a page without being told to.
 func TestPromoteDocToWiki(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	word := strings.ToLower(strings.ReplaceAll(uuid.NewString(), "-", ""))[:8]
 	doc := e.want("POST", "/docs", map[string]any{"title": "Rollback " + word + " / notes"}, http.StatusCreated)

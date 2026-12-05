@@ -24,6 +24,7 @@ import (
 )
 
 func TestAttentionAndCrossTabApproval(t *testing.T) {
+	t.Parallel()
 	pool := testdb.New(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -289,6 +290,7 @@ func TestAttentionAndCrossTabApproval(t *testing.T) {
 // await_human questions and stalled runs are their own Inbox kinds, with the
 // agent's question as the summary and the run to reply to, retry or cancel.
 func TestInboxQuestionsAndStalledRuns(t *testing.T) {
+	t.Parallel()
 	pool := testdb.New(t)
 	ctx := context.Background()
 	if _, err := seed.Run(ctx, pool, seed.Options{Demo: true, Artifacts: &artifacts.Service{Pool: pool}}); err != nil {
@@ -390,6 +392,7 @@ func TestInboxQuestionsAndStalledRuns(t *testing.T) {
 }
 
 func TestInboxMentionsEscapedNameAndCommentIndexes(t *testing.T) {
+	t.Parallel()
 	pool := testdb.New(t)
 	ctx := context.Background()
 	if _, err := seed.Run(ctx, pool, seed.Options{Demo: true, Artifacts: &artifacts.Service{Pool: pool}}); err != nil {

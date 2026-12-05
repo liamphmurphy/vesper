@@ -39,6 +39,7 @@ func (e *designsEnv) saveExport(id, filename string, data []byte) (int, map[stri
 // refused file (wrong type, a full Library) stores neither a row nor an
 // object.
 func TestSaveDesignExportToLibrary(t *testing.T) {
+	t.Parallel()
 	e := newDesignsEnv(t)
 	id, chat := e.design(map[string]any{"title": "Checkout"})
 	const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><text x="1" y="8">Pay</text></svg>`

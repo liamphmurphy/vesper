@@ -34,6 +34,7 @@ func fetch(t *testing.T, url string, header map[string]string) (*http.Response, 
 // shows its length and poster. Deleting the Library copy keeps the video the
 // chat still shows; deleting the chat lets the sweep take everything.
 func TestChatVideosAPI(t *testing.T) {
+	t.Parallel()
 	e, s3 := newAvatarEnv(t)
 	ctx := t.Context()
 	chat := e.newChat(nil)
@@ -170,6 +171,7 @@ func TestChatVideosAPI(t *testing.T) {
 
 // Another person's chat video is a 404 everywhere.
 func TestChatVideosArePrivate(t *testing.T) {
+	t.Parallel()
 	e, _ := newAvatarEnv(t)
 	ctx := t.Context()
 	other, err := e.q.CreateUser(ctx, store.CreateUserParams{WorkspaceID: e.me.WorkspaceID, Name: "Other", Email: "o@example.com", Initials: "OT"})

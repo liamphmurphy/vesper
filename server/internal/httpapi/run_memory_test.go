@@ -14,6 +14,7 @@ import (
 // the persona's own, never the rest: a run reads untrusted text and writes to the outside
 // world, so life and preferences stay out of it. It can't change memory at all.
 func TestTicketRunReadsOnlyProjectAndWorkMemory(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	ctx := context.Background()
 	var atlas uuid.UUID

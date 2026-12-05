@@ -11,6 +11,7 @@ import (
 // The setup snippet runs in the checkout and reports the files inference
 // reads, which the runner strips from the log.
 func TestTestFilesScriptReportsCandidates(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	write := func(p, body string) {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, p)), 0o755); err != nil {

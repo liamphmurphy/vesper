@@ -106,8 +106,9 @@ UPDATE learning_attempts SET correct = $2 WHERE id = $1;
 
 -- name: ListLearningAttempts :many
 -- Oldest first, so the first with a verdict is what "right first try" reads.
+-- By time: uuid_v7 ids made within the same millisecond sort at random.
 SELECT a.* FROM learning_attempts a JOIN learning_checks k ON k.id = a.check_id JOIN learning_lessons l ON l.id = k.lesson_id
-WHERE l.course_id = $1 AND a.user_id = $2 ORDER BY a.id;
+WHERE l.course_id = $1 AND a.user_id = $2 ORDER BY a.created_at, a.id;
 
 -- name: CountLearningAttempts :one
 SELECT count(*)::int FROM learning_attempts WHERE check_id = $1 AND user_id = $2;

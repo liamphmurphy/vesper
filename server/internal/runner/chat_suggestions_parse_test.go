@@ -6,6 +6,7 @@ import (
 )
 
 func TestParseChatSuggestions(t *testing.T) {
+	t.Parallel()
 	entry := func(title, prompt, icon string) string {
 		return `{"title":"` + title + `","prompt":"` + prompt + `","icon":"` + icon + `"}`
 	}

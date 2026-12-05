@@ -46,6 +46,7 @@ func (e *chatEnv) dock() []any {
 func field(entry any, key string) any { return entry.(map[string]any)[key] }
 
 func TestPersonaDockIsGroupedByPersonaNewestFirst(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	if len(e.dock()) != 0 {
 		t.Fatal("no activity should mean no dock")
@@ -69,6 +70,7 @@ func TestPersonaDockIsGroupedByPersonaNewestFirst(t *testing.T) {
 }
 
 func TestPersonaDockStates(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	gwen := e.dockPersona("Gwen")
 	a, b := e.dockChat(gwen), e.dockChat(gwen)
@@ -95,6 +97,7 @@ func TestPersonaDockStates(t *testing.T) {
 }
 
 func TestPersonaDockApprovalSurvivesReading(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	gwen := e.dockPersona("Gwen")
 	chat := e.dockChat(gwen)
@@ -109,6 +112,7 @@ func TestPersonaDockApprovalSurvivesReading(t *testing.T) {
 }
 
 func TestPersonaDockReadIsStoredAndBounded(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	gwen := e.dockPersona("Gwen")
 	chat := e.dockChat(gwen)
@@ -135,6 +139,7 @@ func TestPersonaDockReadIsStoredAndBounded(t *testing.T) {
 }
 
 func TestPersonaDockFollowsHandOff(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	gwen, marcus := e.dockPersona("Gwen"), e.dockPersona("Marcus")
 	chat := e.dockChat(gwen)
@@ -157,6 +162,7 @@ func TestPersonaDockFollowsHandOff(t *testing.T) {
 }
 
 func TestPersonaDockHidesArchived(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	gwen := e.dockPersona("Gwen")
 	chat := e.dockChat(gwen)
@@ -181,6 +187,7 @@ func (e *chatEnv) listedUnread(chat uuid.UUID) any {
 }
 
 func TestChatListCarriesUnreadReplies(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	gwen := e.dockPersona("Gwen")
 	chat := e.dockChat(gwen)
@@ -211,6 +218,7 @@ func (e *chatEnv) spaceChats() []any {
 }
 
 func TestSpaceChatsListWorkingChatsMostRecentlyStartedFirst(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	space := e.want("POST", "/chat-spaces", map[string]any{"name": "AIQ"}, 201)["id"].(string)
 	older := e.want("POST", "/chats", map[string]any{"space_id": space}, 201)["id"].(string)
@@ -239,6 +247,7 @@ func TestSpaceChatsListWorkingChatsMostRecentlyStartedFirst(t *testing.T) {
 }
 
 func TestSpaceChatsPutChatsWaitingOnThePersonAfterWorkingOnes(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	space := e.want("POST", "/chat-spaces", map[string]any{"name": "AIQ"}, 201)["id"].(string)
 	asking := e.want("POST", "/chats", map[string]any{"space_id": space}, 201)["id"]
@@ -255,6 +264,7 @@ func TestSpaceChatsPutChatsWaitingOnThePersonAfterWorkingOnes(t *testing.T) {
 }
 
 func TestPersonaDockLiveToolApproval(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	gwen := e.dockPersona("Gwen")
 	chat := e.dockChat(gwen)

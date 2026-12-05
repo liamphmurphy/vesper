@@ -13,6 +13,7 @@ import (
 // A person replaces a repository's test environment by URL, sees it under its
 // key, can't save one the runner would refuse, and forgets it.
 func TestTestEnvironmentsCRUD(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s, h := newServer(t)
 	if _, err := seed.Run(ctx, s.Pool, seed.Options{Demo: true}); err != nil {

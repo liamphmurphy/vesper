@@ -28,6 +28,7 @@ import (
 
 // Each caller kind is served its own tool set and instructions.
 func TestMCPProfiles(t *testing.T) {
+	t.Parallel()
 	pool := testdb.New(t)
 	ctx := context.Background()
 	arts := &artifacts.Service{Pool: pool}
@@ -92,7 +93,7 @@ func TestMCPProfiles(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _ = sess.Close() })
+		releaseOnCleanup(t, func() { _ = sess.Close() })
 		return sess
 	}
 	names := func(sess *mcp.ClientSession) []string {

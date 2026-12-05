@@ -9,6 +9,7 @@ import (
 
 // The Runs nav count leaves out Personal Assistant chat runs: they live in Chat.
 func TestRunnerStatusLiveSkipsChatRuns(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	ctx := context.Background()
 	if _, err := e.pool.Exec(ctx, `INSERT INTO runs (workspace_id, ticket_id, agent_id, mode, state, resolved_spec, harness, model, purpose)
@@ -32,6 +33,7 @@ func TestRunnerStatusLiveSkipsChatRuns(t *testing.T) {
 // has a folder configured, and a run's or chat's folder shows only while the
 // checkout exists.
 func TestHostFolderWorkspaces(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	ctx := context.Background()
 	if _, err := e.pool.Exec(ctx, `INSERT INTO runners (id, backend, max_concurrent, host_workspaces_dir) VALUES
@@ -89,6 +91,7 @@ func TestHostFolderWorkspaces(t *testing.T) {
 }
 
 func TestRunnerStatusReportsStartingUntilRunnerRegisters(t *testing.T) {
+	t.Parallel()
 	var starting atomic.Bool
 	starting.Store(true)
 	e := newChatEnvServer(t, nil, func(s *Server) {
@@ -123,6 +126,7 @@ func TestRunnerStatusReportsStartingUntilRunnerRegisters(t *testing.T) {
 }
 
 func TestRunnerSettingsSubagentAndDelegationLimits(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 
 	out := e.want("GET", "/runner", nil, http.StatusOK)
@@ -157,6 +161,7 @@ func TestRunnerSettingsSubagentAndDelegationLimits(t *testing.T) {
 }
 
 func TestRunnerSettingsSubagentTierRoutingAndRules(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 
 	out := e.want("GET", "/runner", nil, http.StatusOK)
@@ -214,6 +219,7 @@ func TestRunnerSettingsSubagentTierRoutingAndRules(t *testing.T) {
 }
 
 func TestRunnerSettingsDefaultAutoRolloverTokens(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 
 	// Initial state: no workspace override, effective default is 160k.

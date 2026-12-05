@@ -6,6 +6,7 @@ import (
 )
 
 func TestPromptTemplatesCRUDAndScoping(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 
 	persona := e.want("POST", "/personas", map[string]any{"name": "Judy"}, http.StatusCreated)

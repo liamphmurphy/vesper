@@ -40,6 +40,7 @@ const testCharacterSVGv2 = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0
 </svg>`
 
 func TestPersonaCharacterUploadDeleteAndFallbackPNG(t *testing.T) {
+	t.Parallel()
 	e, fake := newAvatarEnv(t)
 	p := e.want("POST", "/personas", map[string]any{"name": "Sparky", "color": "#8b8fff"}, http.StatusCreated)
 	id := p["id"].(string)
@@ -128,6 +129,7 @@ func TestPersonaCharacterUploadDeleteAndFallbackPNG(t *testing.T) {
 }
 
 func TestPersonaCharacterProposalFlow(t *testing.T) {
+	t.Parallel()
 	e, fake := newAvatarEnv(t)
 	ctx := context.Background()
 	ws := e.me.WorkspaceID
@@ -239,6 +241,7 @@ func TestPersonaCharacterProposalFlow(t *testing.T) {
 }
 
 func TestProposePersonaWithCharacterSVG(t *testing.T) {
+	t.Parallel()
 	e, fake := newAvatarEnv(t)
 	ctx := context.Background()
 	ws := e.me.WorkspaceID

@@ -21,6 +21,7 @@ import (
 )
 
 func TestSubagentCrossHarnessE2E(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		harness string
 		model   string
@@ -59,8 +60,8 @@ func TestSubagentCrossHarnessE2E(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			t.Setenv("FAKE_HARNESS_MODE", "subagent")
-			t.Setenv("FAKE_SUBAGENT_CALLS", string(calls))
+			e.setenv("FAKE_HARNESS_MODE", "subagent")
+			e.setenv("FAKE_SUBAGENT_CALLS", string(calls))
 			e.dispatch("PAY-214")
 			run := e.run("PAY-214")
 
@@ -191,6 +192,7 @@ func TestSubagentCrossHarnessE2E(t *testing.T) {
 }
 
 func TestSubagentConcurrencyLimit(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	holdDir := t.TempDir()
 	var callDefs []map[string]string
@@ -202,9 +204,9 @@ func TestSubagentConcurrencyLimit(t *testing.T) {
 		})
 	}
 	rawCalls, _ := json.Marshal(callDefs)
-	t.Setenv("FAKE_HARNESS_MODE", "subagent")
-	t.Setenv("FAKE_SUBAGENT_CALLS", string(rawCalls))
-	t.Setenv("FAKE_SUBAGENT_PARALLEL", "1")
+	e.setenv("FAKE_HARNESS_MODE", "subagent")
+	e.setenv("FAKE_SUBAGENT_CALLS", string(rawCalls))
+	e.setenv("FAKE_SUBAGENT_PARALLEL", "1")
 
 	e.dispatch("PAY-214")
 	run := e.run("PAY-214")
@@ -300,6 +302,7 @@ func TestSubagentConcurrencyLimit(t *testing.T) {
 }
 
 func TestSubagentCanceledWhenParentInterrupted(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	holdDir := t.TempDir()
 	var callDefs []map[string]string
@@ -311,9 +314,9 @@ func TestSubagentCanceledWhenParentInterrupted(t *testing.T) {
 		})
 	}
 	rawCalls, _ := json.Marshal(callDefs)
-	t.Setenv("FAKE_HARNESS_MODE", "subagent")
-	t.Setenv("FAKE_SUBAGENT_CALLS", string(rawCalls))
-	t.Setenv("FAKE_SUBAGENT_PARALLEL", "1")
+	e.setenv("FAKE_HARNESS_MODE", "subagent")
+	e.setenv("FAKE_SUBAGENT_CALLS", string(rawCalls))
+	e.setenv("FAKE_SUBAGENT_PARALLEL", "1")
 
 	e.dispatch("PAY-214")
 	run := e.run("PAY-214")
@@ -384,6 +387,7 @@ func TestSubagentCanceledWhenParentInterrupted(t *testing.T) {
 }
 
 func TestSubagentConcurrencyLimitFromSettings(t *testing.T) {
+	t.Parallel()
 	runSubagentLimitCase := func(t *testing.T, configuredLimit, totalJobs int) {
 		t.Helper()
 		e := setup(t)
@@ -411,9 +415,9 @@ func TestSubagentConcurrencyLimitFromSettings(t *testing.T) {
 			})
 		}
 		rawCalls, _ := json.Marshal(callDefs)
-		t.Setenv("FAKE_HARNESS_MODE", "subagent")
-		t.Setenv("FAKE_SUBAGENT_CALLS", string(rawCalls))
-		t.Setenv("FAKE_SUBAGENT_PARALLEL", "1")
+		e.setenv("FAKE_HARNESS_MODE", "subagent")
+		e.setenv("FAKE_SUBAGENT_CALLS", string(rawCalls))
+		e.setenv("FAKE_SUBAGENT_PARALLEL", "1")
 
 		e.dispatch("PAY-214")
 		run := e.run("PAY-214")
@@ -520,6 +524,7 @@ func TestSubagentConcurrencyLimitFromSettings(t *testing.T) {
 }
 
 func TestSubagentBatchConcurrencyLimit(t *testing.T) {
+	t.Parallel()
 	runBatchCase := func(t *testing.T, configuredLimit, totalJobs int) {
 		t.Helper()
 		e := setup(t)
@@ -568,9 +573,9 @@ func TestSubagentBatchConcurrencyLimit(t *testing.T) {
 			})
 		}
 		rawCalls, _ := json.Marshal(callDefs)
-		t.Setenv("FAKE_HARNESS_MODE", "subagent")
-		t.Setenv("FAKE_SUBAGENT_CALLS", string(rawCalls))
-		t.Setenv("FAKE_SUBAGENT_BATCH", "1")
+		e.setenv("FAKE_HARNESS_MODE", "subagent")
+		e.setenv("FAKE_SUBAGENT_CALLS", string(rawCalls))
+		e.setenv("FAKE_SUBAGENT_BATCH", "1")
 
 		e.dispatch("PAY-214")
 		run := e.run("PAY-214")
@@ -692,6 +697,7 @@ func TestSubagentBatchConcurrencyLimit(t *testing.T) {
 }
 
 func TestSubagentTierSelectionAcrossHarnesses(t *testing.T) {
+	t.Parallel()
 	discovery := func(_ context.Context, h, _ string) ([]chatmodels.Model, error) {
 		switch h {
 		case agentdef.HarnessClaudeCode:
@@ -758,9 +764,9 @@ func TestSubagentTierSelectionAcrossHarnesses(t *testing.T) {
 		}
 
 		rawCalls, _ := json.Marshal(calls)
-		t.Setenv("FAKE_HARNESS_MODE", "subagent")
-		t.Setenv("FAKE_SUBAGENT_CALLS", string(rawCalls))
-		t.Setenv("FAKE_SUBAGENT_BATCH", "1")
+		e.setenv("FAKE_HARNESS_MODE", "subagent")
+		e.setenv("FAKE_SUBAGENT_CALLS", string(rawCalls))
+		e.setenv("FAKE_SUBAGENT_BATCH", "1")
 
 		e.dispatch("PAY-214")
 		run := e.run("PAY-214")
@@ -951,6 +957,7 @@ func (b *recordingSubagentBackend) Start(ctx context.Context, runID string, spec
 // ExecSpec.Name (full UUID) so the microVM guest agent never puts sibling
 // subagents into one cgroup where the first finisher SIGKILLs (exit 137) the rest.
 func TestSubagentParallelBatchUsesUniqueExecNames(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	rec := &recordingSubagentBackend{Backend: e.runner.Backend}
 	e.runner.Backend = rec
@@ -960,9 +967,9 @@ func TestSubagentParallelBatchUsesUniqueExecNames(t *testing.T) {
 		{"type": agentdef.ExplorerAgent, "role": "Worker B", "prompt": "REPORT_MODEL"},
 		{"type": agentdef.ExplorerAgent, "role": "Worker C", "prompt": "REPORT_MODEL"},
 	})
-	t.Setenv("FAKE_HARNESS_MODE", "subagent")
-	t.Setenv("FAKE_SUBAGENT_CALLS", string(rawCalls))
-	t.Setenv("FAKE_SUBAGENT_BATCH", "1")
+	e.setenv("FAKE_HARNESS_MODE", "subagent")
+	e.setenv("FAKE_SUBAGENT_CALLS", string(rawCalls))
+	e.setenv("FAKE_SUBAGENT_BATCH", "1")
 
 	e.dispatch("PAY-214")
 	e.until("completed", e.state("PAY-214=completed"))
@@ -1013,6 +1020,7 @@ func (b *recordingExecBackend) Start(ctx context.Context, runID string, spec run
 // the parent run's live vsp_ MCP bearer token in VESPER_TOKEN,
 // VESPER_POLICY_TOKEN, or any other env var/config file.
 func TestSubagentEnvExcludesParentToken(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		harness          string
 		model            string
@@ -1050,8 +1058,8 @@ func TestSubagentEnvExcludesParentToken(t *testing.T) {
 				{"type": agentdef.ExplorerAgent, "role": "Reader", "prompt": "TRY_WRITE"},
 				{"type": agentdef.HelperAgent, "role": "Writer", "prompt": "DO_WRITE"},
 			})
-			t.Setenv("FAKE_HARNESS_MODE", "subagent")
-			t.Setenv("FAKE_SUBAGENT_CALLS", string(rawCalls))
+			e.setenv("FAKE_HARNESS_MODE", "subagent")
+			e.setenv("FAKE_SUBAGENT_CALLS", string(rawCalls))
 
 			e.dispatch("PAY-214")
 			e.until("completed", e.state("PAY-214=completed"))

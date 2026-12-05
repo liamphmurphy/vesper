@@ -12,6 +12,7 @@ import (
 )
 
 func TestCustomAppWSProxy(t *testing.T) {
+	t.Parallel()
 	// Fake upstream echo WebSocket server.
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

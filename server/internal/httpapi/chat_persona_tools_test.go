@@ -101,6 +101,7 @@ func list(out map[string]any, field string) []map[string]any {
 // A persona can fix what it scheduled: list, pause, move and delete the
 // person's tasks, keeping what the person set in the app.
 func TestChatManagesScheduledTasks(t *testing.T) {
+	t.Parallel()
 	c := newPersonaChat(t, "PAY")
 	code, out := c.call(t, "create_scheduled_task", map[string]any{"name": "Weekly check-in", "instructions": "Ask how the week went.", "frequency": "weekly", "weekdays": []int{1}, "at_time": "08:00", "timezone": "America/Los_Angeles"})
 	if code != 200 {
@@ -155,6 +156,7 @@ func TestChatManagesScheduledTasks(t *testing.T) {
 // A persona saves a link the person wants to keep and finds things in their
 // Library again, but never their documents.
 func TestChatSearchesLibraryAndSavesLinks(t *testing.T) {
+	t.Parallel()
 	c := newPersonaChat(t, "")
 	code, out := c.call(t, "save_link", map[string]any{"url": "https://www.youtube.com/watch?v=Z3Kal4Xazf4", "title": "Truth or Drink: Alan vs Sam", "note": "The one you said you'd rewatch."})
 	if code != 200 || out["state"] != "saved" {
@@ -215,6 +217,7 @@ func TestChatSearchesLibraryAndSavesLinks(t *testing.T) {
 // A persona sees what's waiting on the person without deciding or marking
 // anything.
 func TestChatReadsTheInbox(t *testing.T) {
+	t.Parallel()
 	c := newPersonaChat(t, "PAY")
 	before, err := c.q.ListInbox(c.ctx, store.ListInboxParams{WorkspaceID: c.ws, UserID: c.user})
 	if err != nil {
@@ -277,6 +280,7 @@ func TestChatReadsTheInbox(t *testing.T) {
 // The tutor can see where the person is: lessons finished, the one they're
 // on, and checks they keep missing.
 func TestChatReadsLearningProgress(t *testing.T) {
+	t.Parallel()
 	c := newPersonaChat(t, "")
 	code, out := c.call(t, "create_learning_module", map[string]any{"topic": "Rust ownership", "level": "some"})
 	if code != 200 {
@@ -358,6 +362,7 @@ func TestChatReadsLearningProgress(t *testing.T) {
 // A persona sees what the person has connected, and which of it it may use
 // here, without a connector's full address or any secret's value.
 func TestChatListsConnectorsAndSecretNames(t *testing.T) {
+	t.Parallel()
 	c := newPersonaChat(t, "")
 	gh, err := c.q.CreateConnector(c.ctx, store.CreateConnectorParams{WorkspaceID: c.ws, UserID: c.user, Name: "GitHub", Slug: "github", Url: "https://api.githubcopilot.com/mcp/?token=leak-me", AuthKind: "token"})
 	if err != nil {

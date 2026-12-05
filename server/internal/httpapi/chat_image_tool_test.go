@@ -24,6 +24,7 @@ import (
 // generate_image queues an image only in a chat on a non-Codex harness whose
 // persona has images on right now, with Codex available, twice per turn.
 func TestGenerateImageTool(t *testing.T) {
+	t.Parallel()
 	pool := testdb.New(t)
 	ctx := context.Background()
 	q := store.New(pool)

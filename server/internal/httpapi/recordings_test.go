@@ -12,6 +12,7 @@ import (
 )
 
 func TestRecordingsHTTPAndMCPFlow(t *testing.T) {
+	t.Parallel()
 	blobs := blob.NewDir(t.TempDir(), []string{"artifacts"})
 	if err := blobs.EnsureBuckets(t.Context()); err != nil {
 		t.Fatalf("ensure buckets: %v", err)

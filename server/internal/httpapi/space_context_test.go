@@ -15,6 +15,7 @@ import (
 )
 
 func TestSpaceRepositoriesAutoAttachAndNonCodingSkip(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	coder := e.want("POST", "/personas", map[string]any{"name": "Judy", "capabilities": map[string]any{"code": true}}, http.StatusCreated)["id"].(string)
 	writer := e.want("POST", "/personas", map[string]any{"name": "Iris"}, http.StatusCreated)["id"].(string)
@@ -74,6 +75,7 @@ func TestSpaceRepositoriesAutoAttachAndNonCodingSkip(t *testing.T) {
 }
 
 func TestSpaceKnowledgeLinksAndFolderRenameSync(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	ctx := context.Background()
 	ws := e.me.WorkspaceID
@@ -126,6 +128,7 @@ func TestSpaceKnowledgeLinksAndFolderRenameSync(t *testing.T) {
 }
 
 func TestSpaceTasksAndChatLinking(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	sp := e.want("POST", "/chat-spaces", map[string]any{"name": "Roadmap"}, http.StatusCreated)
 	spID := sp["id"].(string)
@@ -164,6 +167,7 @@ func TestSpaceTasksAndChatLinking(t *testing.T) {
 }
 
 func TestSpaceBranchesPRStateCorrelationAndSync(t *testing.T) {
+	t.Parallel()
 	var syncFn func(ctx context.Context, ws, user, space uuid.UUID) error
 	e := newChatEnvServer(t, nil, func(s *Server) {
 		s.SyncSpacePRs = func(ctx context.Context, ws, user, space uuid.UUID) error {

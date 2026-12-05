@@ -97,6 +97,7 @@ func (e *estimateEnv) expect(label string, code int, body string, want int, cont
 }
 
 func TestMCPEstimateTicket(t *testing.T) {
+	t.Parallel()
 	e := newEstimateEnv(t)
 	own := e.ticket("PAY", "Own ticket", nil)
 	sibling := e.ticket("PAY", "Sibling", nil)
@@ -199,6 +200,7 @@ func TestMCPEstimateTicket(t *testing.T) {
 }
 
 func TestMCPEpicCriteria(t *testing.T) {
+	t.Parallel()
 	e := newEstimateEnv(t)
 	pay, _ := e.q.GetProjectByKey(e.ctx, store.GetProjectByKeyParams{WorkspaceID: e.ws, Key: "PAY"})
 	mob, _ := e.q.GetProjectByKey(e.ctx, store.GetProjectByKeyParams{WorkspaceID: e.ws, Key: "MOB"})
@@ -296,6 +298,7 @@ func TestMCPEpicCriteria(t *testing.T) {
 }
 
 func TestPlanningProposalPoints(t *testing.T) {
+	t.Parallel()
 	e := newEstimateEnv(t)
 	code, body := e.request("POST", "/api/v1/planning-sessions", map[string]any{"project": "PAY", "agent_id": e.atlas.ID, "goal": "Plan estimates"}, "")
 	if code != 201 {

@@ -35,8 +35,9 @@ func is(id *uuid.UUID, want uuid.UUID) bool { return id != nil && *id == want }
 // others follow in turn, each in its own voice, and an unaddressed message
 // goes to whoever answered last.
 func TestMentionsBringPersonasIntoChat(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "chat")
+	e.setenv("FAKE_HARNESS_MODE", "chat")
 	if err := e.setOverride(agentdef.Override{Harness: agentdef.HarnessClaudeCode, Model: "opus-5.5"}); err != nil {
 		t.Fatal(err)
 	}
@@ -95,8 +96,9 @@ func TestMentionsBringPersonasIntoChat(t *testing.T) {
 // Personas hand the conversation on MaxRelayTurns times per message from the
 // person, unless that message asks for more ("talk up to 6 messages").
 func TestRelayLimitFollowsThePerson(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "chat")
+	e.setenv("FAKE_HARNESS_MODE", "chat")
 	if err := e.setOverride(agentdef.Override{Harness: agentdef.HarnessClaudeCode, Model: "opus-5.5"}); err != nil {
 		t.Fatal(err)
 	}
@@ -146,8 +148,9 @@ func TestRelayLimitFollowsThePerson(t *testing.T) {
 // A persona allowed to create personas proposes one; nothing exists until the
 // person approves, and the new persona then joins and introduces itself.
 func TestPersonaProposalNeedsApproval(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "chat")
+	e.setenv("FAKE_HARNESS_MODE", "chat")
 	if err := e.setOverride(agentdef.Override{Harness: agentdef.HarnessClaudeCode, Model: "opus-5.5"}); err != nil {
 		t.Fatal(err)
 	}

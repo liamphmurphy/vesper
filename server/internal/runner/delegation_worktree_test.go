@@ -98,13 +98,14 @@ func spy(e env) *spyBackend {
 }
 
 func TestParallelDelegationMergesBothChildren(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	sp := spy(e)
 	syncDir, logPath := t.TempDir(), filepath.Join(t.TempDir(), "log.jsonl")
-	t.Setenv("FAKE_HARNESS_MODE", "delegate_script")
-	t.Setenv("FAKE_HARNESS_SYNC", syncDir) // each child waits until both are running at once
-	t.Setenv("FAKE_HARNESS_LOG", logPath)
-	t.Setenv("FAKE_HARNESS_DELEGATIONS", script(t, []args{
+	e.setenv("FAKE_HARNESS_MODE", "delegate_script")
+	e.setenv("FAKE_HARNESS_SYNC", syncDir) // each child waits until both are running at once
+	e.setenv("FAKE_HARNESS_LOG", logPath)
+	e.setenv("FAKE_HARNESS_DELEGATIONS", script(t, []args{
 		{"task": "Write FILE=docs/a.txt", "allowed_paths": []string{"docs/"}, "test_command": "test -f docs/a.txt"},
 		{"task": "Write FILE=src/b.txt", "allowed_paths": []string{"src/"}},
 	}))
@@ -171,6 +172,7 @@ func TestParallelDelegationMergesBothChildren(t *testing.T) {
 // Parallel children each pass alone; their test commands are then run on the
 // merged checkout, and a child that breaks them there is unmerged.
 func TestParallelDelegationIntegration(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		testerCmd string
 		fail      bool
@@ -182,9 +184,9 @@ func TestParallelDelegationIntegration(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			e := setup(t)
 			sp := spy(e)
-			t.Setenv("FAKE_HARNESS_MODE", "delegate_script")
-			t.Setenv("FAKE_HARNESS_SYNC", t.TempDir())
-			t.Setenv("FAKE_HARNESS_DELEGATIONS", script(t, []args{
+			e.setenv("FAKE_HARNESS_MODE", "delegate_script")
+			e.setenv("FAKE_HARNESS_SYNC", t.TempDir())
+			e.setenv("FAKE_HARNESS_DELEGATIONS", script(t, []args{
 				{"task": "Write FILE=docs/a.txt", "allowed_paths": []string{"docs/"}, "test_command": "test -f docs/a.txt"},
 				{"task": "Write FILE=src/b.txt", "allowed_paths": []string{"src/"}, "test_command": tc.testerCmd},
 			}))
@@ -228,10 +230,11 @@ func TestParallelDelegationIntegration(t *testing.T) {
 }
 
 func TestFailedChecksLeaveBranchUnmerged(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	sp := spy(e)
-	t.Setenv("FAKE_HARNESS_MODE", "delegate_script")
-	t.Setenv("FAKE_HARNESS_DELEGATIONS", script(t, []args{
+	e.setenv("FAKE_HARNESS_MODE", "delegate_script")
+	e.setenv("FAKE_HARNESS_DELEGATIONS", script(t, []args{
 		{"task": "Write FILE=src/oops.txt", "allowed_paths": []string{"docs/"}},
 	}))
 	e.dispatch("PAY-214")
@@ -255,11 +258,12 @@ func TestFailedChecksLeaveBranchUnmerged(t *testing.T) {
 }
 
 func TestMergeConflictIsAbortedAndReported(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	hold := filepath.Join(t.TempDir(), "release")
-	t.Setenv("FAKE_HARNESS_MODE", "delegate_script")
-	t.Setenv("FAKE_HARNESS_HOLD", hold)
-	t.Setenv("FAKE_HARNESS_DELEGATIONS", script(t, []args{{"task": "Write FILE=shared.txt"}}))
+	e.setenv("FAKE_HARNESS_MODE", "delegate_script")
+	e.setenv("FAKE_HARNESS_HOLD", hold)
+	e.setenv("FAKE_HARNESS_DELEGATIONS", script(t, []args{{"task": "Write FILE=shared.txt"}}))
 	e.dispatch("PAY-214")
 	// Tick without waiting: the child blocks until released.
 	for i := 0; ; i++ {
@@ -306,10 +310,11 @@ func TestMergeConflictIsAbortedAndReported(t *testing.T) {
 }
 
 func TestDirtyParentCheckoutRejectsDelegation(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "delegate_script")
-	t.Setenv("FAKE_HARNESS_DIRTY", "1")
-	t.Setenv("FAKE_HARNESS_DELEGATIONS", script(t, []args{{"task": "Write FILE=docs/a.txt"}}))
+	e.setenv("FAKE_HARNESS_MODE", "delegate_script")
+	e.setenv("FAKE_HARNESS_DIRTY", "1")
+	e.setenv("FAKE_HARNESS_DELEGATIONS", script(t, []args{{"task": "Write FILE=docs/a.txt"}}))
 	e.dispatch("PAY-214")
 	e.until("completed", e.state("PAY-214=completed"))
 	parent := e.run("PAY-214")
@@ -325,6 +330,7 @@ func TestDirtyParentCheckoutRejectsDelegation(t *testing.T) {
 // Both CLIs report session-cumulative usage on resume, so a continued run
 // must take its baseline from the run it continues, not book the whole session.
 func TestContinuedRunIsBilledOnlyForItsOwnUsage(t *testing.T) {
+	t.Parallel()
 	for _, h := range []string{agentdef.HarnessClaudeCode, agentdef.HarnessCodex} {
 		t.Run(h, func(t *testing.T) {
 			e := setup(t)
@@ -337,9 +343,9 @@ func TestContinuedRunIsBilledOnlyForItsOwnUsage(t *testing.T) {
 			if _, err := (&agents.Service{Pool: e.pool}).SaveDefinition(e.ctx, e.ws, e.me.ID, "atlas", agents.Identity{Name: e.atlas.Name, Role: e.atlas.Role, Specialty: e.atlas.Specialty, ColorIndex: int(e.atlas.ColorIndex)}, sp, ""); err != nil {
 				t.Fatal(err)
 			}
-			t.Setenv("FAKE_HARNESS_MODE", "delegate_script")
-			t.Setenv("FAKE_HARNESS_DELEGATIONS", script(t, []args{{"task": "Write FILE=docs/a.txt", "allowed_paths": []string{"docs/"}}}))
-			t.Setenv("FAKE_HARNESS_ROUND2", script(t, []args{{"task": "Fix it: FILE=docs/b.txt", "allowed_paths": []string{"docs/"}, "continue_run_id": "$1"}}))
+			e.setenv("FAKE_HARNESS_MODE", "delegate_script")
+			e.setenv("FAKE_HARNESS_DELEGATIONS", script(t, []args{{"task": "Write FILE=docs/a.txt", "allowed_paths": []string{"docs/"}}}))
+			e.setenv("FAKE_HARNESS_ROUND2", script(t, []args{{"task": "Fix it: FILE=docs/b.txt", "allowed_paths": []string{"docs/"}, "continue_run_id": "$1"}}))
 			e.dispatch("PAY-214")
 			e.until("completed", e.state("PAY-214=completed"))
 			kids := e.children(e.run("PAY-214"))
@@ -357,17 +363,18 @@ func TestContinuedRunIsBilledOnlyForItsOwnUsage(t *testing.T) {
 }
 
 func TestContinueRunReusesWorktreeAndSession(t *testing.T) {
+	t.Parallel()
 	for name, reject := range map[string]bool{"resumes the session": false, "falls back to a fresh session": true} {
 		t.Run(name, func(t *testing.T) {
 			e := setup(t)
 			logPath := filepath.Join(t.TempDir(), "log.jsonl")
-			t.Setenv("FAKE_HARNESS_MODE", "delegate_script")
-			t.Setenv("FAKE_HARNESS_LOG", logPath)
+			e.setenv("FAKE_HARNESS_MODE", "delegate_script")
+			e.setenv("FAKE_HARNESS_LOG", logPath)
 			if reject {
-				t.Setenv("FAKE_HARNESS_REJECT_RESUME", "1")
+				e.setenv("FAKE_HARNESS_REJECT_RESUME", "1")
 			}
-			t.Setenv("FAKE_HARNESS_DELEGATIONS", script(t, []args{{"task": "Write FILE=docs/a.txt", "allowed_paths": []string{"docs/"}}}))
-			t.Setenv("FAKE_HARNESS_ROUND2", script(t, []args{{"task": "Fix it: FILE=docs/b.txt", "allowed_paths": []string{"docs/"}, "continue_run_id": "$1"}}))
+			e.setenv("FAKE_HARNESS_DELEGATIONS", script(t, []args{{"task": "Write FILE=docs/a.txt", "allowed_paths": []string{"docs/"}}}))
+			e.setenv("FAKE_HARNESS_ROUND2", script(t, []args{{"task": "Fix it: FILE=docs/b.txt", "allowed_paths": []string{"docs/"}, "continue_run_id": "$1"}}))
 			e.dispatch("PAY-214")
 			e.until("completed", e.state("PAY-214=completed"))
 			parent := e.run("PAY-214")
@@ -421,20 +428,21 @@ func TestContinueRunReusesWorktreeAndSession(t *testing.T) {
 }
 
 func TestContinuedRunIsToldWhichCommitsChanged(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"moved", "unchanged", "diverged"} {
 		t.Run(mode, func(t *testing.T) {
 			moved := mode == "moved"
 			e := setup(t)
 			logPath := filepath.Join(t.TempDir(), "log.jsonl")
-			t.Setenv("FAKE_HARNESS_MODE", "delegate_script")
-			t.Setenv("FAKE_HARNESS_LOG", logPath)
+			e.setenv("FAKE_HARNESS_MODE", "delegate_script")
+			e.setenv("FAKE_HARNESS_LOG", logPath)
 			first := "Write FILE=-"
 			if mode == "diverged" {
 				first = "Write FILE=src/out.txt" // outside allowed_paths: not merged, the branch keeps it
 			}
 			if moved {
 				first = "Write FILE=docs/a.txt"
-				t.Setenv("FAKE_HARNESS_ROUND2_COMMIT", "docs/main.txt")
+				e.setenv("FAKE_HARNESS_ROUND2_COMMIT", "docs/main.txt")
 				// A cloned origin, so the ticket's whole change has a base.
 				origin := t.TempDir()
 				for _, a := range [][]string{{"init", "-q", "-b", "main"}, {"-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "base"}} {
@@ -448,8 +456,8 @@ func TestContinuedRunIsToldWhichCommitsChanged(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			t.Setenv("FAKE_HARNESS_DELEGATIONS", script(t, []args{{"task": first, "allowed_paths": []string{"docs/"}}}))
-			t.Setenv("FAKE_HARNESS_ROUND2", script(t, []args{{"task": "Fix it: FILE=docs/b.txt", "allowed_paths": []string{"docs/"}, "continue_run_id": "$1"}}))
+			e.setenv("FAKE_HARNESS_DELEGATIONS", script(t, []args{{"task": first, "allowed_paths": []string{"docs/"}}}))
+			e.setenv("FAKE_HARNESS_ROUND2", script(t, []args{{"task": "Fix it: FILE=docs/b.txt", "allowed_paths": []string{"docs/"}, "continue_run_id": "$1"}}))
 			e.dispatch("PAY-214")
 			e.until("completed", e.state("PAY-214=completed"))
 			parent := e.run("PAY-214")
@@ -531,11 +539,12 @@ func releaseFile(t *testing.T, path string) {
 }
 
 func TestPausedParentChecksAndMergesAfterResume(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	hold := filepath.Join(t.TempDir(), "release")
-	t.Setenv("FAKE_HARNESS_MODE", "delegate_script")
-	t.Setenv("FAKE_HARNESS_HOLD", hold)
-	t.Setenv("FAKE_HARNESS_DELEGATIONS", script(t, []args{{"task": "Write FILE=docs/a.txt"}}))
+	e.setenv("FAKE_HARNESS_MODE", "delegate_script")
+	e.setenv("FAKE_HARNESS_HOLD", hold)
+	e.setenv("FAKE_HARNESS_DELEGATIONS", script(t, []args{{"task": "Write FILE=docs/a.txt"}}))
 	e.dispatch("PAY-214")
 	e.tickUntil("held child", func() bool { _, err := os.Stat(hold + ".started"); return err == nil })
 	parent := e.run("PAY-214")
@@ -563,11 +572,12 @@ func TestPausedParentChecksAndMergesAfterResume(t *testing.T) {
 }
 
 func TestDelegationWaitsForChildProcessExit(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	hold := filepath.Join(t.TempDir(), "linger")
-	t.Setenv("FAKE_HARNESS_MODE", "delegate_script")
-	t.Setenv("FAKE_HARNESS_LINGER", hold)
-	t.Setenv("FAKE_HARNESS_DELEGATIONS", script(t, []args{{"task": "Write FILE=docs/a.txt"}}))
+	e.setenv("FAKE_HARNESS_MODE", "delegate_script")
+	e.setenv("FAKE_HARNESS_LINGER", hold)
+	e.setenv("FAKE_HARNESS_DELEGATIONS", script(t, []args{{"task": "Write FILE=docs/a.txt"}}))
 	e.dispatch("PAY-214")
 	e.tickUntil("completed child still running", func() bool { _, err := os.Stat(hold + ".started"); return err == nil })
 	parent := e.run("PAY-214")
@@ -593,11 +603,12 @@ func TestDelegationWaitsForChildProcessExit(t *testing.T) {
 }
 
 func TestQueuedChildDoesNotOccupyRunnerSlotWhileParentRuns(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	hold := filepath.Join(t.TempDir(), "parent")
-	t.Setenv("FAKE_HARNESS_MODE", "delegate_script")
-	t.Setenv("FAKE_HARNESS_PARENT_HOLD", hold)
-	t.Setenv("FAKE_HARNESS_DELEGATIONS", script(t, []args{{"task": "Write FILE=docs/a.txt"}}))
+	e.setenv("FAKE_HARNESS_MODE", "delegate_script")
+	e.setenv("FAKE_HARNESS_PARENT_HOLD", hold)
+	e.setenv("FAKE_HARNESS_DELEGATIONS", script(t, []args{{"task": "Write FILE=docs/a.txt"}}))
 	e.dispatch("PAY-214")
 	e.tickUntil("held parent", func() bool { _, err := os.Stat(hold + ".started"); return err == nil })
 	parent := e.run("PAY-214")
@@ -625,11 +636,12 @@ func TestQueuedChildDoesNotOccupyRunnerSlotWhileParentRuns(t *testing.T) {
 }
 
 func TestDelegationReportReplaysStoredChecks(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	hold := filepath.Join(t.TempDir(), "release")
-	t.Setenv("FAKE_HARNESS_MODE", "delegate_script")
-	t.Setenv("FAKE_HARNESS_HOLD", hold)
-	t.Setenv("FAKE_HARNESS_DELEGATIONS", script(t, []args{
+	e.setenv("FAKE_HARNESS_MODE", "delegate_script")
+	e.setenv("FAKE_HARNESS_HOLD", hold)
+	e.setenv("FAKE_HARNESS_DELEGATIONS", script(t, []args{
 		{"task": "Write FILE=docs/a.txt", "allowed_paths": []string{"docs/"}},
 		{"task": "Write FILE=src/b.txt", "allowed_paths": []string{"src/"}},
 	}))
@@ -694,9 +706,10 @@ func TestDelegationReportReplaysStoredChecks(t *testing.T) {
 }
 
 func TestMergeUsesCheckedCommit(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "delegate_script")
-	t.Setenv("FAKE_HARNESS_DELEGATIONS", script(t, []args{{"task": "Write FILE=docs/a.txt", "test_command": "git commit --allow-empty -q -m 'Unchecked commit'"}}))
+	e.setenv("FAKE_HARNESS_MODE", "delegate_script")
+	e.setenv("FAKE_HARNESS_DELEGATIONS", script(t, []args{{"task": "Write FILE=docs/a.txt", "test_command": "git commit --allow-empty -q -m 'Unchecked commit'"}}))
 	e.dispatch("PAY-214")
 	e.until("completed", e.state("PAY-214=completed"))
 	parent := e.run("PAY-214")
@@ -712,11 +725,12 @@ func TestMergeUsesCheckedCommit(t *testing.T) {
 }
 
 func TestChildCancelledBeforeParentProcessExits(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	hold := filepath.Join(t.TempDir(), "parent")
-	t.Setenv("FAKE_HARNESS_MODE", "delegate_script")
-	t.Setenv("FAKE_HARNESS_PARENT_HOLD", hold)
-	t.Setenv("FAKE_HARNESS_DELEGATIONS", script(t, []args{{"task": "Write FILE=docs/a.txt"}}))
+	e.setenv("FAKE_HARNESS_MODE", "delegate_script")
+	e.setenv("FAKE_HARNESS_PARENT_HOLD", hold)
+	e.setenv("FAKE_HARNESS_DELEGATIONS", script(t, []args{{"task": "Write FILE=docs/a.txt"}}))
 	e.dispatch("PAY-214")
 	e.tickUntil("held parent", func() bool { _, err := os.Stat(hold + ".started"); return err == nil })
 	parent := e.run("PAY-214")
@@ -755,11 +769,11 @@ func rolloverWake(t *testing.T, limit int64, tokens string) (env, store.Run, map
 	e := setup(t)
 	e.runner.Cfg.RolloverContextTokens = limit
 	logPath := filepath.Join(t.TempDir(), "log.jsonl")
-	t.Setenv("FAKE_HARNESS_MODE", "delegate_script")
-	t.Setenv("FAKE_HARNESS_LOG", logPath)
-	t.Setenv("FAKE_HARNESS_CONTEXT_TOKENS", tokens)
-	t.Setenv("FAKE_HARNESS_PLAN", "Delegate the doc|Review the result")
-	t.Setenv("FAKE_HARNESS_DELEGATIONS", script(t, []args{{"task": "Write FILE=docs/a.txt with the release notes",
+	e.setenv("FAKE_HARNESS_MODE", "delegate_script")
+	e.setenv("FAKE_HARNESS_LOG", logPath)
+	e.setenv("FAKE_HARNESS_CONTEXT_TOKENS", tokens)
+	e.setenv("FAKE_HARNESS_PLAN", "Delegate the doc|Review the result")
+	e.setenv("FAKE_HARNESS_DELEGATIONS", script(t, []args{{"task": "Write FILE=docs/a.txt with the release notes",
 		"acceptance_criteria": []string{"docs/a.txt exists"}, "allowed_paths": []string{"docs/"}, "test_command": "test -f docs/a.txt"}}))
 	e.dispatch("PAY-214")
 	e.until("completed", e.state("PAY-214=completed"))
@@ -780,6 +794,7 @@ func rolloverWake(t *testing.T, limit int64, tokens string) (env, store.Run, map
 }
 
 func TestLargeLeadRollsOverAtDelegationWake(t *testing.T) {
+	t.Parallel()
 	e, parent, wake := rolloverWake(t, 100000, "180000")
 	if wake["resume"] != "" {
 		t.Fatalf("rolled-over turn resumed session %q", wake["resume"])
@@ -828,6 +843,7 @@ func TestLargeLeadRollsOverAtDelegationWake(t *testing.T) {
 }
 
 func TestSmallLeadResumesAtDelegationWake(t *testing.T) {
+	t.Parallel()
 	for name, c := range map[string]struct {
 		limit  int64
 		tokens string

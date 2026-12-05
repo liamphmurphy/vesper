@@ -173,6 +173,7 @@ func blankSlides(n, noteRunes int) []any {
 // A deck is created, listed, read, renamed, saved against its current
 // version, duplicated with its images and deleted, all through the API.
 func TestDeckLifecycle(t *testing.T) {
+	t.Parallel()
 	e := newSlidesEnv(t)
 	id, chat := e.deck("  Quarterly   review ")
 
@@ -253,6 +254,7 @@ func TestDeckLifecycle(t *testing.T) {
 // The chooser lists every starter with a one-slide cover, and a deck made
 // from one is the starter in the chosen theme under the starter's name.
 func TestDeckFromStarter(t *testing.T) {
+	t.Parallel()
 	e := newSlidesEnv(t)
 	starters := e.want("GET", "/slide-starters", nil, http.StatusOK)["starters"].([]any)
 	if len(starters) != len(deck.Starters) {
@@ -290,6 +292,7 @@ func TestDeckFromStarter(t *testing.T) {
 // Someone else's deck, and a canvas that isn't a deck, are 404 on every
 // Slides route; the list shows only the person's own decks.
 func TestDeckOwnerIsolation(t *testing.T) {
+	t.Parallel()
 	e := newSlidesEnv(t)
 	ctx := t.Context()
 	other := e.otherUser()
@@ -329,6 +332,7 @@ func TestDeckOwnerIsolation(t *testing.T) {
 // Invalid decks are refused whole on every path that writes a version,
 // including the persona's canvas_patch, and the 512 KB cap holds on each.
 func TestDeckSchemaLimitsAndMalformedPatches(t *testing.T) {
+	t.Parallel()
 	e := newSlidesEnv(t)
 	id, chat := e.deck("Limits")
 	body, _ := e.deckBody(chat, id)
@@ -393,6 +397,7 @@ func TestDeckSchemaLimitsAndMalformedPatches(t *testing.T) {
 
 // Image type comes from the bytes, and size and dimensions are capped.
 func TestDeckImageChecks(t *testing.T) {
+	t.Parallel()
 	e := newSlidesEnv(t)
 	id, _ := e.deck("Images")
 
@@ -435,6 +440,7 @@ func TestDeckImageChecks(t *testing.T) {
 // The quota counts each stored image once per person: copies and repeat
 // uploads of the same bytes are free, and a full Library refuses new ones.
 func TestDeckImageQuotaCountsEachBlobOnce(t *testing.T) {
+	t.Parallel()
 	e := newSlidesEnv(t)
 	ctx := t.Context()
 	id, _ := e.deck("Quota")
@@ -473,6 +479,7 @@ func TestDeckImageQuotaCountsEachBlobOnce(t *testing.T) {
 // copies and later uploads of the same image keep it, the delay protects
 // recent releases, and another person's images are never touched.
 func TestDeckImageSweep(t *testing.T) {
+	t.Parallel()
 	e := newSlidesEnv(t)
 	ctx := t.Context()
 	img := pngSized(t, 16, 16, 5)
@@ -546,6 +553,7 @@ func TestDeckImageSweep(t *testing.T) {
 // A failed blob write leaves no row and queues its key; a failed delete
 // stays queued and a later sweep finishes it.
 func TestDeckImagePartialFailures(t *testing.T) {
+	t.Parallel()
 	e := newSlidesEnv(t)
 	ctx := t.Context()
 	id, _ := e.deck("Failures")
@@ -585,6 +593,7 @@ func TestDeckImagePartialFailures(t *testing.T) {
 // either lands its row first (and the sweep keeps the blob) or writes the
 // blob after the sweep has deleted it.
 func TestDeckImageUploadWaitsForSweepLock(t *testing.T) {
+	t.Parallel()
 	e := newSlidesEnv(t)
 	ctx := t.Context()
 	id, _ := e.deck("Race")
@@ -597,7 +606,7 @@ func TestDeckImageUploadWaitsForSweepLock(t *testing.T) {
 	}
 	// Registered after the database's cleanup, so it runs first: a failure
 	// below must not leave the transaction holding the pool open.
-	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	releaseOnCleanup(t, func() { _ = tx.Rollback(context.Background()) })
 	if err := store.New(tx).LockDeckBlob(ctx, key); err != nil {
 		t.Fatal(err)
 	}
@@ -635,6 +644,7 @@ func TestDeckImageUploadWaitsForSweepLock(t *testing.T) {
 // Migrations 00098 and 00097 roll back cleanly from a database with decks in
 // use, losing only Slides data (by design), and apply again afterwards.
 func TestSlidesMigrationsRollBackAndReapply(t *testing.T) {
+	t.Parallel()
 	e := newSlidesEnv(t)
 	ctx := t.Context()
 	id, chat := e.deck("Doomed")
@@ -696,6 +706,7 @@ func TestSlidesMigrationsRollBackAndReapply(t *testing.T) {
 // The sweep against a local-directory store: a released image shared with a
 // copy survives, and is deleted from storage once nothing uses it.
 func TestDeckImageSweepRealStore(t *testing.T) {
+	t.Parallel()
 	const bucket = "test-artifacts"
 	blobs := blob.New(config.Blob{Dir: t.TempDir(), Buckets: []string{bucket}})
 	ctx := t.Context()

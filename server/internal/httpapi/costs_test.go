@@ -26,6 +26,7 @@ func micros(usd float64) int64 { return int64(usd * 1e6) }
 // the top tickets add up to the total, chat replies are split by model with the
 // runner's per-turn truncation, and filters scope it like the cost chips.
 func TestGetCosts(t *testing.T) {
+	t.Parallel()
 	pool := testdb.New(t)
 	ctx := context.Background()
 	q := store.New(pool)

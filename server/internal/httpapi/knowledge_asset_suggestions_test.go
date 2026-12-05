@@ -11,6 +11,7 @@ import (
 )
 
 func TestKnowledgeImageSuggestionsFilterTypeAndVisibility(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	ctx := t.Context()
 	other, err := e.q.CreateUser(ctx, store.CreateUserParams{WorkspaceID: e.me.WorkspaceID, Name: "Other", Email: "other@example.com"})
@@ -83,6 +84,7 @@ func TestKnowledgeImageSuggestionsFilterTypeAndVisibility(t *testing.T) {
 }
 
 func TestKnowledgeAttachmentsListAllTypesAndVisibility(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	ctx := t.Context()
 	other, err := e.q.CreateUser(ctx, store.CreateUserParams{WorkspaceID: e.me.WorkspaceID, Name: "Other", Email: "other-att@example.com"})
@@ -155,6 +157,7 @@ func TestKnowledgeAttachmentsListAllTypesAndVisibility(t *testing.T) {
 }
 
 func TestKnowledgeAttachmentsUsageRenameAndDelete(t *testing.T) {
+	t.Parallel()
 	d, srv := newKnowledgeAssetsEnv(t)
 	e := d.chatEnv
 	ctx := t.Context()
@@ -268,6 +271,7 @@ func TestKnowledgeAttachmentsUsageRenameAndDelete(t *testing.T) {
 }
 
 func TestKnowledgeHeadingsEndpointAndVisibility(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	ctx := t.Context()
 

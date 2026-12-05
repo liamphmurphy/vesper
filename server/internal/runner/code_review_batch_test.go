@@ -119,6 +119,7 @@ func setupBatchReviewChat(t *testing.T, repos []struct{ url, dir string }) (*Run
 }
 
 func TestCodeReviewBatchOperations(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	t.Run("reviewSignature batches multi-repo inspection into one call", func(t *testing.T) {

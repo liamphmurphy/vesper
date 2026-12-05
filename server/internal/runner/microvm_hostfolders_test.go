@@ -9,6 +9,7 @@ import (
 )
 
 func TestEnsureSafeHostGitConfigRefusesSymlinksAndNeutralizesExecKeys(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
@@ -106,6 +107,7 @@ func TestEnsureSafeHostGitConfigRefusesSymlinksAndNeutralizesExecKeys(t *testing
 }
 
 func TestEnsureSafeHostGitConfigGitfileInRepoAndOutOfRepo(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
@@ -219,6 +221,7 @@ func TestEnsureSafeHostGitConfigGitfileInRepoAndOutOfRepo(t *testing.T) {
 }
 
 func TestEnsureSafeHostGitConfigNeutralizesIncludesAndDangerousKeys(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
@@ -335,6 +338,7 @@ func TestEnsureSafeHostGitConfigNeutralizesIncludesAndDangerousKeys(t *testing.T
 }
 
 func TestEnsureSafeHostGitConfigNeutralizesGitattributesAndDiffFilterDrivers(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}

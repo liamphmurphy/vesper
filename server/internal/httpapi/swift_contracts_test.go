@@ -99,6 +99,7 @@ func compareContractShape(path string, want, got any, errs *[]string) {
 // hand-mounted routes and /events SSE frames match testdata/contracts/swift-handrolled-api.json,
 // decoded by macos/Tests/VesperCoreTests/GoSwiftContractTests.swift.
 func TestSwiftHandRolledContracts(t *testing.T) {
+	t.Parallel()
 	e := newChatEnvServer(t, nil, nil)
 	e.want("POST", "/evals/suites", map[string]any{
 		"name": "Contract Suite", "description": "Verifies Go-to-Swift decoding",

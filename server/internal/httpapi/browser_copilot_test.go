@@ -29,6 +29,7 @@ func (e *chatEnv) waitPendingCoPilotCommand(tabID string) map[string]any {
 }
 
 func TestBrowserCoPilotEndToEnd(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	token := e.extToken()
 	chat := uuid.MustParse(e.newChat(nil)["id"].(string))
@@ -209,6 +210,7 @@ func TestBrowserCoPilotEndToEnd(t *testing.T) {
 }
 
 func TestBrowserCoPilotPreservesMaxElements(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	token := e.extToken()
 	chat := uuid.MustParse(e.newChat(nil)["id"].(string))

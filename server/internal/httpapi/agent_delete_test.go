@@ -9,6 +9,7 @@ import (
 )
 
 func TestDeleteAgentArchivesAndKeepsHistory(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	ctx := context.Background()
 	// A persona that takes tickets: its work record is the agent.

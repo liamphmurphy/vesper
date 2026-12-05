@@ -13,6 +13,7 @@ import (
 // Images the assistant generated are attachments on its message, served to
 // the chat's owner like uploads and marked with their source.
 func TestGeneratedAttachmentsOnAssistantMessages(t *testing.T) {
+	t.Parallel()
 	e, s3 := newAvatarEnv(t)
 	chat := e.newChat(nil)
 	chatID := uuid.MustParse(chat["id"].(string))

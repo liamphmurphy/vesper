@@ -19,6 +19,7 @@ import (
 )
 
 func TestOnboardingCompleteIsRecordedOnce(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	me := e.want("GET", "/me", nil, http.StatusOK)
 	if me["onboarded_at"] != nil || me["harness_connected"] != true {
@@ -47,6 +48,7 @@ func TestOnboardingCompleteIsRecordedOnce(t *testing.T) {
 // With API-key runs (the Docker backend), Verify stores the pasted key as the
 // harness secret and discovers models with it.
 func TestVerifyHarnessStoresKeyAndDiscovers(t *testing.T) {
+	t.Parallel()
 	var seen []string
 	var srv *Server
 	e := newChatEnvServer(t, func(rs *runs.Service) {
@@ -191,6 +193,7 @@ func TestVerifyHarnessAgainstFakeHarness(t *testing.T) {
 // harness:google, checked through the runner's `agy models` listing rather than
 // a Gemini API key.
 func TestVerifyHarnessAntigravityTakesNativeSignIn(t *testing.T) {
+	t.Parallel()
 	var asked []string
 	var srv *Server
 	e := newChatEnvServer(t, func(rs *runs.Service) {

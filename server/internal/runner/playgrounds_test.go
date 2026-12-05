@@ -167,6 +167,7 @@ func (rig playgroundRig) get(port int, cookie *http.Cookie) (int, string) {
 }
 
 func TestPlaygroundStartsServesAndStops(t *testing.T) {
+	t.Parallel()
 	rig := setupPlaygrounds(t, 1)
 	pg := rig.startPlayground()
 	rig.until("playground running", func() bool { return rig.playground(pg.ChatID).State == "running" })
@@ -205,6 +206,7 @@ func TestPlaygroundStartsServesAndStops(t *testing.T) {
 }
 
 func TestPlaygroundResetStartsFreshOnTheSamePort(t *testing.T) {
+	t.Parallel()
 	rig := setupPlaygrounds(t, 1)
 	pg := rig.startPlayground()
 	rig.until("playground running", func() bool { return rig.playground(pg.ChatID).State == "running" })
@@ -228,6 +230,7 @@ func TestPlaygroundResetStartsFreshOnTheSamePort(t *testing.T) {
 }
 
 func TestPlaygroundFailureKeepsTheLogAndFreesThePort(t *testing.T) {
+	t.Parallel()
 	rig := setupPlaygrounds(t, 1)
 	rig.fake.fail = &runner.PlaygroundError{Msg: "setup exited with code 1", Log: "migrate: relation already exists"}
 	pg := rig.startPlayground()
@@ -246,6 +249,7 @@ func TestPlaygroundFailureKeepsTheLogAndFreesThePort(t *testing.T) {
 }
 
 func TestPlaygroundWithoutAFreePortIsRefused(t *testing.T) {
+	t.Parallel()
 	rig := setupPlaygrounds(t, 1)
 	first := rig.startPlayground()
 	rig.until("first running", func() bool { return rig.playground(first.ChatID).State == "running" })
@@ -257,6 +261,7 @@ func TestPlaygroundWithoutAFreePortIsRefused(t *testing.T) {
 }
 
 func TestPlaygroundStopsWhenUnused(t *testing.T) {
+	t.Parallel()
 	rig := setupPlaygrounds(t, 1)
 	rig.runner.Cfg.Playgrounds.IdleTTL = time.Nanosecond
 	pg := rig.startPlayground()
@@ -273,8 +278,9 @@ func refOf[T any](v T) *T { return &v }
 // While a chat's playground runs, the chat's turns can reach it through the
 // gateway (PLAYGROUND_URL), admitted by its token.
 func TestChatTurnsReachTheirRunningPlayground(t *testing.T) {
+	t.Parallel()
 	rig := setupPlaygrounds(t, 1)
-	t.Setenv("FAKE_HARNESS_MODE", "chat")
+	rig.setenv("FAKE_HARNESS_MODE", "chat")
 	p := rig.persona("Pair", true, false)
 	chat, err := rig.runs.StartChat(rig.ctx, rig.ws, rig.me.ID, runs.ChatInput{Project: "PAY", Title: "App", PersonaID: &p.ID, Message: &runs.ChatMessageInput{Body: "hi"}})
 	if err != nil {
@@ -301,6 +307,7 @@ func TestChatTurnsReachTheirRunningPlayground(t *testing.T) {
 // A runner pulls the service images its install's playgrounds used lately,
 // each once, and not another install's.
 func TestRunnerPullsRecentPlaygroundImages(t *testing.T) {
+	t.Parallel()
 	rig := setupPlaygrounds(t, 1)
 	pg := rig.startPlaygroundWith(playground.Spec{
 		Services: []agentdef.Service{

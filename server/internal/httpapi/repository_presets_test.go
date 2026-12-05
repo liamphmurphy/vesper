@@ -23,6 +23,7 @@ type presetTransport func(*http.Request) (*http.Response, error)
 func (f presetTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestRepositoryPresetsUseConnectionWithoutSavingSources(t *testing.T) {
+	t.Parallel()
 	e := newChatEnvWith(t, func(rs *runs.Service) {
 		rs.RepositoryCatalog = &repositories.Service{Secrets: presetToken{}, Client: &http.Client{Transport: presetTransport(func(r *http.Request) (*http.Response, error) {
 			if r.Header.Get("Authorization") != "Bearer fixture-token" || r.URL.Host != "api.github.com" {

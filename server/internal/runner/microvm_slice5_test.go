@@ -21,6 +21,7 @@ import (
 )
 
 func TestMicroVMPlaygroundURLRewriteUnit(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, "pg-gw:"+r.URL.Path+"?"+r.URL.RawQuery)
 	}))
@@ -49,6 +50,7 @@ func TestMicroVMPlaygroundURLRewriteUnit(t *testing.T) {
 }
 
 func TestVZPlaygroundNoHomeAndHTTP(t *testing.T) {
+	t.Parallel()
 	kernel, rootfs := requireRunnerVZImages(t)
 	ctx := context.Background()
 
@@ -179,6 +181,7 @@ func main() {
 }
 
 func TestVZDevWorkspacePTYResize(t *testing.T) {
+	t.Parallel()
 	kernel, rootfs := requireRunnerVZImages(t)
 	ctx := context.Background()
 
@@ -278,6 +281,7 @@ func TestVZDevWorkspacePTYResize(t *testing.T) {
 }
 
 func TestVZUtilityVMLoginAndModels(t *testing.T) {
+	t.Parallel()
 	kernel, rootfs := requireRunnerVZImages(t)
 	ctx := context.Background()
 
@@ -414,6 +418,7 @@ printf '%s\n' '` + string(refreshedCodex) + `' > "$HOME/.codex/auth.json"
 }
 
 func TestVZDevWorkspaceNixPersists(t *testing.T) {
+	t.Parallel()
 	kernel, rootfs := requireRunnerVZImages(t)
 	ctx := context.Background()
 

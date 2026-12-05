@@ -12,6 +12,7 @@ import (
 )
 
 func TestCapturePreTurnCheckpointOnHostGitRepo(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	runGit := func(args ...string) {
 		t.Helper()

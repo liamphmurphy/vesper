@@ -40,6 +40,7 @@ func (s *spyEvents) PublishEphemeral(payload any) {
 }
 
 func TestChatLiveTokenStreamingViaFakeHarness(t *testing.T) {
+	t.Parallel()
 	for _, h := range []string{agentdef.HarnessClaudeCode, agentdef.HarnessAntigravity} {
 		t.Run(h, func(t *testing.T) {
 			testChatLiveTokenStreamingForHarness(t, h)
@@ -52,8 +53,8 @@ func testChatLiveTokenStreamingForHarness(t *testing.T, harnessName string) {
 	spy := &spyEvents{}
 	e.runner.Events = spy
 	reader := e.persona("Stream reader", false, false)
-	t.Setenv("FAKE_HARNESS_MODE", "chat")
-	t.Setenv("FAKE_HARNESS_STREAM_DELTAS", "1")
+	e.setenv("FAKE_HARNESS_MODE", "chat")
+	e.setenv("FAKE_HARNESS_STREAM_DELTAS", "1")
 	if err := (&agents.Service{Pool: e.pool}).SetOverride(e.ctx, e.ws, e.me.ID, e.assistant().Handle, "PAY", agentdef.Override{
 		Harness: harnessName,
 		Budget:  agentdef.Budget{MaxTurns: 1, MaxRuntime: "5s"},

@@ -10,6 +10,7 @@ import (
 // backends.
 
 func TestMicroVMDevShellEnvUsesUTF8Locale(t *testing.T) {
+	t.Parallel()
 	env := (&MicroVM{}).devShellEnv()
 	if env["LANG"] != "C.UTF-8" {
 		t.Fatalf("devShellEnv LANG = %q, want C.UTF-8", env["LANG"])

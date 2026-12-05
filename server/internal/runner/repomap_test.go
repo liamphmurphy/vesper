@@ -88,8 +88,9 @@ func (e env) idleRun(key string) store.Run {
 // run on the same commit reuses the cached map, and a run after the base moved
 // gets a new map that names the new commit.
 func TestTicketRunsGetARepoMapOfTheirBaseCommit(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "idle")
+	e.setenv("FAKE_HARNESS_MODE", "idle")
 	e.runner.Cfg.RepoMap = true
 	commit := e.repoMapOrigin()
 	first := commit("main.go")
@@ -143,8 +144,9 @@ func TestTicketRunsGetARepoMapOfTheirBaseCommit(t *testing.T) {
 // With the setting off (the default), runs get the context files they always
 // did: no map, no base commit read.
 func TestRepoMapOffDeliversTheSameContext(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "idle")
+	e.setenv("FAKE_HARNESS_MODE", "idle")
 	e.repoMapOrigin()
 	off := e.idleRun("PAY-214")
 	if e.runner.Cfg.RepoMap {

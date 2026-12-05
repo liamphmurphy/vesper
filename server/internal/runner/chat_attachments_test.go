@@ -36,8 +36,9 @@ func (m memBlobs) Delete(_ context.Context, bucket, key string) error {
 // Uploads are bound only to their owner's next message and delivered to that
 // turn's workspace under .vesper-run/attachments/ (LAZYAGENTS-72).
 func TestChatAttachmentsAreBoundAndDelivered(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "chat")
+	e.setenv("FAKE_HARNESS_MODE", "chat")
 	blobs := memBlobs{}
 	e.runner.Attachments, e.runner.Cfg.AttachmentBucket = blobs, "artifacts"
 	upload := func(user uuid.UUID, name, body string) store.ChatAttachment {
@@ -104,8 +105,9 @@ func TestChatAttachmentsAreBoundAndDelivered(t *testing.T) {
 // once they're a day old, objects included; sent and fresh ones stay
 // (LAZYAGENTS-77).
 func TestSweepDeletesStaleChatAttachments(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "chat")
+	e.setenv("FAKE_HARNESS_MODE", "chat")
 	blobs := memBlobs{}
 	e.runner.Attachments, e.runner.Cfg.AttachmentBucket = blobs, "artifacts"
 	upload := func(name string) store.ChatAttachment {
@@ -159,8 +161,9 @@ func TestSweepDeletesStaleChatAttachments(t *testing.T) {
 // lists the files and what was skipped, nothing escapes the folder, and the
 // files stay out of the ## Context list.
 func TestChatZipAttachmentIsUnpacked(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
-	t.Setenv("FAKE_HARNESS_MODE", "chat")
+	e.setenv("FAKE_HARNESS_MODE", "chat")
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
 	for name, body := range map[string]string{"src/main.go": "package main", "../escape.txt": "nope", "README.md": "# hi"} {

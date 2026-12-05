@@ -54,6 +54,7 @@ func (e *chatEnv) previewMessage(t *testing.T, role, body string) string {
 
 const recommendReply = "Try:\n\n```recommend\nhttps://a.example/x\nWorth it.\n```\n\n```recommend\nhttps://youtu.be/dQw4w9WgXcQ\n```\n"
 
+// Not parallel: usePreviews swaps the package-level linkPreviews.
 func TestLinkPreviewsFetchOnceAndServeTheImage(t *testing.T) {
 	e, _ := newAvatarEnv(t)
 	f := usePreviews(t)
@@ -87,6 +88,7 @@ func TestLinkPreviewsFetchOnceAndServeTheImage(t *testing.T) {
 	}
 }
 
+// Not parallel: usePreviews swaps the package-level linkPreviews.
 func TestLinkPreviewFailureIsCachedThenRetried(t *testing.T) {
 	e, _ := newAvatarEnv(t)
 	f := usePreviews(t)
@@ -112,6 +114,7 @@ func TestLinkPreviewFailureIsCachedThenRetried(t *testing.T) {
 	}
 }
 
+// Not parallel: usePreviews swaps the package-level linkPreviews.
 func TestLinkPreviewsOnlyReadAssistantFencesInYourChats(t *testing.T) {
 	e, _ := newAvatarEnv(t)
 	f := usePreviews(t)
@@ -128,6 +131,7 @@ func TestLinkPreviewsOnlyReadAssistantFencesInYourChats(t *testing.T) {
 
 // A saved link keeps its own image, is listed under its kind, and shows as
 // saved on the card until it's removed.
+// Not parallel: usePreviews swaps the package-level linkPreviews.
 func TestLibraryLinksSaveListAndRemove(t *testing.T) {
 	e, s3 := newAvatarEnv(t)
 	usePreviews(t)
@@ -171,6 +175,7 @@ func TestLibraryLinksSaveListAndRemove(t *testing.T) {
 	}
 }
 
+// Not parallel: usePreviews swaps the package-level linkPreviews.
 func TestLibraryLinkWithoutImageSavesAndRemoves(t *testing.T) {
 	e, _ := newAvatarEnv(t)
 	f := usePreviews(t)
@@ -184,6 +189,7 @@ func TestLibraryLinkWithoutImageSavesAndRemoves(t *testing.T) {
 	e.want("DELETE", "/library/"+got["id"].(string), nil, http.StatusNoContent)
 }
 
+// Not parallel: usePreviews swaps the package-level linkPreviews.
 func TestLibraryLinkMustBeRecommendedByTheReply(t *testing.T) {
 	e, _ := newAvatarEnv(t)
 	f := usePreviews(t)
@@ -197,6 +203,7 @@ func TestLibraryLinkMustBeRecommendedByTheReply(t *testing.T) {
 	}
 }
 
+// Not parallel: usePreviews swaps the package-level linkPreviews.
 func TestLibraryLinkQueueAndSummary(t *testing.T) {
 	e, _ := newAvatarEnv(t)
 	usePreviews(t)
@@ -233,6 +240,7 @@ func TestLibraryLinkQueueAndSummary(t *testing.T) {
 	}
 }
 
+// Not parallel: usePreviews swaps the package-level linkPreviews.
 func TestLinkPreviewsServeGalleryProductAndCitedSources(t *testing.T) {
 	e, _ := newAvatarEnv(t)
 	f := usePreviews(t)

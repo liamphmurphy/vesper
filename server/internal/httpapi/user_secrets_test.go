@@ -24,6 +24,7 @@ import (
 
 // The API never returns a value, and its settings behave as the UI expects.
 func TestApiSecretsAPI(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := testdb.New(t)
 	arts := &artifacts.Service{Pool: pool}

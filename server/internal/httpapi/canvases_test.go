@@ -59,6 +59,7 @@ func (e *chatEnv) toolInvalid(token, name string, args any, field string) {
 }
 
 func TestTextCanvasToolsAndReadAPI(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	chat := uuid.MustParse(e.newChat(nil)["id"].(string))
 	token := e.canvasToken(chat)
@@ -124,6 +125,7 @@ func TestTextCanvasToolsAndReadAPI(t *testing.T) {
 }
 
 func TestSVGCanvasNeedsThePersonaCapabilityAndKeepsElementIDs(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	persona := e.dockPersona("Designer")
 	chat := e.dockChat(persona)
@@ -197,6 +199,7 @@ func (e *chatEnv) makeCanvas(body string) (chat uuid.UUID, token, id string) {
 }
 
 func TestCanvasCommentsFollowTheirTextAndReachTheAgent(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	const doc = "# Policy\n\nArchive after 30 days. Delete after 90."
 	chat, token, id := e.makeCanvas(doc)
@@ -279,6 +282,7 @@ func TestCanvasCommentsFollowTheirTextAndReachTheAgent(t *testing.T) {
 }
 
 func TestCanvasSuggestionSaveAndPromote(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	chat, token, id := e.makeCanvas("Archive after 30 days.")
 	base := "/chats/" + chat.String() + "/canvases/" + id
@@ -324,6 +328,7 @@ func TestCanvasSuggestionSaveAndPromote(t *testing.T) {
 }
 
 func TestSVGCanvasCommentsAndPromotion(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	persona := e.dockPersona("Designer")
 	if _, err := e.pool.Exec(t.Context(), `UPDATE personas SET can_create_svgs = true WHERE id = $1`, persona); err != nil {
@@ -360,6 +365,7 @@ func TestSVGCanvasCommentsAndPromotion(t *testing.T) {
 
 // Over MCP, as a harness calls it: the schema and the decoder must agree on a UUID.
 func TestCanvasToolsTakeStringIDsOverMCP(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	_, token, id := e.makeCanvas("Archive after 30 days.")
 	client := mcp.NewClient(&mcp.Implementation{Name: "test-agent", Version: "1"}, nil)
@@ -384,6 +390,7 @@ func TestCanvasToolsTakeStringIDsOverMCP(t *testing.T) {
 // A chat with no default project saves its canvases outside any project, as
 // the same artifact types (a mockup stays a mockup, so it still renders).
 func TestPromoteCanvasWithoutProject(t *testing.T) {
+	t.Parallel()
 	e := newChatEnv(t)
 	chat := uuid.MustParse(e.newChat(map[string]any{"project": ""})["id"].(string))
 	token := e.canvasToken(chat)

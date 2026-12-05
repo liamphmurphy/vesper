@@ -26,6 +26,7 @@ func sendJSON(h http.Handler, method, path, body string) *httptest.ResponseRecor
 // Saved views are per person: create, rename, replace the query and delete,
 // with case-insensitive unique names, and another person's views stay hidden.
 func TestSavedViewsCRUD(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s, h := newServer(t)
 	if _, err := seed.Run(ctx, s.Pool, seed.Options{Demo: true}); err != nil {
