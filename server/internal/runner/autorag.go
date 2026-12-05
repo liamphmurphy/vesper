@@ -26,7 +26,7 @@ const autoRAGTimeout = 500 * time.Millisecond
 // UI renders clickable provenance pills, and returns the compact per-turn
 // `<relevant_context>` suffix to append to the turn's prompt.
 func (r *Runner) chatAutoRAGPrompt(ctx context.Context, q *store.Queries, c runCtx, turn store.RunTurn) string {
-	if r.Semantic == nil || !runs.IsChatPurpose(c.run.Purpose) || turn.Trigger == runs.TriggerImageFollowup {
+	if r.Semantic == nil || !runs.IsChatPurpose(c.run.Purpose) || turn.Trigger == runs.TriggerImageFollowup || turn.Trigger == runs.TriggerPRGateRemediation {
 		return ""
 	}
 	chat, err := q.ChatSessionForRun(ctx, &c.run.ID)

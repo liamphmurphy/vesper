@@ -20,16 +20,19 @@ const (
 	PresetStrict   = "strict"
 	PresetCustom   = "custom"
 
-	DefaultMaxTitleLength  = 72
-	DefaultMaxChangedLines = 600
-	DefaultMaxChangedFiles = 15
+	DefaultMaxTitleLength         = 72
+	DefaultMaxChangedLines        = 600
+	DefaultMaxChangedFiles        = 15
+	DefaultMaxRemediationAttempts = 2
 
-	MinTitleLength  = 20
-	MaxTitleLength  = 200
-	MinChangedLines = 20
-	MaxChangedLines = 20000
-	MinChangedFiles = 1
-	MaxChangedFiles = 500
+	MinTitleLength              = 20
+	MaxTitleLength              = 200
+	MinChangedLines             = 20
+	MaxChangedLines             = 20000
+	MinChangedFiles             = 1
+	MaxChangedFiles             = 500
+	MinRemediationAttempts      = 1
+	MaxRemediationAttemptsLimit = 5
 )
 
 // DefaultRequiredSections are checked in PR bodies when PRContract is enabled
@@ -79,9 +82,11 @@ type Policy struct {
 	CodegenSync      bool `json:"codegen_sync,omitempty"`
 	NoUnwiredExports bool `json:"no_unwired_exports,omitempty"`
 
-	// Enforcement behavior on gate failure.
-	BlockAutoPush   *bool `json:"block_auto_push,omitempty"`
-	RequireOverride *bool `json:"require_override,omitempty"`
+	// Enforcement & automatic remediation behavior on gate failure.
+	BlockAutoPush          *bool `json:"block_auto_push,omitempty"`
+	RequireOverride        *bool `json:"require_override,omitempty"`
+	AutoRemediate          *bool `json:"auto_remediate,omitempty"`
+	MaxRemediationAttempts int   `json:"max_remediation_attempts,omitempty"`
 }
 
 // GateDescriptor documents one check-listable gate for settings UI and MCP tools.
@@ -114,68 +119,76 @@ func PresetPolicy(preset string) Policy {
 	switch strings.ToLower(strings.TrimSpace(preset)) {
 	case PresetFast:
 		return Policy{
-			Preset:               PresetFast,
-			PRContract:           true,
-			RequiredSections:     slices.Clone(DefaultRequiredSections),
-			MaxTitleLength:       DefaultMaxTitleLength,
-			CleanWorktree:        true,
-			MaxChangedLines:      DefaultMaxChangedLines,
-			MaxChangedFiles:      DefaultMaxChangedFiles,
-			DraftExempt:          boolPtr(true),
-			NoSecretsAndPatterns: true,
-			BlockAutoPush:        boolPtr(true),
-			RequireOverride:      boolPtr(true),
+			Preset:                 PresetFast,
+			PRContract:             true,
+			RequiredSections:       slices.Clone(DefaultRequiredSections),
+			MaxTitleLength:         DefaultMaxTitleLength,
+			CleanWorktree:          true,
+			MaxChangedLines:        DefaultMaxChangedLines,
+			MaxChangedFiles:        DefaultMaxChangedFiles,
+			DraftExempt:            boolPtr(true),
+			NoSecretsAndPatterns:   true,
+			BlockAutoPush:          boolPtr(true),
+			RequireOverride:        boolPtr(true),
+			AutoRemediate:          boolPtr(true),
+			MaxRemediationAttempts: DefaultMaxRemediationAttempts,
 		}
 	case PresetStandard:
 		return Policy{
-			Preset:               PresetStandard,
-			PRContract:           true,
-			RequiredSections:     slices.Clone(DefaultRequiredSections),
-			MaxTitleLength:       DefaultMaxTitleLength,
-			CleanWorktree:        true,
-			DiffBudget:           true,
-			MaxChangedLines:      DefaultMaxChangedLines,
-			MaxChangedFiles:      DefaultMaxChangedFiles,
-			DraftExempt:          boolPtr(true),
-			TestPaired:           true,
-			NoSecretsAndPatterns: true,
-			Build:                true,
-			Lint:                 true,
-			Tests:                true,
-			BlockAutoPush:        boolPtr(true),
-			RequireOverride:      boolPtr(true),
+			Preset:                 PresetStandard,
+			PRContract:             true,
+			RequiredSections:       slices.Clone(DefaultRequiredSections),
+			MaxTitleLength:         DefaultMaxTitleLength,
+			CleanWorktree:          true,
+			DiffBudget:             true,
+			MaxChangedLines:        DefaultMaxChangedLines,
+			MaxChangedFiles:        DefaultMaxChangedFiles,
+			DraftExempt:            boolPtr(true),
+			TestPaired:             true,
+			NoSecretsAndPatterns:   true,
+			Build:                  true,
+			Lint:                   true,
+			Tests:                  true,
+			BlockAutoPush:          boolPtr(true),
+			RequireOverride:        boolPtr(true),
+			AutoRemediate:          boolPtr(true),
+			MaxRemediationAttempts: DefaultMaxRemediationAttempts,
 		}
 	case PresetStrict:
 		return Policy{
-			Preset:               PresetStrict,
-			PRContract:           true,
-			RequiredSections:     slices.Clone(DefaultRequiredSections),
-			MaxTitleLength:       DefaultMaxTitleLength,
-			CleanWorktree:        true,
-			DiffBudget:           true,
-			MaxChangedLines:      400,
-			MaxChangedFiles:      12,
-			DraftExempt:          boolPtr(true),
-			TestPaired:           true,
-			NoSecretsAndPatterns: true,
-			Build:                true,
-			Lint:                 true,
-			Tests:                true,
-			CodegenSync:          true,
-			NoUnwiredExports:     true,
-			BlockAutoPush:        boolPtr(true),
-			RequireOverride:      boolPtr(true),
+			Preset:                 PresetStrict,
+			PRContract:             true,
+			RequiredSections:       slices.Clone(DefaultRequiredSections),
+			MaxTitleLength:         DefaultMaxTitleLength,
+			CleanWorktree:          true,
+			DiffBudget:             true,
+			MaxChangedLines:        400,
+			MaxChangedFiles:        12,
+			DraftExempt:            boolPtr(true),
+			TestPaired:             true,
+			NoSecretsAndPatterns:   true,
+			Build:                  true,
+			Lint:                   true,
+			Tests:                  true,
+			CodegenSync:            true,
+			NoUnwiredExports:       true,
+			BlockAutoPush:          boolPtr(true),
+			RequireOverride:        boolPtr(true),
+			AutoRemediate:          boolPtr(true),
+			MaxRemediationAttempts: DefaultMaxRemediationAttempts,
 		}
 	default:
 		return Policy{
-			Preset:           PresetOff,
-			RequiredSections: slices.Clone(DefaultRequiredSections),
-			MaxTitleLength:   DefaultMaxTitleLength,
-			MaxChangedLines:  DefaultMaxChangedLines,
-			MaxChangedFiles:  DefaultMaxChangedFiles,
-			DraftExempt:      boolPtr(true),
-			BlockAutoPush:    boolPtr(true),
-			RequireOverride:  boolPtr(true),
+			Preset:                 PresetOff,
+			RequiredSections:       slices.Clone(DefaultRequiredSections),
+			MaxTitleLength:         DefaultMaxTitleLength,
+			MaxChangedLines:        DefaultMaxChangedLines,
+			MaxChangedFiles:        DefaultMaxChangedFiles,
+			DraftExempt:            boolPtr(true),
+			BlockAutoPush:          boolPtr(true),
+			RequireOverride:        boolPtr(true),
+			AutoRemediate:          boolPtr(true),
+			MaxRemediationAttempts: DefaultMaxRemediationAttempts,
 		}
 	}
 }
@@ -379,6 +392,12 @@ func (p *Policy) Normalize() error {
 		if p.RequireOverride != nil {
 			expanded.RequireOverride = p.RequireOverride
 		}
+		if p.AutoRemediate != nil {
+			expanded.AutoRemediate = p.AutoRemediate
+		}
+		if p.MaxRemediationAttempts > 0 {
+			expanded.MaxRemediationAttempts = p.MaxRemediationAttempts
+		}
 		*p = expanded
 	}
 	if preset == PresetOff && !p.AnyEnabled() {
@@ -405,6 +424,13 @@ func (p *Policy) Normalize() error {
 	}
 	if p.MaxChangedFiles < MinChangedFiles || p.MaxChangedFiles > MaxChangedFiles {
 		return apperr.Invalid("pr_gates.max_changed_files", "must be between %d and %d", MinChangedFiles, MaxChangedFiles)
+	}
+
+	if p.MaxRemediationAttempts == 0 {
+		p.MaxRemediationAttempts = DefaultMaxRemediationAttempts
+	}
+	if p.MaxRemediationAttempts < MinRemediationAttempts || p.MaxRemediationAttempts > MaxRemediationAttemptsLimit {
+		return apperr.Invalid("pr_gates.max_remediation_attempts", "must be between %d and %d", MinRemediationAttempts, MaxRemediationAttemptsLimit)
 	}
 
 	if len(p.RequiredSections) == 0 {
@@ -441,6 +467,9 @@ func (p *Policy) Normalize() error {
 	if p.RequireOverride == nil {
 		p.RequireOverride = boolPtr(true)
 	}
+	if p.AutoRemediate == nil {
+		p.AutoRemediate = boolPtr(true)
+	}
 
 	// Recompute canonical preset so UI badges always reflect the actual checkboxes.
 	p.Preset = p.detectedPreset()
@@ -476,7 +505,9 @@ func (p Policy) sameCheckboxes(other Policy) bool {
 		(!p.DiffBudget || (p.MaxChangedLines == other.MaxChangedLines && p.MaxChangedFiles == other.MaxChangedFiles)) &&
 		(!(p.PRContract || p.DiffBudget || p.Tests) || p.IsDraftExempt() == other.IsDraftExempt()) &&
 		p.BlocksAutoPush() == other.BlocksAutoPush() &&
-		p.RequiresOverride() == other.RequiresOverride()
+		p.RequiresOverride() == other.RequiresOverride() &&
+		p.AutoRemediates() == other.AutoRemediates() &&
+		(!p.AutoRemediates() || p.EffectiveMaxRemediationAttempts() == other.EffectiveMaxRemediationAttempts())
 }
 
 // AnyEnabled reports whether at least one PR quality gate is turned on.
@@ -524,6 +555,21 @@ func (p Policy) RequiresOverride() bool {
 	return p.RequireOverride == nil || *p.RequireOverride
 }
 
+// AutoRemediates reports whether Vesper automatically queues a bounded
+// follow-up turn for the persona to fix failed PR quality gates.
+func (p Policy) AutoRemediates() bool {
+	return p.AutoRemediate == nil || *p.AutoRemediate
+}
+
+// EffectiveMaxRemediationAttempts returns the configured bounded remediation
+// attempt limit, defaulting to DefaultMaxRemediationAttempts.
+func (p Policy) EffectiveMaxRemediationAttempts() int {
+	if p.MaxRemediationAttempts <= 0 {
+		return DefaultMaxRemediationAttempts
+	}
+	return p.MaxRemediationAttempts
+}
+
 // EnabledGateIDs returns enabled gate IDs in canonical execution order.
 func (p Policy) EnabledGateIDs() []string {
 	var ids []string
@@ -557,7 +603,7 @@ func (p Policy) PromptMarkdown(personaName string, repoOverride *RepoConfig, gat
 		who = "this persona"
 	}
 	fmt.Fprintf(&b, "\n### PR Quality Gates (%s — %s, %d/%d active)\n", who, p.Preset, p.EnabledCount(), TotalGates())
-	b.WriteString("Vesper enforces these checked gates automatically on request_push and independently in a credential-free workspace when staging your branch. Run `run_pr_gates` before `request_push` to catch failures early:\n")
+	b.WriteString("Vesper enforces these checked gates automatically on request_push and independently in a credential-free workspace when staging your branch. Run `run_pr_gates` before `request_push`; if any gate fails, fix the root cause, commit, and re-run `run_pr_gates` until all checks pass before calling `request_push`:\n")
 	if p.PRContract {
 		secs := p.RequiredSections
 		if len(secs) == 0 {
@@ -663,6 +709,9 @@ func (p Policy) PromptMarkdown(personaName string, repoOverride *RepoConfig, gat
 	}
 	if p.BlocksAutoPush() {
 		b.WriteString("- Failing any gate (or modifying `.vesper/gates.yaml`) blocks auto-push and requires explicit human approval.\n")
+	}
+	if p.AutoRemediates() {
+		fmt.Fprintf(&b, "- **Automatic remediation:** If staging still catches a failed gate after `request_push`, Vesper automatically starts up to %d follow-up remediation turn(s) so you can fix the failure and re-submit (skipped if `.vesper/gates.yaml` was modified or gate storage policy was violated).\n", p.EffectiveMaxRemediationAttempts())
 	}
 	return b.String()
 }

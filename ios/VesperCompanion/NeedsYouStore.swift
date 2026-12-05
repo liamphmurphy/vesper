@@ -197,6 +197,12 @@ final class NeedsYouStore {
         }
     }
 
+    func remediatePushGates(_ request: MissionPushRequest) async -> Bool {
+        await perform(request.id) { client in
+            _ = try await client.send(API.remediatePushRequestGates(id: request.id))
+        }
+    }
+
     /// Submits the persona's review to GitHub as proposed; the server fills in its event, body and
     /// head commit when they're left empty.
     func submitReview(_ review: PRReviewRecord) async -> Bool {

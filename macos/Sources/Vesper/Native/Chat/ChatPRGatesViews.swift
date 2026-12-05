@@ -223,6 +223,16 @@ struct ChatPRGatesReceiptView: View {
                             .background(accent.opacity(0.13), in: Capsule())
                     }
 
+                    if let remLabel = PRGateConfigDisplay.remediationStatusLabel(for: report) {
+                        Text(remLabel)
+                            .font(.system(size: theme.pointSize(.micro), weight: .medium))
+                            .foregroundStyle(p.secondaryText)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(p.border.opacity(0.45), in: Capsule())
+                            .lineLimit(1)
+                    }
+
                     Spacer(minLength: 6)
 
                     if let src = report.configSource, !src.isEmpty, src != "none" {
@@ -393,6 +403,13 @@ struct ChatPRGateProposalCardView: View {
                     }
                     if gates.prContract == true, let sections = gates.requiredSections, !sections.isEmpty {
                         Text("Sections: \(sections.joined(separator: ", ")) · Title ≤ \(gates.maxTitleLength ?? 72) chars")
+                            .font(.system(size: theme.pointSize(.micro), design: .monospaced))
+                            .foregroundStyle(p.tertiaryText)
+                    }
+                    if !enabledChips.isEmpty {
+                        let autoRem = gates.autoRemediate ?? true
+                        let cap = gates.maxRemediationAttempts ?? PRGateConfigDisplay.defaultMaxRemediationAttempts
+                        Text(autoRem ? "Auto-remediation: up to \(cap) attempt\(cap == 1 ? "" : "s")" : "Auto-remediation: off")
                             .font(.system(size: theme.pointSize(.micro), design: .monospaced))
                             .foregroundStyle(p.tertiaryText)
                     }

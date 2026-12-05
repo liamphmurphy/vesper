@@ -655,3 +655,146 @@ func TestLintVendorAgnosticScript(t *testing.T) {
 		}
 	})
 }
+
+func TestAutoRemediationPolicyAndPrompt(t *testing.T) {
+	// Legacy stored policy JSON without auto_remediate fields keeps standard preset and defaults ON with cap 2.
+	legacyJSON := `{"preset":"standard","pr_contract":true,"clean_worktree":true,"diff_budget":true,"test_paired":true,"no_secrets_and_patterns":true,"build":true,"lint":true,"tests":true}`
+	legacy := prgates.ParsePolicy([]byte(legacyJSON))
+	if legacy.Preset != prgates.PresetStandard || !legacy.AutoRemediates() || legacy.EffectiveMaxRemediationAttempts() != prgates.DefaultMaxRemediationAttempts {
+		t.Fatalf("legacy standard policy = %+v", legacy)
+	}
+
+	// Disabling auto_remediate or tuning max_remediation_attempts canonicalizes to custom.
+	for _, raw := range []string{
+		`{"preset":"standard","auto_remediate":false}`,
+		`{"preset":"standard","max_remediation_attempts":4}`,
+	} {
+		var p prgates.Policy
+		if err := json.Unmarshal([]byte(raw), &p); err != nil {
+			t.Fatalf("unmarshal %s: %v", raw, err)
+		}
+		if err := p.Normalize(); err != nil {
+			t.Fatalf("normalize %s: %v", raw, err)
+		}
+		if p.Preset != prgates.PresetCustom {
+			t.Fatalf("%s preset = %q, want custom", raw, p.Preset)
+		}
+	}
+
+	// Out-of-bounds max_remediation_attempts is rejected.
+	for _, badCap := range []int{-1, 6} {
+		p := prgates.PresetPolicy(prgates.PresetStandard)
+		p.MaxRemediationAttempts = badCap
+		if err := p.Normalize(); err == nil {
+			t.Fatalf("expected validation error for max_remediation_attempts=%d", badCap)
+		}
+	}
+
+	// PromptMarkdown advertises auto-remediation when enabled and omits it when disabled.
+	mdOn := legacy.PromptMarkdown("Judy", nil, prgates.StorageUnset)
+	if !strings.Contains(mdOn, "fix the root cause") || !strings.Contains(mdOn, "Automatic remediation") || !strings.Contains(mdOn, "up to 2 follow-up remediation") {
+		t.Fatalf("PromptMarkdown(auto=on) missing remediation guidance:\n%s", mdOn)
+	}
+	off := false
+	disabled := legacy
+	disabled.AutoRemediate = &off
+	mdOff := disabled.PromptMarkdown("Judy", nil, prgates.StorageUnset)
+	if strings.Contains(mdOff, "Automatic remediation") {
+		t.Fatalf("PromptMarkdown(auto=off) unexpectedly mentioned Automatic remediation:\n%s", mdOff)
+	}
+}
+
+func TestCanAutoRemediateAndFormatPrompt(t *testing.T) {
+	passing := prgates.Report{
+		Status:      prgates.StatusPassed,
+		PassedCount: 1,
+		Checks:      []prgates.GateResult{{ID: prgates.GateLint, Name: "Lint", Status: prgates.StatusPassed}},
+	}
+	if prgates.CanAutoRemediate(passing) {
+		t.Fatal("passing report must not auto-remediate")
+	}
+
+	lintFail := prgates.Report{
+		Status:      prgates.StatusFailed,
+		PassedCount: 1,
+		FailedCount: 1,
+		Checks: []prgates.GateResult{
+			{ID: prgates.GateBuild, Name: "Build", Status: prgates.StatusPassed},
+			{
+				ID:      prgates.GateLint,
+				Name:    "Lint & format clean",
+				Status:  prgates.StatusFailed,
+				Command: "make lint-server",
+				Summary: "Check lint failed (exit 1)",
+				Detail:  "app.go:4: FORBIDDEN_LINT",
+			},
+		},
+	}
+	if !prgates.CanAutoRemediate(lintFail) {
+		t.Fatal("normal lint failure should be eligible for auto-remediation")
+	}
+
+	tampered := lintFail
+	tampered.ConfigModified = true
+	if prgates.CanAutoRemediate(tampered) {
+		t.Fatal("config_modified report must never auto-remediate")
+	}
+
+	storageFail := prgates.Report{
+		Status:      prgates.StatusFailed,
+		FailedCount: 1,
+		Checks: []prgates.GateResult{
+			{ID: prgates.GateStoragePolicy, Name: "Repository gate storage policy", Status: prgates.StatusFailed},
+		},
+	}
+	if prgates.CanAutoRemediate(storageFail) {
+		t.Fatal("gate_storage_policy failure must never auto-remediate")
+	}
+
+	autoPrompt, err := prgates.FormatRemediationPrompt([]prgates.RemediationTarget{{
+		Repository: "https://github.com/acme/alpha.git",
+		Branch:     "feat/fix-lint",
+		Title:      "Fix lint issue",
+		Report:     lintFail,
+	}}, 1, 2, true)
+	if err != nil {
+		t.Fatalf("FormatRemediationPrompt(auto): %v", err)
+	}
+	for _, want := range []string{
+		"attempt 1 of 2",
+		"feat/fix-lint",
+		"Lint & format clean",
+		"make lint-server",
+		"FORBIDDEN_LINT",
+		"run_pr_gates",
+		"request_push",
+	} {
+		if !strings.Contains(autoPrompt, want) {
+			t.Fatalf("auto prompt missing %q:\n%s", want, autoPrompt)
+		}
+	}
+	if strings.Contains(autoPrompt, "Build") {
+		t.Fatalf("auto prompt should not include passing checks:\n%s", autoPrompt)
+	}
+
+	// Manual prompt allows config_modified reports but includes a tamper warning.
+	manualPrompt, err := prgates.FormatRemediationPrompt([]prgates.RemediationTarget{{
+		Repository: "https://github.com/acme/alpha.git",
+		Branch:     "feat/fix-lint",
+		Title:      "Fix lint issue",
+		Report:     tampered,
+	}}, 0, 0, false)
+	if err != nil {
+		t.Fatalf("FormatRemediationPrompt(manual): %v", err)
+	}
+	if strings.Contains(manualPrompt, "automatic PR gate remediation") || !strings.Contains(manualPrompt, "Do not weaken or bypass") {
+		t.Fatalf("unexpected manual prompt:\n%s", manualPrompt)
+	}
+
+	if _, err := prgates.FormatRemediationPrompt([]prgates.RemediationTarget{{
+		Branch: "feat/ok",
+		Report: passing,
+	}}, 0, 0, false); err == nil {
+		t.Fatal("expected error formatting remediation prompt with no failed gates")
+	}
+}
