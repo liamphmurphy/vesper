@@ -112,6 +112,37 @@ public enum CompanionNeedsYouLogic {
         }
     }
 
+    /// Breakdown of what "Clear All" can act on in the iOS Companion Needs You tab.
+    /// Due War Room decision reviews require recording an outcome and are excluded from bulk clear.
+    public struct ClearSummary: Sendable, Equatable {
+        public let inboxIds: [String]
+        public let pushRequestIds: [String]
+        public let prReviewIds: [String]
+        public let mailDraftIds: [String]
+        public let calendarProposalIds: [String]
+        public let knowledgeReviewIds: [String]
+        public let skippedDecisionsCount: Int
+
+        public var inboxCount: Int { inboxIds.count }
+        public var nonInboxClearableCount: Int {
+            pushRequestIds.count + prReviewIds.count + mailDraftIds.count + calendarProposalIds.count + knowledgeReviewIds.count
+        }
+        public var totalClearableCount: Int { inboxCount + nonInboxClearableCount }
+        public var isEmpty: Bool { totalClearableCount == 0 }
+    }
+
+    public static func clearSummary(_ s: Snapshot) -> ClearSummary {
+        ClearSummary(
+            inboxIds: s.inbox.map(\.id),
+            pushRequestIds: s.pushRequests.filter { $0.state == .pending }.map(\.id),
+            prReviewIds: s.prReviews.map(\.id),
+            mailDraftIds: s.mailDrafts.map(\.id),
+            calendarProposalIds: s.calendarProposals.map(\.id),
+            knowledgeReviewIds: s.knowledgeReviews.map(\.id),
+            skippedDecisionsCount: s.decisions.count
+        )
+    }
+
     // MARK: - Inbox
 
     public static func alert(for item: InboxItem) -> DesktopAlert {

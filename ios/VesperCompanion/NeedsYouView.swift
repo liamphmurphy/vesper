@@ -20,6 +20,7 @@ struct NeedsYouView: View {
     @Binding var badgeCount: Int
 
     @State private var store: NeedsYouStore
+    @State private var showClearDialog = false
 
     init(connection: CompanionConnectionManager, badgeCount: Binding<Int>) {
         self.connection = connection
@@ -62,6 +63,42 @@ struct NeedsYouView: View {
                 }
             }
             .navigationTitle("Needs You")
+            .toolbar {
+                let clearSummary = CompanionNeedsYouLogic.clearSummary(store.items)
+                if !clearSummary.isEmpty {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button(store.clearing ? "Clearing…" : "Clear All") {
+                            showClearDialog = true
+                        }
+                        .disabled(store.clearing)
+                    }
+                }
+            }
+            .confirmationDialog("Clear Needs You", isPresented: $showClearDialog, titleVisibility: .visible) {
+                let clearSummary = CompanionNeedsYouLogic.clearSummary(store.items)
+                if clearSummary.inboxCount > 0 {
+                    Button("Clear Inbox Needs You (\(clearSummary.inboxCount))") {
+                        Task { await store.clearInboxNeedsYou() }
+                    }
+                }
+                if clearSummary.nonInboxClearableCount > 0 {
+                    Button("Clear All (\(clearSummary.totalClearableCount))", role: .destructive) {
+                        Task { await store.clearAllNeedsYou() }
+                    }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                let clearSummary = CompanionNeedsYouLogic.clearSummary(store.items)
+                if clearSummary.nonInboxClearableCount > 0 {
+                    Text(
+                        clearSummary.skippedDecisionsCount > 0
+                            ? "Marks Inbox items done and declines/dismisses pending pushes, PR reviews, mail drafts, calendar proposals, and Knowledge reviews. Due decision reviews stay until recorded."
+                            : "Marks Inbox items done and declines/dismisses pending pushes, PR reviews, mail drafts, calendar proposals, and Knowledge reviews."
+                    )
+                } else {
+                    Text("Marks all open Inbox Needs You items done without denying approvals or deleting work.")
+                }
+            }
             .navigationDestination(for: NeedsYouRoute.self) { route in
                 NeedsYouDetailView(store: store, route: route)
             }

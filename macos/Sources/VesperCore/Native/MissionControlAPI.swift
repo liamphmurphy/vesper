@@ -124,12 +124,91 @@ public struct MissionPushRequestsResponse: Codable, Sendable, Equatable {
     }
 }
 
+public struct MissionClearRequest: Codable, Sendable, Equatable {
+    public var scope: String
+    public var inboxIds: [String]?
+    public var pushRequestIds: [String]?
+    public var knowledgeReviewIds: [String]?
+    public var mailTriageIds: [String]?
+
+    enum CodingKeys: String, CodingKey {
+        case scope
+        case inboxIds = "inbox_ids"
+        case pushRequestIds = "push_request_ids"
+        case knowledgeReviewIds = "knowledge_review_ids"
+        case mailTriageIds = "mail_triage_ids"
+    }
+
+    public init(
+        scope: String = "all",
+        inboxIds: [String]? = nil,
+        pushRequestIds: [String]? = nil,
+        knowledgeReviewIds: [String]? = nil,
+        mailTriageIds: [String]? = nil
+    ) {
+        self.scope = scope
+        self.inboxIds = inboxIds
+        self.pushRequestIds = pushRequestIds
+        self.knowledgeReviewIds = knowledgeReviewIds
+        self.mailTriageIds = mailTriageIds
+    }
+}
+
+public struct MissionClearResponse: Codable, Sendable, Equatable {
+    public var clearedTotal: Int
+    public var inboxClearedIds: [String]
+    public var pushRequestsDeclined: Int
+    public var knowledgeReviewsDismissed: Int
+    public var mailTriageClearedIds: [String]
+
+    enum CodingKeys: String, CodingKey {
+        case clearedTotal = "cleared_total"
+        case inboxClearedIds = "inbox_cleared_ids"
+        case pushRequestsDeclined = "push_requests_declined"
+        case knowledgeReviewsDismissed = "knowledge_reviews_dismissed"
+        case mailTriageClearedIds = "mail_triage_cleared_ids"
+    }
+
+    public init(
+        clearedTotal: Int = 0,
+        inboxClearedIds: [String] = [],
+        pushRequestsDeclined: Int = 0,
+        knowledgeReviewsDismissed: Int = 0,
+        mailTriageClearedIds: [String] = []
+    ) {
+        self.clearedTotal = clearedTotal
+        self.inboxClearedIds = inboxClearedIds
+        self.pushRequestsDeclined = pushRequestsDeclined
+        self.knowledgeReviewsDismissed = knowledgeReviewsDismissed
+        self.mailTriageClearedIds = mailTriageClearedIds
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        clearedTotal = try c.decodeIfPresent(Int.self, forKey: .clearedTotal) ?? 0
+        inboxClearedIds = try c.decodeIfPresent([String].self, forKey: .inboxClearedIds) ?? []
+        pushRequestsDeclined = try c.decodeIfPresent(Int.self, forKey: .pushRequestsDeclined) ?? 0
+        knowledgeReviewsDismissed = try c.decodeIfPresent(Int.self, forKey: .knowledgeReviewsDismissed) ?? 0
+        mailTriageClearedIds = try c.decodeIfPresent([String].self, forKey: .mailTriageClearedIds) ?? []
+    }
+}
+
 public enum MissionAPI {
     public static func listPendingPushRequests() -> APIRequest<MissionPushRequestsResponse> {
         APIRequest(
             method: "GET",
             template: "/mission/push-requests",
             path: "/api/v1/mission/push-requests",
+            decode: .json
+        )
+    }
+
+    public static func clear(_ body: MissionClearRequest) -> APIRequest<MissionClearResponse> {
+        APIRequest(
+            method: "POST",
+            template: "/mission/clear",
+            path: "/api/v1/mission/clear",
+            body: .json(body),
             decode: .json
         )
     }

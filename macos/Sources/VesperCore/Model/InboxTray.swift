@@ -95,4 +95,14 @@ public enum InboxTray {
     public static func readRequest(_ itemId: String) -> APICall {
         APICall(path: "/api/v1/inbox/read", body: ["id": .string(itemId)])
     }
+
+    /// POST /inbox/read-all for bulk clearing Needs you or Updates items in one round-trip.
+    public static func readAllRequest(_ itemIds: [String]) -> APICall {
+        APICall(path: "/api/v1/inbox/read-all", body: ["ids": .array(itemIds.map(APIValue.string))])
+    }
+
+    /// POST /inbox/unread-all for undoing a bulk clear.
+    public static func unreadAllRequest(_ itemIds: [String]) -> APICall {
+        APICall(path: "/api/v1/inbox/unread-all", body: ["ids": .array(itemIds.map(APIValue.string))])
+    }
 }

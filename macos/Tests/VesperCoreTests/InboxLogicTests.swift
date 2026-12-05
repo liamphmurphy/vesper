@@ -166,6 +166,16 @@ final class InboxLogicTests: XCTestCase {
             .selectItem("approval:1")
         )
     }
+
+    func testInboxTrayBulkReadAndUnreadRequests() {
+        let readAll = InboxTray.readAllRequest(["approval:1", "question:2"])
+        XCTAssertEqual(readAll.path, "/api/v1/inbox/read-all")
+        XCTAssertEqual(readAll.body, ["ids": .array([.string("approval:1"), .string("question:2")])])
+
+        let unreadAll = InboxTray.unreadAllRequest(["approval:1"])
+        XCTAssertEqual(unreadAll.path, "/api/v1/inbox/unread-all")
+        XCTAssertEqual(unreadAll.body, ["ids": .array([.string("approval:1")])])
+    }
 }
 
 final class APIDateTests: XCTestCase {

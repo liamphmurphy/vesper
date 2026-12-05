@@ -367,6 +367,116 @@ public enum MissionControlLogic {
         InboxLogic.nextSelection(ids, selected: current, lastIndex: lastIndex)
     }
 
+    // MARK: - Clear All Planning
+
+    /// Exact breakdown of visible Mission Control queue items that "Clear All" will act on.
+    public struct ClearPlan: Sendable, Equatable {
+        public let scope: QueueFilter
+        public let inboxIds: [String]
+        public let pushRequestIds: [String]
+        public let knowledgeReviewIds: [String]
+        public let mailTriageIds: [String]
+
+        public var totalCount: Int {
+            inboxIds.count + pushRequestIds.count + knowledgeReviewIds.count + mailTriageIds.count
+        }
+
+        public var isEmpty: Bool { totalCount == 0 }
+
+        /// True when clearing includes decisions (declining PR push requests or dismissing Knowledge reviews)
+        /// that cannot be undone with a single Undo toast and should ask for confirmation first.
+        public var requiresConfirmation: Bool {
+            !pushRequestIds.isEmpty || !knowledgeReviewIds.isEmpty
+        }
+
+        public var confirmationTitle: String {
+            let noun = totalCount == 1 ? "item" : "items"
+            switch scope {
+            case .all:
+                return "Clear \(totalCount) Mission Control \(noun)?"
+            case .inbox:
+                return "Clear \(totalCount) Inbox \(noun)?"
+            case .pushes:
+                return "Decline \(totalCount) pending PR \(totalCount == 1 ? "push" : "pushes")?"
+            case .knowledge:
+                return "Dismiss \(totalCount) Knowledge \(totalCount == 1 ? "review" : "reviews")?"
+            case .mail:
+                return "Clear \(totalCount) Mail Butler \(totalCount == 1 ? "entry" : "entries")?"
+            }
+        }
+
+        public var confirmationMessage: String {
+            var parts: [String] = []
+            if !inboxIds.isEmpty {
+                parts.append("mark \(inboxIds.count) Inbox \(inboxIds.count == 1 ? "item" : "items") done")
+            }
+            if !pushRequestIds.isEmpty {
+                parts.append("decline \(pushRequestIds.count) pending PR \(pushRequestIds.count == 1 ? "push" : "pushes")")
+            }
+            if !knowledgeReviewIds.isEmpty {
+                parts.append("dismiss \(knowledgeReviewIds.count) Knowledge \(knowledgeReviewIds.count == 1 ? "review" : "reviews") (pages stay as-is)")
+            }
+            if !mailTriageIds.isEmpty {
+                parts.append("dismiss \(mailTriageIds.count) Mail Butler \(mailTriageIds.count == 1 ? "entry" : "entries")")
+            }
+            guard !parts.isEmpty else { return "Nothing to clear." }
+            let joined: String
+            switch parts.count {
+            case 1:
+                joined = parts[0]
+            case 2:
+                joined = "\(parts[0]) and \(parts[1])"
+            default:
+                joined = parts.dropLast().joined(separator: ", ") + ", and " + (parts.last ?? "")
+            }
+            return "This will \(joined)."
+        }
+
+        /// Builds a `MissionClearRequest` targeting only the exact visible IDs so active search
+        /// or subfilter selections never clear hidden items.
+        public var clearRequest: MissionClearRequest {
+            MissionClearRequest(
+                scope: scope.rawValue,
+                inboxIds: inboxIds,
+                pushRequestIds: pushRequestIds,
+                knowledgeReviewIds: knowledgeReviewIds,
+                mailTriageIds: mailTriageIds
+            )
+        }
+    }
+
+    /// Computes what "Clear All" will clear for the currently visible queue items.
+    /// In-flight push requests (`staging` / `pushing`) are intentionally excluded.
+    public static func clearPlan(for items: [QueueItem], filter: QueueFilter) -> ClearPlan {
+        var inboxIds: [String] = []
+        var pushRequestIds: [String] = []
+        var knowledgeReviewIds: [String] = []
+        var mailTriageIds: [String] = []
+
+        for item in items {
+            switch item.payload {
+            case .inbox(let inboxItem):
+                inboxIds.append(inboxItem.id)
+            case .pushRequest(let req):
+                if req.state == .pending {
+                    pushRequestIds.append(req.id)
+                }
+            case .knowledgeReview(let rev):
+                knowledgeReviewIds.append(rev.id)
+            case .mailTriage(let entry):
+                mailTriageIds.append(entry.id)
+            }
+        }
+
+        return ClearPlan(
+            scope: filter,
+            inboxIds: inboxIds,
+            pushRequestIds: pushRequestIds,
+            knowledgeReviewIds: knowledgeReviewIds,
+            mailTriageIds: mailTriageIds
+        )
+    }
+
     // MARK: - Mail Butler Filtering & Rule Suggestions
 
     public static func filterMailEntries(

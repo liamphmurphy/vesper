@@ -76,12 +76,13 @@ struct InboxScreen: View {
         let ids = groups.flatMap { $0.items.map(\.id) }
         let current = InboxLogic.nextSelection(ids, selected: model.focused, lastIndex: model.focusedIndex)
         let item = items.first { $0.id == current }
-        let openCount = items.filter(InboxLogic.isOpen).count
+        let openIds = items.filter(InboxLogic.isOpen).map(\.id)
+        let openCount = openIds.count
         let currentChrome = buildChrome(openCount: openCount, items: items, projects: projects, current: current)
 
         HStack(spacing: 0) {
             VStack(spacing: 0) {
-                filterBar(openCount: openCount, doneCount: items.count - openCount)
+                filterBar(openCount: openCount, doneCount: items.count - openCount, openIds: openIds)
                 Divider().overlay(theme.palette.border)
                 list(entry: entry, groups: groups, ids: ids, current: current, doneCount: items.count - openCount)
                 shortcutFooter
@@ -187,7 +188,7 @@ struct InboxScreen: View {
 
     // MARK: Filter bar
 
-    private func filterBar(openCount: Int, doneCount: Int) -> some View {
+    private func filterBar(openCount: Int, doneCount: Int, openIds: [String]) -> some View {
         let projects = (context.store.entry(Self.bootstrap).data?.projects ?? []).filter { !$0.archived }
         return HStack(spacing: 12) {
             Picker("Show", selection: Binding(get: { model.view }, set: { model.view = $0; model.resetSelection() })) {
@@ -209,6 +210,11 @@ struct InboxScreen: View {
             .menuStyle(.borderlessButton)
             .fixedSize()
             Spacer()
+            if model.view == .open && !openIds.isEmpty {
+                Button("Clear all") { markDone(openIds) }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            }
             Text("Project").foregroundStyle(theme.palette.tertiaryText)
             Menu {
                 Picker("Filter space", selection: Binding(get: { model.project }, set: { model.project = $0; model.resetSelection() })) {
@@ -484,23 +490,44 @@ struct InboxScreen: View {
     }
 
     private func setRead(_ ids: [String], read: Bool) {
+        guard !ids.isEmpty else { return }
         let list = request
+        let idSet = Set(ids)
         Task {
-            for (index, id) in ids.enumerated() {
-                let call = read ? API.readInboxItem(body: .init(id: id)) : API.unreadInboxItem(body: .init(id: id))
-                do {
+            do {
+                if ids.count == 1, let only = ids.first {
+                    let call = read ? API.readInboxItem(body: .init(id: only)) : API.unreadInboxItem(body: .init(id: only))
                     try await context.store.mutate(
                         call,
                         optimistic: [.update(list) { response in
-                            for i in response.items.indices where response.items[i].id == id { response.items[i].read = read }
+                            for i in response.items.indices where idSet.contains(response.items[i].id) { response.items[i].read = read }
                         }],
-                        invalidating: index == ids.count - 1 ? QueryInvalidation(resources: ["inbox"]) : QueryInvalidation()
+                        invalidating: QueryInvalidation(resources: ["inbox", "bootstrap", "home"])
                     )
-                } catch {
-                    context.showToast(ToastItemModel(
-                        id: "inbox.error.\(id)", title: read ? "Couldn\u{2019}t mark it done" : "Couldn\u{2019}t reopen it",
-                        description: (error as? APIError)?.userMessage, tone: .error))
+                } else if read {
+                    _ = try await context.store.mutate(
+                        API.readAllInboxItems(body: .init(ids: ids)),
+                        optimistic: [.update(list) { response in
+                            for i in response.items.indices where idSet.contains(response.items[i].id) { response.items[i].read = true }
+                        }],
+                        invalidating: QueryInvalidation(resources: ["inbox", "bootstrap", "home"])
+                    )
+                } else {
+                    try await context.store.mutate(
+                        API.unreadAllInboxItems(body: .init(ids: ids)),
+                        optimistic: [.update(list) { response in
+                            for i in response.items.indices where idSet.contains(response.items[i].id) { response.items[i].read = false }
+                        }],
+                        invalidating: QueryInvalidation(resources: ["inbox", "bootstrap", "home"])
+                    )
                 }
+            } catch {
+                context.showToast(ToastItemModel(
+                    id: "inbox.error.\(ids.first ?? "bulk")",
+                    title: read ? "Couldn\u{2019}t mark done" : "Couldn\u{2019}t reopen",
+                    description: (error as? APIError)?.userMessage,
+                    tone: .error
+                ))
             }
         }
     }

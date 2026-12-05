@@ -17,6 +17,8 @@ struct MissionControlScreen: View {
     @State private var selectedIndex = 0
     @State private var inboxModel = InboxModel()
     @State private var busyIds: Set<String> = []
+    @State private var clearingAll = false
+    @State private var pendingClearPlan: MissionControlLogic.ClearPlan?
     @State private var errorMessage: String?
     @State private var showRulesSheet = false
     @State private var syncingContacts = false
@@ -59,6 +61,7 @@ struct MissionControlScreen: View {
             search: searchText
         )
         let ids = queue.items.map(\.id)
+        let clearPlan = MissionControlLogic.clearPlan(for: queue.items, filter: filter)
         let currentId = MissionControlLogic.nextSelection(ids: ids, current: selectedId, lastIndex: selectedIndex)
         let selectedItem = queue.items.first { $0.id == currentId }
         let chrome = buildChrome(fleetCount: fleet.count, counts: queue.counts)
@@ -70,7 +73,7 @@ struct MissionControlScreen: View {
                 dueFollowupsStrip(dueFollowups, p: p)
             }
             Divider().overlay(p.border)
-            filterBar(counts: queue.counts, mailAccount: mailAccount, mailRulesCount: mailRules.count, p: p)
+            filterBar(counts: queue.counts, clearPlan: clearPlan, mailAccount: mailAccount, mailRulesCount: mailRules.count, p: p)
             if filter == .mail {
                 mailStatusBar(
                     configured: mailAccountResp?.configured ?? false,
@@ -133,6 +136,23 @@ struct MissionControlScreen: View {
                 onDelete: { id in await deleteMailRule(id) }
             )
             .environment(\.vesperTheme, theme)
+        }
+        .alert(
+            pendingClearPlan?.confirmationTitle ?? "Clear Mission Control items?",
+            isPresented: Binding(
+                get: { pendingClearPlan != nil },
+                set: { if !$0 { pendingClearPlan = nil } }
+            )
+        ) {
+            Button("Cancel", role: .cancel) { pendingClearPlan = nil }
+            Button("Clear All", role: .destructive) {
+                if let plan = pendingClearPlan {
+                    pendingClearPlan = nil
+                    performClearAll(plan)
+                }
+            }
+        } message: {
+            Text(pendingClearPlan?.confirmationMessage ?? "")
         }
     }
 
@@ -246,6 +266,12 @@ struct MissionControlScreen: View {
                 }
             }
             Spacer(minLength: 4)
+            if followups.count > 1 {
+                Button("Clear All") {
+                    clearDueFollowups(followups)
+                }
+                .buttonStyle(.vesper())
+            }
             Button("Open Mail Radar") {
                 context.navigate("/mail")
             }
@@ -456,6 +482,7 @@ struct MissionControlScreen: View {
 
     private func filterBar(
         counts: MissionControlLogic.QueueCounts,
+        clearPlan: MissionControlLogic.ClearPlan,
         mailAccount: API.MailAccount?,
         mailRulesCount: Int,
         p: NativePalette
@@ -491,6 +518,16 @@ struct MissionControlScreen: View {
             }
 
             Spacer()
+
+            if !clearPlan.isEmpty {
+                Button(clearingAll ? "Clearing…" : "Clear All") {
+                    requestClearAll(clearPlan)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(clearingAll)
+                .help(clearPlan.confirmationMessage)
+            }
 
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass")
@@ -1604,12 +1641,105 @@ struct MissionControlScreen: View {
     }
 
     private func markInboxDone(_ ids: [String]) {
+        guard !ids.isEmpty else { return }
         Task {
-            for (idx, id) in ids.enumerated() {
-                do {
+            do {
+                if ids.count == 1, let only = ids.first {
                     try await context.store.mutate(
-                        API.readInboxItem(body: .init(id: id)),
-                        invalidating: idx == ids.count - 1 ? QueryInvalidation(resources: ["inbox"]) : QueryInvalidation()
+                        API.readInboxItem(body: .init(id: only)),
+                        invalidating: QueryInvalidation(resources: ["inbox", "bootstrap", "home"])
+                    )
+                } else {
+                    _ = try await context.store.mutate(
+                        API.readAllInboxItems(body: .init(ids: ids)),
+                        invalidating: QueryInvalidation(resources: ["inbox", "bootstrap", "home"])
+                    )
+                }
+            } catch {
+                errorMessage = (error as? APIError)?.userMessage ?? error.localizedDescription
+            }
+        }
+    }
+
+    private func requestClearAll(_ plan: MissionControlLogic.ClearPlan) {
+        guard !plan.isEmpty, !clearingAll else { return }
+        if plan.requiresConfirmation {
+            pendingClearPlan = plan
+        } else {
+            performClearAll(plan)
+        }
+    }
+
+    private func performClearAll(_ plan: MissionControlLogic.ClearPlan) {
+        guard !plan.isEmpty, !clearingAll else { return }
+        clearingAll = true
+        errorMessage = nil
+        Task {
+            defer { clearingAll = false }
+            do {
+                let res = try await context.store.mutate(
+                    MissionAPI.clear(plan.clearRequest),
+                    invalidating: QueryInvalidation(resources: [
+                        "inbox", "bootstrap", "mission", "push-requests", "knowledge", "wiki", "mail", "home",
+                    ])
+                )
+                let count = res.clearedTotal
+                let label = count == 1 ? "Cleared 1 item" : "Cleared \(count) items"
+                let canUndo = (!res.inboxClearedIds.isEmpty || !res.mailTriageClearedIds.isEmpty)
+                    && res.pushRequestsDeclined == 0
+                    && res.knowledgeReviewsDismissed == 0
+                if canUndo {
+                    context.showToast(ToastItemModel(
+                        id: "mission.clear.\(count).\(plan.scope.rawValue)",
+                        title: label,
+                        actionLabel: "Undo"
+                    )) { event in
+                        if event == .action {
+                            undoMissionClear(inboxIds: res.inboxClearedIds, mailIds: res.mailTriageClearedIds)
+                        }
+                    }
+                } else {
+                    context.showToast(ToastItemModel(
+                        id: "mission.clear.\(count).\(plan.scope.rawValue)",
+                        title: label,
+                        tone: .success
+                    ))
+                }
+            } catch {
+                errorMessage = (error as? APIError)?.userMessage ?? error.localizedDescription
+            }
+        }
+    }
+
+    private func undoMissionClear(inboxIds: [String], mailIds: [String]) {
+        Task {
+            do {
+                if !inboxIds.isEmpty {
+                    try await context.store.mutate(
+                        API.unreadAllInboxItems(body: .init(ids: inboxIds)),
+                        invalidating: QueryInvalidation(resources: ["inbox", "bootstrap", "home"])
+                    )
+                }
+                if !mailIds.isEmpty {
+                    try await context.store.mutate(
+                        API.restoreMailTriageLog(body: .init(ids: mailIds)),
+                        invalidating: QueryInvalidation(resources: ["mail", "home"])
+                    )
+                }
+            } catch {
+                errorMessage = (error as? APIError)?.userMessage ?? error.localizedDescription
+            }
+        }
+    }
+
+    private func clearDueFollowups(_ followups: [MailFollowup]) {
+        guard !followups.isEmpty else { return }
+        Task {
+            for (idx, item) in followups.enumerated() {
+                do {
+                    _ = try await context.store.mutate(
+                        MailClientAPI.updateFollowup(id: item.id, MailUpdateFollowupInput(status: "dismissed")),
+                        invalidating: idx == followups.count - 1 ? MailClientAPI.mailInvalidation : QueryInvalidation()
                     )
                 } catch {
                     errorMessage = (error as? APIError)?.userMessage ?? error.localizedDescription
