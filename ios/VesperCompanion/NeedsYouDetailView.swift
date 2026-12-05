@@ -335,6 +335,11 @@ private struct PushRequestDetail: View {
             }
             if let report = request.gateReport, !report.checks.isEmpty {
                 Section("PR Quality Gates") {
+                    if let remLabel = PRGateConfigDisplay.remediationStatusLabel(for: report) {
+                        Label(remLabel, systemImage: "arrow.triangle.2.circlepath")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                     if report.configModified == true {
                         Label("PR modifies .vesper/gates.yaml — evaluated against base branch", systemImage: "exclamationmark.triangle.fill")
                             .font(.caption)
@@ -370,10 +375,21 @@ private struct PushRequestDetail: View {
             Section {
                 let gatesBlocked = request.gateReport?.status == .failed && request.gateReport?.requireOverride == true
                 let blocksAlways = request.gateReport?.status == .failed || request.gateReport?.configModified == true
+                let canFixGates = PRGateConfigDisplay.canRemediateGates(request.gateReport)
+                if canFixGates {
+                    ActionButton(
+                        title: "Fix Failed Gates",
+                        systemImage: "wrench.and.screwdriver.fill",
+                        prominent: true,
+                        disabled: busy
+                    ) {
+                        await store.remediatePushGates(request)
+                    }
+                }
                 ActionButton(
                     title: gatesBlocked ? "Override Gates & Push" : "Approve & Push",
                     systemImage: gatesBlocked ? "exclamationmark.shield.fill" : "arrow.up.circle.fill",
-                    prominent: true,
+                    prominent: !canFixGates,
                     disabled: busy
                 ) {
                     await store.decidePush(request, .push, overrideGates: gatesBlocked ? true : nil)

@@ -122,20 +122,23 @@ func markerValue(out, marker string) string {
 
 // stagePushRequests stages what the chat asked to push, at the end of a turn.
 // A request that can't be staged fails with why; nothing here fails the turn.
-// Repositories the person always allows ship at once.
-func (r *Runner) stagePushRequests(ctx context.Context, c runCtx) {
+// Repositories the person always allows ship at once. Returns the requests
+// staged in this turn that remain pending (for example, blocked by failed PR
+// quality gates or awaiting human approval).
+func (r *Runner) stagePushRequests(ctx context.Context, c runCtx) []store.PushRequest {
 	chat, err := r.q().ChatSessionForRun(ctx, &c.run.ID)
 	if err != nil {
-		return
+		return nil
 	}
 	reqs, err := r.q().StagingPushRequests(ctx, chat.ID)
 	if err != nil || len(reqs) == 0 {
-		return
+		return nil
 	}
 	repos, err := r.q().ChatRepositories(ctx, chat.ID)
 	if err != nil {
-		return
+		return nil
 	}
+	var pending []store.PushRequest
 	token, err := r.gitToken(ctx, c)
 	for _, req := range reqs {
 		fail := func(msg string) {
@@ -169,8 +172,11 @@ func (r *Runner) stagePushRequests(ctx context.Context, c runCtx) {
 			continue
 		}
 		r.event(ctx, c.run.ID, "lifecycle", map[string]any{"state": "push_staged", "request": req.ID, "branch": req.Branch})
-		r.autoShip(ctx, staged, token)
+		if !r.autoShip(ctx, staged, token) {
+			pending = append(pending, staged)
+		}
 	}
+	return pending
 }
 
 // stage bundles the branch without the token, pushes it to the request's
@@ -335,31 +341,33 @@ func (r *Runner) commitChanges(ctx context.Context, runID, from, to string, env 
 
 // autoShip ships a staged request at once when the person always allows its
 // repository, unless PR quality gates failed or .vesper/gates.yaml was modified.
-func (r *Runner) autoShip(ctx context.Context, req store.PushRequest, token string) {
+// Returns true when the request was claimed for auto-shipping (no longer pending).
+func (r *Runner) autoShip(ctx context.Context, req store.PushRequest, token string) bool {
 	if gateReportBlocksAutoShip(req.GateReport) {
 		r.Log.Info("skip auto-ship due to PR quality gates", "id", req.ID, "branch", req.Branch)
-		return
+		return false
 	}
 	p, err := r.q().GetRepositoryPushPolicy(ctx, store.GetRepositoryPushPolicyParams{UserID: req.UserID, RepoUrl: req.RepoUrl})
 	if err != nil || !p.AutoPush {
-		return
+		return false
 	}
 	claimed, err := r.q().ClaimStagedPushRequest(ctx, req.ID)
 	if err != nil {
-		return
+		return false
 	}
 	gh := &pushreq.GitHub{BaseURL: r.Cfg.GitHubAPIURL, Token: token}
 	res, shipErr := pushreq.Ship(ctx, gh, claimed)
 	done, err := pushreq.Finish(context.WithoutCancel(ctx), r.q(), claimed, res, shipErr)
 	if err != nil {
 		r.Log.Warn("finish push request", "id", req.ID, "err", err)
-		return
+		return true
 	}
 	if shipErr == nil && done.State == "pushed" && done.PrUrl != nil && *done.PrUrl != "" {
 		if _, cerr := pushreq.CleanupChatCheckpoints(context.WithoutCancel(ctx), gh, r.q(), done); cerr != nil {
 			r.Log.Warn("cleanup chat checkpoints", "push_request", done.ID, "err", cerr)
 		}
 	}
+	return true
 }
 
 // PushErrorDetail summarizes a failed push script's output, keeping the remote

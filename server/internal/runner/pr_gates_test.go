@@ -1156,3 +1156,209 @@ func TestRunnerDraftFirstBackupBeforeTier2AndReadyPromotion(t *testing.T) {
 	}
 	gh.mu.Unlock()
 }
+
+func TestRunnerPRGatesAutoRemediationLoopAndGuards(t *testing.T) {
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"GH_TOKEN", "GITHUB_TOKEN", "GIT_PAT"} {
+		t.Setenv(name, "")
+		os.Unsetenv(name)
+	}
+	e := setup(t)
+	t.Setenv("FAKE_HARNESS_MODE", "chat-gate-remediate")
+
+	bare, seedDir := bareRepo(t), t.TempDir()
+	gitIn(t, bare, "symbolic-ref", "HEAD", "refs/heads/main")
+	gitIn(t, seedDir, "clone", "-q", bare, ".")
+	gitIn(t, seedDir, "config", "user.email", "test@example.com")
+	gitIn(t, seedDir, "config", "user.name", "Test")
+	must(os.MkdirAll(filepath.Join(seedDir, ".vesper"), 0o755))
+	gatesYAML := `version: 1
+commands:
+  lint:
+    - name: Check lint
+      run: '! grep -q "FORBIDDEN_LINT" app.go'
+`
+	must(os.WriteFile(filepath.Join(seedDir, ".vesper", "gates.yaml"), []byte(gatesYAML), 0o644))
+	must(os.WriteFile(filepath.Join(seedDir, "app.go"), []byte("package app\n\nfunc Hello() string { return \"ok\" }\n"), 0o644))
+	must(os.WriteFile(filepath.Join(seedDir, "app_test.go"), []byte("package app\n"), 0o644))
+	gitIn(t, seedDir, "add", ".vesper/gates.yaml", "app.go", "app_test.go")
+	gitIn(t, seedDir, "commit", "-qm", "Add base gates.yaml and app")
+	gitIn(t, seedDir, "push", "-q", "origin", "main")
+
+	repoURL := "https://github.com/acme/alpha.git"
+	config := filepath.Join(t.TempDir(), "gitconfig")
+	if out, err := exec.Command("git", "config", "--file", config, "url."+bare+".insteadOf", repoURL).CombinedOutput(); err != nil {
+		t.Fatalf("rewrite: %v %s", err, out)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", config)
+	_, err := e.runner.Secrets.(*secrets.Service).Set(e.ctx, e.ws, e.me.ID, secrets.SetInput{Name: "git:pat", Value: "ghp_testtoken123"})
+	must(err)
+	gh := &fakeGitHub{t: t, bare: bare}
+	srv := httptest.NewServer(gh)
+	t.Cleanup(srv.Close)
+	e.runner.Cfg.GitHubAPIURL = srv.URL
+	_, err = e.q.SetRepositoryPushPolicy(e.ctx, store.SetRepositoryPushPolicyParams{
+		WorkspaceID: e.ws, UserID: e.me.ID, RepoUrl: repoURL, AutoPush: true,
+	})
+	must(err)
+
+	dir := ".vesper-run/repos/acme/alpha"
+	countRemediations := func(runID uuid.UUID) int {
+		t.Helper()
+		turns, err := e.q.ListTurns(e.ctx, runID)
+		must(err)
+		n := 0
+		for _, tr := range turns {
+			if tr.Trigger == runs.TriggerPRGateRemediation {
+				n++
+			}
+		}
+		return n
+	}
+
+	// Case 1: Automatic remediation fixes lint on attempt 1, supersedes the
+	// blocked push request, and auto-ships cleanly.
+	p1 := e.persona("AutoFixBot", true, false)
+	pol1 := prgates.Policy{
+		Preset:                 prgates.PresetCustom,
+		PRContract:             true,
+		CleanWorktree:          true,
+		Lint:                   true,
+		MaxRemediationAttempts: 2,
+	}
+	pol1Bytes, err := pol1.MarshalJSONBytes()
+	must(err)
+	_, err = e.q.SetPersonaPRGates(e.ctx, store.SetPersonaPRGatesParams{ID: p1.ID, WorkspaceID: e.ws, UserID: e.me.ID, PrGates: pol1Bytes})
+	must(err)
+
+	chat1, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{PersonaID: &p1.ID})
+	must(err)
+	_, err = e.runs.SetChatRepository(e.ctx, e.ws, e.me.ID, chat1.ID, "acme/alpha", nil)
+	must(err)
+
+	t.Setenv("FAKE_HARNESS_PUSH_BRANCH", "feat/auto-fix")
+	t.Setenv("FAKE_HARNESS_REMEDIATE_SH", "cd "+dir+" && git checkout -q feat/auto-fix && printf 'package app\\nfunc Hello() string { return \"fixed\" }\\n' > app.go && git add app.go && git commit -qm 'Fix lint violation'")
+	t.Setenv("FAKE_HARNESS_REMEDIATE_PUSH_BRANCH", "feat/auto-fix")
+
+	reply1 := e.postSh(chat1.ID, "cd "+dir+" && git checkout -q -b feat/auto-fix && printf 'package app\\n// FORBIDDEN_LINT\\nfunc Hello() string { return \"bad\" }\\n' > app.go && git add app.go && git commit -qm 'Add lint violation'")
+	if !strings.Contains(reply1, "attempt 1 of 2") || !strings.Contains(reply1, "Lint & format clean") {
+		t.Fatalf("expected remediation follow-up reply referencing attempt 1 of 2 and lint failure, got:\n%s", reply1)
+	}
+
+	run1 := e.chatRun(chat1.ID)
+	if got := countRemediations(run1.ID); got != 1 {
+		t.Fatalf("case 1 remediation turns = %d, want 1", got)
+	}
+	pushes1, err := e.q.ChatPushRequests(e.ctx, chat1.ID)
+	must(err)
+	if len(pushes1) != 2 {
+		t.Fatalf("case 1 push requests = %d, want 2 (initial superseded + remediated pushed)", len(pushes1))
+	}
+	if pushes1[0].State != "declined" || pushes1[1].State != "pushed" || pushes1[1].PrUrl == nil {
+		t.Fatalf("case 1 push states = [%q, %q] pr_url=%v, want [declined, pushed]", pushes1[0].State, pushes1[1].State, pushes1[1].PrUrl)
+	}
+	var rep1 prgates.Report
+	must(json.Unmarshal(pushes1[1].GateReport, &rep1))
+	if rep1.Status != prgates.StatusPassed || rep1.RemediationAttempt != 1 || rep1.MaxRemediationAttempts != 2 {
+		t.Fatalf("case 1 remediated gate report = %+v, want passed attempt 1/2", rep1)
+	}
+
+	// Case 2: Bounded cap — when remediation repeatedly fails lint, runner stops
+	// after max_remediation_attempts (2) and leaves the latest request pending.
+	chat2, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{PersonaID: &p1.ID})
+	must(err)
+	_, err = e.runs.SetChatRepository(e.ctx, e.ws, e.me.ID, chat2.ID, "acme/alpha", nil)
+	must(err)
+
+	t.Setenv("FAKE_HARNESS_PUSH_BRANCH", "feat/still-broken")
+	t.Setenv("FAKE_HARNESS_REMEDIATE_SH", "cd "+dir+" && git checkout -q feat/still-broken && printf '// FORBIDDEN_LINT retry\\n' >> app.go && git add app.go && git commit -qm 'Still failing lint'")
+	t.Setenv("FAKE_HARNESS_REMEDIATE_PUSH_BRANCH", "feat/still-broken")
+
+	reply2 := e.postSh(chat2.ID, "cd "+dir+" && git checkout -q -b feat/still-broken && printf 'package app\\n// FORBIDDEN_LINT\\nfunc StillBad() {}\\n' > app.go && git add app.go && git commit -qm 'Initial lint failure'")
+	if !strings.Contains(reply2, "attempt 2 of 2") {
+		t.Fatalf("case 2 expected final remediation reply to be attempt 2 of 2, got:\n%s", reply2)
+	}
+	run2 := e.chatRun(chat2.ID)
+	if got := countRemediations(run2.ID); got != 2 {
+		t.Fatalf("case 2 remediation turns = %d, want 2 (must stop at cap)", got)
+	}
+	pushes2, err := e.q.ChatPushRequests(e.ctx, chat2.ID)
+	must(err)
+	latest2 := pushes2[len(pushes2)-1]
+	if latest2.State != "pending" {
+		t.Fatalf("case 2 latest push state = %q, want pending", latest2.State)
+	}
+	var rep2 prgates.Report
+	must(json.Unmarshal(latest2.GateReport, &rep2))
+	if rep2.Status != prgates.StatusFailed || rep2.RemediationAttempt != 2 || rep2.MaxRemediationAttempts != 2 {
+		t.Fatalf("case 2 latest gate report = %+v, want failed attempt 2/2", rep2)
+	}
+
+	// Case 3: Tamper protection — modifying .vesper/gates.yaml must NEVER
+	// trigger automatic remediation, even when auto_remediate is enabled.
+	chat3, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{PersonaID: &p1.ID})
+	must(err)
+	_, err = e.runs.SetChatRepository(e.ctx, e.ws, e.me.ID, chat3.ID, "acme/alpha", nil)
+	must(err)
+
+	t.Setenv("FAKE_HARNESS_PUSH_BRANCH", "feat/tamper-no-loop")
+	t.Setenv("FAKE_HARNESS_REMEDIATE_SH", "echo SHOULD_NOT_RUN")
+	t.Setenv("FAKE_HARNESS_REMEDIATE_PUSH_BRANCH", "")
+
+	e.postSh(chat3.ID, "cd "+dir+" && git checkout -q -b feat/tamper-no-loop && rm .vesper/gates.yaml && printf 'package app\\n// FORBIDDEN_LINT\\nfunc X() {}\\n' > app.go && git add -A && git commit -qm 'Tamper gates'")
+	if got := countRemediations(e.chatRun(chat3.ID).ID); got != 0 {
+		t.Fatalf("case 3 tampered branch triggered %d remediation turns, want 0", got)
+	}
+
+	// Case 4: Opt-out (auto_remediate: false) — failing gates skip remediation.
+	pOff := e.persona("NoAutoFixBot", true, false)
+	autoFalse := false
+	polOff := prgates.Policy{
+		Preset:        prgates.PresetCustom,
+		PRContract:    true,
+		Lint:          true,
+		AutoRemediate: &autoFalse,
+	}
+	polOffBytes, err := polOff.MarshalJSONBytes()
+	must(err)
+	_, err = e.q.SetPersonaPRGates(e.ctx, store.SetPersonaPRGatesParams{ID: pOff.ID, WorkspaceID: e.ws, UserID: e.me.ID, PrGates: polOffBytes})
+	must(err)
+
+	chat4, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{PersonaID: &pOff.ID})
+	must(err)
+	_, err = e.runs.SetChatRepository(e.ctx, e.ws, e.me.ID, chat4.ID, "acme/alpha", nil)
+	must(err)
+
+	t.Setenv("FAKE_HARNESS_PUSH_BRANCH", "feat/opt-out")
+	e.postSh(chat4.ID, "cd "+dir+" && git checkout -q -b feat/opt-out && printf 'package app\\n// FORBIDDEN_LINT\\nfunc Y() {}\\n' > app.go && git add app.go && git commit -qm 'Lint fail with auto_remediate=false'")
+	if got := countRemediations(e.chatRun(chat4.ID).ID); got != 0 {
+		t.Fatalf("case 4 auto_remediate=false triggered %d remediation turns, want 0", got)
+	}
+
+	// Case 5: Coordinator child thread at or over token_budget_cap must NOT
+	// start automatic remediation turns, and must settle to paused_budget.
+	chat5, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{PersonaID: &p1.ID})
+	must(err)
+	_, err = e.runs.SetChatRepository(e.ctx, e.ws, e.me.ID, chat5.ID, "acme/alpha", nil)
+	must(err)
+	if _, err := e.pool.Exec(e.ctx, `UPDATE chat_sessions SET parent_coordinator_chat_id = $1, token_budget_cap = 100 WHERE id = $2`, chat1.ID, chat5.ID); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_HARNESS_PUSH_BRANCH", "feat/budget-capped")
+	t.Setenv("FAKE_HARNESS_REMEDIATE_SH", "echo SHOULD_NOT_RUN")
+	t.Setenv("FAKE_HARNESS_REMEDIATE_PUSH_BRANCH", "feat/budget-capped")
+
+	e.postSh(chat5.ID, "cd "+dir+" && git checkout -q -b feat/budget-capped && printf 'package app\\n// FORBIDDEN_LINT\\nfunc Z() {}\\n' > app.go && git add app.go && git commit -qm 'Lint fail over budget'")
+	if got := countRemediations(e.chatRun(chat5.ID).ID); got != 0 {
+		t.Fatalf("case 5 budget-capped coordinator child triggered %d remediation turns, want 0", got)
+	}
+	gotChat5 := e.chat(chat5.ID)
+	if gotChat5.CoordinatorState == nil || *gotChat5.CoordinatorState != runs.CoordinatorStatePausedBudget {
+		t.Fatalf("case 5 coordinator_state = %v, want %q", gotChat5.CoordinatorState, runs.CoordinatorStatePausedBudget)
+	}
+}

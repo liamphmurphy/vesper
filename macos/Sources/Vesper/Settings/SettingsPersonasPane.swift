@@ -259,6 +259,8 @@ private struct PersonaDetailView: View {
     @State private var gateNoUnwiredExports = false
     @State private var gateBlockAutoPush = true
     @State private var gateRequireOverride = true
+    @State private var gateAutoRemediate = true
+    @State private var gateMaxRemediationAttempts = PRGateConfigDisplay.defaultMaxRemediationAttempts
 
     @State private var loadedRevision: Int?
     @State private var loadedId: String?
@@ -681,6 +683,12 @@ private struct PersonaDetailView: View {
                     }
                     Toggle("Block 'Always allow repo' auto-push when any gate fails", isOn: $gateBlockAutoPush)
                     Toggle("Require explicit human override to push when gates fail", isOn: $gateRequireOverride)
+                    Toggle("Automatically fix failed PR gates in a follow-up turn", isOn: $gateAutoRemediate)
+                    if gateAutoRemediate {
+                        Stepper("Max auto-remediation attempts: \(gateMaxRemediationAttempts)", value: $gateMaxRemediationAttempts, in: 1...5, step: 1)
+                            .font(.caption)
+                            .padding(.leading, 20)
+                    }
                 }
 
                 HStack {
@@ -710,6 +718,8 @@ private struct PersonaDetailView: View {
         if preset != .off && preset != .custom {
             gateRequiredSectionsText = PRGateConfigDisplay.formatRequiredSections(nil)
             gateDraftExempt = true
+            gateAutoRemediate = true
+            gateMaxRemediationAttempts = PRGateConfigDisplay.defaultMaxRemediationAttempts
         }
         switch preset {
         case .off:
@@ -778,6 +788,7 @@ private struct PersonaDetailView: View {
 
     private func currentPRGatesPolicy(includePreset: Bool = true) -> API.PersonaPRGates {
         API.PersonaPRGates(
+            autoRemediate: gateAutoRemediate,
             blockAutoPush: gateBlockAutoPush,
             build: gateBuild,
             cleanWorktree: gateCleanWorktree,
@@ -787,6 +798,7 @@ private struct PersonaDetailView: View {
             lint: gateLint,
             maxChangedFiles: gateMaxChangedFiles,
             maxChangedLines: gateMaxChangedLines,
+            maxRemediationAttempts: gateMaxRemediationAttempts,
             maxTitleLength: gateMaxTitleLength,
             noSecretsAndPatterns: gateNoSecretsAndPatterns,
             noUnwiredExports: gateNoUnwiredExports,
@@ -900,6 +912,8 @@ private struct PersonaDetailView: View {
         gateNoUnwiredExports = g?.noUnwiredExports ?? false
         gateBlockAutoPush = g?.blockAutoPush ?? true
         gateRequireOverride = g?.requireOverride ?? true
+        gateAutoRemediate = g?.autoRemediate ?? true
+        gateMaxRemediationAttempts = g?.maxRemediationAttempts ?? PRGateConfigDisplay.defaultMaxRemediationAttempts
     }
 
     private func patchPersona(_ patch: API.PersonaPatch) {

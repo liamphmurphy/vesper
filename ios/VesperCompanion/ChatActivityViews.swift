@@ -940,7 +940,11 @@ struct ChatPushRequestCardView: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(failed ? .red : .primary)
                     Spacer()
-                    if let preset = report.preset, !preset.isEmpty {
+                    if let remLabel = PRGateConfigDisplay.remediationStatusLabel(for: report) {
+                        Text(remLabel)
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.secondary)
+                    } else if let preset = report.preset, !preset.isEmpty {
                         Text(preset.capitalized)
                             .font(.caption2.weight(.medium))
                             .foregroundStyle(.secondary)
@@ -974,7 +978,20 @@ struct ChatPushRequestCardView: View {
 
             if isPending {
                 let gatesFailed = request.gateReport?.status == .failed && request.gateReport?.requireOverride == true
+                let canFixGates = PRGateConfigDisplay.canRemediateGates(request.gateReport)
                 HStack(spacing: 8) {
+                    if canFixGates {
+                        Button {
+                            Task { await remediateGates() }
+                        } label: {
+                            Label(busy ? "Sending…" : "Fix Gates", systemImage: "wrench.and.screwdriver.fill")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(busy || client == nil)
+                    }
+
                     Button {
                         Task { await decide(.push, overrideGates: gatesFailed ? true : nil) }
                     } label: {
@@ -1032,6 +1049,19 @@ struct ChatPushRequestCardView: View {
                 id: request.id,
                 body: API.PushRequestDecision(decision: decision, overrideGates: overrideGates)
             ))
+            onUpdated()
+        } catch {
+            errorMessage = (error as? APIError)?.userMessage ?? error.localizedDescription
+        }
+    }
+
+    private func remediateGates() async {
+        guard let client else { return }
+        busy = true
+        errorMessage = nil
+        defer { busy = false }
+        do {
+            _ = try await client.send(API.remediatePushRequestGates(id: request.id))
             onUpdated()
         } catch {
             errorMessage = (error as? APIError)?.userMessage ?? error.localizedDescription
