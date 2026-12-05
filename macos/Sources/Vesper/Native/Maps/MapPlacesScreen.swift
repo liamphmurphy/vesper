@@ -23,9 +23,10 @@ struct MapPlacesScreen: View {
     @State private var showRoutesLayer = true
     @State private var showSavedLayer = true
     @State private var showExplorationLayer = true
-    @State private var transportMode: TransportMode = .driving
+    @State private var transportMode: MapPlacesNav.TransportMode = .driving
     @State private var showAssistant = true
     @State private var assistantScope: AssistantScope = .allPlaces
+    @State private var selectedStopId: String? = nil
 
     // Search & exploration pins
     @State private var searchText = ""
@@ -43,20 +44,6 @@ struct MapPlacesScreen: View {
     @State private var assistantInput = ""
     @State private var assistantMessages: [AssistantMessage] = []
 
-    enum TransportMode: String, CaseIterable {
-        case driving = "Drive"
-        case walking = "Walk"
-        case transit = "Transit"
-
-        var mkType: MKDirectionsTransportType {
-            switch self {
-            case .driving: return .automobile
-            case .walking: return .walking
-            case .transit: return .transit
-            }
-        }
-    }
-
     enum AssistantScope: String, CaseIterable {
         case allPlaces = "All Places & Routes"
         case calendarOnly = "Calendar Only"
@@ -72,6 +59,17 @@ struct MapPlacesScreen: View {
         let df = DateFormatter()
         df.locale = Locale(identifier: "en_US_POSIX")
         df.dateFormat = "yyyy-MM-dd"
+        return df.string(from: selectedDate)
+    }
+
+    private var dateLabel: String {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        if Calendar.current.isDateInToday(selectedDate) {
+            df.dateFormat = "MMM d"
+            return "Today \u{00B7} \(df.string(from: selectedDate))"
+        }
+        df.dateFormat = "EEE, MMM d"
         return df.string(from: selectedDate)
     }
 
@@ -102,14 +100,57 @@ struct MapPlacesScreen: View {
         routeLegs.reduce(0) { $0 + $1.distanceMiles }
     }
 
+    private var navStops: [MapPlacesNav.StopSummary] {
+        physicalEvents.enumerated().map { idx, ev in
+            let leg = idx < routeLegs.count ? routeLegs[idx] : nil
+            return MapPlacesNav.StopSummary(
+                id: ev.id,
+                index: idx + 1,
+                title: ev.title,
+                location: ev.locationTitle.isEmpty ? ev.location : ev.locationTitle,
+                legDuration: leg?.formattedDuration,
+                legDistance: leg?.formattedDistance,
+                isTightTransfer: leg?.isTightTransfer ?? false
+            )
+        }
+    }
+
+    private var currentChrome: NativeChrome {
+        let subtitle: String = {
+            if totalDriveMinutes > 0 {
+                return "\(dateLabel) \u{00B7} \(totalDriveMinutes)m (\(String(format: "%.1f mi", totalDriveMiles)))"
+            }
+            return dateLabel
+        }()
+        return NativeChrome(
+            title: "Map & Places",
+            subtitle: subtitle,
+            toolbarItems: [
+                ShellToolbarItem(id: "maps.calendar", label: "Calendar", icon: "calendar", kind: .button, accent: false, showsLabel: true),
+                ShellToolbarItem(id: "maps.set_home", label: "Set Home", icon: "home", kind: .button, accent: false, showsLabel: true),
+                ShellToolbarItem(id: "maps.assistant", label: "Assistant", icon: "sparkles", kind: .button, accent: showAssistant, showsLabel: true),
+            ],
+            navigator: MapPlacesNav.navModel(
+                dayKey: dayKey,
+                dateLabel: dateLabel,
+                transport: transportMode,
+                anchor: resolvedAnchor,
+                stops: navStops,
+                totalDriveMinutes: totalDriveMinutes,
+                totalDriveMiles: totalDriveMiles,
+                savedPlaces: savedPlaces,
+                explorationCount: explorationPins.count,
+                showCalendarLayer: showCalendarLayer,
+                showRoutesLayer: showRoutesLayer,
+                showSavedLayer: showSavedLayer,
+                showExplorationLayer: showExplorationLayer,
+                selectedStopId: selectedStopId
+            )
+        )
+    }
+
     var body: some View {
         HStack(spacing: 0) {
-            leftItineraryRail
-                .frame(width: 260)
-                .background(theme.swiftUIColor("bg-sidebar", fallback: theme.palette.surface))
-
-            Divider().overlay(theme.palette.border)
-
             centerMapCanvas
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
@@ -122,6 +163,15 @@ struct MapPlacesScreen: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(theme.palette.background)
+        .onChange(of: currentChrome, initial: true) { _, next in
+            context.chrome = next
+        }
+        .onAppear {
+            context.onCommand = { command in handleCommand(command) }
+        }
+        .onDisappear {
+            context.onCommand = nil
+        }
         .task(id: dayKey) {
             await reloadData()
         }
@@ -148,176 +198,80 @@ struct MapPlacesScreen: View {
         }
     }
 
-    // MARK: - Left Rail: Layers, 4-Tier Anchor & Chronological Itinerary
+    // MARK: - Left Main Nav & Toolbar Command Handling
 
-    private var leftItineraryRail: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack {
-                    Text("Map & Places")
-                        .font(.system(size: theme.pointSize(.heading), weight: .semibold))
-                        .foregroundStyle(theme.palette.text)
-                    Spacer()
-                    Button {
-                        showAssistant.toggle()
-                    } label: {
-                        Image(systemName: "sparkles")
-                            .foregroundStyle(showAssistant ? theme.palette.accent : theme.palette.secondaryText)
-                    }
-                    .buttonStyle(.plain)
-                    .help("Toggle Location Assistant")
-                }
-
-                // Day switcher
-                HStack(spacing: 6) {
-                    Button {
-                        selectedDate = Calendar.current.date(byAdding: .day, value: -1, to: selectedDate) ?? selectedDate
-                    } label: { Image(systemName: "chevron.left") }
-                    .buttonStyle(.vesper())
-
-                    Button("Today") {
-                        selectedDate = Calendar.current.startOfDay(for: Date())
-                    }
-                    .buttonStyle(.vesper())
-
-                    Button {
-                        selectedDate = Calendar.current.date(byAdding: .day, value: 1, to: selectedDate) ?? selectedDate
-                    } label: { Image(systemName: "chevron.right") }
-                    .buttonStyle(.vesper())
-
-                    Spacer()
-                    Text(dayKey)
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(theme.palette.secondaryText)
-                }
-
-                // 4-tier Routing Anchor Card
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("STARTING ANCHOR")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(theme.palette.tertiaryText)
-
-                    HStack(spacing: 8) {
-                        Circle()
-                            .fill(resolvedAnchor.coordinate != nil ? Color.green : Color.orange)
-                            .frame(width: 8, height: 8)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(resolvedAnchor.label)
-                                .font(.system(size: 12.5, weight: .semibold))
-                                .foregroundStyle(theme.palette.text)
-                            Text(resolvedAnchor.subtitle)
-                                .font(.system(size: 11))
-                                .foregroundStyle(theme.palette.secondaryText)
-                                .lineLimit(1)
-                        }
-                        Spacer()
-                    }
-
-                    HStack(spacing: 6) {
-                        Button("Set Home") {
-                            setPlaceKind = "home"
-                            setPlaceSheetOpen = true
-                        }
-                        .buttonStyle(.vesper())
-                        Button("Add Hotel / Stay") {
-                            setPlaceKind = "stay"
-                            setPlaceSheetOpen = true
-                        }
-                        .buttonStyle(.vesper())
-                    }
-                }
-                .padding(10)
-                .background(theme.palette.surface, in: RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(theme.palette.border))
-
-                // Layers
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("LAYERS")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(theme.palette.tertiaryText)
-                    Toggle("Calendar Events (\(physicalEvents.count))", isOn: $showCalendarLayer)
-                        .toggleStyle(.checkbox)
-                        .vesperText(.small, theme)
-                    Toggle("Driving Routes", isOn: $showRoutesLayer)
-                        .toggleStyle(.checkbox)
-                        .vesperText(.small, theme)
-                    Toggle("Saved Places (\(savedPlaces.count))", isOn: $showSavedLayer)
-                        .toggleStyle(.checkbox)
-                        .vesperText(.small, theme)
-                    Toggle("Search & AI Pins (\(explorationPins.count))", isOn: $showExplorationLayer)
-                        .toggleStyle(.checkbox)
-                        .vesperText(.small, theme)
-                }
-
-                Divider().overlay(theme.palette.border)
-
-                // Day Route Itinerary
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text("DAY ROUTE")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(theme.palette.tertiaryText)
-                        Spacer()
-                        if totalDriveMinutes > 0 {
-                            Text("\(totalDriveMinutes)m · \(String(format: "%.1f mi", totalDriveMiles))")
-                                .font(.system(size: 10.5, design: .monospaced))
-                                .foregroundStyle(theme.palette.accent)
-                        }
-                    }
-
-                    if physicalEvents.isEmpty {
-                        Text("No geocoded events on \(dayKey). Search places on the map or ask the Location Assistant.")
-                            .vesperText(.small, theme)
-                            .foregroundStyle(theme.palette.secondaryText)
-                    } else {
-                        ForEach(Array(physicalEvents.enumerated()), id: \.element.id) { idx, ev in
-                            VStack(alignment: .leading, spacing: 3) {
-                                HStack(spacing: 6) {
-                                    Text("\(idx + 1)")
-                                        .font(.system(size: 10, weight: .bold))
-                                        .foregroundStyle(.white)
-                                        .frame(width: 18, height: 18)
-                                        .background(Color(cssHex: ev.calendarColor) ?? theme.palette.accent, in: Circle())
-                                    Text(ev.title)
-                                        .font(.system(size: 12, weight: .semibold))
-                                        .foregroundStyle(theme.palette.text)
-                                        .lineLimit(1)
-                                }
-                                Text(ev.locationTitle.isEmpty ? ev.location : ev.locationTitle)
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(theme.palette.secondaryText)
-                                    .lineLimit(1)
-                                    .padding(.leading, 24)
-
-                                if idx < routeLegs.count {
-                                    let leg = routeLegs[idx]
-                                    Text("↓ \(leg.formattedDuration) · \(leg.formattedDistance)\(leg.isTightTransfer ? " · ⚠ Tight" : "")")
-                                        .font(.system(size: 10.5, weight: leg.isTightTransfer ? .semibold : .regular))
-                                        .foregroundStyle(leg.isTightTransfer ? .red : theme.palette.accent)
-                                        .padding(.leading, 24)
-                                }
-                            }
-                        }
-
-                        Button("Send Route to Apple Maps ↗") {
-                            var stops: [(String, Double, Double)] = []
-                            if let origin = resolvedAnchor.coordinate {
-                                stops.append((resolvedAnchor.label, origin.lat, origin.lng))
-                            }
-                            for ev in physicalEvents {
-                                if let lat = ev.locationLat, let lng = ev.locationLng {
-                                    stops.append((ev.locationTitle.isEmpty ? ev.title : ev.locationTitle, lat, lng))
-                                }
-                            }
-                            VesperMapKit.openRouteInAppleMaps(stops: stops)
-                        }
-                        .buttonStyle(.vesper(.primary))
-                        .padding(.top, 4)
-                    }
-                }
+    private func handleCommand(_ command: NativeCommand) {
+        if case .toolbarAction(let itemId, _) = command {
+            switch itemId {
+            case "maps.calendar":
+                context.navigate("/calendar")
+            case "maps.set_home":
+                setPlaceKind = "home"
+                setPlaceSheetOpen = true
+            case "maps.assistant":
+                showAssistant.toggle()
+            default:
+                break
             }
-            .padding(14)
+            return
         }
+        guard let action = MapPlacesNav.action(for: command) else { return }
+        switch action {
+        case .setHome:
+            setPlaceKind = "home"
+            setPlaceSheetOpen = true
+        case .addStay:
+            setPlaceKind = "stay"
+            setPlaceSheetOpen = true
+        case .addSavedPlace:
+            setPlaceKind = "saved"
+            setPlaceSheetOpen = true
+        case .openAppleMaps:
+            openCurrentRouteInAppleMaps()
+        case .shiftDay(let delta):
+            selectedDate = Calendar.current.date(byAdding: .day, value: delta, to: selectedDate) ?? selectedDate
+        case .jumpToday:
+            selectedDate = Calendar.current.startOfDay(for: Date())
+        case .setTransport(let mode):
+            transportMode = mode
+        case .toggleLayer(let layer):
+            switch layer {
+            case .calendar: showCalendarLayer.toggle()
+            case .routes: showRoutesLayer.toggle()
+            case .saved: showSavedLayer.toggle()
+            case .exploration: showExplorationLayer.toggle()
+            }
+        case .focusStop(let stopId):
+            selectedStopId = stopId
+            if let ev = physicalEvents.first(where: { $0.id == stopId }),
+               let lat = ev.locationLat, let lng = ev.locationLng {
+                focusCamera(lat: lat, lng: lng)
+            }
+        case .focusSavedPlace(let placeId):
+            if let place = savedPlaces.first(where: { $0.id == placeId }) {
+                focusCamera(lat: place.lat, lng: place.lng)
+            }
+        }
+    }
+
+    private func focusCamera(lat: Double, lng: Double) {
+        cameraPosition = .region(MKCoordinateRegion(
+            center: CLLocationCoordinate2D(latitude: lat, longitude: lng),
+            span: MKCoordinateSpan(latitudeDelta: 0.04, longitudeDelta: 0.04)
+        ))
+    }
+
+    private func openCurrentRouteInAppleMaps() {
+        var stops: [(String, Double, Double)] = []
+        if let origin = resolvedAnchor.coordinate {
+            stops.append((resolvedAnchor.label, origin.lat, origin.lng))
+        }
+        for ev in physicalEvents {
+            if let lat = ev.locationLat, let lng = ev.locationLng {
+                stops.append((ev.locationTitle.isEmpty ? ev.title : ev.locationTitle, lat, lng))
+            }
+        }
+        VesperMapKit.openRouteInAppleMaps(stops: stops)
     }
 
     // MARK: - Center Interactive MapKit Canvas
@@ -411,7 +365,7 @@ struct MapPlacesScreen: View {
                     .overlay(RoundedRectangle(cornerRadius: 9).stroke(theme.palette.border))
 
                     Picker("", selection: $transportMode) {
-                        ForEach(TransportMode.allCases, id: \.self) { mode in
+                        ForEach(MapPlacesNav.TransportMode.allCases, id: \.self) { mode in
                             Text(mode.rawValue).tag(mode)
                         }
                     }
@@ -650,6 +604,16 @@ struct MapPlacesScreen: View {
     }
 }
 
+private extension MapPlacesNav.TransportMode {
+    var mkType: MKDirectionsTransportType {
+        switch self {
+        case .driving: return .automobile
+        case .walking: return .walking
+        case .transit: return .transit
+        }
+    }
+}
+
 /// Compact sheet to set Home, Work, or a dated hotel/trip Stay anchor via MapKit autocomplete.
 private struct SaveAnchorPlaceSheet: View {
     @Environment(NativeScreenContext.self) private var context
@@ -664,37 +628,82 @@ private struct SaveAnchorPlaceSheet: View {
     @State private var query: String = ""
     @State private var completer = MapPlaceCompleter()
     @State private var resolved: ResolvedMapPlace? = nil
-    @State private var useDates = false
     @State private var activeFrom = Date()
     @State private var activeTo = Date().addingTimeInterval(3 * 86_400)
     @State private var saving = false
 
+    private var sheetTitle: String {
+        switch kind {
+        case "home": return "Set Home Address"
+        case "stay": return "Add Hotel / Trip Stay"
+        case "work": return "Set Work Address"
+        default: return "Save Favorite Place"
+        }
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text(kind == "home" ? "Set Home Address" : "Add Hotel / Saved Place")
+                Text(sheetTitle)
                     .vesperText(.heading, theme)
                 Spacer()
                 Button("Cancel") { dismiss() }
                     .buttonStyle(.vesper())
             }
 
-            Picker("Type", selection: $kind) {
+            Picker("", selection: $kind) {
                 Text("Home").tag("home")
-                Text("Hotel / Trip Stay").tag("stay")
+                Text("Hotel / Stay").tag("stay")
                 Text("Work").tag("work")
                 Text("Favorite").tag("saved")
             }
+            .labelsHidden()
             .pickerStyle(.segmented)
+            .frame(maxWidth: .infinity)
 
-            TextField("Label (e.g. Home, Hotel Monaco Seattle)", text: $label)
-                .textFieldStyle(.roundedBorder)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Label")
+                    .vesperText(.small, theme)
+                    .foregroundStyle(theme.palette.secondaryText)
+                TextField("e.g. Home, Hotel Monaco Seattle", text: $label)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(maxWidth: .infinity)
+            }
 
-            TextField("Search address or hotel…", text: $query)
-                .textFieldStyle(.roundedBorder)
-                .onChange(of: query) { _, next in
-                    completer.query = next
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Address")
+                    .vesperText(.small, theme)
+                    .foregroundStyle(theme.palette.secondaryText)
+                TextField("Search address or hotel\u{2026}", text: $query)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(maxWidth: .infinity)
+                    .onChange(of: query) { _, next in
+                        completer.query = next
+                    }
+                    .onSubmit {
+                        Task {
+                            let matches = await completer.search(query: query)
+                            if let first = matches.first {
+                                resolved = first
+                                query = first.address.isEmpty ? first.title : first.address
+                                if label.isEmpty { label = kind == "home" ? "Home" : first.title }
+                                completer.suggestions = []
+                            }
+                        }
+                    }
+            }
+
+            if let resolved {
+                HStack(spacing: 6) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                        .font(.system(size: 12))
+                    Text(resolved.address.isEmpty ? resolved.title : resolved.address)
+                        .vesperText(.small, theme)
+                        .foregroundStyle(theme.palette.secondaryText)
+                        .lineLimit(1)
                 }
+            }
 
             if !completer.suggestions.isEmpty {
                 VStack(alignment: .leading, spacing: 2) {
@@ -710,8 +719,12 @@ private struct SaveAnchorPlaceSheet: View {
                             }
                         } label: {
                             VStack(alignment: .leading, spacing: 1) {
-                                Text(item.title).font(.system(size: 12, weight: .semibold))
-                                Text(item.subtitle).font(.system(size: 10.5)).foregroundStyle(theme.palette.secondaryText)
+                                Text(item.title)
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(theme.palette.text)
+                                Text(item.subtitle)
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(theme.palette.secondaryText)
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(6)
@@ -732,15 +745,16 @@ private struct SaveAnchorPlaceSheet: View {
 
             HStack {
                 Spacer()
-                Button(saving ? "Saving…" : "Save Place") {
+                Button(saving ? "Saving\u{2026}" : "Save Place") {
                     Task { await save() }
                 }
                 .buttonStyle(.vesper(.primary))
                 .disabled(saving || resolved == nil)
             }
         }
-        .padding(18)
-        .frame(width: 440)
+        .padding(20)
+        .frame(width: 480, alignment: .topLeading)
+        .background(theme.palette.background)
         .onAppear {
             kind = defaultKind
             if kind == "home" { label = "Home" }
