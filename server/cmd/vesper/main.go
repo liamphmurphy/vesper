@@ -49,6 +49,7 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/memory"
 	"github.com/liamphmurphy/vesper/server/internal/metrics"
 	"github.com/liamphmurphy/vesper/server/internal/msgbridge"
+	"github.com/liamphmurphy/vesper/server/internal/pdfrender"
 	"github.com/liamphmurphy/vesper/server/internal/prsync"
 	"github.com/liamphmurphy/vesper/server/internal/push"
 	"github.com/liamphmurphy/vesper/server/internal/realtime"
@@ -213,6 +214,7 @@ func serve(ctx context.Context, log *slog.Logger) error {
 		Blobs:          blobs,
 		ArtifactBucket: cfg.Blob.ArtifactBucket,
 		DesignWorker:   &designs.Worker{URL: cfg.DesignWorkerURL, Token: cfg.DesignWorkerToken},
+		PDF:            &pdfrender.Native{},
 		Log:            log,
 		Usage:          &usage.Service{Q: q, Log: log},
 		Exporter:       exporter(cfg, pool, log),

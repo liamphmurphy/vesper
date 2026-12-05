@@ -2,16 +2,17 @@ package httpapi
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
-	"encoding/json"
+	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
 
-	"github.com/liamphmurphy/vesper/server/internal/designs"
+	"github.com/liamphmurphy/vesper/server/internal/pdfrender"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 )
 
@@ -24,42 +25,16 @@ func TestRenderPDFToolAndKnowledgePlacement(t *testing.T) {
 	fakePDF := []byte("%PDF-1.4\n1 0 obj\n<< /Type /Page >>\nendobj\n2 0 obj\n<< /Type /Page >>\nendobj\n%%EOF\n")
 	fakePNG := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
 
-	var workerStatus = http.StatusOK
-	var workerMsg string
-	var lastReq map[string]any
-	workerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/internal/designs/pdf" || r.Method != http.MethodPost {
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		if r.Header.Get("Authorization") != "Bearer pdf-tok" {
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		_ = json.NewDecoder(r.Body).Decode(&lastReq)
-		if workerStatus != http.StatusOK {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(workerStatus)
-			_ = json.NewEncoder(w).Encode(map[string]string{"message": workerMsg})
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"pdf_base64": base64.StdEncoding.EncodeToString(fakePDF),
-			"pages":      2,
-			"page_size":  "Letter",
-			"previews": []map[string]any{
-				{"page": 1, "width": 850, "height": 1100, "png_base64": base64.StdEncoding.EncodeToString(fakePNG)},
-			},
-		})
-	}))
-	defer workerSrv.Close()
+	renderer := &fakePDFRenderer{result: pdfrender.Result{
+		PDF: fakePDF, Pages: 2, PageSize: "Letter",
+		Previews: []pdfrender.Preview{{Page: 1, Width: 850, Height: 1100, PNG: fakePNG}},
+	}}
 
 	blobs := newFakeBlobs(t).Store
 	e := newChatEnvServer(t, nil, func(s *Server) {
 		s.Blobs = blobs
 		s.ArtifactBucket = avatarBucket
-		s.DesignWorker = &designs.Worker{URL: workerSrv.URL + "/internal/designs", Token: "pdf-tok", Backoff: 1}
+		s.PDF = renderer
 		s.Wiki.Objects = blobs
 		s.Wiki.Artifacts.Bucket = avatarBucket
 	})
@@ -103,8 +78,8 @@ func TestRenderPDFToolAndKnowledgePlacement(t *testing.T) {
 	if libID == "" || out["detail"] != "2 pages · Letter" || !strings.HasPrefix(embed, "![[attachment:") || !strings.HasSuffix(embed, "/q4-plan.pdf]]") {
 		t.Fatalf("render_pdf output = %v", out)
 	}
-	if lastReq["css"] != "h1 { color: #1f2937; }" {
-		t.Fatalf("worker did not receive css: %v", lastReq)
+	if got := renderer.lastRequest(); got.CSS != "h1 { color: #1f2937; }" || got.PageSize != "letter" || got.Margins.Top != "0.5in" || got.Title != "Q4 Plan" {
+		t.Fatalf("renderer got %+v", got)
 	}
 
 	// GET /library/{itemId} returns the saved PDF with detail and enforces ownership.
@@ -156,13 +131,13 @@ func TestRenderPDFToolAndKnowledgePlacement(t *testing.T) {
 	if code, _ = e.tool(token, "render_pdf", map[string]any{"html": "<p>x</p>", "preview_only": true, "attach_to_knowledge": true}); code != http.StatusUnprocessableEntity {
 		t.Fatalf("preview_only + attach_to_knowledge = %d", code)
 	}
-	workerStatus, workerMsg = http.StatusBadRequest, "margins: invalid length"
+	renderer.fail(&pdfrender.RejectedError{Message: "margins: invalid length"})
 	if code, errOut := e.tool(token, "render_pdf", map[string]any{"html": "<p>x</p>"}); code != http.StatusUnprocessableEntity || !strings.Contains(errOut["message"].(string), "margins") {
-		t.Fatalf("worker 400 = %d %v", code, errOut)
+		t.Fatalf("rejected render = %d %v", code, errOut)
 	}
-	workerStatus, workerMsg = http.StatusServiceUnavailable, "no Chrome found"
-	if code, errOut := e.tool(token, "render_pdf", map[string]any{"html": "<p>x</p>"}); code != http.StatusConflict || !strings.Contains(errOut["message"].(string), "no Chrome found") {
-		t.Fatalf("worker 503 = %d %v", code, errOut)
+	renderer.fail(fmt.Errorf("%w: vesper-pdf isn't installed", pdfrender.ErrUnavailable))
+	if code, errOut := e.tool(token, "render_pdf", map[string]any{"html": "<p>x</p>"}); code != http.StatusConflict || !strings.Contains(errOut["message"].(string), "isn't installed") {
+		t.Fatalf("unavailable renderer = %d %v", code, errOut)
 	}
 }
 
@@ -176,30 +151,17 @@ func TestRenderPDFEmbedsKnowledgeAndLibraryImages(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var workerCalls int
-	var lastReq map[string]any
-	workerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		workerCalls++
-		lastReq = nil
-		_ = json.NewDecoder(r.Body).Decode(&lastReq)
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"pdf_base64": base64.StdEncoding.EncodeToString(fakePDF),
-			"pages":      1,
-			"page_size":  "Letter",
-			"previews": []map[string]any{
-				{"page": 1, "width": 850, "height": 1100, "png_base64": base64.StdEncoding.EncodeToString(fakePNG)},
-			},
-		})
-	}))
-	defer workerSrv.Close()
+	renderer := &fakePDFRenderer{result: pdfrender.Result{
+		PDF: fakePDF, Pages: 1, PageSize: "Letter",
+		Previews: []pdfrender.Preview{{Page: 1, Width: 850, Height: 1100, PNG: fakePNG}},
+	}}
 
 	blobs := newFakeBlobs(t).Store
 	var srv *Server
 	e := newChatEnvServer(t, nil, func(s *Server) {
 		s.Blobs = blobs
 		s.ArtifactBucket = avatarBucket
-		s.DesignWorker = &designs.Worker{URL: workerSrv.URL + "/internal/designs", Token: "pdf-tok", Backoff: 1}
+		s.PDF = renderer
 		s.Wiki.Objects = blobs
 		s.Wiki.Artifacts.Bucket = avatarBucket
 		srv = s
@@ -292,17 +254,16 @@ func TestRenderPDFEmbedsKnowledgeAndLibraryImages(t *testing.T) {
 	if code != http.StatusOK || out["pages"] != float64(1) {
 		t.Fatalf("render_pdf with attachments = %d %v", code, out)
 	}
-	if workerCalls != 1 {
-		t.Fatalf("workerCalls = %d, want 1", workerCalls)
+	if calls := renderer.callCount(); calls != 1 {
+		t.Fatalf("renderer calls = %d, want 1", calls)
 	}
 
 	jpegURI := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(fakeJPEG)
 	pngURI := "data:image/png;base64," + base64.StdEncoding.EncodeToString(fakePNG)
 	webpURI := "data:image/webp;base64," + base64.StdEncoding.EncodeToString(fakeWebP)
 
-	sentHTML, _ := lastReq["html"].(string)
-	sentCSS, _ := lastReq["css"].(string)
-	sentHeader, _ := lastReq["header_html"].(string)
+	sent := renderer.lastRequest()
+	sentHTML, sentCSS, sentHeader := sent.HTML, sent.CSS, sent.HeaderHTML
 	for _, want := range []string{jpegURI, pngURI, webpURI} {
 		if !strings.Contains(sentHTML, want) {
 			t.Errorf("worker html missing inlined URI %q", want)
@@ -333,7 +294,7 @@ func TestRenderPDFEmbedsKnowledgeAndLibraryImages(t *testing.T) {
 	}
 	for _, tc := range errCases {
 		t.Run(tc.name, func(t *testing.T) {
-			before := workerCalls
+			before := renderer.callCount()
 			code, errOut := e.tool(token, "render_pdf", map[string]any{
 				"html":         tc.html,
 				"preview_only": true,
@@ -345,9 +306,48 @@ func TestRenderPDFEmbedsKnowledgeAndLibraryImages(t *testing.T) {
 			if !strings.Contains(msg, tc.wantRef) {
 				t.Fatalf("error message %q does not name reference %q", msg, tc.wantRef)
 			}
-			if workerCalls != before {
-				t.Fatalf("worker was called despite failed asset resolution")
+			if renderer.callCount() != before {
+				t.Fatalf("renderer was called despite failed asset resolution")
 			}
 		})
 	}
+}
+
+// fakePDFRenderer stands in for the vesper-pdf helper at the
+// agentapi.PDFRenderer boundary.
+type fakePDFRenderer struct {
+	mu     sync.Mutex
+	result pdfrender.Result
+	err    error
+	last   pdfrender.Request
+	calls  int
+}
+
+func (f *fakePDFRenderer) RenderPDF(_ context.Context, in pdfrender.Request) (pdfrender.Result, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	f.last = in
+	if f.err != nil {
+		return pdfrender.Result{}, f.err
+	}
+	return f.result, nil
+}
+
+func (f *fakePDFRenderer) fail(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.err = err
+}
+
+func (f *fakePDFRenderer) lastRequest() pdfrender.Request {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.last
+}
+
+func (f *fakePDFRenderer) callCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
 }

@@ -103,6 +103,8 @@ type Server struct {
 	Exporter *transfer.Exporter
 	// DesignWorker renders designs; nil leaves renders unavailable.
 	DesignWorker *designs.Worker
+	// PDF renders render_pdf's HTML to PDF; nil leaves render_pdf unavailable.
+	PDF agentapi.PDFRenderer
 	// Usage keeps harness plan-usage readings for the activity orb; nil
 	// leaves the orb without usage.
 	Usage *usage.Service

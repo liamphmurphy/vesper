@@ -69,6 +69,7 @@ process and supervises it.
 Vesper.app/Contents/
   MacOS/Vesper                    Swift app (macos/)
   Resources/bin/vesper            Go binary, ad-hoc signed with deploy/microvm/vz.entitlements
+  Resources/bin/vesper-pdf        offline WebKit + PDFKit renderer behind render_pdf (server/internal/pdfrender)
   Resources/postgres/             relocatable Postgres 17 (scripts/bundle-postgres-darwin.sh)
   Resources/web/                  static UI (index.html, assets/) + design-worker/ (server.mjs, resvg addon)
   Resources/node/bin/node         official Node 24 darwin-arm64 binary (runs the design worker)
@@ -111,6 +112,23 @@ newest 50 files from the last 30 days.
   MetricKit collects (a crash caught by an attached debugger isn't reported). A crash is
   delivered on the next launch, not as it happens. The collector uses `MXMetricManager`: its
   replacement, `MetricManager`, needs macOS/iOS 27.
+
+### PDF rendering (`vesper-pdf`)
+
+`render_pdf` renders with `vesper-pdf` (`macos/Sources/VesperPDF`), which `vesper app` runs once
+per render: JSON on stdin, `document.pdf` and `page-N.png` previews in a temp directory, a JSON
+summary on stdout, exit 2 for a rejected request. The Go side (`server/internal/pdfrender`)
+validates the request and assembles the document, so that part is tested on Linux too.
+
+- WebKit paginates through `NSPrintOperation` with page scripts off, a non-persistent data store,
+  Safe Browsing off, and a content rule list that blocks every load except `data:` URIs and the
+  bundled fonts it serves on `vesper-pdf://fonts/` (from the design worker's `fonts/`).
+- WebKit has no print header/footer templates: each is printed as its own document, one page per
+  body page, and drawn into the margin with CoreGraphics. `pageNumber`, `totalPages`, `date` and
+  `title` are filled by per-page CSS, since scripts are off.
+- PDFKit counts pages and draws previews (at most 900 px wide).
+- It needs a logged-in GUI session, which Vesper.app's children have. Its render tests
+  (`VesperPDFTests`) skip without one, as from a bare SSH shell.
 
 ## Contracts
 

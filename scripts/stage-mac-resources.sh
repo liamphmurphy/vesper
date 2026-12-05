@@ -28,7 +28,7 @@ if [[ ! -d "${repo_root}/design-worker/node_modules" ]]; then
 fi
 npm --prefix "${repo_root}/design-worker" run build
 
-# design-worker/dist contains server.mjs, @resvg/resvg-js, pdfjs runtime, and bundled fonts.
+# design-worker/dist contains server.mjs, @resvg/resvg-js, and bundled fonts.
 rm -rf "${res_dir}/design-worker" "${res_dir}/web"
 mkdir -p "${res_dir}/design-worker"
 cp -R "${repo_root}/design-worker/dist/." "${res_dir}/design-worker/"
@@ -66,6 +66,20 @@ if [[ "$(uname -s)" == "Darwin" ]] && command -v swift >/dev/null 2>&1; then
 elif [[ -x "${repo_root}/macos/.build/release/vesper-embed" ]]; then
   cp -f "${repo_root}/macos/.build/release/vesper-embed" "${res_dir}/bin/vesper-embed"
   chmod 0755 "${res_dir}/bin/vesper-embed"
+fi
+
+# Stage the native offline HTML-to-PDF helper behind render_pdf (server/internal/pdfrender).
+if [[ "$(uname -s)" == "Darwin" ]] && command -v swift >/dev/null 2>&1; then
+  echo "Building vesper-pdf (darwin/arm64) WebKit PDF helper..."
+  swift build --package-path "${repo_root}/macos" -c release --product vesper-pdf
+  pdf_bin="$(swift build --package-path "${repo_root}/macos" -c release --show-bin-path)/vesper-pdf"
+  if [[ -x "${pdf_bin}" ]]; then
+    cp -f "${pdf_bin}" "${res_dir}/bin/vesper-pdf"
+    chmod 0755 "${res_dir}/bin/vesper-pdf"
+  fi
+elif [[ -x "${repo_root}/macos/.build/release/vesper-pdf" ]]; then
+  cp -f "${repo_root}/macos/.build/release/vesper-pdf" "${res_dir}/bin/vesper-pdf"
+  chmod 0755 "${res_dir}/bin/vesper-pdf"
 fi
 
 if [[ ! -s "${img_cache}/vmlinux" ]]; then
