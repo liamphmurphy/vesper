@@ -51,7 +51,7 @@ Examples:
 // playwrightVersion pins the Chromium build `screenshot` downloads when the
 // image has none. It matches PLAYWRIGHT_VERSION in deploy/agent-base/Dockerfile,
 // whose install-deps step installs the system libraries this build needs.
-const playwrightVersion = "1.65.1"
+const playwrightVersion = "1.65.2"
 
 // imageBrowserDir is where the VM image keeps the Chromium it ships for
 // `screenshot`. It's apart from PLAYWRIGHT_BROWSERS_PATH, which belongs to

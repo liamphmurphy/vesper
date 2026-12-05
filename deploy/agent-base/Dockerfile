@@ -56,8 +56,8 @@ ENV NIX_REMOTE=daemon
 ENV PATH="/home/node/.nix-profile/bin:${PATH}:/nix/var/nix/profiles/default/bin"
 
 # Harness CLI versions (adapters in server/internal/harness).
-ARG CLAUDE_CODE_VERSION=2.1.330
-ARG CODEX_VERSION=0.171.0
+ARG CLAUDE_CODE_VERSION=2.1.337
+ARG CODEX_VERSION=0.174.0
 RUN npm install -g --no-fund --no-audit \
       @anthropic-ai/claude-code@${CLAUDE_CODE_VERSION} @openai/codex@${CODEX_VERSION} \
  && npm cache clean --force
@@ -68,9 +68,9 @@ RUN npm install -g --no-fund --no-audit \
 # A failed install fails the build: an image without agy breaks every Antigravity
 # turn. Pass --build-arg INSTALL_ANTIGRAVITY=false to omit it.
 ARG INSTALL_ANTIGRAVITY=true
-ARG AGY_RELEASE=1.5.20-6722198040346624
-ARG AGY_SHA512_AMD64=18f3e9fde2aa605762b1b0950915fa6675ec19c2fbc207119ef20b1e8ff02ff6a85e5c7b90e3db44004127dc32bd0b5da717284624d339b7c559a143a30f2f4c
-ARG AGY_SHA512_ARM64=03b1ead36217ab57eb10ab7ddeb2957133da12011b8b579786419a35c51a94757a66240af2cbd0e6de20a29020f9c8447d46baf8e812330f3f351e247f3755df
+ARG AGY_RELEASE=1.5.25-4542227695927296
+ARG AGY_SHA512_AMD64=b14aeb6be86ba4111ed327e18c6b7b624bb17d34dbf9d72b9e3abb77af7caf1108a45fe6f480764f1e95adeb684bc4112642bc0ce4d5a7637a6eef74edf85e0a
+ARG AGY_SHA512_ARM64=dc0b974affde9623b159eec34d72fd48f0d220538a7fa60c68ff78615e65b732a3e02069f0c46c3c7d25493a19f9a6da6fe60dd71d35dc3eb1dc5718b747d446
 RUN if [ "$INSTALL_ANTIGRAVITY" = true ]; then \
       set -eu; \
       arch="$(dpkg --print-architecture)"; \
@@ -90,7 +90,7 @@ ENV AGY_CLI_DISABLE_AUTO_UPDATE=1
 
 # Browser system libraries are installed once in the image. Browser revisions
 # follow each project's Playwright lockfile and live in the persistent cache.
-ARG PLAYWRIGHT_VERSION=1.65.1
+ARG PLAYWRIGHT_VERSION=1.65.2
 RUN npx --yes playwright@${PLAYWRIGHT_VERSION} install-deps chromium
 
 # `screenshot` (cmd/vesper-screenshot) needs a browser in every run, whatever
