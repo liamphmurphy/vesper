@@ -926,7 +926,7 @@ WHERE chat_steers.id = (
   SELECT cs.id FROM chat_steers cs WHERE cs.run_id = $1 AND cs.state = 'pending'
   ORDER BY cs.created_at, cs.id LIMIT 1 FOR UPDATE SKIP LOCKED
 )
-RETURNING id, session_id, run_id, message_id, body, state, created_at, delivered_at
+RETURNING id, session_id, run_id, message_id, body, state, created_at, delivered_at, file_path, line_number, end_line_number, hunk_context
 `
 
 func (q *Queries) ClaimNextChatSteer(ctx context.Context, runID uuid.UUID) (ChatSteer, error) {
@@ -941,6 +941,10 @@ func (q *Queries) ClaimNextChatSteer(ctx context.Context, runID uuid.UUID) (Chat
 		&i.State,
 		&i.CreatedAt,
 		&i.DeliveredAt,
+		&i.FilePath,
+		&i.LineNumber,
+		&i.EndLineNumber,
+		&i.HunkContext,
 	)
 	return i, err
 }
@@ -1232,15 +1236,19 @@ func (q *Queries) CreateChatSession(ctx context.Context, arg CreateChatSessionPa
 }
 
 const createChatSteer = `-- name: CreateChatSteer :one
-INSERT INTO chat_steers (session_id, run_id, message_id, body)
-VALUES ($1, $2, $3, $4) RETURNING id, session_id, run_id, message_id, body, state, created_at, delivered_at
+INSERT INTO chat_steers (session_id, run_id, message_id, body, file_path, line_number, end_line_number, hunk_context)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id, session_id, run_id, message_id, body, state, created_at, delivered_at, file_path, line_number, end_line_number, hunk_context
 `
 
 type CreateChatSteerParams struct {
-	SessionID uuid.UUID
-	RunID     uuid.UUID
-	MessageID uuid.UUID
-	Body      string
+	SessionID     uuid.UUID
+	RunID         uuid.UUID
+	MessageID     uuid.UUID
+	Body          string
+	FilePath      *string
+	LineNumber    *int32
+	EndLineNumber *int32
+	HunkContext   *string
 }
 
 func (q *Queries) CreateChatSteer(ctx context.Context, arg CreateChatSteerParams) (ChatSteer, error) {
@@ -1249,6 +1257,10 @@ func (q *Queries) CreateChatSteer(ctx context.Context, arg CreateChatSteerParams
 		arg.RunID,
 		arg.MessageID,
 		arg.Body,
+		arg.FilePath,
+		arg.LineNumber,
+		arg.EndLineNumber,
+		arg.HunkContext,
 	)
 	var i ChatSteer
 	err := row.Scan(
@@ -1260,6 +1272,10 @@ func (q *Queries) CreateChatSteer(ctx context.Context, arg CreateChatSteerParams
 		&i.State,
 		&i.CreatedAt,
 		&i.DeliveredAt,
+		&i.FilePath,
+		&i.LineNumber,
+		&i.EndLineNumber,
+		&i.HunkContext,
 	)
 	return i, err
 }
@@ -1609,6 +1625,20 @@ func (q *Queries) DefaultChatAgent(ctx context.Context, workspaceID uuid.UUID) (
 	return i, err
 }
 
+const deleteChatMessageByID = `-- name: DeleteChatMessageByID :exec
+DELETE FROM chat_messages WHERE id = $1 AND session_id = $2
+`
+
+type DeleteChatMessageByIDParams struct {
+	ID        uuid.UUID
+	SessionID uuid.UUID
+}
+
+func (q *Queries) DeleteChatMessageByID(ctx context.Context, arg DeleteChatMessageByIDParams) error {
+	_, err := q.db.Exec(ctx, deleteChatMessageByID, arg.ID, arg.SessionID)
+	return err
+}
+
 const deleteChatMessagesAfter = `-- name: DeleteChatMessagesAfter :exec
 DELETE FROM chat_messages WHERE session_id = $1 AND seq > $2
 `
@@ -1630,6 +1660,37 @@ DELETE FROM chat_sessions WHERE id = $1
 func (q *Queries) DeleteChatSession(ctx context.Context, id uuid.UUID) error {
 	_, err := q.db.Exec(ctx, deleteChatSession, id)
 	return err
+}
+
+const deletePendingChatSteer = `-- name: DeletePendingChatSteer :one
+DELETE FROM chat_steers
+WHERE id = $1 AND session_id = $2 AND state = 'pending'
+RETURNING id, session_id, run_id, message_id, body, state, created_at, delivered_at, file_path, line_number, end_line_number, hunk_context
+`
+
+type DeletePendingChatSteerParams struct {
+	ID        uuid.UUID
+	SessionID uuid.UUID
+}
+
+func (q *Queries) DeletePendingChatSteer(ctx context.Context, arg DeletePendingChatSteerParams) (ChatSteer, error) {
+	row := q.db.QueryRow(ctx, deletePendingChatSteer, arg.ID, arg.SessionID)
+	var i ChatSteer
+	err := row.Scan(
+		&i.ID,
+		&i.SessionID,
+		&i.RunID,
+		&i.MessageID,
+		&i.Body,
+		&i.State,
+		&i.CreatedAt,
+		&i.DeliveredAt,
+		&i.FilePath,
+		&i.LineNumber,
+		&i.EndLineNumber,
+		&i.HunkContext,
+	)
+	return i, err
 }
 
 const deleteStaleChatAttachments = `-- name: DeleteStaleChatAttachments :many
@@ -1909,6 +1970,35 @@ func (q *Queries) GetChatSession(ctx context.Context, arg GetChatSessionParams) 
 		&i.CoordinatorDigest,
 		&i.TokenBudgetCap,
 		&i.BudgetPausedReason,
+	)
+	return i, err
+}
+
+const getChatSteer = `-- name: GetChatSteer :one
+SELECT id, session_id, run_id, message_id, body, state, created_at, delivered_at, file_path, line_number, end_line_number, hunk_context FROM chat_steers WHERE id = $1 AND session_id = $2
+`
+
+type GetChatSteerParams struct {
+	ID        uuid.UUID
+	SessionID uuid.UUID
+}
+
+func (q *Queries) GetChatSteer(ctx context.Context, arg GetChatSteerParams) (ChatSteer, error) {
+	row := q.db.QueryRow(ctx, getChatSteer, arg.ID, arg.SessionID)
+	var i ChatSteer
+	err := row.Scan(
+		&i.ID,
+		&i.SessionID,
+		&i.RunID,
+		&i.MessageID,
+		&i.Body,
+		&i.State,
+		&i.CreatedAt,
+		&i.DeliveredAt,
+		&i.FilePath,
+		&i.LineNumber,
+		&i.EndLineNumber,
+		&i.HunkContext,
 	)
 	return i, err
 }
@@ -2319,6 +2409,51 @@ func (q *Queries) ListChatSessions(ctx context.Context, arg ListChatSessionsPara
 	return items, nil
 }
 
+const listChatSteers = `-- name: ListChatSteers :many
+SELECT id, session_id, run_id, message_id, body, state, created_at, delivered_at, file_path, line_number, end_line_number, hunk_context FROM chat_steers
+WHERE session_id = $1
+ORDER BY created_at DESC, id DESC
+LIMIT $2
+`
+
+type ListChatSteersParams struct {
+	SessionID uuid.UUID
+	RowLimit  int32
+}
+
+func (q *Queries) ListChatSteers(ctx context.Context, arg ListChatSteersParams) ([]ChatSteer, error) {
+	rows, err := q.db.Query(ctx, listChatSteers, arg.SessionID, arg.RowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ChatSteer{}
+	for rows.Next() {
+		var i ChatSteer
+		if err := rows.Scan(
+			&i.ID,
+			&i.SessionID,
+			&i.RunID,
+			&i.MessageID,
+			&i.Body,
+			&i.State,
+			&i.CreatedAt,
+			&i.DeliveredAt,
+			&i.FilePath,
+			&i.LineNumber,
+			&i.EndLineNumber,
+			&i.HunkContext,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listChatTicketRuns = `-- name: ListChatTicketRuns :many
 SELECT r.id AS run_id, ctr.message_id, r.state, r.wait_reason, r.started_at, r.ended_at, r.cost_usd_micros,
   t.key AS ticket_key, t.title AS ticket_title, t.pr_url, t.pr_state, t.branch, p.repo_url AS repository, a.handle AS agent_handle,
@@ -2404,6 +2539,129 @@ func (q *Queries) ListChatTicketRuns(ctx context.Context, chatID uuid.UUID) ([]L
 			&i.ApprovalAction,
 			&i.ApprovalRisk,
 			&i.ApprovalDetail,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listChatVisualAttachments = `-- name: ListChatVisualAttachments :many
+SELECT a.id, a.message_id, a.filename, a.content_type, a.size_bytes, a.source, a.created_at,
+       m.seq AS message_seq, m.role AS message_role
+FROM chat_attachments a
+JOIN chat_messages m ON m.id = a.message_id
+WHERE m.session_id = $1
+  AND a.content_type LIKE 'image/%'
+ORDER BY a.created_at DESC, a.id DESC
+LIMIT $2
+`
+
+type ListChatVisualAttachmentsParams struct {
+	SessionID uuid.UUID
+	RowLimit  int32
+}
+
+type ListChatVisualAttachmentsRow struct {
+	ID          uuid.UUID
+	MessageID   *uuid.UUID
+	Filename    string
+	ContentType string
+	SizeBytes   int64
+	Source      string
+	CreatedAt   time.Time
+	MessageSeq  int64
+	MessageRole string
+}
+
+func (q *Queries) ListChatVisualAttachments(ctx context.Context, arg ListChatVisualAttachmentsParams) ([]ListChatVisualAttachmentsRow, error) {
+	rows, err := q.db.Query(ctx, listChatVisualAttachments, arg.SessionID, arg.RowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListChatVisualAttachmentsRow{}
+	for rows.Next() {
+		var i ListChatVisualAttachmentsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.MessageID,
+			&i.Filename,
+			&i.ContentType,
+			&i.SizeBytes,
+			&i.Source,
+			&i.CreatedAt,
+			&i.MessageSeq,
+			&i.MessageRole,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listChatVisualLibraryItems = `-- name: ListChatVisualLibraryItems :many
+SELECT l.id, l.message_id, l.filename, l.content_type, l.size_bytes, l.source, l.created_at,
+       m.seq AS message_seq
+FROM library_items l
+LEFT JOIN chat_messages m ON m.id = l.message_id
+WHERE l.chat_id = $1
+  AND l.workspace_id = $2
+  AND l.user_id = $3
+  AND l.content_type LIKE 'image/%'
+ORDER BY l.created_at DESC, l.id DESC
+LIMIT $4
+`
+
+type ListChatVisualLibraryItemsParams struct {
+	ChatID      *uuid.UUID
+	WorkspaceID uuid.UUID
+	UserID      uuid.UUID
+	RowLimit    int32
+}
+
+type ListChatVisualLibraryItemsRow struct {
+	ID          uuid.UUID
+	MessageID   *uuid.UUID
+	Filename    string
+	ContentType string
+	SizeBytes   int64
+	Source      string
+	CreatedAt   time.Time
+	MessageSeq  *int64
+}
+
+func (q *Queries) ListChatVisualLibraryItems(ctx context.Context, arg ListChatVisualLibraryItemsParams) ([]ListChatVisualLibraryItemsRow, error) {
+	rows, err := q.db.Query(ctx, listChatVisualLibraryItems,
+		arg.ChatID,
+		arg.WorkspaceID,
+		arg.UserID,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListChatVisualLibraryItemsRow{}
+	for rows.Next() {
+		var i ListChatVisualLibraryItemsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.MessageID,
+			&i.Filename,
+			&i.ContentType,
+			&i.SizeBytes,
+			&i.Source,
+			&i.CreatedAt,
+			&i.MessageSeq,
 		); err != nil {
 			return nil, err
 		}
@@ -4741,7 +4999,7 @@ WHERE chat_steers.id = (
   SELECT cs.id FROM chat_steers cs WHERE cs.run_id = $1 AND cs.state = 'pending'
   ORDER BY cs.created_at, cs.id LIMIT 1 FOR UPDATE SKIP LOCKED
 )
-RETURNING id, session_id, run_id, message_id, body, state, created_at, delivered_at
+RETURNING id, session_id, run_id, message_id, body, state, created_at, delivered_at, file_path, line_number, end_line_number, hunk_context
 `
 
 func (q *Queries) TakeNextPendingChatSteer(ctx context.Context, runID uuid.UUID) (ChatSteer, error) {
@@ -4756,6 +5014,10 @@ func (q *Queries) TakeNextPendingChatSteer(ctx context.Context, runID uuid.UUID)
 		&i.State,
 		&i.CreatedAt,
 		&i.DeliveredAt,
+		&i.FilePath,
+		&i.LineNumber,
+		&i.EndLineNumber,
+		&i.HunkContext,
 	)
 	return i, err
 }

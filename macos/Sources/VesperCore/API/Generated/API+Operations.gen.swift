@@ -1195,6 +1195,50 @@ extension API {
         )
     }
 
+    /// Current Step Into Run (/dev microVM co-editing) state for this chat
+    ///
+    /// `GET /chats/{id}/dev-session`
+    public static func getChatDevSession(id: Swift.String) -> APIRequest<ChatDevSession> {
+        return APIRequest(
+            method: "GET", template: "/chats/{id}/dev-session",
+            path: "/api/v1/chats/\(APIPath.escape(id))/dev-session",
+            query: [], headers: [:], body: nil, decode: .json
+        )
+    }
+
+    /// Detach the Step Into Run PTY without discarding edits or starting a turn
+    ///
+    /// `DELETE /chats/{id}/dev-session`
+    public static func detachChatDevSession(id: Swift.String) -> APIRequest<ChatDevSession> {
+        return APIRequest(
+            method: "DELETE", template: "/chats/{id}/dev-session",
+            path: "/api/v1/chats/\(APIPath.escape(id))/dev-session",
+            query: [], headers: [:], body: nil, decode: .json
+        )
+    }
+
+    /// Step Into Run — pause an active turn at a checkpoint and attach /dev LazyVim & tmux to the run microVM
+    ///
+    /// `POST /chats/{id}/dev-session/attach`
+    public static func attachChatDevSession(id: Swift.String, body: ChatDevSessionAttachRequest? = nil) -> APIRequest<ChatDevSession> {
+        return APIRequest(
+            method: "POST", template: "/chats/{id}/dev-session/attach",
+            path: "/api/v1/chats/\(APIPath.escape(id))/dev-session/attach",
+            query: [], headers: [:], body: body.map { APIRequestBody.json($0) }, decode: .json
+        )
+    }
+
+    /// Hand control back from /dev to the persona (or revert manual edits)
+    ///
+    /// `POST /chats/{id}/dev-session/hand-back`
+    public static func handBackChatDevSession(id: Swift.String, body: ChatDevSessionHandBackRequest? = nil) -> APIRequest<ChatDevSession> {
+        return APIRequest(
+            method: "POST", template: "/chats/{id}/dev-session/hand-back",
+            path: "/api/v1/chats/\(APIPath.escape(id))/dev-session/hand-back",
+            query: [], headers: [:], body: body.map { APIRequestBody.json($0) }, decode: .json
+        )
+    }
+
     /// Replace your last message and redo its turn
     ///
     /// Removes everything after your newest message, replaces its text and
@@ -1615,14 +1659,38 @@ extension API {
     ///
     /// Injects guidance into a live chat session mid-turn when supported by
     /// the harness (or falls back to an interrupt/next-turn handoff otherwise).
-    /// Returns 201 with the steer record and saved user message id.
+    /// Optionally anchors the steer to a file path and line range from the
+    /// Live Turn Workbench diff. Returns 201 with the steer record and saved
+    /// user message id.
     ///
     /// `POST /chats/{id}/steer`
-    public static func steerChat(id: Swift.String, body: ChatMessageEdit) -> APIRequest<ChatSteer> {
+    public static func steerChat(id: Swift.String, body: ChatSteerCreate) -> APIRequest<ChatSteer> {
         return APIRequest(
             method: "POST", template: "/chats/{id}/steer",
             path: "/api/v1/chats/\(APIPath.escape(id))/steer",
             query: [], headers: [:], body: APIRequestBody.json(body), decode: .json
+        )
+    }
+
+    /// List queued and recent mid-turn steers for a chat
+    ///
+    /// `GET /chats/{id}/steers`
+    public static func listChatSteers(id: Swift.String) -> APIRequest<ChatSteerList> {
+        return APIRequest(
+            method: "GET", template: "/chats/{id}/steers",
+            path: "/api/v1/chats/\(APIPath.escape(id))/steers",
+            query: [], headers: [:], body: nil, decode: .json
+        )
+    }
+
+    /// Withdraw a pending mid-turn steer before delivery
+    ///
+    /// `DELETE /chats/{id}/steers/{steerId}`
+    public static func deleteChatSteer(id: Swift.String, steerId: Swift.String) -> APIRequest<APIEmpty> {
+        return APIRequest(
+            method: "DELETE", template: "/chats/{id}/steers/{steerId}",
+            path: "/api/v1/chats/\(APIPath.escape(id))/steers/\(APIPath.escape(steerId))",
+            query: [], headers: [:], body: nil, decode: .empty
         )
     }
 
@@ -1692,6 +1760,17 @@ extension API {
             method: "GET", template: "/chats/{id}/videos/{videoId}/frames/{kind}/{idx}",
             path: "/api/v1/chats/\(APIPath.escape(id))/videos/\(APIPath.escape(videoId))/frames/\(APIPath.escape(kind))/\(APIPath.escape(idx))",
             query: _query, headers: [:], body: nil, decode: .raw
+        )
+    }
+
+    /// List visual screenshots and image captures recorded in a chat
+    ///
+    /// `GET /chats/{id}/visual-captures`
+    public static func listChatVisualCaptures(id: Swift.String) -> APIRequest<ChatVisualCaptureList> {
+        return APIRequest(
+            method: "GET", template: "/chats/{id}/visual-captures",
+            path: "/api/v1/chats/\(APIPath.escape(id))/visual-captures",
+            query: [], headers: [:], body: nil, decode: .json
         )
     }
 

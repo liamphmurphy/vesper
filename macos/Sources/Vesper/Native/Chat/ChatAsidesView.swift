@@ -194,7 +194,7 @@ private struct ChatAsideCardView: View {
                         API.queueChatFollowup(id: parentChatId, body: API.ChatMessageEdit(body: content.question))
                     }
                     actionButton("Steer with this", systemImage: "bolt") {
-                        API.steerChat(id: parentChatId, body: API.ChatMessageEdit(body: content.question))
+                        API.steerChat(id: parentChatId, body: API.ChatSteerCreate(body: content.question))
                     }
                 }
             }

@@ -95,14 +95,6 @@ struct NativeInspectorPanelHost: View {
                         )
                         .id(spec.key)
                     }
-                case "chat.playground":
-                    if let chatId = props["chatId"] as? String, !chatId.isEmpty {
-                        ChatPlaygroundPanelView(
-                            chatId: chatId,
-                            onOpenPlayground: onOpenPlayground
-                        )
-                        .id(spec.key)
-                    }
                 default:
                     EmptyView()
                 }
@@ -734,9 +726,9 @@ private struct ChatCanvasDetailPanelView: View {
     }
 }
 
-// MARK: - chat.playground
+// MARK: - chat.playground (embedded inside Live Turn Workbench → Visual)
 
-private struct ChatPlaygroundPanelView: View {
+struct ChatPlaygroundPanelView: View {
     @Environment(NativeScreenContext.self) private var context
     @Environment(\.vesperTheme) private var theme
 

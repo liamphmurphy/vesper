@@ -56,8 +56,10 @@ final class ChatScreenModel {
     var threadMessageId: String?
     var threadInitialDraft: String?
     var forceShowCode = false
-    var turnInspectorStartInReview = false
+    var workbenchInitialMode: ChatInspectorLogic.WorkbenchMode? = nil
     var startingPlayground = false
+    var steppingIntoRun = false
+    var handingBackDevSession = false
     var stoppingChatId: String? = nil
     var submittingChatId: String? = nil
     var mutatingScheduleTaskId: String? = nil
@@ -80,7 +82,7 @@ final class ChatScreenModel {
         threadMessageId = nil
         threadInitialDraft = nil
         forceShowCode = false
-        turnInspectorStartInReview = false
+        workbenchInitialMode = nil
         startingPlayground = false
         scrollToMessageRequest = nil
         focusedTurnMessageId = nil
@@ -173,6 +175,10 @@ struct ChatScreen: View {
         chatId.map { API.getChat(id: $0) }
     }
 
+    private var devSessionRequest: APIRequest<API.ChatDevSession>? {
+        chatId.map { API.getChatDevSession(id: $0) }
+    }
+
     var body: some View {
         let store = context.store
         let boot = store.entry(Self.bootRequest).data
@@ -185,6 +191,7 @@ struct ChatScreen: View {
         let repositories = store.entry(Self.repositoriesRequest).data ?? []
         let promptTemplates = store.entry(Self.promptTemplatesRequest).data?.templates ?? []
         let session = sessionRequest.flatMap { store.entry($0).data }
+        let devSession = devSessionRequest.flatMap { store.entry($0).data }
         let activePersona = resolvedPersona(session: session, personas: personas)
         let messagesEntry = messagesRequest.map { store.entry($0) }
         let messages = messagesEntry?.data?.messages ?? []
@@ -221,6 +228,7 @@ struct ChatScreen: View {
             } else {
                 headerBar(
                     session: session,
+                    devSession: devSession,
                     personas: personas,
                     activePersona: activePersona,
                     messages: messages,
@@ -257,6 +265,17 @@ struct ChatScreen: View {
                 }
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     VStack(spacing: 0) {
+                        if let chatId, let devSession,
+                           DevTerminalLogic.isChatSessionActive(devSession) || devSession.state == .error {
+                            stepIntoRunBanner(chatId: chatId, devSession: devSession)
+                        }
+                        if let chatId {
+                            let allSteers = store.entry(API.listChatSteers(id: chatId)).data?.steers ?? []
+                            let pendingSteers = ChatInspectorLogic.pendingSteers(from: allSteers)
+                            if !pendingSteers.isEmpty {
+                                queuedSteersBanner(chatId: chatId, steers: pendingSteers)
+                            }
+                        }
                         if let session,
                            session.parentCoordinatorChatId != nil,
                            session.coordinatorState == .pausedBudget,
@@ -453,6 +472,24 @@ struct ChatScreen: View {
             applyInspectorQuery(query, canvases: currentCanvases())
         }
         .task(id: watchKey(session: session, liveSince: liveSince)) { watch(session: session, liveSince: liveSince) }
+        .task(id: "\(chatId ?? "")|\(devSession?.state.rawValue ?? "")|\(devSession?.action?.value?.rawValue ?? "")|\(windowVisible && AppPowerState.shared.isActive)") {
+            guard windowVisible && AppPowerState.shared.isActive,
+                  let devReq = devSessionRequest,
+                  let devSession else { return }
+            if DevTerminalLogic.isChatSessionBusy(devSession) {
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(1.5))
+                    if Task.isCancelled { return }
+                    _ = await context.store.refetch(devReq)
+                }
+            } else if devSession.state == .attached {
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(5))
+                    if Task.isCancelled { return }
+                    _ = await context.store.refetch(devReq)
+                }
+            }
+        }
         .task(id: windowVisible && AppPowerState.shared.isActive) {
             // Usage readings land in the background with no SSE event, so keep the composer's
             // harness usage popover fresh only while Chat is visible and Vesper is active.
@@ -791,6 +828,7 @@ struct ChatScreen: View {
 
     private func headerBar(
         session: API.ChatSession?,
+        devSession: API.ChatDevSession?,
         personas: [API.Persona],
         activePersona: API.Persona?,
         messages: [API.ChatMessage],
@@ -937,6 +975,33 @@ struct ChatScreen: View {
                 ) {
                     runScheduledTaskNow(taskId: sched.id, name: sched.name)
                 }
+            }
+
+            if let session,
+               (devSession?.available == true || !(session.repoUrl ?? "").isEmpty || session.currentRunId != nil) {
+                let isSteppedIn = devSession.map(DevTerminalLogic.isChatSessionActive) ?? false
+                Button {
+                    stepIntoRun(chatId: session.id, devSession: devSession)
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: isSteppedIn ? "terminal.fill" : "terminal")
+                            .imageScale(.small)
+                        Text(isSteppedIn ? "Stepped In · /dev" : "Step Into Run")
+                            .lineLimit(1)
+                    }
+                    .font(.system(size: theme.pointSize(.small), weight: isSteppedIn ? .semibold : .medium))
+                    .foregroundStyle(isSteppedIn ? p.accent : p.text)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(isSteppedIn ? p.accent.opacity(0.14) : p.surface, in: Capsule())
+                    .overlay(Capsule().stroke(isSteppedIn ? p.accent.opacity(0.55) : p.border, lineWidth: 1))
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(model.steppingIntoRun)
+                .help(isSteppedIn
+                      ? "Focus the /dev split pane attached to this chat\u{2019}s microVM"
+                      : "Pause the turn and attach LazyVim + tmux directly into this chat run\u{2019}s microVM")
             }
 
             if let session {
@@ -1313,12 +1378,13 @@ struct ChatScreen: View {
         }
         if let code = query["code"], code == "open" || code == "full" {
             model.forceShowCode = true
-            model.turnInspectorStartInReview = true
+            model.workbenchInitialMode = .branch
             model.inspectorTabId = ChatInspectorLogic.turnTabId
             model.inspectorOpen = true
         }
         if let pg = query["playground"], pg == "open" || pg == "full" {
-            model.inspectorTabId = ChatInspectorLogic.playgroundTabId
+            model.workbenchInitialMode = .visual
+            model.inspectorTabId = ChatInspectorLogic.turnTabId
             model.inspectorOpen = true
         }
         if let thread = query["thread"], !thread.isEmpty {
@@ -1326,42 +1392,22 @@ struct ChatScreen: View {
             model.inspectorTabId = ChatInspectorLogic.threadTabId
             model.inspectorOpen = true
         }
-        if let panel = query["panel"],
-           [
-               ChatInspectorLogic.runsTabId,
-               ChatInspectorLogic.turnTabId,
-               ChatInspectorLogic.designTabId,
-               ChatInspectorLogic.canvasTabId,
-               ChatInspectorLogic.playgroundTabId,
-               ChatInspectorLogic.codeTabId,
-               ChatInspectorLogic.threadTabId,
-               ChatInspectorLogic.outlineTabId,
-               ChatInspectorLogic.activityTabId,
-           ].contains(panel) {
-            if panel == ChatInspectorLogic.codeTabId {
-                model.forceShowCode = true
-                model.turnInspectorStartInReview = true
+        if let panel = query["panel"] {
+            if let wbMode = ChatInspectorLogic.workbenchMode(forLegacyPanel: panel) {
+                if wbMode == .branch { model.forceShowCode = true }
+                model.workbenchInitialMode = wbMode
                 model.inspectorTabId = ChatInspectorLogic.turnTabId
-            } else {
+                model.inspectorOpen = true
+            } else if [
+                ChatInspectorLogic.runsTabId,
+                ChatInspectorLogic.designTabId,
+                ChatInspectorLogic.canvasTabId,
+                ChatInspectorLogic.threadTabId,
+                ChatInspectorLogic.outlineTabId,
+                ChatInspectorLogic.relatedTabId,
+            ].contains(panel) {
                 model.inspectorTabId = panel
-            }
-            model.inspectorOpen = true
-        }
-    }
-
-    private func startSavedPlayground(chatId: String) {
-        guard !model.startingPlayground else { return }
-        model.startingPlayground = true
-        Task {
-            defer { model.startingPlayground = false }
-            do {
-                _ = try await context.store.mutate(
-                    API.chatPlaygroundAction(id: chatId, action: .start),
-                    invalidating: QueryInvalidation(resources: ["chats"])
-                )
-            } catch {
-                let msg = (error as? APIError)?.userMessage ?? error.localizedDescription
-                context.showToast(ToastItemModel(id: "chat.playground.start", title: msg, tone: .error))
+                model.inspectorOpen = true
             }
         }
     }
@@ -1414,9 +1460,9 @@ struct ChatScreen: View {
                     ChatTurnInspectorView(
                         chatId: currentChatId,
                         forceShowCode: model.forceShowCode,
-                        startInReview: model.turnInspectorStartInReview,
-                        onConsumeStartInReview: {
-                            model.turnInspectorStartInReview = false
+                        initialMode: model.workbenchInitialMode,
+                        onConsumeInitialMode: {
+                            model.workbenchInitialMode = nil
                         },
                         onOpenDesign: { designId in
                             model.activeDesignId = designId
@@ -1430,6 +1476,13 @@ struct ChatScreen: View {
                         },
                         onOpenRollback: {
                             rollbackSheetTarget = ChatRollbackTarget(chatId: currentChatId, turnArg: nil)
+                        },
+                        onStepIntoRun: {
+                            let currentDev = context.store.entry(API.getChatDevSession(id: currentChatId)).data
+                            stepIntoRun(chatId: currentChatId, devSession: currentDev)
+                        },
+                        onOpenPlaygroundURL: { url in
+                            NSWorkspace.shared.open(url)
                         },
                         focusScriptId: model.focusedScriptId
                     )
@@ -1477,16 +1530,6 @@ struct ChatScreen: View {
                         .environment(\.colorScheme, model.colorScheme)
                 )
             }
-            if tabId == ChatInspectorLogic.activityTabId,
-               let currentChatId = context.match.params["id"] {
-                return AnyView(
-                    ChatActivityInspectorView(chatId: currentChatId)
-                        .id("activity:\(currentChatId)")
-                        .environment(context)
-                        .environment(\.vesperTheme, model.theme)
-                        .environment(\.colorScheme, model.colorScheme)
-                )
-            }
             return nil
         }
     }
@@ -1502,16 +1545,9 @@ struct ChatScreen: View {
             case .inspectorSelectTab(let tabId):
                 model.inspectorTabId = tabId
                 model.inspectorOpen = true
-                if tabId == ChatInspectorLogic.playgroundTabId,
-                   let currentChatId = context.match.params["id"] {
-                    let pgState = context.store.entry(API.getChatPlayground(id: currentChatId)).data
-                    if pgState?.playground == nil && pgState?.savedSpec == true {
-                        startSavedPlayground(chatId: currentChatId)
-                    }
-                }
                 return
             case .inspectorAction(let tabId, let actionId, let itemId, _):
-                if tabId == ChatInspectorLogic.activityTabId,
+                if tabId == ChatInspectorLogic.turnTabId,
                    actionId == ChatInspectorLogic.jumpTurnActionId,
                    let itemId {
                     model.scrollToken += 1
@@ -1520,7 +1556,7 @@ struct ChatScreen: View {
                           actionId == ChatInspectorLogic.closeActionId {
                     model.threadMessageId = nil
                     if model.inspectorTabId == ChatInspectorLogic.threadTabId {
-                        model.inspectorTabId = ChatInspectorLogic.activityTabId
+                        model.inspectorTabId = ChatInspectorLogic.turnTabId
                         model.inspectorOpen = false
                     }
                 } else if tabId == ChatInspectorLogic.designTabId,
@@ -1532,7 +1568,7 @@ struct ChatScreen: View {
                 if event == "close" {
                     if tabId == ChatInspectorLogic.threadTabId {
                         model.threadMessageId = nil
-                        model.inspectorTabId = ChatInspectorLogic.activityTabId
+                        model.inspectorTabId = ChatInspectorLogic.turnTabId
                     }
                     model.inspectorOpen = false
                 } else if tabId == ChatInspectorLogic.designTabId, event == "review",
@@ -1738,7 +1774,7 @@ struct ChatScreen: View {
                 switch submission.mode {
                 case .steer:
                     _ = try await context.store.mutate(
-                        API.steerChat(id: chatId, body: API.ChatMessageEdit(body: submission.body)),
+                        API.steerChat(id: chatId, body: API.ChatSteerCreate(body: submission.body)),
                         invalidating: QueryInvalidation(resources: ["chats"])
                     )
                     return nil
@@ -2273,10 +2309,248 @@ struct ChatScreen: View {
         track(Self.scheduledTasksRequest)
         if let sessionRequest { track(sessionRequest) }
         if let messagesRequest { track(messagesRequest) }
+        if let chatId { track(API.listChatSteers(id: chatId)) }
+        if let devSessionRequest { track(devSessionRequest) }
         if session?.state == .running, let runId = session?.currentRunId, !runId.isEmpty {
             track(ChatTurnActivity.liveEventsRequest(runId: runId, since: liveSince))
         }
         watched = keys
+    }
+
+    // MARK: - Step Into Run
+
+    private func openStepIntoRunPane(chatId: String) {
+        let path = "/dev/chat/\(chatId)"
+        if let controller = context.window(), controller.canSplitPane {
+            controller.splitPane(axis: .horizontal, withPath: path)
+        } else {
+            context.openInNewTab(path)
+        }
+    }
+
+    private func stepIntoRun(chatId: String, devSession: API.ChatDevSession?) {
+        guard !model.steppingIntoRun else { return }
+        if let devSession, DevTerminalLogic.isChatSessionActive(devSession) {
+            openStepIntoRunPane(chatId: chatId)
+            return
+        }
+        model.steppingIntoRun = true
+        Task {
+            defer { model.steppingIntoRun = false }
+            do {
+                let attached = try await context.store.mutate(
+                    API.attachChatDevSession(id: chatId, body: .init()),
+                    invalidating: QueryInvalidation(resources: ["chats"])
+                )
+                context.store.setData(attached, for: API.getChatDevSession(id: chatId))
+                openStepIntoRunPane(chatId: chatId)
+            } catch {
+                let msg = (error as? APIError)?.userMessage ?? error.localizedDescription
+                context.showToast(ToastItemModel(id: "chat.step_into_run.attach", title: "Couldn\u{2019}t step into run", description: msg, tone: .error))
+            }
+        }
+    }
+
+    private func handBackStepIntoRun(chatId: String, revert: Bool, runGates: Bool) {
+        guard !model.handingBackDevSession else { return }
+        model.handingBackDevSession = true
+        Task {
+            defer { model.handingBackDevSession = false }
+            do {
+                let updated = try await context.store.mutate(
+                    API.handBackChatDevSession(
+                        id: chatId,
+                        body: .init(message: nil, revert: revert, runGates: runGates)
+                    ),
+                    invalidating: QueryInvalidation(resources: ["chats"])
+                )
+                context.store.setData(updated, for: API.getChatDevSession(id: chatId))
+                context.showToast(ToastItemModel(
+                    id: "chat.step_into_run.handback",
+                    title: revert ? "Reverted human edits" : (runGates ? "Handed back to run PR gates" : "Handed back to persona"),
+                    tone: .success
+                ))
+            } catch {
+                let msg = (error as? APIError)?.userMessage ?? error.localizedDescription
+                context.showToast(ToastItemModel(id: "chat.step_into_run.handback", title: msg, tone: .error))
+            }
+        }
+    }
+
+    private func detachStepIntoRun(chatId: String) {
+        guard !model.handingBackDevSession else { return }
+        model.handingBackDevSession = true
+        Task {
+            defer { model.handingBackDevSession = false }
+            do {
+                let updated = try await context.store.mutate(
+                    API.detachChatDevSession(id: chatId),
+                    invalidating: QueryInvalidation(resources: ["chats"])
+                )
+                context.store.setData(updated, for: API.getChatDevSession(id: chatId))
+            } catch {
+                let msg = (error as? APIError)?.userMessage ?? error.localizedDescription
+                context.showToast(ToastItemModel(id: "chat.step_into_run.detach", title: msg, tone: .error))
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func stepIntoRunBanner(chatId: String, devSession: API.ChatDevSession) -> some View {
+        let p = theme.palette
+        let isError = devSession.state == .error
+        let busy = DevTerminalLogic.isChatSessionBusy(devSession) || model.handingBackDevSession
+        let tint: Color = isError
+            ? theme.swiftUIColor("pill-blocked-fg", fallback: .red)
+            : theme.swiftUIColor("state-waiting", fallback: p.accent)
+        let sha = DevTerminalLogic.shortSha(devSession.baseSha)
+
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                HStack(spacing: 4) {
+                    Image(systemName: isError ? "exclamationmark.triangle.fill" : (busy ? "hourglass" : "lock.fill"))
+                        .font(.system(size: 10, weight: .semibold))
+                    Text(DevTerminalLogic.chatSessionLabel(devSession))
+                }
+                .font(.system(size: theme.pointSize(.micro), weight: .bold))
+                .foregroundStyle(tint)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(tint.opacity(0.16), in: RoundedRectangle(cornerRadius: 4))
+
+                if devSession.checkpointSeq > 0 || !sha.isEmpty {
+                    Text(sha.isEmpty ? "Checkpoint #\(devSession.checkpointSeq)" : "Checkpoint #\(devSession.checkpointSeq) · \(sha)")
+                        .font(.system(size: theme.pointSize(.micro), design: .monospaced))
+                        .foregroundStyle(p.secondaryText)
+                        .lineLimit(1)
+                }
+
+                Text(DevTerminalLogic.editedSummary(devSession.editedFiles))
+                    .font(.system(size: theme.pointSize(.micro), weight: .medium, design: .monospaced))
+                    .foregroundStyle(devSession.editedFiles.isEmpty ? p.tertiaryText : p.text)
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                HStack(spacing: 6) {
+                    if devSession.state == .attached {
+                        Button("Open /dev") { openStepIntoRunPane(chatId: chatId) }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        if !devSession.editedFiles.isEmpty {
+                            Button("Revert Mine") { handBackStepIntoRun(chatId: chatId, revert: true, runGates: false) }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .disabled(busy)
+                        }
+                        Button("Run PR Gates") { handBackStepIntoRun(chatId: chatId, revert: false, runGates: true) }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(busy)
+                        Button("Hand Back & Resume") { handBackStepIntoRun(chatId: chatId, revert: false, runGates: false) }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .disabled(busy)
+                    }
+                    Button("Detach") { detachStepIntoRun(chatId: chatId) }
+                        .buttonStyle(.plain)
+                        .font(.system(size: theme.pointSize(.micro), weight: .semibold))
+                        .foregroundStyle(p.secondaryText)
+                        .disabled(busy)
+                }
+            }
+
+            if isError, let err = devSession.error?.value, !err.isEmpty {
+                Text(err)
+                    .font(.system(size: theme.pointSize(.small)))
+                    .foregroundStyle(tint)
+                    .lineLimit(2)
+            } else if !devSession.editedFiles.isEmpty {
+                HStack(spacing: 6) {
+                    ForEach(Array(devSession.editedFiles.prefix(3)), id: \.path) { file in
+                        HStack(spacing: 4) {
+                            Text((file.path as NSString).lastPathComponent)
+                                .foregroundStyle(p.text)
+                            Text("+\(file.additions) −\(file.deletions)")
+                                .foregroundStyle(p.secondaryText)
+                        }
+                        .font(.system(size: theme.pointSize(.micro), design: .monospaced))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(p.surface, in: RoundedRectangle(cornerRadius: 4))
+                        .overlay(RoundedRectangle(cornerRadius: 4).stroke(p.border, lineWidth: 1))
+                        .lineLimit(1)
+                    }
+                    if devSession.editedFiles.count > 3 {
+                        Text("+\(devSession.editedFiles.count - 3) more")
+                            .font(.system(size: theme.pointSize(.micro)))
+                            .foregroundStyle(p.tertiaryText)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(tint.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(tint.opacity(0.40), lineWidth: 1))
+        .padding(.horizontal, 16)
+        .padding(.bottom, 6)
+    }
+
+    @ViewBuilder
+    private func queuedSteersBanner(chatId: String, steers: [API.ChatSteer]) -> some View {
+        let p = theme.palette
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(steers, id: \.id) { steer in
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 8) {
+                        Text(ChatInspectorLogic.steerLocationLabel(steer) != nil ? "⚡ Queued Mid-Turn Line Steer" : "⚡ Queued Mid-Turn Steer")
+                            .font(.system(size: theme.pointSize(.micro), weight: .bold))
+                            .foregroundStyle(p.accent)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(p.accent.opacity(0.18), in: RoundedRectangle(cornerRadius: 4))
+
+                        if let loc = ChatInspectorLogic.steerLocationLabel(steer) {
+                            Text(loc)
+                                .font(.system(size: theme.pointSize(.micro), design: .monospaced))
+                                .foregroundStyle(p.secondaryText)
+                        }
+
+                        Spacer(minLength: 4)
+
+                        Button("Drop") {
+                            Task {
+                                do {
+                                    _ = try await context.store.mutate(
+                                        API.deleteChatSteer(id: chatId, steerId: steer.id),
+                                        invalidating: QueryInvalidation(resources: ["chats"])
+                                    )
+                                    _ = await context.store.refetch(API.listChatSteers(id: chatId))
+                                } catch {
+                                    let msg = (error as? APIError)?.userMessage ?? error.localizedDescription
+                                    context.showToast(ToastItemModel(id: "chat.steer.drop", title: msg, tone: .error))
+                                }
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: theme.pointSize(.micro), weight: .semibold))
+                        .foregroundStyle(p.accent)
+                    }
+
+                    Text(steer.body)
+                        .font(.system(size: theme.pointSize(.small)))
+                        .foregroundStyle(p.text)
+                        .lineLimit(2)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(p.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.accent.opacity(0.45), lineWidth: 1))
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 6)
     }
 }
 

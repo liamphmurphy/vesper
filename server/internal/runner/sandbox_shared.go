@@ -36,6 +36,13 @@ type DevWorkspaceBackend interface {
 	OpenDevWorkspacePTY(ctx context.Context, workspaceID uuid.UUID, cols, rows int) (DevPTY, error)
 }
 
+// RunPTYBackend attaches an interactive Nix/LazyVim/tmux PTY and runs quick
+// checkpoint git commands directly inside an existing chat run's microVM.
+type RunPTYBackend interface {
+	OpenRunPTY(ctx context.Context, runID, workDir string, cols, rows int) (DevPTY, error)
+	ExecRunGit(ctx context.Context, runID, workDir, script string) (string, int, error)
+}
+
 // ProxyBackend gives a turn its own sandboxed Docker API.
 type ProxyBackend interface {
 	// StartDockerProxy serves a Docker API for one turn. The turn joins

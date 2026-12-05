@@ -150,6 +150,9 @@ type Runner struct {
 	Scheduled *runs.Service
 	// devWSBusy is set while tickDevWorkspace's worker runs.
 	devWSBusy atomic.Bool
+	// chatDevBusy guards tickChatDevSession; chatDevPollAt throttles live edit refreshes.
+	chatDevBusy   atomic.Bool
+	chatDevPollAt atomic.Int64
 	// Designs draws and inspects design frames linked to a ticket, which its
 	// runs receive as context; nil delivers only a note for each frame.
 	Designs DesignRenderer
@@ -259,6 +262,7 @@ func (r *Runner) Run(ctx context.Context) error {
 	r.expireModelListings(ctx)
 	r.ServePlaygrounds(ctx)
 	r.InitDevWorkspaces(ctx)
+	r.InitChatDevSessions(ctx)
 	beat := time.NewTicker(heartbeatInterval)
 	defer beat.Stop()
 	sweep := time.NewTicker(fastSweepInterval)
@@ -600,6 +604,7 @@ func (r *Runner) Tick(ctx context.Context) {
 	r.resumeHeld(ctx)
 	r.tickPlaygrounds(ctx)
 	r.tickDevWorkspace(ctx)
+	r.tickChatDevSession(ctx)
 	r.tickVMDependencies(ctx)
 	r.tickRunnerCacheJobs(ctx)
 	r.tickChecks(ctx)

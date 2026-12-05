@@ -113,40 +113,35 @@ final class ChatInspectorLogicTests: XCTestCase {
             canvases: canvases,
             liveActivity: liveActivity,
             open: true,
-            activeTabId: ChatInspectorLogic.codeTabId,
+            activeTabId: "code",
             threadMessageId: "a1"
         ))
 
-        XCTAssertEqual(model.tabs.map(\.id), ["turn", "design", "canvas", "playground", "thread", "outline", "related", "activity"])
+        XCTAssertEqual(model.tabs.map(\.id), ["turn", "design", "canvas", "thread", "outline", "related"])
         XCTAssertEqual(model.activeTabId, "turn")
 
         let turnTab = model.tabs.first { $0.id == "turn" }
+        XCTAssertEqual(turnTab?.label, "Workbench")
         XCTAssertEqual(turnTab?.kind, .native)
         XCTAssertEqual(turnTab?.width, .wide)
         XCTAssertEqual(turnTab?.busy, true)
-        XCTAssertEqual(turnTab?.badge?.text, "3")
+        // 1 file + 2 canvases + 1 playground = badge "4"
+        XCTAssertEqual(turnTab?.badge?.text, "4")
         XCTAssertNil(turnTab?.panel)
 
-        let pgTab = model.tabs.first { $0.id == "playground" }
-        XCTAssertEqual(pgTab?.label, "Playground (starting)")
-        XCTAssertEqual(pgTab?.busy, true)
-        XCTAssertEqual(pgTab?.panel?.kind, "chat.playground")
+        // Activity sections now live on the consolidated Workbench tab (Trace mode).
+        XCTAssertEqual(turnTab?.sections?.map(\.id), ["summary", "live", "turns"])
+        let summaryFacts = turnTab?.sections?.first?.items ?? []
+        XCTAssertTrue(summaryFacts.contains(where: { $0.id == "repo" && $0.value == "liamphmurphy/Vesper" }))
+        let liveSteps = turnTab?.sections?[1].items.first(where: { $0.id == "live_steps" })?.steps ?? []
+        XCTAssertEqual(liveSteps.map(\.state), [.done, .current])
+        let turnRow = turnTab?.sections?[2].items.first?.rows?.first
+        XCTAssertEqual(turnRow?.id, "a1")
+        XCTAssertEqual(turnRow?.title, "Inspect the right rail")
 
         let threadTab = model.tabs.first { $0.id == "thread" }
         XCTAssertEqual(threadTab?.kind, .native)
         XCTAssertNil(threadTab?.panel)
-
-        let activityTab = model.tabs.first { $0.id == "activity" }
-        XCTAssertEqual(activityTab?.kind, .native)
-        XCTAssertEqual(activityTab?.busy, true)
-        XCTAssertEqual(activityTab?.sections?.map(\.id), ["summary", "live", "turns"])
-        let summaryFacts = activityTab?.sections?.first?.items ?? []
-        XCTAssertTrue(summaryFacts.contains(where: { $0.id == "repo" && $0.value == "liamphmurphy/Vesper" }))
-        let liveSteps = activityTab?.sections?[1].items.first(where: { $0.id == "live_steps" })?.steps ?? []
-        XCTAssertEqual(liveSteps.map(\.state), [.done, .current])
-        let turnRow = activityTab?.sections?[2].items.first?.rows?.first
-        XCTAssertEqual(turnRow?.id, "a1")
-        XCTAssertEqual(turnRow?.title, "Inspect the right rail")
     }
 
     /// The chrome is republished whenever this model changes, and live activity is refolded on
@@ -163,22 +158,25 @@ final class ChatInspectorLogicTests: XCTestCase {
                 ),
                 open: true
             ))
-            let activity = model.tabs.first { $0.id == "activity" }
-            return activity?.sections?.first { $0.id == "live" }?.items.first { $0.id == "live_note" }?.detail
+            let workbench = model.tabs.first { $0.id == "turn" }
+            return workbench?.sections?.first { $0.id == "live" }?.items.first { $0.id == "live_note" }?.detail
         }
         XCTAssertEqual(note(elapsedMs: 12_000), "Meow is searching the code\u{2026}")
         XCTAssertEqual(note(elapsedMs: 61_000), "Meow is searching the code\u{2026} (1m)")
         XCTAssertEqual(note(elapsedMs: 61_000), note(elapsedMs: 119_000))
     }
 
-    func testPlainChatOnlyShowsActivityTabAndFallsBackWhenSelectedTabDisappears() {
+    func testPlainChatDefaultsToWorkbenchAndMapsLegacyTabs() {
         let model = ChatInspectorLogic.buildInspectorModel(ChatInspectorLogic.Input(
             chatId: "chat-2",
             session: sampleSession(id: "chat-2"),
             open: false,
-            activeTabId: ChatInspectorLogic.codeTabId
+            activeTabId: "playground"
         ))
-        XCTAssertEqual(model.tabs.map(\.id), ["turn", "outline", "related", "activity"])
-        XCTAssertEqual(model.activeTabId, "activity")
+        XCTAssertEqual(model.tabs.map(\.id), ["turn", "outline", "related"])
+        XCTAssertEqual(model.activeTabId, "turn")
+        XCTAssertEqual(ChatInspectorLogic.workbenchMode(forLegacyPanel: "code"), .branch)
+        XCTAssertEqual(ChatInspectorLogic.workbenchMode(forLegacyPanel: "playground"), .visual)
+        XCTAssertEqual(ChatInspectorLogic.workbenchMode(forLegacyPanel: "activity"), .trace)
     }
 }

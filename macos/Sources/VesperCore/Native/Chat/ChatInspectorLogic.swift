@@ -9,16 +9,52 @@ public enum ChatInspectorLogic {
     public static let turnTabId = "turn"
     public static let designTabId = "design"
     public static let canvasTabId = "canvas"
-    public static let playgroundTabId = "playground"
-    public static let codeTabId = "code"
     public static let threadTabId = "thread"
     public static let outlineTabId = "outline"
     public static let relatedTabId = "related"
-    public static let activityTabId = "activity"
 
     public static let jumpTurnActionId = "jump_turn"
     public static let closeActionId = "close"
     public static let reviewActionId = "review"
+
+    /// Sub-modes inside the consolidated Live Turn Workbench (`turnTabId`).
+    public enum WorkbenchMode: String, CaseIterable, Sendable {
+        case live = "Live"
+        case branch = "Branch"
+        case visual = "Visual"
+        case trace = "Trace"
+    }
+
+    /// Maps legacy panel identifiers (`code`, `playground`, `activity`) onto the
+    /// consolidated Live Turn Workbench mode so deep links keep working.
+    public static func workbenchMode(forLegacyPanel panel: String) -> WorkbenchMode? {
+        switch panel {
+        case "code": .branch
+        case "playground": .visual
+        case "activity": .trace
+        case turnTabId: .live
+        default: nil
+        }
+    }
+
+    /// Pending mid-turn steers still waiting for runner delivery, oldest first.
+    public static func pendingSteers(from steers: [API.ChatSteer]) -> [API.ChatSteer] {
+        steers
+            .filter { $0.state == .pending }
+            .sorted { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
+    }
+
+    /// Compact `basename:line` (or `basename:start-end`) label for an anchored steer.
+    public static func steerLocationLabel(_ steer: API.ChatSteer) -> String? {
+        guard let rawPath = steer.filePath?.value?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawPath.isEmpty else { return nil }
+        let base = rawPath.split(separator: "/").last.map(String.init) ?? rawPath
+        guard let line = steer.lineNumber?.value, line > 0 else { return base }
+        if let end = steer.endLineNumber?.value, end > line {
+            return "\(base):\(line)-\(end)"
+        }
+        return "\(base):\(line)"
+    }
 
     public struct Input: Sendable {
         public var chatId: String?
@@ -448,29 +484,11 @@ public enum ChatInspectorLogic {
         let effectiveDesignId = input.activeDesignId ?? designCanvases.last?.id
         let effectiveCanvasId = input.activeCanvasId ?? otherCanvases.last?.id
 
-        let hasCode = hasCodeReview(
-            forceShowCode: input.forceShowCode,
-            session: input.session,
-            codeReviews: input.codeReviews,
-            messages: input.messages
-        )
         let codeBusy = input.codeReviews.contains(where: \.live)
 
         let pg = input.playgroundState?.playground
         let hasPlayground = pg != nil || input.playgroundState?.savedSpec == true
         let pgBusy = input.startingPlayground || (pg.map { $0.state == .starting || $0.action?.value != nil } ?? false)
-        let pgLabel: String = {
-            guard let pg else {
-                return input.startingPlayground ? "Starting playground\u{2026}" : "Start playground"
-            }
-            switch pg.state {
-            case .running: return "Playground"
-            case .starting: return "Playground (starting)"
-            case .failed: return "Playground (failed)"
-            case .stopped: return "Playground (stopped)"
-            default: return "Playground"
-            }
-        }()
 
         let hasRuns = input.scheduledTask != nil || input.session?.scheduledTask != nil
         var tabs: [InspectorTab] = []
@@ -518,14 +536,23 @@ public enum ChatInspectorLogic {
             codeReviews: input.codeReviews,
             canvases: input.canvases
         )
+        let activitySections = buildActivitySections(
+            session: input.session,
+            messages: input.messages,
+            harnessModels: input.harnessModels,
+            costs: input.costs,
+            liveActivity: input.liveActivity
+        )
+        let workbenchBadgeCount = turnSummary.badgeCount + (hasPlayground ? 1 : 0)
         tabs.append(InspectorTab(
             id: turnTabId,
-            label: "Turn",
+            label: "Workbench",
             icon: "files",
             kind: .native,
             width: .wide,
-            busy: (isRunning || codeBusy) ? true : nil,
-            badge: turnSummary.badgeCount > 0 ? NavBadge(text: "\(turnSummary.badgeCount)", tone: .accent) : nil
+            busy: (isRunning || codeBusy || pgBusy) ? true : nil,
+            badge: workbenchBadgeCount > 0 ? NavBadge(text: "\(workbenchBadgeCount)", tone: .accent) : nil,
+            sections: activitySections
         ))
 
         if let designId = effectiveDesignId {
@@ -582,26 +609,6 @@ public enum ChatInspectorLogic {
             ))
         }
 
-        if hasPlayground {
-            let props: [String: JSONValue] = [
-                "tabId": .string(playgroundTabId),
-                "chatId": .string(chatId),
-            ]
-            tabs.append(InspectorTab(
-                id: playgroundTabId,
-                label: pgLabel,
-                icon: "playLeft",
-                kind: .panel,
-                width: .wide,
-                busy: pgBusy ? true : nil,
-                panel: InspectorLogic.makePanelSpec(
-                    kind: "chat.playground",
-                    key: "chat.playground:\(chatId)",
-                    props: props
-                )
-            ))
-        }
-
         if let threadId = input.threadMessageId, !threadId.isEmpty {
             tabs.append(InspectorTab(
                 id: threadTabId,
@@ -631,25 +638,10 @@ public enum ChatInspectorLogic {
             width: .regular
         ))
 
-        let activitySections = buildActivitySections(
-            session: input.session,
-            messages: input.messages,
-            harnessModels: input.harnessModels,
-            costs: input.costs,
-            liveActivity: input.liveActivity
-        )
-        tabs.append(InspectorTab(
-            id: activityTabId,
-            label: "Activity",
-            icon: "activity",
-            kind: .native,
-            width: .regular,
-            busy: isRunning ? true : nil,
-            sections: activitySections
-        ))
-
-        let defaultTabId = hasRuns ? runsTabId : activityTabId
-        let requestedActiveId = (input.activeTabId == codeTabId && hasCode) ? turnTabId : input.activeTabId
+        let defaultTabId = hasRuns ? runsTabId : turnTabId
+        let requestedActiveId = workbenchMode(forLegacyPanel: input.activeTabId) != nil
+            ? turnTabId
+            : input.activeTabId
         let resolvedActiveId = tabs.contains(where: { $0.id == requestedActiveId })
             ? requestedActiveId
             : defaultTabId

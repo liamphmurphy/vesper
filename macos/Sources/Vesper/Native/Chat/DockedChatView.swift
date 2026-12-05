@@ -441,7 +441,7 @@ struct DockedChatView<ContextChips: View>: View {
             switch submission.mode {
             case .steer:
                 _ = try await context.store.mutate(
-                    API.steerChat(id: chatId, body: API.ChatMessageEdit(body: preparedBody)),
+                    API.steerChat(id: chatId, body: API.ChatSteerCreate(body: preparedBody)),
                     invalidating: QueryInvalidation(resources: ["chats"])
                 )
                 return nil

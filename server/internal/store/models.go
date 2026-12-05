@@ -471,6 +471,30 @@ type ChatContextPreference struct {
 	UpdatedAt   time.Time
 }
 
+type ChatDevSession struct {
+	ChatID          uuid.UUID
+	WorkspaceID     uuid.UUID
+	UserID          uuid.UUID
+	RunID           *uuid.UUID
+	RunnerID        *string
+	Stack           *string
+	RepoUrl         string
+	RepoDir         string
+	Branch          string
+	State           string
+	Action          *string
+	ActionPayload   json.RawMessage
+	Port            *int32
+	BaseSha         string
+	CheckpointSeq   int32
+	EditedFiles     json.RawMessage
+	LastHandoffDiff string
+	LastHandoffAt   *time.Time
+	Step            *string
+	Error           *string
+	UpdatedAt       time.Time
+}
+
 type ChatFollowup struct {
 	ID        uuid.UUID
 	SessionID uuid.UUID
@@ -663,14 +687,18 @@ type ChatSpaceTask struct {
 }
 
 type ChatSteer struct {
-	ID          uuid.UUID
-	SessionID   uuid.UUID
-	RunID       uuid.UUID
-	MessageID   uuid.UUID
-	Body        string
-	State       string
-	CreatedAt   time.Time
-	DeliveredAt *time.Time
+	ID            uuid.UUID
+	SessionID     uuid.UUID
+	RunID         uuid.UUID
+	MessageID     uuid.UUID
+	Body          string
+	State         string
+	CreatedAt     time.Time
+	DeliveredAt   *time.Time
+	FilePath      *string
+	LineNumber    *int32
+	EndLineNumber *int32
+	HunkContext   *string
 }
 
 type ChatSuggestion struct {

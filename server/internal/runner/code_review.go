@@ -27,8 +27,8 @@ import (
 // chat_code_reviews.
 
 // CodeReviewInterval is how often a running turn's workspace is checked for
-// changes to show live.
-var CodeReviewInterval = 5 * time.Second
+// changes to show live in the Live Turn Workbench.
+var CodeReviewInterval = 2 * time.Second
 
 // reviewCommitLimit bounds the commits a review lists.
 const reviewCommitLimit = 100

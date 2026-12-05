@@ -1426,7 +1426,7 @@ struct MissionControlScreen: View {
             defer { steeringBusy = false }
             do {
                 try await context.store.mutate(
-                    API.steerChat(id: chatId, body: API.ChatMessageEdit(body: trimmed)),
+                    API.steerChat(id: chatId, body: API.ChatSteerCreate(body: trimmed)),
                     invalidating: QueryInvalidation(resources: ["chats"])
                 )
                 steerTargetChatId = nil

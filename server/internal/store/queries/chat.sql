@@ -659,8 +659,47 @@ ORDER BY COALESCE(last_message_at, created_at)
 LIMIT sqlc.arg(row_limit);
 
 -- name: CreateChatSteer :one
-INSERT INTO chat_steers (session_id, run_id, message_id, body)
-VALUES ($1, $2, $3, $4) RETURNING *;
+INSERT INTO chat_steers (session_id, run_id, message_id, body, file_path, line_number, end_line_number, hunk_context)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *;
+
+-- name: ListChatSteers :many
+SELECT * FROM chat_steers
+WHERE session_id = $1
+ORDER BY created_at DESC, id DESC
+LIMIT sqlc.arg(row_limit);
+
+-- name: GetChatSteer :one
+SELECT * FROM chat_steers WHERE id = $1 AND session_id = $2;
+
+-- name: DeletePendingChatSteer :one
+DELETE FROM chat_steers
+WHERE id = $1 AND session_id = $2 AND state = 'pending'
+RETURNING *;
+
+-- name: DeleteChatMessageByID :exec
+DELETE FROM chat_messages WHERE id = $1 AND session_id = $2;
+
+-- name: ListChatVisualAttachments :many
+SELECT a.id, a.message_id, a.filename, a.content_type, a.size_bytes, a.source, a.created_at,
+       m.seq AS message_seq, m.role AS message_role
+FROM chat_attachments a
+JOIN chat_messages m ON m.id = a.message_id
+WHERE m.session_id = $1
+  AND a.content_type LIKE 'image/%'
+ORDER BY a.created_at DESC, a.id DESC
+LIMIT sqlc.arg(row_limit);
+
+-- name: ListChatVisualLibraryItems :many
+SELECT l.id, l.message_id, l.filename, l.content_type, l.size_bytes, l.source, l.created_at,
+       m.seq AS message_seq
+FROM library_items l
+LEFT JOIN chat_messages m ON m.id = l.message_id
+WHERE l.chat_id = $1
+  AND l.workspace_id = $2
+  AND l.user_id = $3
+  AND l.content_type LIKE 'image/%'
+ORDER BY l.created_at DESC, l.id DESC
+LIMIT sqlc.arg(row_limit);
 
 -- name: ClaimNextChatSteer :one
 UPDATE chat_steers SET state = 'delivered', delivered_at = now()
