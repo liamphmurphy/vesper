@@ -210,34 +210,36 @@ public enum MapPlacesNav: Sendable {
             ),
         ]
 
-        if !savedPlaces.isEmpty {
-            let placeItems: [NavItem] = savedPlaces.map { place in
-                let icon: String = {
-                    switch place.kind {
-                    case "home": return "home"
-                    case "stay": return "bed"
-                    case "work": return "briefcase"
-                    default: return "pin"
-                    }
-                }()
-                let subtitle = place.address.isEmpty ? place.locationTitle : place.address
-                return NavItem(
-                    id: "\(savedPlacePrefix)\(place.id)",
-                    title: place.label,
-                    subtitle: subtitle.isEmpty ? nil : subtitle,
-                    icon: icon,
-                    trailing: place.kind == "stay" ? place.activeFrom : nil
-                )
-            }
-            sections.append(
-                NavSection(
-                    id: "saved_places",
-                    title: "Saved Places",
-                    items: placeItems,
-                    collapsible: true
-                )
+        let placeItems: [NavItem] = savedPlaces.map { place in
+            let icon: String = {
+                switch place.kind {
+                case "home": return "home"
+                case "stay": return "bed"
+                case "work": return "briefcase"
+                default: return "star"
+                }
+            }()
+            let subtitle = place.address.isEmpty ? place.locationTitle : place.address
+            return NavItem(
+                id: "\(savedPlacePrefix)\(place.id)",
+                title: place.label,
+                subtitle: subtitle.isEmpty ? nil : subtitle,
+                icon: icon,
+                trailing: place.kind == "stay" ? place.activeFrom : nil
             )
         }
+        sections.append(
+            NavSection(
+                id: "saved_places",
+                title: "Saved Places",
+                items: placeItems,
+                actions: [
+                    NavAction(id: addSavedActionId, label: "Add Favorite", icon: "plus"),
+                ],
+                collapsible: true,
+                emptyText: "No saved places yet."
+            )
+        )
 
         let selectedId: String? = selectedStopId.map { "\(stopPrefix)\($0)" }
 
