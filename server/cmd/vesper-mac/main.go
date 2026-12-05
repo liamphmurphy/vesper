@@ -9,7 +9,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	_ "embed"
 	"errors"
 	"flag"
 	"fmt"
@@ -30,7 +32,8 @@ import (
 // mirrors paths relative to it.
 const workspaceRoot = "/workspace"
 
-const usage = `usage: mac [-e KEY=VALUE]... [--pull PATH]... [--no-sync] [--] COMMAND [ARG...]
+const usage = `usage: mac [-e KEY=VALUE]... [--pull PATH]... [--screenshot PATH] [--no-sync] [--] COMMAND [ARG...]
+       mac --screenshot PATH
        mac --agent-log
 
 Runs COMMAND in this run's macOS VM, in the directory matching the current
@@ -44,6 +47,11 @@ reuse it. The macOS VM has no network access.
   -e KEY=VALUE   set an environment variable for COMMAND (repeatable)
   --pull PATH    after COMMAND, copy PATH (relative to the current directory)
                  back from the macOS VM (repeatable; even if COMMAND fails)
+  --screenshot PATH
+                 after COMMAND (or on its own), save a PNG of the macOS VM's
+                 display to PATH (relative to the current directory) here, to
+                 look at an app you changed. Open the app first: a window
+                 started with open(1) stays up between calls.
   --no-sync      skip mirroring the checkout
   --agent-log    print the end of the macOS VM's guest agent log and its newest
                  kernel panic report, then exit, to see why mac itself is
@@ -53,7 +61,13 @@ Examples:
   mac make -C macos mac-test
   mac swift test --package-path macos
   mac --pull macos/.build/test-results.xml xcodebuild test ...
+  mac open build/MyApp.app && sleep 3 && mac --no-sync --screenshot shot.png
 `
+
+// screenshotScript runs in the macOS VM; see the comments in the file.
+//
+//go:embed screenshot.sh
+var screenshotScript string
 
 type multiFlag []string
 
@@ -73,6 +87,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.Var(&pulls, "pull", "")
 	noSync := fs.Bool("no-sync", false, "")
 	agentLog := fs.Bool("agent-log", false, "")
+	screenshot := fs.String("screenshot", "", "")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -81,7 +96,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	argv := fs.Args()
 	if *agentLog {
-		if len(argv) > 0 || len(envs) > 0 || len(pulls) > 0 || *noSync {
+		if len(argv) > 0 || len(envs) > 0 || len(pulls) > 0 || *noSync || *screenshot != "" {
 			fmt.Fprintln(stderr, "mac: --agent-log takes no command or other flags")
 			return 2
 		}
@@ -96,8 +111,16 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprint(stdout, log)
 		return 0
 	}
-	if len(argv) == 0 {
+	if len(argv) == 0 && *screenshot == "" {
 		fs.Usage()
+		return 2
+	}
+	if len(argv) == 0 && (len(envs) > 0 || len(pulls) > 0) {
+		fmt.Fprintln(stderr, "mac: -e and --pull need a COMMAND")
+		return 2
+	}
+	if *screenshot != "" && !strings.EqualFold(filepath.Ext(*screenshot), ".png") {
+		fmt.Fprintf(stderr, "mac: --screenshot %s: the capture is a PNG, so name it .png\n", *screenshot)
 		return 2
 	}
 	env := map[string]string{}
@@ -136,13 +159,21 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		pullPaths = append(pullPaths, rel)
 	}
+	var shotPath string
+	if *screenshot != "" {
+		if shotPath, err = guestproto.CleanMacPath(filepath.ToSlash(filepath.Join(relCwd, *screenshot)), false); err != nil {
+			fmt.Fprintf(stderr, "mac: --screenshot %s: %v\n", *screenshot, err)
+			return 2
+		}
+	}
 
 	c := &macclient.Client{BaseURL: "http://" + microvm.InternalMacHost, Status: stderr}
 	if err := c.Start(ctx); err != nil {
 		fmt.Fprintf(stderr, "mac: %v\n", err)
 		return 1
 	}
-	if !*noSync {
+	// A screenshot on its own reads the display, not the checkout.
+	if !*noSync && len(argv) > 0 {
 		top, err := gitTopLevel(ctx, cwd)
 		if err != nil {
 			fmt.Fprintf(stderr, "mac: %v (run mac inside a git checkout, or pass --no-sync)\n", err)
@@ -159,11 +190,24 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
-	code, err := c.Exec(ctx, guestproto.MacExecReq{Argv: argv, Dir: relCwd, Env: env}, stdout, stderr)
-	if err != nil {
-		fmt.Fprintf(stderr, "mac: %v\n", err)
-		if code <= 0 {
-			code = 1
+	code := 0
+	if len(argv) > 0 {
+		code, err = c.Exec(ctx, guestproto.MacExecReq{Argv: argv, Dir: relCwd, Env: env}, stdout, stderr)
+		if err != nil {
+			fmt.Fprintf(stderr, "mac: %v\n", err)
+			if code <= 0 {
+				code = 1
+			}
+		}
+	}
+	// Like --pull, the capture happens even if COMMAND failed: the screen
+	// then shows the failure.
+	if shotPath != "" && ctx.Err() == nil {
+		if serr := captureDisplay(ctx, c, shotPath, *screenshot, stdout, stderr); serr != nil {
+			fmt.Fprintf(stderr, "mac: --screenshot: %v\n", serr)
+			if code == 0 {
+				code = 1
+			}
 		}
 	}
 	if len(pullPaths) > 0 && ctx.Err() == nil {
@@ -175,6 +219,25 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	return code
+}
+
+// captureDisplay saves the macOS VM's display to shotPath (relative to the
+// workspace root) there, copies it back and reports it under the name the
+// caller gave.
+func captureDisplay(ctx context.Context, c *macclient.Client, shotPath, name string, stdout, stderr io.Writer) error {
+	var size, log bytes.Buffer
+	code, err := c.Exec(ctx, guestproto.MacExecReq{Argv: []string{"/bin/sh", "-c", screenshotScript, "sh", shotPath}}, &size, &log)
+	if err != nil {
+		return err
+	}
+	if code != 0 {
+		return fmt.Errorf("the capture in the macOS VM exited %d: %s", code, strings.TrimSpace(log.String()))
+	}
+	if err := c.Pull(ctx, workspaceRoot, []string{shotPath}, stderr); err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "%s (%s)\n", name, strings.TrimSpace(size.String()))
+	return nil
 }
 
 func gitTopLevel(ctx context.Context, dir string) (string, error) {
