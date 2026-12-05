@@ -92,6 +92,8 @@ public struct ParsedChatMessage: Sendable, Equatable {
     public var sources: [ChatListedSource]
     public var mentions: [String]
     public var entityRefs: [ChatEntityRef]
+    /// Number of valid ` ```map ` blocks omitted because the host renders them on a main map canvas.
+    public var suppressedMapCount: Int
 
     public var hasWorkflowRunSegment: Bool {
         segments.contains { if case .workflowRun = $0 { return true }; return false }
@@ -107,7 +109,8 @@ public struct ParsedChatMessage: Sendable, Equatable {
         segments: [ChatMessageSegment],
         sources: [ChatListedSource] = [],
         mentions: [String] = [],
-        entityRefs: [ChatEntityRef] = []
+        entityRefs: [ChatEntityRef] = [],
+        suppressedMapCount: Int = 0
     ) {
         self.typedBody = typedBody
         self.context = context
@@ -115,6 +118,7 @@ public struct ParsedChatMessage: Sendable, Equatable {
         self.sources = sources
         self.mentions = mentions
         self.entityRefs = entityRefs
+        self.suppressedMapCount = suppressedMapCount
     }
 }
 
@@ -244,32 +248,97 @@ public enum ChatTranscriptLogic {
         _ rawBody: String,
         extractSources: Bool = true,
         knownPersonaNames: [String] = [],
-        interactiveChecklists: Bool? = nil
+        interactiveChecklists: Bool? = nil,
+        suppressInlineMaps: Bool = false
     ) -> ParsedChatMessage {
         let context = stripContext(rawBody)
         let (bodyWithoutSources, sources) = extractSources ? splitSourceList(context.typedBody) : (context.typedBody, [])
         let numberedCitations = sources.compactMap(\.number)
         let mentions = parseMentions(in: bodyWithoutSources, knownNames: knownPersonaNames)
         let enableChecklists = interactiveChecklists ?? extractSources
-        let segments = parseSegments(bodyWithoutSources, citationNumbers: numberedCitations, interactiveChecklists: enableChecklists)
+        let parsed = parseSegmentsWithMetadata(
+            bodyWithoutSources,
+            citationNumbers: numberedCitations,
+            interactiveChecklists: enableChecklists,
+            suppressInlineMaps: suppressInlineMaps
+        )
         let entityRefs = extractSources ? ChatEntityRefExtractor.extract(from: bodyWithoutSources) : []
         return ParsedChatMessage(
             typedBody: context.typedBody,
             context: context,
-            segments: segments,
+            segments: parsed.segments,
             sources: sources,
             mentions: mentions,
-            entityRefs: entityRefs
+            entityRefs: entityRefs,
+            suppressedMapCount: parsed.suppressedMapCount
         )
     }
 
-    public static func parseSegments(_ markdown: String, citationNumbers: [Int] = [], interactiveChecklists: Bool = false) -> [ChatMessageSegment] {
+    public static func parseSegments(
+        _ markdown: String,
+        citationNumbers: [Int] = [],
+        interactiveChecklists: Bool = false,
+        suppressInlineMaps: Bool = false
+    ) -> [ChatMessageSegment] {
+        parseSegmentsWithMetadata(
+            markdown,
+            citationNumbers: citationNumbers,
+            interactiveChecklists: interactiveChecklists,
+            suppressInlineMaps: suppressInlineMaps
+        ).segments
+    }
+
+    /// Returns `bodyMd` with suppressed ` ```map ` fences removed when inline maps are hidden,
+    /// so long map JSON payloads targeting the main canvas don't trigger reply folding or leak
+    /// into collapsed previews.
+    public static func bodyForReplyFolding(_ bodyMd: String, suppressInlineMaps: Bool) -> String {
+        guard suppressInlineMaps else { return bodyMd }
+        let lines = bodyMd.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        var kept: [String] = []
+        kept.reserveCapacity(lines.count)
+        var i = 0
+        while i < lines.count {
+            if let opener = parseFenceOpener(lines[i]) {
+                var j = i + 1
+                var codeLines: [String] = []
+                while j < lines.count {
+                    if isFenceCloser(lines[j], char: opener.char, minLength: opener.length) {
+                        break
+                    }
+                    codeLines.append(lines[j])
+                    j += 1
+                }
+                let nextIndex = j < lines.count ? j + 1 : lines.count
+                let infoTrimmed = opener.info.trimmingCharacters(in: .whitespaces)
+                let infoOpt: String? = infoTrimmed.isEmpty ? nil : infoTrimmed
+                if ChatMapSpec.isMapFence(infoOpt),
+                   MapCanvasOverlaySpec.parse(codeLines.joined(separator: "\n")) != nil {
+                    i = nextIndex
+                    continue
+                }
+                kept.append(contentsOf: lines[i..<nextIndex])
+                i = nextIndex
+                continue
+            }
+            kept.append(lines[i])
+            i += 1
+        }
+        return kept.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func parseSegmentsWithMetadata(
+        _ markdown: String,
+        citationNumbers: [Int],
+        interactiveChecklists: Bool,
+        suppressInlineMaps: Bool
+    ) -> (segments: [ChatMessageSegment], suppressedMapCount: Int) {
         let lines = markdown.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         var segments: [ChatMessageSegment] = []
         var mdBuffer: [String] = []
         var embedIndex = 0
         var richBlockIndex = 0
         var nextChecklistIndex = 0
+        var suppressedMapCount = 0
 
         func flushMarkdown() {
             guard !mdBuffer.isEmpty else { return }
@@ -457,6 +526,11 @@ public enum ChatTranscriptLogic {
                 }
                 if ChatMapSpec.isMapFence(infoOpt) {
                     flushMarkdown()
+                    if suppressInlineMaps && MapCanvasOverlaySpec.parse(code) != nil {
+                        suppressedMapCount += 1
+                        i = nextIndex
+                        continue
+                    }
                     switch ChatMapSpec.parse(code) {
                     case .success(let spec):
                         segments.append(.map(spec))
@@ -658,7 +732,7 @@ public enum ChatTranscriptLogic {
         }
 
         flushMarkdown()
-        return segments
+        return (segments, suppressedMapCount)
     }
 
     // MARK: Multi-Persona @Mention Parsing
@@ -937,6 +1011,7 @@ public final class ChatParsedMessageCache: @unchecked Sendable {
         let bodyMd: String
         let extractSources: Bool
         let knownPersonaNames: [String]
+        let suppressInlineMaps: Bool
     }
 
     private let lock = NSLock()
@@ -952,13 +1027,15 @@ public final class ChatParsedMessageCache: @unchecked Sendable {
         messageId: String,
         bodyMd: String,
         extractSources: Bool,
-        knownPersonaNames: [String]
+        knownPersonaNames: [String],
+        suppressInlineMaps: Bool = false
     ) -> ParsedChatMessage {
         let key = Key(
             messageId: messageId,
             bodyMd: bodyMd,
             extractSources: extractSources,
-            knownPersonaNames: knownPersonaNames
+            knownPersonaNames: knownPersonaNames,
+            suppressInlineMaps: suppressInlineMaps
         )
         if let hit = lock.withLock({ entries[key] }) {
             return hit
@@ -966,7 +1043,8 @@ public final class ChatParsedMessageCache: @unchecked Sendable {
         let value = ChatTranscriptLogic.parseMessage(
             bodyMd,
             extractSources: extractSources,
-            knownPersonaNames: knownPersonaNames
+            knownPersonaNames: knownPersonaNames,
+            suppressInlineMaps: suppressInlineMaps
         )
         lock.withLock {
             if entries[key] == nil {
