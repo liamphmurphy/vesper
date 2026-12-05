@@ -50,6 +50,7 @@ public enum NativeScreen: String, Sendable, CaseIterable {
     case printArtifact
     case sheetDetail
     case calendar
+    case maps
     case recorder
     case mail
     case evals
@@ -147,6 +148,7 @@ public struct NativeRouteRegistry: Sendable {
         NativeRoute("/sheets", .appsRedirect),
         NativeRoute("/sheets/:id", .sheetDetail),
         NativeRoute("/calendar", .calendar),
+        NativeRoute("/maps", .maps),
         NativeRoute("/recorder", .recorder),
         NativeRoute("/mail", .mail),
         NativeRoute("/evals", .evals),
