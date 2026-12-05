@@ -1615,14 +1615,38 @@ extension API {
     ///
     /// Injects guidance into a live chat session mid-turn when supported by
     /// the harness (or falls back to an interrupt/next-turn handoff otherwise).
-    /// Returns 201 with the steer record and saved user message id.
+    /// Optionally anchors the steer to a file path and line range from the
+    /// Live Turn Workbench diff. Returns 201 with the steer record and saved
+    /// user message id.
     ///
     /// `POST /chats/{id}/steer`
-    public static func steerChat(id: Swift.String, body: ChatMessageEdit) -> APIRequest<ChatSteer> {
+    public static func steerChat(id: Swift.String, body: ChatSteerCreate) -> APIRequest<ChatSteer> {
         return APIRequest(
             method: "POST", template: "/chats/{id}/steer",
             path: "/api/v1/chats/\(APIPath.escape(id))/steer",
             query: [], headers: [:], body: APIRequestBody.json(body), decode: .json
+        )
+    }
+
+    /// List queued and recent mid-turn steers for a chat
+    ///
+    /// `GET /chats/{id}/steers`
+    public static func listChatSteers(id: Swift.String) -> APIRequest<ChatSteerList> {
+        return APIRequest(
+            method: "GET", template: "/chats/{id}/steers",
+            path: "/api/v1/chats/\(APIPath.escape(id))/steers",
+            query: [], headers: [:], body: nil, decode: .json
+        )
+    }
+
+    /// Withdraw a pending mid-turn steer before delivery
+    ///
+    /// `DELETE /chats/{id}/steers/{steerId}`
+    public static func deleteChatSteer(id: Swift.String, steerId: Swift.String) -> APIRequest<APIEmpty> {
+        return APIRequest(
+            method: "DELETE", template: "/chats/{id}/steers/{steerId}",
+            path: "/api/v1/chats/\(APIPath.escape(id))/steers/\(APIPath.escape(steerId))",
+            query: [], headers: [:], body: nil, decode: .empty
         )
     }
 
@@ -1692,6 +1716,17 @@ extension API {
             method: "GET", template: "/chats/{id}/videos/{videoId}/frames/{kind}/{idx}",
             path: "/api/v1/chats/\(APIPath.escape(id))/videos/\(APIPath.escape(videoId))/frames/\(APIPath.escape(kind))/\(APIPath.escape(idx))",
             query: _query, headers: [:], body: nil, decode: .raw
+        )
+    }
+
+    /// List visual screenshots and image captures recorded in a chat
+    ///
+    /// `GET /chats/{id}/visual-captures`
+    public static func listChatVisualCaptures(id: Swift.String) -> APIRequest<ChatVisualCaptureList> {
+        return APIRequest(
+            method: "GET", template: "/chats/{id}/visual-captures",
+            path: "/api/v1/chats/\(APIPath.escape(id))/visual-captures",
+            query: [], headers: [:], body: nil, decode: .json
         )
     }
 

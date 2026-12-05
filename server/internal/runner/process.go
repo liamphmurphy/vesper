@@ -219,12 +219,20 @@ func (r *Runner) deliverChatSteer(ctx context.Context, c runCtx, steer store.Cha
 	if ctrl == nil {
 		return r.fallbackChatSteer(ctx, c, steer)
 	}
-	if err := ctrl.Steer(steer.Body); err == nil {
-		r.event(context.WithoutCancel(ctx), c.run.ID, "lifecycle", map[string]any{
+	delivered := runs.FormatSteerDelivery(steer)
+	if err := ctrl.Steer(delivered); err == nil {
+		payload := map[string]any{
 			"state":    "chat_steered",
 			"steer_id": steer.ID,
 			"body":     steer.Body,
-		})
+		}
+		if steer.FilePath != nil && *steer.FilePath != "" {
+			payload["file_path"] = *steer.FilePath
+		}
+		if steer.LineNumber != nil {
+			payload["line_number"] = *steer.LineNumber
+		}
+		r.event(context.WithoutCancel(ctx), c.run.ID, "lifecycle", payload)
 		return false
 	} else if errors.Is(err, harness.ErrSteerUnsupported) {
 		return r.fallbackChatSteer(ctx, c, steer)

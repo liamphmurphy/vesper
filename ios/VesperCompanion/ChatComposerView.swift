@@ -98,7 +98,7 @@ struct ChatComposerSender {
             )
             return .queuedFollowup
         case .steer:
-            _ = try await client.send(API.steerChat(id: chatId, body: API.ChatMessageEdit(body: body)))
+            _ = try await client.send(API.steerChat(id: chatId, body: API.ChatSteerCreate(body: body)))
             connection.queryStore.invalidate(QueryInvalidation(resources: ["chats"]))
             return .steered
         }

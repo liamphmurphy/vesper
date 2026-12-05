@@ -3,6 +3,8 @@ package runs
 import (
 	"context"
 	"errors"
+	"fmt"
+	"path"
 	"strings"
 
 	"github.com/google/uuid"
@@ -12,20 +14,136 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/store"
 )
 
-const maxChatSteerRunes = 20000
+const (
+	maxChatSteerRunes       = 20000
+	maxChatSteerFileRunes   = 500
+	maxChatSteerHunkRunes   = 2000
+	defaultChatSteersLimit  = 50
+)
 
-// SteerChat queues a mid-turn steering message for an active chat turn. It
-// records the user message once in chat_messages and writes a pending
-// chat_steers row that the runner injects into the live session (or falls back
-// to an interrupt/next turn if the harness cannot steer mid-turn).
+// SteerAnchor binds a mid-turn steer to a specific file path and line range
+// clicked inside the Live Turn Workbench diff view.
+type SteerAnchor struct {
+	FilePath      string
+	LineNumber    int
+	EndLineNumber int
+	HunkContext   string
+}
+
+func validateSteerAnchor(a *SteerAnchor) (*SteerAnchor, error) {
+	if a == nil {
+		return nil, nil
+	}
+	fp := strings.TrimSpace(a.FilePath)
+	hunk := strings.TrimSpace(a.HunkContext)
+	if fp == "" && a.LineNumber == 0 && a.EndLineNumber == 0 && hunk == "" {
+		return nil, nil
+	}
+	if fp == "" {
+		return nil, apperr.Invalid("file_path", "required when anchoring a line steer")
+	}
+	if len([]rune(fp)) > maxChatSteerFileRunes || strings.ContainsRune(fp, '\x00') || strings.HasPrefix(fp, "/") {
+		return nil, apperr.Invalid("file_path", "must be a relative path under 500 characters")
+	}
+	cleaned := path.Clean(strings.ReplaceAll(fp, "\\", "/"))
+	if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") {
+		return nil, apperr.Invalid("file_path", "path traversal is not allowed")
+	}
+	if a.LineNumber < 0 {
+		return nil, apperr.Invalid("line_number", "must be a positive line number")
+	}
+	if a.EndLineNumber > 0 && a.LineNumber == 0 {
+		return nil, apperr.Invalid("end_line_number", "requires line_number")
+	}
+	if a.EndLineNumber > 0 && a.EndLineNumber < a.LineNumber {
+		return nil, apperr.Invalid("end_line_number", "must be >= line_number")
+	}
+	if len([]rune(hunk)) > maxChatSteerHunkRunes {
+		hunk = string([]rune(hunk)[:maxChatSteerHunkRunes])
+	}
+	return &SteerAnchor{
+		FilePath:      cleaned,
+		LineNumber:    a.LineNumber,
+		EndLineNumber: a.EndLineNumber,
+		HunkContext:   hunk,
+	}, nil
+}
+
+// FormatSteerDelivery builds the exact text delivered to any live harness
+// session so file:line-anchored steers carry unambiguous provenance identically
+// across Claude Code, Codex, and Antigravity.
+func FormatSteerDelivery(s store.ChatSteer) string {
+	body := strings.TrimSpace(s.Body)
+	if s.FilePath == nil || strings.TrimSpace(*s.FilePath) == "" {
+		return body
+	}
+	loc := strings.TrimSpace(*s.FilePath)
+	if s.LineNumber != nil && *s.LineNumber > 0 {
+		if s.EndLineNumber != nil && *s.EndLineNumber > *s.LineNumber {
+			loc = fmt.Sprintf("%s:%d-%d", loc, *s.LineNumber, *s.EndLineNumber)
+		} else {
+			loc = fmt.Sprintf("%s:%d", loc, *s.LineNumber)
+		}
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "[Mid-turn line steer at %s]\n", loc)
+	if s.HunkContext != nil && strings.TrimSpace(*s.HunkContext) != "" {
+		b.WriteString("```\n")
+		b.WriteString(strings.TrimSpace(*s.HunkContext))
+		b.WriteString("\n```\n")
+	}
+	b.WriteString(body)
+	return b.String()
+}
+
+// SteerChat queues an unanchored mid-turn steering message for an active turn.
 func (s *Service) SteerChat(ctx context.Context, ws, user, id uuid.UUID, body string) (store.ChatSteer, store.ChatMessage, error) {
+	return s.SteerChatAnchored(ctx, ws, user, id, body, nil)
+}
+
+// SteerChatAnchored queues a mid-turn steering message for an active chat turn,
+// optionally anchored to a diff file path and line range. It records the user
+// message once in chat_messages and writes a pending chat_steers row that the
+// runner injects into the live session (or falls back to an interrupt/next turn
+// if the harness cannot steer mid-turn).
+func (s *Service) SteerChatAnchored(ctx context.Context, ws, user, id uuid.UUID, body string, anchor *SteerAnchor) (store.ChatSteer, store.ChatMessage, error) {
 	var steer store.ChatSteer
 	var msg store.ChatMessage
 	body = strings.TrimSpace(body)
 	if body == "" || len([]rune(body)) > maxChatSteerRunes {
 		return steer, msg, apperr.Invalid("body", "provide 1–20000 characters")
 	}
-	err := s.tx(ctx, func(q *store.Queries) error {
+	validAnchor, err := validateSteerAnchor(anchor)
+	if err != nil {
+		return steer, msg, err
+	}
+	var filePath, hunkCtx *string
+	var lineNum, endLineNum *int32
+	msgBody := body
+	if validAnchor != nil {
+		fp := validAnchor.FilePath
+		filePath = &fp
+		if validAnchor.LineNumber > 0 {
+			ln := int32(validAnchor.LineNumber)
+			lineNum = &ln
+		}
+		if validAnchor.EndLineNumber > 0 {
+			eln := int32(validAnchor.EndLineNumber)
+			endLineNum = &eln
+		}
+		if validAnchor.HunkContext != "" {
+			hc := validAnchor.HunkContext
+			hunkCtx = &hc
+		}
+		msgBody = FormatSteerDelivery(store.ChatSteer{
+			Body:          body,
+			FilePath:      filePath,
+			LineNumber:    lineNum,
+			EndLineNumber: endLineNum,
+			HunkContext:   hunkCtx,
+		})
+	}
+	err = s.tx(ctx, func(q *store.Queries) error {
 		chat, err := lockChat(ctx, q, ws, user, id)
 		if err != nil {
 			return err
@@ -45,7 +163,7 @@ func (s *Service) SteerChat(ctx context.Context, ws, user, id uuid.UUID, body st
 		appended, err := q.AppendChatMessage(ctx, store.AppendChatMessageParams{
 			SessionID:   chat.ID,
 			Role:        "user",
-			BodyMd:      body,
+			BodyMd:      msgBody,
 			ContextRefs: []byte("[]"),
 			Citations:   []byte("[]"),
 		})
@@ -54,10 +172,14 @@ func (s *Service) SteerChat(ctx context.Context, ws, user, id uuid.UUID, body st
 		}
 		msg = store.ChatMessage(appended)
 		steer, err = q.CreateChatSteer(ctx, store.CreateChatSteerParams{
-			SessionID: chat.ID,
-			RunID:     *chat.CurrentRunID,
-			MessageID: msg.ID,
-			Body:      body,
+			SessionID:     chat.ID,
+			RunID:         *chat.CurrentRunID,
+			MessageID:     msg.ID,
+			Body:          body,
+			FilePath:      filePath,
+			LineNumber:    lineNum,
+			EndLineNumber: endLineNum,
+			HunkContext:   hunkCtx,
 		})
 		if err != nil {
 			return err
@@ -66,6 +188,53 @@ func (s *Service) SteerChat(ctx context.Context, ws, user, id uuid.UUID, body st
 		return err
 	})
 	return steer, msg, err
+}
+
+// ListChatSteers returns queued and recent mid-turn steers for the caller's chat.
+func (s *Service) ListChatSteers(ctx context.Context, ws, user, id uuid.UUID) ([]store.ChatSteer, error) {
+	q := store.New(s.Pool)
+	chat, err := readOwnChat(ctx, q, ws, user, id)
+	if err != nil {
+		return nil, err
+	}
+	return q.ListChatSteers(ctx, store.ListChatSteersParams{
+		SessionID: chat.ID,
+		RowLimit:  defaultChatSteersLimit,
+	})
+}
+
+// DeleteChatSteer withdraws a still-pending mid-turn steer and deletes its
+// uncommitted chat_messages row before delivery. Returns Conflict if the steer
+// has already been delivered or expired.
+func (s *Service) DeleteChatSteer(ctx context.Context, ws, user, chatID, steerID uuid.UUID) error {
+	return s.tx(ctx, func(q *store.Queries) error {
+		chat, err := lockChat(ctx, q, ws, user, chatID)
+		if err != nil {
+			return err
+		}
+		existing, err := q.GetChatSteer(ctx, store.GetChatSteerParams{ID: steerID, SessionID: chat.ID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return apperr.ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if existing.State != "pending" {
+			return apperr.Conflict("steer has already been delivered or settled")
+		}
+		deleted, err := q.DeletePendingChatSteer(ctx, store.DeletePendingChatSteerParams{ID: steerID, SessionID: chat.ID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return apperr.Conflict("steer has already been delivered or settled")
+		}
+		if err != nil {
+			return err
+		}
+		if err := q.DeleteChatMessageByID(ctx, store.DeleteChatMessageByIDParams{ID: deleted.MessageID, SessionID: chat.ID}); err != nil {
+			return err
+		}
+		_, err = q.BumpChatRevision(ctx, chat.ID)
+		return err
+	})
 }
 
 // ListPendingChatApprovals returns open live tool approval requests owned by

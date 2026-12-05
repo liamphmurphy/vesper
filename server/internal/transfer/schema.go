@@ -31,6 +31,7 @@ var excluded = map[string]string{
 	"subagent_jobs":                   "ephemeral in-turn subagent execution jobs, scoped to a live run turn",
 	"custom_app_nix_jobs":             "custom-app Nix job state and scratch paths: ephemeral per-machine runs",
 	"chat_steers":                     "ephemeral mid-turn steering messages scoped to a live chat turn",
+	"chat_dev_sessions":               "ephemeral machine-local Step Into Run microVM PTY sessions and port bindings",
 	"pr_feedback":                     "cached GitHub PR check runs, review threads and ETags, refreshed by prsync",
 	"companion_pairing_codes":         "one-time companion pairing codes",
 	"companion_devices":               "paired mobile companion credentials: devices re-pair with the new machine",

@@ -1738,7 +1738,7 @@ struct ChatScreen: View {
                 switch submission.mode {
                 case .steer:
                     _ = try await context.store.mutate(
-                        API.steerChat(id: chatId, body: API.ChatMessageEdit(body: submission.body)),
+                        API.steerChat(id: chatId, body: API.ChatSteerCreate(body: submission.body)),
                         invalidating: QueryInvalidation(resources: ["chats"])
                     )
                     return nil

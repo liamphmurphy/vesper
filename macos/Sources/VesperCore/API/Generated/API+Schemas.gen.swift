@@ -6694,7 +6694,11 @@ extension API {
     public struct ChatSteer: Codable, Sendable, Equatable {
         public var body: Swift.String
         public var createdAt: Swift.String
+        public var endLineNumber: APINullable<Swift.Int>?
+        public var filePath: APINullable<Swift.String>?
+        public var hunkContext: APINullable<Swift.String>?
         public var id: Swift.String
+        public var lineNumber: APINullable<Swift.Int>?
         public var messageId: Swift.String
         public var state: State
 
@@ -6711,13 +6715,21 @@ extension API {
         public init(
             body: Swift.String,
             createdAt: Swift.String,
+            endLineNumber: APINullable<Swift.Int>? = nil,
+            filePath: APINullable<Swift.String>? = nil,
+            hunkContext: APINullable<Swift.String>? = nil,
             id: Swift.String,
+            lineNumber: APINullable<Swift.Int>? = nil,
             messageId: Swift.String,
             state: State
         ) {
             self.body = body
             self.createdAt = createdAt
+            self.endLineNumber = endLineNumber
+            self.filePath = filePath
+            self.hunkContext = hunkContext
             self.id = id
+            self.lineNumber = lineNumber
             self.messageId = messageId
             self.state = state
         }
@@ -6725,7 +6737,11 @@ extension API {
         enum CodingKeys: Swift.String, CodingKey {
             case body
             case createdAt = "created_at"
+            case endLineNumber = "end_line_number"
+            case filePath = "file_path"
+            case hunkContext = "hunk_context"
             case id
+            case lineNumber = "line_number"
             case messageId = "message_id"
             case state
         }
@@ -6734,7 +6750,11 @@ extension API {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             self.body = try c.decode(Swift.String.self, forKey: .body)
             self.createdAt = try c.decode(Swift.String.self, forKey: .createdAt)
+            self.endLineNumber = try c.decodeNullable(Swift.Int.self, forKey: .endLineNumber)
+            self.filePath = try c.decodeNullable(Swift.String.self, forKey: .filePath)
+            self.hunkContext = try c.decodeNullable(Swift.String.self, forKey: .hunkContext)
             self.id = try c.decode(Swift.String.self, forKey: .id)
+            self.lineNumber = try c.decodeNullable(Swift.Int.self, forKey: .lineNumber)
             self.messageId = try c.decode(Swift.String.self, forKey: .messageId)
             self.state = try c.decode(State.self, forKey: .state)
         }
@@ -6743,9 +6763,87 @@ extension API {
             var c = encoder.container(keyedBy: CodingKeys.self)
             try c.encode(body, forKey: .body)
             try c.encode(createdAt, forKey: .createdAt)
+            try c.encodeIfPresent(endLineNumber, forKey: .endLineNumber)
+            try c.encodeIfPresent(filePath, forKey: .filePath)
+            try c.encodeIfPresent(hunkContext, forKey: .hunkContext)
             try c.encode(id, forKey: .id)
+            try c.encodeIfPresent(lineNumber, forKey: .lineNumber)
             try c.encode(messageId, forKey: .messageId)
             try c.encode(state, forKey: .state)
+        }
+    }
+
+    public struct ChatSteerCreate: Codable, Sendable, Equatable {
+        public var body: Swift.String
+        public var endLineNumber: APINullable<Swift.Int>?
+        /// Optional repository-relative path when steering from a Live Turn Workbench diff line
+        public var filePath: APINullable<Swift.String>?
+        /// Optional short snippet of the anchored diff line or hunk
+        public var hunkContext: APINullable<Swift.String>?
+        public var lineNumber: APINullable<Swift.Int>?
+
+        public init(
+            body: Swift.String,
+            endLineNumber: APINullable<Swift.Int>? = nil,
+            filePath: APINullable<Swift.String>? = nil,
+            hunkContext: APINullable<Swift.String>? = nil,
+            lineNumber: APINullable<Swift.Int>? = nil
+        ) {
+            self.body = body
+            self.endLineNumber = endLineNumber
+            self.filePath = filePath
+            self.hunkContext = hunkContext
+            self.lineNumber = lineNumber
+        }
+
+        enum CodingKeys: Swift.String, CodingKey {
+            case body
+            case endLineNumber = "end_line_number"
+            case filePath = "file_path"
+            case hunkContext = "hunk_context"
+            case lineNumber = "line_number"
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.body = try c.decode(Swift.String.self, forKey: .body)
+            self.endLineNumber = try c.decodeNullable(Swift.Int.self, forKey: .endLineNumber)
+            self.filePath = try c.decodeNullable(Swift.String.self, forKey: .filePath)
+            self.hunkContext = try c.decodeNullable(Swift.String.self, forKey: .hunkContext)
+            self.lineNumber = try c.decodeNullable(Swift.Int.self, forKey: .lineNumber)
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(body, forKey: .body)
+            try c.encodeIfPresent(endLineNumber, forKey: .endLineNumber)
+            try c.encodeIfPresent(filePath, forKey: .filePath)
+            try c.encodeIfPresent(hunkContext, forKey: .hunkContext)
+            try c.encodeIfPresent(lineNumber, forKey: .lineNumber)
+        }
+    }
+
+    public struct ChatSteerList: Codable, Sendable, Equatable {
+        public var steers: [ChatSteer]
+
+        public init(
+            steers: [ChatSteer]
+        ) {
+            self.steers = steers
+        }
+
+        enum CodingKeys: Swift.String, CodingKey {
+            case steers
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.steers = try c.decodeIfPresent([ChatSteer].self, forKey: .steers) ?? []
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(steers, forKey: .steers)
         }
     }
 
@@ -7640,6 +7738,102 @@ extension API {
         public func encode(to encoder: any Encoder) throws {
             var c = encoder.container(keyedBy: CodingKeys.self)
             try c.encode(videos, forKey: .videos)
+        }
+    }
+
+    public struct ChatVisualCapture: Codable, Sendable, Equatable {
+        public var contentType: Swift.String
+        public var createdAt: Swift.String
+        public var filename: Swift.String
+        public var id: Swift.String
+        public var messageId: APINullable<Swift.String>?
+        public var messageSeq: APINullable<Swift.Int>?
+        public var sizeBytes: APINullable<Swift.Int>?
+        public var source: Swift.String
+        public var url: Swift.String
+
+        public init(
+            contentType: Swift.String,
+            createdAt: Swift.String,
+            filename: Swift.String,
+            id: Swift.String,
+            messageId: APINullable<Swift.String>? = nil,
+            messageSeq: APINullable<Swift.Int>? = nil,
+            sizeBytes: APINullable<Swift.Int>? = nil,
+            source: Swift.String,
+            url: Swift.String
+        ) {
+            self.contentType = contentType
+            self.createdAt = createdAt
+            self.filename = filename
+            self.id = id
+            self.messageId = messageId
+            self.messageSeq = messageSeq
+            self.sizeBytes = sizeBytes
+            self.source = source
+            self.url = url
+        }
+
+        enum CodingKeys: Swift.String, CodingKey {
+            case contentType = "content_type"
+            case createdAt = "created_at"
+            case filename
+            case id
+            case messageId = "message_id"
+            case messageSeq = "message_seq"
+            case sizeBytes = "size_bytes"
+            case source
+            case url
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.contentType = try c.decode(Swift.String.self, forKey: .contentType)
+            self.createdAt = try c.decode(Swift.String.self, forKey: .createdAt)
+            self.filename = try c.decode(Swift.String.self, forKey: .filename)
+            self.id = try c.decode(Swift.String.self, forKey: .id)
+            self.messageId = try c.decodeNullable(Swift.String.self, forKey: .messageId)
+            self.messageSeq = try c.decodeNullable(Swift.Int.self, forKey: .messageSeq)
+            self.sizeBytes = try c.decodeNullable(Swift.Int.self, forKey: .sizeBytes)
+            self.source = try c.decode(Swift.String.self, forKey: .source)
+            self.url = try c.decode(Swift.String.self, forKey: .url)
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(contentType, forKey: .contentType)
+            try c.encode(createdAt, forKey: .createdAt)
+            try c.encode(filename, forKey: .filename)
+            try c.encode(id, forKey: .id)
+            try c.encodeIfPresent(messageId, forKey: .messageId)
+            try c.encodeIfPresent(messageSeq, forKey: .messageSeq)
+            try c.encodeIfPresent(sizeBytes, forKey: .sizeBytes)
+            try c.encode(source, forKey: .source)
+            try c.encode(url, forKey: .url)
+        }
+    }
+
+    public struct ChatVisualCaptureList: Codable, Sendable, Equatable {
+        public var captures: [ChatVisualCapture]
+
+        public init(
+            captures: [ChatVisualCapture]
+        ) {
+            self.captures = captures
+        }
+
+        enum CodingKeys: Swift.String, CodingKey {
+            case captures
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.captures = try c.decodeIfPresent([ChatVisualCapture].self, forKey: .captures) ?? []
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(captures, forKey: .captures)
         }
     }
 

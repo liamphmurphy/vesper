@@ -6598,13 +6598,15 @@ paths:
       description: |
         Injects guidance into a live chat session mid-turn when supported by
         the harness (or falls back to an interrupt/next-turn handoff otherwise).
-        Returns 201 with the steer record and saved user message id.
+        Optionally anchors the steer to a file path and line range from the
+        Live Turn Workbench diff. Returns 201 with the steer record and saved
+        user message id.
       tags: [chats]
       requestBody:
         required: true
         content:
           application/json:
-            schema: { $ref: "#/components/schemas/ChatMessageEdit" }
+            schema: { $ref: "#/components/schemas/ChatSteerCreate" }
       responses:
         "201":
           description: Steered
@@ -6614,6 +6616,55 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
         "422": { $ref: "#/components/responses/Error" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /chats/{id}/steers:
+    parameters:
+      - { $ref: "#/components/parameters/ChatId" }
+    get:
+      operationId: listChatSteers
+      summary: List queued and recent mid-turn steers for a chat
+      tags: [chats]
+      responses:
+        "200":
+          description: Steer list
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChatSteerList" }
+        "404": { $ref: "#/components/responses/Error" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /chats/{id}/steers/{steerId}:
+    parameters:
+      - { $ref: "#/components/parameters/ChatId" }
+      - name: steerId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    delete:
+      operationId: deleteChatSteer
+      summary: Withdraw a pending mid-turn steer before delivery
+      tags: [chats]
+      responses:
+        "204": { description: Withdrawn }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /chats/{id}/visual-captures:
+    parameters:
+      - { $ref: "#/components/parameters/ChatId" }
+    get:
+      operationId: listChatVisualCaptures
+      summary: List visual screenshots and image captures recorded in a chat
+      tags: [chats]
+      responses:
+        "200":
+          description: Visual captures
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChatVisualCaptureList" }
+        "404": { $ref: "#/components/responses/Error" }
         default: { $ref: "#/components/responses/Error" }
 
   /chats/{id}/compact:
@@ -10857,6 +10908,15 @@ components:
         followups:
           type: array
           items: { $ref: "#/components/schemas/ChatFollowup" }
+    ChatSteerCreate:
+      type: object
+      required: [body]
+      properties:
+        body: { type: string }
+        file_path: { type: string, nullable: true, description: "Optional repository-relative path when steering from a Live Turn Workbench diff line" }
+        line_number: { type: integer, minimum: 1, nullable: true }
+        end_line_number: { type: integer, minimum: 1, nullable: true }
+        hunk_context: { type: string, nullable: true, description: "Optional short snippet of the anchored diff line or hunk" }
     ChatSteer:
       type: object
       required: [id, message_id, body, state, created_at]
@@ -10864,8 +10924,39 @@ components:
         id: { type: string, format: uuid }
         message_id: { type: string, format: uuid }
         body: { type: string }
+        file_path: { type: string, nullable: true }
+        line_number: { type: integer, nullable: true }
+        end_line_number: { type: integer, nullable: true }
+        hunk_context: { type: string, nullable: true }
         state: { type: string, enum: [pending, delivered, fallback, expired] }
         created_at: { type: string, format: date-time }
+    ChatSteerList:
+      type: object
+      required: [steers]
+      properties:
+        steers:
+          type: array
+          items: { $ref: "#/components/schemas/ChatSteer" }
+    ChatVisualCapture:
+      type: object
+      required: [id, filename, content_type, url, source, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        message_id: { type: string, format: uuid, nullable: true }
+        message_seq: { type: integer, nullable: true }
+        filename: { type: string }
+        content_type: { type: string }
+        size_bytes: { type: integer, nullable: true }
+        url: { type: string }
+        source: { type: string }
+        created_at: { type: string, format: date-time }
+    ChatVisualCaptureList:
+      type: object
+      required: [captures]
+      properties:
+        captures:
+          type: array
+          items: { $ref: "#/components/schemas/ChatVisualCapture" }
     ChatToolApprovalList:
       type: object
       required: [approvals]

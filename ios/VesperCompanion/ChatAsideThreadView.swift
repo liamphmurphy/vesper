@@ -334,7 +334,7 @@ private struct ChatAsideCard: View {
                         Label("Queue as follow-up", systemImage: "clock")
                     }
                     Button {
-                        Task { await run(API.steerChat(id: parentChatId, body: API.ChatMessageEdit(body: content.question))) }
+                        Task { await run(API.steerChat(id: parentChatId, body: API.ChatSteerCreate(body: content.question))) }
                     } label: {
                         Label("Steer with this", systemImage: "bolt")
                     }
