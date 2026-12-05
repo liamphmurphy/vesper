@@ -288,7 +288,9 @@ struct MapPlacesScreen: View {
             NewCalendarEventSheet(
                 initialStart: selectedDate.addingTimeInterval(10 * 3600),
                 initialEnd: selectedDate.addingTimeInterval(11 * 3600),
-                initialPlace: place
+                initialPlace: place,
+                savedPlaces: savedPlaces,
+                knownCalendars: CalendarLogic.knownCalendars(from: events)
             ) { _ in
                 Task { await reloadData() }
             }
@@ -1195,6 +1197,12 @@ struct MapPlacesScreen: View {
             await runParsedRouteQuery(parsed)
             return
         }
+        if let saved = SavedPlaceMatcher.exactMatch(for: query, in: savedPlaces) {
+            selectedPlace = nil
+            selectedSavedPlace = saved
+            focusCamera(lat: saved.lat, lng: saved.lng)
+            return
+        }
         let results = await placeCompleter.search(query: query)
         explorationPins = results
         selectedSavedPlace = nil
@@ -1327,17 +1335,14 @@ struct MapPlacesScreen: View {
             return nil
         }
 
-        let lower = trimmed.lowercased()
-        if lower == "home" || lower == "my home",
-           let home = savedPlaces.first(where: { $0.kind == "home" }) {
-            return ResolvedMapPlace(id: home.id, title: home.label, address: home.address, lat: home.lat, lng: home.lng)
-        }
-        if lower == "work" || lower == "my work",
-           let work = savedPlaces.first(where: { $0.kind == "work" }) {
-            return ResolvedMapPlace(id: work.id, title: work.label, address: work.address, lat: work.lat, lng: work.lng)
-        }
-        if let savedMatch = savedPlaces.first(where: { $0.label.caseInsensitiveCompare(trimmed) == .orderedSame }) {
-            return ResolvedMapPlace(id: savedMatch.id, title: savedMatch.label, address: savedMatch.address, lat: savedMatch.lat, lng: savedMatch.lng)
+        if let savedMatch = SavedPlaceMatcher.exactMatch(for: trimmed, in: savedPlaces) {
+            return ResolvedMapPlace(
+                id: savedMatch.id,
+                title: savedMatch.label.isEmpty ? SavedPlaceMatcher.kindLabel(savedMatch.kind) : savedMatch.label,
+                address: savedMatch.address,
+                lat: savedMatch.lat,
+                lng: savedMatch.lng
+            )
         }
         if let anchorCoord = resolvedAnchor.coordinate,
            resolvedAnchor.label.caseInsensitiveCompare(trimmed) == .orderedSame {

@@ -1729,10 +1729,7 @@ public enum CalendarLogic: Sendable {
         now: Date = Date(),
         calendar: Calendar = .current
     ) -> String {
-        let parts = dayKey.split(separator: "-").compactMap { Int($0) }
-        guard parts.count == 3,
-              let date = calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2]))
-        else {
+        guard let date = date(fromDayKey: dayKey, calendar: calendar) else {
             return dayKey
         }
         let formatter = DateFormatter()
@@ -1753,6 +1750,42 @@ public enum CalendarLogic: Sendable {
             return "Yesterday \u{00B7} \(formatted)"
         }
         return formatted
+    }
+
+    /// Parses a `YYYY-MM-DD` day key into start-of-day in `calendar`.
+    public static func date(fromDayKey dayKey: String, calendar: Calendar = .current) -> Date? {
+        let parts = dayKey.split(separator: "-").compactMap { Int($0) }
+        guard parts.count == 3 else { return nil }
+        return calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2]))
+    }
+
+    /// Collects distinct `(name, color)` calendars from current events and sources, sorted alphabetically.
+    public static func knownCalendars(
+        from events: [CalendarEvent],
+        sources: [CalendarSource] = []
+    ) -> [(name: String, color: String)] {
+        var byLower: [String: (name: String, color: String)] = [:]
+        for ev in events {
+            let name = ev.calendarName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let effectiveName = name.isEmpty ? "Calendar" : name
+            let key = effectiveName.lowercased()
+            let color = ev.calendarColor.trimmingCharacters(in: .whitespacesAndNewlines)
+            if byLower[key] == nil {
+                byLower[key] = (effectiveName, color.isEmpty ? "#6366F1" : color)
+            }
+        }
+        for src in sources where src.kind != "eventkit" {
+            let name = src.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty else { continue }
+            let key = name.lowercased()
+            if byLower[key] == nil {
+                let color = src.color.trimmingCharacters(in: .whitespacesAndNewlines)
+                byLower[key] = (name, color.isEmpty ? "#6366F1" : color)
+            }
+        }
+        return byLower.values.sorted {
+            $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+        }
     }
 
     /// Partitions reminders into Overdue, Today, Upcoming, and Anytime (`noDue`).
@@ -2098,6 +2131,69 @@ public struct CalendarEventDraft: Sendable, Equatable {
         let fallbackDuration: TimeInterval = allDay ? 86_400 : 3600
         let duration = priorDuration > 0 ? priorDuration : fallbackDuration
         return newStart.addingTimeInterval(duration)
+    }
+
+    /// Computes a clean default start/end range for a newly created event:
+    /// - If `anchorDate` is today, rounds `now` up to the next 30-minute boundary (+1h duration).
+    /// - Otherwise, uses 9:00 AM – 10:00 AM on `anchorDate`.
+    public static func defaultTimeRange(
+        forAnchor anchorDate: Date,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> (start: Date, end: Date) {
+        if calendar.isDate(anchorDate, inSameDayAs: now) {
+            let comps = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: now)
+            let minute = comps.minute ?? 0
+            let second = comps.second ?? 0
+            let base = calendar.date(from: DateComponents(
+                year: comps.year,
+                month: comps.month,
+                day: comps.day,
+                hour: comps.hour,
+                minute: 0,
+                second: 0
+            )) ?? now
+            let addMinutes: Int
+            if minute == 0 && second == 0 {
+                addMinutes = 0
+            } else if minute < 30 || (minute == 30 && second == 0) {
+                addMinutes = 30
+            } else {
+                addMinutes = 60
+            }
+            let start = calendar.date(byAdding: .minute, value: addMinutes, to: base) ?? now
+            return (start, start.addingTimeInterval(3600))
+        }
+        let startOfDay = calendar.startOfDay(for: anchorDate)
+        let start = calendar.date(bySettingHour: 9, minute: 0, second: 0, of: startOfDay)
+            ?? startOfDay.addingTimeInterval(9 * 3600)
+        return (start, start.addingTimeInterval(3600))
+    }
+
+    /// Normalizes start and end dates when toggling the `All-day event` checkbox so all-day events
+    /// align cleanly to calendar days and toggling back to timed doesn't leave a 24-hour block.
+    public static func normalizedDatesForAllDayToggle(
+        allDay: Bool,
+        startDate: Date,
+        endDate: Date,
+        calendar: Calendar = .current
+    ) -> (start: Date, end: Date) {
+        let dayStart = calendar.startOfDay(for: startDate)
+        if allDay {
+            let nextDay = calendar.date(byAdding: .day, value: 1, to: dayStart)
+                ?? dayStart.addingTimeInterval(86_400)
+            let endDayStart = calendar.startOfDay(for: endDate)
+            let normalizedEnd = endDayStart >= nextDay ? endDayStart : nextDay
+            return (dayStart, normalizedEnd)
+        } else {
+            let span = endDate.timeIntervalSince(startDate)
+            if span >= 23 * 3600 || span <= 0 {
+                let start = calendar.date(bySettingHour: 9, minute: 0, second: 0, of: dayStart)
+                    ?? dayStart.addingTimeInterval(9 * 3600)
+                return (start, start.addingTimeInterval(3600))
+            }
+            return (startDate, endDate)
+        }
     }
 
     /// Builds a `PATCH /api/v1/calendar/events/{id}` body against the original event.
