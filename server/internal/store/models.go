@@ -1314,6 +1314,32 @@ type HeartbeatDigest struct {
 	CreatedAt    time.Time
 }
 
+type HomeCard struct {
+	ID            uuid.UUID
+	WorkspaceID   uuid.UUID
+	UserID        uuid.UUID
+	Source        string
+	SourceID      string
+	SourceLabel   string
+	SourceSlug    string
+	Category      string
+	Kind          string
+	Title         string
+	Subtitle      string
+	MetricValue   string
+	MetricDelta   string
+	ItemsJson     json.RawMessage
+	SparklineJson json.RawMessage
+	Accent        string
+	Href          string
+	ActionsJson   json.RawMessage
+	Priority      int32
+	ExpiresAt     *time.Time
+	DismissedAt   *time.Time
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+}
+
 type HttpEnvironment struct {
 	ID              uuid.UUID
 	HttpWorkspaceID uuid.UUID
