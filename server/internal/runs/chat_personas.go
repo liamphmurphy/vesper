@@ -98,6 +98,7 @@ var contextMarkers = []string{
 	"\n\n<!-- vesper:knowledge-context -->\n",
 	"\n\n<!-- vesper:work-context -->\n",
 	"\n\n<!-- vesper:custom-app-context -->\n",
+	"\n\n<!-- vesper:maps-context -->\n",
 }
 
 // ChatRequestText returns the human-authored portion of a chat message body,

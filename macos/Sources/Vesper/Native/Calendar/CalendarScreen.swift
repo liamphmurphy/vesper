@@ -44,6 +44,8 @@ struct CalendarScreen: View {
     @State private var newEventSheetOpen = false
     @State private var newEventInitialStart: Date? = nil
     @State private var newEventInitialEnd: Date? = nil
+    @State private var editingEvent: CalendarEvent? = nil
+    @State private var hoveredEventId: String? = nil
     @State private var sourcesSheetOpen = false
 
     @State private var busyProposalIds: Set<String> = []
@@ -217,6 +219,26 @@ struct CalendarScreen: View {
                 events.append(created)
                 Task { await reloadAll() }
             }
+            .environment(context)
+            .environment(\.vesperTheme, theme)
+        }
+        .sheet(item: $editingEvent) { event in
+            NewCalendarEventSheet(
+                editingEvent: event,
+                onSaved: { updated in
+                    if let idx = events.firstIndex(where: { $0.id == updated.id }) {
+                        events[idx] = updated
+                    }
+                    Task { await reloadAll() }
+                },
+                onDeleted: { deletedId in
+                    events.removeAll { $0.id == deletedId }
+                    if relatedContextEventId == deletedId {
+                        relatedContextEventId = nil
+                    }
+                    Task { await reloadAll() }
+                }
+            )
             .environment(context)
             .environment(\.vesperTheme, theme)
         }
@@ -609,6 +631,7 @@ struct CalendarScreen: View {
     private func eventCard(_ event: CalendarEvent) -> some View {
         let dotColor = Color(cssHex: event.calendarColor) ?? theme.palette.accent
         let isFocused = context.match.query["event"] == event.id || relatedContextEventId == event.id
+        let isHovered = hoveredEventId == event.id
 
         return HStack(alignment: .top, spacing: 12) {
             // Color accent bar
@@ -682,6 +705,16 @@ struct CalendarScreen: View {
                         }
                         .frame(width: 360, height: 460)
                     }
+
+                    Button {
+                        editingEvent = event
+                    } label: {
+                        Image(systemName: "pencil")
+                            .font(.system(size: 11))
+                            .foregroundStyle(isHovered ? theme.palette.text : theme.palette.tertiaryText)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Edit event")
 
                     Button {
                         deleteEvent(event)
@@ -768,8 +801,24 @@ struct CalendarScreen: View {
         .background(theme.palette.surface, in: RoundedRectangle(cornerRadius: 10))
         .overlay(
             RoundedRectangle(cornerRadius: 10)
-                .stroke(isFocused ? theme.palette.accent : theme.palette.border, lineWidth: isFocused ? 1.5 : 1)
+                .stroke(
+                    isFocused
+                        ? theme.palette.accent
+                        : (isHovered ? theme.palette.accent.opacity(0.55) : theme.palette.border),
+                    lineWidth: isFocused ? 1.5 : 1
+                )
         )
+        .contentShape(RoundedRectangle(cornerRadius: 10))
+        .onTapGesture {
+            editingEvent = event
+        }
+        .onHover { hovering in
+            if hovering {
+                hoveredEventId = event.id
+            } else if hoveredEventId == event.id {
+                hoveredEventId = nil
+            }
+        }
     }
 
     // MARK: - Right Sidebar: Reminders Checklist
@@ -1409,39 +1458,133 @@ struct CalendarScreen: View {
     }
 }
 
-// MARK: - New Event Sheet
+// MARK: - New / Edit Event Sheet
 
 struct NewCalendarEventSheet: View {
     @Environment(NativeScreenContext.self) private var context
     @Environment(\.vesperTheme) private var theme
     @Environment(\.dismiss) private var dismiss
 
-    let initialStart: Date?
-    let initialEnd: Date?
-    var initialPlace: ResolvedMapPlace? = nil
-    let onCreated: (CalendarEvent) -> Void
+    let editingEvent: CalendarEvent?
+    let onSaved: (CalendarEvent) -> Void
+    let onDeleted: ((String) -> Void)?
 
-    @State private var title = ""
-    @State private var calendarName = "Calendar"
-    @State private var colorHex = "#6366F1"
-    @State private var location = ""
-    @State private var locationTitle = ""
-    @State private var selectedPlace: ResolvedMapPlace? = nil
+    @State private var title: String
+    @State private var calendarName: String
+    @State private var colorHex: String
+    @State private var location: String
+    @State private var locationTitle: String
+    @State private var selectedPlace: ResolvedMapPlace?
     @State private var placeCompleter = MapPlaceCompleter()
     @State private var showSuggestions = false
-    @State private var notes = ""
-    @State private var allDay = false
-    @State private var startDate = Date()
-    @State private var endDate = Date().addingTimeInterval(3600)
+    @State private var ignoreNextLocationChange = false
+    @State private var url: String
+    @State private var notes: String
+    @State private var allDay: Bool
+    @State private var startDate: Date
+    @State private var endDate: Date
+    @State private var eventTimezone: String
     @State private var saving = false
+    @State private var deleting = false
     @State private var errorMessage: String?
 
-    private let colorSwatches = ["#6366F1", "#10B981", "#F59E0B", "#EF4444", "#3B82F6", "#EC4899"]
+    private let baseColorSwatches = ["#6366F1", "#10B981", "#F59E0B", "#EF4444", "#3B82F6", "#EC4899"]
+
+    init(
+        initialStart: Date?,
+        initialEnd: Date?,
+        initialPlace: ResolvedMapPlace? = nil,
+        onCreated: @escaping (CalendarEvent) -> Void
+    ) {
+        let start = initialStart ?? Date()
+        let end = (initialEnd != nil && initialEnd! > start) ? initialEnd! : start.addingTimeInterval(3600)
+        self.editingEvent = nil
+        self.onSaved = onCreated
+        self.onDeleted = nil
+        _title = State(initialValue: "")
+        _calendarName = State(initialValue: "Calendar")
+        _colorHex = State(initialValue: "#6366F1")
+        _location = State(initialValue: initialPlace.map { $0.address.isEmpty ? $0.title : $0.address } ?? "")
+        _locationTitle = State(initialValue: initialPlace?.title ?? "")
+        _selectedPlace = State(initialValue: initialPlace)
+        _url = State(initialValue: "")
+        _notes = State(initialValue: "")
+        _allDay = State(initialValue: false)
+        _startDate = State(initialValue: start)
+        _endDate = State(initialValue: end)
+        _eventTimezone = State(initialValue: TimeZone.current.identifier)
+    }
+
+    init(
+        editingEvent: CalendarEvent,
+        onSaved: @escaping (CalendarEvent) -> Void,
+        onDeleted: ((String) -> Void)? = nil
+    ) {
+        let draft = CalendarEventDraft(event: editingEvent)
+        let existingPlace: ResolvedMapPlace? = {
+            guard let lat = draft.locationLat, let lng = draft.locationLng else { return nil }
+            let placeTitle = draft.locationTitle.isEmpty ? draft.location : draft.locationTitle
+            return ResolvedMapPlace(
+                id: "event-\(editingEvent.id)",
+                title: placeTitle.isEmpty ? draft.title : placeTitle,
+                address: draft.location,
+                lat: lat,
+                lng: lng
+            )
+        }()
+        self.editingEvent = editingEvent
+        self.onSaved = onSaved
+        self.onDeleted = onDeleted
+        _title = State(initialValue: draft.title)
+        _calendarName = State(initialValue: draft.calendarName)
+        _colorHex = State(initialValue: draft.calendarColor)
+        _location = State(initialValue: draft.location)
+        _locationTitle = State(initialValue: draft.locationTitle)
+        _selectedPlace = State(initialValue: existingPlace)
+        _url = State(initialValue: draft.url)
+        _notes = State(initialValue: draft.notes)
+        _allDay = State(initialValue: draft.allDay)
+        _startDate = State(initialValue: draft.startDate)
+        _endDate = State(initialValue: draft.endDate)
+        _eventTimezone = State(initialValue: draft.timezone)
+    }
+
+    private var isEditing: Bool {
+        editingEvent != nil
+    }
+
+    private var colorSwatches: [String] {
+        let normalized = colorHex.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalized.isEmpty,
+              !baseColorSwatches.contains(where: { $0.caseInsensitiveCompare(normalized) == .orderedSame })
+        else {
+            return baseColorSwatches
+        }
+        return [normalized] + baseColorSwatches
+    }
+
+    private var currentDraft: CalendarEventDraft {
+        CalendarEventDraft(
+            title: title,
+            calendarName: calendarName,
+            calendarColor: colorHex,
+            location: location,
+            locationTitle: locationTitle,
+            locationLat: selectedPlace?.lat,
+            locationLng: selectedPlace?.lng,
+            url: url,
+            notes: notes,
+            allDay: allDay,
+            startDate: startDate,
+            endDate: endDate,
+            timezone: eventTimezone
+        )
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text("New Calendar Event")
+                Text(isEditing ? "Edit Calendar Event" : "New Calendar Event")
                     .vesperText(.heading, theme)
                 Spacer()
                 Button("Cancel") { dismiss() }
@@ -1477,6 +1620,14 @@ struct NewCalendarEventSheet: View {
                         displayedComponents: allDay ? [.date] : [.date, .hourAndMinute]
                     )
                     .labelsHidden()
+                    .onChange(of: startDate) { oldStart, newStart in
+                        endDate = CalendarEventDraft.adjustedEndDate(
+                            oldStart: oldStart,
+                            newStart: newStart,
+                            currentEnd: endDate,
+                            allDay: allDay
+                        )
+                    }
                 }
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Ends")
@@ -1515,7 +1666,10 @@ struct NewCalendarEventSheet: View {
                                     .frame(width: 18, height: 18)
                                     .overlay(
                                         Circle()
-                                            .stroke(theme.palette.text, lineWidth: colorHex == hex ? 2 : 0)
+                                            .stroke(
+                                                theme.palette.text,
+                                                lineWidth: colorHex.caseInsensitiveCompare(hex) == .orderedSame ? 2 : 0
+                                            )
                                             .padding(-2)
                                     )
                             }
@@ -1541,6 +1695,10 @@ struct NewCalendarEventSheet: View {
                 TextField("Search place, address, or Zoom link (optional)", text: $location)
                     .textFieldStyle(.roundedBorder)
                     .onChange(of: location) { _, next in
+                        if ignoreNextLocationChange {
+                            ignoreNextLocationChange = false
+                            return
+                        }
                         if selectedPlace?.address != next && selectedPlace?.title != next {
                             selectedPlace = nil
                             locationTitle = ""
@@ -1559,7 +1717,9 @@ struct NewCalendarEventSheet: View {
                                     if let resolved = await placeCompleter.resolve(item) {
                                         selectedPlace = resolved
                                         locationTitle = resolved.title
+                                        ignoreNextLocationChange = true
                                         location = resolved.address.isEmpty ? resolved.title : resolved.address
+                                        placeCompleter.suggestions = []
                                     }
                                 }
                             } label: {
@@ -1611,6 +1771,23 @@ struct NewCalendarEventSheet: View {
             }
 
             VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("URL")
+                        .vesperText(.small, theme)
+                        .foregroundStyle(theme.palette.secondaryText)
+                    Spacer()
+                    if let parsedURL = URL(string: url.trimmingCharacters(in: .whitespacesAndNewlines)),
+                       let scheme = parsedURL.scheme?.lowercased(),
+                       scheme == "http" || scheme == "https" {
+                        Link("Open \u{2197}", destination: parsedURL)
+                            .font(.system(size: 10.5, weight: .medium))
+                    }
+                }
+                TextField("Meeting link or webpage (optional)", text: $url)
+                    .textFieldStyle(.roundedBorder)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
                 Text("Notes")
                     .vesperText(.small, theme)
                     .foregroundStyle(theme.palette.secondaryText)
@@ -1626,65 +1803,111 @@ struct NewCalendarEventSheet: View {
                     .overlay(RoundedRectangle(cornerRadius: 6).stroke(theme.palette.border))
             }
 
+            if let event = editingEvent, !event.attendees.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Attendees (\(event.attendees.count))")
+                        .vesperText(.small, theme)
+                        .foregroundStyle(theme.palette.secondaryText)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(Array(event.attendees.enumerated()), id: \.offset) { _, attendee in
+                                let label = attendee.name.isEmpty ? attendee.email : attendee.name
+                                Text(label)
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(theme.palette.secondaryText)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(
+                                        theme.swiftUIColor("surface-sunken", fallback: theme.palette.background),
+                                        in: Capsule()
+                                    )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if let event = editingEvent, event.sourceId != nil {
+                Text("Synced from external calendar \u{00B7} edits save in Vesper.")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(theme.palette.tertiaryText)
+            }
+
             HStack {
+                if let event = editingEvent {
+                    Button(deleting ? "Deleting\u{2026}" : "Delete Event") {
+                        deleteExistingEvent(event)
+                    }
+                    .buttonStyle(.vesper(.danger))
+                    .disabled(saving || deleting)
+                }
                 Spacer()
-                Button(saving ? "Creating\u{2026}" : "Create Event") {
+                Button(saving ? (isEditing ? "Saving\u{2026}" : "Creating\u{2026}") : (isEditing ? "Save Changes" : "Create Event")) {
                     saveEvent()
                 }
                 .buttonStyle(.vesper(.primary))
-                .disabled(saving || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(saving || deleting || !currentDraft.canSave)
                 .keyboardShortcut(.defaultAction)
             }
         }
         .padding(20)
         .frame(width: 460)
-        .onAppear {
-            if let initialStart {
-                startDate = initialStart
-            }
-            if let initialEnd {
-                endDate = initialEnd
-            } else {
-                endDate = startDate.addingTimeInterval(3600)
-            }
-            if let initialPlace {
-                selectedPlace = initialPlace
-                locationTitle = initialPlace.title
-                location = initialPlace.address.isEmpty ? initialPlace.title : initialPlace.address
-            }
-        }
     }
 
     private func saveEvent() {
-        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanTitle.isEmpty, let client = context.store.client else { return }
+        let draft = currentDraft
+        guard draft.canSave, let client = context.store.client else { return }
         saving = true
         errorMessage = nil
-
-        let effectiveEnd = endDate > startDate
-            ? endDate
-            : startDate.addingTimeInterval(allDay ? 86_400 : 3600)
 
         Task {
             defer { saving = false }
             do {
-                let created = try await client.send(
-                    CalendarAPI.createEvent(
-                        title: cleanTitle,
-                        startAt: CalendarLogic.isoString(from: startDate),
-                        endAt: CalendarLogic.isoString(from: effectiveEnd),
-                        allDay: allDay,
-                        calendarName: calendarName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : calendarName,
-                        calendarColor: colorHex,
-                        location: location.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : location,
-                        locationTitle: locationTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : locationTitle,
-                        locationLat: selectedPlace?.lat,
-                        locationLng: selectedPlace?.lng,
-                        notes: notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : notes,
-                        timezone: TimeZone.current.identifier
+                let saved: CalendarEvent
+                if let existing = editingEvent {
+                    saved = try await client.send(
+                        CalendarAPI.updateEvent(
+                            id: existing.id,
+                            body: draft.makeUpdateBody(against: existing)
+                        )
                     )
-                )
-                onCreated(created)
+                } else {
+                    let cleanURL = draft.url.trimmingCharacters(in: .whitespacesAndNewlines)
+                    saved = try await client.send(
+                        CalendarAPI.createEvent(
+                            title: draft.trimmedTitle,
+                            startAt: CalendarLogic.isoString(from: draft.startDate),
+                            endAt: CalendarLogic.isoString(from: draft.effectiveEndDate),
+                            allDay: draft.allDay,
+                            calendarName: draft.calendarName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : draft.calendarName,
+                            calendarColor: draft.calendarColor,
+                            location: draft.location.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : draft.location,
+                            locationTitle: draft.locationTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : draft.locationTitle,
+                            locationLat: draft.locationLat,
+                            locationLng: draft.locationLng,
+                            notes: draft.notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : draft.notes,
+                            url: cleanURL.isEmpty ? nil : cleanURL,
+                            timezone: draft.timezone
+                        )
+                    )
+                }
+                onSaved(saved)
+                dismiss()
+            } catch {
+                errorMessage = (error as? APIError)?.userMessage ?? error.localizedDescription
+            }
+        }
+    }
+
+    private func deleteExistingEvent(_ event: CalendarEvent) {
+        guard let client = context.store.client else { return }
+        deleting = true
+        errorMessage = nil
+        Task {
+            defer { deleting = false }
+            do {
+                _ = try await client.send(CalendarAPI.deleteEvent(id: event.id))
+                onDeleted?(event.id)
                 dismiss()
             } catch {
                 errorMessage = (error as? APIError)?.userMessage ?? error.localizedDescription

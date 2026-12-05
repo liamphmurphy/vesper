@@ -267,3 +267,45 @@ func TestCalendarProposalsSessionFilterAndBatchApprove(t *testing.T) {
 		t.Fatalf("expected 1 approved and 1 failed on partial batch, got %v", partial)
 	}
 }
+
+func TestCalendarEventPatchAndClearCoords(t *testing.T) {
+	t.Parallel()
+	e := newChatEnvServer(t, nil, nil)
+
+	created := e.want("POST", "/calendar/events", map[string]any{
+		"title":          "Coffee with Alex",
+		"calendar_name":  "Personal",
+		"calendar_color": "#10B981",
+		"location":       "537 SW 12th Ave, Portland, OR",
+		"location_title": "Heart Coffee Roasters",
+		"location_lat":   45.5219,
+		"location_lng":   -122.6836,
+		"notes":          "Bring notebook",
+		"url":            "https://example.com/coffee",
+		"start_at":       "2026-12-05T17:00:00Z",
+		"end_at":         "2026-12-05T18:00:00Z",
+	}, http.StatusCreated)
+	evID := created["id"].(string)
+
+	updated := e.want("PATCH", "/calendar/events/"+evID, map[string]any{
+		"title":          "Remote Sync with Alex",
+		"calendar_name":  "Work",
+		"location":       "",
+		"location_title": "",
+		"clear_coords":   true,
+		"notes":          "",
+		"url":            "",
+		"start_at":       "2026-12-05T18:00:00Z",
+		"end_at":         "2026-12-05T19:00:00Z",
+	}, http.StatusOK)
+
+	if updated["title"] != "Remote Sync with Alex" || updated["calendar_name"] != "Work" {
+		t.Fatalf("unexpected updated fields: %v", updated)
+	}
+	if updated["location"] != "" || (updated["location_title"] != nil && updated["location_title"] != "") || updated["notes"] != "" || updated["url"] != "" {
+		t.Fatalf("expected cleared optional fields: %v", updated)
+	}
+	if updated["location_lat"] != nil || updated["location_lng"] != nil {
+		t.Fatalf("expected cleared coordinates: %v", updated)
+	}
+}

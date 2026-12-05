@@ -5,9 +5,14 @@ import VesperCore
 
 /// First-class Map & Places screen (`/maps`, under Calendar in the Home menu).
 /// Combines Calendar day routes (using the 4-tier Home/Trip anchor cascade + MKDirections)
-/// with general place search, exploration pins, and a docked Location Assistant for
-/// location questions outside of calendars.
+/// with general place search, exploration pins, and a docked persona chat that has live
+/// MapKit context and can draw pins and routes directly on the map canvas.
 struct MapPlacesScreen: View {
+    private static let mapsDockScope = "app:maps"
+    private static let mapsChatDefaultsKey = "vesper.maps.chat"
+    private static let mapsPersonaDefaultsKey = "vesper.dockPersona.app:maps"
+    private static let mapsDockListRequest = DockChatsAPI.list(scope: mapsDockScope)
+
     @Environment(NativeScreenContext.self) private var context
     @Environment(\.vesperTheme) private var theme
 
@@ -25,7 +30,6 @@ struct MapPlacesScreen: View {
     @State private var showExplorationLayer = true
     @State private var transportMode: MapPlacesNav.TransportMode = .driving
     @State private var showAssistant = true
-    @State private var assistantScope: AssistantScope = .allPlaces
     @State private var selectedStopId: String? = nil
 
     // Search & exploration pins
@@ -52,19 +56,55 @@ struct MapPlacesScreen: View {
     @State private var setPlaceKind = "home"
     @State private var newEventForPlace: ResolvedMapPlace? = nil
 
-    // Location Assistant quick Q&A state
-    @State private var assistantInput = ""
-    @State private var assistantMessages: [AssistantMessage] = []
+    // Docked persona chat state (uses the user's default persona unless switched)
+    @State private var mapsChatId: String? = UserDefaults.standard.string(forKey: mapsChatDefaultsKey)
+    @State private var preferredPersonaId: String? = UserDefaults.standard.string(forKey: mapsPersonaDefaultsKey)
+    @State private var creatingChat = false
+    @State private var createChatError: String? = nil
 
-    enum AssistantScope: String, CaseIterable {
-        case allPlaces = "All Places & Routes"
-        case calendarOnly = "Calendar Only"
+    // Live MapKit overlay drawn from the latest persona reply's ```map block
+    @State private var personaOverlay: RenderedPersonaMapOverlay? = nil
+    @State private var resolvingPersonaOverlay = false
+    @State private var dismissedOverlayMessageId: String? = nil
+
+    private struct RenderedPersonaPin: Identifiable, Equatable {
+        let id: String
+        let label: String
+        let detail: String?
+        let colorHex: String?
+        let place: ResolvedMapPlace
     }
 
-    struct AssistantMessage: Identifiable, Equatable {
-        let id = UUID()
-        let isUser: Bool
-        let text: String
+    private struct RenderedPersonaRouteLeg: Identifiable, Equatable {
+        let id: String
+        let routeLabel: String
+        let colorHex: String?
+        let leg: RouteLegEstimate
+    }
+
+    private struct RenderedPersonaMapOverlay: Equatable {
+        let messageId: String
+        let spec: MapCanvasOverlaySpec
+        let title: String
+        let pins: [RenderedPersonaPin]
+        let routeLegs: [RenderedPersonaRouteLeg]
+        let routeStops: [(title: String, lat: Double, lng: Double)]
+
+        var totalMinutes: Int {
+            routeLegs.reduce(0) { $0 + $1.leg.travelMinutes }
+        }
+
+        var totalMiles: Double {
+            routeLegs.reduce(0) { $0 + $1.leg.distanceMiles }
+        }
+
+        static func == (lhs: RenderedPersonaMapOverlay, rhs: RenderedPersonaMapOverlay) -> Bool {
+            lhs.messageId == rhs.messageId
+                && lhs.spec == rhs.spec
+                && lhs.title == rhs.title
+                && lhs.pins == rhs.pins
+                && lhs.routeLegs == rhs.routeLegs
+        }
     }
 
     private var dayKey: String {
@@ -141,7 +181,7 @@ struct MapPlacesScreen: View {
                 ShellToolbarItem(id: "maps.calendar", label: "Calendar", icon: "calendar", kind: .button, accent: false, showsLabel: true),
                 ShellToolbarItem(id: "maps.add_saved", label: "Add Favorite", icon: "star", kind: .button, accent: false, showsLabel: true),
                 ShellToolbarItem(id: "maps.set_home", label: "Set Home", icon: "home", kind: .button, accent: false, showsLabel: true),
-                ShellToolbarItem(id: "maps.assistant", label: "Assistant", icon: "sparkles", kind: .button, accent: showAssistant, showsLabel: true),
+                ShellToolbarItem(id: "maps.assistant", label: "Chat", icon: "sparkles", kind: .button, accent: showAssistant, showsLabel: true),
             ],
             navigator: MapPlacesNav.navModel(
                 dayKey: dayKey,
@@ -162,15 +202,44 @@ struct MapPlacesScreen: View {
         )
     }
 
+    private var activeDockedChatId: String? {
+        let rememberedEntry = mapsChatId.map { context.store.entry(API.getChat(id: $0)) }
+        let isGone: Bool = {
+            if case .http(let status, _) = rememberedEntry?.error as? APIError { return status == 404 }
+            return false
+        }()
+        if !isGone, let mapsChatId {
+            return mapsChatId
+        }
+        return context.store.entry(Self.mapsDockListRequest).data?.chats.first?.id
+    }
+
+    private var latestPersonaMapMessage: (messageId: String, spec: MapCanvasOverlaySpec)? {
+        guard let chatId = activeDockedChatId,
+              let messages = context.store.entry(API.listChatMessages(id: chatId, limit: 200)).data?.messages
+        else {
+            return nil
+        }
+        for msg in messages.reversed() where msg.role == .assistant {
+            if let spec = MapCanvasOverlaySpec.extractLatest(from: msg.bodyMd) {
+                return (msg.id, spec)
+            }
+        }
+        return nil
+    }
+
     var body: some View {
+        let latestMap = latestPersonaMapMessage
+        let latestMapKey = latestMap.map { "\($0.messageId)|\($0.spec.hashValue)" } ?? ""
+
         HStack(spacing: 0) {
             centerMapCanvas
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             if showAssistant {
                 Divider().overlay(theme.palette.border)
-                locationAssistantDrawer
-                    .frame(width: 340)
+                personaChatDrawer
+                    .frame(width: 360)
                     .background(theme.swiftUIColor("surface-sunken", fallback: theme.palette.background))
             }
         }
@@ -183,16 +252,35 @@ struct MapPlacesScreen: View {
             context.onCommand = { command in handleCommand(command) }
         }
         .onDisappear {
+            context.store.stopObserving(Self.mapsDockListRequest.key)
             context.onCommand = nil
+        }
+        .task {
+            context.store.observe(Self.mapsDockListRequest)
+            context.store.load(Self.mapsDockListRequest)
+            if let id = mapsChatId {
+                context.store.load(API.getChat(id: id))
+            }
         }
         .task(id: dayKey) {
             await reloadData()
+        }
+        .task(id: latestMapKey) {
+            guard let latestMap else { return }
+            guard latestMap.messageId != dismissedOverlayMessageId else { return }
+            if personaOverlay?.messageId == latestMap.messageId && personaOverlay?.spec == latestMap.spec {
+                return
+            }
+            await applyPersonaOverlay(messageId: latestMap.messageId, spec: latestMap.spec)
         }
         .onChange(of: transportMode) { _, _ in
             Task {
                 await recomputeRoutes()
                 if let origin = routeOrigin, let dest = routeDestination {
                     await fetchAdHocRecommendations(origin: origin, destination: dest)
+                }
+                if let active = personaOverlay {
+                    await applyPersonaOverlay(messageId: active.messageId, spec: active.spec, fitCamera: false)
                 }
             }
         }
@@ -407,6 +495,40 @@ struct MapPlacesScreen: View {
                         }
                     }
                 }
+
+                // Live MapKit overlay drawn by the docked persona
+                if let overlay = personaOverlay {
+                    ForEach(overlay.routeLegs) { item in
+                        let coords = item.leg.polylineCoords.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lng) }
+                        if coords.count >= 2 {
+                            MapPolyline(coordinates: coords)
+                                .stroke(
+                                    Color(cssHex: item.colorHex ?? "") ?? theme.palette.accent,
+                                    lineWidth: 5
+                                )
+                        }
+                    }
+
+                    ForEach(Array(overlay.pins.enumerated()), id: \.element.id) { idx, pin in
+                        Annotation(pin.label, coordinate: pin.place.coordinate) {
+                            Button {
+                                selectedSavedPlace = nil
+                                selectedPlace = pin.place
+                            } label: {
+                                Circle()
+                                    .fill(Color(cssHex: pin.colorHex ?? "") ?? theme.palette.accent)
+                                    .frame(width: 26, height: 26)
+                                    .overlay(
+                                        Text("\(idx + 1)")
+                                            .font(.system(size: 11, weight: .bold))
+                                            .foregroundStyle(.white)
+                                    )
+                                    .overlay(Circle().stroke(Color.white, lineWidth: 2))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
             }
             .mapStyle(.standard(elevation: .flat, emphasis: .muted))
 
@@ -576,6 +698,67 @@ struct MapPlacesScreen: View {
                 .padding(16)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
             }
+
+            // Floating Persona Map Overlay summary card (bottom-right)
+            if resolvingPersonaOverlay || personaOverlay != nil {
+                VStack(alignment: .leading, spacing: 6) {
+                    if resolvingPersonaOverlay {
+                        HStack(spacing: 6) {
+                            ProgressView().controlSize(.small)
+                            Text("Drawing route with MapKit\u{2026}")
+                                .vesperText(.small, theme)
+                                .foregroundStyle(theme.palette.secondaryText)
+                        }
+                    } else if let overlay = personaOverlay {
+                        HStack(spacing: 6) {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(theme.palette.accent)
+                            Text(overlay.title)
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(theme.palette.text)
+                                .lineLimit(1)
+                            Spacer()
+                            Button {
+                                dismissedOverlayMessageId = overlay.messageId
+                                personaOverlay = nil
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundStyle(theme.palette.secondaryText)
+                            }
+                            .buttonStyle(.plain)
+                            .help("Clear drawn overlay")
+                        }
+
+                        HStack(spacing: 8) {
+                            if !overlay.pins.isEmpty {
+                                Text("\(overlay.pins.count) pin\(overlay.pins.count == 1 ? "" : "s")")
+                                    .vesperText(.small, theme)
+                                    .foregroundStyle(theme.palette.secondaryText)
+                            }
+                            if !overlay.routeLegs.isEmpty {
+                                Text("\(overlay.totalMinutes) min \u{00B7} \(String(format: "%.1f mi", overlay.totalMiles))")
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundStyle(theme.palette.accent)
+                            }
+                            Spacer()
+                            if overlay.routeStops.count >= 2 {
+                                Button("Apple Maps \u{2197}") {
+                                    VesperMapKit.openRouteInAppleMaps(stops: overlay.routeStops)
+                                }
+                                .buttonStyle(.vesper())
+                            }
+                        }
+                    }
+                }
+                .padding(10)
+                .frame(width: 280)
+                .background(theme.palette.surface.opacity(0.96), in: RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(theme.palette.accent.opacity(0.45)))
+                .padding(16)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+            }
         }
     }
 
@@ -715,62 +898,232 @@ struct MapPlacesScreen: View {
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(theme.palette.border))
     }
 
-    // MARK: - Right Docked Drawer: General Location Assistant
+    // MARK: - Right Docked Drawer: Persona Chat with Live MapKit Drawing
 
-    private var locationAssistantDrawer: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Location Assistant")
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundStyle(theme.palette.text)
-                Spacer()
+    private var personaChatDrawer: some View {
+        let p = theme.palette
+        let chats = context.store.entry(Self.mapsDockListRequest).data?.chats ?? []
+        let activeChatId = activeDockedChatId
+        let activeChat = activeChatId.flatMap { context.store.entry(API.getChat(id: $0)).data }
+        let welcome = WorkCompanionLogic.mapsWelcome(dateLabel: dateLabel)
+
+        return DockedChatView(
+            chatId: activeChatId,
+            sections: [DockedChatSection(label: "Map & Places chats", chats: chats)],
+            newChatLabel: "New chat",
+            creating: creatingChat,
+            createError: createChatError,
+            emptyDescription: "Chat with your default persona about routes, places, today\u{2019}s events, or anything else. Map replies draw live with MapKit.",
+            emptyButtonTitle: "Start a chat",
+            welcomeWhere: welcome.whereText,
+            welcomeIntro: welcome.intro,
+            starters: welcome.starters,
+            onSelectChat: { nextId in
+                selectMapsChat(nextId)
+            },
+            onNewChat: {
+                startNewMapsChat()
+            },
+            onOpenFullChat: { id in
+                context.navigate("/chat/\(id)")
+            },
+            prepareBody: { body in
+                WorkCompanionLogic.mapsContextBody(
+                    body,
+                    dayKey: dayKey,
+                    isToday: Calendar.current.isDateInToday(selectedDate),
+                    transportMode: transportMode.rawValue,
+                    anchor: resolvedAnchor,
+                    events: events,
+                    savedPlaces: savedPlaces
+                )
+            },
+            prepareContextRefs: { $0 },
+            onTurnCompleted: {
+                Task { await reloadData() }
             }
-
-            Picker("", selection: $assistantScope) {
-                ForEach(AssistantScope.allCases, id: \.self) { scope in
-                    Text(scope.rawValue).tag(scope)
-                }
-            }
-            .labelsHidden()
-            .pickerStyle(.segmented)
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 10) {
-                    if assistantMessages.isEmpty {
-                        Text("Ask for driving routes or places outside your calendar — e.g. \"drive from Home to Guardian Games\", \"Portland to Cannon Beach\", or \"coffee near Pearl District\".")
-                            .vesperText(.small, theme)
-                            .foregroundStyle(theme.palette.secondaryText)
-                            .padding(.top, 8)
-                    } else {
-                        ForEach(assistantMessages) { msg in
-                            Text(msg.text)
-                                .vesperText(.small, theme)
-                                .foregroundStyle(theme.palette.text)
-                                .padding(10)
-                                .frame(maxWidth: .infinity, alignment: msg.isUser ? .trailing : .leading)
-                                .background(
-                                    msg.isUser ? theme.palette.selected : theme.palette.surface,
-                                    in: RoundedRectangle(cornerRadius: 9)
-                                )
-                        }
-                    }
-                }
-            }
-
+        ) {
             HStack(spacing: 6) {
-                TextField("Ask about any place or route…", text: $assistantInput)
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit {
-                        Task { await submitAssistantQuery() }
-                    }
-                Button("Search") {
-                    Task { await submitAssistantQuery() }
+                HStack(spacing: 4) {
+                    Image(systemName: "map")
+                        .font(.system(size: 10))
+                        .foregroundStyle(p.tertiaryText)
+                    Text("\(dateLabel) \u{00B7} \(transportMode.rawValue)")
+                        .font(.system(size: 11))
+                        .foregroundStyle(p.secondaryText)
+                        .lineLimit(1)
                 }
-                .buttonStyle(.vesper(.primary))
-                .disabled(assistantInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Spacer()
+                if personaOverlay != nil {
+                    Button("Clear map") {
+                        if let active = personaOverlay {
+                            dismissedOverlayMessageId = active.messageId
+                        }
+                        personaOverlay = nil
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(p.accent)
+                }
             }
         }
-        .padding(14)
+        .onChange(of: activeChat?.persona?.id) { _, nextPersonaId in
+            if let nextPersonaId {
+                preferredPersonaId = nextPersonaId
+                UserDefaults.standard.set(nextPersonaId, forKey: Self.mapsPersonaDefaultsKey)
+            }
+        }
+    }
+
+    private func selectMapsChat(_ id: String) {
+        mapsChatId = id
+        UserDefaults.standard.set(id, forKey: Self.mapsChatDefaultsKey)
+        dismissedOverlayMessageId = nil
+        personaOverlay = nil
+        Task {
+            _ = try? await context.store.mutate(DockChatsAPI.add(scope: Self.mapsDockScope, chatId: id))
+            _ = await context.store.refetch(Self.mapsDockListRequest)
+        }
+    }
+
+    private func startNewMapsChat() {
+        guard !creatingChat else { return }
+        creatingChat = true
+        createChatError = nil
+        Task {
+            defer { creatingChat = false }
+            do {
+                let created = try await context.store.mutate(
+                    API.createChat(body: API.NewChat(
+                        hidden: true,
+                        personaId: preferredPersonaId,
+                        title: "Map & Places"
+                    )),
+                    invalidating: QueryInvalidation(resources: ["chats"])
+                )
+                selectMapsChat(created.id)
+            } catch {
+                createChatError = (error as? APIError)?.userMessage ?? error.localizedDescription
+            }
+        }
+    }
+
+    private func applyPersonaOverlay(
+        messageId: String,
+        spec: MapCanvasOverlaySpec,
+        fitCamera: Bool = true
+    ) async {
+        resolvingPersonaOverlay = true
+        defer { resolvingPersonaOverlay = false }
+
+        var resolvedPins: [RenderedPersonaPin] = []
+        var allCoords: [MapAnchorLogic.Coordinate] = []
+
+        for pin in spec.pins {
+            if let lat = pin.lat, let lon = pin.lon {
+                let place = ResolvedMapPlace(
+                    id: "persona-pin-\(pin.id)",
+                    title: pin.label,
+                    address: pin.detail ?? "",
+                    lat: lat,
+                    lng: lon
+                )
+                resolvedPins.append(RenderedPersonaPin(
+                    id: pin.id,
+                    label: pin.label,
+                    detail: pin.detail,
+                    colorHex: pin.color,
+                    place: place
+                ))
+                allCoords.append(.init(lat: lat, lng: lon))
+            } else if let q = pin.query, let geocoded = await resolveEndpoint(q) {
+                let place = ResolvedMapPlace(
+                    id: "persona-pin-\(pin.id)",
+                    title: pin.label.isEmpty ? geocoded.title : pin.label,
+                    address: pin.detail ?? geocoded.address,
+                    lat: geocoded.lat,
+                    lng: geocoded.lng
+                )
+                resolvedPins.append(RenderedPersonaPin(
+                    id: pin.id,
+                    label: place.title,
+                    detail: pin.detail ?? (geocoded.address.isEmpty ? nil : geocoded.address),
+                    colorHex: pin.color,
+                    place: place
+                ))
+                allCoords.append(geocoded.anchorCoordinate)
+            }
+        }
+
+        var resolvedLegs: [RenderedPersonaRouteLeg] = []
+        var routeStops: [(title: String, lat: Double, lng: Double)] = []
+
+        let defaultTransport = Self.mkTransport(from: spec.transport) ?? transportMode.mkType
+
+        for route in spec.routes {
+            let mkTransport = Self.mkTransport(from: route.transport) ?? defaultTransport
+            var waypoints: [(label: String, coord: MapAnchorLogic.Coordinate)] = []
+            for (wIdx, wp) in route.waypoints.enumerated() {
+                if let lat = wp.lat, let lon = wp.lon {
+                    let lbl = wp.label ?? "Stop \(wIdx + 1)"
+                    waypoints.append((lbl, .init(lat: lat, lng: lon)))
+                } else if let q = wp.query, let geocoded = await resolveEndpoint(q) {
+                    let lbl = wp.label ?? geocoded.title
+                    waypoints.append((lbl, geocoded.anchorCoordinate))
+                }
+            }
+            guard waypoints.count >= 2 else { continue }
+            for wp in waypoints {
+                allCoords.append(wp.coord)
+                if routeStops.last?.title != wp.label {
+                    routeStops.append((wp.label, wp.coord.lat, wp.coord.lng))
+                }
+            }
+            for i in 0..<(waypoints.count - 1) {
+                let from = waypoints[i]
+                let to = waypoints[i + 1]
+                if let leg = await VesperMapKit.calculateRoute(
+                    from: from.coord,
+                    to: to.coord,
+                    fromLabel: from.label,
+                    toLabel: to.label,
+                    transport: mkTransport
+                ) {
+                    resolvedLegs.append(RenderedPersonaRouteLeg(
+                        id: "\(route.id)-leg-\(i)",
+                        routeLabel: route.label,
+                        colorHex: route.color,
+                        leg: leg
+                    ))
+                    allCoords.append(contentsOf: leg.polylineCoords)
+                }
+            }
+        }
+
+        guard !resolvedPins.isEmpty || !resolvedLegs.isEmpty else { return }
+
+        personaOverlay = RenderedPersonaMapOverlay(
+            messageId: messageId,
+            spec: spec,
+            title: spec.title ?? spec.routes.first?.label ?? "Persona Map Overlay",
+            pins: resolvedPins,
+            routeLegs: resolvedLegs,
+            routeStops: routeStops
+        )
+
+        if fitCamera, let region = VesperMapKit.regionFitting(allCoords) {
+            cameraPosition = .region(region)
+        }
+    }
+
+    private static func mkTransport(from raw: String?) -> MKDirectionsTransportType? {
+        guard let lower = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else { return nil }
+        switch lower {
+        case "driving", "drive", "car", "auto", "automobile": return .automobile
+        case "walking", "walk", "foot": return .walking
+        case "transit", "public_transit", "bus", "train": return .transit
+        default: return nil
+        }
     }
 
     // MARK: - Data & Routing
@@ -838,7 +1191,7 @@ struct MapPlacesScreen: View {
     private func runMapSearch(_ query: String) async {
         // Also support typing "A to B" directly in the top search box.
         if let parsed = MapRouteQueryParser.parse(query) {
-            await runParsedRouteQuery(parsed, logToAssistant: false)
+            await runParsedRouteQuery(parsed)
             return
         }
         let results = await placeCompleter.search(query: query)
@@ -1043,7 +1396,7 @@ struct MapPlacesScreen: View {
         }
     }
 
-    private func runParsedRouteQuery(_ parsed: MapRouteQueryParser.ParsedRouteQuery, logToAssistant: Bool) async {
+    private func runParsedRouteQuery(_ parsed: MapRouteQueryParser.ParsedRouteQuery) async {
         if let hint = parsed.transportHint {
             transportMode = hint
         }
@@ -1053,21 +1406,13 @@ struct MapPlacesScreen: View {
         defer { calculatingDirections = false }
 
         guard let origin = await resolveEndpoint(parsed.originQuery) else {
-            let msg = parsed.originQuery == nil
+            directionsError = parsed.originQuery == nil
                 ? "Set a Home address or specify a starting point (e.g. \"drive from Portland to \(parsed.destinationQuery)\")."
                 : "Couldn\u{2019}t find starting point \"\(parsed.originQuery ?? "")\"."
-            directionsError = msg
-            if logToAssistant {
-                assistantMessages.append(AssistantMessage(isUser: false, text: msg))
-            }
             return
         }
         guard let destination = await resolveEndpoint(parsed.destinationQuery) else {
-            let msg = "Couldn\u{2019}t find destination \"\(parsed.destinationQuery)\"."
-            directionsError = msg
-            if logToAssistant {
-                assistantMessages.append(AssistantMessage(isUser: false, text: msg))
-            }
+            directionsError = "Couldn\u{2019}t find destination \"\(parsed.destinationQuery)\"."
             return
         }
 
@@ -1076,55 +1421,6 @@ struct MapPlacesScreen: View {
         routeFromText = origin.title
         routeToText = destination.title
         await fetchAdHocRecommendations(origin: origin, destination: destination)
-
-        if logToAssistant {
-            let lines = routeRecommendations.enumerated().map { idx, rec -> String in
-                var tags: [String] = []
-                if rec.isFastest { tags.append("Fastest") }
-                if rec.hasTolls { tags.append("Tolls") }
-                let tagSuffix = tags.isEmpty ? "" : " [\(tags.joined(separator: ", "))]"
-                return "\(idx + 1). \(rec.formattedDuration) (\(rec.formattedDistance)) via \(rec.name)\(tagSuffix)"
-            }.joined(separator: "\n")
-            assistantMessages.append(AssistantMessage(
-                isUser: false,
-                text: "\(transportMode.rawValue) routes from \(origin.title) to \(destination.title):\n\(lines)"
-            ))
-        }
-    }
-
-    private func submitAssistantQuery() async {
-        let q = assistantInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty else { return }
-        assistantInput = ""
-        assistantMessages.append(AssistantMessage(isUser: true, text: q))
-
-        if let parsed = MapRouteQueryParser.parse(q) {
-            await runParsedRouteQuery(parsed, logToAssistant: true)
-            return
-        }
-
-        let results = await placeCompleter.search(query: q)
-        if results.isEmpty {
-            assistantMessages.append(AssistantMessage(
-                isUser: false,
-                text: "No direct MapKit matches for \"\(q)\". Try a place name, \"drive from A to B\", or open a full chat with Judy for multi-stop trip planning."
-            ))
-        } else {
-            explorationPins = results
-            selectedSavedPlace = nil
-            selectedPlace = results.first
-            if let first = results.first {
-                focusCamera(lat: first.lat, lng: first.lng)
-            }
-            let summary = results.prefix(4).enumerated().map { idx, p in
-                let letter = String(UnicodeScalar(65 + idx) ?? "A")
-                return "\(letter). \(p.title) — \(p.address)"
-            }.joined(separator: "\n")
-            assistantMessages.append(AssistantMessage(
-                isUser: false,
-                text: "Pinned \(results.count) place\(results.count == 1 ? "" : "s") on the map:\n\(summary)"
-            ))
-        }
     }
 }
 

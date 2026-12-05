@@ -1030,6 +1030,78 @@ public struct CreateCalendarEventBody: Codable, Sendable, Equatable {
     }
 }
 
+public struct UpdateCalendarEventBody: Codable, Sendable, Equatable {
+    public var calendarName: String?
+    public var calendarColor: String?
+    public var title: String?
+    public var notes: String?
+    public var location: String?
+    public var locationTitle: String?
+    public var locationLat: Double?
+    public var locationLng: Double?
+    public var clearCoords: Bool?
+    public var url: String?
+    public var startAt: String?
+    public var endAt: String?
+    public var allDay: Bool?
+    public var timezone: String?
+    public var status: String?
+    public var attendees: [CalendarAttendee]?
+    public var recurrenceRule: String?
+
+    enum CodingKeys: String, CodingKey {
+        case title, notes, location, url, timezone, status, attendees
+        case locationTitle = "location_title"
+        case locationLat = "location_lat"
+        case locationLng = "location_lng"
+        case clearCoords = "clear_coords"
+        case calendarName = "calendar_name"
+        case calendarColor = "calendar_color"
+        case startAt = "start_at"
+        case endAt = "end_at"
+        case allDay = "all_day"
+        case recurrenceRule = "recurrence_rule"
+    }
+
+    public init(
+        calendarName: String? = nil,
+        calendarColor: String? = nil,
+        title: String? = nil,
+        notes: String? = nil,
+        location: String? = nil,
+        locationTitle: String? = nil,
+        locationLat: Double? = nil,
+        locationLng: Double? = nil,
+        clearCoords: Bool? = nil,
+        url: String? = nil,
+        startAt: String? = nil,
+        endAt: String? = nil,
+        allDay: Bool? = nil,
+        timezone: String? = nil,
+        status: String? = nil,
+        attendees: [CalendarAttendee]? = nil,
+        recurrenceRule: String? = nil
+    ) {
+        self.calendarName = calendarName
+        self.calendarColor = calendarColor
+        self.title = title
+        self.notes = notes
+        self.location = location
+        self.locationTitle = locationTitle
+        self.locationLat = locationLat
+        self.locationLng = locationLng
+        self.clearCoords = clearCoords
+        self.url = url
+        self.startAt = startAt
+        self.endAt = endAt
+        self.allDay = allDay
+        self.timezone = timezone
+        self.status = status
+        self.attendees = attendees
+        self.recurrenceRule = recurrenceRule
+    }
+}
+
 public struct CreateCalendarReminderBody: Codable, Sendable, Equatable {
     public var sourceId: String?
     public var externalId: String?
@@ -1294,6 +1366,65 @@ public enum CalendarAPI {
                 )
             ),
             decode: .json
+        )
+    }
+
+    /// PATCH /api/v1/calendar/events/{id}
+    public static func updateEvent(
+        id: String,
+        body: UpdateCalendarEventBody
+    ) -> APIRequest<CalendarEvent> {
+        APIRequest(
+            method: "PATCH",
+            template: "/calendar/events/{id}",
+            path: "/api/v1/calendar/events/\(APIPath.escape(id))",
+            body: .json(body),
+            decode: .json
+        )
+    }
+
+    /// PATCH /api/v1/calendar/events/{id}
+    public static func updateEvent(
+        id: String,
+        title: String? = nil,
+        startAt: String? = nil,
+        endAt: String? = nil,
+        allDay: Bool? = nil,
+        calendarName: String? = nil,
+        calendarColor: String? = nil,
+        location: String? = nil,
+        locationTitle: String? = nil,
+        locationLat: Double? = nil,
+        locationLng: Double? = nil,
+        clearCoords: Bool? = nil,
+        notes: String? = nil,
+        url: String? = nil,
+        timezone: String? = nil,
+        status: String? = nil,
+        attendees: [CalendarAttendee]? = nil,
+        recurrenceRule: String? = nil
+    ) -> APIRequest<CalendarEvent> {
+        updateEvent(
+            id: id,
+            body: UpdateCalendarEventBody(
+                calendarName: calendarName,
+                calendarColor: calendarColor,
+                title: title,
+                notes: notes,
+                location: location,
+                locationTitle: locationTitle,
+                locationLat: locationLat,
+                locationLng: locationLng,
+                clearCoords: clearCoords,
+                url: url,
+                startAt: startAt,
+                endAt: endAt,
+                allDay: allDay,
+                timezone: timezone,
+                status: status,
+                attendees: attendees,
+                recurrenceRule: recurrenceRule
+            )
         )
     }
 
@@ -1869,6 +2000,137 @@ public enum CalendarLogic: Sendable {
             notes: notes,
             reason: reason,
             isAllDay: isAllDay
+        )
+    }
+}
+
+/// Editable form draft for creating or editing a `CalendarEvent`, keeping payload construction
+/// (including clearing optional text fields and MapKit coordinates) testable in `VesperCore`.
+public struct CalendarEventDraft: Sendable, Equatable {
+    public var title: String
+    public var calendarName: String
+    public var calendarColor: String
+    public var location: String
+    public var locationTitle: String
+    public var locationLat: Double?
+    public var locationLng: Double?
+    public var url: String
+    public var notes: String
+    public var allDay: Bool
+    public var startDate: Date
+    public var endDate: Date
+    public var timezone: String
+
+    public init(
+        title: String = "",
+        calendarName: String = "Calendar",
+        calendarColor: String = "#6366F1",
+        location: String = "",
+        locationTitle: String = "",
+        locationLat: Double? = nil,
+        locationLng: Double? = nil,
+        url: String = "",
+        notes: String = "",
+        allDay: Bool = false,
+        startDate: Date = Date(),
+        endDate: Date? = nil,
+        timezone: String = TimeZone.current.identifier
+    ) {
+        self.title = title
+        self.calendarName = calendarName
+        self.calendarColor = calendarColor
+        self.location = location
+        self.locationTitle = locationTitle
+        self.locationLat = locationLat
+        self.locationLng = locationLng
+        self.url = url
+        self.notes = notes
+        self.allDay = allDay
+        self.startDate = startDate
+        if let endDate, endDate > startDate {
+            self.endDate = endDate
+        } else {
+            self.endDate = startDate.addingTimeInterval(allDay ? 86_400 : 3600)
+        }
+        self.timezone = timezone
+    }
+
+    public init(event: CalendarEvent, fallbackNow: Date = Date(), fallbackTimezone: String = TimeZone.current.identifier) {
+        let parsedStart = APIDate.parse(event.startAt) ?? fallbackNow
+        let defaultEnd = parsedStart.addingTimeInterval(event.allDay ? 86_400 : 3600)
+        let parsedEnd = APIDate.parse(event.endAt).flatMap { $0 > parsedStart ? $0 : nil } ?? defaultEnd
+        let trimmedCal = event.calendarName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedColor = event.calendarColor.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedTZ = event.timezone.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        self.title = event.title
+        self.calendarName = trimmedCal.isEmpty ? "Calendar" : trimmedCal
+        self.calendarColor = trimmedColor.isEmpty ? "#6366F1" : trimmedColor
+        self.location = event.location
+        self.locationTitle = event.locationTitle
+        self.locationLat = event.locationLat
+        self.locationLng = event.locationLng
+        self.url = event.url
+        self.notes = event.notes
+        self.allDay = event.allDay
+        self.startDate = parsedStart
+        self.endDate = parsedEnd
+        self.timezone = trimmedTZ.isEmpty ? fallbackTimezone : trimmedTZ
+    }
+
+    public var trimmedTitle: String {
+        title.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public var canSave: Bool {
+        !trimmedTitle.isEmpty
+    }
+
+    public var effectiveEndDate: Date {
+        endDate > startDate ? endDate : startDate.addingTimeInterval(allDay ? 86_400 : 3600)
+    }
+
+    /// Shifts `endDate` forward when the user moves `startDate` to or past `endDate`,
+    /// preserving the prior duration (or a sensible minimum).
+    public static func adjustedEndDate(oldStart: Date, newStart: Date, currentEnd: Date, allDay: Bool) -> Date {
+        guard currentEnd <= newStart else { return currentEnd }
+        let priorDuration = currentEnd.timeIntervalSince(oldStart)
+        let fallbackDuration: TimeInterval = allDay ? 86_400 : 3600
+        let duration = priorDuration > 0 ? priorDuration : fallbackDuration
+        return newStart.addingTimeInterval(duration)
+    }
+
+    /// Builds a `PATCH /api/v1/calendar/events/{id}` body against the original event.
+    /// Sends explicit empty strings when optional text fields are cleared and sets `clearCoords = true`
+    /// whenever the original event had coordinates that were removed in the draft.
+    public func makeUpdateBody(against original: CalendarEvent) -> UpdateCalendarEventBody {
+        let trimmedCal = calendarName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedColor = calendarColor.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedLocation = location.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedLocationTitle = locationTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedURL = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedNotes = notes.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedTZ = timezone.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let hadCoords = original.locationLat != nil || original.locationLng != nil
+        let hasCoords = locationLat != nil && locationLng != nil
+        let shouldClearCoords: Bool? = (hadCoords && !hasCoords) ? true : nil
+
+        return UpdateCalendarEventBody(
+            calendarName: trimmedCal.isEmpty ? "Calendar" : trimmedCal,
+            calendarColor: trimmedColor.isEmpty ? "#6366F1" : trimmedColor,
+            title: trimmedTitle,
+            notes: trimmedNotes,
+            location: trimmedLocation,
+            locationTitle: trimmedLocationTitle,
+            locationLat: hasCoords ? locationLat : nil,
+            locationLng: hasCoords ? locationLng : nil,
+            clearCoords: shouldClearCoords,
+            url: trimmedURL,
+            startAt: CalendarLogic.isoString(from: startDate),
+            endAt: CalendarLogic.isoString(from: effectiveEndDate),
+            allDay: allDay,
+            timezone: trimmedTZ.isEmpty ? TimeZone.current.identifier : trimmedTZ
         )
     }
 }
