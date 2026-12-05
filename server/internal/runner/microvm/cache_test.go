@@ -236,3 +236,72 @@ func TestCacheStoreOfflineOnlyBlocksUpstreamMissesAndServesLocalHits(t *testing.
 		t.Fatalf("doOCIUpstream offline made %d upstream requests, want 0", upstreamHits.Load())
 	}
 }
+
+func TestCacheStoreStatsAndPrune(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/nix/abc.narinfo":
+			_, _ = io.WriteString(w, "StorePath: /nix/store/abc-rustc\nNarHash: sha256:1111\nNarSize: 100\n")
+		case "/goproxy/example.com/mod/@v/v1.0.0.info":
+			_, _ = io.WriteString(w, `{"Version":"v1.0.0"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	cs, err := NewCacheStore(CacheStoreConfig{
+		Dir:         t.TempDir(),
+		GoUpstream:  upstream.URL + "/goproxy",
+		NixUpstream: upstream.URL + "/nix",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	origKey := cs.NixPublicKey()
+
+	get := func(p string) int {
+		req := httptest.NewRequest(http.MethodGet, "http://"+InternalCacheHost+p, nil)
+		rec := httptest.NewRecorder()
+		cs.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	if code := get("/nix/abc.narinfo"); code != 200 {
+		t.Fatalf("first nix fetch status=%d", code)
+	}
+	if code := get("/nix/abc.narinfo"); code != 200 {
+		t.Fatalf("second nix fetch status=%d", code)
+	}
+	if code := get("/goproxy/example.com/mod/@v/v1.0.0.info"); code != 200 {
+		t.Fatalf("go fetch status=%d", code)
+	}
+
+	st := cs.Stats()
+	if st.NixClosures != 1 {
+		t.Fatalf("NixClosures = %d, want 1", st.NixClosures)
+	}
+	if st.TotalBytes <= 0 || st.NixPublicKey != origKey {
+		t.Fatalf("unexpected stats: %+v", st)
+	}
+	var nixBucket CacheBucketStats
+	for _, b := range st.Buckets {
+		if b.Kind == CacheKindNix {
+			nixBucket = b
+		}
+	}
+	if nixBucket.Hits != 1 || nixBucket.Misses != 1 || nixBucket.HitRate != 0.5 {
+		t.Fatalf("unexpected nix bucket stats: %+v", nixBucket)
+	}
+
+	freed, removed, err := cs.Prune(CacheKindNix)
+	if err != nil || freed <= 0 || removed != 1 {
+		t.Fatalf("Prune(nix) = freed=%d removed=%d err=%v", freed, removed, err)
+	}
+	stAfter := cs.Stats()
+	if stAfter.NixClosures != 0 || cs.NixPublicKey() != origKey {
+		t.Fatalf("after prune: closures=%d key=%s", stAfter.NixClosures, cs.NixPublicKey())
+	}
+	if _, _, err := cs.Prune("unknown"); err == nil {
+		t.Fatal("expected error for unknown cache kind")
+	}
+}

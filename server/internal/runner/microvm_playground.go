@@ -186,9 +186,23 @@ func (b *MicroVM) StartPlayground(ctx context.Context, pg PlaygroundRun, step fu
 	client := vm.Client()
 	b.trustNewVM(ctx, client)
 
+	var nixFiles []guestproto.FileWrite
 	if wf, ok := b.nixConfFileWrite(); ok {
-		if err := client.WriteFiles(ctx, []guestproto.FileWrite{wf}); err != nil {
+		nixFiles = append(nixFiles, wf)
+	}
+	if wf, ok := b.nixRegistryFileWrite(); ok {
+		nixFiles = append(nixFiles, wf)
+	}
+	if len(nixFiles) > 0 {
+		if err := client.WriteFiles(ctx, nixFiles); err != nil {
 			return nil, fmt.Errorf("configure playground nix: %w", err)
+		}
+	}
+	if len(pg.Spec.NixPackages) > 0 {
+		if err := client.StartNixDaemon(ctx); err != nil {
+			if _, isMem := b.Driver.(*microvm.MemDriver); !isMem {
+				return nil, fmt.Errorf("start playground nix-daemon: %w", err)
+			}
 		}
 	}
 
@@ -219,6 +233,7 @@ func (b *MicroVM) StartPlayground(ctx context.Context, pg PlaygroundRun, step fu
 	baseEnv["LOGNAME"] = "node"
 	baseEnv["TMPDIR"] = "/tmp"
 	baseEnv["GOCACHE"] = "/tmp/go-build"
+	baseEnv["NIX_REMOTE"] = "daemon"
 	baseEnv["PATH"] = homePath + "/.nix-profile/bin:/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/nix/var/nix/profiles/default/bin"
 	b.applyCacheEnv(baseEnv)
 	b.applyTrustEnv(baseEnv)

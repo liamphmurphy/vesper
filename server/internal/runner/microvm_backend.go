@@ -25,6 +25,7 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/chatmodels"
 	"github.com/liamphmurphy/vesper/server/internal/guestproto"
 	"github.com/liamphmurphy/vesper/server/internal/runner/microvm"
+	"github.com/liamphmurphy/vesper/server/internal/vmdeps"
 )
 
 const (
@@ -95,6 +96,10 @@ type MicroVM struct {
 	// ExtraCACerts are PEM roots every VM trusts on top of its image's, for a
 	// TLS-inspecting corporate proxy (LoadExtraCACerts, microvm_trust.go).
 	ExtraCACerts []byte
+	// NixpkgsRev, when set, pins the `nixpkgs` flake identifier in every VM's
+	// /etc/nix/registry.json so runs resolve identical store hashes and hit the
+	// host pull-through cache at http://cache.vesper.internal/nix.
+	NixpkgsRev string
 
 	SaveClaudeAuth func(ctx context.Context, scope, auth string) error
 	SaveCodexAuth  func(ctx context.Context, scope, auth string) error
@@ -122,6 +127,7 @@ type MicroVM struct {
 	CustomAppIdleStopTTL    time.Duration
 
 	tmplMu       sync.Mutex
+	nixRevMu     sync.RWMutex
 	runsMu       sync.Mutex
 	locks        map[string]*sync.Mutex
 	vms          map[string]*runVM
@@ -254,6 +260,14 @@ func (b *MicroVM) createDisks(ctx context.Context, dir string) error {
 	if dkrSz <= 0 {
 		dkrSz = dkrTemplateSize
 	}
+	nixSz := b.TestNixBytes
+	if nixSz <= 0 {
+		if _, isMem := b.Driver.(*microvm.MemDriver); isMem && b.TestDockerBytes > 0 {
+			nixSz = b.TestDockerBytes
+		} else {
+			nixSz = nixTemplateSize
+		}
+	}
 
 	specs := []struct {
 		file  string
@@ -264,6 +278,7 @@ func (b *MicroVM) createDisks(ctx context.Context, dir string) error {
 		{"workspace.ext4", "ws.ext4", wsDiskLabel, wsSz},
 		{"home.ext4", "home.ext4", homeDiskLabel, homeSz},
 		{"docker.ext4", "dkr.ext4", dkrDiskLabel, dkrSz},
+		{"nix.ext4", "nix.ext4", nixDiskLabel, nixSz},
 	}
 	for _, s := range specs {
 		dst := filepath.Join(dir, s.file)
@@ -565,6 +580,7 @@ func (b *MicroVM) bootVM(ctx context.Context, dir, hostDir string) (microvm.VM, 
 	drives = append(drives,
 		microvm.DriveSpec{Path: filepath.Join(dir, "home.ext4"), ReadOnly: false},
 		microvm.DriveSpec{Path: filepath.Join(dir, "docker.ext4"), ReadOnly: false},
+		microvm.DriveSpec{Path: filepath.Join(dir, "nix.ext4"), ReadOnly: false},
 	)
 	var cache []microvm.DriveSpec
 	if b.CacheStore != nil {
@@ -583,7 +599,26 @@ func (b *MicroVM) bootVM(ctx context.Context, dir, hostDir string) (microvm.VM, 
 		_ = eg.Close()
 		return nil, nil, nil, err
 	}
-	b.trustNewVM(ctx, vm.Client())
+	if client := vm.Client(); client != nil {
+		b.trustNewVM(ctx, client)
+		var nixFiles []guestproto.FileWrite
+		if wf, ok := b.nixConfFileWrite(); ok {
+			nixFiles = append(nixFiles, wf)
+		}
+		if wf, ok := b.nixRegistryFileWrite(); ok {
+			nixFiles = append(nixFiles, wf)
+		}
+		if len(nixFiles) > 0 {
+			_ = client.WriteFiles(ctx, nixFiles)
+		}
+		// Start nix-daemon after writing nix.conf/registry.json so unprivileged
+		// turns (uid 1000) can install into their persistent nix.ext4 store.
+		if nerr := client.StartNixDaemon(ctx); nerr != nil {
+			if _, isMem := b.Driver.(*microvm.MemDriver); !isMem {
+				b.logger().Warn("microvm: start nix-daemon", "err", nerr)
+			}
+		}
+	}
 	return vm, eg, cache, nil
 }
 
@@ -906,14 +941,18 @@ func (b *MicroVM) Start(ctx context.Context, runID string, spec ExecSpec) (Proce
 	if wf, ok := b.nixConfFileWrite(); ok {
 		writes = append(writes, wf)
 	}
+	if wf, ok := b.nixRegistryFileWrite(); ok {
+		writes = append(writes, wf)
+	}
 
 	env := map[string]string{
-		"HOME":    homePath,
-		"USER":    "node",
-		"LOGNAME": "node",
-		"TMPDIR":  "/tmp",
-		"GOCACHE": homePath + "/.cache/go-build",
-		"PATH":    homePath + "/.nix-profile/bin:/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/nix/var/nix/profiles/default/bin",
+		"HOME":       homePath,
+		"USER":       "node",
+		"LOGNAME":    "node",
+		"TMPDIR":     "/tmp",
+		"GOCACHE":    homePath + "/.cache/go-build",
+		"NIX_REMOTE": "daemon",
+		"PATH":       homePath + "/.nix-profile/bin:/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/nix/var/nix/profiles/default/bin",
 	}
 	b.applyCacheEnv(env)
 	b.applyTrustEnv(env)
@@ -1289,6 +1328,33 @@ func (b *MicroVM) nixConfFileWrite() (guestproto.FileWrite, bool) {
 		fmt.Fprintf(&buf, "ssl-cert-file = %s\n", guestCABundlePath)
 	}
 	return guestproto.FileWrite{Path: "/etc/nix/nix.conf", Data: []byte(buf.String()), Mode: 0o644}, true
+}
+
+// SetNixpkgsRev updates the pinned nixpkgs commit revision written to
+// /etc/nix/registry.json for newly started turns and VMs.
+func (b *MicroVM) SetNixpkgsRev(rev string) {
+	b.nixRevMu.Lock()
+	b.NixpkgsRev = strings.TrimSpace(rev)
+	b.nixRevMu.Unlock()
+}
+
+func (b *MicroVM) nixpkgsRev() string {
+	b.nixRevMu.RLock()
+	rev := strings.TrimSpace(b.NixpkgsRev)
+	b.nixRevMu.RUnlock()
+	return rev
+}
+
+func (b *MicroVM) nixRegistryFileWrite() (guestproto.FileWrite, bool) {
+	rev := b.nixpkgsRev()
+	if rev == "" {
+		return guestproto.FileWrite{}, false
+	}
+	data, err := vmdeps.NixRegistryJSON(rev)
+	if err != nil {
+		return guestproto.FileWrite{}, false
+	}
+	return guestproto.FileWrite{Path: "/etc/nix/registry.json", Data: data, Mode: 0o644}, true
 }
 
 func (b *MicroVM) applyCacheEnv(env map[string]string) {
