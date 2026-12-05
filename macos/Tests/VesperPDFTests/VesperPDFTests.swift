@@ -115,6 +115,9 @@ struct VesperPDFRenderTests {
         let paragraphs = (1...12).map { "<p style=\"height:200px\">Section \($0)</p>" }.joined()
         let req = VesperPDFUnitTests.request {
             $0.html = "<!doctype html><html><head><meta charset=utf-8></head><body><h1>Report</h1>\(paragraphs)<a href=\"https://example.com\">link</a></body></html>"
+            // The server always sends border-box sizing; without it the bands overflowed sideways
+            // and WebKit shrank them to fit, which hid bands too tall for their page.
+            $0.baseCSS = "*,*::before,*::after{box-sizing:border-box;}"
             $0.headerHTML = "<div>Running header</div>"
             $0.footerHTML = "<div>Page <span class=\"pageNumber\"></span> of <span class=\"totalPages\"></span></div>"
             $0.marginTop = 57.6
@@ -136,6 +139,11 @@ struct VesperPDFRenderTests {
         #expect(text.contains("Report"))
         #expect(text.contains("Running header"))
         #expect(text.contains("Page 1 of \(summary.pages)"))
+        // The header sits in the top margin, aligned with the body's left margin, unscaled.
+        let headerRange = (text as NSString).range(of: "Running header")
+        let headerBounds = try #require(first.selection(for: headerRange)).bounds(for: first)
+        #expect(abs(headerBounds.minX - req.marginLeft) < 2, "header starts at x=\(headerBounds.minX)")
+        #expect(headerBounds.minY > 792 - req.marginTop && headerBounds.maxY < 792, "header at y=\(headerBounds.minY)...\(headerBounds.maxY)")
         let last = try #require(doc.page(at: summary.pages - 1)?.string)
         #expect(last.contains("Page \(summary.pages) of \(summary.pages)"))
         #expect(FileManager.default.fileExists(atPath: dir.appending(path: "page-2.png").path))
@@ -156,6 +164,23 @@ struct VesperPDFRenderTests {
         let summary = try await PDFRenderer.render(req)
         let raw = try Data(contentsOf: dir.appending(path: summary.pdf))
         #expect(raw.range(of: Data("LiberationMono".utf8)) != nil, "the bundled font should be embedded in the PDF")
+    }
+
+    @Test("prints CSS lengths at their real size, like Chromium did")
+    func cssScale() async throws {
+        let dir = try outDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let req = VesperPDFUnitTests.request {
+            $0.html = "<!doctype html><html><body style=\"margin:0\"><p style=\"margin:0 0 0 2in;font-size:12pt\">Indented</p></body></html>"
+            $0.previewPages = []
+            $0.outDir = dir.path
+        }
+        let summary = try await PDFRenderer.render(req)
+        let page = try #require(PDFDocument(url: dir.appending(path: summary.pdf))?.page(at: 0))
+        let text = try #require(page.string)
+        let bounds = try #require(page.selection(for: (text as NSString).range(of: "Indented"))).bounds(for: page)
+        // WebKit alone prints a CSS px at 0.8pt, which would put this at 43.2 + 153.6.
+        #expect(abs(bounds.minX - (req.marginLeft + 144)) < 1.5, "2in indent printed at x=\(bounds.minX)")
     }
 
     @Test("makes no network requests, whatever the document asks for")

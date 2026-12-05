@@ -3,24 +3,39 @@ import Foundation
 import PDFKit
 
 /// Running headers and footers. WebKit has no print header/footer templates, so each one is
-/// printed as its own document with one page per body page (sized to the margin it sits
-/// in) and drawn into that margin afterwards. Template classes fill in the way Chromium's
-/// did: `pageNumber`, `totalPages`, `date` and `title`. With page scripts off they're filled
-/// by per-page CSS `content`, not by rewriting the markup.
+/// printed as its own document with one page per body page and drawn into that page's margin
+/// afterwards. Template classes fill in the way Chromium's did: `pageNumber`, `totalPages`, `date`
+/// and `title`. With page scripts off they're filled by per-page CSS `content`, not by rewriting
+/// the markup.
+///
+/// A band sits at the top of a page `slack` points taller than itself and is clipped to the margin
+/// when drawn: a page exactly the band's height leaves no room for the small offsets WebKit's
+/// print path adds, and every band then spills onto a second page.
 enum RunningBands {
+    static let slack = 72.0
+    /// Margin around a band's page, cropped away when drawing: with no margin the print system
+    /// clamps to the default printer's imageable area, which shifts the band by a machine-dependent
+    /// few points.
+    static let inset = 36.0
+
+    /// The page a band `width` by `height` points prints on: the band is its printable area.
+    static func pageGeometry(width: Double, bandHeight height: Double) -> PageGeometry {
+        PageGeometry(
+            width: width + 2 * inset, height: height + slack + 2 * inset,
+            top: inset, right: inset, bottom: inset, left: inset
+        )
+    }
+
     /// The document holding `template` once per page, for a band `height` points tall.
     static func document(
         template: String, pages: Int, height: Double, geometry: PageGeometry,
         baseCSS: String, title: String?, date: String
     ) -> String {
-        // A hair shorter than the page it prints on, so rounding never spills a band onto a
-        // second page and shifts every band after it.
-        let bandHeight = max(height - 1, 1)
         var css = """
         \(baseCSS)
         html,body{margin:0;padding:0;}
-        .vesper-band{width:100%;height:\(fmt(bandHeight))pt;overflow:hidden;display:flex;align-items:center;\
-        padding:0 \(fmt(geometry.right))pt 0 \(fmt(geometry.left))pt;font-size:9pt;color:#555;\
+        .vesper-band{box-sizing:border-box;width:100%;height:\(fmt(height))pt;overflow:hidden;display:flex;\
+        align-items:center;padding:0 \(fmt(geometry.right))pt 0 \(fmt(geometry.left))pt;font-size:9pt;color:#555;\
         break-after:page;page-break-after:always;}
         .vesper-band:last-child{break-after:auto;page-break-after:auto;}
         .vesper-band>.vesper-band-content{width:100%;}
@@ -73,16 +88,10 @@ enum RunningBands {
             ctx.beginPage(mediaBox: &box)
             ctx.drawPDFPage(page)
             if let band = header?.page(at: i)?.pageRef {
-                ctx.saveGState()
-                ctx.translateBy(x: box.minX, y: box.maxY - geometry.top)
-                ctx.drawPDFPage(band)
-                ctx.restoreGState()
+                draw(band, into: CGRect(x: box.minX, y: box.maxY - geometry.top, width: box.width, height: geometry.top), in: ctx)
             }
             if let band = footer?.page(at: i)?.pageRef {
-                ctx.saveGState()
-                ctx.translateBy(x: box.minX, y: box.minY)
-                ctx.drawPDFPage(band)
-                ctx.restoreGState()
+                draw(band, into: CGRect(x: box.minX, y: box.minY, width: box.width, height: geometry.bottom), in: ctx)
             }
             ctx.endPage()
         }
@@ -103,6 +112,18 @@ enum RunningBands {
         if hasLinks, !out.write(to: url) {
             throw .failed("couldn't write the composed PDF")
         }
+    }
+
+    /// Draws the band at the top of a band page's printable area into `rect`, clipped so the
+    /// rest of the page (inset and slack) never covers the body.
+    private static func draw(_ band: CGPDFPage, into rect: CGRect, in ctx: CGContext) {
+        let page = band.getBoxRect(.mediaBox)
+        ctx.saveGState()
+        ctx.clip(to: rect)
+        // Line the band page's printable top-left corner up with the margin's top-left corner.
+        ctx.translateBy(x: rect.minX - (page.minX + inset), y: rect.maxY - (page.maxY - inset))
+        ctx.drawPDFPage(band)
+        ctx.restoreGState()
     }
 
     private static func fmt(_ v: Double) -> String {

@@ -77,12 +77,12 @@ enum PDFRenderer {
             template: template, pages: pages, height: height, geometry: geometry,
             baseCSS: req.baseCSS, title: req.title, date: date
         )
-        let bandGeometry = PageGeometry(width: geometry.width, height: height, top: 0, right: 0, bottom: 0, left: 0)
+        let bandGeometry = RunningBands.pageGeometry(width: geometry.width, bandHeight: height)
         try await OfflinePrinter(rules: rules, fonts: fonts, printBackground: req.printBackground, viewportWidth: geometry.width)
             .print(html: html, geometry: bandGeometry, to: url)
         guard let doc = PDFDocument(url: url) else { throw .failed("WebKit produced an unreadable header or footer") }
         guard doc.pageCount == pages else {
-            throw .invalid("header_html or footer_html is too tall for its margin; shorten it or raise the margin")
+            throw .invalid("header_html or footer_html is too tall for its margin (it took \(doc.pageCount) pages for \(pages)); shorten it or raise the margin")
         }
         return doc
     }

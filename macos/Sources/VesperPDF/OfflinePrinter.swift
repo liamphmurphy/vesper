@@ -6,6 +6,10 @@ import WebKit
 enum OfflineScheme {
     static let name = "vesper-pdf"
     static let documentBase = URL(string: "vesper-pdf://document/")!
+    /// WebKit lays a printed page out 1.25x wider than its paper and shrinks it to fit, so a CSS
+    /// px prints at 0.8pt. Zooming the root element by this brings it to CSS's (and Chromium's)
+    /// 0.75pt, so 1in prints as an inch and 100% still spans the printable width.
+    static let printZoom = 0.75 / 0.8
 
     /// Blocks every load first, then lets back in only what can't reach the network: this
     /// scheme, data: URIs and about: frames. WebKit applies it to subresources, frames,
@@ -165,10 +169,12 @@ final class OfflinePrinter: NSObject, WKNavigationDelegate {
         }
     }
 
-    /// Waits for web fonts and images to finish loading. Page scripts are off, but scripts
-    /// the app runs in its own content world still work.
+    /// Zooms the page to print at CSS scale (see `OfflineScheme.printZoom`) and waits for web
+    /// fonts and images to finish loading. Page scripts are off, but scripts the app runs in its
+    /// own content world still work.
     private func settle() async {
         let script = """
+        document.documentElement.style.zoom = "\(OfflineScheme.printZoom)";
         await document.fonts.ready;
         await Promise.all(Array.from(document.images, img => img.decode().catch(() => {})));
         return true;
