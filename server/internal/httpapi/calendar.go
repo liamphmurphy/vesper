@@ -451,4 +451,50 @@ func (s *Server) calendarRoutes(mux *http.ServeMux) {
 		}
 		writeJSON(w, http.StatusOK, fs)
 	})
+
+	// --- Saved Places (Home, Work, favorites, dated hotel/trip stays) ---
+
+	mux.HandleFunc("GET /api/v1/calendar/places", func(w http.ResponseWriter, r *http.Request) {
+		u, _, ws := me(r.Context())
+		kind := strings.TrimSpace(r.URL.Query().Get("kind"))
+		items, err := s.calendarService().ListSavedPlaces(r.Context(), ws, u.ID, kind)
+		if err != nil {
+			s.responseError(w, r, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"places": items})
+	})
+
+	mux.HandleFunc("POST /api/v1/calendar/places", func(w http.ResponseWriter, r *http.Request) {
+		u, _, ws := me(r.Context())
+		var body calendar.UpsertSavedPlaceInput
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 128<<10)).Decode(&body); err != nil {
+			s.responseError(w, r, apperr.Invalid("body", "invalid JSON"))
+			return
+		}
+		place, err := s.calendarService().UpsertSavedPlace(r.Context(), ws, u.ID, body)
+		if err != nil {
+			s.responseError(w, r, err)
+			return
+		}
+		status := http.StatusCreated
+		if body.ID != nil && *body.ID != uuid.Nil {
+			status = http.StatusOK
+		}
+		writeJSON(w, status, place)
+	})
+
+	mux.HandleFunc("DELETE /api/v1/calendar/places/{id}", func(w http.ResponseWriter, r *http.Request) {
+		u, _, ws := me(r.Context())
+		id, err := uuid.Parse(r.PathValue("id"))
+		if err != nil {
+			s.responseError(w, r, apperr.Invalid("id", "must be a UUID"))
+			return
+		}
+		if err := s.calendarService().DeleteSavedPlace(r.Context(), ws, u.ID, id); err != nil {
+			s.responseError(w, r, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
 }
