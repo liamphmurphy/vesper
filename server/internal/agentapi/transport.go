@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -168,12 +169,17 @@ func define[In any](name, desc string, fn func(context.Context, Deps, agents.Cal
 	}
 }
 
-var logger = slog.Default()
+// logger is what the last MCPHandler was given, for errors logged away from
+// a handler's own state. Each server builds a handler, and tests build them
+// concurrently, so it is swapped atomically.
+var logger atomic.Pointer[slog.Logger]
+
+func init() { logger.Store(slog.Default()) }
 
 func toolError(d Deps, name string, c agents.Caller, err error) error {
 	msg, internal := PublicError(err)
 	if internal {
-		logger.Error("agent tool", "tool", name, "agent", c.Agent.Handle, "err", err)
+		logger.Load().Error("agent tool", "tool", name, "agent", c.Agent.Handle, "err", err)
 	}
 	return errors.New(msg)
 }
@@ -393,7 +399,7 @@ and finish with complete_run(status=done).`,
 // MCPHandler serves the Agent API over streamable HTTP at /mcp.
 func MCPHandler(d Deps, version string, log *slog.Logger) http.Handler {
 	if log != nil {
-		logger = log
+		logger.Store(log)
 	}
 	servers := map[string]*mcp.Server{}
 	for profile, text := range profileInstructions {
@@ -483,7 +489,7 @@ func RESTHandler(d Deps) http.Handler {
 		if err != nil {
 			msg, internal := PublicError(err)
 			if internal {
-				logger.Error("agent tool", "tool", t.Name, "agent", c.Agent.Handle, "err", err)
+				logger.Load().Error("agent tool", "tool", t.Name, "agent", c.Agent.Handle, "err", err)
 			}
 			status := http.StatusInternalServerError
 			switch {
