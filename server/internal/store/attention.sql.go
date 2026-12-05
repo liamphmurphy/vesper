@@ -163,6 +163,13 @@ WITH items AS (
  FROM user_secret_approvals a JOIN user_secrets us ON us.id=a.secret_id LEFT JOIN chat_sessions cs ON cs.id=a.chat_id
  WHERE a.workspace_id=$4 AND a.user_id=$1 AND a.state='pending'
  UNION ALL
+ SELECT 'vm_dep_approval:'||r.id,'vm_dep_approval',
+ CASE WHEN r.kind='capability' THEN 'VM capability: '||r.capability ELSE 'Install '||coalesce(array_length(r.packages,1),0)::text||' Nix package(s)' END,
+ coalesce(nullif(r.reason,''), CASE WHEN r.kind='capability' THEN 'Wants to enable '||r.capability ELSE array_to_string(r.packages, ', ') END),
+ '/chat/'||r.chat_id,'','',r.created_at,r.state<>'pending',NULL::uuid,r.run_id,NULL::uuid,cs.id::uuid,cs.space_id::uuid
+ FROM vm_dependency_requests r LEFT JOIN chat_sessions cs ON cs.id=r.chat_id
+ WHERE r.workspace_id=$4 AND r.user_id=$1 AND r.state='pending'
+ UNION ALL
  SELECT 'secret_expiring:'||us.id||':'||extract(epoch FROM us.expires_at)::bigint,'secret_expiring',us.name,
  CASE WHEN us.expires_at<=now() THEN 'Expired. Replace it to keep using it.' ELSE 'Expires within a day. Replace it to keep using it.' END,
  '/settings?section=secrets&tab=api&secret='||us.id,'','',us.expires_at-interval '1 day',false,NULL::uuid,NULL::uuid,NULL::uuid,NULL::uuid,NULL::uuid

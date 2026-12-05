@@ -147,6 +147,7 @@ SELECT (
   (SELECT count(*) FROM push_requests pr WHERE pr.chat_id = $1 AND pr.state = 'pending') +
   (SELECT count(*) FROM connector_approvals ca WHERE ca.chat_id = $1 AND ca.state = 'pending') +
   (SELECT count(*) FROM user_secret_approvals sa WHERE sa.chat_id = $1 AND sa.state = 'pending') +
+  (SELECT count(*) FROM vm_dependency_requests vd WHERE vd.chat_id = $1 AND vd.state = 'pending') +
   (SELECT count(*) FROM persona_proposals pp WHERE pp.chat_id = $1 AND pp.state = 'pending') +
   (SELECT count(*) FROM persona_character_proposals pcp WHERE pcp.chat_id = $1 AND pcp.state = 'pending') +
   (SELECT count(*) FROM pr_gate_proposals pgp WHERE pgp.chat_id = $1 AND pgp.state = 'pending') +
@@ -329,6 +330,11 @@ SELECT kind, id, summary, created_at FROM (
   SELECT 'secret_approval'::text, sa.id::text, (sa.method || ' ' || sa.url)::text, sa.created_at
   FROM user_secret_approvals sa WHERE sa.chat_id = $1 AND sa.state = 'pending'
   UNION ALL
+  SELECT 'vm_dep_approval'::text, vd.id::text,
+    (CASE WHEN vd.kind = 'capability' THEN 'Enable ' || vd.capability ELSE 'Install Nix: ' || array_to_string(vd.packages, ', ') END)::text,
+    vd.created_at
+  FROM vm_dependency_requests vd WHERE vd.chat_id = $1 AND vd.state = 'pending'
+  UNION ALL
   SELECT 'persona_proposal'::text, pp.id::text, ('Create persona ' || pp.name)::text, pp.created_at
   FROM persona_proposals pp WHERE pp.chat_id = $1 AND pp.state = 'pending'
   UNION ALL
@@ -387,6 +393,7 @@ SELECT
     (SELECT count(*) FROM push_requests pr WHERE pr.chat_id = c.id AND pr.state = 'pending') +
     (SELECT count(*) FROM connector_approvals ca WHERE ca.chat_id = c.id AND ca.state = 'pending') +
     (SELECT count(*) FROM user_secret_approvals sa WHERE sa.chat_id = c.id AND sa.state = 'pending') +
+    (SELECT count(*) FROM vm_dependency_requests vd WHERE vd.chat_id = c.id AND vd.state = 'pending') +
     (SELECT count(*) FROM persona_proposals pp WHERE pp.chat_id = c.id AND pp.state = 'pending') +
     (SELECT count(*) FROM persona_character_proposals pcp WHERE pcp.chat_id = c.id AND pcp.state = 'pending') +
     (SELECT count(*) FROM pr_gate_proposals pgp WHERE pgp.chat_id = c.id AND pgp.state = 'pending') +

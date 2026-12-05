@@ -427,10 +427,11 @@ func (q *Queries) HasPendingTurn(ctx context.Context, runID uuid.UUID) (bool, er
 }
 
 const heartbeat = `-- name: Heartbeat :exec
-INSERT INTO runners (id, backend, max_concurrent, running, version, host_workspaces_dir)
-VALUES ($1, $2, $3, $4, $5, $6)
+INSERT INTO runners (id, backend, max_concurrent, running, version, host_workspaces_dir, cache_stats)
+VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7::jsonb, '{}'::jsonb))
 ON CONFLICT (id) DO UPDATE SET backend = EXCLUDED.backend, max_concurrent = EXCLUDED.max_concurrent,
   running = EXCLUDED.running, version = EXCLUDED.version, host_workspaces_dir = EXCLUDED.host_workspaces_dir,
+  cache_stats = COALESCE($7::jsonb, runners.cache_stats),
   heartbeat_at = now()
 `
 
@@ -441,6 +442,7 @@ type HeartbeatParams struct {
 	Running           int32
 	Version           string
 	HostWorkspacesDir string
+	CacheStats        []byte
 }
 
 func (q *Queries) Heartbeat(ctx context.Context, arg HeartbeatParams) error {
@@ -451,6 +453,7 @@ func (q *Queries) Heartbeat(ctx context.Context, arg HeartbeatParams) error {
 		arg.Running,
 		arg.Version,
 		arg.HostWorkspacesDir,
+		arg.CacheStats,
 	)
 	return err
 }
@@ -592,7 +595,7 @@ func (q *Queries) LatestTicketCheckpoint(ctx context.Context, arg LatestTicketCh
 }
 
 const liveRunners = `-- name: LiveRunners :many
-SELECT id, backend, max_concurrent, running, version, started_at, heartbeat_at, host_workspaces_dir, slot_limit FROM runners WHERE heartbeat_at > now() - interval '45 seconds' ORDER BY started_at
+SELECT id, backend, max_concurrent, running, version, started_at, heartbeat_at, host_workspaces_dir, slot_limit, cache_stats FROM runners WHERE heartbeat_at > now() - interval '45 seconds' ORDER BY started_at
 `
 
 func (q *Queries) LiveRunners(ctx context.Context) ([]Runner, error) {
@@ -614,6 +617,7 @@ func (q *Queries) LiveRunners(ctx context.Context) ([]Runner, error) {
 			&i.HeartbeatAt,
 			&i.HostWorkspacesDir,
 			&i.SlotLimit,
+			&i.CacheStats,
 		); err != nil {
 			return nil, err
 		}

@@ -7173,6 +7173,104 @@ extension API {
         }
     }
 
+    public struct ChatVMDependenciesResponse: Codable, Sendable, Equatable {
+        public var flakeRef: Swift.String
+        public var grants: [ChatVMGrant]
+        public var requests: [VMDependencyRequest]
+        public var shortRev: Swift.String
+        public var toolbox: [Swift.String]
+
+        public init(
+            flakeRef: Swift.String,
+            grants: [ChatVMGrant],
+            requests: [VMDependencyRequest],
+            shortRev: Swift.String,
+            toolbox: [Swift.String]
+        ) {
+            self.flakeRef = flakeRef
+            self.grants = grants
+            self.requests = requests
+            self.shortRev = shortRev
+            self.toolbox = toolbox
+        }
+
+        enum CodingKeys: Swift.String, CodingKey {
+            case flakeRef = "flake_ref"
+            case grants
+            case requests
+            case shortRev = "short_rev"
+            case toolbox
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.flakeRef = try c.decode(Swift.String.self, forKey: .flakeRef)
+            self.grants = try c.decodeIfPresent([ChatVMGrant].self, forKey: .grants) ?? []
+            self.requests = try c.decodeIfPresent([VMDependencyRequest].self, forKey: .requests) ?? []
+            self.shortRev = try c.decode(Swift.String.self, forKey: .shortRev)
+            self.toolbox = try c.decodeIfPresent([Swift.String].self, forKey: .toolbox) ?? []
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(flakeRef, forKey: .flakeRef)
+            try c.encode(grants, forKey: .grants)
+            try c.encode(requests, forKey: .requests)
+            try c.encode(shortRev, forKey: .shortRev)
+            try c.encode(toolbox, forKey: .toolbox)
+        }
+    }
+
+    public struct ChatVMGrant: Codable, Sendable, Equatable {
+        public var grantedAt: Swift.String
+        public var kind: Kind
+        public var scope: Swift.String
+        public var value: Swift.String
+
+        public struct Kind: APIStringEnum {
+            public let rawValue: Swift.String
+            public init(rawValue: Swift.String) { self.rawValue = rawValue }
+            public static let nixPackage = Kind(rawValue: "nix_package")
+            public static let capability = Kind(rawValue: "capability")
+            public static let allKnown: [Kind] = [nixPackage, capability]
+        }
+
+        public init(
+            grantedAt: Swift.String,
+            kind: Kind,
+            scope: Swift.String,
+            value: Swift.String
+        ) {
+            self.grantedAt = grantedAt
+            self.kind = kind
+            self.scope = scope
+            self.value = value
+        }
+
+        enum CodingKeys: Swift.String, CodingKey {
+            case grantedAt = "granted_at"
+            case kind
+            case scope
+            case value
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.grantedAt = try c.decode(Swift.String.self, forKey: .grantedAt)
+            self.kind = try c.decode(Kind.self, forKey: .kind)
+            self.scope = try c.decode(Swift.String.self, forKey: .scope)
+            self.value = try c.decode(Swift.String.self, forKey: .value)
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(grantedAt, forKey: .grantedAt)
+            try c.encode(kind, forKey: .kind)
+            try c.encode(scope, forKey: .scope)
+            try c.encode(value, forKey: .value)
+        }
+    }
+
     public struct ChatVideo: Codable, Sendable, Equatable {
         public var checks: [ChatVideoCheck]
         public var createdAt: Swift.String
@@ -13805,12 +13903,13 @@ extension API {
             public static let scheduled = Kind(rawValue: "scheduled")
             public static let connectorApproval = Kind(rawValue: "connector_approval")
             public static let secretApproval = Kind(rawValue: "secret_approval")
+            public static let vmDepApproval = Kind(rawValue: "vm_dep_approval")
             public static let secretExpiring = Kind(rawValue: "secret_expiring")
             public static let merged = Kind(rawValue: "merged")
             public static let prApproved = Kind(rawValue: "pr_approved")
             public static let budgetPaused = Kind(rawValue: "budget_paused")
             public static let spaceMemoryProposal = Kind(rawValue: "space_memory_proposal")
-            public static let allKnown: [Kind] = [approval, question, blocked, stalled, prCiFailed, prReviewComments, mockup, planning, review, dispatch, mention, suggestion, workflowGate, scheduled, connectorApproval, secretApproval, secretExpiring, merged, prApproved, budgetPaused, spaceMemoryProposal]
+            public static let allKnown: [Kind] = [approval, question, blocked, stalled, prCiFailed, prReviewComments, mockup, planning, review, dispatch, mention, suggestion, workflowGate, scheduled, connectorApproval, secretApproval, vmDepApproval, secretExpiring, merged, prApproved, budgetPaused, spaceMemoryProposal]
         }
 
         public init(
@@ -17577,6 +17676,8 @@ extension API {
         public var suggestFollowups: Swift.Bool?
         /// How the assistant writes; each maps to one fixed prompt sentence on the server
         public var tone: PersonaTone?
+        /// Per-persona microVM Nix package and runtime capability settings.
+        public var vmDeps: PersonaVMDeps?
 
         public init(
             capabilities: PersonaCapabilities? = nil,
@@ -17591,7 +17692,8 @@ extension API {
             prGates: PersonaPRGates? = nil,
             repos: [Swift.String]? = nil,
             suggestFollowups: Swift.Bool? = nil,
-            tone: PersonaTone? = nil
+            tone: PersonaTone? = nil,
+            vmDeps: PersonaVMDeps? = nil
         ) {
             self.capabilities = capabilities
             self.codeMode = codeMode
@@ -17606,6 +17708,7 @@ extension API {
             self.repos = repos
             self.suggestFollowups = suggestFollowups
             self.tone = tone
+            self.vmDeps = vmDeps
         }
 
         enum CodingKeys: Swift.String, CodingKey {
@@ -17622,6 +17725,7 @@ extension API {
             case repos
             case suggestFollowups = "suggest_followups"
             case tone
+            case vmDeps = "vm_deps"
         }
 
         public init(from decoder: any Decoder) throws {
@@ -17639,6 +17743,7 @@ extension API {
             self.repos = try c.decodeIfPresent([Swift.String].self, forKey: .repos)
             self.suggestFollowups = try c.decodeIfPresent(Swift.Bool.self, forKey: .suggestFollowups)
             self.tone = try c.decodeIfPresent(PersonaTone.self, forKey: .tone)
+            self.vmDeps = try c.decodeIfPresent(PersonaVMDeps.self, forKey: .vmDeps)
         }
 
         public func encode(to encoder: any Encoder) throws {
@@ -17656,6 +17761,7 @@ extension API {
             try c.encodeIfPresent(repos, forKey: .repos)
             try c.encodeIfPresent(suggestFollowups, forKey: .suggestFollowups)
             try c.encodeIfPresent(tone, forKey: .tone)
+            try c.encodeIfPresent(vmDeps, forKey: .vmDeps)
         }
     }
 
@@ -19079,6 +19185,8 @@ extension API {
         /// How the assistant writes; each maps to one fixed prompt sentence on the server
         public var tone: PersonaTone
         public var updatedAt: Swift.String
+        /// Per-persona microVM Nix package and runtime capability settings.
+        public var vmDeps: PersonaVMDeps?
         public var voice: PersonaVoice
         /// What the persona does besides chatting. tickets: it can be assigned tickets and runs
         /// them. Its harness, model, work brief, permissions and limits are its work definition
@@ -19125,6 +19233,7 @@ extension API {
             suggestFollowups: Swift.Bool? = nil,
             tone: PersonaTone,
             updatedAt: Swift.String,
+            vmDeps: PersonaVMDeps? = nil,
             voice: PersonaVoice,
             work: PersonaWork,
             workModel: Swift.String? = nil,
@@ -19153,6 +19262,7 @@ extension API {
             self.suggestFollowups = suggestFollowups
             self.tone = tone
             self.updatedAt = updatedAt
+            self.vmDeps = vmDeps
             self.voice = voice
             self.work = work
             self.workModel = workModel
@@ -19183,6 +19293,7 @@ extension API {
             case suggestFollowups = "suggest_followups"
             case tone
             case updatedAt = "updated_at"
+            case vmDeps = "vm_deps"
             case voice
             case work
             case workModel = "work_model"
@@ -19214,6 +19325,7 @@ extension API {
             self.suggestFollowups = try c.decodeIfPresent(Swift.Bool.self, forKey: .suggestFollowups)
             self.tone = try c.decode(PersonaTone.self, forKey: .tone)
             self.updatedAt = try c.decode(Swift.String.self, forKey: .updatedAt)
+            self.vmDeps = try c.decodeIfPresent(PersonaVMDeps.self, forKey: .vmDeps)
             self.voice = try c.decode(PersonaVoice.self, forKey: .voice)
             self.work = try c.decode(PersonaWork.self, forKey: .work)
             self.workModel = try c.decodeIfPresent(Swift.String.self, forKey: .workModel)
@@ -19245,6 +19357,7 @@ extension API {
             try c.encodeIfPresent(suggestFollowups, forKey: .suggestFollowups)
             try c.encode(tone, forKey: .tone)
             try c.encode(updatedAt, forKey: .updatedAt)
+            try c.encodeIfPresent(vmDeps, forKey: .vmDeps)
             try c.encode(voice, forKey: .voice)
             try c.encode(work, forKey: .work)
             try c.encodeIfPresent(workModel, forKey: .workModel)
@@ -19625,6 +19738,15 @@ extension API {
         }
     }
 
+    public struct PersonaNixPolicy: APIStringEnum {
+        public let rawValue: Swift.String
+        public init(rawValue: Swift.String) { self.rawValue = rawValue }
+        public static let ask = PersonaNixPolicy(rawValue: "ask")
+        public static let auto = PersonaNixPolicy(rawValue: "auto")
+        public static let disabled = PersonaNixPolicy(rawValue: "disabled")
+        public static let allKnown: [PersonaNixPolicy] = [ask, auto, disabled]
+    }
+
     /// Persona-level check-listable PR quality gates enforced on request_push and during independent runner staging.
     public struct PersonaPRGates: Codable, Sendable, Equatable {
         public var blockAutoPush: Swift.Bool?
@@ -19778,6 +19900,8 @@ extension API {
         public var suggestFollowups: Swift.Bool?
         /// How the assistant writes; each maps to one fixed prompt sentence on the server
         public var tone: PersonaTone?
+        /// Per-persona microVM Nix package and runtime capability settings.
+        public var vmDeps: PersonaVMDeps?
         /// off: silent. popout: speaks only in Live Voice. always: speaks new replies in the chat too (the mute toggle still wins).
         public var voiceMode: PersonaVoiceMode?
         /// Empty for the provider's default voice
@@ -19830,6 +19954,7 @@ extension API {
             revision: Swift.Int,
             suggestFollowups: Swift.Bool? = nil,
             tone: PersonaTone? = nil,
+            vmDeps: PersonaVMDeps? = nil,
             voiceMode: PersonaVoiceMode? = nil,
             voiceName: Swift.String? = nil,
             voiceStyle: Swift.String? = nil,
@@ -19849,6 +19974,7 @@ extension API {
             self.revision = revision
             self.suggestFollowups = suggestFollowups
             self.tone = tone
+            self.vmDeps = vmDeps
             self.voiceMode = voiceMode
             self.voiceName = voiceName
             self.voiceStyle = voiceStyle
@@ -19870,6 +19996,7 @@ extension API {
             case revision
             case suggestFollowups = "suggest_followups"
             case tone
+            case vmDeps = "vm_deps"
             case voiceMode = "voice_mode"
             case voiceName = "voice_name"
             case voiceStyle = "voice_style"
@@ -19892,6 +20019,7 @@ extension API {
             self.revision = try c.decode(Swift.Int.self, forKey: .revision)
             self.suggestFollowups = try c.decodeIfPresent(Swift.Bool.self, forKey: .suggestFollowups)
             self.tone = try c.decodeIfPresent(PersonaTone.self, forKey: .tone)
+            self.vmDeps = try c.decodeIfPresent(PersonaVMDeps.self, forKey: .vmDeps)
             self.voiceMode = try c.decodeIfPresent(PersonaVoiceMode.self, forKey: .voiceMode)
             self.voiceName = try c.decodeIfPresent(Swift.String.self, forKey: .voiceName)
             self.voiceStyle = try c.decodeIfPresent(Swift.String.self, forKey: .voiceStyle)
@@ -19914,6 +20042,7 @@ extension API {
             try c.encode(revision, forKey: .revision)
             try c.encodeIfPresent(suggestFollowups, forKey: .suggestFollowups)
             try c.encodeIfPresent(tone, forKey: .tone)
+            try c.encodeIfPresent(vmDeps, forKey: .vmDeps)
             try c.encodeIfPresent(voiceMode, forKey: .voiceMode)
             try c.encodeIfPresent(voiceName, forKey: .voiceName)
             try c.encodeIfPresent(voiceStyle, forKey: .voiceStyle)
@@ -20140,6 +20269,64 @@ extension API {
         public static let formal = PersonaTone(rawValue: "formal")
         public static let playful = PersonaTone(rawValue: "playful")
         public static let allKnown: [PersonaTone] = [neutral, friendly, concise, formal, playful]
+    }
+
+    public struct PersonaVMCapMode: APIStringEnum {
+        public let rawValue: Swift.String
+        public init(rawValue: Swift.String) { self.rawValue = rawValue }
+        public static let off = PersonaVMCapMode(rawValue: "off")
+        public static let ask = PersonaVMCapMode(rawValue: "ask")
+        public static let allow = PersonaVMCapMode(rawValue: "allow")
+        public static let allKnown: [PersonaVMCapMode] = [off, ask, allow]
+    }
+
+    /// Per-persona microVM Nix package and runtime capability settings.
+    public struct PersonaVMDeps: Codable, Sendable, Equatable {
+        public var docker: PersonaVMCapMode
+        public var mac: PersonaVMCapMode
+        public var nixPolicy: PersonaNixPolicy
+        public var preinstalledPackages: [Swift.String]
+        public var unfree: PersonaVMCapMode
+
+        public init(
+            docker: PersonaVMCapMode,
+            mac: PersonaVMCapMode,
+            nixPolicy: PersonaNixPolicy,
+            preinstalledPackages: [Swift.String],
+            unfree: PersonaVMCapMode
+        ) {
+            self.docker = docker
+            self.mac = mac
+            self.nixPolicy = nixPolicy
+            self.preinstalledPackages = preinstalledPackages
+            self.unfree = unfree
+        }
+
+        enum CodingKeys: Swift.String, CodingKey {
+            case docker
+            case mac
+            case nixPolicy = "nix_policy"
+            case preinstalledPackages = "preinstalled_packages"
+            case unfree
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.docker = try c.decode(PersonaVMCapMode.self, forKey: .docker)
+            self.mac = try c.decode(PersonaVMCapMode.self, forKey: .mac)
+            self.nixPolicy = try c.decode(PersonaNixPolicy.self, forKey: .nixPolicy)
+            self.preinstalledPackages = try c.decodeIfPresent([Swift.String].self, forKey: .preinstalledPackages) ?? []
+            self.unfree = try c.decode(PersonaVMCapMode.self, forKey: .unfree)
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(docker, forKey: .docker)
+            try c.encode(mac, forKey: .mac)
+            try c.encode(nixPolicy, forKey: .nixPolicy)
+            try c.encode(preinstalledPackages, forKey: .preinstalledPackages)
+            try c.encode(unfree, forKey: .unfree)
+        }
     }
 
     public struct PersonaVoice: Codable, Sendable, Equatable {
@@ -23218,6 +23405,174 @@ extension API {
             try c.encode(status, forKey: .status)
             try c.encode(trigger, forKey: .trigger)
             try c.encodeIfPresent(usage, forKey: .usage)
+        }
+    }
+
+    public struct RunnerCacheBucket: Codable, Sendable, Equatable {
+        public var bytes: Swift.Int
+        public var hitRate: Swift.Double
+        public var hits: Swift.Int
+        public var kind: Swift.String
+        public var misses: Swift.Int
+        public var objects: Swift.Int
+        public var routePath: Swift.String
+
+        public init(
+            bytes: Swift.Int,
+            hitRate: Swift.Double,
+            hits: Swift.Int,
+            kind: Swift.String,
+            misses: Swift.Int,
+            objects: Swift.Int,
+            routePath: Swift.String
+        ) {
+            self.bytes = bytes
+            self.hitRate = hitRate
+            self.hits = hits
+            self.kind = kind
+            self.misses = misses
+            self.objects = objects
+            self.routePath = routePath
+        }
+
+        enum CodingKeys: Swift.String, CodingKey {
+            case bytes
+            case hitRate = "hit_rate"
+            case hits
+            case kind
+            case misses
+            case objects
+            case routePath = "route_path"
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.bytes = try c.decode(Swift.Int.self, forKey: .bytes)
+            self.hitRate = try c.decode(Swift.Double.self, forKey: .hitRate)
+            self.hits = try c.decode(Swift.Int.self, forKey: .hits)
+            self.kind = try c.decode(Swift.String.self, forKey: .kind)
+            self.misses = try c.decode(Swift.Int.self, forKey: .misses)
+            self.objects = try c.decode(Swift.Int.self, forKey: .objects)
+            self.routePath = try c.decode(Swift.String.self, forKey: .routePath)
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(bytes, forKey: .bytes)
+            try c.encode(hitRate, forKey: .hitRate)
+            try c.encode(hits, forKey: .hits)
+            try c.encode(kind, forKey: .kind)
+            try c.encode(misses, forKey: .misses)
+            try c.encode(objects, forKey: .objects)
+            try c.encode(routePath, forKey: .routePath)
+        }
+    }
+
+    public struct RunnerCacheJob: Codable, Sendable, Equatable {
+        public var completedAt: Swift.String?
+        public var createdAt: Swift.String
+        public var error: Swift.String
+        public var flakeRef: Swift.String?
+        public var id: Swift.String
+        public var op: Swift.String
+        public var status: Swift.String
+        public var target: Swift.String
+
+        public init(
+            completedAt: Swift.String? = nil,
+            createdAt: Swift.String,
+            error: Swift.String,
+            flakeRef: Swift.String? = nil,
+            id: Swift.String,
+            op: Swift.String,
+            status: Swift.String,
+            target: Swift.String
+        ) {
+            self.completedAt = completedAt
+            self.createdAt = createdAt
+            self.error = error
+            self.flakeRef = flakeRef
+            self.id = id
+            self.op = op
+            self.status = status
+            self.target = target
+        }
+
+        enum CodingKeys: Swift.String, CodingKey {
+            case completedAt = "completed_at"
+            case createdAt = "created_at"
+            case error
+            case flakeRef = "flake_ref"
+            case id
+            case op
+            case status
+            case target
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.completedAt = try c.decodeIfPresent(Swift.String.self, forKey: .completedAt)
+            self.createdAt = try c.decode(Swift.String.self, forKey: .createdAt)
+            self.error = try c.decode(Swift.String.self, forKey: .error)
+            self.flakeRef = try c.decodeIfPresent(Swift.String.self, forKey: .flakeRef)
+            self.id = try c.decode(Swift.String.self, forKey: .id)
+            self.op = try c.decode(Swift.String.self, forKey: .op)
+            self.status = try c.decode(Swift.String.self, forKey: .status)
+            self.target = try c.decode(Swift.String.self, forKey: .target)
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encodeIfPresent(completedAt, forKey: .completedAt)
+            try c.encode(createdAt, forKey: .createdAt)
+            try c.encode(error, forKey: .error)
+            try c.encodeIfPresent(flakeRef, forKey: .flakeRef)
+            try c.encode(id, forKey: .id)
+            try c.encode(op, forKey: .op)
+            try c.encode(status, forKey: .status)
+            try c.encode(target, forKey: .target)
+        }
+    }
+
+    public struct RunnerCacheStats: Codable, Sendable, Equatable {
+        public var buckets: [RunnerCacheBucket]
+        public var nixClosures: Swift.Int
+        public var nixPublicKey: Swift.String?
+        public var totalBytes: Swift.Int
+
+        public init(
+            buckets: [RunnerCacheBucket],
+            nixClosures: Swift.Int,
+            nixPublicKey: Swift.String? = nil,
+            totalBytes: Swift.Int
+        ) {
+            self.buckets = buckets
+            self.nixClosures = nixClosures
+            self.nixPublicKey = nixPublicKey
+            self.totalBytes = totalBytes
+        }
+
+        enum CodingKeys: Swift.String, CodingKey {
+            case buckets
+            case nixClosures = "nix_closures"
+            case nixPublicKey = "nix_public_key"
+            case totalBytes = "total_bytes"
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.buckets = try c.decodeIfPresent([RunnerCacheBucket].self, forKey: .buckets) ?? []
+            self.nixClosures = try c.decode(Swift.Int.self, forKey: .nixClosures)
+            self.nixPublicKey = try c.decodeIfPresent(Swift.String.self, forKey: .nixPublicKey)
+            self.totalBytes = try c.decode(Swift.Int.self, forKey: .totalBytes)
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(buckets, forKey: .buckets)
+            try c.encode(nixClosures, forKey: .nixClosures)
+            try c.encodeIfPresent(nixPublicKey, forKey: .nixPublicKey)
+            try c.encode(totalBytes, forKey: .totalBytes)
         }
     }
 
@@ -27442,6 +27797,455 @@ extension API {
             try c.encode(id, forKey: .id)
             try c.encode(initials, forKey: .initials)
             try c.encode(name, forKey: .name)
+        }
+    }
+
+    public struct VMDependencyDecision: Codable, Sendable, Equatable {
+        public var decision: VMDependencyDecisionKind
+
+        public init(
+            decision: VMDependencyDecisionKind
+        ) {
+            self.decision = decision
+        }
+
+        enum CodingKeys: Swift.String, CodingKey {
+            case decision
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.decision = try c.decode(VMDependencyDecisionKind.self, forKey: .decision)
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(decision, forKey: .decision)
+        }
+    }
+
+    public struct VMDependencyDecisionKind: APIStringEnum {
+        public let rawValue: Swift.String
+        public init(rawValue: Swift.String) { self.rawValue = rawValue }
+        public static let once = VMDependencyDecisionKind(rawValue: "once")
+        public static let repo = VMDependencyDecisionKind(rawValue: "repo")
+        public static let always = VMDependencyDecisionKind(rawValue: "always")
+        public static let chat = VMDependencyDecisionKind(rawValue: "chat")
+        public static let persona = VMDependencyDecisionKind(rawValue: "persona")
+        public static let deny = VMDependencyDecisionKind(rawValue: "deny")
+        public static let allKnown: [VMDependencyDecisionKind] = [once, repo, always, chat, persona, deny]
+    }
+
+    public struct VMDependencyKind: APIStringEnum {
+        public let rawValue: Swift.String
+        public init(rawValue: Swift.String) { self.rawValue = rawValue }
+        public static let nixPackages = VMDependencyKind(rawValue: "nix_packages")
+        public static let capability = VMDependencyKind(rawValue: "capability")
+        public static let allKnown: [VMDependencyKind] = [nixPackages, capability]
+    }
+
+    public struct VMDependencyPackageProgress: Codable, Sendable, Equatable {
+        public var cacheState: Swift.String?
+        public var durationMs: Swift.Int?
+        public var error: Swift.String?
+        public var name: Swift.String
+        public var status: Swift.String
+        public var storePath: Swift.String?
+        public var version: Swift.String?
+
+        public init(
+            cacheState: Swift.String? = nil,
+            durationMs: Swift.Int? = nil,
+            error: Swift.String? = nil,
+            name: Swift.String,
+            status: Swift.String,
+            storePath: Swift.String? = nil,
+            version: Swift.String? = nil
+        ) {
+            self.cacheState = cacheState
+            self.durationMs = durationMs
+            self.error = error
+            self.name = name
+            self.status = status
+            self.storePath = storePath
+            self.version = version
+        }
+
+        enum CodingKeys: Swift.String, CodingKey {
+            case cacheState = "cache_state"
+            case durationMs = "duration_ms"
+            case error
+            case name
+            case status
+            case storePath = "store_path"
+            case version
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.cacheState = try c.decodeIfPresent(Swift.String.self, forKey: .cacheState)
+            self.durationMs = try c.decodeIfPresent(Swift.Int.self, forKey: .durationMs)
+            self.error = try c.decodeIfPresent(Swift.String.self, forKey: .error)
+            self.name = try c.decode(Swift.String.self, forKey: .name)
+            self.status = try c.decode(Swift.String.self, forKey: .status)
+            self.storePath = try c.decodeIfPresent(Swift.String.self, forKey: .storePath)
+            self.version = try c.decodeIfPresent(Swift.String.self, forKey: .version)
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encodeIfPresent(cacheState, forKey: .cacheState)
+            try c.encodeIfPresent(durationMs, forKey: .durationMs)
+            try c.encodeIfPresent(error, forKey: .error)
+            try c.encode(name, forKey: .name)
+            try c.encode(status, forKey: .status)
+            try c.encodeIfPresent(storePath, forKey: .storePath)
+            try c.encodeIfPresent(version, forKey: .version)
+        }
+    }
+
+    public struct VMDependencyProgress: Codable, Sendable, Equatable {
+        public var cacheHits: Swift.Int?
+        public var cacheMisses: Swift.Int?
+        public var durationMs: Swift.Int?
+        public var error: Swift.String?
+        public var message: Swift.String?
+        public var packages: [VMDependencyPackageProgress]?
+
+        public init(
+            cacheHits: Swift.Int? = nil,
+            cacheMisses: Swift.Int? = nil,
+            durationMs: Swift.Int? = nil,
+            error: Swift.String? = nil,
+            message: Swift.String? = nil,
+            packages: [VMDependencyPackageProgress]? = nil
+        ) {
+            self.cacheHits = cacheHits
+            self.cacheMisses = cacheMisses
+            self.durationMs = durationMs
+            self.error = error
+            self.message = message
+            self.packages = packages
+        }
+
+        enum CodingKeys: Swift.String, CodingKey {
+            case cacheHits = "cache_hits"
+            case cacheMisses = "cache_misses"
+            case durationMs = "duration_ms"
+            case error
+            case message
+            case packages
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.cacheHits = try c.decodeIfPresent(Swift.Int.self, forKey: .cacheHits)
+            self.cacheMisses = try c.decodeIfPresent(Swift.Int.self, forKey: .cacheMisses)
+            self.durationMs = try c.decodeIfPresent(Swift.Int.self, forKey: .durationMs)
+            self.error = try c.decodeIfPresent(Swift.String.self, forKey: .error)
+            self.message = try c.decodeIfPresent(Swift.String.self, forKey: .message)
+            self.packages = try c.decodeIfPresent([VMDependencyPackageProgress].self, forKey: .packages)
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encodeIfPresent(cacheHits, forKey: .cacheHits)
+            try c.encodeIfPresent(cacheMisses, forKey: .cacheMisses)
+            try c.encodeIfPresent(durationMs, forKey: .durationMs)
+            try c.encodeIfPresent(error, forKey: .error)
+            try c.encodeIfPresent(message, forKey: .message)
+            try c.encodeIfPresent(packages, forKey: .packages)
+        }
+    }
+
+    public struct VMDependencyRequest: Codable, Sendable, Equatable {
+        public var boundaryNotes: [Swift.String]?
+        public var capability: Swift.String
+        public var chatId: Swift.String
+        public var completedAt: Swift.String?
+        public var createdAt: Swift.String
+        public var decidedAt: Swift.String?
+        public var decisionScope: Swift.String
+        public var flakeRef: Swift.String
+        public var id: Swift.String
+        public var kind: VMDependencyKind
+        public var packages: [Swift.String]
+        /// What a chat needs to render its persona. Absent on a chat means the built-in Assistant.
+        public var persona: PersonaSummary?
+        public var progress: VMDependencyProgress
+        public var reason: Swift.String
+        public var repoKey: Swift.String
+        public var runId: Swift.String?
+        public var state: VMDependencyState
+
+        public init(
+            boundaryNotes: [Swift.String]? = nil,
+            capability: Swift.String,
+            chatId: Swift.String,
+            completedAt: Swift.String? = nil,
+            createdAt: Swift.String,
+            decidedAt: Swift.String? = nil,
+            decisionScope: Swift.String,
+            flakeRef: Swift.String,
+            id: Swift.String,
+            kind: VMDependencyKind,
+            packages: [Swift.String],
+            persona: PersonaSummary? = nil,
+            progress: VMDependencyProgress,
+            reason: Swift.String,
+            repoKey: Swift.String,
+            runId: Swift.String? = nil,
+            state: VMDependencyState
+        ) {
+            self.boundaryNotes = boundaryNotes
+            self.capability = capability
+            self.chatId = chatId
+            self.completedAt = completedAt
+            self.createdAt = createdAt
+            self.decidedAt = decidedAt
+            self.decisionScope = decisionScope
+            self.flakeRef = flakeRef
+            self.id = id
+            self.kind = kind
+            self.packages = packages
+            self.persona = persona
+            self.progress = progress
+            self.reason = reason
+            self.repoKey = repoKey
+            self.runId = runId
+            self.state = state
+        }
+
+        enum CodingKeys: Swift.String, CodingKey {
+            case boundaryNotes = "boundary_notes"
+            case capability
+            case chatId = "chat_id"
+            case completedAt = "completed_at"
+            case createdAt = "created_at"
+            case decidedAt = "decided_at"
+            case decisionScope = "decision_scope"
+            case flakeRef = "flake_ref"
+            case id
+            case kind
+            case packages
+            case persona
+            case progress
+            case reason
+            case repoKey = "repo_key"
+            case runId = "run_id"
+            case state
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.boundaryNotes = try c.decodeIfPresent([Swift.String].self, forKey: .boundaryNotes)
+            self.capability = try c.decode(Swift.String.self, forKey: .capability)
+            self.chatId = try c.decode(Swift.String.self, forKey: .chatId)
+            self.completedAt = try c.decodeIfPresent(Swift.String.self, forKey: .completedAt)
+            self.createdAt = try c.decode(Swift.String.self, forKey: .createdAt)
+            self.decidedAt = try c.decodeIfPresent(Swift.String.self, forKey: .decidedAt)
+            self.decisionScope = try c.decode(Swift.String.self, forKey: .decisionScope)
+            self.flakeRef = try c.decode(Swift.String.self, forKey: .flakeRef)
+            self.id = try c.decode(Swift.String.self, forKey: .id)
+            self.kind = try c.decode(VMDependencyKind.self, forKey: .kind)
+            self.packages = try c.decodeIfPresent([Swift.String].self, forKey: .packages) ?? []
+            self.persona = try c.decodeIfPresent(PersonaSummary.self, forKey: .persona)
+            self.progress = try c.decode(VMDependencyProgress.self, forKey: .progress)
+            self.reason = try c.decode(Swift.String.self, forKey: .reason)
+            self.repoKey = try c.decode(Swift.String.self, forKey: .repoKey)
+            self.runId = try c.decodeIfPresent(Swift.String.self, forKey: .runId)
+            self.state = try c.decode(VMDependencyState.self, forKey: .state)
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encodeIfPresent(boundaryNotes, forKey: .boundaryNotes)
+            try c.encode(capability, forKey: .capability)
+            try c.encode(chatId, forKey: .chatId)
+            try c.encodeIfPresent(completedAt, forKey: .completedAt)
+            try c.encode(createdAt, forKey: .createdAt)
+            try c.encodeIfPresent(decidedAt, forKey: .decidedAt)
+            try c.encode(decisionScope, forKey: .decisionScope)
+            try c.encode(flakeRef, forKey: .flakeRef)
+            try c.encode(id, forKey: .id)
+            try c.encode(kind, forKey: .kind)
+            try c.encode(packages, forKey: .packages)
+            try c.encodeIfPresent(persona, forKey: .persona)
+            try c.encode(progress, forKey: .progress)
+            try c.encode(reason, forKey: .reason)
+            try c.encode(repoKey, forKey: .repoKey)
+            try c.encodeIfPresent(runId, forKey: .runId)
+            try c.encode(state, forKey: .state)
+        }
+    }
+
+    public struct VMDependencyState: APIStringEnum {
+        public let rawValue: Swift.String
+        public init(rawValue: Swift.String) { self.rawValue = rawValue }
+        public static let pending = VMDependencyState(rawValue: "pending")
+        public static let approved = VMDependencyState(rawValue: "approved")
+        public static let installing = VMDependencyState(rawValue: "installing")
+        public static let installed = VMDependencyState(rawValue: "installed")
+        public static let denied = VMDependencyState(rawValue: "denied")
+        public static let failed = VMDependencyState(rawValue: "failed")
+        public static let expired = VMDependencyState(rawValue: "expired")
+        public static let allKnown: [VMDependencyState] = [pending, approved, installing, installed, denied, failed, expired]
+    }
+
+    public struct VMDepsCachePruneRequest: Codable, Sendable, Equatable {
+        /// Optional bucket kind (nix, oci, gomod, npm, or empty/all)
+        public var kind: Swift.String?
+
+        public init(
+            kind: Swift.String? = nil
+        ) {
+            self.kind = kind
+        }
+
+        enum CodingKeys: Swift.String, CodingKey {
+            case kind
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.kind = try c.decodeIfPresent(Swift.String.self, forKey: .kind)
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encodeIfPresent(kind, forKey: .kind)
+        }
+    }
+
+    public struct VMDepsToolboxAddRequest: Codable, Sendable, Equatable {
+        public var package: Swift.String
+        public var prewarm: Swift.Bool?
+
+        public init(
+            package: Swift.String,
+            prewarm: Swift.Bool? = nil
+        ) {
+            self.package = package
+            self.prewarm = prewarm
+        }
+
+        enum CodingKeys: Swift.String, CodingKey {
+            case package
+            case prewarm
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.package = try c.decode(Swift.String.self, forKey: .package)
+            self.prewarm = try c.decodeIfPresent(Swift.Bool.self, forKey: .prewarm)
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(package, forKey: .package)
+            try c.encodeIfPresent(prewarm, forKey: .prewarm)
+        }
+    }
+
+    public struct VMDepsWorkspaceConfig: Codable, Sendable, Equatable {
+        public var approvedToolbox: [Swift.String]
+        public var cacheStats: RunnerCacheStats
+        public var flakeRef: Swift.String
+        public var nixpkgsChannel: Swift.String
+        public var nixpkgsRev: Swift.String
+        public var pinnedAt: Swift.String?
+        public var recentJobs: [RunnerCacheJob]
+        public var shortRev: Swift.String
+
+        public init(
+            approvedToolbox: [Swift.String],
+            cacheStats: RunnerCacheStats,
+            flakeRef: Swift.String,
+            nixpkgsChannel: Swift.String,
+            nixpkgsRev: Swift.String,
+            pinnedAt: Swift.String? = nil,
+            recentJobs: [RunnerCacheJob],
+            shortRev: Swift.String
+        ) {
+            self.approvedToolbox = approvedToolbox
+            self.cacheStats = cacheStats
+            self.flakeRef = flakeRef
+            self.nixpkgsChannel = nixpkgsChannel
+            self.nixpkgsRev = nixpkgsRev
+            self.pinnedAt = pinnedAt
+            self.recentJobs = recentJobs
+            self.shortRev = shortRev
+        }
+
+        enum CodingKeys: Swift.String, CodingKey {
+            case approvedToolbox = "approved_toolbox"
+            case cacheStats = "cache_stats"
+            case flakeRef = "flake_ref"
+            case nixpkgsChannel = "nixpkgs_channel"
+            case nixpkgsRev = "nixpkgs_rev"
+            case pinnedAt = "pinned_at"
+            case recentJobs = "recent_jobs"
+            case shortRev = "short_rev"
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.approvedToolbox = try c.decodeIfPresent([Swift.String].self, forKey: .approvedToolbox) ?? []
+            self.cacheStats = try c.decode(RunnerCacheStats.self, forKey: .cacheStats)
+            self.flakeRef = try c.decode(Swift.String.self, forKey: .flakeRef)
+            self.nixpkgsChannel = try c.decode(Swift.String.self, forKey: .nixpkgsChannel)
+            self.nixpkgsRev = try c.decode(Swift.String.self, forKey: .nixpkgsRev)
+            self.pinnedAt = try c.decodeIfPresent(Swift.String.self, forKey: .pinnedAt)
+            self.recentJobs = try c.decodeIfPresent([RunnerCacheJob].self, forKey: .recentJobs) ?? []
+            self.shortRev = try c.decode(Swift.String.self, forKey: .shortRev)
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(approvedToolbox, forKey: .approvedToolbox)
+            try c.encode(cacheStats, forKey: .cacheStats)
+            try c.encode(flakeRef, forKey: .flakeRef)
+            try c.encode(nixpkgsChannel, forKey: .nixpkgsChannel)
+            try c.encode(nixpkgsRev, forKey: .nixpkgsRev)
+            try c.encodeIfPresent(pinnedAt, forKey: .pinnedAt)
+            try c.encode(recentJobs, forKey: .recentJobs)
+            try c.encode(shortRev, forKey: .shortRev)
+        }
+    }
+
+    public struct VMDepsWorkspaceConfigPatch: Codable, Sendable, Equatable {
+        public var approvedToolbox: [Swift.String]?
+        public var nixpkgsChannel: Swift.String?
+        public var nixpkgsRev: Swift.String?
+
+        public init(
+            approvedToolbox: [Swift.String]? = nil,
+            nixpkgsChannel: Swift.String? = nil,
+            nixpkgsRev: Swift.String? = nil
+        ) {
+            self.approvedToolbox = approvedToolbox
+            self.nixpkgsChannel = nixpkgsChannel
+            self.nixpkgsRev = nixpkgsRev
+        }
+
+        enum CodingKeys: Swift.String, CodingKey {
+            case approvedToolbox = "approved_toolbox"
+            case nixpkgsChannel = "nixpkgs_channel"
+            case nixpkgsRev = "nixpkgs_rev"
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.approvedToolbox = try c.decodeIfPresent([Swift.String].self, forKey: .approvedToolbox)
+            self.nixpkgsChannel = try c.decodeIfPresent(Swift.String.self, forKey: .nixpkgsChannel)
+            self.nixpkgsRev = try c.decodeIfPresent(Swift.String.self, forKey: .nixpkgsRev)
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encodeIfPresent(approvedToolbox, forKey: .approvedToolbox)
+            try c.encodeIfPresent(nixpkgsChannel, forKey: .nixpkgsChannel)
+            try c.encodeIfPresent(nixpkgsRev, forKey: .nixpkgsRev)
         }
     }
 

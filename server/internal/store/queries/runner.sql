@@ -195,10 +195,11 @@ WHERE r.purpose IN ('chat', 'space_coordinator') AND r.state = 'paused'
     OR r.runner_id NOT IN (SELECT id FROM runners WHERE heartbeat_at > now() - interval '45 seconds'));
 
 -- name: Heartbeat :exec
-INSERT INTO runners (id, backend, max_concurrent, running, version, host_workspaces_dir)
-VALUES ($1, $2, $3, $4, $5, $6)
+INSERT INTO runners (id, backend, max_concurrent, running, version, host_workspaces_dir, cache_stats)
+VALUES ($1, $2, $3, $4, $5, $6, COALESCE(sqlc.narg(cache_stats)::jsonb, '{}'::jsonb))
 ON CONFLICT (id) DO UPDATE SET backend = EXCLUDED.backend, max_concurrent = EXCLUDED.max_concurrent,
   running = EXCLUDED.running, version = EXCLUDED.version, host_workspaces_dir = EXCLUDED.host_workspaces_dir,
+  cache_stats = COALESCE(sqlc.narg(cache_stats)::jsonb, runners.cache_stats),
   heartbeat_at = now();
 
 -- name: RunnerSlotLimit :one

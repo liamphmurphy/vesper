@@ -981,8 +981,14 @@ func (b *MicroVM) Start(ctx context.Context, runID string, spec ExecSpec) (Proce
 	}
 	pgProxySet := b.attachPlaygroundProxy(spec, env, rvm.egress)
 	// Only the handler is attached here; the macOS VM boots on the first
-	// `mac` call, never for a turn that doesn't make one.
-	if b.MacOS != nil && rvm.egress != nil {
+	// `mac` call, never for a turn that doesn't make one. A turn whose persona
+	// policy disables mac sets MacOSEnv="0" to suppress attachment.
+	if spec.Env[MacOSEnv] == "0" {
+		delete(env, MacOSEnv)
+		if rvm.egress != nil {
+			rvm.egress.SetMacHandler(nil)
+		}
+	} else if b.MacOS != nil && rvm.egress != nil {
 		rvm.egress.SetMacHandler(b.MacOS.Handler(runID))
 		env[MacOSEnv] = "1"
 	}

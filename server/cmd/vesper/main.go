@@ -62,6 +62,7 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/tracker"
 	"github.com/liamphmurphy/vesper/server/internal/transcript"
 	"github.com/liamphmurphy/vesper/server/internal/usage"
+	"github.com/liamphmurphy/vesper/server/internal/vmdeps"
 	"github.com/liamphmurphy/vesper/server/internal/wiki"
 )
 
@@ -456,6 +457,7 @@ func runRunner(ctx context.Context, log *slog.Logger) error {
 			APIUpstream:      apiUpstream,
 			CacheStore:       cacheStore,
 			ExtraCACerts:     extraCA,
+			NixpkgsRev:       vmdeps.DefaultNixpkgsRev,
 			Log:              log,
 		}
 		defer func() { _ = m.Close() }()

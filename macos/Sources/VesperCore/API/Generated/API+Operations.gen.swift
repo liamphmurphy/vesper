@@ -1695,6 +1695,17 @@ extension API {
         )
     }
 
+    /// MicroVM dependency/capability requests and active grants for this chat
+    ///
+    /// `GET /chats/{id}/vm-dependencies`
+    public static func listChatVMDependencies(id: Swift.String) -> APIRequest<ChatVMDependenciesResponse> {
+        return APIRequest(
+            method: "GET", template: "/chats/{id}/vm-dependencies",
+            path: "/api/v1/chats/\(APIPath.escape(id))/vm-dependencies",
+            query: [], headers: [:], body: nil, decode: .json
+        )
+    }
+
     /// The chat's workflow runs, oldest first
     ///
     /// `GET /chats/{id}/workflows`
@@ -4640,6 +4651,72 @@ extension API {
             method: "GET", template: "/users/{userId}/avatar",
             path: "/api/v1/users/\(APIPath.escape(userId))/avatar",
             query: [], headers: [:], body: nil, decode: .raw
+        )
+    }
+
+    /// Approve (once, repo, always, chat, persona) or deny a microVM dependency or capability request
+    ///
+    /// `POST /vm-dependency-requests/{id}/decide`
+    public static func decideVMDependencyRequest(id: Swift.String, body: VMDependencyDecision) -> APIRequest<VMDependencyRequest> {
+        return APIRequest(
+            method: "POST", template: "/vm-dependency-requests/{id}/decide",
+            path: "/api/v1/vm-dependency-requests/\(APIPath.escape(id))/decide",
+            query: [], headers: [:], body: APIRequestBody.json(body), decode: .json
+        )
+    }
+
+    /// Queue a host pull-through cache prune job on the active runner
+    ///
+    /// `POST /vm-deps/cache/prune`
+    public static func pruneVMDepsCache(body: VMDepsCachePruneRequest) -> APIRequest<RunnerCacheJob> {
+        return APIRequest(
+            method: "POST", template: "/vm-deps/cache/prune",
+            path: "/api/v1/vm-deps/cache/prune",
+            query: [], headers: [:], body: APIRequestBody.json(body), decode: .json
+        )
+    }
+
+    /// Workspace pinned nixpkgs revision, approved Nix toolbox, and host pull-through cache stats
+    ///
+    /// `GET /vm-deps/config`
+    public static func getVMDepsConfig() -> APIRequest<VMDepsWorkspaceConfig> {
+        return APIRequest(
+            method: "GET", template: "/vm-deps/config",
+            path: "/api/v1/vm-deps/config",
+            query: [], headers: [:], body: nil, decode: .json
+        )
+    }
+
+    /// Update workspace pinned nixpkgs revision or approved Nix toolbox
+    ///
+    /// `PATCH /vm-deps/config`
+    public static func updateVMDepsConfig(body: VMDepsWorkspaceConfigPatch) -> APIRequest<VMDepsWorkspaceConfig> {
+        return APIRequest(
+            method: "PATCH", template: "/vm-deps/config",
+            path: "/api/v1/vm-deps/config",
+            query: [], headers: [:], body: APIRequestBody.json(body), decode: .json
+        )
+    }
+
+    /// Add a nixpkgs attribute to the workspace approved toolbox and optionally pre-warm the host Nix cache
+    ///
+    /// `POST /vm-deps/toolbox`
+    public static func addVMDepsToolboxPackage(body: VMDepsToolboxAddRequest) -> APIRequest<VMDepsWorkspaceConfig> {
+        return APIRequest(
+            method: "POST", template: "/vm-deps/toolbox",
+            path: "/api/v1/vm-deps/toolbox",
+            query: [], headers: [:], body: APIRequestBody.json(body), decode: .json
+        )
+    }
+
+    /// Remove a nixpkgs attribute from the workspace approved toolbox
+    ///
+    /// `DELETE /vm-deps/toolbox/{pkg}`
+    public static func removeVMDepsToolboxPackage(pkg: Swift.String) -> APIRequest<VMDepsWorkspaceConfig> {
+        return APIRequest(
+            method: "DELETE", template: "/vm-deps/toolbox/{pkg}",
+            path: "/api/v1/vm-deps/toolbox/\(APIPath.escape(pkg))",
+            query: [], headers: [:], body: nil, decode: .json
         )
     }
 

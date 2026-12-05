@@ -5,6 +5,7 @@ package personas
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"regexp"
 	"slices"
@@ -22,6 +23,7 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/memory"
 	"github.com/liamphmurphy/vesper/server/internal/prgates"
 	"github.com/liamphmurphy/vesper/server/internal/store"
+	"github.com/liamphmurphy/vesper/server/internal/vmdeps"
 )
 
 const (
@@ -74,6 +76,8 @@ type NewInput struct {
 	CodeMode *bool
 	// PRGates configures persona-level check-listable PR quality gates.
 	PRGates *prgates.Policy
+	// VMDeps configures persona-level microVM Nix package & runtime capability policy.
+	VMDeps *vmdeps.PersonaConfig
 }
 
 // Patch edits a persona at Revision; nil fields are unchanged.
@@ -106,6 +110,8 @@ type Patch struct {
 	VoiceMode, VoiceName, VoiceStyle *string
 	// PRGates updates persona-level PR quality gate checkboxes (nil unchanged).
 	PRGates *prgates.Policy
+	// VMDeps updates persona-level microVM Nix package & runtime capability policy (nil unchanged).
+	VMDeps *vmdeps.PersonaConfig
 }
 
 // VoiceModes are the accepted voice modes.
@@ -358,6 +364,16 @@ func CreateLocked(ctx context.Context, q *store.Queries, o Owner, in NewInput) (
 			return out, err
 		}
 	}
+	var vmDepsRaw []byte
+	if in.VMDeps != nil {
+		clean, verr := vmdeps.ValidatePersonaConfig(*in.VMDeps, in.Code != nil && *in.Code)
+		if verr != nil {
+			return out, verr
+		}
+		if vmDepsRaw, err = json.Marshal(clean); err != nil {
+			return out, err
+		}
+	}
 	out, err = q.CreatePersona(ctx, store.CreatePersonaParams{
 		WorkspaceID: o.WorkspaceID, UserID: o.UserID, Name: name, Tone: tone, Color: color, CustomInstructions: instr, IsDefault: in.IsDefault,
 		CanCode: in.Code != nil && *in.Code, CanGenerateImages: in.Images != nil && *in.Images, Repos: repos,
@@ -367,6 +383,7 @@ func CreateLocked(ctx context.Context, q *store.Queries, o Owner, in NewInput) (
 		SuggestFollowups: in.SuggestFollowups,
 		CodeMode:         in.CodeMode,
 		PrGates:          prGatesRaw,
+		VmDeps:           vmDepsRaw,
 	})
 	if err == nil {
 		for _, repo := range repos {
@@ -534,6 +551,20 @@ func (s *Service) Update(ctx context.Context, o Owner, id uuid.UUID, p Patch) (s
 		if modelChanged {
 			nextHarness, nextModel, nextEffort = &defHarness, &defModel, &defEffort
 		}
+		var vmDepsRaw []byte
+		if p.VMDeps != nil {
+			canCode := cur.CanCode
+			if p.Code != nil {
+				canCode = *p.Code
+			}
+			clean, verr := vmdeps.ValidatePersonaConfig(*p.VMDeps, canCode)
+			if verr != nil {
+				return verr
+			}
+			if vmDepsRaw, err = json.Marshal(clean); err != nil {
+				return err
+			}
+		}
 		out, err = q.UpdatePersona(ctx, store.UpdatePersonaParams{
 			ID: id, WorkspaceID: o.WorkspaceID, UserID: o.UserID, Revision: p.Revision,
 			Name: p.Name, Tone: p.Tone, Color: p.Color, CustomInstructions: p.Instructions,
@@ -544,6 +575,7 @@ func (s *Service) Update(ctx context.Context, o Owner, id uuid.UUID, p Patch) (s
 			DefaultHarness:   nextHarness, DefaultModel: nextModel, DefaultEffort: nextEffort,
 			VoiceMode: p.VoiceMode, VoiceName: p.VoiceName, VoiceStyle: p.VoiceStyle,
 			PrGates: prGatesRaw,
+			VmDeps:  vmDepsRaw,
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return apperr.Conflict("the persona changed since you loaded it")

@@ -11,6 +11,7 @@ import (
 
 	"github.com/liamphmurphy/vesper/server/internal/agentdef"
 	"github.com/liamphmurphy/vesper/server/internal/store"
+	"github.com/liamphmurphy/vesper/server/internal/vmdeps"
 )
 
 // ServiceBackend starts the services a run's spec declares (agentdef.Service)
@@ -61,6 +62,16 @@ func (r *Runner) startServices(ctx context.Context, c runCtx, turn store.RunTurn
 // or one that fails to start, leaves the turn without Docker rather than
 // failing it: most turns never need it, and tests that do say so.
 func (r *Runner) startDockerProxy(ctx context.Context, c runCtx, turn store.RunTurn, env map[string]string) ([]string, func()) {
+	vmCfg := r.resolveChatVMDeps(ctx, c)
+	if vmCfg.hasCapability(vmdeps.CapUnfree) {
+		env["NIXPKGS_ALLOW_UNFREE"] = "1"
+	}
+	if !vmCfg.hasCapability(vmdeps.CapMac) {
+		env[MacOSEnv] = "0"
+	}
+	if !vmCfg.hasCapability(vmdeps.CapDocker) {
+		return nil, func() {}
+	}
 	pb, ok := r.Backend.(ProxyBackend)
 	if !ok {
 		return nil, func() {}

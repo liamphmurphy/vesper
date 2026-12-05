@@ -8,6 +8,7 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/harness"
 	"github.com/liamphmurphy/vesper/server/internal/prgates"
 	"github.com/liamphmurphy/vesper/server/internal/store"
+	"github.com/liamphmurphy/vesper/server/internal/vmdeps"
 )
 
 type gitDirKey struct{}
@@ -98,11 +99,23 @@ func (r *Runner) chatTestEnvironmentScript(ctx context.Context, c runCtx) string
 	for _, repo := range repos {
 		if repo.RepoUrl == *chat.RepoUrl {
 			recipe, found := r.loadTestEnv(ctx, c, testEnvRepo(ctx, r.q(), c))
+			vmCfg := r.resolveChatVMDeps(ctx, c)
+			nixScript := ""
+			if vmCfg.persona.NixPolicy != vmdeps.NixPolicyDisabled {
+				if len(vmCfg.persona.PreinstalledPackages) > 0 {
+					installables := make([]string, 0, len(vmCfg.persona.PreinstalledPackages))
+					for _, pkg := range vmCfg.persona.PreinstalledPackages {
+						installables = append(installables, "nixpkgs#"+pkg)
+					}
+					recipe, _ = recipe.AddNixPackages(installables)
+				}
+				nixScript = recipe.NixInstallScript()
+			}
 			infer := ""
 			if !found {
 				infer = testFilesScript()
 			}
-			return "(cd " + shellQuote(repo.Directory) + "\n" + chatDependencySetupScript() + "\n" + recipe.NixInstallScript() + infer + ")\n"
+			return "(cd " + shellQuote(repo.Directory) + "\n" + chatDependencySetupScript() + "\n" + nixScript + infer + ")\n"
 		}
 	}
 	return ""
