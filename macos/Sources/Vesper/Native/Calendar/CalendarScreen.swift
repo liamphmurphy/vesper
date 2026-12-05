@@ -375,9 +375,17 @@ struct CalendarScreen: View {
                     .font(.system(size: theme.pointSize(.body), weight: .semibold))
                     .foregroundStyle(amberFg)
                 Spacer()
-                Text("Review before writing to your calendar")
-                    .vesperText(.small, theme)
-                    .foregroundStyle(theme.palette.secondaryText)
+                if proposals.count > 1 {
+                    Button("Approve All (\(proposals.count))") {
+                        approveAllProposals()
+                    }
+                    .buttonStyle(.vesper(.approve))
+                    .disabled(!busyProposalIds.isEmpty)
+                } else {
+                    Text("Review before writing to your calendar")
+                        .vesperText(.small, theme)
+                        .foregroundStyle(theme.palette.secondaryText)
+                }
             }
 
             VStack(alignment: .leading, spacing: 8) {
@@ -1198,6 +1206,41 @@ struct CalendarScreen: View {
                     ToastItemModel(
                         id: "calendar.proposal.err",
                         title: "Couldn\u{2019}t update proposal",
+                        description: (error as? APIError)?.userMessage,
+                        tone: .error
+                    )
+                )
+            }
+        }
+    }
+
+    private func approveAllProposals() {
+        guard let client = context.store.client, !proposals.isEmpty else { return }
+        let ids = proposals.map(\.id)
+        for id in ids { busyProposalIds.insert(id) }
+        Task {
+            defer {
+                for id in ids { busyProposalIds.remove(id) }
+            }
+            do {
+                let res = try await client.send(CalendarAPI.approveProposalsBatch(ids: ids))
+                let approvedIds = Set(res.approved.map(\.proposal.id))
+                proposals.removeAll { approvedIds.contains($0.id) }
+                let count = res.approved.count
+                context.showToast(
+                    ToastItemModel(
+                        id: "calendar.proposal.approved.all",
+                        title: count == 1 ? "1 proposal approved" : "\(count) proposals approved",
+                        description: res.failed.isEmpty ? nil : "\(res.failed.count) could not be approved",
+                        tone: res.failed.isEmpty ? .success : .neutral
+                    )
+                )
+                await reloadAll()
+            } catch {
+                context.showToast(
+                    ToastItemModel(
+                        id: "calendar.proposal.all.err",
+                        title: "Couldn\u{2019}t approve proposals",
                         description: (error as? APIError)?.userMessage,
                         tone: .error
                     )
