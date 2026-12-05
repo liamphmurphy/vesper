@@ -32,7 +32,7 @@ struct ChatActivityInspectorView: View {
     }
 
     private var activityTab: InspectorTab? {
-        context.chrome.inspector?.tabs.first(where: { $0.id == ChatInspectorLogic.activityTabId })
+        context.chrome.inspector?.tabs.first(where: { $0.id == ChatInspectorLogic.turnTabId })
     }
 
     var body: some View {

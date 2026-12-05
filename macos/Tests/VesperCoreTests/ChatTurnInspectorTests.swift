@@ -32,7 +32,7 @@ struct ChatTurnInspectorTests {
         )
         let turnTab = model.tabs.first { $0.id == ChatInspectorLogic.turnTabId }
         #expect(turnTab != nil)
-        #expect(turnTab?.label == "Turn")
+        #expect(turnTab?.label == "Workbench")
         // 1 touched file + 1 Custom App preview (/apps/budget-buddy) = badge "2"
         #expect(turnTab?.badge?.text == "2")
     }
@@ -68,7 +68,7 @@ struct ChatTurnInspectorTests {
         #expect(summary.badgeCount == 3)
     }
 
-    @Test("hasCodeReview detects repo or diff presence and codeTabId resolves to turnTabId")
+    @Test("hasCodeReview detects repo or diff presence and legacy panel ids resolve to Workbench")
     func codeReviewFoldsIntoTurnTab() {
         let review = API.CodeReview(
             commits: [],
@@ -89,11 +89,36 @@ struct ChatTurnInspectorTests {
                 chatId: "chat-1",
                 codeReviews: [review],
                 open: true,
-                activeTabId: ChatInspectorLogic.codeTabId
+                activeTabId: "code"
             )
         )
-        #expect(!model.tabs.contains(where: { $0.id == ChatInspectorLogic.codeTabId }))
+        #expect(!model.tabs.contains(where: { $0.id == "code" || $0.id == "playground" || $0.id == "activity" }))
         #expect(model.activeTabId == ChatInspectorLogic.turnTabId)
         #expect(model.tabs.first(where: { $0.id == ChatInspectorLogic.turnTabId })?.busy == true)
+    }
+
+    @Test("pendingSteers filters pending items and formats anchored file:line labels")
+    func steerBannerHelpers() {
+        let pending = API.ChatSteer(
+            body: "Zero out leaseOwner",
+            createdAt: "2026-12-05T03:00:00Z",
+            endLineNumber: .value(150),
+            filePath: .value("server/internal/runner/microvm_pool.go"),
+            id: "s1",
+            lineNumber: .value(148),
+            messageId: "m1",
+            state: .pending
+        )
+        let delivered = API.ChatSteer(
+            body: "Already handled",
+            createdAt: "2026-12-05T02:59:00Z",
+            id: "s0",
+            messageId: "m0",
+            state: .delivered
+        )
+        let out = ChatInspectorLogic.pendingSteers(from: [delivered, pending])
+        #expect(out.map(\.id) == ["s1"])
+        #expect(ChatInspectorLogic.steerLocationLabel(pending) == "microvm_pool.go:148-150")
+        #expect(ChatInspectorLogic.steerLocationLabel(delivered) == nil)
     }
 }

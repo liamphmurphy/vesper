@@ -56,7 +56,7 @@ final class ChatScreenModel {
     var threadMessageId: String?
     var threadInitialDraft: String?
     var forceShowCode = false
-    var turnInspectorStartInReview = false
+    var workbenchInitialMode: ChatInspectorLogic.WorkbenchMode? = nil
     var startingPlayground = false
     var stoppingChatId: String? = nil
     var submittingChatId: String? = nil
@@ -80,7 +80,7 @@ final class ChatScreenModel {
         threadMessageId = nil
         threadInitialDraft = nil
         forceShowCode = false
-        turnInspectorStartInReview = false
+        workbenchInitialMode = nil
         startingPlayground = false
         scrollToMessageRequest = nil
         focusedTurnMessageId = nil
@@ -257,6 +257,13 @@ struct ChatScreen: View {
                 }
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     VStack(spacing: 0) {
+                        if let chatId {
+                            let allSteers = store.entry(API.listChatSteers(id: chatId)).data?.steers ?? []
+                            let pendingSteers = ChatInspectorLogic.pendingSteers(from: allSteers)
+                            if !pendingSteers.isEmpty {
+                                queuedSteersBanner(chatId: chatId, steers: pendingSteers)
+                            }
+                        }
                         if let session,
                            session.parentCoordinatorChatId != nil,
                            session.coordinatorState == .pausedBudget,
@@ -1313,12 +1320,13 @@ struct ChatScreen: View {
         }
         if let code = query["code"], code == "open" || code == "full" {
             model.forceShowCode = true
-            model.turnInspectorStartInReview = true
+            model.workbenchInitialMode = .branch
             model.inspectorTabId = ChatInspectorLogic.turnTabId
             model.inspectorOpen = true
         }
         if let pg = query["playground"], pg == "open" || pg == "full" {
-            model.inspectorTabId = ChatInspectorLogic.playgroundTabId
+            model.workbenchInitialMode = .visual
+            model.inspectorTabId = ChatInspectorLogic.turnTabId
             model.inspectorOpen = true
         }
         if let thread = query["thread"], !thread.isEmpty {
@@ -1326,42 +1334,22 @@ struct ChatScreen: View {
             model.inspectorTabId = ChatInspectorLogic.threadTabId
             model.inspectorOpen = true
         }
-        if let panel = query["panel"],
-           [
-               ChatInspectorLogic.runsTabId,
-               ChatInspectorLogic.turnTabId,
-               ChatInspectorLogic.designTabId,
-               ChatInspectorLogic.canvasTabId,
-               ChatInspectorLogic.playgroundTabId,
-               ChatInspectorLogic.codeTabId,
-               ChatInspectorLogic.threadTabId,
-               ChatInspectorLogic.outlineTabId,
-               ChatInspectorLogic.activityTabId,
-           ].contains(panel) {
-            if panel == ChatInspectorLogic.codeTabId {
-                model.forceShowCode = true
-                model.turnInspectorStartInReview = true
+        if let panel = query["panel"] {
+            if let wbMode = ChatInspectorLogic.workbenchMode(forLegacyPanel: panel) {
+                if wbMode == .branch { model.forceShowCode = true }
+                model.workbenchInitialMode = wbMode
                 model.inspectorTabId = ChatInspectorLogic.turnTabId
-            } else {
+                model.inspectorOpen = true
+            } else if [
+                ChatInspectorLogic.runsTabId,
+                ChatInspectorLogic.designTabId,
+                ChatInspectorLogic.canvasTabId,
+                ChatInspectorLogic.threadTabId,
+                ChatInspectorLogic.outlineTabId,
+                ChatInspectorLogic.relatedTabId,
+            ].contains(panel) {
                 model.inspectorTabId = panel
-            }
-            model.inspectorOpen = true
-        }
-    }
-
-    private func startSavedPlayground(chatId: String) {
-        guard !model.startingPlayground else { return }
-        model.startingPlayground = true
-        Task {
-            defer { model.startingPlayground = false }
-            do {
-                _ = try await context.store.mutate(
-                    API.chatPlaygroundAction(id: chatId, action: .start),
-                    invalidating: QueryInvalidation(resources: ["chats"])
-                )
-            } catch {
-                let msg = (error as? APIError)?.userMessage ?? error.localizedDescription
-                context.showToast(ToastItemModel(id: "chat.playground.start", title: msg, tone: .error))
+                model.inspectorOpen = true
             }
         }
     }
@@ -1414,9 +1402,9 @@ struct ChatScreen: View {
                     ChatTurnInspectorView(
                         chatId: currentChatId,
                         forceShowCode: model.forceShowCode,
-                        startInReview: model.turnInspectorStartInReview,
-                        onConsumeStartInReview: {
-                            model.turnInspectorStartInReview = false
+                        initialMode: model.workbenchInitialMode,
+                        onConsumeInitialMode: {
+                            model.workbenchInitialMode = nil
                         },
                         onOpenDesign: { designId in
                             model.activeDesignId = designId
@@ -1430,6 +1418,9 @@ struct ChatScreen: View {
                         },
                         onOpenRollback: {
                             rollbackSheetTarget = ChatRollbackTarget(chatId: currentChatId, turnArg: nil)
+                        },
+                        onOpenPlaygroundURL: { url in
+                            NSWorkspace.shared.open(url)
                         },
                         focusScriptId: model.focusedScriptId
                     )
@@ -1477,16 +1468,6 @@ struct ChatScreen: View {
                         .environment(\.colorScheme, model.colorScheme)
                 )
             }
-            if tabId == ChatInspectorLogic.activityTabId,
-               let currentChatId = context.match.params["id"] {
-                return AnyView(
-                    ChatActivityInspectorView(chatId: currentChatId)
-                        .id("activity:\(currentChatId)")
-                        .environment(context)
-                        .environment(\.vesperTheme, model.theme)
-                        .environment(\.colorScheme, model.colorScheme)
-                )
-            }
             return nil
         }
     }
@@ -1502,16 +1483,9 @@ struct ChatScreen: View {
             case .inspectorSelectTab(let tabId):
                 model.inspectorTabId = tabId
                 model.inspectorOpen = true
-                if tabId == ChatInspectorLogic.playgroundTabId,
-                   let currentChatId = context.match.params["id"] {
-                    let pgState = context.store.entry(API.getChatPlayground(id: currentChatId)).data
-                    if pgState?.playground == nil && pgState?.savedSpec == true {
-                        startSavedPlayground(chatId: currentChatId)
-                    }
-                }
                 return
             case .inspectorAction(let tabId, let actionId, let itemId, _):
-                if tabId == ChatInspectorLogic.activityTabId,
+                if tabId == ChatInspectorLogic.turnTabId,
                    actionId == ChatInspectorLogic.jumpTurnActionId,
                    let itemId {
                     model.scrollToken += 1
@@ -1520,7 +1494,7 @@ struct ChatScreen: View {
                           actionId == ChatInspectorLogic.closeActionId {
                     model.threadMessageId = nil
                     if model.inspectorTabId == ChatInspectorLogic.threadTabId {
-                        model.inspectorTabId = ChatInspectorLogic.activityTabId
+                        model.inspectorTabId = ChatInspectorLogic.turnTabId
                         model.inspectorOpen = false
                     }
                 } else if tabId == ChatInspectorLogic.designTabId,
@@ -1532,7 +1506,7 @@ struct ChatScreen: View {
                 if event == "close" {
                     if tabId == ChatInspectorLogic.threadTabId {
                         model.threadMessageId = nil
-                        model.inspectorTabId = ChatInspectorLogic.activityTabId
+                        model.inspectorTabId = ChatInspectorLogic.turnTabId
                     }
                     model.inspectorOpen = false
                 } else if tabId == ChatInspectorLogic.designTabId, event == "review",
@@ -2273,10 +2247,67 @@ struct ChatScreen: View {
         track(Self.scheduledTasksRequest)
         if let sessionRequest { track(sessionRequest) }
         if let messagesRequest { track(messagesRequest) }
+        if let chatId { track(API.listChatSteers(id: chatId)) }
         if session?.state == .running, let runId = session?.currentRunId, !runId.isEmpty {
             track(ChatTurnActivity.liveEventsRequest(runId: runId, since: liveSince))
         }
         watched = keys
+    }
+
+    @ViewBuilder
+    private func queuedSteersBanner(chatId: String, steers: [API.ChatSteer]) -> some View {
+        let p = theme.palette
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(steers, id: \.id) { steer in
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 8) {
+                        Text(ChatInspectorLogic.steerLocationLabel(steer) != nil ? "⚡ Queued Mid-Turn Line Steer" : "⚡ Queued Mid-Turn Steer")
+                            .font(.system(size: theme.pointSize(.micro), weight: .bold))
+                            .foregroundStyle(p.accent)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(p.accent.opacity(0.18), in: RoundedRectangle(cornerRadius: 4))
+
+                        if let loc = ChatInspectorLogic.steerLocationLabel(steer) {
+                            Text(loc)
+                                .font(.system(size: theme.pointSize(.micro), design: .monospaced))
+                                .foregroundStyle(p.secondaryText)
+                        }
+
+                        Spacer(minLength: 4)
+
+                        Button("Drop") {
+                            Task {
+                                do {
+                                    _ = try await context.store.mutate(
+                                        API.deleteChatSteer(id: chatId, steerId: steer.id),
+                                        invalidating: QueryInvalidation(resources: ["chats"])
+                                    )
+                                    _ = await context.store.refetch(API.listChatSteers(id: chatId))
+                                } catch {
+                                    let msg = (error as? APIError)?.userMessage ?? error.localizedDescription
+                                    context.showToast(ToastItemModel(id: "chat.steer.drop", title: msg, tone: .error))
+                                }
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: theme.pointSize(.micro), weight: .semibold))
+                        .foregroundStyle(p.accent)
+                    }
+
+                    Text(steer.body)
+                        .font(.system(size: theme.pointSize(.small)))
+                        .foregroundStyle(p.text)
+                        .lineLimit(2)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(p.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.accent.opacity(0.45), lineWidth: 1))
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 6)
     }
 }
 
