@@ -219,12 +219,13 @@ func (r *Runner) stage(ctx context.Context, c runCtx, req store.PushRequest, dir
 		return req, &pushreq.Refusal{Reason: req.Branch + " shares no history with the repository on GitHub."}
 	}
 	commits := r.commitList(rc, c.run.ID.String(), base, head)
-	files, err := r.commitChanges(rc, c.run.ID.String(), base, head, map[string]string{"GH_TOKEN": token})
+	displayFiles, allFiles, err := r.commitChanges(rc, c.run.ID.String(), base, head, map[string]string{"GH_TOKEN": token})
 	if err != nil {
 		r.Log.Warn("staged diff", "id", id, "err", err)
-		files = []CodeChange{}
+		displayFiles = []CodeChange{}
+		allFiles = []CodeChange{}
 	}
-	gateReport := r.evaluatePushGates(ctx, c, req, dir, baseBranch, base, head, token, files, func(bctx context.Context, relPath string) ([]byte, bool) {
+	gateReport := r.evaluatePushGates(ctx, c, req, dir, baseBranch, base, head, token, allFiles, func(bctx context.Context, relPath string) ([]byte, bool) {
 		b, _, code, gerr := r.gitCmd(inRepository(bctx, stageDir(id)), c.run.ID.String(), nil, prGateMaxFileBytes, "show", base+":"+relPath)
 		if gerr != nil || code != 0 {
 			return nil, false
@@ -238,7 +239,7 @@ func (r *Runner) stage(ctx context.Context, c runCtx, req store.PushRequest, dir
 		return splitNonEmptyLines(b)
 	})
 	commitsJSON, _ := json.Marshal(commits)
-	filesJSON, _ := json.Marshal(files)
+	filesJSON, _ := json.Marshal(displayFiles)
 	return r.q().SetPushRequestStaged(ctx, store.SetPushRequestStagedParams{ID: req.ID, BaseBranch: &baseBranch, BaseSha: &base,
 		HeadSha: &head, StagingRef: &staging, Commits: commitsJSON, Files: filesJSON, GateReport: gateReport})
 }
@@ -283,12 +284,13 @@ func (r *Runner) stageExistingDraftPromotion(ctx context.Context, c runCtx, req 
 		return req, false, nil
 	}
 	commits := r.commitList(rc, runID, base, head)
-	files, derr := r.commitChanges(rc, runID, base, head, map[string]string{"GH_TOKEN": token})
+	displayFiles, allFiles, derr := r.commitChanges(rc, runID, base, head, map[string]string{"GH_TOKEN": token})
 	if derr != nil {
 		r.Log.Warn("draft promotion diff", "id", req.ID, "err", derr)
-		files = []CodeChange{}
+		displayFiles = []CodeChange{}
+		allFiles = []CodeChange{}
 	}
-	gateReport := r.evaluatePushGates(ctx, c, req, dir, baseBranch, base, head, token, files, func(bctx context.Context, relPath string) ([]byte, bool) {
+	gateReport := r.evaluatePushGates(ctx, c, req, dir, baseBranch, base, head, token, allFiles, func(bctx context.Context, relPath string) ([]byte, bool) {
 		b, _, code, gerr := r.gitCmd(inRepository(bctx, dir), runID, nil, prGateMaxFileBytes, "show", base+":"+relPath)
 		if gerr != nil || code != 0 {
 			return nil, false
@@ -302,7 +304,7 @@ func (r *Runner) stageExistingDraftPromotion(ctx context.Context, c runCtx, req 
 		return splitNonEmptyLines(b)
 	})
 	commitsJSON, _ := json.Marshal(commits)
-	filesJSON, _ := json.Marshal(files)
+	filesJSON, _ := json.Marshal(displayFiles)
 	staged, err := r.q().SetPushRequestStaged(ctx, store.SetPushRequestStagedParams{
 		ID: req.ID, BaseBranch: &baseBranch, BaseSha: &base,
 		HeadSha: &head, Commits: commitsJSON, Files: filesJSON, GateReport: gateReport,
@@ -310,33 +312,48 @@ func (r *Runner) stageExistingDraftPromotion(ctx context.Context, c runCtx, req 
 	return staged, true, err
 }
 
+// redactAndBudgetCodeChanges redacts secrets from every parsed diff patch and
+// returns both the UI-budgeted slice (capped to CodeChangeMaxFiles for push
+// card payloads) and the complete uncapped slice (used by PR quality gates,
+// VESPER_CHANGED_FILES, and the Tier 2 cache key so >50-file PRs never miss
+// cache or silently drop changed files).
+func redactAndBudgetCodeChanges(in []CodeChange, env map[string]string) (display []CodeChange, all []CodeChange) {
+	all = make([]CodeChange, len(in))
+	copy(all, in)
+	for i := range all {
+		all[i].Path = strings.ToValidUTF8(all[i].Path, "\ufffd")
+		if all[i].Patch != nil {
+			p := redact(strings.ToValidUTF8(*all[i].Patch, "\ufffd"), env)
+			all[i].Patch = &p
+		}
+	}
+	budgeted := make([]CodeChange, len(all))
+	copy(budgeted, all)
+	display = ApplyCodeChangeBudget(budgeted)
+	return display, all
+}
+
 // commitChanges is the diff between two commits of a repository the runner
 // made (no working tree, no untrusted config).
-func (r *Runner) commitChanges(ctx context.Context, runID, from, to string, env map[string]string) ([]CodeChange, error) {
+func (r *Runner) commitChanges(ctx context.Context, runID, from, to string, env map[string]string) (display []CodeChange, all []CodeChange, err error) {
 	args := func(mode ...string) []string {
 		a := append([]string{"diff", "--no-ext-diff", "--no-textconv", "-M", "--src-prefix=a/", "--dst-prefix=b/"}, mode...)
 		return append(a, from, to, "--")
 	}
 	numstat, cut, code, err := r.gitCmd(ctx, runID, nil, 1<<20, args("--numstat", "-z")...)
 	if err != nil || code != 0 || cut {
-		return nil, fmt.Errorf("git diff --numstat: exit %d: %v", code, err)
+		return nil, nil, fmt.Errorf("git diff --numstat: exit %d: %v", code, err)
 	}
 	patch, patchCut, code, err := r.gitCmd(ctx, runID, nil, codeDiffReadLimit, args("-p", "--unified=3")...)
 	if err != nil || code != 0 {
-		return nil, fmt.Errorf("git diff -p: exit %d: %v", code, err)
+		return nil, nil, fmt.Errorf("git diff -p: exit %d: %v", code, err)
 	}
 	changes, err := ParseCodeChanges(numstat, string(patch), patchCut)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	changes = ApplyCodeChangeBudget(changes)
-	for i := range changes {
-		if changes[i].Patch != nil {
-			p := redact(*changes[i].Patch, env)
-			changes[i].Patch = &p
-		}
-	}
-	return changes, nil
+	display, all = redactAndBudgetCodeChanges(changes, env)
+	return display, all, nil
 }
 
 // autoShip ships a staged request at once when the person always allows its

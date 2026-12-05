@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -75,6 +76,8 @@ func prGateTier2CommandKey(dir, baseSHA, headSHA, gateID, source string, cmds []
 	if !commitRe.MatchString(baseSHA) || !commitRe.MatchString(headSHA) || len(cmds) == 0 {
 		return ""
 	}
+	sortedPaths := append([]string(nil), changedPaths...)
+	slices.Sort(sortedPaths)
 	payload := struct {
 		Dir          string                `json:"dir"`
 		BaseSHA      string                `json:"base_sha"`
@@ -90,7 +93,7 @@ func prGateTier2CommandKey(dir, baseSHA, headSHA, gateID, source string, cmds []
 		GateID:       gateID,
 		Source:       source,
 		Commands:     cmds,
-		ChangedPaths: changedPaths,
+		ChangedPaths: sortedPaths,
 	}
 	b, err := json.Marshal(payload)
 	if err != nil {
@@ -104,6 +107,8 @@ func prGateTier2UnwiredKey(dir, baseSHA, headSHA string, testGlobs, ignoreGlobs,
 	if !commitRe.MatchString(baseSHA) || !commitRe.MatchString(headSHA) {
 		return ""
 	}
+	sortedPaths := append([]string(nil), changedPaths...)
+	slices.Sort(sortedPaths)
 	payload := struct {
 		Dir          string   `json:"dir"`
 		BaseSHA      string   `json:"base_sha"`
@@ -119,7 +124,7 @@ func prGateTier2UnwiredKey(dir, baseSHA, headSHA string, testGlobs, ignoreGlobs,
 		GateID:       prgates.GateNoUnwiredExports,
 		TestGlobs:    testGlobs,
 		IgnoreGlobs:  ignoreGlobs,
-		ChangedPaths: changedPaths,
+		ChangedPaths: sortedPaths,
 	}
 	b, err := json.Marshal(payload)
 	if err != nil {
@@ -331,8 +336,14 @@ func (r *Runner) runInTurnPRGates(ctx context.Context, c runCtx, userID uuid.UUI
 
 	var diffFiles []prgates.DiffFile
 	if commitRe.MatchString(baseSHA) {
-		rawPatch, _, code, err := r.gitCmd(rc, runID, nil, codeDiffReadLimit, "diff", "--no-ext-diff", "--no-textconv", "-M", "--src-prefix=a/", "--dst-prefix=b/", "-p", "--unified=3", baseSHA, "--")
-		if err == nil && code == 0 {
+		numstat, numCut, numCode, numErr := r.gitCmd(rc, runID, nil, 1<<20, "diff", "--no-ext-diff", "--no-textconv", "-M", "--src-prefix=a/", "--dst-prefix=b/", "--numstat", "-z", baseSHA, "--")
+		rawPatch, patchCut, patchCode, patchErr := r.gitCmd(rc, runID, nil, codeDiffReadLimit, "diff", "--no-ext-diff", "--no-textconv", "-M", "--src-prefix=a/", "--dst-prefix=b/", "-p", "--unified=3", baseSHA, "--")
+		if numErr == nil && numCode == 0 && !numCut && patchErr == nil && patchCode == 0 {
+			if parsed, perr := ParseCodeChanges(numstat, string(rawPatch), patchCut); perr == nil {
+				diffFiles = codeChangesToDiffFiles(parsed)
+			}
+		}
+		if len(diffFiles) == 0 && patchErr == nil && patchCode == 0 {
 			diffFiles = prgates.ParseUnifiedDiff(string(rawPatch))
 		}
 	}
@@ -402,21 +413,10 @@ func (r *Runner) evaluatePushGates(
 			personaName = persona.Name
 		}
 	}
-	diffFiles := make([]prgates.DiffFile, 0, len(changes))
-	changedPaths := make([]string, 0, len(changes))
-	for _, ch := range changes {
-		patch := ""
-		if ch.Patch != nil {
-			patch = *ch.Patch
-		}
-		diffFiles = append(diffFiles, prgates.DiffFile{
-			Path:      ch.Path,
-			Status:    ch.Status,
-			Additions: ch.Additions,
-			Deletions: ch.Deletions,
-			Patch:     patch,
-		})
-		changedPaths = append(changedPaths, ch.Path)
+	diffFiles := codeChangesToDiffFiles(changes)
+	changedPaths := make([]string, 0, len(diffFiles))
+	for _, f := range diffFiles {
+		changedPaths = append(changedPaths, f.Path)
 	}
 	if !policy.AnyEnabled() {
 		return r.evaluateOffPresetPushGates(ctx, req, policy, personaName, diffFiles, changedPaths)
@@ -899,6 +899,7 @@ func (r *Runner) runGateCommands(ctx context.Context, c runCtx, checkoutDir stri
 	env := map[string]string{}
 	serviceEnv, networks := c.turnEnv.serviceEnv(ctx)
 	maps.Copy(env, serviceEnv)
+	env["VESPER_RUN_ID"] = c.run.ID.String()
 	env["VESPER_CHANGED_FILES"] = strings.Join(changedPaths, "\n")
 	env["VESPER_BASE_SHA"] = baseSHA
 	env["VESPER_HEAD_SHA"] = headSHA
@@ -945,23 +946,46 @@ func (r *Runner) runGateCommands(ctx context.Context, c runCtx, checkoutDir stri
 	}
 }
 
+func codeChangesToDiffFiles(changes []CodeChange) []prgates.DiffFile {
+	out := make([]prgates.DiffFile, 0, len(changes))
+	for _, ch := range changes {
+		patch := ""
+		if ch.Patch != nil {
+			patch = *ch.Patch
+		}
+		out = append(out, prgates.DiffFile{
+			Path:      ch.Path,
+			Status:    ch.Status,
+			Additions: ch.Additions,
+			Deletions: ch.Deletions,
+			Patch:     patch,
+		})
+	}
+	return out
+}
+
 func (r *Runner) runGateScript(ctx context.Context, runID uuid.UUID, name, script string, env map[string]string, networks []string, timeout time.Duration) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	if err := r.Backend.EnsureWorkspace(ctx, runID.String()); err != nil {
 		return "", err
 	}
+	runEnv := make(map[string]string, len(env)+1)
+	maps.Copy(runEnv, env)
+	if runEnv["VESPER_RUN_ID"] == "" && runID != uuid.Nil {
+		runEnv["VESPER_RUN_ID"] = runID.String()
+	}
 	proc, err := r.Backend.Start(ctx, runID.String(), ExecSpec{
 		Name:     name + "-" + uuid.NewString()[:8],
 		Argv:     []string{"sh", "-c", script},
-		Env:      env,
+		Env:      runEnv,
 		Networks: networks,
 	})
 	if err != nil {
 		return "", err
 	}
 	output, code, err := captureProcess(ctx, proc)
-	output = redact(output, env)
+	output = redact(output, runEnv)
 	if err != nil {
 		return output, err
 	}

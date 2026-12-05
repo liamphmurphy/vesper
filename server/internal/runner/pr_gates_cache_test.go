@@ -1,6 +1,8 @@
 package runner
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/liamphmurphy/vesper/server/internal/prgates"
@@ -74,5 +76,36 @@ func TestPRGateTier2CommandKeySensitivity(t *testing.T) {
 	unwiredChanged := prGateTier2UnwiredKey("repo", base, head, []string{"**/*.spec.ts"}, nil, paths)
 	if unwiredBase == "" || unwiredBase == unwiredChanged {
 		t.Fatalf("unwired key did not change with test_globs: %q vs %q", unwiredBase, unwiredChanged)
+	}
+	reordered := prGateTier2CommandKey("repo", base, head, prgates.GateTests, prgates.SourceCheckedInYAML, cmds, []string{"app_test.go", "app.go"})
+	if reordered != baseline {
+		t.Fatalf("reordered changedPaths produced different key: %q vs %q", reordered, baseline)
+	}
+}
+
+func TestRedactAndBudgetCodeChangesPreservesAllPathsForGates(t *testing.T) {
+	const total = CodeChangeMaxFiles + 15
+	in := make([]CodeChange, 0, total)
+	for i := 0; i < total; i++ {
+		patch := fmt.Sprintf("@@ -0,0 +1 @@\n+token=secret-val-%02d\n", i)
+		in = append(in, CodeChange{
+			Path:      fmt.Sprintf("pkg%02d/file%02d.go", i, i),
+			Status:    "added",
+			Additions: 1,
+			Patch:     &patch,
+		})
+	}
+	display, all := redactAndBudgetCodeChanges(in, map[string]string{"GH_TOKEN": "secret-val-55"})
+	if len(display) != CodeChangeMaxFiles {
+		t.Fatalf("display len = %d, want %d", len(display), CodeChangeMaxFiles)
+	}
+	if len(all) != total {
+		t.Fatalf("all len = %d, want %d", len(all), total)
+	}
+	if all[55].Path != "pkg55/file55.go" {
+		t.Fatalf("all[55].Path = %q, want pkg55/file55.go", all[55].Path)
+	}
+	if all[55].Patch == nil || strings.Contains(*all[55].Patch, "secret-val-55") {
+		t.Fatalf("secret was not redacted in uncapped gate change #55: %v", all[55].Patch)
 	}
 }

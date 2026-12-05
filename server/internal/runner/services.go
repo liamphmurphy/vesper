@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -13,6 +14,33 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/vmdeps"
 )
+
+type serviceNotice struct {
+	Kind    string
+	Service string
+	Detail  string
+}
+
+type serviceNoticeHookKey struct{}
+
+func withServiceNoticeHook(ctx context.Context, fn func(serviceNotice)) context.Context {
+	if fn == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, serviceNoticeHookKey{}, fn)
+}
+
+func notifyServiceNotice(ctx context.Context, notice serviceNotice) {
+	if fn, ok := ctx.Value(serviceNoticeHookKey{}).(func(serviceNotice)); ok && fn != nil {
+		fn(notice)
+	}
+}
+
+func (r *Runner) emitLifecycle(ctx context.Context, c runCtx, payload map[string]any) {
+	b, _ := json.Marshal(payload)
+	r.eventJSON(ctx, c.run.ID, "lifecycle", b)
+	r.publishRunEvent(c, "lifecycle", b)
+}
 
 // ServiceBackend starts the services a run's spec declares (agentdef.Service)
 // next to one turn. The fake backend has no isolation to offer and doesn't
@@ -39,12 +67,26 @@ func (r *Runner) startServices(ctx context.Context, c runCtx, turn store.RunTurn
 	sb, ok := r.Backend.(ServiceBackend)
 	if !ok {
 		// The fake runner shares the host and has no services to start.
-		r.event(ctx, c.run.ID, "lifecycle", map[string]any{"state": "services_skipped", "services": names,
+		r.emitLifecycle(ctx, c, map[string]any{"state": "services_skipped", "services": names,
 			"reason": "the " + r.Backend.Name() + " runner can't start services"})
 		return nil, func() {}, ""
 	}
 	started := time.Now()
-	network, stop, err := sb.StartServices(ctx, c.run.ID.String(), fmt.Sprintf("%s-%d", c.run.ID, turn.Seq), services)
+	sctx := withServiceNoticeHook(ctx, func(n serviceNotice) {
+		if n.Kind == "" {
+			return
+		}
+		payload := map[string]any{"state": n.Kind}
+		if n.Service != "" {
+			payload["service"] = n.Service
+			payload["services"] = []string{n.Service}
+		}
+		if n.Detail != "" {
+			payload["reason"] = n.Detail
+		}
+		r.emitLifecycle(ctx, c, payload)
+	})
+	network, stop, err := sb.StartServices(sctx, c.run.ID.String(), fmt.Sprintf("%s-%d", c.run.ID, turn.Seq), services)
 	if err != nil {
 		return nil, nil, "Couldn't start the run's services: " + err.Error()
 	}
@@ -53,7 +95,7 @@ func (r *Runner) startServices(ctx context.Context, c runCtx, turn store.RunTurn
 			env[k] = v
 		}
 	}
-	r.event(ctx, c.run.ID, "lifecycle", map[string]any{"state": "services_ready", "services": names, "ms": time.Since(started).Milliseconds()})
+	r.emitLifecycle(ctx, c, map[string]any{"state": "services_ready", "services": names, "ms": time.Since(started).Milliseconds()})
 	return []string{network}, stop, ""
 }
 
@@ -82,7 +124,7 @@ func (r *Runner) startDockerProxy(ctx context.Context, c runCtx, turn store.RunT
 	}
 	if err != nil {
 		r.Log.Warn("docker proxy", "run", c.run.ID, "err", err)
-		r.event(ctx, c.run.ID, "lifecycle", map[string]any{"state": "docker_unavailable", "reason": err.Error()})
+		r.emitLifecycle(ctx, c, map[string]any{"state": "docker_unavailable", "reason": err.Error()})
 		return nil, func() {}
 	}
 	for k, v := range td.Env {
@@ -203,7 +245,7 @@ func (r *Runner) gateTurn(ctx context.Context, c runCtx, turn store.RunTurn, env
 			return // the turn ended first: nobody is waiting
 		}
 		if failure != "" {
-			r.event(ctx, c.run.ID, "lifecycle", map[string]any{"state": "services_failed", "reason": failure})
+			r.emitLifecycle(ctx, c, map[string]any{"state": "services_failed", "reason": failure})
 		}
 		if err := gb.ReleaseTurnGate(ctx, ws, key, exposed, failure); err != nil {
 			r.Log.Warn("release turn gate", "run", c.run.ID, "err", err)
