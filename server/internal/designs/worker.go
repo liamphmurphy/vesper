@@ -16,9 +16,6 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/design"
 )
 
-// DefaultWorkerURL is where the design worker lives in the compose stack.
-const DefaultWorkerURL = "http://web:3000/internal/designs"
-
 // WorkerTimeout bounds one call to the worker.
 const WorkerTimeout = 15 * time.Second
 
@@ -26,7 +23,7 @@ const WorkerTimeout = 15 * time.Second
 // degrade ("render unavailable") rather than fail the request.
 var ErrUnavailable = errors.New("the design renderer is unavailable")
 
-// Worker is the client of the Node design worker (web/lib/designs/worker.ts):
+// Worker is the client of the Node design worker (design-worker/lib/designs/worker.ts):
 // it renders a design body to a PNG and computes settled node boxes.
 type Worker struct {
 	URL    string // DESIGN_WORKER_URL
@@ -73,12 +70,7 @@ func (e *RejectedError) Error() string { return e.Message }
 // Available reports whether calls can be attempted at all.
 func (w *Worker) Available() bool { return w != nil && w.Token != "" }
 
-func (w *Worker) base() string {
-	if w.URL == "" {
-		return DefaultWorkerURL
-	}
-	return strings.TrimRight(w.URL, "/")
-}
+func (w *Worker) base() string { return strings.TrimRight(w.URL, "/") }
 
 func (w *Worker) post(ctx context.Context, path string, in any) (*http.Response, []byte, error) {
 	if !w.Available() {
@@ -182,7 +174,7 @@ func (w *Worker) Layout(ctx context.Context, body, page string) ([]LaidPage, err
 	return out.Pages, nil
 }
 
-// Inspect asks the worker for a node's Inspect output (web/lib/designs/inspect.ts):
+// Inspect asks the worker for a node's Inspect output (design-worker/lib/designs/inspect.ts):
 // code for target css, tailwind or react, with spacing, type, tokens and assets.
 func (w *Worker) Inspect(ctx context.Context, body, node, target string) (map[string]any, error) {
 	res, raw, err := w.post(ctx, "/inspect", map[string]string{"body": body, "node": node, "target": target})
