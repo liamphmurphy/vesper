@@ -665,9 +665,6 @@ func startDesignWorker(ctx context.Context, log *slog.Logger, workerDir, designT
 		"PORT=" + strconv.Itoa(port),
 		"DESIGN_WORKER_TOKEN=" + designToken,
 	}
-	if os.Getenv("VESPER_NODE_RUN_AS_NODE") == "1" {
-		cmd.Env = append(cmd.Env, "ELECTRON_RUN_AS_NODE=1")
-	}
 
 	var lf *os.File
 	if logPath != "" {
