@@ -32,7 +32,7 @@ type mcpResultProvider interface {
 type imageResult struct {
 	PNG  []byte
 	Meta any
-	// JPEG, when set instead of PNG, is sent as image/jpeg (a shared Safari tab's screenshot).
+	// JPEG, when set instead of PNG, is sent as image/jpeg (a shared browser tab's screenshot).
 	JPEG []byte
 }
 
