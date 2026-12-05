@@ -43,8 +43,9 @@ public enum KeyboardShortcutsCatalog: Sendable {
             ("Show keyboard shortcuts", ["?"]),
         ]),
         ShortcutSection(title: "Window & Tabs", items: [
-            ("New tab", ["⌘", "T"]),
-            ("Reopen closed tab", ["⌘", "⇧", "T"]),
+            ("New tab (Home)", ["⌘", "T"]),
+            ("New tab from current page", ["⌘", "⇧", "T"]),
+            ("Reopen closed tab", ["⌘", "⌥", "T"]),
             ("Close tab", ["⌘", "W"]),
             ("Next / previous tab", ["⌃", "Tab"]),
             ("Toggle sidebar", ["⌘", "⌃", "S"]),
