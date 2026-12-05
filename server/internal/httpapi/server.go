@@ -193,6 +193,7 @@ func (s *Server) mountAPIRoutes(mux *http.ServeMux) {
 	s.folderSyncRoutes(mux)
 	s.knowledgeBaseRoutes(mux)
 	s.missionRoutes(mux)
+	s.homeRoutes(mux)
 	s.semanticRoutes(mux)
 	s.memoryInsightRoutes(mux)
 	s.dockChatRoutes(mux)

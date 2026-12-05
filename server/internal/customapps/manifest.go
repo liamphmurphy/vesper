@@ -81,6 +81,18 @@ type MountRequest struct {
 
 type Mounts map[string]string
 
+type HomeFeedSpec struct {
+	Enabled        bool   `json:"enabled"`
+	Category       string `json:"category,omitempty" jsonschema:"Optional Home lens category: personal, engineering, or general (default general)"`
+	Kind           string `json:"kind,omitempty" jsonschema:"Native SwiftUI card layout: metric, list, timeline, alert, or checklist (default list)"`
+	Title          string `json:"title,omitempty" jsonschema:"Fallback card title when query returns no title column"`
+	Subtitle       string `json:"subtitle,omitempty" jsonschema:"Fallback card subtitle"`
+	Accent         string `json:"accent,omitempty" jsonschema:"Optional accent color hint (accent, green, blue, amber, pink, teal, red)"`
+	Query          string `json:"query,omitempty" jsonschema:"Optional read-only SQLite SELECT query run against the app's own SQLite database to populate the native Home card"`
+	Priority       int    `json:"priority,omitempty" jsonschema:"Sort priority 0-100 (default 50)"`
+	RefreshSeconds int    `json:"refresh_seconds,omitempty"`
+}
+
 type Manifest struct {
 	Entry                 string            `json:"entry"`
 	MCPEntry              string            `json:"mcp_entry,omitempty"`
@@ -91,6 +103,7 @@ type Manifest struct {
 	NixPackages           []string          `json:"nix_packages,omitempty" jsonschema:"Optional Nixpkgs attribute names (up to 32, e.g. python3, python3Packages.numpy, duckdb) to pre-materialize into the app's persistent microVM profile once approved in Permissions"`
 	RequestedCapabilities Capabilities      `json:"requested_capabilities,omitempty"`
 	RequestedMounts       []MountRequest    `json:"requested_mounts,omitempty"`
+	HomeFeed              *HomeFeedSpec     `json:"home_feed,omitempty" jsonschema:"Optional declarative native SwiftUI Home Screen feed card configuration (no WebKit/WKWebView rendered on Home)"`
 }
 
 func ValidSlug(slug string) (string, error) {
@@ -510,7 +523,78 @@ func NormalizeManifest(m Manifest, files map[string]string) (Manifest, error) {
 			return Manifest{}, apperr.Invalid("manifest", "requested_mounts[%d].description exceeds %d characters", i, MaxMountDescriptionRunes)
 		}
 	}
+	if m.HomeFeed != nil {
+		hf, err := NormalizeHomeFeedSpec(*m.HomeFeed)
+		if err != nil {
+			return Manifest{}, err
+		}
+		m.HomeFeed = &hf
+	}
 	return m, nil
+}
+
+// NormalizeHomeFeedSpec validates and fills defaults for a Custom App's
+// declarative native Home Screen card configuration.
+func NormalizeHomeFeedSpec(in HomeFeedSpec) (HomeFeedSpec, error) {
+	in.Category = strings.ToLower(strings.TrimSpace(in.Category))
+	if in.Category == "" {
+		in.Category = "general"
+	}
+	switch in.Category {
+	case "personal", "engineering", "general":
+	default:
+		return HomeFeedSpec{}, apperr.Invalid("manifest", "home_feed.category must be personal, engineering, or general")
+	}
+
+	in.Kind = strings.ToLower(strings.TrimSpace(in.Kind))
+	if in.Kind == "" {
+		in.Kind = "list"
+	}
+	switch in.Kind {
+	case "metric", "list", "timeline", "alert", "checklist":
+	default:
+		return HomeFeedSpec{}, apperr.Invalid("manifest", "home_feed.kind must be metric, list, timeline, alert, or checklist")
+	}
+
+	in.Title = strings.TrimSpace(in.Title)
+	if utf8.RuneCountInString(in.Title) > 120 {
+		return HomeFeedSpec{}, apperr.Invalid("manifest", "home_feed.title exceeds 120 characters")
+	}
+	in.Subtitle = strings.TrimSpace(in.Subtitle)
+	if utf8.RuneCountInString(in.Subtitle) > 240 {
+		return HomeFeedSpec{}, apperr.Invalid("manifest", "home_feed.subtitle exceeds 240 characters")
+	}
+	in.Accent = strings.ToLower(strings.TrimSpace(in.Accent))
+	if in.Accent != "" {
+		switch in.Accent {
+		case "accent", "green", "blue", "amber", "orange", "pink", "teal", "red":
+		default:
+			return HomeFeedSpec{}, apperr.Invalid("manifest", "home_feed.accent invalid")
+		}
+	}
+	in.Query = strings.TrimSpace(in.Query)
+	if in.Query != "" {
+		if len(in.Query) > 4000 {
+			return HomeFeedSpec{}, apperr.Invalid("manifest", "home_feed.query exceeds 4000 characters")
+		}
+		readOnly, err := ClassifySQL(in.Query)
+		if err != nil {
+			return HomeFeedSpec{}, apperr.Invalid("manifest", "home_feed.query invalid SQL: %v", err)
+		}
+		if !readOnly {
+			return HomeFeedSpec{}, apperr.Invalid("manifest", "home_feed.query must be read-only SQL")
+		}
+	}
+	if in.Priority == 0 {
+		in.Priority = 50
+	}
+	if in.Priority < 0 || in.Priority > 100 {
+		return HomeFeedSpec{}, apperr.Invalid("manifest", "home_feed.priority must be 0–100")
+	}
+	if in.RefreshSeconds < 0 {
+		in.RefreshSeconds = 0
+	}
+	return in, nil
 }
 
 func decodeMounts(raw json.RawMessage) Mounts {

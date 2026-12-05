@@ -379,6 +379,9 @@ func (s *Service) Create(ctx context.Context, ws, userID uuid.UUID, in CreateInp
 			if len(in.Manifest.RequestedMounts) > 0 {
 				manifest.RequestedMounts = in.Manifest.RequestedMounts
 			}
+			if in.Manifest.HomeFeed != nil {
+				manifest.HomeFeed = in.Manifest.HomeFeed
+			}
 		}
 	}
 	manifest, err = NormalizeManifest(manifest, files)

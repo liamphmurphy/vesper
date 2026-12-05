@@ -29,6 +29,7 @@ func (s *Server) agentDeps() agentapi.Deps {
 		Secrets:        s.userSecrets(),
 		Designs:        s.designs(),
 		CustomApps:     s.customApps(),
+		Home:           s.homeService(),
 		Mail:           s.mailService(),
 		Semantic:       s.Semantic,
 		Retention:      s.retentionService(),
