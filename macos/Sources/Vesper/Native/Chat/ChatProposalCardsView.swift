@@ -540,7 +540,11 @@ struct ChatPushRequestCardView: View {
             }
 
             if let report = request.gateReport {
-                ChatPRGatesReceiptView(report: report, live: request.state == .staging)
+                ChatPRGatesReceiptView(
+                    report: report,
+                    live: request.state == .staging,
+                    onOpenDraftPR: { context.openExternal($0) }
+                )
             }
 
             if let err = request.error, !err.isEmpty {

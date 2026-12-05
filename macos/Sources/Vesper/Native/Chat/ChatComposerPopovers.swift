@@ -444,6 +444,13 @@ struct ChatPinnedPlanChecklistBar: View {
                             .font(.system(size: theme.pointSize(.micro)))
                             .foregroundStyle(p.secondaryText)
                             .lineLimit(1)
+                        if let detail = active.detail, !detail.isEmpty {
+                            Text("· \(detail)")
+                                .font(.system(size: theme.pointSize(.micro), design: .monospaced))
+                                .foregroundStyle(p.tertiaryText)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
                     }
 
                     Spacer(minLength: 8)

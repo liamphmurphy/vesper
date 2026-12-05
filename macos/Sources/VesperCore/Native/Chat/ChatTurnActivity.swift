@@ -434,6 +434,154 @@ public struct ChatEndedTurn: Sendable, Equatable {
     }
 }
 
+/// Two-tier heartbeat liveness state derived from real command output timestamps.
+public enum ChatGateLiveness: Sendable, Equatable {
+    case active(secondsAgo: Int)
+    case quietAmber(secondsAgo: Int)
+    case stuckRed(secondsAgo: Int)
+
+    public static let defaultAmberSeconds = 90
+    public static let defaultRedSeconds = 300
+
+    public static func evaluate(
+        lastActivityEpoch: TimeInterval?,
+        now: Date,
+        amberSeconds: Int = defaultAmberSeconds,
+        redSeconds: Int = defaultRedSeconds
+    ) -> ChatGateLiveness? {
+        guard let lastActivityEpoch, lastActivityEpoch > 0 else { return nil }
+        let ago = max(0, Int((now.timeIntervalSince1970 - lastActivityEpoch).rounded(.down)))
+        if ago >= redSeconds {
+            return .stuckRed(secondsAgo: ago)
+        }
+        if ago >= amberSeconds {
+            return .quietAmber(secondsAgo: ago)
+        }
+        return .active(secondsAgo: ago)
+    }
+
+    public var secondsAgo: Int {
+        switch self {
+        case .active(let s), .quietAmber(let s), .stuckRed(let s): s
+        }
+    }
+
+    public var isQuiet: Bool {
+        switch self {
+        case .active: false
+        case .quietAmber, .stuckRed: true
+        }
+    }
+
+    public var isStuck: Bool {
+        if case .stuckRed = self { return true }
+        return false
+    }
+
+    public var badgeLabel: String {
+        let span = ChatTurnActivity.formatSpan(ms: secondsAgo * 1000)
+        switch self {
+        case .active:
+            return secondsAgo <= 2 ? "Active · live" : "Active · output \(span) ago"
+        case .quietAmber:
+            return "Quiet \(span) · still running"
+        case .stuckRed:
+            return "Quiet \(span) · may be stuck"
+        }
+    }
+}
+
+/// Inline runner environment chip or warning banner folded from lifecycle events
+/// (`services_ready`, `services_recovered`, `services_failed`, `services_skipped`, `docker_unavailable`).
+public struct ChatRunnerNotice: Sendable, Equatable, Identifiable {
+    public enum Kind: String, Sendable, Equatable {
+        case serviceReady = "services_ready"
+        case serviceRecovered = "services_recovered"
+        case serviceFailed = "services_failed"
+        case serviceSkipped = "services_skipped"
+        case dockerUnavailable = "docker_unavailable"
+    }
+
+    public enum Tone: String, Sendable, Equatable {
+        case positive
+        case info
+        case warning
+        case danger
+    }
+
+    public var id: String
+    public var kind: Kind
+    public var title: String
+    public var detail: String?
+    public var services: [String]
+    public var tone: Tone
+    public var at: TimeInterval
+
+    public init(
+        id: String,
+        kind: Kind,
+        title: String,
+        detail: String? = nil,
+        services: [String] = [],
+        tone: Tone,
+        at: TimeInterval = 0
+    ) {
+        self.id = id
+        self.kind = kind
+        self.title = title
+        self.detail = detail
+        self.services = services
+        self.tone = tone
+        self.at = at
+    }
+}
+
+public struct ChatPRGateSubcommand: Sendable, Equatable, Identifiable {
+    public var id: String
+    public var name: String
+    public var command: String?
+    public var status: ChatPRGateCheckStatus
+    public var durationMs: Int?
+    public var progressLabel: String?
+    public var progressDone: Int?
+    public var progressTotal: Int?
+    public var activeDetail: String?
+
+    public init(
+        id: String? = nil,
+        name: String,
+        command: String? = nil,
+        status: ChatPRGateCheckStatus = .pending,
+        durationMs: Int? = nil,
+        progressLabel: String? = nil,
+        progressDone: Int? = nil,
+        progressTotal: Int? = nil,
+        activeDetail: String? = nil
+    ) {
+        self.id = id ?? name
+        self.name = name
+        self.command = command
+        self.status = status
+        self.durationMs = durationMs
+        self.progressLabel = progressLabel
+        self.progressDone = progressDone
+        self.progressTotal = progressTotal
+        self.activeDetail = activeDetail
+    }
+
+    public init(from api: API.PRGateSubcommand, index: Int) {
+        self.id = "\(index):\(api.name)"
+        self.name = api.name
+        self.command = api.command
+        self.status = ChatPRGateCheckStatus(rawValue: api.status.rawValue) ?? .pending
+        self.durationMs = api.durationMs
+        self.progressLabel = api.progressLabel
+        self.progressDone = api.progressDone
+        self.progressTotal = api.progressTotal
+        self.activeDetail = api.activeDetail
+    }
+}
+
 public struct ChatPRGateCheck: Sendable, Equatable, Identifiable {
     public var id: String
     public var name: String
@@ -446,6 +594,16 @@ public struct ChatPRGateCheck: Sendable, Equatable, Identifiable {
     public var source: String?
     public var durationMs: Int?
     public var blocking: Bool
+    public var startedAt: TimeInterval?
+    public var lastOutputAt: TimeInterval?
+    public var progressLabel: String?
+    public var progressDone: Int?
+    public var progressTotal: Int?
+    public var activeDetail: String?
+    public var tailLines: [String]
+    public var tailTotalLines: Int
+    public var reused: Bool
+    public var subcommands: [ChatPRGateSubcommand]
 
     public init(
         id: String,
@@ -458,7 +616,17 @@ public struct ChatPRGateCheck: Sendable, Equatable, Identifiable {
         command: String? = nil,
         source: String? = nil,
         durationMs: Int? = nil,
-        blocking: Bool = true
+        blocking: Bool = true,
+        startedAt: TimeInterval? = nil,
+        lastOutputAt: TimeInterval? = nil,
+        progressLabel: String? = nil,
+        progressDone: Int? = nil,
+        progressTotal: Int? = nil,
+        activeDetail: String? = nil,
+        tailLines: [String] = [],
+        tailTotalLines: Int = 0,
+        reused: Bool = false,
+        subcommands: [ChatPRGateSubcommand] = []
     ) {
         self.id = id
         self.name = name
@@ -471,6 +639,88 @@ public struct ChatPRGateCheck: Sendable, Equatable, Identifiable {
         self.source = source
         self.durationMs = durationMs
         self.blocking = blocking
+        self.startedAt = startedAt
+        self.lastOutputAt = lastOutputAt
+        self.progressLabel = progressLabel
+        self.progressDone = progressDone
+        self.progressTotal = progressTotal
+        self.activeDetail = activeDetail
+        self.tailLines = tailLines
+        self.tailTotalLines = tailTotalLines
+        self.reused = reused
+        self.subcommands = subcommands
+    }
+
+    public init(from api: API.PRGateCheckResult) {
+        let parsedSubs = (api.subcommands ?? []).enumerated().map { idx, sub in
+            ChatPRGateSubcommand(from: sub, index: idx)
+        }
+        let startedEpoch = api.startedAt.map(APIDate.epoch).flatMap { $0 > 0 ? $0 : nil }
+        let lastOutputEpoch = api.lastOutputAt.map(APIDate.epoch).flatMap { $0 > 0 ? $0 : nil }
+        self.init(
+            id: api.id,
+            name: api.name,
+            tier: api.tier,
+            category: api.category,
+            status: ChatPRGateCheckStatus(rawValue: api.status.rawValue) ?? .pending,
+            summary: api.summary,
+            detail: api.detail,
+            command: api.command,
+            source: api.source,
+            durationMs: api.durationMs,
+            blocking: api.blocking,
+            startedAt: startedEpoch,
+            lastOutputAt: lastOutputEpoch,
+            progressLabel: api.progressLabel,
+            progressDone: api.progressDone,
+            progressTotal: api.progressTotal,
+            activeDetail: api.activeDetail,
+            tailLines: api.tailLines ?? [],
+            tailTotalLines: api.tailTotalLines ?? (api.tailLines?.count ?? 0),
+            reused: api.reused ?? (api.summary?.contains("(reused from run_pr_gates)") == true),
+            subcommands: parsedSubs
+        )
+    }
+
+    public func liveness(now: Date) -> ChatGateLiveness? {
+        guard status == .running else { return nil }
+        return ChatGateLiveness.evaluate(lastActivityEpoch: lastOutputAt ?? startedAt, now: now)
+    }
+
+    public func liveDurationMs(now: Date) -> Int? {
+        if status == .running, let startedAt, startedAt > 0 {
+            let elapsed = max(0, Int(((now.timeIntervalSince1970 - startedAt) * 1000).rounded()))
+            return max(durationMs ?? 0, elapsed)
+        }
+        return durationMs
+    }
+
+    /// Compact inline sub-command timing breakdown (e.g. `Go server build 8s · macOS Swift build 48s`).
+    public var compactSubcommandBreakdown: String? {
+        guard subcommands.count > 1 else { return nil }
+        let parts: [String] = subcommands.compactMap { sub in
+            guard sub.status == .passed || sub.status == .failed else { return nil }
+            let short = Self.compactSubcommandName(sub.name)
+            if let ms = sub.durationMs, ms >= 1000 {
+                return "\(short) \(ChatTurnActivity.formatSpan(ms: ms))"
+            }
+            if let ms = sub.durationMs, ms > 0 {
+                return "\(short) <1s"
+            }
+            return short
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    public static func compactSubcommandName(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        for suffix in [" build", " tests", " lint", " typecheck"] {
+            if s.lowercased().hasSuffix(suffix) && s.count > suffix.count + 2 {
+                s = String(s.dropLast(suffix.count))
+                break
+            }
+        }
+        return s
     }
 }
 
@@ -491,6 +741,10 @@ public struct ChatPRGateLiveState: Sendable, Equatable {
     public var branch: String?
     public var configSource: String?
     public var configModified: Bool
+    public var draftPRURL: String?
+    public var draftPRNumber: Int?
+    public var remediationAttempt: Int?
+    public var maxRemediationAttempts: Int?
     public var durationMs: Int?
     public var passedCount: Int
     public var failedCount: Int
@@ -512,6 +766,15 @@ public struct ChatPRGateLiveState: Sendable, Equatable {
         checks.first(where: { $0.status == .running })
     }
 
+    public var reusedCount: Int {
+        checks.filter(\.reused).count
+    }
+
+    public var allTier2Reused: Bool {
+        let tier2Passed = checks.filter { $0.tier == 2 && $0.status == .passed }
+        return !tier2Passed.isEmpty && tier2Passed.allSatisfy(\.reused)
+    }
+
     public init(
         phase: String = "running",
         status: String = "running",
@@ -521,6 +784,10 @@ public struct ChatPRGateLiveState: Sendable, Equatable {
         branch: String? = nil,
         configSource: String? = nil,
         configModified: Bool = false,
+        draftPRURL: String? = nil,
+        draftPRNumber: Int? = nil,
+        remediationAttempt: Int? = nil,
+        maxRemediationAttempts: Int? = nil,
         durationMs: Int? = nil,
         passedCount: Int = 0,
         failedCount: Int = 0,
@@ -538,6 +805,10 @@ public struct ChatPRGateLiveState: Sendable, Equatable {
         self.branch = branch
         self.configSource = configSource
         self.configModified = configModified
+        self.draftPRURL = draftPRURL
+        self.draftPRNumber = draftPRNumber
+        self.remediationAttempt = remediationAttempt
+        self.maxRemediationAttempts = maxRemediationAttempts
         self.durationMs = durationMs
         self.passedCount = passedCount
         self.failedCount = failedCount
@@ -589,6 +860,10 @@ public struct ChatTurnActivity: Sendable, Equatable {
     public var quiet: Bool
     public var activePhase: Phase?
     public var prGateLive: ChatPRGateLiveState?
+    /// Inline runner environment chips and recovery/failure notices folded from lifecycle events.
+    public var runnerNotices: [ChatRunnerNotice]
+    /// Two-tier live heartbeat status (active / amber quiet / red stuck) when a command or gate is running.
+    public var liveness: ChatGateLiveness?
     /// The turn's `run_script` calls, in the order they started.
     public var scripts: [ChatScriptRun]
 
@@ -615,6 +890,8 @@ public struct ChatTurnActivity: Sendable, Equatable {
         quiet: Bool = false,
         activePhase: Phase? = nil,
         prGateLive: ChatPRGateLiveState? = nil,
+        runnerNotices: [ChatRunnerNotice] = [],
+        liveness: ChatGateLiveness? = nil,
         scripts: [ChatScriptRun] = []
     ) {
         self.status = status
@@ -636,6 +913,8 @@ public struct ChatTurnActivity: Sendable, Equatable {
         self.quiet = quiet
         self.activePhase = activePhase
         self.prGateLive = prGateLive
+        self.runnerNotices = runnerNotices
+        self.liveness = liveness
         self.scripts = scripts
     }
 
@@ -1023,17 +1302,25 @@ public struct ChatTurnActivity: Sendable, Equatable {
 
         var status = computeStatus(calls: parsed.calls, between: between, phase: parsed.activePhase)
         var activeTarget = computeActiveTarget(calls: parsed.calls, between: between, phase: parsed.activePhase)
+        var liveness: ChatGateLiveness? = nil
         if let gateLive = parsed.prGateLive, gateLive.isRunning {
             status = ChatStatusInfo(kind: .tests, phrase: "verifying PR quality gates")
             if let running = gateLive.activeCheck {
-                if let cmd = running.command, !cmd.isEmpty {
+                if let prog = running.progressLabel, !prog.isEmpty {
+                    activeTarget = trimmedSingleLine("\(running.name) · \(prog)", maxLength: 52)
+                } else if let cmd = running.command, !cmd.isEmpty {
                     activeTarget = trimmedSingleLine("\(running.name) · \(cmd)", maxLength: 52)
                 } else {
                     activeTarget = trimmedSingleLine(running.name, maxLength: 52)
                 }
+                liveness = running.liveness(now: now)
+                    ?? ChatGateLiveness.evaluate(lastActivityEpoch: gateLive.updatedAt, now: now)
             } else if let branch = gateLive.branch, !branch.isEmpty {
                 activeTarget = trimmedSingleLine(branch, maxLength: 52)
+                liveness = ChatGateLiveness.evaluate(lastActivityEpoch: gateLive.updatedAt, now: now)
             }
+        } else if newest != nil && newest?.done == false {
+            liveness = ChatGateLiveness.evaluate(lastActivityEpoch: lastEvent, now: now)
         }
         let (steps, planned) = buildSteps(
             calls: parsed.calls,
@@ -1066,6 +1353,8 @@ public struct ChatTurnActivity: Sendable, Equatable {
             quiet: quiet,
             activePhase: parsed.activePhase,
             prGateLive: parsed.prGateLive,
+            runnerNotices: parsed.runnerNotices,
+            liveness: liveness,
             scripts: parsed.scripts.scripts
         )
     }
@@ -1398,6 +1687,8 @@ public struct ChatTurnActivity: Sendable, Equatable {
         var recalledContext: ChatRecalledContext?
         /// Latest PR quality gate progress snapshot emitted during this turn.
         var prGateLive: ChatPRGateLiveState?
+        /// Inline runner environment chips and warning/recovery notices.
+        var runnerNotices: [ChatRunnerNotice]
         /// The turn's `run_script` calls and which tool call ran each.
         var scripts: ChatScriptFold
     }
@@ -1427,6 +1718,7 @@ public struct ChatTurnActivity: Sendable, Equatable {
         var subagentById: [String: ChatSubagentLane] = [:]
         var recalledContext: ChatRecalledContext?
         var prGateLive: ChatPRGateLiveState?
+        var runnerNotices: [ChatRunnerNotice] = []
         var scripts = ChatScriptFold()
 
         func transition(to next: ChatTurnTimingPhase, at: TimeInterval, resetIfSame: Bool = false) {
@@ -1613,6 +1905,9 @@ public struct ChatTurnActivity: Sendable, Equatable {
                     if let parsedGates = parsePRGateLive(e.payload, at: at) {
                         prGateLive = parsedGates
                     }
+                } else if let notice = parseRunnerNotice(state: state, payload: e.payload, at: at) {
+                    runnerNotices.removeAll { $0.id == notice.id }
+                    runnerNotices.append(notice)
                 } else if state == "activity" {
                     let phase = e.payload["phase"]?.stringValue ?? ""
                     if phase == "thinking" {
@@ -1704,8 +1999,84 @@ public struct ChatTurnActivity: Sendable, Equatable {
             subagents: subagents,
             recalledContext: recalledContext,
             prGateLive: prGateLive,
+            runnerNotices: runnerNotices,
             scripts: scripts
         )
+    }
+
+    private static func parseRunnerNotice(state: String, payload: [String: JSONValue], at: TimeInterval) -> ChatRunnerNotice? {
+        let services: [String] = {
+            if case .array(let arr) = payload["services"] {
+                return arr.compactMap(\.stringValue).filter { !$0.isEmpty }
+            }
+            if let svc = payload["service"]?.stringValue, !svc.isEmpty {
+                return [svc]
+            }
+            return []
+        }()
+        let reason = payload["reason"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let serviceLabel: String = {
+            if services.isEmpty { return "Test services" }
+            return services.map { s in
+                s.lowercased() == "postgres" ? "Postgres" : (s.prefix(1).uppercased() + s.dropFirst())
+            }.joined(separator: ", ")
+        }()
+        switch state {
+        case "services_ready":
+            let ms = jsonInt(payload["ms"])
+            let detail = ms.flatMap { $0 >= 1000 ? "Ready in \(formatSpan(ms: $0))" : nil }
+            return ChatRunnerNotice(
+                id: "services_ready:\(services.joined(separator: ","))",
+                kind: .serviceReady,
+                title: "\(serviceLabel) ready",
+                detail: detail,
+                services: services,
+                tone: .positive,
+                at: at
+            )
+        case "services_recovered":
+            return ChatRunnerNotice(
+                id: "services_recovered:\(services.joined(separator: ","))",
+                kind: .serviceRecovered,
+                title: "\(serviceLabel) test service conflict recovered",
+                detail: reason?.isEmpty == false ? reason : "Removed stale container from an interrupted turn retry.",
+                services: services,
+                tone: .warning,
+                at: at
+            )
+        case "services_failed":
+            return ChatRunnerNotice(
+                id: "services_failed",
+                kind: .serviceFailed,
+                title: "Test services failed to start",
+                detail: reason?.isEmpty == false ? reason : "Database tests will fail closed until services recover.",
+                services: services,
+                tone: .danger,
+                at: at
+            )
+        case "services_skipped":
+            return ChatRunnerNotice(
+                id: "services_skipped:\(services.joined(separator: ","))",
+                kind: .serviceSkipped,
+                title: "\(serviceLabel) skipped",
+                detail: reason?.isEmpty == false ? reason : nil,
+                services: services,
+                tone: .info,
+                at: at
+            )
+        case "docker_unavailable":
+            return ChatRunnerNotice(
+                id: "docker_unavailable",
+                kind: .dockerUnavailable,
+                title: "Docker sandbox unavailable",
+                detail: reason?.isEmpty == false ? reason : nil,
+                services: services,
+                tone: .warning,
+                at: at
+            )
+        default:
+            return nil
+        }
     }
 
     private static func parsePRGateLive(_ payload: [String: JSONValue], at: TimeInterval) -> ChatPRGateLiveState? {
@@ -1724,6 +2095,35 @@ public struct ChatTurnActivity: Sendable, Equatable {
                 if case .bool(let b) = obj["blocking"] { return b }
                 return true
             }()
+            let reused: Bool = {
+                if case .bool(let b) = obj["reused"] { return b }
+                return obj["summary"]?.stringValue?.contains("(reused from run_pr_gates)") == true
+            }()
+            let startedAt = obj["started_at"]?.stringValue.map(APIDate.epoch).flatMap { $0 > 0 ? $0 : nil }
+            let lastOutputAt = obj["last_output_at"]?.stringValue.map(APIDate.epoch).flatMap { $0 > 0 ? $0 : nil }
+            let tailLines: [String] = {
+                guard case .array(let arr) = obj["tail_lines"] else { return [] }
+                return arr.compactMap(\.stringValue)
+            }()
+            let subcommands: [ChatPRGateSubcommand] = {
+                guard case .array(let arr) = obj["subcommands"] else { return [] }
+                return arr.enumerated().compactMap { idx, item in
+                    guard case .object(let s) = item,
+                          let sname = s["name"]?.stringValue, !sname.isEmpty else { return nil }
+                    let sstatus = ChatPRGateCheckStatus(rawValue: s["status"]?.stringValue ?? "pending") ?? .pending
+                    return ChatPRGateSubcommand(
+                        id: "\(idx):\(sname)",
+                        name: sname,
+                        command: s["command"]?.stringValue,
+                        status: sstatus,
+                        durationMs: jsonInt(s["duration_ms"]),
+                        progressLabel: s["progress_label"]?.stringValue,
+                        progressDone: jsonInt(s["progress_done"]),
+                        progressTotal: jsonInt(s["progress_total"]),
+                        activeDetail: s["active_detail"]?.stringValue
+                    )
+                }
+            }()
             checks.append(ChatPRGateCheck(
                 id: id,
                 name: name,
@@ -1735,7 +2135,17 @@ public struct ChatTurnActivity: Sendable, Equatable {
                 command: obj["command"]?.stringValue,
                 source: obj["source"]?.stringValue,
                 durationMs: jsonInt(obj["duration_ms"]),
-                blocking: blocking
+                blocking: blocking,
+                startedAt: startedAt,
+                lastOutputAt: lastOutputAt,
+                progressLabel: obj["progress_label"]?.stringValue,
+                progressDone: jsonInt(obj["progress_done"]),
+                progressTotal: jsonInt(obj["progress_total"]),
+                activeDetail: obj["active_detail"]?.stringValue,
+                tailLines: tailLines,
+                tailTotalLines: jsonInt(obj["tail_total_lines"]) ?? tailLines.count,
+                reused: reused,
+                subcommands: subcommands
             ))
         }
         guard !checks.isEmpty else { return nil }
@@ -1752,6 +2162,10 @@ public struct ChatTurnActivity: Sendable, Equatable {
             branch: payload["branch"]?.stringValue,
             configSource: payload["config_source"]?.stringValue,
             configModified: configModified,
+            draftPRURL: payload["draft_pr_url"]?.stringValue,
+            draftPRNumber: jsonInt(payload["draft_pr_number"]),
+            remediationAttempt: jsonInt(payload["remediation_attempt"]),
+            maxRemediationAttempts: jsonInt(payload["max_remediation_attempts"]),
             durationMs: jsonInt(payload["duration_ms"]),
             passedCount: jsonInt(payload["passed_count"]) ?? checks.filter { $0.status == .passed }.count,
             failedCount: jsonInt(payload["failed_count"]) ?? checks.filter { $0.status == .failed }.count,
@@ -1845,6 +2259,7 @@ public struct ChatTurnActivity: Sendable, Equatable {
         var id: String
         var title: String
         var state: ChatStepState
+        var detail: String? = nil
     }
 
     private struct PlanVersion {
@@ -1869,7 +2284,14 @@ public struct ChatTurnActivity: Sendable, Equatable {
             let title = row["title"]?.stringValue ?? ""
             guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
             let id = row["id"]?.stringValue ?? ""
-            items.append(PlanItem(id: id.isEmpty ? String(i + 1) : id, title: title, state: planState(for: row["status"]?.stringValue ?? "")))
+            let rawDetail = row["detail"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let detail = (rawDetail?.isEmpty == false) ? rawDetail : nil
+            items.append(PlanItem(
+                id: id.isEmpty ? String(i + 1) : id,
+                title: title,
+                state: planState(for: row["status"]?.stringValue ?? ""),
+                detail: detail
+            ))
         }
         return PlanSnapshot(seq: seq, items: items)
     }
@@ -2001,14 +2423,15 @@ public struct ChatTurnActivity: Sendable, Equatable {
                     state: state,
                     kind: w?.kind,
                     added: !original.contains(item.title),
-                    detail: w?.detail,
+                    detail: item.detail ?? w?.detail,
                     intent: w?.narration?.text,
                     tag: w?.narration?.tag
                 )
             }
             let newest = calls.last
             if let phase, (newest == nil || (newest!.done && newest!.tool != replyBlockTool)),
-               let activeIdx = steps.firstIndex(where: { $0.state == .active }) {
+               let activeIdx = steps.firstIndex(where: { $0.state == .active }),
+               latest[activeIdx].detail == nil {
                 switch phase {
                 case .writingReply:
                     steps[activeIdx].detail = "Drafting a reply"

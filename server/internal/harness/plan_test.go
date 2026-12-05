@@ -85,16 +85,39 @@ func TestTrackPlansAppliesClaudeTaskUpdatesToTheWholeList(t *testing.T) {
 func TestTrackPlansReadsSetPlanFromEveryHarnessesName(t *testing.T) {
 	in := map[string]any{"steps": []any{
 		map[string]any{"title": "Plan", "status": "completed"},
-		map[string]any{"title": "Build", "status": "in_progress"},
+		map[string]any{"title": "Build", "status": "in_progress", "detail": "Waiting on  internal/runner  tests"},
 		map[string]any{"title": "Ship", "status": "failed"},
 		map[string]any{"title": "  ", "status": "pending"},
 	}}
-	want := steps("Plan", "completed", "Build", "in_progress", "Ship", "failed")
+	want := []PlanStep{
+		{ID: "1", Title: "Plan", Status: "completed"},
+		{ID: "2", Title: "Build", Status: "in_progress", Detail: "Waiting on internal/runner tests"},
+		{ID: "3", Title: "Ship", Status: "failed"},
+	}
 	for _, name := range []string{"mcp__vesper__set_plan", "mcp__lazyagents__set_plan", "set_plan"} { // Claude Code (current & legacy); Codex and agy
 		got := plans(t, call("s", name, in), result("s", "{}", false))
 		if len(got) != 1 || !reflect.DeepEqual(got[0], want) {
 			t.Errorf("%s: got %+v", name, got)
 		}
+	}
+}
+
+func TestTrackPlansEmitsWhenStepDetailChanges(t *testing.T) {
+	in1 := map[string]any{"steps": []any{
+		map[string]any{"title": "Run tests", "status": "in_progress", "detail": "Go server suite"},
+	}}
+	in2 := map[string]any{"steps": []any{
+		map[string]any{"title": "Run tests", "status": "in_progress", "detail": "macOS Swift suite"},
+	}}
+	got := plans(t,
+		call("1", "set_plan", in1), result("1", "{}", false),
+		call("2", "set_plan", in2), result("2", "{}", false),
+	)
+	if len(got) != 2 {
+		t.Fatalf("expected detail update to emit a new plan event, got %+v", got)
+	}
+	if got[1][0].Detail != "macOS Swift suite" {
+		t.Fatalf("updated detail = %q, want macOS Swift suite", got[1][0].Detail)
 	}
 }
 
