@@ -57,6 +57,7 @@ var coordinatorExcludedChatTools = []string{
 	"infer_repo_gates",
 	"run_pr_gates",
 	"propose_pr_gate_settings",
+	"request_packages",
 	"start_video",
 	"update_video",
 	"finish_video",

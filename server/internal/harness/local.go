@@ -3,6 +3,7 @@ package harness
 import (
 	"encoding/json"
 	"path"
+	"strconv"
 	"strings"
 
 	"github.com/liamphmurphy/vesper/server/internal/agentdef"
@@ -75,6 +76,9 @@ func (h *LocalHarness) Invocation(ws Workspace, t Turn) (Invocation, error) {
 		env["VESPER_LOCAL_MCP_URL"] = ws.MCPURL
 		if ws.Token != "" {
 			env["VESPER_LOCAL_MCP_TOKEN"] = ws.Token
+		}
+		if timeoutSec := agentdef.CapsOf(agentdef.HarnessLocal).MCPToolTimeoutSec; timeoutSec > 0 {
+			env["VESPER_LOCAL_MCP_TIMEOUT_SEC"] = strconv.Itoa(timeoutSec)
 		}
 	}
 	if !noMCP && ws.TokenEnv != "" && ws.Token != "" {

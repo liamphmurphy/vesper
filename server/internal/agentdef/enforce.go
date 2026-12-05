@@ -76,6 +76,7 @@ var Capabilities = map[string]Caps{
 		NativeCost:           true,
 		Resume:               true,
 		ReportsContextTokens: true,
+		MCPToolTimeoutSec:    cliMCPToolTimeoutSec,
 	},
 }
 

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -30,6 +31,20 @@ func (t *bearerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		base = http.DefaultTransport
 	}
 	return base.RoundTrip(clone)
+}
+
+// defaultLocalMCPTimeout matches the CLI harnesses' 40-minute MCP tool timeout
+// so long-running approval tools (request_packages, run_subagents, run_pr_gates)
+// behave identically on Ollama/MLX local models.
+const defaultLocalMCPTimeout = 2400 * time.Second
+
+func localMCPTimeout() time.Duration {
+	if raw := strings.TrimSpace(os.Getenv("VESPER_LOCAL_MCP_TIMEOUT_SEC")); raw != "" {
+		if sec, err := strconv.Atoi(raw); err == nil && sec > 0 {
+			return time.Duration(sec) * time.Second
+		}
+	}
+	return defaultLocalMCPTimeout
 }
 
 // RunCLI executes one `vesper local-harness` turn: connects to Vesper's MCP
@@ -79,7 +94,7 @@ func RunCLI(ctx context.Context, args []string, stdout io.Writer) error {
 	if !noTools && mcpURL != "" {
 		mcpClient := mcp.NewClient(&mcp.Implementation{Name: "vesper-local-harness", Version: "1"}, nil)
 		httpClient := &http.Client{
-			Timeout:   60 * time.Second,
+			Timeout:   localMCPTimeout(),
 			Transport: &bearerTransport{token: mcpToken},
 		}
 		sess, err := mcpClient.Connect(ctx, &mcp.StreamableClientTransport{

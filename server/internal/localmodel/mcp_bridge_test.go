@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRunCLIEndToEnd(t *testing.T) {
@@ -56,5 +57,16 @@ func TestRunCLIEndToEnd(t *testing.T) {
 	}
 	if !gotText || !gotDone {
 		t.Fatalf("missing expected events in %q", out.String())
+	}
+}
+
+func TestLocalMCPTimeout(t *testing.T) {
+	t.Setenv("VESPER_LOCAL_MCP_TIMEOUT_SEC", "")
+	if got := localMCPTimeout(); got != 2400*time.Second {
+		t.Fatalf("default localMCPTimeout = %v, want 2400s", got)
+	}
+	t.Setenv("VESPER_LOCAL_MCP_TIMEOUT_SEC", "1800")
+	if got := localMCPTimeout(); got != 1800*time.Second {
+		t.Fatalf("env localMCPTimeout = %v, want 1800s", got)
 	}
 }

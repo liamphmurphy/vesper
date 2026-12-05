@@ -56,15 +56,16 @@ func TestLocalHarnessInvocation(t *testing.T) {
 	}
 
 	wantEnv := map[string]string{
-		"VESPER_LOCAL_BASE_URL":      "http://127.0.0.1:11434",
-		"VESPER_LOCAL_MODEL":         "qwen2.5-coder:32b",
-		"VESPER_LOCAL_MCP_URL":       "http://127.0.0.1:8000/mcp",
-		"VESPER_LOCAL_MCP_TOKEN":     "vsp_tok_123",
-		"VESPER_LOCAL_API_KEY":       "local-key",
-		"VESPER_LOCAL_SESSION_ID":    "sess-42",
-		"VESPER_LOCAL_SYSTEM_APPEND": "Be concise.",
-		"VESPER_LOCAL_READONLY":      "1",
-		"VESPER_TOKEN":               "vsp_tok_123",
+		"VESPER_LOCAL_BASE_URL":        "http://127.0.0.1:11434",
+		"VESPER_LOCAL_MODEL":           "qwen2.5-coder:32b",
+		"VESPER_LOCAL_MCP_URL":         "http://127.0.0.1:8000/mcp",
+		"VESPER_LOCAL_MCP_TOKEN":       "vsp_tok_123",
+		"VESPER_LOCAL_MCP_TIMEOUT_SEC": "2400",
+		"VESPER_LOCAL_API_KEY":         "local-key",
+		"VESPER_LOCAL_SESSION_ID":      "sess-42",
+		"VESPER_LOCAL_SYSTEM_APPEND":   "Be concise.",
+		"VESPER_LOCAL_READONLY":        "1",
+		"VESPER_TOKEN":                 "vsp_tok_123",
 	}
 	for k, want := range wantEnv {
 		if got := inv.Env[k]; got != want {
