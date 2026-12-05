@@ -462,6 +462,74 @@ public struct CalendarApproveProposalResponse: Codable, Sendable, Equatable, Has
     }
 }
 
+public struct CalendarBatchApproveProposalsBody: Codable, Sendable, Equatable, Hashable {
+    public var ids: [String]
+
+    public init(ids: [String]) {
+        self.ids = ids
+    }
+}
+
+public struct CalendarBatchProposalError: Codable, Sendable, Equatable, Hashable, Identifiable {
+    public var id: String
+    public var error: String
+
+    public init(id: String, error: String) {
+        self.id = id
+        self.error = error
+    }
+}
+
+public struct CalendarBatchApproveProposalsResponse: Codable, Sendable, Equatable, Hashable {
+    public var approved: [CalendarApproveProposalResponse]
+    public var failed: [CalendarBatchProposalError]
+
+    public init(
+        approved: [CalendarApproveProposalResponse] = [],
+        failed: [CalendarBatchProposalError] = []
+    ) {
+        self.approved = approved
+        self.failed = failed
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        approved = try c.decodeIfPresent([CalendarApproveProposalResponse].self, forKey: .approved) ?? []
+        failed = try c.decodeIfPresent([CalendarBatchProposalError].self, forKey: .failed) ?? []
+    }
+}
+
+public struct CalendarProposalDetails: Sendable, Equatable, Hashable {
+    public var title: String
+    public var kindLabel: String
+    public var dateTimeText: String?
+    public var calendarName: String?
+    public var location: String?
+    public var notes: String?
+    public var reason: String?
+    public var isAllDay: Bool
+
+    public init(
+        title: String,
+        kindLabel: String,
+        dateTimeText: String? = nil,
+        calendarName: String? = nil,
+        location: String? = nil,
+        notes: String? = nil,
+        reason: String? = nil,
+        isAllDay: Bool = false
+    ) {
+        self.title = title
+        self.kindLabel = kindLabel
+        self.dateTimeText = dateTimeText
+        self.calendarName = calendarName
+        self.location = location
+        self.notes = notes
+        self.reason = reason
+        self.isAllDay = isAllDay
+    }
+}
+
 public struct CalendarFocusState: Codable, Sendable, Equatable, Hashable {
     public var workspaceId: String
     public var userId: String
@@ -1320,16 +1388,29 @@ public enum CalendarAPI {
     /// GET /api/v1/calendar/proposals
     public static func listProposals(
         status: String? = nil,
-        limit: Int? = nil
+        limit: Int? = nil,
+        sessionId: String? = nil
     ) -> APIRequest<CalendarProposalListResponse> {
         var params: [URLQueryItem] = []
         APIQuery.append(&params, "status", status)
         APIQuery.append(&params, "limit", limit)
+        APIQuery.append(&params, "session_id", sessionId)
         return APIRequest(
             method: "GET",
             template: "/calendar/proposals",
             path: "/api/v1/calendar/proposals",
             query: params,
+            decode: .json
+        )
+    }
+
+    /// POST /api/v1/calendar/proposals/approve-batch
+    public static func approveProposalsBatch(ids: [String]) -> APIRequest<CalendarBatchApproveProposalsResponse> {
+        APIRequest(
+            method: "POST",
+            template: "/calendar/proposals/approve-batch",
+            path: "/api/v1/calendar/proposals/approve-batch",
+            body: .json(CalendarBatchApproveProposalsBody(ids: ids)),
             decode: .json
         )
     }
@@ -1642,5 +1723,107 @@ public enum CalendarLogic: Sendable {
 
         let detail = parts.isEmpty ? proposal.kind.replacingOccurrences(of: "_", with: " ").capitalized : parts.joined(separator: " \u{00B7} ")
         return (title: title, detail: detail)
+    }
+
+    /// Human-readable short badge label for a calendar proposal kind.
+    public static func proposalKindLabel(_ kind: String) -> String {
+        switch kind {
+        case "create_event": return "New Event"
+        case "update_event": return "Update Event"
+        case "delete_event": return "Delete Event"
+        case "create_reminder": return "New Reminder"
+        case "complete_reminder": return "Complete Reminder"
+        default: return kind.replacingOccurrences(of: "_", with: " ").capitalized
+        }
+    }
+
+    /// Extracts structured display fields for rendering a calendar proposal in chat cards and review modals.
+    public static func proposalDetails(
+        _ proposal: CalendarProposal,
+        timeZone: TimeZone = .current
+    ) -> CalendarProposalDetails {
+        let payload = proposal.payload
+        let rawTitle = payload["title"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title: String
+        if let rawTitle, !rawTitle.isEmpty {
+            title = rawTitle
+        } else {
+            title = proposalKindLabel(proposal.kind)
+        }
+
+        let isAllDay: Bool = {
+            if case .bool(let b) = payload["all_day"] { return b }
+            return false
+        }()
+
+        let resolvedTZ: TimeZone = {
+            if let tzName = payload["timezone"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !tzName.isEmpty,
+               let parsed = TimeZone(identifier: tzName) {
+                return parsed
+            }
+            return timeZone
+        }()
+
+        var dateTimeText: String?
+        switch proposal.kind {
+        case "create_event", "update_event":
+            let startISO = payload["start_at"]?.stringValue ?? ""
+            let endISO = payload["end_at"]?.stringValue ?? ""
+            if !startISO.isEmpty {
+                let range = formatTimeRange(startISO: startISO, endISO: endISO, allDay: isAllDay, timeZone: resolvedTZ)
+                if let startDate = APIDate.parse(startISO) {
+                    let df = DateFormatter()
+                    df.locale = Locale(identifier: "en_US_POSIX")
+                    df.timeZone = resolvedTZ
+                    df.dateFormat = "EEE, MMM d"
+                    dateTimeText = "\(df.string(from: startDate)) \u{00B7} \(range)"
+                } else {
+                    dateTimeText = range
+                }
+            }
+        case "create_reminder":
+            if let dueISO = payload["due_at"]?.stringValue, let dueDate = APIDate.parse(dueISO) {
+                let df = DateFormatter()
+                df.locale = Locale(identifier: "en_US_POSIX")
+                df.timeZone = resolvedTZ
+                df.dateFormat = "EEE, MMM d, h:mm a"
+                dateTimeText = "Due \(df.string(from: dueDate))"
+            }
+        default:
+            break
+        }
+
+        let calendarName: String? = {
+            let key = proposal.kind == "create_reminder" ? "list_name" : "calendar_name"
+            let raw = payload[key]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (raw?.isEmpty == false) ? raw : nil
+        }()
+
+        let location: String? = {
+            let raw = payload["location"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (raw?.isEmpty == false) ? raw : nil
+        }()
+
+        let notes: String? = {
+            let raw = payload["notes"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (raw?.isEmpty == false) ? raw : nil
+        }()
+
+        let reason: String? = {
+            let raw = proposal.reason.trimmingCharacters(in: .whitespacesAndNewlines)
+            return raw.isEmpty ? nil : raw
+        }()
+
+        return CalendarProposalDetails(
+            title: title,
+            kindLabel: proposalKindLabel(proposal.kind),
+            dateTimeText: dateTimeText,
+            calendarName: calendarName,
+            location: location,
+            notes: notes,
+            reason: reason,
+            isAllDay: isAllDay
+        )
     }
 }

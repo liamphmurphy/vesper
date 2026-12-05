@@ -238,12 +238,16 @@ func proposeCalendarEventTool(ctx context.Context, d Deps, c agents.Caller, in P
 	if err != nil {
 		return nil, err
 	}
+	if _, berr := d.Q.BumpChatRevision(ctx, s.ChatID); berr != nil {
+		// Non-fatal: the proposal is saved, and the chat will still load it on next refresh.
+		_ = berr
+	}
 	return map[string]any{
 		"proposal_id": prop.ID,
 		"status":      prop.Status,
 		"proposal":    prop,
 		"url":         "/calendar",
-		"note":        "Calendar event proposal queued for the person's approval in Calendar.",
+		"note":        "Calendar event proposal queued for the person's approval right in this chat (and in Calendar).",
 	}, nil
 }
 
