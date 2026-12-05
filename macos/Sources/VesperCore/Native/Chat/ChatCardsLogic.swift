@@ -509,15 +509,17 @@ public enum ChatCardDisplay {
         return upper == "GET" || upper == "HEAD"
     }
 
-    /// True when any tool, connector, or API secret approval is waiting for the person in a chat.
+    /// True when any tool, connector, API secret, or microVM dependency approval is waiting for the person in a chat.
     public static func hasPendingChatApprovals(
         toolApprovals: [API.Approval],
         connectorApprovals: [API.ConnectorApproval],
-        secretApprovals: [API.ApiSecretApproval]
+        secretApprovals: [API.ApiSecretApproval],
+        vmDepRequests: [API.VMDependencyRequest] = []
     ) -> Bool {
         toolApprovals.contains(where: { $0.state == .pending })
             || !connectorApprovals.isEmpty
             || !secretApprovals.isEmpty
+            || vmDepRequests.contains(where: { $0.state == .pending })
     }
 
     public static func ticketChangeLabel(tool: String, ticketKey: String) -> String {

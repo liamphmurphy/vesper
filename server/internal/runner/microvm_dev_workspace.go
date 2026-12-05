@@ -145,8 +145,15 @@ func (b *MicroVM) EnsureDevWorkspaceContainer(ctx context.Context, workspaceID u
 		return "", err
 	}
 	b.trustNewVM(ctx, vm.Client())
+	var nixFiles []guestproto.FileWrite
 	if wf, ok := b.nixConfFileWrite(); ok {
-		if werr := vm.Client().WriteFiles(ctx, []guestproto.FileWrite{wf}); werr != nil {
+		nixFiles = append(nixFiles, wf)
+	}
+	if wf, ok := b.nixRegistryFileWrite(); ok {
+		nixFiles = append(nixFiles, wf)
+	}
+	if len(nixFiles) > 0 {
+		if werr := vm.Client().WriteFiles(ctx, nixFiles); werr != nil {
 			_ = vm.Stop(context.Background())
 			_ = eg.Close()
 			return "", werr

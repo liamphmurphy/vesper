@@ -741,6 +741,14 @@ type ChatVideoJob struct {
 	FinishedAt        *time.Time
 }
 
+type ChatVmGrant struct {
+	ChatID    uuid.UUID
+	Kind      string
+	Value     string
+	Scope     string
+	GrantedAt time.Time
+}
+
 type CodegraphQuery struct {
 	ID          uuid.UUID
 	RunID       uuid.UUID
@@ -2047,6 +2055,7 @@ type Persona struct {
 	SuggestFollowups    bool
 	PrGates             json.RawMessage
 	CodeMode            bool
+	VmDeps              json.RawMessage
 }
 
 type PersonaCharacterProposal struct {
@@ -2586,6 +2595,20 @@ type Runner struct {
 	HeartbeatAt       time.Time
 	HostWorkspacesDir string
 	SlotLimit         *int32
+	CacheStats        json.RawMessage
+}
+
+type RunnerCacheJob struct {
+	ID          uuid.UUID
+	WorkspaceID uuid.UUID
+	Op          string
+	Target      string
+	FlakeRef    string
+	Status      string
+	Result      json.RawMessage
+	Error       string
+	CreatedAt   time.Time
+	CompletedAt *time.Time
 }
 
 type SavedView struct {
@@ -3083,6 +3106,27 @@ type UserSecretProposal struct {
 	DecidedAt    *time.Time
 }
 
+type VmDependencyRequest struct {
+	ID            uuid.UUID
+	WorkspaceID   uuid.UUID
+	UserID        uuid.UUID
+	ChatID        uuid.UUID
+	RunID         *uuid.UUID
+	PersonaID     *uuid.UUID
+	Kind          string
+	Packages      []string
+	Capability    string
+	FlakeRef      string
+	RepoKey       string
+	Reason        string
+	State         string
+	DecisionScope string
+	Progress      json.RawMessage
+	CreatedAt     time.Time
+	DecidedAt     *time.Time
+	CompletedAt   *time.Time
+}
+
 type WarRoomEntry struct {
 	ID            uuid.UUID
 	SessionID     uuid.UUID
@@ -3235,6 +3279,7 @@ type Workspace struct {
 	SubagentTierRouting       bool
 	SubagentTierModels        json.RawMessage
 	DefaultAutoRolloverTokens *int64
+	VmDepsConfig              json.RawMessage
 }
 
 type WorkspaceMediaDefault struct {

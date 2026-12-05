@@ -4665,6 +4665,115 @@ paths:
       responses:
         "204": { description: Decided }
         default: { $ref: "#/components/responses/Error" }
+  /chats/{id}/vm-dependencies:
+    parameters:
+      - { $ref: "#/components/parameters/ChatId" }
+    get:
+      operationId: listChatVMDependencies
+      summary: MicroVM dependency/capability requests and active grants for this chat
+      tags: [runs]
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChatVMDependenciesResponse" }
+        default: { $ref: "#/components/responses/Error" }
+  /vm-dependency-requests/{id}/decide:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: decideVMDependencyRequest
+      summary: Approve (once, repo, always, chat, persona) or deny a microVM dependency or capability request
+      tags: [runs]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/VMDependencyDecision" }
+      responses:
+        "200":
+          description: Updated request
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VMDependencyRequest" }
+        default: { $ref: "#/components/responses/Error" }
+  /vm-deps/config:
+    get:
+      operationId: getVMDepsConfig
+      summary: Workspace pinned nixpkgs revision, approved Nix toolbox, and host pull-through cache stats
+      tags: [runs]
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VMDepsWorkspaceConfig" }
+        default: { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: updateVMDepsConfig
+      summary: Update workspace pinned nixpkgs revision or approved Nix toolbox
+      tags: [runs]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/VMDepsWorkspaceConfigPatch" }
+      responses:
+        "200":
+          description: Updated config
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VMDepsWorkspaceConfig" }
+        default: { $ref: "#/components/responses/Error" }
+  /vm-deps/toolbox:
+    post:
+      operationId: addVMDepsToolboxPackage
+      summary: Add a nixpkgs attribute to the workspace approved toolbox and optionally pre-warm the host Nix cache
+      tags: [runs]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/VMDepsToolboxAddRequest" }
+      responses:
+        "200":
+          description: Updated config
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VMDepsWorkspaceConfig" }
+        default: { $ref: "#/components/responses/Error" }
+  /vm-deps/toolbox/{pkg}:
+    parameters:
+      - { name: pkg, in: path, required: true, schema: { type: string } }
+    delete:
+      operationId: removeVMDepsToolboxPackage
+      summary: Remove a nixpkgs attribute from the workspace approved toolbox
+      tags: [runs]
+      responses:
+        "200":
+          description: Updated config
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VMDepsWorkspaceConfig" }
+        default: { $ref: "#/components/responses/Error" }
+  /vm-deps/cache/prune:
+    post:
+      operationId: pruneVMDepsCache
+      summary: Queue a host pull-through cache prune job on the active runner
+      tags: [runs]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/VMDepsCachePruneRequest" }
+      responses:
+        "202":
+          description: Queued prune job
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RunnerCacheJob" }
+        default: { $ref: "#/components/responses/Error" }
   /chats/{id}/ticket-changes:
     parameters:
       - { $ref: "#/components/parameters/ChatId" }
@@ -10123,7 +10232,7 @@ components:
         kind:
           type: string
           description: "question is a run waiting on await_human (summary is the question); blocked is a failed or blocked run; stalled is a running run with no event for 30 minutes; pr_ci_failed is an open Vesper-tracked PR with failing CI check runs; pr_review_comments is an open Vesper-tracked PR with unresolved review threads; merged is a pull request merged in the last 14 days; pr_approved is a pull request you authored on GitHub that a reviewer approved in the last 14 days (href is the pull request's GitHub URL)"
-          enum: [approval, question, blocked, stalled, pr_ci_failed, pr_review_comments, mockup, planning, review, dispatch, mention, suggestion, workflow_gate, scheduled, connector_approval, secret_approval, secret_expiring, merged, pr_approved, budget_paused, space_memory_proposal]
+          enum: [approval, question, blocked, stalled, pr_ci_failed, pr_review_comments, mockup, planning, review, dispatch, mention, suggestion, workflow_gate, scheduled, connector_approval, secret_approval, vm_dep_approval, secret_expiring, merged, pr_approved, budget_paused, space_memory_proposal]
         title: { type: string }
         summary: { type: string }
         href: { type: string }
@@ -12354,6 +12463,7 @@ components:
         custom_instructions: { type: string }
         capabilities: { $ref: "#/components/schemas/PersonaCapabilities" }
         pr_gates: { $ref: "#/components/schemas/PersonaPRGates" }
+        vm_deps: { $ref: "#/components/schemas/PersonaVMDeps" }
         repos: { type: array, maxItems: 10, items: { type: string }, deprecated: true, description: "Legacy repository favorites and first-chat default; never an access allowlist. Use shared repository sources for discovery." }
         is_default: { type: boolean }
         chat_count: { type: integer, description: Chats (archived included) that use this persona }
@@ -12412,6 +12522,7 @@ components:
         custom_instructions: { type: string, maxLength: 2000 }
         capabilities: { $ref: "#/components/schemas/PersonaCapabilities" }
         pr_gates: { $ref: "#/components/schemas/PersonaPRGates" }
+        vm_deps: { $ref: "#/components/schemas/PersonaVMDeps" }
         repos: { type: array, maxItems: 10, items: { type: string, maxLength: 500 }, description: "https://host/owner/repo(.git), ssh://git@host/owner/repo(.git) or git@host:owner/repo(.git); no credentials in the URL" }
         is_default: { type: boolean, default: false, description: Make it the default (replacing the current one) }
         default_harness: { $ref: "#/components/schemas/Harness", description: "Must be paired with default_model" }
@@ -12437,6 +12548,7 @@ components:
         custom_instructions: { type: string, maxLength: 2000, description: Empty string clears them }
         capabilities: { $ref: "#/components/schemas/PersonaCapabilities" }
         pr_gates: { $ref: "#/components/schemas/PersonaPRGates" }
+        vm_deps: { $ref: "#/components/schemas/PersonaVMDeps" }
         repos: { type: array, maxItems: 10, items: { type: string, maxLength: 500 }, description: Replaces the whole list; existing chats keep their repo }
         default_harness: { type: string, enum: ["", claude-code, codex, antigravity, local], description: "Empty string clears default_harness and default_model back to Auto" }
         default_model: { type: string, maxLength: 100, description: "Empty string or 'auto' clears the default model back to Auto" }
@@ -12444,6 +12556,153 @@ components:
     PRGatePreset:
       type: string
       enum: [off, fast, standard, strict, custom]
+    PersonaNixPolicy:
+      type: string
+      enum: [ask, auto, disabled]
+    PersonaVMCapMode:
+      type: string
+      enum: ["off", ask, allow]
+    PersonaVMDeps:
+      type: object
+      description: Per-persona microVM Nix package and runtime capability settings.
+      required: [nix_policy, docker, unfree, mac, preinstalled_packages]
+      properties:
+        nix_policy: { $ref: "#/components/schemas/PersonaNixPolicy" }
+        docker: { $ref: "#/components/schemas/PersonaVMCapMode" }
+        unfree: { $ref: "#/components/schemas/PersonaVMCapMode" }
+        mac: { $ref: "#/components/schemas/PersonaVMCapMode" }
+        preinstalled_packages: { type: array, items: { type: string } }
+    VMDependencyKind:
+      type: string
+      enum: [nix_packages, capability]
+    VMDependencyState:
+      type: string
+      enum: [pending, approved, installing, installed, denied, failed, expired]
+    VMDependencyDecisionKind:
+      type: string
+      enum: [once, repo, always, chat, persona, deny]
+    VMDependencyPackageProgress:
+      type: object
+      required: [name, status]
+      properties:
+        name: { type: string }
+        version: { type: string }
+        status: { type: string }
+        cache_state: { type: string }
+        store_path: { type: string }
+        duration_ms: { type: integer, format: int64 }
+        error: { type: string }
+    VMDependencyProgress:
+      type: object
+      properties:
+        packages: { type: array, items: { $ref: "#/components/schemas/VMDependencyPackageProgress" } }
+        duration_ms: { type: integer, format: int64 }
+        cache_hits: { type: integer }
+        cache_misses: { type: integer }
+        message: { type: string }
+        error: { type: string }
+    VMDependencyRequest:
+      type: object
+      required: [id, chat_id, kind, packages, capability, flake_ref, repo_key, reason, state, decision_scope, progress, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        chat_id: { type: string, format: uuid }
+        run_id: { type: string, format: uuid }
+        persona: { $ref: "#/components/schemas/PersonaSummary" }
+        kind: { $ref: "#/components/schemas/VMDependencyKind" }
+        packages: { type: array, items: { type: string } }
+        capability: { type: string }
+        boundary_notes: { type: array, items: { type: string } }
+        flake_ref: { type: string }
+        repo_key: { type: string }
+        reason: { type: string }
+        state: { $ref: "#/components/schemas/VMDependencyState" }
+        decision_scope: { type: string }
+        progress: { $ref: "#/components/schemas/VMDependencyProgress" }
+        created_at: { type: string, format: date-time }
+        decided_at: { type: string, format: date-time }
+        completed_at: { type: string, format: date-time }
+    ChatVMGrant:
+      type: object
+      required: [kind, value, scope, granted_at]
+      properties:
+        kind: { type: string, enum: [nix_package, capability] }
+        value: { type: string }
+        scope: { type: string }
+        granted_at: { type: string, format: date-time }
+    ChatVMDependenciesResponse:
+      type: object
+      required: [requests, grants, flake_ref, short_rev, toolbox]
+      properties:
+        requests: { type: array, items: { $ref: "#/components/schemas/VMDependencyRequest" } }
+        grants: { type: array, items: { $ref: "#/components/schemas/ChatVMGrant" } }
+        flake_ref: { type: string }
+        short_rev: { type: string }
+        toolbox: { type: array, items: { type: string } }
+    VMDependencyDecision:
+      type: object
+      required: [decision]
+      properties:
+        decision: { $ref: "#/components/schemas/VMDependencyDecisionKind" }
+    RunnerCacheBucket:
+      type: object
+      required: [kind, bytes, objects, hits, misses, hit_rate, route_path]
+      properties:
+        kind: { type: string }
+        bytes: { type: integer, format: int64 }
+        objects: { type: integer }
+        hits: { type: integer, format: int64 }
+        misses: { type: integer, format: int64 }
+        hit_rate: { type: number, format: double }
+        route_path: { type: string }
+    RunnerCacheStats:
+      type: object
+      required: [total_bytes, nix_closures, buckets]
+      properties:
+        total_bytes: { type: integer, format: int64 }
+        nix_public_key: { type: string }
+        nix_closures: { type: integer }
+        buckets: { type: array, items: { $ref: "#/components/schemas/RunnerCacheBucket" } }
+    RunnerCacheJob:
+      type: object
+      required: [id, op, target, status, error, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        op: { type: string }
+        target: { type: string }
+        flake_ref: { type: string }
+        status: { type: string }
+        error: { type: string }
+        created_at: { type: string, format: date-time }
+        completed_at: { type: string, format: date-time }
+    VMDepsWorkspaceConfig:
+      type: object
+      required: [nixpkgs_channel, nixpkgs_rev, short_rev, flake_ref, approved_toolbox, cache_stats, recent_jobs]
+      properties:
+        nixpkgs_channel: { type: string }
+        nixpkgs_rev: { type: string }
+        short_rev: { type: string }
+        flake_ref: { type: string }
+        pinned_at: { type: string, format: date-time }
+        approved_toolbox: { type: array, items: { type: string } }
+        cache_stats: { $ref: "#/components/schemas/RunnerCacheStats" }
+        recent_jobs: { type: array, items: { $ref: "#/components/schemas/RunnerCacheJob" } }
+    VMDepsWorkspaceConfigPatch:
+      type: object
+      properties:
+        nixpkgs_channel: { type: string }
+        nixpkgs_rev: { type: string }
+        approved_toolbox: { type: array, items: { type: string } }
+    VMDepsToolboxAddRequest:
+      type: object
+      required: [package]
+      properties:
+        package: { type: string }
+        prewarm: { type: boolean }
+    VMDepsCachePruneRequest:
+      type: object
+      properties:
+        kind: { type: string, description: "Optional bucket kind (nix, oci, gomod, npm, or empty/all)" }
     PersonaPRGates:
       type: object
       description: Persona-level check-listable PR quality gates enforced on request_push and during independent runner staging.

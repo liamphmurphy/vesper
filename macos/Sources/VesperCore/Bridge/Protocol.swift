@@ -584,6 +584,7 @@ public enum ApprovalScope: String, Codable, Sendable, Hashable {
     case pushRequests = "push_requests"
     case connectorApprovals = "connector_approvals"
     case secretApprovals = "secret_approvals"
+    case vmCapabilities = "vm_capabilities"
 }
 
 public enum ToastTone: String, Codable, Sendable, Hashable {

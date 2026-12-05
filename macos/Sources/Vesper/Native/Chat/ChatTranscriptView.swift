@@ -599,6 +599,7 @@ struct ChatTranscriptView: View {
                             _ = await context.store.refetch(API.listChatToolApprovals(id: chatId))
                             _ = await context.store.refetch(API.listConnectorApprovals(id: chatId))
                             _ = await context.store.refetch(API.listApiSecretApprovals(id: chatId))
+                            _ = await context.store.refetch(API.listChatVMDependencies(id: chatId))
                             _ = await context.store.refetch(API.listConnectorProposals(id: chatId))
                         }
                         withAnimation(.easeOut(duration: 0.2)) {
@@ -1902,6 +1903,9 @@ private struct ChatTranscriptProposalsSlot: View {
     private var secretApprovalsRequest: APIRequest<API.ApiSecretApprovalList> {
         API.listApiSecretApprovals(id: chatId)
     }
+    private var vmDependenciesRequest: APIRequest<API.ChatVMDependenciesResponse> {
+        API.listChatVMDependencies(id: chatId)
+    }
     private var connectorProposalsRequest: APIRequest<API.ConnectorProposalList> {
         API.listConnectorProposals(id: chatId)
     }
@@ -1928,6 +1932,7 @@ private struct ChatTranscriptProposalsSlot: View {
                 approvals: store.entry(approvalsRequest).data?.approvals ?? [],
                 connectorApprovals: store.entry(connectorApprovalsRequest).data?.approvals ?? [],
                 secretApprovals: store.entry(secretApprovalsRequest).data?.approvals ?? [],
+                vmDepRequests: store.entry(vmDependenciesRequest).data?.requests ?? [],
                 connectorProposals: store.entry(connectorProposalsRequest).data?.proposals ?? [],
                 secretProposals: store.entry(secretProposalsRequest).data?.proposals ?? [],
                 personaProposals: store.entry(personaProposalsRequest).data?.proposals ?? [],
@@ -1964,6 +1969,7 @@ private struct ChatTranscriptProposalsSlot: View {
         track(approvalsRequest)
         track(connectorApprovalsRequest)
         track(secretApprovalsRequest)
+        track(vmDependenciesRequest)
         track(connectorProposalsRequest)
         track(secretProposalsRequest)
         track(personaProposalsRequest)

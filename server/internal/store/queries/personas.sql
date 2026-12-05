@@ -43,8 +43,8 @@ SELECT EXISTS (
 )::bool;
 
 -- name: CreatePersona :one
-INSERT INTO personas (workspace_id, user_id, name, tone, color, custom_instructions, is_default, can_code, can_generate_images, repos, can_create_personas, can_create_svgs, can_create_workflows, can_create_connectors, default_harness, default_model, default_effort, suggest_followups, pr_gates, code_mode)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, COALESCE(sqlc.narg(suggest_followups)::boolean, true), COALESCE(sqlc.narg(pr_gates)::jsonb, '{}'::jsonb), COALESCE(sqlc.narg(code_mode)::boolean, true)) RETURNING *;
+INSERT INTO personas (workspace_id, user_id, name, tone, color, custom_instructions, is_default, can_code, can_generate_images, repos, can_create_personas, can_create_svgs, can_create_workflows, can_create_connectors, default_harness, default_model, default_effort, suggest_followups, pr_gates, code_mode, vm_deps)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, COALESCE(sqlc.narg(suggest_followups)::boolean, true), COALESCE(sqlc.narg(pr_gates)::jsonb, '{}'::jsonb), COALESCE(sqlc.narg(code_mode)::boolean, true), COALESCE(sqlc.narg(vm_deps)::jsonb, '{}'::jsonb)) RETURNING *;
 
 -- name: UpdatePersona :one
 -- Returns no row when the persona isn't the caller's or the revision is stale.
@@ -70,6 +70,7 @@ UPDATE personas SET
   voice_name = COALESCE(sqlc.narg(voice_name)::text, voice_name),
   voice_style = COALESCE(sqlc.narg(voice_style)::text, voice_style),
   pr_gates = COALESCE(sqlc.narg(pr_gates)::jsonb, pr_gates),
+  vm_deps = COALESCE(sqlc.narg(vm_deps)::jsonb, vm_deps),
   revision = revision + 1, updated_at = now()
 WHERE id = sqlc.arg(id) AND workspace_id = sqlc.arg(workspace_id) AND user_id = sqlc.arg(user_id) AND revision = sqlc.arg(revision)
 RETURNING *;

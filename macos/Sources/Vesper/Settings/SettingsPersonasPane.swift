@@ -240,6 +240,14 @@ private struct PersonaDetailView: View {
     @State private var repos: [String] = []
     @State private var newRepo = ""
 
+    // MicroVM dependencies & runtime capabilities
+    @State private var vmNixPolicy: API.PersonaNixPolicy = .ask
+    @State private var vmDocker: API.PersonaVMCapMode = .ask
+    @State private var vmUnfree: API.PersonaVMCapMode = .ask
+    @State private var vmMac: API.PersonaVMCapMode = .ask
+    @State private var vmPreinstalledPackages: [String] = []
+    @State private var newPreinstalledPkg = ""
+
     // Persona-level PR Quality Gates checklist
     @State private var gatePreset: API.PRGatePreset = .off
     @State private var gatePRContract = false
@@ -580,6 +588,7 @@ private struct PersonaDetailView: View {
                         prGates: currentPRGatesPolicy(),
                         repos: repos,
                         revision: persona.revision,
+                        vmDeps: currentVMDeps(),
                         work: work
                     ))
                 }
@@ -588,9 +597,193 @@ private struct PersonaDetailView: View {
             }
         }
 
+        vmDepsCard
+
         if capCode {
             prGatesCard
         }
+    }
+
+    private func currentVMDeps() -> API.PersonaVMDeps {
+        API.PersonaVMDeps(
+            docker: vmDocker,
+            mac: vmMac,
+            nixPolicy: vmNixPolicy,
+            preinstalledPackages: vmPreinstalledPackages,
+            unfree: vmUnfree
+        )
+    }
+
+    @ViewBuilder private var vmDepsCard: some View {
+        SettingsCard(
+            "MicroVM Dependencies & Capabilities",
+            subtitle: "Control how \(persona.name) installs pinned nixpkgs tools into its microVM and which opt-in runtime capabilities it may request."
+        ) {
+            if !capCode {
+                SettingsBanner(
+                    tone: .neutral,
+                    title: "Coding is off for \(persona.name)",
+                    message: "Enable “Code in repositories” above to give this persona a coding microVM."
+                )
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Nix package installation")
+                    .font(.subheadline.weight(.medium))
+                Picker("Nix package installation", selection: $vmNixPolicy) {
+                    Text("Ask before installing").tag(API.PersonaNixPolicy.ask)
+                    Text("Auto-allow pinned Nix").tag(API.PersonaNixPolicy.auto)
+                    Text("Disabled").tag(API.PersonaNixPolicy.disabled)
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                Text(nixPolicyFootnote)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Runtime capabilities")
+                    .font(.subheadline.weight(.medium))
+                vmCapRow(
+                    title: "Sandboxed Docker",
+                    subtitle: "Filtered per-turn Docker proxy (no privileged mode or host mounts).",
+                    symbol: "shippingbox",
+                    selection: $vmDocker
+                )
+                vmCapRow(
+                    title: "Unfree Nix packages",
+                    subtitle: "Allow proprietary nixpkgs attributes (NIXPKGS_ALLOW_UNFREE=1).",
+                    symbol: "exclamationmark.shield",
+                    selection: $vmUnfree
+                )
+                vmCapRow(
+                    title: "macOS guest VM",
+                    subtitle: "Run offline macOS builds & Swift tests via the mac CLI.",
+                    symbol: "desktopcomputer",
+                    selection: $vmMac
+                )
+            }
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("Pre-installed Nix packages")
+                        .font(.subheadline.weight(.medium))
+                    Spacer()
+                    Text("\(vmPreinstalledPackages.count) configured")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Text("Automatically available in \(persona.name)\u{2019}s microVMs from Vesper\u{2019}s pinned nixpkgs cache without prompting.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                if !vmPreinstalledPackages.isEmpty {
+                    FlowLayout(spacing: 6) {
+                        ForEach(vmPreinstalledPackages, id: \.self) { pkg in
+                            HStack(spacing: 4) {
+                                Text(pkg)
+                                    .font(.caption.monospaced())
+                                Button {
+                                    vmPreinstalledPackages.removeAll { $0 == pkg }
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 9, weight: .bold))
+                                }
+                                .buttonStyle(.plain)
+                                .foregroundStyle(.secondary)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Color(nsColor: .controlBackgroundColor), in: Capsule())
+                            .overlay(Capsule().strokeBorder(Color(nsColor: .separatorColor)))
+                        }
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    TextField("Add nixpkgs attr (e.g. ripgrep, rustc, ffmpeg)", text: $newPreinstalledPkg)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.caption.monospaced())
+                        .onSubmit { addPreinstalledPkg() }
+                    Button("Add") { addPreinstalledPkg() }
+                        .disabled(newPreinstalledPkg.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+
+            HStack {
+                Button("Open shared Nix cache \u{2197}") {
+                    navigation.selection = .runners
+                }
+                .buttonStyle(.link)
+                .font(.caption)
+                Spacer()
+                Button(busy ? "Saving…" : "Save MicroVM Settings") {
+                    patchPersona(API.PersonaPatch(
+                        revision: persona.revision,
+                        vmDeps: currentVMDeps()
+                    ))
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(busy)
+            }
+        }
+    }
+
+    private var nixPolicyFootnote: String {
+        switch vmNixPolicy {
+        case .ask:
+            return "Packages in the workspace toolbox or repo recipe install immediately; new packages prompt you in chat."
+        case .auto:
+            return "Any pinned nixpkgs attribute installs automatically via the shared host Nix cache without prompting."
+        case .disabled:
+            return "Dynamic Nix package installation is disabled; only base image tools are available."
+        default:
+            return ""
+        }
+    }
+
+    @ViewBuilder
+    private func vmCapRow(
+        title: String,
+        subtitle: String,
+        symbol: String,
+        selection: Binding<API.PersonaVMCapMode>
+    ) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            Image(systemName: symbol)
+                .frame(width: 18)
+                .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.callout.weight(.medium))
+                Text(subtitle).font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Picker(title, selection: selection) {
+                Text("Off").tag(API.PersonaVMCapMode.off)
+                Text("Ask").tag(API.PersonaVMCapMode.ask)
+                Text("Allow").tag(API.PersonaVMCapMode.allow)
+            }
+            .labelsHidden()
+            .pickerStyle(.segmented)
+            .frame(width: 170)
+        }
+    }
+
+    private func addPreinstalledPkg() {
+        guard let clean = VMDepsDisplay.normalizeNixAttr(newPreinstalledPkg) else {
+            errorMessage = "Invalid nixpkgs attribute name."
+            return
+        }
+        if !vmPreinstalledPackages.contains(clean) {
+            vmPreinstalledPackages.append(clean)
+        }
+        newPreinstalledPkg = ""
+        errorMessage = nil
     }
 
     private var enabledGateCount: Int {
@@ -893,6 +1086,19 @@ private struct PersonaDetailView: View {
         capWorkflows = p.capabilities.workflows ?? false
         capTicketEdits = p.capabilities.ticketEdits ?? .ask
         repos = p.repos
+        if let vd = p.vmDeps {
+            vmNixPolicy = vd.nixPolicy
+            vmDocker = vd.docker
+            vmUnfree = vd.unfree
+            vmMac = vd.mac
+            vmPreinstalledPackages = vd.preinstalledPackages
+        } else {
+            vmNixPolicy = p.capabilities.code ? .ask : .disabled
+            vmDocker = p.capabilities.code ? .allow : .off
+            vmUnfree = p.capabilities.code ? .ask : .off
+            vmMac = p.capabilities.code ? .allow : .off
+            vmPreinstalledPackages = []
+        }
         let g = p.prGates
         gatePreset = g?.preset ?? .off
         gatePRContract = g?.prContract ?? false

@@ -1165,7 +1165,8 @@ struct ChatLiveActivityCardView: View {
         let awaiting = ChatCardDisplay.hasPendingChatApprovals(
             toolApprovals: context.store.entry(API.listChatToolApprovals(id: chatId)).data?.approvals ?? [],
             connectorApprovals: context.store.entry(API.listConnectorApprovals(id: chatId)).data?.approvals ?? [],
-            secretApprovals: context.store.entry(API.listApiSecretApprovals(id: chatId)).data?.approvals ?? []
+            secretApprovals: context.store.entry(API.listApiSecretApprovals(id: chatId)).data?.approvals ?? [],
+            vmDepRequests: context.store.entry(API.listChatVMDependencies(id: chatId)).data?.requests ?? []
         )
         let characterState = CharacterState.forActivity(activity.status.kind, awaiting: awaiting)
         let sandboxPrep: SandboxPrepState? = mergedEvents.isEmpty && !isStopping ? context.sandboxPrep : nil

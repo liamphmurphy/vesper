@@ -37,7 +37,7 @@ struct SpaceCoordinatorRailView: View {
         let proposals = (context.store.entry(proposalsRequest).data?.proposals ?? []).filter { $0.state == .pending }
         let openApprovals = (context.store.entry(inboxRequest).data?.items ?? []).filter { item in
             !item.resolved && !item.read && item.needsYou
-                && (item.kind.rawValue == "approval" || item.kind.rawValue == "connector_approval" || item.kind.rawValue == "secret_approval")
+                && (item.kind.rawValue == "approval" || item.kind.rawValue == "connector_approval" || item.kind.rawValue == "secret_approval" || item.kind.rawValue == "vm_dep_approval")
         }
 
         let waitingTotal = grouped.waitingOnYou.count + proposals.count + openApprovals.count

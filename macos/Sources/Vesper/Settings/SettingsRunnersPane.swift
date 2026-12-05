@@ -9,6 +9,11 @@ struct SettingsRunnersPane: View {
     @State private var editingRecipeRepo: String?
     @State private var recipeDraft = ""
     @State private var recipeParseError: String?
+    @State private var newToolboxPkg = ""
+    @State private var editingPin = false
+    @State private var pinChannelDraft = ""
+    @State private var pinRevDraft = ""
+    @State private var repoNewPkgDrafts: [String: String] = [:]
     @State private var busy = false
     @State private var errorMessage: String?
     @State private var statusMessage: String?
@@ -17,6 +22,7 @@ struct SettingsRunnersPane: View {
 
     var body: some View {
         let runnerEntry = store?.entry(API.getRunnerStatus())
+        let vmDepsEntry = store?.entry(API.getVMDepsConfig())
         let modelsEntry = store?.entry(API.listChatModels())
         let envRequest = API.getRunnerEnvironment(runId: navigation.runnerRunId)
         let envEntry = store?.entry(envRequest)
@@ -25,11 +31,12 @@ struct SettingsRunnersPane: View {
         SettingsScrollContainer {
             SettingsPaneHeader(
                 "Runners",
-                subtitle: "Online runner capacity, workspace storage mode, environment snapshots, and inferred test services."
+                subtitle: "Online runner capacity, shared Nix binary cache, workspace toolbox, environment snapshots, and repo recipes."
             ) {
                 Button("Refresh") {
                     Task {
                         await store?.refetch(API.getRunnerStatus())
+                        await store?.refetch(API.getVMDepsConfig())
                         await store?.refetch(API.listChatModels())
                         await store?.refetch(envRequest)
                         await store?.refetch(API.listTestEnvironments())
@@ -46,14 +53,37 @@ struct SettingsRunnersPane: View {
 
             // MARK: Runner status & settings
             if let status = runnerEntry?.data {
+                let vmDeps = vmDepsEntry?.data
                 HStack(spacing: 12) {
-                    statBox(label: "Runners online", value: "\(status.runners.count)", sub: status.online ? "Online" : (status.starting == true ? "Starting…" : "Offline"))
-                    statBox(label: "Busy slots", value: "\(status.busy) / \(status.slots)", sub: "\(status.live) live · \(status.queued) queued")
                     statBox(
-                        label: "Workspaces",
-                        value: status.hostFolderWorkspaces ? "Host folders" : "Ephemeral",
-                        sub: "New runs keep checkouts on host when enabled"
+                        label: "Runners online",
+                        value: "\(status.runners.count)",
+                        sub: "\(status.busy)/\(status.slots) slots · \(status.online ? "Online" : (status.starting == true ? "Starting\u{2026}" : "Offline"))"
                     )
+                    statBox(
+                        label: "Pinned nixpkgs",
+                        value: vmDeps?.shortRev ?? "\u{2014}",
+                        sub: vmDeps?.nixpkgsChannel ?? "Loading pin\u{2026}"
+                    )
+                    statBox(
+                        label: "Shared Nix Cache",
+                        value: vmDeps.map { VMDepsDisplay.formatBytes($0.cacheStats.totalBytes) } ?? "\u{2014}",
+                        sub: vmDeps.map { "\(VMDepsDisplay.overallHitRate(buckets: $0.cacheStats.buckets)) hit · \($0.cacheStats.nixClosures) closures" } ?? "Pull-through cache"
+                    )
+                    statBox(
+                        label: "Workspace Toolbox",
+                        value: vmDeps.map { "\($0.approvedToolbox.count) pkgs" } ?? "\u{2014}",
+                        sub: "Zero-prompt across personas"
+                    )
+                }
+
+                if let vmDeps {
+                    sharedNixCacheCard(vmDeps: vmDeps)
+                    workspaceToolboxCard(vmDeps: vmDeps)
+                } else if vmDepsEntry?.isFetching == true {
+                    SettingsCard("Shared Nix Cache & Toolbox") {
+                        ProgressView("Loading Nix cache configuration\u{2026}")
+                    }
                 }
 
                 SettingsCard("Runner settings & backends") {
@@ -289,12 +319,47 @@ struct SettingsRunnersPane: View {
                                         }
                                     }
                                     if !packages.isEmpty {
-                                        Text("Nix packages: \(packages.joined(separator: ", "))")
-                                            .font(.caption.monospaced())
-                                            .foregroundStyle(.secondary)
+                                        FlowLayout(spacing: 6) {
+                                            ForEach(packages, id: \.self) { pkg in
+                                                let cleanName = VMDepsDisplay.normalizeNixAttr(pkg) ?? pkg
+                                                HStack(spacing: 4) {
+                                                    Text(cleanName)
+                                                        .font(.caption.monospaced())
+                                                    Button {
+                                                        removeRepoNixPackage(env: env, package: pkg)
+                                                    } label: {
+                                                        Image(systemName: "xmark")
+                                                            .font(.system(size: 8, weight: .bold))
+                                                    }
+                                                    .buttonStyle(.plain)
+                                                    .foregroundStyle(.secondary)
+                                                    .disabled(busy)
+                                                }
+                                                .padding(.horizontal, 8)
+                                                .padding(.vertical, 3)
+                                                .background(Color(nsColor: .controlBackgroundColor), in: Capsule())
+                                                .overlay(Capsule().strokeBorder(Color(nsColor: .separatorColor)))
+                                            }
+                                        }
                                     }
                                     if services.isEmpty && packages.isEmpty {
                                         Text("Runs start with the base image.").font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    HStack(spacing: 6) {
+                                        TextField(
+                                            "Add repo nixpkgs attr (e.g. rustc)",
+                                            text: Binding(
+                                                get: { repoNewPkgDrafts[env.repo] ?? "" },
+                                                set: { repoNewPkgDrafts[env.repo] = $0 }
+                                            )
+                                        )
+                                        .textFieldStyle(.roundedBorder)
+                                        .font(.caption.monospaced())
+                                        .frame(maxWidth: 260)
+                                        .onSubmit { addRepoNixPackage(env: env) }
+                                        Button("+ Add") { addRepoNixPackage(env: env) }
+                                            .controlSize(.small)
+                                            .disabled(busy || (repoNewPkgDrafts[env.repo] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                                     }
                                 }
                             }
@@ -309,9 +374,219 @@ struct SettingsRunnersPane: View {
         }
         .task(id: navigation.runnerRunId) {
             store?.load(API.getRunnerStatus())
+            store?.load(API.getVMDepsConfig())
             store?.load(API.listChatModels())
             store?.load(envRequest)
             store?.load(API.listTestEnvironments())
+        }
+    }
+
+    @ViewBuilder
+    private func sharedNixCacheCard(vmDeps: API.VMDepsWorkspaceConfig) -> some View {
+        let stats = vmDeps.cacheStats
+        let totalBytes = max(stats.totalBytes, stats.buckets.reduce(0) { $0 + $1.bytes })
+
+        SettingsCard(
+            "Shared Nix Cache & Flake Pinning",
+            subtitle: "Strictly downward host pull-through cache shared across every microVM, pinned to one reproducible nixpkgs commit."
+        ) {
+            HStack(alignment: .center, spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(vmDeps.nixpkgsChannel)
+                            .font(.callout.weight(.semibold))
+                        Text(vmDeps.shortRev)
+                            .font(.caption.monospaced().weight(.medium))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color(nsColor: .controlBackgroundColor), in: Capsule())
+                        SettingsBadge(label: "\(stats.nixClosures) closures", tone: .done)
+                    }
+                    Text(vmDeps.flakeRef)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
+                Spacer()
+                Button(editingPin ? "Cancel" : "Update Pin\u{2026}") {
+                    if editingPin {
+                        editingPin = false
+                    } else {
+                        pinChannelDraft = vmDeps.nixpkgsChannel
+                        pinRevDraft = vmDeps.nixpkgsRev
+                        editingPin = true
+                    }
+                }
+                .disabled(busy)
+
+                Menu("Prune") {
+                    Button("Prune Nix store cache") { pruneCache(kind: "nix") }
+                    Button("Prune OCI image cache") { pruneCache(kind: "oci") }
+                    Button("Prune Go & npm caches") { pruneCache(kind: "gomod") }
+                    Divider()
+                    Button("Prune all caches", role: .destructive) { pruneCache(kind: "all") }
+                }
+                .menuStyle(.borderedButton)
+                .fixedSize()
+                .disabled(busy)
+            }
+
+            if editingPin {
+                Divider()
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        TextField("Channel (e.g. nixos-25.05)", text: $pinChannelDraft)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.caption.monospaced())
+                            .frame(width: 180)
+                        TextField("40-character nixpkgs commit SHA", text: $pinRevDraft)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.caption.monospaced())
+                        Button("Save Pin") { saveNixPin() }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(busy || pinRevDraft.trimmingCharacters(in: .whitespacesAndNewlines).count < 7)
+                    }
+                    Text("Updating the pin rewrites /etc/nix/registry.json on subsequent microVM turns and installs.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Divider()
+
+            // Segmented storage breakdown bar
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("Host cache breakdown")
+                        .font(.subheadline.weight(.medium))
+                    Spacer()
+                    Text("\(VMDepsDisplay.formatBytes(totalBytes)) total · \(VMDepsDisplay.overallHitRate(buckets: stats.buckets)) overall hit rate")
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                }
+
+                GeometryReader { geo in
+                    let barWidth = max(geo.size.width, 1)
+                    HStack(spacing: 2) {
+                        if totalBytes > 0 {
+                            ForEach(stats.buckets, id: \.kind) { bucket in
+                                if bucket.bytes > 0 {
+                                    let frac = max(Double(bucket.bytes) / Double(totalBytes), 0.04)
+                                    RoundedRectangle(cornerRadius: 3)
+                                        .fill(bucketColor(bucket.kind))
+                                        .frame(width: max(barWidth * frac - 2, 6))
+                                }
+                            }
+                        } else {
+                            RoundedRectangle(cornerRadius: 3)
+                                .fill(Color(nsColor: .separatorColor).opacity(0.35))
+                        }
+                    }
+                }
+                .frame(height: 10)
+
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 155), spacing: 8)], spacing: 6) {
+                    ForEach(stats.buckets, id: \.kind) { bucket in
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(bucketColor(bucket.kind))
+                                .frame(width: 8, height: 8)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(VMDepsDisplay.bucketLabel(bucket.kind))
+                                    .font(.caption.weight(.medium))
+                                Text("\(VMDepsDisplay.formatBytes(bucket.bytes)) · \(VMDepsDisplay.formatHitRate(hits: bucket.hits, misses: bucket.misses))")
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                        }
+                        .padding(6)
+                        .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+                    }
+                }
+            }
+
+            if !vmDeps.recentJobs.isEmpty {
+                Divider()
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Recent cache jobs")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    ForEach(vmDeps.recentJobs.prefix(4), id: \.id) { job in
+                        HStack(spacing: 8) {
+                            Text(job.op == "prewarm_package" ? "Pre-warm \(job.target)" : "Prune \(job.target.isEmpty ? "all" : job.target)")
+                                .font(.caption.monospaced())
+                            Spacer()
+                            if !job.error.isEmpty {
+                                Text(job.error).font(.caption2).foregroundStyle(.red).lineLimit(1)
+                            }
+                            SettingsBadge(
+                                label: job.status,
+                                tone: job.status == "completed" ? .done : (job.status == "failed" ? .blocked : .neutral)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func workspaceToolboxCard(vmDeps: API.VMDepsWorkspaceConfig) -> some View {
+        SettingsCard(
+            "Workspace Approved Toolbox",
+            subtitle: "Pinned nixpkgs packages available zero-prompt across all coding personas and pre-warmed into the shared host Nix cache."
+        ) {
+            HStack(spacing: 8) {
+                TextField("Add nixpkgs attr (e.g. rustc, cargo, ffmpeg, jq)", text: $newToolboxPkg)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.caption.monospaced())
+                    .onSubmit { addToolboxPackage() }
+                Button("Add & Pre-warm") { addToolboxPackage() }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(busy || newToolboxPkg.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+
+            if vmDeps.approvedToolbox.isEmpty {
+                Text("No workspace-wide packages yet. Clicking “Always allow” on an in-chat Nix approval card also adds packages here.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                FlowLayout(spacing: 6) {
+                    ForEach(vmDeps.approvedToolbox, id: \.self) { pkg in
+                        HStack(spacing: 5) {
+                            Image(systemName: "checkmark.seal.fill")
+                                .font(.system(size: 10))
+                                .foregroundStyle(.green)
+                            Text(pkg)
+                                .font(.caption.monospaced().weight(.medium))
+                            Button {
+                                removeToolboxPackage(pkg)
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 9, weight: .bold))
+                            }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.secondary)
+                            .disabled(busy)
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(Color(nsColor: .controlBackgroundColor), in: Capsule())
+                        .overlay(Capsule().strokeBorder(Color(nsColor: .separatorColor)))
+                    }
+                }
+            }
+        }
+    }
+
+    private func bucketColor(_ kind: String) -> Color {
+        switch kind {
+        case "nix": return .blue
+        case "oci": return .purple
+        case "gomod": return .teal
+        case "npm": return .orange
+        default: return .secondary
         }
     }
 
@@ -514,6 +789,132 @@ struct SettingsRunnersPane: View {
                 _ = try await store.mutate(API.deleteTestEnvironment(repo: repo))
                 await store.refetch(API.listTestEnvironments())
                 statusMessage = "Forgot test environment for \(repo)."
+            } catch {
+                errorMessage = settingsErrorText(error)
+            }
+        }
+    }
+
+    private func saveNixPin() {
+        guard let store else { return }
+        let ch = pinChannelDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rev = pinRevDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        busy = true
+        errorMessage = nil
+        Task {
+            defer { busy = false }
+            do {
+                let updated = try await store.mutate(API.updateVMDepsConfig(
+                    body: API.VMDepsWorkspaceConfigPatch(
+                        nixpkgsChannel: ch.isEmpty ? nil : ch,
+                        nixpkgsRev: rev
+                    )
+                ))
+                store.setData(updated, for: API.getVMDepsConfig())
+                editingPin = false
+                statusMessage = "Pinned nixpkgs to \(updated.shortRev)."
+            } catch {
+                errorMessage = settingsErrorText(error)
+            }
+        }
+    }
+
+    private func addToolboxPackage() {
+        guard let store else { return }
+        guard let clean = VMDepsDisplay.normalizeNixAttr(newToolboxPkg) else {
+            errorMessage = "Invalid nixpkgs attribute name."
+            return
+        }
+        busy = true
+        errorMessage = nil
+        Task {
+            defer { busy = false }
+            do {
+                let updated = try await store.mutate(API.addVMDepsToolboxPackage(
+                    body: API.VMDepsToolboxAddRequest(package: clean, prewarm: true)
+                ))
+                store.setData(updated, for: API.getVMDepsConfig())
+                newToolboxPkg = ""
+                statusMessage = "Added \(clean) to workspace toolbox and queued cache pre-warm."
+            } catch {
+                errorMessage = settingsErrorText(error)
+            }
+        }
+    }
+
+    private func removeToolboxPackage(_ pkg: String) {
+        guard let store else { return }
+        busy = true
+        errorMessage = nil
+        Task {
+            defer { busy = false }
+            do {
+                let updated = try await store.mutate(API.removeVMDepsToolboxPackage(pkg: pkg))
+                store.setData(updated, for: API.getVMDepsConfig())
+                statusMessage = "Removed \(pkg) from workspace toolbox."
+            } catch {
+                errorMessage = settingsErrorText(error)
+            }
+        }
+    }
+
+    private func pruneCache(kind: String) {
+        guard let store else { return }
+        busy = true
+        errorMessage = nil
+        Task {
+            defer { busy = false }
+            do {
+                _ = try await store.mutate(API.pruneVMDepsCache(body: API.VMDepsCachePruneRequest(kind: kind)))
+                await store.refetch(API.getVMDepsConfig())
+                statusMessage = "Queued host cache prune (\(kind))."
+            } catch {
+                errorMessage = settingsErrorText(error)
+            }
+        }
+    }
+
+    private func addRepoNixPackage(env: API.TestEnvironment) {
+        guard let store else { return }
+        let raw = repoNewPkgDrafts[env.repo] ?? ""
+        guard let clean = VMDepsDisplay.normalizeNixAttr(raw) else {
+            errorMessage = "Invalid nixpkgs attribute name."
+            return
+        }
+        var next = env.recipe
+        var pkgs = next.nixPackages ?? []
+        let installable = "nixpkgs#\(clean)"
+        if !pkgs.contains(installable) && !pkgs.contains(clean) {
+            pkgs.append(installable)
+        }
+        next.nixPackages = pkgs
+        busy = true
+        errorMessage = nil
+        Task {
+            defer { busy = false }
+            do {
+                _ = try await store.mutate(API.putTestEnvironment(body: API.TestEnvironmentInput(recipe: next, repo: env.repo)))
+                repoNewPkgDrafts[env.repo] = ""
+                await store.refetch(API.listTestEnvironments())
+                statusMessage = "Added \(clean) to \(env.repo) recipe."
+            } catch {
+                errorMessage = settingsErrorText(error)
+            }
+        }
+    }
+
+    private func removeRepoNixPackage(env: API.TestEnvironment, package: String) {
+        guard let store else { return }
+        var next = env.recipe
+        next.nixPackages = (next.nixPackages ?? []).filter { $0 != package }
+        busy = true
+        errorMessage = nil
+        Task {
+            defer { busy = false }
+            do {
+                _ = try await store.mutate(API.putTestEnvironment(body: API.TestEnvironmentInput(recipe: next, repo: env.repo)))
+                await store.refetch(API.listTestEnvironments())
+                statusMessage = "Removed \(package) from \(env.repo) recipe."
             } catch {
                 errorMessage = settingsErrorText(error)
             }

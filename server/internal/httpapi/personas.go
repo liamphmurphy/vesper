@@ -105,7 +105,7 @@ func (s *Server) toPersonas(ctx context.Context, rows []store.Persona) ([]api.Pe
 		suggestFollowups, codeMode := p.SuggestFollowups, p.CodeMode
 		item := api.Persona{
 			Id: p.ID, Name: p.Name, Tone: api.PersonaTone(p.Tone), Color: p.Color, AvatarUrl: personaAvatarURL(p), CharacterSvg: p.CharacterSvg,
-			CustomInstructions: p.CustomInstructions, Capabilities: *toPersonaCapabilities(p), PrGates: toAPIPersonaPRGates(p.PrGates), Repos: reposOrEmpty(p.Repos), IsDefault: p.IsDefault, ChatCount: n[p.ID], LastUsedAt: p.LastUsedAt,
+			CustomInstructions: p.CustomInstructions, Capabilities: *toPersonaCapabilities(p), PrGates: toAPIPersonaPRGates(p.PrGates), VmDeps: toAPIPersonaVMDeps(p.VmDeps, p.CanCode), Repos: reposOrEmpty(p.Repos), IsDefault: p.IsDefault, ChatCount: n[p.ID], LastUsedAt: p.LastUsedAt,
 			InChatList: p.InChatList, SuggestFollowups: &suggestFollowups, CodeMode: &codeMode, Work: api.PersonaWork(personas.WorkNone),
 			Voice:    toPersonaVoice(p),
 			Revision: int(p.Revision), CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt,
@@ -175,12 +175,13 @@ func (s *Server) CreatePersona(ctx context.Context, req api.CreatePersonaRequest
 	if err != nil {
 		return nil, err
 	}
+	vmDepsCfg := fromAPIPersonaVMDeps(b.VmDeps)
 	p, err := s.personas().Create(ctx, personaOwner(ctx), personas.NewInput{
 		Name: b.Name, Tone: strEnumArg(b.Tone), Color: b.Color, Instructions: b.CustomInstructions, IsDefault: deref(b.IsDefault),
 		Code: code, Images: images, Personas: makers, SVG: svg, Workflows: workflows, Connectors: connectors, Repos: b.Repos,
 		ImageEngine: imageEngineArg(b.Capabilities), TicketEdits: ticketEditsArg(b.Capabilities),
 		DefaultHarness: strEnumArg(b.DefaultHarness), DefaultModel: b.DefaultModel, DefaultEffort: strEnumArg(b.DefaultEffort),
-		SuggestFollowups: b.SuggestFollowups, CodeMode: b.CodeMode, PRGates: prGates,
+		SuggestFollowups: b.SuggestFollowups, CodeMode: b.CodeMode, PRGates: prGates, VMDeps: vmDepsCfg,
 	})
 	if err != nil {
 		return nil, err
@@ -211,12 +212,13 @@ func (s *Server) UpdatePersona(ctx context.Context, req api.UpdatePersonaRequest
 	if err != nil {
 		return nil, err
 	}
+	vmDepsCfg := fromAPIPersonaVMDeps(b.VmDeps)
 	p, err := s.personas().Update(ctx, personaOwner(ctx), req.Id, personas.Patch{
 		Revision: int32(b.Revision), Name: b.Name, Tone: strEnumArg(b.Tone), Color: b.Color, Instructions: b.CustomInstructions,
 		Code: code, Images: images, Personas: makers, SVG: svg, Workflows: workflows, Connectors: connectors, Repos: b.Repos,
 		ImageEngine: imageEngineArg(b.Capabilities), TicketEdits: ticketEditsArg(b.Capabilities), InChatList: b.InChatList, SuggestFollowups: b.SuggestFollowups, CodeMode: b.CodeMode,
 		DefaultHarness: strEnumArg(b.DefaultHarness), DefaultModel: b.DefaultModel, DefaultEffort: strEnumArg(b.DefaultEffort),
-		VoiceMode: strEnumArg(b.VoiceMode), VoiceName: b.VoiceName, VoiceStyle: b.VoiceStyle, PRGates: prGates,
+		VoiceMode: strEnumArg(b.VoiceMode), VoiceName: b.VoiceName, VoiceStyle: b.VoiceStyle, PRGates: prGates, VMDeps: vmDepsCfg,
 	})
 	if err != nil {
 		return nil, err

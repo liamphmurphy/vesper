@@ -372,8 +372,15 @@ func (b *MicroVM) bootCustomAppVM(ctx context.Context, avm *customAppVM, shares 
 
 	if client := vm.Client(); client != nil {
 		b.trustNewVM(ctx, client)
+		var nixFiles []guestproto.FileWrite
 		if wf, ok := b.nixConfFileWrite(); ok {
-			_ = client.WriteFiles(ctx, []guestproto.FileWrite{wf})
+			nixFiles = append(nixFiles, wf)
+		}
+		if wf, ok := b.nixRegistryFileWrite(); ok {
+			nixFiles = append(nixFiles, wf)
+		}
+		if len(nixFiles) > 0 {
+			_ = client.WriteFiles(ctx, nixFiles)
 		}
 		if len(shares) > 0 {
 			if merr := mountCustomAppVirtioShares(ctx, client, shares); merr != nil {

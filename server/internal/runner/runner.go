@@ -519,8 +519,14 @@ func (r *Runner) heartbeat(ctx context.Context) {
 	if hf, ok := r.Backend.(HostFolders); ok {
 		hostDir = hf.HostWorkspacesDir()
 	}
+	var cacheStatsRaw []byte
+	if db, ok := r.Backend.(RunDependencyBackend); ok {
+		if b, merr := json.Marshal(db.CacheStats()); merr == nil {
+			cacheStatsRaw = b
+		}
+	}
 	if err := r.q().Heartbeat(ctx, store.HeartbeatParams{ID: r.Cfg.ID, Backend: r.Backend.Name(),
-		MaxConcurrent: int32(r.Cfg.MaxConcurrent), Running: int32(n), Version: r.Cfg.Version, HostWorkspacesDir: hostDir}); err != nil {
+		MaxConcurrent: int32(r.Cfg.MaxConcurrent), Running: int32(n), Version: r.Cfg.Version, HostWorkspacesDir: hostDir, CacheStats: cacheStatsRaw}); err != nil {
 		if ctx.Err() == nil {
 			r.Log.Warn("heartbeat", "err", err)
 		}
@@ -594,6 +600,8 @@ func (r *Runner) Tick(ctx context.Context) {
 	r.resumeHeld(ctx)
 	r.tickPlaygrounds(ctx)
 	r.tickDevWorkspace(ctx)
+	r.tickVMDependencies(ctx)
+	r.tickRunnerCacheJobs(ctx)
 	r.tickChecks(ctx)
 	r.tickWarRooms(ctx)
 	for r.slot() {

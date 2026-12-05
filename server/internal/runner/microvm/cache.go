@@ -21,6 +21,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -36,6 +37,31 @@ type CacheStoreConfig struct {
 	HTTPClient  *http.Client
 }
 
+type cacheCounters struct {
+	hits   atomic.Int64
+	misses atomic.Int64
+}
+
+// CacheBucketStats summarizes disk usage and pull-through hit statistics for
+// one cache bucket (nix, oci, gomod, npm).
+type CacheBucketStats struct {
+	Kind      string  `json:"kind"`
+	Bytes     int64   `json:"bytes"`
+	Objects   int     `json:"objects"`
+	Hits      int64   `json:"hits"`
+	Misses    int64   `json:"misses"`
+	HitRate   float64 `json:"hit_rate"`
+	RoutePath string  `json:"route_path"`
+}
+
+// CacheStats summarizes all host-side strictly-downward pull-through caches.
+type CacheStats struct {
+	TotalBytes   int64              `json:"total_bytes"`
+	NixPublicKey string             `json:"nix_public_key,omitempty"`
+	NixClosures  int                `json:"nix_closures"`
+	Buckets      []CacheBucketStats `json:"buckets"`
+}
+
 // CacheStore manages immutable host-side caches and signed Nix binary cache
 // metadata plus background EROFS snapshot compaction.
 type CacheStore struct {
@@ -45,6 +71,7 @@ type CacheStore struct {
 	nixPubKey  string // "<name>:<base64-pubkey>"
 	nixPrivKey ed25519.PrivateKey
 
+	counters  map[string]*cacheCounters
 	writeMu   sync.Mutex
 	compactMu sync.Mutex
 }
@@ -103,11 +130,149 @@ func NewCacheStore(cfg CacheStoreConfig) (*CacheStore, error) {
 	if hc == nil {
 		hc = &http.Client{Timeout: 60 * time.Second}
 	}
-	cs := &CacheStore{cfg: cfg, client: hc, nixKeyName: "vesper-cache-1"}
+	cs := &CacheStore{
+		cfg:        cfg,
+		client:     hc,
+		nixKeyName: "vesper-cache-1",
+		counters: map[string]*cacheCounters{
+			CacheKindNix:   {},
+			CacheKindOCI:   {},
+			CacheKindGoMod: {},
+			CacheKindNPM:   {},
+		},
+	}
 	if err := cs.loadOrCreateNixKey(); err != nil {
 		return nil, fmt.Errorf("nix cache key: %w", err)
 	}
 	return cs, nil
+}
+
+func (c *CacheStore) recordHit(kind string) {
+	if c == nil {
+		return
+	}
+	if ctr := c.counters[kind]; ctr != nil {
+		ctr.hits.Add(1)
+	}
+}
+
+func (c *CacheStore) recordMiss(kind string) {
+	if c == nil {
+		return
+	}
+	if ctr := c.counters[kind]; ctr != nil {
+		ctr.misses.Add(1)
+	}
+}
+
+// Stats walks the host pull-through cache directories and combines disk totals
+// with live hit/miss counters.
+func (c *CacheStore) Stats() CacheStats {
+	if c == nil {
+		return CacheStats{}
+	}
+	order := []struct {
+		kind  string
+		route string
+	}{
+		{CacheKindNix, "/nix/"},
+		{CacheKindOCI, "/v2/"},
+		{CacheKindGoMod, "/goproxy/"},
+		{CacheKindNPM, "/npm/"},
+	}
+	out := CacheStats{
+		NixPublicKey: c.nixPubKey,
+		Buckets:      make([]CacheBucketStats, 0, len(order)),
+	}
+	for _, spec := range order {
+		var bytesTotal int64
+		var objCount int
+		var nixClosures int
+		dir := filepath.Join(c.cfg.Dir, spec.kind)
+		_ = filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+			if err != nil || d == nil || d.IsDir() {
+				return nil
+			}
+			if strings.HasPrefix(d.Name(), ".tmp-") {
+				return nil
+			}
+			info, serr := d.Info()
+			if serr != nil {
+				return nil
+			}
+			bytesTotal += info.Size()
+			objCount++
+			if spec.kind == CacheKindNix && strings.HasSuffix(d.Name(), ".narinfo") {
+				nixClosures++
+			}
+			return nil
+		})
+		var hits, misses int64
+		if ctr := c.counters[spec.kind]; ctr != nil {
+			hits = ctr.hits.Load()
+			misses = ctr.misses.Load()
+		}
+		var rate float64
+		if total := hits + misses; total > 0 {
+			rate = float64(hits) / float64(total)
+		}
+		if spec.kind == CacheKindNix {
+			out.NixClosures = nixClosures
+		}
+		out.TotalBytes += bytesTotal
+		out.Buckets = append(out.Buckets, CacheBucketStats{
+			Kind:      spec.kind,
+			Bytes:     bytesTotal,
+			Objects:   objCount,
+			Hits:      hits,
+			Misses:    misses,
+			HitRate:   rate,
+			RoutePath: spec.route,
+		})
+	}
+	return out
+}
+
+// Prune deletes cached files in kind ("nix", "oci", "gomod", "npm", or "" / "all"
+// for every pull-through bucket) without touching the Nix signing key or active
+// EROFS snapshots. Returns bytes freed and files removed.
+func (c *CacheStore) Prune(kind string) (int64, int, error) {
+	if c == nil {
+		return 0, 0, nil
+	}
+	var kinds []string
+	switch strings.TrimSpace(strings.ToLower(kind)) {
+	case "", "all":
+		kinds = []string{CacheKindNix, CacheKindOCI, CacheKindGoMod, CacheKindNPM}
+	case CacheKindNix, CacheKindOCI, CacheKindGoMod, CacheKindNPM:
+		kinds = []string{strings.TrimSpace(strings.ToLower(kind))}
+	default:
+		return 0, 0, fmt.Errorf("unknown cache kind %q", kind)
+	}
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	var freedBytes int64
+	var removed int
+	for _, k := range kinds {
+		dir := filepath.Join(c.cfg.Dir, k)
+		_ = filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+			if err != nil || d == nil || d.IsDir() {
+				return nil
+			}
+			if info, serr := d.Info(); serr == nil {
+				freedBytes += info.Size()
+			}
+			removed++
+			return nil
+		})
+		if err := os.RemoveAll(dir); err != nil {
+			return freedBytes, removed, err
+		}
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return freedBytes, removed, err
+		}
+	}
+	return freedBytes, removed, nil
 }
 
 func (c *CacheStore) NixPublicKey() string { return c.nixPubKey }
@@ -185,12 +350,14 @@ func (c *CacheStore) serveCachedOrFetch(w http.ResponseWriter, r *http.Request, 
 	}
 	if info, err := os.Stat(diskPath); err == nil && !info.IsDir() {
 		if ttl == 0 || time.Since(info.ModTime()) < ttl {
+			c.recordHit(kind)
 			w.Header().Set("X-Vesper-Cache", "HIT")
 			http.ServeFile(w, r, diskPath)
 			return
 		}
 	}
 	if IsCacheOfflineOnly(r.Context()) {
+		c.recordMiss(kind)
 		w.Header().Set("X-Vesper-Cache", "MISS")
 		http.Error(w, errCacheOfflineOnly.Error(), http.StatusForbidden)
 		return
@@ -240,6 +407,7 @@ func (c *CacheStore) serveCachedOrFetch(w http.ResponseWriter, r *http.Request, 
 		body = transform(body)
 	}
 	_ = c.writeAtomic(diskPath, body)
+	c.recordMiss(kind)
 	w.Header().Set("X-Vesper-Cache", "MISS")
 	copyContentHeaders(w, res.Header)
 	w.WriteHeader(http.StatusOK)
@@ -378,6 +546,7 @@ func (c *CacheStore) handleOCI(w http.ResponseWriter, r *http.Request) {
 		diskPath, ok := c.cachePathFor(CacheKindOCI, "blobs/"+hexDigest)
 		if ok {
 			if st, err := os.Stat(diskPath); err == nil && !st.IsDir() {
+				c.recordHit(CacheKindOCI)
 				w.Header().Set("X-Vesper-Cache", "HIT")
 				w.Header().Set("Docker-Content-Digest", digest)
 				http.ServeFile(w, r, diskPath)
@@ -385,6 +554,7 @@ func (c *CacheStore) handleOCI(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if IsCacheOfflineOnly(r.Context()) {
+			c.recordMiss(CacheKindOCI)
 			w.Header().Set("X-Vesper-Cache", "MISS")
 			http.Error(w, errCacheOfflineOnly.Error(), http.StatusForbidden)
 			return
@@ -422,6 +592,7 @@ func (c *CacheStore) handleOCI(w http.ResponseWriter, r *http.Request) {
 		}
 		copyContentHeaders(w, res.Header)
 		w.Header().Set("Docker-Content-Digest", digest)
+		c.recordMiss(CacheKindOCI)
 		w.Header().Set("X-Vesper-Cache", "MISS")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(body)

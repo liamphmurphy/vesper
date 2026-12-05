@@ -39,6 +39,7 @@ struct InboxDetailPane: View {
                 case "approval": InboxApprovalPane(item: item, actions: actions)
                 case "connector_approval": InboxConnectorApprovalPane(item: item, actions: actions)
                 case "secret_approval": InboxSecretApprovalPane(item: item, actions: actions)
+                case "vm_dep_approval": InboxVMDepApprovalPane(item: item, actions: actions)
                 case "blocked", "stalled": InboxRunPane(item: item, actions: actions)
                 case "pr_ci_failed", "pr_review_comments": InboxPRFeedbackPane(item: item, actions: actions)
                 case "mockup": InboxMockupPane(item: item, actions: actions)
@@ -467,6 +468,154 @@ private struct InboxSecretApprovalPane: View {
                 }
             }
             try await mutateItem(context.store, request, resources: ["chats", "api-secrets", "bootstrap"])
+        }) { actions.sent(item.id) }
+    }
+}
+
+private struct InboxVMDepApprovalPane: View {
+    @Environment(NativeScreenContext.self) private var context
+    @Environment(\.vesperTheme) private var theme
+    let item: API.InboxItem
+    let actions: InboxActions
+    @State private var decide = PaneAction()
+
+    var body: some View {
+        let chatId = InboxLogic.chatId(fromHref: item.href)
+        let reqId = InboxLogic.vmDepApprovalId(item.id)
+        let entry = chatId.map { context.store.entry(API.listChatVMDependencies(id: $0)) }
+        let req = entry?.data?.requests.first { $0.id == reqId }
+        let loading = entry.map { $0.data == nil && $0.error == nil } ?? false
+        let live = InboxLogic.isOpen(item) && reqId != nil && (entry?.data == nil || req?.state == .pending)
+        let isCap = req?.kind == .capability
+
+        Group {
+            if loading {
+                SkeletonBar(height: 120)
+            } else {
+                PaneSection(label: isCap ? "MicroVM runtime capability" : "MicroVM Nix packages") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        if let persona = req?.persona {
+                            HStack(spacing: 6) {
+                                WorkPersonaAvatarView(id: persona.id, handle: nil, name: persona.name, size: 18)
+                                Text(isCap
+                                    ? "\(persona.name) wants to enable \(VMDepsDisplay.capabilityLabel(req?.capability ?? ""))"
+                                    : "\(persona.name) wants to install Nix packages")
+                                    .font(.system(size: theme.pointSize(.small), weight: .medium))
+                                    .foregroundStyle(theme.palette.secondaryText)
+                            }
+                        }
+
+                        if let req {
+                            if !req.reason.isEmpty {
+                                Text(req.reason)
+                                    .font(.system(size: theme.pointSize(.body)))
+                                    .foregroundStyle(theme.palette.text)
+                            }
+                            if isCap {
+                                let notes = (req.boundaryNotes?.isEmpty == false)
+                                    ? req.boundaryNotes!
+                                    : [VMDepsDisplay.capabilityDescription(req.capability)]
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(req.capability)
+                                        .font(.system(size: theme.pointSize(.mono), weight: .semibold, design: .monospaced))
+                                        .foregroundStyle(theme.palette.text)
+                                    ForEach(notes, id: \.self) { note in
+                                        Text("\u{2022} \(note)")
+                                            .font(.system(size: theme.pointSize(.small)))
+                                            .foregroundStyle(theme.palette.secondaryText)
+                                    }
+                                }
+                                .padding(10)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(theme.swiftUIColor("surface-sunken", fallback: theme.palette.surface), in: RoundedRectangle(cornerRadius: 6))
+                            } else {
+                                FlowLayout(spacing: 6) {
+                                    ForEach(req.packages, id: \.self) { pkg in
+                                        Text(pkg)
+                                            .font(.system(size: theme.pointSize(.mono), weight: .medium, design: .monospaced))
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 4)
+                                            .background(theme.swiftUIColor("surface-sunken", fallback: theme.palette.surface), in: RoundedRectangle(cornerRadius: 6))
+                                            .overlay(RoundedRectangle(cornerRadius: 6).stroke(theme.palette.border))
+                                    }
+                                }
+                                if !req.flakeRef.isEmpty {
+                                    Text("Pinned: \(req.flakeRef)")
+                                        .font(.system(size: theme.pointSize(.micro), design: .monospaced))
+                                        .foregroundStyle(theme.palette.tertiaryText)
+                                }
+                            }
+                        } else {
+                            Text(item.summary)
+                                .font(.system(size: theme.pointSize(.body)))
+                                .foregroundStyle(theme.palette.secondaryText)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16).padding(.vertical, 12)
+                    .background(theme.palette.surface, in: RoundedRectangle(cornerRadius: 10))
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(theme.palette.border))
+                }
+
+                if live, let reqId {
+                    HStack(spacing: 8) {
+                        DoneButton { actions.markDone([item.id]) }
+                        Spacer()
+                        Button("Open chat \u{2197}") { context.navigate(item.href) }.buttonStyle(.vesper())
+                        Button { send(.deny, id: reqId, isCapability: isCap) } label: { HStack(spacing: 6) { Text("Deny"); KeyCap(key: "D") } }
+                            .buttonStyle(.vesper(.danger)).disabled(decide.busy)
+                        if isCap {
+                            if let persona = req?.persona {
+                                Button("Allow for \(persona.name)") { send(.persona, id: reqId, isCapability: true) }
+                                    .buttonStyle(.vesper(.approveOutline)).disabled(decide.busy)
+                            }
+                            Button { send(.chat, id: reqId, isCapability: true) } label: { HStack(spacing: 6) { Text("Allow for chat"); KeyCap(key: "A") } }
+                                .buttonStyle(.vesper(.approve)).disabled(decide.busy)
+                        } else {
+                            if let repo = req?.repoKey, !repo.isEmpty {
+                                Button("Allow for repo") { send(.repo, id: reqId, isCapability: false) }
+                                    .buttonStyle(.vesper(.approveOutline)).disabled(decide.busy)
+                            }
+                            Button("Always allow") { send(.always, id: reqId, isCapability: false) }
+                                .buttonStyle(.vesper(.approveOutline)).disabled(decide.busy)
+                            Button { send(.once, id: reqId, isCapability: false) } label: { HStack(spacing: 6) { Text("Allow once"); KeyCap(key: "A") } }
+                                .buttonStyle(.vesper(.approve)).disabled(decide.busy)
+                        }
+                    }
+                    PaneHint(text: isCap
+                        ? "Enabling a microVM capability applies immediately inside the sandboxed VM and requires Touch ID when enabled."
+                        : "Packages install from Vesper\u{2019}s pinned nixpkgs revision through the host pull-through Nix binary cache.")
+                } else {
+                    HStack(spacing: 8) {
+                        Spacer()
+                        Button("Open chat \u{2197}") { context.navigate(item.href) }.buttonStyle(.vesper(.primary))
+                    }
+                    PaneHint(text: "This microVM dependency request is no longer waiting.")
+                }
+                PaneFailure(message: decide.error ?? entry?.error?.userMessage)
+            }
+        }
+        .task(id: chatId) {
+            if let chatId { context.store.load(API.listChatVMDependencies(id: chatId)) }
+        }
+        .onChange(of: "\(req?.id ?? "")|\(live)|\(isCap)", initial: true) { _, _ in
+            actions.register(InboxPaneActions(
+                approve: live ? { if let reqId { send(isCap ? .chat : .once, id: reqId, isCapability: isCap) } } : nil,
+                deny: live ? { if let reqId { send(.deny, id: reqId, isCapability: isCap) } } : nil,
+                done: { actions.markDone([item.id]) }
+            ))
+        }
+    }
+
+    private func send(_ decision: API.VMDependencyDecisionKind, id: String, isCapability: Bool) {
+        let request = API.decideVMDependencyRequest(id: id, body: API.VMDependencyDecision(decision: decision))
+        decide.run({
+            if isCapability, decision != .deny, let system = context.window()?.app.system {
+                guard await system.confirmApproval(scope: .vmCapabilities) else {
+                    throw APIError.http(status: 403, message: "Touch ID wasn\u{2019}t confirmed.")
+                }
+            }
+            try await mutateItem(context.store, request, resources: ["chats", "vm-deps", "personas", "test-environments", "bootstrap"])
         }) { actions.sent(item.id) }
     }
 }

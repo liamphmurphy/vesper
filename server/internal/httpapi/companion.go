@@ -598,6 +598,8 @@ var companionBlockedPrefixes = []string{
 	// Desktop/host runner, dev workspace, push policies, local-only privacy
 	// locks, host folder syncs/imports, automations, custom apps, and host browser.
 	"/api/v1/runner",
+	"/api/v1/vm-deps",
+	"/api/v1/vm-dependency-requests",
 	"/api/v1/dev-workspace",
 	"/api/v1/repository-push-policies",
 	"/api/v1/knowledge/folder-syncs",

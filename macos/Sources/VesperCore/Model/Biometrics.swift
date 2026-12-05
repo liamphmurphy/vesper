@@ -33,6 +33,7 @@ public enum Biometrics {
         case .pushRequests: return "approve a push and pull request"
         case .connectorApprovals: return "allow a connector tool call"
         case .secretApprovals: return "allow a request that uses a secret"
+        case .vmCapabilities: return "enable a microVM capability"
         }
     }
 }

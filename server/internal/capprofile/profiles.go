@@ -52,7 +52,7 @@ var catalog = []Profile{
 		},
 		BlockedPrefixes: []string{
 			"create_", "update_", "delete_", "write_", "patch_", "move_",
-			"propose_", "request_push", "custom_app_sql", "send_", "mail_move_",
+			"propose_", "request_push", "request_packages", "custom_app_sql", "send_", "mail_move_",
 			"mail_create_", "mail_delete_", "browser_act", "run_",
 		},
 	},
@@ -66,7 +66,7 @@ var catalog = []Profile{
 		AllowShell:          false,
 		AllowExternalWrites: false,
 		BlockedPrefixes: []string{
-			"delete_", "move_", "request_push", "custom_app_sql",
+			"delete_", "move_", "request_push", "request_packages", "custom_app_sql",
 			"mail_move_", "mail_delete_", "mail_create_rule", "mail_create_mailbox",
 			"send_channel_notification", "browser_act", "start_playground",
 			"sync_custom_app_nix_profile", "update_custom_app", "create_custom_app",

@@ -58,6 +58,7 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/tracker"
 	"github.com/liamphmurphy/vesper/server/internal/transcript"
 	"github.com/liamphmurphy/vesper/server/internal/usage"
+	"github.com/liamphmurphy/vesper/server/internal/vmdeps"
 	"github.com/liamphmurphy/vesper/server/internal/wiki"
 )
 
@@ -547,6 +548,7 @@ func runAppMicroVMRunner(
 		APIUpstream:      baseURL,
 		CacheStore:       cacheStore,
 		ExtraCACerts:     extraCA,
+		NixpkgsRev:       vmdeps.DefaultNixpkgsRev,
 		SaveClaudeAuth:   saveClaude,
 		SaveCodexAuth:    saveCodex,
 		Log:              log,

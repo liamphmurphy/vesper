@@ -8,6 +8,7 @@ struct ChatProposalsSectionView: View {
     let approvals: [API.Approval]
     var connectorApprovals: [API.ConnectorApproval] = []
     var secretApprovals: [API.ApiSecretApproval] = []
+    var vmDepRequests: [API.VMDependencyRequest] = []
     var connectorProposals: [API.ConnectorProposal] = []
     let secretProposals: [API.ApiSecretProposal]
     let personaProposals: [API.PersonaProposal]
@@ -17,8 +18,13 @@ struct ChatProposalsSectionView: View {
     var onSkillProposalsChanged: (@MainActor () -> Void)? = nil
     let canvases: [API.ChatCanvasSummary]
 
+    private var visibleVMDepRequests: [API.VMDependencyRequest] {
+        VMDepsDisplay.visibleChatRequests(vmDepRequests)
+    }
+
     private var hasAny: Bool {
         !approvals.isEmpty || !connectorApprovals.isEmpty || !secretApprovals.isEmpty
+            || !visibleVMDepRequests.isEmpty
             || !connectorProposals.isEmpty || !secretProposals.isEmpty
             || !personaProposals.isEmpty || !characterProposals.isEmpty
             || !prGateProposals.isEmpty
@@ -37,6 +43,9 @@ struct ChatProposalsSectionView: View {
                 }
                 ForEach(secretApprovals, id: \.id) { approval in
                     ChatSecretApprovalCardView(approval: approval)
+                }
+                ForEach(visibleVMDepRequests, id: \.id) { req in
+                    ChatVMDependencyCardView(request: req)
                 }
                 ForEach(connectorProposals, id: \.id) { proposal in
                     ChatConnectorProposalCardView(proposal: proposal)
