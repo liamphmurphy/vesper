@@ -1,6 +1,6 @@
 import Foundation
 
-/// Registry of all 70 native activity scenes (`67` unique definitions + `3` split aliases). The core,
+/// Registry of all 71 native activity scenes (`68` unique definitions + `3` split aliases). The core,
 /// creation and tools scenes were ported 1:1 from the web's `activity-scene.tsx` and `globals.css`.
 public enum ActivitySceneCatalog {
     public static let definitions: [ActivitySceneKind: ActivitySceneDefinition] = {
