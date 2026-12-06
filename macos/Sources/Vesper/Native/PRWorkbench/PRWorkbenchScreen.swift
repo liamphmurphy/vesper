@@ -2,6 +2,53 @@ import AppKit
 import SwiftUI
 import VesperCore
 
+/// Tracks the exact `QueryStore` SSE observations active for `PRWorkbenchScreen` across
+/// scope changes and `/prs` <-> `/prs/:owner/:repo/:number` navigation (which share a host group).
+@MainActor
+struct PRWorkbenchObservationTracker {
+    private(set) var observedKeys: [QueryKey] = []
+
+    mutating func sync(
+        scope: PRQueueScope,
+        target: PRWorkbenchScreen.PRTarget?,
+        in store: QueryStore
+    ) {
+        let listReq = PRWorkbenchAPI.listPRs(scope: scope.apiScope, refresh: false)
+        let detailReq = target.map {
+            PRWorkbenchAPI.getPRDetail(owner: $0.owner, repo: $0.repo, number: $0.number)
+        }
+
+        var desiredKeys = [listReq.key]
+        if let detailReq {
+            desiredKeys.append(detailReq.key)
+        }
+
+        guard desiredKeys != observedKeys else { return }
+
+        let previousSet = Set(observedKeys)
+        let desiredSet = Set(desiredKeys)
+
+        if !previousSet.contains(listReq.key) {
+            store.observe(listReq)
+        }
+        if let detailReq, !previousSet.contains(detailReq.key) {
+            store.observe(detailReq)
+        }
+        for key in observedKeys where !desiredSet.contains(key) {
+            store.stopObserving(key)
+        }
+
+        observedKeys = desiredKeys
+    }
+
+    mutating func stopAll(in store: QueryStore) {
+        for key in observedKeys {
+            store.stopObserving(key)
+        }
+        observedKeys = []
+    }
+}
+
 /// Native PR Review Workbench screen handling both:
 /// - `/prs` (PR queue & hub)
 /// - `/prs/:owner/:repo/:number` (full diff workbench, 4-angle AI pre-review, gated review submission,
@@ -62,6 +109,13 @@ struct PRWorkbenchScreen: View {
 
     // Transient error banner
     @State var actionError: String? = nil
+
+    // Live SSE query observation tracker
+    @State private var observationTracker = PRWorkbenchObservationTracker()
+
+    static func userFacingErrorMessage(_ error: Error) -> String {
+        (error as? APIError)?.userMessage ?? error.localizedDescription
+    }
 
     struct PRTarget: Equatable {
         var owner: String
@@ -174,6 +228,9 @@ struct PRWorkbenchScreen: View {
         .onChange(of: currentChrome, initial: true) { _, next in
             context.chrome = next
         }
+        .task(id: "\(scope.apiScope)|\(activeTarget?.key ?? "queue")") {
+            observationTracker.sync(scope: scope, target: activeTarget, in: context.store)
+        }
         .task(id: "\(scope.apiScope)|\(forceRefreshToken)") {
             context.store.load(listRequest)
         }
@@ -198,10 +255,7 @@ struct PRWorkbenchScreen: View {
             syncDraftFields(from: envelope?.activeReview.draft)
         }
         .onAppear {
-            context.store.observe(listRequest)
-            if let target = activeTarget {
-                context.store.observe(detailRequest(for: target))
-            }
+            observationTracker.sync(scope: scope, target: activeTarget, in: context.store)
             context.chrome = currentChrome
             context.onCommand = { command in
                 handleCommand(command)
@@ -211,10 +265,7 @@ struct PRWorkbenchScreen: View {
         .onDisappear {
             context.onCommand = nil
             context.find.texts = []
-            context.store.stopObserving(listRequest.key)
-            if let target = activeTarget {
-                context.store.stopObserving(detailRequest(for: target).key)
-            }
+            observationTracker.stopAll(in: context.store)
         }
         .alert(
             pendingSubmitConfirm?.isPersonaProposal == true
@@ -341,7 +392,7 @@ struct PRWorkbenchScreen: View {
         p: NativePalette
     ) -> some View {
         if let error = entry?.error, entry?.data == nil {
-            QueryErrorView(message: error.localizedDescription) {
+            QueryErrorView(message: error.userMessage) {
                 context.store.load(detailRequest(for: target))
             }
         } else if entry?.isFetching == true && entry?.data == nil {
