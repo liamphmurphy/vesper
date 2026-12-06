@@ -131,7 +131,7 @@ test("inspect returns the node's code, tokens and assets", async () => {
   assert.equal((await call(handleInspect, { body, node: "n_pay" }, "wrong")).status, 401);
 });
 
-test("HTTP server routes /internal/designs/* and enforces method, auth, import and pdf validation", async () => {
+test("HTTP server routes /internal/designs/* and enforces method, auth and import validation", async () => {
   const srv = createWorkerServer();
   await new Promise((r) => srv.listen(0, "127.0.0.1", r));
   const base = `http://127.0.0.1:${srv.address().port}`;
@@ -149,10 +149,6 @@ test("HTTP server routes /internal/designs/* and enforces method, auth, import a
     const imp = await post("/internal/designs/import", { body: minimal, page: "p_one", mermaid: "flowchart LR\nA[Start] --> B[Done]" });
     assert.equal(imp.status, 200);
     assert.equal((await imp.json()).node.type, "section");
-
-    const badPdf = await post("/internal/designs/pdf", { html: "" });
-    assert.equal(badPdf.status, 400);
-    assert.equal(typeof (await badPdf.json()).message, "string");
   } finally {
     await new Promise((r) => srv.close(r));
   }

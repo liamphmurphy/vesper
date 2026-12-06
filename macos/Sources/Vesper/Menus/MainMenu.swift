@@ -193,6 +193,7 @@ enum MainMenu {
             item("Keyboard Shortcuts", #selector(AppDelegate.showShortcuts(_:)), "/"),
             sep(),
             item("Show Logs…", #selector(AppDelegate.showLogs(_:))),
+            item("Export Diagnostics…", #selector(AppDelegate.exportDiagnostics(_:))),
             item("Vesper Repository & Docs", #selector(AppDelegate.openDocs(_:))),
         ])
         NSApp.helpMenu = helpMenu

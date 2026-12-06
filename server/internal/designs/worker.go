@@ -3,7 +3,6 @@ package designs
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,9 +15,6 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/design"
 )
 
-// DefaultWorkerURL is where the design worker lives in the compose stack.
-const DefaultWorkerURL = "http://web:3000/internal/designs"
-
 // WorkerTimeout bounds one call to the worker.
 const WorkerTimeout = 15 * time.Second
 
@@ -26,7 +22,7 @@ const WorkerTimeout = 15 * time.Second
 // degrade ("render unavailable") rather than fail the request.
 var ErrUnavailable = errors.New("the design renderer is unavailable")
 
-// Worker is the client of the Node design worker (web/lib/designs/worker.ts):
+// Worker is the client of the Node design worker (design-worker/lib/designs/worker.ts):
 // it renders a design body to a PNG and computes settled node boxes.
 type Worker struct {
 	URL    string // DESIGN_WORKER_URL
@@ -70,15 +66,11 @@ type RejectedError struct {
 
 func (e *RejectedError) Error() string { return e.Message }
 
-// Available reports whether calls can be attempted at all.
-func (w *Worker) Available() bool { return w != nil && w.Token != "" }
+// Available reports whether calls can be attempted at all: `vesper app`
+// leaves URL empty when it found no design worker to start.
+func (w *Worker) Available() bool { return w != nil && w.Token != "" && w.URL != "" }
 
-func (w *Worker) base() string {
-	if w.URL == "" {
-		return DefaultWorkerURL
-	}
-	return strings.TrimRight(w.URL, "/")
-}
+func (w *Worker) base() string { return strings.TrimRight(w.URL, "/") }
 
 func (w *Worker) post(ctx context.Context, path string, in any) (*http.Response, []byte, error) {
 	if !w.Available() {
@@ -182,7 +174,7 @@ func (w *Worker) Layout(ctx context.Context, body, page string) ([]LaidPage, err
 	return out.Pages, nil
 }
 
-// Inspect asks the worker for a node's Inspect output (web/lib/designs/inspect.ts):
+// Inspect asks the worker for a node's Inspect output (design-worker/lib/designs/inspect.ts):
 // code for target css, tailwind or react, with spacing, type, tokens and assets.
 func (w *Worker) Inspect(ctx context.Context, body, node, target string) (map[string]any, error) {
 	res, raw, err := w.post(ctx, "/inspect", map[string]string{"body": body, "node": node, "target": target})
@@ -232,86 +224,4 @@ func (w *Worker) Import(ctx context.Context, in ImportRequest) (Imported, error)
 		return out, fmt.Errorf("%w: unreadable import reply", ErrUnavailable)
 	}
 	return out, nil
-}
-
-// PDFWorkerTimeout bounds one HTML/CSS -> PDF render call (including page preview rasterisation).
-const PDFWorkerTimeout = 35 * time.Second
-
-// PDFRenderRequest is what the PDF renderer turns into a PDF document.
-type PDFRenderRequest struct {
-	HTML            string `json:"html"`
-	CSS             string `json:"css,omitempty"`
-	PageSize        any    `json:"page_size,omitempty"`
-	Orientation     string `json:"orientation,omitempty"`
-	Margins         any    `json:"margins,omitempty"`
-	HeaderHTML      string `json:"header_html,omitempty"`
-	FooterHTML      string `json:"footer_html,omitempty"`
-	PrintBackground *bool  `json:"print_background,omitempty"`
-	PreviewPages    []int  `json:"preview_pages,omitempty"`
-}
-
-// PDFPreview is one rasterised page of a rendered PDF for visual inspection.
-type PDFPreview struct {
-	Page   int
-	Width  int
-	Height int
-	PNG    []byte
-}
-
-// PDFRendered is the rendered PDF bytes, page count, page size label, and preview PNGs.
-type PDFRendered struct {
-	PDF      []byte
-	Pages    int
-	PageSize string
-	Previews []PDFPreview
-}
-
-// RenderPDF renders HTML+CSS to a PDF via the Node worker's /pdf endpoint.
-func (w *Worker) RenderPDF(ctx context.Context, in PDFRenderRequest) (PDFRendered, error) {
-	if !w.Available() {
-		return PDFRendered{}, ErrUnavailable
-	}
-	// Use a generous client timeout for headless Chromium rendering when no custom client is injected.
-	ww := *w
-	if ww.Client == nil {
-		ww.Client = &http.Client{Timeout: PDFWorkerTimeout}
-	}
-	res, raw, err := ww.post(ctx, "/pdf", in)
-	if err != nil {
-		return PDFRendered{}, err
-	}
-	if res.StatusCode != http.StatusOK {
-		return PDFRendered{}, failure(res, raw)
-	}
-	var wire struct {
-		PDFBase64 string `json:"pdf_base64"`
-		Pages     int    `json:"pages"`
-		PageSize  string `json:"page_size"`
-		Previews  []struct {
-			Page      int    `json:"page"`
-			Width     int    `json:"width"`
-			Height    int    `json:"height"`
-			PNGBase64 string `json:"png_base64"`
-		} `json:"previews"`
-	}
-	if err := json.Unmarshal(raw, &wire); err != nil || wire.PDFBase64 == "" {
-		return PDFRendered{}, fmt.Errorf("%w: unreadable PDF reply", ErrUnavailable)
-	}
-	pdfBytes, err := base64.StdEncoding.DecodeString(wire.PDFBase64)
-	if err != nil {
-		return PDFRendered{}, fmt.Errorf("%w: invalid PDF bytes", ErrUnavailable)
-	}
-	previews := make([]PDFPreview, 0, len(wire.Previews))
-	for _, p := range wire.Previews {
-		pngBytes, derr := base64.StdEncoding.DecodeString(p.PNGBase64)
-		if derr != nil {
-			continue
-		}
-		previews = append(previews, PDFPreview{Page: p.Page, Width: p.Width, Height: p.Height, PNG: pngBytes})
-	}
-	pages := wire.Pages
-	if pages < 1 {
-		pages = 1
-	}
-	return PDFRendered{PDF: pdfBytes, Pages: pages, PageSize: wire.PageSize, Previews: previews}, nil
 }

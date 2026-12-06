@@ -13,15 +13,15 @@ import (
 
 	"github.com/liamphmurphy/vesper/server/internal/agents"
 	"github.com/liamphmurphy/vesper/server/internal/apperr"
-	"github.com/liamphmurphy/vesper/server/internal/designs"
+	"github.com/liamphmurphy/vesper/server/internal/pdfrender"
 	"github.com/liamphmurphy/vesper/server/internal/runs"
 	"github.com/liamphmurphy/vesper/server/internal/wiki"
 )
 
 // PDFRenderer renders HTML+CSS into a PDF and optional page preview PNGs.
-// *designs.Worker implements it via the bundled Node worker.
+// *pdfrender.Native implements it with the Mac app's vesper-pdf helper.
 type PDFRenderer interface {
-	RenderPDF(ctx context.Context, in designs.PDFRenderRequest) (designs.PDFRendered, error)
+	RenderPDF(ctx context.Context, in pdfrender.Request) (pdfrender.Result, error)
 }
 
 // multiImageResult sends zero or more PNG preview images alongside JSON metadata
@@ -59,14 +59,14 @@ type RenderPDFIn struct {
 	Title             string        `json:"title,omitempty" jsonschema:"Title shown in the chat card and Library, e.g. Q4 Architecture Review"`
 	Filename          string        `json:"filename,omitempty" jsonschema:"PDF file name (.pdf added if omitted), e.g. q4-review.pdf"`
 	HTML              string        `json:"html" jsonschema:"HTML document or body fragment to render. Runs offline with scripts disabled (no remote URLs): use inline CSS, SVG, data: URIs, Knowledge attachments (<img src=\"attachment:<asset-id>\"> or attachment:<asset-id>/<filename>), or Library images (library:<library_item_id>). Bundled fonts: Inter, Liberation Serif, Liberation Sans, Liberation Mono."`
-	CSS               string        `json:"css,omitempty" jsonschema:"Optional print CSS appended after the base styles (supports @page, Flexbox, Grid, break-inside: avoid, and url(\"attachment:...\") / url(\"library:...\"))"`
+	CSS               string        `json:"css,omitempty" jsonschema:"Optional print CSS appended after the base styles (Flexbox, Grid, break-before/after/inside, and url(\"attachment:...\") / url(\"library:...\")). Set page size and margins with page_size, orientation and margins, not @page"`
 	PageSize          string        `json:"page_size,omitempty" jsonschema:"letter (default), a4, legal, tabloid, a5 or a3"`
 	WidthIn           *float64      `json:"width_in,omitempty" jsonschema:"Custom page width in inches (2 to 24); give with height_in instead of page_size"`
 	HeightIn          *float64      `json:"height_in,omitempty" jsonschema:"Custom page height in inches (2 to 24); give with width_in instead of page_size"`
 	Orientation       string        `json:"orientation,omitempty" jsonschema:"portrait (default) or landscape"`
 	Margins           *PDFMarginsIn `json:"margins,omitempty" jsonschema:"Page margins (default 0.6in, or 0.8in top/bottom when header_html/footer_html is set)"`
-	HeaderHTML        string        `json:"header_html,omitempty" jsonschema:"Optional running header HTML template (supports <span class=\"pageNumber\"></span> and <span class=\"totalPages\"></span>)"`
-	FooterHTML        string        `json:"footer_html,omitempty" jsonschema:"Optional running footer HTML template (supports <span class=\"pageNumber\"></span> and <span class=\"totalPages\"></span>)"`
+	HeaderHTML        string        `json:"header_html,omitempty" jsonschema:"Optional running header HTML, drawn in the top margin of every page (9pt grey by default, aligned with the side margins). Fills <span class=\"pageNumber\"></span>, <span class=\"totalPages\"></span>, <span class=\"date\"></span> and <span class=\"title\"></span>"`
+	FooterHTML        string        `json:"footer_html,omitempty" jsonschema:"Optional running footer HTML, drawn in the bottom margin of every page (9pt grey by default, aligned with the side margins). Fills <span class=\"pageNumber\"></span>, <span class=\"totalPages\"></span>, <span class=\"date\"></span> and <span class=\"title\"></span>"`
 	PrintBackground   *bool         `json:"print_background,omitempty" jsonschema:"Include CSS background colors and graphics; true when omitted"`
 	PreviewPages      []int         `json:"preview_pages,omitempty" jsonschema:"1-based page numbers to return as PNG previews for visual QA (up to 4; defaults to [1, 2]). Pass [] to skip previews."`
 	PreviewOnly       bool          `json:"preview_only,omitempty" jsonschema:"When true, render and return preview PNGs without saving to Library or Knowledge yet so you can inspect and refine the layout first"`
@@ -124,7 +124,7 @@ func formatPDFDetail(pages int, pageSize string) string {
 	return fmt.Sprintf("%d %s · %s", pages, unit, strings.TrimSpace(pageSize))
 }
 
-// renderPDF renders HTML/CSS to a PDF via the sandboxed Node worker, saves it
+// renderPDF renders HTML/CSS to a PDF offline with the native helper, saves it
 // to the person's Library (and optionally Knowledge assets), and returns PNG
 // previews of the rendered pages so any persona can visually QA its work.
 func renderPDF(ctx context.Context, d Deps, c agents.Caller, in RenderPDFIn) (any, error) {
@@ -166,45 +166,29 @@ func renderPDF(ctx context.Context, d Deps, c agents.Caller, in RenderPDFIn) (an
 		return nil, err
 	}
 
-	req := designs.PDFRenderRequest{
+	req := pdfrender.Request{
 		HTML:            resolvedHTML,
 		CSS:             resolvedCSS,
-		Orientation:     strings.TrimSpace(in.Orientation),
+		PageSize:        in.PageSize,
+		WidthIn:         in.WidthIn,
+		HeightIn:        in.HeightIn,
+		Orientation:     in.Orientation,
 		HeaderHTML:      resolvedHeader,
 		FooterHTML:      resolvedFooter,
+		Title:           strings.TrimSpace(in.Title),
 		PrintBackground: in.PrintBackground,
 		PreviewPages:    in.PreviewPages,
 	}
-	if in.WidthIn != nil {
-		req.PageSize = map[string]float64{"width_in": *in.WidthIn, "height_in": *in.HeightIn}
-	} else if s := strings.TrimSpace(in.PageSize); s != "" {
-		req.PageSize = s
-	}
 	if in.Margins != nil {
-		m := map[string]string{}
-		if s := strings.TrimSpace(in.Margins.Top); s != "" {
-			m["top"] = s
-		}
-		if s := strings.TrimSpace(in.Margins.Right); s != "" {
-			m["right"] = s
-		}
-		if s := strings.TrimSpace(in.Margins.Bottom); s != "" {
-			m["bottom"] = s
-		}
-		if s := strings.TrimSpace(in.Margins.Left); s != "" {
-			m["left"] = s
-		}
-		if len(m) > 0 {
-			req.Margins = m
-		}
+		req.Margins = pdfrender.Margins{Top: in.Margins.Top, Right: in.Margins.Right, Bottom: in.Margins.Bottom, Left: in.Margins.Left}
 	}
 
 	rendered, err := d.PDF.RenderPDF(ctx, req)
-	var rejected *designs.RejectedError
+	var rejected *pdfrender.RejectedError
 	switch {
 	case errors.As(err, &rejected):
 		return nil, apperr.Invalid("html", "%s", rejected.Message)
-	case errors.Is(err, designs.ErrUnavailable):
+	case errors.Is(err, pdfrender.ErrUnavailable):
 		return nil, apperr.Conflict("PDF renderer unavailable: %s", err.Error())
 	case err != nil:
 		return nil, err

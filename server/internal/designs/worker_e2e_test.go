@@ -91,10 +91,6 @@ func TestWorkerLiveDesignWorkerE2E(t *testing.T) {
 	if imp, err := w.Import(ctx, ImportRequest{Body: minimal, Page: "p_one", Mermaid: &mmd}); err != nil || imp.Node["type"] != "section" {
 		t.Fatalf("Import: err=%v node=%+v", err, imp.Node)
 	}
-	var rej *RejectedError
-	if _, err := w.RenderPDF(ctx, PDFRenderRequest{HTML: ""}); !errors.As(err, &rej) || rej.Status != 400 {
-		t.Fatalf("expected 400 RejectedError for empty PDF HTML, got %v", err)
-	}
 	if _, err := (&Worker{URL: w.URL, Token: "wrong-token"}).Layout(ctx, acceptance, ""); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("expected ErrUnavailable for bad token, got %v", err)
 	}

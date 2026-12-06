@@ -101,7 +101,7 @@ public struct StackLaunch: Sendable {
 
     public var arguments: [String] { ["app", "-data-dir", dataDirectory.path, "-addr", address] }
 
-    /// The environment `vesper app` runs with: inherit, then set ours; never VESPER_NO_SIGNIN or VESPER_NODE_RUN_AS_NODE.
+    /// The environment `vesper app` runs with: inherit, then set ours; never VESPER_NO_SIGNIN.
     public func environment(base: [String: String] = ProcessInfo.processInfo.environment) -> [String: String] {
         var env = base
         env["SECRETS_KEY"] = secretsKey
@@ -126,7 +126,6 @@ public struct StackLaunch: Sendable {
         }
         env["VESPER_APP_SIGN_IN_CODE"] = "stdout"
         env.removeValue(forKey: "VESPER_NO_SIGNIN")
-        env.removeValue(forKey: "VESPER_NODE_RUN_AS_NODE")
         return env
     }
 

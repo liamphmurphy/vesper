@@ -81,7 +81,6 @@ func (s *Service) Run(ctx context.Context, wsID uuid.UUID) Report {
 	checks := []Check{
 		s.checkPostgres(ctx),
 		s.checkVMRuntime(),
-		s.checkSafariExtension(ctx, wsID),
 		s.checkLocalModels(ctx, wsID),
 		s.checkTailscale(ctx),
 		s.checkMessagingBridge(ctx, wsID),
@@ -193,41 +192,6 @@ func (s *Service) checkVMRuntime() Check {
 			c.Detail = fmt.Sprintf("MicroVM image directory present at %s", vmDir)
 		}
 	}
-	return c
-}
-
-func (s *Service) checkSafariExtension(ctx context.Context, wsID uuid.UUID) Check {
-	c := Check{
-		ID:       "safari_extension",
-		Name:     "Safari Extension Pairing",
-		Category: "integrations",
-	}
-	if s.pool == nil || wsID == uuid.Nil {
-		c.Status = StatusWarn
-		c.Summary = "Not paired (offline check)"
-		return c
-	}
-	var count int
-	err := s.pool.QueryRow(ctx, `
-		SELECT count(*)
-		FROM browser_extension_tokens t
-		JOIN users u ON u.id = t.user_id
-		WHERE u.workspace_id = $1
-	`, wsID).Scan(&count)
-	if err != nil {
-		c.Status = StatusError
-		c.Summary = "Safari extension status query failed"
-		c.Detail = err.Error()
-		return c
-	}
-	if count == 0 {
-		c.Status = StatusWarn
-		c.Summary = "No active Safari extension paired"
-		c.Detail = "Open Vesper Settings → Browser Extension to pair Safari for read-only snapshots."
-		return c
-	}
-	c.Status = StatusOK
-	c.Summary = fmt.Sprintf("%d paired Safari extension(s)", count)
 	return c
 }
 

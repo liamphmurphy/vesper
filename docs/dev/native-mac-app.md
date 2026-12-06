@@ -69,6 +69,7 @@ process and supervises it.
 Vesper.app/Contents/
   MacOS/Vesper                    Swift app (macos/)
   Resources/bin/vesper            Go binary, ad-hoc signed with deploy/microvm/vz.entitlements
+  Resources/bin/vesper-pdf        offline WebKit + PDFKit renderer behind render_pdf (server/internal/pdfrender)
   Resources/postgres/             relocatable Postgres 17 (scripts/bundle-postgres-darwin.sh)
   Resources/web/                  static UI (index.html, assets/) + design-worker/ (server.mjs, resvg addon)
   Resources/node/bin/node         official Node 24 darwin-arm64 binary (runs the design worker)
@@ -93,6 +94,41 @@ Keychain and privacy grants survive rebuilds) or ad hoc (`-`) when unset.
   `secrets-key:<absolute data dir path>`, so a key made for one data dir never stands in for
   another's migration). If neither exists, generate 32 random bytes (base64). Never log it.
 - Never run two Vesper builds at the same time (one Postgres data dir).
+
+### Crash reports and diagnostics (MetricKit)
+
+There is no crash telemetry leaving the machine; MetricKit reports are kept locally.
+`VesperCore/Diagnostics/MetricKitCollector.swift` subscribes to `MXMetricManager` first thing
+at launch (`AppDelegate` on the Mac, `CompanionAppDelegate` on iOS) and also reads the past
+payloads it hasn't seen. `DiagnosticsStore` writes each payload's JSON as
+`2026-12-05T10-11-12Z-diagnostic.json` (or `-metric`), skips exact duplicates, and keeps the
+newest 50 files from the last 30 days.
+
+- Mac: `<data dir>/diagnostics/`. Help › Export Diagnostics… saves every report as one JSON
+  array (`[{"file", "kind", "payload"}]`); with none yet it says so and opens the folder.
+- iOS companion: `Application Support/Diagnostics` in the app container. More › Diagnostics
+  shows the count and shares the same combined export.
+- The system delivers payloads at most once a day, and only for builds and devices where
+  MetricKit collects (a crash caught by an attached debugger isn't reported). A crash is
+  delivered on the next launch, not as it happens. The collector uses `MXMetricManager`: its
+  replacement, `MetricManager`, needs macOS/iOS 27.
+
+### PDF rendering (`vesper-pdf`)
+
+`render_pdf` renders with `vesper-pdf` (`macos/Sources/VesperPDF`), which `vesper app` runs once
+per render: JSON on stdin, `document.pdf` and `page-N.png` previews in a temp directory, a JSON
+summary on stdout, exit 2 for a rejected request. The Go side (`server/internal/pdfrender`)
+validates the request and assembles the document, so that part is tested on Linux too.
+
+- WebKit paginates through `NSPrintOperation` with page scripts off, a non-persistent data store,
+  Safe Browsing off, and a content rule list that blocks every load except `data:` URIs and the
+  bundled fonts it serves on `vesper-pdf://fonts/` (from the design worker's `fonts/`).
+- WebKit has no print header/footer templates: each is printed as its own document, one page per
+  body page, and drawn into the margin with CoreGraphics. `pageNumber`, `totalPages`, `date` and
+  `title` are filled by per-page CSS, since scripts are off.
+- PDFKit counts pages and draws previews (at most 900 px wide).
+- It needs a logged-in GUI session, which Vesper.app's children have. Its render tests
+  (`VesperPDFTests`) skip without one, as from a bare SSH shell.
 
 ## Contracts
 

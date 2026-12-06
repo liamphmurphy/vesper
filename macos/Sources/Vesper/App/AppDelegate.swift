@@ -10,11 +10,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var pendingLinks: [URL] = []
     private var launched = false
     private let companionBonjour = CompanionBonjourAdvertiser()
+    private var diagnostics: MetricKitCollector?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let env = ProcessInfo.processInfo.environment
         let dataDir = Self.resolveDataDirectory(env)
         vlog("data dir: \(dataDir.path)")
+        // Before anything else, so the last launch's crash is stored even if this one fails early.
+        let diagnostics = MetricKitCollector(store: DiagnosticsStore(directory: DiagnosticsStore.directory(inDataDirectory: dataDir)))
+        diagnostics.start()
+        self.diagnostics = diagnostics
 
         // Initialize the bridge (and its per-launch bearer secret) before spawning `vesper app`
         // so we can pass VESPER_APPLE_FOUNDATION_TOKEN in the supervised backend's environment.
@@ -203,6 +208,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc func checkForUpdates(_ sender: Any?) { actions.checkForUpdates() }
     @objc func restartStack(_ sender: Any?) { actions.restartStack() }
     @objc func showLogs(_ sender: Any?) { actions.showLogs() }
+    @objc func exportDiagnostics(_ sender: Any?) {
+        guard let diagnostics else { return }
+        DiagnosticsExport.run(store: diagnostics.store)
+    }
     @objc func openDocs(_ sender: Any?) {
         NSWorkspace.shared.open(URL(string: "https://github.com/liamphmurphy/vesper")!)
     }

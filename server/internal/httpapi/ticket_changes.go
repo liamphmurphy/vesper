@@ -55,7 +55,7 @@ func (s *Server) agentDeps() agentapi.Deps {
 			return s.dispatchCustomAppAPI(ctx, user, method, cleaned, body)
 		},
 		Files:                 s,
-		PDF:                   s.DesignWorker,
+		PDF:                   s.PDF,
 		Music:                 s.musicRunner(),
 		WebFetchTransport:     s.WebFetchTransport,
 		WebFetchAllowInsecure: s.WebFetchAllowInsecure,

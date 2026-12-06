@@ -25,13 +25,13 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/wiki"
 )
 
-// The Safari extension's API (docs/dev/safari-extension.md has every route).
-// /api/v1/browser-extension/* takes the extension's bearer token instead of a
+// The built-in browser's API.
+// /api/v1/browser-extension/* takes the browser's bearer token instead of a
 // browser session, and nothing else takes that token. The Mac app mints it
 // through the session-authenticated POST /api/v1/browser-extension-token.
 const browserExtensionPrefix = "/api/v1/browser-extension/"
 
-// clippingsFolder is where pages clipped from Safari land in Knowledge.
+// clippingsFolder is where pages clipped from the built-in browser land in Knowledge.
 const clippingsFolder = "Clippings"
 
 func (s *Server) browserExt() *browserext.Service {
@@ -135,7 +135,7 @@ func browserPageError(err error) error {
 func (s *Server) browserExtensionRoutes(mux *http.ServeMux) {
 	reply := func(w http.ResponseWriter, r *http.Request, result any, status int, err error) {
 		if errors.Is(err, errBrowserExtensionToken) {
-			writeError(w, http.StatusUnauthorized, api.Unauthenticated, "the Safari extension's token was refused: reopen Vesper to renew it", "")
+			writeError(w, http.StatusUnauthorized, api.Unauthenticated, "the built-in browser's token was refused: reopen Vesper to renew it", "")
 			return
 		}
 		if err != nil {

@@ -103,6 +103,8 @@ type Server struct {
 	Exporter *transfer.Exporter
 	// DesignWorker renders designs; nil leaves renders unavailable.
 	DesignWorker *designs.Worker
+	// PDF renders render_pdf's HTML to PDF; nil leaves render_pdf unavailable.
+	PDF agentapi.PDFRenderer
 	// Usage keeps harness plan-usage readings for the activity orb; nil
 	// leaves the orb without usage.
 	Usage *usage.Service
@@ -306,7 +308,7 @@ func personFacing(path string) bool {
 	case path == "/api/v1/health", path == SignInPath, path == AuthStatusPath, path == AuthSetupPath, path == AuthLoginPath, path == CompanionPairPath, path == connectors.CallbackPath, strings.HasPrefix(path, "/api/v1/agent/"):
 		return false
 	case strings.HasPrefix(path, browserExtensionPrefix):
-		// The Safari extension: its own bearer token (browserExtensionAuth), not a session.
+		// The built-in browser: its own bearer token (browserExtensionAuth), not a session.
 		return false
 	case strings.HasPrefix(path, automationWebhookPrefix):
 		// Inbound local/Tailscale automation webhooks authenticate via X-Vesper-Webhook-Secret.

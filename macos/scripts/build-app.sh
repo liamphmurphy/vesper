@@ -191,7 +191,7 @@ if [[ "${hardened_runtime}" == "1" ]]; then
   sign_macho --entitlements "${node_entitlements}" "${contents}/Resources/node/bin/node" 2>&1 | grep -v 'replacing existing signature' || true
 fi
 sign_macho --entitlements "${vz_entitlements}" "${contents}/Resources/bin/vesper" 2>&1 | grep -v 'replacing existing signature' || true
-for helper in vesper-embed vesper-matte; do
+for helper in vesper-embed vesper-matte vesper-pdf; do
   if [[ -x "${contents}/Resources/bin/${helper}" ]]; then
     sign_macho "${contents}/Resources/bin/${helper}" 2>&1 | grep -v 'replacing existing signature' || true
   fi
