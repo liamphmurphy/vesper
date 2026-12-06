@@ -86,14 +86,12 @@ final class KnowledgeInspectorLogicTests: XCTestCase {
         XCTAssertEqual(model.activeTabId, KnowledgeInspectorLogic.outlineTabId)
         XCTAssertEqual(
             model.tabs.map(\.id),
-            ["chat", "outline", "links", "related", "properties", "query", "history", "reviews", "calendar"]
+            ["chat", "outline", "links", "related", "properties", "query", "history", "reviews"]
         )
         XCTAssertEqual(model.tabs.first(where: { $0.id == "chat" })?.kind, .native)
         XCTAssertNil(model.tabs.first(where: { $0.id == "chat" })?.panel)
         XCTAssertEqual(model.tabs.first(where: { $0.id == "outline" })?.sections?.first?.aside, "2")
         XCTAssertEqual(model.tabs.first(where: { $0.id == "reviews" })?.unread, true)
-        XCTAssertEqual(model.tabs.first(where: { $0.id == "calendar" })?.kind, .native)
-        XCTAssertNil(model.tabs.first(where: { $0.id == "calendar" })?.panel)
     }
 
     func testBuildInspectorModelForNonMarkdownPageOmitsOutline() {
@@ -128,7 +126,7 @@ final class KnowledgeInspectorLogicTests: XCTestCase {
             open: true,
             activeTabId: "links"
         )
-        XCTAssertEqual(model.tabs.map(\.id), ["chat", "calendar"])
+        XCTAssertEqual(model.tabs.map(\.id), ["chat"])
         XCTAssertEqual(model.activeTabId, "chat")
         XCTAssertEqual(model.tabs[0].kind, .native)
         XCTAssertNil(model.tabs[0].panel)
