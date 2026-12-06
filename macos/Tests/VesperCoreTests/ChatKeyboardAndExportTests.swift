@@ -130,4 +130,54 @@ final class ChatKeyboardAndExportTests: XCTestCase {
         XCTAssertEqual(doc.body.count, 1)
         XCTAssertEqual(ChatExportLogic.defaultFileName(title: "Architecture Review!", ext: "pdf"), "architecture-review.pdf")
     }
+
+    func testDigitKeyAndActiveChoicesCardResolution() {
+        XCTAssertEqual(
+            ChatKeyboardNavLogic.digitKeyIndex(charactersIgnoringModifiers: "1", command: false, shift: false, option: false, control: false),
+            0
+        )
+        XCTAssertEqual(
+            ChatKeyboardNavLogic.digitKeyIndex(charactersIgnoringModifiers: "6", command: false, shift: false, option: false, control: false),
+            5
+        )
+        XCTAssertNil(
+            ChatKeyboardNavLogic.digitKeyIndex(charactersIgnoringModifiers: "0", command: false, shift: false, option: false, control: false)
+        )
+        XCTAssertNil(
+            ChatKeyboardNavLogic.digitKeyIndex(charactersIgnoringModifiers: "1", command: true, shift: false, option: false, control: false)
+        )
+        XCTAssertNil(
+            ChatKeyboardNavLogic.digitKeyIndex(charactersIgnoringModifiers: "a", command: false, shift: false, option: false, control: false)
+        )
+
+        let choicesBody = """
+        Pick one:
+        ```choices
+        Which path?
+        - Option A | Fast
+        - Option B | Thorough
+        ```
+        """
+        let unanswered = [
+            makeMessage(id: "m1", seq: 1, role: .user, body: "Go"),
+            makeMessage(id: "m2", seq: 2, role: .assistant, body: choicesBody),
+        ]
+        let card = ChatKeyboardNavLogic.activeChoicesCard(in: unanswered)
+        XCTAssertEqual(card?.options.map(\.label), ["Option A", "Option B"])
+        XCTAssertEqual(card?.optionIndex(forDigitKey: "1"), 0)
+        XCTAssertEqual(card?.optionIndex(forDigitKey: "2"), 1)
+        XCTAssertNil(card?.optionIndex(forDigitKey: "3"))
+        XCTAssertEqual(card?.nextHighlightedIndex(from: nil, delta: 1), 0)
+        XCTAssertEqual(card?.nextHighlightedIndex(from: nil, delta: -1), 1)
+        XCTAssertEqual(card?.nextHighlightedIndex(from: 0, delta: 1), 1)
+        XCTAssertEqual(card?.nextHighlightedIndex(from: 1, delta: 1), 1)
+        XCTAssertEqual(ChatChoicesCard.customPrompt("  Use SQLite instead  "), "Use SQLite instead")
+        XCTAssertNil(ChatChoicesCard.customPrompt("   \n  "))
+
+        // Once the user replies, the choices card is no longer active.
+        let answered = unanswered + [
+            makeMessage(id: "m3", seq: 3, role: .user, body: "Going with: Option A"),
+        ]
+        XCTAssertNil(ChatKeyboardNavLogic.activeChoicesCard(in: answered))
+    }
 }

@@ -15,6 +15,50 @@ extension Tone {
     }
 }
 
+// MARK: - Inline Card Focus Registry
+
+/// Tracks whether an inline interactive chat card (`choices`, `ask`, `quiz`) currently holds
+/// keyboard focus so `ChatScreen`'s window-level bare-digit shortcut defers to the focused card.
+@MainActor
+final class ChatInlineCardFocusRegistry {
+    static let shared = ChatInlineCardFocusRegistry()
+    private var focusedCards: Set<UUID> = []
+
+    var hasFocusedCard: Bool { !focusedCards.isEmpty }
+
+    func setFocused(_ isFocused: Bool, id: UUID) {
+        if isFocused {
+            focusedCards.insert(id)
+        } else {
+            focusedCards.remove(id)
+        }
+    }
+}
+
+/// Compact monospace keycap pill rendered next to keyboard-selectable question options.
+struct ChatShortcutKeycap: View {
+    @Environment(\.vesperTheme) private var theme
+    let label: String
+    var active: Bool = false
+
+    var body: some View {
+        let p = theme.palette
+        Text(label)
+            .font(.system(size: max(9.5, theme.pointSize(.micro)), weight: .semibold, design: .monospaced))
+            .foregroundStyle(active ? p.accent : p.tertiaryText)
+            .frame(minWidth: 17, minHeight: 17)
+            .padding(.horizontal, label.count > 1 ? 4 : 2)
+            .background(
+                active ? p.accent.opacity(0.14) : p.surface,
+                in: RoundedRectangle(cornerRadius: 4)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 4)
+                    .stroke(active ? p.accent.opacity(0.6) : p.border)
+            )
+    }
+}
+
 // MARK: - Choices Card
 
 struct ChatChoicesCardView: View {
@@ -23,7 +67,32 @@ struct ChatChoicesCardView: View {
     let card: ChatChoicesCard
     let chosenOption: String?
     let disabled: Bool
+    var hasSubsequentReply: Bool = false
     let onSelect: @MainActor (String) -> Void
+
+    @State private var focusToken = UUID()
+    @State private var highlightedIndex: Int? = nil
+    @State private var showCustomInput = false
+    @State private var customDraft = ""
+    @FocusState private var cardFocused: Bool
+    @FocusState private var customFieldFocused: Bool
+
+    private var isInteractive: Bool {
+        !disabled && chosenOption == nil && !hasSubsequentReply
+    }
+
+    private func pickOption(at index: Int) {
+        guard isInteractive, index >= 0, index < card.options.count else { return }
+        onSelect(ChatChoicesCard.choicePrompt(card.options[index].label))
+    }
+
+    private func submitCustom() {
+        guard isInteractive, let prompt = ChatChoicesCard.customPrompt(customDraft) else { return }
+        customDraft = ""
+        showCustomInput = false
+        customFieldFocused = false
+        onSelect(prompt)
+    }
 
     var body: some View {
         let p = theme.palette
@@ -34,16 +103,23 @@ struct ChatChoicesCardView: View {
                     .foregroundStyle(p.text)
             }
             VStack(alignment: .leading, spacing: 6) {
-                ForEach(Array(card.options.enumerated()), id: \.offset) { _, option in
+                ForEach(Array(card.options.enumerated()), id: \.offset) { idx, option in
                     let isChosen = chosenOption == option.label
+                    let isHighlighted = isInteractive && highlightedIndex == idx
                     Button {
-                        onSelect(ChatChoicesCard.choicePrompt(option.label))
+                        highlightedIndex = idx
+                        pickOption(at: idx)
                     } label: {
                         HStack(alignment: .top, spacing: 8) {
-                            Image(systemName: isChosen ? "checkmark.circle.fill" : "circle")
-                                .imageScale(.small)
-                                .foregroundStyle(isChosen ? p.accent : p.tertiaryText)
-                                .padding(.top, 2)
+                            if isInteractive {
+                                ChatShortcutKeycap(label: "\(idx + 1)", active: isHighlighted)
+                                    .padding(.top, 1)
+                            } else {
+                                Image(systemName: isChosen ? "checkmark.circle.fill" : "circle")
+                                    .imageScale(.small)
+                                    .foregroundStyle(isChosen ? p.accent : p.tertiaryText)
+                                    .padding(.top, 2)
+                            }
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(option.label)
                                     .font(.system(size: theme.pointSize(.body), weight: .medium))
@@ -58,20 +134,127 @@ struct ChatChoicesCardView: View {
                         }
                         .padding(.horizontal, 10)
                         .padding(.vertical, 8)
-                        .background(isChosen ? p.selected : p.surface, in: RoundedRectangle(cornerRadius: 8))
+                        .background(
+                            isChosen ? p.selected : (isHighlighted ? p.accent.opacity(0.08) : p.surface),
+                            in: RoundedRectangle(cornerRadius: 8)
+                        )
                         .overlay(
                             RoundedRectangle(cornerRadius: 8)
-                                .stroke(isChosen ? p.accent : p.border)
+                                .stroke(isChosen || isHighlighted ? p.accent : p.border)
                         )
                     }
                     .buttonStyle(.plain)
                     .disabled(disabled || chosenOption != nil)
                 }
+
+                if isInteractive {
+                    if showCustomInput {
+                        HStack(spacing: 6) {
+                            TextField("Type a custom answer…", text: $customDraft)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: theme.pointSize(.body)))
+                                .focused($customFieldFocused)
+                                .onSubmit { submitCustom() }
+                            Button("Send") { submitCustom() }
+                                .buttonStyle(.vesper(.primary))
+                                .disabled(ChatChoicesCard.customPrompt(customDraft) == nil)
+                            Button {
+                                showCustomInput = false
+                                customFieldFocused = false
+                                customDraft = ""
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .imageScale(.small)
+                                    .foregroundStyle(p.tertiaryText)
+                            }
+                            .buttonStyle(.plain)
+                            .help("Cancel custom answer")
+                        }
+                        .padding(.top, 2)
+                    } else {
+                        HStack(spacing: 8) {
+                            Button {
+                                showCustomInput = true
+                                customFieldFocused = true
+                            } label: {
+                                HStack(spacing: 6) {
+                                    ChatShortcutKeycap(label: "O")
+                                    Text("Other…")
+                                        .font(.system(size: theme.pointSize(.small), weight: .medium))
+                                        .foregroundStyle(p.secondaryText)
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 5)
+                                .background(p.surface, in: RoundedRectangle(cornerRadius: 7))
+                                .overlay(RoundedRectangle(cornerRadius: 7).stroke(p.border))
+                            }
+                            .buttonStyle(.plain)
+
+                            Spacer(minLength: 4)
+
+                            Text("1–\(card.options.count) to pick · ↑↓ + Return")
+                                .font(.system(size: theme.pointSize(.micro)))
+                                .foregroundStyle(p.tertiaryText)
+                        }
+                        .padding(.top, 2)
+                    }
+                }
             }
         }
         .padding(12)
         .background(theme.swiftUIColor("surface-sunken", fallback: p.surface), in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(cardFocused && isInteractive ? p.accent.opacity(0.6) : p.border))
+        .focusable(isInteractive)
+        .focused($cardFocused)
+        .focusEffectDisabled()
+        .onChange(of: cardFocused || customFieldFocused) { _, focused in
+            ChatInlineCardFocusRegistry.shared.setFocused(focused, id: focusToken)
+        }
+        .onDisappear {
+            ChatInlineCardFocusRegistry.shared.setFocused(false, id: focusToken)
+        }
+        .onKeyPress(phases: .down) { press in
+            guard isInteractive, !customFieldFocused else {
+                if customFieldFocused && press.key == .escape {
+                    showCustomInput = false
+                    customFieldFocused = false
+                    return .handled
+                }
+                return .ignored
+            }
+            if press.modifiers.isEmpty, let idx = card.optionIndex(forDigitKey: press.characters) {
+                pickOption(at: idx)
+                return .handled
+            }
+            if press.modifiers.isEmpty {
+                switch press.key {
+                case .downArrow:
+                    highlightedIndex = card.nextHighlightedIndex(from: highlightedIndex, delta: 1)
+                    return .handled
+                case .upArrow:
+                    highlightedIndex = card.nextHighlightedIndex(from: highlightedIndex, delta: -1)
+                    return .handled
+                case .return:
+                    if let highlightedIndex {
+                        pickOption(at: highlightedIndex)
+                        return .handled
+                    }
+                case .escape:
+                    if highlightedIndex != nil {
+                        highlightedIndex = nil
+                        return .handled
+                    }
+                default:
+                    let lower = press.characters.lowercased()
+                    if lower == "o" || lower == "0" {
+                        showCustomInput = true
+                        customFieldFocused = true
+                        return .handled
+                    }
+                }
+            }
+            return .ignored
+        }
     }
 }
 

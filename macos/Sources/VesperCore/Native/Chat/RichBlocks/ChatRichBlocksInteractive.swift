@@ -319,6 +319,71 @@ public struct ChatAskSpec: ChatRichBlockSpec {
         fields.filter { $0.required && !Self.isAnswered(answers[$0.id]) }.map(\.label)
     }
 
+    // MARK: Keyboard navigation
+
+    /// Field IDs that support direct keyboard option picking (`1`–`9` or Space toggle).
+    public var keyboardSelectableFieldIds: [String] {
+        fields.compactMap { field in
+            switch field.type {
+            case .single, .multi:
+                return field.options.isEmpty ? nil : field.id
+            case .toggle:
+                return field.id
+            case .text, .longtext, .number, .slider, .date:
+                return nil
+            }
+        }
+    }
+
+    /// Resolves the active keyboard-selectable field ID, defaulting to the first unanswered
+    /// required selectable field, then the first selectable field.
+    public func resolveActiveFieldId(_ current: String?, answers: [String: Answer] = [:]) -> String? {
+        let ids = keyboardSelectableFieldIds
+        if let current, ids.contains(current) { return current }
+        if let firstMissingRequired = fields.first(where: { ids.contains($0.id) && $0.required && !Self.isAnswered(answers[$0.id]) }) {
+            return firstMissingRequired.id
+        }
+        return ids.first
+    }
+
+    /// Steps the active keyboard-selectable field ID up (`delta < 0`) or down (`delta > 0`).
+    public func stepActiveFieldId(from current: String?, delta: Int, answers: [String: Answer] = [:]) -> String? {
+        let ids = keyboardSelectableFieldIds
+        guard !ids.isEmpty, delta != 0 else { return nil }
+        guard let resolved = resolveActiveFieldId(current, answers: answers),
+              let idx = ids.firstIndex(of: resolved) else {
+            return ids.first
+        }
+        let next = max(0, min(ids.count - 1, idx + (delta > 0 ? 1 : -1)))
+        return ids[next]
+    }
+
+    /// Applies a 1-based digit key (`"1"`...`"9"`) to a `.single` or `.multi` field, returning the
+    /// next `Answer`, or `nil` if the key does not map to an option on `field`.
+    public static func applyingDigitKey(_ key: String, to field: Field, current: Answer?) -> Answer? {
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count == 1,
+              let digit = Int(trimmed),
+              digit >= 1,
+              digit <= min(9, field.options.count) else {
+            return nil
+        }
+        let option = field.options[digit - 1]
+        let picks: [String] = if case .choices(let c)? = current { c } else { [] }
+        switch field.type {
+        case .single:
+            return .choices(picks.contains(option) ? [] : [option])
+        case .multi:
+            let on = picks.contains(option)
+            let next = on
+                ? picks.filter { $0 != option }
+                : field.options.filter { picks.contains($0) || $0 == option }
+            return .choices(next)
+        case .text, .longtext, .number, .slider, .date, .toggle:
+            return nil
+        }
+    }
+
     /// An answer as written in the reply: picks joined with ", ", numbers without trailing zeros,
     /// dates yyyy-MM-dd, toggles Yes/No, and "—" for anything unanswered.
     public static func displayValue(_ answer: Answer?) -> String {

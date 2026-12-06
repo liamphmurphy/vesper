@@ -117,6 +117,39 @@ final class ChatRichBlocksInteractiveTests: XCTestCase {
         XCTAssertEqual(spec.submittedAnswers(nextMessageBody: reply), ["a": "x", "b": "y"])
     }
 
+    func testAskKeyboardFieldNavigationAndDigitSelection() throws {
+        let spec = try ask(askExample)
+        XCTAssertEqual(spec.keyboardSelectableFieldIds, ["platforms", "persist"])
+
+        // Defaults to the first unanswered required selectable field ("persist"), not "platforms".
+        let initial = spec.effectiveAnswers(drafts: [:])
+        XCTAssertEqual(spec.resolveActiveFieldId(nil, answers: initial), "persist")
+        XCTAssertEqual(spec.stepActiveFieldId(from: "persist", delta: -1, answers: initial), "platforms")
+        XCTAssertEqual(spec.stepActiveFieldId(from: "platforms", delta: -1, answers: initial), "platforms")
+        XCTAssertEqual(spec.stepActiveFieldId(from: "platforms", delta: 1, answers: initial), "persist")
+
+        // Single-select digit picking selects and toggles cleanly.
+        let singleField = spec.fields[1]
+        XCTAssertEqual(ChatAskSpec.applyingDigitKey("1", to: singleField, current: nil), .choices(["Yes"]))
+        XCTAssertEqual(ChatAskSpec.applyingDigitKey("1", to: singleField, current: .choices(["Yes"])), .choices([]))
+        XCTAssertNil(ChatAskSpec.applyingDigitKey("3", to: singleField, current: nil))
+
+        // Multi-select digit picking toggles while preserving option order.
+        let multiField = spec.fields[0]
+        XCTAssertEqual(
+            ChatAskSpec.applyingDigitKey("3", to: multiField, current: .choices(["macOS"])),
+            .choices(["macOS", "Web"])
+        )
+        XCTAssertEqual(
+            ChatAskSpec.applyingDigitKey("1", to: multiField, current: .choices(["macOS", "Web"])),
+            .choices(["Web"])
+        )
+        XCTAssertNil(ChatAskSpec.applyingDigitKey("0", to: multiField, current: nil))
+
+        // Non-choice fields ignore digits.
+        XCTAssertNil(ChatAskSpec.applyingDigitKey("1", to: spec.fields[4], current: nil))
+    }
+
     // MARK: - quiz
 
     private let quizExample = #"{"title":"Swift concurrency","deck":"Swift","cards":[{"front":"What does @MainActor guarantee?","back":"The code runs on the main actor, so UI state is touched from one place."},{"front":"When does a Task inherit its actor?","back":"An unstructured `Task { }` inherits the caller's actor; `Task.detached` doesn't."}]}"#

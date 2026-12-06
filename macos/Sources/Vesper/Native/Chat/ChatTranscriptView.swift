@@ -1886,6 +1886,7 @@ private struct ChatMessageRowView: View, Equatable {
                 card: card,
                 chosenOption: card.chosenOption(nextMessageBody: nextMessageBody),
                 disabled: isRunning,
+                hasSubsequentReply: nextMessageBody != nil,
                 onSelect: fireReply
             )
         case .recommend(let cards):

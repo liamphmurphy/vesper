@@ -61,6 +61,41 @@ public enum ChatKeyboardNavLogic {
     public static func lastAssistantReplyBody(in messages: [API.ChatMessage]) -> String? {
         messages.last(where: { $0.role == .assistant && !$0.bodyMd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })?.bodyMd
     }
+
+    /// Returns a 0-based index (`0..<9`) for an unmodified digit key `"1"`...`"9"`, else nil.
+    public static func digitKeyIndex(
+        charactersIgnoringModifiers: String?,
+        command: Bool,
+        shift: Bool,
+        option: Bool,
+        control: Bool
+    ) -> Int? {
+        guard !command, !shift, !option, !control,
+              let chars = charactersIgnoringModifiers,
+              chars.count == 1,
+              let scalar = chars.unicodeScalars.first,
+              scalar.value >= UInt32(UnicodeScalar("1").value),
+              scalar.value <= UInt32(UnicodeScalar("9").value) else {
+            return nil
+        }
+        return Int(scalar.value - UInt32(UnicodeScalar("1").value))
+    }
+
+    /// Returns the unanswered `choices` card on the latest message if the last non-system message
+    /// is an assistant reply containing a `choices` fence (so bare `1`–`6` can pick it).
+    public static func activeChoicesCard(in messages: [API.ChatMessage]) -> ChatChoicesCard? {
+        guard let last = messages.last(where: { $0.role == .user || $0.role == .assistant }),
+              last.role == .assistant else {
+            return nil
+        }
+        let parsed = ChatTranscriptLogic.parseMessage(last.bodyMd, extractSources: true)
+        for segment in parsed.segments.reversed() {
+            if case .choices(let card) = segment {
+                return card
+            }
+        }
+        return nil
+    }
 }
 
 // MARK: - Full-Chat Export (Markdown, PDF via PrintDocument, Knowledge)

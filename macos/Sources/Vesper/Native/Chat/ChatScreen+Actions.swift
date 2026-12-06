@@ -558,6 +558,8 @@ extension ChatScreen {
             .disabled(session.state == .running)
             Divider()
             Menu("Keyboard Shortcuts") {
+                Text("1–6 — Pick active choice option")
+                Text("1–9 / ⌘↩ — Answer & send ask card")
                 Text("⌥↑ / ⌥↓ — Jump between turns")
                 Text("⌘⇧C — Copy last reply")
                 Text("⌘⇧O — Toggle Outline")
@@ -640,6 +642,8 @@ extension ChatScreen {
                 return event
             }
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            let messages = messagesRequest.flatMap { context.store.entry($0).data?.messages } ?? []
+
             guard let action = ChatKeyboardNavLogic.resolveAction(
                 keyCode: event.keyCode,
                 charactersIgnoringModifiers: event.charactersIgnoringModifiers,
@@ -648,10 +652,34 @@ extension ChatScreen {
                 option: flags.contains(.option),
                 control: flags.contains(.control)
             ) else {
+                // Unmodified 1–6 answers the latest unanswered `choices` card when no text input
+                // or inline interactive card currently owns keyboard focus.
+                if let chatId,
+                   !ChatInlineCardFocusRegistry.shared.hasFocusedCard,
+                   !(window.firstResponder is NSTextView),
+                   !(window.firstResponder is NSTextField),
+                   model.submittingChatId != chatId,
+                   let digitIndex = ChatKeyboardNavLogic.digitKeyIndex(
+                       charactersIgnoringModifiers: event.charactersIgnoringModifiers,
+                       command: flags.contains(.command),
+                       shift: flags.contains(.shift),
+                       option: flags.contains(.option),
+                       control: flags.contains(.control)
+                   ) {
+                    let session = context.store.entry(API.getChat(id: chatId)).data
+                    if session?.state != .running,
+                       let card = ChatKeyboardNavLogic.activeChoicesCard(in: messages),
+                       digitIndex < card.options.count {
+                        let personas = context.store.entry(API.listPersonas()).data?.personas ?? []
+                        let personaId = session?.persona?.id ?? model.newChatPersonaId
+                        let activePersona = personas.first(where: { $0.id == personaId })
+                        let reply = ChatChoicesCard.choicePrompt(card.options[digitIndex].label)
+                        Task { _ = await sendMessage(reply, activePersona: activePersona) }
+                        return nil
+                    }
+                }
                 return event
             }
-
-            let messages = messagesRequest.flatMap { context.store.entry($0).data?.messages } ?? []
 
             switch action {
             case .jumpPreviousTurn, .jumpNextTurn:

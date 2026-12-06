@@ -146,13 +146,22 @@ struct ActChip: View {
     @Environment(\.vesperTheme) private var theme
     let label: String
     var symbol: String? = nil
+    var shortcut: String? = nil
     var isOn: Bool = false
     var tint: Color? = nil
 
     var body: some View {
         let p = theme.palette
         let color = tint ?? p.accent
-        HStack(spacing: 4) {
+        HStack(spacing: 5) {
+            if let shortcut {
+                Text(shortcut)
+                    .font(.system(size: max(9, theme.pointSize(.micro)), weight: .semibold, design: .monospaced))
+                    .foregroundStyle(isOn ? color : p.tertiaryText)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 1)
+                    .background((isOn ? color : p.border).opacity(isOn ? 0.16 : 0.35), in: RoundedRectangle(cornerRadius: 4))
+            }
             if let symbol {
                 Image(systemName: symbol).imageScale(.small)
             }
@@ -189,6 +198,11 @@ struct ChatAskCardView: View {
 
     let spec: ChatAskSpec
     let env: ChatRichBlockEnv
+
+    @State private var focusToken = UUID()
+    @State private var activeFieldId: String? = nil
+    @FocusState private var cardFocused: Bool
+    @FocusState private var focusedTextFieldId: String?
 
     private var state: ActState { ActState(env: env) }
 
@@ -277,25 +291,46 @@ struct ChatAskCardView: View {
         let answers = spec.effectiveAnswers(drafts: drafts)
         let missing = spec.missingRequired(answers)
         let canSend = spec.canSend(answers)
+        let selectableIds = spec.keyboardSelectableFieldIds
+        let resolvedActiveFieldId = spec.resolveActiveFieldId(activeFieldId, answers: answers)
+        let activeChoiceField = spec.fields.first { $0.id == resolvedActiveFieldId }
         return VStack(alignment: .leading, spacing: 14) {
             ForEach(spec.fields) { field in
-                fieldRow(field)
+                fieldRow(
+                    field,
+                    isActiveField: selectableIds.count > 1 && field.id == resolvedActiveFieldId,
+                    showOptionShortcuts: field.id == resolvedActiveFieldId
+                )
             }
             HStack(spacing: 10) {
                 Button {
                     send(spec.replyMessage(answers: answers))
                 } label: {
-                    Label(isSending ? "Sending…" : "Send", systemImage: "paperplane.fill")
+                    HStack(spacing: 6) {
+                        Label(isSending ? "Sending…" : "Send", systemImage: "paperplane.fill")
+                        if !isSending {
+                            Text("⌘↩")
+                                .font(.system(size: max(9.5, theme.pointSize(.micro)), weight: .medium, design: .monospaced))
+                                .opacity(0.8)
+                        }
+                    }
                 }
                 .buttonStyle(.vesper(.primary))
                 .disabled(env.isRunning || !canSend || isSending)
-                .help(env.isRunning ? "Wait for the reply to finish" : "Send these answers as your reply")
+                .help(env.isRunning ? "Wait for the reply to finish" : "Send these answers as your reply (⌘↩)")
 
                 Group {
                     if env.isRunning {
                         Text("You can send once the reply finishes.")
                     } else if !missing.isEmpty {
                         Text("Still needed: \(missing.joined(separator: ", "))")
+                    } else if let activeChoiceField, (activeChoiceField.type == .single || activeChoiceField.type == .multi), !activeChoiceField.options.isEmpty {
+                        let maxDigit = min(9, activeChoiceField.options.count)
+                        Text(selectableIds.count > 1
+                            ? "1–\(maxDigit) to pick · ↑↓ switch field · ⌘↩ send"
+                            : "1–\(maxDigit) to pick · ⌘↩ send")
+                    } else {
+                        Text("⌘↩ to send")
                     }
                 }
                 .font(.system(size: theme.pointSize(.small)))
@@ -303,9 +338,48 @@ struct ChatAskCardView: View {
                 .lineLimit(2)
             }
         }
+        .focusable()
+        .focused($cardFocused)
+        .focusEffectDisabled()
+        .onChange(of: cardFocused || focusedTextFieldId != nil) { _, focused in
+            ChatInlineCardFocusRegistry.shared.setFocused(focused, id: focusToken)
+        }
+        .onDisappear {
+            ChatInlineCardFocusRegistry.shared.setFocused(false, id: focusToken)
+        }
+        .onKeyPress(phases: .down) { press in
+            if press.key == .return && press.modifiers.contains(.command) {
+                guard !env.isRunning, canSend, !isSending else { return .ignored }
+                send(spec.replyMessage(answers: answers))
+                return .handled
+            }
+            guard focusedTextFieldId == nil, press.modifiers.isEmpty else { return .ignored }
+            if let field = activeChoiceField,
+               let nextAnswer = ChatAskSpec.applyingDigitKey(press.characters, to: field, current: answer(field)) {
+                activeFieldId = field.id
+                setAnswer(field, nextAnswer)
+                return .handled
+            }
+            if press.key == .space, let field = activeChoiceField, field.type == .toggle {
+                let currentBool: Bool = if case .toggle(let b)? = answer(field) { b } else { false }
+                setAnswer(field, .toggle(!currentBool))
+                return .handled
+            }
+            if selectableIds.count > 1 {
+                if press.key == .downArrow, let next = spec.stepActiveFieldId(from: resolvedActiveFieldId, delta: 1, answers: answers) {
+                    activeFieldId = next
+                    return .handled
+                }
+                if press.key == .upArrow, let next = spec.stepActiveFieldId(from: resolvedActiveFieldId, delta: -1, answers: answers) {
+                    activeFieldId = next
+                    return .handled
+                }
+            }
+            return .ignored
+        }
     }
 
-    private func fieldRow(_ field: ChatAskSpec.Field) -> some View {
+    private func fieldRow(_ field: ChatAskSpec.Field, isActiveField: Bool, showOptionShortcuts: Bool) -> some View {
         let p = theme.palette
         let current = answer(field)
         let problem = ChatAskSpec.problem(for: field, answer: current)
@@ -313,7 +387,7 @@ struct ChatAskCardView: View {
             if field.type != .toggle {
                 fieldLabel(field)
             }
-            control(field, current: current)
+            control(field, current: current, showOptionShortcuts: showOptionShortcuts)
             if let help = field.help {
                 Text(help)
                     .font(.system(size: theme.pointSize(.small)))
@@ -324,6 +398,21 @@ struct ChatAskCardView: View {
                 Text(problem)
                     .font(.system(size: theme.pointSize(.small)))
                     .foregroundStyle(theme.swiftUIColor("pill-blocked-fg", fallback: .red))
+            }
+        }
+        .padding(.leading, isActiveField ? 8 : 0)
+        .overlay(alignment: .leading) {
+            if isActiveField {
+                RoundedRectangle(cornerRadius: 1.5)
+                    .fill(p.accent.opacity(0.65))
+                    .frame(width: 2.5)
+            }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if spec.keyboardSelectableFieldIds.contains(field.id) {
+                activeFieldId = field.id
+                cardFocused = true
             }
         }
     }
@@ -345,26 +434,34 @@ struct ChatAskCardView: View {
     }
 
     @ViewBuilder
-    private func control(_ field: ChatAskSpec.Field, current: ChatAskSpec.Answer?) -> some View {
+    private func control(_ field: ChatAskSpec.Field, current: ChatAskSpec.Answer?, showOptionShortcuts: Bool) -> some View {
         let p = theme.palette
         let picks: [String] = if case .choices(let c)? = current { c } else { [] }
         switch field.type {
         case .single where field.options.count > 5:
             Picker(field.label, selection: Binding(
                 get: { picks.first ?? "" },
-                set: { setAnswer(field, .choices($0.isEmpty ? [] : [$0])) }
+                set: {
+                    activeFieldId = field.id
+                    setAnswer(field, .choices($0.isEmpty ? [] : [$0]))
+                }
             )) {
                 Text("Choose…").tag("")
-                ForEach(field.options, id: \.self) { Text($0).tag($0) }
+                ForEach(Array(field.options.enumerated()), id: \.offset) { idx, option in
+                    let label = showOptionShortcuts && idx < 9 ? "\(idx + 1). \(option)" : option
+                    Text(label).tag(option)
+                }
             }
             .labelsHidden()
             .pickerStyle(.menu)
             .fixedSize()
         case .single, .multi:
             FlowLayout(spacing: 6) {
-                ForEach(field.options, id: \.self) { option in
+                ForEach(Array(field.options.enumerated()), id: \.offset) { idx, option in
                     let on = picks.contains(option)
                     Button {
+                        activeFieldId = field.id
+                        cardFocused = true
                         if field.type == .single {
                             setAnswer(field, .choices(on ? [] : [option]))
                         } else {
@@ -372,7 +469,12 @@ struct ChatAskCardView: View {
                             setAnswer(field, .choices(next))
                         }
                     } label: {
-                        ActChip(label: option, symbol: field.type == .multi ? (on ? "checkmark" : "plus") : nil, isOn: on)
+                        ActChip(
+                            label: option,
+                            symbol: field.type == .multi ? (on ? "checkmark" : "plus") : nil,
+                            shortcut: showOptionShortcuts && idx < 9 ? "\(idx + 1)" : nil,
+                            isOn: on
+                        )
                     }
                     .buttonStyle(.plain)
                     .accessibilityAddTraits(on ? .isSelected : [])
@@ -381,11 +483,13 @@ struct ChatAskCardView: View {
         case .text, .number:
             TextField(field.placeholder ?? (field.type == .number ? "Number" : ""), text: textBinding(field, current: current))
                 .textFieldStyle(.roundedBorder)
+                .focused($focusedTextFieldId, equals: field.id)
                 .frame(maxWidth: field.type == .number ? 160 : .infinity)
         case .longtext:
             TextEditor(text: textBinding(field, current: current))
                 .font(.system(size: theme.pointSize(.body)))
                 .scrollContentBackground(.hidden)
+                .focused($focusedTextFieldId, equals: field.id)
                 .padding(4)
                 .frame(minHeight: 60)
                 .background(p.surface, in: RoundedRectangle(cornerRadius: 6))
@@ -484,6 +588,7 @@ struct ChatQuizCardView: View {
     let env: ChatRichBlockEnv
 
     @State private var shownAt = Date()
+    @State private var focusToken = UUID()
     @FocusState private var focused: Bool
 
     private var state: ActState { ActState(env: env) }
@@ -523,6 +628,12 @@ struct ChatQuizCardView: View {
         .focusable()
         .focused($focused)
         .focusEffectDisabled()
+        .onChange(of: focused) { _, isFocused in
+            ChatInlineCardFocusRegistry.shared.setFocused(isFocused, id: focusToken)
+        }
+        .onDisappear {
+            ChatInlineCardFocusRegistry.shared.setFocused(false, id: focusToken)
+        }
         .onKeyPress(keys: [.space]) { _ in
             guard index < spec.cards.count, !flipped else { return .ignored }
             flip()

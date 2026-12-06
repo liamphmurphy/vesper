@@ -112,6 +112,30 @@ public struct ChatChoicesCard: Sendable, Equatable, Hashable {
         guard let next = nextMessageBody, !next.isEmpty else { return nil }
         return options.first(where: { next.hasSuffix(Self.choicePrompt($0.label)) })?.label
     }
+
+    /// Maps a 1-based digit key ("1"..."9") to a valid option index in `0..<options.count`.
+    public func optionIndex(forDigitKey key: String) -> Int? {
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count == 1, let digit = Int(trimmed), digit >= 1, digit <= options.count else {
+            return nil
+        }
+        return digit - 1
+    }
+
+    /// Steps the keyboard highlight cursor up (`delta < 0`) or down (`delta > 0`) across `options`.
+    public func nextHighlightedIndex(from current: Int?, delta: Int) -> Int? {
+        guard !options.isEmpty, delta != 0 else { return nil }
+        guard let current else {
+            return delta > 0 ? 0 : options.count - 1
+        }
+        return max(0, min(options.count - 1, current + (delta > 0 ? 1 : -1)))
+    }
+
+    /// Formats a custom free-text response from a choices card's "Other…" field, or nil if blank.
+    public static func customPrompt(_ text: String) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
 }
 
 // MARK: - Recommend Fence (`web/lib/chat-recommend.ts`)
