@@ -17,7 +17,7 @@ struct InboxConsolidatedRedirectView: View {
 
 /// Native `/home`: calm editorial daily cockpit with activity-adaptive lenses
 /// (`All` · `Personal` · `Engineering`), inline omni-composer + animated persona strip,
-/// ephemeral Right Now fleet card, Waiting-for-you triage pills, Today agenda, and
+/// ephemeral Right Now fleet card, a Mission Control glance (the one triage queue), Today agenda, and
 /// 100% native SwiftUI Custom App & Persona MCP cards. Its sidebar is also where every
 /// Custom App and tool lives: it replaced the old `/apps` hub.
 struct HomeScreen: View {
@@ -678,8 +678,7 @@ struct HomeScreen: View {
     }
 
     private func waitingForYouCard(summary: HomeSummary, p: NativePalette) -> some View {
-        let pills = HomeLogic.waitingPills(counts: summary.counts, lens: lens)
-        return VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text(lens == .engineering ? "Engineering queue" : "Waiting for you")
                     .font(.system(size: 14.5, weight: .bold))
@@ -693,30 +692,7 @@ struct HomeScreen: View {
                 .foregroundStyle(p.accent)
             }
 
-            if !pills.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(pills) { pill in
-                            let dotColor = toneColor(pill.tone, p: p)
-                            Button {
-                                context.navigate(pill.href)
-                            } label: {
-                                HStack(spacing: 6) {
-                                    Circle().fill(dotColor).frame(width: 6, height: 6)
-                                    Text(pill.label)
-                                        .font(.system(size: 11.5, weight: .medium))
-                                        .foregroundStyle(p.text)
-                                }
-                                .padding(.horizontal, 11)
-                                .padding(.vertical, 6)
-                                .background(theme.swiftUIColor("surface-raised", fallback: p.hover), in: Capsule())
-                                .overlay(Capsule().stroke(dotColor.opacity(0.4), lineWidth: 1))
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-            }
+            missionGlance(counts: summary.counts, p: p)
 
             if summary.waitingItems.isEmpty {
                 HStack(spacing: 8) {
@@ -768,6 +744,44 @@ struct HomeScreen: View {
         .padding(16)
         .background(p.surface, in: RoundedRectangle(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(p.border, lineWidth: 1))
+    }
+
+    /// One line on Mission Control's queue; clicking it opens `/mission`.
+    private func missionGlance(counts: HomeCounts, p: NativePalette) -> some View {
+        let glance = HomeLogic.queueGlance(counts: counts)
+        let tint = glance.isClear ? theme.swiftUIColor("state-done", fallback: .green) : p.accent
+        return Button {
+            context.navigate("/mission")
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: glance.isClear ? "checkmark.circle" : "tray.full")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(tint)
+                    .frame(width: 28, height: 28)
+                    .background(tint.opacity(0.14), in: Circle())
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(glance.title)
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(p.text)
+                    Text(glance.detail)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(p.secondaryText)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 6)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(p.tertiaryText)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(theme.swiftUIColor("surface-raised", fallback: p.hover), in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border, lineWidth: 1))
+            .contentShape(RoundedRectangle(cornerRadius: 10))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(glance.title). \(glance.detail)")
+        .accessibilityHint("Opens Mission Control")
     }
 
     private func todayAgendaCard(summary: HomeSummary, p: NativePalette) -> some View {

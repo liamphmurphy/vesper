@@ -5,17 +5,20 @@ public enum HomeLogic {
     public static let navId = "home"
     public static let lensDefaultsKey = "VesperHomeActiveLens"
 
-    public struct SummaryPill: Sendable, Equatable, Identifiable {
-        public var id: String
-        public var label: String
-        public var tone: String // "warning" | "danger" | "info" | "accent" | "done"
-        public var href: String
+    /// The Mission Control glance on Home: one line on how much of the queue needs you, from
+    /// the summary counts Home already loads. Mission Control is the one triage queue; this only
+    /// points at it.
+    public struct QueueGlance: Sendable, Equatable {
+        /// "3 need you", or "All clear".
+        public var title: String
+        /// "2 approvals · 1 review", or a calm line when nothing waits.
+        public var detail: String
+        public var isClear: Bool
 
-        public init(id: String, label: String, tone: String, href: String) {
-            self.id = id
-            self.label = label
-            self.tone = tone
-            self.href = href
+        public init(title: String, detail: String, isClear: Bool) {
+            self.title = title
+            self.detail = detail
+            self.isClear = isClear
         }
     }
 
@@ -35,104 +38,25 @@ public enum HomeLogic {
         }
     }
 
-    /// Compact Athena-style "Waiting for you" summary pills filtered by active lens.
-    public static func waitingPills(counts: HomeCounts, lens: HomeLens) -> [SummaryPill] {
-        var pills: [SummaryPill] = []
-        switch lens {
-        case .engineering:
-            if counts.pendingPushes > 0 {
-                pills.append(SummaryPill(
-                    id: "pushes",
-                    label: "\(counts.pendingPushes) push ready ›",
-                    tone: "done",
-                    href: "/mission"
-                ))
-            }
-            if counts.approvals > counts.pendingPushes {
-                let other = counts.approvals - counts.pendingPushes
-                pills.append(SummaryPill(
-                    id: "approvals",
-                    label: "\(other) \(other == 1 ? "approval" : "approvals") ›",
-                    tone: "warning",
-                    href: "/mission"
-                ))
-            }
-            if counts.knowledgeReviews > 0 {
-                pills.append(SummaryPill(
-                    id: "reviews",
-                    label: "\(counts.knowledgeReviews) wiki \(counts.knowledgeReviews == 1 ? "review" : "reviews") ›",
-                    tone: "accent",
-                    href: "/mission"
-                ))
-            }
-        case .personal:
-            let rem = counts.overdueReminders + counts.todayReminders
-            if rem > 0 {
-                let label = counts.overdueReminders > 0
-                    ? "\(counts.overdueReminders) overdue, \(counts.todayReminders) today ›"
-                    : "\(rem) \(rem == 1 ? "reminder" : "reminders") ›"
-                pills.append(SummaryPill(
-                    id: "reminders",
-                    label: label,
-                    tone: counts.overdueReminders > 0 ? "danger" : "warning",
-                    href: "/calendar"
-                ))
-            }
-            if counts.mailFollowups > 0 {
-                pills.append(SummaryPill(
-                    id: "mail",
-                    label: "\(counts.mailFollowups) mail \(counts.mailFollowups == 1 ? "follow-up" : "follow-ups") ›",
-                    tone: "info",
-                    href: "/mail"
-                ))
-            }
-            if counts.calendarProposals > 0 {
-                pills.append(SummaryPill(
-                    id: "proposals",
-                    label: "\(counts.calendarProposals) calendar \(counts.calendarProposals == 1 ? "proposal" : "proposals") ›",
-                    tone: "accent",
-                    href: "/calendar"
-                ))
-            }
-        case .all:
-            if counts.approvals > 0 {
-                pills.append(SummaryPill(
-                    id: "approvals",
-                    label: "\(counts.approvals) \(counts.approvals == 1 ? "approval" : "approvals") ›",
-                    tone: "warning",
-                    href: "/mission"
-                ))
-            }
-            if counts.mailFollowups > 0 {
-                pills.append(SummaryPill(
-                    id: "mail",
-                    label: "\(counts.mailFollowups) mail \(counts.mailFollowups == 1 ? "follow-up" : "follow-ups") ›",
-                    tone: "info",
-                    href: "/mail"
-                ))
-            }
-            let rem = counts.overdueReminders + counts.todayReminders
-            if rem > 0 {
-                let label = counts.overdueReminders > 0
-                    ? "\(counts.overdueReminders) overdue, \(counts.todayReminders) today ›"
-                    : "\(rem) due today ›"
-                pills.append(SummaryPill(
-                    id: "reminders",
-                    label: label,
-                    tone: counts.overdueReminders > 0 ? "danger" : "warning",
-                    href: "/calendar"
-                ))
-            }
-            if counts.knowledgeReviews > 0 && pills.count < 3 {
-                pills.append(SummaryPill(
-                    id: "reviews",
-                    label: "\(counts.knowledgeReviews) wiki \(counts.knowledgeReviews == 1 ? "review" : "reviews") ›",
-                    tone: "accent",
-                    href: "/mission"
-                ))
-            }
+    /// Approvals (open approval Inbox items and PR pushes), Knowledge reviews and due Mail
+    /// follow-ups: the parts of Mission Control's queue the Home summary counts. The summary
+    /// can't tell which approvals park an agent, so the detail says "approvals", not "blocking".
+    public static func queueGlance(counts: HomeCounts) -> QueueGlance {
+        let needYou = counts.approvals + counts.knowledgeReviews + counts.mailFollowups
+        guard needYou > 0 else {
+            return QueueGlance(title: "All clear", detail: "Nothing in Mission Control needs you.", isClear: true)
         }
-        return pills
+        var parts: [String] = []
+        if counts.approvals > 0 {
+            parts.append("\(counts.approvals) \(counts.approvals == 1 ? "approval" : "approvals")")
+        }
+        if counts.knowledgeReviews > 0 {
+            parts.append("\(counts.knowledgeReviews) \(counts.knowledgeReviews == 1 ? "review" : "reviews")")
+        }
+        if counts.mailFollowups > 0 {
+            parts.append("\(counts.mailFollowups) \(counts.mailFollowups == 1 ? "follow-up" : "follow-ups")")
+        }
+        return QueueGlance(title: "\(needYou) \(needYou == 1 ? "needs" : "need") you", detail: parts.joined(separator: " · "), isClear: false)
     }
 
     /// Compact `"Next: Standup 10:00 (42m)"` header chip for the Engineering lens.
