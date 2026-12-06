@@ -43,7 +43,7 @@ func TestRunScriptInAChat(t *testing.T) {
 	}
 	var phases []string
 	payloads := map[string]map[string]any{}
-	rows, err := e.pool.Query(t.Context(), "SELECT payload FROM run_events WHERE run_id = $1 AND type = 'script' ORDER BY id", c.CurrentRunID)
+	rows, err := e.pool.Query(t.Context(), "SELECT payload FROM run_events WHERE run_id = $1 AND type = 'script' ORDER BY seq", c.CurrentRunID)
 	if err != nil {
 		t.Fatal(err)
 	}
