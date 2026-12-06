@@ -19,4 +19,16 @@ final class FindLogicTests: XCTestCase {
         XCTAssertNil(FindLogic.statusText(query: "vesper", hasResult: true, matchFound: true))
         XCTAssertEqual(FindLogic.statusText(query: "vesper", hasResult: true, matchFound: false), "No matches")
     }
+
+    func testExtractSelectedTextFromUTF16Range() {
+        let text = "Hello 🚀 world\nsecond line"
+        let ns = text as NSString
+        let range = ns.range(of: "🚀 world\nsecond")
+        XCTAssertEqual(FindLogic.extractSelectedText(from: text, utf16Range: range), "🚀 world")
+
+        XCTAssertNil(FindLogic.extractSelectedText(from: text, utf16Range: NSRange(location: 0, length: 0)))
+        XCTAssertNil(FindLogic.extractSelectedText(from: text, utf16Range: NSRange(location: NSNotFound, length: 0)))
+        XCTAssertNil(FindLogic.extractSelectedText(from: text, utf16Range: NSRange(location: 0, length: 999)))
+        XCTAssertNil(FindLogic.extractSelectedText(from: "   \n\t", utf16Range: NSRange(location: 0, length: 5)))
+    }
 }

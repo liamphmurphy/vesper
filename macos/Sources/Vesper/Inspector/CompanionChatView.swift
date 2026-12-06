@@ -117,7 +117,17 @@ private struct CompanionChatView: View {
     private func selectChat(_ id: String) {
         companionStore.currentChatId = id
         Task {
-            _ = try? await context.store.mutate(DockChatsAPI.add(scope: CompanionChatStore.scope, chatId: id))
+            do {
+                _ = try await context.store.mutate(DockChatsAPI.add(scope: CompanionChatStore.scope, chatId: id))
+            } catch {
+                vlog("companion: failed to save selected chat \(id): \(error)")
+                context.showToast(ToastItemModel(
+                    id: "companion.select.err",
+                    title: "Couldn\u{2019}t save Companion chat selection",
+                    description: (error as? APIError)?.userMessage ?? error.localizedDescription,
+                    tone: .error
+                ))
+            }
             _ = await context.store.refetch(Self.dockListRequest)
         }
     }

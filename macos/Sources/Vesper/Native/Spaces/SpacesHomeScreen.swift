@@ -46,8 +46,11 @@ struct SpacesHomeScreen: View {
             )
         )
 
-        ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
+        let findTexts = spaces.map(Self.spaceSearchText)
+
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Spaces")
                         .vesperText(.display, theme)
@@ -125,14 +128,16 @@ struct SpacesHomeScreen: View {
                         }
 
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 270, maximum: 420), spacing: 14)], spacing: 14) {
-                            ForEach(spaces, id: \.id) { space in
+                            ForEach(Array(spaces.enumerated()), id: \.element.id) { index, space in
                                 spaceCard(
                                     space: space,
+                                    index: index,
                                     isRunning: runningSpaceIds.contains(space.id),
                                     hasUnread: unreadSpaceIds.contains(space.id),
                                     openPRCount: activeBranchCounts[space.id] ?? 0,
                                     p: p
                                 )
+                                .id(space.id)
                             }
                         }
                     }
@@ -142,6 +147,16 @@ struct SpacesHomeScreen: View {
             .padding(.horizontal, 36)
             .padding(.vertical, 24)
             .frame(maxWidth: .infinity)
+            }
+            .onChange(of: context.find.current) { _, idx in
+                guard let idx, idx < spaces.count else { return }
+                withAnimation(.easeOut(duration: 0.16)) {
+                    proxy.scrollTo(spaces[idx].id, anchor: .center)
+                }
+            }
+        }
+        .onChange(of: findTexts, initial: true) { _, next in
+            context.find.texts = next
         }
         .onAppear {
             syncWatches()
@@ -153,6 +168,7 @@ struct SpacesHomeScreen: View {
         }
         .onDisappear {
             context.onCommand = nil
+            context.find.texts = []
             for key in watchedKeys { context.store.stopObserving(key) }
             watchedKeys = []
         }
@@ -257,14 +273,21 @@ struct SpacesHomeScreen: View {
 
     // MARK: - Space Card
 
+    private static func spaceSearchText(_ space: API.ChatSpace) -> String {
+        [space.name, space.description].joined(separator: " ")
+    }
+
     private func spaceCard(
         space: API.ChatSpace,
+        index: Int,
         isRunning: Bool,
         hasUnread: Bool,
         openPRCount: Int,
         p: NativePalette
     ) -> some View {
-        Button {
+        let isFindCurrent = context.find.current == index && !context.find.query.isEmpty
+        let isFindMatch = context.find.matches(Self.spaceSearchText(space))
+        return Button {
             context.navigate("/spaces/\(space.id)")
         } label: {
             VStack(alignment: .leading, spacing: 10) {
@@ -332,8 +355,13 @@ struct SpacesHomeScreen: View {
             }
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(p.surface, in: RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).stroke(p.border))
+            .background(isFindMatch ? p.selected : p.surface, in: RoundedRectangle(cornerRadius: 12))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12).stroke(
+                    isFindCurrent ? p.accent : (isFindMatch ? p.accent.opacity(0.6) : p.border),
+                    lineWidth: isFindCurrent ? 1.5 : 1
+                )
+            )
             .contentShape(RoundedRectangle(cornerRadius: 12))
         }
         .buttonStyle(.plain)

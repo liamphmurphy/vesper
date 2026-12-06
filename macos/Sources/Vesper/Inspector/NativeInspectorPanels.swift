@@ -252,7 +252,17 @@ private struct DesignsChatPanelView: View {
         Task {
             defer { updatingSettings = false }
             let req = API.updateDesignSettings(canvasId: designId, body: API.UpdateDesignSettingsBody(directEdit: value))
-            _ = try? await context.store.mutate(req)
+            do {
+                _ = try await context.store.mutate(req)
+            } catch {
+                vlog("design-inspector: failed to update direct edit setting: \(error)")
+                context.showToast(ToastItemModel(
+                    id: "design.directedit.err",
+                    title: "Couldn\u{2019}t update design settings",
+                    description: (error as? APIError)?.userMessage ?? error.localizedDescription,
+                    tone: .error
+                ))
+            }
             _ = await context.store.refetch(designRequest)
         }
     }
@@ -379,7 +389,17 @@ private struct CustomAppChatPanelView: View {
                     invalidating: QueryInvalidation(resources: ["chats"])
                 )
                 let scope = "app:custom:\(app.slug)"
-                _ = try? await context.store.mutate(DockChatsAPI.add(scope: scope, chatId: created.id))
+                do {
+                    _ = try await context.store.mutate(DockChatsAPI.add(scope: scope, chatId: created.id))
+                } catch {
+                    vlog("custom-app-inspector: failed to attach chat \(created.id) to \(scope): \(error)")
+                    context.showToast(ToastItemModel(
+                        id: "customapp.dock.err",
+                        title: "Couldn\u{2019}t attach chat to app",
+                        description: (error as? APIError)?.userMessage ?? error.localizedDescription,
+                        tone: .error
+                    ))
+                }
                 selectedChatId = created.id
                 notifySelectChat(created.id)
                 _ = await context.store.refetch(dockListRequest(slug: app.slug))
@@ -860,7 +880,17 @@ struct ChatPlaygroundPanelView: View {
         acting = true
         Task {
             defer { acting = false }
-            _ = try? await context.store.mutate(API.chatPlaygroundAction(id: chatId, action: action))
+            do {
+                _ = try await context.store.mutate(API.chatPlaygroundAction(id: chatId, action: action))
+            } catch {
+                vlog("playground-inspector: action \(action.rawValue) failed: \(error)")
+                context.showToast(ToastItemModel(
+                    id: "playground.action.err",
+                    title: "Playground action failed",
+                    description: (error as? APIError)?.userMessage ?? error.localizedDescription,
+                    tone: .error
+                ))
+            }
             _ = await context.store.refetch(stateRequest)
         }
     }

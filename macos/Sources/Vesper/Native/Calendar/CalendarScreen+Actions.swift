@@ -380,6 +380,7 @@ extension CalendarScreen {
             do {
                 _ = try await client.send(CalendarAPI.deleteReminder(id: reminder.id))
                 reminders.removeAll { $0.id == reminder.id }
+                showDeletedReminderUndoToast(reminder)
             } catch {
                 context.showToast(
                     ToastItemModel(
@@ -402,19 +403,125 @@ extension CalendarScreen {
                 if relatedContextEventId == event.id {
                     relatedContextEventId = nil
                 }
-                context.showToast(
-                    ToastItemModel(
-                        id: "calendar.ev.deleted.\(event.id)",
-                        title: "Event deleted",
-                        tone: .neutral
-                    )
-                )
+                showDeletedEventUndoToast(event)
             } catch {
                 context.showToast(
                     ToastItemModel(
                         id: "calendar.ev.del.err",
                         title: "Couldn\u{2019}t delete event",
                         description: (error as? APIError)?.userMessage,
+                        tone: .error
+                    )
+                )
+            }
+        }
+    }
+
+    func showDeletedEventUndoToast(_ event: CalendarEvent) {
+        let label = event.title.isEmpty ? "Event deleted" : "Deleted \u{201C}\(event.title)\u{201D}"
+        context.showToast(
+            ToastItemModel(
+                id: "calendar.ev.deleted.\(event.id)",
+                title: label,
+                tone: .neutral,
+                actionLabel: "Undo",
+                durationMs: 7000
+            )
+        ) { toastEvent in
+            guard toastEvent == .action else { return }
+            restoreDeletedEvent(event)
+        }
+    }
+
+    func showDeletedReminderUndoToast(_ reminder: CalendarReminder) {
+        let label = reminder.title.isEmpty ? "Reminder deleted" : "Deleted \u{201C}\(reminder.title)\u{201D}"
+        context.showToast(
+            ToastItemModel(
+                id: "calendar.rem.deleted.\(reminder.id)",
+                title: label,
+                tone: .neutral,
+                actionLabel: "Undo",
+                durationMs: 7000
+            )
+        ) { toastEvent in
+            guard toastEvent == .action else { return }
+            restoreDeletedReminder(reminder)
+        }
+    }
+
+    private func restoreDeletedEvent(_ event: CalendarEvent) {
+        guard let client = context.store.client else { return }
+        Task {
+            do {
+                let restored = try await client.send(
+                    CalendarAPI.createEvent(
+                        title: event.title,
+                        startAt: event.startAt,
+                        endAt: event.endAt,
+                        allDay: event.allDay,
+                        calendarName: event.calendarName.isEmpty ? nil : event.calendarName,
+                        calendarColor: event.calendarColor.isEmpty ? nil : event.calendarColor,
+                        location: event.location.isEmpty ? nil : event.location,
+                        locationTitle: event.locationTitle.isEmpty ? nil : event.locationTitle,
+                        locationLat: event.locationLat,
+                        locationLng: event.locationLng,
+                        notes: event.notes.isEmpty ? nil : event.notes,
+                        url: event.url.isEmpty ? nil : event.url,
+                        timezone: event.timezone.isEmpty ? nil : event.timezone,
+                        attendees: event.attendees.isEmpty ? nil : event.attendees
+                    )
+                )
+                events.append(restored)
+                context.showToast(
+                    ToastItemModel(
+                        id: "calendar.ev.restored.\(restored.id)",
+                        title: "Event restored",
+                        tone: .success
+                    )
+                )
+                await reloadAll()
+            } catch {
+                context.showToast(
+                    ToastItemModel(
+                        id: "calendar.ev.undo.err",
+                        title: "Couldn\u{2019}t restore event",
+                        description: (error as? APIError)?.userMessage ?? error.localizedDescription,
+                        tone: .error
+                    )
+                )
+            }
+        }
+    }
+
+    private func restoreDeletedReminder(_ reminder: CalendarReminder) {
+        guard let client = context.store.client else { return }
+        Task {
+            do {
+                let restored = try await client.send(
+                    CalendarAPI.createReminder(
+                        title: reminder.title,
+                        listName: reminder.listName.isEmpty ? nil : reminder.listName,
+                        notes: reminder.notes.isEmpty ? nil : reminder.notes,
+                        dueAt: reminder.dueAt,
+                        priority: reminder.priority,
+                        completed: reminder.completed
+                    )
+                )
+                reminders.append(restored)
+                context.showToast(
+                    ToastItemModel(
+                        id: "calendar.rem.restored.\(restored.id)",
+                        title: "Reminder restored",
+                        tone: .success
+                    )
+                )
+                await reloadAll()
+            } catch {
+                context.showToast(
+                    ToastItemModel(
+                        id: "calendar.rem.undo.err",
+                        title: "Couldn\u{2019}t restore reminder",
+                        description: (error as? APIError)?.userMessage ?? error.localizedDescription,
                         tone: .error
                     )
                 )

@@ -119,33 +119,42 @@ extension PRWorkbenchScreen {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding(32)
             } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 10) {
-                        if let pending = feed?.pendingReviews, !pending.isEmpty {
-                            queuePendingReviewsBanner(pending, p: p)
-                        }
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 10) {
+                            if let pending = feed?.pendingReviews, !pending.isEmpty {
+                                queuePendingReviewsBanner(pending, p: p)
+                            }
 
-                        if filtered.isEmpty {
-                            VStack(spacing: 8) {
-                                Image(systemName: "checkmark.circle")
-                                    .font(.system(size: 26))
-                                    .foregroundStyle(p.tertiaryText)
-                                Text("No pull requests in \(scope.label)")
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundStyle(p.text)
-                                Text(searchQuery.isEmpty ? "You're all caught up." : "Try clearing your search filter.")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(p.secondaryText)
+                            if filtered.isEmpty {
+                                VStack(spacing: 8) {
+                                    Image(systemName: "checkmark.circle")
+                                        .font(.system(size: 26))
+                                        .foregroundStyle(p.tertiaryText)
+                                    Text("No pull requests in \(scope.label)")
+                                        .font(.system(size: 14, weight: .semibold))
+                                        .foregroundStyle(p.text)
+                                    Text(searchQuery.isEmpty ? "You're all caught up." : "Try clearing your search filter.")
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(p.secondaryText)
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 64)
+                            } else {
+                                ForEach(Array(filtered.enumerated()), id: \.element.id) { index, item in
+                                    prQueueRow(item, index: index, p: p)
+                                        .id(item.id)
+                                }
                             }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 64)
-                        } else {
-                            ForEach(filtered) { item in
-                                prQueueRow(item, p: p)
-                            }
+                        }
+                        .padding(16)
+                    }
+                    .onChange(of: context.find.current) { _, idx in
+                        guard let idx, idx < filtered.count else { return }
+                        withAnimation(.easeOut(duration: 0.16)) {
+                            proxy.scrollTo(filtered[idx].id, anchor: .center)
                         }
                     }
-                    .padding(16)
                 }
             }
         }
@@ -191,8 +200,14 @@ extension PRWorkbenchScreen {
         )
     }
 
-    private func prQueueRow(_ item: WorkbenchPRItem, p: NativePalette) -> some View {
-        Button {
+    static func prQueueFindText(_ item: WorkbenchPRItem) -> String {
+        "\(item.repository)#\(item.number) \(item.title) \(item.authorLogin) \(item.headRef) \(item.baseRef)"
+    }
+
+    private func prQueueRow(_ item: WorkbenchPRItem, index: Int, p: NativePalette) -> some View {
+        let isFindCurrent = context.find.current == index && !context.find.query.isEmpty
+        let isFindMatch = context.find.matches(Self.prQueueFindText(item))
+        return Button {
             let path = PRWorkbenchLogic.prRoutePath(owner: item.owner, repo: item.repo, number: item.number)
             if context.currentEventModifiers.contains(.command) {
                 context.openInNewTab(path)
@@ -273,8 +288,13 @@ extension PRWorkbenchScreen {
                 }
             }
             .padding(12)
-            .background(p.surface, in: RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border))
+            .background(isFindMatch ? p.selected : p.surface, in: RoundedRectangle(cornerRadius: 10))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10).stroke(
+                    isFindCurrent ? p.accent : (isFindMatch ? p.accent.opacity(0.6) : p.border),
+                    lineWidth: isFindCurrent ? 1.5 : 1
+                )
+            )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

@@ -126,6 +126,7 @@ extension CalendarScreen {
 
             ForEach(items) { reminder in
                 reminderRow(reminder, isOverdue: tone == "blocked")
+                    .id("rem:\(reminder.id)")
             }
         }
     }
@@ -181,7 +182,7 @@ extension CalendarScreen {
             Spacer(minLength: 4)
 
             Button {
-                deleteReminder(reminder)
+                pendingDeleteReminder = reminder
             } label: {
                 Image(systemName: "trash")
                     .font(.system(size: 11))
@@ -193,7 +194,9 @@ extension CalendarScreen {
         .padding(.vertical, 5)
         .padding(.horizontal, 6)
         .background(
-            theme.swiftUIColor("surface-sunken", fallback: theme.palette.background).opacity(0.6),
+            context.find.matches(Self.reminderSearchText(reminder))
+                ? theme.palette.selected
+                : theme.swiftUIColor("surface-sunken", fallback: theme.palette.background).opacity(0.6),
             in: RoundedRectangle(cornerRadius: 7)
         )
     }

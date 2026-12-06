@@ -61,6 +61,7 @@ struct MissionControlScreen: View {
             search: searchText
         )
         let ids = queue.items.map(\.id)
+        let findTexts = queue.items.map { [$0.title, $0.subtitle, $0.kindLabel, $0.scope].joined(separator: " ") }
         let clearPlan = MissionControlLogic.clearPlan(for: queue.items, filter: filter)
         let currentId = MissionControlLogic.nextSelection(ids: ids, current: selectedId, lastIndex: selectedIndex)
         let selectedItem = queue.items.first { $0.id == currentId }
@@ -106,6 +107,14 @@ struct MissionControlScreen: View {
             }
         }
         .background(p.background)
+        .onChange(of: findTexts, initial: true) { _, next in
+            context.find.texts = next
+        }
+        .onChange(of: context.find.current) { _, idx in
+            guard let idx, idx < ids.count else { return }
+            selectedId = ids[idx]
+            selectedIndex = idx
+        }
         .onChange(of: ids) { _, newIds in
             let next = MissionControlLogic.nextSelection(ids: newIds, current: selectedId, lastIndex: selectedIndex)
             if next != selectedId { selectedId = next }
@@ -123,6 +132,7 @@ struct MissionControlScreen: View {
         .onDisappear {
             stopObserving()
             context.onCommand = nil
+            context.find.texts = []
         }
         .onKeyPress(phases: .down) { press in
             handleKey(press, ids: ids, current: selectedItem)

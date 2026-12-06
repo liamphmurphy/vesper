@@ -47,6 +47,7 @@ struct CalendarScreen: View {
     @State var newEventInitialEnd: Date? = nil
     @State private var editingEvent: CalendarEvent? = nil
     @State private var pendingDeleteEvent: CalendarEvent? = nil
+    @State var pendingDeleteReminder: CalendarReminder? = nil
     @State private var hoveredEventId: String? = nil
     @State var sourcesSheetOpen = false
 
@@ -154,6 +155,10 @@ struct CalendarScreen: View {
     }
 
     var body: some View {
+        let currentEvents = filteredEvents
+        let currentReminders = visibleReminders
+        let findTexts = currentEvents.map(Self.eventSearchText) + currentReminders.map(Self.reminderSearchText)
+
         VStack(alignment: .leading, spacing: 0) {
             if loading && events.isEmpty && reminders.isEmpty {
                 VStack(spacing: 12) {
@@ -167,32 +172,52 @@ struct CalendarScreen: View {
                     Task { await reloadAll() }
                 }
             } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 18) {
-                        statusHeaderStrip
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 18) {
+                            statusHeaderStrip
 
-                        if !proposals.isEmpty {
-                            proposalsStrip
+                            if !proposals.isEmpty {
+                                proposalsStrip
+                            }
+
+                            if let ekError = eventKit.lastError, !ekError.isEmpty {
+                                eventKitErrorBanner(ekError)
+                            }
+
+                            HStack(alignment: .top, spacing: 20) {
+                                agendaColumn
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                                remindersSidebar
+                                    .frame(width: 330, alignment: .topLeading)
+                            }
                         }
-
-                        if let ekError = eventKit.lastError, !ekError.isEmpty {
-                            eventKitErrorBanner(ekError)
-                        }
-
-                        HStack(alignment: .top, spacing: 20) {
-                            agendaColumn
-                                .frame(maxWidth: .infinity, alignment: .leading)
-
-                            remindersSidebar
-                                .frame(width: 330, alignment: .topLeading)
+                        .padding(20)
+                    }
+                    .onChange(of: context.find.current) { _, idx in
+                        guard let idx else { return }
+                        if idx < currentEvents.count {
+                            withAnimation(.easeOut(duration: 0.16)) {
+                                proxy.scrollTo("event:\(currentEvents[idx].id)", anchor: .center)
+                            }
+                        } else {
+                            let remIdx = idx - currentEvents.count
+                            if remIdx < currentReminders.count {
+                                withAnimation(.easeOut(duration: 0.16)) {
+                                    proxy.scrollTo("rem:\(currentReminders[remIdx].id)", anchor: .center)
+                                }
+                            }
                         }
                     }
-                    .padding(20)
                 }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(theme.palette.background)
+        .onChange(of: findTexts, initial: true) { _, next in
+            context.find.texts = next
+        }
         .onChange(of: currentChrome, initial: true) { _, next in
             context.chrome = next
         }
@@ -213,6 +238,7 @@ struct CalendarScreen: View {
         .onDisappear {
             eventKit.stopObserving()
             context.onCommand = nil
+            context.find.texts = []
         }
         .sheet(isPresented: $newEventSheetOpen) {
             let known = CalendarLogic.knownCalendars(from: events, sources: sources)
@@ -245,17 +271,12 @@ struct CalendarScreen: View {
                     Task { await reloadAll() }
                 },
                 onDeleted: { deletedId in
+                    let deletedSnapshot = events.first(where: { $0.id == deletedId }) ?? event
                     events.removeAll { $0.id == deletedId }
                     if relatedContextEventId == deletedId {
                         relatedContextEventId = nil
                     }
-                    context.showToast(
-                        ToastItemModel(
-                            id: "calendar.ev.deleted.\(deletedId)",
-                            title: "Event deleted",
-                            tone: .neutral
-                        )
-                    )
+                    showDeletedEventUndoToast(deletedSnapshot)
                     Task { await reloadAll() }
                 }
             )
@@ -280,6 +301,25 @@ struct CalendarScreen: View {
         } message: { event in
             let title = event.title.isEmpty ? "(Untitled)" : event.title
             Text("Remove \u{201C}\(title)\u{201D} from Vesper Calendar?")
+        }
+        .alert(
+            "Delete Reminder?",
+            isPresented: Binding(
+                get: { pendingDeleteReminder != nil },
+                set: { open in if !open { pendingDeleteReminder = nil } }
+            ),
+            presenting: pendingDeleteReminder
+        ) { reminder in
+            Button("Delete", role: .destructive) {
+                pendingDeleteReminder = nil
+                deleteReminder(reminder)
+            }
+            Button("Cancel", role: .cancel) {
+                pendingDeleteReminder = nil
+            }
+        } message: { reminder in
+            let title = reminder.title.isEmpty ? "(Untitled)" : reminder.title
+            Text("Remove \u{201C}\(title)\u{201D} from Reminders?")
         }
         .sheet(isPresented: $sourcesSheetOpen) {
             CalendarSourcesSheet(
@@ -611,6 +651,7 @@ struct CalendarScreen: View {
                             VStack(spacing: 8) {
                                 ForEach(section.events) { event in
                                     eventCard(event)
+                                        .id("event:\(event.id)")
                                 }
                             }
                         }
@@ -708,10 +749,19 @@ struct CalendarScreen: View {
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(theme.palette.border))
     }
 
+    static func eventSearchText(_ event: CalendarEvent) -> String {
+        [event.title, event.calendarName, event.locationTitle, event.location, event.notes].joined(separator: " ")
+    }
+
+    static func reminderSearchText(_ reminder: CalendarReminder) -> String {
+        [reminder.title, reminder.listName, reminder.notes].joined(separator: " ")
+    }
+
     private func eventCard(_ event: CalendarEvent) -> some View {
         let dotColor = Color(cssHex: event.calendarColor) ?? theme.palette.accent
         let isFocused = context.match.query["event"] == event.id || relatedContextEventId == event.id
         let isHovered = hoveredEventId == event.id
+        let isFindMatch = context.find.matches(Self.eventSearchText(event))
 
         return HStack(alignment: .top, spacing: 12) {
             // Color accent bar
@@ -901,14 +951,14 @@ struct CalendarScreen: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(theme.palette.surface, in: RoundedRectangle(cornerRadius: 10))
+        .background(isFindMatch ? theme.palette.selected : theme.palette.surface, in: RoundedRectangle(cornerRadius: 10))
         .overlay(
             RoundedRectangle(cornerRadius: 10)
                 .stroke(
-                    isFocused
+                    isFocused || isFindMatch
                         ? theme.palette.accent
                         : (isHovered ? theme.palette.accent.opacity(0.55) : theme.palette.border),
-                    lineWidth: isFocused ? 1.5 : 1
+                    lineWidth: (isFocused || isFindMatch) ? 1.5 : 1
                 )
         )
         .contentShape(RoundedRectangle(cornerRadius: 10))

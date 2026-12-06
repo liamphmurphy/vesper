@@ -49,7 +49,13 @@ final class NotificationPresenter: NSObject, UNUserNotificationCenterDelegate {
             intentIdentifiers: [], options: [])
         center.setNotificationCategories([approval])
         // The question category's placeholder carries the agent's handle, so it is set per alert.
-        Task { _ = try? await center.requestAuthorization(options: [.alert, .sound]) }
+        Task {
+            do {
+                _ = try await center.requestAuthorization(options: [.alert, .sound])
+            } catch {
+                vlog("notifications: authorization request failed: \(error)")
+            }
+        }
     }
 
     // MARK: Showing
@@ -76,13 +82,23 @@ final class NotificationPresenter: NSObject, UNUserNotificationCenterDelegate {
                 var categories = await center.notificationCategories()
                 categories.insert(category)
                 center.setNotificationCategories(categories)
-                try? await center.add(UNNotificationRequest(identifier: alert.signature, content: content, trigger: nil))
+                do {
+                    try await center.add(UNNotificationRequest(identifier: alert.signature, content: content, trigger: nil))
+                } catch {
+                    vlog("notifications: failed to deliver reply alert \(alert.signature): \(error)")
+                }
             }
             return
         case .none:
             break
         }
-        Task { try? await center.add(UNNotificationRequest(identifier: alert.signature, content: content, trigger: nil)) }
+        Task {
+            do {
+                try await center.add(UNNotificationRequest(identifier: alert.signature, content: content, trigger: nil))
+            } catch {
+                vlog("notifications: failed to deliver alert \(alert.signature): \(error)")
+            }
+        }
     }
 
     /// A plain notice (an action's result, a stack error, a test); clicking runs `target`.
@@ -97,7 +113,13 @@ final class NotificationPresenter: NSObject, UNUserNotificationCenterDelegate {
         case .logs: content.userInfo = ["notice": "logs"]
         case nil: break
         }
-        Task { try? await center.add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)) }
+        Task {
+            do {
+                try await center.add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+            } catch {
+                vlog("notifications: failed to deliver notice '\(title)': \(error)")
+            }
+        }
     }
 
     /// A notification requested by a Custom App via `os.notifications`; clicking focuses its
@@ -117,9 +139,17 @@ final class NotificationPresenter: NSObject, UNUserNotificationCenterDelegate {
         Task {
             let settings = await center.notificationSettings()
             if settings.authorizationStatus == .notDetermined {
-                _ = try? await center.requestAuthorization(options: [.alert, .sound])
+                do {
+                    _ = try await center.requestAuthorization(options: [.alert, .sound])
+                } catch {
+                    vlog("notifications: custom app authorization failed for \(slug): \(error)")
+                }
             }
-            try? await center.add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+            do {
+                try await center.add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+            } catch {
+                vlog("notifications: failed to deliver custom app notice for \(slug): \(error)")
+            }
         }
         return true
     }
@@ -130,7 +160,11 @@ final class NotificationPresenter: NSObject, UNUserNotificationCenterDelegate {
         Task {
             let settings = await center.notificationSettings()
             if settings.authorizationStatus == .notDetermined {
-                _ = try? await center.requestAuthorization(options: [.alert, .sound])
+                do {
+                    _ = try await center.requestAuthorization(options: [.alert, .sound])
+                } catch {
+                    vlog("notifications: test authorization request failed: \(error)")
+                }
             } else if settings.authorizationStatus == .denied {
                 vlog("notifications are denied in System Settings")
             }
