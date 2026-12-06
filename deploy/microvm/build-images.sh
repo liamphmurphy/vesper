@@ -280,7 +280,7 @@ if [[ "${need_rootfs}" = true ]]; then
   docker export "${rootfs_cid}" | docker run --rm -i --platform linux/arm64 \
     -v "${erofs_vol}:/work" \
     -v "${out_dir}:/out" \
-    alpine:3.20 sh -euxc '
+    alpine:3.24 sh -euxc '
       apk add --no-cache erofs-utils tar >/dev/null
       rm -rf /work/rootfs
       mkdir -p /work/rootfs
