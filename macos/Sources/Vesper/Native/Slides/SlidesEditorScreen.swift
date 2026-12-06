@@ -1164,8 +1164,21 @@ struct SlidesEditorView: View {
             ),
             name: nextTheme.name
         )
-        _ = try? await context.store.mutate(API.createSlideTheme(body: input))
-        _ = await context.store.refetch(savedThemesRequest)
+        do {
+            _ = try await context.store.mutate(API.createSlideTheme(body: input))
+            _ = await context.store.refetch(savedThemesRequest)
+        } catch {
+            vlog("slides: createSlideTheme(\(nextTheme.name)) failed: \(error)")
+            let msg = (error as? APIError)?.userMessage ?? error.localizedDescription
+            context.showToast(
+                ToastItemModel(
+                    id: "slides.theme.err",
+                    title: "Couldn\u{2019}t save slide theme",
+                    description: msg,
+                    tone: .error
+                )
+            )
+        }
     }
 
     // MARK: - Review Resolution

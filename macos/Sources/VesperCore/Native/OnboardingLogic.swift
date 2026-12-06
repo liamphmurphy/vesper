@@ -438,7 +438,7 @@ public enum OnboardingLogic {
                 "Create persistent Custom Apps that can even open in standalone windows",
             ],
             subTools: ["Workflows", "Scheduled", "Learn", "Reports", "HTTP Client", "Custom Apps"],
-            href: "/apps"
+            href: "/home"
         ),
     ]
 

@@ -298,7 +298,32 @@ struct DocEditorView: View {
             if isDirty && !chatId.isEmpty {
                 let text = document.serialize()
                 let seq = loadedSeq
-                Task { _ = try? await context.store.mutate(API.saveChatCanvas(id: chatId, canvasId: canvasId, body: API.ChatCanvasSave(baseSeq: seq, body: text, note: "Edited"))) }
+                let store = context.store
+                let screenContext = context
+                let targetChatId = chatId
+                let targetCanvasId = canvasId
+                Task {
+                    do {
+                        _ = try await store.mutate(
+                            API.saveChatCanvas(
+                                id: targetChatId,
+                                canvasId: targetCanvasId,
+                                body: API.ChatCanvasSave(baseSeq: seq, body: text, note: "Edited")
+                            )
+                        )
+                    } catch {
+                        vlog("doc: onDisappear save failed for canvas \(targetCanvasId): \(error)")
+                        let msg = (error as? APIError)?.userMessage ?? error.localizedDescription
+                        screenContext.showToast(
+                            ToastItemModel(
+                                id: "doc.save.err.\(targetCanvasId)",
+                                title: "Couldn\u{2019}t save recent doc edits",
+                                description: msg,
+                                tone: .error
+                            )
+                        )
+                    }
+                }
             }
             if !embedded {
                 context.sidebarView = nil

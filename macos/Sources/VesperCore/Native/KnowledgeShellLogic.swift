@@ -88,6 +88,18 @@ public struct KnowledgeExplorerRow: Sendable, Equatable, Hashable, Identifiable 
     }
 }
 
+/// What the explorer derives from the tree to keep rows short: the title prefix each folder's
+/// pages share (hidden on their rows) and the folders whose pages are all shared (badged once).
+public struct KnowledgeExplorerDecor: Sendable, Equatable {
+    public var titlePrefixes: [String: String]
+    public var sharedFolders: Set<String>
+
+    public init(titlePrefixes: [String: String] = [:], sharedFolders: Set<String> = []) {
+        self.titlePrefixes = titlePrefixes
+        self.sharedFolders = sharedFolders
+    }
+}
+
 // MARK: - Drag-to-Move & Multi-Select Models
 
 public struct KnowledgeDragItem: Codable, Sendable, Equatable, Hashable {
@@ -477,7 +489,7 @@ public struct KnowledgeImportReportSummary: Sendable, Equatable {
 // MARK: - Knowledge Shell Domain Logic (Foundation-only for iOS-over-Tailscale portability)
 
 public enum KnowledgeShellLogic: Sendable {
-    public static let defaultPageCapPerFolder = 8
+    public static let defaultAttachmentCapPerFolder = 8
     public static let importMaxBytes: Int64 = 2_000_000_000
     public static let maxOutlineLength = 4000
 
@@ -718,9 +730,8 @@ public enum KnowledgeShellLogic: Sendable {
         _ root: KnowledgeTreeFolder,
         expanded: Set<String>,
         showAll: Set<String> = [],
-        activePageId: String? = nil,
         activeAttachmentId: String? = nil,
-        pageCap: Int = defaultPageCapPerFolder
+        attachmentCap: Int = defaultAttachmentCapPerFolder
     ) -> [KnowledgeExplorerRow] {
         var out: [KnowledgeExplorerRow] = []
 
@@ -731,22 +742,14 @@ public enum KnowledgeShellLogic: Sendable {
                     walk(sub, depth: depth + 1)
                 }
             }
-            let cap = max(1, pageCap)
-            let showAllHere = showAll.contains(folder.path)
-            let visiblePages: [KnowledgePageRow]
-            if showAllHere || folder.pages.count <= cap {
-                visiblePages = folder.pages
-            } else {
-                var slice: [KnowledgePageRow] = []
-                for (index, page) in folder.pages.enumerated() where index < cap || page.id == activePageId {
-                    slice.append(page)
-                }
-                visiblePages = slice
-            }
-            for page in visiblePages {
+            // Pages are never capped: hiding some behind "+ N more" made a folder's contents
+            // unscannable, and collapsing the folder already bounds its height.
+            for page in folder.pages {
                 out.append(KnowledgeExplorerRow(id: "p:\(page.id)", depth: depth, kind: .page(page)))
             }
 
+            let cap = max(1, attachmentCap)
+            let showAllHere = showAll.contains(folder.path)
             let visibleAttachments: [KnowledgeAttachment]
             if showAllHere || folder.attachments.count <= cap {
                 visibleAttachments = folder.attachments
@@ -761,7 +764,7 @@ public enum KnowledgeShellLogic: Sendable {
                 out.append(KnowledgeExplorerRow(id: "a:\(att.id)", depth: depth, kind: .attachment(att)))
             }
 
-            let hidden = (folder.pages.count - visiblePages.count) + (folder.attachments.count - visibleAttachments.count)
+            let hidden = folder.attachments.count - visibleAttachments.count
             if hidden > 0 {
                 out.append(KnowledgeExplorerRow(
                     id: "more:\(folder.path)",
@@ -773,6 +776,70 @@ public enum KnowledgeShellLogic: Sendable {
 
         walk(root, depth: 0)
         return out
+    }
+
+    // MARK: Explorer Row Decor
+
+    private static let titlePrefixSeparators = [" - ", " \u{2014} ", " \u{2013} ", ": "]
+    private static let titlePrefixMaxLength = 24
+
+    /// The leading label most of a folder's titles share, separator included (`"ADR - "`), or nil.
+    /// A narrow sidebar truncates `ADR - Project spaces` and `ADR - Provider routing` to the same
+    /// text, so the explorer hides the label. It must lead at least three titles and half the folder;
+    /// dated titles (`2026-11-24 \u{2014} \u{2026}`) differ per page and so never qualify.
+    public static func sharedTitlePrefix(of titles: [String]) -> String? {
+        var counts: [String: Int] = [:]
+        for title in titles {
+            guard let prefix = leadingLabel(of: title) else { continue }
+            counts[prefix, default: 0] += 1
+        }
+        let best = counts
+            .filter { $0.value >= 3 && $0.value * 2 >= titles.count }
+            .max { lhs, rhs in lhs.value != rhs.value ? lhs.value < rhs.value : lhs.key > rhs.key }
+        return best?.key
+    }
+
+    private static func leadingLabel(of title: String) -> String? {
+        var cut: String.Index?
+        for separator in titlePrefixSeparators {
+            guard let range = title.range(of: separator) else { continue }
+            if cut == nil || range.upperBound < cut! { cut = range.upperBound }
+        }
+        guard let cut, cut < title.endIndex else { return nil }
+        let prefix = String(title[..<cut])
+        guard prefix.count <= titlePrefixMaxLength,
+              !prefix.trimmingCharacters(in: .whitespaces).isEmpty,
+              !title[cut...].trimmingCharacters(in: .whitespaces).isEmpty
+        else { return nil }
+        return prefix
+    }
+
+    /// A page title as its explorer row shows it, without its folder's shared prefix.
+    public static func explorerTitle(_ title: String, droppingPrefix prefix: String?) -> String {
+        guard let prefix, title.hasPrefix(prefix) else { return title }
+        return String(title.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+    }
+
+    public static func explorerDecor(for root: KnowledgeTreeFolder) -> KnowledgeExplorerDecor {
+        var decor = KnowledgeExplorerDecor()
+
+        @discardableResult
+        func walk(_ folder: KnowledgeTreeFolder) -> Bool {
+            if let prefix = sharedTitlePrefix(of: folder.pages.map(\.title)) {
+                decor.titlePrefixes[folder.path] = prefix
+            }
+            var allShared = folder.attachments.isEmpty && folder.pages.allSatisfy { $0.audience == .shared }
+            for sub in folder.folders where !walk(sub) {
+                allShared = false
+            }
+            if allShared && folder.count > 0 && !folder.path.isEmpty {
+                decor.sharedFolders.insert(folder.path)
+            }
+            return allShared
+        }
+
+        walk(root)
+        return decor
     }
 
     public static func filterAttachments(_ attachments: [KnowledgeAttachment], matching text: String) -> [KnowledgeAttachment] {

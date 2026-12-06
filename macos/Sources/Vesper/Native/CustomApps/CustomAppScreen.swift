@@ -205,16 +205,16 @@ struct CustomAppRuntimeView: View {
                 .foregroundStyle(p.tertiaryText)
             Text("Custom app not found")
                 .vesperText(.heading, theme)
-            Text("No custom app exists at /apps/\(slug). Create it from Custom Apps or ask a persona to build it.")
+            Text("No custom app exists at /apps/\(slug). Create it with New app in Home\u{2019}s sidebar or ask a persona to build it.")
                 .vesperText(.body, theme)
                 .foregroundStyle(p.secondaryText)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 420)
-            Button(standalone ? "Open Vesper Custom Apps" : "Back to Custom Apps") {
+            Button(standalone ? "Open Vesper Home" : "Back to Home") {
                 if standalone {
                     onOpenInWorkbench?()
                 } else {
-                    context.navigate("/apps")
+                    context.navigate("/home")
                 }
             }
             .buttonStyle(.vesper(.primary))
@@ -951,7 +951,20 @@ struct CustomAppRuntimeView: View {
                     )),
                     invalidating: QueryInvalidation(resources: ["chats"])
                 )
-                _ = try? await context.store.mutate(DockChatsAPI.add(scope: "app:custom:\(app.slug)", chatId: created.id))
+                do {
+                    _ = try await context.store.mutate(DockChatsAPI.add(scope: "app:custom:\(app.slug)", chatId: created.id))
+                } catch {
+                    vlog("customapp: DockChatsAPI.add(\(app.slug), \(created.id)) failed: \(error)")
+                    let msg = (error as? APIError)?.userMessage ?? error.localizedDescription
+                    context.showToast(
+                        ToastItemModel(
+                            id: "dock-\(app.slug)",
+                            title: "Chat started, but couldn\u{2019}t pin to app dock",
+                            description: msg,
+                            tone: .error
+                        )
+                    )
+                }
                 selectedChatId = created.id
                 _ = await context.store.refetch(dockReq)
             }

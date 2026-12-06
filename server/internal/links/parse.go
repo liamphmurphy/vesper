@@ -95,8 +95,20 @@ func split(inner string) Ref {
 	if t, a, ok := strings.Cut(inner, "#"); ok {
 		inner, r.Anchor = t, strings.TrimSpace(a)
 	}
-	r.Target = strings.TrimSpace(inner)
+	r.Target = TrimKindPrefix(strings.TrimSpace(inner))
 	return r
+}
+
+// TrimKindPrefix drops the "page:" or "wiki:" that chat entity cards put
+// before a page path ([[page:Decisions/Roadmap]]). A space after the colon
+// means it is a title ("Page: Intro"), which stays whole.
+func TrimKindPrefix(target string) string {
+	for _, kind := range []string{"page:", "wiki:"} {
+		if len(target) > len(kind) && strings.EqualFold(target[:len(kind)], kind) && target[len(kind)] != ' ' {
+			return target[len(kind):]
+		}
+	}
+	return target
 }
 
 // ParseRef reads a single reference as a person or agent would type it:

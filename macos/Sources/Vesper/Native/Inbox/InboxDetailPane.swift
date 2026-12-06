@@ -210,8 +210,7 @@ private struct InboxApprovalPane: View {
             } else {
                 PaneSection(label: "Exact action") {
                     VStack(alignment: .leading, spacing: 6) {
-                        (Text(ap?.scope ?? "").font(.system(size: theme.pointSize(.small), design: .monospaced)).foregroundStyle(theme.palette.tertiaryText)
-                            + Text(" \(ap?.actionSummary ?? item.summary)"))
+                        Text("\(Text(ap?.scope ?? "").font(.system(size: theme.pointSize(.small), design: .monospaced)).foregroundStyle(theme.palette.tertiaryText))\(Text(" \(ap?.actionSummary ?? item.summary)"))")
                         if let preview = ap?.actionPreview, !preview.isEmpty {
                             ScrollView { Text(preview).font(.system(size: theme.pointSize(.mono), design: .monospaced)).textSelection(.enabled)
                                 .frame(maxWidth: .infinity, alignment: .leading).padding(10) }

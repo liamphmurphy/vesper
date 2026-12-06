@@ -257,7 +257,6 @@ struct NativeScreenRoot: View {
         case .chat, .chatDetail: ChatScreen()
         case .rootLanding, .appsRedirect: RootLandingScreen()
         case .setup: SetupScreen()
-        case .appsHome: AppsHomeScreen()
         case .spacesHome: SpacesHomeScreen()
         case .spaceNew: NewSpaceScreen()
         case .spaceDetail: SpaceScreen()

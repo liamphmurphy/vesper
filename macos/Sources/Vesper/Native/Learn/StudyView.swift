@@ -136,8 +136,7 @@ struct StudyView: View {
             VStack(spacing: 0) {
                 HStack(spacing: 12) {
                     if let lesson {
-                        (Text(lesson.unitTitle).foregroundStyle(p.tertiaryText)
-                            + Text(" / \(lesson.title)").foregroundStyle(p.text).fontWeight(.medium))
+                        Text("\(Text(lesson.unitTitle).foregroundStyle(p.tertiaryText))\(Text(" / \(lesson.title)").foregroundStyle(p.text).fontWeight(.medium))")
                             .vesperText(.body, theme)
                             .lineLimit(1)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -790,14 +789,14 @@ private struct CheckCardView: View {
         return VStack(alignment: .leading, spacing: 6) {
             if check.kind == .short {
                 if let first = reveal.answer.first {
-                    (Text("A good answer: ").fontWeight(.semibold) + Text(first))
+                    Text("\(Text("A good answer: ").fontWeight(.semibold))\(Text(first))")
                 }
                 if !reveal.rubric.isEmpty {
-                    (Text("It should cover: ").fontWeight(.semibold) + Text(reveal.rubric))
+                    Text("\(Text("It should cover: ").fontWeight(.semibold))\(Text(reveal.rubric))")
                 }
             } else if check.kind == .mcq {
                 if let first = reveal.answer.first {
-                    (Text("Answer: ").fontWeight(.semibold) + Text(first))
+                    Text("\(Text("Answer: ").fontWeight(.semibold))\(Text(first))")
                 }
             } else if check.kind == .order {
                 ForEach(Array(reveal.answer.enumerated()), id: \.offset) { idx, item in

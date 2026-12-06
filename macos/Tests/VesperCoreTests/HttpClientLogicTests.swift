@@ -421,6 +421,10 @@ final class HttpClientLogicTests: XCTestCase {
         XCTAssertNil(HttpClientChrome.parseWorkspaceItemId("env:e1"))
         XCTAssertEqual(HttpClientChrome.parseEnvironmentItemId("env:"), .some(nil))
         XCTAssertEqual(HttpClientChrome.parseEnvironmentItemId("env:e1"), .some("e1"))
-        XCTAssertNil(HttpClientChrome.parseEnvironmentItemId("ws:w1"))
+        if case .none = HttpClientChrome.parseEnvironmentItemId("ws:w1") {
+            // Expected non-environment item ID to return .none.
+        } else {
+            XCTFail("Expected .none for non-environment item ID")
+        }
     }
 }

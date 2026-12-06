@@ -398,4 +398,57 @@ final class PRGatesLiveActivityTests: XCTestCase {
         XCTAssertEqual(check.subcommands.count, 2)
         XCTAssertEqual(check.compactSubcommandBreakdown, "Go server 8s · macOS Swift 48s")
     }
+
+    func testFoldsParallelRunningPRGatesAndUsesFreshestLiveness() throws {
+        let events: [ChatRunEvent] = [
+            ChatRunEvent(
+                seq: 1,
+                type: "lifecycle",
+                at: "2026-12-06T02:01:00Z",
+                payload: [
+                    "state": .string("pr_gates"),
+                    "phase": .string("progress"),
+                    "status": .string("running"),
+                    "passed_count": .int(1),
+                    "failed_count": .int(0),
+                    "skipped_count": .int(0),
+                    "running_count": .int(2),
+                    "total_count": .int(3),
+                    "checks": .array([
+                        .object([
+                            "id": .string("build"),
+                            "name": .string("Build"),
+                            "tier": .int(2),
+                            "category": .string("verification"),
+                            "status": .string("running"),
+                            "started_at": .string("2026-12-06T02:00:00Z"),
+                            "last_output_at": .string("2026-12-06T02:00:05Z"),
+                            "blocking": .bool(true),
+                        ]),
+                        .object([
+                            "id": .string("tests"),
+                            "name": .string("Tests"),
+                            "tier": .int(2),
+                            "category": .string("verification"),
+                            "status": .string("running"),
+                            "started_at": .string("2026-12-06T02:00:10Z"),
+                            "last_output_at": .string("2026-12-06T02:02:08Z"),
+                            "blocking": .bool(true),
+                        ]),
+                    ]),
+                ]
+            ),
+        ]
+
+        let now = try XCTUnwrap(APIDate.parse("2026-12-06T02:02:10Z"))
+        let folded = ChatTurnActivity.fold(events: events, since: "2026-12-06T02:00:00Z", now: now)
+        let live = try XCTUnwrap(folded.prGateLive)
+        XCTAssertEqual(live.runningChecks.count, 2)
+        XCTAssertEqual(folded.activeTarget, "2 gates in parallel · Build, Tests")
+        // Build has been silent for 125s (past quietAmber threshold), but Tests streamed 2s ago, so overall liveness is healthy.
+        let liveness = try XCTUnwrap(folded.liveness)
+        XCTAssertFalse(liveness.isQuiet)
+        XCTAssertFalse(liveness.isStuck)
+        XCTAssertEqual(liveness.secondsAgo, 2)
+    }
 }

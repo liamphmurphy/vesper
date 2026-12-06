@@ -67,6 +67,23 @@ func TestSummary(t *testing.T) {
 	}
 }
 
+// A page that opens with a rule or frontmatter used to get the delimiter as
+// its summary, which Knowledge Home showed as the page's preview.
+func TestSummarySkipsRulesAndFrontmatter(t *testing.T) {
+	for in, want := range map[string]string{
+		"---\n\nReal first line.":                     "Real first line.",
+		"***\n\nReal first line.":                     "Real first line.",
+		"___\nReal first line.":                       "Real first line.",
+		"---\ntitle: x\ntags: [a]\n---\n\nBody line.": "Body line.",
+		"Intro.\n---\nAfter the rule.":                "Intro.",
+		"---\nnot closed frontmatter\n\nNext.":        "not closed frontmatter",
+	} {
+		if got := Summary(in); got != want {
+			t.Errorf("Summary(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestSectionText(t *testing.T) {
 	md := "# Doc\n\nIntro\n\n## Goals\n\nFast.\n\n### Sub\n\nDetail.\n\n## Risks\n\nLocks.\n"
 	got, ok := SectionText(md, "goals")

@@ -341,10 +341,15 @@ struct SettingsLocalModelsPane: View {
             )
             statusMessage = "Added local provider \"\(res.provider.name)\"."
             // Best-effort probe so discovered models populate immediately when the server is reachable.
-            _ = try? await store.mutate(
-                LocalModelsAPI.probeProvider(id: res.provider.id),
-                invalidating: LocalModelsAPI.invalidation
-            )
+            do {
+                _ = try await store.mutate(
+                    LocalModelsAPI.probeProvider(id: res.provider.id),
+                    invalidating: LocalModelsAPI.invalidation
+                )
+            } catch {
+                vlog("local-models: initial probe failed for provider \(res.provider.id): \(error)")
+                statusMessage = "Added \"\(res.provider.name)\", but couldn\u{2019}t probe models yet: \(settingsErrorText(error))"
+            }
             return true
         } catch {
             errorMessage = settingsErrorText(error)

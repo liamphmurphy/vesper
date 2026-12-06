@@ -231,6 +231,11 @@ struct MapPlacesScreen: View {
     var body: some View {
         let latestMap = latestPersonaMapMessage
         let latestMapKey = latestMap.map { "\($0.messageId)|\($0.spec.hashValue)" } ?? ""
+        let stopItems = physicalEvents
+        let findTexts: [String] =
+            stopItems.map { "\($0.title) \($0.locationTitle) \($0.location) \($0.calendarName)" }
+            + savedPlaces.map { "\($0.label) \($0.locationTitle) \($0.address) \($0.kind)" }
+            + explorationPins.map { "\($0.title) \($0.address)" }
 
         HStack(spacing: 0) {
             centerMapCanvas
@@ -245,6 +250,36 @@ struct MapPlacesScreen: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(theme.palette.background)
+        .onChange(of: findTexts, initial: true) { _, next in
+            context.find.texts = next
+        }
+        .onChange(of: context.find.current) { _, idx in
+            guard let idx else { return }
+            if idx < stopItems.count {
+                let ev = stopItems[idx]
+                selectedStopId = ev.id
+                selectedSavedPlace = nil
+                selectedPlace = nil
+                if let lat = ev.locationLat, let lng = ev.locationLng {
+                    focusCamera(lat: lat, lng: lng)
+                }
+            } else if idx - stopItems.count < savedPlaces.count {
+                let place = savedPlaces[idx - stopItems.count]
+                selectedSavedPlace = place
+                selectedPlace = nil
+                selectedStopId = nil
+                focusCamera(lat: place.lat, lng: place.lng)
+            } else {
+                let pinIdx = idx - stopItems.count - savedPlaces.count
+                if pinIdx < explorationPins.count {
+                    let pin = explorationPins[pinIdx]
+                    selectedPlace = pin
+                    selectedSavedPlace = nil
+                    selectedStopId = nil
+                    focusCamera(lat: pin.lat, lng: pin.lng)
+                }
+            }
+        }
         .onChange(of: currentChrome, initial: true) { _, next in
             context.chrome = next
         }
@@ -254,6 +289,7 @@ struct MapPlacesScreen: View {
         .onDisappear {
             context.store.stopObserving(Self.mapsDockListRequest.key)
             context.onCommand = nil
+            context.find.texts = []
         }
         .task {
             context.store.observe(Self.mapsDockListRequest)

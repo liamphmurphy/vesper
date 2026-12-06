@@ -54,25 +54,40 @@ struct ReportsScreen: View {
                 projects: projects
             )
         )
+        let costsEntry = store.entry(costsRequest)
+        let highlightsEntry = store.entry(highlightsRequest)
+        let findEntries = buildFindEntries(costs: costsEntry.data, highlights: highlightsEntry.data)
+        let findTexts = findEntries.map(\.text)
 
         VStack(spacing: 0) {
             if preset == .custom {
                 customRangeBar
                 Divider()
             }
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    if tab == .costs {
-                        costsContent(entry: store.entry(costsRequest), agentNames: agentNames)
-                    } else {
-                        highlightsContent(entry: store.entry(highlightsRequest))
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 20) {
+                        if tab == .costs {
+                            costsContent(entry: costsEntry, agentNames: agentNames)
+                        } else {
+                            highlightsContent(entry: highlightsEntry)
+                        }
+                    }
+                    .padding(24)
+                    .frame(maxWidth: 1040, alignment: .leading)
+                }
+                .onChange(of: context.find.current) { _, idx in
+                    guard let idx, idx < findEntries.count else { return }
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        proxy.scrollTo(findEntries[idx].id, anchor: .center)
                     }
                 }
-                .padding(24)
-                .frame(maxWidth: 1040, alignment: .leading)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .onChange(of: findTexts, initial: true) { _, next in
+            context.find.texts = next
+        }
         .onChange(of: currentChrome, initial: true) { _, next in
             context.chrome = next
         }
@@ -89,9 +104,32 @@ struct ReportsScreen: View {
         }
         .onDisappear {
             context.onCommand = nil
+            context.find.texts = []
             for key in watched { context.store.stopObserving(key) }
             watched = []
         }
+    }
+
+    private func buildFindEntries(
+        costs: API.CostReport?,
+        highlights: API.GetHighlightsResponse?
+    ) -> [(id: String, text: String)] {
+        if tab == .costs, let report = costs {
+            var entries: [(id: String, text: String)] = []
+            entries.append(contentsOf: report.agents.prefix(10).map { ("rep:agents", $0.label) })
+            entries.append(contentsOf: report.models.prefix(10).map { ("rep:models", $0.label) })
+            entries.append(contentsOf: report.projects.prefix(10).map { ("rep:projects", $0.label) })
+            entries.append(contentsOf: report.purposes.prefix(10).map { ("rep:purposes", $0.label) })
+            entries.append(contentsOf: report.topTickets.map { ("rep:ticket:\($0.key)", "\($0.key) \($0.title)") })
+            return entries
+        }
+        if tab == .highlights, let resp = highlights {
+            let filtered = ReportsLogic.filterBuckets(resp.buckets, personaId: personaFilter, selection: effortSelection)
+            let summary = ReportsLogic.routingHighlights(filtered)
+            return summary.personas.prefix(10).map { ("rep:hl:personas", $0.label) }
+                + summary.models.prefix(10).map { ("rep:hl:models", $0.label) }
+        }
+        return []
     }
 
     private func handleCommand(_ command: NativeCommand) {
@@ -174,12 +212,16 @@ struct ReportsScreen: View {
 
             HStack(alignment: .top, spacing: 16) {
                 breakdownCard(title: "By agent", slices: report.agents, total: report.total.costMicros)
+                    .id("rep:agents")
                 breakdownCard(title: "By model", slices: report.models, total: report.total.costMicros)
+                    .id("rep:models")
             }
 
             HStack(alignment: .top, spacing: 16) {
                 breakdownCard(title: "By space", slices: report.projects, total: report.total.costMicros)
+                    .id("rep:projects")
                 breakdownCard(title: "By purpose", slices: report.purposes, total: report.total.costMicros)
+                    .id("rep:purposes")
             }
 
             if !report.topTickets.isEmpty {
@@ -201,6 +243,7 @@ struct ReportsScreen: View {
                             .padding(.vertical, 6)
                         }
                         .buttonStyle(.plain)
+                        .id("rep:ticket:\(ticket.key)")
                         Divider()
                     }
                 }
@@ -260,7 +303,9 @@ struct ReportsScreen: View {
 
             HStack(alignment: .top, spacing: 16) {
                 highlightTable(title: "By persona", rows: summary.personas)
+                    .id("rep:hl:personas")
                 highlightTable(title: "By model", rows: summary.models)
+                    .id("rep:hl:models")
             }
         }
     }

@@ -634,11 +634,9 @@ final class KnowledgeShellController {
             context.chrome = NativeChrome(
                 title: "Knowledge",
                 subtitle: viewMode == .agent ? "Agent knowledge" : "Your knowledge",
+                // Graph, Connect and Capture sit one row away in the explorer header and footer.
                 toolbarItems: [
                     ShellToolbarItem(id: "kn.search", label: "Search", icon: "search", kind: .button),
-                    ShellToolbarItem(id: "kn.graph", label: "Graph", icon: "graph", kind: .button),
-                    ShellToolbarItem(id: "kn.connect", label: "Connect", icon: "link", kind: .button),
-                    ShellToolbarItem(id: "kn.capture", label: "Capture", icon: "inbox", kind: .button),
                     ShellToolbarItem(id: "kn.new", label: "New Page", icon: "plus", kind: .button, accent: true, showsLabel: true),
                 ],
                 inspector: inspector

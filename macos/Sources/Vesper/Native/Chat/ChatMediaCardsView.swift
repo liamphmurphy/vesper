@@ -207,11 +207,17 @@ struct ChatAudioCardView: View {
         guard !stopping else { return }
         stopping = true
         Task {
-            _ = try? await context.store.mutate(
-                API.stopChatAudio(id: chatId, audioId: audio.id),
-                invalidating: QueryInvalidation(resources: ["chats"])
-            )
-            stopping = false
+            defer { stopping = false }
+            do {
+                _ = try await context.store.mutate(
+                    API.stopChatAudio(id: chatId, audioId: audio.id),
+                    invalidating: QueryInvalidation(resources: ["chats"])
+                )
+            } catch {
+                vlog("chat: stopChatAudio(\(audio.id)) failed: \(error)")
+                let msg = (error as? APIError)?.userMessage ?? error.localizedDescription
+                context.showToast(ToastItemModel(id: "chat.audio.stop.\(audio.id)", title: "Couldn\u{2019}t stop audio render", description: msg, tone: .error))
+            }
         }
     }
 }

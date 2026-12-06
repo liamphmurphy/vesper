@@ -295,6 +295,78 @@ func TestHandleCreateOrder() {
 	if len(shallow.DirectCallers) != 1 || len(shallow.TransitiveImpact) != 0 {
 		t.Fatalf("shallow blast radius direct=%d transitive=%d, want 1 and 0", len(shallow.DirectCallers), len(shallow.TransitiveImpact))
 	}
+
+	wantCmds := []string{"go -C server test ./internal/httpapi -run '^(TestHandleCreateOrder)$'"}
+	if !reflect.DeepEqual(res.SuggestedTestCommands, wantCmds) {
+		t.Fatalf("SuggestedTestCommands = %v, want %v", res.SuggestedTestCommands, wantCmds)
+	}
+}
+
+func TestBlastRadiusIncludesChangedAndSiblingTestsWithSuggestedCommands(t *testing.T) {
+	files := []FileEntry{
+		{
+			Path: "server/internal/httpapi/recipes.go",
+			Content: []byte(`package httpapi
+func formatRecipe(s string) string { return s }
+`),
+		},
+		{
+			Path: "server/internal/httpapi/recipes_test.go",
+			Content: []byte(`package httpapi
+import "testing"
+func TestRecipeRoundTrip(t *testing.T) {}
+func TestRecipeValidation(t *testing.T) {}
+`),
+		},
+		{
+			Path: "server/internal/httpapi/direct_only_test.go",
+			Content: []byte(`package httpapi
+import "testing"
+func TestDirectEdit(t *testing.T) {}
+`),
+		},
+		{
+			Path: "macos/Sources/VesperCore/Native/GateLogic.swift",
+			Content: []byte(`struct GateLogic {
+    static func summary() -> String { "ok" }
+}
+`),
+		},
+		{
+			Path: "macos/Tests/VesperCoreTests/GateLogicTests.swift",
+			Content: []byte(`import Testing
+@Suite("Gate Logic")
+struct GateLogicTests {
+    @Test func formatsSummary() {}
+}
+`),
+		},
+	}
+
+	idx := BuildFromFiles("rev-siblings", files)
+	res := idx.BlastRadius(BlastRadiusRequest{
+		ChangedFiles: []string{
+			"server/internal/httpapi/recipes.go",
+			"server/internal/httpapi/direct_only_test.go",
+			"macos/Sources/VesperCore/Native/GateLogic.swift",
+		},
+	})
+
+	wantTests := []string{
+		"macos/Tests/VesperCoreTests/GateLogicTests.swift",
+		"server/internal/httpapi/direct_only_test.go",
+		"server/internal/httpapi/recipes_test.go",
+	}
+	if !reflect.DeepEqual(res.AffectedTests, wantTests) {
+		t.Fatalf("AffectedTests = %v, want %v", res.AffectedTests, wantTests)
+	}
+	wantCmds := []string{
+		"go -C server test ./internal/httpapi -run '^(TestDirectEdit|TestRecipeRoundTrip|TestRecipeValidation)$'",
+		"swift test --package-path macos --filter 'GateLogicTests'",
+	}
+	if !reflect.DeepEqual(res.SuggestedTestCommands, wantCmds) {
+		t.Fatalf("SuggestedTestCommands = %v, want %v", res.SuggestedTestCommands, wantCmds)
+	}
 }
 
 func TestDeadSymbolsExclusionsAndSymbolTree(t *testing.T) {

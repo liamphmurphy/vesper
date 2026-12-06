@@ -1,6 +1,7 @@
 import Foundation
 
-/// Pure logic for `/apps` (Custom Apps Home), `/apps/docs|slides|designs` redirects,
+/// Pure logic shared by Custom Apps and Home's tool list: starter templates, slugs, icons,
+/// tool tiers, legacy route redirects (`/apps`, `/apps/docs|slides|designs`, `/sheets`),
 /// `/` landing resolution, and `/setup` onboarding checks.
 public enum AppsHomeLogic {
     public struct StarterSpec: Sendable, Equatable, Identifiable {
@@ -71,8 +72,11 @@ public enum AppsHomeLogic {
         ChatCodeReviewLogic.formatBytes(bytes)
     }
 
-    public static func knowledgeRedirectPath(for path: String) -> String? {
+    /// Where a retired route now lives. `/apps` was the Custom Apps hub; its apps, tools and
+    /// "New app" action moved into Home's sidebar, so old links land there.
+    public static func legacyRedirectPath(for path: String) -> String? {
         switch path {
+        case "/apps": return "/home"
         case "/apps/docs": return "/knowledge?kind=document"
         case "/apps/slides": return "/knowledge?kind=deck"
         case "/apps/designs": return "/knowledge?kind=design"
@@ -81,17 +85,7 @@ public enum AppsHomeLogic {
         }
     }
 
-    // MARK: - Sidebar NavModel
-
-    public static let navId = "apps-home"
-    public static let newAppAction = "new-app"
-    public static let searchId = "apps-search"
-    public static let appPrefix = "app:"
-    public static let toolPrefix = "tool:"
-    public static let starterPrefix = "starter:"
-    public static let openNewTabMenu = "open-new-tab"
-    public static let openStandaloneMenu = "open-standalone"
-    public static let deleteAppMenu = "delete-app"
+    // MARK: - Tools
 
     public static let showSecondaryToolsDefaultsKey = "VesperShowSecondaryTools"
     public static let pinnedSecondaryToolsDefaultsKey = "VesperPinnedSecondaryTools"
@@ -175,163 +169,6 @@ public enum AppsHomeLogic {
             .filter { !$0.isEmpty }
             .sorted()
             .joined(separator: ",")
-    }
-
-    public static func navModel(
-        apps: [API.CustomAppSummary],
-        search: String = "",
-        devWorkspaceEnabled: Bool = false,
-        loading: Bool = false,
-        showSecondaryTools: Bool = true
-    ) -> NavModel {
-        let trimmed = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        let needle = trimmed.lowercased()
-
-        let filteredApps = needle.isEmpty ? apps : apps.filter {
-            $0.name.lowercased().contains(needle)
-                || $0.slug.lowercased().contains(needle)
-                || $0.description.lowercased().contains(needle)
-        }
-        let allTools = toolEntries(devWorkspaceEnabled: devWorkspaceEnabled, includeSecondary: true)
-        let filteredTools: [ToolEntry]
-        let collapsedSecondaryTools: [ToolEntry]
-        if !needle.isEmpty {
-            // Search always finds every tool regardless of progressive disclosure tier.
-            filteredTools = allTools.filter {
-                $0.label.lowercased().contains(needle) || $0.href.lowercased().contains(needle)
-            }
-            collapsedSecondaryTools = []
-        } else if showSecondaryTools {
-            filteredTools = allTools
-            collapsedSecondaryTools = []
-        } else {
-            filteredTools = allTools.filter { $0.tier == .core }
-            collapsedSecondaryTools = allTools.filter { $0.tier == .secondary }
-        }
-        let filteredStarters = starters.filter {
-            needle.isEmpty || $0.label.lowercased().contains(needle) || $0.detail.lowercased().contains(needle)
-        }
-
-        let appItems = filteredApps.map { app in
-            NavItem(
-                id: "\(appPrefix)\(app.slug)",
-                title: app.name,
-                subtitle: app.description.isEmpty ? nil : app.description,
-                icon: resolveIcon(app.icon),
-                href: "/apps/\(app.slug)",
-                contextMenu: [
-                    MenuItem(id: openStandaloneMenu, label: "Open in Standalone Window", icon: "window"),
-                    MenuItem(id: openNewTabMenu, label: "Open in New Tab", icon: "external"),
-                    MenuItem(id: deleteAppMenu, label: "Delete\u{2026}", icon: "trash", destructive: true),
-                ]
-            )
-        }
-        let appEmptyText: String = {
-            if loading && apps.isEmpty { return "Loading\u{2026}" }
-            return trimmed.isEmpty ? "No custom apps yet." : "No custom apps match."
-        }()
-
-        var sections: [NavSection] = [
-            NavSection(
-                id: "your-apps",
-                title: "Your apps",
-                items: appItems,
-                badge: appItems.isEmpty ? nil : NavBadge(text: "\(appItems.count)"),
-                emptyText: appEmptyText
-            ),
-        ]
-
-        func toolNavItem(_ tool: ToolEntry) -> NavItem {
-            NavItem(
-                id: "\(toolPrefix)\(tool.href)",
-                title: tool.label,
-                icon: tool.icon,
-                href: tool.href,
-                contextMenu: [MenuItem(id: openNewTabMenu, label: "Open in New Tab", icon: "external")]
-            )
-        }
-
-        if !filteredTools.isEmpty {
-            sections.append(NavSection(
-                id: "tools",
-                title: "Tools",
-                items: filteredTools.map(toolNavItem)
-            ))
-        }
-
-        if !collapsedSecondaryTools.isEmpty {
-            sections.append(NavSection(
-                id: "secondary-tools",
-                title: "More tools",
-                items: collapsedSecondaryTools.map(toolNavItem),
-                collapsible: true,
-                collapsed: true,
-                badge: NavBadge(text: "\(collapsedSecondaryTools.count)")
-            ))
-        }
-
-        if !filteredStarters.isEmpty {
-            sections.append(NavSection(
-                id: "starters",
-                title: "Starter templates",
-                items: filteredStarters.map { starter in
-                    NavItem(id: "\(starterPrefix)\(starter.template.rawValue)", title: starter.label, icon: starter.icon)
-                }
-            ))
-        }
-
-        return NavModel(
-            id: navId,
-            title: "Apps",
-            actions: [NavAction(id: newAppAction, label: "New app", icon: "plus", accent: true)],
-            search: NavSearch(id: searchId, placeholder: "Filter apps\u{2026}", value: search),
-            sections: sections
-        )
-    }
-
-    public enum NavActionResult: Sendable, Equatable {
-        case newApp(API.NewCustomApp.Template)
-        case openPath(String, newTab: Bool)
-        case openStandalone(slug: String)
-        case deleteApp(slug: String)
-        case search(String)
-    }
-
-    public static func navAction(for command: NativeCommand) -> NavActionResult? {
-        switch command {
-        case .navAction(navId, newAppAction, _, _):
-            return .newApp(.blank)
-        case .navAction(navId, openStandaloneMenu, let itemId?, _):
-            guard itemId.hasPrefix(appPrefix) else { return nil }
-            return .openStandalone(slug: String(itemId.dropFirst(appPrefix.count)))
-        case .navAction(navId, openNewTabMenu, let itemId?, _):
-            if itemId.hasPrefix(appPrefix) {
-                return .openPath("/apps/\(itemId.dropFirst(appPrefix.count))", newTab: true)
-            }
-            if itemId.hasPrefix(toolPrefix) {
-                return .openPath(String(itemId.dropFirst(toolPrefix.count)), newTab: true)
-            }
-            return nil
-        case .navAction(navId, deleteAppMenu, let itemId?, _):
-            guard itemId.hasPrefix(appPrefix) else { return nil }
-            return .deleteApp(slug: String(itemId.dropFirst(appPrefix.count)))
-        case .navSearch(navId, searchId, let value):
-            return .search(value)
-        case .navActivate(navId, let itemId, let newTab):
-            if itemId.hasPrefix(appPrefix) {
-                return .openPath("/apps/\(itemId.dropFirst(appPrefix.count))", newTab: newTab)
-            }
-            if itemId.hasPrefix(toolPrefix) {
-                return .openPath(String(itemId.dropFirst(toolPrefix.count)), newTab: newTab)
-            }
-            if itemId.hasPrefix(starterPrefix) {
-                let raw = String(itemId.dropFirst(starterPrefix.count))
-                return .newApp(API.NewCustomApp.Template(rawValue: raw))
-            }
-            return nil
-        default:
-            return nil
-        }
     }
 }
 

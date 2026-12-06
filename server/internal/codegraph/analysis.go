@@ -561,16 +561,17 @@ type BlastImpactSymbol struct {
 // BlastRadiusResult captures direct and transitive callers, affected files, tests,
 // and an aggregate risk score.
 type BlastRadiusResult struct {
-	Commit           string              `json:"commit"`
-	SeedFiles        []string            `json:"seed_files"`
-	SeedSymbols      []string            `json:"seed_symbols"`
-	MaxDepth         int                 `json:"max_depth"`
-	DirectCallers    []BlastImpactSymbol `json:"direct_callers"`
-	TransitiveImpact []BlastImpactSymbol `json:"transitive_impact"`
-	AffectedFiles    []BlastImpactFile   `json:"affected_files"`
-	AffectedTests    []string            `json:"affected_tests"`
-	ImpactScore      int                 `json:"impact_score"`
-	RiskLevel        string              `json:"risk_level"` // "low"|"medium"|"high"|"critical"
+	Commit                string              `json:"commit"`
+	SeedFiles             []string            `json:"seed_files"`
+	SeedSymbols           []string            `json:"seed_symbols"`
+	MaxDepth              int                 `json:"max_depth"`
+	DirectCallers         []BlastImpactSymbol `json:"direct_callers"`
+	TransitiveImpact      []BlastImpactSymbol `json:"transitive_impact"`
+	AffectedFiles         []BlastImpactFile   `json:"affected_files"`
+	AffectedTests         []string            `json:"affected_tests"`
+	SuggestedTestCommands []string            `json:"suggested_test_commands,omitempty"`
+	ImpactScore           int                 `json:"impact_score"`
+	RiskLevel             string              `json:"risk_level"` // "low"|"medium"|"high"|"critical"
 }
 
 // BlastRadius runs a multi-hop BFS over reverse references starting from symbols
@@ -682,10 +683,6 @@ func (idx *Index) BlastRadius(req BlastRadiusRequest) BlastRadiusResult {
 
 	sort.Strings(res.SeedFiles)
 	sort.Strings(res.SeedSymbols)
-
-	if len(queue) == 0 {
-		return res
-	}
 
 	type impactFileAcc struct {
 		path     string
@@ -809,6 +806,7 @@ func (idx *Index) BlastRadius(req BlastRadiusRequest) BlastRadiusResult {
 	sortImpactSymbols(res.TransitiveImpact)
 
 	hasHandlerOrUI := false
+	affectedTestSet := make(map[string]bool)
 	for _, acc := range affectedFiles {
 		triggers := make([]string, 0, len(acc.triggers))
 		for t := range acc.triggers {
@@ -824,11 +822,27 @@ func (idx *Index) BlastRadius(req BlastRadiusRequest) BlastRadiusResult {
 			ReferenceCount: acc.refCount,
 		})
 		if acc.role == RoleTest {
-			res.AffectedTests = append(res.AffectedTests, acc.path)
+			affectedTestSet[acc.path] = true
 		}
 		if acc.role == RoleHandler || acc.role == RoleUI {
 			hasHandlerOrUI = true
 		}
+	}
+
+	// Include directly modified test files and sibling test files of changed
+	// source files so callers (PR gates and personas) never miss tests that
+	// exercise a file without directly referencing a changed helper symbol.
+	for _, sf := range res.SeedFiles {
+		if isTestFile(sf) {
+			affectedTestSet[sf] = true
+			continue
+		}
+		for _, sib := range idx.siblingTestFiles(sf) {
+			affectedTestSet[sib] = true
+		}
+	}
+	for tf := range affectedTestSet {
+		res.AffectedTests = append(res.AffectedTests, tf)
 	}
 
 	sort.Slice(res.AffectedFiles, func(i, j int) bool {
@@ -838,6 +852,7 @@ func (idx *Index) BlastRadius(req BlastRadiusRequest) BlastRadiusResult {
 		return res.AffectedFiles[i].Path < res.AffectedFiles[j].Path
 	})
 	sort.Strings(res.AffectedTests)
+	res.SuggestedTestCommands = idx.suggestTestCommands(res.AffectedTests)
 
 	score := len(res.DirectCallers)*3 + len(res.TransitiveImpact)*2 + len(res.AffectedFiles)*5
 	if hasHandlerOrUI && score > 0 {
@@ -927,6 +942,182 @@ func isTestFile(p string) bool {
 		return true
 	}
 	return false
+}
+
+// siblingTestFiles finds indexed test files that correspond directly by name
+// to a changed source file (e.g. foo.go -> foo_test.go, Foo.swift -> FooTests.swift).
+func (idx *Index) siblingTestFiles(srcPath string) []string {
+	if idx == nil || srcPath == "" {
+		return nil
+	}
+	ext := path.Ext(srcPath)
+	lowerExt := strings.ToLower(ext)
+	dir := path.Dir(srcPath)
+	base := path.Base(srcPath)
+	stem := strings.TrimSuffix(base, ext)
+	if stem == "" {
+		return nil
+	}
+
+	var out []string
+	switch lowerExt {
+	case ".go":
+		cand := path.Join(dir, stem+"_test.go")
+		if idx.files[cand] != nil {
+			out = append(out, cand)
+		}
+	case ".swift":
+		wantA := strings.ToLower(stem + "tests.swift")
+		wantB := strings.ToLower(stem + "test.swift")
+		for p := range idx.files {
+			if !isTestFile(p) {
+				continue
+			}
+			b := strings.ToLower(path.Base(p))
+			if b == wantA || b == wantB {
+				out = append(out, p)
+			}
+		}
+		sort.Strings(out)
+	case ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs":
+		for _, suffix := range []string{".test" + ext, ".spec" + ext} {
+			cand := path.Join(dir, stem+suffix)
+			if idx.files[cand] != nil {
+				out = append(out, cand)
+			}
+		}
+	}
+	return out
+}
+
+// suggestTestCommands formats ready-to-run targeted test commands from the
+// indexed symbols of affected test files (Go -run, Swift --filter, Node --test).
+func (idx *Index) suggestTestCommands(affectedTests []string) []string {
+	if idx == nil || len(affectedTests) == 0 {
+		return nil
+	}
+
+	type goPkgKey struct {
+		mod string
+		pkg string
+	}
+	goFuncs := make(map[goPkgKey]map[string]bool)
+	goPkgsSeen := make(map[goPkgKey]bool)
+	swiftSuites := make(map[string]map[string]bool)
+	swiftRootsSeen := make(map[string]bool)
+	var nodeTests []string
+
+	for _, tf := range affectedTests {
+		lower := strings.ToLower(tf)
+		switch {
+		case strings.HasSuffix(lower, "_test.go"):
+			mod := ""
+			rel := tf
+			if strings.HasPrefix(tf, "server/") {
+				mod = "server"
+				rel = strings.TrimPrefix(tf, "server/")
+			}
+			dir := path.Dir(rel)
+			pkg := "."
+			if dir != "." && dir != "" {
+				pkg = "./" + dir
+			}
+			k := goPkgKey{mod: mod, pkg: pkg}
+			goPkgsSeen[k] = true
+			if goFuncs[k] == nil {
+				goFuncs[k] = make(map[string]bool)
+			}
+			for _, symIdx := range idx.byFile[tf] {
+				s := idx.symbols[symIdx]
+				if s.Kind == KindFunc && s.Container == "" && strings.HasPrefix(s.Name, "Test") && len(s.Name) > 4 {
+					goFuncs[k][s.Name] = true
+				}
+			}
+		case strings.HasSuffix(lower, "tests.swift") || strings.HasSuffix(lower, "test.swift"):
+			pkgRoot := ""
+			if before, _, ok := strings.Cut(tf, "/Tests/"); ok {
+				pkgRoot = before
+			}
+			swiftRootsSeen[pkgRoot] = true
+			if swiftSuites[pkgRoot] == nil {
+				swiftSuites[pkgRoot] = make(map[string]bool)
+			}
+			found := false
+			for _, symIdx := range idx.byFile[tf] {
+				s := idx.symbols[symIdx]
+				if (s.Kind == KindClass || s.Kind == KindStruct) && s.Container == "" &&
+					(strings.HasSuffix(s.Name, "Tests") || strings.HasSuffix(s.Name, "Test")) {
+					swiftSuites[pkgRoot][s.Name] = true
+					found = true
+				}
+			}
+			if !found {
+				stem := strings.TrimSuffix(path.Base(tf), path.Ext(tf))
+				if stem != "" {
+					swiftSuites[pkgRoot][stem] = true
+				}
+			}
+		case strings.HasSuffix(lower, ".test.mjs"):
+			nodeTests = append(nodeTests, tf)
+		}
+	}
+
+	var cmds []string
+
+	goKeys := make([]goPkgKey, 0, len(goPkgsSeen))
+	for k := range goPkgsSeen {
+		goKeys = append(goKeys, k)
+	}
+	sort.Slice(goKeys, func(i, j int) bool {
+		if goKeys[i].mod != goKeys[j].mod {
+			return goKeys[i].mod < goKeys[j].mod
+		}
+		return goKeys[i].pkg < goKeys[j].pkg
+	})
+	for _, k := range goKeys {
+		funcs := make([]string, 0, len(goFuncs[k]))
+		for fn := range goFuncs[k] {
+			funcs = append(funcs, fn)
+		}
+		sort.Strings(funcs)
+		prefix := "go test"
+		if k.mod != "" {
+			prefix = "go -C " + k.mod + " test"
+		}
+		if len(funcs) > 0 && len(funcs) <= 40 {
+			cmds = append(cmds, prefix+" "+k.pkg+" -run '^("+strings.Join(funcs, "|")+")$'")
+		} else {
+			cmds = append(cmds, prefix+" "+k.pkg)
+		}
+	}
+
+	swiftRoots := make([]string, 0, len(swiftRootsSeen))
+	for r := range swiftRootsSeen {
+		swiftRoots = append(swiftRoots, r)
+	}
+	sort.Strings(swiftRoots)
+	for _, r := range swiftRoots {
+		suites := make([]string, 0, len(swiftSuites[r]))
+		for s := range swiftSuites[r] {
+			suites = append(suites, s)
+		}
+		sort.Strings(suites)
+		cmd := "swift test"
+		if r != "" {
+			cmd += " --package-path " + r
+		}
+		if len(suites) > 0 && len(suites) <= 30 {
+			cmd += " --filter '" + strings.Join(suites, "|") + "'"
+		}
+		cmds = append(cmds, cmd)
+	}
+
+	if len(nodeTests) > 0 {
+		sort.Strings(nodeTests)
+		cmds = append(cmds, "node --test "+strings.Join(nodeTests, " "))
+	}
+
+	return cmds
 }
 
 func classifyFileRole(p string) string {
