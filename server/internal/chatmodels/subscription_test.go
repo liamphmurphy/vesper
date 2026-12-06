@@ -3,6 +3,7 @@ package chatmodels
 import (
 	"encoding/base64"
 	"fmt"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -116,6 +117,61 @@ func TestClaudeAuthRefreshed(t *testing.T) {
 		if got := ClaudeAuthRefreshed(cur, tc.next); got != tc.want {
 			t.Errorf("%s: got %v, want %v", name, got, tc.want)
 		}
+	}
+
+	// Identity, subscription, rate-limit tier, and scope checks prevent cross-account swaps.
+	richCur := `{"claudeAiOauth":{"accessToken":"sk-ant-oat01-old","refreshToken":"sk-ant-ort01-old","expiresAt":` +
+		strconv.FormatInt(base.UnixMilli(), 10) +
+		`,"scopes":["user:inference","user:profile"],"subscriptionType":"max","rateLimitTier":"default_claude_max_20x","accountUuid":"acct-1","organizationUuid":"org-1","emailAddress":"owner@example.com"}}`
+	expNext := strconv.FormatInt(base.Add(time.Minute).UnixMilli(), 10)
+	for name, tc := range map[string]struct {
+		next string
+		want bool
+	}{
+		"same account and metadata": {
+			`{"claudeAiOauth":{"accessToken":"sk-ant-oat01-new","refreshToken":"sk-ant-ort01-new","expiresAt":` + expNext + `,"scopes":["user:inference","user:profile"],"subscriptionType":"max","rateLimitTier":"default_claude_max_20x","accountUuid":"acct-1","organizationUuid":"org-1","emailAddress":"OWNER@example.com"}}`,
+			true,
+		},
+		"different accountUuid": {
+			`{"claudeAiOauth":{"accessToken":"sk-ant-oat01-new","refreshToken":"sk-ant-ort01-new","expiresAt":` + expNext + `,"scopes":["user:inference","user:profile"],"subscriptionType":"max","rateLimitTier":"default_claude_max_20x","accountUuid":"acct-evil","organizationUuid":"org-1","emailAddress":"owner@example.com"}}`,
+			false,
+		},
+		"stripped accountUuid": {
+			`{"claudeAiOauth":{"accessToken":"sk-ant-oat01-new","refreshToken":"sk-ant-ort01-new","expiresAt":` + expNext + `,"scopes":["user:inference","user:profile"],"subscriptionType":"max","rateLimitTier":"default_claude_max_20x","organizationUuid":"org-1","emailAddress":"owner@example.com"}}`,
+			false,
+		},
+		"different organizationUuid": {
+			`{"claudeAiOauth":{"accessToken":"sk-ant-oat01-new","refreshToken":"sk-ant-ort01-new","expiresAt":` + expNext + `,"scopes":["user:inference","user:profile"],"subscriptionType":"max","rateLimitTier":"default_claude_max_20x","accountUuid":"acct-1","organizationUuid":"org-evil","emailAddress":"owner@example.com"}}`,
+			false,
+		},
+		"different email": {
+			`{"claudeAiOauth":{"accessToken":"sk-ant-oat01-new","refreshToken":"sk-ant-ort01-new","expiresAt":` + expNext + `,"scopes":["user:inference","user:profile"],"subscriptionType":"max","rateLimitTier":"default_claude_max_20x","accountUuid":"acct-1","organizationUuid":"org-1","emailAddress":"attacker@example.com"}}`,
+			false,
+		},
+		"different subscriptionType": {
+			`{"claudeAiOauth":{"accessToken":"sk-ant-oat01-new","refreshToken":"sk-ant-ort01-new","expiresAt":` + expNext + `,"scopes":["user:inference","user:profile"],"subscriptionType":"free","rateLimitTier":"default_claude_max_20x","accountUuid":"acct-1","organizationUuid":"org-1","emailAddress":"owner@example.com"}}`,
+			false,
+		},
+		"different rateLimitTier": {
+			`{"claudeAiOauth":{"accessToken":"sk-ant-oat01-new","refreshToken":"sk-ant-ort01-new","expiresAt":` + expNext + `,"scopes":["user:inference","user:profile"],"subscriptionType":"max","rateLimitTier":"other_tier","accountUuid":"acct-1","organizationUuid":"org-1","emailAddress":"owner@example.com"}}`,
+			false,
+		},
+		"narrowed scopes": {
+			`{"claudeAiOauth":{"accessToken":"sk-ant-oat01-new","refreshToken":"sk-ant-ort01-new","expiresAt":` + expNext + `,"scopes":["user:inference"],"subscriptionType":"max","rateLimitTier":"default_claude_max_20x","accountUuid":"acct-1","organizationUuid":"org-1","emailAddress":"owner@example.com"}}`,
+			false,
+		},
+	} {
+		if got := ClaudeAuthRefreshed(richCur, tc.next); got != tc.want {
+			t.Errorf("%s: got %v, want %v", name, got, tc.want)
+		}
+	}
+
+	jwtCur := claudeAuthJSON(fakeJWT("user-1"), "sk-ant-ort01-old", base.UnixMilli())
+	if !ClaudeAuthRefreshed(jwtCur, claudeAuthJSON(fakeJWT("user-1"), "sk-ant-ort01-new", base.Add(time.Minute).UnixMilli())) {
+		t.Errorf("expected same JWT sub to pass")
+	}
+	if ClaudeAuthRefreshed(jwtCur, claudeAuthJSON(fakeJWT("user-evil"), "sk-ant-ort01-new", base.Add(time.Minute).UnixMilli())) {
+		t.Errorf("expected mismatched JWT sub to be rejected")
 	}
 }
 

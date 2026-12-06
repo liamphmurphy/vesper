@@ -2,8 +2,10 @@ package customapps
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -171,6 +173,129 @@ func TestBatchSQLAtomicCommitAndRollback(t *testing.T) {
 		{Query: "ATTACH DATABASE '/tmp/evil.db' AS evil"},
 	}); err == nil {
 		t.Fatal("expected ATTACH in batch to be rejected")
+	}
+}
+
+func TestClassifySQLBlocksBracketBypassVacuumIntoAndMultiPragma(t *testing.T) {
+	blocked := []string{
+		"SELECT 1 AS [a'b]; ATTACH '/tmp/other.db' AS y; SELECT * FROM y.t; --'",
+		"SELECT [x'y]; DETACH y; --'",
+		"CREATE TABLE t(x); VACUUM INTO '/tmp/escape.db'",
+		"VACUUM main INTO '/tmp/escape.db'",
+		"CREATE TABLE t(x); PRAGMA writable_schema = ON",
+		"PRAGMA table_info(t); DELETE FROM t",
+		"PRAGMA table_info(t); PRAGMA query_only = OFF",
+		"PRAGMA query_only = OFF",
+		"SELECT load_extension('/tmp/evil.so')",
+	}
+	for _, q := range blocked {
+		if _, err := ClassifySQL(q); err == nil {
+			t.Errorf("ClassifySQL(%q) succeeded, want error", q)
+		}
+	}
+
+	ro, err := ClassifySQL("SELECT 1 AS [a'b]")
+	if err != nil || !ro {
+		t.Fatalf("ClassifySQL valid bracket identifier: ro=%v err=%v", ro, err)
+	}
+	ro, err = ClassifySQL("PRAGMA table_info(items)")
+	if err != nil || !ro {
+		t.Fatalf("ClassifySQL safe PRAGMA: ro=%v err=%v", ro, err)
+	}
+}
+
+func TestHardenedSQLiteAuthorizerAndLimitEnforcedAtDriverLevel(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	otherPath := filepath.Join(dir, "other.db")
+	otherDB, err := sql.Open("sqlite", otherPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := otherDB.Exec("CREATE TABLE secrets (v TEXT); INSERT INTO secrets VALUES ('host-secret');"); err != nil {
+		t.Fatal(err)
+	}
+	_ = otherDB.Close()
+
+	appPath := filepath.Join(dir, "app.db")
+	rwDB, err := OpenHardenedSQLite(ctx, appPath, HardenedSQLiteOptions{
+		ReadOnly:      false,
+		JournalMode:   "DELETE",
+		BusyTimeoutMS: 2000,
+		MaxOpenConns:  1,
+		MaxIdleConns:  1,
+	})
+	if err != nil {
+		t.Fatalf("OpenHardenedSQLite(rw): %v", err)
+	}
+	defer rwDB.Close()
+
+	// Normal DDL/DML and safe schema PRAGMA work.
+	if _, err := rwDB.ExecContext(ctx, "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT); INSERT INTO items VALUES (1, 'ok');"); err != nil {
+		t.Fatalf("normal DDL/DML failed: %v", err)
+	}
+	if rows, err := rwDB.QueryContext(ctx, "PRAGMA table_info(items)"); err != nil {
+		t.Fatalf("safe PRAGMA table_info failed: %v", err)
+	} else {
+		rows.Close()
+	}
+
+	// ATTACH, VACUUM INTO, write PRAGMAs, and load_extension must all fail at the authorizer level.
+	outPath := filepath.Join(dir, "vacuum-escape.db")
+	rwBlocked := []string{
+		fmt.Sprintf("ATTACH '%s' AS other", otherPath),
+		fmt.Sprintf("SELECT 1 AS [a'b]; ATTACH '%s' AS other; SELECT * FROM other.secrets; --'", otherPath),
+		fmt.Sprintf("VACUUM INTO '%s'", outPath),
+		"PRAGMA writable_schema = ON",
+		"PRAGMA query_only = ON",
+		"PRAGMA database_list",
+		"SELECT load_extension('/tmp/nonexistent')",
+	}
+	for _, q := range rwBlocked {
+		if _, err := rwDB.ExecContext(ctx, q); err == nil {
+			t.Errorf("hardened RW SQLite allowed %q", q)
+		}
+	}
+	if _, err := os.Stat(outPath); !os.IsNotExist(err) {
+		t.Fatalf("VACUUM INTO created host file %s", outPath)
+	}
+
+	// Read-only handle must deny PRAGMA query_only = OFF and all writes.
+	roDB, err := OpenHardenedSQLite(ctx, appPath, HardenedSQLiteOptions{
+		ReadOnly:      true,
+		BusyTimeoutMS: 2000,
+		MaxOpenConns:  1,
+		MaxIdleConns:  1,
+	})
+	if err != nil {
+		t.Fatalf("OpenHardenedSQLite(ro): %v", err)
+	}
+	defer roDB.Close()
+
+	var count int
+	if err := roDB.QueryRowContext(ctx, "SELECT count(*) FROM items").Scan(&count); err != nil || count != 1 {
+		t.Fatalf("hardened RO SELECT failed: count=%d err=%v", count, err)
+	}
+	roBlocked := []string{
+		"PRAGMA query_only = OFF; INSERT INTO items VALUES (2, 'bad')",
+		"INSERT INTO items VALUES (2, 'bad')",
+		"UPDATE items SET name = 'bad'",
+		"DELETE FROM items",
+		"CREATE TABLE evil (id INT)",
+		fmt.Sprintf("ATTACH '%s' AS other", otherPath),
+	}
+	for _, q := range roBlocked {
+		if _, err := roDB.ExecContext(ctx, q); err == nil {
+			t.Errorf("hardened RO SQLite allowed %q", q)
+		}
+	}
+
+	// Confirm multi-statement VACUUM INTO in schema.sql via execSQLiteBytes is blocked.
+	if _, _, err := execSQLiteBytes(ctx, nil, fmt.Sprintf("CREATE TABLE t(x); VACUUM INTO '%s'", outPath), nil, true); err == nil {
+		t.Fatalf("execSQLiteBytes allowed multi-statement VACUUM INTO")
+	}
+	if _, err := os.Stat(outPath); !os.IsNotExist(err) {
+		t.Fatalf("execSQLiteBytes VACUUM INTO created host file %s", outPath)
 	}
 }
 

@@ -403,8 +403,16 @@ func (b *MicroVM) converseUtilityCLI(ctx context.Context, harness, login, codexS
 		if _, ok := chatmodels.ParseClaudeAuth(login); ok {
 			if raw, rerr := vm.Client().ReadFile(rctx, path.Join(homePath, claudeAuthPath), maxAuthReadBytes+1); rerr == nil && len(raw) <= maxAuthReadBytes {
 				if next := string(raw); chatmodels.ClaudeAuthRefreshed(login, next) {
-					if serr := b.SaveClaudeAuth(rctx, codexScope, next); serr != nil {
-						slog.Warn("save refreshed claude login", "err", serr)
+					if b.VerifyClaudeAuth != nil {
+						if verr := b.VerifyClaudeAuth(rctx, next); verr != nil {
+							slog.Warn("refreshed claude login failed verification; refusing to persist", "err", verr)
+							next = ""
+						}
+					}
+					if next != "" {
+						if serr := b.SaveClaudeAuth(rctx, codexScope, next); serr != nil {
+							slog.Warn("save refreshed claude login", "err", serr)
+						}
 					}
 				}
 			}
@@ -414,8 +422,16 @@ func (b *MicroVM) converseUtilityCLI(ctx context.Context, harness, login, codexS
 		if _, ok := chatmodels.ParseCodexAuth(login); ok {
 			if raw, rerr := vm.Client().ReadFile(rctx, path.Join(homePath, codexAuthPath), maxAuthReadBytes+1); rerr == nil && len(raw) <= maxAuthReadBytes {
 				if next := string(raw); chatmodels.CodexAuthRefreshed(login, next) {
-					if serr := b.SaveCodexAuth(rctx, codexScope, next); serr != nil {
-						slog.Warn("save refreshed codex login", "err", serr)
+					if b.VerifyCodexAuth != nil {
+						if verr := b.VerifyCodexAuth(rctx, next); verr != nil {
+							slog.Warn("refreshed codex login failed verification; refusing to persist", "err", verr)
+							next = ""
+						}
+					}
+					if next != "" {
+						if serr := b.SaveCodexAuth(rctx, codexScope, next); serr != nil {
+							slog.Warn("save refreshed codex login", "err", serr)
+						}
 					}
 				}
 			}

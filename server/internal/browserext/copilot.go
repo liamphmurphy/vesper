@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"strings"
@@ -175,14 +176,44 @@ func sameOriginOrSubdomain(origin, target string) bool {
 	return origin == target || hostCovered(target, origin)
 }
 
-func resolveDestHost(currentURL, rawDest string) string {
+func isLoopbackHost(host string) bool {
+	h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	if h == "localhost" || strings.HasSuffix(h, ".localhost") {
+		return true
+	}
+	addr, err := netip.ParseAddr(h)
+	return err == nil && addr.IsLoopback()
+}
+
+func effectivePort(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	if p := u.Port(); p != "" {
+		return p
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http":
+		return "80"
+	case "https":
+		return "443"
+	default:
+		return ""
+	}
+}
+
+func isDefaultPortPair(a, b string) bool {
+	return (a == "80" && b == "443") || (a == "443" && b == "80")
+}
+
+func resolveDestURL(currentURL, rawDest string) (*url.URL, string) {
 	rawDest = strings.TrimSpace(rawDest)
 	if rawDest == "" {
-		return ""
+		return nil, ""
 	}
 	dest, err := url.Parse(rawDest)
 	if err != nil {
-		return ""
+		return nil, ""
 	}
 	if !dest.IsAbs() && currentURL != "" {
 		if base, err := url.Parse(currentURL); err == nil {
@@ -190,13 +221,25 @@ func resolveDestHost(currentURL, rawDest string) string {
 		}
 	}
 	if dest.Scheme != "" && dest.Scheme != "http" && dest.Scheme != "https" {
-		return ""
+		return nil, ""
 	}
 	h, ok := NormalizeHost(dest.Hostname())
 	if !ok {
-		return ""
+		return nil, ""
 	}
+	return dest, h
+}
+
+func resolveDestHost(currentURL, rawDest string) string {
+	_, h := resolveDestURL(currentURL, rawDest)
 	return h
+}
+
+func formatHostPort(host, port string) string {
+	if port == "" {
+		return host
+	}
+	return host + ":" + port
 }
 
 // ClassifyActionGate checks whether a Co-Pilot action requires explicit human
@@ -225,6 +268,12 @@ func ClassifyActionGate(originHost, currentURL, kind string, el *CoPilotElement,
 	}
 
 	// 3. external_navigation
+	var curURL *url.URL
+	if strings.TrimSpace(currentURL) != "" {
+		if parsed, err := url.Parse(strings.TrimSpace(currentURL)); err == nil {
+			curURL = parsed
+		}
+	}
 	origin, _ := NormalizeHost(originHost)
 	if origin == "" && currentURL != "" {
 		origin = resolveDestHost("", currentURL)
@@ -236,9 +285,27 @@ func ClassifyActionGate(originHost, currentURL, kind string, el *CoPilotElement,
 		destRaw = el.Href
 	}
 	if destRaw != "" {
-		destHost := resolveDestHost(currentURL, destRaw)
-		if origin != "" && destHost != "" && !sameOriginOrSubdomain(origin, destHost) {
-			return GateExternalNavigation, fmt.Sprintf("Navigate off %s to %s", origin, destHost)
+		destURL, destHost := resolveDestURL(currentURL, destRaw)
+		if origin != "" && destHost != "" {
+			if isLoopbackHost(origin) || isLoopbackHost(destHost) {
+				if origin != destHost {
+					return GateExternalNavigation, fmt.Sprintf("Navigate off %s to %s", origin, destHost)
+				}
+				curPort := effectivePort(curURL)
+				destPort := effectivePort(destURL)
+				if curPort != "" && destPort != "" && curPort != destPort {
+					return GateExternalNavigation, fmt.Sprintf("Navigate off %s to %s", formatHostPort(origin, curPort), formatHostPort(destHost, destPort))
+				}
+			} else {
+				if !sameOriginOrSubdomain(origin, destHost) {
+					return GateExternalNavigation, fmt.Sprintf("Navigate off %s to %s", origin, destHost)
+				}
+				curPort := effectivePort(curURL)
+				destPort := effectivePort(destURL)
+				if curPort != "" && destPort != "" && curPort != destPort && !isDefaultPortPair(curPort, destPort) {
+					return GateExternalNavigation, fmt.Sprintf("Navigate off %s to %s", formatHostPort(origin, curPort), formatHostPort(destHost, destPort))
+				}
+			}
 		}
 	}
 

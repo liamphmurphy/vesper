@@ -72,7 +72,13 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 	if _, err = m.MigrateTx(ctx, tx, rivermigrate.DirectionUp, nil); err != nil {
 		return fmt.Errorf("river migrate: %w", err)
 	}
-	return tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	if err := syncReadOnlyRole(ctx, pool); err != nil {
+		return fmt.Errorf("sync read-only role: %w", err)
+	}
+	return nil
 }
 
 func migrate(ctx context.Context, sqldb *sql.DB) error {

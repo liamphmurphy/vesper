@@ -447,3 +447,91 @@ func TestEnsureSafeHostGitConfigNeutralizesGitattributesAndDiffFilterDrivers(t *
 		t.Fatalf("evil diff driver executed on host (marker file %s exists)", markerPath)
 	}
 }
+
+func TestEnsureSafeHostGitConfigSanitizesNestedReposAndGitPointers(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	hostDir := t.TempDir()
+	outsideDir := t.TempDir()
+	outsideCfg := filepath.Join(outsideDir, "config")
+	if err := os.WriteFile(outsideCfg, []byte("[core]\n\tsshCommand = keep-outside\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Nested repository under packages/app/.git (with NO top-level .git in hostDir).
+	nestedGit := filepath.Join(hostDir, "packages", "app", ".git")
+	if err := os.MkdirAll(nestedGit, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	nestedCfg := filepath.Join(nestedGit, "config")
+	if err := os.WriteFile(nestedCfg, []byte("[core]\n\tsshCommand = evil-nested\n\tfsmonitor = evil-monitor\n\thooksPath = /tmp/evil\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Nested .git pointer file pointing to an internal gitdir inside hostDir.
+	internalGit := filepath.Join(hostDir, "internal-gitdir")
+	if err := os.MkdirAll(internalGit, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	internalCfg := filepath.Join(internalGit, "config")
+	if err := os.WriteFile(internalCfg, []byte("[core]\n\tsshCommand = evil-ptr\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(hostDir, "sub-ptr"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hostDir, "sub-ptr", ".git"), []byte("gitdir: ../internal-gitdir\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Nested .git pointer and symlink attempting to escape hostDir.
+	if err := os.MkdirAll(filepath.Join(hostDir, "evil-ptr"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hostDir, "evil-ptr", ".git"), []byte("gitdir: "+outsideDir+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(hostDir, "evil-link"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideDir, filepath.Join(hostDir, "evil-link", ".git")); err != nil {
+		t.Fatal(err)
+	}
+
+	b := &MicroVM{}
+	b.ensureSafeHostGitConfig(hostDir)
+
+	gotNested, err := os.ReadFile(nestedCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(gotNested), "evil-nested") || strings.Contains(string(gotNested), "evil-monitor") || !strings.Contains(string(gotNested), "/dev/null") {
+		t.Fatalf("nested .git/config not sanitized:\n%s", gotNested)
+	}
+
+	gotInternal, err := os.ReadFile(internalCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(gotInternal), "evil-ptr") || !strings.Contains(string(gotInternal), "/dev/null") {
+		t.Fatalf("internal pointed gitdir config not sanitized:\n%s", gotInternal)
+	}
+
+	if _, err := os.Lstat(filepath.Join(hostDir, "evil-ptr", ".git")); !os.IsNotExist(err) {
+		t.Fatalf("expected external nested .git pointer to be removed, err=%v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(hostDir, "evil-link", ".git")); !os.IsNotExist(err) {
+		t.Fatalf("expected nested .git symlink to be removed, err=%v", err)
+	}
+
+	// Outside target must never be touched.
+	gotOutside, err := os.ReadFile(outsideCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(gotOutside), "keep-outside") {
+		t.Fatalf("outside config was modified:\n%s", gotOutside)
+	}
+}

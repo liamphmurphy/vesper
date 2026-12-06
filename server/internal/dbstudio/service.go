@@ -20,14 +20,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
-	_ "modernc.org/sqlite"
 
 	"github.com/liamphmurphy/vesper/server/internal/apperr"
 	"github.com/liamphmurphy/vesper/server/internal/customapps"
+	"github.com/liamphmurphy/vesper/server/internal/db"
 	"github.com/liamphmurphy/vesper/server/internal/secrets"
 )
-
-const sqliteDriverName = "sqlite"
 
 // Service implements Native Database Studio across Vesper's built-in Postgres,
 // auto-discovered Custom App SQLite databases, and user-saved connections.
@@ -318,15 +316,17 @@ func (s *Service) TestConnection(ctx context.Context, ws, userID uuid.UUID, conn
 	}, nil
 }
 
-func (s *Service) testPostgres(ctx context.Context, rc *resolvedConn) (string, error) {
+func (s *Service) connectPostgres(ctx context.Context, rc *resolvedConn) (*pgx.Conn, error) {
 	if rc.useVesperPool {
-		var version string
-		if err := s.Pool.QueryRow(ctx, "SELECT version()").Scan(&version); err != nil {
-			return "", err
-		}
-		return version, nil
+		// Always authenticate as the dedicated non-superuser read-only role
+		// (vesper_ro) rather than using s.Pool's privileged superuser role.
+		return db.ConnectReadOnly(ctx, s.Pool)
 	}
-	conn, err := pgx.Connect(ctx, rc.pgDSN)
+	return pgx.Connect(ctx, rc.pgDSN)
+}
+
+func (s *Service) testPostgres(ctx context.Context, rc *resolvedConn) (string, error) {
+	conn, err := s.connectPostgres(ctx, rc)
 	if err != nil {
 		return "", err
 	}
@@ -380,31 +380,19 @@ func (s *Service) inspectPostgresSchema(ctx context.Context, rc *resolvedConn) (
 		ForeignKeys:  []ForeignKeyEdge{},
 	}
 
-	var tx pgx.Tx
-	var closeFn func()
-	if rc.useVesperPool {
-		var err error
-		tx, err = s.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
-		if err != nil {
-			return sg, fmt.Errorf("dbstudio: begin inspect tx: %w", err)
-		}
-		closeFn = func() { _ = tx.Rollback(ctx) }
-	} else {
-		conn, err := pgx.Connect(ctx, rc.pgDSN)
-		if err != nil {
-			return sg, fmt.Errorf("dbstudio: connect postgres: %w", err)
-		}
-		tx, err = conn.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
-		if err != nil {
-			_ = conn.Close(ctx)
-			return sg, fmt.Errorf("dbstudio: begin inspect tx: %w", err)
-		}
-		closeFn = func() {
-			_ = tx.Rollback(ctx)
-			_ = conn.Close(ctx)
-		}
+	conn, err := s.connectPostgres(ctx, rc)
+	if err != nil {
+		return sg, fmt.Errorf("dbstudio: connect postgres: %w", err)
 	}
-	defer closeFn()
+	tx, err := conn.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		_ = conn.Close(ctx)
+		return sg, fmt.Errorf("dbstudio: begin inspect tx: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback(ctx)
+		_ = conn.Close(ctx)
+	}()
 
 	type tableKey struct {
 		schema string
@@ -509,6 +497,12 @@ func (s *Service) inspectPostgresSchema(ctx context.Context, rc *resolvedConn) (
 		); err != nil {
 			fkRows.Close()
 			return sg, err
+		}
+		if _, ok := tableIdx[tableKey{schema: fk.FromSchema, name: fk.FromTable}]; !ok {
+			continue
+		}
+		if _, ok := tableIdx[tableKey{schema: fk.ToSchema, name: fk.ToTable}]; !ok {
+			continue
 		}
 		sg.ForeignKeys = append(sg.ForeignKeys, fk)
 		fkByCol[colKey{schema: fk.FromSchema, table: fk.FromTable, col: fk.FromColumn}] = fk
@@ -854,33 +848,19 @@ func (s *Service) runPostgresQuery(ctx context.Context, rc *resolvedConn, sqlTex
 		txOpts.AccessMode = pgx.ReadOnly
 	}
 
-	var (
-		tx      pgx.Tx
-		closeFn func()
-		err     error
-	)
-	if rc.useVesperPool {
-		tx, err = s.Pool.BeginTx(ctx, txOpts)
-		if err != nil {
-			return out, fmt.Errorf("dbstudio: begin tx: %w", err)
-		}
-		closeFn = func() { _ = tx.Rollback(ctx) }
-	} else {
-		conn, cerr := pgx.Connect(ctx, rc.pgDSN)
-		if cerr != nil {
-			return out, fmt.Errorf("dbstudio: connect postgres: %w", cerr)
-		}
-		tx, err = conn.BeginTx(ctx, txOpts)
-		if err != nil {
-			_ = conn.Close(ctx)
-			return out, fmt.Errorf("dbstudio: begin tx: %w", err)
-		}
-		closeFn = func() {
-			_ = tx.Rollback(ctx)
-			_ = conn.Close(ctx)
-		}
+	conn, cerr := s.connectPostgres(ctx, rc)
+	if cerr != nil {
+		return out, fmt.Errorf("dbstudio: connect postgres: %w", cerr)
 	}
-	defer closeFn()
+	tx, err := conn.BeginTx(ctx, txOpts)
+	if err != nil {
+		_ = conn.Close(ctx)
+		return out, fmt.Errorf("dbstudio: begin tx: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback(ctx)
+		_ = conn.Close(ctx)
+	}()
 
 	if _, err := tx.Exec(ctx, fmt.Sprintf("SET LOCAL statement_timeout = '%dms'", timeoutMS)); err != nil {
 		return out, fmt.Errorf("dbstudio: set statement_timeout: %w", err)
@@ -1204,7 +1184,18 @@ func (s *Service) BrowseTable(ctx context.Context, ws, userID uuid.UUID, connKey
 	}
 
 	var q strings.Builder
-	q.WriteString("SELECT * FROM ")
+	q.WriteString("SELECT ")
+	if len(matched.Columns) > 0 {
+		for i, c := range matched.Columns {
+			if i > 0 {
+				q.WriteString(", ")
+			}
+			q.WriteString(quoteIdent(c.Name))
+		}
+	} else {
+		q.WriteByte('*')
+	}
+	q.WriteString(" FROM ")
 	q.WriteString(targetRef)
 	if sortCol != "" {
 		q.WriteString(" ORDER BY ")
@@ -1284,34 +1275,20 @@ func (s *Service) explainPostgres(ctx context.Context, rc *resolvedConn, sqlText
 		Hints:   []string{},
 	}
 
-	var (
-		tx      pgx.Tx
-		closeFn func()
-		err     error
-	)
-	if rc.useVesperPool {
-		tx, err = s.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
-		if err != nil {
-			return plan, fmt.Errorf("dbstudio: begin explain tx: %w", err)
-		}
-		closeFn = func() { _ = tx.Rollback(ctx) }
-	} else {
-		conn, cerr := pgx.Connect(ctx, rc.pgDSN)
-		if cerr != nil {
-			return plan, fmt.Errorf("dbstudio: connect postgres: %w", cerr)
-		}
-		tx, err = conn.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
-		if err != nil {
-			_ = conn.Close(ctx)
-			return plan, fmt.Errorf("dbstudio: begin explain tx: %w", err)
-		}
-		closeFn = func() {
-			_ = tx.Rollback(ctx)
-			_ = conn.Close(ctx)
-		}
+	conn, cerr := s.connectPostgres(ctx, rc)
+	if cerr != nil {
+		return plan, fmt.Errorf("dbstudio: connect postgres: %w", cerr)
+	}
+	tx, err := conn.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		_ = conn.Close(ctx)
+		return plan, fmt.Errorf("dbstudio: begin explain tx: %w", err)
 	}
 	// Always roll back EXPLAIN transactions so even ANALYZE can never persist changes.
-	defer closeFn()
+	defer func() {
+		_ = tx.Rollback(ctx)
+		_ = conn.Close(ctx)
+	}()
 
 	if _, err := tx.Exec(ctx, "SET LOCAL statement_timeout = '15000ms'"); err != nil {
 		return plan, err
@@ -1431,6 +1408,10 @@ func (s *Service) explainSQLite(ctx context.Context, rc *resolvedConn, sqlText s
 		Driver:  DriverSQLite,
 		Analyze: false,
 		Hints:   []string{},
+	}
+
+	if err := checkSQLiteBlockedTokens(sqlText); err != nil {
+		return plan, err
 	}
 
 	db, cleanup, err := s.openSQLite(ctx, rc, true)
@@ -1794,21 +1775,16 @@ func (s *Service) openSQLite(ctx context.Context, rc *resolvedConn, readOnly boo
 }
 
 func openSQLiteFile(ctx context.Context, dbPath string, readOnly bool) (*sql.DB, error) {
-	db, err := sql.Open(sqliteDriverName, dbPath)
+	// Pin to 1 connection with the hardened authorizer (denying ATTACH, DETACH,
+	// VACUUM, load_extension, write PRAGMAs, and—when readOnly—all writes and
+	// PRAGMA query_only = OFF) plus SQLITE_LIMIT_ATTACHED = 0.
+	db, err := customapps.OpenHardenedSQLite(ctx, dbPath, customapps.HardenedSQLiteOptions{
+		ReadOnly:      readOnly,
+		BusyTimeoutMS: 2000,
+		MaxOpenConns:  1,
+		MaxIdleConns:  1,
+	})
 	if err != nil {
-		return nil, err
-	}
-	// Pin to 1 connection so connection-level PRAGMAs (especially query_only = ON)
-	// apply deterministically to every query executed on this handle.
-	db.SetMaxOpenConns(1)
-	db.SetMaxIdleConns(1)
-
-	pragmas := "PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 2000;"
-	if readOnly {
-		pragmas += " PRAGMA query_only = ON;"
-	}
-	if _, err := db.ExecContext(ctx, pragmas); err != nil {
-		_ = db.Close()
 		return nil, fmt.Errorf("dbstudio: sqlite init: %w", err)
 	}
 	return db, nil
@@ -1979,12 +1955,15 @@ func pgOIDTypeName(oid uint32) string {
 
 func checkSQLiteBlockedTokens(sqlText string) error {
 	tokens := tokenizeSQLKeywords(sqlText)
-	for i, tok := range tokens {
+	seenVacuum := false
+	for _, tok := range tokens {
 		switch tok {
 		case "ATTACH", "DETACH", "LOAD_EXTENSION":
 			return apperr.Invalid("sql", "%s is not allowed", tok)
 		case "VACUUM":
-			if i+1 < len(tokens) && tokens[i+1] == "INTO" {
+			seenVacuum = true
+		case "INTO":
+			if seenVacuum {
 				return apperr.Invalid("sql", "VACUUM INTO is not allowed")
 			}
 		}
@@ -2029,6 +2008,16 @@ func tokenizeSQLKeywords(s string) []string {
 				i++
 			}
 			i += 2
+			continue
+		}
+		if c == '[' {
+			i++
+			for i < len(s) && s[i] != ']' {
+				i++
+			}
+			if i < len(s) {
+				i++
+			}
 			continue
 		}
 		if c == '\'' || c == '"' || c == '`' {
