@@ -97,6 +97,15 @@ func TestAssistantInstructionsInteractiveApps(t *testing.T) {
 	}
 }
 
+// The chat turns a cell opening with ✅/⚠️/❌ into a status pill and a too-wide
+// table into row cards; every harness has to hear that from the prompt.
+func TestAssistantInstructionsTeachTableStatusPills(t *testing.T) {
+	ins := agents.AssistantRichRepliesSection
+	if !strings.Contains(ins, "Markdown tables: start a cell with ✅, ⚠️ or ❌") || !strings.Contains(ins, "one card per row") {
+		t.Fatalf("rich replies section lacks the markdown table guidance:\n%s", ins)
+	}
+}
+
 // The canvas section says when a mockup is a single svg canvas and when it is
 // a design, so personas don't have to guess between the two tools.
 func TestAssistantCanvasSectionRoutesMockupsAndDesigns(t *testing.T) {
