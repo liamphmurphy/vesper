@@ -118,4 +118,52 @@ final class VMDepsLogicTests: XCTestCase {
         let runnerInv = LiveUpdates.invalidation(for: ServerEvent(type: "runner.updated", ids: []))
         XCTAssertTrue(runnerInv.resources.contains("vm-deps"))
     }
+
+    func testCadencePinStatusSummaryAndJobDisplayTitle() {
+        XCTAssertEqual(VMDepsDisplay.cadenceLabel(days: 7), "Weekly")
+        XCTAssertEqual(VMDepsDisplay.cadenceLabel(days: 14), "Bi-weekly")
+        XCTAssertEqual(VMDepsDisplay.cadenceLabel(days: 30), "Monthly")
+        XCTAssertEqual(VMDepsDisplay.cadenceLabel(days: 21), "Every 21 days")
+
+        let now = ISO8601DateFormatter().date(from: "2026-12-06T12:00:00Z")!
+        XCTAssertEqual(
+            VMDepsDisplay.pinStatusSummary(
+                autoUpdate: true,
+                refreshIntervalDays: 14,
+                pinnedAt: "2026-12-03T12:00:00Z",
+                now: now
+            ),
+            "Auto-updates bi-weekly · checked 3d ago"
+        )
+        XCTAssertEqual(
+            VMDepsDisplay.pinStatusSummary(
+                autoUpdate: true,
+                refreshIntervalDays: 14,
+                pinnedAt: nil,
+                now: now
+            ),
+            "Auto-updates bi-weekly · pending first Hydra check"
+        )
+        XCTAssertEqual(
+            VMDepsDisplay.pinStatusSummary(
+                autoUpdate: false,
+                refreshIntervalDays: 14,
+                pinnedAt: "2026-12-06T10:00:00Z",
+                now: now
+            ),
+            "Manual pin · auto-update paused · pinned 2h ago"
+        )
+
+        XCTAssertEqual(VMDepsDisplay.jobDisplayTitle(op: "prewarm_package", target: "rustc"), "Pre-warm rustc")
+        XCTAssertEqual(
+            VMDepsDisplay.jobDisplayTitle(op: "prewarm_package", target: "cargo,jq,rustc"),
+            "Pre-warm 3 toolbox pkgs (cargo, jq, rustc)"
+        )
+        XCTAssertEqual(
+            VMDepsDisplay.jobDisplayTitle(op: "prewarm_package", target: "cargo,ffmpeg,jq,ripgrep,rustc"),
+            "Pre-warm 5 toolbox pkgs (cargo, ffmpeg, jq, +2)"
+        )
+        XCTAssertEqual(VMDepsDisplay.jobDisplayTitle(op: "prune_cache", target: "nix"), "Prune nix")
+        XCTAssertEqual(VMDepsDisplay.jobDisplayTitle(op: "prune_cache", target: ""), "Prune all")
+    }
 }

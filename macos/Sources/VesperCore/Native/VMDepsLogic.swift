@@ -110,6 +110,70 @@ public enum VMDepsDisplay {
         return trimmed
     }
 
+    /// Human-readable cadence label for a workspace nixpkgs refresh interval.
+    public static func cadenceLabel(days: Int) -> String {
+        switch days {
+        case 7: return "Weekly"
+        case 14: return "Bi-weekly"
+        case 30: return "Monthly"
+        default: return days <= 1 ? "Daily" : "Every \(days) days"
+        }
+    }
+
+    /// Summary line describing auto-update cadence and when the pin was last checked.
+    public static func pinStatusSummary(
+        autoUpdate: Bool,
+        refreshIntervalDays: Int,
+        pinnedAt: String?,
+        now: Date = Date()
+    ) -> String {
+        let age = pinnedAt.flatMap { relativeAge(fromISO8601: $0, now: now) }
+        if autoUpdate {
+            let cadence = cadenceLabel(days: refreshIntervalDays).lowercased()
+            if let age {
+                return "Auto-updates \(cadence) · checked \(age)"
+            }
+            return "Auto-updates \(cadence) · pending first Hydra check"
+        }
+        if let age {
+            return "Manual pin · auto-update paused · pinned \(age)"
+        }
+        return "Manual pin · auto-update paused"
+    }
+
+    /// Friendly display label for a runner cache job row (supports single or comma-batched pre-warms).
+    public static func jobDisplayTitle(op: String, target: String) -> String {
+        if op == "prewarm_package" {
+            let pkgs = target
+                .split(separator: ",")
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            if pkgs.isEmpty { return "Pre-warm toolbox" }
+            if pkgs.count == 1 { return "Pre-warm \(pkgs[0])" }
+            let preview = pkgs.prefix(3).joined(separator: ", ")
+            let suffix = pkgs.count > 3 ? ", +\(pkgs.count - 3)" : ""
+            return "Pre-warm \(pkgs.count) toolbox pkgs (\(preview)\(suffix))"
+        }
+        return "Prune \(target.isEmpty ? "all" : target)"
+    }
+
+    private static func relativeAge(fromISO8601 raw: String, now: Date) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let withFrac = ISO8601DateFormatter()
+        withFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let plain = ISO8601DateFormatter()
+        plain.formatOptions = [.withInternetDateTime]
+        guard let date = withFrac.date(from: trimmed) ?? plain.date(from: trimmed) else {
+            return nil
+        }
+        let elapsed = max(0, now.timeIntervalSince(date))
+        if elapsed < 60 { return "just now" }
+        if elapsed < 3600 { return "\(Int(elapsed / 60))m ago" }
+        if elapsed < 86_400 { return "\(Int(elapsed / 3600))h ago" }
+        return "\(Int(elapsed / 86_400))d ago"
+    }
+
     /// Human-readable label for a decision scope on a settled card or grant.
     public static func scopeBadge(_ scope: String) -> String {
         switch scope {
