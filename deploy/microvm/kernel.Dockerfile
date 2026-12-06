@@ -2,7 +2,7 @@
 # Builds the minimal Linux 6.12 LTS arm64 kernel Image for Vesper microVMs.
 FROM debian:bookworm-slim AS builder
 
-ARG KERNEL_VERSION=6.12.120
+ARG KERNEL_VERSION=6.12.121
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates curl xz-utils build-essential bc bison flex \
       libssl-dev libelf-dev python3 kmod \

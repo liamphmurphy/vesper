@@ -57,7 +57,10 @@ struct ShareView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel", action: onCancel)
+                    Button("Cancel") {
+                        model.disconnect()
+                        onCancel()
+                    }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     if model.working {
@@ -68,6 +71,7 @@ struct ShareView: View {
                                 if await model.submit() {
                                     // Long enough to read the confirmation before the sheet closes.
                                     try? await Task.sleep(for: .milliseconds(900))
+                                    model.disconnect()
                                     onFinish()
                                 }
                             }
@@ -77,6 +81,7 @@ struct ShareView: View {
                 }
             }
             .task { await model.connect() }
+            .onDisappear { model.disconnect() }
         }
     }
 

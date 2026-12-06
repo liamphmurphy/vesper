@@ -77,6 +77,22 @@ enum ImageUploadHelper {
         return PreparedPhoto(fileName: name, mime: "image/jpeg", data: jpeg, thumbnail: normalized)
     }
 
+    /// Returns a copy of `photo` with only `fileName` updated to a sanitized version of `preferredName`,
+    /// preserving the full-resolution `data`, `mime`, and `thumbnail` intact.
+    static func renaming(_ photo: PreparedPhoto, preferredName: String) -> PreparedPhoto {
+        let renamed = CompanionShareLogic.sanitizedUploadFileName(
+            preferredName: preferredName,
+            originalFileName: photo.fileName,
+            mime: photo.mime
+        )
+        return PreparedPhoto(
+            fileName: renamed,
+            mime: photo.mime,
+            data: photo.data,
+            thumbnail: photo.thumbnail
+        )
+    }
+
     private static func resizedIfNeeded(_ image: UIImage, maxDimension: CGFloat) -> UIImage {
         let size = image.size
         let longest = max(size.width, size.height)

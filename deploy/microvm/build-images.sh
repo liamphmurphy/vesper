@@ -7,7 +7,7 @@ repo_root_real="$(cd "${repo_root}" && pwd -P)"
 out_dir="${VESPER_IMAGES_DIR:-${HOME}/.cache/vesper/images}"
 default_base_image="vesper/agent-base:latest"
 base_image="${VESPER_AGENT_BASE_IMAGE:-${default_base_image}}"
-kernel_version="${VESPER_KERNEL_VERSION:-6.12.120}"
+kernel_version="${VESPER_KERNEL_VERSION:-6.12.121}"
 force=false
 auto=false
 check_only=false
@@ -280,7 +280,7 @@ if [[ "${need_rootfs}" = true ]]; then
   docker export "${rootfs_cid}" | docker run --rm -i --platform linux/arm64 \
     -v "${erofs_vol}:/work" \
     -v "${out_dir}:/out" \
-    alpine:3.20 sh -euxc '
+    alpine:3.24 sh -euxc '
       apk add --no-cache erofs-utils tar >/dev/null
       rm -rf /work/rootfs
       mkdir -p /work/rootfs

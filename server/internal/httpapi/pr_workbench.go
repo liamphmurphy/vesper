@@ -388,13 +388,18 @@ func (s *Server) prWorkbenchRoutes(mux *http.ServeMux) {
 			return nil, err
 		}
 		st := s.prWorkbenchStore()
-		rev, comments, err := st.GetReview(r.Context(), ws, u.ID, reviewID)
+		rev, priorStatus, comments, err := st.ClaimReviewForSubmit(r.Context(), ws, u.ID, reviewID)
 		if err != nil {
 			return nil, err
 		}
-		if rev.Status != "draft" && rev.Status != "pending_approval" {
-			return nil, apperr.Conflict("review is already %s", rev.Status)
-		}
+		completed := false
+		defer func() {
+			if !completed {
+				revertCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				_ = st.RevertReviewSubmit(revertCtx, rev.ID, priorStatus)
+			}
+		}()
 
 		event := strings.TrimSpace(body.Event)
 		if event == "" {
@@ -434,7 +439,10 @@ func (s *Server) prWorkbenchRoutes(mux *http.ServeMux) {
 		if err != nil {
 			return nil, err
 		}
-		updated, err := st.MarkReviewSubmitted(r.Context(), rev.ID, submittedIDs)
+		completed = true
+		markCtx, markCancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
+		defer markCancel()
+		updated, err := st.MarkReviewSubmitted(markCtx, rev.ID, submittedIDs)
 		if err != nil {
 			return nil, err
 		}

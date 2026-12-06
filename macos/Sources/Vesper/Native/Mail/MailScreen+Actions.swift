@@ -744,6 +744,7 @@ extension MailScreen {
             do {
                 let updated = try await client.send(MailComposeAPI.updateDraft(id: draft.id, input))
                 replaceDraft(updated)
+                pendingBodyEdits.removeValue(forKey: updated.id)
                 context.showToast(
                     ToastItemModel(id: "mail.draft.inline.\(draft.id)", title: "Draft updated", tone: .success)
                 )
@@ -760,20 +761,60 @@ extension MailScreen {
         }
     }
 
-    func approveDraft(_ draft: MailDraft, mode: String) {
-        guard let client = context.store.client else { return }
+    /// Flushes any dirty composer or inline edits for `draft` before presenting the final SMTP send
+    /// confirmation alert, so the alert displays the saved recipients/subject and SMTP never sends
+    /// stale draft content. Aborts and shows an error toast if saving fails.
+    func prepareSendConfirmation(_ draft: MailDraft, preferInlineBody: Bool = false) {
+        let pendingInput = pendingDraftUpdateInput(for: draft, preferInlineBody: preferInlineBody)
+        guard let pendingInput else {
+            sendConfirmDraft = draft
+            return
+        }
+        guard let client = context.store.client, !busyDraftIds.contains(draft.id) else { return }
         busyDraftIds.insert(draft.id)
 
         Task {
             defer { busyDraftIds.remove(draft.id) }
             do {
-                let updated = try await client.send(MailComposeAPI.approveDraft(id: draft.id, mode: mode))
-                replaceDraft(updated)
-                expandedPendingIds.remove(draft.id)
-                pendingBodyEdits.removeValue(forKey: draft.id)
+                let saved = try await client.send(MailComposeAPI.updateDraft(id: draft.id, pendingInput))
+                replaceDraft(saved)
+                pendingBodyEdits.removeValue(forKey: saved.id)
+                sendConfirmDraft = saved
+            } catch {
                 context.showToast(
                     ToastItemModel(
-                        id: "mail.draft.approve.\(draft.id)",
+                        id: "mail.draft.flush.err",
+                        title: "Couldn\u{2019}t save draft changes",
+                        description: (error as? APIError)?.userMessage ?? error.localizedDescription,
+                        tone: .error
+                    )
+                )
+            }
+        }
+    }
+
+    func approveDraft(_ draft: MailDraft, mode: String, preferInlineBody: Bool = false) {
+        guard let client = context.store.client else { return }
+        let pendingInput = pendingDraftUpdateInput(for: draft, preferInlineBody: preferInlineBody)
+        busyDraftIds.insert(draft.id)
+
+        Task {
+            defer { busyDraftIds.remove(draft.id) }
+            do {
+                var targetDraft = draft
+                if let pendingInput {
+                    let saved = try await client.send(MailComposeAPI.updateDraft(id: draft.id, pendingInput))
+                    replaceDraft(saved)
+                    pendingBodyEdits.removeValue(forKey: saved.id)
+                    targetDraft = saved
+                }
+                let updated = try await client.send(MailComposeAPI.approveDraft(id: targetDraft.id, mode: mode))
+                replaceDraft(updated)
+                expandedPendingIds.remove(updated.id)
+                pendingBodyEdits.removeValue(forKey: updated.id)
+                context.showToast(
+                    ToastItemModel(
+                        id: "mail.draft.approve.\(updated.id)",
                         title: mode == "send" ? "Email sent via SMTP" : "Saved to IMAP Drafts",
                         description: updated.subject.isEmpty ? nil : updated.subject,
                         tone: .success
@@ -790,6 +831,22 @@ extension MailScreen {
                 )
             }
         }
+    }
+
+    private func pendingDraftUpdateInput(for draft: MailDraft, preferInlineBody: Bool) -> MailDraftInput? {
+        MailDraftDirtyFlush.pendingUpdateInput(
+            for: draft,
+            selectedDraftId: selectedDraftId,
+            editorFields: MailDraftDirtyFlush.EditorFields(
+                to: editTo,
+                cc: editCc,
+                bcc: editBcc,
+                subject: editSubject,
+                bodyText: editBody
+            ),
+            pendingBodyEdit: pendingBodyEdits[draft.id],
+            preferInlineBody: preferInlineBody
+        )
     }
 
     func rejectDraft(_ draft: MailDraft) {
@@ -859,5 +916,78 @@ extension MailScreen {
         if selectedDraftId == updated.id {
             syncEditorFromSelectedDraft()
         }
+    }
+}
+
+/// Pure dirty-edit detection and payload builder for `MailScreen` drafts, ensuring unsaved composer
+/// fields or inline pending-strip body edits are flushed before SMTP confirmation or IMAP approval.
+enum MailDraftDirtyFlush {
+    struct EditorFields: Equatable, Sendable {
+        let to: String
+        let cc: String
+        let bcc: String
+        let subject: String
+        let bodyText: String
+    }
+
+    static func pendingUpdateInput(
+        for draft: MailDraft,
+        selectedDraftId: String?,
+        editorFields: EditorFields?,
+        pendingBodyEdit: String?,
+        preferInlineBody: Bool = false
+    ) -> MailDraftInput? {
+        if selectedDraftId == draft.id, let fields = editorFields {
+            let parsedTo = MailComposeLogic.parseAddressList(fields.to)
+            let parsedCc = MailComposeLogic.parseAddressList(fields.cc)
+            let parsedBcc = MailComposeLogic.parseAddressList(fields.bcc)
+            let effectiveBody: String
+            if preferInlineBody, let inlineBody = pendingBodyEdit, inlineBody != draft.bodyText {
+                effectiveBody = inlineBody
+            } else {
+                effectiveBody = fields.bodyText
+            }
+            let isDirty =
+                parsedTo != draft.to ||
+                parsedCc != draft.cc ||
+                parsedBcc != draft.bcc ||
+                fields.subject != draft.subject ||
+                effectiveBody != draft.bodyText
+            if isDirty {
+                return MailDraftInput(
+                    sessionId: draft.sessionId,
+                    personaId: draft.personaId,
+                    to: parsedTo,
+                    cc: parsedCc,
+                    bcc: parsedBcc,
+                    subject: fields.subject,
+                    bodyText: effectiveBody,
+                    inReplyTo: draft.inReplyTo,
+                    referencesHdr: draft.referencesHdr,
+                    threadFolder: draft.threadFolder,
+                    threadUid: draft.threadUid,
+                    reason: draft.reason
+                )
+            }
+        }
+
+        if let inlineBody = pendingBodyEdit, inlineBody != draft.bodyText {
+            return MailDraftInput(
+                sessionId: draft.sessionId,
+                personaId: draft.personaId,
+                to: draft.to,
+                cc: draft.cc,
+                bcc: draft.bcc,
+                subject: draft.subject,
+                bodyText: inlineBody,
+                inReplyTo: draft.inReplyTo,
+                referencesHdr: draft.referencesHdr,
+                threadFolder: draft.threadFolder,
+                threadUid: draft.threadUid,
+                reason: draft.reason
+            )
+        }
+
+        return nil
     }
 }

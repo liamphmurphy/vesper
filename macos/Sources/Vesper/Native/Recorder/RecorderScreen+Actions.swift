@@ -49,6 +49,15 @@ extension RecorderScreen {
                 Task { await queryCopilotContext(recordingId: created.id, explicitQuery: nil) }
             }
         } catch {
+            await RecorderLifecycleCleanup.cleanupOrphanedCapture(stopEngine: {
+                await engine.stop()
+            })
+            activeRecordingId = nil
+            pendingSegments = []
+            lastCopilotSegmentCount = 0
+            copilotHints = []
+            copilotLastQuery = ""
+            pulseActive = false
             context.showToast(
                 ToastItemModel(
                     id: "recorder.create.err",

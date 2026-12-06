@@ -77,6 +77,7 @@ final class ShareModel {
     private(set) var working = false
     private(set) var errorMessage: String?
     private(set) var successMessage: String?
+    private var activeConnection: CompanionDirectConnection?
 
     /// How many recent chats "Send to Chat" offers.
     static let recentChatLimit = 15
@@ -123,11 +124,23 @@ final class ShareModel {
         }
     }
 
+    func disconnect() {
+        activeConnection?.invalidate()
+        activeConnection = nil
+    }
+
     func connect() async {
+        disconnect()
         connection = .connecting
         errorMessage = nil
         do {
             let conn = try await CompanionDirectClient.connect()
+            if Task.isCancelled {
+                conn.invalidate()
+                return
+            }
+            disconnect()
+            activeConnection = conn
             connection = .connected(conn)
             await loadChatChoices(conn.client)
         } catch let error as CompanionDirectClientError {

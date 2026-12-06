@@ -617,6 +617,78 @@ func (st *WorkbenchStore) GetReview(ctx context.Context, ws, user, reviewID uuid
 	return rev, comments, rows.Err()
 }
 
+// ClaimReviewForSubmit atomically transitions a draft or pending_approval review
+// to 'submitting' and returns the claimed review, its prior status, and all
+// non-dismissed comments. Concurrent callers receive apperr.Conflict.
+func (st *WorkbenchStore) ClaimReviewForSubmit(ctx context.Context, ws, user, reviewID uuid.UUID) (PRReviewRecord, string, []PRReviewCommentRecord, error) {
+	var rev PRReviewRecord
+	var priorStatus string
+	var comments []PRReviewCommentRecord
+	err := pgx.BeginFunc(ctx, st.Pool, func(tx pgx.Tx) error {
+		cur, serr := scanReview(tx.QueryRow(ctx, `
+			SELECT `+reviewCols+`
+			FROM pr_reviews
+			WHERE id = $1 AND workspace_id = $2 AND user_id = $3
+			FOR UPDATE`, reviewID, ws, user))
+		if errors.Is(serr, pgx.ErrNoRows) {
+			return apperr.ErrNotFound
+		}
+		if serr != nil {
+			return serr
+		}
+		if cur.Status != "draft" && cur.Status != "pending_approval" {
+			return apperr.Conflict("review is already %s", cur.Status)
+		}
+		priorStatus = cur.Status
+
+		claimed, uerr := scanReview(tx.QueryRow(ctx, `
+			UPDATE pr_reviews
+			SET status = 'submitting', updated_at = now()
+			WHERE id = $1 AND workspace_id = $2 AND user_id = $3 AND status IN ('draft', 'pending_approval')
+			RETURNING `+reviewCols, reviewID, ws, user))
+		if errors.Is(uerr, pgx.ErrNoRows) {
+			return apperr.Conflict("review is already submitting")
+		}
+		if uerr != nil {
+			return uerr
+		}
+		rev = claimed
+
+		rows, qerr := tx.Query(ctx, `
+			SELECT `+commentCols+`
+			FROM pr_review_comments
+			WHERE review_id = $1 AND status <> 'dismissed'
+			ORDER BY path ASC, line ASC, created_at ASC`, reviewID)
+		if qerr != nil {
+			return qerr
+		}
+		defer rows.Close()
+		comments = []PRReviewCommentRecord{}
+		for rows.Next() {
+			c, cerr := scanComment(rows)
+			if cerr != nil {
+				return cerr
+			}
+			comments = append(comments, c)
+		}
+		return rows.Err()
+	})
+	return rev, priorStatus, comments, err
+}
+
+// RevertReviewSubmit restores a review from 'submitting' back to its prior
+// status ('draft' or 'pending_approval') when GitHub submission fails.
+func (st *WorkbenchStore) RevertReviewSubmit(ctx context.Context, reviewID uuid.UUID, priorStatus string) error {
+	if priorStatus != "draft" && priorStatus != "pending_approval" {
+		priorStatus = "draft"
+	}
+	_, err := st.Pool.Exec(ctx, `
+		UPDATE pr_reviews
+		SET status = $2, updated_at = now()
+		WHERE id = $1 AND status = 'submitting'`, reviewID, priorStatus)
+	return err
+}
+
 // MarkReviewSubmitted marks a review and the specified inline comments as submitted.
 func (st *WorkbenchStore) MarkReviewSubmitted(ctx context.Context, reviewID uuid.UUID, submittedCommentIDs []uuid.UUID) (PRReviewRecord, error) {
 	var out PRReviewRecord
@@ -624,7 +696,7 @@ func (st *WorkbenchStore) MarkReviewSubmitted(ctx context.Context, reviewID uuid
 		row := tx.QueryRow(ctx, `
 			UPDATE pr_reviews
 			SET status = 'submitted', submitted_at = now(), updated_at = now()
-			WHERE id = $1
+			WHERE id = $1 AND status IN ('submitting', 'draft', 'pending_approval')
 			RETURNING `+reviewCols, reviewID)
 		var serr error
 		out, serr = scanReview(row)
