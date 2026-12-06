@@ -147,34 +147,82 @@ final class KnowledgeShellLogicTests: XCTestCase {
         XCTAssertEqual(tree.folders[0].pages.map(\.id), ["c", "a", "b"])
     }
 
-    func testFlattenTreeExpansionPageCapActiveEscapeAndShowAll() {
+    func testSharedTitlePrefixNeedsThreeTitlesAndHalfTheFolder() {
+        let adrs = ["ADR - Project spaces", "ADR - Provider routing", "ADR - Push gates"]
+        XCTAssertEqual(KnowledgeShellLogic.sharedTitlePrefix(of: adrs), "ADR - ")
+        XCTAssertEqual(KnowledgeShellLogic.sharedTitlePrefix(of: adrs + ["Standing decisions", "ADR-175 viewer"]), "ADR - ")
+        XCTAssertNil(KnowledgeShellLogic.sharedTitlePrefix(of: Array(adrs.prefix(2))))
+        XCTAssertNil(KnowledgeShellLogic.sharedTitlePrefix(of: adrs + ["One", "Two", "Three", "Four"]))
+        XCTAssertNil(KnowledgeShellLogic.sharedTitlePrefix(of: [
+            "2026-11-24 \u{2014} Mockups", "2026-11-25 \u{2014} Renderer", "2026-12-05 \u{2014} Roadmap",
+        ]))
+        XCTAssertEqual(KnowledgeShellLogic.sharedTitlePrefix(of: ["NPC: Ada", "NPC: Bo", "NPC: Cy"]), "NPC: ")
+        XCTAssertNil(KnowledgeShellLogic.sharedTitlePrefix(of: ["Runbook - ", "Runbook - ", "Runbook - "]))
+        XCTAssertNil(KnowledgeShellLogic.sharedTitlePrefix(of: []))
+    }
+
+    func testExplorerTitleDropsOnlyItsFoldersPrefix() {
+        XCTAssertEqual(KnowledgeShellLogic.explorerTitle("ADR - Push gates", droppingPrefix: "ADR - "), "Push gates")
+        XCTAssertEqual(KnowledgeShellLogic.explorerTitle("Standing decisions", droppingPrefix: "ADR - "), "Standing decisions")
+        XCTAssertEqual(KnowledgeShellLogic.explorerTitle("ADR - Push gates", droppingPrefix: nil), "ADR - Push gates")
+    }
+
+    func testExplorerDecorFindsPrefixesAndFullySharedFolders() {
+        let rows = [
+            makeRow(id: "a1", title: "ADR - Chat", path: "Architecture/ADR - Chat", audience: .shared),
+            makeRow(id: "a2", title: "ADR - Kanban", path: "Architecture/ADR - Kanban", audience: .shared),
+            makeRow(id: "a3", title: "ADR - Spaces", path: "Architecture/ADR - Spaces", audience: .shared),
+            makeRow(id: "a4", title: "Diagram", path: "Architecture/Drafts/Diagram", audience: .shared),
+            makeRow(id: "d1", title: "Decision Log", path: "Decisions/Decision Log", audience: .shared),
+            makeRow(id: "d2", title: "Roadmap", path: "Decisions/Roadmap"),
+            makeRow(id: "t1", title: "Top", path: "Top", audience: .shared),
+        ]
+        let decor = KnowledgeShellLogic.explorerDecor(for: KnowledgeShellLogic.buildTree(from: rows))
+        XCTAssertEqual(decor.titlePrefixes, ["Architecture": "ADR - "])
+        XCTAssertEqual(decor.sharedFolders, ["Architecture", "Architecture/Drafts"])
+
+        let mixedChild = rows + [makeRow(id: "a5", title: "Private sketch", path: "Architecture/Drafts/Private sketch")]
+        let mixed = KnowledgeShellLogic.explorerDecor(for: KnowledgeShellLogic.buildTree(from: mixedChild))
+        XCTAssertEqual(mixed.sharedFolders, [])
+    }
+
+    func testFlattenTreeListsEveryPageAndCapsOnlyAttachments() {
         let pages = (0..<10).map { i in
             makeRow(id: "p\(i)", title: String(format: "Note %02d", i), path: "Notes/Note \(i)")
         }
-        let tree = KnowledgeShellLogic.buildTree(from: pages)
+        let attachments = (0..<10).map { i in
+            KnowledgeAttachment(
+                id: "a\(i)",
+                filename: String(format: "file-%02d.png", i),
+                ref: "attachment:a\(i)/file.png",
+                url: "/u/a\(i)",
+                contentType: "image/png",
+                usageCount: 1
+            )
+        }
+        let tree = KnowledgeShellLogic.buildTree(from: pages, attachments: attachments)
+        let folder = KnowledgeShellLogic.attachmentsFolderName
 
         let collapsed = KnowledgeShellLogic.flattenTree(tree, expanded: [])
-        XCTAssertEqual(collapsed.map(\.id), ["f:Notes"])
+        XCTAssertEqual(Set(collapsed.map(\.id)), ["f:Notes", "f:\(folder)"])
 
-        let capped = KnowledgeShellLogic.flattenTree(tree, expanded: ["Notes"])
-        XCTAssertEqual(capped.count, 1 + 8 + 1)
-        XCTAssertEqual(capped.last?.kind, .showMore(folderPath: "Notes", hiddenCount: 2))
+        let notes = KnowledgeShellLogic.flattenTree(tree, expanded: ["Notes"])
+        XCTAssertEqual(notes.filter { $0.id.hasPrefix("p:") }.count, 10)
+        XCTAssertFalse(notes.contains(where: {
+            if case .showMore = $0.kind { return true }
+            return false
+        }))
 
-        let withActivePastCap = KnowledgeShellLogic.flattenTree(
-            tree,
-            expanded: ["Notes"],
-            activePageId: "p9"
-        )
-        XCTAssertEqual(withActivePastCap.count, 1 + 9 + 1)
-        XCTAssertTrue(withActivePastCap.contains(where: { $0.id == "p:p9" }))
-        XCTAssertEqual(withActivePastCap.last?.kind, .showMore(folderPath: "Notes", hiddenCount: 1))
+        let capped = KnowledgeShellLogic.flattenTree(tree, expanded: [folder])
+        XCTAssertEqual(capped.filter { $0.id.hasPrefix("a:") }.count, 8)
+        XCTAssertTrue(capped.contains { $0.kind == .showMore(folderPath: folder, hiddenCount: 2) })
 
-        let expandedAll = KnowledgeShellLogic.flattenTree(
-            tree,
-            expanded: ["Notes"],
-            showAll: ["Notes"]
-        )
-        XCTAssertEqual(expandedAll.count, 1 + 10)
+        let withActivePastCap = KnowledgeShellLogic.flattenTree(tree, expanded: [folder], activeAttachmentId: "a9")
+        XCTAssertTrue(withActivePastCap.contains(where: { $0.id == "a:a9" }))
+        XCTAssertTrue(withActivePastCap.contains { $0.kind == .showMore(folderPath: folder, hiddenCount: 1) })
+
+        let expandedAll = KnowledgeShellLogic.flattenTree(tree, expanded: [folder], showAll: [folder])
+        XCTAssertEqual(expandedAll.filter { $0.id.hasPrefix("a:") }.count, 10)
         XCTAssertFalse(expandedAll.contains(where: {
             if case .showMore = $0.kind { return true }
             return false
