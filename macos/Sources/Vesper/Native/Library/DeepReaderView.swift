@@ -895,10 +895,16 @@ struct DeepReaderSheet: View {
             onToggleDone(next)
         } else {
             Task {
-                _ = try? await context.store.mutate(
-                    API.setLibraryLinkStatus(itemId: item.id, body: .init(status: next)),
-                    invalidating: QueryInvalidation(resources: ["library"])
-                )
+                do {
+                    _ = try await context.store.mutate(
+                        API.setLibraryLinkStatus(itemId: item.id, body: .init(status: next)),
+                        invalidating: QueryInvalidation(resources: ["library"])
+                    )
+                } catch {
+                    vlog("reader: setLibraryLinkStatus(\(item.id)) failed: \(error)")
+                    let msg = (error as? APIError)?.userMessage ?? error.localizedDescription
+                    context.showToast(ToastItemModel(id: "reader.status.err.\(item.id)", title: "Couldn\u{2019}t update reading status", description: msg, tone: .error))
+                }
             }
         }
     }

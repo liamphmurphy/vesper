@@ -9,11 +9,14 @@ enum AppTab: Hashable {
 
 /// Destinations pushed onto the More tab's NavigationStack.
 enum MoreRoute: Hashable {
+    case calendar
+    case maps
     case spaces
     case space(String)
     case learn
     case library
     case connection
+    case offlineQueue
     case diagnostics
 }
 
@@ -109,6 +112,16 @@ final class AppRouter {
         pendingMorePath = [.spaces, .space(id)]
     }
 
+    func openCalendar() {
+        tab = .more
+        pendingMorePath = [.calendar]
+    }
+
+    func openMaps() {
+        tab = .more
+        pendingMorePath = [.maps]
+    }
+
     private func navigate(path: String) -> Bool {
         guard let dest = CompanionRouteLogic.destination(forPath: path) else {
             rejectedLinkMessage = "That Vesper link has no screen on iPhone."
@@ -131,6 +144,10 @@ final class AppRouter {
             openSpaces()
         case .space(let id):
             openSpace(id: id)
+        case .calendar:
+            openCalendar()
+        case .maps:
+            openMaps()
         case .activityWork:
             // Tickets and epics have no phone screen; Activity is the closest view of that work.
             tab = .activity

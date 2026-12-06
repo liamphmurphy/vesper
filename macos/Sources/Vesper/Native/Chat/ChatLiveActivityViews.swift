@@ -1683,11 +1683,17 @@ struct ChatLiveActivityCardView: View {
         guard !cancellingTurn else { return }
         cancellingTurn = true
         Task {
-            _ = try? await context.store.mutate(
-                API.cancelChatTurn(id: chatId),
-                invalidating: QueryInvalidation(resources: ["chats"])
-            )
-            cancellingTurn = false
+            defer { cancellingTurn = false }
+            do {
+                _ = try await context.store.mutate(
+                    API.cancelChatTurn(id: chatId),
+                    invalidating: QueryInvalidation(resources: ["chats"])
+                )
+            } catch {
+                vlog("chat: cancelChatTurn(\(chatId)) failed: \(error)")
+                let msg = (error as? APIError)?.userMessage ?? error.localizedDescription
+                context.showToast(ToastItemModel(id: "chat.cancel.err.\(chatId)", title: "Couldn\u{2019}t stop turn", description: msg, tone: .error))
+            }
         }
     }
 

@@ -222,8 +222,21 @@ struct KnowledgeChatInspectorView: View {
         } else {
             controller.generalChatId = nextId
             Task {
-                _ = try? await context.store.mutate(DockChatsAPI.add(scope: Self.appScope, chatId: nextId))
-                _ = await context.store.refetch(Self.appDockRequest)
+                do {
+                    _ = try await context.store.mutate(DockChatsAPI.add(scope: Self.appScope, chatId: nextId))
+                    _ = await context.store.refetch(Self.appDockRequest)
+                } catch {
+                    vlog("knowledge: DockChatsAPI.add(\(nextId)) failed: \(error)")
+                    let msg = (error as? APIError)?.userMessage ?? error.localizedDescription
+                    context.showToast(
+                        ToastItemModel(
+                            id: "knowledge.dock.err",
+                            title: "Couldn\u{2019}t pin chat to Knowledge dock",
+                            description: msg,
+                            tone: .error
+                        )
+                    )
+                }
             }
         }
     }

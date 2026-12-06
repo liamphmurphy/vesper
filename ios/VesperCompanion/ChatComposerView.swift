@@ -169,8 +169,9 @@ struct ChatComposerView: View {
     }
 
     var body: some View {
+        let harnessModels = connection.queryStore.entry(Self.modelsRequest).data ?? []
         let modelState = ChatModelEffortPickerLogic.resolve(
-            harnessModels: connection.queryStore.entry(Self.modelsRequest).data ?? [],
+            harnessModels: harnessModels,
             selectedHarness: selectedHarness,
             selectedModel: selectedModel,
             selectedEffort: selectedEffort,
@@ -178,6 +179,11 @@ struct ChatComposerView: View {
             sessionModel: session?.model,
             sessionEffort: session?.effort
         )
+        let effectiveHarness = selectedHarness ?? session?.harness
+        let activeCaps = ChatHarnessCapabilityLogic.capabilities(for: effectiveHarness, in: harnessModels)
+        let supportsSteer = ChatHarnessCapabilityLogic.supportsSteer(activeCaps)
+        let supportsVision = ChatHarnessCapabilityLogic.supportsVision(activeCaps)
+        let offlineTierSummary = ChatHarnessCapabilityLogic.offlineTierBadgeSummary(activeCaps)
         let mentions = CompanionChatActionsLogic.mentionSuggestions(
             draft: draft,
             cursorUTF16: cursorUTF16,
@@ -193,16 +199,16 @@ struct ChatComposerView: View {
             }
 
             if isRunning {
-                midTurnBar
+                midTurnBar(supportsSteer: supportsSteer)
             } else if session != nil {
-                pickerBar(modelState: modelState)
+                pickerBar(modelState: modelState, offlineTierSummary: offlineTierSummary)
             }
 
             if !attachments.isEmpty {
                 attachmentStrip
             }
 
-            inputRow
+            inputRow(supportsSteer: supportsSteer, supportsVision: supportsVision)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
         }
@@ -272,32 +278,41 @@ struct ChatComposerView: View {
         }
     }
 
-    private var midTurnBar: some View {
-        HStack(spacing: 8) {
-            Picker("Mid-turn mode", selection: $midTurnMode) {
-                ForEach(CompanionChatFilterLogic.MidTurnSendMode.allCases) { mode in
-                    Text(mode.label).tag(mode)
+    private func midTurnBar(supportsSteer: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Picker("Mid-turn mode", selection: $midTurnMode) {
+                    ForEach(CompanionChatFilterLogic.MidTurnSendMode.allCases) { mode in
+                        let sendMode: ChatSendMode = mode == .steer ? .steer : .queue
+                        Text(ChatHarnessCapabilityLogic.modeLabel(sendMode, supportsSteer: supportsSteer)).tag(mode)
+                    }
                 }
-            }
-            .pickerStyle(.segmented)
-            .frame(maxWidth: 160)
+                .pickerStyle(.segmented)
+                .frame(maxWidth: 180)
 
-            Spacer()
+                Spacer()
 
-            Button(role: .destructive, action: onStop) {
-                Label(stopping ? "Stopping…" : "Stop", systemImage: "stop.circle.fill")
-                    .font(.caption.weight(.semibold))
+                Button(role: .destructive, action: onStop) {
+                    Label(stopping ? "Stopping…" : "Stop", systemImage: "stop.circle.fill")
+                        .font(.caption.weight(.semibold))
+                }
+                .buttonStyle(.bordered)
+                .tint(.red)
+                .controlSize(.small)
+                .disabled(stopping)
             }
-            .buttonStyle(.bordered)
-            .tint(.red)
-            .controlSize(.small)
-            .disabled(stopping)
+
+            if midTurnMode == .steer && !supportsSteer {
+                Text(ChatHarnessCapabilityLogic.modeHint(.steer, supportsSteer: false))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
         }
         .padding(.horizontal, 12)
         .padding(.top, 8)
     }
 
-    private func pickerBar(modelState: ChatModelEffortState) -> some View {
+    private func pickerBar(modelState: ChatModelEffortState, offlineTierSummary: String?) -> some View {
         let participants = CompanionChatActionsLogic.participants(session)
         let speaker = CompanionChatActionsLogic.nextSpeaker(session)
         return ScrollView(.horizontal, showsIndicators: false) {
@@ -391,6 +406,20 @@ struct ChatComposerView: View {
                 } label: {
                     pickerChip(icon: "cpu", text: modelState.pillLabel)
                 }
+
+                if let offlineTierSummary {
+                    HStack(spacing: 4) {
+                        Image(systemName: "laptopcomputer")
+                            .font(.caption2)
+                        Text(offlineTierSummary)
+                            .font(.caption2.weight(.medium))
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .foregroundStyle(.orange)
+                    .background(Color.orange.opacity(0.12), in: Capsule())
+                }
             }
             .padding(.horizontal, 12)
             .padding(.top, 8)
@@ -454,8 +483,20 @@ struct ChatComposerView: View {
         }
     }
 
-    private var inputRow: some View {
-        HStack(alignment: .bottom, spacing: 8) {
+    private func inputRow(supportsSteer: Bool, supportsVision: Bool) -> some View {
+        let placeholderText: String = {
+            if isRunning {
+                let sendMode: ChatSendMode = midTurnMode == .steer ? .steer : .queue
+                return ChatHarnessCapabilityLogic.placeholder(
+                    sendMode,
+                    personaName: CompanionChatActionsLogic.speakerName(session),
+                    supportsSteer: supportsSteer
+                )
+            }
+            return "Message…"
+        }()
+
+        return HStack(alignment: .bottom, spacing: 8) {
             Menu {
                 if CameraCaptureSheet.isCameraAvailable {
                     Button {
@@ -463,16 +504,22 @@ struct ChatComposerView: View {
                     } label: {
                         Label("Take Photo", systemImage: "camera")
                     }
+                    .disabled(!supportsVision)
                 }
                 Button {
                     showPhotoPicker = true
                 } label: {
                     Label("Choose Photos", systemImage: "photo.on.rectangle")
                 }
+                .disabled(!supportsVision)
                 Button {
                     showFileImporter = true
                 } label: {
                     Label("Attach File", systemImage: "doc")
+                }
+                if !supportsVision {
+                    Divider()
+                    Text(ChatHarnessCapabilityLogic.attachmentHelpText(supportsVision: false))
                 }
             } label: {
                 Image(systemName: "plus.circle.fill")
@@ -480,10 +527,10 @@ struct ChatComposerView: View {
                     .foregroundStyle(.secondary)
             }
             .disabled(sending || isRunning || connection.apiClient == nil)
-            .accessibilityLabel("Attach")
+            .accessibilityLabel(ChatHarnessCapabilityLogic.attachmentHelpText(supportsVision: supportsVision))
 
             TextField(
-                isRunning ? midTurnMode.placeholder : "Message…",
+                placeholderText,
                 text: $draft,
                 selection: $selection,
                 axis: .vertical

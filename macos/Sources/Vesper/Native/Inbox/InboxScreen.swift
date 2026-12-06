@@ -327,8 +327,7 @@ struct InboxScreen: View {
                     }
                     Text(item.title).font(.system(size: theme.pointSize(.body), weight: .semibold)).lineLimit(1)
                 }
-                (Text(item.agent.map { "\($0.name) · " } ?? "").foregroundStyle(theme.palette.secondaryText)
-                    + Text(item.summary).foregroundStyle(theme.palette.tertiaryText))
+                Text("\(Text(item.agent.map { "\($0.name) · " } ?? "").foregroundStyle(theme.palette.secondaryText))\(Text(item.summary).foregroundStyle(theme.palette.tertiaryText))")
                     .font(.system(size: theme.pointSize(.body)))
                     .lineLimit(1)
             }

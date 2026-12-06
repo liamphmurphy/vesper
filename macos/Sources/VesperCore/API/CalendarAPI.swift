@@ -1295,6 +1295,13 @@ public enum CalendarAPI {
 
     /// POST /api/v1/calendar/events
     public static func createEvent(
+        body: CreateCalendarEventBody
+    ) -> APIRequest<CalendarEvent> {
+        APIRequest.post("/calendar/events", body: .json(body))
+    }
+
+    /// POST /api/v1/calendar/events
+    public static func createEvent(
         title: String,
         startAt: String,
         endAt: String,
@@ -1441,6 +1448,13 @@ public enum CalendarAPI {
 
     /// POST /api/v1/calendar/reminders
     public static func createReminder(
+        body: CreateCalendarReminderBody
+    ) -> APIRequest<CalendarReminder> {
+        APIRequest.post("/calendar/reminders", body: .json(body))
+    }
+
+    /// POST /api/v1/calendar/reminders
+    public static func createReminder(
         title: String,
         listName: String? = nil,
         notes: String? = nil,
@@ -1460,6 +1474,18 @@ public enum CalendarAPI {
                     completed: completed
                 )
             )
+        )
+    }
+
+    /// PATCH /api/v1/calendar/reminders/{id}
+    public static func updateReminder(
+        id: String,
+        body: UpdateCalendarReminderBody
+    ) -> APIRequest<CalendarReminder> {
+        APIRequest.patch(
+            "/calendar/reminders/\(APIPath.escape(id))",
+            template: "/calendar/reminders/{id}",
+            body: .json(body)
         )
     }
 

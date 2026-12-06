@@ -291,6 +291,24 @@ struct CompanionSettingsView: View {
                 }
 
                 Section {
+                    NavigationLink(value: MoreRoute.offlineQueue) {
+                        HStack {
+                            Label("Offline Sync Queue", systemImage: "arrow.triangle.2.circlepath.circle")
+                            Spacer()
+                            if connection.offlineQueue.pendingCount > 0 {
+                                Text("\(connection.offlineQueue.pendingCount) pending")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.orange)
+                            } else {
+                                Text("All synced")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+
+                Section {
                     Button("Reconnect Now") {
                         Task { await connection.reconnect() }
                     }
