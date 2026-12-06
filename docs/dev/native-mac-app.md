@@ -20,8 +20,7 @@ Everything in the parity checklist below is implemented, with these deliberate g
 - **No layout signal to the page**: a page can't tell the separate layout from the compact one, so
   anything that must show in both (Knowledge's folder path) stays in the page rather than in the
   window subtitle, which compact hides.
-- **UI runtime**: the UI is a static Vite build that `vesper app` serves itself; the only node
-  process is the design worker (`web/design-worker`).
+- **UI runtime**: all screens run natively in Swift/SwiftUI (`macos/`); the legacy `web/` SPA has been removed. The only bundled Node process is the headless design worker (`design-worker/`).
 - **Touch ID** is strict: with the gate on and no usable sensor it asks for the
   account password instead of skipping.
 
@@ -68,16 +67,18 @@ process and supervises it.
 ```
 Vesper.app/Contents/
   MacOS/Vesper                    Swift app (macos/)
-  Resources/bin/vesper            Go binary, ad-hoc signed with deploy/microvm/vz.entitlements
+  Resources/bin/vesper            Go binary, signed with deploy/microvm/vz.entitlements
   Resources/bin/vesper-pdf        offline WebKit + PDFKit renderer behind render_pdf (server/internal/pdfrender)
+  Resources/bin/vesper-embed      Apple Silicon NaturalLanguage local embedding helper
+  Resources/bin/vesper-matte      Apple Silicon Vision background-matting helper
   Resources/postgres/             relocatable Postgres 17 (scripts/bundle-postgres-darwin.sh)
-  Resources/web/                  static UI (index.html, assets/) + design-worker/ (server.mjs, resvg addon)
+  Resources/design-worker/        headless design worker (server.mjs, @resvg/resvg-js, bundled fonts)
   Resources/node/bin/node         official Node 24 darwin-arm64 binary (runs the design worker)
   Resources/images/vmlinux        kernel (agent-base.erofs is downloaded on first launch)
 ```
 
 Built by `macos/scripts/build-app.sh` (`scripts/stage-mac-resources.sh` builds bin,
-postgres, web, images into the git-ignored `macos/staged/`). Signing: `VESPER_CODESIGN_IDENTITY` (a self-signed code-signing cert, so
+postgres, design-worker, and images into the git-ignored `macos/staged/`). Signing: `VESPER_CODESIGN_IDENTITY` (Developer ID or a self-signed code-signing cert, so
 Keychain and privacy grants survive rebuilds) or ad hoc (`-`) when unset.
 
 ### Data and migration (must not lose the existing instance)
@@ -498,10 +499,7 @@ its navigator model and the Library-only hooks are gone; in a browser `/library`
   Generate tickets), the drop zone, and native Upload, New mockup and New version sheets. The space comes from
   `?project=` (All spaces otherwise); the web's remembered space isn't read.
 - **PDFs** open in PDFKit (`Native/PDF/PDFViewer.swift`): thumbnails, search with match count, zoom, and text
-  selection whose menu has Look Up. `/pdf?src=/api/v1/…&title=…` shows one PDF on its own with the window's find
-  bar searching it (`NativeFindModel.searcher`); web Knowledge's PDF embed **Open** goes there in the Mac app
-  (`nativePdfHref`), while browsers keep the pdf.js dialog. The inline embed on the Knowledge page is still
-  pdf.js, so `pdf-viewer.tsx` and `pdfjs-dist` stay (also used by chat PDF cards and `/artifacts/[id]`).
+  selection whose menu has Look Up. The earlier `pdf-viewer.tsx` / `pdfjs-dist` web viewer has since been retired along with `web/`, and server-side PDF rendering now runs through the native `vesper-pdf` helper.
 - A screen can now publish the sidebar navigator (`NativeChrome.navigator`, shown over the page's
   `ShellState.pageNavigator`); `nav.*` commands for its id go to the screen (`NativeCommandRouting`).
 
