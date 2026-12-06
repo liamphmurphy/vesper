@@ -205,16 +205,16 @@ struct CustomAppRuntimeView: View {
                 .foregroundStyle(p.tertiaryText)
             Text("Custom app not found")
                 .vesperText(.heading, theme)
-            Text("No custom app exists at /apps/\(slug). Create it from Custom Apps or ask a persona to build it.")
+            Text("No custom app exists at /apps/\(slug). Create it with New app in Home\u{2019}s sidebar or ask a persona to build it.")
                 .vesperText(.body, theme)
                 .foregroundStyle(p.secondaryText)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 420)
-            Button(standalone ? "Open Vesper Custom Apps" : "Back to Custom Apps") {
+            Button(standalone ? "Open Vesper Home" : "Back to Home") {
                 if standalone {
                     onOpenInWorkbench?()
                 } else {
-                    context.navigate("/apps")
+                    context.navigate("/home")
                 }
             }
             .buttonStyle(.vesper(.primary))

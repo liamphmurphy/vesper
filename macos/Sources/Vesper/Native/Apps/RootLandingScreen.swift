@@ -26,7 +26,7 @@ struct RootLandingScreen: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear {
-            if let redirect = AppsHomeLogic.knowledgeRedirectPath(for: context.match.path) {
+            if let redirect = AppsHomeLogic.legacyRedirectPath(for: context.match.path) {
                 redirected = true
                 context.navigate(redirect, replace: true)
                 return
@@ -42,7 +42,7 @@ struct RootLandingScreen: View {
 
     private func tryResolve(boot: API.Bootstrap?, personas: API.PersonaList?, personasFetching: Bool) {
         guard !redirected else { return }
-        if let redirect = AppsHomeLogic.knowledgeRedirectPath(for: context.match.path) {
+        if let redirect = AppsHomeLogic.legacyRedirectPath(for: context.match.path) {
             redirected = true
             context.navigate(redirect, replace: true)
             return

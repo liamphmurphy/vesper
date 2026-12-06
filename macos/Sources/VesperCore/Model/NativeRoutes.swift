@@ -32,7 +32,6 @@ public enum NativeScreen: String, Sendable, CaseIterable {
     case chatDetail
     case rootLanding
     case setup
-    case appsHome
     case appsRedirect
     case spacesHome
     case spaceNew
@@ -76,7 +75,7 @@ public enum NativeScreen: String, Sendable, CaseIterable {
     /// Inbox and the PDF viewer under none.
     public var area: AreaId? {
         switch self {
-        case .home, .workflows, .workflowEditor, .workflowRun, .scheduled, .learn, .learnCourse, .reports, .http, .dev, .appsHome, .appsRedirect, .customApp, .calendar, .maps, .recorder, .mail, .evals, .prWorkbench, .prWorkbenchDetail, .warRoom, .warRoomDetail, .codegraph, .dbStudio: .home
+        case .home, .workflows, .workflowEditor, .workflowRun, .scheduled, .learn, .learnCourse, .reports, .http, .dev, .appsRedirect, .customApp, .calendar, .maps, .recorder, .mail, .evals, .prWorkbench, .prWorkbenchDetail, .warRoom, .warRoomDetail, .codegraph, .dbStudio: .home
         case .chat, .chatDetail, .rootLanding: .chat
         case .spacesHome, .spaceNew, .spaceDetail: .spaces
         case .knowledge, .knowledgeGraph, .knowledgePage, .docEditor, .slidesEditor, .designEditor, .sheetDetail: .knowledge
@@ -190,10 +189,10 @@ public struct NativeRouteRegistry: Sendable {
         NativeRoute("/spaces/:id", .spaceDetail),
         // Persona work definition & overrides editor.
         NativeRoute("/agents/:handle", .agentDetail),
-        // Root landing, onboarding setup, Custom Apps home, and legacy /apps/docs|slides|designs redirects.
+        // Root landing, onboarding setup, and legacy /apps (now Home) and /apps/docs|slides|designs redirects.
         NativeRoute("/", .rootLanding),
         NativeRoute("/setup", .setup),
-        NativeRoute("/apps", .appsHome),
+        NativeRoute("/apps", .appsRedirect),
         NativeRoute("/apps/docs", .appsRedirect),
         NativeRoute("/apps/docs/:id", .docEditor),
         NativeRoute("/apps/slides", .appsRedirect),
