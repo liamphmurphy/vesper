@@ -15,7 +15,7 @@ struct ChatWorkNoteRail: ViewModifier {
 
     let isNote: Bool
     var tag: ChatIntentTag?
-    /// The note is still streaming: its rail takes the accent, so the newest note stands out.
+    /// The note is still streaming: its rail is a stronger accent, so the newest note stands out.
     var live = false
     /// Gap between the avatar and the text column, which the rail is centred in.
     let gutter: CGFloat
@@ -38,7 +38,7 @@ struct ChatWorkNoteRail: ViewModifier {
     private var railColor: Color {
         let p = theme.palette
         if let tag { return ChatWorkNoteTagPill.color(for: tag, theme: theme) }
-        return live ? p.accent.opacity(0.55) : theme.swiftUIColor("border-strong", fallback: p.border)
+        return p.accent.opacity(live ? 0.7 : 0.35)
     }
 }
 
