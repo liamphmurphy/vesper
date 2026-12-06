@@ -37,6 +37,9 @@ struct KnowledgeHomeView: View {
             network: networkEntry.data
         )
         let loadedNeeds = !allPages.isEmpty || (context.store.entry(controller.treeListRequest).data != nil && inboxEntry.data != nil && proposalsEntry.data != nil)
+        let needsNothing = summary.pagesToReview.isEmpty && summary.inboxCaptures.isEmpty && summary.agentProposals.isEmpty
+        // With nothing waiting, "Needs you" shrinks to a note on the first section's title row.
+        let allClear = !agent && loadedNeeds && needsNothing
 
         return VStack(spacing: 0) {
             ScrollViewReader { proxy in
@@ -46,14 +49,16 @@ struct KnowledgeHomeView: View {
 
                         if !agent {
                             startRow(summary: summary)
-                            needsYouSection(loaded: loadedNeeds, summary: summary, inboxHasMore: inboxEntry.data?.hasMore ?? false, proposalsHasMore: proposalsEntry.data?.hasMore ?? false)
+                            if !allClear {
+                                needsYouSection(loaded: loadedNeeds, summary: summary, inboxHasMore: inboxEntry.data?.hasMore ?? false, proposalsHasMore: proposalsEntry.data?.hasMore ?? false)
+                            }
                         }
 
                         if let latest = summary.latestPage {
-                            latestCard(latest)
+                            latestCard(latest, allClear: allClear)
                         }
 
-                        recentSection(recentEntry: recentEntry, summary: summary)
+                        recentSection(recentEntry: recentEntry, summary: summary, allClear: allClear && summary.latestPage == nil)
                         vaultOverviewSection(summary: summary, templates: KnowledgeShellLogic.namedTemplates(from: templatesMap))
                     }
                     .frame(maxWidth: 780, alignment: .leading)
@@ -116,7 +121,9 @@ struct KnowledgeHomeView: View {
         let title = name.map { "\(greeting), \($0)" } ?? greeting
         let dateText = now.formatted(.dateTime.weekday(.wide).day().month(.wide))
 
-        return VStack(alignment: .leading, spacing: 10) {
+        // Search, New Page, Quick capture and Graph live in the toolbar and the explorer; repeating
+        // them here made the screen say everything twice.
+        return HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(title)
                     .vesperText(.display, theme)
@@ -125,111 +132,81 @@ struct KnowledgeHomeView: View {
                     .vesperText(.reading, theme)
                     .foregroundStyle(p.tertiaryText)
             }
-
-            FlowLayout(spacing: 8) {
-                Button {
-                    controller.openToday(in: context)
-                } label: {
-                    Label("Today\u{2019}s note", systemImage: "clock")
-                }
-                .buttonStyle(.vesper())
-
-                Button {
-                    controller.createDocument(in: context)
-                } label: {
-                    Label("New page", systemImage: "plus")
-                }
-                .buttonStyle(.vesper(.primary))
-
-                Button {
-                    controller.sheet = .capture
-                } label: {
-                    Label("Quick capture", systemImage: "tray")
-                }
-                .buttonStyle(.vesper())
-
-                Button {
-                    controller.openSearch(in: context)
-                } label: {
-                    Label("Search", systemImage: "magnifyingglass")
-                }
-                .buttonStyle(.vesper())
-
-                Button {
-                    context.navigate("/knowledge/graph")
-                } label: {
-                    Label("Graph", systemImage: "point.3.connected.trianglepath.dotted")
-                }
-                .buttonStyle(.vesper())
+            Spacer(minLength: 8)
+            Button {
+                controller.openToday(in: context)
+            } label: {
+                Label("Today\u{2019}s note", systemImage: "clock")
             }
+            .buttonStyle(.vesper())
         }
     }
 
     private func startRow(summary: KnowledgeHomeSummary) -> some View {
         let p = theme.palette
-        let items: [(kind: KnowledgePageKind, label: String, plural: String, detail: String)] = [
-            (.document, "Document", "Documents", "Notes, specs, writing"),
-            (.sheet, "Sheet", "Sheets", "Tables, formulas, feeds"),
-            (.deck, "Deck", "Decks", "Slides you present"),
-            (.design, "Design", "Designs", "Flows and diagrams"),
+        let items: [(kind: KnowledgePageKind, label: String, plural: String)] = [
+            (.document, "Document", "documents"),
+            (.sheet, "Sheet", "sheets"),
+            (.deck, "Deck", "decks"),
+            (.design, "Design", "designs"),
         ]
 
-        return VStack(alignment: .leading, spacing: 8) {
-            sectionTitle("START")
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 200), spacing: 10, alignment: .top)], spacing: 10) {
-                ForEach(items, id: \.kind) { item in
-                    let count = summary.kindCounts[item.kind] ?? 0
-                    VStack(alignment: .leading, spacing: 10) {
-                        Button {
-                            context.navigate("/knowledge?kind=\(item.kind.rawValue)")
-                        } label: {
-                            HStack(alignment: .top, spacing: 10) {
-                                Image(systemName: KnowledgeShellLogic.pageSymbol(kind: item.kind))
-                                    .font(.system(size: 16))
-                                    .foregroundStyle(p.secondaryText)
-                                    .frame(width: 20)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(item.label)
-                                        .font(.system(size: theme.pointSize(.heading), weight: .semibold))
-                                        .foregroundStyle(p.text)
-                                    Text(item.detail)
-                                        .vesperText(.small, theme)
-                                        .foregroundStyle(p.secondaryText)
-                                        .lineLimit(1)
-                                }
-                                Spacer(minLength: 0)
-                            }
-                            .contentShape(Rectangle())
+        // Four chips fit the 780pt column on one row; the grid wraps them on a narrow window.
+        return LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 10)], spacing: 10) {
+            ForEach(items, id: \.kind) { item in
+                let count = summary.kindCounts[item.kind] ?? 0
+                HStack(spacing: 0) {
+                    Button {
+                        context.navigate("/knowledge?kind=\(item.kind.rawValue)")
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: KnowledgeShellLogic.pageSymbol(kind: item.kind))
+                                .font(.system(size: 13))
+                                .foregroundStyle(p.secondaryText)
+                                .frame(width: 18)
+                            Text(item.label)
+                                .font(.system(size: theme.pointSize(.body), weight: .semibold))
+                                .foregroundStyle(p.text)
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            Text("\(count)")
+                                .font(.system(size: theme.pointSize(.small)))
+                                .monospacedDigit()
+                                .foregroundStyle(p.tertiaryText)
                         }
-                        .buttonStyle(.plain)
-
-                        HStack(spacing: 12) {
-                            Button("+ New") {
-                                switch item.kind {
-                                case .document: controller.createDocument(in: context)
-                                case .sheet: controller.createSheet(in: context)
-                                case .deck: controller.createDeck(in: context)
-                                case .design: controller.createDesign(in: context)
-                                }
-                            }
-                            .buttonStyle(.plain)
-                            .font(.system(size: theme.pointSize(.small), weight: .semibold))
-                            .foregroundStyle(p.accent)
-                            .disabled(controller.isWorking)
-
-                            Button("All \(item.plural.lowercased()) \u{00B7} \(count) \u{2192}") {
-                                context.navigate("/knowledge?kind=\(item.kind.rawValue)")
-                            }
-                            .buttonStyle(.plain)
-                            .font(.system(size: theme.pointSize(.small)))
-                            .foregroundStyle(p.tertiaryText)
-                        }
+                        .padding(.leading, 12)
+                        .padding(.trailing, 10)
+                        .frame(maxHeight: .infinity)
+                        .contentShape(Rectangle())
                     }
-                    .padding(14)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(p.surface, in: RoundedRectangle(cornerRadius: 10))
-                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border))
+                    .buttonStyle(.plain)
+                    .help("All \(item.plural) \u{00B7} \(count)")
+
+                    Divider().overlay(p.border).padding(.vertical, 8)
+
+                    Button {
+                        switch item.kind {
+                        case .document: controller.createDocument(in: context)
+                        case .sheet: controller.createSheet(in: context)
+                        case .deck: controller.createDeck(in: context)
+                        case .design: controller.createDesign(in: context)
+                        }
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(p.accent)
+                            .frame(width: 34)
+                            .frame(maxHeight: .infinity)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(controller.isWorking)
+                    .help("New \(item.label.lowercased())")
+                    .accessibilityLabel("New \(item.label.lowercased())")
                 }
+                .frame(height: 42)
+                .background(p.surface, in: RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border))
             }
         }
     }
@@ -299,10 +276,6 @@ struct KnowledgeHomeView: View {
             sectionTitle("NEEDS YOU")
             if !loaded {
                 SkeletonBar(height: 76)
-            } else if cards.isEmpty {
-                Text("Nothing to review or file.")
-                    .vesperText(.body, theme)
-                    .foregroundStyle(p.tertiaryText)
             } else {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 200), spacing: 10, alignment: .top)], spacing: 10) {
                     ForEach(cards) { card in
@@ -335,11 +308,15 @@ struct KnowledgeHomeView: View {
         }
     }
 
-    private func latestCard(_ row: KnowledgePageRow) -> some View {
+    private func latestCard(_ row: KnowledgePageRow, allClear: Bool) -> some View {
         let p = theme.palette
         let hit = context.find.matches(row.title)
         return VStack(alignment: .leading, spacing: 8) {
-            sectionTitle("PICK UP WHERE YOU LEFT OFF")
+            HStack {
+                sectionTitle("PICK UP WHERE YOU LEFT OFF")
+                Spacer()
+                if allClear { allClearNote }
+            }
             Button {
                 let newTab = context.currentEventModifiers.contains(.command)
                 controller.openPage(row, in: context, newTab: newTab)
@@ -379,18 +356,13 @@ struct KnowledgeHomeView: View {
         }
     }
 
-    private func recentSection(recentEntry: QueryEntry<KnowledgePageTable>, summary: KnowledgeHomeSummary) -> some View {
+    private func recentSection(recentEntry: QueryEntry<KnowledgePageTable>, summary: KnowledgeHomeSummary, allClear: Bool) -> some View {
         let p = theme.palette
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
                 sectionTitle("RECENT")
                 Spacer()
-                Button("Find a page") {
-                    controller.openSearch(in: context)
-                }
-                .buttonStyle(.plain)
-                .font(.system(size: theme.pointSize(.small), weight: .medium))
-                .foregroundStyle(p.accent)
+                if allClear { allClearNote }
             }
 
             if let error = recentEntry.error, recentEntry.data == nil {
@@ -449,8 +421,11 @@ struct KnowledgeHomeView: View {
                     TonePill(label: "\(row.pending) to review", tone: "human")
                 }
                 HStack(spacing: 4) {
-                    Image(systemName: audienceSymbol(row.audience))
-                        .font(.system(size: 11))
+                    // Private is the default (the status bar says so); only the exceptions are marked.
+                    if let symbol = audienceSymbol(row.audience) {
+                        Image(systemName: symbol)
+                            .font(.system(size: 11))
+                    }
                     Text(KnowledgeShellLogic.relativeAgo(row.updatedAt))
                         .font(.system(size: theme.pointSize(.small)))
                 }
@@ -591,9 +566,15 @@ struct KnowledgeHomeView: View {
             .foregroundStyle(theme.palette.tertiaryText)
     }
 
-    private func audienceSymbol(_ audience: KnowledgeAudience) -> String {
+    private var allClearNote: some View {
+        Label("Nothing to review or file", systemImage: "checkmark")
+            .font(.system(size: theme.pointSize(.small)))
+            .foregroundStyle(theme.palette.tertiaryText)
+    }
+
+    private func audienceSymbol(_ audience: KnowledgeAudience) -> String? {
         switch audience {
-        case .private: "lock"
+        case .private: nil
         case .shared: "person.2"
         case .agent: "cpu"
         }
