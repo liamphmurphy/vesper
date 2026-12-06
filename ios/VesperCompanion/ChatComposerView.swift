@@ -148,6 +148,7 @@ struct ChatComposerView: View {
     @State private var selectedModel: String?
     @State private var selectedEffort: API.ChatEffort?
     @State private var dictation = IOSDictationController()
+    @State private var sendHapticTick = 0
 
     private static let modelsRequest = API.listChatModels()
 
@@ -206,6 +207,8 @@ struct ChatComposerView: View {
                 .padding(.vertical, 8)
         }
         .background(.bar)
+        .sensoryFeedback(.impact(weight: .light), trigger: sendHapticTick)
+        .sensoryFeedback(.selection, trigger: midTurnMode)
         .task { connection.queryStore.load(Self.modelsRequest) }
         .onDisappear { dictation.stop() }
         .onChange(of: dictation.errorMessage) { _, message in
@@ -598,6 +601,7 @@ struct ChatComposerView: View {
                     effort: selectedEffort
                 )
             }
+            sendHapticTick += 1
             onOutcome(outcome)
         } catch {
             draft = text

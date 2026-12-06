@@ -18,6 +18,8 @@ struct QuickTalkTriageView: View {
     @State private var errorMessage: String?
     @State private var pendingNeedsYou: [API.InboxItem] = []
     @State private var silenceTask: Task<Void, Never>?
+    @State private var orbTapHapticTick = 0
+    @State private var commandSuccessHapticTick = 0
 
     private enum Phase {
         case starting, listening, processing, speaking, unavailable
@@ -45,8 +47,10 @@ struct QuickTalkTriageView: View {
                 }
                 .contentShape(Circle())
                 .onTapGesture {
+                    orbTapHapticTick += 1
                     Task { await handleOrbTap() }
                 }
+                .sensoryFeedback(.impact(weight: .medium), trigger: orbTapHapticTick)
                 .accessibilityAddTraits(.isButton)
                 .accessibilityLabel(phase == .listening ? "Send spoken command now" : "Listen again")
 
@@ -128,6 +132,7 @@ struct QuickTalkTriageView: View {
         .onDisappear {
             teardown()
         }
+        .sensoryFeedback(.success, trigger: commandSuccessHapticTick)
     }
 
     private var orbTint: Color {
@@ -235,23 +240,27 @@ struct QuickTalkTriageView: View {
             case .approve(let code):
                 let msg = try await resolvePendingApproval(client: client, approve: true, code: code)
                 lastResult = msg
+                commandSuccessHapticTick += 1
                 speakAndRelisten(msg)
 
             case .decline(let code):
                 let msg = try await resolvePendingApproval(client: client, approve: false, code: code)
                 lastResult = msg
+                commandSuccessHapticTick += 1
                 speakAndRelisten(msg)
 
             case .reminder(let title):
                 try await captureText(client: client, text: "Reminder: \(title)")
                 let msg = "Saved reminder: \(title)."
                 lastResult = msg
+                commandSuccessHapticTick += 1
                 speakAndRelisten(msg)
 
             case .captureNote(let text):
                 try await captureText(client: client, text: text)
                 let msg = "Captured to your Knowledge Inbox."
                 lastResult = msg
+                commandSuccessHapticTick += 1
                 speakAndRelisten(msg)
             }
         } catch {

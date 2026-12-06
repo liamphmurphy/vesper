@@ -11,6 +11,8 @@ struct NeedsYouPRReviewDetail: View {
     @State private var loadingComments = false
     @State private var commentsError: String?
     @State private var confirmSubmit = false
+    @State private var submitHapticTick = 0
+    @State private var rejectHapticTick = 0
     @Environment(\.openURL) private var openURL
     @Environment(\.dismiss) private var dismiss
 
@@ -77,7 +79,10 @@ struct NeedsYouPRReviewDetail: View {
                 .listRowBackground(Color.clear)
                 Button(role: .destructive) {
                     Task {
-                        if await store.rejectReview(review) { dismiss() }
+                        if await store.rejectReview(review) {
+                            rejectHapticTick += 1
+                            dismiss()
+                        }
                     }
                 } label: {
                     Text("Reject").frame(maxWidth: .infinity)
@@ -93,12 +98,17 @@ struct NeedsYouPRReviewDetail: View {
         .confirmationDialog("Submit this review to GitHub?", isPresented: $confirmSubmit, titleVisibility: .visible) {
             Button("Submit Review") {
                 Task {
-                    if await store.submitReview(review) { dismiss() }
+                    if await store.submitReview(review) {
+                        submitHapticTick += 1
+                        dismiss()
+                    }
                 }
             }
         } message: {
             Text("It posts as you: \(PRWorkbenchLogic.reviewEventLabel(review.draftEvent).lowercased()) with \(comments.count) inline comment\(comments.count == 1 ? "" : "s").")
         }
+        .sensoryFeedback(.success, trigger: submitHapticTick)
+        .sensoryFeedback(.warning, trigger: rejectHapticTick)
         .task(id: review.id) { await loadComments() }
     }
 

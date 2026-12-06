@@ -11,6 +11,10 @@ final class DeepLinkTests: XCTestCase {
             ("vesper://epic/\(run)", "/epics/\(run)"),
             ("vesper://page/\(run)", "/knowledge/\(run)"),
             ("vesper://chat/\(run)", "/chat/\(run)"),
+            ("vesper://space/\(run)", "/spaces/\(run)"),
+            ("vesper://spaces/\(run)", "/spaces/\(run)"),
+            ("vesper://spaces", "/spaces"),
+            ("vesper://spaces/", "/spaces"),
             ("vesper://inbox", "/inbox"),
             ("vesper://inbox/", "/inbox"),
             ("VESPER://ticket/PAY-1", "/tickets/PAY-1"),
@@ -28,6 +32,7 @@ final class DeepLinkTests: XCTestCase {
             "vesper://user:pass@run/\(run)", "vesper://run:8080/\(run)", "vesper://run/\(run)%00",
             "vesper://ticket/PAY-1 ", "vesper://ticket/PAY-1\nX", "vesper://run\\\(run)",
             "vesper://chat/\(String(repeating: "a", count: 300))", "vesper://inbox/extra", "vesper://capture/now",
+            "vesper://space/not-a-uuid", "vesper://spaces/not-a-uuid", "vesper://spaces/\(run)/extra",
             "vesper:////evil.example/runs",
         ]
         for link in hostile {
@@ -40,10 +45,12 @@ final class DeepLinkTests: XCTestCase {
         XCTAssertEqual(DeepLinks.hrefToVesperLink("/tickets/PAY-214?tab=runs"), "vesper://ticket/PAY-214")
         XCTAssertEqual(DeepLinks.hrefToVesperLink("/inbox"), "vesper://inbox")
         XCTAssertEqual(DeepLinks.hrefToVesperLink("/chat/\(run)#m-3"), "vesper://chat/\(run)")
+        XCTAssertEqual(DeepLinks.hrefToVesperLink("/spaces"), "vesper://spaces")
+        XCTAssertEqual(DeepLinks.hrefToVesperLink("/spaces/\(run)"), "vesper://space/\(run)")
         XCTAssertNil(DeepLinks.hrefToVesperLink("/wiki/Some/Page"))
         XCTAssertNil(DeepLinks.hrefToVesperLink("https://github.com/x/y/pull/1"))
         XCTAssertNil(DeepLinks.hrefToVesperLink("//evil.example/runs/\(run)"))
-        for href in ["/runs/\(run)", "/tickets/PAY-214", "/inbox", "/knowledge/\(run)"] {
+        for href in ["/runs/\(run)", "/tickets/PAY-214", "/inbox", "/knowledge/\(run)", "/spaces", "/spaces/\(run)"] {
             let link = DeepLinks.hrefToVesperLink(href)!
             XCTAssertEqual(DeepLinks.parse(link), .ok(.navigate(path: href)))
         }

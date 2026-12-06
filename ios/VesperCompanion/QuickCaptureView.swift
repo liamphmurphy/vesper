@@ -21,6 +21,7 @@ struct QuickCaptureView: View {
     @State private var uploadingPhoto = false
     @State private var photoConfirmation: String?
     @State private var photoError: String?
+    @State private var savedHapticTick = 0
 
     var body: some View {
         NavigationStack {
@@ -162,6 +163,7 @@ struct QuickCaptureView: View {
                 guard let newItem else { return }
                 Task { await loadPickedPhoto(newItem) }
             }
+            .sensoryFeedback(.success, trigger: savedHapticTick)
         }
     }
 
@@ -171,6 +173,7 @@ struct QuickCaptureView: View {
                 text = ""
                 noteError = nil
                 noteConfirmation = "Queued offline — will sync when your Mac connects."
+                savedHapticTick += 1
             }
             return
         }
@@ -186,10 +189,12 @@ struct QuickCaptureView: View {
                 try await client.send(call)
                 text = ""
                 noteConfirmation = "Saved to your Knowledge Inbox."
+                savedHapticTick += 1
             } catch let apiError as APIError where apiError == .unreachable || apiError == .timeout {
                 if connection.offlineQueue.enqueueQuickCapture(text: text) != nil {
                     text = ""
                     noteConfirmation = "Mac unreachable — queued offline to sync automatically."
+                    savedHapticTick += 1
                 }
             } catch {
                 noteError = (error as? APIError)?.userMessage ?? error.localizedDescription
@@ -238,6 +243,7 @@ struct QuickCaptureView: View {
             self.capturedPhoto = nil
             photoTitle = ""
             photoConfirmation = "Sent “\(created.title.isEmpty ? finalPrepared.fileName : created.title)” to Library."
+            savedHapticTick += 1
         } catch {
             photoError = (error as? APIError)?.userMessage ?? error.localizedDescription
         }

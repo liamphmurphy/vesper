@@ -74,11 +74,15 @@ private struct ActionButton: View {
     let action: () async -> Bool
 
     @Environment(\.dismiss) private var dismiss
+    @State private var hapticTick = 0
 
     var body: some View {
         Button(role: role) {
             Task {
-                if await action() { dismiss() }
+                if await action() {
+                    hapticTick += 1
+                    dismiss()
+                }
             }
         } label: {
             Group {
@@ -99,6 +103,7 @@ private struct ActionButton: View {
         }
         .controlSize(.large)
         .disabled(disabled)
+        .sensoryFeedback(role == .destructive ? .warning : .success, trigger: hapticTick)
         .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
         .listRowBackground(Color.clear)
     }

@@ -59,33 +59,20 @@ private struct ConnectionStatusBanner: View {
     let connection: CompanionConnectionManager
 
     var body: some View {
-        switch connection.state {
-        case .unpaired:
+        switch CompanionConnectionBannerLogic.banner(for: connection.state, hostName: connection.pairedHost?.hostName) {
+        case .hidden:
             EmptyView()
-        case .connecting:
+        case .connecting(let hostName):
             HStack(spacing: 8) {
                 ProgressView()
                     .controlSize(.small)
-                Text("Connecting to \(connection.pairedHost?.hostName ?? "Mac")…")
+                Text("Connecting to \(hostName)…")
                     .font(.caption.weight(.medium))
                 Spacer()
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 6)
             .background(Color.orange.opacity(0.15))
-        case .connected(let transport, _):
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(transport == .lan ? Color.green : Color.blue)
-                    .frame(width: 8, height: 8)
-                Text("\(connection.pairedHost?.hostName ?? "Mac") · \(transport.displayName)")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
-                Spacer()
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 5)
-            .background(.ultraThinMaterial)
         case .unreachable(let msg):
             HStack(spacing: 8) {
                 Image(systemName: "moon.zzz.fill")
