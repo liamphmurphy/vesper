@@ -2,15 +2,17 @@ import AppKit
 import SwiftUI
 import VesperCore
 
-/// `/mission` (`⌘0`): cross-space Mission Control cockpit + native Mail Butler triage UI.
-/// Top strip shows every running agent/workflow across all Spaces with one-click Steer/Stop;
-/// below sits a unified keyboard-driven decision queue (`j/k` move, `a` approve/accept, `d` deny/reject,
-/// `u` undo Mail move, `e` mark Inbox done, `↵` open).
+/// `/mission` (`⌘0`): the one triage queue, across every Space, plus native Mail Butler triage.
+/// The sidebar lists the urgency lanes; the header says how much needs you, a compact strip shows
+/// what's running now (with Steer/Stop), and the queue below is grouped by lane and keyboard-driven
+/// (`j/k` move, `a` approve/accept, `d` deny/reject, `u` undo Mail move, `e` done, `↵` open,
+/// `/` filter, `1`–`5` lanes).
 struct MissionControlScreen: View {
     @Environment(NativeScreenContext.self) private var context
     @Environment(\.vesperTheme) private var theme
 
-    @State private var filter: MissionControlLogic.QueueFilter = .all
+    /// `nil` is every lane.
+    @State private var lane: MissionControlLogic.QueueLane?
     @State private var mailSubfilter: MissionControlLogic.MailSubfilter = .all
     @State private var searchText = ""
     @State private var selectedId: String?
@@ -27,6 +29,7 @@ struct MissionControlScreen: View {
     @State private var steeringBusy = false
     @State private var observingMail = false
     @FocusState private var listHasFocus: Bool
+    @FocusState private var filterFieldFocused: Bool
 
     private static let inboxReq = API.listInbox()
     private static let chatsReq = API.listChats(archived: false)
@@ -52,31 +55,33 @@ struct MissionControlScreen: View {
         let dueFollowups = context.store.entry(Self.dueFollowupsReq).data?.followups ?? []
 
         let fleet = MissionControlLogic.buildFleet(chats: chats, workflowRuns: workflowRuns)
+        let queueFilter = MissionControlLogic.filter(for: lane)
         let queue = MissionControlLogic.buildQueue(
             inboxItems: inboxItems,
             pushRequests: pushRequests,
             knowledgeReviews: knowledgeReviews,
             mailEntries: mailEntries,
-            filter: filter,
-            mailSubfilter: mailSubfilter,
+            followups: dueFollowups,
+            filter: queueFilter,
+            lane: lane,
+            // The Mail subfilter belongs to the Mail lane; elsewhere it would hide filings from the counts.
+            mailSubfilter: lane == .mail ? mailSubfilter : .all,
             search: searchText
         )
         let ids = queue.items.map(\.id)
         let findTexts = queue.items.map { [$0.title, $0.subtitle, $0.kindLabel, $0.scope].joined(separator: " ") }
-        let clearPlan = MissionControlLogic.clearPlan(for: queue.items, filter: filter)
+        let clearPlan = MissionControlLogic.clearPlan(for: queue.items, filter: queueFilter)
         let currentId = MissionControlLogic.nextSelection(ids: ids, current: selectedId, lastIndex: selectedIndex)
         let selectedItem = queue.items.first { $0.id == currentId }
-        let chrome = buildChrome(fleetCount: fleet.count, counts: queue.counts)
+        let chrome = buildChrome(fleetCount: fleet.count, counts: queue.counts.lanes, mailRulesCount: mailRules.count)
 
         VStack(spacing: 0) {
-            fleetStrip(fleet: fleet, p: p)
-            if !dueFollowups.isEmpty {
-                Divider().overlay(p.border)
-                dueFollowupsStrip(dueFollowups, p: p)
+            header(counts: queue.counts.lanes, clearPlan: clearPlan, p: p)
+            if !fleet.isEmpty {
+                runningStrip(fleet: fleet, p: p)
             }
-            Divider().overlay(p.border)
-            filterBar(counts: queue.counts, clearPlan: clearPlan, mailAccount: mailAccount, mailRulesCount: mailRules.count, p: p)
-            if filter == .mail {
+            if lane == .mail {
+                Divider().overlay(p.border)
                 mailStatusBar(
                     configured: mailAccountResp?.configured ?? false,
                     account: mailAccount,
@@ -89,7 +94,7 @@ struct MissionControlScreen: View {
             HStack(spacing: 0) {
                 VStack(spacing: 0) {
                     queueList(items: queue.items, ids: ids, currentId: currentId, mailConfigured: mailAccountResp?.configured ?? false, p: p)
-                    shortcutFooter(p: p)
+                    keyBar(position: currentId.flatMap { ids.firstIndex(of: $0) }, total: ids.count, p: p)
                 }
                 .frame(minWidth: 420, maxWidth: .infinity)
 
@@ -97,7 +102,6 @@ struct MissionControlScreen: View {
                     Divider().overlay(p.border)
                     detailPane(
                         item: selectedItem,
-                        inboxItems: inboxItems,
                         mailAccount: mailAccount,
                         mailRules: mailRules,
                         p: p
@@ -172,10 +176,10 @@ struct MissionControlScreen: View {
 
     // MARK: - Chrome & Lifecycle
 
-    private func buildChrome(fleetCount: Int, counts: MissionControlLogic.QueueCounts) -> NativeChrome {
+    private func buildChrome(fleetCount: Int, counts: MissionControlLogic.LaneCounts, mailRulesCount: Int) -> NativeChrome {
         let subtitleParts: [String] = [
-            fleetCount > 0 ? "\(fleetCount) active in fleet" : "Fleet idle",
-            counts.all > 0 ? "\(counts.all) waiting in queue" : "Queue clear",
+            fleetCount > 0 ? "\(fleetCount) running" : "Nothing running",
+            counts.needYou > 0 ? "\(counts.needYou) need you" : "Queue clear",
         ]
         return NativeChrome(
             title: "Mission Control",
@@ -183,11 +187,27 @@ struct MissionControlScreen: View {
             toolbarItems: [
                 ShellToolbarItem(id: "mission.refresh", label: "Refresh", icon: "refresh", kind: .button, showsLabel: false),
                 ShellToolbarItem(id: "mission.mail-rules", label: "Mail Rules", icon: "mail", kind: .button, showsLabel: true),
-            ]
+            ],
+            navigator: MissionControlLogic.navModel(lane: lane, counts: counts, mailRulesCount: mailRulesCount)
         )
     }
 
+    private func selectLane(_ next: MissionControlLogic.QueueLane?) {
+        lane = next
+        selectedId = nil
+        selectedIndex = 0
+    }
+
     private func handleCommand(_ command: NativeCommand) {
+        if let nav = MissionControlLogic.navCommand(for: command) {
+            switch nav {
+            case .selectLane(let next):
+                selectLane(next)
+            case .openMailRules:
+                showRulesSheet = true
+            }
+            return
+        }
         switch command {
         case .toolbarAction(itemId: "mission.refresh", _):
             refreshAll()
@@ -251,235 +271,169 @@ struct MissionControlScreen: View {
         }
     }
 
-    @ViewBuilder
-    private func dueFollowupsStrip(_ followups: [MailFollowup], p: NativePalette) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: "bell.badge.fill")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(theme.swiftUIColor("pill-human-fg", fallback: .orange))
-            Text("Mail Radar (\(followups.count) due)")
-                .font(.system(size: theme.pointSize(.small), weight: .semibold))
-                .foregroundStyle(p.text)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(followups.prefix(6)) { item in
-                        HStack(spacing: 6) {
-                            TonePill(
-                                label: item.kind == "waiting_for" ? "Waiting" : "Snoozed",
-                                tone: "human"
-                            )
-                            Text(item.subject.isEmpty ? "(No subject)" : item.subject)
-                                .font(.system(size: theme.pointSize(.small), weight: .medium))
-                                .foregroundStyle(p.text)
-                                .lineLimit(1)
-                            if !item.counterpartyName.isEmpty || !item.counterpartyEmail.isEmpty {
-                                Text(item.counterpartyName.isEmpty ? item.counterpartyEmail : item.counterpartyName)
-                                    .font(.system(size: theme.pointSize(.micro)))
-                                    .foregroundStyle(p.secondaryText)
-                                    .lineLimit(1)
-                            }
-                            Button("Done") {
-                                Task {
-                                    do {
-                                        _ = try await context.store.mutate(
-                                            MailClientAPI.updateFollowup(id: item.id, MailUpdateFollowupInput(status: "dismissed")),
-                                            invalidating: MailClientAPI.mailInvalidation
-                                        )
-                                    } catch {
-                                        vlog("mission: dismiss mail followup \(item.id) failed: \(error)")
-                                        let msg = (error as? APIError)?.userMessage ?? error.localizedDescription
-                                        context.showToast(ToastItemModel(id: "mission.followup.err.\(item.id)", title: "Couldn\u{2019}t dismiss follow-up", description: msg, tone: .error))
-                                    }
-                                }
-                            }
-                            .buttonStyle(.vesper())
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(p.surface, in: RoundedRectangle(cornerRadius: 6))
-                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border))
-                    }
-                }
-            }
-            Spacer(minLength: 4)
-            if followups.count > 1 {
-                Button("Clear All") {
-                    clearDueFollowups(followups)
-                }
-                .buttonStyle(.vesper())
-            }
-            Button("Open Mail Radar") {
-                context.navigate("/mail")
-            }
-            .buttonStyle(.vesper())
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-        .background(theme.swiftUIColor("pill-human-bg", fallback: Color.orange.opacity(0.08)))
-    }
+    // MARK: - Header
 
-    // MARK: - Live Fleet Strip
-
-    private func fleetStrip(fleet: [MissionControlLogic.FleetItem], p: NativePalette) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(fleet.isEmpty ? p.tertiaryText.opacity(0.5) : theme.swiftUIColor("state-run", fallback: p.accent))
-                    .frame(width: 7, height: 7)
-                Text(fleet.isEmpty ? "Live Fleet · Idle" : "Live Fleet · \(fleet.count) running across all Spaces")
-                    .font(.system(size: theme.pointSize(.small), weight: .semibold))
-                    .foregroundStyle(p.secondaryText)
-                Spacer()
-                if let errorMessage {
-                    Text(errorMessage)
-                        .font(.system(size: theme.pointSize(.small)))
-                        .foregroundStyle(theme.swiftUIColor("pill-blocked-fg", fallback: .red))
-                        .lineLimit(1)
+    private func header(
+        counts: MissionControlLogic.LaneCounts,
+        clearPlan: MissionControlLogic.ClearPlan,
+        p: NativePalette
+    ) -> some View {
+        let headline = MissionControlLogic.headline(for: counts)
+        let clear = counts.needYou == 0
+        return HStack(alignment: .center, spacing: 12) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                if clear {
+                    Image(systemName: "checkmark.circle")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(theme.swiftUIColor("state-done", fallback: .green))
                 }
-                Button {
-                    refreshAll()
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(p.secondaryText)
-                }
-                .buttonStyle(.plain)
-                .help("Refresh Mission Control")
-            }
-            .padding(.horizontal, 18)
-
-            if fleet.isEmpty {
-                HStack(spacing: 8) {
-                    Image(systemName: "sparkles")
-                        .font(.system(size: 12))
-                        .foregroundStyle(p.tertiaryText)
-                    Text("No active agents or workflow runs right now. Running turns from any Space appear here with live telemetry, Steer, and Stop.")
-                        .font(.system(size: theme.pointSize(.small)))
-                        .foregroundStyle(p.tertiaryText)
-                    Spacer()
-                }
-                .padding(.horizontal, 18)
-                .padding(.bottom, 2)
-            } else {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 10) {
-                        ForEach(fleet) { item in
-                            fleetCard(item, p: p)
-                        }
-                    }
-                    .padding(.horizontal, 18)
-                    .padding(.bottom, 2)
-                }
-            }
-        }
-        .padding(.vertical, 10)
-        .background(theme.swiftUIColor("surface-sunken", fallback: p.surface))
-    }
-
-    private func fleetCard(_ item: MissionControlLogic.FleetItem, p: NativePalette) -> some View {
-        let streamExcerpt: String? = item.chatId.flatMap { chatId in
-            let text = context.chatStreams.streams[chatId]?.display.markdown.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            return text.isEmpty ? nil : String(text.suffix(90))
-        }
-        let isBusy = busyIds.contains(item.id)
-        let statusColor = item.needsAttention
-            ? theme.swiftUIColor("pill-human-fg", fallback: .orange)
-            : theme.swiftUIColor("state-run", fallback: p.accent)
-
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                switch item.kind {
-                case .chat(let session):
-                    let persona = session.speaker ?? session.persona
-                    WorkPersonaAvatarView(
-                        id: persona?.id ?? session.agent.id,
-                        handle: session.agent.handle,
-                        name: persona?.name ?? session.agent.name,
-                        colorIndex: session.agent.colorIndex,
-                        size: 24,
-                        state: .thinking,
-                        active: true,
-                        preferCharacter: true
-                    )
-                case .workflow:
-                    Image(systemName: "point.3.connected.trianglepath.dotted")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(statusColor)
-                        .frame(width: 24, height: 24)
-                        .background(statusColor.opacity(0.14), in: Circle())
-                }
-
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(item.title)
-                        .font(.system(size: theme.pointSize(.body), weight: .semibold))
-                        .foregroundStyle(p.text)
-                        .lineLimit(1)
-                    Text(item.subtitle)
-                        .font(.system(size: theme.pointSize(.micro) + 1))
+                Text(headline.title)
+                    .font(.system(size: 22, weight: .bold))
+                    .foregroundStyle(p.text)
+                if !headline.detail.isEmpty {
+                    Text(clear ? headline.detail : "· \(headline.detail)")
+                        .font(.system(size: theme.pointSize(.body)))
                         .foregroundStyle(p.secondaryText)
                         .lineLimit(1)
                 }
-                Spacer(minLength: 4)
-                TonePill(label: item.statusLabel, tone: item.needsAttention ? "human" : "review")
             }
+            .accessibilityElement(children: .combine)
 
-            if let streamExcerpt {
-                Text(streamExcerpt)
+            Spacer(minLength: 8)
+
+            if let errorMessage {
+                Text(errorMessage)
                     .font(.system(size: theme.pointSize(.small)))
-                    .foregroundStyle(p.secondaryText)
+                    .foregroundStyle(theme.swiftUIColor("pill-blocked-fg", fallback: .red))
                     .lineLimit(1)
             }
 
+            if !clearPlan.isEmpty {
+                Button(clearingAll ? "Clearing…" : "Clear All") {
+                    requestClearAll(clearPlan)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(clearingAll)
+                .help(clearPlan.confirmationMessage)
+            }
+
             HStack(spacing: 6) {
-                if let space = item.spaceName {
-                    Text(space)
-                        .font(.system(size: theme.pointSize(.micro), weight: .medium))
-                        .foregroundStyle(p.secondaryText)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(p.border.opacity(0.35), in: Capsule())
-                }
-                Text(APIDate.waited(item.startedAt))
-                    .font(.system(size: theme.pointSize(.micro) + 1, design: .monospaced))
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 11))
                     .foregroundStyle(p.tertiaryText)
-                if let tok = MissionControlLogic.formatContextTokens(item.contextTokens) {
-                    Text("· \(tok)")
-                        .font(.system(size: theme.pointSize(.micro) + 1, design: .monospaced))
+                TextField("Filter", text: $searchText)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: theme.pointSize(.small)))
+                    .frame(width: 180)
+                    .focused($filterFieldFocused)
+                    .onSubmit { listHasFocus = true }
+                    .accessibilityLabel("Filter queue")
+                if !searchText.isEmpty {
+                    Button {
+                        searchText = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(p.tertiaryText)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Clear filter")
+                } else {
+                    KeyCap(key: "/")
                         .foregroundStyle(p.tertiaryText)
+                        .accessibilityHidden(true)
                 }
-                Spacer()
-                if let chatId = item.chatId {
-                    Button("Steer") {
-                        steerTargetChatId = chatId
-                        steerDraft = ""
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.mini)
-                    .disabled(isBusy)
-                    .popover(isPresented: Binding(
-                        get: { steerTargetChatId == chatId },
-                        set: { if !$0 { steerTargetChatId = nil } }
-                    )) {
-                        steerPopover(chatId: chatId, title: item.title, p: p)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(p.surface, in: RoundedRectangle(cornerRadius: 7))
+            .overlay(RoundedRectangle(cornerRadius: 7).stroke(p.border))
+        }
+        .padding(.horizontal, 18)
+        .padding(.top, 14)
+        .padding(.bottom, 10)
+    }
+
+    // MARK: - Running Now Strip
+
+    private func runningStrip(fleet: [MissionControlLogic.FleetItem], p: NativePalette) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("RUNNING NOW · \(fleet.count)")
+                .font(.system(size: theme.pointSize(.micro), weight: .semibold))
+                .tracking(0.6)
+                .foregroundStyle(p.tertiaryText)
+                .padding(.horizontal, 18)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(fleet) { item in
+                        runningChip(item, p: p)
                     }
                 }
-                Button("Stop") {
-                    stopFleetItem(item)
+                .padding(.horizontal, 18)
+            }
+        }
+        .padding(.bottom, 10)
+    }
+
+    private func runningChip(_ item: MissionControlLogic.FleetItem, p: NativePalette) -> some View {
+        let isBusy = busyIds.contains(item.id)
+        let dotColor = item.needsAttention
+            ? theme.swiftUIColor("pill-human-fg", fallback: .orange)
+            : theme.swiftUIColor("state-done", fallback: .green)
+        let who = item.personaName ?? "Workflow"
+        // Workflows have no Space; a waiting one says so instead.
+        let place: String? = item.workflowRunId != nil ? (item.needsAttention ? item.statusLabel : nil) : item.spaceName
+        let meta = [APIDate.waited(item.startedAt), place].compactMap { $0 }.joined(separator: " · ")
+
+        return HStack(spacing: 8) {
+            Circle()
+                .fill(dotColor)
+                .frame(width: 7, height: 7)
+            Text("\(who) · \(item.title)")
+                .font(.system(size: theme.pointSize(.small), weight: .semibold))
+                .foregroundStyle(p.text)
+                .lineLimit(1)
+            Spacer(minLength: 8)
+            Text(meta)
+                .font(.system(size: theme.pointSize(.micro) + 1))
+                .monospacedDigit()
+                .foregroundStyle(p.tertiaryText)
+                .lineLimit(1)
+            if let chatId = item.chatId {
+                Button("Steer") {
+                    steerTargetChatId = chatId
+                    steerDraft = ""
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.mini)
-                .tint(.red)
                 .disabled(isBusy)
+                .popover(isPresented: Binding(
+                    get: { steerTargetChatId == chatId },
+                    set: { if !$0 { steerTargetChatId = nil } }
+                )) {
+                    steerPopover(chatId: chatId, title: item.title, p: p)
+                }
             }
+            Button("Stop") {
+                stopFleetItem(item)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+            .tint(.red)
+            .disabled(isBusy)
         }
-        .padding(10)
-        .frame(width: 288, alignment: .leading)
-        .background(p.surface, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(item.needsAttention ? statusColor.opacity(0.6) : p.border))
-        .contentShape(RoundedRectangle(cornerRadius: 10))
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .frame(width: 380, alignment: .leading)
+        .background(p.surface, in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(item.needsAttention ? dotColor.opacity(0.6) : p.border))
+        .contentShape(RoundedRectangle(cornerRadius: 8))
         .onTapGesture {
             context.navigate(item.href)
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("\(who), \(item.title), \(item.statusLabel)")
         .contextMenu {
             Button("Open") { context.navigate(item.href) }
             Button("Open in New Tab") { context.openInNewTab(item.href) }
@@ -514,84 +468,7 @@ struct MissionControlScreen: View {
         .padding(12)
     }
 
-    // MARK: - Filter Bar & Mail Butler Status Strip
-
-    private func filterBar(
-        counts: MissionControlLogic.QueueCounts,
-        clearPlan: MissionControlLogic.ClearPlan,
-        mailAccount: API.MailAccount?,
-        mailRulesCount: Int,
-        p: NativePalette
-    ) -> some View {
-        HStack(spacing: 10) {
-            HStack(spacing: 4) {
-                ForEach(MissionControlLogic.QueueFilter.allCases) { tab in
-                    let active = filter == tab
-                    let count = counts.count(for: tab)
-                    Button {
-                        filter = tab
-                        selectedId = nil
-                        selectedIndex = 0
-                    } label: {
-                        HStack(spacing: 5) {
-                            Text(tab.label)
-                                .font(.system(size: theme.pointSize(.small), weight: active ? .semibold : .medium))
-                            if count > 0 {
-                                Text("\(count)")
-                                    .font(.system(size: theme.pointSize(.micro), weight: .semibold, design: .monospaced))
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 1)
-                                    .background(active ? p.accent.opacity(0.18) : p.border.opacity(0.45), in: Capsule())
-                            }
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .foregroundStyle(active ? p.text : p.secondaryText)
-                        .background(active ? p.selected : .clear, in: RoundedRectangle(cornerRadius: 7))
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-
-            Spacer()
-
-            if !clearPlan.isEmpty {
-                Button(clearingAll ? "Clearing…" : "Clear All") {
-                    requestClearAll(clearPlan)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(clearingAll)
-                .help(clearPlan.confirmationMessage)
-            }
-
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 11))
-                    .foregroundStyle(p.tertiaryText)
-                TextField("Filter queue…", text: $searchText)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: theme.pointSize(.small)))
-                    .frame(width: 180)
-                if !searchText.isEmpty {
-                    Button {
-                        searchText = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 11))
-                            .foregroundStyle(p.tertiaryText)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(p.surface, in: RoundedRectangle(cornerRadius: 7))
-            .overlay(RoundedRectangle(cornerRadius: 7).stroke(p.border))
-        }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 8)
-    }
+    // MARK: - Mail Butler Status Strip
 
     private func mailStatusBar(
         configured: Bool,
@@ -678,9 +555,9 @@ struct MissionControlScreen: View {
     ) -> some View {
         if items.isEmpty {
             VStack(spacing: 12) {
-                Image(systemName: filter == .mail ? "envelope.badge.shield.half.filled" : "checkmark.circle")
+                Image(systemName: lane == .mail ? "envelope.badge.shield.half.filled" : "checkmark.circle")
                     .font(.system(size: 28))
-                    .foregroundStyle(filter == .mail ? p.secondaryText : theme.swiftUIColor("state-done", fallback: .green))
+                    .foregroundStyle(lane == .mail ? p.secondaryText : theme.swiftUIColor("state-done", fallback: .green))
                 Text(emptyHeadline(mailConfigured: mailConfigured))
                     .vesperText(.heading, theme)
                 Text(emptySubtitle(mailConfigured: mailConfigured))
@@ -688,7 +565,7 @@ struct MissionControlScreen: View {
                     .foregroundStyle(p.secondaryText)
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: 360)
-                if filter == .mail && !mailConfigured {
+                if lane == .mail && !mailConfigured {
                     Button("Configure Mail Butler in Settings…") {
                         context.window()?.app.aux.openSettings(destination: .pane(pane: .mail))
                     }
@@ -701,11 +578,15 @@ struct MissionControlScreen: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(items) { item in
-                            queueRow(item, ids: ids, isCurrent: item.id == currentId, p: p)
-                                .id(item.id)
+                        ForEach(MissionControlLogic.groupedByLane(items)) { group in
+                            laneHeader(group.lane, count: group.items.count, p: p)
+                            ForEach(group.items) { item in
+                                queueRow(item, ids: ids, isCurrent: item.id == currentId, p: p)
+                                    .id(item.id)
+                            }
                         }
                     }
+                    .padding(.bottom, 8)
                 }
                 .focusable()
                 .focused($listHasFocus)
@@ -717,30 +598,57 @@ struct MissionControlScreen: View {
         }
     }
 
+    private func laneColor(_ lane: MissionControlLogic.QueueLane) -> Color {
+        BadgeView.toneColor(lane.tone, theme: theme)
+    }
+
+    private func laneHeader(_ lane: MissionControlLogic.QueueLane, count: Int, p: NativePalette) -> some View {
+        HStack(spacing: 6) {
+            Text(lane.sectionTitle)
+                .font(.system(size: theme.pointSize(.micro), weight: .semibold))
+                .tracking(0.6)
+                .foregroundStyle(p.tertiaryText)
+            Text("\(count)")
+                .font(.system(size: theme.pointSize(.micro), weight: .bold))
+                .monospacedDigit()
+                .foregroundStyle(laneColor(lane))
+            Spacer()
+        }
+        .padding(.horizontal, 18)
+        .padding(.top, 14)
+        .padding(.bottom, 6)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+    }
+
     private func emptyHeadline(mailConfigured: Bool) -> String {
-        switch filter {
-        case .all: "All systems clear"
-        case .inbox: "No open Inbox items"
-        case .pushes: "No pending PR pushes"
-        case .knowledge: "No pending Knowledge reviews"
-        case .mail: mailConfigured ? "No matching Mail Butler events" : "Set up Mail Butler"
+        if !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "No matches" }
+        switch lane {
+        case nil: return "All clear"
+        case .unblock: return "No agents are waiting on you"
+        case .review: return "Nothing to review"
+        case .mail: return mailConfigured ? "No matching Mail Butler events" : "Set up Mail Butler"
+        case .later: return "Nothing saved for later"
         }
     }
 
     private func emptySubtitle(mailConfigured: Bool) -> String {
-        switch filter {
-        case .all:
-            return "No approvals, PR push requests, Knowledge reviews, or Mail Butler filings are waiting on you."
-        case .inbox:
-            return "Approvals, blocked runs, mockups, and PR feedback items appear here."
-        case .pushes:
-            return "When a coding agent requests a branch push and PR, review its diff and approve it here with a single keystroke."
-        case .knowledge:
-            return "Pending persona Knowledge edits and suggestions appear here for one-keystroke review."
+        if !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "Nothing in this list matches “\(searchText)”."
+        }
+        switch lane {
+        case nil:
+            return "No approvals, PR push requests, Knowledge reviews, Mail Butler filings, or follow-ups are waiting on you."
+        case .unblock:
+            return "Approvals and PR pushes that park an agent until you decide appear here."
+        case .review:
+            return "Pending Knowledge edits and PR pushes on their way to GitHub appear here."
         case .mail:
             return mailConfigured
                 ? "Try switching sub-filters or check back after the next Mail Butler triage sweep."
                 : "Connect your iCloud IMAP & CardDAV credentials in Settings → Mail Butler to triage newsletters and receipts automatically with full undo."
+        case .later:
+            return "Inbox items shared for your information appear here."
         }
     }
 
@@ -751,46 +659,51 @@ struct MissionControlScreen: View {
         p: NativePalette
     ) -> some View {
         let isBusy = busyIds.contains(item.id)
-        return HStack(spacing: 12) {
-            queueRowIcon(item, p: p)
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 7) {
-                    TonePill(label: item.kindLabel, tone: item.tone)
-                    if !item.scope.isEmpty {
-                        Text(item.scope)
-                            .font(.system(size: theme.pointSize(.small), design: .monospaced))
-                            .foregroundStyle(p.tertiaryText)
-                            .lineLimit(1)
-                    }
-                    Text(item.title)
-                        .font(.system(size: theme.pointSize(.body), weight: .semibold))
-                        .foregroundStyle(p.text)
-                        .lineLimit(1)
-                }
-                if !item.subtitle.isEmpty {
-                    Text(item.subtitle)
-                        .font(.system(size: theme.pointSize(.small)))
+        let color = laneColor(MissionControlLogic.lane(for: item))
+        let meta = [item.kindLabel, item.scope, item.subtitle].filter { !$0.isEmpty }.joined(separator: " · ")
+        return HStack(spacing: 10) {
+            Image(systemName: rowSymbol(item))
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(color)
+                .frame(width: 26, height: 26)
+                .background(color.opacity(0.16), in: Circle())
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.title)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(p.text)
+                    .lineLimit(1)
+                if !meta.isEmpty {
+                    Text(meta)
+                        .font(.system(size: 11.5))
                         .foregroundStyle(p.secondaryText)
                         .lineLimit(1)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
+            if isCurrent, let key = MissionControlLogic.primaryKey(for: item) {
+                KeyCap(key: key)
+                    .foregroundStyle(p.secondaryText)
+                    .accessibilityHidden(true)
+            }
             if isBusy {
                 ProgressView().controlSize(.small)
             } else {
                 Text(APIDate.waited(item.createdAt))
                     .font(.system(size: theme.pointSize(.small)))
+                    .monospacedDigit()
                     .foregroundStyle(p.tertiaryText)
             }
         }
         .padding(.horizontal, 18)
-        .padding(.vertical, 10)
-        .frame(minHeight: 58)
+        .padding(.vertical, 8)
+        .frame(minHeight: 48)
         .background(isCurrent ? p.selected : .clear)
-        .overlay(alignment: .leading) { if isCurrent { Rectangle().fill(p.accent).frame(width: 2) } }
-        .overlay(alignment: .bottom) { Rectangle().fill(theme.swiftUIColor("border-subtle", fallback: p.rowBorder)).frame(height: 1) }
+        .overlay(alignment: .leading) { if isCurrent { Rectangle().fill(p.accent).frame(width: 3) } }
         .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(isCurrent ? [.isSelected] : [])
         .onTapGesture(count: 2) { openItem(item) }
         .onTapGesture {
             selectedId = item.id
@@ -799,34 +712,14 @@ struct MissionControlScreen: View {
         }
     }
 
-    @ViewBuilder
-    private func queueRowIcon(_ item: MissionControlLogic.QueueItem, p: NativePalette) -> some View {
+    private func rowSymbol(_ item: MissionControlLogic.QueueItem) -> String {
         switch item.payload {
-        case .inbox(let inboxItem):
-            if let agent = inboxItem.agent {
-                WorkPersonaAvatarView(agent: agent, size: 24)
-            } else {
-                iconBadge("tray", p: p)
-            }
-        case .pushRequest(let req):
-            if let persona = req.persona {
-                WorkPersonaAvatarView(id: persona.id, handle: nil, name: persona.name, size: 24)
-            } else {
-                iconBadge("arrow.up.circle", p: p)
-            }
-        case .knowledgeReview:
-            iconBadge("doc.text.magnifyingglass", p: p)
-        case .mailTriage(let entry):
-            iconBadge(entry.action == .move ? "tray.and.arrow.down" : "envelope.open", p: p)
+        case .inbox(let inboxItem): inboxItem.needsYou ? "hand.raised" : "tray"
+        case .pushRequest: "arrow.up.circle"
+        case .knowledgeReview: "doc.text.magnifyingglass"
+        case .mailTriage(let entry): entry.action == .move ? "tray.and.arrow.down" : "envelope.open"
+        case .followup: "bell"
         }
-    }
-
-    private func iconBadge(_ symbol: String, p: NativePalette) -> some View {
-        Image(systemName: symbol)
-            .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(p.secondaryText)
-            .frame(width: 24, height: 24)
-            .background(theme.swiftUIColor("track", fallback: Color.secondary.opacity(0.15)), in: RoundedRectangle(cornerRadius: 6))
     }
 
     // MARK: - Detail Panes
@@ -834,353 +727,405 @@ struct MissionControlScreen: View {
     @ViewBuilder
     private func detailPane(
         item: MissionControlLogic.QueueItem,
-        inboxItems: [API.InboxItem],
+        mailAccount: API.MailAccount?,
+        mailRules: [API.MailRule],
+        p: NativePalette
+    ) -> some View {
+        if case .inbox(let inboxItem) = item.payload {
+            // The Inbox pane brings its own title and scroll view; only the pills and the
+            // "Why it's here" card sit above it.
+            VStack(alignment: .leading, spacing: 0) {
+                detailLead(item, showsTitle: false, p: p)
+                    .padding(.horizontal, 22)
+                    .padding(.top, 18)
+                InboxDetailPane(
+                    item: inboxItem,
+                    model: inboxModel,
+                    actions: InboxActions(
+                        markDone: { ids in markInboxDone(ids) },
+                        sent: { inboxModel.sent.insert($0) },
+                        leave: { listHasFocus = true },
+                        register: { inboxModel.pane = $0 }
+                    )
+                )
+            }
+            .background(theme.swiftUIColor("bg-panel", fallback: p.background))
+        } else {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    detailLead(item, showsTitle: true, p: p)
+                    payloadDetail(item, mailAccount: mailAccount, mailRules: mailRules, p: p)
+                }
+                .padding(22)
+            }
+            .background(theme.swiftUIColor("bg-panel", fallback: p.background))
+        }
+    }
+
+    @ViewBuilder
+    private func payloadDetail(
+        _ item: MissionControlLogic.QueueItem,
         mailAccount: API.MailAccount?,
         mailRules: [API.MailRule],
         p: NativePalette
     ) -> some View {
         switch item.payload {
-        case .inbox(let inboxItem):
-            InboxDetailPane(
-                item: inboxItem,
-                model: inboxModel,
-                actions: InboxActions(
-                    markDone: { ids in markInboxDone(ids) },
-                    sent: { inboxModel.sent.insert($0) },
-                    leave: { listHasFocus = true },
-                    register: { inboxModel.pane = $0 }
-                )
-            )
+        case .inbox:
+            EmptyView()
         case .pushRequest(let req):
             pushRequestDetail(req, queueId: item.id, p: p)
         case .knowledgeReview(let rev):
             knowledgeReviewDetail(rev, queueId: item.id, p: p)
         case .mailTriage(let entry):
             mailTriageDetail(entry, queueId: item.id, account: mailAccount, rules: mailRules, p: p)
+        case .followup(let followup):
+            followupDetail(followup, p: p)
         }
+    }
+
+    /// Pills (kind, and who it blocks), the title and meta line, then the one-sentence
+    /// "Why it's here" card.
+    private func detailLead(_ item: MissionControlLogic.QueueItem, showsTitle: Bool, p: NativePalette) -> some View {
+        let meta = [item.scope, item.subtitle].filter { !$0.isEmpty }.joined(separator: " · ")
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 6) {
+                TonePill(label: item.kindLabel, tone: item.tone)
+                if let blocking = MissionControlLogic.blockingLabel(for: item) {
+                    TonePill(label: blocking, tone: "blocked")
+                }
+                Spacer()
+                Text(APIDate.waited(item.createdAt))
+                    .font(.system(size: theme.pointSize(.small)))
+                    .monospacedDigit()
+                    .foregroundStyle(p.tertiaryText)
+            }
+            if showsTitle {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(item.title)
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundStyle(p.text)
+                        .textSelection(.enabled)
+                    if !meta.isEmpty {
+                        Text(meta)
+                            .font(.system(size: theme.pointSize(.small)))
+                            .foregroundStyle(p.secondaryText)
+                            .lineLimit(2)
+                    }
+                }
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                Text("WHY IT\u{2019}S HERE")
+                    .font(.system(size: theme.pointSize(.micro), weight: .semibold))
+                    .tracking(0.6)
+                    .foregroundStyle(p.tertiaryText)
+                Text(MissionControlLogic.whyHere(item))
+                    .vesperText(.body, theme)
+                    .foregroundStyle(p.text)
+                    .textSelection(.enabled)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(p.surface, in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border))
+            .accessibilityElement(children: .combine)
+        }
+    }
+
+    /// A button label followed by the key it's bound to.
+    private func keyedLabel(_ title: String, key: String) -> some View {
+        HStack(spacing: 5) { Text(title); KeyCap(key: key) }
     }
 
     private func pushRequestDetail(_ req: MissionPushRequest, queueId: String, p: NativePalette) -> some View {
         let isBusy = busyIds.contains(queueId)
-        let repoName = ChatCodeReviewLogic.repoName(req.repository)
-        return ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                HStack {
-                    Text("PR PUSH · \(repoName.uppercased())")
-                        .font(.system(size: theme.pointSize(.micro), weight: .semibold))
-                        .tracking(0.6)
+        return VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 8) {
+                Text(req.branch)
+                    .font(.system(size: theme.pointSize(.small), design: .monospaced))
+                    .foregroundStyle(p.accent)
+                if let base = req.baseBranch, !base.isEmpty {
+                    Text("→ \(base)")
+                        .font(.system(size: theme.pointSize(.small), design: .monospaced))
                         .foregroundStyle(p.tertiaryText)
-                    Spacer()
-                    Button("Open chat \u{2197}") {
-                        context.navigate("/chat/\(req.chatId)")
-                    }
-                    .buttonStyle(.link)
-                    .font(.system(size: theme.pointSize(.small)))
                 }
-
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(req.title.isEmpty ? req.branch : req.title)
-                        .vesperText(.heading, theme)
-                    HStack(spacing: 8) {
-                        Text(req.branch)
-                            .font(.system(size: theme.pointSize(.small), design: .monospaced))
-                            .foregroundStyle(p.accent)
-                        if let base = req.baseBranch, !base.isEmpty {
-                            Text("→ \(base)")
-                                .font(.system(size: theme.pointSize(.small), design: .monospaced))
-                                .foregroundStyle(p.tertiaryText)
-                        }
-                        if req.draft {
-                            TonePill(label: "Draft", tone: "neutral")
-                        }
-                    }
+                if req.draft {
+                    TonePill(label: "Draft", tone: "neutral")
                 }
+                Spacer()
+                Button {
+                    context.navigate("/chat/\(req.chatId)")
+                } label: {
+                    keyedLabel("Open chat", key: "\u{21B5}")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
 
-                if !req.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    Text(req.body)
-                        .vesperText(.body, theme)
+            if !req.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Text(req.body)
+                    .vesperText(.body, theme)
+                    .foregroundStyle(p.secondaryText)
+                    .textSelection(.enabled)
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(p.surface, in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border))
+            }
+
+            if !req.commits.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Commits (\(req.commits.count))")
+                        .font(.system(size: theme.pointSize(.small), weight: .semibold))
                         .foregroundStyle(p.secondaryText)
-                        .textSelection(.enabled)
-                        .padding(12)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(p.surface, in: RoundedRectangle(cornerRadius: 8))
-                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border))
-                }
-
-                if !req.commits.isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Commits (\(req.commits.count))")
-                            .font(.system(size: theme.pointSize(.small), weight: .semibold))
-                            .foregroundStyle(p.secondaryText)
-                        VStack(alignment: .leading, spacing: 4) {
-                            ForEach(req.commits.prefix(8), id: \.sha) { commit in
-                                HStack(spacing: 8) {
-                                    Text(String(commit.sha.prefix(7)))
-                                        .font(.system(size: theme.pointSize(.micro) + 1, design: .monospaced))
-                                        .foregroundStyle(p.tertiaryText)
-                                    Text(commit.subject)
-                                        .font(.system(size: theme.pointSize(.small)))
-                                        .foregroundStyle(p.text)
-                                        .lineLimit(1)
-                                }
-                            }
-                        }
-                        .padding(10)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(p.surface, in: RoundedRectangle(cornerRadius: 8))
-                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border))
-                    }
-                }
-
-                if !req.files.isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Changed files (\(req.files.count))")
-                            .font(.system(size: theme.pointSize(.small), weight: .semibold))
-                            .foregroundStyle(p.secondaryText)
-                        VStack(alignment: .leading, spacing: 6) {
-                            ForEach(req.files.prefix(12), id: \.path) { file in
-                                VStack(alignment: .leading, spacing: 4) {
-                                    HStack(spacing: 8) {
-                                        Text(file.path)
-                                            .font(.system(size: theme.pointSize(.small), design: .monospaced))
-                                            .foregroundStyle(p.text)
-                                            .lineLimit(1)
-                                        Spacer()
-                                        if file.additions > 0 {
-                                            Text("+\(file.additions)")
-                                                .font(.system(size: theme.pointSize(.micro) + 1, design: .monospaced))
-                                                .foregroundStyle(theme.swiftUIColor("state-done", fallback: .green))
-                                        }
-                                        if file.deletions > 0 {
-                                            Text("-\(file.deletions)")
-                                                .font(.system(size: theme.pointSize(.micro) + 1, design: .monospaced))
-                                                .foregroundStyle(theme.swiftUIColor("pill-blocked-fg", fallback: .red))
-                                        }
-                                    }
-                                    if let patch = file.patch, !patch.isEmpty {
-                                        let previewLines = patch.split(separator: "\n", omittingEmptySubsequences: false).prefix(10)
-                                        VStack(alignment: .leading, spacing: 1) {
-                                            ForEach(Array(previewLines.enumerated()), id: \.offset) { _, line in
-                                                let s = String(line)
-                                                Text(s)
-                                                    .font(.system(size: 11, design: .monospaced))
-                                                    .foregroundStyle(
-                                                        s.hasPrefix("+") ? theme.swiftUIColor("state-done", fallback: .green)
-                                                            : s.hasPrefix("-") ? theme.swiftUIColor("pill-blocked-fg", fallback: .red)
-                                                            : p.tertiaryText
-                                                    )
-                                                    .lineLimit(1)
-                                            }
-                                        }
-                                        .padding(6)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .background(theme.swiftUIColor("surface-sunken", fallback: p.background), in: RoundedRectangle(cornerRadius: 6))
-                                    }
-                                }
-                                .padding(8)
-                                .background(p.surface, in: RoundedRectangle(cornerRadius: 8))
-                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border))
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(req.commits.prefix(8), id: \.sha) { commit in
+                            HStack(spacing: 8) {
+                                Text(String(commit.sha.prefix(7)))
+                                    .font(.system(size: theme.pointSize(.micro) + 1, design: .monospaced))
+                                    .foregroundStyle(p.tertiaryText)
+                                Text(commit.subject)
+                                    .font(.system(size: theme.pointSize(.small)))
+                                    .foregroundStyle(p.text)
+                                    .lineLimit(1)
                             }
                         }
                     }
-                }
-
-                if let report = req.gateReport {
-                    ChatPRGatesReceiptView(report: report, live: req.state == .staging, pushState: req.state)
-                }
-
-                if req.state == .pending {
-                    let gatesFailed = req.gateReport?.status == .failed && req.gateReport?.requireOverride == true
-                    let blocksAlways = req.gateReport?.status == .failed || req.gateReport?.configModified == true
-                    let canFixGates = PRGateConfigDisplay.canRemediateGates(req.gateReport)
-
-                    HStack(spacing: 8) {
-                        Button {
-                            decidePushRequest(req, decision: .deny, queueId: queueId)
-                        } label: {
-                            HStack(spacing: 5) { Text("Deny"); KeyCap(key: "D") }
-                        }
-                        .buttonStyle(.vesper(.approveOutline))
-                        .disabled(isBusy)
-
-                        Spacer()
-
-                        if canFixGates {
-                            Button("Fix failed gates") {
-                                remediatePushRequestGates(req, queueId: queueId)
-                            }
-                            .buttonStyle(.vesper(.primary))
-                            .disabled(isBusy)
-                        }
-
-                        if !blocksAlways {
-                            Button("Always allow repo") {
-                                decidePushRequest(req, decision: .always, queueId: queueId)
-                            }
-                            .buttonStyle(.bordered)
-                            .disabled(isBusy)
-                        }
-
-                        Button {
-                            decidePushRequest(req, decision: .push, queueId: queueId, overrideGates: gatesFailed ? true : nil)
-                        } label: {
-                            HStack(spacing: 5) {
-                                Text(gatesFailed ? "Override gates & Push" : "Approve & Push")
-                                if !gatesFailed {
-                                    KeyCap(key: "A")
-                                }
-                            }
-                        }
-                        .buttonStyle(.vesper(gatesFailed ? .danger : .approve))
-                        .disabled(isBusy)
-                    }
-                } else {
-                    Text(req.state == .staging ? "Waiting for the agent turn to finish staging this branch…" : "Pushing to GitHub…")
-                        .font(.system(size: theme.pointSize(.small)))
-                        .foregroundStyle(p.tertiaryText)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(p.surface, in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border))
                 }
             }
-            .padding(22)
+
+            if !req.files.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Changed files (\(req.files.count))")
+                        .font(.system(size: theme.pointSize(.small), weight: .semibold))
+                        .foregroundStyle(p.secondaryText)
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(req.files.prefix(12), id: \.path) { file in
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 8) {
+                                    Text(file.path)
+                                        .font(.system(size: theme.pointSize(.small), design: .monospaced))
+                                        .foregroundStyle(p.text)
+                                        .lineLimit(1)
+                                    Spacer()
+                                    if file.additions > 0 {
+                                        Text("+\(file.additions)")
+                                            .font(.system(size: theme.pointSize(.micro) + 1, design: .monospaced))
+                                            .foregroundStyle(theme.swiftUIColor("state-done", fallback: .green))
+                                    }
+                                    if file.deletions > 0 {
+                                        Text("-\(file.deletions)")
+                                            .font(.system(size: theme.pointSize(.micro) + 1, design: .monospaced))
+                                            .foregroundStyle(theme.swiftUIColor("pill-blocked-fg", fallback: .red))
+                                    }
+                                }
+                                if let patch = file.patch, !patch.isEmpty {
+                                    let previewLines = patch.split(separator: "\n", omittingEmptySubsequences: false).prefix(10)
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        ForEach(Array(previewLines.enumerated()), id: \.offset) { _, line in
+                                            let s = String(line)
+                                            Text(s)
+                                                .font(.system(size: 11, design: .monospaced))
+                                                .foregroundStyle(
+                                                    s.hasPrefix("+") ? theme.swiftUIColor("state-done", fallback: .green)
+                                                        : s.hasPrefix("-") ? theme.swiftUIColor("pill-blocked-fg", fallback: .red)
+                                                        : p.tertiaryText
+                                                )
+                                                .lineLimit(1)
+                                        }
+                                    }
+                                    .padding(6)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(theme.swiftUIColor("surface-sunken", fallback: p.background), in: RoundedRectangle(cornerRadius: 6))
+                                }
+                            }
+                            .padding(8)
+                            .background(p.surface, in: RoundedRectangle(cornerRadius: 8))
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border))
+                        }
+                    }
+                }
+            }
+
+            if let report = req.gateReport {
+                ChatPRGatesReceiptView(report: report, live: req.state == .staging, pushState: req.state)
+            }
+
+            if req.state == .pending {
+                let gatesFailed = req.gateReport?.status == .failed && req.gateReport?.requireOverride == true
+                let blocksAlways = req.gateReport?.status == .failed || req.gateReport?.configModified == true
+                let canFixGates = PRGateConfigDisplay.canRemediateGates(req.gateReport)
+
+                HStack(spacing: 8) {
+                    Button {
+                        decidePushRequest(req, decision: .deny, queueId: queueId)
+                    } label: {
+                        HStack(spacing: 5) { Text("Deny"); KeyCap(key: "D") }
+                    }
+                    .buttonStyle(.vesper(.approveOutline))
+                    .disabled(isBusy)
+
+                    Spacer()
+
+                    if canFixGates {
+                        Button("Fix failed gates") {
+                            remediatePushRequestGates(req, queueId: queueId)
+                        }
+                        .buttonStyle(.vesper(.primary))
+                        .disabled(isBusy)
+                    }
+
+                    if !blocksAlways {
+                        Button("Always allow repo") {
+                            decidePushRequest(req, decision: .always, queueId: queueId)
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(isBusy)
+                    }
+
+                    Button {
+                        decidePushRequest(req, decision: .push, queueId: queueId, overrideGates: gatesFailed ? true : nil)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Text(gatesFailed ? "Override gates & Push" : "Approve & Push")
+                            if !gatesFailed {
+                                KeyCap(key: "A")
+                            }
+                        }
+                    }
+                    .buttonStyle(.vesper(gatesFailed ? .danger : .approve))
+                    .disabled(isBusy)
+                }
+            } else {
+                Text(req.state == .staging ? "Waiting for the agent turn to finish staging this branch…" : "Pushing to GitHub…")
+                    .font(.system(size: theme.pointSize(.small)))
+                    .foregroundStyle(p.tertiaryText)
+            }
         }
-        .background(theme.swiftUIColor("bg-panel", fallback: p.background))
     }
 
     private func knowledgeReviewDetail(_ rev: PendingKnowledgeReview, queueId: String, p: NativePalette) -> some View {
         let isBusy = busyIds.contains(queueId)
         let pendingIndices = rev.pendingChangeIndices
-        return ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                HStack {
-                    Text("KNOWLEDGE REVIEW · \(rev.pagePath.uppercased())")
-                        .font(.system(size: theme.pointSize(.micro), weight: .semibold))
-                        .tracking(0.6)
-                        .foregroundStyle(p.tertiaryText)
-                        .lineLimit(1)
-                    Spacer()
-                    Button("Open page \u{2197}") {
-                        context.navigate("/knowledge/\(rev.pageId)")
-                    }
-                    .buttonStyle(.link)
-                    .font(.system(size: theme.pointSize(.small)))
+        return VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                Spacer()
+                Button {
+                    context.navigate("/knowledge/\(rev.pageId)")
+                } label: {
+                    keyedLabel("Open page", key: "\u{21B5}")
                 }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
 
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(rev.pageTitle.isEmpty ? rev.pagePath : rev.pageTitle)
-                        .vesperText(.heading, theme)
-                    if !rev.note.isEmpty {
-                        Text(rev.note)
-                            .font(.system(size: theme.pointSize(.small)))
-                            .foregroundStyle(p.secondaryText)
-                    }
-                }
-
-                VStack(alignment: .leading, spacing: 10) {
-                    ForEach(Array(rev.changes.enumerated()), id: \.offset) { offset, change in
-                        let idx = change.index ?? offset
-                        let isPending = (change.state ?? "pending").lowercased() == "pending"
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack {
-                                TonePill(label: change.kind ?? "edit", tone: isPending ? "human" : "done")
-                                if let why = change.why, !why.isEmpty {
-                                    Text(why)
-                                        .font(.system(size: theme.pointSize(.small), weight: .medium))
-                                        .foregroundStyle(p.secondaryText)
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(Array(rev.changes.enumerated()), id: \.offset) { offset, change in
+                    let idx = change.index ?? offset
+                    let isPending = (change.state ?? "pending").lowercased() == "pending"
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            TonePill(label: change.kind ?? "edit", tone: isPending ? "human" : "done")
+                            if let why = change.why, !why.isEmpty {
+                                Text(why)
+                                    .font(.system(size: theme.pointSize(.small), weight: .medium))
+                                    .foregroundStyle(p.secondaryText)
+                            }
+                            Spacer()
+                            if isPending {
+                                Button("Reject") {
+                                    resolveKnowledgeReview(rev, decisions: [KnowledgeReviewDecision(index: idx, accept: false)], queueId: queueId)
                                 }
-                                Spacer()
-                                if isPending {
-                                    Button("Reject") {
-                                        resolveKnowledgeReview(rev, decisions: [KnowledgeReviewDecision(index: idx, accept: false)], queueId: queueId)
-                                    }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.mini)
-                                    .disabled(isBusy)
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                                .disabled(isBusy)
 
-                                    Button("Accept") {
-                                        resolveKnowledgeReview(rev, decisions: [KnowledgeReviewDecision(index: idx, accept: true)], queueId: queueId)
-                                    }
-                                    .buttonStyle(.borderedProminent)
-                                    .controlSize(.mini)
-                                    .disabled(isBusy)
+                                Button("Accept") {
+                                    resolveKnowledgeReview(rev, decisions: [KnowledgeReviewDecision(index: idx, accept: true)], queueId: queueId)
                                 }
-                            }
-                            if let before = change.before, !before.isEmpty {
-                                Text("− \(before)")
-                                    .font(.system(size: 11.5, design: .monospaced))
-                                    .foregroundStyle(theme.swiftUIColor("pill-blocked-fg", fallback: .red))
-                                    .textSelection(.enabled)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(8)
-                                    .background(Color.red.opacity(0.07), in: RoundedRectangle(cornerRadius: 6))
-                            }
-                            if let after = change.after, !after.isEmpty {
-                                Text("+ \(after)")
-                                    .font(.system(size: 11.5, design: .monospaced))
-                                    .foregroundStyle(theme.swiftUIColor("state-done", fallback: .green))
-                                    .textSelection(.enabled)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(8)
-                                    .background(Color.green.opacity(0.07), in: RoundedRectangle(cornerRadius: 6))
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.mini)
+                                .disabled(isBusy)
                             }
                         }
-                        .padding(12)
-                        .background(p.surface, in: RoundedRectangle(cornerRadius: 10))
-                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border))
+                        if let before = change.before, !before.isEmpty {
+                            Text("− \(before)")
+                                .font(.system(size: 11.5, design: .monospaced))
+                                .foregroundStyle(theme.swiftUIColor("pill-blocked-fg", fallback: .red))
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(8)
+                                .background(Color.red.opacity(0.07), in: RoundedRectangle(cornerRadius: 6))
+                        }
+                        if let after = change.after, !after.isEmpty {
+                            Text("+ \(after)")
+                                .font(.system(size: 11.5, design: .monospaced))
+                                .foregroundStyle(theme.swiftUIColor("state-done", fallback: .green))
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(8)
+                                .background(Color.green.opacity(0.07), in: RoundedRectangle(cornerRadius: 6))
+                        }
                     }
-                }
-
-                if !pendingIndices.isEmpty {
-                    HStack(spacing: 8) {
-                        Button {
-                            resolveKnowledgeReview(
-                                rev,
-                                decisions: pendingIndices.map { KnowledgeReviewDecision(index: $0, accept: false) },
-                                queueId: queueId
-                            )
-                        } label: {
-                            HStack(spacing: 5) { Text("Reject all"); KeyCap(key: "D") }
-                        }
-                        .buttonStyle(.vesper(.approveOutline))
-                        .disabled(isBusy)
-
-                        Spacer()
-
-                        Button {
-                            resolveKnowledgeReview(
-                                rev,
-                                decisions: pendingIndices.map { KnowledgeReviewDecision(index: $0, accept: true) },
-                                queueId: queueId
-                            )
-                        } label: {
-                            HStack(spacing: 5) { Text("Accept all"); KeyCap(key: "A") }
-                        }
-                        .buttonStyle(.vesper(.approve))
-                        .disabled(isBusy)
-                    }
-                } else if rev.state == "suggested" {
-                    HStack(spacing: 8) {
-                        Button {
-                            decideWikiSuggestion(rev, accept: false, queueId: queueId)
-                        } label: {
-                            HStack(spacing: 5) { Text("Reject suggestion"); KeyCap(key: "D") }
-                        }
-                        .buttonStyle(.vesper(.approveOutline))
-                        .disabled(isBusy)
-
-                        Spacer()
-
-                        Button {
-                            decideWikiSuggestion(rev, accept: true, queueId: queueId)
-                        } label: {
-                            HStack(spacing: 5) { Text("Accept suggestion"); KeyCap(key: "A") }
-                        }
-                        .buttonStyle(.vesper(.approve))
-                        .disabled(isBusy)
-                    }
+                    .padding(12)
+                    .background(p.surface, in: RoundedRectangle(cornerRadius: 10))
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border))
                 }
             }
-            .padding(22)
+
+            if !pendingIndices.isEmpty {
+                HStack(spacing: 8) {
+                    Button {
+                        resolveKnowledgeReview(
+                            rev,
+                            decisions: pendingIndices.map { KnowledgeReviewDecision(index: $0, accept: false) },
+                            queueId: queueId
+                        )
+                    } label: {
+                        HStack(spacing: 5) { Text("Reject all"); KeyCap(key: "D") }
+                    }
+                    .buttonStyle(.vesper(.approveOutline))
+                    .disabled(isBusy)
+
+                    Spacer()
+
+                    Button {
+                        resolveKnowledgeReview(
+                            rev,
+                            decisions: pendingIndices.map { KnowledgeReviewDecision(index: $0, accept: true) },
+                            queueId: queueId
+                        )
+                    } label: {
+                        HStack(spacing: 5) { Text("Accept all"); KeyCap(key: "A") }
+                    }
+                    .buttonStyle(.vesper(.approve))
+                    .disabled(isBusy)
+                }
+            } else if rev.state == "suggested" {
+                HStack(spacing: 8) {
+                    Button {
+                        decideWikiSuggestion(rev, accept: false, queueId: queueId)
+                    } label: {
+                        HStack(spacing: 5) { Text("Reject suggestion"); KeyCap(key: "D") }
+                    }
+                    .buttonStyle(.vesper(.approveOutline))
+                    .disabled(isBusy)
+
+                    Spacer()
+
+                    Button {
+                        decideWikiSuggestion(rev, accept: true, queueId: queueId)
+                    } label: {
+                        HStack(spacing: 5) { Text("Accept suggestion"); KeyCap(key: "A") }
+                    }
+                    .buttonStyle(.vesper(.approve))
+                    .disabled(isBusy)
+                }
+            }
         }
-        .background(theme.swiftUIColor("bg-panel", fallback: p.background))
     }
 
     private func mailTriageDetail(
@@ -1196,157 +1141,201 @@ struct MissionControlScreen: View {
         let targetFolder = !entry.targetFolder.isEmpty ? entry.targetFolder : (account?.defaultFolder ?? "Archive")
         let domain = MissionControlLogic.senderDomain(from: entry.fromEmail)
 
-        return ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
+        return VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Text(entry.fromName.isEmpty ? entry.fromEmail : "\(entry.fromName) <\(entry.fromEmail)>")
+                        .font(.system(size: theme.pointSize(.body), weight: .medium))
+                        .foregroundStyle(p.secondaryText)
+                        .textSelection(.enabled)
+                }
                 HStack(spacing: 8) {
-                    Text("MAIL BUTLER · \(entry.tier.rawValue.uppercased())")
-                        .font(.system(size: theme.pointSize(.micro), weight: .semibold))
-                        .tracking(0.6)
-                        .foregroundStyle(p.tertiaryText)
+                    TonePill(
+                        label: isUndone ? "Undone" : entry.dryRun ? "Dry-Run" : entry.action == .move ? "\(entry.sourceFolder) → \(entry.targetFolder)" : "Kept in \(entry.sourceFolder)",
+                        tone: isUndone ? "neutral" : entry.action == .move ? "human" : "done"
+                    )
                     Spacer()
                     Button("Manage Rules") { showRulesSheet = true }
                         .buttonStyle(.link)
                         .font(.system(size: theme.pointSize(.small)))
                 }
+            }
 
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(entry.subject.isEmpty ? "(No subject)" : entry.subject)
-                        .vesperText(.heading, theme)
-                    HStack(spacing: 6) {
-                        Text(entry.fromName.isEmpty ? entry.fromEmail : "\(entry.fromName) <\(entry.fromEmail)>")
-                            .font(.system(size: theme.pointSize(.body), weight: .medium))
-                            .foregroundStyle(p.secondaryText)
-                            .textSelection(.enabled)
-                    }
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Butler reasoning")
+                    .font(.system(size: theme.pointSize(.small), weight: .semibold))
+                    .foregroundStyle(p.secondaryText)
+                Text(entry.reason.isEmpty ? "Matched \(entry.tier.rawValue) triage policy." : entry.reason)
+                    .vesperText(.reading, theme)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(14)
+                    .background(p.surface, in: RoundedRectangle(cornerRadius: 10))
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border))
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Actions & deterministic rules")
+                    .font(.system(size: theme.pointSize(.small), weight: .semibold))
+                    .foregroundStyle(p.secondaryText)
+
+                if canUndo {
                     HStack(spacing: 8) {
-                        TonePill(
-                            label: isUndone ? "Undone" : entry.dryRun ? "Dry-Run" : entry.action == .move ? "\(entry.sourceFolder) → \(entry.targetFolder)" : "Kept in \(entry.sourceFolder)",
-                            tone: isUndone ? "neutral" : entry.action == .move ? "human" : "done"
-                        )
-                        Text(APIDate.waited(entry.createdAt))
-                            .font(.system(size: theme.pointSize(.small)))
-                            .foregroundStyle(p.tertiaryText)
+                        Button {
+                            undoMailEntry(entry, pinSender: false, queueId: queueId)
+                        } label: {
+                            HStack(spacing: 5) { Text("Undo Move"); KeyCap(key: "U") }
+                        }
+                        .buttonStyle(.vesper(.approve))
+                        .disabled(isBusy)
+
+                        Button("Undo & Pin Sender to Inbox") {
+                            undoMailEntry(entry, pinSender: true, queueId: queueId)
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(isBusy)
                     }
+                } else if isUndone {
+                    Text("Already moved back to \(entry.sourceFolder).")
+                        .font(.system(size: theme.pointSize(.small)))
+                        .foregroundStyle(p.tertiaryText)
+                } else if entry.dryRun {
+                    Text("Dry-run preview only — no message was moved in IMAP.")
+                        .font(.system(size: theme.pointSize(.small)))
+                        .foregroundStyle(p.tertiaryText)
                 }
 
+                HStack(spacing: 8) {
+                    if let keepRule = MissionControlLogic.keepSenderRule(for: entry) {
+                        Button("Always Keep Sender") {
+                            Task { await createMailRule(keepRule) }
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(isBusy)
+                    }
+                    if let domain, let moveRule = MissionControlLogic.moveDomainRule(for: entry, targetFolder: targetFolder) {
+                        Button("Always File @\(domain) → \(targetFolder)") {
+                            Task { await createMailRule(moveRule) }
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(isBusy)
+                    }
+                }
+            }
+
+            if !rules.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Butler reasoning")
+                    Text("Active Mail Rules (\(rules.count))")
                         .font(.system(size: theme.pointSize(.small), weight: .semibold))
                         .foregroundStyle(p.secondaryText)
-                    Text(entry.reason.isEmpty ? "Matched \(entry.tier.rawValue) triage policy." : entry.reason)
-                        .vesperText(.reading, theme)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(14)
-                        .background(p.surface, in: RoundedRectangle(cornerRadius: 10))
-                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border))
-                }
-
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Actions & deterministic rules")
-                        .font(.system(size: theme.pointSize(.small), weight: .semibold))
-                        .foregroundStyle(p.secondaryText)
-
-                    if canUndo {
-                        HStack(spacing: 8) {
-                            Button {
-                                undoMailEntry(entry, pinSender: false, queueId: queueId)
-                            } label: {
-                                HStack(spacing: 5) { Text("Undo Move"); KeyCap(key: "U") }
-                            }
-                            .buttonStyle(.vesper(.approve))
-                            .disabled(isBusy)
-
-                            Button("Undo & Pin Sender to Inbox") {
-                                undoMailEntry(entry, pinSender: true, queueId: queueId)
-                            }
-                            .buttonStyle(.bordered)
-                            .disabled(isBusy)
-                        }
-                    } else if isUndone {
-                        Text("Already moved back to \(entry.sourceFolder).")
-                            .font(.system(size: theme.pointSize(.small)))
-                            .foregroundStyle(p.tertiaryText)
-                    } else if entry.dryRun {
-                        Text("Dry-run preview only — no message was moved in IMAP.")
-                            .font(.system(size: theme.pointSize(.small)))
-                            .foregroundStyle(p.tertiaryText)
-                    }
-
-                    HStack(spacing: 8) {
-                        if let keepRule = MissionControlLogic.keepSenderRule(for: entry) {
-                            Button("Always Keep Sender") {
-                                Task { await createMailRule(keepRule) }
-                            }
-                            .buttonStyle(.bordered)
-                            .disabled(isBusy)
-                        }
-                        if let domain, let moveRule = MissionControlLogic.moveDomainRule(for: entry, targetFolder: targetFolder) {
-                            Button("Always File @\(domain) → \(targetFolder)") {
-                                Task { await createMailRule(moveRule) }
-                            }
-                            .buttonStyle(.bordered)
-                            .disabled(isBusy)
-                        }
-                    }
-                }
-
-                if !rules.isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Active Mail Rules (\(rules.count))")
-                            .font(.system(size: theme.pointSize(.small), weight: .semibold))
-                            .foregroundStyle(p.secondaryText)
-                        VStack(spacing: 4) {
-                            ForEach(rules.prefix(6), id: \.id) { rule in
-                                HStack(spacing: 8) {
-                                    TonePill(label: rule.action == .keep ? "Keep" : "→ \(rule.targetFolder)", tone: rule.action == .keep ? "done" : "review")
-                                    Text("\(rule.matchField.rawValue): \(rule.matchValue)")
-                                        .font(.system(size: theme.pointSize(.small), design: .monospaced))
-                                        .foregroundStyle(p.text)
-                                        .lineLimit(1)
-                                    Spacer()
-                                    Button {
-                                        Task { await deleteMailRule(rule.id) }
-                                    } label: {
-                                        Image(systemName: "trash")
-                                            .font(.system(size: 11))
-                                            .foregroundStyle(p.tertiaryText)
-                                    }
-                                    .buttonStyle(.plain)
-                                    .help("Delete rule")
+                    VStack(spacing: 4) {
+                        ForEach(rules.prefix(6), id: \.id) { rule in
+                            HStack(spacing: 8) {
+                                TonePill(label: rule.action == .keep ? "Keep" : "→ \(rule.targetFolder)", tone: rule.action == .keep ? "done" : "review")
+                                Text("\(rule.matchField.rawValue): \(rule.matchValue)")
+                                    .font(.system(size: theme.pointSize(.small), design: .monospaced))
+                                    .foregroundStyle(p.text)
+                                    .lineLimit(1)
+                                Spacer()
+                                Button {
+                                    Task { await deleteMailRule(rule.id) }
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(p.tertiaryText)
                                 }
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .background(p.surface, in: RoundedRectangle(cornerRadius: 7))
-                                .overlay(RoundedRectangle(cornerRadius: 7).stroke(p.border))
+                                .buttonStyle(.plain)
+                                .help("Delete rule")
                             }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(p.surface, in: RoundedRectangle(cornerRadius: 7))
+                            .overlay(RoundedRectangle(cornerRadius: 7).stroke(p.border))
                         }
                     }
                 }
             }
-            .padding(22)
         }
-        .background(theme.swiftUIColor("bg-panel", fallback: p.background))
     }
 
-    // MARK: - Footer & Keyboard Deck
+    private func followupDetail(_ followup: MailFollowup, p: NativePalette) -> some View {
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 6) {
+                if !followup.displayCounterparty.isEmpty {
+                    Text(followup.counterpartyEmail.isEmpty || followup.counterpartyName.isEmpty
+                        ? followup.displayCounterparty
+                        : "\(followup.counterpartyName) <\(followup.counterpartyEmail)>")
+                        .font(.system(size: theme.pointSize(.body), weight: .medium))
+                        .foregroundStyle(p.secondaryText)
+                        .textSelection(.enabled)
+                }
+                HStack(spacing: 8) {
+                    TonePill(label: followup.statusLabel, tone: followup.statusTone)
+                    if !followup.folder.isEmpty {
+                        Text(followup.folder)
+                            .font(.system(size: theme.pointSize(.small), design: .monospaced))
+                            .foregroundStyle(p.tertiaryText)
+                    }
+                }
+            }
 
-    private func shortcutFooter(p: NativePalette) -> some View {
+            if !followup.note.isEmpty {
+                Text(followup.note)
+                    .vesperText(.reading, theme)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(14)
+                    .background(p.surface, in: RoundedRectangle(cornerRadius: 10))
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border))
+            }
+
+            HStack(spacing: 8) {
+                Button {
+                    context.navigate("/mail")
+                } label: {
+                    keyedLabel("Open Mail", key: "\u{21B5}")
+                }
+                .buttonStyle(.bordered)
+
+                Spacer()
+
+                Button {
+                    clearDueFollowups([followup])
+                } label: {
+                    keyedLabel("Done", key: "E")
+                }
+                .buttonStyle(.vesper(.approve))
+            }
+        }
+    }
+
+    // MARK: - Key Bar & Keyboard Deck
+
+    private func keyBar(position: Int?, total: Int, p: NativePalette) -> some View {
         HStack(spacing: 14) {
-            hint(["J", "K"], "move")
-            hint(["A"], "approve / accept")
-            hint(["D"], "deny / reject")
-            hint(["U"], "undo mail")
-            hint(["E"], "done")
-            hint(["↵"], "open")
+            HStack(spacing: 14) {
+                hint(["J", "K"], "move")
+                hint(["A"], "approve")
+                hint(["D"], "deny")
+                hint(["E"], "done")
+                hint(["U"], "undo")
+                hint(["\u{21B5}"], "open")
+                hint(["/"], "filter")
+                hint(["1\u{2013}5"], "lists")
+            }
+            .accessibilityHidden(true)
             Spacer()
+            if let position, total > 0 {
+                Text("Item \(position + 1) of \(total)")
+                    .monospacedDigit()
+            }
         }
         .font(.system(size: theme.pointSize(.small)))
         .foregroundStyle(p.tertiaryText)
+        .lineLimit(1)
         .padding(.horizontal, 18)
         .padding(.vertical, 8)
         .overlay(alignment: .top) { Rectangle().fill(p.border).frame(height: 1) }
-        .accessibilityHidden(true)
     }
 
     private func hint(_ keys: [String], _ label: String) -> some View {
@@ -1356,8 +1345,14 @@ struct MissionControlScreen: View {
         }
     }
 
+    /// True while an editable text view (a field or editor, here or in the detail pane) has the keyboard.
+    private var isEditingText: Bool {
+        guard let textView = NSApp.keyWindow?.firstResponder as? NSTextView else { return false }
+        return textView.isEditable
+    }
+
     private func handleKey(_ press: KeyPress, ids: [String], current: MissionControlLogic.QueueItem?) -> KeyPress.Result {
-        guard listHasFocus, press.modifiers.isDisjoint(with: [.command, .control, .option]) else { return .ignored }
+        guard listHasFocus, !isEditingText, press.modifiers.isDisjoint(with: [.command, .control, .option]) else { return .ignored }
         if press.key == .return, let current {
             openItem(current)
             return .handled
@@ -1386,16 +1381,27 @@ struct MissionControlScreen: View {
             undoMailEntry(entry, pinSender: false, queueId: current.id)
             return .handled
         case "e":
-            guard let current, case .inbox(let inboxItem) = current.payload, InboxLogic.isOpen(inboxItem) else { return .ignored }
-            markInboxDone([inboxItem.id])
+            guard let current else { return .ignored }
+            switch current.payload {
+            case .inbox(let inboxItem) where InboxLogic.isOpen(inboxItem):
+                markInboxDone([inboxItem.id])
+                return .handled
+            case .followup(let followup):
+                clearDueFollowups([followup])
+                return .handled
+            default:
+                return .ignored
+            }
+        case "/":
+            filterFieldFocused = true
             return .handled
-        case "1": filter = .all; return .handled
-        case "2": filter = .inbox; return .handled
-        case "3": filter = .pushes; return .handled
-        case "4": filter = .knowledge; return .handled
-        case "5": filter = .mail; return .handled
-        default:
-            return .ignored
+        case "1":
+            selectLane(nil)
+            return .handled
+        case let key:
+            guard let next = MissionControlLogic.QueueLane.allCases.first(where: { $0.shortcutKey == key }) else { return .ignored }
+            selectLane(next)
+            return .handled
         }
     }
 
@@ -1423,7 +1429,7 @@ struct MissionControlScreen: View {
                 return .handled
             }
             return .ignored
-        case .mailTriage:
+        case .mailTriage, .followup:
             return .ignored
         }
     }
@@ -1449,7 +1455,7 @@ struct MissionControlScreen: View {
                 return .handled
             }
             return .ignored
-        case .mailTriage:
+        case .mailTriage, .followup:
             return .ignored
         }
     }

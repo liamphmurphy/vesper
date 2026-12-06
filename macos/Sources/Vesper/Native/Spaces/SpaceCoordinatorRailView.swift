@@ -3,8 +3,8 @@ import VesperCore
 
 /// Live 4-bucket Space Coordinator thread rail (Waiting on You, Working, Ready for Review, Resolved)
 /// plus pending Space memory proposals and inline budget/approval controls.
-/// Rendered both inside `SpaceScreen` (main Space Hub) and inside `ChatScreen`'s right inspector
-/// when viewing a Space Coordinator chat.
+/// Rendered inside `ChatScreen`'s right inspector when viewing a Space Coordinator chat; the Space
+/// hub shows the same buckets as its work board (`SpaceBoardView`).
 struct SpaceCoordinatorRailView: View {
     let spaceId: String
     var compact: Bool = false
@@ -334,31 +334,19 @@ struct SpaceCoordinatorRailView: View {
             if isPaused {
                 HStack(spacing: 6) {
                     Button("+50k tokens") {
-                        decideBudget(
-                            chatId: thread.chatId,
-                            body: API.SpaceThreadBudgetDecision(
-                                action: .`continue`,
-                                addTokens: SpaceCoordinatorLogic.defaultContinueTokens
-                            )
-                        )
+                        decideBudget(chatId: thread.chatId, body: SpaceCoordinatorActions.continueBudget)
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
 
                     Button("Uncap") {
-                        decideBudget(
-                            chatId: thread.chatId,
-                            body: API.SpaceThreadBudgetDecision(action: .`continue`, uncap: true)
-                        )
+                        decideBudget(chatId: thread.chatId, body: SpaceCoordinatorActions.uncapBudget)
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
 
                     Button("Stop") {
-                        decideBudget(
-                            chatId: thread.chatId,
-                            body: API.SpaceThreadBudgetDecision(action: .stop)
-                        )
+                        decideBudget(chatId: thread.chatId, body: SpaceCoordinatorActions.stopBudget)
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
@@ -545,12 +533,9 @@ struct SpaceCoordinatorRailView: View {
         Task {
             defer { busyIds.remove(chatId) }
             do {
-                _ = try await context.store.mutate(
-                    API.decideSpaceThreadBudget(spaceId: spaceId, chatId: chatId, body: body),
-                    invalidating: QueryInvalidation(resources: ["chat-spaces", "spaces", "chats", "inbox"])
-                )
+                try await SpaceCoordinatorActions.decideBudget(context, spaceId: spaceId, chatId: chatId, body: body)
             } catch {
-                actionError = (error as? APIError)?.userMessage ?? error.localizedDescription
+                actionError = SpaceCoordinatorActions.errorMessage(error)
             }
         }
     }
@@ -562,16 +547,14 @@ struct SpaceCoordinatorRailView: View {
         Task {
             defer { busyIds.remove(proposalId) }
             do {
-                _ = try await context.store.mutate(
-                    API.decideChatSpaceMemoryProposal(
-                        spaceId: spaceId,
-                        proposalId: proposalId,
-                        body: API.SpaceMemoryProposalDecision(decision: decision)
-                    ),
-                    invalidating: QueryInvalidation(resources: ["chat-spaces", "spaces", "memories", "inbox"])
+                try await SpaceCoordinatorActions.decideMemoryProposal(
+                    context,
+                    spaceId: spaceId,
+                    proposalId: proposalId,
+                    decision: decision
                 )
             } catch {
-                actionError = (error as? APIError)?.userMessage ?? error.localizedDescription
+                actionError = SpaceCoordinatorActions.errorMessage(error)
             }
         }
     }

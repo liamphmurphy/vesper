@@ -3,19 +3,28 @@ import SwiftUI
 import UniformTypeIdentifiers
 import VesperCore
 
-/// Native `/spaces/:id` Space Hub: compact header, inline new-chat composer with live context toggles,
-/// conditional In-Flight strip, optional flat Tasks checklist, recent chats, and right Context dock.
+/// Native `/spaces/:id` Space Hub: a work board with one Context panel. A compact header (Context
+/// toggle, New chat, ⋯), the inline new-chat composer with its context chips, then the board
+/// (`SpaceBoardView`: Waiting on You, Working, Ready for Review, Backlog, Conversations, Done This
+/// Week), and on the right `SpaceContextPanel`, which folds away when the window is narrow.
 struct SpaceScreen: View {
     @Environment(NativeScreenContext.self) private var context
     @Environment(\.vesperTheme) private var theme
 
+    /// The board keeps at least this width; below it the Context panel floats instead of docking.
+    private static let minBoardWidth: CGFloat = 640
+
+    @AppStorage(SpaceBoardLogic.contextPanelOpenDefaultsKey) private var contextPanelOpen = true
+
     @State private var editing = false
     @State private var showSourcesSheet = false
     @State private var showDeleteAlert = false
-    @State private var chatSort: SpacesLogic.ChatSort = .newest
     @State private var showAllChats = false
-    @State private var inspectorOpen = true
-    @State private var inspectorTabId = "context"
+    @State private var showDone = false
+    @State private var availableWidth: CGFloat = 0
+    @State private var narrowPanelOpen = false
+    @State private var inspectorOpen = false
+    @State private var inspectorTabId = "related"
 
     // Inline new-chat composer
     @State private var pickedPersonaId: String?
@@ -26,11 +35,8 @@ struct SpaceScreen: View {
     @State private var skipReposForChat = false
     @State private var startingChat = false
     @State private var composerError: String?
-
-    // Tasks
-    @State private var newTaskTitle = ""
-    @State private var addingTask = false
-    @State private var showTasksComposer = false
+    @State private var composerPrefill: ChatComposerPrefill?
+    @State private var prefillToken = 0
 
     // Edit header/settings form
     @State private var editName = ""
@@ -40,10 +46,8 @@ struct SpaceScreen: View {
     @State private var savingEdit = false
     @State private var editError: String?
     @State private var deleting = false
-    @State private var syncingBranches = false
-    @State private var coordinatorDraft = ""
-    @State private var sendingCoordinator = false
     @State private var watchedKeys: [QueryKey] = []
+    @State private var coordinatorWatchedKeys: [QueryKey] = []
 
     private static let personasRequest = API.listPersonas()
     private static let modelsRequest = API.listChatModels()
@@ -81,6 +85,22 @@ struct SpaceScreen: View {
         SpacesLogic.spaceChatsRequest(spaceId: spaceId)
     }
 
+    private var inboxRequest: APIRequest<API.ListInboxResponse> {
+        API.listInbox(spaceId: spaceId)
+    }
+
+    private var proposalsRequest: APIRequest<API.SpaceMemoryProposalList> {
+        API.listChatSpaceMemoryProposals(spaceId: spaceId, state: .pending)
+    }
+
+    private var threadsRequest: APIRequest<API.SpaceCoordinatorThreadsResponse> {
+        API.listChatSpaceCoordinatorThreads(spaceId: spaceId)
+    }
+
+    private var isNarrow: Bool {
+        availableWidth > 0 && availableWidth < Self.minBoardWidth + SpaceContextPanel.width
+    }
+
     var body: some View {
         let p = theme.palette
         let spaceEntry = context.store.entry(spaceRequest)
@@ -97,9 +117,20 @@ struct SpaceScreen: View {
         let models = context.store.entry(Self.modelsRequest).data ?? []
         let spaces = context.store.entry(Self.spacesRequest).data?.spaces ?? []
         let spaceChats = chatsEntry.data?.chats ?? []
-        let sortedChats = SpacesLogic.sortChats(spaceChats, sort: chatSort)
-        let findTexts = tasks.map(\.title) + sortedChats.map(Self.chatSearchText)
         let allSpaceChats = context.store.entry(SpacesLogic.allSpaceChatsRequest).data?.chats ?? []
+        let hasCoordinator = space?.coordinatorChatId?.isEmpty == false
+        let board = SpaceBoardLogic.build(
+            chats: spaceChats,
+            threads: hasCoordinator ? (context.store.entry(threadsRequest).data?.threads ?? []) : [],
+            branches: branches,
+            inbox: context.store.entry(inboxRequest).data?.items ?? [],
+            tasks: tasks,
+            coordinatorChatId: space?.coordinatorChatId
+        )
+        let findEntries = SpaceBoardLogic.findEntries(board)
+        let findTexts = findEntries.map { $0.text }
+        let panelDocked = !isNarrow && contextPanelOpen
+        let panelFloating = isNarrow && narrowPanelOpen
 
         Group {
             if let error = spaceEntry.error, space == nil {
@@ -115,68 +146,79 @@ struct SpaceScreen: View {
                 .padding(32)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             } else if let space {
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 22) {
-                            headerSection(space: space, p: p)
-
-                            if let coordinatorChatId = space.coordinatorChatId, !coordinatorChatId.isEmpty {
-                                coordinatorHubSection(
+                HStack(spacing: 0) {
+                    ScrollViewReader { proxy in
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 22) {
+                                headerSection(
                                     space: space,
-                                    coordinatorChatId: coordinatorChatId,
-                                    spaceChats: spaceChats,
-                                    p: p
+                                    repos: repos,
+                                    panelShown: panelDocked || panelFloating,
+                                    p: p,
+                                    onNewChat: {
+                                        withAnimation(.easeOut(duration: 0.16)) {
+                                            proxy.scrollTo("space-top", anchor: .top)
+                                        }
+                                        focusComposer()
+                                    }
+                                )
+                                .id("space-top")
+
+                                if !editing {
+                                    composerCard(
+                                        space: space,
+                                        personas: personas,
+                                        defaultPersonaId: personasList?.defaultPersonaId,
+                                        models: models,
+                                        repos: repos,
+                                        knowledgeLinks: knowledgeLinks,
+                                        p: p
+                                    )
+                                }
+
+                                SpaceBoardView(
+                                    space: space,
+                                    board: board,
+                                    chatsLoading: chatsEntry.data == nil && chatsEntry.isFetching,
+                                    chatsError: chatsEntry.error?.userMessage,
+                                    startingChat: startingChat,
+                                    showAllConversations: $showAllChats,
+                                    showDone: $showDone,
+                                    onStartTask: { task in startTaskChat(space: space, task: task) }
                                 )
                             }
-
-                            composerCard(
-                                space: space,
-                                personas: personas,
-                                defaultPersonaId: personasList?.defaultPersonaId,
-                                models: models,
-                                repos: repos,
-                                knowledgeLinks: knowledgeLinks,
-                                p: p
-                            )
-
-                            let runningChats = SpacesLogic.inFlightChats(spaceChats)
-                            let activeBranches = SpacesLogic.activeBranches(branches)
-                            if !runningChats.isEmpty || !activeBranches.isEmpty {
-                                inFlightSection(runningChats: runningChats, branches: activeBranches, p: p)
-                            }
-
-                            tasksSection(space: space, tasks: tasks, p: p)
-
-                            chatsSection(
-                                space: space,
-                                chatsEntry: chatsEntry,
-                                p: p
-                            )
+                            .frame(maxWidth: 960, alignment: .leading)
+                            .padding(.horizontal, 36)
+                            .padding(.vertical, 24)
+                            .frame(maxWidth: .infinity)
                         }
-                        .frame(maxWidth: 960, alignment: .leading)
-                        .padding(.horizontal, 36)
-                        .padding(.vertical, 24)
-                        .frame(maxWidth: .infinity)
-                    }
-                    .onChange(of: context.find.current) { _, idx in
-                        guard let idx else { return }
-                        if idx < tasks.count {
-                            withAnimation(.easeOut(duration: 0.16)) {
-                                proxy.scrollTo("task:\(tasks[idx].id)", anchor: .center)
-                            }
-                        } else {
-                            let chatIdx = idx - tasks.count
-                            if chatIdx < sortedChats.count {
-                                if chatIdx >= SpacesLogic.pageChatsLimit && !showAllChats {
-                                    showAllChats = true
-                                }
-                                let targetId = "chat:\(sortedChats[chatIdx].id)"
-                                withAnimation(.easeOut(duration: 0.16)) {
-                                    proxy.scrollTo(targetId, anchor: .center)
-                                }
-                            }
+                        .onChange(of: context.find.current) { _, idx in
+                            guard let idx, idx < findEntries.count else { return }
+                            reveal(findEntries[idx].target, board: board, proxy: proxy)
                         }
                     }
+                    .frame(minWidth: 0, maxWidth: .infinity)
+
+                    if panelDocked {
+                        Divider()
+                        contextPanel(space: space)
+                            .transition(.move(edge: .trailing))
+                    }
+                }
+                .overlay(alignment: .trailing) {
+                    if panelFloating {
+                        HStack(spacing: 0) {
+                            Divider()
+                            contextPanel(space: space)
+                        }
+                        .transition(.move(edge: .trailing))
+                    }
+                }
+                .onGeometryChange(for: CGFloat.self) { proxy in
+                    proxy.size.width
+                } action: { width in
+                    availableWidth = width
+                    if !isNarrow { narrowPanelOpen = false }
                 }
                 .sheet(isPresented: $showSourcesSheet) {
                     SpaceSourcesSheet(spaceId: space.id, spaceName: space.name)
@@ -199,18 +241,20 @@ struct SpaceScreen: View {
         .task(id: spaceId) {
             editing = false
             showAllChats = false
+            showDone = false
             skipReposForChat = false
             syncWatches()
-            installInspectorView(space: space)
+            installInspectorView()
+        }
+        .task(id: "\(spaceId)|\(space?.coordinatorChatId ?? "")") {
+            syncCoordinatorWatches(enabled: hasCoordinator)
         }
         .onChange(of: findTexts, initial: true) { _, next in
             context.find.texts = next
         }
-        .onChange(of: chromeFingerprint(space: space, sources: sources, reposCount: repos.count, linksCount: knowledgeLinks.count, branchesCount: branches.count, activeBranchesCount: SpacesLogic.activeBranches(branches).count, personasCount: personas.count, spacesCount: spaces.count, chatsCount: spaceChats.count, allInFlightCount: SpacesLogic.inFlightChats(allSpaceChats).count)) { _, _ in
+        .onChange(of: chromeFingerprint(space: space, sources: sources, reposCount: repos.count, linksCount: knowledgeLinks.count, personasCount: personas.count, spacesCount: spaces.count, chatsCount: spaceChats.count, allInFlightCount: SpacesLogic.inFlightChats(allSpaceChats).count)) { _, _ in
             publishChrome(
                 space: space,
-                repos: repos,
-                branches: branches,
                 personas: personas,
                 spaces: spaces,
                 chats: spaceChats,
@@ -220,33 +264,37 @@ struct SpaceScreen: View {
         .onAppear {
             publishChrome(
                 space: space,
-                repos: repos,
-                branches: branches,
                 personas: personas,
                 spaces: spaces,
                 chats: spaceChats,
                 allSpaceChats: allSpaceChats
             )
             installCommands(space: space)
-            installInspectorView(space: space)
+            installInspectorView()
         }
         .onChange(of: space?.id) { _, _ in
             installCommands(space: space)
-            installInspectorView(space: space)
         }
         .onDisappear {
             context.onCommand = nil
             context.inspectorView = nil
             context.find.texts = []
-            for key in watchedKeys { context.store.stopObserving(key) }
+            for key in watchedKeys + coordinatorWatchedKeys { context.store.stopObserving(key) }
             watchedKeys = []
+            coordinatorWatchedKeys = []
         }
     }
 
     // MARK: - Header & Edit Form
 
     @ViewBuilder
-    private func headerSection(space: API.ChatSpace, p: NativePalette) -> some View {
+    private func headerSection(
+        space: API.ChatSpace,
+        repos: [API.ChatSpaceRepository],
+        panelShown: Bool,
+        p: NativePalette,
+        onNewChat: @escaping () -> Void
+    ) -> some View {
         if editing {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 12) {
@@ -313,124 +361,65 @@ struct SpaceScreen: View {
             .background(p.surface, in: RoundedRectangle(cornerRadius: 12))
             .overlay(RoundedRectangle(cornerRadius: 12).stroke(p.border))
         } else {
-            HStack(alignment: .top, spacing: 12) {
+            HStack(alignment: .center, spacing: 12) {
                 spaceTile(name: space.name, color: space.color, size: 36)
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 3) {
                     Text(space.name)
-                        .font(.system(size: 22, weight: .semibold))
+                        .font(.system(size: theme.pointSize(.title) + 1, weight: .semibold))
                         .foregroundStyle(p.text)
                         .lineLimit(1)
-                    Text(SpacesLogic.subtitle(for: space))
-                        .font(.system(size: 13))
-                        .foregroundStyle(p.tertiaryText)
-                        .lineLimit(1)
+                    Text(SpaceBoardLogic.headerSubtitle(
+                        description: space.description,
+                        repoUrls: repos.map(\.repoUrl),
+                        personaName: space.persona?.name
+                    ))
+                    .font(.system(size: theme.pointSize(.small) + 0.5))
+                    .foregroundStyle(p.tertiaryText)
+                    .lineLimit(1)
                 }
-                Spacer()
-            }
-        }
-    }
+                Spacer(minLength: 12)
 
-    // MARK: - Space Coordinator Hub
-
-    private func coordinatorHubSection(
-        space: API.ChatSpace,
-        coordinatorChatId: String,
-        spaceChats: [API.ChatSession],
-        p: NativePalette
-    ) -> some View {
-        let coordinatorChat = spaceChats.first(where: { $0.id == coordinatorChatId })
-        let isRunning = coordinatorChat?.state == .running
-
-        return VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 10) {
-                    Image(systemName: "sparkles")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(p.accent)
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
-                            Text("Space Coordinator")
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(p.text)
-                            if isRunning {
-                                Circle()
-                                    .fill(theme.swiftUIColor("state-done", fallback: .green))
-                                    .frame(width: 6, height: 6)
-                                Text("Running")
-                                    .font(.system(size: 11, weight: .medium))
-                                    .foregroundStyle(theme.swiftUIColor("state-done", fallback: .green))
-                            }
-                        }
-                        if let preview = coordinatorChat?.preview?.trimmingCharacters(in: .whitespacesAndNewlines), !preview.isEmpty {
-                            Text(preview)
-                                .font(.system(size: 12))
-                                .foregroundStyle(p.secondaryText)
-                                .lineLimit(1)
-                        } else {
-                            Text("Delegate parallel isolated threads across \(space.name).")
-                                .font(.system(size: 12))
-                                .foregroundStyle(p.tertiaryText)
-                        }
-                    }
-                    Spacer(minLength: 8)
-                    Button {
-                        context.navigate("/chat/\(coordinatorChatId)")
-                    } label: {
-                        HStack(spacing: 5) {
-                            Text("Open Coordinator")
-                            Image(systemName: "arrow.right")
-                                .font(.system(size: 10.5, weight: .semibold))
-                        }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
+                Button {
+                    toggleContextPanel()
+                } label: {
+                    Label("Context", systemImage: "sidebar.right")
+                        .font(.system(size: theme.pointSize(.body), weight: .medium))
+                        .foregroundStyle(panelShown ? p.accent : p.secondaryText)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(panelShown ? p.selected : Color.clear, in: RoundedRectangle(cornerRadius: 7))
+                        .overlay(RoundedRectangle(cornerRadius: 7).stroke(panelShown ? p.accent.opacity(0.35) : p.border))
+                        .contentShape(RoundedRectangle(cornerRadius: 7))
                 }
+                .buttonStyle(.plain)
+                .keyboardShortcut("0", modifiers: [.command, .option])
+                .help(panelShown ? "Hide Context (\u{2325}\u{2318}0)" : "Show Context (\u{2325}\u{2318}0)")
+                .accessibilityLabel("Context panel")
+                .accessibilityValue(panelShown ? "Shown" : "Hidden")
 
-                HStack(spacing: 8) {
-                    TextField("Give the Coordinator a goal to delegate\u{2026}", text: $coordinatorDraft)
-                        .textFieldStyle(.roundedBorder)
-                        .disabled(sendingCoordinator)
-                        .onSubmit {
-                            sendToCoordinator(coordinatorChatId: coordinatorChatId)
-                        }
-                    Button(sendingCoordinator ? "Sending\u{2026}" : "Send") {
-                        sendToCoordinator(coordinatorChatId: coordinatorChatId)
+                Menu {
+                    Button("Edit space\u{2026}") { beginEditing(space) }
+                    Button("Manage sources\u{2026}") { showSourcesSheet = true }
+                    if let coordinatorChatId = space.coordinatorChatId, !coordinatorChatId.isEmpty {
+                        Button("Open Coordinator") { context.navigate("/chat/\(coordinatorChatId)") }
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.regular)
-                    .disabled(sendingCoordinator || coordinatorDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    Divider()
+                    Button("Delete space\u{2026}", role: .destructive) { showDeleteAlert = true }
+                } label: {
+                    Image(systemName: "ellipsis")
                 }
-            }
-            .padding(14)
-            .background(p.surface, in: RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).stroke(p.accent.opacity(0.35)))
+                .menuStyle(.button)
+                .menuIndicator(.hidden)
+                .buttonStyle(.bordered)
+                .fixedSize()
+                .help("More for this space")
+                .accessibilityLabel("More for this space")
 
-            SpaceCoordinatorRailView(spaceId: space.id, compact: false)
-        }
-    }
-
-    private func sendToCoordinator(coordinatorChatId: String) {
-        let trimmed = coordinatorDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !sendingCoordinator else { return }
-        sendingCoordinator = true
-        Task {
-            defer { sendingCoordinator = false }
-            do {
-                _ = try await context.store.mutate(
-                    API.postChatMessage(
-                        id: coordinatorChatId,
-                        body: API.NewChatMessage(body: trimmed)
-                    ),
-                    invalidating: QueryInvalidation(resources: ["chats", "spaces", "chat-spaces"])
-                )
-                coordinatorDraft = ""
-                context.navigate("/chat/\(coordinatorChatId)")
-            } catch {
-                context.showToast(ToastItemModel(
-                    id: "space.coordinator.send",
-                    title: (error as? APIError)?.userMessage ?? error.localizedDescription,
-                    tone: .error
-                ))
+                Button(action: onNewChat) {
+                    Label("New chat", systemImage: "plus")
+                }
+                .buttonStyle(.borderedProminent)
+                .help("Start a new chat in \(space.name)")
             }
         }
     }
@@ -448,51 +437,10 @@ struct SpaceScreen: View {
     ) -> some View {
         let effectivePersonaId = pickedPersonaId ?? space.personaId ?? defaultPersonaId
         let activePersona = personas.first(where: { $0.id == effectivePersonaId }) ?? personas.first
+        let hasInstructions = !space.instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasMemory = space.spaceMemory || space.memoryCount > 0
 
         return VStack(alignment: .leading, spacing: 8) {
-            if !repos.isEmpty || !knowledgeLinks.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        if !repos.isEmpty {
-                            Button {
-                                skipReposForChat.toggle()
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "chevron.left.forwardslash.chevron.right")
-                                        .font(.system(size: 9.5))
-                                    Text(skipReposForChat
-                                        ? "Repos skipped"
-                                        : repos.map { ChatCodeReviewLogic.repoName($0.repoUrl) }.joined(separator: ", "))
-                                        .font(.system(size: 11))
-                                        .strikethrough(skipReposForChat)
-                                }
-                                .foregroundStyle(skipReposForChat ? p.tertiaryText : p.secondaryText)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(p.surface, in: Capsule())
-                                .overlay(Capsule().stroke(p.border))
-                            }
-                            .buttonStyle(.plain)
-                            .help(skipReposForChat ? "Click to include Space repos" : "Click to skip repos for a brainstorm chat")
-                        }
-                        ForEach(knowledgeLinks.prefix(3), id: \.id) { link in
-                            HStack(spacing: 4) {
-                                Image(systemName: link.kind == .folder ? "folder" : "doc.text")
-                                    .font(.system(size: 9.5))
-                                Text(link.kind == .folder ? "\(link.path)/" : link.path)
-                                    .font(.system(size: 11))
-                                    .lineLimit(1)
-                            }
-                            .foregroundStyle(p.secondaryText)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(p.surface, in: Capsule())
-                            .overlay(Capsule().stroke(p.border))
-                        }
-                    }
-                }
-            }
-
             ChatComposerSlot(
                 chatId: nil,
                 session: nil,
@@ -522,341 +470,87 @@ struct SpaceScreen: View {
                 onStartLiveVoice: {
                     context.navigate("/chat")
                 },
+                prefill: composerPrefill,
+                onPrefillApplied: { token in
+                    if composerPrefill?.token == token {
+                        composerPrefill = nil
+                    }
+                },
                 inline: true,
-                placeholderOverride: "New chat in \(space.name)"
+                placeholderOverride: "Ask \(activePersona?.name ?? "Assistant") to work on \(space.name)\u{2026}"
             )
+
+            if !repos.isEmpty || hasInstructions || !knowledgeLinks.isEmpty || hasMemory {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        if !repos.isEmpty {
+                            contextChip(
+                                skipReposForChat
+                                    ? "Repos skipped"
+                                    : repos.map { ChatCodeReviewLogic.repoName($0.repoUrl) }.joined(separator: ", "),
+                                icon: "chevron.left.forwardslash.chevron.right",
+                                included: !skipReposForChat,
+                                help: skipReposForChat ? "Click to include Space repos" : "Click to skip repos for a brainstorm chat",
+                                p: p
+                            ) {
+                                skipReposForChat.toggle()
+                            }
+                            .accessibilityValue(skipReposForChat ? "Skipped" : "Included")
+                        }
+                        if hasInstructions {
+                            contextChip("Instructions", icon: "text.alignleft", help: "Show \(space.name)\u{2019}s instructions", p: p) {
+                                showContextPanel()
+                            }
+                        }
+                        if !knowledgeLinks.isEmpty {
+                            contextChip("Knowledge \(knowledgeLinks.count)", icon: "folder", help: "Show linked Knowledge", p: p) {
+                                showContextPanel()
+                            }
+                        }
+                        if hasMemory {
+                            contextChip("Memory", icon: "brain", help: space.spaceMemory ? "Memories stay in \(space.name)" : "Shares general memory", p: p) {
+                                showContextPanel()
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 4)
+                }
+            }
 
             if let composerError {
                 Text(composerError)
                     .font(.system(size: 12))
                     .foregroundStyle(theme.swiftUIColor("pill-blocked-fg", fallback: .red))
-            } else {
-                Text(SpacesLogic.usesSummary(for: space))
-                    .font(.system(size: 12))
-                    .foregroundStyle(p.tertiaryText)
                     .padding(.horizontal, 4)
             }
         }
     }
 
-    // MARK: - In Flight
-
-    private func inFlightSection(
-        runningChats: [API.ChatSession],
-        branches: [API.ChatSpaceBranch],
-        p: NativePalette
+    private func contextChip(
+        _ label: String,
+        icon: String,
+        included: Bool = true,
+        help: String,
+        p: NativePalette,
+        action: @escaping () -> Void
     ) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("In Flight")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(p.text)
-                Spacer()
-                if !branches.isEmpty {
-                    Button {
-                        syncBranches()
-                    } label: {
-                        HStack(spacing: 4) {
-                            if syncingBranches {
-                                ProgressView().controlSize(.mini)
-                            } else {
-                                Image(systemName: "arrow.clockwise")
-                                    .font(.system(size: 10.5))
-                            }
-                            Text(syncingBranches ? "Checking PRs\u{2026}" : "Refresh PRs")
-                                .font(.system(size: 11))
-                        }
-                        .foregroundStyle(p.secondaryText)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(syncingBranches)
-                    .help("Check GitHub for merged or closed pull requests")
-                }
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: icon)
+                    .font(.system(size: 9.5))
+                Text(label)
+                    .font(.system(size: theme.pointSize(.small) - 1))
+                    .strikethrough(!included)
+                    .lineLimit(1)
             }
-
-            VStack(spacing: 6) {
-                ForEach(runningChats, id: \.id) { chat in
-                    Button {
-                        context.navigate("/chat/\(chat.id)")
-                    } label: {
-                        HStack(spacing: 8) {
-                            Circle()
-                                .fill(chat.state == .running
-                                    ? theme.swiftUIColor("state-done", fallback: .green)
-                                    : theme.swiftUIColor("state-human", fallback: .purple))
-                                .frame(width: 7, height: 7)
-                            Text(chat.title.isEmpty ? "Untitled chat" : chat.title)
-                                .font(.system(size: 13, weight: .medium))
-                                .foregroundStyle(p.text)
-                                .lineLimit(1)
-                            Spacer()
-                            Text(chat.state == .running ? "Running" : "\(chat.unread) unread")
-                                .font(.system(size: 11))
-                                .foregroundStyle(p.secondaryText)
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(p.surface, in: RoundedRectangle(cornerRadius: 8))
-                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border))
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                ForEach(branches.prefix(6), id: \.spaceBranchKey) { b in
-                    HStack(spacing: 8) {
-                        Image(systemName: "arrow.triangle.branch")
-                            .font(.system(size: 11))
-                            .foregroundStyle(p.accent)
-                        Text(b.branch)
-                            .font(.system(size: 12, weight: .medium, design: .monospaced))
-                            .foregroundStyle(p.text)
-                            .lineLimit(1)
-                        Text(ChatCodeReviewLogic.repoName(b.repoUrl))
-                            .font(.system(size: 11))
-                            .foregroundStyle(p.tertiaryText)
-                        Text(SpacesLogic.branchStatusLabel(for: b))
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(p.secondaryText)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(p.background, in: Capsule())
-                            .overlay(Capsule().stroke(p.border))
-                        Spacer()
-                        if let prUrl = b.prUrl, !prUrl.isEmpty {
-                            Button(b.prNumber.map { "PR #\($0) \u{2197}" } ?? "PR \u{2197}") {
-                                context.openExternal(prUrl)
-                            }
-                            .buttonStyle(.plain)
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(p.accent)
-                        }
-                        Button("Chat \u{2192}") { context.navigate("/chat/\(b.chatId)") }
-                            .buttonStyle(.plain)
-                            .font(.system(size: 11))
-                            .foregroundStyle(p.secondaryText)
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(p.surface, in: RoundedRectangle(cornerRadius: 8))
-                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border))
-                }
-            }
+            .foregroundStyle(included ? p.secondaryText : p.tertiaryText)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(p.surface, in: Capsule())
+            .overlay(Capsule().stroke(p.border))
         }
-    }
-
-    // MARK: - Optional Flat Tasks
-
-    private func tasksSection(space: API.ChatSpace, tasks: [API.ChatSpaceTask], p: NativePalette) -> some View {
-        let openCount = tasks.filter { !$0.done }.count
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Tasks")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(p.text)
-                if openCount > 0 {
-                    Text("\(openCount)")
-                        .font(.system(size: 11))
-                        .foregroundStyle(p.tertiaryText)
-                }
-                Spacer()
-                Button {
-                    showTasksComposer.toggle()
-                } label: {
-                    Label(showTasksComposer ? "Done" : "Add task", systemImage: showTasksComposer ? "checkmark" : "plus")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(p.secondaryText)
-                }
-                .buttonStyle(.plain)
-            }
-
-            if showTasksComposer {
-                HStack(spacing: 8) {
-                    TextField("Add a task for \(space.name)\u{2026}", text: $newTaskTitle)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 13))
-                        .onSubmit { createTask(space: space) }
-                    Button(addingTask ? "Adding\u{2026}" : "Add") { createTask(space: space) }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                        .disabled(addingTask || newTaskTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
-
-            if !tasks.isEmpty {
-                VStack(spacing: 0) {
-                    ForEach(tasks, id: \.id) { task in
-                        HStack(spacing: 10) {
-                            Button {
-                                toggleTask(space: space, task: task)
-                            } label: {
-                                Image(systemName: task.done ? "checkmark.circle.fill" : "circle")
-                                    .font(.system(size: 14))
-                                    .foregroundStyle(task.done ? p.accent : p.tertiaryText)
-                            }
-                            .buttonStyle(.plain)
-
-                            Text(task.title)
-                                .font(.system(size: 13))
-                                .foregroundStyle(task.done ? p.tertiaryText : p.text)
-                                .strikethrough(task.done)
-                                .lineLimit(2)
-
-                            Spacer(minLength: 8)
-
-                            if let cid = task.chatId, !cid.isEmpty {
-                                Button("Open chat") { context.navigate("/chat/\(cid)") }
-                                    .buttonStyle(.plain)
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(p.accent)
-                            } else if !task.done {
-                                Button("Start chat \u{2192}") {
-                                    startTaskChat(space: space, task: task)
-                                }
-                                .buttonStyle(.plain)
-                                .font(.system(size: 11))
-                                .foregroundStyle(p.secondaryText)
-                            }
-
-                            Button {
-                                deleteTask(space: space, taskId: task.id)
-                            } label: {
-                                Image(systemName: "xmark")
-                                    .font(.system(size: 10))
-                                    .foregroundStyle(p.tertiaryText)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        .padding(.vertical, 7)
-                        .padding(.horizontal, 6)
-                        .background(
-                            context.find.matches(task.title) ? p.selected : Color.clear,
-                            in: RoundedRectangle(cornerRadius: 6)
-                        )
-                        .id("task:\(task.id)")
-                        Divider()
-                    }
-                }
-            }
-        }
-    }
-
-    // MARK: - Chat List
-
-    private func chatsSection(
-        space: API.ChatSpace,
-        chatsEntry: QueryEntry<API.ListChatsResponse>,
-        p: NativePalette
-    ) -> some View {
-        let sorted = SpacesLogic.sortChats(chatsEntry.data?.chats ?? [], sort: chatSort)
-        let visible = showAllChats ? sorted : Array(sorted.prefix(SpacesLogic.pageChatsLimit))
-        let remaining = sorted.count - visible.count
-
-        return VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text("Chats")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(p.text)
-                Spacer()
-                Picker("Sort", selection: $chatSort) {
-                    ForEach(SpacesLogic.ChatSort.allCases) { s in
-                        Text(s.label).tag(s)
-                    }
-                }
-                .labelsHidden()
-                .pickerStyle(.menu)
-                .frame(width: 100)
-            }
-            .padding(.bottom, 10)
-
-            Divider()
-
-            if let error = chatsEntry.error {
-                Text("Couldn\u{2019}t load chats: \(error.userMessage)")
-                    .font(.system(size: 13))
-                    .foregroundStyle(theme.swiftUIColor("pill-blocked-fg", fallback: .red))
-                    .padding(.vertical, 14)
-            } else if chatsEntry.data == nil && chatsEntry.isFetching {
-                ProgressView().controlSize(.small).padding(.vertical, 16)
-            } else if sorted.isEmpty {
-                Text("No chats in \(space.name) yet. Start one above.")
-                    .font(.system(size: 13))
-                    .foregroundStyle(p.secondaryText)
-                    .padding(.vertical, 18)
-            } else {
-                ForEach(visible, id: \.id) { chat in
-                    Button {
-                        context.navigate("/chat/\(chat.id)")
-                    } label: {
-                        HStack(spacing: 12) {
-                            VStack(alignment: .leading, spacing: 3) {
-                                HStack(spacing: 6) {
-                                    if chat.state == .running {
-                                        Circle()
-                                            .fill(theme.swiftUIColor("state-done", fallback: .green))
-                                            .frame(width: 6, height: 6)
-                                    } else if chat.scheduledTask?.isPersistentThread == true {
-                                        Image(systemName: "clock")
-                                            .font(.system(size: 11, weight: .medium))
-                                            .foregroundStyle(p.accent)
-                                    }
-                                    Text(chat.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Untitled chat" : chat.title)
-                                        .font(.system(size: 14))
-                                        .foregroundStyle(p.text)
-                                        .lineLimit(1)
-                                    if let sched = chat.scheduledTask, sched.isPersistentThread {
-                                        Text(ScheduledLogic.compactCadence(sched))
-                                            .font(.system(size: 11, weight: .medium))
-                                            .foregroundStyle(p.secondaryText)
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 2)
-                                            .background(p.surface, in: Capsule())
-                                            .overlay(Capsule().stroke(p.border, lineWidth: 1))
-                                    }
-                                }
-                                Text(chat.preview ?? "No replies yet")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(p.tertiaryText)
-                                    .lineLimit(1)
-                            }
-                            Spacer(minLength: 8)
-                            Text(APIDate.shortAgo(chat.lastMessageAt ?? chat.createdAt))
-                                .font(.system(size: 11))
-                                .foregroundStyle(p.tertiaryText)
-                            WorkPersonaAvatarView(
-                                id: chat.persona?.id,
-                                handle: nil,
-                                name: chat.persona?.name ?? "Assistant",
-                                size: 18,
-                                active: false
-                            )
-                        }
-                        .padding(.vertical, 10)
-                        .padding(.horizontal, 6)
-                        .background(
-                            context.find.matches(Self.chatSearchText(chat)) ? p.selected : Color.clear,
-                            in: RoundedRectangle(cornerRadius: 6)
-                        )
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .id("chat:\(chat.id)")
-                    Divider()
-                }
-                if remaining > 0 {
-                    Button("Show \(remaining) more") {
-                        showAllChats = true
-                    }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 13))
-                    .foregroundStyle(p.accent)
-                    .padding(.top, 12)
-                }
-            }
-        }
-    }
-
-    private static func chatSearchText(_ chat: API.ChatSession) -> String {
-        [chat.title, chat.preview ?? "", chat.persona?.name ?? ""].joined(separator: " ")
+        .buttonStyle(.plain)
+        .help(help)
     }
 
     private func spaceTile(name: String, color: API.ChatSpaceColor, size: CGFloat) -> some View {
@@ -868,6 +562,63 @@ struct SpaceScreen: View {
             .background(bg, in: RoundedRectangle(cornerRadius: 8))
     }
 
+    // MARK: - Context Panel
+
+    private func contextPanel(space: API.ChatSpace) -> some View {
+        SpaceContextPanel(
+            spaceId: space.id,
+            onEditSpace: { beginEditing(space) },
+            onManageSources: { showSourcesSheet = true },
+            onClose: { setContextPanel(open: false) }
+        )
+    }
+
+    private func toggleContextPanel() {
+        setContextPanel(open: !(isNarrow ? narrowPanelOpen : contextPanelOpen))
+    }
+
+    private func showContextPanel() {
+        setContextPanel(open: true)
+    }
+
+    /// Docked (wide) state persists; the narrow window's floating panel is only for this visit.
+    private func setContextPanel(open: Bool) {
+        withAnimation(.easeInOut(duration: 0.18)) {
+            if isNarrow {
+                narrowPanelOpen = open
+            } else {
+                contextPanelOpen = open
+            }
+        }
+    }
+
+    private func focusComposer() {
+        prefillToken += 1
+        composerPrefill = ChatComposerPrefill(token: prefillToken, text: "")
+    }
+
+    // MARK: - Find
+
+    private func reveal(_ target: SpaceBoardLogic.FindTarget, board: SpaceBoardLogic.Board, proxy: ScrollViewProxy) {
+        let anchor: String
+        switch target {
+        case .row(let section, let chatId):
+            if section == .done { showDone = true }
+            anchor = "row:\(chatId)"
+        case .attention(let id):
+            anchor = "attention:\(id)"
+        case .task(let id):
+            if board.doneTasks.contains(where: { $0.id == id }) { showDone = true }
+            anchor = "task:\(id)"
+        case .conversation(let index, let chatId):
+            if index >= SpacesLogic.pageChatsLimit { showAllChats = true }
+            anchor = "chat:\(chatId)"
+        }
+        withAnimation(.easeOut(duration: 0.16)) {
+            proxy.scrollTo(anchor, anchor: .center)
+        }
+    }
+
     // MARK: - Chrome & Mutations
 
     private func chromeFingerprint(
@@ -875,24 +626,20 @@ struct SpaceScreen: View {
         sources: [API.ChatSpaceSource],
         reposCount: Int,
         linksCount: Int,
-        branchesCount: Int,
-        activeBranchesCount: Int,
         personasCount: Int,
         spacesCount: Int,
         chatsCount: Int,
-        allInFlightCount: Int = 0
+        allInFlightCount: Int
     ) -> String {
-        "\(space?.id ?? "")|\(space?.name ?? "")|\(space?.coordinatorChatId ?? "")|\(space?.instructions.count ?? 0)|\(space?.spaceMemory ?? false)|\(space?.personaId ?? "")|\(space?.sourceCount ?? 0)|\(sources.count)|\(reposCount)|\(linksCount)|\(branchesCount)|\(activeBranchesCount)|\(personasCount)|\(spacesCount)|\(chatsCount)|\(allInFlightCount)|\(editing)|\(inspectorOpen)|\(inspectorTabId)"
+        "\(space?.id ?? "")|\(space?.name ?? "")|\(space?.coordinatorChatId ?? "")|\(space?.instructions.count ?? 0)|\(space?.spaceMemory ?? false)|\(space?.personaId ?? "")|\(space?.sourceCount ?? 0)|\(sources.count)|\(reposCount)|\(linksCount)|\(personasCount)|\(spacesCount)|\(chatsCount)|\(allInFlightCount)|\(editing)|\(inspectorOpen)|\(inspectorTabId)"
     }
 
     private func publishChrome(
         space: API.ChatSpace?,
-        repos: [API.ChatSpaceRepository],
-        branches: [API.ChatSpaceBranch],
         personas: [API.Persona],
         spaces: [API.ChatSpace],
         chats: [API.ChatSession],
-        allSpaceChats: [API.ChatSession] = []
+        allSpaceChats: [API.ChatSession]
     ) {
         let nav = SpacesLogic.navModel(
             spaces: spaces,
@@ -921,26 +668,17 @@ struct SpaceScreen: View {
             ),
         ]
 
-        var tabs: [InspectorTab] = [
-            InspectorTab(id: "context", label: "Context", icon: "sidebar", kind: .native),
+        // Space context lives in the page's own Context panel; the shell inspector keeps the
+        // cross-app drawers (Related Context and the companion chat), closed by default.
+        let tabs: [InspectorTab] = [
             InspectorTab(id: "related", label: "Related", icon: "sparkles", kind: .native),
+            InspectorTab(id: "chat", label: "Chat", icon: "msg", kind: .companion),
         ]
-        let activeBranchesCount = SpacesLogic.activeBranches(branches).count
-        if !repos.isEmpty || !branches.isEmpty {
-            tabs.append(InspectorTab(
-                id: "branches",
-                label: "Branches",
-                icon: "branch",
-                kind: .native,
-                badge: activeBranchesCount == 0 ? nil : NavBadge(text: "\(activeBranchesCount)")
-            ))
-        }
-        tabs.append(InspectorTab(id: "chat", label: "Chat", icon: "msg", kind: .companion))
 
         let inspector = InspectorModel(
             id: "space:\(space.id)",
             open: inspectorOpen,
-            activeTabId: tabs.contains(where: { $0.id == inspectorTabId }) ? inspectorTabId : "context",
+            activeTabId: tabs.contains(where: { $0.id == inspectorTabId }) ? inspectorTabId : "related",
             tabs: tabs,
             companion: CompanionContext(path: "/spaces/\(space.id)")
         )
@@ -953,30 +691,17 @@ struct SpaceScreen: View {
         )
     }
 
-    private func installInspectorView(space: API.ChatSpace?) {
+    private func installInspectorView() {
         let currentSpaceId = spaceId
         let currentTheme = theme
         let ctx = context
         ctx.inspectorView = { tabId in
-            guard !currentSpaceId.isEmpty else { return nil }
-            if tabId == "related" {
-                return AnyView(
-                    RelatedContextInspectorView(kind: "space", sourceId: currentSpaceId)
-                        .id("related:space:\(currentSpaceId)")
-                        .environment(ctx)
-                        .environment(\.vesperTheme, currentTheme)
-                )
-            }
-            guard tabId == "context" || tabId == "branches" else { return nil }
+            guard !currentSpaceId.isEmpty, tabId == "related" else { return nil }
             return AnyView(
-                SpaceContextInspectorView(
-                    spaceId: currentSpaceId,
-                    tabId: tabId,
-                    onEditSpace: { if let space { beginEditing(space) } },
-                    onManageSources: { showSourcesSheet = true }
-                )
-                .environment(ctx)
-                .environment(\.vesperTheme, currentTheme)
+                RelatedContextInspectorView(kind: "space", sourceId: currentSpaceId)
+                    .id("related:space:\(currentSpaceId)")
+                    .environment(ctx)
+                    .environment(\.vesperTheme, currentTheme)
             )
         }
     }
@@ -1144,69 +869,6 @@ struct SpaceScreen: View {
         startSpaceChat(space: space, taskId: task.id, initialBody: task.title)
     }
 
-    private func createTask(space: API.ChatSpace) {
-        let title = newTaskTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !title.isEmpty, !addingTask else { return }
-        addingTask = true
-        Task {
-            defer { addingTask = false }
-            do {
-                _ = try await context.store.mutate(
-                    API.createChatSpaceTask(spaceId: space.id, body: API.NewChatSpaceTask(title: title)),
-                    invalidating: QueryInvalidation(resources: ["spaces"])
-                )
-                newTaskTitle = ""
-            } catch {
-                context.showToast(ToastItemModel(id: "space.task.add", title: (error as? APIError)?.userMessage ?? error.localizedDescription, tone: .error))
-            }
-        }
-    }
-
-    private func toggleTask(space: API.ChatSpace, task: API.ChatSpaceTask) {
-        Task {
-            do {
-                _ = try await context.store.mutate(
-                    API.updateChatSpaceTask(spaceId: space.id, taskId: task.id, body: API.ChatSpaceTaskPatch(done: !task.done)),
-                    invalidating: QueryInvalidation(resources: ["spaces"])
-                )
-            } catch {
-                context.showToast(ToastItemModel(id: "space.task.toggle", title: (error as? APIError)?.userMessage ?? error.localizedDescription, tone: .error))
-            }
-        }
-    }
-
-    private func deleteTask(space: API.ChatSpace, taskId: String) {
-        Task {
-            do {
-                _ = try await context.store.mutate(
-                    API.deleteChatSpaceTask(spaceId: space.id, taskId: taskId),
-                    invalidating: QueryInvalidation(resources: ["spaces"])
-                )
-            } catch {
-                context.showToast(ToastItemModel(id: "space.task.del", title: (error as? APIError)?.userMessage ?? error.localizedDescription, tone: .error))
-            }
-        }
-    }
-
-    private func syncBranches() {
-        guard !syncingBranches, !spaceId.isEmpty else { return }
-        syncingBranches = true
-        Task {
-            defer { syncingBranches = false }
-            do {
-                let refreshed = try await context.store.mutate(
-                    API.syncChatSpaceBranches(spaceId: spaceId),
-                    invalidating: QueryInvalidation(resources: ["chat-spaces", "spaces"])
-                )
-                context.store.setData(
-                    API.ListChatSpaceBranchesResponse(branches: refreshed.branches),
-                    for: branchesRequest
-                )
-            } catch {
-                context.showToast(ToastItemModel(id: "space.branches.sync", title: (error as? APIError)?.userMessage ?? error.localizedDescription, tone: .error))
-            }
-        }
-    }
 
     private func syncWatches() {
         for key in watchedKeys { context.store.stopObserving(key) }
@@ -1226,11 +888,23 @@ struct SpaceScreen: View {
             watch(tasksRequest)
             watch(branchesRequest)
             watch(chatsRequest)
+            watch(inboxRequest)
+            watch(proposalsRequest)
         }
         watch(Self.personasRequest)
         watch(Self.modelsRequest)
         watch(Self.spacesRequest)
         watch(SpacesLogic.allSpaceChatsRequest)
+    }
+
+    /// Coordinator threads feed the board only while the space has a Coordinator.
+    private func syncCoordinatorWatches(enabled: Bool) {
+        for key in coordinatorWatchedKeys { context.store.stopObserving(key) }
+        coordinatorWatchedKeys = []
+        guard enabled, !spaceId.isEmpty else { return }
+        context.store.observe(threadsRequest)
+        context.store.load(threadsRequest)
+        coordinatorWatchedKeys = [threadsRequest.key]
     }
 }
 

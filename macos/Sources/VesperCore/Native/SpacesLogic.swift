@@ -167,29 +167,6 @@ public enum SpacesLogic {
         return parts.joined(separator: " \u{00B7} ")
     }
 
-    public static func usesSummary(for space: API.ChatSpace) -> String {
-        var parts: [String] = []
-        if !space.instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            parts.append("\(space.name)\u{2019}s instructions")
-        }
-        if let rc = space.repoCount, rc > 0 {
-            parts.append("\(rc) repo\(rc == 1 ? "" : "s")")
-        }
-        if let kc = space.knowledgeCount, kc > 0 {
-            parts.append("\(kc) Knowledge link\(kc == 1 ? "" : "s")")
-        }
-        if space.sourceCount > 0 {
-            parts.append("\(space.sourceCount) source\(space.sourceCount == 1 ? "" : "s")")
-        }
-        if space.spaceMemory {
-            parts.append("space memory")
-        }
-        guard !parts.isEmpty else { return "New chats here start in \(space.name)." }
-        let last = parts.removeLast()
-        if parts.isEmpty { return "Uses \(last)" }
-        return "Uses \(parts.joined(separator: ", ")) and \(last)"
-    }
-
     public static func buildAboutInspectorSections(
         space: API.ChatSpace,
         sources: [API.ChatSpaceSource],

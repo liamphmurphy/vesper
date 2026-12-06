@@ -37,13 +37,307 @@ public enum MissionControlLogic {
 
         public var label: String {
             switch self {
-            case .all: "All"
+            case .all: "To check"
             case .moved: "Moved"
             case .kept: "Kept"
             case .dryRun: "Dry-Run"
             case .undone: "Undone"
             }
         }
+    }
+
+    // MARK: - Urgency Lanes
+
+    /// Where a queue item sits in the triage list, most urgent first. `QueueFilter` stays the
+    /// server's clear scope; lanes are how the screen groups and narrows the queue.
+    public enum QueueLane: String, CaseIterable, Sendable, Hashable, Identifiable {
+        /// An agent is parked until you decide: open approvals and pending PR pushes.
+        case unblock
+        /// Knowledge edits and PR pushes already on their way.
+        case review
+        /// Mail Butler filings and due follow-ups.
+        case mail
+        /// Inbox items shared for your information.
+        case later
+
+        public var id: String { rawValue }
+
+        /// The navigator row's title.
+        public var label: String {
+            switch self {
+            case .unblock: "Unblock agents"
+            case .review: "Reviews"
+            case .mail: "Mail triage"
+            case .later: "Later"
+            }
+        }
+
+        /// The small-caps header above the lane's rows.
+        public var sectionTitle: String {
+            switch self {
+            case .unblock: "BLOCKING AN AGENT"
+            case .review: "REVIEWS"
+            case .mail: "MAIL TRIAGE"
+            case .later: "LATER"
+            }
+        }
+
+        /// The navigator dot, row icon and header count colour.
+        public var tone: Tone {
+            switch self {
+            case .unblock: .human
+            case .review: .accent
+            case .mail: .done
+            case .later: .neutral
+            }
+        }
+
+        /// The number key that shows this lane; `1` shows every lane.
+        public var shortcutKey: String {
+            switch self {
+            case .unblock: "2"
+            case .review: "3"
+            case .mail: "4"
+            case .later: "5"
+            }
+        }
+    }
+
+    public static func lane(for item: QueueItem) -> QueueLane {
+        switch item.payload {
+        case .inbox(let inboxItem):
+            return inboxItem.needsYou ? .unblock : .later
+        case .pushRequest(let req):
+            return req.state == .pending ? .unblock : .review
+        case .knowledgeReview:
+            return .review
+        case .mailTriage, .followup:
+            return .mail
+        }
+    }
+
+    /// The `buildQueue` filter that shows a lane: the Mail lane lists the whole Butler log
+    /// (so its subfilters apply); every other lane narrows the "All" queue.
+    public static func filter(for lane: QueueLane?) -> QueueFilter {
+        lane == .mail ? .mail : .all
+    }
+
+    public struct LaneCounts: Sendable, Equatable {
+        public let unblock: Int
+        public let review: Int
+        public let mail: Int
+        public let later: Int
+        /// Creation time of the oldest item outside Later, for the "oldest 2h" headline.
+        public let oldestNeedsYouAt: String?
+
+        public init(unblock: Int = 0, review: Int = 0, mail: Int = 0, later: Int = 0, oldestNeedsYouAt: String? = nil) {
+            self.unblock = unblock
+            self.review = review
+            self.mail = mail
+            self.later = later
+            self.oldestNeedsYouAt = oldestNeedsYouAt
+        }
+
+        public var total: Int { unblock + review + mail + later }
+
+        /// Everything but Later: what the "N need you" headline counts.
+        public var needYou: Int { unblock + review + mail }
+
+        /// `nil` is every lane.
+        public func count(for lane: QueueLane?) -> Int {
+            switch lane {
+            case nil: total
+            case .unblock: unblock
+            case .review: review
+            case .mail: mail
+            case .later: later
+            }
+        }
+    }
+
+    public static func laneCounts(for items: [QueueItem]) -> LaneCounts {
+        var counts: [QueueLane: Int] = [:]
+        var oldest: (date: Date, iso: String)?
+        for item in items {
+            let itemLane = Self.lane(for: item)
+            counts[itemLane, default: 0] += 1
+            guard itemLane != .later, let date = APIDate.parse(item.createdAt) else { continue }
+            if let current = oldest, current.date <= date { continue }
+            oldest = (date, item.createdAt)
+        }
+        return LaneCounts(
+            unblock: counts[.unblock] ?? 0,
+            review: counts[.review] ?? 0,
+            mail: counts[.mail] ?? 0,
+            later: counts[.later] ?? 0,
+            oldestNeedsYouAt: oldest?.iso
+        )
+    }
+
+    public struct LaneGroup: Sendable, Equatable, Identifiable {
+        public let lane: QueueLane
+        public var items: [QueueItem]
+
+        public var id: QueueLane { lane }
+    }
+
+    /// Consecutive runs of `items` that share a lane, in the order `buildQueue` sorted them.
+    public static func groupedByLane(_ items: [QueueItem]) -> [LaneGroup] {
+        var groups: [LaneGroup] = []
+        for item in items {
+            let itemLane = Self.lane(for: item)
+            if let last = groups.indices.last, groups[last].lane == itemLane {
+                groups[last].items.append(item)
+            } else {
+                groups.append(LaneGroup(lane: itemLane, items: [item]))
+            }
+        }
+        return groups
+    }
+
+    /// The header row: "3 need you" with "1 blocking an agent · oldest 2h" beside it, or
+    /// "All clear" with what's left for later.
+    public static func headline(for counts: LaneCounts, now: Date = Date()) -> (title: String, detail: String) {
+        guard counts.needYou > 0 else {
+            let detail = counts.later > 0 ? "\(counts.later) saved for later" : "Nothing is waiting on you."
+            return ("All clear", detail)
+        }
+        var parts: [String] = []
+        if counts.unblock > 0 {
+            parts.append("\(counts.unblock) blocking \(counts.unblock == 1 ? "an agent" : "agents")")
+        }
+        if let oldest = counts.oldestNeedsYouAt {
+            parts.append("oldest \(APIDate.waited(oldest, now: now))")
+        }
+        return ("\(counts.needYou) \(counts.needYou == 1 ? "needs" : "need") you", parts.joined(separator: " · "))
+    }
+
+    /// The detail pane's "Blocking Judy" pill, for items in the Unblock lane only.
+    public static func blockingLabel(for item: QueueItem) -> String? {
+        guard lane(for: item) == .unblock else { return nil }
+        let name: String? = switch item.payload {
+        case .inbox(let inboxItem): inboxItem.agent?.name
+        case .pushRequest(let req): req.persona?.name
+        case .knowledgeReview, .mailTriage, .followup: nil
+        }
+        guard let name, !name.isEmpty else { return "Blocking an agent" }
+        return "Blocking \(name)"
+    }
+
+    /// The key the selected row's keycap shows: what its main action is bound to.
+    public static func primaryKey(for item: QueueItem) -> String? {
+        if item.canApprove { return "A" }
+        if item.canUndo { return "U" }
+        switch item.payload {
+        case .inbox, .followup: return "E"
+        case .pushRequest, .knowledgeReview, .mailTriage: break
+        }
+        return item.openHref == nil ? nil : "\u{21B5}"
+    }
+
+    // MARK: - Why It's Here
+
+    /// One sentence on why an item waits in the queue, for the detail pane's "Why it's here" card.
+    public static func whyHere(_ item: QueueItem, now: Date = Date()) -> String {
+        switch item.payload {
+        case .inbox(let inboxItem):
+            let summary = inboxItem.summary.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !summary.isEmpty { return summary }
+            let who = inboxItem.agent?.name ?? "An agent"
+            return inboxItem.needsYou ? "\(who) is waiting on you to decide." : "\(who) shared this for your information."
+        case .pushRequest(let req):
+            let who = req.persona?.name ?? "The agent"
+            if req.state == .pending {
+                return "\(who) finished the work and is waiting on you to approve the push. The pull request opens right after."
+            }
+            if req.state == .staging {
+                return "\(who) is staging this branch. It moves to Unblock agents once the turn finishes."
+            }
+            return "Pushing to GitHub now. The pull request opens when the push lands."
+        case .knowledgeReview(let rev):
+            let count = max(rev.pendingChangeIndices.count, rev.changes.count)
+            if count == 0 { return "A suggested edit to this page is waiting on your review." }
+            return "An agent suggested \(count) \(count == 1 ? "edit" : "edits") to this page."
+        case .mailTriage(let entry):
+            let reason = entry.reason.trimmingCharacters(in: .whitespacesAndNewlines)
+            let because = reason.isEmpty ? "" : " (\(reason))"
+            if entry.undoneAt?.value != nil {
+                return "You moved this back to \(entry.sourceFolder)."
+            }
+            if entry.action == .keep {
+                return "Mail Butler kept this in \(entry.sourceFolder)\(because)."
+            }
+            if entry.dryRun {
+                return "Mail Butler would file this to \(entry.targetFolder)\(because). Dry-run only: nothing moved."
+            }
+            return "Mail Butler filed this to \(entry.targetFolder)\(because). Undo if it belongs in your Inbox."
+        case .followup(let followup):
+            guard followup.isWaitingFor else { return "You snoozed this thread and it's due again." }
+            let since = APIDate.parse(followup.createdAt) ?? APIDate.parse(followup.dueAt) ?? now
+            let days = max(0, Int(now.timeIntervalSince(since) / 86_400))
+            if days == 0 { return "Waiting on their reply since today." }
+            return "Waiting \(days) \(days == 1 ? "day" : "days") on their reply."
+        }
+    }
+
+    // MARK: - Shell Navigator
+
+    /// What a click in Mission Control's sidebar asks for.
+    public enum NavCommand: Sendable, Equatable {
+        /// `nil` is every lane.
+        case selectLane(QueueLane?)
+        case openMailRules
+    }
+
+    public static let navId = "mission"
+    public static let allLanesNavItemId = "lane:all"
+    public static let mailRulesNavItemId = "mission:mail-rules"
+
+    public static func laneNavItemId(_ lane: QueueLane?) -> String {
+        lane.map { "lane:\($0.rawValue)" } ?? allLanesNavItemId
+    }
+
+    /// The sidebar: a QUEUE section with one row per lane (plus "All that needs you"), and an
+    /// ALSO section that opens the Mail Butler rules.
+    public static func navModel(lane: QueueLane?, counts: LaneCounts, mailRulesCount: Int) -> NavModel {
+        let all = NavItem(
+            id: allLanesNavItemId,
+            title: "All that needs you",
+            status: .accent,
+            trailing: "\(counts.total)"
+        )
+        let lanes = QueueLane.allCases.map { lane in
+            NavItem(
+                id: laneNavItemId(lane),
+                title: lane.label,
+                status: lane.tone,
+                trailing: "\(counts.count(for: lane))"
+            )
+        }
+        let rules = NavItem(
+            id: mailRulesNavItemId,
+            title: "Mail rules (\(mailRulesCount))",
+            icon: "mail"
+        )
+        return NavModel(
+            id: navId,
+            title: "Mission Control",
+            sections: [
+                NavSection(id: "mission-queue", title: "QUEUE", items: [all] + lanes),
+                NavSection(id: "mission-also", title: "ALSO", items: [rules]),
+            ],
+            selectedId: laneNavItemId(lane)
+        )
+    }
+
+    public static func navCommand(for command: NativeCommand) -> NavCommand? {
+        guard case .navActivate(let navigatorId, let itemId, _) = command, navigatorId == navId else { return nil }
+        if itemId == mailRulesNavItemId { return .openMailRules }
+        if itemId == allLanesNavItemId { return .selectLane(nil) }
+        guard itemId.hasPrefix("lane:"), let lane = QueueLane(rawValue: String(itemId.dropFirst("lane:".count))) else {
+            return nil
+        }
+        return .selectLane(lane)
     }
 
     // MARK: - Live Fleet
@@ -58,6 +352,8 @@ public enum MissionControlLogic {
         public let kind: FleetKind
         public let title: String
         public let subtitle: String
+        /// Who is doing the work, for the running strip's "Persona · title" chip; `nil` for workflows.
+        public let personaName: String?
         public let spaceName: String?
         public let spaceColor: String?
         public let statusLabel: String
@@ -94,6 +390,7 @@ public enum MissionControlLogic {
                 kind: .chat(chat),
                 title: chat.title.isEmpty ? "Untitled chat" : chat.title,
                 subtitle: subtitleParts.joined(separator: " · "),
+                personaName: personaName,
                 spaceName: chat.space?.name,
                 spaceColor: chat.space?.color.rawValue,
                 statusLabel: "Running",
@@ -118,6 +415,7 @@ public enum MissionControlLogic {
                 kind: .workflow(run),
                 title: run.name.isEmpty ? "Workflow run" : run.name,
                 subtitle: stepSummary,
+                personaName: nil,
                 spaceName: "Workflow",
                 spaceColor: nil,
                 statusLabel: run.state == .waiting ? "Waiting" : "Running",
@@ -157,6 +455,8 @@ public enum MissionControlLogic {
         case pushRequest(MissionPushRequest)
         case knowledgeReview(PendingKnowledgeReview)
         case mailTriage(API.MailTriageLogEntry)
+        /// A due Mail follow-up: a thread waiting on someone's reply, or a snooze that ran out.
+        case followup(MailFollowup)
     }
 
     public struct QueueItem: Sendable, Equatable, Identifiable {
@@ -182,6 +482,8 @@ public enum MissionControlLogic {
         public let pushes: Int
         public let knowledge: Int
         public let mail: Int
+        /// Lane counts over the "All" queue, before search.
+        public let lanes: LaneCounts
 
         public func count(for filter: QueueFilter) -> Int {
             switch filter {
@@ -195,13 +497,16 @@ public enum MissionControlLogic {
     }
 
     /// Combines open Inbox items, pending PR push requests, pending Knowledge reviews,
-    /// and recent Mail Butler triage entries into a single keyboard-navigable decision queue.
+    /// recent Mail Butler triage entries and due Mail follow-ups into a single keyboard-navigable
+    /// decision queue, sorted by urgency lane. `lane` narrows the result to one lane.
     public static func buildQueue(
         inboxItems: [API.InboxItem],
         pushRequests: [MissionPushRequest],
         knowledgeReviews: [PendingKnowledgeReview],
         mailEntries: [API.MailTriageLogEntry],
+        followups: [MailFollowup] = [],
         filter: QueueFilter = .all,
+        lane: QueueLane? = nil,
         mailSubfilter: MailSubfilter = .all,
         search: String = ""
     ) -> (items: [QueueItem], counts: QueueCounts) {
@@ -279,8 +584,7 @@ public enum MissionControlLogic {
             )
         }
 
-        let filteredMail = filterMailEntries(mailEntries, subfilter: mailSubfilter)
-        let mailRows: [QueueItem] = filteredMail.map { entry in
+        func mailRow(_ entry: API.MailTriageLogEntry) -> QueueItem {
             let isUndone = entry.undoneAt?.value != nil
             let isMoved = entry.action == .move
             let kindLabel: String = {
@@ -312,28 +616,54 @@ public enum MissionControlLogic {
                 payload: .mailTriage(entry)
             )
         }
+        let mailRows = filterMailEntries(mailEntries, subfilter: mailSubfilter).map(mailRow)
 
-        // In "All", include actionable Mail Butler moves (non-undone moves & dry-run moves) so the unified
-        // cockpit surfaces recent filings alongside Inbox/PRs/Knowledge without flooding it with kept messages.
-        let mailForAll = mailRows.filter { row in
-            guard case .mailTriage(let entry) = row.payload else { return false }
-            return entry.action == .move && entry.undoneAt?.value == nil
+        let followupRows: [QueueItem] = followups.map { followup in
+            let sub = [followup.displayCounterparty, followup.note].filter { !$0.isEmpty }.joined(separator: " · ")
+            return QueueItem(
+                id: "followup:\(followup.id)",
+                filter: .mail,
+                kindLabel: followup.kindLabel,
+                tone: "human",
+                title: followup.subject.isEmpty ? "(No subject)" : followup.subject,
+                subtitle: sub,
+                scope: followup.folder,
+                createdAt: followup.createdAt.isEmpty ? followup.dueAt : followup.createdAt,
+                priority: 3,
+                canApprove: false,
+                canDeny: false,
+                canUndo: false,
+                openHref: "/mail",
+                payload: .followup(followup)
+            )
         }
+        // Actionable Mail Butler moves (non-undone moves & dry-run moves): what the Mail lane counts and lists
+        // by default, so the queue surfaces recent filings without flooding it with kept messages. Built from
+        // the whole log so picking a history subfilter doesn't change the lane's count or the headline.
+        let mailForAll = mailEntries
+            .filter { $0.action == .move && $0.undoneAt?.value == nil }
+            .map(mailRow)
 
+        let allRows = inboxRows + pushRows + knowledgeRows + mailForAll + followupRows
         let counts = QueueCounts(
-            all: inboxRows.count + pushRows.count + knowledgeRows.count + mailForAll.count,
+            all: allRows.count,
             inbox: inboxRows.count,
             pushes: pushRows.count,
             knowledge: knowledgeRows.count,
-            mail: mailEntries.count
+            mail: mailEntries.count + followupRows.count,
+            lanes: laneCounts(for: allRows)
         )
 
         var selected: [QueueItem] = switch filter {
-        case .all: inboxRows + pushRows + knowledgeRows + mailForAll
+        case .all: allRows
         case .inbox: inboxRows
         case .pushes: pushRows
         case .knowledge: knowledgeRows
-        case .mail: mailRows
+        // "To check" lists exactly what the lane counts; the other subfilters browse the log's history.
+        case .mail: mailSubfilter == .all ? mailForAll + followupRows : mailRows
+        }
+        if let lane {
+            selected = selected.filter { Self.lane(for: $0) == lane }
         }
 
         let needle = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -346,7 +676,11 @@ public enum MissionControlLogic {
             }
         }
 
+        let laneOrder = Dictionary(uniqueKeysWithValues: QueueLane.allCases.enumerated().map { ($1, $0) })
         selected.sort { lhs, rhs in
+            let lLane = laneOrder[Self.lane(for: lhs)] ?? 0
+            let rLane = laneOrder[Self.lane(for: rhs)] ?? 0
+            if lLane != rLane { return lLane < rLane }
             if filter == .all && lhs.priority != rhs.priority {
                 return lhs.priority < rhs.priority
             }
@@ -446,7 +780,8 @@ public enum MissionControlLogic {
     }
 
     /// Computes what "Clear All" will clear for the currently visible queue items.
-    /// In-flight push requests (`staging` / `pushing`) are intentionally excluded.
+    /// In-flight push requests (`staging` / `pushing`) and Mail follow-ups are intentionally excluded.
+    /// A lane view passes `filter(for: lane)` as the scope: the IDs are explicit either way.
     public static func clearPlan(for items: [QueueItem], filter: QueueFilter) -> ClearPlan {
         var inboxIds: [String] = []
         var pushRequestIds: [String] = []
@@ -465,6 +800,9 @@ public enum MissionControlLogic {
                 knowledgeReviewIds.append(rev.id)
             case .mailTriage(let entry):
                 mailTriageIds.append(entry.id)
+            case .followup:
+                // Follow-ups aren't part of the server's clear request; E dismisses them one at a time.
+                break
             }
         }
 
