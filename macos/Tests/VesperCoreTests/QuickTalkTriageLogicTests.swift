@@ -25,6 +25,7 @@ struct QuickTalkTriageLogicTests {
         let json = """
         [
           {"id":"approval:1","kind":"approval","needs_you":true,"title":"Push feat/demo","summary":"Push branch","href":"/chat/1","project":"","ticket_key":"","created_at":"2026-12-03T00:00:00Z","resolved":false,"read":false},
+          {"id":"approval:cleared","kind":"approval","needs_you":true,"title":"Cleared item","summary":"Already cleared","href":"/chat/2","project":"","ticket_key":"","created_at":"2026-12-03T00:00:00Z","resolved":false,"read":true},
           {"id":"merged:2","kind":"merged","needs_you":false,"title":"PR merged","summary":"Done","href":"/tickets/1","project":"","ticket_key":"","created_at":"2026-12-03T00:00:00Z","resolved":false,"read":false}
         ]
         """
@@ -32,6 +33,7 @@ struct QuickTalkTriageLogicTests {
         let spoken = QuickTalkTriageLogic.spokenSummary(for: items)
         #expect(spoken.contains("1 item waiting on you"))
         #expect(spoken.contains("First: Push feat/demo"))
+        #expect(!spoken.contains("Cleared item"))
         #expect(!spoken.contains("PR merged"))
     }
 }

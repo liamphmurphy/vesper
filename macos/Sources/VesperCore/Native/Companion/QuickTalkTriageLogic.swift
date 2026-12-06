@@ -73,7 +73,7 @@ public enum QuickTalkTriageLogic {
 
     /// Formats pending *Needs You* items into a concise spoken readout.
     public static func spokenSummary(for items: [API.InboxItem]) -> String {
-        let pending = items.filter { $0.needsYou && !$0.resolved }
+        let pending = items.filter { $0.needsYou && !$0.resolved && !$0.read }
         guard !pending.isEmpty else {
             return "Nothing is waiting on you right now. Say a note or reminder to capture it."
         }

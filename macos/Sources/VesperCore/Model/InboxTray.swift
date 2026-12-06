@@ -48,7 +48,7 @@ public enum InboxTray {
         isOpen(item) && (!item.needsYou || item.kind == "mention")
     }
 
-    /// Needs you: open needs_you items by urgency, longest wait first. Updates: the rest, newest first, read or not.
+    /// Needs you: open needs_you items by urgency, longest wait first. Updates: open updates, newest first.
     public static func items(_ items: [InboxItem], updatesLimit: Int = 30) -> InboxTrayItems {
         func age(_ i: InboxItem) -> Date { parseISODate(i.createdAt) }
         let needs = items.filter { $0.needsYou && isOpen($0) }.sorted {
@@ -58,12 +58,12 @@ public enum InboxTray {
             if a != b { return a < b }
             return $0.id < $1.id
         }
-        let updates = Array(items.filter { !$0.needsYou }.sorted {
+        let updates = Array(items.filter { !$0.needsYou && isOpen($0) }.sorted {
             let a = age($0), b = age($1)
             if a != b { return a > b }
             return $0.id < $1.id
         }.prefix(updatesLimit))
-        return InboxTrayItems(needs: needs, updates: updates, unread: updates.filter(isOpen).map(\.id))
+        return InboxTrayItems(needs: needs, updates: updates, unread: updates.map(\.id))
     }
 
     public static func action(kind: String, hasRun: Bool = true) -> InboxTrayAction {

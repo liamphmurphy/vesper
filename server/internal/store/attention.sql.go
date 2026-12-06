@@ -225,13 +225,14 @@ WITH items AS (
 )
 SELECT items.id, items.kind, items.title, items.summary, items.href, items.project, items.ticket_key, items.created_at, items.resolved,
  items.run_id, items.artifact_id, items.chat_id, items.space_id, ag.id AS agent_id, coalesce(ag.handle,'')::text AS agent_handle, coalesce(ag.name,'')::text AS agent_name, coalesce(ag.color_index,0)::int AS agent_color_index,
- (rd.read_at IS NOT NULL AND rd.read_at>=items.created_at)::boolean AS read,
- (count(*) FILTER (WHERE NOT items.resolved AND NOT coalesce(rd.read_at>=items.created_at,false)) OVER ())::int AS unread_count
+ false::boolean AS read,
+ (count(*) FILTER (WHERE NOT items.resolved) OVER ())::int AS unread_count
 FROM items LEFT JOIN inbox_reads rd ON rd.user_id=$1 AND rd.item_id=items.id
 LEFT JOIN agents ag ON ag.id=items.agent_id
 WHERE ($2::text IS NULL OR items.project=$2)
   AND ($3::uuid IS NULL OR items.space_id=$3)
-ORDER BY items.resolved, (rd.read_at IS NOT NULL AND rd.read_at>=items.created_at),
+  AND (rd.read_at IS NULL OR rd.read_at<items.created_at)
+ORDER BY items.resolved,
  CASE WHEN items.kind IN ('merged','pr_approved') OR (items.kind='scheduled' AND items.summary NOT LIKE 'Failed: %') THEN 2 WHEN items.kind='mention' THEN 1 ELSE 0 END,
  items.created_at DESC,items.id LIMIT 500
 `
@@ -315,7 +316,7 @@ func (q *Queries) ListInbox(ctx context.Context, arg ListInboxParams) ([]ListInb
 }
 
 const readInboxItem = `-- name: ReadInboxItem :exec
-INSERT INTO inbox_reads (user_id,item_id) VALUES ($1,$2)
+INSERT INTO inbox_reads (user_id,item_id,read_at) VALUES ($1,$2,clock_timestamp())
 ON CONFLICT (user_id,item_id) DO UPDATE SET read_at=clock_timestamp()
 `
 
@@ -330,8 +331,8 @@ func (q *Queries) ReadInboxItem(ctx context.Context, arg ReadInboxItemParams) er
 }
 
 const readInboxItems = `-- name: ReadInboxItems :exec
-INSERT INTO inbox_reads (user_id,item_id)
-SELECT $1::uuid, unnest($2::text[])
+INSERT INTO inbox_reads (user_id,item_id,read_at)
+SELECT $1::uuid, unnest($2::text[]), clock_timestamp()
 ON CONFLICT (user_id,item_id) DO UPDATE SET read_at=clock_timestamp()
 `
 

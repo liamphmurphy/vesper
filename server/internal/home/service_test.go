@@ -163,4 +163,88 @@ func TestHomeServiceCardsLensFilteringAndCustomAppFeed(t *testing.T) {
 	if len(sumAfter.Cards) != 0 {
 		t.Fatalf("expected 0 engineering cards after dismiss, got: %+v", sumAfter.Cards)
 	}
+	var remainingCards int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM home_cards WHERE id = $1`, cardUUID).Scan(&remainingCards); err != nil {
+		t.Fatalf("count home_cards: %v", err)
+	}
+	if remainingCards != 0 {
+		t.Fatalf("expected dismissed home card to be deleted, found %d row(s)", remainingCards)
+	}
+}
+
+func TestHomeSummaryExcludesClearedInboxNotifications(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := testdb.New(t)
+	if _, err := seed.Run(ctx, pool, seed.Options{Demo: true}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	q := store.New(pool)
+	u, err := q.GetLocalUser(ctx)
+	if err != nil {
+		t.Fatalf("local user: %v", err)
+	}
+
+	svc := &home.Service{Pool: pool, Q: q}
+	now := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
+
+	beforeRows, err := q.ListInbox(ctx, store.ListInboxParams{UserID: u.ID, WorkspaceID: u.WorkspaceID})
+	if err != nil {
+		t.Fatalf("ListInbox before: %v", err)
+	}
+	var openIDs []string
+	for _, r := range beforeRows {
+		if !r.Resolved {
+			openIDs = append(openIDs, r.ID)
+		}
+	}
+	if len(openIDs) == 0 {
+		t.Fatal("expected seeded workspace to have open inbox notifications")
+	}
+
+	sumBefore, err := svc.Summary(ctx, u.WorkspaceID, u.ID, "Liam", home.LensAll, now)
+	if err != nil {
+		t.Fatalf("Summary before: %v", err)
+	}
+	inboxBefore := 0
+	for _, item := range sumBefore.WaitingItems {
+		if item.Kind == "inbox" {
+			inboxBefore++
+		}
+	}
+	if inboxBefore == 0 {
+		t.Fatalf("expected inbox notifications in Home waiting_items before clear, got: %+v", sumBefore.WaitingItems)
+	}
+
+	// Clearing all open inbox items must remove them from ListInbox and Home's Waiting for you list.
+	if err := q.ReadInboxItems(ctx, store.ReadInboxItemsParams{UserID: u.ID, ItemIds: openIDs}); err != nil {
+		t.Fatalf("ReadInboxItems: %v", err)
+	}
+
+	afterRows, err := q.ListInbox(ctx, store.ListInboxParams{UserID: u.ID, WorkspaceID: u.WorkspaceID})
+	if err != nil {
+		t.Fatalf("ListInbox after: %v", err)
+	}
+	clearedSet := make(map[string]struct{}, len(openIDs))
+	for _, id := range openIDs {
+		clearedSet[id] = struct{}{}
+	}
+	for _, r := range afterRows {
+		if _, wasCleared := clearedSet[r.ID]; wasCleared {
+			t.Fatalf("cleared notification %q still returned by ListInbox (read=%v resolved=%v)", r.ID, r.Read, r.Resolved)
+		}
+	}
+
+	sumAfter, err := svc.Summary(ctx, u.WorkspaceID, u.ID, "Liam", home.LensAll, now)
+	if err != nil {
+		t.Fatalf("Summary after: %v", err)
+	}
+	for _, item := range sumAfter.WaitingItems {
+		if item.Kind == "inbox" {
+			t.Fatalf("cleared inbox notification %q (%s) still appears on Home waiting_items", item.TargetID, item.Title)
+		}
+	}
+	if sumAfter.Counts.Approvals != sumAfter.Counts.PendingPushes {
+		t.Fatalf("cleared inbox approvals still counted on Home: approvals=%d pending_pushes=%d", sumAfter.Counts.Approvals, sumAfter.Counts.PendingPushes)
+	}
 }

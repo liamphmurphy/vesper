@@ -1236,7 +1236,7 @@ public enum MailClientDate: Sendable {
 // MARK: - API Request Builders
 
 public enum MailClientAPI {
-    public static let mailInvalidation = QueryInvalidation(prefixes: [["mail"]])
+    public static let mailInvalidation = QueryInvalidation(prefixes: [["mail"], ["home"]])
 
     /// GET /api/v1/mail/providers
     public static func providers() -> APIRequest<MailProvidersResponse> {
