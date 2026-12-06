@@ -80,6 +80,12 @@ struct SpaceContextInspectorView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .onAppear {
+            context.store.load(spaceRequest)
+            context.store.load(reposRequest)
+            context.store.load(knowledgeRequest)
+            context.store.load(sourcesRequest)
+            context.store.load(branchesRequest)
+            context.store.load(Self.personasRequest)
             context.store.load(Self.connectorsRequest)
         }
         .task(id: addingKnowledge) {
@@ -137,14 +143,29 @@ struct SpaceContextInspectorView: View {
             .controlSize(.mini)
 
             if let memLabel = SpacesLogic.memoryCountLabel(space.memoryCount) {
-                HStack(spacing: 5) {
-                    Image(systemName: "brain")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(p.tertiaryText)
-                    Text(memLabel)
-                        .font(.system(size: 11))
-                        .foregroundStyle(p.secondaryText)
+                Button {
+                    context.navigate("/customization?space=\(space.id)")
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "brain")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(p.accent)
+                        Text(memLabel)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(p.text)
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(p.tertiaryText)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(p.surface, in: RoundedRectangle(cornerRadius: 6))
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border.opacity(0.7), lineWidth: 1))
+                    .contentShape(RoundedRectangle(cornerRadius: 6))
                 }
+                .buttonStyle(.plain)
+                .help("Open \(space.name) memories and overrides in Settings")
             }
 
             Toggle(isOn: Binding(

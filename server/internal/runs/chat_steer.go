@@ -2,6 +2,7 @@ package runs
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path"
@@ -246,6 +247,70 @@ func (s *Service) ListPendingChatApprovals(ctx context.Context, ws, user, id uui
 		return nil, err
 	}
 	return q.ListPendingApprovalsForChat(ctx, chat.ID)
+}
+
+// ClaimedSteer is a pending mid-turn steer atomically claimed for external
+// delivery through a harness lifecycle hook or Vesper MCP tool response.
+type ClaimedSteer struct {
+	ID            uuid.UUID `json:"id"`
+	Body          string    `json:"body"`
+	Formatted     string    `json:"formatted"`
+	FilePath      *string   `json:"file_path,omitempty"`
+	LineNumber    *int32    `json:"line_number,omitempty"`
+	EndLineNumber *int32    `json:"end_line_number,omitempty"`
+}
+
+const maxClaimedSteersPerBatch = 16
+
+// ClaimPendingChatSteers atomically claims pending mid-turn steers for runID,
+// marks them delivered, and records chat_steered lifecycle events so hooks and
+// MCP tool responses provide identical provenance to native stdio steering.
+func (s *Service) ClaimPendingChatSteers(ctx context.Context, runID uuid.UUID, channel string) ([]ClaimedSteer, string, error) {
+	if s == nil || s.Pool == nil || runID == uuid.Nil {
+		return nil, "", nil
+	}
+	q := store.New(s.Pool)
+	var claimed []ClaimedSteer
+	var parts []string
+	for len(claimed) < maxClaimedSteersPerBatch {
+		st, err := q.ClaimNextChatSteer(ctx, runID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			break
+		}
+		if err != nil {
+			return claimed, strings.Join(parts, "\n\n---\n\n"), err
+		}
+		formatted := FormatSteerDelivery(st)
+		payload := map[string]any{
+			"state":    "chat_steered",
+			"steer_id": st.ID,
+			"body":     st.Body,
+		}
+		if channel != "" {
+			payload["channel"] = channel
+		}
+		if st.FilePath != nil && *st.FilePath != "" {
+			payload["file_path"] = *st.FilePath
+		}
+		if st.LineNumber != nil {
+			payload["line_number"] = *st.LineNumber
+		}
+		if raw, merr := json.Marshal(payload); merr == nil {
+			if eerr := q.AddRunEvent(ctx, store.AddRunEventParams{RunID: runID, Type: "lifecycle", Payload: raw}); eerr != nil {
+				return claimed, strings.Join(parts, "\n\n---\n\n"), eerr
+			}
+		}
+		claimed = append(claimed, ClaimedSteer{
+			ID:            st.ID,
+			Body:          st.Body,
+			Formatted:     formatted,
+			FilePath:      st.FilePath,
+			LineNumber:    st.LineNumber,
+			EndLineNumber: st.EndLineNumber,
+		})
+		parts = append(parts, formatted)
+	}
+	return claimed, strings.Join(parts, "\n\n---\n\n"), nil
 }
 
 // FallbackChatSteerToInterrupt converts a steer that the active harness session

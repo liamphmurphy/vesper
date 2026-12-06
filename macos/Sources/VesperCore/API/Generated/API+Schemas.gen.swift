@@ -4698,6 +4698,7 @@ extension API {
 
     public struct ChatHarnessModels: Codable, Sendable, Equatable {
         public var available: Swift.Bool
+        public var capabilities: HarnessCapabilities?
         /// True while initial model discovery is pending; clients should poll until it finishes
         public var checking: Swift.Bool?
         public var harness: Harness
@@ -4708,6 +4709,7 @@ extension API {
 
         public init(
             available: Swift.Bool,
+            capabilities: HarnessCapabilities? = nil,
             checking: Swift.Bool? = nil,
             harness: Harness,
             label: Swift.String,
@@ -4715,6 +4717,7 @@ extension API {
             unavailableReason: Swift.String? = nil
         ) {
             self.available = available
+            self.capabilities = capabilities
             self.checking = checking
             self.harness = harness
             self.label = label
@@ -4724,6 +4727,7 @@ extension API {
 
         enum CodingKeys: Swift.String, CodingKey {
             case available
+            case capabilities
             case checking
             case harness
             case label
@@ -4734,6 +4738,7 @@ extension API {
         public init(from decoder: any Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             self.available = try c.decode(Swift.Bool.self, forKey: .available)
+            self.capabilities = try c.decodeIfPresent(HarnessCapabilities.self, forKey: .capabilities)
             self.checking = try c.decodeIfPresent(Swift.Bool.self, forKey: .checking)
             self.harness = try c.decode(Harness.self, forKey: .harness)
             self.label = try c.decode(Swift.String.self, forKey: .label)
@@ -4744,6 +4749,7 @@ extension API {
         public func encode(to encoder: any Encoder) throws {
             var c = encoder.container(keyedBy: CodingKeys.self)
             try c.encode(available, forKey: .available)
+            try c.encodeIfPresent(capabilities, forKey: .capabilities)
             try c.encodeIfPresent(checking, forKey: .checking)
             try c.encode(harness, forKey: .harness)
             try c.encode(label, forKey: .label)
@@ -13811,6 +13817,73 @@ extension API {
             try c.encodeIfPresent(usageCheckedAt, forKey: .usageCheckedAt)
             try c.encode(usageChecking, forKey: .usageChecking)
             try c.encode(windows, forKey: .windows)
+        }
+    }
+
+    public struct HarnessCapabilities: Codable, Sendable, Equatable {
+        /// True when the harness reports USD cost directly rather than Vesper estimating from tokens
+        public var nativeCost: Swift.Bool
+        /// True when the harness natively discovers Vesper skills directories
+        public var nativeSkills: Swift.Bool
+        /// True for lightweight local/offline harnesses
+        public var offlineTier: Swift.Bool
+        /// True when the harness's built-in web search exposes structured URLs to fetch_url (Vesper's web_search MCP tool works everywhere)
+        public var searchResultUrls: Swift.Bool
+        /// True when mid-turn steers join the active turn without aborting it
+        public var steer: Swift.Bool
+        /// True when in-turn subagent delegation is supported
+        public var subagents: Swift.Bool
+        /// True when inline image attachments are supported in chat turns
+        public var vision: Swift.Bool
+
+        public init(
+            nativeCost: Swift.Bool,
+            nativeSkills: Swift.Bool,
+            offlineTier: Swift.Bool,
+            searchResultUrls: Swift.Bool,
+            steer: Swift.Bool,
+            subagents: Swift.Bool,
+            vision: Swift.Bool
+        ) {
+            self.nativeCost = nativeCost
+            self.nativeSkills = nativeSkills
+            self.offlineTier = offlineTier
+            self.searchResultUrls = searchResultUrls
+            self.steer = steer
+            self.subagents = subagents
+            self.vision = vision
+        }
+
+        enum CodingKeys: Swift.String, CodingKey {
+            case nativeCost = "native_cost"
+            case nativeSkills = "native_skills"
+            case offlineTier = "offline_tier"
+            case searchResultUrls = "search_result_urls"
+            case steer
+            case subagents
+            case vision
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.nativeCost = try c.decode(Swift.Bool.self, forKey: .nativeCost)
+            self.nativeSkills = try c.decode(Swift.Bool.self, forKey: .nativeSkills)
+            self.offlineTier = try c.decode(Swift.Bool.self, forKey: .offlineTier)
+            self.searchResultUrls = try c.decode(Swift.Bool.self, forKey: .searchResultUrls)
+            self.steer = try c.decode(Swift.Bool.self, forKey: .steer)
+            self.subagents = try c.decode(Swift.Bool.self, forKey: .subagents)
+            self.vision = try c.decode(Swift.Bool.self, forKey: .vision)
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(nativeCost, forKey: .nativeCost)
+            try c.encode(nativeSkills, forKey: .nativeSkills)
+            try c.encode(offlineTier, forKey: .offlineTier)
+            try c.encode(searchResultUrls, forKey: .searchResultUrls)
+            try c.encode(steer, forKey: .steer)
+            try c.encode(subagents, forKey: .subagents)
+            try c.encode(vision, forKey: .vision)
         }
     }
 

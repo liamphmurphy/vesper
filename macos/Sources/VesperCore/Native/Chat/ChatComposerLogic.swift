@@ -939,6 +939,89 @@ public enum ChatComposerSendLogic {
     }
 }
 
+/// Pure capability-driven copy and affordance helpers for Chat Composer and
+/// Live Turn Workbench so UI controls reflect server-reported harness capabilities
+/// honestly without branching on vendor harness names.
+public enum ChatHarnessCapabilityLogic {
+    public static func capabilities(
+        for harness: API.Harness?,
+        in harnessModels: [API.ChatHarnessModels]
+    ) -> API.HarnessCapabilities? {
+        guard let harness else { return nil }
+        return harnessModels.first(where: { $0.harness == harness })?.capabilities
+    }
+
+    public static func supportsSteer(_ caps: API.HarnessCapabilities?) -> Bool {
+        caps?.steer ?? true
+    }
+
+    public static func supportsVision(_ caps: API.HarnessCapabilities?) -> Bool {
+        caps?.vision ?? true
+    }
+
+    public static func isOfflineTier(_ caps: API.HarnessCapabilities?) -> Bool {
+        caps?.offlineTier ?? false
+    }
+
+    public static func modeLabel(_ mode: ChatSendMode, supportsSteer: Bool) -> String {
+        if mode == .steer && !supportsSteer {
+            return "Redirect"
+        }
+        return mode.label
+    }
+
+    public static func actionLabel(_ mode: ChatSendMode, supportsSteer: Bool) -> String {
+        if mode == .steer && !supportsSteer {
+            return "Interrupt & Steer"
+        }
+        return mode.actionLabel
+    }
+
+    public static func modeHint(_ mode: ChatSendMode, supportsSteer: Bool) -> String {
+        if mode == .steer && !supportsSteer {
+            return "This harness can\u{2019}t steer mid-turn; sending interrupts the current turn and redirects it"
+        }
+        return mode.hint
+    }
+
+    public static func placeholder(_ mode: ChatSendMode, personaName: String, supportsSteer: Bool) -> String {
+        if mode == .steer && !supportsSteer {
+            return "Interrupt \(personaName) and redirect this turn\u{2026}"
+        }
+        return mode.placeholder(personaName: personaName)
+    }
+
+    public static func attachmentHelpText(supportsVision: Bool) -> String {
+        if supportsVision {
+            return "Attach files or images"
+        }
+        return "Attach text/document files (image vision isn\u{2019}t supported on this offline harness)"
+    }
+
+    public static func liveDiffStatusText(isRunning: Bool, supportsSteer: Bool) -> String {
+        guard isRunning else { return "Latest turn snapshot" }
+        return supportsSteer
+            ? "Streaming live changes — click any diff line to steer"
+            : "Streaming live changes — click any diff line to interrupt & steer"
+    }
+
+    public static func diffLineSteerHelpText(path: String, line: Int, supportsSteer: Bool) -> String {
+        supportsSteer
+            ? "Queue mid-turn steer anchored at \(path):\(line)"
+            : "Interrupt turn and redirect anchored at \(path):\(line) (in-flight steer unavailable on this harness)"
+    }
+
+    public static func offlineTierBadgeSummary(_ caps: API.HarnessCapabilities?) -> String? {
+        guard let caps, caps.offlineTier else { return nil }
+        var notes: [String] = []
+        if !caps.vision { notes.append("no vision") }
+        if !caps.subagents { notes.append("no subagents") }
+        if !caps.steer { notes.append("interrupt-only steer") }
+        if !caps.nativeSkills { notes.append("no native skills") }
+        return notes.isEmpty ? "Offline tier" : "Offline tier (\(notes.joined(separator: ", ")))"
+    }
+}
+
 public struct ChatDictationAnchor: Equatable, Sendable {
     public let prefix: String
     public let suffix: String

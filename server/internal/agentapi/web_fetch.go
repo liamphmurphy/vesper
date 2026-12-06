@@ -82,9 +82,9 @@ func fetchURL(ctx context.Context, d Deps, c agents.Caller, in FetchURLIn) (any,
 			return nil, apperr.Conflict("URL template must appear verbatim in the person's prompt, chat messages, or space instructions")
 		}
 		if !agentdef.CapsOf(run.Harness).SearchResultURLs {
-			return nil, apperr.Conflict("URL must appear verbatim in the person's prompt, chat messages, or space instructions; this harness's web search doesn't report result URLs fetch_url can open")
+			return nil, apperr.Conflict("URL must appear verbatim in the person's prompt, chat messages, space instructions, or a web_search MCP tool result from this run; call web_search first, then fetch a returned URL exactly")
 		}
-		return nil, apperr.Conflict("URL must appear verbatim in the person's prompt, chat messages, space instructions, or one of this run's WebSearch results; search first, then fetch a result URL exactly")
+		return nil, apperr.Conflict("URL must appear verbatim in the person's prompt, chat messages, space instructions, or one of this run's web_search / WebSearch results; search first, then fetch a result URL exactly")
 	}
 
 	filters := make([]webparse.Filter, len(in.Where))

@@ -14,6 +14,18 @@ const sessionMaxScanBytes = 32 << 20
 // mid-turn steering input (by protocol capability or current turn state).
 var ErrSteerUnsupported = errors.New("harness session does not support mid-turn steering")
 
+// ErrSteerDeferred indicates that the harness delivers pending steers via
+// Vesper's hook/MCP claim endpoint rather than runner-pushed stdio messages, so
+// the runner should leave steers pending instead of aborting the turn.
+var ErrSteerDeferred = errors.New("harness session delivers mid-turn steers via external hook or MCP claim")
+
+// ExternalSteerControl is optionally implemented by SessionControl values whose
+// harness claims pending steers through Vesper's hook/MCP endpoints instead of
+// receiving push messages over stdio.
+type ExternalSteerControl interface {
+	ExternalSteerDelivery() bool
+}
+
 // PolicyFunc authorizes a single tool call in-process. Returning allow=false
 // denies the tool with reason. Implementations must fail closed.
 type PolicyFunc func(ctx context.Context, tool string, input map[string]any) (allow bool, reason string)

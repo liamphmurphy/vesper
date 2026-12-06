@@ -118,7 +118,7 @@ func (r *Runner) generateChatSuggestions(ctx context.Context, due store.NextChat
 		return nil
 	}
 	spec := chatSuggestionSpec(due)
-	h, err := harness.For(spec.Harness)
+	h, err := harness.ForConfigured(spec.Harness, r.Cfg.ModelPrices, harness.Usage{})
 	if err != nil {
 		return err
 	}

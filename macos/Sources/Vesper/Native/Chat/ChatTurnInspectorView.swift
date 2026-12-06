@@ -49,6 +49,12 @@ struct ChatTurnInspectorView: View {
         context.store.entry(API.getChat(id: chatId)).data
     }
 
+    private var harnessSupportsSteer: Bool {
+        let models = context.store.entry(API.listChatModels()).data ?? []
+        let caps = ChatHarnessCapabilityLogic.capabilities(for: chat?.harness, in: models)
+        return ChatHarnessCapabilityLogic.supportsSteer(caps)
+    }
+
     private var messages: [API.ChatMessage] {
         context.store.entry(API.listChatMessages(id: chatId, limit: 200)).data?.messages ?? []
     }
@@ -254,7 +260,7 @@ struct ChatTurnInspectorView: View {
             Circle()
                 .fill(summary.isRunning ? p.accent : Color.green)
                 .frame(width: 8, height: 8)
-            Text(summary.isRunning ? "Streaming live changes — click any diff line to steer" : "Latest turn snapshot")
+            Text(ChatHarnessCapabilityLogic.liveDiffStatusText(isRunning: summary.isRunning, supportsSteer: harnessSupportsSteer))
                 .font(.system(size: theme.pointSize(.small), weight: .semibold))
                 .foregroundStyle(p.text)
                 .lineLimit(1)
@@ -438,7 +444,7 @@ struct ChatTurnInspectorView: View {
                                                     )
                                             }
                                             .buttonStyle(.plain)
-                                            .help("Queue mid-turn steer anchored at \(file.path):\(ln)")
+                                            .help(ChatHarnessCapabilityLogic.diffLineSteerHelpText(path: file.path, line: ln, supportsSteer: harnessSupportsSteer))
                                         } else {
                                             Color.clear.frame(width: 16, height: 16)
                                         }

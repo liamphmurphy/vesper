@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/liamphmurphy/vesper/server/internal/agentdef"
 	"github.com/liamphmurphy/vesper/server/internal/api"
 	"github.com/liamphmurphy/vesper/server/internal/apperr"
 	"github.com/liamphmurphy/vesper/server/internal/auth"
@@ -562,7 +563,23 @@ func (s *Server) ListChatModels(ctx context.Context, _ api.ListChatModelsRequest
 	}
 	out := make(api.ListChatModels200JSONResponse, 0, len(list))
 	for _, h := range list {
-		item := api.ChatHarnessModels{Harness: api.Harness(h.Harness), Label: h.Label, Available: h.Available, Models: make([]api.ChatModel, len(h.Models))}
+		caps := agentdef.CapsOf(h.Harness)
+		apiCaps := api.HarnessCapabilities{
+			Steer:            caps.Steer,
+			SearchResultUrls: caps.SearchResultURLs,
+			NativeCost:       caps.NativeCost,
+			NativeSkills:     caps.SkillsDir != "",
+			Vision:           caps.Vision,
+			Subagents:        caps.Subagents,
+			OfflineTier:      !caps.FullTier,
+		}
+		item := api.ChatHarnessModels{
+			Harness:      api.Harness(h.Harness),
+			Label:        h.Label,
+			Available:    h.Available,
+			Capabilities: &apiCaps,
+			Models:       make([]api.ChatModel, len(h.Models)),
+		}
 		if h.Checking {
 			item.Checking = &h.Checking
 		}

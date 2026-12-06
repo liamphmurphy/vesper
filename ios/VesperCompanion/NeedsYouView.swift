@@ -21,6 +21,7 @@ struct NeedsYouView: View {
 
     @State private var store: NeedsYouStore
     @State private var showClearDialog = false
+    @State private var clearHapticTick = 0
 
     init(connection: CompanionConnectionManager, badgeCount: Binding<Int>) {
         self.connection = connection
@@ -78,12 +79,18 @@ struct NeedsYouView: View {
                 let clearSummary = CompanionNeedsYouLogic.clearSummary(store.items)
                 if clearSummary.inboxCount > 0 {
                     Button("Clear Inbox Needs You (\(clearSummary.inboxCount))") {
-                        Task { await store.clearInboxNeedsYou() }
+                        Task {
+                            await store.clearInboxNeedsYou()
+                            clearHapticTick += 1
+                        }
                     }
                 }
                 if clearSummary.nonInboxClearableCount > 0 {
                     Button("Clear All (\(clearSummary.totalClearableCount))", role: .destructive) {
-                        Task { await store.clearAllNeedsYou() }
+                        Task {
+                            await store.clearAllNeedsYou()
+                            clearHapticTick += 1
+                        }
                     }
                 }
                 Button("Cancel", role: .cancel) {}
@@ -106,6 +113,7 @@ struct NeedsYouView: View {
             .task(id: connection.state) { await store.load() }
             .onChange(of: connection.eventVersion) { _, _ in store.scheduleRefresh() }
             .onChange(of: store.total, initial: true) { _, total in badgeCount = total }
+            .sensoryFeedback(.warning, trigger: clearHapticTick)
         }
     }
 

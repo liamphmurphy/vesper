@@ -130,9 +130,13 @@ func TestSessionControlSteer(t *testing.T) {
 		}
 	})
 
-	t.Run("antigravity_unsupported", func(t *testing.T) {
-		if err := (&agyControl{}).Steer("anything"); !errors.Is(err, ErrSteerUnsupported) {
-			t.Fatalf("got %v, want ErrSteerUnsupported", err)
+	t.Run("antigravity_external_hook_steer", func(t *testing.T) {
+		ctrl := &agyControl{}
+		if !ctrl.ExternalSteerDelivery() {
+			t.Fatal("antigravity must advertise external hook steer delivery")
+		}
+		if err := ctrl.Steer("anything"); !errors.Is(err, ErrSteerDeferred) {
+			t.Fatalf("got %v, want ErrSteerDeferred", err)
 		}
 	})
 }

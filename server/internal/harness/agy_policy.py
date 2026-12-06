@@ -72,8 +72,53 @@ def list_undelivered(undelivered_dir):
         return set()
 
 
+def claim_steers():
+    """Atomically claim any pending mid-turn chat steers from Vesper.
+
+    Fails open (returns "") so a transient network error never blocks a turn.
+    Subagent runs never drain parent chat steers.
+    """
+    steer_url = os.environ.get("VESPER_STEER_URL", "").strip()
+    token = os.environ.get("VESPER_POLICY_TOKEN", "").strip()
+    if not steer_url or not token or os.environ.get("VESPER_SUBAGENT_JOB_ID", "").strip():
+        return ""
+    try:
+        headers = {"Content-Type": "application/json", "Authorization": "Bearer " + token}
+        request = urllib.request.Request(steer_url, data=b"{}", headers=headers, method="POST")
+
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                return None
+
+        with urllib.request.build_opener(NoRedirect).open(request, timeout=3) as response:
+            body = json.load(response)
+        combined = body.get("combined", "") if isinstance(body, dict) else ""
+        return combined.strip() if isinstance(combined, str) else ""
+    except Exception:
+        return ""
+
+
+def handle_invocation(hook_name):
+    steers = claim_steers()
+    if not steers:
+        print("{}")
+        return
+    out = {"injectSteps": [{"userMessage": steers}]}
+    if hook_name == "PostInvocation":
+        out["terminationBehavior"] = "force_continue"
+    print(json.dumps(out))
+
+
 def handle_stop(event):
     try:
+        if event.get("terminationReason") == "NO_TOOL_CALL":
+            steers = claim_steers()
+            if steers:
+                print(json.dumps({
+                    "decision": "continue",
+                    "reason": "The person sent a mid-turn steer while you were wrapping up. Address it before finishing:\n\n" + steers,
+                }))
+                return
         if event.get("fullyIdle", True) or event.get("terminationReason") != "NO_TOOL_CALL":
             print(json.dumps({"decision": "allow"}))
             return
@@ -121,9 +166,14 @@ def handle_stop(event):
 def main():
     try:
         event = json.load(sys.stdin)
-        if isinstance(event, dict) and event.get("hookEventName") == "Stop":
-            handle_stop(event)
-            return
+        if isinstance(event, dict):
+            hook_name = event.get("hookEventName")
+            if hook_name == "Stop":
+                handle_stop(event)
+                return
+            if hook_name in ("PreInvocation", "PostInvocation"):
+                handle_invocation(hook_name)
+                return
         call = event["toolCall"]
         args = call.get("args")
         tool, tool_input = canonical(call["name"], args)

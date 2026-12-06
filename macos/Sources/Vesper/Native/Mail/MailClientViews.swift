@@ -183,22 +183,32 @@ struct MailInboxListPane: View {
                 .padding(24)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 4) {
-                        ForEach(messages) { msg in
-                            MailMessageRow(
-                                message: msg,
-                                isSelected: selectedMessageId == msg.id,
-                                onSelect: { onSelectMessage(msg) },
-                                onToggleRead: { onToggleRead(msg) },
-                                onToggleFlag: { onToggleFlag(msg) },
-                                onArchive: { onArchive(msg) },
-                                onSnooze: { onSnooze(msg) },
-                                onWaitForReply: { onWaitForReply(msg) }
-                            )
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 4) {
+                            ForEach(messages) { msg in
+                                MailMessageRow(
+                                    message: msg,
+                                    isSelected: selectedMessageId == msg.id,
+                                    onSelect: { onSelectMessage(msg) },
+                                    onToggleRead: { onToggleRead(msg) },
+                                    onToggleFlag: { onToggleFlag(msg) },
+                                    onArchive: { onArchive(msg) },
+                                    onSnooze: { onSnooze(msg) },
+                                    onWaitForReply: { onWaitForReply(msg) }
+                                )
+                                .id(msg.id)
+                            }
+                        }
+                        .padding(8)
+                    }
+                    .onChange(of: selectedMessageId) { _, nextId in
+                        if let nextId {
+                            withAnimation(.easeOut(duration: 0.14)) {
+                                proxy.scrollTo(nextId, anchor: .center)
+                            }
                         }
                     }
-                    .padding(8)
                 }
             }
 

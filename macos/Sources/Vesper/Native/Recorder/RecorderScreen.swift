@@ -172,10 +172,32 @@ struct RecorderScreen: View {
         engine.isRecording ? activeRecordingId : selectedRecording?.id
     }
 
+    private var recorderFindTexts: [String] {
+        if !showingCapture, let rec = selectedRecording, !rec.segments.isEmpty {
+            return rec.segments.map { "\($0.speaker) \($0.text)" }
+        }
+        return recordings.map { "\($0.title) \($0.summaryMd)" }
+    }
+
     var body: some View {
+        let currentFindTexts = recorderFindTexts
         rightColumn
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(theme.palette.background)
+            .onChange(of: currentFindTexts, initial: true) { _, next in
+                context.find.texts = next
+            }
+            .onChange(of: context.find.current) { _, idx in
+                guard let idx else { return }
+                if !showingCapture, let rec = selectedRecording, !rec.segments.isEmpty {
+                    if idx < rec.segments.count {
+                        highlightedSegmentId = rec.segments[idx].id
+                    }
+                } else if idx < recordings.count {
+                    showingCapture = false
+                    selectedId = recordings[idx].id
+                }
+            }
             .onChange(of: currentChrome, initial: true) { _, next in
                 context.chrome = next
             }
@@ -202,6 +224,7 @@ struct RecorderScreen: View {
                 copilotAutoTask?.cancel()
                 player.stop()
                 context.onCommand = nil
+                context.find.texts = []
             }
             .onChange(of: context.match.query) { _, _ in
                 applyRouteQueryParams()

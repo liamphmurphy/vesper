@@ -16,6 +16,21 @@ public enum FindLogic: Sendable {
         return nil
     }
 
+    /// Extracts the first non-empty trimmed line from a UTF-16 range inside `fullText` (such as an
+    /// `NSTextView.selectedRange()` on a native screen), returning nil if the range is empty or invalid.
+    public static func extractSelectedText(from fullText: String, utf16Range: NSRange) -> String? {
+        guard utf16Range.location != NSNotFound, utf16Range.length > 0 else { return nil }
+        let utf16 = fullText.utf16
+        guard utf16Range.location >= 0,
+              let start = utf16.index(utf16.startIndex, offsetBy: utf16Range.location, limitedBy: utf16.endIndex),
+              let end = utf16.index(start, offsetBy: utf16Range.length, limitedBy: utf16.endIndex),
+              let stringStart = start.samePosition(in: fullText),
+              let stringEnd = end.samePosition(in: fullText) else {
+            return nil
+        }
+        return normalizeSelection(String(fullText[stringStart..<stringEnd]))
+    }
+
     public static func shouldSearch(query: String) -> Bool {
         !query.isEmpty
     }

@@ -149,6 +149,11 @@ struct PRWorkbenchScreen: View {
         let detailEntry = activeTarget.map { context.store.entry(detailRequest(for: $0)) }
         let envelope = detailEntry?.data
         let currentChrome = buildChrome(feed: feed, envelope: envelope)
+        let queueItems = PRWorkbenchLogic.filterAndSort(feed?.items ?? [], scope: scope, search: searchQuery)
+        let detailFiles = envelope?.pr.files ?? []
+        let findTexts: [String] = activeTarget == nil
+            ? queueItems.map(Self.prQueueFindText)
+            : detailFiles.map { "\($0.filename) \($0.patch)" }
 
         Group {
             if let target = activeTarget {
@@ -159,6 +164,13 @@ struct PRWorkbenchScreen: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(p.background)
+        .onChange(of: findTexts, initial: true) { _, next in
+            context.find.texts = next
+        }
+        .onChange(of: context.find.current) { _, idx in
+            guard let idx, activeTarget != nil, idx < detailFiles.count else { return }
+            selectedFilePath = detailFiles[idx].filename
+        }
         .onChange(of: currentChrome, initial: true) { _, next in
             context.chrome = next
         }
@@ -198,6 +210,7 @@ struct PRWorkbenchScreen: View {
         }
         .onDisappear {
             context.onCommand = nil
+            context.find.texts = []
             context.store.stopObserving(listRequest.key)
             if let target = activeTarget {
                 context.store.stopObserving(detailRequest(for: target).key)

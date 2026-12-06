@@ -530,7 +530,7 @@ func TestPersonaDefaultModelAndWorkSync(t *testing.T) {
 		t.Fatalf("agent effort after starting work = %v, want high", opts)
 	}
 	// The UI learns per harness what a turn can do: steer, open search results, load skills.
-	wantCaps := map[string][3]bool{"claude-code": {true, true, true}, "codex": {true, false, true}, "antigravity": {false, false, true}}
+	wantCaps := map[string][3]bool{"claude-code": {true, true, true}, "codex": {true, false, true}, "antigravity": {true, false, true}}
 	for _, h := range detail["harnesses"].([]any) {
 		h := h.(map[string]any)
 		want, ok := wantCaps[h["name"].(string)]

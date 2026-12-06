@@ -97,6 +97,9 @@ struct SpaceScreen: View {
         let models = context.store.entry(Self.modelsRequest).data ?? []
         let spaces = context.store.entry(Self.spacesRequest).data?.spaces ?? []
         let spaceChats = chatsEntry.data?.chats ?? []
+        let sortedChats = SpacesLogic.sortChats(spaceChats, sort: chatSort)
+        let findTexts = tasks.map(\.title) + sortedChats.map(Self.chatSearchText)
+        let allSpaceChats = context.store.entry(SpacesLogic.allSpaceChatsRequest).data?.chats ?? []
 
         Group {
             if let error = spaceEntry.error, space == nil {
@@ -112,47 +115,68 @@ struct SpaceScreen: View {
                 .padding(32)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             } else if let space {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 22) {
-                        headerSection(space: space, p: p)
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 22) {
+                            headerSection(space: space, p: p)
 
-                        if let coordinatorChatId = space.coordinatorChatId, !coordinatorChatId.isEmpty {
-                            coordinatorHubSection(
+                            if let coordinatorChatId = space.coordinatorChatId, !coordinatorChatId.isEmpty {
+                                coordinatorHubSection(
+                                    space: space,
+                                    coordinatorChatId: coordinatorChatId,
+                                    spaceChats: spaceChats,
+                                    p: p
+                                )
+                            }
+
+                            composerCard(
                                 space: space,
-                                coordinatorChatId: coordinatorChatId,
-                                spaceChats: spaceChats,
+                                personas: personas,
+                                defaultPersonaId: personasList?.defaultPersonaId,
+                                models: models,
+                                repos: repos,
+                                knowledgeLinks: knowledgeLinks,
+                                p: p
+                            )
+
+                            let runningChats = SpacesLogic.inFlightChats(spaceChats)
+                            let activeBranches = SpacesLogic.activeBranches(branches)
+                            if !runningChats.isEmpty || !activeBranches.isEmpty {
+                                inFlightSection(runningChats: runningChats, branches: activeBranches, p: p)
+                            }
+
+                            tasksSection(space: space, tasks: tasks, p: p)
+
+                            chatsSection(
+                                space: space,
+                                chatsEntry: chatsEntry,
                                 p: p
                             )
                         }
-
-                        composerCard(
-                            space: space,
-                            personas: personas,
-                            defaultPersonaId: personasList?.defaultPersonaId,
-                            models: models,
-                            repos: repos,
-                            knowledgeLinks: knowledgeLinks,
-                            p: p
-                        )
-
-                        let runningChats = SpacesLogic.inFlightChats(spaceChats)
-                        let activeBranches = SpacesLogic.activeBranches(branches)
-                        if !runningChats.isEmpty || !activeBranches.isEmpty {
-                            inFlightSection(runningChats: runningChats, branches: activeBranches, p: p)
-                        }
-
-                        tasksSection(space: space, tasks: tasks, p: p)
-
-                        chatsSection(
-                            space: space,
-                            chatsEntry: chatsEntry,
-                            p: p
-                        )
+                        .frame(maxWidth: 960, alignment: .leading)
+                        .padding(.horizontal, 36)
+                        .padding(.vertical, 24)
+                        .frame(maxWidth: .infinity)
                     }
-                    .frame(maxWidth: 960, alignment: .leading)
-                    .padding(.horizontal, 36)
-                    .padding(.vertical, 24)
-                    .frame(maxWidth: .infinity)
+                    .onChange(of: context.find.current) { _, idx in
+                        guard let idx else { return }
+                        if idx < tasks.count {
+                            withAnimation(.easeOut(duration: 0.16)) {
+                                proxy.scrollTo("task:\(tasks[idx].id)", anchor: .center)
+                            }
+                        } else {
+                            let chatIdx = idx - tasks.count
+                            if chatIdx < sortedChats.count {
+                                if chatIdx >= SpacesLogic.pageChatsLimit && !showAllChats {
+                                    showAllChats = true
+                                }
+                                let targetId = "chat:\(sortedChats[chatIdx].id)"
+                                withAnimation(.easeOut(duration: 0.16)) {
+                                    proxy.scrollTo(targetId, anchor: .center)
+                                }
+                            }
+                        }
+                    }
                 }
                 .sheet(isPresented: $showSourcesSheet) {
                     SpaceSourcesSheet(spaceId: space.id, spaceName: space.name)
@@ -179,14 +203,18 @@ struct SpaceScreen: View {
             syncWatches()
             installInspectorView(space: space)
         }
-        .onChange(of: chromeFingerprint(space: space, sources: sources, reposCount: repos.count, linksCount: knowledgeLinks.count, branchesCount: branches.count, activeBranchesCount: SpacesLogic.activeBranches(branches).count, personasCount: personas.count, spacesCount: spaces.count, chatsCount: spaceChats.count)) { _, _ in
+        .onChange(of: findTexts, initial: true) { _, next in
+            context.find.texts = next
+        }
+        .onChange(of: chromeFingerprint(space: space, sources: sources, reposCount: repos.count, linksCount: knowledgeLinks.count, branchesCount: branches.count, activeBranchesCount: SpacesLogic.activeBranches(branches).count, personasCount: personas.count, spacesCount: spaces.count, chatsCount: spaceChats.count, allInFlightCount: SpacesLogic.inFlightChats(allSpaceChats).count)) { _, _ in
             publishChrome(
                 space: space,
                 repos: repos,
                 branches: branches,
                 personas: personas,
                 spaces: spaces,
-                chats: spaceChats
+                chats: spaceChats,
+                allSpaceChats: allSpaceChats
             )
         }
         .onAppear {
@@ -196,7 +224,8 @@ struct SpaceScreen: View {
                 branches: branches,
                 personas: personas,
                 spaces: spaces,
-                chats: spaceChats
+                chats: spaceChats,
+                allSpaceChats: allSpaceChats
             )
             installCommands(space: space)
             installInspectorView(space: space)
@@ -208,6 +237,7 @@ struct SpaceScreen: View {
         .onDisappear {
             context.onCommand = nil
             context.inspectorView = nil
+            context.find.texts = []
             for key in watchedKeys { context.store.stopObserving(key) }
             watchedKeys = []
         }
@@ -697,6 +727,12 @@ struct SpaceScreen: View {
                             .buttonStyle(.plain)
                         }
                         .padding(.vertical, 7)
+                        .padding(.horizontal, 6)
+                        .background(
+                            context.find.matches(task.title) ? p.selected : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 6)
+                        )
+                        .id("task:\(task.id)")
                         Divider()
                     }
                 }
@@ -795,9 +831,15 @@ struct SpaceScreen: View {
                             )
                         }
                         .padding(.vertical, 10)
+                        .padding(.horizontal, 6)
+                        .background(
+                            context.find.matches(Self.chatSearchText(chat)) ? p.selected : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 6)
+                        )
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .id("chat:\(chat.id)")
                     Divider()
                 }
                 if remaining > 0 {
@@ -811,6 +853,10 @@ struct SpaceScreen: View {
                 }
             }
         }
+    }
+
+    private static func chatSearchText(_ chat: API.ChatSession) -> String {
+        [chat.title, chat.preview ?? "", chat.persona?.name ?? ""].joined(separator: " ")
     }
 
     private func spaceTile(name: String, color: API.ChatSpaceColor, size: CGFloat) -> some View {
@@ -833,9 +879,10 @@ struct SpaceScreen: View {
         activeBranchesCount: Int,
         personasCount: Int,
         spacesCount: Int,
-        chatsCount: Int
+        chatsCount: Int,
+        allInFlightCount: Int = 0
     ) -> String {
-        "\(space?.id ?? "")|\(space?.name ?? "")|\(space?.coordinatorChatId ?? "")|\(space?.instructions.count ?? 0)|\(space?.spaceMemory ?? false)|\(space?.personaId ?? "")|\(space?.sourceCount ?? 0)|\(sources.count)|\(reposCount)|\(linksCount)|\(branchesCount)|\(activeBranchesCount)|\(personasCount)|\(spacesCount)|\(chatsCount)|\(editing)|\(inspectorOpen)|\(inspectorTabId)"
+        "\(space?.id ?? "")|\(space?.name ?? "")|\(space?.coordinatorChatId ?? "")|\(space?.instructions.count ?? 0)|\(space?.spaceMemory ?? false)|\(space?.personaId ?? "")|\(space?.sourceCount ?? 0)|\(sources.count)|\(reposCount)|\(linksCount)|\(branchesCount)|\(activeBranchesCount)|\(personasCount)|\(spacesCount)|\(chatsCount)|\(allInFlightCount)|\(editing)|\(inspectorOpen)|\(inspectorTabId)"
     }
 
     private func publishChrome(
@@ -844,12 +891,14 @@ struct SpaceScreen: View {
         branches: [API.ChatSpaceBranch],
         personas: [API.Persona],
         spaces: [API.ChatSpace],
-        chats: [API.ChatSession]
+        chats: [API.ChatSession],
+        allSpaceChats: [API.ChatSession] = []
     ) {
         let nav = SpacesLogic.navModel(
             spaces: spaces,
             activeSpaceId: spaceId.isEmpty ? nil : spaceId,
             chats: chats,
+            allSpaceChats: allSpaceChats,
             personas: personas,
             origin: context.baseURL()
         )
@@ -1181,6 +1230,7 @@ struct SpaceScreen: View {
         watch(Self.personasRequest)
         watch(Self.modelsRequest)
         watch(Self.spacesRequest)
+        watch(SpacesLogic.allSpaceChatsRequest)
     }
 }
 

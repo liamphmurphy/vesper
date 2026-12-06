@@ -144,8 +144,14 @@ func TestCapabilitiesMatchAdapters(t *testing.T) {
 			if strings.Contains(md, "## Skills") {
 				t.Error("a harness that discovers skills also got an AGENTS.md skills index")
 			}
-			if err := c.steer(t); errors.Is(err, ErrSteerUnsupported) == caps.Steer {
+			err = c.steer(t)
+			if errors.Is(err, ErrSteerUnsupported) == caps.Steer {
 				t.Errorf("Steer = %v, but the table says steer=%v", err, caps.Steer)
+			}
+			if errors.Is(err, ErrSteerDeferred) {
+				if _, ok := inv.Env["VESPER_STEER_URL"]; !ok {
+					t.Errorf("hook-delivered steer harness missing VESPER_STEER_URL in session env")
+				}
 			}
 
 			evs := c.events(t)

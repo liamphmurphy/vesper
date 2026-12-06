@@ -58,9 +58,9 @@ func (Antigravity) SessionInvocation(ws Workspace, t Turn) (Invocation, error) {
 // CheckTool, streams `session/update`, detects executor errors / 429s, and
 // cancels via `session/cancel`. Image-generation turns use `agy -p` stream-json
 // instead (see agyUsesStreamJSON).
-func (Antigravity) RunSession(ctx context.Context, stdin io.WriteCloser, stdout io.Reader, ws Workspace, t Turn, cb SessionCallbacks) (Result, error) {
+func (a Antigravity) RunSession(ctx context.Context, stdin io.WriteCloser, stdout io.Reader, ws Workspace, t Turn, cb SessionCallbacks) (Result, error) {
 	if agyUsesStreamJSON(t.Spec) {
-		return runAgyStreamSession(stdin, stdout, t.Spec.Model, cb)
+		return runAgyStreamSession(a, stdin, stdout, t.Spec.Model, cb)
 	}
 	noTools := t.Spec.HarnessOptions[agentdef.OptionNoTools] == "true"
 	w := newLineWriter(stdin)
@@ -190,6 +190,7 @@ func (Antigravity) RunSession(ctx context.Context, stdin io.WriteCloser, stdout 
 
 	st := &agySessionState{
 		model:     t.Spec.Model,
+		prices:    a.Prices,
 		sessionID: sid,
 		called:    map[string]bool{},
 		finished:  map[string]bool{},
@@ -330,7 +331,7 @@ func (Antigravity) RunSession(ctx context.Context, stdin io.WriteCloser, stdout 
 
 // OpenSession initializes a persistent `agy acp --stdio` session so follow-up
 // chat turns can send new `session/prompt` calls without restarting the CLI.
-func (Antigravity) OpenSession(ctx context.Context, stdin io.WriteCloser, stdout io.Reader, ws Workspace, t Turn, cb SessionCallbacks) (PersistentSession, error) {
+func (a Antigravity) OpenSession(ctx context.Context, stdin io.WriteCloser, stdout io.Reader, ws Workspace, t Turn, cb SessionCallbacks) (PersistentSession, error) {
 	if agyUsesStreamJSON(t.Spec) {
 		return nil, fmt.Errorf("agy stream-json mode does not support persistent sessions")
 	}
@@ -348,6 +349,7 @@ func (Antigravity) OpenSession(ctx context.Context, stdin io.WriteCloser, stdout
 		sc:      sc,
 		ctrl:    ctrl,
 		noTools: noTools,
+		prices:  a.Prices,
 		nextID:  1,
 		alive:   true,
 	}
@@ -425,6 +427,7 @@ type agyPersistentSession struct {
 	ctrl       *agyControl
 	sid        string
 	noTools    bool
+	prices     map[string]Price
 	nextID     int64
 	lastModel  string
 	lastEffort string
@@ -506,6 +509,7 @@ func (s *agyPersistentSession) RunTurn(ctx context.Context, t Turn, cb SessionCa
 	}
 	st := &agySessionState{
 		model:     t.Spec.Model,
+		prices:    s.prices,
 		sessionID: s.sid,
 		called:    map[string]bool{},
 		finished:  map[string]bool{},
@@ -669,8 +673,12 @@ func (c *agyControl) Interrupt() error {
 	})
 }
 
+func (c *agyControl) ExternalSteerDelivery() bool {
+	return true
+}
+
 func (c *agyControl) Steer(string) error {
-	return ErrSteerUnsupported
+	return ErrSteerDeferred
 }
 
 type agyRPCError struct {
@@ -764,6 +772,7 @@ func handleAgyServerRequest(ctx context.Context, w *lineWriter, fn PolicyFunc, n
 
 type agySessionState struct {
 	model           string
+	prices          map[string]Price
 	sessionID       string
 	res             Result
 	called          map[string]bool
@@ -1029,26 +1038,30 @@ func (s *agySessionState) finishPrompt(resultRaw json.RawMessage, rpcErr *agyRPC
 		s.res.Usage.OutputTokens = u.OutputTokens
 		s.res.Usage.CachedTokens = u.CachedReadTokens
 		s.res.Usage.CacheReportedInputTokens = s.res.Usage.InputTokens
-		s.res.Usage.CostSource = "unknown"
-		s.emit(Event{"usage", map[string]any{
+		known := applyComputedCost(s.model, &s.res.Usage, s.prices)
+		payload := map[string]any{
 			"input_tokens":                s.res.Usage.InputTokens,
 			"output_tokens":               s.res.Usage.OutputTokens,
 			"cached_tokens":               s.res.Usage.CachedTokens,
 			"cache_reported_input_tokens": s.res.Usage.CacheReportedInputTokens,
-			"cost_source":                 "unknown",
-			"cost_known":                  false,
-		}})
+			"cost_source":                 s.res.Usage.CostSource,
+			"cost_known":                  known,
+		}
+		if known {
+			payload["cost_usd"] = s.res.Usage.CostUSD
+		}
+		s.emit(Event{"usage", payload})
 	}
 	if s.res.IsError {
 		s.emit(Event{"error", map[string]any{"message": s.res.Error}})
 	}
 }
 
-func runAgyStreamSession(stdin io.WriteCloser, stdout io.Reader, model string, cb SessionCallbacks) (Result, error) {
+func runAgyStreamSession(a Antigravity, stdin io.WriteCloser, stdout io.Reader, model string, cb SessionCallbacks) (Result, error) {
 	if stdin != nil {
 		_ = stdin.Close()
 	}
-	p := (Antigravity{}).NewParser(model)
+	p := a.NewParser(model)
 	sc := bufio.NewScanner(stdout)
 	sc.Buffer(make([]byte, 256<<10), sessionMaxScanBytes)
 

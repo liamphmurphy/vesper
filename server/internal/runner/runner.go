@@ -155,11 +155,10 @@ func (r *Runner) turn(ctx context.Context, turn store.RunTurn) {
 	if err != nil {
 		log.Warn("avoid limited harness", "err", err)
 	}
-	h, err := harness.For(c.spec.Harness)
+	baseline := harness.Usage{}
 	if agentdef.CapsOf(c.spec.Harness).CumulativeSessionUsage {
-		// Both CLIs report some usage for the whole session when resumed;
-		// the parser subtracts the previous turn's session totals.
-		baseline := harness.Usage{}
+		// CLIs with cumulative session usage report totals for the whole
+		// session when resumed; the parser subtracts the previous turn's totals.
 		if c.run.HarnessSessionID != nil {
 			turns, err := q.ListTurns(ctx, c.run.ID)
 			if err != nil {
@@ -182,12 +181,8 @@ func (r *Runner) turn(ctx context.Context, turn store.RunTurn) {
 				}
 			}
 		}
-		if c.spec.Harness == agentdef.HarnessCodex {
-			h = harness.Codex{Prices: r.Cfg.ModelPrices, Baseline: baseline}
-		} else {
-			h = harness.ClaudeCode{Baseline: baseline}
-		}
 	}
+	h, err := harness.ForConfigured(c.spec.Harness, r.Cfg.ModelPrices, baseline)
 	if err != nil {
 		r.end(ctx, c, "failed", err.Error(), runs.VerbRunFailed)
 		return
@@ -340,11 +335,8 @@ func (r *Runner) turn(ctx context.Context, turn store.RunTurn) {
 				c.run.HarnessSessionID = nil
 				prompt = brief
 				// The fresh session's usage starts from zero.
-				switch c.spec.Harness {
-				case agentdef.HarnessCodex:
-					h = harness.Codex{Prices: r.Cfg.ModelPrices}
-				case agentdef.HarnessClaudeCode:
-					h = harness.ClaudeCode{}
+				if fresh, ferr := harness.ForConfigured(c.spec.Harness, r.Cfg.ModelPrices, harness.Usage{}); ferr == nil {
+					h = fresh
 				}
 			}
 		}

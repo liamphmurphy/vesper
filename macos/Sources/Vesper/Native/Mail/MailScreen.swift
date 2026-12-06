@@ -151,8 +151,28 @@ struct MailScreen: View {
         )
     }
 
+    private var mailFindTexts: [String] {
+        switch mode {
+        case .mailbox:
+            return messages.map { [$0.subject, $0.fromName, $0.fromEmail, $0.snippet].joined(separator: " ") }
+        case .drafts(let status):
+            return filteredDrafts(for: status).map {
+                [$0.subject, $0.bodyText, $0.to.joined(separator: " ")].joined(separator: " ")
+            }
+        case .radar:
+            return followups.map { [$0.subject, $0.displayCounterparty, $0.note].joined(separator: " ") }
+        case .screener:
+            return screenerMessages.map { [$0.subject, $0.fromName, $0.fromEmail, $0.snippet].joined(separator: " ") }
+        case .newsletters:
+            return (newsletterDigest?.groups ?? []).map {
+                [$0.senderName, $0.senderEmail, $0.latestSubject].joined(separator: " ")
+            }
+        }
+    }
+
     var body: some View {
         let p = theme.palette
+        let currentFindTexts = mailFindTexts
 
         VStack(spacing: 0) {
             if !pendingDrafts.isEmpty {
@@ -183,6 +203,25 @@ struct MailScreen: View {
         .onKeyPress(phases: .down) { keyPress in
             handleKeyPress(keyPress)
         }
+        .onChange(of: currentFindTexts, initial: true) { _, next in
+            context.find.texts = next
+        }
+        .onChange(of: context.find.current) { _, idx in
+            guard let idx else { return }
+            switch mode {
+            case .mailbox:
+                if idx < messages.count {
+                    selectMessage(messages[idx])
+                }
+            case .drafts(let status):
+                let list = filteredDrafts(for: status)
+                if idx < list.count {
+                    selectedDraftId = list[idx].id
+                }
+            case .radar, .screener, .newsletters:
+                break
+            }
+        }
         .onChange(of: currentChrome, initial: true) { _, next in
             context.chrome = next
         }
@@ -192,6 +231,7 @@ struct MailScreen: View {
         }
         .onDisappear {
             context.onCommand = nil
+            context.find.texts = []
         }
         .task {
             await reloadAll()

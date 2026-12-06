@@ -85,7 +85,11 @@ def install(cfg, home, base_home):
     # In ACP mode, agy resolves session/prompt with end_turn as soon as the model
     # yields even when a background run_command is still running; the Stop hook
     # holds the turn open until background tasks finish and wake the model up.
+    # PreInvocation and PostInvocation also poll Vesper for pending mid-turn
+    # steers and inject them as userMessage steps without aborting the turn.
     if os.environ.get("VESPER_AGY_ACP") == "1":
+        policy_hook["PreInvocation"] = [{"command": cfg["hook_command"], "timeout": 10}]
+        policy_hook["PostInvocation"] = [{"command": cfg["hook_command"], "timeout": 10}]
         policy_hook["Stop"] = [{"command": cfg["hook_command"], "timeout": 300}]
     hooks["vesper-policy"] = policy_hook
     write(hooks_path, hooks)

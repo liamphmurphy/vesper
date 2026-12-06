@@ -100,7 +100,15 @@ final class SendPickerModel {
         guard let aux, let client = aux.client() else { return }
         await aux.options.refreshIfStale()
         personaId = aux.options.defaultPersonaId
-        if let data = try? await client.request("GET", "/api/v1/chats?persona_id=all") { chats = CaptureOptions.parseChats(data) }
+        do {
+            let data = try await client.request("GET", "/api/v1/chats?persona_id=all")
+            chats = CaptureOptions.parseChats(data)
+        } catch {
+            vlog("send-picker: failed to load existing chats: \(error)")
+            if !accepted.isEmpty {
+                self.error = "Couldn\u{2019}t load existing chats: \((error as? APIError)?.userMessage ?? error.localizedDescription)"
+            }
+        }
     }
 
     func send() async {

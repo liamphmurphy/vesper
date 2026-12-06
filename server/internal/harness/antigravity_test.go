@@ -714,9 +714,112 @@ func TestAgyLauncherInstallsStopHookInACPOnly(t *testing.T) {
 	if _, ok := acpHook["Stop"]; !ok {
 		t.Fatalf("ACP hooks.json missing Stop hook: %v", acpHook)
 	}
+	if _, ok := acpHook["PreInvocation"]; !ok {
+		t.Fatalf("ACP hooks.json missing PreInvocation hook: %v", acpHook)
+	}
+	if _, ok := acpHook["PostInvocation"]; !ok {
+		t.Fatalf("ACP hooks.json missing PostInvocation hook: %v", acpHook)
+	}
 	printHook := runLaunch(false)
 	if _, ok := printHook["Stop"]; ok {
 		t.Fatalf("non-ACP hooks.json must not register Stop hook: %v", printHook)
+	}
+	if _, ok := printHook["PreInvocation"]; ok {
+		t.Fatalf("non-ACP hooks.json must not register PreInvocation hook: %v", printHook)
+	}
+}
+
+func TestAgyPolicyHookClaimsMidTurnSteers(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not installed")
+	}
+	dir := t.TempDir()
+	hookPath := filepath.Join(dir, "agy-policy.py")
+	if err := os.WriteFile(hookPath, agyPolicyHook, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	var queue []string
+	var authHeader string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		authHeader = r.Header.Get("Authorization")
+		if len(queue) == 0 {
+			_ = json.NewEncoder(w).Encode(map[string]any{"steers": []any{}, "combined": ""})
+			return
+		}
+		combined := strings.Join(queue, "\n\n---\n\n")
+		queue = nil
+		_ = json.NewEncoder(w).Encode(map[string]any{"steers": []any{map[string]any{"formatted": combined}}, "combined": combined})
+	}))
+	defer srv.Close()
+
+	runHook := func(payload map[string]any, steerURL string, extraEnv ...string) map[string]any {
+		t.Helper()
+		raw, _ := json.Marshal(payload)
+		cmd := exec.Command(python, "-I", hookPath)
+		cmd.Stdin = strings.NewReader(string(raw))
+		cmd.Env = append([]string{
+			"VESPER_STEER_URL=" + steerURL,
+			"VESPER_POLICY_TOKEN=tok-secret",
+		}, extraEnv...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("hook failed: %v\n%s", err, out)
+		}
+		var resp map[string]any
+		if err := json.Unmarshal(out, &resp); err != nil {
+			t.Fatalf("parse hook output %q: %v", string(out), err)
+		}
+		return resp
+	}
+
+	// PreInvocation with pending steer injects a userMessage step.
+	queue = []string{"Switch to SQLite instead"}
+	resp := runHook(map[string]any{"hookEventName": "PreInvocation", "invocationNum": 2}, srv.URL)
+	if authHeader != "Bearer tok-secret" {
+		t.Fatalf("auth header = %q", authHeader)
+	}
+	steps, _ := resp["injectSteps"].([]any)
+	if len(steps) != 1 || steps[0].(map[string]any)["userMessage"] != "Switch to SQLite instead" {
+		t.Fatalf("PreInvocation steer response = %+v", resp)
+	}
+
+	// Second PreInvocation sees empty queue and returns {}.
+	resp = runHook(map[string]any{"hookEventName": "PreInvocation", "invocationNum": 3}, srv.URL)
+	if len(resp) != 0 {
+		t.Fatalf("empty PreInvocation = %+v, want {}", resp)
+	}
+
+	// PostInvocation injects userMessage AND forces continuation.
+	queue = []string{"Also run the race detector"}
+	resp = runHook(map[string]any{"hookEventName": "PostInvocation", "invocationNum": 3}, srv.URL)
+	if resp["terminationBehavior"] != "force_continue" {
+		t.Fatalf("PostInvocation terminationBehavior = %+v", resp)
+	}
+	steps, _ = resp["injectSteps"].([]any)
+	if len(steps) != 1 || steps[0].(map[string]any)["userMessage"] != "Also run the race detector" {
+		t.Fatalf("PostInvocation steps = %+v", resp)
+	}
+
+	// Stop hook catches a late steer even when fullyIdle=true.
+	queue = []string{"Wait, keep the flag off by default"}
+	resp = runHook(map[string]any{"hookEventName": "Stop", "fullyIdle": true, "terminationReason": "NO_TOOL_CALL"}, srv.URL)
+	if resp["decision"] != "continue" || !strings.Contains(resp["reason"].(string), "keep the flag off by default") {
+		t.Fatalf("Stop steer response = %+v", resp)
+	}
+
+	// Subagent job must never claim parent chat steers.
+	queue = []string{"Do not steal me"}
+	resp = runHook(map[string]any{"hookEventName": "PreInvocation", "invocationNum": 1}, srv.URL, "VESPER_SUBAGENT_JOB_ID=sub-1")
+	if len(resp) != 0 || len(queue) != 1 {
+		t.Fatalf("subagent claimed steer: resp=%+v queue=%v", resp, queue)
+	}
+
+	// Fail open when steer endpoint is unreachable.
+	resp = runHook(map[string]any{"hookEventName": "PreInvocation", "invocationNum": 1}, "http://127.0.0.1:1/unreachable")
+	if len(resp) != 0 {
+		t.Fatalf("unreachable steer endpoint should fail open: %+v", resp)
 	}
 }
 

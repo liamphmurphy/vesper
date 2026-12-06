@@ -7,6 +7,16 @@ enum AppTab: Hashable {
     case chats, needsYou, knowledge, activity, more
 }
 
+/// Destinations pushed onto the More tab's NavigationStack.
+enum MoreRoute: Hashable {
+    case spaces
+    case space(String)
+    case learn
+    case library
+    case connection
+    case diagnostics
+}
+
 /// What a request to open the capture sheet carries, so a Shortcut, share or deep link can prefill it.
 struct CaptureRequest: Identifiable, Equatable {
     let id = UUID()
@@ -45,6 +55,7 @@ final class AppRouter {
     var pendingChat: CompanionChatFilterLogic.NavigationTarget?
     var pendingKnowledgePageId: String?
     var pendingRunId: String?
+    var pendingMorePath: [MoreRoute]?
     var captureRequest: CaptureRequest?
     var newChatRequest: NewChatRequest?
     var voiceTriageRequest: VoiceTriageRequest?
@@ -88,27 +99,41 @@ final class AppRouter {
         pendingRunId = id
     }
 
+    func openSpaces() {
+        tab = .more
+        pendingMorePath = [.spaces]
+    }
+
+    func openSpace(id: String) {
+        tab = .more
+        pendingMorePath = [.spaces, .space(id)]
+    }
+
     private func navigate(path: String) -> Bool {
-        let parts = path.split(separator: "/").map(String.init)
-        switch (parts.first, parts.count) {
-        case ("inbox", 1):
-            tab = .needsYou
-        case ("voice-triage", 1):
-            voiceTriageRequest = VoiceTriageRequest()
-        case ("mission", 1):
-            tab = .activity
-        case ("chat", 2):
-            openChat(id: parts[1])
-        case ("knowledge", 2):
-            openKnowledgePage(id: parts[1])
-        case ("runs", 2):
-            openRun(id: parts[1])
-        case ("tickets", 2), ("epics", 2):
-            // Tickets and epics have no phone screen; Activity is the closest view of that work.
-            tab = .activity
-        default:
+        guard let dest = CompanionRouteLogic.destination(forPath: path) else {
             rejectedLinkMessage = "That Vesper link has no screen on iPhone."
             return false
+        }
+        switch dest {
+        case .inbox:
+            tab = .needsYou
+        case .voiceTriage:
+            voiceTriageRequest = VoiceTriageRequest()
+        case .mission:
+            tab = .activity
+        case .chat(let id):
+            openChat(id: id)
+        case .knowledge(let id):
+            openKnowledgePage(id: id)
+        case .run(let id):
+            openRun(id: id)
+        case .spaces:
+            openSpaces()
+        case .space(let id):
+            openSpace(id: id)
+        case .activityWork:
+            // Tickets and epics have no phone screen; Activity is the closest view of that work.
+            tab = .activity
         }
         return true
     }

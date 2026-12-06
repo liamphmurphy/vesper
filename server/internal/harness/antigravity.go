@@ -39,7 +39,9 @@ const (
 //     headless agy soft-denies;
 //   - the hook (agy_policy.py → runs.CheckTool) answers auto_approve only for
 //     what Vesper's policy allows.
-type Antigravity struct{}
+type Antigravity struct {
+	Prices map[string]Price
+}
 
 func (Antigravity) Name() string { return agentdef.HarnessAntigravity }
 
@@ -286,7 +288,9 @@ func hookEnvironmentAt(ws Workspace, rel string) (map[string]string, error) {
 	return env, nil
 }
 
-func (Antigravity) NewParser(model string) Parser { return &agyParser{model: model} }
+func (a Antigravity) NewParser(model string) Parser {
+	return &agyParser{model: model, prices: a.Prices}
+}
 
 // ---------------------------------------------------------------- stream
 
@@ -347,6 +351,7 @@ type agyLine struct {
 
 type agyParser struct {
 	model   string
+	prices  map[string]Price
 	res     Result
 	text    map[int]*strings.Builder // agent_response text by step, until the step is done
 	order   []int
@@ -621,10 +626,19 @@ func (p *agyParser) finish(env agyEnvelope) []Event {
 		p.res.Usage.CachedTokens = u.CacheReadTokens
 		p.res.Usage.CacheReportedInputTokens = p.res.Usage.InputTokens
 		p.res.Usage.ContextTokens = p.context
-		// agy reports tokens but no cost, and Vesper keeps no Gemini price list.
-		p.res.Usage.CostSource = "unknown"
-		out = append(out, Event{"usage", map[string]any{"input_tokens": p.res.Usage.InputTokens, "output_tokens": p.res.Usage.OutputTokens,
-			"cached_tokens": p.res.Usage.CachedTokens, "cache_reported_input_tokens": p.res.Usage.CacheReportedInputTokens, "cost_source": "unknown", "cost_known": false}})
+		known := applyComputedCost(p.model, &p.res.Usage, p.prices)
+		payload := map[string]any{
+			"input_tokens":                p.res.Usage.InputTokens,
+			"output_tokens":               p.res.Usage.OutputTokens,
+			"cached_tokens":               p.res.Usage.CachedTokens,
+			"cache_reported_input_tokens": p.res.Usage.CacheReportedInputTokens,
+			"cost_source":                 p.res.Usage.CostSource,
+			"cost_known":                  known,
+		}
+		if known {
+			payload["cost_usd"] = p.res.Usage.CostUSD
+		}
+		out = append(out, Event{"usage", payload})
 	}
 	if env.Status != "" && env.Status != "SUCCESS" {
 		msg := env.Error

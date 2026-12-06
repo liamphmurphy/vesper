@@ -199,10 +199,12 @@ struct ChatChromeBridge: View {
         let areaOverride: AreaId?
         if let spaceId = session?.space?.id, session?.scheduledTask?.isPersistentThread != true {
             let spaceChats = context.store.entry(SpacesLogic.spaceChatsRequest(spaceId: spaceId)).data?.chats ?? []
+            let allSpaceChats = context.store.entry(SpacesLogic.allSpaceChatsRequest).data?.chats ?? []
             navigator = SpacesLogic.navModel(
                 spaces: spaces,
                 activeSpaceId: spaceId,
                 chats: spaceChats,
+                allSpaceChats: allSpaceChats,
                 viewedChatId: chatId,
                 personas: personas,
                 origin: context.baseURL()
@@ -253,6 +255,7 @@ struct ChatChromeBridge: View {
         track(Self.scheduledTasksRequest)
         if let spaceId = session?.space?.id, session?.scheduledTask?.isPersistentThread != true {
             track(SpacesLogic.spaceChatsRequest(spaceId: spaceId))
+            track(SpacesLogic.allSpaceChatsRequest)
         }
         if let codeReviewRequest { track(codeReviewRequest) }
         if let playgroundRequest { track(playgroundRequest) }

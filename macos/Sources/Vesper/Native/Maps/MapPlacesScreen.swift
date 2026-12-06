@@ -984,7 +984,17 @@ struct MapPlacesScreen: View {
         dismissedOverlayMessageId = nil
         personaOverlay = nil
         Task {
-            _ = try? await context.store.mutate(DockChatsAPI.add(scope: Self.mapsDockScope, chatId: id))
+            do {
+                _ = try await context.store.mutate(DockChatsAPI.add(scope: Self.mapsDockScope, chatId: id))
+            } catch {
+                vlog("maps: failed to save chat \(id) to dock: \(error)")
+                context.showToast(ToastItemModel(
+                    id: "maps.dock.err",
+                    title: "Couldn\u{2019}t save Maps chat",
+                    description: (error as? APIError)?.userMessage ?? error.localizedDescription,
+                    tone: .error
+                ))
+            }
             _ = await context.store.refetch(Self.mapsDockListRequest)
         }
     }

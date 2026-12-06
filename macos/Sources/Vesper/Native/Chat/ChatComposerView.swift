@@ -114,6 +114,22 @@ struct ChatComposerView: View {
     private var activeHarnessId: String {
         selectedHarness?.rawValue ?? session?.harness.rawValue ?? activePersona?.defaultHarness?.rawValue ?? "claude-code"
     }
+    private var effectiveHarness: API.Harness? {
+        selectedHarness ?? session?.harness
+    }
+
+    private var activeHarnessCapabilities: API.HarnessCapabilities? {
+        ChatHarnessCapabilityLogic.capabilities(for: effectiveHarness, in: harnessModels)
+    }
+
+    private var harnessSupportsSteer: Bool {
+        ChatHarnessCapabilityLogic.supportsSteer(activeHarnessCapabilities)
+    }
+
+    private var harnessSupportsVision: Bool {
+        ChatHarnessCapabilityLogic.supportsVision(activeHarnessCapabilities)
+    }
+
     private var canCode: Bool { activePersona?.capabilities.code == true }
     var trimmedDraft: String { editor.text.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var isUploading: Bool {
@@ -180,7 +196,7 @@ struct ChatComposerView: View {
                     measuredHeight: $editorHeight,
                     placeholder: placeholderOverride
                         ?? (isRunning
-                            ? sendModeWhileRunning.placeholder(personaName: personaName)
+                            ? ChatHarnessCapabilityLogic.placeholder(sendModeWhileRunning, personaName: personaName, supportsSteer: harnessSupportsSteer)
                             : (session?.scheduledTask != nil
                                 ? "Follow up on today\u{2019}s brief, or type /schedule to adjust cadence\u{2026}"
                                 : ChatSendMode.send.placeholder(personaName: personaName))),
@@ -518,7 +534,7 @@ struct ChatComposerView: View {
                     .modifier(ChatComposerGhostPill(active: false))
             }
             .buttonStyle(.plain)
-            .help("Attach files")
+            .help(ChatHarnessCapabilityLogic.attachmentHelpText(supportsVision: harnessSupportsVision))
             .layoutValue(key: ChatComposerControlGroupKey.self, value: .leadingTool)
 
             Button {
@@ -626,11 +642,14 @@ struct ChatComposerView: View {
                     parsedCommand: parsedSlashCommand
                 )
                 Button(action: submit) {
-                    Label(isSending ? "Sending…" : resolvedMode.actionLabel, systemImage: resolvedMode.sendButtonSystemImage)
+                    Label(
+                        isSending ? "Sending…" : ChatHarnessCapabilityLogic.actionLabel(resolvedMode, supportsSteer: harnessSupportsSteer),
+                        systemImage: resolvedMode.sendButtonSystemImage
+                    )
                 }
                 .buttonStyle(ChatSendButtonStyle(mode: resolvedMode))
                 .disabled(!canSubmit)
-                .help(resolvedMode.hint)
+                .help(ChatHarnessCapabilityLogic.modeHint(resolvedMode, supportsSteer: harnessSupportsSteer))
                 .keyboardShortcut(.return, modifiers: [.command])
                 .layoutValue(key: ChatComposerControlGroupKey.self, value: .trailingAction)
             }
@@ -707,24 +726,29 @@ struct ChatComposerView: View {
 
     private var sendModeSwitcher: some View {
         let p = theme.palette
+        let canSteerInFlight = harnessSupportsSteer
         return HStack(spacing: 2) {
             ForEach(ChatSendMode.runningModes) { mode in
                 let isSelected = sendModeWhileRunning == mode
                 let colors = sendModeColors(for: mode)
+                let modeLabel = ChatHarnessCapabilityLogic.modeLabel(mode, supportsSteer: canSteerInFlight)
+                let modeHint = ChatHarnessCapabilityLogic.modeHint(mode, supportsSteer: canSteerInFlight)
+                let isDegradedSteer = mode == .steer && !canSteerInFlight
                 Button {
                     sendModeWhileRunning = mode
                 } label: {
                     Image(systemName: mode.systemImage)
                         .font(.system(size: 11.5, weight: .medium))
                         .foregroundStyle(isSelected ? colors.fg : p.secondaryText)
+                        .opacity(isDegradedSteer && !isSelected ? 0.55 : 1.0)
                         .frame(width: 24, height: 22)
                         .background(isSelected ? colors.bg : .clear, in: Capsule())
                         .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
                 .disabled(isSending)
-                .help("\(mode.label): \(mode.hint)")
-                .accessibilityLabel(mode.label)
+                .help("\(modeLabel): \(modeHint)")
+                .accessibilityLabel(modeLabel)
                 .accessibilityValue(isSelected ? "Selected" : "")
                 .accessibilityAddTraits(isSelected ? [.isSelected] : [])
             }
@@ -836,15 +860,24 @@ struct ChatComposerView: View {
             sessionEffort: session?.effort
         )
 
+        let offlineSummary = ChatHarnessCapabilityLogic.offlineTierBadgeSummary(activeHarnessCapabilities)
         return Button {
             showingModelPicker.toggle()
         } label: {
             HStack(spacing: 4) {
-                Image(systemName: "slider.horizontal.3")
+                Image(systemName: offlineSummary != nil ? "desktopcomputer" : "slider.horizontal.3")
                     .imageScale(.small)
                 Text(state.pillLabel)
                     .lineLimit(1)
                     .truncationMode(.tail)
+                if offlineSummary != nil {
+                    Text("Offline")
+                        .font(.system(size: max(9, theme.pointSize(.micro) - 1), weight: .semibold))
+                        .foregroundStyle(p.accent)
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 1)
+                        .background(p.accent.opacity(0.14), in: Capsule())
+                }
                 Image(systemName: "chevron.down")
                     .font(.system(size: 8, weight: .semibold))
                     .foregroundStyle(p.tertiaryText)
@@ -857,7 +890,7 @@ struct ChatComposerView: View {
         }
         .buttonStyle(.plain)
         .fixedSize(horizontal: false, vertical: true)
-        .help("Model & reasoning effort")
+        .help(offlineSummary ?? "Model & reasoning effort")
         .popover(isPresented: $showingModelPicker, arrowEdge: .top) {
             ChatModelEffortPickerPopover(
                 state: state,

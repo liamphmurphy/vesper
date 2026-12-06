@@ -922,20 +922,7 @@ func (s *codexSessionState) handleNotification(method string, paramsRaw json.Raw
 			} `json:"turn"`
 		}
 		_ = json.Unmarshal(paramsRaw, &p)
-		s.res.Usage.CostSource = "unknown"
-		cost, known := computeCost(s.model, s.res.Usage, s.prices)
-		if known && (s.res.Usage.CacheReportedInputTokens < s.res.Usage.InputTokens || s.res.Usage.CachedTokens > s.res.Usage.InputTokens) {
-			price, ok := s.prices[s.model]
-			if !ok {
-				price = Prices[s.model]
-			}
-			if price.Input != price.CachedInput || s.res.Usage.CachedTokens > s.res.Usage.InputTokens {
-				known = false
-			}
-		}
-		if known {
-			s.res.Usage.CostUSD, s.res.Usage.CostSource = cost, "computed"
-		}
+		known := applyComputedCost(s.model, &s.res.Usage, s.prices)
 		if s.hasTokenUsage {
 			payload := map[string]any{
 				"input_tokens":                s.res.Usage.InputTokens,

@@ -44,7 +44,7 @@ struct CustomAppPermissionsPopoverView: View {
                             }
                             .padding(8)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 7))
+                            .background(theme.swiftUIColor("pill-blocked-bg", fallback: Color.red.opacity(0.08)), in: RoundedRectangle(cornerRadius: 7))
                         }
 
                         capabilitySection(
@@ -345,8 +345,8 @@ struct CustomAppPermissionsPopoverView: View {
 
     private func vmStateColor(_ state: String, p: NativePalette) -> Color {
         switch state {
-        case "running": return Color.green
-        case "paused": return Color.orange
+        case "running": return theme.swiftUIColor("state-done", fallback: .green)
+        case "paused": return theme.swiftUIColor("state-human", fallback: .orange)
         default: return p.tertiaryText
         }
     }

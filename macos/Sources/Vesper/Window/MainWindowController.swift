@@ -109,16 +109,30 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     }
 
     func useSelectionForFind() {
-        guard let target = content.webView else { return }
-        Task { @MainActor [weak self, weak target] in
-            guard let self, let target, self.content.webView === target else { return }
-            let raw = (try? await target.callAsyncJavaScript(
-                "return window.getSelection()?.toString() ?? ''",
-                arguments: [:], in: nil, contentWorld: .page
-            )) as? String
-            guard let normalized = FindLogic.normalizeSelection(raw) else { return }
-            self.showFindBar(initialQuery: normalized)
+        if let target = content.webView {
+            Task { @MainActor [weak self, weak target] in
+                guard let self, let target, self.content.webView === target else { return }
+                let raw = (try? await target.callAsyncJavaScript(
+                    "return window.getSelection()?.toString() ?? ''",
+                    arguments: [:], in: nil, contentWorld: .page
+                )) as? String
+                guard let normalized = FindLogic.normalizeSelection(raw) else { return }
+                self.publishFindPasteboard(normalized)
+                self.showFindBar(initialQuery: normalized)
+            }
+            return
         }
+        if let textView = window?.firstResponder as? NSTextView,
+           let normalized = FindLogic.extractSelectedText(from: textView.string, utf16Range: textView.selectedRange()) {
+            publishFindPasteboard(normalized)
+            showFindBar(initialQuery: normalized)
+        }
+    }
+
+    private func publishFindPasteboard(_ text: String) {
+        let pb = NSPasteboard(name: .find)
+        pb.clearContents()
+        pb.setString(text, forType: .string)
     }
 
     init(app: AppModel, compact: Bool, tabs initial: [WebContentController], activeIndex: Int = 0) {
@@ -667,8 +681,19 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             inspectorController?.companionStore.currentChatId = chatId
             app.system.store.load(API.getChat(id: chatId))
             let store = app.system.store
+            let toastStore = self.toastStore
             Task { @MainActor in
-                _ = try? await store.mutate(DockChatsAPI.add(scope: CompanionChatStore.scope, chatId: chatId))
+                do {
+                    _ = try await store.mutate(DockChatsAPI.add(scope: CompanionChatStore.scope, chatId: chatId))
+                } catch {
+                    vlog("companion: failed to pin chat \(chatId) to dock: \(error)")
+                    toastStore.show(ToastItemModel(
+                        id: "companion.dock.err",
+                        title: "Couldn\u{2019}t pin chat to Companion",
+                        description: (error as? APIError)?.userMessage ?? error.localizedDescription,
+                        tone: .error
+                    )) { _ in }
+                }
                 _ = await store.refetch(DockChatsAPI.list(scope: CompanionChatStore.scope))
             }
         }

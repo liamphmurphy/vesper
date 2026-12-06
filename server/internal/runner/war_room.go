@@ -234,7 +234,7 @@ func (r *Runner) runWarRoomHarnessTurn(ctx context.Context, wsID uuid.UUID, hNam
 		MCPServers:     []agentdef.MCPServer{},
 		HarnessOptions: map[string]string{agentdef.OptionNoTools: "true", "readonly": "true", "sandbox": "read-only"},
 	}
-	h, err := harness.For(spec.Harness)
+	h, err := harness.ForConfigured(spec.Harness, r.Cfg.ModelPrices, harness.Usage{})
 	if err != nil {
 		return "", err
 	}
