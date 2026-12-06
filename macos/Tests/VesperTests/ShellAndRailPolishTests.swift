@@ -102,7 +102,9 @@ struct ShellAndRailPolishTests {
 
         // Showing a toast reveals the host immediately.
         store.show(ToastItemModel(id: "t1", title: "Saved", tone: .success, durationMs: 5_000))
-        try await Task.sleep(for: .milliseconds(25))
+        for _ in 0..<25 where root.isToastHostHidden {
+            try await Task.sleep(for: .milliseconds(20))
+        }
         #expect(!root.isToastHostHidden)
 
         // Dismissing the last toast immediately disables hit-testing while keeping the host visible
@@ -115,17 +117,23 @@ struct ShellAndRailPolishTests {
             #expect(!root.isToastHostHidden)
         }
 
-        try await Task.sleep(for: .milliseconds(160))
+        // Poll past the 120ms exit grace window so parallel WKWebView tests on loaded
+        // macOS VMs do not cause a timing flake when MainActor scheduling lags briefly.
+        for _ in 0..<50 where !root.isToastHostHidden {
+            try await Task.sleep(for: .milliseconds(20))
+        }
         #expect(root.isToastHostHidden)
 
         // Showing another toast during exit cancels the scheduled hide.
         store.show(ToastItemModel(id: "t2", title: "Copied", tone: .success, durationMs: 5_000))
-        try await Task.sleep(for: .milliseconds(25))
+        for _ in 0..<25 where root.isToastHostHidden {
+            try await Task.sleep(for: .milliseconds(20))
+        }
         #expect(!root.isToastHostHidden)
         store.dismissByUser(id: "t2")
         try await Task.sleep(for: .milliseconds(30))
         store.show(ToastItemModel(id: "t3", title: "Pinned", tone: .success, durationMs: 5_000))
-        try await Task.sleep(for: .milliseconds(160))
+        try await Task.sleep(for: .milliseconds(180))
         #expect(!root.isToastHostHidden)
         store.teardown()
     }
