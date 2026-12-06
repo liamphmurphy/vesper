@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -224,7 +225,7 @@ func Load() (Config, error) {
 		defMCP = "http://api.vesper.internal/mcp"
 	}
 	r.MCPURL = env("RUNNER_MCP_URL", defMCP)
-	if r.CPUs, err = intEnv("RUNNER_CPUS", 4); err != nil {
+	if r.CPUs, err = intEnv("RUNNER_CPUS", defaultVMCPUs(runtime.NumCPU())); err != nil {
 		return c, err
 	}
 	if r.CPUs < 1 || r.CPUs > 32 {
@@ -398,7 +399,7 @@ func loadMacOSGuests() (MacOSGuests, error) {
 		return m, fmt.Errorf("config: RUNNER_MACOS_IDLE_TTL_S must be at least 30")
 	}
 	m.IdleTTL = time.Duration(idle) * time.Second
-	if m.CPUs, err = intEnv("RUNNER_MACOS_CPUS", 4); err != nil {
+	if m.CPUs, err = intEnv("RUNNER_MACOS_CPUS", defaultVMCPUs(runtime.NumCPU())); err != nil {
 		return m, err
 	}
 	if m.CPUs < 2 || m.CPUs > 32 {
@@ -416,6 +417,13 @@ func loadMacOSGuests() (MacOSGuests, error) {
 		return m, fmt.Errorf("config: RUNNER_MACOS_USER can't be empty")
 	}
 	return m, nil
+}
+
+// defaultVMCPUs sizes a VM's default vCPU count to half the host's logical
+// CPUs, clamped to [4, 8] so parallel builds/tests use multi-core machines
+// (such as Apple Silicon laptops) without starving the host or other runs.
+func defaultVMCPUs(hostCPUs int) int {
+	return min(8, max(4, hostCPUs/2))
 }
 
 func intEnv(key string, def int) (int, error) {

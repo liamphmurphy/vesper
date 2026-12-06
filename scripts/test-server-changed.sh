@@ -4,13 +4,24 @@
 #
 # Reads newline-separated repo-relative paths from VESPER_CHANGED_FILES when
 # set; otherwise computes changed paths against origin/HEAD plus local edits.
-# Pass `--list` to print resolved Go package paths without running `go test`.
+# When VESPER_AFFECTED_TEST_FILES is set (injected by PR gates from CodeGraph
+# BlastRadius), large monolith packages (./internal/httpapi, ./internal/runner)
+# are scoped down to the union of directly changed *_test.go files, sibling
+# <stem>_test.go files, and CodeGraph-affected *_test.go files unless a shared
+# harness/migration/module file changed (or VESPER_FULL_PACKAGE_TESTS=1).
+#
+# Flags:
+#   --list  print resolved Go package paths without running `go test`
+#   --plan  print the exact `go test` commands that would run without running them
 set -euo pipefail
 
-list_only=0
-if [ "${1:-}" = "--list" ]; then
-  list_only=1
-fi
+mode="run"
+case "${1:-}" in
+  --list) mode="list" ;;
+  --plan) mode="plan" ;;
+  "") ;;
+  *) echo "Usage: $0 [--list|--plan]" >&2; exit 2 ;;
+esac
 
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$repo_root"
@@ -122,12 +133,184 @@ if [ -z "$pkgs" ]; then
   exit 0
 fi
 
-if [ "$list_only" = "1" ]; then
+if [ "$mode" = "list" ]; then
   printf '%s\n' "$pkgs"
   exit 0
 fi
 
+# Determine whether a large monolith package (./internal/httpapi or
+# ./internal/runner) can safely run a targeted -run regex instead of all ~400+
+# tests. Prints a -run regex (e.g. ^(TestA|TestB)$), or empty to run the full
+# package.
+resolve_monolith_run_regex() {
+  local pkg="$1"
+  if [ "${VESPER_FULL_PACKAGE_TESTS:-0}" = "1" ]; then
+    return 0
+  fi
+
+  local pkg_dir="${pkg#./}" # e.g. internal/httpapi
+  local force_full=0
+
+  # Shared core harness, DB, migration, or module files force a full package run.
+  while IFS= read -r p; do
+    [ -z "$p" ] && continue
+    case "$p" in
+      server/go.mod|server/go.sum|server/migrations/*|server/internal/testdb/*|server/internal/db/*)
+        force_full=1
+        break
+        ;;
+    esac
+    if [ "$pkg" = "./internal/httpapi" ]; then
+      case "$p" in
+        server/internal/httpapi/server.go|server/internal/httpapi/localuser_test.go|server/internal/httpapi/cleanup_test.go|server/internal/httpapi/auth*.go|server/internal/httpapi/router*.go|server/internal/httpapi/middleware*.go)
+          force_full=1
+          break
+          ;;
+      esac
+    elif [ "$pkg" = "./internal/runner" ]; then
+      case "$p" in
+        server/internal/runner/runner.go|server/internal/runner/runner_test.go|server/internal/runner/backend.go|server/internal/runner/prepare.go|server/internal/runner/export_test.go|server/internal/runner/socket_test.go|server/internal/checkpoints/*)
+          force_full=1
+          break
+          ;;
+      esac
+    fi
+  done <<<"$changed"
+
+  if [ "$force_full" = "1" ]; then
+    return 0
+  fi
+
+  # Union directly modified *_test.go, sibling <stem>_test.go, and
+  # CodeGraph-affected *_test.go files belonging to this package.
+  local test_files=""
+  test_files="$(
+    {
+      printf '%s\n' "$changed" | while IFS= read -r p; do
+        [ -z "$p" ] && continue
+        case "$p" in
+          "server/${pkg_dir}/"*_test.go)
+            rel="${p#server/}"
+            [ -f "$rel" ] && echo "$rel"
+            ;;
+          "server/${pkg_dir}/"*.go)
+            rel="${p#server/}"
+            sib="${rel%.go}_test.go"
+            [ -f "$sib" ] && echo "$sib"
+            ;;
+        esac
+      done
+      if [ -n "${VESPER_AFFECTED_TEST_FILES:-}" ]; then
+        printf '%s\n' "$VESPER_AFFECTED_TEST_FILES" | while IFS= read -r tf; do
+          [ -z "$tf" ] && continue
+          case "$tf" in
+            "server/${pkg_dir}/"*_test.go)
+              rel="${tf#server/}"
+              [ -f "$rel" ] && echo "$rel"
+              ;;
+          esac
+        done
+      fi
+    } | sed '/^$/d' | sort -u
+  )"
+
+  # When ./internal/httpapi was pulled in solely by server/internal/agentapi/*
+  # or chat_tools.go (no direct httpapi or openapi edits) and CodeGraph found no
+  # specific httpapi test callers, run the MCP/tool HTTP integration tests rather
+  # than all ~430 unrelated endpoint tests (CI still runs the full sharded suite).
+  if [ -z "$test_files" ] && [ "$pkg" = "./internal/httpapi" ]; then
+    local touched_httpapi_or_api=0
+    local touched_agentapi=0
+    while IFS= read -r p; do
+      [ -z "$p" ] && continue
+      case "$p" in
+        server/internal/httpapi/*|api/openapi.yaml) touched_httpapi_or_api=1 ;;
+        server/internal/agentapi/*|server/internal/runs/chat_tools.go) touched_agentapi=1 ;;
+      esac
+    done <<<"$changed"
+    if [ "$touched_httpapi_or_api" = "0" ] && [ "$touched_agentapi" = "1" ]; then
+      test_files="$(
+        for cand in internal/httpapi/mcp_profiles_test.go internal/httpapi/chat_tools_test.go; do
+          [ -f "$cand" ] && echo "$cand"
+        done
+      )"
+    fi
+  fi
+
+  if [ -z "$test_files" ]; then
+    return 0
+  fi
+
+  local funcs=""
+  funcs="$(
+    while IFS= read -r tf; do
+      [ -f "$tf" ] || continue
+      sed -nE 's/^func (Test[A-Za-z0-9_]+)\(.*/\1/p' "$tf"
+    done <<<"$test_files" | sort -u
+  )"
+
+  if [ -z "$funcs" ]; then
+    return 0
+  fi
+
+  local count
+  count="$(printf '%s\n' "$funcs" | wc -l | tr -d ' ')"
+  if [ "$count" -gt 120 ]; then
+    return 0
+  fi
+
+  printf '^(%s)$' "$(printf '%s\n' "$funcs" | paste -sd'|' -)"
+}
+
+fast_pkgs=""
+monolith_pkgs=""
+while IFS= read -r pkg; do
+  [ -z "$pkg" ] && continue
+  if [ "$pkg" = "./internal/httpapi" ] || [ "$pkg" = "./internal/runner" ]; then
+    monolith_pkgs="${monolith_pkgs}${monolith_pkgs:+$'\n'}${pkg}"
+  else
+    fast_pkgs="${fast_pkgs}${fast_pkgs:+$'\n'}${pkg}"
+  fi
+done <<<"$pkgs"
+
+if [ "$mode" = "plan" ]; then
+  if [ -n "$fast_pkgs" ]; then
+    # shellcheck disable=SC2086
+    echo "go test -timeout 20m $(echo $fast_pkgs)"
+  fi
+  if [ -n "$monolith_pkgs" ]; then
+    while IFS= read -r pkg; do
+      [ -z "$pkg" ] && continue
+      rx="$(resolve_monolith_run_regex "$pkg")"
+      if [ -n "$rx" ]; then
+        echo "go test -timeout 20m $pkg -run '$rx'"
+      else
+        echo "go test -timeout 20m $pkg"
+      fi
+    done <<<"$monolith_pkgs"
+  fi
+  exit 0
+fi
+
+# Preserve the exact `Testing Go packages:` block format parsed by
+# server/internal/runner/stream_progress.go for live progress tracking.
 echo "Testing Go packages:"
 printf '  %s\n' $pkgs
-# shellcheck disable=SC2086
-go test -timeout 20m $pkgs
+
+if [ -n "$fast_pkgs" ]; then
+  # shellcheck disable=SC2086
+  go test -timeout 20m $fast_pkgs
+fi
+
+if [ -n "$monolith_pkgs" ]; then
+  while IFS= read -r pkg; do
+    [ -z "$pkg" ] && continue
+    rx="$(resolve_monolith_run_regex "$pkg")"
+    if [ -n "$rx" ]; then
+      echo "Scoped $pkg to affected tests: $rx"
+      go test -timeout 20m "$pkg" -run "$rx"
+    else
+      go test -timeout 20m "$pkg"
+    fi
+  done <<<"$monolith_pkgs"
+fi

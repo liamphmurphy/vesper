@@ -78,10 +78,10 @@ commands:
       when_changed:
         - "design-worker/**"
       timeout_seconds: 180
-    - name: macOS Swift build & tests
+    - name: Changed macOS Swift tests
       run: |
         if [ "${VESPER_MACOS:-}" = "1" ]; then
-          mac make test-mac
+          mac make test-mac-changed
         else
           echo "skipping macOS tests (VESPER_MACOS not set)"
         fi

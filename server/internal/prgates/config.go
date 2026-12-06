@@ -145,8 +145,41 @@ type CommandSpec struct {
 	Name           string   `json:"name" yaml:"name"`
 	Dir            string   `json:"dir,omitempty" yaml:"dir,omitempty"`
 	Run            string   `json:"run" yaml:"run"`
+	Lane           string   `json:"lane,omitempty" yaml:"lane,omitempty"`
 	WhenChanged    []string `json:"when_changed,omitempty" yaml:"when_changed,omitempty"`
 	TimeoutSeconds int      `json:"timeout_seconds,omitempty" yaml:"timeout_seconds,omitempty"`
+}
+
+var laneNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,39}$`)
+
+// EffectiveLane returns the resource/concurrency lane for a verification
+// command. Commands in different lanes may execute concurrently, while
+// commands in the same lane serialize to avoid lock contention (such as
+// SwiftPM's .build/build.db lock between swift build and swift test).
+func EffectiveLane(cmd CommandSpec) string {
+	if l := strings.ToLower(strings.TrimSpace(cmd.Lane)); l != "" {
+		return l
+	}
+	lower := strings.ToLower(strings.TrimSpace(cmd.Run))
+	dir := strings.ToLower(strings.TrimSpace(cmd.Dir))
+	switch {
+	case strings.Contains(lower, "build-ios") || strings.Contains(lower, "xcodebuild"):
+		return "ios"
+	case strings.HasPrefix(lower, "mac ") || strings.Contains(lower, " mac ") || strings.Contains(lower, "\nmac ") ||
+		strings.Contains(lower, "swift ") || strings.Contains(lower, "test-mac") ||
+		dir == "macos" || strings.HasPrefix(dir, "macos/"):
+		return "macos"
+	case dir != "":
+		return "dir:" + dir
+	case strings.Contains(lower, "worker") || strings.Contains(lower, "npm ") ||
+		strings.Contains(lower, "pnpm ") || strings.Contains(lower, "yarn ") || strings.Contains(lower, "bun "):
+		return "worker"
+	case strings.HasPrefix(lower, "go ") || strings.Contains(lower, " go ") ||
+		strings.Contains(lower, "build-server") || strings.Contains(lower, "test-server") || strings.Contains(lower, "lint-server"):
+		return "go"
+	default:
+		return "default"
+	}
 }
 
 // CommandSet groups verification commands by language-agnostic gate category.
@@ -271,6 +304,10 @@ func (c *RepoConfig) NormalizeAndValidate() error {
 			cmd.Name = strings.TrimSpace(cmd.Name)
 			cmd.Run = strings.TrimSpace(cmd.Run)
 			cmd.Dir = strings.TrimSpace(cmd.Dir)
+			cmd.Lane = strings.ToLower(strings.TrimSpace(cmd.Lane))
+			if cmd.Lane != "" && !laneNameRe.MatchString(cmd.Lane) {
+				return apperr.Invalid("gate_config.commands."+cat, "lane %q must be 1–40 lowercase letters, digits, '.', '_' or '-'", cmd.Lane)
+			}
 			if cmd.Run == "" {
 				return apperr.Invalid("gate_config.commands."+cat, "command #%d requires a non-empty run string", i+1)
 			}

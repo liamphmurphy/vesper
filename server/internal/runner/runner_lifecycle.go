@@ -193,6 +193,10 @@ type Runner struct {
 	codeGraph         *codegraph.Cache
 	codeGraphVecsOnce sync.Once
 	codeGraphVecs     *codegraph.VectorCache
+	// prGateHist caches passing per-command Tier 2 PR gate results across turns
+	// so remediation turns skip untouched stacks/commands (pr_gates.go).
+	prGateHistOnce sync.Once
+	prGateHist     *prGateCommandCache
 }
 
 const tokenEnv = "VESPER_TOKEN"

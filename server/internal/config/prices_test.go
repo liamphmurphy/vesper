@@ -1,6 +1,7 @@
 package config
 
 import (
+	"runtime"
 	"testing"
 	"time"
 )
@@ -84,8 +85,9 @@ func TestMacOSGuestsDefaultsAndBounds(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := c.Runner.MacOS
-	if m.MaxVMs != 2 || m.IdleTTL != 10*time.Minute || m.CPUs != 4 || m.MemoryMB != 8192 || m.User != "admin" || m.ImageDir != "" {
-		t.Fatalf("defaults = %+v", m)
+	wantCPUs := defaultVMCPUs(runtime.NumCPU())
+	if m.MaxVMs != 2 || m.IdleTTL != 10*time.Minute || m.CPUs != wantCPUs || m.MemoryMB != 8192 || m.User != "admin" || m.ImageDir != "" {
+		t.Fatalf("defaults = %+v (want CPUs=%d)", m, wantCPUs)
 	}
 	t.Setenv("RUNNER_MACOS_VMS", "0")
 	if c, err := Load(); err != nil || c.Runner.MacOS.MaxVMs != 0 {
@@ -103,5 +105,25 @@ func TestMacOSGuestsDefaultsAndBounds(t *testing.T) {
 				t.Fatalf("%s=%s loaded", key, bad)
 			}
 		})
+	}
+}
+
+func TestDefaultVMCPUs(t *testing.T) {
+	cases := []struct {
+		host int
+		want int
+	}{
+		{host: 2, want: 4},
+		{host: 4, want: 4},
+		{host: 8, want: 4},
+		{host: 12, want: 6},
+		{host: 16, want: 8},
+		{host: 18, want: 8},
+		{host: 32, want: 8},
+	}
+	for _, tc := range cases {
+		if got := defaultVMCPUs(tc.host); got != tc.want {
+			t.Errorf("defaultVMCPUs(%d) = %d, want %d", tc.host, got, tc.want)
+		}
 	}
 }

@@ -798,3 +798,36 @@ func TestCanAutoRemediateAndFormatPrompt(t *testing.T) {
 		t.Fatal("expected error formatting remediation prompt with no failed gates")
 	}
 }
+
+func TestCommandSpecLaneValidationAndInference(t *testing.T) {
+	raw := []byte(`version: 1
+commands:
+  build:
+    - name: Go build
+      run: make build-server
+      lane: Go
+    - name: Mac build
+      run: mac make -C macos build
+    - name: iOS build
+      run: mac make build-ios
+    - name: Worker build
+      run: make lint-worker
+    - name: Custom dir
+      dir: tools/cli
+      run: make check
+`)
+	cfg, err := prgates.ParseYAML(raw)
+	if err != nil {
+		t.Fatalf("ParseYAML: %v", err)
+	}
+	wantLanes := []string{"go", "macos", "ios", "worker", "dir:tools/cli"}
+	for i, want := range wantLanes {
+		if got := prgates.EffectiveLane(cfg.Commands.Build[i]); got != want {
+			t.Errorf("cmd[%d] (%s) EffectiveLane = %q, want %q", i, cfg.Commands.Build[i].Name, got, want)
+		}
+	}
+
+	if _, err := prgates.ParseYAML([]byte("version: 1\ncommands:\n  build:\n    - name: Bad\n      run: true\n      lane: 'bad lane!'\n")); err == nil {
+		t.Fatal("expected invalid lane to be rejected")
+	}
+}

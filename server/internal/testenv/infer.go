@@ -3,6 +3,7 @@ package testenv
 import (
 	"fmt"
 	"net"
+	"path"
 	"regexp"
 	"sort"
 	"strings"
@@ -123,7 +124,7 @@ func fromWorkflow(b []byte, services []agentdef.Service, expose map[string]map[s
 					continue
 				}
 			} else {
-				s := agentdef.Service{Name: name, Image: svc.Image, Env: stringMap(svc.Env)}
+				s := agentdef.Service{Name: name, Image: svc.Image, Env: stringMap(svc.Env), Tmpfs: tmpfsDirs(svc.Options)}
 				if hc := healthCmd(svc.Options); hc != "" {
 					s.Healthcheck = []string{"CMD-SHELL", hc}
 				}
@@ -238,6 +239,42 @@ func healthCmd(options string) string {
 	return ""
 }
 
+// tmpfsDirs pulls --tmpfs mount targets out of a service's docker create
+// options, stripping any :opts suffix (such as :rw,size=2g) and discarding
+// invalid or duplicate paths.
+func tmpfsDirs(options string) []string {
+	args := shellFields(options)
+	var raw []string
+	for i, a := range args {
+		if a == "--tmpfs" && i+1 < len(args) {
+			raw = append(raw, args[i+1])
+			continue
+		}
+		if v, ok := strings.CutPrefix(a, "--tmpfs="); ok {
+			raw = append(raw, v)
+		}
+	}
+	return cleanTmpfsDirs(raw)
+}
+
+func cleanTmpfsDirs(raw []string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, spec := range raw {
+		dir, _, _ := strings.Cut(strings.TrimSpace(spec), ":")
+		if !literal(dir) || strings.Contains(dir, "${") {
+			continue
+		}
+		dir = path.Clean(dir)
+		if !strings.HasPrefix(dir, "/") || dir == "/" || seen[dir] {
+			continue
+		}
+		seen[dir] = true
+		out = append(out, dir)
+	}
+	return out
+}
+
 // shellFields splits on spaces, honoring single and double quotes.
 func shellFields(s string) []string {
 	var out []string
@@ -281,6 +318,7 @@ func fromCompose(b []byte, services []agentdef.Service) []agentdef.Service {
 			Image       string    `yaml:"image"`
 			Build       any       `yaml:"build"`
 			Environment yaml.Node `yaml:"environment"`
+			Tmpfs       yaml.Node `yaml:"tmpfs"`
 			Healthcheck struct {
 				Test any `yaml:"test"`
 			} `yaml:"healthcheck"`
@@ -302,7 +340,7 @@ func fromCompose(b []byte, services []agentdef.Service) []agentdef.Service {
 		if svc.Build != nil || name == "" || hasService(services, name) || !isBacking(repo) || strings.Contains(svc.Image, "${") {
 			continue
 		}
-		s := agentdef.Service{Name: name, Image: svc.Image, Env: composeEnv(svc.Environment)}
+		s := agentdef.Service{Name: name, Image: svc.Image, Env: composeEnv(svc.Environment), Tmpfs: composeTmpfs(svc.Tmpfs)}
 		switch t := svc.Healthcheck.Test.(type) {
 		case string:
 			s.Healthcheck = []string{"CMD-SHELL", t}
@@ -347,4 +385,21 @@ func composeEnv(n yaml.Node) map[string]string {
 		return nil
 	}
 	return out
+}
+
+// composeTmpfs reads tmpfs in its scalar or list form.
+func composeTmpfs(n yaml.Node) []string {
+	switch n.Kind {
+	case yaml.ScalarNode:
+		var s string
+		if n.Decode(&s) == nil {
+			return cleanTmpfsDirs([]string{s})
+		}
+	case yaml.SequenceNode:
+		var list []string
+		if n.Decode(&list) == nil {
+			return cleanTmpfsDirs(list)
+		}
+	}
+	return nil
 }
