@@ -211,6 +211,31 @@ final class QueryStoreTests: XCTestCase {
         XCTAssertEqual(entry.error, .http(status: 500, message: "down"))
     }
 
+    func testLoadRetriesImmediatelyAfterErrorAndRespectsStaleAfterSuccess() async {
+        server.answer("/api/v1/tickets/PAY-1", status: 500, ["message": "down"])
+        let entry = store.load(ticket1)
+        await settle(entry)
+        XCTAssertEqual(server.hits("/api/v1/tickets/PAY-1"), 1)
+        XCTAssertEqual(entry.error, .http(status: 500, message: "down"))
+        XCTAssertNil(entry.data)
+
+        // Immediately retrying via load() without advancing clock must refetch after an error.
+        server.answer("/api/v1/tickets/PAY-1", ["n": 2])
+        await settle(store.load(ticket1))
+        XCTAssertEqual(server.hits("/api/v1/tickets/PAY-1"), 2)
+        XCTAssertEqual(entry.data, Counter(n: 2))
+        XCTAssertNil(entry.error)
+
+        // Once succeeded, an immediate load() must respect staleAfter and skip refetching.
+        await settle(store.load(ticket1))
+        XCTAssertEqual(server.hits("/api/v1/tickets/PAY-1"), 2)
+
+        // Advancing past staleAfter triggers a fresh fetch.
+        clock += 31
+        await settle(store.load(ticket1))
+        XCTAssertEqual(server.hits("/api/v1/tickets/PAY-1"), 3)
+    }
+
     func testNewSessionDropsEveryCachedAnswer() async {
         server.answer("/api/v1/tickets/PAY-1", ["n": 1])
         let old = store.load(ticket1)

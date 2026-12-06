@@ -381,6 +381,7 @@ public final class QueryStore {
     private func needsFetch<V>(_ entry: QueryEntry<V>) -> Bool {
         guard !entry.isFetching else { return false }
         if entry.isInvalidated { return true }
+        if entry.error != nil { return true }
         guard let last = entry.lastAttempt else { return true }
         return backing.now().timeIntervalSince(last) >= backing.staleAfter
     }
