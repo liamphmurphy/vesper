@@ -15,7 +15,7 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/testdb"
 )
 
-func TestDefinitionsVersionsAndOverrides(t *testing.T) {
+func TestDefinitionsAndVersions(t *testing.T) {
 	pool := testdb.New(t)
 	ctx := context.Background()
 	if _, err := seed.Run(ctx, pool, seed.Options{Demo: true}); err != nil {
@@ -25,51 +25,26 @@ func TestDefinitionsVersionsAndOverrides(t *testing.T) {
 	me, _ := q.GetLocalUser(ctx)
 	ws := me.WorkspaceID
 	svc := &agents.Service{Pool: pool}
-	atlas, err := q.GetAgentByHandle(ctx, store.GetAgentByHandleParams{WorkspaceID: ws, Handle: "atlas"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	atlas := workRecord(t, ctx, q, ws, me.ID, "atlas")
 
-	// Seeded history matches agent-config.html: v7, two overrides.
 	spec, cur, err := agents.CurrentSpec(ctx, q, atlas)
-	if err != nil || cur.Version != 7 || spec.Scopes["db:migrate"] != agentdef.RequiresApproval {
+	if err != nil || cur.Version != 1 || spec.Scopes["db:migrate"] != agentdef.RequiresApproval {
 		t.Fatalf("current = v%d %v %v", cur.Version, spec.Scopes, err)
 	}
-	pay, _ := agents.Resolve(ctx, q, ws, atlas, "PAY")
-	if pay.Provenance["instructions"] != agentdef.FromProject || len(pay.MCPServers) != 2 {
-		t.Fatalf("PAY resolved = %+v", pay)
-	}
-	bil, _ := agents.Resolve(ctx, q, ws, atlas, "BIL")
-	if bil.Harness != agentdef.HarnessCodex || bil.Mode("prod:deploy") != agentdef.Denied {
-		t.Fatalf("BIL resolved = %s", bil.Harness)
+	resolved, err := agents.Resolve(ctx, q, ws, atlas, "")
+	if err != nil || resolved.Mode("db:migrate") != agentdef.RequiresApproval {
+		t.Fatalf("resolved = %+v %v", resolved, err)
 	}
 
-	// Saving writes v8 and syncs the agent row.
+	// Saving writes v2 and syncs the agent row.
 	spec.Model = "opus-5.5-long"
 	a, err := svc.SaveDefinition(ctx, ws, me.ID, "atlas", agents.Identity{Name: "Atlas", Role: "Backend", ColorIndex: 0}, spec, "Longer context")
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, cur, _ = agents.CurrentSpec(ctx, q, a)
-	if cur.Version != 8 || a.Model != "opus-5.5-long" || a.Role != "Backend" {
+	if cur.Version != 2 || a.Model != "opus-5.5-long" || a.Role != "Backend" {
 		t.Fatalf("after save: v%d model=%s role=%s", cur.Version, a.Model, a.Role)
-	}
-
-	// An override can't loosen db:migrate; resolving keeps the agent's mode.
-	if err := svc.SetOverride(ctx, ws, me.ID, "atlas", "DOC", agentdef.Override{Scopes: map[string]agentdef.Mode{"db:migrate": agentdef.Allowed}}); err != nil {
-		t.Fatal(err)
-	}
-	doc, _ := agents.Resolve(ctx, q, ws, a, "DOC")
-	if doc.Mode("db:migrate") != agentdef.RequiresApproval {
-		t.Fatalf("override loosened db:migrate: %s", doc.Mode("db:migrate"))
-	}
-	// An empty override removes the row.
-	if err := svc.SetOverride(ctx, ws, me.ID, "atlas", "DOC", agentdef.Override{}); err != nil {
-		t.Fatal(err)
-	}
-	overrides, _ := q.ListOverrides(ctx, a.ID)
-	if len(overrides) != 2 {
-		t.Fatalf("overrides = %d, want the 2 seeded", len(overrides))
 	}
 
 	// Validation surfaces as apperr for the API.
@@ -119,12 +94,6 @@ func TestDeleteArchivesAgent(t *testing.T) {
 	}
 	if err := svc.Delete(ctx, ws, "temp"); !errors.Is(err, apperr.ErrNotFound) {
 		t.Fatalf("second delete = %v", err)
-	}
-	// Seeded agents have open tickets.
-	err := svc.Delete(ctx, ws, "atlas")
-	var c *apperr.ConflictError
-	if !errors.As(err, &c) {
-		t.Fatalf("atlas delete = %v, want conflict", err)
 	}
 	// The archived record's handle is free again.
 	if taken, err := q.AgentHandleTaken(ctx, store.AgentHandleTakenParams{WorkspaceID: ws, Handle: "temp"}); err != nil || taken {

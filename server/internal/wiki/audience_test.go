@@ -8,28 +8,17 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/links"
 	"github.com/liamphmurphy/vesper/server/internal/pageview"
 	"github.com/liamphmurphy/vesper/server/internal/store"
-	"github.com/liamphmurphy/vesper/server/internal/tracker"
 	"github.com/liamphmurphy/vesper/server/internal/wiki"
 	"strings"
 	"testing"
 )
 
-func TestPrivatePageNeverReachesTicketRun(t *testing.T) {
+func TestPrivatePageNeverReachesAgentOrSharedViews(t *testing.T) {
 	e := setup(t)
-	tk, err := tracker.Get(e.ctx, e.q, e.ws, "PAY-214")
-	if err != nil {
-		t.Fatal(err)
-	}
-	secret := e.save(t, "Hidden/"+tk.Title, "Private payload 9cfe [[ADR-012]] [[PAY-214]]")
-	// Legacy data may already have links and attachments; readers must still hide it.
+	needle := "PrivatePayloadNeedle9cfe"
+	secret := e.save(t, "Hidden/"+needle, "Private payload 9cfe [[ADR-012]]")
 	pool := e.svc.Pool
 	if _, err := pool.Exec(e.ctx, `UPDATE artifacts SET audience='private',owner_user_id=$2 WHERE id=$1`, secret.Note.ID, e.me.ID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := e.q.AttachArtifact(e.ctx, store.AttachArtifactParams{TicketID: tk.ID, ArtifactID: secret.Note.ID, Relation: "context"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.q.InsertLink(e.ctx, store.InsertLinkParams{WorkspaceID: e.ws, SourceKind: "ticket", SourceID: tk.ID, SourceTicketID: &tk.ID, TargetKind: "artifact", TargetID: &secret.Note.ID, TargetText: *secret.Note.Path, RawText: "[[" + *secret.Note.Path + "]]", Snippet: "Ticket-authored text"}); err != nil {
 		t.Fatal(err)
 	}
 	rows, err := e.q.ListNotes(e.ctx, store.ListNotesParams{WorkspaceID: e.ws, IncludeAgent: true, Viewer: pageview.From(e.ctx).UserID})
@@ -51,31 +40,11 @@ func TestPrivatePageNeverReachesTicketRun(t *testing.T) {
 			t.Fatal("artifact list leak")
 		}
 	}
-	attached, err := e.q.ListTicketArtifacts(e.ctx, store.ListTicketArtifactsParams{TicketID: tk.ID, Viewer: pageview.From(e.ctx).UserID})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, r := range attached {
-		if r.ID == secret.Note.ID {
-			t.Fatal("attachment list leak")
-		}
-	}
 	owner := pageview.Person(e.ctx, e.me.ID)
 	if _, err := e.q.GetArtifact(owner, store.GetArtifactParams{ID: secret.Note.ID, WorkspaceID: e.ws, Viewer: &e.me.ID}); err != nil {
 		t.Fatal(err)
 	}
-	for _, inject := range []string{agentdef.InjectLinked, agentdef.InjectSearch, agentdef.InjectSelective} { // caller identity must be dropped even in a person's dispatch preview
-		pages, err := wiki.RunContext(owner, e.q, e.atlas, tk, agentdef.Memory{Enabled: true, Inject: inject, MaxTokens: 50000})
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, p := range pages {
-			if p.Target.ID != nil && *p.Target.ID == secret.Note.ID {
-				t.Fatalf("%s context leaked private page", inject)
-			}
-		}
-	}
-	hits, err := wiki.Search(e.ctx, e.q, e.ws, tk.Title, nil, nil, 50)
+	hits, err := wiki.Search(e.ctx, e.q, e.ws, needle, nil, nil, 50)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +53,7 @@ func TestPrivatePageNeverReachesTicketRun(t *testing.T) {
 			t.Fatal("search leak")
 		}
 	}
-	ac, err := wiki.Autocomplete(e.ctx, e.q, e.ws, tk.Title)
+	ac, err := wiki.Autocomplete(e.ctx, e.q, e.ws, needle)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,15 +74,13 @@ func TestPrivatePageNeverReachesTicketRun(t *testing.T) {
 	if bl, err := wiki.Backlinks(e.ctx, e.q, e.ws, wiki.Ref{Kind: "artifact", ID: secret.Note.ID}); err != nil || len(bl) != 0 {
 		t.Fatalf("hidden target backlinks: %v %v", bl, err)
 	}
-	for _, centre := range []wiki.Ref{{Kind: "ticket", ID: tk.ID}, {Kind: "artifact", ID: secret.Note.ID}} {
-		nodes, edges, err := wiki.LocalGraph(e.ctx, e.q, e.ws, centre, 2)
-		if err != nil {
-			t.Fatal(err)
-		}
-		b, _ := json.Marshal([]any{nodes, edges})
-		if strings.Contains(string(b), secret.Note.ID.String()) {
-			t.Fatal("graph leak")
-		}
+	nodes, edges, err := wiki.LocalGraph(e.ctx, e.q, e.ws, wiki.Ref{Kind: "artifact", ID: secret.Note.ID}, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal([]any{nodes, edges})
+	if strings.Contains(string(b), secret.Note.ID.String()) {
+		t.Fatal("graph leak")
 	}
 	if _, _, err := wiki.LookupRef(e.ctx, e.q, e.ws, secret.Note.ID.String()); err == nil {
 		t.Fatal("id lookup leaked")
@@ -124,9 +91,6 @@ func TestPrivatePageNeverReachesTicketRun(t *testing.T) {
 	_, err = e.q.GetArtifactVersion(e.ctx, store.GetArtifactVersionParams{ID: secret.Version.ID, ArtifactID: secret.Note.ID, WorkspaceID: e.ws, Viewer: pageview.From(e.ctx).UserID})
 	if err != pgx.ErrNoRows {
 		t.Fatalf("version leak %v", err)
-	}
-	if err := e.svc.Tracker.AttachArtifact(owner, e.ws, tracker.Actor{Type: "user", ID: &e.me.ID}, tk.Key, secret.Note.ID, "context"); err == nil || !strings.Contains(err.Error(), "Share the page first") {
-		t.Fatalf("attach: %v", err)
 	}
 	// Runs may create a shared page at the same path without learning that a private page exists.
 	shared, err := e.svc.AgentWrite(e.ctx, e.atlas, map[string]agentdef.Mode{"wiki:write": agentdef.Allowed}, wiki.Save{Path: *secret.Note.Path, Body: "Public independent page", Mode: wiki.ModeCreate})

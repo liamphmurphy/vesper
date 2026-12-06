@@ -2,14 +2,18 @@ package db_test
 
 import (
 	"context"
+	"database/sql"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5/stdlib"
 
+	"github.com/liamphmurphy/vesper/server/internal/db"
 	"github.com/liamphmurphy/vesper/server/internal/testdb"
 )
 
-// constraintFixture is one workspace with a person, a project, an agent and a chat.
+// constraintFixture is one workspace with a person, an agent and a chat (and a
+// legacy project when created at a pre-00256 schema version).
 type constraintFixture struct {
 	pool                           *pgxpool.Pool
 	ws, user, project, agent, chat string
@@ -27,10 +31,39 @@ func newConstraintFixture(t *testing.T) constraintFixture {
 	}
 	q(`INSERT INTO workspaces(name,slug) VALUES('W','w') RETURNING id`, &f.ws)
 	q(`INSERT INTO users(workspace_id,name,email,initials,password_hash) VALUES($1,'Ann','ann@example.com','A','x') RETURNING id`, &f.user, f.ws)
-	q(`INSERT INTO projects(workspace_id,key,name,color) VALUES($1,'PRJ','P','#000') RETURNING id`, &f.project, f.ws)
 	q(`INSERT INTO agents(workspace_id,name,handle) VALUES($1,'A','atlas') RETURNING id`, &f.agent, f.ws)
-	q(`INSERT INTO chat_sessions(workspace_id,project_id,created_by,agent_id,harness,model) VALUES($1,$2,$3,$4,'codex','m') RETURNING id`, &f.chat, f.ws, f.project, f.user, f.agent)
+	q(`INSERT INTO chat_sessions(workspace_id,created_by,agent_id,harness,model) VALUES($1,$2,$3,'codex','m') RETURNING id`, &f.chat, f.ws, f.user, f.agent)
 	return f
+}
+
+func newFixtureAtVersion(t *testing.T, version int64) (constraintFixture, *sql.DB) {
+	t.Helper()
+	ctx := context.Background()
+	pool := testdb.NewUnmigrated(t)
+	if err := db.MigrateTo(ctx, pool, version); err != nil {
+		t.Fatalf("MigrateTo(%d): %v", version, err)
+	}
+	f := constraintFixture{pool: pool}
+	q := func(sql string, dst *string, args ...any) {
+		t.Helper()
+		if err := f.pool.QueryRow(ctx, sql, args...).Scan(dst); err != nil {
+			t.Fatal(err)
+		}
+	}
+	q(`INSERT INTO workspaces(name,slug) VALUES('W','w') RETURNING id`, &f.ws)
+	q(`INSERT INTO users(workspace_id,name,email,initials,password_hash) VALUES($1,'Ann','ann@example.com','A','x') RETURNING id`, &f.user, f.ws)
+	if version < 256 {
+		q(`INSERT INTO projects(workspace_id,key,name,color) VALUES($1,'PRJ','P','#000') RETURNING id`, &f.project, f.ws)
+	}
+	q(`INSERT INTO agents(workspace_id,name,handle) VALUES($1,'A','atlas') RETURNING id`, &f.agent, f.ws)
+	if version < 256 {
+		q(`INSERT INTO chat_sessions(workspace_id,project_id,created_by,agent_id,harness,model) VALUES($1,$2,$3,$4,'codex','m') RETURNING id`, &f.chat, f.ws, f.project, f.user, f.agent)
+	} else {
+		q(`INSERT INTO chat_sessions(workspace_id,created_by,agent_id,harness,model) VALUES($1,$2,$3,'codex','m') RETURNING id`, &f.chat, f.ws, f.user, f.agent)
+	}
+	sqlDB := stdlib.OpenDBFromPool(pool)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	return f, sqlDB
 }
 
 // rejects fails the test for every statement the schema accepts.

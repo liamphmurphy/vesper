@@ -17,7 +17,6 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/seed"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/testdb"
-	"github.com/liamphmurphy/vesper/server/internal/tracker"
 	"github.com/liamphmurphy/vesper/server/internal/transfer"
 )
 
@@ -222,7 +221,6 @@ func TestCompanionDisabledRejectsExistingTokensAndPairing(t *testing.T) {
 	srv := &Server{
 		Pool:      pool,
 		Q:         q,
-		Tracker:   &tracker.Service{Pool: pool},
 		Events:    hub,
 		Companion: &CompanionRuntimeInfo{Enabled: true},
 	}
@@ -299,7 +297,6 @@ func TestCompanionBearerTokenRestrictedFromAdminAndExportRoutes(t *testing.T) {
 	srv := &Server{
 		Pool:      pool,
 		Q:         q,
-		Tracker:   &tracker.Service{Pool: pool},
 		Exporter:  &transfer.Exporter{Pool: pool, Blobs: noBlobs{}, AppVersion: "test"},
 		Companion: &CompanionRuntimeInfo{Enabled: true, Port: 8443},
 	}

@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/liamphmurphy/vesper/server/internal/agents"
 	"github.com/liamphmurphy/vesper/server/internal/api"
 )
 
@@ -22,27 +23,23 @@ func TestGetHighlights(t *testing.T) {
 	}
 	host := e.myDefaultPersona()["id"].(string)
 	guest := e.want("POST", "/personas", map[string]any{"name": "Guest"}, 201)["id"].(string)
-	var agent, project, stranger uuid.UUID
-	for _, v := range []struct {
-		dst *uuid.UUID
-		sql string
-	}{
-		{&agent, `SELECT id FROM agents LIMIT 1`},
-		{&project, `SELECT id FROM projects WHERE key='PAY' LIMIT 1`},
-		{&stranger, `SELECT id FROM users WHERE id <> '` + e.me.ID.String() + `' LIMIT 1`},
-	} {
-		if err := e.pool.QueryRow(ctx, v.sql).Scan(v.dst); err != nil {
-			t.Fatal(err)
-		}
+	assistant, err := agents.EnsureAssistant(ctx, e.q, e.me.WorkspaceID)
+	if err != nil {
+		t.Fatal(err)
 	}
-	makeChat := func(owner uuid.UUID, pr any, purpose string) (uuid.UUID, uuid.UUID) {
+	agent := assistant.ID
+	var stranger uuid.UUID
+	if err := e.pool.QueryRow(ctx, `SELECT id FROM users WHERE id <> $1 LIMIT 1`, e.me.ID).Scan(&stranger); err != nil {
+		t.Fatal(err)
+	}
+	makeChat := func(owner uuid.UUID, purpose string) (uuid.UUID, uuid.UUID) {
 		t.Helper()
 		chat, run := uuid.New(), uuid.New()
 		exec(`INSERT INTO runs (id,workspace_id,agent_id,mode,state,resolved_spec,harness,model,purpose) VALUES ($1,$2,$3,'managed','completed','{}','codex','current-model',$4)`, run, e.me.WorkspaceID, agent, purpose)
-		exec(`INSERT INTO chat_sessions (id,workspace_id,created_by,project_id,persona_id,agent_id,harness,model,current_run_id,title) VALUES ($1,$2,$3,$4,$5,$6,'codex','current-model',$7,'Private title')`, chat, e.me.WorkspaceID, owner, pr, host, agent, run)
+		exec(`INSERT INTO chat_sessions (id,workspace_id,created_by,persona_id,agent_id,harness,model,current_run_id,title) VALUES ($1,$2,$3,$4,$5,'codex','current-model',$6,'Private title')`, chat, e.me.WorkspaceID, owner, host, agent, run)
 		return chat, run
 	}
-	chat, run := makeChat(e.me.ID, project, "chat")
+	chat, run := makeChat(e.me.ID, "chat")
 	turn := uuid.New()
 	exec(`INSERT INTO run_turns (id,run_id,seq,trigger,status,effort,effort_level,effort_reasons,process_started_at,ended_at) VALUES ($1,$2,1,'comment','done','high','xhigh',ARRAY['confirmation'],'2020-03-01 23:59:45Z','2020-03-01 23:59:55Z')`, turn, run)
 	message := func(c, r uuid.UUID, seq int, tr any, speaker any, at string, role string) {
@@ -53,11 +50,11 @@ func TestGetHighlights(t *testing.T) {
 	message(chat, run, 2, turn, guest, "2020-03-02 00:00:01Z", "assistant") // Same turn, next day: still one sample.
 	message(chat, run, 3, nil, nil, "2020-03-02 12:00:00Z", "assistant")    // Legacy; no guessed persona/effort.
 	message(chat, run, 4, nil, host, "2020-03-02 13:00:00Z", "user")
-	otherChat, otherRun := makeChat(stranger, project, "chat")
+	otherChat, otherRun := makeChat(stranger, "chat")
 	message(otherChat, otherRun, 1, nil, host, "2020-03-02 12:00:00Z", "assistant")
-	noProject, noProjectRun := makeChat(e.me.ID, nil, "chat")
+	noProject, noProjectRun := makeChat(e.me.ID, "chat")
 	message(noProject, noProjectRun, 1, nil, host, "2020-03-02 12:00:00Z", "assistant")
-	planningChat, planningRun := makeChat(e.me.ID, project, "planning")
+	planningChat, planningRun := makeChat(e.me.ID, "workflow")
 	message(planningChat, planningRun, 1, nil, host, "2020-03-02 12:00:00Z", "assistant")
 
 	get := func(query string) []api.HighlightsBucket {

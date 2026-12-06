@@ -621,7 +621,7 @@ func TestDesignLibraryTools(t *testing.T) {
 	// Work-mode ticket tools (including design_link_ticket) were removed from chat
 	// runs (commit ef4e2968), so a chat token invoking design_link_ticket must be
 	// refused without creating links or proposals.
-	if code, out := e.tool(token, "design_link_ticket", map[string]any{"canvas_id": id, "node_id": "n_ship", "ticket": e.payKey}); code != http.StatusConflict || !strings.Contains(fmt.Sprint(out["message"]), "design_link_ticket isn't available in chats") {
+	if code, out := e.tool(token, "design_link_ticket", map[string]any{"canvas_id": id, "node_id": "n_ship", "ticket": "PAY-214"}); code != http.StatusConflict || !strings.Contains(fmt.Sprint(out["message"]), "design_link_ticket isn't available in chats") {
 		t.Fatalf("chat design_link_ticket = %d %v, want 409 design_link_ticket isn't available in chats", code, out)
 	}
 	if n := e.count(`SELECT count(*) FROM design_frame_links WHERE canvas_id = $1 AND node_id = 'n_ship'`, id); n != 0 {

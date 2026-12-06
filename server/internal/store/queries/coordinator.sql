@@ -106,8 +106,7 @@ SELECT (
   (SELECT count(*) FROM vm_dependency_requests vd WHERE vd.chat_id = @chat_id AND vd.state = 'pending') +
   (SELECT count(*) FROM persona_proposals pp WHERE pp.chat_id = @chat_id AND pp.state = 'pending') +
   (SELECT count(*) FROM persona_character_proposals pcp WHERE pcp.chat_id = @chat_id AND pcp.state = 'pending') +
-  (SELECT count(*) FROM pr_gate_proposals pgp WHERE pgp.chat_id = @chat_id AND pgp.state = 'pending') +
-  (SELECT count(*) FROM ticket_change_requests tc WHERE tc.chat_id = @chat_id AND tc.state = 'pending')
+  (SELECT count(*) FROM pr_gate_proposals pgp WHERE pgp.chat_id = @chat_id AND pgp.state = 'pending')
 )::int AS pending_count;
 
 -- name: ListPendingChatApprovalSummaries :many
@@ -137,9 +136,6 @@ SELECT kind, id, summary, created_at FROM (
   UNION ALL
   SELECT 'pr_gate_proposal'::text, pgp.id::text, coalesce(nullif(pgp.summary, ''), 'Update PR gate settings')::text, pgp.created_at
   FROM pr_gate_proposals pgp WHERE pgp.chat_id = @chat_id AND pgp.state = 'pending'
-  UNION ALL
-  SELECT 'ticket_change'::text, tc.id::text, 'Ticket change request'::text, tc.created_at
-  FROM ticket_change_requests tc WHERE tc.chat_id = @chat_id AND tc.state = 'pending'
 ) items
 ORDER BY created_at DESC
 LIMIT 20;
@@ -191,8 +187,7 @@ SELECT
     (SELECT count(*) FROM vm_dependency_requests vd WHERE vd.chat_id = c.id AND vd.state = 'pending') +
     (SELECT count(*) FROM persona_proposals pp WHERE pp.chat_id = c.id AND pp.state = 'pending') +
     (SELECT count(*) FROM persona_character_proposals pcp WHERE pcp.chat_id = c.id AND pcp.state = 'pending') +
-    (SELECT count(*) FROM pr_gate_proposals pgp WHERE pgp.chat_id = c.id AND pgp.state = 'pending') +
-    (SELECT count(*) FROM ticket_change_requests tc WHERE tc.chat_id = c.id AND tc.state = 'pending')
+    (SELECT count(*) FROM pr_gate_proposals pgp WHERE pgp.chat_id = c.id AND pgp.state = 'pending')
   )::int AS pending_approvals,
   coalesce((
     SELECT sum(r.input_tokens + r.output_tokens)

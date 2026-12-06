@@ -327,19 +327,12 @@ func RelayChat(ctx context.Context, q *store.Queries, chatID uuid.UUID, reply st
 		_, err := q.AppendChatMessage(ctx, store.AppendChatMessageParams{SessionID: chat.ID, Role: "system", BodyMd: body, ContextRefs: []byte("[]"), Citations: []byte("[]")})
 		return err
 	}
-	p, err := chatProject(ctx, q, chat)
-	if err != nil {
-		return err
-	}
-	if p.Archived {
-		return clear()
-	}
 	fromName := personaName(ps, from)
 	if chat, err = q.SetChatSpeaker(ctx, store.SetChatSpeakerParams{ID: chat.ID, SpeakerPersonaID: &next.ID, QueuedPersonaIds: queue, RelayTurns: chat.RelayTurns + 1, RelayLimit: chat.RelayLimit}); err != nil {
 		return err
 	}
 	body := fmt.Sprintf("(Vesper: %s brought you into the conversation in their last reply. Answer as %s: pick up from there and add what you can, without repeating what has been said.)", fromName, strings.TrimSpace(next.Name))
-	_, _, _, err = startChatTurn(ctx, q, chat, p.Key, body, "medium", true, 0)
+	_, _, _, err = startChatTurn(ctx, q, chat, "", body, "medium", true, 0)
 	return err
 }
 
@@ -655,15 +648,12 @@ func introduce(ctx context.Context, q *store.Queries, chat store.ChatSession, p 
 			}
 		}
 	}
-	proj, err := chatProject(ctx, q, chat)
-	if err != nil || proj.Archived {
-		return err
-	}
+	var err error
 	if chat, err = q.SetChatSpeaker(ctx, store.SetChatSpeakerParams{ID: chat.ID, SpeakerPersonaID: &p.ID, QueuedPersonaIds: []uuid.UUID{}, RelayTurns: 0, RelayLimit: 0}); err != nil {
 		return err
 	}
 	body := fmt.Sprintf("(Vesper: the person just approved you, %s, a new persona %s proposed. Introduce yourself in a sentence or two, in your own voice, and say how you can help with the conversation so far.)", strings.TrimSpace(p.Name), by)
-	_, _, _, err = startChatTurn(ctx, q, chat, proj.Key, body, "low", true, 0)
+	_, _, _, err = startChatTurn(ctx, q, chat, "", body, "low", true, 0)
 	return err
 }
 

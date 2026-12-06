@@ -31,8 +31,6 @@ WITH replies AS (
   WHERE c.workspace_id = $2 AND c.created_by = $3
     AND m.role = 'assistant'
     AND m.created_at < $4::timestamptz
-    AND ($5::text IS NULL OR c.project_id IN (
-      SELECT id FROM projects WHERE workspace_id = c.workspace_id AND key = $5))
   ORDER BY coalesce(m.run_turn_id, m.id), m.seq
 )
 SELECT persona_id, persona, harness, model, effort, effort_level, reasons,
@@ -49,7 +47,6 @@ type HighlightsBucketsParams struct {
 	WorkspaceID uuid.UUID
 	UserID      uuid.UUID
 	UntilTime   time.Time
-	ProjectKey  *string
 }
 
 type HighlightsBucketsRow struct {
@@ -76,7 +73,6 @@ func (q *Queries) HighlightsBuckets(ctx context.Context, arg HighlightsBucketsPa
 		arg.WorkspaceID,
 		arg.UserID,
 		arg.UntilTime,
-		arg.ProjectKey,
 	)
 	if err != nil {
 		return nil, err

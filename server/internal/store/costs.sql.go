@@ -12,70 +12,19 @@ import (
 	"github.com/google/uuid"
 )
 
-const costTickets = `-- name: CostTickets :many
-SELECT t.id, t.key, t.title, t.estimate_points, p.key AS project_key
-FROM tickets t JOIN projects p ON p.id = t.project_id
-WHERE t.workspace_id = $1 AND t.id = ANY($2::uuid[])
-`
-
-type CostTicketsParams struct {
-	WorkspaceID uuid.UUID
-	Ids         []uuid.UUID
-}
-
-type CostTicketsRow struct {
-	ID             uuid.UUID
-	Key            string
-	Title          string
-	EstimatePoints *int32
-	ProjectKey     string
-}
-
-// Display fields for the Costs page's most expensive tickets.
-func (q *Queries) CostTickets(ctx context.Context, arg CostTicketsParams) ([]CostTicketsRow, error) {
-	rows, err := q.db.Query(ctx, costTickets, arg.WorkspaceID, arg.Ids)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []CostTicketsRow{}
-	for rows.Next() {
-		var i CostTicketsRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.Key,
-			&i.Title,
-			&i.EstimatePoints,
-			&i.ProjectKey,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const costUnits = `-- name: CostUnits :many
 WITH base AS (
-  SELECT r.id, r.agent_id, r.purpose, r.ticket_id, r.parent_run_id, r.harness, r.model, r.state,
+  SELECT r.id, r.agent_id, r.purpose, r.harness, r.model, r.state,
     r.started_at, r.cost_usd_micros, r.input_tokens + r.output_tokens AS tokens, r.cost_source,
-    coalesce(t.project_id, ps.project_id, cs.project_id) AS project_id, cs.id AS chat_id
+    cs.id AS chat_id
   FROM runs r
-  LEFT JOIN tickets t ON t.id = r.ticket_id
-  LEFT JOIN planning_sessions ps ON ps.run_id = r.id
   LEFT JOIN LATERAL (
-    SELECT c.id, c.project_id FROM chat_sessions c
+    SELECT c.id FROM chat_sessions c
     WHERE r.purpose IN ('chat', 'space_coordinator') AND (c.current_run_id = r.id OR c.id IN (SELECT m.session_id FROM chat_messages m WHERE m.run_id = r.id))
     LIMIT 1
   ) cs ON true
   WHERE r.workspace_id = $3
-    AND ($4::uuid IS NULL OR coalesce(t.project_id, ps.project_id, cs.project_id) = $4)
-    AND ($5::uuid IS NULL OR r.ticket_id = $5)
-    AND ($6::uuid IS NULL OR cs.id = $6)
-    AND ($7::uuid IS NULL OR t.epic_id = $7)
+    AND ($4::uuid IS NULL OR cs.id = $4)
 ),
 replies AS (
   SELECT m.run_id, m.created_at, coalesce(m.harness, b.harness) AS harness, coalesce(m.model, b.model) AS model,
@@ -102,7 +51,7 @@ units AS (
 )
 SELECT u.run_id, (u.at AT TIME ZONE 'UTC')::date AS day, u.harness::text AS harness, u.model::text AS model,
   u.cost::bigint AS cost_micros, u.tokens::bigint AS tokens,
-  b.agent_id, b.purpose, b.ticket_id, b.parent_run_id, coalesce(b.project_id::text, '')::text AS project_id, b.state, b.cost_source, b.started_at,
+  b.agent_id, b.purpose, b.state, b.cost_source, b.started_at,
   coalesce(b.cost_source IN ('unknown', 'partial'), b.tokens > 0)::boolean AS unpriced
 FROM units u JOIN base b ON b.id = u.run_id
 WHERE ($1::date IS NULL OR (u.at AT TIME ZONE 'UTC')::date >= $1)
@@ -114,28 +63,22 @@ type CostUnitsParams struct {
 	FromDay     *time.Time
 	ToDay       *time.Time
 	WorkspaceID uuid.UUID
-	ProjectID   *uuid.UUID
-	TicketID    *uuid.UUID
 	ChatID      *uuid.UUID
-	EpicID      *uuid.UUID
 }
 
 type CostUnitsRow struct {
-	RunID       *uuid.UUID
-	Day         time.Time
-	Harness     string
-	Model       string
-	CostMicros  int64
-	Tokens      int64
-	AgentID     uuid.UUID
-	Purpose     string
-	TicketID    *uuid.UUID
-	ParentRunID *uuid.UUID
-	ProjectID   string
-	State       string
-	CostSource  *string
-	StartedAt   time.Time
-	Unpriced    bool
+	RunID      *uuid.UUID
+	Day        time.Time
+	Harness    string
+	Model      string
+	CostMicros int64
+	Tokens     int64
+	AgentID    uuid.UUID
+	Purpose    string
+	State      string
+	CostSource *string
+	StartedAt  time.Time
+	Unpriced   bool
 }
 
 // Spend units for the Costs page (LAZYAGENTS-60). Every run contributes its
@@ -157,10 +100,7 @@ func (q *Queries) CostUnits(ctx context.Context, arg CostUnitsParams) ([]CostUni
 		arg.FromDay,
 		arg.ToDay,
 		arg.WorkspaceID,
-		arg.ProjectID,
-		arg.TicketID,
 		arg.ChatID,
-		arg.EpicID,
 	)
 	if err != nil {
 		return nil, err
@@ -178,9 +118,6 @@ func (q *Queries) CostUnits(ctx context.Context, arg CostUnitsParams) ([]CostUni
 			&i.Tokens,
 			&i.AgentID,
 			&i.Purpose,
-			&i.TicketID,
-			&i.ParentRunID,
-			&i.ProjectID,
 			&i.State,
 			&i.CostSource,
 			&i.StartedAt,

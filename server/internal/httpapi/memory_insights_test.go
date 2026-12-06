@@ -14,7 +14,6 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/semantic"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/testdb"
-	"github.com/liamphmurphy/vesper/server/internal/tracker"
 	"github.com/liamphmurphy/vesper/server/internal/wiki"
 )
 
@@ -37,7 +36,6 @@ func TestMemoryInsightsSleepPassAndResolveHTTP(t *testing.T) {
 		AnonymousAPI: true,
 		Pool:         pool,
 		Q:            q,
-		Tracker:      &tracker.Service{Pool: pool},
 		Artifacts:    arts,
 		Wiki:         &wiki.Service{Pool: pool, Artifacts: arts},
 		Semantic:     sem,

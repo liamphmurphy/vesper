@@ -14,7 +14,6 @@ import (
 func TestKnowledgeQueriesCaptureAndTools(t *testing.T) {
 	t.Parallel()
 	e := newChatEnv(t)
-	ctx := t.Context()
 	page := e.want("POST", "/knowledge/pages", map[string]any{"title": "Harbour [notes]", "body_md": "# Harbour\n\nA paragraph. ^arrival\n\n[[Missing page]]\n", "properties": map[string]any{"tags": []string{"campaign"}, "role": "location"}}, 200)
 	id := page["id"].(string)
 	version := page["version_id"].(string)
@@ -62,23 +61,8 @@ func TestKnowledgeQueriesCaptureAndTools(t *testing.T) {
 	if code, out := e.tool(token, "set_properties", map[string]any{"ref": id, "base_version": applied["version_id"], "properties": map[string]any{"role": "harbour"}}); code != 200 || out["state"] != "published" {
 		t.Fatalf("direct set_properties %d %v", code, out)
 	}
-	// Every page tool uses the ticket principal, including ID-based writes.
-	atlas, err := e.q.GetAgentByHandle(ctx, store.GetAgentByHandleParams{WorkspaceID: e.me.WorkspaceID, Handle: "atlas"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ticket, err := e.q.GetTicketByKey(ctx, store.GetTicketByKeyParams{WorkspaceID: e.me.WorkspaceID, Key: e.payKey})
-	if err != nil {
-		t.Fatal(err)
-	}
-	run, err := e.q.CreateRun(ctx, store.CreateRunParams{WorkspaceID: e.me.WorkspaceID, TicketID: &ticket.ID, AgentID: atlas.ID, Mode: "managed", State: "running", Purpose: "ticket", Harness: "codex", Model: "test", ResolvedSpec: json.RawMessage(`{}`)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	runToken, _, err := agents.IssueToken(ctx, e.q, atlas.ID, "run", "knowledge", &run.ID, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	// Every page tool uses the non-chat principal, including ID-based writes.
+	runToken := e.ticketRunToken()
 	for _, tool := range []string{"page_outline", "patch_page", "set_properties", "suggest_links"} {
 		if code, out := e.tool(runToken, tool, map[string]any{"ref": id, "base_version": version, "properties": map[string]any{"role": "npc"}, "changes": args["changes"]}); code == 200 {
 			t.Fatalf("%s read private page %v", tool, out)

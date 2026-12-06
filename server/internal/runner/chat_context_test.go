@@ -20,20 +20,20 @@ func TestChatContextRefsAreDeliveredPerTurn(t *testing.T) {
 	t.Parallel()
 	e := setup(t)
 	e.setenv("FAKE_HARNESS_MODE", "chat")
-	var art uuid.UUID
-	var title, body, key string
+	var art, art2 uuid.UUID
+	var title, body, body2 string
 	if err := e.pool.QueryRow(e.ctx, `SELECT a.id, a.title, v.body_md FROM artifacts a JOIN artifact_versions v ON v.id=a.current_version_id
-		JOIN projects p ON p.id=a.project_id WHERE p.key='PAY' AND v.body_md IS NOT NULL AND a.type<>'note' LIMIT 1`).Scan(&art, &title, &body); err != nil {
+		WHERE v.body_md IS NOT NULL AND a.type<>'note' ORDER BY a.id LIMIT 1`).Scan(&art, &title, &body); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.pool.QueryRow(e.ctx, `SELECT t.key FROM tickets t JOIN projects p ON p.id=t.project_id WHERE p.key='PAY' ORDER BY t.number LIMIT 1`).Scan(&key); err != nil {
+	if err := e.pool.QueryRow(e.ctx, `SELECT a.id, v.body_md FROM artifacts a JOIN artifact_versions v ON v.id=a.current_version_id
+		WHERE v.body_md IS NOT NULL AND a.type<>'note' AND a.id<>$1 ORDER BY a.id LIMIT 1`, art).Scan(&art2, &body2); err != nil {
 		t.Fatal(err)
 	}
 
 	// An unknown ref is a 422 naming it, and nothing is queued.
 	missing := uuid.New()
-	_, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Project: "PAY",
-		Message: &runs.ChatMessageInput{Body: "hi", ContextRefs: []runs.ChatContextRef{{Kind: "artifact", ID: &missing}}}})
+	_, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Message: &runs.ChatMessageInput{Body: "hi", ContextRefs: []runs.ChatContextRef{{Kind: "artifact", ID: &missing}}}})
 	var ve *apperr.ValidationError
 	if !errors.As(err, &ve) || ve.Field != "context_refs" || !strings.Contains(ve.Msg, missing.String()) {
 		t.Fatalf("unknown ref: %v", err)
@@ -44,8 +44,7 @@ func TestChatContextRefsAreDeliveredPerTurn(t *testing.T) {
 		t.Fatalf("%d chats were created by a rejected start", n)
 	}
 
-	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Project: "PAY",
-		Message: &runs.ChatMessageInput{Body: "Summarise these", ContextRefs: []runs.ChatContextRef{{Kind: "artifact", ID: &art}, {Kind: "ticket", Key: key}}}})
+	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Message: &runs.ChatMessageInput{Body: "Summarise these", ContextRefs: []runs.ChatContextRef{{Kind: "artifact", ID: &art}, {Kind: "artifact", ID: &art2}}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +57,7 @@ func TestChatContextRefsAreDeliveredPerTurn(t *testing.T) {
 	}
 	reply := msgs[1].BodyMd // the fake harness echoes the prompt it received
 	name := regexp.MustCompile(`^chat-turn-\d+-ref-\d+\.md$`)
-	for i, want := range []string{body, key} {
+	for i, want := range []string{body, body2} {
 		file := ".vesper-run/context/chat-turn-1-ref-" + string(rune('1'+i)) + ".md"
 		if !strings.Contains(reply, file) || !name.MatchString(filepath.Base(file)) {
 			t.Fatalf("prompt does not list %s:\n%s", file, reply)
@@ -81,12 +80,8 @@ func TestChatContextRefsAreDeliveredPerTurn(t *testing.T) {
 	if second := msgs[3].BodyMd; strings.Contains(second, "attached these references") || strings.Contains(second, "chat-turn-2-ref") {
 		t.Fatalf("second prompt lists refs: %s", second)
 	}
-	// A ticket in another project is delivered like any other.
-	if _, err := e.pool.Exec(e.ctx, "UPDATE tickets SET project_id=(SELECT id FROM projects WHERE key<>'PAY' ORDER BY key LIMIT 1) WHERE key=$1", key); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = e.runs.PostChatMessage(e.ctx, e.ws, e.me.ID, chat.ID, runs.ChatMessageInput{Body: "again", ContextRefs: []runs.ChatContextRef{{Kind: "ticket", Key: key}}}); err != nil {
-		t.Fatalf("cross-project ref: %v", err)
+	if _, err = e.runs.PostChatMessage(e.ctx, e.ws, e.me.ID, chat.ID, runs.ChatMessageInput{Body: "again", ContextRefs: []runs.ChatContextRef{{Kind: "artifact", ID: &art2}}}); err != nil {
+		t.Fatalf("second artifact ref: %v", err)
 	}
 	e.until("third reply", func() bool { return e.chat(chat.ID).State == "idle" })
 	msgs, _ = e.q.ListChatMessages(e.ctx, store.ListChatMessagesParams{SessionID: chat.ID, Limit: 20})
@@ -95,7 +90,7 @@ func TestChatContextRefsAreDeliveredPerTurn(t *testing.T) {
 	if !strings.Contains(third, file) || strings.Contains(third, "no longer available") {
 		t.Fatalf("third prompt: %s", third)
 	}
-	if got, err := os.ReadFile(filepath.Join(root, file)); err != nil || !strings.Contains(string(got), key) {
+	if got, err := os.ReadFile(filepath.Join(root, file)); err != nil || !strings.Contains(string(got), body2) {
 		t.Fatalf("%s: %v\n%s", file, err, got)
 	}
 }

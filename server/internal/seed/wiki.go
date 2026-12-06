@@ -6,11 +6,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/liamphmurphy/vesper/server/internal/agentdef"
 	"github.com/liamphmurphy/vesper/server/internal/artifacts"
-	"github.com/liamphmurphy/vesper/server/internal/pageview"
 	"github.com/liamphmurphy/vesper/server/internal/store"
-	"github.com/liamphmurphy/vesper/server/internal/tracker"
 	"github.com/liamphmurphy/vesper/server/internal/wiki"
 )
 
@@ -70,34 +67,13 @@ Learned on [[PAY-214]] while applying [[ADR-012]] to staging.
 - The staging snapshot lags prod by a day; re-run the dry-run before asking for ` + "`db:migrate`" + `.
 `
 
-func seedWiki(ctx context.Context, pool *pgxpool.Pool, arts *artifacts.Service, tr *tracker.Service, ws uuid.UUID,
-	users map[string]store.User, agents map[string]store.Agent) error {
-	svc := &wiki.Service{Pool: pool, Artifacts: arts, Tracker: tr}
+func seedWiki(ctx context.Context, pool *pgxpool.Pool, arts *artifacts.Service, ws uuid.UUID,
+	users map[string]store.User) error {
+	svc := &wiki.Service{Pool: pool, Artifacts: arts}
 	for _, p := range demoPages {
 		if _, err := svc.SaveAsUser(ctx, ws, users["dev"].ID, wiki.Save{Path: p.path, Body: p.body, Mode: wiki.ModeCreate, Audience: "shared"}); err != nil {
 			return err
 		}
 	}
-	// Atlas's memory from PAY-214. PAY-224 (the rollback runbook ticket)
-	// has ADR-012 attached, so its next run starts with this note.
-	if _, err := svc.AgentWrite(ctx, agents["atlas"], nil, wiki.Save{Path: wiki.MemoryRoot("atlas") + "Partition rollback gotchas", Body: atlasGotchas}); err != nil {
-		return err
-	}
-	adr := int32(12)
-	q := store.New(pool)
-	a, err := q.GetADRByNumber(ctx, store.GetADRByNumberParams{WorkspaceID: ws, Number: &adr, Viewer: pageview.From(ctx).UserID})
-	if err != nil {
-		return err
-	}
-	if err := tr.AttachArtifact(ctx, ws, tracker.UserActor(users["maya"].ID), "PAY-224", a.ID, "context"); err != nil {
-		return err
-	}
-	// Sentry (wiki:write requires approval) suggests a fix to the runbook.
-	sentry := map[string]agentdef.Mode{"wiki:write": agentdef.RequiresApproval}
-	_, err = svc.AgentWrite(ctx, agents["sentry"], sentry, wiki.Save{
-		Path: "Payments/Ledger/Rollback runbook", Mode: wiki.ModeAppend,
-		Body: "## Verify\n\nAfter the swap, compare row counts between `ledger_entries` and `ledger_entries_legacy` for the last 7 days before resuming writes.\n",
-		Note: "Add a verification step",
-	})
-	return err
+	return nil
 }

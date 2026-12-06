@@ -36,9 +36,6 @@ func (s *Server) ListSecrets(ctx context.Context, _ api.ListSecretsRequestObject
 	out.HarnessKeysRequired = &keys
 	for _, r := range rows {
 		si := api.SecretInfo{Id: r.ID, Name: r.Name, GrantsScope: r.GrantsScope, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt, LastUsedAt: r.LastUsedAt}
-		if r.ProjectID != nil {
-			si.Project = &api.Project{Id: *r.ProjectID, Key: deref(r.ProjectKey), Name: deref(r.ProjectName), Color: deref(r.ProjectColor)}
-		}
 		out.Secrets = append(out.Secrets, si)
 	}
 	for _, k := range knownSecrets {
@@ -60,21 +57,11 @@ func (s *Server) SetSecret(ctx context.Context, req api.SetSecretRequestObject) 
 	u, _, ws := me(ctx)
 	b := req.Body
 	in := secrets.SetInput{Name: b.Name, Value: b.Value, GrantsScope: deref(b.GrantsScope)}
-	var project *api.Project
-	if k := deref(b.ProjectKey); k != "" {
-		p, err := s.Q.GetProjectByKey(ctx, store.GetProjectByKeyParams{WorkspaceID: ws, Key: k})
-		if err != nil {
-			return nil, apperr.Invalid("project_key", "unknown project")
-		}
-		in.ProjectID = &p.ID
-		ap := toProject(p)
-		project = &ap
-	}
 	r, err := s.Secrets.Set(ctx, ws, u.ID, in)
 	if err != nil {
 		return nil, err
 	}
-	return api.SetSecret200JSONResponse{Id: r.ID, Name: r.Name, Project: project, GrantsScope: r.GrantsScope,
+	return api.SetSecret200JSONResponse{Id: r.ID, Name: r.Name, GrantsScope: r.GrantsScope,
 		CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt, LastUsedAt: r.LastUsedAt}, nil
 }
 

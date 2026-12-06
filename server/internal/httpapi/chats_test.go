@@ -28,7 +28,6 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/seed"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/testdb"
-	"github.com/liamphmurphy/vesper/server/internal/tracker"
 	"github.com/liamphmurphy/vesper/server/internal/wiki"
 )
 
@@ -39,10 +38,8 @@ type chatEnv struct {
 	srv     *httptest.Server
 	hub     *realtime.Hub
 	me      store.User
-	payArt  uuid.UUID // a markdown artifact in PAY
-	payKey  string    // a PAY ticket
-	otherAr uuid.UUID // a markdown artifact in another project
-	otherTk string    // a ticket in another project
+	payArt  uuid.UUID // a seeded markdown artifact
+	otherAr uuid.UUID // another seeded markdown artifact
 	runs    *runs.Service
 }
 
@@ -66,18 +63,17 @@ func newChatEnvServer(t *testing.T, tweak func(*runs.Service), tweakServer func(
 		t.Fatal(err)
 	}
 	me, _ := q.GetLocalUser(ctx)
-	tr := &tracker.Service{Pool: pool}
 	hub := realtime.New()
 	hctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() { defer close(done); hub.Run(hctx, pool) }()
 	releaseOnCleanup(t, func() { cancel(); <-done })
-	rs := &runs.Service{Pool: pool, Tracker: tr, Artifacts: arts, ModelDiscovery: testChatModels}
+	rs := &runs.Service{Pool: pool, Artifacts: arts, ModelDiscovery: testChatModels}
 	if tweak != nil {
 		tweak(rs)
 	}
-	s := &Server{AnonymousAPI: true, Events: hub, Pool: pool, Q: q, Tracker: tr, Artifacts: arts, Agents: &agents.Service{Pool: pool}, Runs: rs,
-		Wiki: &wiki.Service{Pool: pool, Artifacts: arts, Tracker: tr}, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	s := &Server{AnonymousAPI: true, Events: hub, Pool: pool, Q: q, Artifacts: arts, Agents: &agents.Service{Pool: pool}, Runs: rs,
+		Wiki: &wiki.Service{Pool: pool, Artifacts: arts}, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	if tweakServer != nil {
 		tweakServer(s)
 	}
@@ -89,14 +85,10 @@ func newChatEnvServer(t *testing.T, tweak func(*runs.Service), tweakServer func(
 			t.Fatalf("%s: %v", sql, err)
 		}
 	}
-	scan(&e.payArt, `SELECT a.id FROM artifacts a JOIN artifact_versions v ON v.id=a.current_version_id JOIN projects p ON p.id=a.project_id
-		WHERE p.key='PAY' AND v.body_md IS NOT NULL AND a.type<>'note' LIMIT 1`)
-	scan(&e.payKey, `SELECT t.key FROM tickets t JOIN projects p ON p.id=t.project_id WHERE p.key='PAY' ORDER BY t.number LIMIT 1`)
-	scan(&e.otherAr, `SELECT a.id FROM artifacts a JOIN artifact_versions v ON v.id=a.current_version_id JOIN projects p ON p.id=a.project_id
-		WHERE p.key<>'PAY' AND v.body_md IS NOT NULL AND a.type<>'note' LIMIT 1`)
-	// The demo's tickets are all in PAY: move one to another project.
-	scan(&e.otherTk, `UPDATE tickets SET project_id=(SELECT id FROM projects WHERE key<>'PAY' ORDER BY key LIMIT 1)
-		WHERE id=(SELECT t.id FROM tickets t JOIN projects p ON p.id=t.project_id WHERE p.key='PAY' AND t.key<>'`+e.payKey+`' ORDER BY t.number LIMIT 1) RETURNING key`)
+	scan(&e.payArt, `SELECT a.id FROM artifacts a JOIN artifact_versions v ON v.id=a.current_version_id
+		WHERE v.body_md IS NOT NULL AND a.type<>'note' ORDER BY a.id LIMIT 1`)
+	scan(&e.otherAr, `SELECT a.id FROM artifacts a JOIN artifact_versions v ON v.id=a.current_version_id
+		WHERE v.body_md IS NOT NULL AND a.type<>'note' AND a.id<>'`+e.payArt.String()+`' ORDER BY a.id LIMIT 1`)
 	return e
 }
 
@@ -351,7 +343,7 @@ func TestChatLifecycleAndArchive(t *testing.T) {
 	}
 	id := chat["id"].(string)
 	agent := chat["agent"].(map[string]any)
-	if agent["id"] != def.ID.String() || chat["state"] != "idle" || chat["message_count"].(float64) != 0 || chat["project"] != "PAY" || chat["revision"].(float64) != 1 {
+	if agent["id"] != def.ID.String() || chat["state"] != "idle" || chat["message_count"].(float64) != 0 || chat["revision"].(float64) != 1 {
 		t.Fatalf("created chat %v (default agent %s)", chat, def.ID)
 	}
 	if def.Kind != agents.KindAssistant {
@@ -365,9 +357,6 @@ func TestChatLifecycleAndArchive(t *testing.T) {
 	if cs := ids(list["chats"], "id"); len(cs) != 1 || cs[0] != id || list["has_more"] != false {
 		t.Fatalf("list %v", list)
 	}
-	if n := len(e.want("GET", "/chats?project=BIL", nil, 200)["chats"].([]any)); n != 0 {
-		t.Fatalf("project filter returned %d", n)
-	}
 
 	// Rename (revision-checked).
 	renamed := e.want("PATCH", "/chats/"+id, map[string]any{"revision": 1, "title": "Renamed"}, 200)
@@ -378,7 +367,7 @@ func TestChatLifecycleAndArchive(t *testing.T) {
 	e.invalid("PATCH", "/chats/"+id, map[string]any{"revision": 2, "title": "   "}, "title", "1–200")
 	e.invalid("PATCH", "/chats/"+id, map[string]any{"revision": 2}, "title", "provide")
 
-	// Global search (the ⌘K palette) finds the user's chats by title, scoped by project.
+	// Global search (the ⌘K palette) finds the user's chats by title.
 	chatHits := func(path string) (n int) {
 		for _, h := range e.want("GET", path, nil, 200)["hits"].([]any) {
 			if tg := h.(map[string]any)["target"].(map[string]any); tg["kind"] == "chat" && tg["href"] == "/chat/"+id {
@@ -387,8 +376,8 @@ func TestChatLifecycleAndArchive(t *testing.T) {
 		}
 		return n
 	}
-	if chatHits("/search?q=renam") != 1 || chatHits("/search?q=renam&project=PAY") != 1 || chatHits("/search?q=renam&project=BIL") != 0 {
-		t.Fatal("search did not find the renamed chat in its project only")
+	if chatHits("/search?q=renam") != 1 {
+		t.Fatal("search did not find the renamed chat")
 	}
 
 	// Archive: out of the default list, in ?archived=true; restore reverses it.
@@ -421,10 +410,9 @@ func TestChatLifecycleAndArchive(t *testing.T) {
 	if len(rest["chats"].([]any)) != 1 || rest["has_more"] != false {
 		t.Fatalf("second page %v", rest)
 	}
-	e.invalid("POST", "/chats", map[string]any{"project": "NOPE"}, "project", "unknown")
-	e.invalid("POST", "/chats", map[string]any{"project": "PAY", "harness": "vim"}, "harness", "unknown")
-	e.invalid("POST", "/chats", map[string]any{"project": "PAY", "model": "gpt-9000"}, "model", "unknown")
-	e.invalid("POST", "/chats", map[string]any{"project": "PAY", "message": map[string]any{"body": "  "}}, "body", "1–100000")
+	e.invalid("POST", "/chats", map[string]any{"harness": "vim"}, "harness", "unknown")
+	e.invalid("POST", "/chats", map[string]any{"model": "gpt-9000"}, "model", "unknown")
+	e.invalid("POST", "/chats", map[string]any{"message": map[string]any{"body": "  "}}, "body", "1–100000")
 
 	e.want("DELETE", "/chats/"+id, nil, http.StatusNoContent)
 	e.want("GET", "/chats/"+id, nil, http.StatusNotFound)
@@ -784,16 +772,13 @@ func TestChatContextRefsResolveAcrossWorkspace(t *testing.T) {
 	// The workspace is the boundary: an artifact in someone else's workspace
 	// resolves as unknown.
 	ctx := context.Background()
-	var foreignWS, foreignProject, foreignArt uuid.UUID
+	var foreignWS, foreignArt uuid.UUID
 	if err := e.pool.QueryRow(ctx, `INSERT INTO workspaces(name,slug) VALUES('Elsewhere','elsewhere') RETURNING id`).Scan(&foreignWS); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.pool.QueryRow(ctx, `INSERT INTO projects(workspace_id,key,name,color) VALUES($1,'ELSE','Elsewhere','green') RETURNING id`, foreignWS).Scan(&foreignProject); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.pool.QueryRow(ctx, `UPDATE artifacts SET workspace_id=$1, project_id=$2, epic_id=NULL
+	if err := e.pool.QueryRow(ctx, `UPDATE artifacts SET workspace_id=$1
 		WHERE id=(SELECT a.id FROM artifacts a JOIN artifact_versions v ON v.id=a.current_version_id
-			WHERE a.type<>'note' AND v.body_md IS NOT NULL AND a.id NOT IN ($3,$4) LIMIT 1) RETURNING id`, foreignWS, foreignProject, e.payArt, e.otherAr).Scan(&foreignArt); err != nil {
+			WHERE a.type<>'note' AND v.body_md IS NOT NULL AND a.id NOT IN ($2,$3) LIMIT 1) RETURNING id`, foreignWS, e.payArt, e.otherAr).Scan(&foreignArt); err != nil {
 		t.Fatal(err)
 	}
 	missing := uuid.New().String()
@@ -803,11 +788,9 @@ func TestChatContextRefsResolveAcrossWorkspace(t *testing.T) {
 	}{
 		{"unknown artifact", missing, map[string]any{"kind": "artifact", "id": missing}},
 		{"artifact in another workspace", foreignArt.String(), map[string]any{"kind": "artifact", "id": foreignArt.String()}},
-		{"unknown ticket", "NOPE-1", map[string]any{"kind": "ticket", "key": "NOPE-1"}},
 		{"unknown wiki path", "no/such/note", map[string]any{"kind": "page", "key": "no/such/note"}},
 		{"section anchor not found", "nope-anchor", map[string]any{"kind": "section", "id": e.payArt.String(), "anchor": "nope-anchor"}},
 		{"unknown kind", "epic", map[string]any{"kind": "epic", "key": "x"}},
-		{"ticket with an id", "ticket", map[string]any{"kind": "ticket", "key": e.payKey, "id": missing}},
 	} {
 		code, out := post(c.ref)
 		if code != http.StatusUnprocessableEntity || out["field"] != "context_refs" || !strings.Contains(out["message"].(string), c.contains) {
@@ -815,7 +798,7 @@ func TestChatContextRefsResolveAcrossWorkspace(t *testing.T) {
 		}
 	}
 	// One bad ref among good ones queues nothing.
-	code, _ := post(map[string]any{"kind": "artifact", "id": e.payArt.String()}, map[string]any{"kind": "ticket", "key": "NOPE-1"})
+	code, _ := post(map[string]any{"kind": "artifact", "id": e.payArt.String()}, map[string]any{"kind": "artifact", "id": missing})
 	if code != http.StatusUnprocessableEntity || count() != 0 {
 		t.Fatalf("partial queue: %d, %d messages", code, count())
 	}
@@ -826,28 +809,24 @@ func TestChatContextRefsResolveAcrossWorkspace(t *testing.T) {
 	}
 	many := make([]map[string]any, 21)
 	for i := range many {
-		many[i] = map[string]any{"kind": "ticket", "key": e.payKey}
+		many[i] = map[string]any{"kind": "artifact", "id": e.payArt.String()}
 	}
 	if code, _ := post(many...); code != http.StatusUnprocessableEntity && code != http.StatusBadRequest {
 		t.Fatalf("21 refs: %d", code)
 	}
 
 	// Good refs are stored normalized on the message.
-	code, out := post(map[string]any{"kind": "artifact", "id": e.payArt.String()}, map[string]any{"kind": "ticket", "key": e.payKey})
+	code, out := post(map[string]any{"kind": "artifact", "id": e.payArt.String()}, map[string]any{"kind": "artifact", "id": e.otherAr.String()})
 	if code != http.StatusAccepted {
 		t.Fatalf("good refs: %d %v", code, out)
 	}
 	refs := out["message"].(map[string]any)["context_refs"].([]any)
-	if len(refs) != 2 || refs[0].(map[string]any)["kind"] != "artifact" || refs[1].(map[string]any)["key"] != e.payKey {
+	if len(refs) != 2 || refs[0].(map[string]any)["kind"] != "artifact" || refs[1].(map[string]any)["id"] != e.otherAr.String() {
 		t.Fatalf("stored refs %v", refs)
 	}
 
-	// The attached project doesn't limit what the person can attach: they can
-	// open any project's documents anyway, so a chat can read them too.
-	otherProject := []map[string]any{{"kind": "artifact", "id": e.otherAr.String()}, {"kind": "ticket", "key": e.otherTk}}
-	e.want("POST", "/chats/"+id+"/messages", map[string]any{"body": "and these", "context_refs": otherProject}, http.StatusAccepted)
 	noProject := e.want("POST", "/chats", map[string]any{}, http.StatusCreated)["id"].(string)
-	payRefs := []map[string]any{{"kind": "artifact", "id": e.payArt.String()}, {"kind": "ticket", "key": e.payKey}}
+	payRefs := []map[string]any{{"kind": "artifact", "id": e.payArt.String()}}
 	e.want("POST", "/chats/"+noProject+"/messages", map[string]any{"body": "look", "context_refs": payRefs}, http.StatusAccepted)
 }
 

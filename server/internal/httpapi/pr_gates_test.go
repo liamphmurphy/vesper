@@ -153,7 +153,6 @@ func TestPRGateProposalFlowAndMCPTools(t *testing.T) {
 	pID := uuid.MustParse(p["id"].(string))
 
 	chat, err := e.runs.StartChat(ctx, ws, e.me.ID, runs.ChatInput{
-		Project:   "PAY",
 		PersonaID: &pID,
 	})
 	if err != nil {
@@ -342,7 +341,7 @@ func TestDecidePushRequestEnforcesOverrideOnFailedGates(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	chat, err := e.runs.StartChat(ctx, ws, e.me.ID, runs.ChatInput{Project: "PAY"})
+	chat, err := e.runs.StartChat(ctx, ws, e.me.ID, runs.ChatInput{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -427,7 +426,7 @@ func TestRemediatePushRequestGatesEndpoint(t *testing.T) {
 	}, "pr_gates.max_remediation_attempts", "between")
 
 	codingID := uuid.MustParse(coding["id"].(string))
-	chat, err := e.runs.StartChat(ctx, ws, e.me.ID, runs.ChatInput{Project: "PAY", PersonaID: &codingID})
+	chat, err := e.runs.StartChat(ctx, ws, e.me.ID, runs.ChatInput{PersonaID: &codingID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -537,7 +536,7 @@ func TestRemediatePushRequestGatesEndpoint(t *testing.T) {
 		"capabilities": map[string]any{"code": false, "images": false},
 	}, http.StatusCreated)
 	nonCodingID := uuid.MustParse(nonCoding["id"].(string))
-	noCodeChat, err := e.runs.StartChat(ctx, ws, e.me.ID, runs.ChatInput{Project: "PAY", PersonaID: &nonCodingID})
+	noCodeChat, err := e.runs.StartChat(ctx, ws, e.me.ID, runs.ChatInput{PersonaID: &nonCodingID})
 	if err != nil {
 		t.Fatal(err)
 	}

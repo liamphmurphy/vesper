@@ -61,12 +61,6 @@ func listInbox(ctx context.Context, d Deps, c agents.Caller, in ListInboxIn) (an
 		in.Limit = listInboxDefault
 	}
 	arg := store.ListInboxParams{WorkspaceID: c.Agent.WorkspaceID, UserID: s.UserID}
-	if key := strings.ToUpper(strings.TrimSpace(in.Project)); key != "" {
-		if _, err := projectFilter(ctx, d, c.Agent.WorkspaceID, key); err != nil {
-			return nil, err
-		}
-		arg.Project = &key
-	}
 	if rawSpace := strings.TrimSpace(in.SpaceID); rawSpace != "" {
 		spID, err := uuid.Parse(rawSpace)
 		if err != nil {
@@ -94,10 +88,10 @@ func listInbox(ctx context.Context, d Deps, c agents.Caller, in ListInboxIn) (an
 			Title: r.Title, Summary: r.Summary, Href: r.Href, Project: r.Project, Ticket: r.TicketKey,
 			Agent: r.AgentHandle, At: r.CreatedAt.Format(time.RFC3339), Read: r.Read, Resolved: r.Resolved,
 		}
-		if r.ChatID != nil {
+		if r.ChatID != uuid.Nil {
 			item.ChatID = r.ChatID.String()
 		}
-		if r.SpaceID != nil {
+		if r.SpaceID != uuid.Nil {
 			item.SpaceID = r.SpaceID.String()
 		}
 		out = append(out, item)
@@ -146,12 +140,6 @@ func clearInbox(ctx context.Context, d Deps, c agents.Caller, in ClearInboxIn) (
 			return nil, apperr.Invalid("scope", "must be needs_you, updates, or all")
 		}
 		arg := store.ListInboxParams{WorkspaceID: c.Agent.WorkspaceID, UserID: s.UserID}
-		if key := strings.ToUpper(strings.TrimSpace(in.Project)); key != "" {
-			if _, err := projectFilter(ctx, d, c.Agent.WorkspaceID, key); err != nil {
-				return nil, err
-			}
-			arg.Project = &key
-		}
 		if rawSpace := strings.TrimSpace(in.SpaceID); rawSpace != "" {
 			spID, err := uuid.Parse(rawSpace)
 			if err != nil {

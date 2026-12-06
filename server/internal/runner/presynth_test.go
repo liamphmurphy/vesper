@@ -58,7 +58,7 @@ func TestOnlySpokenTurnsPreSynthesizeTheirWholeReply(t *testing.T) {
 	}
 
 	c, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{
-		Project: "PAY", Title: "Voice", PersonaID: &p.ID,
+		Title: "Voice", PersonaID: &p.ID,
 		Message: &runs.ChatMessageInput{Body: "a typed question"},
 	})
 	if err != nil {

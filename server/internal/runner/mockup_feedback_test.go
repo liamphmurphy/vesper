@@ -17,7 +17,7 @@ func TestMockupReviewReachesTheNextChatTurn(t *testing.T) {
 	t.Parallel()
 	e := setup(t)
 	e.setenv("FAKE_HARNESS_MODE", "chat")
-	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Project: "PAY", Message: &runs.ChatMessageInput{Body: "Mock up the checkout"}})
+	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Message: &runs.ChatMessageInput{Body: "Mock up the checkout"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,11 +32,11 @@ func TestMockupReviewReachesTheNextChatTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	svg := `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200"><rect width="320" height="200" fill="#fff"/><text x="10" y="20">Checkout</text></svg>`
-	out, err := e.runs.CreateChatMockup(e.ctx, persona, runs.ChatMockup{ChatID: chat.ID, ProjectKey: "PAY", Title: "Checkout", SVG: svg})
+	out, err := e.runs.CreateChatMockup(e.ctx, persona, runs.ChatMockup{ChatID: chat.ID, Title: "Checkout", SVG: svg})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out.Artifact.ChatSessionID == nil || *out.Artifact.ChatSessionID != chat.ID || out.Waiting {
+	if out.Artifact.ChatSessionID == nil || *out.Artifact.ChatSessionID != chat.ID {
 		t.Fatalf("chat mockup: %+v", out)
 	}
 	if _, err := e.runs.ReviewMockup(e.ctx, e.ws, e.me.ID, out.Artifact.ID, out.Version.ID, "changes_requested", "Make the button bigger", nil, nil); err != nil {

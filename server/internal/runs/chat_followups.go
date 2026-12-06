@@ -118,10 +118,6 @@ func sendNextFollowup(ctx context.Context, q *store.Queries, chat store.ChatSess
 	if chat.Archived || chat.State != "idle" || chat.InterruptMessageID != nil {
 		return nil
 	}
-	p, err := chatProject(ctx, q, chat)
-	if err != nil || p.Archived {
-		return err
-	}
 	next, err := q.TakeNextChatFollowup(ctx, chat.ID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil

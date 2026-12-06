@@ -34,7 +34,7 @@ func (e env) videoChat(t *testing.T, step string) (store.ChatSession, *putBlobs)
 	gitIn(t, seed, "commit", "-qm", "init")
 	gitIn(t, filepath.Dir(bare), "clone", "-q", "--bare", seed, bare)
 	p := e.persona("Animator", true, false, "https://github.com/acme/app")
-	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Project: "PAY", Title: "Videos", PersonaID: &p.ID})
+	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Title: "Videos", PersonaID: &p.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,7 +186,7 @@ func TestChatVideoNeedsCodingChat(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := e.persona("Talker", false, false)
-	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Project: "PAY", Title: "No code", PersonaID: &p.ID})
+	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Title: "No code", PersonaID: &p.ID})
 	if err != nil {
 		t.Fatal(err)
 	}

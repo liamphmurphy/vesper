@@ -12,8 +12,8 @@ ON CONFLICT (workspace_id, user_id, app) WHERE app IS NOT NULL DO UPDATE SET upd
 RETURNING *;
 
 -- name: CreateChatSpace :one
-INSERT INTO chat_spaces (workspace_id, user_id, name, description, color, instructions, persona_id, project_id, connector_ids, space_memory)
-VALUES (@workspace_id, @user_id, @name, @description, @color, @instructions, sqlc.narg(persona_id), sqlc.narg(project_id), @connector_ids::uuid[], @space_memory)
+INSERT INTO chat_spaces (workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory)
+VALUES (@workspace_id, @user_id, @name, @description, @color, @instructions, sqlc.narg(persona_id), @connector_ids::uuid[], @space_memory)
 RETURNING *;
 
 -- name: GetChatSpace :one
@@ -33,15 +33,13 @@ SELECT * FROM chat_spaces WHERE workspace_id = @workspace_id AND user_id = @user
 SELECT * FROM chat_spaces WHERE id = ANY(@ids::uuid[]) AND workspace_id = @workspace_id AND user_id = @user_id;
 
 -- name: UpdateChatSpace :one
--- Absent fields keep their value. clear_persona and clear_project reset those
--- defaults (the default persona; no project).
+-- Absent fields keep their value. clear_persona resets the default persona.
 UPDATE chat_spaces SET
   name = coalesce(sqlc.narg(name), name),
   description = coalesce(sqlc.narg(description), description),
   color = coalesce(sqlc.narg(color), color),
   instructions = coalesce(sqlc.narg(instructions), instructions),
   persona_id = CASE WHEN @clear_persona::bool THEN NULL ELSE coalesce(sqlc.narg(persona_id), persona_id) END,
-  project_id = CASE WHEN @clear_project::bool THEN NULL ELSE coalesce(sqlc.narg(project_id), project_id) END,
   connector_ids = coalesce(sqlc.narg(connector_ids)::uuid[], connector_ids),
   space_memory = coalesce(sqlc.narg(space_memory), space_memory),
   updated_at = now()

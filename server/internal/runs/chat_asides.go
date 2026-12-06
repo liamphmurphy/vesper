@@ -201,15 +201,10 @@ func (s *Service) StartChatAsideWith(ctx context.Context, ws, user, parentID uui
 			title = asideTitle(anchored != nil) + firstLine(question, 70)
 		}
 
-		p, err := chatProject(ctx, q, parent)
-		if err != nil {
-			return err
-		}
 		// No repository and no connectors; the persona answering the parent
 		// answers the aside. Temporary carries over, so a temporary chat's
 		// asides don't reach memory or past chats either.
 		aside, err := s.startChat(ctx, q, ws, user, ChatInput{
-			Project:      p.Key,
 			Title:        title,
 			PersonaID:    ChatSpeakerID(parent),
 			Hidden:       true,

@@ -58,7 +58,7 @@ func (r *Runner) tickUsageChecks(ctx context.Context) {
 }
 
 func (r *Runner) runUsageCheck(parent context.Context, up UsageProber, c store.HarnessUsageCheck) {
-	login, err := r.Secrets.Reveal(parent, c.WorkspaceID, nil, chatmodels.KeySecret[c.Harness])
+	login, err := r.Secrets.Reveal(parent, c.WorkspaceID, chatmodels.KeySecret[c.Harness])
 	if parent.Err() != nil {
 		return // shutting down: the claim times out and another runner retries
 	}

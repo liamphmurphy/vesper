@@ -15,7 +15,6 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/seed"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/testdb"
-	"github.com/liamphmurphy/vesper/server/internal/tracker"
 )
 
 func TestHTTPClientCRUDAPI(t *testing.T) {
@@ -27,9 +26,8 @@ func TestHTTPClientCRUDAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	q := store.New(pool)
-	tr := &tracker.Service{Pool: pool}
-	rs := &runs.Service{Pool: pool, Tracker: tr, Artifacts: arts}
-	h := (&Server{AnonymousAPI: true, Pool: pool, Q: q, Runs: rs, Tracker: tr, Artifacts: arts, Secrets: &secrets.Service{Q: q, Box: testBox(t)}}).Handler()
+	rs := &runs.Service{Pool: pool, Artifacts: arts}
+	h := (&Server{AnonymousAPI: true, Pool: pool, Q: q, Runs: rs, Artifacts: arts, Secrets: &secrets.Service{Q: q, Box: testBox(t)}}).Handler()
 
 	do := func(method, path, body string, want int) string {
 		t.Helper()

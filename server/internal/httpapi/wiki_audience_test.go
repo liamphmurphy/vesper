@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/liamphmurphy/vesper/server/internal/agents"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"strings"
 	"testing"
@@ -15,8 +14,6 @@ import (
 func TestWikiAudienceToolBoundary(t *testing.T) {
 	t.Parallel()
 	e := newChatEnv(t)
-	ctx := t.Context()
-	ws := e.me.WorkspaceID
 	private := e.want("POST", "/wiki/pages", map[string]any{"path": "Old private alias", "body_md": "Private payload 75b4"}, 201)
 	id := private["id"].(string)
 	if private["audience"] != "private" {
@@ -24,22 +21,7 @@ func TestWikiAudienceToolBoundary(t *testing.T) {
 	}
 	e.want("PUT", "/wiki/pages/"+id, map[string]any{"path": "Vault/Secret title 4218"}, 200)
 	shared := e.want("POST", "/wiki/pages", map[string]any{"path": "Shared entry", "body_md": "See [[Old private alias]].", "audience": "shared"}, 201)
-	atlas, err := e.q.GetAgentByHandle(ctx, store.GetAgentByHandleParams{WorkspaceID: ws, Handle: "atlas"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	tk, err := e.q.GetTicketByKey(ctx, store.GetTicketByKeyParams{WorkspaceID: ws, Key: e.payKey})
-	if err != nil {
-		t.Fatal(err)
-	}
-	run, err := e.q.CreateRun(ctx, store.CreateRunParams{WorkspaceID: ws, TicketID: &tk.ID, AgentID: atlas.ID, Mode: "managed", State: "running", Purpose: "ticket", Harness: "claude", Model: "test", ResolvedSpec: json.RawMessage(`{}`)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	token, _, err := agents.IssueToken(ctx, e.q, atlas.ID, "run", "audience", &run.ID, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	token := e.ticketRunToken()
 	code, out := e.tool(token, "read_page", map[string]any{"ref": "Shared entry"})
 	raw, _ := json.Marshal(out)
 	if code != 200 || !strings.Contains(string(raw), "Old private alias") || strings.Contains(string(raw), "Secret title") || strings.Contains(string(raw), "Private payload") || strings.Contains(string(raw), id) {

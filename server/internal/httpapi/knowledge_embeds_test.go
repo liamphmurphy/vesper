@@ -42,23 +42,22 @@ func newKnowledgeAssetsEnv(t *testing.T) (*designsEnv, *Server) {
 	return &designsEnv{&slidesEnv{chatEnv: e, s3: f, blobs: blobs}}, srv
 }
 
-// ticketRunToken is an MCP token for a ticket run: no person behind it.
+// ticketRunToken is an MCP token for a non-chat run: no person behind it.
 func (e *chatEnv) ticketRunToken() string {
 	e.t.Helper()
 	ctx, ws := e.t.Context(), e.me.WorkspaceID
-	atlas, err := e.q.GetAgentByHandle(ctx, store.GetAgentByHandleParams{WorkspaceID: ws, Handle: "atlas"})
+	worker, err := e.q.CreateAgent(ctx, store.CreateAgentParams{
+		WorkspaceID: ws, Name: "Worker", Handle: "worker-" + uuid.NewString()[:8],
+		Role: "Worker", Status: "active", Kind: "agent",
+	})
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	tk, err := e.q.GetTicketByKey(ctx, store.GetTicketByKeyParams{WorkspaceID: ws, Key: e.payKey})
+	run, err := e.q.CreateRun(ctx, store.CreateRunParams{WorkspaceID: ws, AgentID: worker.ID, Mode: "managed", State: "running", Purpose: "workflow", Harness: "claude", Model: "test", ResolvedSpec: json.RawMessage(`{}`)})
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	run, err := e.q.CreateRun(ctx, store.CreateRunParams{WorkspaceID: ws, TicketID: &tk.ID, AgentID: atlas.ID, Mode: "managed", State: "running", Purpose: "ticket", Harness: "claude", Model: "test", ResolvedSpec: json.RawMessage(`{}`)})
-	if err != nil {
-		e.t.Fatal(err)
-	}
-	token, _, err := agents.IssueToken(ctx, e.q, atlas.ID, "run", "embeds", &run.ID, nil, nil)
+	token, _, err := agents.IssueToken(ctx, e.q, worker.ID, "run", "embeds", &run.ID, nil, nil)
 	if err != nil {
 		e.t.Fatal(err)
 	}

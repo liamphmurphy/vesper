@@ -68,7 +68,7 @@ func TestListApprovedKeepsOnlyApprovedWithoutChangesRequested(t *testing.T) {
 
 type token string
 
-func (k token) Reveal(context.Context, uuid.UUID, *uuid.UUID, string) (string, error) {
+func (k token) Reveal(context.Context, uuid.UUID, string) (string, error) {
 	return string(k), nil
 }
 

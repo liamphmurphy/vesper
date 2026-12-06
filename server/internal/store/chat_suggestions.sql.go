@@ -75,7 +75,7 @@ func (q *Queries) GetChatSuggestions(ctx context.Context, arg GetChatSuggestions
 
 const nextChatSuggestionsDue = `-- name: NextChatSuggestionsDue :one
 
-SELECT c.workspace_id, c.created_by, c.project_id, c.harness, c.model
+SELECT c.workspace_id, c.created_by, c.harness, c.model
 FROM chat_sessions c
 LEFT JOIN chat_suggestions s ON s.workspace_id = c.workspace_id AND s.user_id = c.created_by
 WHERE NOT c.hidden AND NOT c.archived AND NOT c.temporary
@@ -94,7 +94,6 @@ type NextChatSuggestionsDueParams struct {
 type NextChatSuggestionsDueRow struct {
 	WorkspaceID uuid.UUID
 	CreatedBy   uuid.UUID
-	ProjectID   *uuid.UUID
 	Harness     string
 	Model       string
 }
@@ -108,7 +107,6 @@ func (q *Queries) NextChatSuggestionsDue(ctx context.Context, arg NextChatSugges
 	err := row.Scan(
 		&i.WorkspaceID,
 		&i.CreatedBy,
-		&i.ProjectID,
 		&i.Harness,
 		&i.Model,
 	)

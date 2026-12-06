@@ -25,7 +25,7 @@ func TestApprovingAProposalSetsItsAvatar(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	chat, err := e.runs.StartChat(ctx, ws, e.me.ID, runs.ChatInput{Project: "PAY", PersonaID: &maker.ID, Message: &runs.ChatMessageInput{Body: "make a poet"}})
+	chat, err := e.runs.StartChat(ctx, ws, e.me.ID, runs.ChatInput{PersonaID: &maker.ID, Message: &runs.ChatMessageInput{Body: "make a poet"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +123,7 @@ func TestApprovingAProposalWithABrokenPicture(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	chat, err := e.runs.StartChat(ctx, ws, e.me.ID, runs.ChatInput{Project: "PAY", PersonaID: &maker.ID, Message: &runs.ChatMessageInput{Body: "make a poet"}})
+	chat, err := e.runs.StartChat(ctx, ws, e.me.ID, runs.ChatInput{PersonaID: &maker.ID, Message: &runs.ChatMessageInput{Body: "make a poet"}})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -16,7 +16,6 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/seed"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/testdb"
-	"github.com/liamphmurphy/vesper/server/internal/tracker"
 	"github.com/liamphmurphy/vesper/server/internal/wiki"
 )
 
@@ -30,7 +29,7 @@ func TestFindPatternsEndpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	me, _ := q.GetLocalUser(ctx)
-	w := &wiki.Service{Pool: pool, Artifacts: arts, Tracker: &tracker.Service{Pool: pool}}
+	w := &wiki.Service{Pool: pool, Artifacts: arts}
 	for path, body := range map[string]string{
 		"Patterns/Go/Wrap errors with context":      "Topic: Go\nTags: errors, context\n\n## When to use\n\nCrossing a package boundary.\n",
 		"Patterns/Testing/Use throwaway databases":  "Topic: Testing\nTags: testing, database\n\n## When to use\n\nIntegration tests.\n",
@@ -84,9 +83,8 @@ func TestPatternTools(t *testing.T) {
 	}
 	me, _ := q.GetLocalUser(ctx)
 	ws := me.WorkspaceID
-	tr := &tracker.Service{Pool: pool}
-	handler := (&Server{AnonymousAPI: true, Pool: pool, Q: q, Tracker: tr, Runs: &runs.Service{Pool: pool, Tracker: tr, Artifacts: arts}, Artifacts: arts,
-		Wiki: &wiki.Service{Pool: pool, Artifacts: arts, Tracker: tr}}).Handler()
+	handler := (&Server{AnonymousAPI: true, Pool: pool, Q: q, Runs: &runs.Service{Pool: pool, Artifacts: arts}, Artifacts: arts,
+		Wiki: &wiki.Service{Pool: pool, Artifacts: arts}}).Handler()
 
 	tokenFor := func(handle string) string {
 		a, err := q.GetAgentByHandle(ctx, store.GetAgentByHandleParams{WorkspaceID: ws, Handle: handle})

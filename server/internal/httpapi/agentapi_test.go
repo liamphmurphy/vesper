@@ -25,7 +25,6 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/seed"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/testdb"
-	"github.com/liamphmurphy/vesper/server/internal/tracker"
 	"github.com/liamphmurphy/vesper/server/internal/wiki"
 )
 
@@ -60,14 +59,13 @@ func TestAgentAPIOverMCP(t *testing.T) {
 	if _, err := sec.Set(ctx, ws, me.ID, secrets.SetInput{Name: "db:staging", Value: staging.Config().ConnString()}); err != nil {
 		t.Fatal(err)
 	}
-	tr := &tracker.Service{Pool: pool}
 	arts := &artifacts.Service{Pool: pool}
 	srv := &Server{
 		AnonymousAPI: true,
-		Version:      "test", Pool: pool, Q: q, Tracker: tr, Artifacts: arts, Secrets: sec,
+		Version:      "test", Pool: pool, Q: q, Artifacts: arts, Secrets: sec,
 		Agents: &agents.Service{Pool: pool}, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
-		Runs: &runs.Service{Pool: pool, Secrets: sec, Tracker: tr, Artifacts: arts, Poll: 20 * time.Millisecond},
-		Wiki: &wiki.Service{Pool: pool, Artifacts: arts, Tracker: tr},
+		Runs: &runs.Service{Pool: pool, Secrets: sec, Artifacts: arts, Poll: 20 * time.Millisecond},
+		Wiki: &wiki.Service{Pool: pool, Artifacts: arts},
 	}
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()

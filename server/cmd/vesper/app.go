@@ -41,11 +41,9 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/mail"
 	"github.com/liamphmurphy/vesper/server/internal/media"
 	"github.com/liamphmurphy/vesper/server/internal/memory"
-	"github.com/liamphmurphy/vesper/server/internal/metrics"
 	"github.com/liamphmurphy/vesper/server/internal/msgbridge"
 	"github.com/liamphmurphy/vesper/server/internal/pdfrender"
 	"github.com/liamphmurphy/vesper/server/internal/pgembed"
-	"github.com/liamphmurphy/vesper/server/internal/prsync"
 	"github.com/liamphmurphy/vesper/server/internal/push"
 	"github.com/liamphmurphy/vesper/server/internal/realtime"
 	"github.com/liamphmurphy/vesper/server/internal/runner"
@@ -56,7 +54,6 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/semantic"
 	"github.com/liamphmurphy/vesper/server/internal/speech"
 	"github.com/liamphmurphy/vesper/server/internal/store"
-	"github.com/liamphmurphy/vesper/server/internal/tracker"
 	"github.com/liamphmurphy/vesper/server/internal/transcript"
 	"github.com/liamphmurphy/vesper/server/internal/usage"
 	"github.com/liamphmurphy/vesper/server/internal/vmdeps"
@@ -235,24 +232,8 @@ func runApp(ctx context.Context, log *slog.Logger, args []string) error {
 		designWorkerURL = fmt.Sprintf("http://127.0.0.1:%d/internal/designs", workerPort)
 	}
 
-	jobs, err := metrics.NewClient(pool, log)
-	if err != nil {
-		_ = ln.Close()
-		return err
-	}
-	if err := jobs.Start(appCtx); err != nil {
-		_ = ln.Close()
-		return err
-	}
-	defer func() {
-		jctx, jcancel := context.WithTimeout(context.Background(), 10*time.Second)
-		_ = jobs.Stop(jctx)
-		jcancel()
-	}()
-
 	q := store.New(pool)
 	secretsSvc := &secrets.Service{Q: q, Box: box}
-	trackerSvc := &tracker.Service{Pool: pool}
 	events := realtime.New()
 	go events.Run(appCtx, pool)
 
@@ -286,7 +267,6 @@ func runApp(ctx context.Context, log *slog.Logger, args []string) error {
 		Checks:       map[string]httpapi.Pinger{"postgres": pool, "s3": blobs},
 		Pool:         pool,
 		Q:            q,
-		Tracker:      trackerSvc,
 		Artifacts:    arts,
 		Agents:       &agents.Service{Pool: pool},
 		Secrets:      secretsSvc,
@@ -294,13 +274,12 @@ func runApp(ctx context.Context, log *slog.Logger, args []string) error {
 			Pool:                  pool,
 			Secrets:               secretsSvc,
 			Artifacts:             arts,
-			Tracker:               trackerSvc,
 			RequireHarnessKey:     true,
 			PlanModels:            (&chatmodels.QueuedListings{Pool: pool}).Models,
 			Transcripts:           transcript.Shared,
 			RolloverContextTokens: int64(appCfg.RolloverContextTokens),
 		},
-		Wiki:                   &wiki.Service{Pool: pool, Artifacts: arts, Tracker: trackerSvc},
+		Wiki:                   &wiki.Service{Pool: pool, Artifacts: arts},
 		PublicURL:              baseURL,
 		Blobs:                  blobs,
 		ArtifactBucket:         blobCfg.ArtifactBucket,
@@ -325,28 +304,6 @@ func runApp(ctx context.Context, log *slog.Logger, args []string) error {
 	go folderSyncSvc.RunLoop(appCtx)
 	go push.NewDispatcher(pool, q, srv.PushService(), log).Run(appCtx)
 	if appCfg.PRSyncInterval > 0 {
-		prSyncer := &prsync.Syncer{Pool: pool, Secrets: secretsSvc, Tracker: trackerSvc, Log: log, MinAge: time.Duration(appCfg.PRSyncInterval) * time.Second,
-			OnPREvent: func(pctx context.Context, ev prsync.PREvent) {
-				_, _ = srv.Runs.EmitEvent(pctx, runs.AutomationEventInput{
-					WorkspaceID: ev.WorkspaceID,
-					Kind:        runs.TriggerPREvent,
-					DedupKey:    fmt.Sprintf("pr:%s:%d:%s:%s", ev.Repo, ev.PRNumber, ev.EventType, ev.HeadSHA),
-					Summary:     fmt.Sprintf("PR #%d (%s) %s", ev.PRNumber, ev.Repo, ev.EventType),
-					Payload: map[string]any{
-						"event_type": ev.EventType,
-						"repo":       ev.Repo,
-						"pr_number":  ev.PRNumber,
-						"pr_url":     ev.PRURL,
-						"branch":     ev.Branch,
-						"head_sha":   ev.HeadSHA,
-					},
-				})
-			}}
-		srv.SyncSpacePRs = func(ctx context.Context, ws, user, space uuid.UUID) error {
-			_, err := prSyncer.SyncSpace(ctx, ws, user, space)
-			return err
-		}
-		go prSyncer.Run(appCtx, time.Duration(appCfg.PRSyncInterval)*time.Second)
 		approvals := &githubpr.ApprovalSyncer{Queries: q, Secrets: secretsSvc, GitHub: &githubpr.Service{BaseURL: srv.GitHubAPIURL}, Log: log}
 		go approvals.Run(appCtx, time.Duration(appCfg.PRSyncInterval)*time.Second)
 	}
@@ -604,7 +561,7 @@ func runAppMicroVMRunner(
 
 	host, _ := os.Hostname()
 	arts := &artifacts.Service{Pool: pool, Blobs: blobs, Bucket: artifactBucket}
-	workflows := runs.NewWorkflowEngine(pool, arts, &tracker.Service{Pool: pool})
+	workflows := runs.NewWorkflowEngine(pool, arts)
 	workflows.Catalog = chatmodels.Catalog{
 		RequireKey:  true,
 		Secrets:     secretStore,
@@ -644,7 +601,6 @@ func runAppMicroVMRunner(
 		Pool:            pool,
 		Backend:         m,
 		Secrets:         secretStore,
-		Tracker:         &tracker.Service{Pool: pool},
 		Blobs:           blobs,
 		Attachments:     blobs,
 		Log:             log,
@@ -658,7 +614,6 @@ func runAppMicroVMRunner(
 		Scheduled: &runs.Service{
 			Pool:                  pool,
 			Secrets:               secretStore,
-			Tracker:               &tracker.Service{Pool: pool},
 			Artifacts:             arts,
 			RequireHarnessKey:     true,
 			PlanModels:            (&chatmodels.QueuedListings{Pool: pool}).Models,

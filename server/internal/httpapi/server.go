@@ -38,6 +38,7 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/media/providers/gemini"
 	"github.com/liamphmurphy/vesper/server/internal/msgbridge"
 	"github.com/liamphmurphy/vesper/server/internal/push"
+	"github.com/liamphmurphy/vesper/server/internal/pushreq"
 	"github.com/liamphmurphy/vesper/server/internal/realtime"
 	"github.com/liamphmurphy/vesper/server/internal/retention"
 	"github.com/liamphmurphy/vesper/server/internal/runs"
@@ -46,7 +47,6 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/skillproposals"
 	"github.com/liamphmurphy/vesper/server/internal/speech"
 	"github.com/liamphmurphy/vesper/server/internal/store"
-	"github.com/liamphmurphy/vesper/server/internal/tracker"
 	"github.com/liamphmurphy/vesper/server/internal/transfer"
 	"github.com/liamphmurphy/vesper/server/internal/usage"
 	"github.com/liamphmurphy/vesper/server/internal/vmdeps"
@@ -65,7 +65,6 @@ type Server struct {
 	Checks  map[string]Pinger
 	Pool    *pgxpool.Pool
 	Q       *store.Queries
-	Tracker *tracker.Service
 	Log     *slog.Logger
 
 	Artifacts *artifacts.Service
@@ -350,7 +349,7 @@ func (s *Server) localUser(next http.Handler) http.Handler {
 }
 
 func (s *Server) responseError(w http.ResponseWriter, r *http.Request, err error) {
-	var ve *tracker.ValidationError
+	var ve *apperr.ValidationError
 	var ce *apperr.ConflictError
 	switch {
 	case errors.As(err, &ve):
@@ -359,11 +358,108 @@ func (s *Server) responseError(w http.ResponseWriter, r *http.Request, err error
 		writeError(w, http.StatusConflict, api.Conflict, err.Error(), ce.Field)
 	case errors.Is(err, secrets.ErrNoKey):
 		writeError(w, http.StatusConflict, api.Conflict, "Set SECRETS_KEY (openssl rand -base64 32) and restart the API to store secrets", "")
-	case errors.Is(err, tracker.ErrNotFound):
+	case errors.Is(err, apperr.ErrNotFound):
 		writeError(w, http.StatusNotFound, api.NotFound, "not found", "")
 	default:
 		s.Log.Error("handler", "method", r.Method, "path", r.URL.Path, "err", err)
 		writeError(w, http.StatusInternalServerError, api.Internal, "internal error", "")
+	}
+}
+
+// me returns the acting user; the localUser middleware guarantees one.
+func me(ctx context.Context) (store.User, struct{}, uuid.UUID) {
+	u, _ := auth.UserFrom(ctx)
+	return u, struct{}{}, u.WorkspaceID
+}
+
+func deref[T any](p *T) T {
+	var zero T
+	if p == nil {
+		return zero
+	}
+	return *p
+}
+
+func contains(xs []string, x string) bool {
+	for _, v := range xs {
+		if v == x {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) directory(ctx context.Context, ws uuid.UUID) (actorDirectory, error) {
+	d := actorDirectory{users: map[[16]byte]store.User{}, agents: map[[16]byte]store.Agent{}}
+	users, err := s.Q.ListUsers(ctx, ws)
+	if err != nil {
+		return d, err
+	}
+	for _, u := range users {
+		d.users[u.ID] = u
+	}
+	agents, err := s.Q.ListAllAgents(ctx, ws)
+	if err != nil {
+		return d, err
+	}
+	for _, a := range agents {
+		d.agents[a.ID] = a
+	}
+	return d, nil
+}
+
+func (s *Server) agentDeps() agentapi.Deps {
+	return agentapi.Deps{
+		Q:              s.Q,
+		Runs:           s.Runs,
+		Wiki:           s.Wiki,
+		FolderSync:     s.folderSyncService(),
+		Connectors:     s.connectors(),
+		Secrets:        s.userSecrets(),
+		Designs:        s.designs(),
+		CustomApps:     s.customApps(),
+		Home:           s.homeService(),
+		Mail:           s.mailService(),
+		Semantic:       s.Semantic,
+		Retention:      s.retentionService(),
+		Sheets:         s.sheetsService(),
+		Calendar:       s.calendarService(),
+		Recordings:     s.recordingsService(),
+		LocalModels:    s.localModelsService(),
+		Evals:          s.evalsService(),
+		GitHubPR:       s.githubPRService(),
+		GitHubToken:    s.revealGitHubToken,
+		WarRoom:        s.warRoomService(),
+		CodeGraph:      s.codeGraphExplorer(),
+		DBStudio:       s.dbStudioService(),
+		MsgBridge:      s.msgBridgeService(),
+		Checkpoints:    s.checkpointsService(),
+		SkillProposals: s.skillProposalsService(),
+		Events:         s.Events,
+		AppAPICall: func(ctx context.Context, user store.User, method, rawPath string, body any) (any, error) {
+			cleaned, _, err := validateCustomAppAPIRequest(method, rawPath)
+			if err != nil {
+				return nil, err
+			}
+			return s.dispatchCustomAppAPI(ctx, user, method, cleaned, body)
+		},
+		Files:                 s,
+		PDF:                   s.PDF,
+		Music:                 s.musicRunner(),
+		WebFetchTransport:     s.WebFetchTransport,
+		WebFetchAllowInsecure: s.WebFetchAllowInsecure,
+		DiscardPush: func(ctx context.Context, r store.PushRequest) {
+			if s.Secrets == nil || r.StagingRef == nil || *r.StagingRef == "" {
+				return
+			}
+			dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			token, err := s.Secrets.Reveal(dctx, r.WorkspaceID, "git:pat")
+			if err != nil || token == "" {
+				return
+			}
+			pushreq.Discard(dctx, &pushreq.GitHub{BaseURL: s.GitHubAPIURL, Token: token}, r)
+		},
 	}
 }
 

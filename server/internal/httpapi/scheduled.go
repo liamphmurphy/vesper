@@ -23,7 +23,6 @@ func toScheduledInput(b api.ScheduledTaskInput) runs.ScheduledTaskInput {
 		Instructions:       deref(b.Instructions),
 		WorkflowID:         b.WorkflowId,
 		PersonaID:          b.PersonaId,
-		Project:            deref(b.Project),
 		SpaceID:            b.SpaceId,
 		ChatID:             b.ChatId,
 		Enabled:            b.Enabled,
@@ -67,10 +66,6 @@ func toScheduledInput(b api.ScheduledTaskInput) runs.ScheduledTaskInput {
 
 func (s *Server) toScheduledTasks(ctx context.Context, ws, user uuid.UUID, rows []store.ScheduledTask) ([]api.ScheduledTask, error) {
 	recent, err := s.Q.RecentScheduledRuns(ctx, store.RecentScheduledRunsParams{WorkspaceID: ws, UserID: user})
-	if err != nil {
-		return nil, err
-	}
-	projects, err := s.Q.ListProjects(ctx, ws)
 	if err != nil {
 		return nil, err
 	}
@@ -136,14 +131,6 @@ func (s *Server) toScheduledTasks(ctx context.Context, ws, user uuid.UUID, rows 
 				var args map[string]any
 				if json.Unmarshal(t.CustomAppArgs, &args) == nil && args != nil {
 					item.CustomAppArgs = &args
-				}
-			}
-		}
-		if t.ProjectID != nil {
-			for _, p := range projects {
-				if p.ID == *t.ProjectID {
-					key := p.Key
-					item.Project = &key
 				}
 			}
 		}

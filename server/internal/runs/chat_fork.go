@@ -84,7 +84,6 @@ func (s *Service) ForkChat(ctx context.Context, ws, user, sourceChatID uuid.UUID
 		}
 		forked, err := q.CreateForkedChatSession(ctx, store.CreateForkedChatSessionParams{
 			WorkspaceID:         source.WorkspaceID,
-			ProjectID:           source.ProjectID,
 			Title:               title,
 			CreatedBy:           user,
 			AgentID:             source.AgentID,

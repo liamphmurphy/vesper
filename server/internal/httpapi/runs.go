@@ -4,6 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -35,23 +39,10 @@ func (s *Server) toRuns(ctx context.Context, ws uuid.UUID, rows []store.Run) ([]
 		return nil, err
 	}
 	runIDs := make([]uuid.UUID, len(rows))
-	var topLevelIDs, ticketIDs, planningIDs, researchIDs, learningIDs, workflowIDs, chatIDs []uuid.UUID
-	seenTicket := make(map[uuid.UUID]struct{})
+	var researchIDs, learningIDs, workflowIDs, chatIDs []uuid.UUID
 	for i, r := range rows {
 		runIDs[i] = r.ID
-		if r.ParentRunID == nil {
-			topLevelIDs = append(topLevelIDs, r.ID)
-		}
-		if r.TicketID != nil {
-			if _, ok := seenTicket[*r.TicketID]; !ok {
-				seenTicket[*r.TicketID] = struct{}{}
-				ticketIDs = append(ticketIDs, *r.TicketID)
-			}
-			continue
-		}
 		switch r.Purpose {
-		case "planning":
-			planningIDs = append(planningIDs, r.ID)
 		case runs.PurposeResearch:
 			researchIDs = append(researchIDs, r.ID)
 		case runs.PurposeLearning:
@@ -63,16 +54,6 @@ func (s *Server) toRuns(ctx context.Context, ws uuid.UUID, rows []store.Run) ([]
 		}
 	}
 
-	ticketsByID := make(map[uuid.UUID]store.Ticket, len(ticketIDs))
-	if len(ticketIDs) > 0 {
-		tickets, err := s.Q.RunsTicketsByIDs(ctx, store.RunsTicketsByIDsParams{WorkspaceID: ws, Ids: ticketIDs})
-		if err != nil {
-			return nil, err
-		}
-		for _, t := range tickets {
-			ticketsByID[t.ID] = t
-		}
-	}
 	cacheRows, err := s.Q.CacheUsageForRuns(ctx, runIDs)
 	if err != nil {
 		return nil, err
@@ -82,36 +63,6 @@ func (s *Server) toRuns(ctx context.Context, ws uuid.UUID, rows []store.Run) ([]
 		cacheByRun[cr.RunID] = cr
 	}
 
-	childCounts := make(map[uuid.UUID]int, len(topLevelIDs))
-	if len(topLevelIDs) > 0 {
-		counts, err := s.Q.ChildRunCounts(ctx, topLevelIDs)
-		if err != nil {
-			return nil, err
-		}
-		for _, c := range counts {
-			childCounts[c.RunID] = int(c.Count)
-		}
-	}
-
-	planRows, err := s.Q.PlansForRuns(ctx, runIDs)
-	if err != nil {
-		return nil, err
-	}
-	plansByRun := make(map[uuid.UUID][]store.PlanStep, len(rows))
-	for _, step := range planRows {
-		plansByRun[step.RunID] = append(plansByRun[step.RunID], step)
-	}
-
-	planningByRun := make(map[uuid.UUID]store.PlanningSession, len(planningIDs))
-	if len(planningIDs) > 0 {
-		ps, err := s.Q.PlanningSessionsForRuns(ctx, planningIDs)
-		if err != nil {
-			return nil, err
-		}
-		for _, p := range ps {
-			planningByRun[p.RunID] = p
-		}
-	}
 	researchByRun := make(map[uuid.UUID]store.ResearchRunsMetaRow, len(researchIDs))
 	if len(researchIDs) > 0 {
 		rs, err := s.Q.ResearchRunsMeta(ctx, researchIDs)
@@ -153,61 +104,8 @@ func (s *Server) toRuns(ctx context.Context, ws uuid.UUID, rows []store.Run) ([]
 		}
 	}
 
-	// Collect all project IDs resolved above so projects load in one query.
-	projectIDForRun := make([]uuid.UUID, len(rows))
-	var projectIDs []uuid.UUID
-	seenProject := make(map[uuid.UUID]struct{})
-	addProjectID := func(i int, pid uuid.UUID) {
-		if pid == uuid.Nil {
-			return
-		}
-		projectIDForRun[i] = pid
-		if _, ok := seenProject[pid]; !ok {
-			seenProject[pid] = struct{}{}
-			projectIDs = append(projectIDs, pid)
-		}
-	}
-	for i, r := range rows {
-		switch {
-		case r.TicketID != nil:
-			if t, ok := ticketsByID[*r.TicketID]; ok {
-				addProjectID(i, t.ProjectID)
-			}
-		case r.Purpose == "planning":
-			if p, ok := planningByRun[r.ID]; ok {
-				addProjectID(i, p.ProjectID)
-			}
-		case r.Purpose == runs.PurposeResearch:
-			if m, ok := researchByRun[r.ID]; ok {
-				addProjectID(i, runs.ProjectIDOrNil(m.ProjectID))
-			}
-		case r.Purpose == runs.PurposeLearning:
-			if m, ok := learningByRun[r.ID]; ok {
-				addProjectID(i, runs.ProjectIDOrNil(m.ProjectID))
-			}
-		case r.Purpose == runs.PurposeWorkflow:
-			if m, ok := workflowByRun[r.ID]; ok {
-				addProjectID(i, runs.ProjectIDOrNil(m.ProjectID))
-			}
-		case runs.IsChatPurpose(r.Purpose):
-			if m, ok := chatByRun[r.ID]; ok {
-				addProjectID(i, runs.ProjectIDOrNil(m.ProjectID))
-			}
-		}
-	}
-	projectsByID := make(map[uuid.UUID]store.Project, len(projectIDs))
-	if len(projectIDs) > 0 {
-		projs, err := s.Q.ProjectsByIDs(ctx, store.ProjectsByIDsParams{WorkspaceID: ws, Ids: projectIDs})
-		if err != nil {
-			return nil, err
-		}
-		for _, p := range projs {
-			projectsByID[p.ID] = p
-		}
-	}
-
 	result := make([]api.Run, 0, len(rows))
-	for i, r := range rows {
+	for _, r := range rows {
 		a, ok := dir.agents[r.AgentID]
 		if !ok {
 			var err error
@@ -216,41 +114,18 @@ func (s *Server) toRuns(ctx context.Context, ws uuid.UUID, rows []store.Run) ([]
 				return nil, err
 			}
 		}
-		var t store.Ticket
-		if r.TicketID != nil {
-			var ok bool
-			t, ok = ticketsByID[*r.TicketID]
-			if !ok {
-				var err error
-				t, err = s.Q.GetTicketByID(ctx, *r.TicketID)
-				if err != nil {
-					return nil, err
-				}
-			}
-		}
 		out := api.Run{
-			Id: r.ID, TicketKey: t.Key, Purpose: api.RunPurpose(r.Purpose), Agent: *toAgentRef(a), Mode: api.RunMode(r.Mode), State: api.RunState(r.State),
+			Id: r.ID, Purpose: api.RunPurpose(r.Purpose), Agent: *toAgentRef(a), Mode: api.RunMode(r.Mode), State: api.RunState(r.State),
 			Harness: r.Harness, Model: r.Model, Outcome: r.Outcome, StartedAt: r.StartedAt, EndedAt: r.EndedAt,
 			ToolCalls: int(r.ToolCalls), InputTokens: r.InputTokens, OutputTokens: r.OutputTokens,
 			CostUsd: float32(r.CostUsdMicros) / 1e6, CostSource: r.CostSource,
-			SetupMs: r.SetupMs, HarnessMs: r.HarnessMs, ChecksMs: r.ChecksMs,
+			SetupMs: r.SetupMs, HarnessMs: r.HarnessMs,
 			Plan: []api.PlanStep{}, Scopes: []string{}, ApprovalScopes: []string{},
 		}
 		cr := cacheByRun[r.ID]
 		cached, uncached, unknown := cacheBreakdown(r.InputTokens, cr.CachedInputTokens, cr.ReportedInputTokens)
 		out.CachedInputTokens, out.UncachedInputTokens, out.UnreportedInputTokens = &cached, &uncached, &unknown
 		switch {
-		case r.TicketID != nil:
-			out.WorkTitle = &t.Title
-			out.Branch, out.PrUrl, out.PrState = t.Branch, t.PrUrl, t.PrState
-			if t.PrNumber != nil {
-				n := int(*t.PrNumber)
-				out.PrNumber = &n
-			}
-		case r.Purpose == "planning":
-			if p, ok := planningByRun[r.ID]; ok {
-				out.PlanningId, out.WorkTitle = &p.ID, &p.Goal
-			}
 		case r.Purpose == runs.PurposeResearch:
 			if m, ok := researchByRun[r.ID]; ok {
 				out.ChatId, out.WorkTitle = &m.ChatID, &m.Title
@@ -269,20 +144,10 @@ func (s *Server) toRuns(ctx context.Context, ws uuid.UUID, rows []store.Run) ([]
 				out.ChatId, out.WorkTitle = &m.ChatID, &m.Title
 			}
 		}
-		if pid := projectIDForRun[i]; pid != uuid.Nil {
-			if p, ok := projectsByID[pid]; ok {
-				out.ProjectKey = &p.Key
-			}
-		}
-		if r.ParentRunID == nil {
-			c := childCounts[r.ID]
-			out.ChildCount = &c
-		}
 		if r.WaitReason != nil {
 			w := api.RunWaitReason(*r.WaitReason)
 			out.WaitReason = &w
 		}
-		out.ParentRunId = r.ParentRunID
 		out.SessionId = r.HarnessSessionID
 		if r.State == "waiting_for_quota" {
 			attempts := int(r.HoldAttempts)
@@ -307,26 +172,15 @@ func (s *Server) toRuns(ctx context.Context, ws uuid.UUID, rows []store.Run) ([]
 				}
 			}
 		}
-		for _, p := range plansByRun[r.ID] {
-			out.Plan = append(out.Plan, api.PlanStep{Position: int(p.Position), Text: p.Text, State: api.PlanStepState(p.State)})
-		}
 		result = append(result, out)
 	}
 	return result, nil
 }
 
 func (s *Server) toApproval(ctx context.Context, ap store.ApprovalRequest, dir actorDirectory) (api.Approval, error) {
-	ticketKey := ""
-	if ap.TicketID != nil {
-		t, err := s.Q.GetTicketByID(ctx, *ap.TicketID)
-		if err != nil {
-			return api.Approval{}, err
-		}
-		ticketKey = t.Key
-	}
 	detail := broker.DetailMap(ap.ActionDetail)
 	out := api.Approval{
-		Id: ap.ID, RunId: ap.RunID, TicketKey: ticketKey, ChatId: ap.ChatID, Scope: ap.Scope, ActionSummary: ap.ActionSummary,
+		Id: ap.ID, RunId: ap.RunID, ChatId: ap.ChatID, Scope: ap.Scope, ActionSummary: ap.ActionSummary,
 		ActionDetail: detail, RiskSummary: ap.RiskSummary, State: api.ApprovalState(ap.State),
 		DecidedAt: ap.DecidedAt, ExecutedAt: ap.ExecutedAt, CreatedAt: ap.CreatedAt,
 	}
@@ -356,38 +210,6 @@ func (s *Server) toApproval(ctx context.Context, ap store.ApprovalRequest, dir a
 		out.Result = &m
 	}
 	return out, nil
-}
-
-// runParts fills a ticket's latest run and pending approvals.
-func (s *Server) runParts(ctx context.Context, ws uuid.UUID, t store.Ticket, out *api.Ticket) error {
-	out.Approvals = []api.Approval{}
-	r, err := s.Q.LatestRunForTicket(ctx, &t.ID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	} else if err != nil {
-		return err
-	}
-	run, err := s.toRun(ctx, r)
-	if err != nil {
-		return err
-	}
-	out.Run = &run
-	pending, err := s.Q.PendingApprovalsForTicket(ctx, t.ID)
-	if err != nil || len(pending) == 0 {
-		return err
-	}
-	dir, err := s.directory(ctx, ws)
-	if err != nil {
-		return err
-	}
-	for _, ap := range pending {
-		a, err := s.toApproval(ctx, ap, dir)
-		if err != nil {
-			return err
-		}
-		out.Approvals = append(out.Approvals, a)
-	}
-	return nil
 }
 
 func (s *Server) DecideApproval(ctx context.Context, req api.DecideApprovalRequestObject) (api.DecideApprovalResponseObject, error) {
@@ -488,23 +310,7 @@ func (s *Server) GetRun(ctx context.Context, req api.GetRunRequestObject) (api.G
 	if err != nil {
 		return nil, err
 	}
-	out := api.GetRun200JSONResponse{Run: run, Turns: []api.RunTurn{}, Approvals: []api.Approval{}, Events: []api.RunEvent{}, ChildRuns: []api.Run{}}
-	children, err := s.Q.ChildRuns(ctx, &r.ID)
-	if err != nil {
-		return nil, err
-	}
-	var inWSChildren []store.Run
-	for _, child := range children {
-		if child.WorkspaceID == ws {
-			inWSChildren = append(inWSChildren, child)
-		}
-	}
-	if len(inWSChildren) > 0 {
-		out.ChildRuns, err = s.toRuns(ctx, ws, inWSChildren)
-		if err != nil {
-			return nil, err
-		}
-	}
+	out := api.GetRun200JSONResponse{Run: run, Turns: []api.RunTurn{}, Approvals: []api.Approval{}, Events: []api.RunEvent{}}
 	turns, err := s.Q.ListTurns(ctx, r.ID)
 	if err != nil {
 		return nil, err
@@ -660,24 +466,6 @@ func (s *Server) ListRuns(ctx context.Context, req api.ListRunsRequestObject) (a
 		}
 		arg.AgentID = &a.ID
 	}
-	if pr.Project != nil && *pr.Project != "" {
-		p, err := s.Q.GetProjectByKey(ctx, store.GetProjectByKeyParams{WorkspaceID: ws, Key: *pr.Project})
-		if errors.Is(err, pgx.ErrNoRows) {
-			return out, nil
-		} else if err != nil {
-			return nil, err
-		}
-		arg.ProjectID = &p.ID
-	}
-	if pr.Ticket != nil && *pr.Ticket != "" {
-		t, err := s.Q.GetTicketByKey(ctx, store.GetTicketByKeyParams{WorkspaceID: ws, Key: *pr.Ticket})
-		if errors.Is(err, pgx.ErrNoRows) {
-			return out, nil
-		} else if err != nil {
-			return nil, err
-		}
-		arg.TicketID = &t.ID
-	}
 	rows, err := s.Q.ListRuns(ctx, arg)
 	if err != nil {
 		return nil, err
@@ -690,4 +478,44 @@ func (s *Server) ListRuns(ctx context.Context, req api.ListRunsRequestObject) (a
 		return nil, err
 	}
 	return out, nil
+}
+
+func (s *Server) GetTurnLog(ctx context.Context, req api.GetTurnLogRequestObject) (api.GetTurnLogResponseObject, error) {
+	run, err := s.readableRun(ctx, req.Id)
+	if err != nil {
+		return nil, apperr.ErrNotFound
+	}
+	turns, err := s.Q.ListTurns(ctx, run.ID)
+	if err != nil {
+		return nil, err
+	}
+	for _, t := range turns {
+		if int(t.Seq) != req.Seq || t.LogKey == nil {
+			continue
+		}
+		if s.Blobs == nil {
+			return nil, apperr.ErrNotFound
+		}
+		obj, err := s.Blobs.Get(ctx, "run-logs", *t.LogKey)
+		if err != nil {
+			return nil, err
+		}
+		return turnLog{body: obj.Body, size: obj.ContentLength, name: fmt.Sprintf("run-%s-turn-%d.jsonl", run.ID.String()[:8], t.Seq)}, nil
+	}
+	return nil, apperr.ErrNotFound
+}
+
+type turnLog struct {
+	body io.ReadCloser
+	size int64
+	name string
+}
+
+func (l turnLog) VisitGetTurnLogResponse(w http.ResponseWriter) error {
+	defer l.body.Close()
+	w.Header().Set("Content-Type", "application/x-ndjson; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+strings.ReplaceAll(l.name, `"`, "")+`"`)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	_, err := io.Copy(w, l.body)
+	return err
 }

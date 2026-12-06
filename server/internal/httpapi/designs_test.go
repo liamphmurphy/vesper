@@ -136,15 +136,11 @@ func TestDesignLifecycle(t *testing.T) {
 	// Save: the person's edit, against the current version.
 	seq, _ := e.current(id)
 	body := e.minimal()
-	body["pages"].([]any)[0].(map[string]any)["children"].([]any)[0].(map[string]any)["linked_tickets"] = []any{e.payKey, "NOPE-1"}
 	if code, out := e.save(id, seq, body); code != http.StatusCreated || out["seq"] != float64(seq+1) || out["author_type"] != "user" {
 		t.Fatalf("save = %d %v", code, out)
 	}
 	if code, _ := e.save(id, seq, body); code != http.StatusConflict {
 		t.Fatalf("stale save = %d, want 409", code)
-	}
-	if n := e.count(`SELECT count(*) FROM design_frame_links WHERE canvas_id = $1 AND node_id = 'n_home'`, id); n != 1 {
-		t.Fatalf("%d frame links, want the PAY ticket's only", n)
 	}
 	bad := e.minimal()
 	bad["pages"].([]any)[0].(map[string]any)["children"].([]any)[0].(map[string]any)["shadow"] = 4

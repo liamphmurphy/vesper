@@ -14,8 +14,9 @@ import (
 	"time"
 
 	"github.com/liamphmurphy/vesper/server/internal/agentdef"
-	"github.com/liamphmurphy/vesper/server/internal/runs"
 )
+
+const defaultMaxParallelDelegations = 4
 
 // Workspace is where a turn runs, as seen from inside its environment.
 type Workspace struct {
@@ -231,7 +232,7 @@ func AnthropicModel(m string) string {
 // AgentsMD renders the instructions file for every harness (docs/dev/plan.md §6.2).
 // existing is the repo's own AGENTS.md, kept outside our marked section.
 func AgentsMD(existing string, spec agentdef.Resolved, contextFiles []string, ticket string) []byte {
-	return agentsMD(existing, spec, contextFiles, ticket, false, nil, runs.MaxParallelDelegations)
+	return agentsMD(existing, spec, contextFiles, ticket, false, nil, defaultMaxParallelDelegations)
 }
 
 // PersonaAgentsMD is AgentsMD (SubagentAgentsMD when delegated) for a persona's run: its
@@ -245,7 +246,7 @@ func PersonaAgentsMD(existing string, spec agentdef.Resolved, contextFiles []str
 // in its own git worktree on its own branch, doesn't claim the ticket, and
 // reports through complete_run.
 func SubagentAgentsMD(existing string, spec agentdef.Resolved, contextFiles []string, ticket string) []byte {
-	return agentsMD(existing, spec, contextFiles, ticket, true, nil, runs.MaxParallelDelegations)
+	return agentsMD(existing, spec, contextFiles, ticket, true, nil, defaultMaxParallelDelegations)
 }
 
 // chatMemoryGuide tells a chat assistant how to use the person's private memory.
@@ -687,7 +688,7 @@ const testServices = "If `TEST_DATABASE_URL` is set, database tests use it: don'
 // delegationSection tells a lead it can hand work to fresh copies of itself.
 func delegationSection(spec agentdef.Resolved, maxParallelDelegations int) string {
 	if maxParallelDelegations <= 0 {
-		maxParallelDelegations = runs.MaxParallelDelegations
+		maxParallelDelegations = defaultMaxParallelDelegations
 	}
 	checks := "allowed_paths and test_command"
 	if r := spec.Repository; r != nil && r.EpicBranch != "" && !r.EpicReview {

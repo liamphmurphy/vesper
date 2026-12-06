@@ -36,7 +36,6 @@ type BasePropertyPatchIn struct {
 }
 
 type UpdateBasePropertiesIn struct {
-	TicketArg
 	Updates []BasePropertyPatchIn `json:"updates" jsonschema:"1 to 50 page property updates to apply"`
 }
 
@@ -150,7 +149,7 @@ func updateBasePropertiesTool(ctx context.Context, d Deps, c agents.Caller, in U
 	if len(in.Updates) == 0 || len(in.Updates) > 50 {
 		return nil, apperr.Invalid("updates", "provide 1 to 50 page property updates")
 	}
-	scopes, _, err := scopesFor(ctx, d, c, in.Ticket)
+	scopes, _, err := scopesFor(ctx, d, c)
 	if err != nil {
 		return nil, err
 	}

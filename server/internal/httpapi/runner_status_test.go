@@ -5,6 +5,9 @@ import (
 	"net/http"
 	"sync/atomic"
 	"testing"
+
+	"github.com/liamphmurphy/vesper/server/internal/agents"
+	"github.com/liamphmurphy/vesper/server/internal/store"
 )
 
 // The Runs nav count leaves out Personal Assistant chat runs: they live in Chat.
@@ -12,20 +15,27 @@ func TestRunnerStatusLiveSkipsChatRuns(t *testing.T) {
 	t.Parallel()
 	e := newChatEnv(t)
 	ctx := context.Background()
-	if _, err := e.pool.Exec(ctx, `INSERT INTO runs (workspace_id, ticket_id, agent_id, mode, state, resolved_spec, harness, model, purpose)
-		SELECT t.workspace_id, t.id, a.id, 'managed', s.state, '{}', 'claude-code', 'm', 'ticket'
-		FROM (SELECT *, row_number() OVER (ORDER BY created_at) n FROM tickets) t
-		JOIN unnest(ARRAY['running', 'starting', 'waiting', 'completed']) WITH ORDINALITY s(state, n) ON s.n = t.n,
-		(SELECT id FROM agents WHERE kind <> 'assistant' LIMIT 1) a`); err != nil {
+	worker, err := e.q.CreateAgent(ctx, store.CreateAgentParams{WorkspaceID: e.me.WorkspaceID, Name: "Worker", Handle: "worker", Role: "Worker", Status: "active", Kind: "agent"})
+	if err != nil {
 		t.Fatal(err)
 	}
+	assistant, err := agents.EnsureAssistant(ctx, e.q, e.me.WorkspaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, st := range []string{"running", "starting", "waiting", "completed"} {
+		if _, err := e.pool.Exec(ctx, `INSERT INTO runs (workspace_id, agent_id, mode, state, resolved_spec, harness, model, purpose)
+			VALUES ($1, $2, 'managed', $3, '{}', 'claude-code', 'm', 'workflow')`, e.me.WorkspaceID, worker.ID, st); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if _, err := e.pool.Exec(ctx, `INSERT INTO runs (workspace_id, agent_id, mode, state, resolved_spec, harness, model, purpose)
-		SELECT workspace_id, id, 'managed', 'running', '{}', 'claude-code', 'm', 'chat' FROM agents WHERE kind = 'assistant' LIMIT 1`); err != nil {
+		VALUES ($1, $2, 'managed', 'running', '{}', 'claude-code', 'm', 'chat')`, e.me.WorkspaceID, assistant.ID); err != nil {
 		t.Fatal(err)
 	}
 	out := e.want("GET", "/runner", nil, http.StatusOK)
 	if out["live"] != float64(2) {
-		t.Fatalf("live = %v, want 2 (running + starting ticket runs, no chat)", out["live"])
+		t.Fatalf("live = %v, want 2 (running + starting workflow runs, no chat)", out["live"])
 	}
 }
 

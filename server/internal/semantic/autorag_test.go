@@ -21,7 +21,6 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/semantic"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/testdb"
-	"github.com/liamphmurphy/vesper/server/internal/tracker"
 	"github.com/liamphmurphy/vesper/server/internal/wiki"
 )
 
@@ -146,7 +145,7 @@ func TestRecallForTurnFullTranscriptLibraryPinMuteAndPrivacy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rs := &runs.Service{Pool: pool, Tracker: &tracker.Service{Pool: pool}, Artifacts: arts}
+	rs := &runs.Service{Pool: pool, Artifacts: arts}
 	oldChat, err := rs.StartChat(ctx, ws, me.ID, runs.ChatInput{
 		Title:     "Auth migration thread",
 		PersonaID: &p.ID,

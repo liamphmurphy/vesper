@@ -86,7 +86,6 @@ func proposeSkillTool(ctx context.Context, d Deps, c agents.Caller, in ProposeSk
 		ChatID:             chatID,
 		Scope:              scope,
 		TargetID:           targetID,
-		ProjectKey:         in.ProjectKey,
 		Name:               in.Name,
 		Description:        in.Description,
 		Body:               in.Body,

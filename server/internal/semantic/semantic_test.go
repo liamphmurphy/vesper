@@ -15,7 +15,6 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/seed"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/testdb"
-	"github.com/liamphmurphy/vesper/server/internal/tracker"
 	"github.com/liamphmurphy/vesper/server/internal/wiki"
 )
 
@@ -105,8 +104,7 @@ func TestLocalSemanticIndexSearchPrivacyAndRelated(t *testing.T) {
 	}
 
 	wk := &wiki.Service{Pool: pool, Artifacts: arts}
-	tr := &tracker.Service{Pool: pool}
-	rs := &runs.Service{Pool: pool, Tracker: tr, Artifacts: arts}
+	rs := &runs.Service{Pool: pool, Artifacts: arts}
 	memSvc := memory.New(q)
 
 	// 1. Knowledge pages: one shared OAuth page, one private page owned by otherUser.

@@ -80,7 +80,7 @@ func TestCodingChatCodeChanges(t *testing.T) {
 	}
 	bare := bareRepo(t)
 	p := e.persona("Pair", true, false, "https://github.com/acme/app")
-	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Project: "PAY", Title: "Code", PersonaID: &p.ID})
+	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Title: "Code", PersonaID: &p.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,7 +172,7 @@ func TestCodingChatWithoutRepoUsesScratchWorkspace(t *testing.T) {
 	e := setup(t)
 	e.setenv("FAKE_HARNESS_MODE", "chat")
 	p := e.persona("Scratch", true, false)
-	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Project: "PAY", Title: "scratch", PersonaID: &p.ID})
+	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Title: "scratch", PersonaID: &p.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,7 +241,7 @@ func TestCodingChatGitCredentials(t *testing.T) {
 	}
 	envNames := func(url string) string {
 		p := e.persona("P"+urls[url], true, false, url)
-		chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Project: "PAY", Title: urls[url], PersonaID: &p.ID})
+		chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Title: urls[url], PersonaID: &p.ID})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -280,7 +280,7 @@ func TestCodingChatGitCredentials(t *testing.T) {
 	// Nor does a repository-less one: a repository it attaches is cloned for
 	// it when the next message starts.
 	p := e.persona("Scratch", true, false)
-	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Project: "PAY", Title: "none", PersonaID: &p.ID})
+	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Title: "none", PersonaID: &p.ID})
 	if err != nil {
 		t.Fatal(err)
 	}

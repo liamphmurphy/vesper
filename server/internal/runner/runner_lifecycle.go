@@ -28,7 +28,6 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/skillproposals"
 	"github.com/liamphmurphy/vesper/server/internal/speech"
 	"github.com/liamphmurphy/vesper/server/internal/store"
-	"github.com/liamphmurphy/vesper/server/internal/tracker"
 	"github.com/liamphmurphy/vesper/server/internal/vmdeps"
 	"github.com/liamphmurphy/vesper/server/internal/warroom"
 )
@@ -128,7 +127,6 @@ type Runner struct {
 	Pool         *pgxpool.Pool
 	Backend      Backend
 	Secrets      Revealer
-	Tracker      *tracker.Service
 	Blobs        Blobs // nil: raw logs aren't kept
 	// Attachments reads chat attachments (blob.Store); nil: they're named in
 	// the prompt but not delivered, and stale uploads aren't swept.
@@ -220,8 +218,6 @@ type Runner struct {
 const tokenEnv = "VESPER_TOKEN"
 
 func (r *Runner) q() *store.Queries { return store.New(r.Pool) }
-
-func (r *Runner) system() tracker.Actor { return tracker.Actor{Type: "system"} }
 
 const (
 	defaultActivePoll = time.Second
@@ -625,7 +621,6 @@ func (r *Runner) Tick(ctx context.Context) {
 	r.tickChatDevSession(ctx)
 	r.tickVMDependencies(ctx)
 	r.tickRunnerCacheJobs(ctx)
-	r.tickChecks(ctx)
 	r.tickWarRooms(ctx)
 	for r.slot() {
 		token, expires := uuid.New(), time.Now().Add(executionTTL)
@@ -678,9 +673,11 @@ func (r *Runner) Wait() { r.wg.Wait() }
 
 type runCtx struct {
 	run                store.Run
-	ticket             store.Ticket
+	label              string
+	title              string
+	repoURL            *string
+	defaultBranch      string
 	agent              store.Agent
-	project            store.Project
 	spec               agentdef.Resolved
 	chatRepoAtStart    *string
 	chatID             uuid.UUID
@@ -736,11 +733,8 @@ func (r *Runner) load(ctx context.Context, runID uuid.UUID) (runCtx, error) {
 	if c.run, err = q.LockRunNoWait(ctx, runID); err != nil {
 		return c, err
 	}
-	if c.run.Purpose == "ticket" && c.run.TicketID != nil {
-		if c.ticket, err = q.GetTicketByID(ctx, *c.run.TicketID); err != nil {
-			return c, err
-		}
-	} else if runs.IsChatPurpose(c.run.Purpose) {
+	switch {
+	case runs.IsChatPurpose(c.run.Purpose):
 		chat, err := q.ChatSessionForRun(ctx, &c.run.ID)
 		if err != nil {
 			return c, err
@@ -750,65 +744,50 @@ func (r *Runner) load(ctx context.Context, runID uuid.UUID) (runCtx, error) {
 			selected = *chat.RepoUrl
 		}
 		c.chatRepoAtStart = &selected
-		c.ticket = store.Ticket{WorkspaceID: chat.WorkspaceID, ProjectID: runs.ProjectIDOrNil(chat.ProjectID), Key: "CHAT-" + chat.ID.String()[:8], Title: chat.Title}
-	} else if c.run.Purpose == runs.PurposeResearch {
+		c.label = "CHAT-" + chat.ID.String()[:8]
+		c.title = chat.Title
+	case c.run.Purpose == runs.PurposeResearch:
 		job, err := q.ResearchJobForRun(ctx, c.run.ID)
 		if err != nil {
 			return c, err
 		}
-		chat, err := q.GetChatSession(ctx, store.GetChatSessionParams{ID: job.ChatID, WorkspaceID: job.WorkspaceID})
-		if err != nil {
-			return c, err
-		}
-		c.ticket = store.Ticket{WorkspaceID: job.WorkspaceID, ProjectID: runs.ProjectIDOrNil(chat.ProjectID), Key: "RES-" + job.ID.String()[:8], Title: job.Title}
-	} else if c.run.Purpose == runs.PurposeLearning {
+		c.label = "RES-" + job.ID.String()[:8]
+		c.title = job.Title
+	case c.run.Purpose == runs.PurposeLearning:
 		course, err := q.LearningCourseForRun(ctx, c.run.ID)
 		if err != nil {
 			return c, err
 		}
-		chat, err := q.GetChatSession(ctx, store.GetChatSessionParams{ID: course.ChatID, WorkspaceID: course.WorkspaceID})
-		if err != nil {
-			return c, err
-		}
-		c.ticket = store.Ticket{WorkspaceID: course.WorkspaceID, ProjectID: runs.ProjectIDOrNil(chat.ProjectID), Key: "LRN-" + course.ID.String()[:8], Title: course.Topic}
-	} else if c.run.Purpose == runs.PurposeWorkflow {
+		c.label = "LRN-" + course.ID.String()[:8]
+		c.title = course.Topic
+	case c.run.Purpose == runs.PurposeWorkflow:
 		wf, err := q.WorkflowRunForAgentRun(ctx, &c.run.ID)
 		if err != nil {
 			return c, err
 		}
-		c.ticket = store.Ticket{WorkspaceID: wf.WorkspaceID, ProjectID: runs.ProjectIDOrNil(wf.ProjectID), Key: "WF-" + wf.ID.String()[:8], Title: wf.Name}
-	} else {
-		plan, err := q.PlanningSessionForRun(ctx, c.run.ID)
-		if err != nil {
-			return c, err
-		}
-		c.ticket = store.Ticket{WorkspaceID: plan.WorkspaceID, ProjectID: plan.ProjectID, EpicID: plan.EpicID, Key: "PLAN-" + plan.ID.String()[:8], Title: plan.Goal}
+		c.label = "WF-" + wf.ID.String()[:8]
+		c.title = wf.Name
+	default:
+		c.label = "RUN-" + c.run.ID.String()[:8]
 	}
 	if c.agent, err = q.GetAgent(ctx, store.GetAgentParams{ID: c.run.AgentID, WorkspaceID: c.run.WorkspaceID}); err != nil {
 		return c, err
 	}
-	// Chats and their workflows may have no project: c.project stays zero, and
-	// its uuid.Nil id matches only workspace-level secrets.
-	if c.ticket.ProjectID != uuid.Nil {
-		if c.project, err = q.GetProject(ctx, store.GetProjectParams{ID: c.ticket.ProjectID, WorkspaceID: c.run.WorkspaceID}); err != nil {
-			return c, err
-		}
-	}
 	c.spec, err = runs.Spec(c.run)
 	if c.spec.Repository != nil {
-		c.project.RepoUrl = c.spec.Repository.URL
-		c.project.DefaultBranch = c.spec.Repository.DefaultBranch
+		c.repoURL = c.spec.Repository.URL
+		c.defaultBranch = c.spec.Repository.DefaultBranch
 	}
 	return c, err
 }
 
 // addTiming adds to a run's cumulative phase timings. It is best-effort and
 // uses its own context so a shutting-down runner still records the phase.
-func (r *Runner) addTiming(runID uuid.UUID, setup, harness, checks time.Duration) {
+func (r *Runner) addTiming(runID uuid.UUID, setup, harness, _ time.Duration) {
 	ctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
 	defer cancel()
 	err := r.q().AddRunTiming(ctx, store.AddRunTimingParams{ID: runID,
-		SetupMs: setup.Milliseconds(), HarnessMs: harness.Milliseconds(), ChecksMs: checks.Milliseconds()})
+		SetupMs: setup.Milliseconds(), HarnessMs: harness.Milliseconds()})
 	if err != nil {
 		r.Log.Warn("record timing", "run", runID, "err", err)
 	}
@@ -943,26 +922,15 @@ func (r *Runner) end(ctx context.Context, c runCtx, state, outcome, verb string)
 		if err := q.AddRunEvent(ctx, store.AddRunEventParams{RunID: run.ID, Type: "lifecycle", Payload: b}); err != nil {
 			return err
 		}
-		if err := runnerRecord(ctx, q, c.run.WorkspaceID, c.ticket.ID, c.ticket.EpicID, r.system(), verb,
-			map[string]any{"run_id": run.ID, "reason": outcome}, nil); err != nil {
-			return err
-		}
-		// A delegated run reports to its parent; a parent takes its delegated runs down with it.
-		if err := runs.CancelChildren(ctx, q, run.ID, "The main agent's run ended: "+outcome); err != nil {
-			return err
-		}
-		if err := runs.RecomputeAgentStatus(ctx, q, run.AgentID); err != nil {
-			return err
-		}
-		return runs.WakeParent(ctx, q, run, state, outcome)
+		return runs.RecomputeAgentStatus(ctx, q, run.AgentID)
 	})
 	if err != nil {
 		r.Log.Error("end run", "run", c.run.ID, "err", err)
 	}
 	// Only a successful run's workspace goes: a failed or cancelled one keeps
 	// its checkout (unpushed commits included) for a retry or a person.
-	if c.run.ParentRunID == nil && (state == "completed" || c.run.Purpose == runs.PurposeResearch || c.run.Purpose == runs.PurposeWorkflow || c.run.Purpose == runs.PurposeLearning) {
-		r.cleanup(context.Background(), c.run.ID) // a delegated run has no workspace of its own
+	if state == "completed" || c.run.Purpose == runs.PurposeResearch || c.run.Purpose == runs.PurposeWorkflow || c.run.Purpose == runs.PurposeLearning {
+		r.cleanup(context.Background(), c.run.ID)
 	}
 	if c.run.Purpose == runs.PurposeResearch {
 		r.advanceResearch(context.Background())
@@ -990,15 +958,6 @@ func (r *Runner) advanceLearning(ctx context.Context) {
 	}
 }
 
-// advanceChatTicketRuns tells chats about the runs they started. A ticket
-// turn ending is when there's news (a wait on the person, or the end); a chat
-// turn ending is when a chat that was busy can hear it.
-func (r *Runner) advanceChatTicketRuns(ctx context.Context) {
-	if err := runs.AdvanceChatTicketRuns(ctx, r.Pool); err != nil && ctx.Err() == nil {
-		r.Log.Warn("advance chat ticket runs", "err", err)
-	}
-}
-
 func (r *Runner) advanceResearch(ctx context.Context) {
 	if err := runs.AdvanceResearchJobs(ctx, r.Pool); err != nil && ctx.Err() == nil {
 		r.Log.Warn("advance research", "err", err)
@@ -1012,13 +971,29 @@ func (r *Runner) cleanup(ctx context.Context, runID uuid.UUID) {
 		r.Log.Warn("checkpoint before discarding workspace", "run", runID, "err", err)
 		return
 	}
-	r.removeWorktrees(ctx, runID)
 	r.stopRunPlaygrounds(ctx, runID)
 	if err := r.Backend.RemoveWorkspace(ctx, runID.String()); err != nil {
 		r.Log.Warn("remove workspace", "run", runID, "err", err)
 		return
 	}
 	_ = r.q().SetRunWorkspace(ctx, store.SetRunWorkspaceParams{ID: runID, WorkspaceVolume: nil})
+}
+
+// execIn is execOnce in a directory of the workspace.
+func (r *Runner) execIn(ctx context.Context, ws, dir, name, script string, env map[string]string) (string, int, error) {
+	proc, err := r.Backend.Start(ctx, ws, ExecSpec{Name: name, Argv: []string{"sh", "-c", script}, Env: env, Dir: dir})
+	if err != nil {
+		return "", -1, err
+	}
+	return captureProcess(ctx, proc)
+}
+
+// wtLock serializes git work within a workspace in this runner process.
+func (r *Runner) wtLock(ws string) func() {
+	lock, _ := r.wtLocks.LoadOrStore(ws, &sync.Mutex{})
+	mu := lock.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
 }
 
 // redact removes secret values from text shown to people.
@@ -1037,11 +1012,4 @@ func lastLines(s string, n int) string {
 		lines = lines[len(lines)-n:]
 	}
 	return strings.Join(lines, "\n")
-}
-
-func runnerRecord(ctx context.Context, q *store.Queries, ws, ticket uuid.UUID, epic *uuid.UUID, actor tracker.Actor, verb string, payload map[string]any, at *time.Time) error {
-	if ticket == uuid.Nil {
-		return nil
-	}
-	return tracker.Record(ctx, q, ws, ticket, epic, actor, verb, payload, at)
 }

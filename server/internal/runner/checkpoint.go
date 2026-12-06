@@ -145,59 +145,6 @@ func (r *Runner) checkpoint(ctx context.Context, runID uuid.UUID) error {
 	if run, err := r.q().LockRunNoWait(ctx, runID); err == nil && run.Purpose == "chat" {
 		return r.checkpointChat(ctx, run)
 	}
-	c, err := r.load(ctx, runID)
-	if c.run.Purpose != "ticket" || c.run.ParentRunID != nil || c.run.TicketID == nil {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if c.run.CheckpointAt != nil || c.project.RepoUrl == nil || *c.project.RepoUrl == "" || !allowedScope(c.spec, "repo:write") {
-		return nil
-	}
-	env := map[string]string{}
-	v, err := r.Secrets.Reveal(ctx, c.run.WorkspaceID, &c.project.ID, "git:pat")
-	switch {
-	case err == nil:
-		env["GH_TOKEN"] = v
-	case !errors.Is(err, apperr.ErrNotFound) && !errors.Is(err, secrets.ErrNoKey):
-		return r.checkpointFailed(ctx, c, err)
-	}
-	branch := CheckpointBranch(c.ticket.Key, c.run.ID)
-	var out string
-	if r.usesHostGitAuth() {
-		out, err = r.pushCheckpointOnHost(ctx, c.run.ID, ".", branch, *c.project.RepoUrl, env["GH_TOKEN"], nil)
-	} else {
-		out, err = r.runScript(ctx, c.run.ID, "vesper-checkpoint", CheckpointScript(branch), env)
-	}
-	if err != nil {
-		return r.checkpointFailed(ctx, c, err)
-	}
-	meta := parseCheckpointMeta(out)
-	var saved *string
-	if strings.Contains(out, checkpointPushed) {
-		saved = &branch
-		if err := r.q().RecordRunCheckpoint(ctx, store.RecordRunCheckpointParams{
-			WorkspaceID:    c.run.WorkspaceID,
-			RunID:          &c.run.ID,
-			TicketID:       c.run.TicketID,
-			RepoUrl:        *c.project.RepoUrl,
-			Branch:         branch,
-			CommitSha:      optString(meta.commitSHA),
-			TreeSha:        optString(meta.treeSHA),
-			SourceBranch:   meta.sourceBranch,
-			HasUncommitted: meta.hasUncommitted,
-		}); err != nil {
-			return r.checkpointFailed(ctx, c, err)
-		}
-		r.event(ctx, c.run.ID, "lifecycle", map[string]any{"state": "checkpoint_pushed", "branch": branch})
-	}
-	if err := r.q().SetRunCheckpoint(ctx, store.SetRunCheckpointParams{ID: c.run.ID, Branch: saved}); err != nil {
-		return err
-	}
-	if c.run.State == "completed" && c.ticket.PrUrl != nil && *c.ticket.PrUrl != "" && env["GH_TOKEN"] != "" {
-		r.cleanupTicketCheckpoints(ctx, c, env["GH_TOKEN"], meta)
-	}
 	return nil
 }
 
@@ -206,33 +153,6 @@ func optString(s string) *string {
 		return nil
 	}
 	return &s
-}
-
-func (r *Runner) cleanupTicketCheckpoints(ctx context.Context, c runCtx, token string, meta checkpointMeta) {
-	if c.run.TicketID == nil || c.ticket.PrUrl == nil || *c.ticket.PrUrl == "" || token == "" {
-		return
-	}
-	ckpts, err := r.q().OpenTicketCheckpoints(ctx, *c.run.TicketID)
-	if err != nil || len(ckpts) == 0 {
-		return
-	}
-	owner, name, prNum, ok := pushreq.ParsePRURL(*c.ticket.PrUrl)
-	if !ok {
-		return
-	}
-	gh := &pushreq.GitHub{BaseURL: r.Cfg.GitHubAPIURL, Token: token}
-	pr, err := gh.GetPullRequest(ctx, owner, name, prNum)
-	if err != nil {
-		r.Log.Warn("fetch ticket PR for checkpoint cleanup", "ticket", c.ticket.Key, "err", err)
-		return
-	}
-	if (pr.State != "open" && !pr.Merged) || pr.Head.SHA == "" {
-		return
-	}
-	cleanHead := !meta.hasUncommitted && meta.commitSHA != "" && meta.commitSHA == pr.Head.SHA
-	if _, err := pushreq.CleanupTicketCheckpoints(context.WithoutCancel(ctx), gh, r.q(), *c.run.TicketID, *c.ticket.PrUrl, pr.Head.Ref, pr.Head.SHA, &c.run.ID, cleanHead, false); err != nil {
-		r.Log.Warn("cleanup ticket checkpoints", "ticket", c.ticket.Key, "err", err)
-	}
 }
 
 // chatStrayFilesScript lists what a chat left that no checkpoint can save: any
@@ -263,7 +183,6 @@ func (r *Runner) checkpointChat(ctx context.Context, run store.Run) error {
 		return err
 	}
 	c := runCtx{run: run, spec: spec}
-	c.project.ID = runs.ProjectIDOrNil(chat.ProjectID)
 	var saved *string
 	repos, err := r.q().ChatRepositories(ctx, chat.ID)
 	if err != nil {
@@ -275,7 +194,7 @@ func (r *Runner) checkpointChat(ctx context.Context, run store.Run) error {
 			if r.Secrets == nil {
 				continue
 			}
-			v, e := r.Secrets.Reveal(ctx, c.run.WorkspaceID, &c.project.ID, name)
+			v, e := r.Secrets.Reveal(ctx, c.run.WorkspaceID, name)
 			if e == nil {
 				env[key] = v
 			} else if !errors.Is(e, apperr.ErrNotFound) && !errors.Is(e, secrets.ErrNoKey) {
@@ -411,25 +330,6 @@ func (r *Runner) checkpointFailed(ctx context.Context, c runCtx, cause error) er
 		}
 	}
 	return cause
-}
-
-// recoverTicketWork checkpoints earlier runs of the ticket that still hold
-// work, and returns the branch this run should start from ("" for none).
-func (r *Runner) recoverTicketWork(ctx context.Context, c runCtx) (string, error) {
-	ids, err := r.q().RunsToCheckpoint(ctx, store.RunsToCheckpointParams{TicketID: c.run.TicketID, ID: c.run.ID})
-	if err != nil {
-		return "", err
-	}
-	for _, id := range ids {
-		if err := r.checkpoint(ctx, id); err != nil {
-			return "", fmt.Errorf("run %s: %w", id, err)
-		}
-	}
-	branch, err := r.q().LatestTicketCheckpoint(ctx, store.LatestTicketCheckpointParams{TicketID: c.run.TicketID, ID: c.run.ID})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
-	}
-	return branch, err
 }
 
 func (r *Runner) recordRecoveredChatCheckpoints(ctx context.Context, runID uuid.UUID, output string) {

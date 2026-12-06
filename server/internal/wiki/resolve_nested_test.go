@@ -87,9 +87,9 @@ func TestBareLinkToNestedPage(t *testing.T) {
 	is("Runbooks/Deep/Failover drill", "Runbooks/Deep/Region failover")
 	is("Failover drill", "Runbooks/Deep/Region failover") // display title is unchanged
 
-	// 7. A name a ticket key or ADR id would match is never a page name.
-	e.save(t, "Glossary/PAY-214", "a page named like a ticket")
-	if tg := resolve("PAY-214"); tg.Kind != links.KindTicket {
-		t.Errorf("[[PAY-214]] = %s, want the ticket", tg.Kind)
+	// 7. A name an ADR id would match resolves to the ADR, not a page named like it.
+	e.save(t, "Glossary/ADR-012", "a page named like an ADR")
+	if tg := resolve("ADR-012"); tg.Kind != links.KindArtifact || tg.ID == nil || *tg.ID != e.adr.ID {
+		t.Errorf("[[ADR-012]] = %+v, want ADR-012 (%s)", tg, e.adr.ID)
 	}
 }

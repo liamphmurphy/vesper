@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/liamphmurphy/vesper/server/internal/agents"
 	"github.com/liamphmurphy/vesper/server/internal/seed"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/testdb"
@@ -526,11 +527,10 @@ func TestCleanupCheckpointsLifecycleAndSkipChecked(t *testing.T) {
 	q := store.New(pool)
 	me, _ := q.GetLocalUser(ctx)
 	ws := me.WorkspaceID
-	agents, err := q.ListAgents(ctx, ws)
-	if err != nil || len(agents) == 0 {
+	ag, err := agents.EnsureAssistant(ctx, q, ws)
+	if err != nil {
 		t.Fatal(err)
 	}
-	ag := agents[0]
 	chat, err := q.CreateChatSession(ctx, store.CreateChatSessionParams{
 		WorkspaceID: ws, CreatedBy: me.ID, AgentID: ag.ID, Title: "Ckpt test", Harness: "claude", Model: "claude-sonnet-4-6", Effort: "medium",
 	})
@@ -677,8 +677,10 @@ func TestCleanupCheckpointsDeleteErrorAndMultiHopRecovery(t *testing.T) {
 	q := store.New(pool)
 	me, _ := q.GetLocalUser(ctx)
 	ws := me.WorkspaceID
-	agents, _ := q.ListAgents(ctx, ws)
-	ag := agents[0]
+	ag, err := agents.EnsureAssistant(ctx, q, ws)
+	if err != nil {
+		t.Fatal(err)
+	}
 	chat, err := q.CreateChatSession(ctx, store.CreateChatSessionParams{
 		WorkspaceID: ws, CreatedBy: me.ID, AgentID: ag.ID, Title: "Multi hop", Harness: "claude", Model: "claude-sonnet-4-6", Effort: "medium",
 	})

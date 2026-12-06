@@ -13,7 +13,6 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/seed"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/testdb"
-	"github.com/liamphmurphy/vesper/server/internal/tracker"
 )
 
 type chatFixture struct {
@@ -42,7 +41,7 @@ func newChatFixture(t *testing.T) chatFixture {
 	if _, err := (&personas.Service{Pool: pool}).Create(ctx, personas.Owner{WorkspaceID: me.WorkspaceID, UserID: me.ID}, personas.NewInput{Name: "Pair", IsDefault: true, Code: &yes, Repos: &repos}); err != nil {
 		t.Fatal(err)
 	}
-	return chatFixture{ctx: ctx, q: q, rs: &Service{Pool: pool, Tracker: &tracker.Service{Pool: pool}, Artifacts: arts}, ws: me.WorkspaceID, user: me.ID}
+	return chatFixture{ctx: ctx, q: q, rs: &Service{Pool: pool, Artifacts: arts}, ws: me.WorkspaceID, user: me.ID}
 }
 
 func (f chatFixture) chat(t *testing.T, id uuid.UUID) store.ChatSession {

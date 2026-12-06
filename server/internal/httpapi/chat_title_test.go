@@ -14,7 +14,6 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/seed"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/testdb"
-	"github.com/liamphmurphy/vesper/server/internal/tracker"
 )
 
 func TestSetChatTitleTool(t *testing.T) {
@@ -28,9 +27,8 @@ func TestSetChatTitleTool(t *testing.T) {
 	}
 	me, _ := q.GetLocalUser(ctx)
 	ws := me.WorkspaceID
-	tr := &tracker.Service{Pool: pool}
-	rs := &runs.Service{Pool: pool, Tracker: tr, Artifacts: arts}
-	handler := (&Server{AnonymousAPI: true, Pool: pool, Q: q, Tracker: tr, Runs: rs, Artifacts: arts}).Handler()
+	rs := &runs.Service{Pool: pool, Artifacts: arts}
+	handler := (&Server{AnonymousAPI: true, Pool: pool, Q: q, Runs: rs, Artifacts: arts}).Handler()
 	call := func(token string, args any) (int, map[string]any) {
 		t.Helper()
 		raw, _ := json.Marshal(args)
@@ -42,7 +40,7 @@ func TestSetChatTitleTool(t *testing.T) {
 		_ = json.Unmarshal(w.Body.Bytes(), &out)
 		return w.Code, out
 	}
-	chat, err := rs.StartChat(ctx, ws, me.ID, runs.ChatInput{Project: "PAY"})
+	chat, err := rs.StartChat(ctx, ws, me.ID, runs.ChatInput{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,8 +86,11 @@ func TestSetChatTitleTool(t *testing.T) {
 	}
 
 	// A caller outside a chat is refused.
-	atlas, _ := q.GetAgentByHandle(ctx, store.GetAgentByHandleParams{WorkspaceID: ws, Handle: "atlas"})
-	other, _, err := agents.IssueToken(ctx, q, atlas.ID, "unmanaged", "title", nil, nil, nil)
+	worker, err := q.CreateAgent(ctx, store.CreateAgentParams{WorkspaceID: ws, Name: "Worker", Handle: "worker", Role: "Worker", Status: "active", Kind: "agent"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, _, err := agents.IssueToken(ctx, q, worker.ID, "unmanaged", "title", nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
