@@ -705,16 +705,22 @@ struct ChatScreen: View {
             },
             onSecondOpinion: { msg, harness, modelId in
                 Task {
-                    _ = try? await context.store.mutate(
-                        API.startChatAside(id: chatId, body: API.ChatAsideStart(
-                            anchorMessageId: msg.id,
-                            body: "",
-                            harness: harness,
-                            model: modelId,
-                            secondOpinion: true
-                        )),
-                        invalidating: QueryInvalidation(resources: ["chats"])
-                    )
+                    do {
+                        _ = try await context.store.mutate(
+                            API.startChatAside(id: chatId, body: API.ChatAsideStart(
+                                anchorMessageId: msg.id,
+                                body: "",
+                                harness: harness,
+                                model: modelId,
+                                secondOpinion: true
+                            )),
+                            invalidating: QueryInvalidation(resources: ["chats"])
+                        )
+                    } catch {
+                        vlog("chat: startChatAside(secondOpinion) failed for \(chatId): \(error)")
+                        let errMsg = (error as? APIError)?.userMessage ?? error.localizedDescription
+                        context.showToast(ToastItemModel(id: "chat.second-opinion.err", title: "Couldn\u{2019}t ask for a second opinion", description: errMsg, tone: .error))
+                    }
                 }
             },
             replyVariants: model.replyVariants,

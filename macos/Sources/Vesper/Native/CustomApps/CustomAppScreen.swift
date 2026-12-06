@@ -951,7 +951,20 @@ struct CustomAppRuntimeView: View {
                     )),
                     invalidating: QueryInvalidation(resources: ["chats"])
                 )
-                _ = try? await context.store.mutate(DockChatsAPI.add(scope: "app:custom:\(app.slug)", chatId: created.id))
+                do {
+                    _ = try await context.store.mutate(DockChatsAPI.add(scope: "app:custom:\(app.slug)", chatId: created.id))
+                } catch {
+                    vlog("customapp: DockChatsAPI.add(\(app.slug), \(created.id)) failed: \(error)")
+                    let msg = (error as? APIError)?.userMessage ?? error.localizedDescription
+                    context.showToast(
+                        ToastItemModel(
+                            id: "dock-\(app.slug)",
+                            title: "Chat started, but couldn\u{2019}t pin to app dock",
+                            description: msg,
+                            tone: .error
+                        )
+                    )
+                }
                 selectedChatId = created.id
                 _ = await context.store.refetch(dockReq)
             }

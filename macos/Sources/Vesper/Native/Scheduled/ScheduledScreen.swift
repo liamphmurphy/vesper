@@ -29,6 +29,9 @@ struct ScheduledScreen: View {
         let spaces = store.entry(Self.spacesRequest).data?.spaces ?? []
         let workflows = (store.entry(Self.workflowsRequest).data?.workflows ?? []).filter { $0.publishedVersion > 0 }
         let selectedTask = isCreating ? nil : tasks.first(where: { $0.id == selectedId }) ?? tasks.first
+        let findTexts = tasks.map { task in
+            [task.name, ScheduledLogic.describeSchedule(task), task.instructions, task.spaceName ?? ""].joined(separator: " ")
+        }
 
         Group {
             if tasksEntry.data == nil && tasksEntry.error == nil {
@@ -64,6 +67,15 @@ struct ScheduledScreen: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .onChange(of: findTexts, initial: true) { _, next in
+            context.find.texts = next
+        }
+        .onChange(of: context.find.current) { _, idx in
+            guard let idx, idx < tasks.count else { return }
+            isCreating = false
+            selectedId = tasks[idx].id
+            draft = resolvedDraft(from: tasks[idx], spaces: spaces)
+        }
         .onChange(of: chrome(tasks: tasks, activeId: isCreating ? "new" : selectedTask?.id), initial: true) { _, next in
             context.chrome = next
         }
@@ -90,6 +102,7 @@ struct ScheduledScreen: View {
             }
         }
         .onDisappear {
+            context.find.texts = []
             for key in watched { context.store.stopObserving(key) }
             watched = []
         }

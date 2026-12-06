@@ -24,6 +24,12 @@ struct AppsHomeScreen: View {
         let entry = context.store.entry(Self.listRequest)
         let apps = entry.data?.apps ?? []
         let devEnabled = context.store.entry(Self.devWorkspaceRequest).data?.enabled ?? false
+        let secondaryTools = AppsHomeLogic.secondaryToolEntries(devWorkspaceEnabled: devEnabled)
+        let findEntries: [(id: String, text: String)] =
+            apps.map { ("app:\($0.id)", "\($0.name) \($0.slug) \($0.description)") }
+            + AppsHomeLogic.starters.map { ("starter:\($0.id)", "\($0.label) \($0.detail)") }
+            + secondaryTools.map { ("tool:\($0.id)", "\($0.label) \($0.href)") }
+        let findTexts = findEntries.map(\.text)
         let currentChrome = NativeChrome(
             title: "Custom Apps",
             toolbarItems: [
@@ -38,8 +44,9 @@ struct AppsHomeScreen: View {
             )
         )
 
-        ScrollView {
-            VStack(alignment: .leading, spacing: 26) {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 26) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Custom Apps")
                         .vesperText(.display, theme)
@@ -75,6 +82,7 @@ struct AppsHomeScreen: View {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 270, maximum: 420), spacing: 14)], spacing: 14) {
                         ForEach(apps, id: \.id) { app in
                             customAppCard(app, p: p)
+                                .id("app:\(app.id)")
                         }
                     }
                 } else {
@@ -141,6 +149,7 @@ struct AppsHomeScreen: View {
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .id("starter:\(starter.id)")
                         }
                     }
                 }
@@ -150,6 +159,20 @@ struct AppsHomeScreen: View {
             .frame(maxWidth: 1080, alignment: .leading)
             .padding(28)
             .frame(maxWidth: .infinity)
+            }
+            .onChange(of: context.find.current) { _, idx in
+                guard let idx, idx < findEntries.count else { return }
+                let targetId = findEntries[idx].id
+                if targetId.hasPrefix("tool:") && !showSecondaryTools {
+                    showSecondaryDisclosure = true
+                }
+                withAnimation(.easeOut(duration: 0.16)) {
+                    proxy.scrollTo(targetId, anchor: .center)
+                }
+            }
+        }
+        .onChange(of: findTexts, initial: true) { _, next in
+            context.find.texts = next
         }
         .onChange(of: currentChrome, initial: true) { _, next in
             context.chrome = next
@@ -167,6 +190,7 @@ struct AppsHomeScreen: View {
         }
         .onDisappear {
             context.onCommand = nil
+            context.find.texts = []
             for key in watchedKeys { context.store.stopObserving(key) }
             watchedKeys = []
         }
@@ -279,6 +303,7 @@ struct AppsHomeScreen: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .id("tool:\(tool.id)")
             }
         }
     }

@@ -7,7 +7,29 @@ final class ShortcutsCatalogTests: XCTestCase {
         XCTAssertTrue(titles.contains("Global"))
         XCTAssertTrue(titles.contains("Palette"))
         XCTAssertTrue(titles.contains("Knowledge"))
+        XCTAssertTrue(titles.contains("Mission Control"))
+        XCTAssertTrue(titles.contains("Mail"))
         XCTAssertFalse(KeyboardShortcutsCatalog.allSections.contains { $0.items.isEmpty })
+    }
+
+    func testMissionControlMailAndGlobalShortcutsStaySynced() {
+        let mission = KeyboardShortcutsCatalog.allSections.first { $0.title == "Mission Control" }
+        XCTAssertEqual(mission?.items.first(where: { $0.label == "Open Mission Control" })?.keys, ["⌘", "0"])
+        XCTAssertEqual(mission?.items.first(where: { $0.label == "Approve selected item" })?.keys, ["A"])
+
+        let mail = KeyboardShortcutsCatalog.allSections.first { $0.title == "Mail" }
+        let mailByLabel = Dictionary(uniqueKeysWithValues: (mail?.items ?? []).map { ($0.label, $0.keys) })
+        XCTAssertEqual(mailByLabel["Archive message"], ["E"])
+        XCTAssertEqual(mailByLabel["Snooze thread"], ["S"])
+        XCTAssertEqual(mailByLabel["Mark waiting for reply"], ["W"])
+
+        let global = KeyboardShortcutsCatalog.allSections.first { $0.title == "Global" }
+        let globalByLabel = Dictionary(uniqueKeysWithValues: (global?.items ?? []).map { ($0.label, $0.keys) })
+        XCTAssertEqual(globalByLabel["Quick Capture (system-wide default)"], ["⌥", "⇧", "Space"])
+        XCTAssertEqual(globalByLabel["Screenshot to Chat (system-wide default)"], ["⌥", "⇧", "S"])
+
+        let chat = KeyboardShortcutsCatalog.allSections.first { $0.title == "Chat" }
+        XCTAssertEqual(chat?.items.first(where: { $0.label == "Send message" })?.keys, ["⌘", "↵"])
     }
 
     func testFilterMatchesSectionLabelAndKeys() {

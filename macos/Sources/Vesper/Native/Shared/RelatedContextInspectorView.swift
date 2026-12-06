@@ -295,24 +295,36 @@ struct RelatedContextInspectorView: View {
     }
 
     private func setPreference(item: SemanticRelatedItem, mode: String, chatScoped: Bool) async {
-        _ = try? await context.store.mutate(
-            SemanticSearchAPI.setContextPreference(
-                kind: item.kind,
-                id: item.id,
-                mode: mode,
-                chatId: chatScoped && kind == "chat" ? sourceId : nil
-            ),
-            invalidating: QueryInvalidation(resources: ["search"])
-        )
-        await context.store.refetch(prefsRequest)
+        do {
+            _ = try await context.store.mutate(
+                SemanticSearchAPI.setContextPreference(
+                    kind: item.kind,
+                    id: item.id,
+                    mode: mode,
+                    chatId: chatScoped && kind == "chat" ? sourceId : nil
+                ),
+                invalidating: QueryInvalidation(resources: ["search"])
+            )
+            await context.store.refetch(prefsRequest)
+        } catch {
+            vlog("related-context: setContextPreference(\(item.id), \(mode)) failed: \(error)")
+            let msg = (error as? APIError)?.userMessage ?? error.localizedDescription
+            context.showToast(ToastItemModel(id: "related.pref.err", title: "Couldn\u{2019}t update context preference", description: msg, tone: .error))
+        }
     }
 
     private func removePreference(_ pref: ContextPreference) async {
-        _ = try? await context.store.mutate(
-            SemanticSearchAPI.deleteContextPreference(kind: pref.kind, id: pref.sourceId, chatId: pref.chatId),
-            invalidating: QueryInvalidation(resources: ["search"])
-        )
-        await context.store.refetch(prefsRequest)
+        do {
+            _ = try await context.store.mutate(
+                SemanticSearchAPI.deleteContextPreference(kind: pref.kind, id: pref.sourceId, chatId: pref.chatId),
+                invalidating: QueryInvalidation(resources: ["search"])
+            )
+            await context.store.refetch(prefsRequest)
+        } catch {
+            vlog("related-context: deleteContextPreference(\(pref.sourceId)) failed: \(error)")
+            let msg = (error as? APIError)?.userMessage ?? error.localizedDescription
+            context.showToast(ToastItemModel(id: "related.pref.del.err", title: "Couldn\u{2019}t remove context preference", description: msg, tone: .error))
+        }
     }
 
     private func openRelated(_ item: SemanticRelatedItem) {

@@ -58,41 +58,54 @@ struct HomeScreen: View {
         let repositories = store.entry(Self.repositoriesRequest).data ?? []
         let activePersona = resolvedPersona(personas: personas, defaultId: store.entry(Self.personasRequest).data?.defaultPersonaId)
         let currentChrome = buildChrome(summary: summaryEntry.data, spaces: spaces)
+        let findEntries = buildFindEntries(summary: summary)
+        let findTexts = findEntries.map(\.text)
 
         ZStack(alignment: .top) {
             ambientHalo(p: p)
                 .ignoresSafeArea(edges: .top)
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    topBar(summary: summary, p: p)
-                    greetingHeader(summary: summary, p: p)
-                    omniComposer(
-                        personas: personas,
-                        activePersona: activePersona,
-                        repositories: repositories,
-                        p: p
-                    )
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 20) {
+                        topBar(summary: summary, p: p)
+                        greetingHeader(summary: summary, p: p)
+                        omniComposer(
+                            personas: personas,
+                            activePersona: activePersona,
+                            repositories: repositories,
+                            p: p
+                        )
 
-                    if lens == .personal {
-                        personalTimelineHero(summary: summary, p: p)
-                    } else if HomeLogic.showsEngineeringHero(summary: summary, lens: lens) {
-                        engineeringHero(summary: summary, p: p)
+                        if lens == .personal {
+                            personalTimelineHero(summary: summary, p: p)
+                        } else if HomeLogic.showsEngineeringHero(summary: summary, lens: lens) {
+                            engineeringHero(summary: summary, p: p)
+                        }
+
+                        lowerFeedGrid(summary: summary, p: p)
                     }
-
-                    lowerFeedGrid(summary: summary, p: p)
+                    .padding(.horizontal, 36)
+                    .padding(.top, 20)
+                    .padding(.bottom, 36)
+                    .frame(maxWidth: 1080, alignment: .leading)
+                    .frame(maxWidth: .infinity)
                 }
-                .padding(.horizontal, 36)
-                .padding(.top, 20)
-                .padding(.bottom, 36)
-                .frame(maxWidth: 1080, alignment: .leading)
-                .frame(maxWidth: .infinity)
+                .onChange(of: context.find.current) { _, idx in
+                    guard let idx, idx < findEntries.count else { return }
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        proxy.scrollTo(findEntries[idx].id, anchor: .center)
+                    }
+                }
             }
         }
         .background(p.background)
         .task(id: lens) {
             UserDefaults.standard.set(lens.rawValue, forKey: HomeLogic.lensDefaultsKey)
             watch()
+        }
+        .onChange(of: findTexts, initial: true) { _, next in
+            context.find.texts = next
         }
         .onChange(of: currentChrome, initial: true) { _, next in
             context.chrome = next
@@ -104,9 +117,45 @@ struct HomeScreen: View {
         }
         .onDisappear {
             context.onCommand = nil
+            context.find.texts = []
             for key in watched { context.store.stopObserving(key) }
             watched = []
         }
+    }
+
+    private func buildFindEntries(summary: HomeSummary) -> [(id: String, text: String)] {
+        var entries: [(id: String, text: String)] = []
+        if lens != .personal, HomeLogic.showsEngineeringHero(summary: summary, lens: lens) {
+            for run in summary.activeRuns.prefix(3) {
+                let text = [run.branch ?? "", run.title, run.personaName ?? "", run.harness ?? ""].joined(separator: " ")
+                entries.append(("home:run:\(run.id)", text))
+            }
+        }
+        if lens == .personal {
+            for ev in summary.todayEvents.prefix(4) {
+                entries.append(("home:ev:\(ev.id)", [ev.title, ev.location ?? ""].joined(separator: " ")))
+            }
+            for rem in summary.todayReminders.prefix(3) {
+                entries.append(("home:rem:\(rem.id)", rem.title))
+            }
+        }
+        for item in summary.waitingItems.prefix(5) {
+            entries.append(("home:wait:\(item.id)", [item.title, item.subtitle].joined(separator: " ")))
+        }
+        if lens == .all {
+            for ev in summary.todayEvents.prefix(4) {
+                entries.append(("home:ev:\(ev.id)", [ev.title, ev.location ?? ""].joined(separator: " ")))
+            }
+        }
+        for card in summary.cards {
+            entries.append(("home:card:\(card.id)", [card.title, card.subtitle ?? "", card.sourceLabel].joined(separator: " ")))
+        }
+        if lens == .engineering {
+            for chat in summary.recentCodingChats.prefix(5) {
+                entries.append(("home:chat:\(chat.id)", [chat.title, chat.personaName ?? "", chat.repoLabel ?? ""].joined(separator: " ")))
+            }
+        }
+        return entries
     }
 
     // MARK: - Ambient Halo & Top Bar
@@ -460,6 +509,7 @@ struct HomeScreen: View {
                         .padding(10)
                         .background(theme.swiftUIColor("surface-sunken", fallback: p.background), in: RoundedRectangle(cornerRadius: 10))
                         .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border, lineWidth: 1))
+                        .id("home:run:\(run.id)")
                     }
 
                     ForEach(summary.pendingPushes.prefix(2)) { push in
@@ -541,6 +591,7 @@ struct HomeScreen: View {
                             .frame(width: 215, alignment: .leading)
                             .background(theme.swiftUIColor("surface-sunken", fallback: p.background), in: RoundedRectangle(cornerRadius: 10))
                             .overlay(RoundedRectangle(cornerRadius: 10).stroke(ev.isNext ? teal.opacity(0.45) : p.border, lineWidth: 1))
+                            .id("home:ev:\(ev.id)")
                         }
 
                         ForEach(summary.todayReminders.prefix(3)) { rem in
@@ -566,6 +617,7 @@ struct HomeScreen: View {
                             .frame(width: 215, alignment: .leading)
                             .background(theme.swiftUIColor("surface-sunken", fallback: p.background), in: RoundedRectangle(cornerRadius: 10))
                             .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border, lineWidth: 1))
+                            .id("home:rem:\(rem.id)")
                         }
                     }
                 }
@@ -681,6 +733,7 @@ struct HomeScreen: View {
                             .disabled(item.targetId.map { completingIds.contains($0) } ?? false)
                         }
                         .padding(.vertical, 9)
+                        .id("home:wait:\(item.id)")
                     }
                 }
             }
@@ -741,6 +794,7 @@ struct HomeScreen: View {
                         .padding(.vertical, 7)
                         .background(ev.isNext ? blue.opacity(0.10) : Color.clear, in: RoundedRectangle(cornerRadius: 8))
                         .overlay(RoundedRectangle(cornerRadius: 8).stroke(ev.isNext ? blue.opacity(0.35) : Color.clear, lineWidth: 1))
+                        .id("home:ev:\(ev.id)")
                     }
                 }
             }
@@ -784,6 +838,7 @@ struct HomeScreen: View {
                             onNavigate: { href in context.navigate(href) },
                             onDismiss: card.dismissible ? { id in dismissCard(id: id) } : nil
                         )
+                        .id("home:card:\(card.id)")
                     }
                 }
             }
@@ -832,6 +887,7 @@ struct HomeScreen: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .id("home:chat:\(chat.id)")
                 }
             }
         }

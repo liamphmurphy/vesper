@@ -161,10 +161,30 @@ public final class CompanionConnectionManager {
         activateConnection(host: host, token: token, endpoint: endpoint)
     }
 
-    /// Triggers a refresh across active views when the app returns to the foreground.
+    /// Triggers a refresh across active views when the app returns to the foreground,
+    /// and retries any queued offline changes if connected.
     public func notifyForeground() {
         guard state.isConnected else { return }
         eventVersion += 1
+        if offlineQueue.pendingCount > 0 && !offlineQueue.isFlushing {
+            Task { @MainActor [weak self] in
+                _ = await self?.syncOfflineQueueNow()
+            }
+        }
+    }
+
+    /// Replays all queued offline edits against the connected Mac and invalidates affected cached queries.
+    @discardableResult
+    public func syncOfflineQueueNow() async -> Int {
+        guard let client = apiClient else { return 0 }
+        let flushed = await offlineQueue.flush(using: client)
+        if flushed > 0 {
+            queryStore.invalidate(
+                QueryInvalidation(prefixes: [["calendar"], ["chats"], ["knowledge"], ["inbox"], ["home"]])
+            )
+            eventVersion += 1
+        }
+        return flushed
     }
 
     /// Clears saved credentials and returns to `.unpaired`.
@@ -221,11 +241,7 @@ public final class CompanionConnectionManager {
         stream.start(client: client)
         state = .connected(endpoint.transport, endpoint.url)
         Task { @MainActor [weak self] in
-            guard let self else { return }
-            let flushed = await self.offlineQueue.flush(using: client)
-            if flushed > 0 {
-                self.eventVersion += 1
-            }
+            _ = await self?.syncOfflineQueueNow()
         }
     }
 }

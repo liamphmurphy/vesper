@@ -353,26 +353,88 @@ extension ChatScreen {
         }
     }
 
-    func archiveChat(id: String, archived: Bool) {
+    func archiveChat(id: String, archived: Bool, showUndo: Bool = true) {
         Task {
-            let revision = context.store.entry(API.getChat(id: id)).data?.revision ?? 1
-            _ = try? await context.store.mutate(
-                API.updateChat(id: id, body: API.ChatPatch(archived: archived, revision: revision)),
-                invalidating: QueryInvalidation(resources: ["chats"])
-            )
+            do {
+                let revision = try await resolveAuthoritativeRevision(forChatId: id)
+                let updated = try await context.store.mutate(
+                    API.updateChat(id: id, body: API.ChatPatch(archived: archived, revision: revision)),
+                    invalidating: QueryInvalidation(resources: ["chats"])
+                )
+                context.store.setData(updated, for: API.getChat(id: id))
+                if showUndo {
+                    let title = archived ? "Conversation archived" : "Conversation restored"
+                    context.showToast(
+                        ToastItemModel(
+                            id: "chat.archive.\(id)",
+                            title: title,
+                            actionLabel: "Undo",
+                            durationMs: 7000
+                        )
+                    ) { event in
+                        if event == .action {
+                            archiveChat(id: id, archived: !archived, showUndo: false)
+                        }
+                    }
+                }
+            } catch {
+                vlog("chat: archiveChat(\(id), archived: \(archived)) failed: \(error)")
+                let msg = (error as? APIError)?.userMessage ?? error.localizedDescription
+                context.showToast(
+                    ToastItemModel(
+                        id: "chat.archive.err.\(id)",
+                        title: archived ? "Couldn\u{2019}t archive conversation" : "Couldn\u{2019}t unarchive conversation",
+                        description: msg,
+                        tone: .error
+                    )
+                )
+            }
         }
     }
 
     func deleteChat(id: String) {
         Task {
-            _ = try? await context.store.mutate(
-                API.deleteChat(id: id),
-                invalidating: QueryInvalidation(resources: ["chats"])
-            )
-            if chatId == id {
-                context.navigate("/chat")
+            do {
+                _ = try await context.store.mutate(
+                    API.deleteChat(id: id),
+                    invalidating: QueryInvalidation(resources: ["chats"])
+                )
+                if chatId == id {
+                    context.navigate("/chat")
+                }
+            } catch {
+                vlog("chat: deleteChat(\(id)) failed: \(error)")
+                let msg = (error as? APIError)?.userMessage ?? error.localizedDescription
+                context.showToast(
+                    ToastItemModel(
+                        id: "chat.delete.err.\(id)",
+                        title: "Couldn\u{2019}t delete conversation",
+                        description: msg,
+                        tone: .error
+                    )
+                )
             }
         }
+    }
+
+    private func resolveAuthoritativeRevision(forChatId id: String) async throws -> Int {
+        if let rev = context.store.entry(API.getChat(id: id)).data?.revision {
+            return rev
+        }
+        if let rev = context.store.entry(chatsRequest).data?.chats.first(where: { $0.id == id })?.revision {
+            return rev
+        }
+        if let rev = context.store.entry(scheduledChatsRequest).data?.chats.first(where: { $0.id == id })?.revision {
+            return rev
+        }
+        let fetched = await context.store.refetch(API.getChat(id: id))
+        if let rev = fetched.data?.revision {
+            return rev
+        }
+        if let err = fetched.error {
+            throw err
+        }
+        throw APIError.unreachable
     }
 
     func commitInlineRename(session: API.ChatSession) {
@@ -413,14 +475,34 @@ extension ChatScreen {
                 Button("Save") {
                     guard let id = model.renameTargetId else { return }
                     let title = model.renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let rev = chats.first(where: { $0.id == id })?.revision ?? 1
+                    let cachedRev = chats.first(where: { $0.id == id })?.revision
                     model.renameTargetId = nil
                     guard !title.isEmpty else { return }
                     Task {
-                        _ = try? await context.store.mutate(
-                            API.updateChat(id: id, body: API.ChatPatch(revision: rev, title: title)),
-                            invalidating: QueryInvalidation(resources: ["chats"])
-                        )
+                        do {
+                            let rev: Int
+                            if let cachedRev {
+                                rev = cachedRev
+                            } else {
+                                rev = try await resolveAuthoritativeRevision(forChatId: id)
+                            }
+                            let updated = try await context.store.mutate(
+                                API.updateChat(id: id, body: API.ChatPatch(revision: rev, title: title)),
+                                invalidating: QueryInvalidation(resources: ["chats"])
+                            )
+                            context.store.setData(updated, for: API.getChat(id: id))
+                        } catch {
+                            vlog("chat: renameSheet(\(id)) failed: \(error)")
+                            let msg = (error as? APIError)?.userMessage ?? error.localizedDescription
+                            context.showToast(
+                                ToastItemModel(
+                                    id: "chat.rename.err",
+                                    title: "Couldn\u{2019}t rename conversation",
+                                    description: msg,
+                                    tone: .error
+                                )
+                            )
+                        }
                     }
                 }
                 .buttonStyle(.vesper(.primary))
@@ -433,10 +515,14 @@ extension ChatScreen {
     func markReadIfNeeded(session: API.ChatSession?) async {
         guard context.isActiveTab, windowVisible else { return }
         guard let chatId, let session, session.unread > 0, session.messageCount > 0 else { return }
-        _ = try? await context.store.mutate(
-            API.markChatRead(id: chatId, body: API.MarkChatReadBody(seq: session.messageCount)),
-            invalidating: QueryInvalidation(resources: ["chats"])
-        )
+        do {
+            _ = try await context.store.mutate(
+                API.markChatRead(id: chatId, body: API.MarkChatReadBody(seq: session.messageCount)),
+                invalidating: QueryInvalidation(resources: ["chats"])
+            )
+        } catch {
+            vlog("chat: markChatRead(\(chatId)) failed: \(error)")
+        }
     }
 
     // MARK: - Full-Chat Export & Keyboard Shortcuts

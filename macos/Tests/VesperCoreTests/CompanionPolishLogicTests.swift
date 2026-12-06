@@ -55,6 +55,8 @@ final class CompanionPolishLogicTests: XCTestCase {
 
         XCTAssertEqual(CompanionRouteLogic.destination(forPath: "/spaces"), .spaces)
         XCTAssertEqual(CompanionRouteLogic.destination(forPath: "/spaces/\(id)"), .space(id: id))
+        XCTAssertEqual(CompanionRouteLogic.destination(forPath: "/calendar"), .calendar)
+        XCTAssertEqual(CompanionRouteLogic.destination(forPath: "/maps"), .maps)
         XCTAssertEqual(CompanionRouteLogic.destination(forPath: "/inbox"), .inbox)
         XCTAssertEqual(CompanionRouteLogic.destination(forPath: "/voice-triage"), .voiceTriage)
         XCTAssertEqual(CompanionRouteLogic.destination(forPath: "/mission"), .mission)
