@@ -194,7 +194,7 @@ WHERE r.workspace_id = sqlc.arg(workspace_id)
   AND r.state = ANY(sqlc.arg(states)::text[])
   AND (sqlc.narg(agent_id)::uuid IS NULL OR r.agent_id = sqlc.narg(agent_id))
   AND (sqlc.narg(purpose)::text IS NULL OR r.purpose = sqlc.narg(purpose))
-  AND (NOT sqlc.arg(hide_chat)::bool OR r.purpose NOT IN ('chat', 'space_coordinator', 'research', 'workflow', 'learning'))
+  AND (NOT sqlc.arg(hide_chat)::bool OR r.purpose NOT IN ('chat', 'space_coordinator'))
 ORDER BY r.started_at DESC, r.id DESC
 LIMIT 51 OFFSET sqlc.arg(skip)::int;
 

@@ -1048,7 +1048,7 @@ WHERE r.workspace_id = $1
   AND r.state = ANY($2::text[])
   AND ($3::uuid IS NULL OR r.agent_id = $3)
   AND ($4::text IS NULL OR r.purpose = $4)
-  AND (NOT $5::bool OR r.purpose NOT IN ('chat', 'space_coordinator', 'research', 'workflow', 'learning'))
+  AND (NOT $5::bool OR r.purpose NOT IN ('chat', 'space_coordinator'))
 ORDER BY r.started_at DESC, r.id DESC
 LIMIT 51 OFFSET $6::int
 `

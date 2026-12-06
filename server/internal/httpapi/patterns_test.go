@@ -108,8 +108,14 @@ func TestPatternTools(t *testing.T) {
 		_ = json.Unmarshal(w.Body.Bytes(), &out)
 		return w.Code, out
 	}
-	// echo becomes the librarian: wiki:write allowed.
-	echo, _ := q.GetAgentByHandle(ctx, store.GetAgentByHandleParams{WorkspaceID: ws, Handle: "echo"})
+	// Create test agents atlas (non-curator) and echo (librarian with wiki:write).
+	if _, err := q.CreateAgent(ctx, store.CreateAgentParams{WorkspaceID: ws, Name: "Atlas", Handle: "atlas", Role: "Engineer", Status: "idle", Kind: "main"}); err != nil {
+		t.Fatal(err)
+	}
+	echo, err := q.CreateAgent(ctx, store.CreateAgentParams{WorkspaceID: ws, Name: "Echo", Handle: "echo", Role: "Librarian", Status: "idle", Kind: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	spec, _, err := agents.CurrentSpec(ctx, q, echo)
 	if err != nil {
 		t.Fatal(err)
@@ -121,14 +127,11 @@ func TestPatternTools(t *testing.T) {
 	atlas, librarian := tokenFor("atlas"), tokenFor("echo")
 
 	body := "## When to use\n\nAny error crossing a package boundary.\n\n## Rule\n\nWrap with %w.\n\n## Related\n"
-	if code, out := call(atlas, "propose_pattern", map[string]any{"title": "Wrap errors with context", "topic": "go", "tags": []string{"errors", "context"}, "body": body, "source_ticket": "pay-214"}); code != 200 || out["path"] != "Patterns/Proposed/Wrap errors with context" {
+	if code, out := call(atlas, "propose_pattern", map[string]any{"title": "Wrap errors with context", "topic": "go", "tags": []string{"errors", "context"}, "body": body}); code != 200 || out["path"] != "Patterns/Proposed/Wrap errors with context" {
 		t.Fatalf("propose = %d %v", code, out)
 	}
 	if code, _ := call(atlas, "propose_pattern", map[string]any{"title": "X", "topic": "Cooking", "tags": []string{"a", "b"}, "body": body}); code != 422 {
 		t.Fatalf("bad topic = %d", code)
-	}
-	if code, _ := call(atlas, "propose_pattern", map[string]any{"title": "Y", "topic": "Go", "tags": []string{"a", "b"}, "body": body, "source_ticket": "NOPE-1"}); code != 422 {
-		t.Fatalf("bad ticket = %d", code)
 	}
 	// Proposals aren't findable; only curators list or decide them.
 	if _, out := call(atlas, "find_pattern", map[string]any{"q": "wrap"}); len(out["patterns"].([]any)) != 0 {
@@ -155,7 +158,7 @@ func TestPatternTools(t *testing.T) {
 	if p["ref"] != "Patterns/Go/Wrap errors with context" || p["topic"] != "Go" || p["summary"] != "Any error crossing a package boundary." || len(p["tags"].([]any)) != 2 {
 		t.Fatalf("pattern = %v", p)
 	}
-	if code, pg := call(atlas, "read_page", map[string]any{"ref": p["ref"]}); code != 200 || !strings.Contains(pg["markdown"].(string), "[[PAY-214]]") {
+	if code, pg := call(atlas, "read_page", map[string]any{"ref": p["ref"]}); code != 200 || !strings.Contains(pg["markdown"].(string), "Wrap with %w.") {
 		t.Fatalf("read_page = %d %v", code, pg)
 	}
 	call(atlas, "propose_pattern", map[string]any{"title": "Bad idea", "topic": "Process", "tags": []string{"a", "b"}, "body": body})

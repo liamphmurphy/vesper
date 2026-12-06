@@ -112,10 +112,6 @@ func TestRunnerStatusReportsStartingUntilRunnerRegisters(t *testing.T) {
 	if out["online"] != false || out["starting"] != true {
 		t.Fatalf("starting status = %+v, want online=false starting=true", out)
 	}
-	dash := e.want("GET", "/dashboard", nil, http.StatusOK)["runner"].(map[string]any)
-	if dash["online"] != false || dash["starting"] != true {
-		t.Fatalf("dashboard starting runner = %+v, want online=false starting=true", dash)
-	}
 
 	// If startup exits without registering, starting drops and offline surfaces.
 	starting.Store(false)

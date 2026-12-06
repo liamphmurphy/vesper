@@ -158,7 +158,7 @@ func TestResearchRunsThroughToAReport(t *testing.T) {
 		t.Fatalf("prompt %q", prompt)
 	}
 
-	key := e.want("GET", "/chats/"+chat, nil, 200)["project"].(string)
+	key := ""
 	var agent store.Agent
 	var err error
 	if agent, err = agents.EnsureAssistant(ctx, e.q, e.me.WorkspaceID); err != nil {

@@ -65,7 +65,7 @@ func TestListRuns(t *testing.T) {
 		t.Fatal(err)
 	}
 	ws := user.WorkspaceID
-	atlas, err := q.CreateAgent(ctx, store.CreateAgentParams{WorkspaceID: ws, Name: "Atlas", Handle: "atlas", Role: "Engineer", Status: "active", Kind: "agent"})
+	atlas, err := q.CreateAgent(ctx, store.CreateAgentParams{WorkspaceID: ws, Name: "Atlas", Handle: "atlas", Role: "Engineer", Status: "idle", Kind: "main"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +153,7 @@ func TestListRunEventsAndBatchHydration(t *testing.T) {
 		t.Fatal(err)
 	}
 	ws := user.WorkspaceID
-	atlas, err := q.CreateAgent(ctx, store.CreateAgentParams{WorkspaceID: ws, Name: "Atlas", Handle: "atlas", Role: "Engineer", Status: "active", Kind: "agent"})
+	atlas, err := q.CreateAgent(ctx, store.CreateAgentParams{WorkspaceID: ws, Name: "Atlas", Handle: "atlas", Role: "Engineer", Status: "idle", Kind: "main"})
 	if err != nil {
 		t.Fatal(err)
 	}
