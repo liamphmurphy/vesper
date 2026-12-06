@@ -14428,7 +14428,8 @@ extension API {
             public static let prApproved = Kind(rawValue: "pr_approved")
             public static let budgetPaused = Kind(rawValue: "budget_paused")
             public static let spaceMemoryProposal = Kind(rawValue: "space_memory_proposal")
-            public static let allKnown: [Kind] = [approval, question, blocked, stalled, prCiFailed, prReviewComments, mockup, planning, review, dispatch, mention, suggestion, workflowGate, scheduled, connectorApproval, secretApproval, vmDepApproval, secretExpiring, merged, prApproved, budgetPaused, spaceMemoryProposal]
+            public static let skillProposal = Kind(rawValue: "skill_proposal")
+            public static let allKnown: [Kind] = [approval, question, blocked, stalled, prCiFailed, prReviewComments, mockup, planning, review, dispatch, mention, suggestion, workflowGate, scheduled, connectorApproval, secretApproval, vmDepApproval, secretExpiring, merged, prApproved, budgetPaused, spaceMemoryProposal, skillProposal]
         }
 
         public init(
