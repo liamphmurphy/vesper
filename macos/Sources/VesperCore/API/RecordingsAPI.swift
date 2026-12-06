@@ -962,17 +962,14 @@ public enum RecordingsAPI {
         query: String? = nil,
         limit: Int? = nil
     ) -> APIRequest<RecordingListResponse> {
-        var params: [URLQueryItem] = []
-        APIQuery.append(&params, "space_id", spaceId)
-        APIQuery.append(&params, "source_kind", sourceKind)
-        APIQuery.append(&params, "q", query)
-        APIQuery.append(&params, "limit", limit)
-        return APIRequest(
-            method: "GET",
-            template: "/recordings",
-            path: "/api/v1/recordings",
-            query: params,
-            decode: .json
+        APIRequest.get(
+            "/recordings",
+            query: APIQuery.items(
+                ("space_id", spaceId),
+                ("source_kind", sourceKind),
+                ("q", query),
+                ("limit", limit)
+            )
         )
     }
 
@@ -988,10 +985,8 @@ public enum RecordingsAPI {
         autoDetected: Bool? = nil,
         diarizationStatus: String? = nil
     ) -> APIRequest<MeetingRecording> {
-        APIRequest(
-            method: "POST",
-            template: "/recordings",
-            path: "/api/v1/recordings",
+        APIRequest.post(
+            "/recordings",
             body: .json(CreateRecordingBody(
                 title: title,
                 sourceKind: sourceKind,
@@ -1002,19 +997,13 @@ public enum RecordingsAPI {
                 attendees: attendees,
                 autoDetected: autoDetected,
                 diarizationStatus: diarizationStatus
-            )),
-            decode: .json
+            ))
         )
     }
 
     /// GET /api/v1/recordings/{id}
     public static func get(id: String) -> APIRequest<MeetingRecording> {
-        APIRequest(
-            method: "GET",
-            template: "/recordings/{id}",
-            path: "/api/v1/recordings/\(APIPath.escape(id))",
-            decode: .json
-        )
+        APIRequest.get("/recordings/\(APIPath.escape(id))", template: "/recordings/{id}")
     }
 
     /// PATCH /api/v1/recordings/{id}
@@ -1027,10 +1016,9 @@ public enum RecordingsAPI {
         actionItems: [RecordingActionItem]? = nil,
         speakerMap: [String: String]? = nil
     ) -> APIRequest<MeetingRecording> {
-        APIRequest(
-            method: "PATCH",
+        APIRequest.patch(
+            "/recordings/\(APIPath.escape(id))",
             template: "/recordings/{id}",
-            path: "/api/v1/recordings/\(APIPath.escape(id))",
             body: .json(UpdateRecordingBody(
                 title: title,
                 status: status,
@@ -1038,19 +1026,13 @@ public enum RecordingsAPI {
                 summaryMd: summaryMd,
                 actionItems: actionItems,
                 speakerMap: speakerMap
-            )),
-            decode: .json
+            ))
         )
     }
 
     /// DELETE /api/v1/recordings/{id} (204 No Content)
     public static func delete(id: String) -> APIRequest<APIEmpty> {
-        APIRequest(
-            method: "DELETE",
-            template: "/recordings/{id}",
-            path: "/api/v1/recordings/\(APIPath.escape(id))",
-            decode: .empty
-        )
+        APIRequest.delete("/recordings/\(APIPath.escape(id))", template: "/recordings/{id}", decode: .empty)
     }
 
     /// POST /api/v1/recordings/{id}/segments
@@ -1059,27 +1041,16 @@ public enum RecordingsAPI {
         segments: [RecordingTranscriptSegment],
         replace: Bool = false
     ) -> APIRequest<MeetingRecording> {
-        APIRequest(
-            method: "POST",
+        APIRequest.post(
+            "/recordings/\(APIPath.escape(id))/segments",
             template: "/recordings/{id}/segments",
-            path: "/api/v1/recordings/\(APIPath.escape(id))/segments",
-            body: .json(AppendRecordingSegmentsBody(segments: segments, replace: replace)),
-            decode: .json
+            body: .json(AppendRecordingSegmentsBody(segments: segments, replace: replace))
         )
     }
 
     /// GET /api/v1/recordings/search
     public static func search(query: String, limit: Int? = nil) -> APIRequest<RecordingSearchResponse> {
-        var params: [URLQueryItem] = []
-        APIQuery.append(&params, "q", query)
-        APIQuery.append(&params, "limit", limit)
-        return APIRequest(
-            method: "GET",
-            template: "/recordings/search",
-            path: "/api/v1/recordings/search",
-            query: params,
-            decode: .json
-        )
+        APIRequest.get("/recordings/search", query: APIQuery.items(("q", query), ("limit", limit)))
     }
 
     /// POST /api/v1/recordings/{id}/export-knowledge
@@ -1087,12 +1058,10 @@ public enum RecordingsAPI {
         id: String,
         folder: String? = nil
     ) -> APIRequest<RecordingExportKnowledgeResponse> {
-        APIRequest(
-            method: "POST",
+        APIRequest.post(
+            "/recordings/\(APIPath.escape(id))/export-knowledge",
             template: "/recordings/{id}/export-knowledge",
-            path: "/api/v1/recordings/\(APIPath.escape(id))/export-knowledge",
-            body: .json(ExportRecordingKnowledgeBody(folder: folder)),
-            decode: .json
+            body: .json(ExportRecordingKnowledgeBody(folder: folder))
         )
     }
 
@@ -1102,12 +1071,10 @@ public enum RecordingsAPI {
         notesMd: String,
         append: Bool = false
     ) -> APIRequest<MeetingRecording> {
-        APIRequest(
-            method: "PATCH",
+        APIRequest.patch(
+            "/recordings/\(APIPath.escape(id))/notes",
             template: "/recordings/{id}/notes",
-            path: "/api/v1/recordings/\(APIPath.escape(id))/notes",
-            body: .json(UpsertRecordingNotesBody(notesMd: notesMd, append: append)),
-            decode: .json
+            body: .json(UpsertRecordingNotesBody(notesMd: notesMd, append: append))
         )
     }
 
@@ -1118,16 +1085,14 @@ public enum RecordingsAPI {
         recentTranscript: String? = nil,
         limit: Int? = nil
     ) -> APIRequest<LiveCopilotResult> {
-        APIRequest(
-            method: "POST",
+        APIRequest.post(
+            "/recordings/\(APIPath.escape(id))/copilot-context",
             template: "/recordings/{id}/copilot-context",
-            path: "/api/v1/recordings/\(APIPath.escape(id))/copilot-context",
             body: .json(FetchCopilotContextBody(
                 query: query,
                 recentTranscript: recentTranscript,
                 limit: limit
-            )),
-            decode: .json
+            ))
         )
     }
 
@@ -1138,16 +1103,14 @@ public enum RecordingsAPI {
         attendeeHints: [RecordingAttendee]? = nil,
         threshold: Double? = nil
     ) -> APIRequest<MatchSpeakersResult> {
-        APIRequest(
-            method: "POST",
+        APIRequest.post(
+            "/recordings/\(APIPath.escape(id))/match-speakers",
             template: "/recordings/{id}/match-speakers",
-            path: "/api/v1/recordings/\(APIPath.escape(id))/match-speakers",
             body: .json(MatchSpeakersBody(
                 clusters: clusters,
                 attendeeHints: attendeeHints,
                 threshold: threshold
-            )),
-            decode: .json
+            ))
         )
     }
 
@@ -1156,12 +1119,10 @@ public enum RecordingsAPI {
         id: String,
         createReminders: Bool = true
     ) -> APIRequest<ExtractCommitmentsResult> {
-        APIRequest(
-            method: "POST",
+        APIRequest.post(
+            "/recordings/\(APIPath.escape(id))/extract-commitments",
             template: "/recordings/{id}/extract-commitments",
-            path: "/api/v1/recordings/\(APIPath.escape(id))/extract-commitments",
-            body: .json(ExtractCommitmentsBody(createReminders: createReminders)),
-            decode: .json
+            body: .json(ExtractCommitmentsBody(createReminders: createReminders))
         )
     }
 
@@ -1172,27 +1133,20 @@ public enum RecordingsAPI {
         folder: String? = nil,
         syncReminders: Bool = true
     ) -> APIRequest<FuseExportResult> {
-        APIRequest(
-            method: "POST",
+        APIRequest.post(
+            "/recordings/\(APIPath.escape(id))/fuse-export",
             template: "/recordings/{id}/fuse-export",
-            path: "/api/v1/recordings/\(APIPath.escape(id))/fuse-export",
             body: .json(FuseExportBody(
                 targetPath: targetPath,
                 folder: folder,
                 syncReminders: syncReminders
-            )),
-            decode: .json
+            ))
         )
     }
 
     /// GET /api/v1/recordings/voiceprints
     public static func listVoiceprints() -> APIRequest<SpeakerVoiceprintListResponse> {
-        APIRequest(
-            method: "GET",
-            template: "/recordings/voiceprints",
-            path: "/api/v1/recordings/voiceprints",
-            decode: .json
-        )
+        APIRequest.get("/recordings/voiceprints")
     }
 
     /// POST /api/v1/recordings/voiceprints
@@ -1201,27 +1155,19 @@ public enum RecordingsAPI {
         email: String? = nil,
         embedding: [Double]
     ) -> APIRequest<SpeakerVoiceprint> {
-        APIRequest(
-            method: "POST",
-            template: "/recordings/voiceprints",
-            path: "/api/v1/recordings/voiceprints",
+        APIRequest.post(
+            "/recordings/voiceprints",
             body: .json(UpsertVoiceprintBody(
                 speakerName: speakerName,
                 email: email,
                 embedding: embedding
-            )),
-            decode: .json
+            ))
         )
     }
 
     /// DELETE /api/v1/recordings/voiceprints/{id} (204 No Content)
     public static func deleteVoiceprint(id: String) -> APIRequest<APIEmpty> {
-        APIRequest(
-            method: "DELETE",
-            template: "/recordings/voiceprints/{id}",
-            path: "/api/v1/recordings/voiceprints/\(APIPath.escape(id))",
-            decode: .empty
-        )
+        APIRequest.delete("/recordings/voiceprints/\(APIPath.escape(id))", template: "/recordings/voiceprints/{id}", decode: .empty)
     }
 
     /// Builds the audio streaming URL `/api/v1/recordings/{id}/audio` against `baseURL`.

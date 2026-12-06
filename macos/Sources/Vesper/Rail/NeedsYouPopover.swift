@@ -8,7 +8,7 @@ import VesperCore
 @MainActor
 final class NeedsYouPopover: NSObject, NSPopoverDelegate {
     private let popover = NSPopover()
-    private var hostController: NSHostingController<NeedsYouContent>?
+    private var hostController: NSHostingController<ThemedNeedsYouRoot>?
     private let services: () -> SystemServices?
     private let navigate: (String) -> Void
 
@@ -21,26 +21,29 @@ final class NeedsYouPopover: NSObject, NSPopoverDelegate {
         popover.delegate = self
     }
 
-    func toggle(relativeTo button: NSView) {
+    func toggle(relativeTo button: NSView, theme: ThemeTokens = ThemeTokens(mode: .dark)) {
         if popover.isShown { close(); return }
         guard let services = services() else { return }
-        let root = NeedsYouContent(
-            inbox: services.railInbox, services: services,
-            open: { [weak self] item in
-                self?.close()
-                if InboxTray.shouldMarkRead(item) { self?.services()?.railMarkRead(item.id) }
-                self?.go(item.href.isEmpty ? "/inbox" : item.href)
-            },
-            showAll: { [weak self] in
-                self?.close()
-                self?.navigate("/inbox")
-            },
-            openMissionControl: { [weak self] in
-                self?.close()
-                self?.navigate("/mission")
-            },
-            close: { [weak self] in self?.close() })
-        let host: NSHostingController<NeedsYouContent>
+        let root = ThemedNeedsYouRoot(
+            theme: theme,
+            content: NeedsYouContent(
+                inbox: services.railInbox, services: services,
+                open: { [weak self] item in
+                    self?.close()
+                    if InboxTray.shouldMarkRead(item) { self?.services()?.railMarkRead(item.id) }
+                    self?.go(item.href.isEmpty ? "/inbox" : item.href)
+                },
+                showAll: { [weak self] in
+                    self?.close()
+                    self?.navigate("/inbox")
+                },
+                openMissionControl: { [weak self] in
+                    self?.close()
+                    self?.navigate("/mission")
+                },
+                close: { [weak self] in self?.close() })
+        )
+        let host: NSHostingController<ThemedNeedsYouRoot>
         if let existing = hostController {
             existing.rootView = root
             host = existing
@@ -68,6 +71,15 @@ final class NeedsYouPopover: NSObject, NSPopoverDelegate {
     }
 }
 
+private struct ThemedNeedsYouRoot: View {
+    let theme: ThemeTokens
+    let content: NeedsYouContent
+
+    var body: some View {
+        content.environment(\.vesperTheme, theme)
+    }
+}
+
 private struct NeedsYouContent: View {
     let inbox: RailInbox
     let services: SystemServices
@@ -76,6 +88,7 @@ private struct NeedsYouContent: View {
     let openMissionControl: () -> Void
     let close: () -> Void
 
+    @Environment(\.vesperTheme) private var theme
     @State private var tab: InboxTrayTab = .needs
     @State private var showHealth = false
     @State private var selection: String?
@@ -94,6 +107,7 @@ private struct NeedsYouContent: View {
 
     var body: some View {
         let items = list
+        let p = theme.palette
         VStack(spacing: 0) {
             HStack(spacing: 4) {
                 tabButton(.needs, "Needs you")
@@ -107,10 +121,10 @@ private struct NeedsYouContent: View {
                         Text("Health")
                     }
                     .font(.caption.weight(showHealth ? .semibold : .regular))
-                    .foregroundStyle(showHealth ? Color.primary : Color.secondary)
+                    .foregroundStyle(showHealth ? p.text : p.secondaryText)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
-                    .background(showHealth ? Color.primary.opacity(0.08) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+                    .background(showHealth ? p.selected : Color.clear, in: RoundedRectangle(cornerRadius: 6))
                 }
                 .buttonStyle(.plain)
                 Spacer()
@@ -121,7 +135,7 @@ private struct NeedsYouContent: View {
                     }
                     .buttonStyle(.plain)
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(p.accent)
                     .disabled(clearingAll)
                 } else if !showHealth && tab == .updates && !inbox.tray.unread.isEmpty {
                     Button(clearingAll ? "Clearing…" : "Mark all read") {
@@ -130,7 +144,7 @@ private struct NeedsYouContent: View {
                     }
                     .buttonStyle(.plain)
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(p.accent)
                     .disabled(clearingAll)
                 }
             }
@@ -146,32 +160,32 @@ private struct NeedsYouContent: View {
                 HStack(spacing: 8) {
                     Text(cleared.label)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(p.secondaryText)
                     Spacer()
                     Button("Undo") { undoClear(cleared.ids) }
                         .buttonStyle(.plain)
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(p.accent)
                         .disabled(clearingAll)
                     Button {
                         lastCleared = nil
                     } label: {
                         Image(systemName: "xmark")
                             .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(p.secondaryText)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Dismiss")
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
-                .background(Color.primary.opacity(0.05))
+                .background(p.hover)
                 Divider()
             } else if !showHealth, let clearError {
                 HStack(spacing: 8) {
                     Text(clearError)
                         .font(.caption)
-                        .foregroundStyle(.red)
+                        .foregroundStyle(theme.swiftUIColor("pill-blocked-fg", fallback: .red))
                         .lineLimit(2)
                     Spacer()
                     Button {
@@ -179,7 +193,7 @@ private struct NeedsYouContent: View {
                     } label: {
                         Image(systemName: "xmark")
                             .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(p.secondaryText)
                     }
                     .buttonStyle(.plain)
                 }
@@ -191,9 +205,9 @@ private struct NeedsYouContent: View {
                 RuntimeHealthContent(services: services)
             } else if items.isEmpty {
                 VStack(spacing: 8) {
-                    Image(systemName: tab == .needs ? "checkmark.circle" : "tray").font(.system(size: 26)).foregroundStyle(.secondary)
+                    Image(systemName: tab == .needs ? "checkmark.circle" : "tray").font(.system(size: 26)).foregroundStyle(p.secondaryText)
                     Text(tab == .needs ? "Nothing needs you" : "No updates yet — finished runs and replies show up here")
-                        .foregroundStyle(.secondary).multilineTextAlignment(.center)
+                        .foregroundStyle(p.secondaryText).multilineTextAlignment(.center)
                 }
                 .frame(maxWidth: .infinity).padding(.vertical, 36).padding(.horizontal, 20)
             } else {
@@ -226,8 +240,9 @@ private struct NeedsYouContent: View {
                     HStack(spacing: 6) {
                         Image(systemName: "gauge.with.dots.needle.33percent").font(.caption)
                         Text("Mission Control")
-                        Text("⌘0").font(.caption2).foregroundStyle(.secondary)
+                        Text("⌘0").font(.caption2).foregroundStyle(p.secondaryText)
                     }
+                    .foregroundStyle(p.text)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
                 }
@@ -239,6 +254,7 @@ private struct NeedsYouContent: View {
                         Text("Inbox")
                         Image(systemName: "chevron.right").font(.caption)
                     }
+                    .foregroundStyle(p.text)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -281,6 +297,7 @@ private struct NeedsYouContent: View {
 
     private func tabButton(_ target: InboxTrayTab, _ title: String) -> some View {
         let on = !showHealth && tab == target
+        let p = theme.palette
         return Button {
             showHealth = false
             select(target)
@@ -289,15 +306,15 @@ private struct NeedsYouContent: View {
                 Text(title).font(.system(size: 13, weight: .medium))
                 if target == .needs {
                     Text("\(inbox.tray.needs.count)").font(.caption.monospacedDigit())
-                        .foregroundStyle(inbox.tray.needs.isEmpty ? Color.secondary : Tone.human.color)
+                        .foregroundStyle(inbox.tray.needs.isEmpty ? p.secondaryText : theme.swiftUIColor("state-human", fallback: Tone.human.color))
                 } else {
-                    Text("\(inbox.tray.updates.count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                    if !inbox.tray.unread.isEmpty { Circle().fill(Color.accentColor).frame(width: 6, height: 6) }
+                    Text("\(inbox.tray.updates.count)").font(.caption.monospacedDigit()).foregroundStyle(p.secondaryText)
+                    if !inbox.tray.unread.isEmpty { Circle().fill(p.accent).frame(width: 6, height: 6) }
                 }
             }
             .padding(.horizontal, 9).padding(.vertical, 4)
-            .background(RoundedRectangle(cornerRadius: 6).fill(on ? Color.primary.opacity(0.1) : .clear))
-            .foregroundStyle(on ? Color.primary : Color.secondary)
+            .background(RoundedRectangle(cornerRadius: 6).fill(on ? p.selected : .clear))
+            .foregroundStyle(on ? p.text : p.secondaryText)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -325,23 +342,24 @@ private struct NeedsYouContent: View {
 
     @ViewBuilder
     private func row(_ item: InboxItem) -> some View {
+        let p = theme.palette
         let isBusy = busy.contains(item.id)
         let unread = !item.needsYou && InboxTray.isOpen(item)
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                if unread { Circle().fill(Color.accentColor).frame(width: 6, height: 6).accessibilityLabel("unread") }
+                if unread { Circle().fill(p.accent).frame(width: 6, height: 6).accessibilityLabel("unread") }
                 if let code = triageCodesByItemId[item.id] {
                     Text(code)
                         .font(.system(size: 10, weight: .bold, design: .monospaced))
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(p.accent)
                         .padding(.horizontal, 5)
                         .padding(.vertical, 1)
-                        .background(Color.accentColor.opacity(0.14), in: RoundedRectangle(cornerRadius: 4))
+                        .background(p.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 4))
                 }
                 Text(item.title).font(.system(size: 13, weight: unread || item.needsYou ? .semibold : .regular))
-                    .foregroundStyle(unread || item.needsYou ? Color.primary : Color.secondary)
+                    .foregroundStyle(unread || item.needsYou ? p.text : p.secondaryText)
                     .lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
-                Text(RailItemActions.age(item.createdAt)).font(.caption).foregroundStyle(.secondary)
+                Text(RailItemActions.age(item.createdAt)).font(.caption).foregroundStyle(p.secondaryText)
             }
             let subtitle = RailItemActions.subtitle(item)
             let kind = NotificationLogic.kindLabels[item.kind]
@@ -349,30 +367,30 @@ private struct NeedsYouContent: View {
                 HStack(spacing: 6) {
                     if !subtitle.isEmpty || kind != nil {
                         Text([kind, subtitle].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
-                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            .font(.caption).foregroundStyle(p.secondaryText).lineLimit(1)
                     }
                     if let sid = item.spaceId, !sid.isEmpty {
                         Text("Space")
                             .font(.system(size: 9.5, weight: .medium))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(p.secondaryText)
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1)
-                            .background(Color.primary.opacity(0.07), in: Capsule())
+                            .background(p.hover, in: Capsule())
                     }
                 }
             }
             if let summary = item.summary?.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty {
-                Text(summary).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                Text(summary).font(.caption).foregroundStyle(p.secondaryText).lineLimit(2)
             }
             if RailItemActions.canReply(item) { replyField(item, disabled: isBusy) }
             actions(item, isBusy: isBusy)
             if let message = messages[item.id] {
-                Text(message).font(.caption).foregroundStyle(.red)
+                Text(message).font(.caption).foregroundStyle(theme.swiftUIColor("pill-blocked-fg", fallback: .red))
             }
         }
         .padding(.horizontal, 10).padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 8).fill(selection == item.id ? Color.primary.opacity(0.08) : .clear))
+        .background(RoundedRectangle(cornerRadius: 8).fill(selection == item.id ? p.selected : .clear))
         .contentShape(Rectangle())
         .onTapGesture {
             selection = item.id
@@ -419,7 +437,7 @@ private struct NeedsYouContent: View {
                 .textFieldStyle(.roundedBorder)
                 .onSubmit { reply(item) }
             Button { reply(item) } label: { Image(systemName: "arrow.up.circle.fill") }
-                .buttonStyle(.plain).foregroundStyle(Color.accentColor)
+                .buttonStyle(.plain).foregroundStyle(theme.palette.accent)
                 .disabled(disabled || (drafts[item.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 .help("Send reply")
         }

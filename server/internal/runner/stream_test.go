@@ -83,3 +83,31 @@ func TestChatDeltaStreamerImmediateFirstTokenCoalesceRedactAndReset(t *testing.T
 		t.Fatalf("done frame = %+v", got)
 	}
 }
+
+func TestChatDeltaStreamerResetFlushesBufferedTailBeforeClear(t *testing.T) {
+	t.Parallel()
+	pub := &capturePublisher{}
+	chatID, runID, turnID := uuid.New(), uuid.New(), uuid.New()
+	s := newChatDeltaStreamer(pub, chatID, runID, turnID, nil)
+	s.wait = 5 * time.Second // keep coalesced tail buffered until Reset
+
+	// First chunk flushes synchronously; second sits in the coalesce buffer.
+	s.Push("Checking ")
+	s.Push("the logs.")
+	if got := pub.deltas(); len(got) != 1 {
+		t.Fatalf("expected second chunk buffered before Reset, got %+v", got)
+	}
+
+	// Tool call boundary must flush the buffered tail before emitting the clear frame.
+	s.Reset()
+	got := pub.deltas()
+	if len(got) != 3 {
+		t.Fatalf("expected 3 frames (first, flushed tail, clear), got %d: %+v", len(got), got)
+	}
+	if got[1].Delta != "the logs." || got[1].Reset || got[1].Done || got[1].Seq != 2 {
+		t.Fatalf("flushed tail frame = %+v, want Delta='the logs.' Reset=false Seq=2", got[1])
+	}
+	if !got[2].Reset || got[2].Delta != "" || got[2].Done || got[2].Seq != 3 {
+		t.Fatalf("clear frame = %+v, want Reset=true Delta='' Seq=3", got[2])
+	}
+}

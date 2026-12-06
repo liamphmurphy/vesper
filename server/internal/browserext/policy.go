@@ -1,5 +1,5 @@
-// Package browserext is the server side of the Safari extension bundled in
-// Vesper.app (docs/dev/safari-extension.md): what may be shared, how page
+// Package browserext is the server side of the Mac app's built-in browser
+// sharing: what may be shared, how page
 // content is framed for a persona, and the share lifecycle.
 package browserext
 

@@ -43,6 +43,11 @@ struct MoreView: View {
                     } label: {
                         Label("Mac Connection", systemImage: "desktopcomputer")
                     }
+                    NavigationLink {
+                        DiagnosticsView()
+                    } label: {
+                        Label("Diagnostics", systemImage: "stethoscope")
+                    }
                 }
             }
             .navigationTitle("More")

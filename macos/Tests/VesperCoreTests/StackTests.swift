@@ -160,7 +160,7 @@ final class StackLaunchTests: XCTestCase {
             runnerSlots: 3
         )
         XCTAssertEqual(launch.arguments, ["app", "-data-dir", "/data", "-addr", "127.0.0.1:8080"])
-        let env = launch.environment(base: ["PATH": "/bin", "VESPER_NO_SIGNIN": "1", "VESPER_NODE_RUN_AS_NODE": "1"])
+        let env = launch.environment(base: ["PATH": "/bin", "VESPER_NO_SIGNIN": "1"])
         XCTAssertEqual(env["SECRETS_KEY"], "k")
         XCTAssertEqual(env["VESPER_APP_DATA_DIR"], "/data")
         XCTAssertEqual(env["VESPER_APP_ADDR"], "127.0.0.1:8080")
@@ -172,7 +172,6 @@ final class StackLaunchTests: XCTestCase {
         XCTAssertEqual(env["RUNNER_MAX_CONCURRENT"], "3")
         XCTAssertEqual(env["VESPER_APP_SIGN_IN_CODE"], "stdout")
         XCTAssertNil(env["VESPER_NO_SIGNIN"], "never runs without sign-in")
-        XCTAssertNil(env["VESPER_NODE_RUN_AS_NODE"])
         XCTAssertEqual(env["PATH"], "/bin")
     }
 

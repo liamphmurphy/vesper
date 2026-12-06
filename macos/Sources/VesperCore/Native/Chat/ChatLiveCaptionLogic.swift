@@ -12,6 +12,28 @@ public enum ChatLiveTextPlacement: Sendable, Equatable {
     case reply
 }
 
+/// Unified ordered text blocks rendered above the bottom activity diorama in a live turn
+/// (Text-First + Bottom Diorama).
+///
+/// Every streamed segment (opening line, mid-turn updates, and final reply) streams directly in
+/// this single column from token #1 rather than starting in a 170-character caption slot inside
+/// the working card. Crossing a character threshold, paragraph break, or rich fence never
+/// teleports text or restarts its pacer, and tool resets simply settle the closing block in place.
+public struct ChatLiveStreamBlocks: Sendable, Equatable {
+    /// Segments closed by tool resets (plus `confirmedOpening` on a mid-turn SSE reconnect when
+    /// the client joined after the opening line closed), oldest first.
+    public var settled: [String]
+    /// True when `liveText` is non-empty and should render at index `settled.count`.
+    public var hasLive: Bool
+
+    public init(settled: [String] = [], hasLive: Bool = false) {
+        self.settled = settled
+        self.hasLive = hasLive
+    }
+
+    public var isEmpty: Bool { settled.isEmpty && !hasLive }
+}
+
 /// Everything a running turn has said or is saying, placed so that a tool call's reset never
 /// moves or removes a line.
 public struct ChatLiveVoice: Sendable, Equatable {
@@ -88,6 +110,83 @@ public enum ChatLiveCaptionLogic {
             }
         }
         return voice
+    }
+
+    /// Builds the ordered text-first blocks rendered above the bottom activity diorama (3B).
+    ///
+    /// Every segment streams directly in one unified column from character #1 (no 170-character
+    /// caption cliff, no cross-slot teleportation or pacer replay). On a mid-turn SSE reconnect,
+    /// `confirmedOpening` is prepended only if it isn't already represented as the first settled
+    /// segment or the still-live opening line.
+    public static func streamBlocks(
+        closedSegments: [String],
+        liveText: String,
+        confirmedOpening: String?
+    ) -> ChatLiveStreamBlocks {
+        let opening = confirmedOpening.flatMap {
+            let trimmed = $0.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        let live = liveText.trimmingCharacters(in: .whitespacesAndNewlines)
+        var settled = closedSegments
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+
+        if let opening {
+            let alreadySettled = settled.first.map { isSameLine($0, opening) } ?? false
+            let currentlyStreamingOpening = settled.isEmpty && !live.isEmpty && isSameLine(live, opening)
+            if !alreadySettled && !currentlyStreamingOpening {
+                settled.insert(opening, at: 0)
+            }
+        }
+
+        return ChatLiveStreamBlocks(settled: settled, hasLive: !live.isEmpty)
+    }
+
+    /// Character count at which an active prose segment (without an explicit `writing_reply`
+    /// lifecycle event) is considered substantive drafting rather than a brief opening line before
+    /// a tool call. Matches the server's `writingReplyMinBytes` (160) so short opening lines keep
+    /// the bottom diorama steady instead of bouncing 76pt → 38pt → 76pt on a tool reset.
+    public static let draftingRibbonThreshold = 160
+
+    /// Whether the bottom activity card should smoothly compact into its live mini-diorama ribbon
+    /// beneath streaming prose instead of showing the full expanded diorama cockpit.
+    ///
+    /// Works identically across every harness (Claude Code, Codex, Antigravity, local Ollama/MLX):
+    /// `isDraftingProse` signals substantive prose drafting even for harnesses that don't emit
+    /// explicit `writing_reply` lifecycle events, while `timingPhase == .tool` keeps the full
+    /// diorama open whenever tools are actively running. Because the card rides *below* the
+    /// streamed text, expanding or compacting it causes 0 pt vertical shift on the prose above.
+    public static func shouldCompactBottomDiorama(
+        hasVisibleText: Bool,
+        isDraftingProse: Bool = false,
+        timingPhase: ChatTurnTimingPhase,
+        isSettling: Bool,
+        isStopping: Bool,
+        awaitingApproval: Bool,
+        hasSandboxPrep: Bool,
+        hasSubagents: Bool,
+        hasActiveScript: Bool,
+        hasPRGateLive: Bool,
+        hasAlertNotices: Bool,
+        isQuietOrStuck: Bool,
+        stepsExpandedByUser: Bool
+    ) -> Bool {
+        guard hasVisibleText else { return false }
+        let activelyDrafting = isSettling || timingPhase == .writingReply || (isDraftingProse && timingPhase != .tool)
+        guard activelyDrafting else { return false }
+        guard !isStopping,
+              !awaitingApproval,
+              !hasSandboxPrep,
+              !hasSubagents,
+              !hasActiveScript,
+              !hasPRGateLive,
+              !hasAlertNotices,
+              !isQuietOrStuck,
+              !stepsExpandedByUser else {
+            return false
+        }
+        return true
     }
 
     /// How a caption line renders: its decision tag and text, matching what

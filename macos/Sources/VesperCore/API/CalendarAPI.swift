@@ -1205,28 +1205,14 @@ public enum CalendarAPI {
         date: String? = nil,
         tz: String? = nil
     ) -> APIRequest<CalendarDailyBriefing> {
-        var params: [URLQueryItem] = []
-        APIQuery.append(&params, "date", date)
-        APIQuery.append(&params, "tz", tz)
-        return APIRequest(
-            method: "GET",
-            template: "/calendar/briefing",
-            path: "/api/v1/calendar/briefing",
-            query: params,
-            decode: .json
-        )
+        APIRequest.get("/calendar/briefing", query: APIQuery.items(("date", date), ("tz", tz)))
     }
 
     // --- Sources ---
 
     /// GET /api/v1/calendar/sources
     public static func listSources() -> APIRequest<CalendarSourceListResponse> {
-        APIRequest(
-            method: "GET",
-            template: "/calendar/sources",
-            path: "/api/v1/calendar/sources",
-            decode: .json
-        )
+        APIRequest.get("/calendar/sources")
     }
 
     /// POST /api/v1/calendar/sources
@@ -1240,10 +1226,8 @@ public enum CalendarAPI {
         color: String? = nil,
         enabled: Bool? = nil
     ) -> APIRequest<CalendarSource> {
-        APIRequest(
-            method: "POST",
-            template: "/calendar/sources",
-            path: "/api/v1/calendar/sources",
+        APIRequest.post(
+            "/calendar/sources",
             body: .json(
                 UpsertCalendarSourceBody(
                     id: id,
@@ -1255,19 +1239,13 @@ public enum CalendarAPI {
                     color: color,
                     enabled: enabled
                 )
-            ),
-            decode: .json
+            )
         )
     }
 
     /// DELETE /api/v1/calendar/sources/{id} (204 No Content)
     public static func deleteSource(id: String) -> APIRequest<APIEmpty> {
-        APIRequest(
-            method: "DELETE",
-            template: "/calendar/sources/{id}",
-            path: "/api/v1/calendar/sources/\(APIPath.escape(id))",
-            decode: .empty
-        )
+        APIRequest.delete("/calendar/sources/\(APIPath.escape(id))", template: "/calendar/sources/{id}", decode: .empty)
     }
 
     /// POST /api/v1/calendar/sources/{id}/sync
@@ -1279,12 +1257,10 @@ public enum CalendarAPI {
         let body: APIRequestBody? = (start != nil || end != nil)
             ? .json(SyncCalDAVSourceBody(start: start, end: end))
             : nil
-        return APIRequest(
-            method: "POST",
+        return APIRequest.post(
+            "/calendar/sources/\(APIPath.escape(id))/sync",
             template: "/calendar/sources/{id}/sync",
-            path: "/api/v1/calendar/sources/\(APIPath.escape(id))/sync",
-            body: body,
-            decode: .json
+            body: body
         )
     }
 
@@ -1292,13 +1268,7 @@ public enum CalendarAPI {
 
     /// POST /api/v1/calendar/sync/eventkit
     public static func syncEventKit(_ payload: EventKitSyncRequest) -> APIRequest<EventKitSyncResponse> {
-        APIRequest(
-            method: "POST",
-            template: "/calendar/sync/eventkit",
-            path: "/api/v1/calendar/sync/eventkit",
-            body: .json(payload),
-            decode: .json
-        )
+        APIRequest.post("/calendar/sync/eventkit", body: .json(payload))
     }
 
     // --- Events ---
@@ -1311,18 +1281,15 @@ public enum CalendarAPI {
         query: String? = nil,
         limit: Int? = nil
     ) -> APIRequest<CalendarEventListResponse> {
-        var params: [URLQueryItem] = []
-        APIQuery.append(&params, "start", start)
-        APIQuery.append(&params, "end", end)
-        APIQuery.append(&params, "calendar_name", calendarName)
-        APIQuery.append(&params, "q", query)
-        APIQuery.append(&params, "limit", limit)
-        return APIRequest(
-            method: "GET",
-            template: "/calendar/events",
-            path: "/api/v1/calendar/events",
-            query: params,
-            decode: .json
+        APIRequest.get(
+            "/calendar/events",
+            query: APIQuery.items(
+                ("start", start),
+                ("end", end),
+                ("calendar_name", calendarName),
+                ("q", query),
+                ("limit", limit)
+            )
         )
     }
 
@@ -1343,10 +1310,8 @@ public enum CalendarAPI {
         timezone: String? = nil,
         attendees: [CalendarAttendee]? = nil
     ) -> APIRequest<CalendarEvent> {
-        APIRequest(
-            method: "POST",
-            template: "/calendar/events",
-            path: "/api/v1/calendar/events",
+        APIRequest.post(
+            "/calendar/events",
             body: .json(
                 CreateCalendarEventBody(
                     calendarName: calendarName,
@@ -1364,8 +1329,7 @@ public enum CalendarAPI {
                     timezone: timezone,
                     attendees: attendees
                 )
-            ),
-            decode: .json
+            )
         )
     }
 
@@ -1374,13 +1338,7 @@ public enum CalendarAPI {
         id: String,
         body: UpdateCalendarEventBody
     ) -> APIRequest<CalendarEvent> {
-        APIRequest(
-            method: "PATCH",
-            template: "/calendar/events/{id}",
-            path: "/api/v1/calendar/events/\(APIPath.escape(id))",
-            body: .json(body),
-            decode: .json
-        )
+        APIRequest.patch("/calendar/events/\(APIPath.escape(id))", template: "/calendar/events/{id}", body: .json(body))
     }
 
     /// PATCH /api/v1/calendar/events/{id}
@@ -1430,12 +1388,7 @@ public enum CalendarAPI {
 
     /// DELETE /api/v1/calendar/events/{id} (204 No Content)
     public static func deleteEvent(id: String) -> APIRequest<APIEmpty> {
-        APIRequest(
-            method: "DELETE",
-            template: "/calendar/events/{id}",
-            path: "/api/v1/calendar/events/\(APIPath.escape(id))",
-            decode: .empty
-        )
+        APIRequest.delete("/calendar/events/\(APIPath.escape(id))", template: "/calendar/events/{id}", decode: .empty)
     }
 
     // --- Free Slots ---
@@ -1451,21 +1404,18 @@ public enum CalendarAPI {
         bufferMins: Int? = nil,
         maxSlots: Int? = nil
     ) -> APIRequest<CalendarFreeSlotListResponse> {
-        var params: [URLQueryItem] = []
-        APIQuery.append(&params, "start", start)
-        APIQuery.append(&params, "end", end)
-        APIQuery.append(&params, "duration_mins", durationMins)
-        APIQuery.append(&params, "timezone", timezone)
-        APIQuery.append(&params, "work_start_hour", workStartHour)
-        APIQuery.append(&params, "work_end_hour", workEndHour)
-        APIQuery.append(&params, "buffer_mins", bufferMins)
-        APIQuery.append(&params, "max_slots", maxSlots)
-        return APIRequest(
-            method: "GET",
-            template: "/calendar/free-slots",
-            path: "/api/v1/calendar/free-slots",
-            query: params,
-            decode: .json
+        APIRequest.get(
+            "/calendar/free-slots",
+            query: APIQuery.items(
+                ("start", start),
+                ("end", end),
+                ("duration_mins", durationMins),
+                ("timezone", timezone),
+                ("work_start_hour", workStartHour),
+                ("work_end_hour", workEndHour),
+                ("buffer_mins", bufferMins),
+                ("max_slots", maxSlots)
+            )
         )
     }
 
@@ -1478,17 +1428,14 @@ public enum CalendarAPI {
         query: String? = nil,
         limit: Int? = nil
     ) -> APIRequest<CalendarReminderListResponse> {
-        var params: [URLQueryItem] = []
-        APIQuery.append(&params, "completed", completed)
-        APIQuery.append(&params, "list_name", listName)
-        APIQuery.append(&params, "q", query)
-        APIQuery.append(&params, "limit", limit)
-        return APIRequest(
-            method: "GET",
-            template: "/calendar/reminders",
-            path: "/api/v1/calendar/reminders",
-            query: params,
-            decode: .json
+        APIRequest.get(
+            "/calendar/reminders",
+            query: APIQuery.items(
+                ("completed", completed),
+                ("list_name", listName),
+                ("q", query),
+                ("limit", limit)
+            )
         )
     }
 
@@ -1501,10 +1448,8 @@ public enum CalendarAPI {
         priority: Int = 0,
         completed: Bool = false
     ) -> APIRequest<CalendarReminder> {
-        APIRequest(
-            method: "POST",
-            template: "/calendar/reminders",
-            path: "/api/v1/calendar/reminders",
+        APIRequest.post(
+            "/calendar/reminders",
             body: .json(
                 CreateCalendarReminderBody(
                     listName: listName,
@@ -1514,8 +1459,7 @@ public enum CalendarAPI {
                     priority: priority,
                     completed: completed
                 )
-            ),
-            decode: .json
+            )
         )
     }
 
@@ -1530,10 +1474,9 @@ public enum CalendarAPI {
         priority: Int? = nil,
         clearDue: Bool? = nil
     ) -> APIRequest<CalendarReminder> {
-        APIRequest(
-            method: "PATCH",
+        APIRequest.patch(
+            "/calendar/reminders/\(APIPath.escape(id))",
             template: "/calendar/reminders/{id}",
-            path: "/api/v1/calendar/reminders/\(APIPath.escape(id))",
             body: .json(
                 UpdateCalendarReminderBody(
                     listName: listName,
@@ -1544,19 +1487,13 @@ public enum CalendarAPI {
                     priority: priority,
                     completed: completed
                 )
-            ),
-            decode: .json
+            )
         )
     }
 
     /// DELETE /api/v1/calendar/reminders/{id} (204 No Content)
     public static func deleteReminder(id: String) -> APIRequest<APIEmpty> {
-        APIRequest(
-            method: "DELETE",
-            template: "/calendar/reminders/{id}",
-            path: "/api/v1/calendar/reminders/\(APIPath.escape(id))",
-            decode: .empty
-        )
+        APIRequest.delete("/calendar/reminders/\(APIPath.escape(id))", template: "/calendar/reminders/{id}", decode: .empty)
     }
 
     // --- Proposals ---
@@ -1567,60 +1504,32 @@ public enum CalendarAPI {
         limit: Int? = nil,
         sessionId: String? = nil
     ) -> APIRequest<CalendarProposalListResponse> {
-        var params: [URLQueryItem] = []
-        APIQuery.append(&params, "status", status)
-        APIQuery.append(&params, "limit", limit)
-        APIQuery.append(&params, "session_id", sessionId)
-        return APIRequest(
-            method: "GET",
-            template: "/calendar/proposals",
-            path: "/api/v1/calendar/proposals",
-            query: params,
-            decode: .json
+        APIRequest.get(
+            "/calendar/proposals",
+            query: APIQuery.items(("status", status), ("limit", limit), ("session_id", sessionId))
         )
     }
 
     /// POST /api/v1/calendar/proposals/approve-batch
     public static func approveProposalsBatch(ids: [String]) -> APIRequest<CalendarBatchApproveProposalsResponse> {
-        APIRequest(
-            method: "POST",
-            template: "/calendar/proposals/approve-batch",
-            path: "/api/v1/calendar/proposals/approve-batch",
-            body: .json(CalendarBatchApproveProposalsBody(ids: ids)),
-            decode: .json
-        )
+        APIRequest.post("/calendar/proposals/approve-batch", body: .json(CalendarBatchApproveProposalsBody(ids: ids)))
     }
 
     /// POST /api/v1/calendar/proposals/{id}/approve
     public static func approveProposal(id: String) -> APIRequest<CalendarApproveProposalResponse> {
-        APIRequest(
-            method: "POST",
-            template: "/calendar/proposals/{id}/approve",
-            path: "/api/v1/calendar/proposals/\(APIPath.escape(id))/approve",
-            decode: .json
-        )
+        APIRequest.post("/calendar/proposals/\(APIPath.escape(id))/approve", template: "/calendar/proposals/{id}/approve")
     }
 
     /// POST /api/v1/calendar/proposals/{id}/reject
     public static func rejectProposal(id: String) -> APIRequest<CalendarProposal> {
-        APIRequest(
-            method: "POST",
-            template: "/calendar/proposals/{id}/reject",
-            path: "/api/v1/calendar/proposals/\(APIPath.escape(id))/reject",
-            decode: .json
-        )
+        APIRequest.post("/calendar/proposals/\(APIPath.escape(id))/reject", template: "/calendar/proposals/{id}/reject")
     }
 
     // --- Focus State ---
 
     /// GET /api/v1/calendar/focus
     public static func getFocusState() -> APIRequest<CalendarFocusState> {
-        APIRequest(
-            method: "GET",
-            template: "/calendar/focus",
-            path: "/api/v1/calendar/focus",
-            decode: .json
-        )
+        APIRequest.get("/calendar/focus")
     }
 
     /// PUT /api/v1/calendar/focus
@@ -1629,18 +1538,15 @@ public enum CalendarAPI {
         active: Bool,
         suppressNotifications: Bool
     ) -> APIRequest<CalendarFocusState> {
-        APIRequest(
-            method: "PUT",
-            template: "/calendar/focus",
-            path: "/api/v1/calendar/focus",
+        APIRequest.put(
+            "/calendar/focus",
             body: .json(
                 SetCalendarFocusBody(
                     mode: mode,
                     active: active,
                     suppressNotifications: suppressNotifications
                 )
-            ),
-            decode: .json
+            )
         )
     }
 }

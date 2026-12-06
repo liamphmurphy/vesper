@@ -1,34 +1,25 @@
 import SwiftUI
 import VesperCore
 
-// MARK: - Live Caption Slots
+// MARK: - Unified Live Stream Canvas (3B: Text-First + Bottom Diorama)
 //
-// A running turn's streamed text renders in three slots of `ChatLiveActivityCardView`, placed by
-// `ChatLiveCaptionLogic.voice`: the first line above the card, later short lines in the card's
-// caption, and longer ones under the card. A tool call's `chat.delta` reset only settles the
-// line where it already is, so nothing mounts as a chat bubble and then vanishes.
+// A running turn's streamed text renders in ONE unified canvas (`ChatLiveStreamCanvasView`)
+// mounted above the bottom activity diorama card. Every segment — opening line, mid-turn updates,
+// and the final reply — streams directly here with one `ChatStreamingTextController`, so crossing
+// 170 characters or a markdown block never teleports text out of a card caption or replays pacing,
+// and tool-call resets simply settle the closing block in place at its exact index.
 //
-// Each slot observes the stream itself, so tokens redraw the slot without re-folding the card's
-// run events.
+// This leaf view observes `rawTextRevision` on its own, so tokens redraw only the canvas without
+// re-folding the enclosing card's run events.
 
 /// The chat's live stream when it belongs to the run the card shows.
 @MainActor
-private func liveStream(_ context: NativeScreenContext, chatId: String, runId: String?) -> ChatStreamingTurn? {
+func chatLiveStream(_ context: NativeScreenContext, chatId: String, runId: String?) -> ChatStreamingTurn? {
     guard let turn = context.chatStreams.stream(for: chatId) else { return nil }
     guard runId == nil || runId?.isEmpty == true || turn.runId.isEmpty || turn.runId == runId else {
         return nil
     }
     return turn
-}
-
-@MainActor
-private func voice(of turn: ChatStreamingTurn?, confirmedOpening: String?) -> ChatLiveVoice {
-    guard let turn else { return ChatLiveVoice() }
-    return ChatLiveCaptionLogic.voice(
-        closedSegments: turn.closedSegments,
-        liveText: turn.rawText,
-        confirmedOpening: confirmedOpening
-    )
 }
 
 /// The paced text a slot shows while its line streams.
@@ -284,109 +275,20 @@ private struct ChatLiveMarkdownBlock: View {
     }
 }
 
-/// The turn's first line, above the working card. It streams here and stays here: a tool call
-/// makes it the opening line the finished turn stores here, and a turn without tools makes it
-/// the reply, which renders in the same place.
-struct ChatLiveOpeningSlot: View {
+/// Unified text-first streaming canvas mounted above the bottom activity diorama.
+///
+/// Settled segments (closed by tool-call resets or recovered from `confirmedOpening` on a mid-turn
+/// reconnect) stay pinned at indices `0..<settled.count`; the live streaming segment renders at
+/// index `settled.count` using one persistent `ChatStreamingTextController`, so settling on reset
+/// keeps the exact same SwiftUI identity and position with zero unmount, teleport, or replay.
+struct ChatLiveStreamCanvasView: View {
     @Environment(NativeScreenContext.self) private var context
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let chatId: String
     let runId: String?
     let chatEnteredAt: Date
-    /// The run events' opening line, used once the stream no longer has it (e.g. after a reconnect).
-    let confirmedOpening: String?
-    var suppressInlineMaps: Bool = false
-    let onTextGrowth: @MainActor () -> Void
-
-    @State private var controller = ChatStreamingTextController()
-
-    var body: some View {
-        let turn = liveStream(context, chatId: chatId, runId: runId)
-        let placed = voice(of: turn, confirmedOpening: confirmedOpening)
-        let isLive = placed.live == .opening
-        let key = ChatLiveStreamPacing.SyncKey(chatId: chatId, turn: turn, isLive: isLive, reduceMotion: reduceMotion)
-        let shown: (display: StreamingMarkdownDisplay, fadeInitial: Bool)? = {
-            if isLive, let turn {
-                return pacedDisplay(controller, chatId: chatId, turn: turn, chatEnteredAt: chatEnteredAt, reduceMotion: reduceMotion)
-            }
-            let settled = placed.settledOpening ?? confirmedOpening
-            return settled.map { (StreamingMarkdownDisplay(markdown: $0), false) }
-        }()
-
-        if let shown, !shown.display.isEmpty {
-            ChatLiveMarkdownBlock(
-                chatId: chatId,
-                runId: runId,
-                display: shown.display,
-                live: isLive,
-                fadeInitial: shown.fadeInitial,
-                suppressInlineMaps: suppressInlineMaps
-            )
-                .modifier(ChatLiveStreamPacing(
-                    controller: controller,
-                    key: key,
-                    turn: turn,
-                    chatEnteredAt: chatEnteredAt,
-                    renderedLength: shown.display.markdown.count,
-                    onTextGrowth: onTextGrowth
-                ))
-        }
-    }
-}
-
-/// The card's caption, in the telemetry pane beside the activity scene. A mid-turn line streams
-/// here and settles in place when a tool call closes it; otherwise the slot shows the newest
-/// narration the run events filed.
-struct ChatLiveVoiceSlot: View {
-    @Environment(NativeScreenContext.self) private var context
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    let chatId: String
-    let runId: String?
-    let chatEnteredAt: Date
-    let confirmedOpening: String?
-    let eventNarration: ChatDecisionNarration?
-    let onTextGrowth: @MainActor () -> Void
-
-    @State private var controller = ChatStreamingTextController()
-
-    var body: some View {
-        let turn = liveStream(context, chatId: chatId, runId: runId)
-        let placed = voice(of: turn, confirmedOpening: confirmedOpening)
-        let isLive = placed.live == .caption
-        let key = ChatLiveStreamPacing.SyncKey(chatId: chatId, turn: turn, isLive: isLive, reduceMotion: reduceMotion)
-        let narration: ChatDecisionNarration? = {
-            if isLive, let turn {
-                let paced = pacedDisplay(controller, chatId: chatId, turn: turn, chatEnteredAt: chatEnteredAt, reduceMotion: reduceMotion)
-                return ChatLiveCaptionLogic.captionNarration(paced.display.markdown)
-            }
-            return placed.settledCaption.flatMap(ChatLiveCaptionLogic.captionNarration) ?? eventNarration
-        }()
-
-        if let narration {
-            ChatNarrationCalloutView(narration: narration, live: isLive)
-                .modifier(ChatLiveStreamPacing(
-                    controller: controller,
-                    key: key,
-                    turn: turn,
-                    chatEnteredAt: chatEnteredAt,
-                    renderedLength: narration.text.count,
-                    onTextGrowth: onTextGrowth
-                ))
-        }
-    }
-}
-
-/// Mid-turn text that outgrew the caption, under the working card in the reply's own column (no
-/// second persona header). A line that closes stays where it is for the rest of the turn.
-struct ChatLiveReplySlot: View {
-    @Environment(NativeScreenContext.self) private var context
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    let chatId: String
-    let runId: String?
-    let chatEnteredAt: Date
+    /// The run events' opening line, used when joining mid-turn after the opening line closed.
     let confirmedOpening: String?
     var suppressInlineMaps: Bool = false
     let onTextGrowth: @MainActor () -> Void
@@ -394,8 +296,8 @@ struct ChatLiveReplySlot: View {
     @State private var controller = ChatStreamingTextController()
 
     private struct Block: Identifiable {
-        /// The line's position among this turn's reply lines, so a streaming line keeps its view
-        /// when it closes and becomes the newest settled one.
+        /// Position among this turn's text blocks, so a live segment keeps its SwiftUI view
+        /// identity when a tool reset settles it in place.
         let id: Int
         let display: StreamingMarkdownDisplay
         let live: Bool
@@ -403,17 +305,29 @@ struct ChatLiveReplySlot: View {
     }
 
     var body: some View {
-        let turn = liveStream(context, chatId: chatId, runId: runId)
-        let placed = voice(of: turn, confirmedOpening: confirmedOpening)
-        let isLive = placed.live == .reply
-        let key = ChatLiveStreamPacing.SyncKey(chatId: chatId, turn: turn, isLive: isLive, reduceMotion: reduceMotion)
+        let turn = chatLiveStream(context, chatId: chatId, runId: runId)
+        // Build `key` in body before inspecting `rawText` so reading `rawTextRevision` subscribes
+        // this leaf view to every token delta while `rawText` stays `@ObservationIgnored`.
+        let placed = ChatLiveCaptionLogic.streamBlocks(
+            closedSegments: turn?.closedSegments ?? [],
+            liveText: turn?.rawText ?? "",
+            confirmedOpening: confirmedOpening
+        )
+        let key = ChatLiveStreamPacing.SyncKey(
+            chatId: chatId,
+            turn: turn,
+            isLive: placed.hasLive,
+            reduceMotion: reduceMotion
+        )
         let blocks: [Block] = {
-            var out = placed.settledReplies.enumerated().map { index, text in
+            var out = placed.settled.enumerated().map { index, text in
                 Block(id: index, display: StreamingMarkdownDisplay(markdown: text), live: false, fadeInitial: false)
             }
-            if isLive, let turn {
+            if placed.hasLive, let turn {
                 let paced = pacedDisplay(controller, chatId: chatId, turn: turn, chatEnteredAt: chatEnteredAt, reduceMotion: reduceMotion)
-                out.append(Block(id: out.count, display: paced.display, live: true, fadeInitial: paced.fadeInitial))
+                if !paced.display.isEmpty {
+                    out.append(Block(id: out.count, display: paced.display, live: true, fadeInitial: paced.fadeInitial))
+                }
             }
             return out
         }()

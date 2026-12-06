@@ -1,5 +1,5 @@
-// Bundles the headless design & PDF worker into dist/server.mjs alongside @resvg/resvg-js,
-// pdfjs-dist runtime files, and the bundled Inter & Liberation TTFs.
+// Bundles the headless design worker into dist/server.mjs alongside @resvg/resvg-js and the
+// bundled Inter & Liberation TTFs (which the native PDF renderer serves too).
 import { build } from "esbuild";
 import { cpSync, existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -29,15 +29,6 @@ for (const name of readdirSync(scope)) {
   }
 }
 if (!existsSync(join(out, "node_modules", "@resvg", "resvg-js"))) throw new Error("@resvg/resvg-js isn't installed");
-
-const pdfjsSrc = join(root, "node_modules", "pdfjs-dist", "build");
-const pdfjsDst = join(out, "pdfjs");
-mkdirSync(pdfjsDst, { recursive: true });
-for (const file of ["pdf.min.mjs", "pdf.worker.min.mjs"]) {
-  const src = join(pdfjsSrc, file);
-  if (!existsSync(src)) throw new Error(`missing ${src}`);
-  cpSync(src, join(pdfjsDst, file));
-}
 
 cpSync(join(root, "fonts"), join(out, "fonts"), { recursive: true });
 console.log("design worker bundled:", join("dist", "server.mjs"));

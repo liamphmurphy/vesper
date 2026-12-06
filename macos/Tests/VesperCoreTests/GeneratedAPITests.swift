@@ -87,6 +87,84 @@ final class GeneratedAPITests: XCTestCase {
                 + "--B--\r\n"
         )
     }
+
+    func testAPIRequestConvenienceFactoriesNormalizePathTemplateAndEmptyDecode() throws {
+        let getReq: APIRequest<APIEmpty> = .get("doctor")
+        XCTAssertEqual(getReq.method, "GET")
+        XCTAssertEqual(getReq.path, "/api/v1/doctor")
+        XCTAssertEqual(getReq.template, "/doctor")
+
+        let postReq: APIRequest<APIEmpty> = .post("/api/v1/doctor/repair")
+        XCTAssertEqual(postReq.method, "POST")
+        XCTAssertEqual(postReq.path, "/api/v1/doctor/repair")
+        XCTAssertEqual(postReq.template, "/doctor/repair")
+
+        let putReq: APIRequest<APIEmpty> = .put("/items/a%2Fb", template: "/items/{id}")
+        XCTAssertEqual(putReq.method, "PUT")
+        XCTAssertEqual(putReq.path, "/api/v1/items/a%2Fb")
+        XCTAssertEqual(putReq.template, "/items/{id}")
+
+        let patchReq: APIRequest<APIEmpty> = .patch("/items/1", template: "/items/{id}")
+        XCTAssertEqual(patchReq.method, "PATCH")
+        XCTAssertEqual(patchReq.path, "/api/v1/items/1")
+        XCTAssertEqual(patchReq.template, "/items/{id}")
+
+        let deleteReq: APIRequest<APIEmpty> = .delete("/items/1", template: "/items/{id}", decode: .empty)
+        XCTAssertEqual(deleteReq.method, "DELETE")
+        XCTAssertEqual(deleteReq.path, "/api/v1/items/1")
+        XCTAssertEqual(deleteReq.template, "/items/{id}")
+        XCTAssertEqual(try deleteReq.decoding.decode(Data()), APIEmpty())
+    }
+
+    func testAPIQueryItemsOmitsNilsAndEscapesSpecialCharacters() {
+        let optionalNil: String? = nil
+        let items = APIQuery.items(
+            ("q", "a+b&c=d"),
+            ("omitted", optionalNil),
+            ("offset", Int64(42)),
+            ("tags", ["x+1", "y&2"])
+        )
+        XCTAssertEqual(
+            APIQuery.encode(items),
+            "q=a%2Bb%26c%3Dd&offset=42&tags=x%2B1&tags=y%262"
+        )
+    }
+
+    func testMigratedLegacyAPIsAndHeartbeatQueryEncoding() throws {
+        let listCheckpoints = TurnCheckpointsAPI.list(chatId: "chat/1 2")
+        XCTAssertEqual(listCheckpoints.method, "GET")
+        XCTAssertEqual(listCheckpoints.path, "/api/v1/chats/chat%2F1%202/checkpoints")
+        XCTAssertEqual(listCheckpoints.template, "/chats/{chatId}/checkpoints")
+
+        let previewCheckpoint = TurnCheckpointsAPI.preview(id: "cp/1")
+        XCTAssertEqual(previewCheckpoint.path, "/api/v1/checkpoints/cp%2F1/preview")
+        XCTAssertEqual(previewCheckpoint.template, "/checkpoints/{id}/preview")
+
+        let rollback = TurnCheckpointsAPI.executeRollback(id: "cp/1", selectedFiles: ["a.swift"])
+        XCTAssertEqual(rollback.method, "POST")
+        XCTAssertEqual(rollback.path, "/api/v1/checkpoints/cp%2F1/rollback")
+        XCTAssertEqual(rollback.template, "/checkpoints/{id}/rollback")
+        let (rollbackBody, rollbackType) = try XCTUnwrap(rollback.body).encode()
+        XCTAssertEqual(rollbackType, "application/json")
+        XCTAssertEqual(String(decoding: rollbackBody, as: UTF8.self), #"{"selected_files":["a.swift"]}"#)
+
+        XCTAssertEqual(MessagingBridgeAPI.getConfig().path, "/api/v1/messaging-bridge/config")
+        XCTAssertEqual(MessagingBridgeAPI.updateConfig(MessagingBridgeConfig()).method, "PUT")
+        XCTAssertEqual(MessagingBridgeAPI.sendTestAlert().path, "/api/v1/messaging-bridge/test")
+        XCTAssertEqual(MessagingBridgeAPI.listTriage().path, "/api/v1/messaging-bridge/triage")
+
+        let proposals = SkillProposalsAPI.list(status: "pending+review&all")
+        XCTAssertEqual(proposals.path, "/api/v1/skill-proposals")
+        XCTAssertEqual(proposals.pathAndQuery, "/api/v1/skill-proposals?status=pending%2Breview%26all")
+        XCTAssertEqual(SkillProposalsAPI.approve(id: "sp/1").path, "/api/v1/skill-proposals/sp%2F1/approve")
+        XCTAssertEqual(SkillProposalsAPI.reject(id: "sp/2").path, "/api/v1/skill-proposals/sp%2F2/reject")
+
+        let digests = HeartbeatAPI.listDigests(limit: 25)
+        XCTAssertEqual(digests.path, "/api/v1/heartbeat/digests")
+        XCTAssertEqual(digests.template, "/heartbeat/digests")
+        XCTAssertEqual(digests.query, [URLQueryItem(name: "limit", value: "25")])
+        XCTAssertEqual(digests.pathAndQuery, "/api/v1/heartbeat/digests?limit=25")
+    }
 }
 
 private final class Captured: @unchecked Sendable {

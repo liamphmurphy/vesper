@@ -136,4 +136,62 @@ final class AppsAndSetupLogicTests: XCTestCase {
             .search("bud")
         )
     }
+
+    func testToolTiersAndProgressiveDisclosure() {
+        let coreTools = AppsHomeLogic.toolEntries(devWorkspaceEnabled: true, includeSecondary: false)
+        XCTAssertEqual(coreTools.map(\.href), ["/mission", "/calendar", "/mail", "/workflows"])
+        XCTAssertTrue(coreTools.allSatisfy { $0.tier == .core })
+
+        let secondaryWithoutDev = AppsHomeLogic.secondaryToolEntries(devWorkspaceEnabled: false)
+        XCTAssertTrue(secondaryWithoutDev.allSatisfy { $0.tier == .secondary })
+        XCTAssertFalse(secondaryWithoutDev.contains(where: { $0.href == "/mission" }))
+        XCTAssertFalse(secondaryWithoutDev.contains(where: { $0.href == "/dev" }))
+        XCTAssertTrue(secondaryWithoutDev.contains(where: { $0.href == "/war-room" }))
+        XCTAssertTrue(secondaryWithoutDev.contains(where: { $0.href == "/http" }))
+
+        let secondaryWithDev = AppsHomeLogic.secondaryToolEntries(devWorkspaceEnabled: true)
+        XCTAssertTrue(secondaryWithDev.contains(where: { $0.href == "/dev" && $0.tier == .secondary }))
+
+        // Default hidden state returns no secondary tools.
+        XCTAssertTrue(
+            AppsHomeLogic.visibleSecondaryTools(devWorkspaceEnabled: true, showAllSecondary: false).isEmpty
+        )
+        // Per-tool opt-in returns only matching secondary tools.
+        let optedIn = AppsHomeLogic.visibleSecondaryTools(
+            devWorkspaceEnabled: false,
+            showAllSecondary: false,
+            optedInHrefs: ["/prs", "/http", "/mission", "/dev"]
+        )
+        XCTAssertEqual(optedIn.map(\.href), ["/prs", "/http"])
+        // Full opt-in returns all secondary tools.
+        let allVisible = AppsHomeLogic.visibleSecondaryTools(
+            devWorkspaceEnabled: true,
+            showAllSecondary: true
+        )
+        XCTAssertEqual(allVisible.count, secondaryWithDev.count)
+
+        // Encode/decode pinned href helpers round-trip cleanly.
+        let encoded = AppsHomeLogic.encodePinnedToolHrefs(["/prs", " /war-room ", ""])
+        XCTAssertEqual(encoded, "/prs,/war-room")
+        XCTAssertEqual(AppsHomeLogic.decodePinnedToolHrefs(encoded), ["/prs", "/war-room"])
+        XCTAssertTrue(AppsHomeLogic.decodePinnedToolHrefs(" , ").isEmpty)
+
+        // Apps sidebar progressive disclosure: collapsed secondary section when showSecondaryTools == false.
+        let hiddenNav = AppsHomeLogic.navModel(apps: [], devWorkspaceEnabled: true, showSecondaryTools: false)
+        XCTAssertEqual(hiddenNav.sections.map(\.id), ["your-apps", "tools", "secondary-tools", "starters"])
+        XCTAssertEqual(hiddenNav.sections[1].items.map(\.href), ["/mission", "/calendar", "/mail", "/workflows"])
+        XCTAssertEqual(hiddenNav.sections[2].collapsible, true)
+        XCTAssertEqual(hiddenNav.sections[2].collapsed, true)
+        XCTAssertTrue(hiddenNav.sections[2].items.contains(where: { $0.href == "/dev" }))
+
+        // Search bypasses progressive disclosure and finds secondary tools directly in "tools".
+        let searchBypassNav = AppsHomeLogic.navModel(
+            apps: [],
+            search: "http",
+            devWorkspaceEnabled: false,
+            showSecondaryTools: false
+        )
+        XCTAssertEqual(searchBypassNav.sections.first(where: { $0.id == "tools" })?.items.map(\.href), ["/http"])
+        XCTAssertNil(searchBypassNav.sections.first(where: { $0.id == "secondary-tools" }))
+    }
 }

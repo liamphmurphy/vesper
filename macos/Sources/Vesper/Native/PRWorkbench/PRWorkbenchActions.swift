@@ -1,0 +1,462 @@
+import AppKit
+import SwiftUI
+import VesperCore
+
+extension PRWorkbenchScreen {
+
+    // MARK: - Actions & Mutations
+
+    func jumpTo(path: String, line: Int) {
+        selectedFilePath = path
+        focusedLocation = JumpLocation(path: path, line: line)
+    }
+
+    func goToStop(_ stop: PRGuideStop) {
+        currentStopId = stop.id
+        foldOverrides[stop.path] = false
+        jumpTo(path: stop.path, line: stop.line)
+    }
+
+    func stepStop(_ step: Int, guide: PRReviewGuide) {
+        guard let stop = PRGuideLogic.stop(from: currentStopId, step: step, in: guide) else { return }
+        goToStop(stop)
+    }
+
+    /// Marks a file viewed (or clears the mark) at the diff on screen. The
+    /// cached guide is updated first so the screen answers at once; fetching
+    /// the pull request again would cost a round of GitHub calls per tick.
+    func setViewed(target: PRTarget, guideFile: PRGuideFile, viewed: Bool) async {
+        let request = detailRequest(for: target)
+        guard let client = context.store.client,
+              let before = context.store.entry(request).data,
+              let guide = before.guide,
+              !markingViewed.contains(guideFile.path)
+        else { return }
+        actionError = nil
+        markingViewed.insert(guideFile.path)
+        defer { markingViewed.remove(guideFile.path) }
+
+        var optimistic = before
+        optimistic.guide = PRGuideLogic.settingViewed(viewed, path: guideFile.path, in: guide)
+        context.store.setData(optimistic, for: request)
+        // The guide's default now decides the fold: a viewed file folds away.
+        foldOverrides[guideFile.path] = nil
+        let wasCurrent = guide.stops.first { $0.id == currentStopId }?.path == guideFile.path
+
+        do {
+            _ = try await client.send(PRWorkbenchAPI.setFileViewed(
+                owner: target.owner,
+                repo: target.repo,
+                number: target.number,
+                path: guideFile.path,
+                patchHash: guideFile.patchHash,
+                viewed: viewed
+            ))
+            if viewed, wasCurrent, let next = optimistic.guide,
+               let stop = PRGuideLogic.stop(from: currentStopId, step: 1, in: next), stop.path != guideFile.path {
+                goToStop(stop)
+            }
+        } catch {
+            // Only undo this file's mark: other marks may have landed meanwhile.
+            if var current = context.store.entry(request).data, let currentGuide = current.guide {
+                var restored = currentGuide
+                if let index = restored.files.firstIndex(where: { $0.path == guideFile.path }) {
+                    restored.files[index] = guideFile
+                    restored.summary.viewed = restored.files.filter { $0.view == PRGuideLogic.viewViewed }.count
+                    restored.summary.changedSinceViewed = restored.files.filter { $0.view == PRGuideLogic.viewChanged }.count
+                }
+                current.guide = restored
+                context.store.setData(current, for: request)
+            }
+            actionError = "Couldn't save the viewed mark: \(error.localizedDescription)"
+        }
+    }
+
+    func syncDraftFields(from draft: PRReviewRecord?) {
+        guard let draft else { return }
+        if syncedDraftReviewId != draft.id {
+            syncedDraftReviewId = draft.id
+            draftEvent = draft.draftEvent.isEmpty ? "COMMENT" : draft.draftEvent
+            draftBody = draft.draftBody
+        }
+    }
+
+    func refreshActiveData() async {
+        actionError = nil
+        if let target = activeTarget {
+            context.store.invalidate(PRWorkbenchAPI.detailInvalidation(owner: target.owner, repo: target.repo, number: target.number))
+        } else {
+            if let client = context.store.client {
+                _ = try? await client.send(PRWorkbenchAPI.listPRs(scope: scope.apiScope, refresh: true))
+            }
+            context.store.invalidate(PRWorkbenchAPI.listInvalidation)
+        }
+        forceRefreshToken += 1
+    }
+
+    func runPreReview(target: PRTarget) async {
+        runningPreReview = true
+        actionError = nil
+        defer { runningPreReview = false }
+        let orderedAngles = PRWorkbenchLogic.defaultAngles.filter { selectedAngles.contains($0) }
+        do {
+            let res = try await context.store.mutate(
+                PRWorkbenchAPI.runPreReview(
+                    owner: target.owner,
+                    repo: target.repo,
+                    number: target.number,
+                    angles: orderedAngles.isEmpty ? nil : orderedAngles
+                ),
+                invalidating: PRWorkbenchAPI.detailInvalidation(owner: target.owner, repo: target.repo, number: target.number)
+            )
+            showInspector = true
+            inspectorTab = .preReview
+            context.showToast(ToastItemModel(
+                id: "pr.prereview",
+                title: "Pre-review complete",
+                description: "\(res.findings.count) \(res.findings.count == 1 ? "finding" : "findings") pinned across \(res.run.angles.count) angles.",
+                tone: .success
+            ))
+        } catch {
+            actionError = error.localizedDescription
+        }
+    }
+
+    func saveDraftReview(target: PRTarget, pr: PRDetail) async {
+        savingDraft = true
+        actionError = nil
+        defer { savingDraft = false }
+        do {
+            let saved = try await context.store.mutate(
+                PRWorkbenchAPI.updateDraftReview(
+                    owner: target.owner,
+                    repo: target.repo,
+                    number: target.number,
+                    event: draftEvent,
+                    body: draftBody,
+                    headSha: pr.headSha,
+                    baseSha: pr.baseSha,
+                    title: pr.title,
+                    prUrl: pr.url
+                ),
+                invalidating: PRWorkbenchAPI.detailInvalidation(owner: target.owner, repo: target.repo, number: target.number)
+            )
+            syncedDraftReviewId = saved.id
+            context.showToast(ToastItemModel(id: "pr.draftSaved", title: "Review draft saved", tone: .success))
+        } catch {
+            actionError = error.localizedDescription
+        }
+    }
+
+    func prepareAndConfirmSubmit(
+        target: PRTarget,
+        pr: PRDetail,
+        active: PRActiveReviewState,
+        stagedCount: Int
+    ) async {
+        actionError = nil
+        do {
+            // Ensure a draft review record exists and has the latest event/body persisted before confirmation.
+            let draft = try await context.store.mutate(
+                PRWorkbenchAPI.updateDraftReview(
+                    owner: target.owner,
+                    repo: target.repo,
+                    number: target.number,
+                    event: draftEvent,
+                    body: draftBody,
+                    headSha: pr.headSha,
+                    baseSha: pr.baseSha,
+                    title: pr.title,
+                    prUrl: pr.url
+                ),
+                invalidating: PRWorkbenchAPI.detailInvalidation(owner: target.owner, repo: target.repo, number: target.number)
+            )
+            syncedDraftReviewId = draft.id
+            pendingSubmitConfirm = SubmitConfirmation(
+                reviewId: draft.id,
+                event: draftEvent,
+                body: draftBody,
+                commitId: pr.headSha,
+                commentCount: stagedCount,
+                isPersonaProposal: false
+            )
+        } catch {
+            actionError = error.localizedDescription
+        }
+    }
+
+    func executeReviewSubmit(_ confirm: SubmitConfirmation) async {
+        guard let target = activeTarget else { return }
+        submittingReview = true
+        actionError = nil
+        pendingSubmitConfirm = nil
+        defer { submittingReview = false }
+        do {
+            let res = try await context.store.mutate(
+                PRWorkbenchAPI.submitReview(
+                    reviewId: confirm.reviewId,
+                    event: confirm.event,
+                    body: confirm.body,
+                    commitId: confirm.commitId
+                ),
+                invalidating: PRWorkbenchAPI.detailInvalidation(owner: target.owner, repo: target.repo, number: target.number)
+            )
+            if !confirm.isPersonaProposal {
+                draftBody = ""
+                draftEvent = "COMMENT"
+                syncedDraftReviewId = nil
+            }
+            context.showToast(ToastItemModel(
+                id: "pr.submitted",
+                title: "Review submitted to GitHub",
+                description: "\(PRWorkbenchLogic.reviewEventLabel(confirm.event)) · \(res.submittedComments) inline \(res.submittedComments == 1 ? "comment" : "comments")",
+                tone: .success
+            ))
+        } catch {
+            actionError = error.localizedDescription
+        }
+    }
+
+    func rejectReview(target: PRTarget, reviewId: String) async {
+        submittingReview = true
+        actionError = nil
+        defer { submittingReview = false }
+        do {
+            _ = try await context.store.mutate(
+                PRWorkbenchAPI.rejectReview(reviewId: reviewId),
+                invalidating: PRWorkbenchAPI.detailInvalidation(owner: target.owner, repo: target.repo, number: target.number)
+            )
+            context.showToast(ToastItemModel(id: "pr.rejected", title: "Proposed review rejected", tone: .neutral))
+        } catch {
+            actionError = error.localizedDescription
+        }
+    }
+
+    func addInlineComment(
+        target: PRTarget,
+        pr: PRDetail,
+        draftId: String?,
+        path: String,
+        line: Int,
+        side: String,
+        body: String
+    ) async -> Bool {
+        actionError = nil
+        do {
+            _ = try await context.store.mutate(
+                PRWorkbenchAPI.addComment(
+                    owner: target.owner,
+                    repo: target.repo,
+                    number: target.number,
+                    path: path,
+                    line: line,
+                    side: side,
+                    body: body,
+                    reviewId: draftId,
+                    headSha: pr.headSha
+                ),
+                invalidating: PRWorkbenchAPI.detailInvalidation(owner: target.owner, repo: target.repo, number: target.number)
+            )
+            return true
+        } catch {
+            actionError = error.localizedDescription
+            return false
+        }
+    }
+
+    func updateInlineComment(target: PRTarget, commentId: String, body: String) async -> Bool {
+        actionError = nil
+        do {
+            _ = try await context.store.mutate(
+                PRWorkbenchAPI.updateComment(commentId: commentId, body: body),
+                invalidating: PRWorkbenchAPI.detailInvalidation(owner: target.owner, repo: target.repo, number: target.number)
+            )
+            return true
+        } catch {
+            actionError = error.localizedDescription
+            return false
+        }
+    }
+
+    func deleteInlineComment(target: PRTarget, commentId: String) async -> Bool {
+        actionError = nil
+        do {
+            _ = try await context.store.mutate(
+                PRWorkbenchAPI.deleteComment(commentId: commentId),
+                invalidating: PRWorkbenchAPI.detailInvalidation(owner: target.owner, repo: target.repo, number: target.number)
+            )
+            return true
+        } catch {
+            actionError = error.localizedDescription
+            return false
+        }
+    }
+
+    func promoteSuggestion(target: PRTarget, commentId: String, body: String) async -> Bool {
+        actionError = nil
+        do {
+            _ = try await context.store.mutate(
+                PRWorkbenchAPI.promoteSuggestion(commentId: commentId, body: body),
+                invalidating: PRWorkbenchAPI.detailInvalidation(owner: target.owner, repo: target.repo, number: target.number)
+            )
+            context.showToast(ToastItemModel(id: "pr.promoted", title: "Promoted to staged review comment", tone: .success))
+            return true
+        } catch {
+            actionError = error.localizedDescription
+            return false
+        }
+    }
+
+    func dismissSuggestion(target: PRTarget, commentId: String) async -> Bool {
+        actionError = nil
+        do {
+            _ = try await context.store.mutate(
+                PRWorkbenchAPI.dismissSuggestion(commentId: commentId),
+                invalidating: PRWorkbenchAPI.detailInvalidation(owner: target.owner, repo: target.repo, number: target.number)
+            )
+            return true
+        } catch {
+            actionError = error.localizedDescription
+            return false
+        }
+    }
+
+    func replyToThread(target: PRTarget, inReplyToId: Int64, body: String) async -> Bool {
+        actionError = nil
+        do {
+            _ = try await context.store.mutate(
+                PRWorkbenchAPI.replyToThread(
+                    owner: target.owner,
+                    repo: target.repo,
+                    number: target.number,
+                    inReplyToId: inReplyToId,
+                    body: body
+                ),
+                invalidating: PRWorkbenchAPI.detailInvalidation(owner: target.owner, repo: target.repo, number: target.number)
+            )
+            context.showToast(ToastItemModel(id: "pr.replied", title: "Reply posted on GitHub", tone: .success))
+            return true
+        } catch {
+            actionError = error.localizedDescription
+            return false
+        }
+    }
+
+    func resolveThread(target: PRTarget, threadNodeId: String, resolved: Bool) async -> Bool {
+        actionError = nil
+        do {
+            _ = try await context.store.mutate(
+                PRWorkbenchAPI.resolveThread(
+                    owner: target.owner,
+                    repo: target.repo,
+                    number: target.number,
+                    threadNodeId: threadNodeId,
+                    resolved: resolved
+                ),
+                invalidating: PRWorkbenchAPI.detailInvalidation(owner: target.owner, repo: target.repo, number: target.number)
+            )
+            return true
+        } catch {
+            actionError = error.localizedDescription
+            return false
+        }
+    }
+
+    func loadCheckLog(target: PRTarget, checkId: Int64) async {
+        if checkLogsById[checkId] != nil { return }
+        guard let client = context.store.client else { return }
+        loadingCheckLogId = checkId
+        checkLogError = nil
+        defer { loadingCheckLogId = nil }
+        do {
+            let log = try await client.send(
+                PRWorkbenchAPI.getCheckLog(owner: target.owner, repo: target.repo, number: target.number, checkId: checkId)
+            )
+            checkLogsById[checkId] = log
+        } catch {
+            checkLogError = error.localizedDescription
+        }
+    }
+
+    func launchFixLoop(target: PRTarget, mode: FixLoopMode, extra: String) async {
+        launchingFixLoop = true
+        actionError = nil
+        defer { launchingFixLoop = false }
+        do {
+            let res = try await context.store.mutate(
+                PRWorkbenchAPI.launchFixLoop(
+                    owner: target.owner,
+                    repo: target.repo,
+                    number: target.number,
+                    mode: mode.rawValue,
+                    extraInstructions: extra
+                ),
+                invalidating: PRWorkbenchAPI.detailInvalidation(owner: target.owner, repo: target.repo, number: target.number)
+            )
+            lastFixLoopResult = res
+            fixLoopExtra = ""
+            context.showToast(
+                ToastItemModel(
+                    id: "pr.fixLoop",
+                    title: "Fix loop launched",
+                    description: "Click Open Coding Chat to follow progress on \(res.branch).",
+                    tone: .success,
+                    actionLabel: "Open Chat"
+                )
+            ) { event in
+                if event == .action {
+                    context.navigate("/chats/\(res.chatId)")
+                }
+            }
+        } catch {
+            actionError = error.localizedDescription
+        }
+    }
+
+    // MARK: - Small UI Helpers
+
+    func ciStatusDot(_ ciState: String, p: NativePalette) -> some View {
+        let color: Color = switch ciState.lowercased() {
+        case "passing", "success": theme.swiftUIColor("state-done", fallback: .green)
+        case "failing", "failure", "error": theme.swiftUIColor("pill-blocked-fg", fallback: .red)
+        case "pending", "in_progress", "queued": theme.swiftUIColor("state-human", fallback: .orange)
+        default: p.tertiaryText
+        }
+        return Circle()
+            .fill(color)
+            .frame(width: 8, height: 8)
+    }
+
+    func checkIcon(_ check: PRCheckRun, p: NativePalette) -> some View {
+        let conclusion = check.conclusion.lowercased()
+        let status = check.status.lowercased()
+        let (symbol, color): (String, Color) = {
+            if status != "completed" {
+                return ("clock.fill", theme.swiftUIColor("state-human", fallback: .orange))
+            }
+            if PRWorkbenchLogic.isCheckFailure(conclusion) {
+                return ("xmark.circle.fill", theme.swiftUIColor("pill-blocked-fg", fallback: .red))
+            }
+            if conclusion == "success" {
+                return ("checkmark.circle.fill", theme.swiftUIColor("state-done", fallback: .green))
+            }
+            return ("minus.circle.fill", p.tertiaryText)
+        }()
+        return Image(systemName: symbol)
+            .font(.system(size: 13))
+            .foregroundStyle(color)
+    }
+
+    func prStateLabel(_ pr: PRDetail) -> String {
+        if pr.merged { return "Merged" }
+        if pr.draft { return "Draft" }
+        return pr.state.isEmpty ? "Open" : pr.state.capitalized
+    }
+
+    func prStateTone(_ pr: PRDetail) -> String {
+        if pr.merged { return "review" }
+        if pr.draft { return "neutral" }
+        if pr.state.lowercased() == "closed" { return "blocked" }
+        return "done"
+    }
+}

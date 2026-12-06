@@ -195,8 +195,7 @@ private struct ChatTargetTickerView: View {
     }
 }
 
-/// Inline callout pill for persona decision narrations (`New approach:` / `Surprise:`), and the
-/// working card's live caption (`ChatLiveVoiceSlot`): a line streams in it and settles in place.
+/// Inline callout pill for persona decision narrations (`New approach:` / `Surprise:`).
 struct ChatNarrationCalloutView: View {
     @Environment(\.vesperTheme) private var theme
 
@@ -505,6 +504,14 @@ struct ChatTurnStepsCardView: View {
         let showThinking = showLiveThinking && !turn.thinkingBlocks.isEmpty
         if showThinking || !turn.steps.isEmpty || !turn.memoryDiffs.isEmpty || turn.recalledContext != nil {
             VStack(alignment: .leading, spacing: 6) {
+                if !turn.steps.isEmpty {
+                    let card = ChatFinishedTurnCardView(turn: turn, outcome: outcome)
+                    if let morphId, let morphNamespace {
+                        card.matchedGeometryEffect(id: morphId, in: morphNamespace, isSource: false)
+                    } else {
+                        card
+                    }
+                }
                 if let recalled = turn.recalledContext, !recalled.items.isEmpty {
                     ChatRecalledContextPillsView(chatId: chatId, recalled: recalled)
                 }
@@ -513,14 +520,6 @@ struct ChatTurnStepsCardView: View {
                         blocks: turn.thinkingBlocks,
                         thinkingDurationMs: turn.thinkingDurationMs
                     )
-                }
-                if !turn.steps.isEmpty {
-                    let card = ChatFinishedTurnCardView(turn: turn, outcome: outcome)
-                    if let morphId, let morphNamespace {
-                        card.matchedGeometryEffect(id: morphId, in: morphNamespace, isSource: false)
-                    } else {
-                        card
-                    }
                 }
                 if !turn.memoryDiffs.isEmpty {
                     ChatMemoryDiffPillsView(diffs: turn.memoryDiffs, personaId: personaId)
@@ -1130,6 +1129,9 @@ struct ChatLiveActivityCardView: View {
     var personas: [API.Persona] = []
     let fallbackSpeakerName: String
     var isStopping: Bool = false
+    /// True during the brief atomic handoff window after `session.state` flips idle while
+    /// `listChatMessages` is still returning the persisted reply row.
+    var isSettling: Bool = false
     /// The host pins this turn's plan above its composer, so the card can leave plan steps out.
     var pinsPlanBar: Bool = false
     /// Omit inline ` ```map ` cards and placeholders because the host renders them on a main map canvas.
@@ -1145,6 +1147,7 @@ struct ChatLiveActivityCardView: View {
     @State private var watchedKey: QueryKey?
     @State private var now = Date()
     @State private var showAllSteps = false
+    @State private var ribbonStepsExpanded = false
     @State private var cancellingTurn = false
 
     /// Fallback refetch interval when SSE `run.events` has been quiet; normal updates arrive immediately via SSE.
@@ -1171,8 +1174,17 @@ struct ChatLiveActivityCardView: View {
             secretApprovals: context.store.entry(API.listApiSecretApprovals(id: chatId)).data?.approvals ?? [],
             vmDepRequests: context.store.entry(API.listChatVMDependencies(id: chatId)).data?.requests ?? []
         )
-        let characterState = CharacterState.forActivity(activity.status.kind, awaiting: awaiting)
-        let sandboxPrep: SandboxPrepState? = mergedEvents.isEmpty && !isStopping ? context.sandboxPrep : nil
+        // Read only segment-boundary booleans from `ChatStreamingTurn` (never `rawTextRevision`),
+        // so tokens don't re-fold run events while still letting every harness signal live drafting.
+        let streamTurn = chatLiveStream(context, chatId: chatId, runId: runId)
+        let isDraftingProse = streamTurn?.isDraftingProse == true
+        let hasVisibleText = (streamTurn?.hasAnyText == true)
+            || (activity.openingLine?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+        let effectiveSceneKind: ActivitySceneKind = (isDraftingProse || isSettling) && activity.timingPhase != .tool && activity.status.kind == .thinking
+            ? .writingReply
+            : activity.status.kind
+        let characterState = CharacterState.forActivity(effectiveSceneKind, awaiting: awaiting)
+        let sandboxPrep: SandboxPrepState? = mergedEvents.isEmpty && !isStopping && !isSettling ? context.sandboxPrep : nil
         let liveTimerMs = activity.phaseElapsedMs ?? activity.elapsedMs
         let stageTint: Color = {
             if let sandboxPrep {
@@ -1190,8 +1202,26 @@ struct ChatLiveActivityCardView: View {
             if let sandboxPrep {
                 return sandboxPrep.stage == .failed ? "Sandbox failed" : "Waiting for sandbox"
             }
-            return resolvedPhaseBadge(activity: activity, awaiting: awaiting)
+            return resolvedPhaseBadge(activity: activity, awaiting: awaiting, isDraftingProse: isDraftingProse)
         }()
+        let alertNotices = activity.runnerNotices.filter { $0.tone == .warning || $0.tone == .danger }
+        let isQuietOrStuck = activity.liveness?.isQuiet == true || activity.quiet
+        let canCompactToRibbon = ChatLiveCaptionLogic.shouldCompactBottomDiorama(
+            hasVisibleText: hasVisibleText,
+            isDraftingProse: isDraftingProse,
+            timingPhase: activity.timingPhase,
+            isSettling: isSettling,
+            isStopping: isStopping,
+            awaitingApproval: awaiting,
+            hasSandboxPrep: sandboxPrep != nil,
+            hasSubagents: !activity.subagents.isEmpty,
+            hasActiveScript: activity.activeScript != nil,
+            hasPRGateLive: activity.prGateLive != nil,
+            hasAlertNotices: !alertNotices.isEmpty,
+            isQuietOrStuck: isQuietOrStuck,
+            stepsExpandedByUser: false
+        )
+        let useCompactRibbon = canCompactToRibbon && !ribbonStepsExpanded
         let secondaryTimingLine: String? = {
             var parts: [String] = []
             if let total = activity.elapsedMs, let phase = activity.phaseElapsedMs, total - phase >= 1000 {
@@ -1269,153 +1299,166 @@ struct ChatLiveActivityCardView: View {
                     }
                 }
 
-                // Aligned cleanly with assistant reply content & finished turn strip
-                VStack(alignment: .leading, spacing: 8) {
-                if let recalled = activity.recalledContext, !recalled.items.isEmpty {
-                    ChatRecalledContextPillsView(chatId: chatId, recalled: recalled)
-                }
+                // 3B Text-First + Bottom Diorama: streamed text stays pinned at the top while
+                // the animated diorama rides cleanly underneath (0 pt vertical drift on prose).
+                VStack(alignment: .leading, spacing: 10) {
+                    ChatLiveStreamCanvasView(
+                        chatId: chatId,
+                        runId: runId,
+                        chatEnteredAt: chatEnteredAt,
+                        confirmedOpening: activity.openingLine,
+                        suppressInlineMaps: suppressInlineMaps,
+                        onTextGrowth: onLiveTextGrowth
+                    )
 
-                // The turn's first line streams above the card and stays there, which is where
-                // the finished turn stores it (or renders the reply, for a turn without tools).
-                ChatLiveOpeningSlot(
-                    chatId: chatId,
-                    runId: runId,
-                    chatEnteredAt: chatEnteredAt,
-                    confirmedOpening: activity.openingLine,
-                    suppressInlineMaps: suppressInlineMaps,
-                    onTextGrowth: onLiveTextGrowth
-                )
+                    let cockpitCard = VStack(alignment: .leading, spacing: 0) {
+                        // Main Diorama + Telemetry Split (width-driven so long wrapping text stays side-by-side)
+                        ChatLiveStageSplitLayout {
+                            ActivitySceneView(
+                                kind: effectiveSceneKind,
+                                stopping: isStopping || isSettling,
+                                width: 136,
+                                height: 76,
+                                stageStyle: .diorama(tint: stageTint, ambientPulse: !isStopping && !isSettling, fillWidth: true)
+                            )
+                            Rectangle()
+                                .fill(theme.swiftUIColor("border-subtle", fallback: p.border))
+                            telemetryPane(
+                                activity: activity,
+                                stageTint: stageTint,
+                                palette: p,
+                                hasVisibleText: hasVisibleText,
+                                canCollapseToRibbon: canCompactToRibbon && ribbonStepsExpanded
+                            )
+                        }
 
-                let cockpitCard = VStack(alignment: .leading, spacing: 0) {
-                    // Main Diorama + Telemetry Split (width-driven so long wrapping text stays side-by-side)
-                    ChatLiveStageSplitLayout {
-                        ActivitySceneView(
-                            kind: activity.status.kind,
-                            stopping: isStopping,
-                            width: 136,
-                            height: 76,
-                            stageStyle: .diorama(tint: stageTint, ambientPulse: !isStopping, fillWidth: true)
-                        )
-                        Rectangle()
-                            .fill(theme.swiftUIColor("border-subtle", fallback: p.border))
-                        telemetryPane(activity: activity, stageTint: stageTint, palette: p)
-                    }
+                        // Inline parallel subagent swimlanes
+                        if !activity.subagents.isEmpty {
+                            Divider()
+                            ChatSubagentLanesView(lanes: activity.subagents, now: now, live: !isStopping)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 9)
+                        }
 
-                    // Inline parallel subagent swimlanes
-                    if !activity.subagents.isEmpty {
-                        Divider()
-                        ChatSubagentLanesView(lanes: activity.subagents, now: now, live: !isStopping)
+                        // Code Mode `run_script`: the calls inside a script never reach the harness's
+                        // own tool stream, so the card shows them here as they run.
+                        if let script = activity.activeScript {
+                            Divider()
+                            ChatScriptLiveSectionView(script: script, now: now, live: !isStopping)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 9)
+                        }
+
+                        // Inline runner environment notices (conflict recovery, service failures, Docker unavailable)
+                        if !alertNotices.isEmpty {
+                            Divider()
+                            ChatRunnerNoticeBannersView(notices: alertNotices)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                        }
+
+                        // Live animated PR quality gates checklist (mid-turn run_pr_gates or Runner.stage)
+                        if let prGateLive = activity.prGateLive {
+                            Divider()
+                            ChatPRGatesWorkingSectionView(
+                                state: prGateLive,
+                                live: !isStopping,
+                                now: now,
+                                onInspectLogs: { context.showLogs() },
+                                onCancelTurn: { cancelActiveTurn() },
+                                onOpenDraftPR: { context.openExternal($0) }
+                            )
                             .padding(.horizontal, 12)
-                            .padding(.vertical, 9)
-                    }
+                            .padding(.vertical, 10)
+                        }
 
-                    // Code Mode `run_script`: the calls inside a script never reach the harness's
-                    // own tool stream, so the card shows them here as they run.
-                    if let script = activity.activeScript {
-                        Divider()
-                        ChatScriptLiveSectionView(script: script, now: now, live: !isStopping)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 9)
-                    }
-
-                    // Inline runner environment notices (conflict recovery, service failures, Docker unavailable)
-                    let alertNotices = activity.runnerNotices.filter { $0.tone == .warning || $0.tone == .danger }
-                    if !alertNotices.isEmpty {
-                        Divider()
-                        ChatRunnerNoticeBannersView(notices: alertNotices)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                    }
-
-                    // Live animated PR quality gates checklist (mid-turn run_pr_gates or Runner.stage)
-                    if let prGateLive = activity.prGateLive {
-                        Divider()
-                        ChatPRGatesWorkingSectionView(
-                            state: prGateLive,
-                            live: !isStopping,
-                            now: now,
-                            onInspectLogs: { context.showLogs() },
-                            onCancelTurn: { cancelActiveTurn() },
-                            onOpenDraftPR: { context.openExternal($0) }
-                        )
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 10)
-                    }
-
-                    // Smart plan deduplication: when ChatPinnedPlanChecklistBar is already visible
-                    // directly above the composer, omit the echoed plan row here and show only planless steps.
-                    if !deduplicatePlanSteps && !displaySteps.isEmpty {
-                        Divider()
-                        VStack(alignment: .leading, spacing: 5) {
-                            if !showAllSteps && folded.earlier > 0 {
-                                Button("Show \(folded.earlier) earlier step\(folded.earlier == 1 ? "" : "s")") {
-                                    showAllSteps = true
+                        // Smart plan deduplication: when ChatPinnedPlanChecklistBar is already visible
+                        // directly above the composer, omit the echoed plan row here and show only planless steps.
+                        if !deduplicatePlanSteps && !displaySteps.isEmpty {
+                            Divider()
+                            VStack(alignment: .leading, spacing: 5) {
+                                if !showAllSteps && folded.earlier > 0 {
+                                    Button("Show \(folded.earlier) earlier step\(folded.earlier == 1 ? "" : "s")") {
+                                        showAllSteps = true
+                                    }
+                                    .buttonStyle(.plain)
+                                    .font(.system(size: theme.pointSize(.micro)))
+                                    .foregroundStyle(p.accent)
                                 }
-                                .buttonStyle(.plain)
-                                .font(.system(size: theme.pointSize(.micro)))
-                                .foregroundStyle(p.accent)
+                                ForEach(displaySteps, id: \.key) { step in
+                                    ChatTurnStepRowView(step: step, live: !isStopping)
+                                }
                             }
-                            ForEach(displaySteps, id: \.key) { step in
-                                ChatTurnStepRowView(step: step, live: !isStopping)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 9)
+                        }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .background {
+                        // Shadow belongs on the static opaque backdrop shape outside clipShape, not on
+                        // the container VStack: shadowing the VStack forces Core Animation to flatten and
+                        // re-blur the animated diorama stage offscreen on every frame.
+                        RoundedRectangle(cornerRadius: 12)
+                            .fill(theme.swiftUIColor("surface-raised", fallback: p.surface))
+                            .shadow(
+                                color: (isStopping || isSettling ? Color.clear : stageTint.opacity(theme.mode == .dark ? 0.10 : 0.06)),
+                                radius: 10,
+                                y: 2
+                            )
+                    }
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12)
+                            .stroke(
+                                isStopping || isSettling
+                                    ? p.border
+                                    : stageTint.opacity(theme.mode == .dark ? 0.32 : 0.24),
+                                lineWidth: 1
+                            )
+                    )
+
+                    if let sandboxPrep {
+                        ChatSandboxHandoffCardView(
+                            prep: sandboxPrep,
+                            onShowLogs: { context.showLogs() },
+                            onRestartStack: { context.restartStack() }
+                        )
+                    } else {
+                        let bottomStage = VStack(alignment: .leading, spacing: 0) {
+                            if useCompactRibbon {
+                                compactDraftingRibbon(
+                                    activity: activity,
+                                    sceneKind: effectiveSceneKind,
+                                    stageTint: stageTint,
+                                    palette: p
+                                )
+                                .transition(.opacity)
+                            } else {
+                                cockpitCard
+                                    .transition(.opacity)
                             }
                         }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 9)
+                        .animation(reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.88), value: useCompactRibbon)
+
+                        if let morphId, let morphNamespace {
+                            bottomStage.matchedGeometryEffect(id: morphId, in: morphNamespace, isSource: true)
+                        } else {
+                            bottomStage
+                        }
+                    }
+
+                    if let recalled = activity.recalledContext, !recalled.items.isEmpty {
+                        ChatRecalledContextPillsView(chatId: chatId, recalled: recalled)
+                    }
+
+                    if shouldShowLiveThinking {
+                        ChatLiveThinkingStreamView(
+                            blocks: activity.thinkingBlocks,
+                            activeDetail: activeThinkingDetail,
+                            isActivelyThinking: activity.timingPhase == .thinking && !isStopping && !isSettling,
+                            thinkingDurationMs: activity.thinkingDurationMs
+                        )
                     }
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 12))
-                .background {
-                    // Shadow belongs on the static opaque backdrop shape outside clipShape, not on
-                    // the container VStack: shadowing the VStack forces Core Animation to flatten and
-                    // re-blur the animated diorama stage offscreen on every frame.
-                    RoundedRectangle(cornerRadius: 12)
-                        .fill(theme.swiftUIColor("surface-raised", fallback: p.surface))
-                        .shadow(
-                            color: (isStopping ? Color.clear : stageTint.opacity(theme.mode == .dark ? 0.10 : 0.06)),
-                            radius: 10,
-                            y: 2
-                        )
-                }
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12)
-                        .stroke(
-                            isStopping
-                                ? p.border
-                                : stageTint.opacity(theme.mode == .dark ? 0.32 : 0.24),
-                            lineWidth: 1
-                        )
-                )
-
-                if let sandboxPrep {
-                    ChatSandboxHandoffCardView(
-                        prep: sandboxPrep,
-                        onShowLogs: { context.showLogs() },
-                        onRestartStack: { context.restartStack() }
-                    )
-                } else if let morphId, let morphNamespace {
-                    cockpitCard.matchedGeometryEffect(id: morphId, in: morphNamespace, isSource: true)
-                } else {
-                    cockpitCard
-                }
-
-                if shouldShowLiveThinking {
-                    ChatLiveThinkingStreamView(
-                        blocks: activity.thinkingBlocks,
-                        activeDetail: activeThinkingDetail,
-                        isActivelyThinking: activity.timingPhase == .thinking && !isStopping,
-                        thinkingDurationMs: activity.thinkingDurationMs
-                    )
-                }
-
-                ChatLiveReplySlot(
-                    chatId: chatId,
-                    runId: runId,
-                    chatEnteredAt: chatEnteredAt,
-                    confirmedOpening: activity.openingLine,
-                    suppressInlineMaps: suppressInlineMaps,
-                    onTextGrowth: onLiveTextGrowth
-                )
-            }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -1426,7 +1469,13 @@ struct ChatLiveActivityCardView: View {
         .onDisappear { ChatCompanions.companion(for: chatId).work = nil }
         .onChange(of: since) { _, _ in
             showAllSteps = false
+            ribbonStepsExpanded = false
             now = Date()
+        }
+        .onChange(of: activity.timingPhase) { _, nextPhase in
+            if nextPhase == .tool {
+                ribbonStepsExpanded = false
+            }
         }
         .task(id: "\(runId ?? "")|\(since ?? "")") {
             watchRunEvents()
@@ -1440,13 +1489,93 @@ struct ChatLiveActivityCardView: View {
         }
     }
 
-    private func telemetryPane(
+    /// Sleek 38pt live mini-diorama ribbon shown beneath streaming prose while calmly drafting or
+    /// settling (3B). Keeps the animated `ActivitySceneView` alive and lets the person expand the
+    /// full cockpit/step list on demand without ever shifting text above.
+    private func compactDraftingRibbon(
         activity: ChatTurnActivity,
+        sceneKind: ActivitySceneKind,
         stageTint: Color,
         palette p: NativePalette
     ) -> some View {
+        let label: String = {
+            if isSettling {
+                if activity.toolCallCount > 0 {
+                    return "Finishing turn · \(activity.toolCallCount) \(activity.toolCallCount == 1 ? "tool" : "tools") done"
+                }
+                return "Finishing turn…"
+            }
+            if activity.toolCallCount > 0 {
+                return "Drafting reply · \(activity.toolCallCount) \(activity.toolCallCount == 1 ? "tool" : "tools") done"
+            }
+            return "Drafting reply…"
+        }()
+
+        return HStack(spacing: 0) {
+            ActivitySceneView(
+                kind: sceneKind,
+                stopping: isStopping || isSettling,
+                width: 56,
+                height: 36,
+                stageStyle: .diorama(tint: stageTint, ambientPulse: !isStopping && !isSettling, fillWidth: false)
+            )
+            Rectangle()
+                .fill(theme.swiftUIColor("border-subtle", fallback: p.border))
+                .frame(width: 1)
+
+            HStack(spacing: 8) {
+                Text(label)
+                    .font(.system(size: theme.pointSize(.small), weight: .medium))
+                    .foregroundStyle(p.secondaryText)
+                    .lineLimit(1)
+
+                Spacer(minLength: 8)
+
+                if !activity.steps.isEmpty {
+                    Button {
+                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
+                            ribbonStepsExpanded = true
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text("\(activity.steps.count) \(activity.steps.count == 1 ? "step" : "steps")")
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 9, weight: .semibold))
+                        }
+                        .font(.system(size: theme.pointSize(.micro), weight: .medium))
+                        .foregroundStyle(p.tertiaryText)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 12)
+        }
+        .frame(height: 38)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .background {
+            RoundedRectangle(cornerRadius: 12)
+                .fill(theme.swiftUIColor("surface-raised", fallback: p.surface))
+        }
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(
+                    isSettling ? p.border : stageTint.opacity(theme.mode == .dark ? 0.26 : 0.20),
+                    lineWidth: 1
+                )
+        )
+    }
+
+    private func telemetryPane(
+        activity: ChatTurnActivity,
+        stageTint: Color,
+        palette p: NativePalette,
+        hasVisibleText: Bool,
+        canCollapseToRibbon: Bool
+    ) -> some View {
         let headline: String = {
             if isStopping { return "Stopping turn…" }
+            if isSettling { return "Finishing turn…" }
             let raw = activity.status.phrase
             guard !raw.isEmpty else { return "Working on it…" }
             return raw.prefix(1).uppercased() + raw.dropFirst() + "…"
@@ -1458,10 +1587,30 @@ struct ChatLiveActivityCardView: View {
         let hasEnvChips = !positiveNotices.isEmpty || (draftPRNum != nil && (draftPRUrl?.isEmpty == false))
 
         return VStack(alignment: .leading, spacing: 6) {
-            Text(headline)
-                .font(.system(size: theme.pointSize(.body), weight: .semibold))
-                .foregroundStyle(isStopping ? p.secondaryText : p.text)
-                .lineLimit(1)
+            HStack(spacing: 8) {
+                Text(headline)
+                    .font(.system(size: theme.pointSize(.body), weight: .semibold))
+                    .foregroundStyle(isStopping ? p.secondaryText : p.text)
+                    .lineLimit(1)
+
+                if canCollapseToRibbon {
+                    Spacer(minLength: 6)
+                    Button {
+                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
+                            ribbonStepsExpanded = false
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text("Compact")
+                            Image(systemName: "chevron.up")
+                                .font(.system(size: 8.5, weight: .semibold))
+                        }
+                        .font(.system(size: theme.pointSize(.micro), weight: .medium))
+                        .foregroundStyle(p.tertiaryText)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
 
             if !isStopping, let target = activity.activeTarget, !target.isEmpty {
                 ChatTargetTickerView(kind: activity.status.kind, target: target, tint: stageTint)
@@ -1477,14 +1626,11 @@ struct ChatLiveActivityCardView: View {
                 )
             }
 
-            ChatLiveVoiceSlot(
-                chatId: chatId,
-                runId: runId,
-                chatEnteredAt: chatEnteredAt,
-                confirmedOpening: activity.openingLine,
-                eventNarration: activity.latestNarration,
-                onTextGrowth: onLiveTextGrowth
-            )
+            // Streamed text now renders directly in `ChatLiveStreamCanvasView` above the card;
+            // keep tagged event narrations only when no streamed text is on screen yet (e.g. reconnect).
+            if !hasVisibleText, let narration = activity.latestNarration, narration.tag != nil {
+                ChatNarrationCalloutView(narration: narration, live: false)
+            }
 
             // Two-tier heartbeat escalation for non-PR-gate long-running commands
             // (active PR gate cards render their own richer inline heartbeat & controls).
@@ -1551,6 +1697,7 @@ struct ChatLiveActivityCardView: View {
         palette p: NativePalette
     ) -> Color {
         if isStopping { return p.tertiaryText }
+        if isSettling { return theme.swiftUIColor("state-done", fallback: p.accent) }
         if activity.liveness?.isStuck == true {
             return theme.swiftUIColor("pill-blocked-fg", fallback: .red)
         }
@@ -1571,9 +1718,11 @@ struct ChatLiveActivityCardView: View {
         return p.accent
     }
 
-    private func resolvedPhaseBadge(activity: ChatTurnActivity, awaiting: Bool) -> String {
+    private func resolvedPhaseBadge(activity: ChatTurnActivity, awaiting: Bool, isDraftingProse: Bool) -> String {
         if isStopping { return "Stopping" }
+        if isSettling { return "Finishing" }
         if awaiting { return "Needs you" }
+        if isDraftingProse && activity.timingPhase != .tool { return "Drafting" }
         switch activity.timingPhase {
         case .thinking: return "Thinking"
         case .tool: return "Working"

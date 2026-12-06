@@ -14,8 +14,7 @@
   },
   "dependencies": {
     "@resvg/resvg-js": "2.6.2",
-    "elkjs": "^0.12.2",
-    "pdfjs-dist": "^6.5.438"
+    "elkjs": "^0.12.2"
   },
   "devDependencies": {
     "@types/node": "^20",

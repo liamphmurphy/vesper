@@ -15,7 +15,7 @@ dev-infra-stop: ## Stop the local dev Postgres (data is kept)
 	@scripts/dev-postgres.sh stop
 
 API_PORT ?= 8000
-WEB_PORT ?= 3000
+WORKER_PORT ?= 3000
 # A key in the environment wins over .env.
 SECRETS_KEY ?= $(shell sed -n 's/^SECRETS_KEY=//p' .env 2>/dev/null)
 export SECRETS_KEY
@@ -24,10 +24,10 @@ RUNNER_MAX_CONCURRENT ?= 8
 export RUNNER_MAX_CONCURRENT API_PORT
 
 signin: ## Print a one-time link that signs a browser in to Vesper (against the dev database)
-	cd server && WEB_URL=$${WEB_URL:-http://localhost:$(WEB_PORT)} go run ./cmd/vesper sign-in-link
+	cd server && WEB_URL=$${WEB_URL:-http://localhost:$(API_PORT)} go run ./cmd/vesper sign-in-link
 
-stop-dev: ## Kill whatever is listening on the API and web dev ports (left over from an earlier run)
-	@for port in $(API_PORT) $(WEB_PORT); do \
+stop-dev: ## Kill whatever is listening on the API and design worker ports (left over from an earlier run)
+	@for port in $(API_PORT) $(WORKER_PORT); do \
 	  pids=$$(lsof -nP -tiTCP:$$port -sTCP:LISTEN 2>/dev/null); \
 	  [ -z "$$pids" ] && continue; \
 	  for pid in $$pids; do echo "stopping existing process on :$$port — $$(ps -o command= -p $$pid)"; done; \
@@ -44,7 +44,7 @@ dev: dev-infra stop-dev ## Local Postgres, API (hot reload) + headless design wo
 
 api: ## Run the API (hot reload if air is installed: go install github.com/air-verse/air@latest)
 	cd server && export PUBLIC_URL=$${PUBLIC_URL:-http://localhost:8000} WEB_URL=$${WEB_URL:-http://localhost:$(API_PORT)} \
-	  DESIGN_WORKER_TOKEN=$${DESIGN_WORKER_TOKEN:-vesper-local-design-worker} DESIGN_WORKER_URL=$${DESIGN_WORKER_URL:-http://localhost:$(WEB_PORT)/internal/designs}; \
+	  DESIGN_WORKER_TOKEN=$${DESIGN_WORKER_TOKEN:-vesper-local-design-worker} DESIGN_WORKER_URL=$${DESIGN_WORKER_URL:-http://localhost:$(WORKER_PORT)/internal/designs}; \
 	  if command -v air >/dev/null; then air; else go run ./cmd/vesper serve; fi
 
 runner: ## Run a runner on the host (RUNNER_BACKEND=microvm needs the app's kernel and rootfs; =fake needs RUNNER_CLAUDE_BIN/RUNNER_CODEX_BIN)

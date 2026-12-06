@@ -22,6 +22,8 @@ struct InboxConsolidatedRedirectView: View {
 struct HomeScreen: View {
     @Environment(NativeScreenContext.self) private var context
     @Environment(\.vesperTheme) private var theme
+    @AppStorage(AppsHomeLogic.showSecondaryToolsDefaultsKey) private var showSecondaryTools = false
+    @AppStorage(AppsHomeLogic.pinnedSecondaryToolsDefaultsKey) private var pinnedSecondaryToolsRaw = ""
 
     @State private var lens: HomeLens = {
         if let raw = UserDefaults.standard.string(forKey: HomeLogic.lensDefaultsKey),
@@ -939,13 +941,16 @@ struct HomeScreen: View {
 
     private func buildChrome(summary: HomeSummary?, spaces: [API.ChatSpace]) -> NativeChrome {
         let devEnabled = context.store.entry(Self.devWorkspaceRequest).data?.enabled ?? false
+        let optedInHrefs = AppsHomeLogic.decodePinnedToolHrefs(pinnedSecondaryToolsRaw)
         return NativeChrome(
             title: "Home",
             navigator: HomeLogic.navModel(
                 summary: summary,
                 spaces: spaces,
                 lens: lens,
-                devWorkspaceEnabled: devEnabled
+                devWorkspaceEnabled: devEnabled,
+                showSecondaryTools: showSecondaryTools,
+                optedInToolHrefs: optedInHrefs
             )
         )
     }

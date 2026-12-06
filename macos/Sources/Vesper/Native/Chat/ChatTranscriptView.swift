@@ -64,6 +64,9 @@ struct ChatTranscriptView: View {
     @State private var dismissedSuggestedMessageId: String?
     @State private var sendingSuggestedPrompt = false
     @State private var suggestedPromptError: String?
+    /// Keeps the live turn identity anchored across the brief handoff window where `getChat`
+    /// flips `state == .idle` before `listChatMessages` finishes delivering the persisted reply.
+    @State private var heldLiveTurn: (chatId: String, runId: String?, since: String?)? = nil
 
     private var messagesRequest: APIRequest<API.ListChatMessagesResponse> {
         API.listChatMessages(id: chatId, limit: 200)
@@ -189,6 +192,37 @@ struct ChatTranscriptView: View {
             && !sessionEntry.isFromCache
             && !sessionEntry.isInvalidated
             && !sessionEntry.isFetching
+        let messagesAuthoritative = messagesEntry.hasData
+            && !messagesEntry.isFromCache
+            && !messagesEntry.isInvalidated
+            && !messagesEntry.isFetching
+            && (messagesEntry.data?.hasMore == true || (session?.messageCount ?? 0) <= messages.count)
+        let effectiveLiveRunId = isRunning ? session?.currentRunId : (heldLiveTurn?.chatId == chatId ? (heldLiveTurn?.runId ?? session?.currentRunId) : session?.currentRunId)
+        let effectiveLiveSince = isRunning ? liveSince : (heldLiveTurn?.chatId == chatId ? (heldLiveTurn?.since ?? liveSince) : liveSince)
+        // Short-circuit when `isRunning` is true so `ChatTranscriptView.body` never subscribes to
+        // `chatStreams` during active streaming; when idle, check synchronously so the live turn
+        // unmounts on the exact frame the persisted reply arrives (0 blank frames, 0 duplicates).
+        let showLiveTurn: Bool = {
+            if isRunning { return true }
+            let activeStream = context.chatStreams.stream(for: chatId)
+            let hasMatchingStream: Bool = {
+                guard let activeStream else { return false }
+                guard let effectiveLiveRunId, !effectiveLiveRunId.isEmpty, !activeStream.runId.isEmpty else { return true }
+                return activeStream.runId == effectiveLiveRunId
+            }()
+            let streamSuperseded = context.chatStreams.isSuperseded(
+                chatId: chatId,
+                runId: effectiveLiveRunId,
+                messages: messages
+            )
+            return ChatStreamStore.shouldKeepLiveTurnMounted(
+                isRunning: false,
+                wasShowingLiveTurn: heldLiveTurn?.chatId == chatId,
+                hasActiveStream: hasMatchingStream,
+                streamSuperseded: streamSuperseded,
+                messagesAuthoritative: messagesAuthoritative
+            )
+        }()
         let queuedFollowups = store.entry(API.listChatFollowups(id: chatId)).data?.followups ?? []
         let suggestedClickAction = ChatSuggestedPromptsPreference.ClickAction(rawValue: suggestedPromptClickActionRaw) ?? .send
         let activeSuggestions = ChatSuggestedPromptsLogic.active(
@@ -350,19 +384,20 @@ struct ChatTranscriptView: View {
                             }
 
                             VStack(alignment: .leading, spacing: 18) {
-                                if isRunning {
+                                if showLiveTurn {
                                     ChatLiveActivityCardView(
                                         chatId: chatId,
-                                        runId: session?.currentRunId,
-                                        since: liveSince,
+                                        runId: effectiveLiveRunId,
+                                        since: effectiveLiveSince,
                                         waitingForMessages: waitingForMessages,
                                         speaker: session?.speaker ?? session?.persona,
                                         personas: personas,
                                         fallbackSpeakerName: session?.agent.name ?? "Assistant",
                                         isStopping: isStopping,
+                                        isSettling: !isRunning,
                                         pinsPlanBar: pinsPlanBar,
                                         suppressInlineMaps: suppressInlineMaps,
-                                        morphId: liveSince.map { "turn-card-\($0)" },
+                                        morphId: effectiveLiveSince.map { "turn-card-\($0)" },
                                         morphNamespace: activityMorphNamespace,
                                         avatarSize: chatAvatarSize,
                                         chatEnteredAt: chatEnteredAt,
@@ -374,12 +409,19 @@ struct ChatTranscriptView: View {
                                             proxy.scrollTo("transcript-bottom", anchor: .bottom)
                                         }
                                     )
-                                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.985, anchor: .top)))
+                                    .transition(.asymmetric(
+                                        insertion: reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.985, anchor: .top)),
+                                        removal: .identity
+                                    ))
                                     .id("live-activity")
-                                    ChatLiveAsidesView(parentChatId: chatId, asides: liveAsides)
+                                    if isRunning {
+                                        ChatLiveAsidesView(parentChatId: chatId, asides: liveAsides)
+                                    }
                                 }
                             }
-                            .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.86), value: isRunning)
+                            // Animate turn start only; handoff to the persisted row must unmount
+                            // synchronously on the swap frame so streamed text never ghosts twice.
+                            .animation(showLiveTurn && !reduceMotion ? .spring(response: 0.34, dampingFraction: 0.86) : nil, value: showLiveTurn)
                             if !pushes.live.isEmpty {
                                 ChatPushRequestStackView(requests: pushes.live, avatarSize: chatAvatarSize)
                             }
@@ -508,6 +550,7 @@ struct ChatTranscriptView: View {
                         chatEnteredAt = Date()
                         dismissedSuggestedMessageId = nil
                         suggestedPromptError = nil
+                        heldLiveTurn = nil
                     }
                     .onChange(of: isSendingMessage) { _, sending in
                         if sending {
@@ -524,13 +567,19 @@ struct ChatTranscriptView: View {
                             proxy.scrollTo("transcript-bottom", anchor: .bottom)
                         }
                     }
-                    .onChange(of: "\(chatId)|\(isRunning)|\(sessionAuthoritative)|\(session?.currentRunId ?? "")|\(messages.last?.id ?? "")", initial: true) { _, _ in
+                    .onChange(of: "\(chatId)|\(isRunning)|\(showLiveTurn)|\(sessionAuthoritative)|\(messagesAuthoritative)|\(session?.currentRunId ?? "")|\(messages.count)|\(messages.last?.id ?? "")", initial: true) { _, _ in
+                        if isRunning {
+                            heldLiveTurn = (chatId: chatId, runId: session?.currentRunId, since: liveSince)
+                        } else if !showLiveTurn {
+                            heldLiveTurn = nil
+                        }
                         context.chatStreams.reconcile(
                             chatId: chatId,
-                            runId: session?.currentRunId,
+                            runId: effectiveLiveRunId,
                             isRunning: isRunning,
                             messages: messages,
-                            isAuthoritative: sessionAuthoritative
+                            isAuthoritative: sessionAuthoritative,
+                            messagesAuthoritative: messagesAuthoritative
                         )
                     }
                     .onChange(of: messages.last?.id) { oldId, lastId in
@@ -565,12 +614,13 @@ struct ChatTranscriptView: View {
                         } else if wasRunning {
                             context.chatStreams.reconcile(
                                 chatId: chatId,
-                                runId: session?.currentRunId,
+                                runId: effectiveLiveRunId,
                                 isRunning: false,
                                 messages: messages,
-                                isAuthoritative: true
+                                isAuthoritative: true,
+                                messagesAuthoritative: messagesAuthoritative
                             )
-                            let finishedRunId = session?.currentRunId ?? messages.last(where: { $0.runId != nil })?.runId
+                            let finishedRunId = effectiveLiveRunId ?? messages.last(where: { $0.runId != nil })?.runId
                             if let finishedRunId, !finishedRunId.isEmpty {
                                 Task { _ = await context.store.refetch(API.listRunEvents(id: finishedRunId)) }
                             }
@@ -1350,96 +1400,98 @@ private struct ChatMessageRowView: View, Equatable {
                     }
 
                     VStack(alignment: .leading, spacing: 10) {
-                    if let turnWindow, let runId = message.runId, !runId.isEmpty {
-                        ChatTurnStepsCardView(
-                            chatId: chatId,
-                            runId: runId,
-                            outcome: .done,
-                            since: turnWindow.since,
-                            until: message.createdAt,
-                            end: APIDate.epoch(message.createdAt),
-                            personaId: personaId,
-                            morphId: turnWindow.since.map { "turn-card-\($0)" },
-                            morphNamespace: morphNamespace
-                        )
-                    }
-
-                    // A reply that just arrived reveals word by word while the persona talks; a click
-                    // shows the rest. Once revealed it renders its cards and fences as usual.
-                    let companion = ChatCompanions.companion(for: chatId)
-                    if companion.revealingId == message.id {
-                        MarkdownView(markdown: companion.shown, textStyle: .chat, chat: true, citations: citationNumbers, findRow: findRow, onLinkWithAnchor: handleMarkdownLink)
-                            .contentShape(Rectangle())
-                            .onTapGesture { companion.finishReveal() }
-                    } else if isReplyCollapsed && isFoldableReply {
-                        let collapsedText = foldableBody
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text(ChatReplyFoldingLogic.collapsedPreview(collapsedText))
-                                .font(.system(size: theme.pointSize(.small)))
-                                .foregroundStyle(p.secondaryText)
-                                .lineLimit(5)
-                            Button {
-                                isReplyCollapsed = false
-                            } label: {
-                                Label("Expand full reply (\(ChatReplyFoldingLogic.lineCount(collapsedText)) lines)", systemImage: "arrow.up.left.and.arrow.down.right")
+                        // A reply that just arrived reveals word by word while the persona talks; a click
+                        // shows the rest. Once revealed it renders its cards and fences as usual.
+                        let companion = ChatCompanions.companion(for: chatId)
+                        if companion.revealingId == message.id {
+                            MarkdownView(markdown: companion.shown, textStyle: .chat, chat: true, citations: citationNumbers, findRow: findRow, onLinkWithAnchor: handleMarkdownLink)
+                                .contentShape(Rectangle())
+                                .onTapGesture { companion.finishReveal() }
+                        } else if isReplyCollapsed && isFoldableReply {
+                            let collapsedText = foldableBody
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(ChatReplyFoldingLogic.collapsedPreview(collapsedText))
+                                    .font(.system(size: theme.pointSize(.small)))
+                                    .foregroundStyle(p.secondaryText)
+                                    .lineLimit(5)
+                                Button {
+                                    isReplyCollapsed = false
+                                } label: {
+                                    Label("Expand full reply (\(ChatReplyFoldingLogic.lineCount(collapsedText)) lines)", systemImage: "arrow.up.left.and.arrow.down.right")
+                                }
+                                .buttonStyle(.vesper())
                             }
-                            .buttonStyle(.vesper())
-                        }
-                        .padding(12)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(p.surface, in: RoundedRectangle(cornerRadius: 10))
-                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border))
-                    } else {
-                        if parsed.segments.isEmpty && parsed.suppressedMapCount > 0 {
-                            Text("Updated the map.")
-                                .font(.system(size: theme.pointSize(.small)))
-                                .foregroundStyle(p.secondaryText)
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(p.surface, in: RoundedRectangle(cornerRadius: 10))
+                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border))
                         } else {
-                            ForEach(Array(parsed.segments.enumerated()), id: \.offset) { _, segment in
-                                segmentView(segment, citationNumbers: citationNumbers)
+                            if parsed.segments.isEmpty && parsed.suppressedMapCount > 0 {
+                                Text("Updated the map.")
+                                    .font(.system(size: theme.pointSize(.small)))
+                                    .foregroundStyle(p.secondaryText)
+                            } else {
+                                ForEach(Array(parsed.segments.enumerated()), id: \.offset) { _, segment in
+                                    segmentView(segment, citationNumbers: citationNumbers)
+                                }
+                            }
+                            if !parsed.entityRefs.isEmpty {
+                                ChatEntityCardsStripView(refs: parsed.entityRefs)
+                            }
+                            if isFoldableReply {
+                                HStack(spacing: 10) {
+                                    Button {
+                                        isReplyCollapsed = true
+                                        onScrollToSelf()
+                                    } label: {
+                                        Label("Collapse reply", systemImage: "arrow.down.right.and.arrow.up.left")
+                                            .font(.system(size: theme.pointSize(.micro)))
+                                            .foregroundStyle(p.tertiaryText)
+                                    }
+                                    .buttonStyle(.plain)
+
+                                    Button {
+                                        onScrollToSelf()
+                                    } label: {
+                                        Label("Jump to top", systemImage: "arrow.up")
+                                            .font(.system(size: theme.pointSize(.micro)))
+                                            .foregroundStyle(p.tertiaryText)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                .padding(.top, 2)
                             }
                         }
-                        if !parsed.entityRefs.isEmpty {
-                            ChatEntityCardsStripView(refs: parsed.entityRefs)
-                        }
-                        if isFoldableReply {
-                            HStack(spacing: 10) {
-                                Button {
-                                    isReplyCollapsed = true
-                                    onScrollToSelf()
-                                } label: {
-                                    Label("Collapse reply", systemImage: "arrow.down.right.and.arrow.up.left")
-                                        .font(.system(size: theme.pointSize(.micro)))
-                                        .foregroundStyle(p.tertiaryText)
-                                }
-                                .buttonStyle(.plain)
 
-                                Button {
-                                    onScrollToSelf()
-                                } label: {
-                                    Label("Jump to top", systemImage: "arrow.up")
-                                        .font(.system(size: theme.pointSize(.micro)))
-                                        .foregroundStyle(p.tertiaryText)
-                                }
-                                .buttonStyle(.plain)
+                        if let attachments = message.attachments, !attachments.isEmpty {
+                            ForEach(attachments, id: \.id) { att in
+                                ChatAttachmentCardView(attachment: att)
                             }
-                            .padding(.top, 2)
                         }
-                    }
-
-                    if let attachments = message.attachments, !attachments.isEmpty {
-                        ForEach(attachments, id: \.id) { att in
-                            ChatAttachmentCardView(attachment: att)
+                        ForEach(audios, id: \.id) { audio in
+                            ChatAudioCardView(chatId: chatId, audio: audio)
                         }
-                    }
-                    ForEach(audios, id: \.id) { audio in
-                        ChatAudioCardView(chatId: chatId, audio: audio)
-                    }
-                    ForEach(videos, id: \.id) { video in
-                        ChatVideoCardView(chatId: chatId, video: video)
-                    }
+                        ForEach(videos, id: \.id) { video in
+                            ChatVideoCardView(chatId: chatId, video: video)
+                        }
 
-                    ChatSourcesChipsView(sources: parsed.sources, citations: message.citations ?? [], messageId: message.id)
+                        // 3B Text-First + Bottom Activity: settled turn strip sits directly beneath
+                        // the reply body, matching the live bottom diorama with 0 pt vertical shift.
+                        if let turnWindow, let runId = message.runId, !runId.isEmpty {
+                            ChatTurnStepsCardView(
+                                chatId: chatId,
+                                runId: runId,
+                                outcome: .done,
+                                since: turnWindow.since,
+                                until: message.createdAt,
+                                end: APIDate.epoch(message.createdAt),
+                                personaId: personaId,
+                                morphId: turnWindow.since.map { "turn-card-\($0)" },
+                                morphNamespace: morphNamespace
+                            )
+                        }
+
+                        ChatSourcesChipsView(sources: parsed.sources, citations: message.citations ?? [], messageId: message.id)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)

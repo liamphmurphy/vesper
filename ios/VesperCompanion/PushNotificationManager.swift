@@ -10,6 +10,7 @@ final class CompanionAppDelegate: NSObject, UIApplicationDelegate {
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
+        CompanionDiagnostics.collector.start()
         Task { @MainActor in
             PushNotificationManager.shared.installNotificationCenterDelegate()
         }

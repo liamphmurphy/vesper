@@ -1240,87 +1240,42 @@ public enum MailClientAPI {
 
     /// GET /api/v1/mail/providers
     public static func providers() -> APIRequest<MailProvidersResponse> {
-        APIRequest(
-            method: "GET",
-            template: "/mail/providers",
-            path: "/api/v1/mail/providers",
-            decode: .json
-        )
+        APIRequest.get("/mail/providers")
     }
 
     /// GET /api/v1/mail/accounts
     public static func listAccounts() -> APIRequest<MailAccountsResponse> {
-        APIRequest(
-            method: "GET",
-            template: "/mail/accounts",
-            path: "/api/v1/mail/accounts",
-            decode: .json
-        )
+        APIRequest.get("/mail/accounts")
     }
 
     /// POST /api/v1/mail/accounts
     public static func createAccount(_ input: MailCreateAccountInput) -> APIRequest<MailAccountSummary> {
-        APIRequest(
-            method: "POST",
-            template: "/mail/accounts",
-            path: "/api/v1/mail/accounts",
-            body: .json(input),
-            decode: .json
-        )
+        APIRequest.post("/mail/accounts", body: .json(input))
     }
 
     /// PATCH /api/v1/mail/accounts/{id}
     public static func updateAccount(id: String, _ input: MailUpdateAccountInput) -> APIRequest<MailAccountSummary> {
-        APIRequest(
-            method: "PATCH",
-            template: "/mail/accounts/{id}",
-            path: "/api/v1/mail/accounts/\(APIPath.escape(id))",
-            body: .json(input),
-            decode: .json
-        )
+        APIRequest.patch("/mail/accounts/\(APIPath.escape(id))", template: "/mail/accounts/{id}", body: .json(input))
     }
 
     /// DELETE /api/v1/mail/accounts/{id}
     public static func deleteAccount(id: String) -> APIRequest<APIEmpty> {
-        APIRequest(
-            method: "DELETE",
-            template: "/mail/accounts/{id}",
-            path: "/api/v1/mail/accounts/\(APIPath.escape(id))",
-            decode: .empty
-        )
+        APIRequest.delete("/mail/accounts/\(APIPath.escape(id))", template: "/mail/accounts/{id}", decode: .empty)
     }
 
     /// POST /api/v1/mail/accounts/{id}/primary
     public static func setPrimaryAccount(id: String) -> APIRequest<MailAccountSummary> {
-        APIRequest(
-            method: "POST",
-            template: "/mail/accounts/{id}/primary",
-            path: "/api/v1/mail/accounts/\(APIPath.escape(id))/primary",
-            decode: .json
-        )
+        APIRequest.post("/mail/accounts/\(APIPath.escape(id))/primary", template: "/mail/accounts/{id}/primary")
     }
 
     /// POST /api/v1/mail/accounts/{id}/sync
     public static func syncAccount(id: String) -> APIRequest<MailSyncResult> {
-        APIRequest(
-            method: "POST",
-            template: "/mail/accounts/{id}/sync",
-            path: "/api/v1/mail/accounts/\(APIPath.escape(id))/sync",
-            decode: .json
-        )
+        APIRequest.post("/mail/accounts/\(APIPath.escape(id))/sync", template: "/mail/accounts/{id}/sync")
     }
 
     /// GET /api/v1/mail/folders
     public static func listFolders(accountId: String? = nil) -> APIRequest<MailFoldersResponse> {
-        var params: [URLQueryItem] = []
-        APIQuery.append(&params, "account_id", accountId)
-        return APIRequest(
-            method: "GET",
-            template: "/mail/folders",
-            path: "/api/v1/mail/folders",
-            query: params,
-            decode: .json
-        )
+        APIRequest.get("/mail/folders", query: APIQuery.items(("account_id", accountId)))
     }
 
     /// GET /api/v1/mail/messages
@@ -1336,35 +1291,26 @@ public enum MailClientAPI {
         limit: Int? = nil,
         offset: Int? = nil
     ) -> APIRequest<MailMessagesResponse> {
-        var params: [URLQueryItem] = []
-        APIQuery.append(&params, "account_id", accountId)
-        APIQuery.append(&params, "folder", folder)
-        APIQuery.append(&params, "q", query)
-        APIQuery.append(&params, "unread", unread)
-        APIQuery.append(&params, "flagged", flagged)
-        APIQuery.append(&params, "newsletters", newsletters)
-        APIQuery.append(&params, "include_archived", includeArchived)
-        APIQuery.append(&params, "screener", screener)
-        APIQuery.append(&params, "limit", limit)
-        APIQuery.append(&params, "offset", offset)
-        return APIRequest(
-            method: "GET",
-            template: "/mail/messages",
-            path: "/api/v1/mail/messages",
-            query: params,
-            decode: .json
+        APIRequest.get(
+            "/mail/messages",
+            query: APIQuery.items(
+                ("account_id", accountId),
+                ("folder", folder),
+                ("q", query),
+                ("unread", unread),
+                ("flagged", flagged),
+                ("newsletters", newsletters),
+                ("include_archived", includeArchived),
+                ("screener", screener),
+                ("limit", limit),
+                ("offset", offset)
+            )
         )
     }
 
     /// PATCH /api/v1/mail/messages/{id}
     public static func updateMessageState(id: String, _ patch: MailMessageStatePatch) -> APIRequest<MailMessageItem> {
-        APIRequest(
-            method: "PATCH",
-            template: "/mail/messages/{id}",
-            path: "/api/v1/mail/messages/\(APIPath.escape(id))",
-            body: .json(patch),
-            decode: .json
-        )
+        APIRequest.patch("/mail/messages/\(APIPath.escape(id))", template: "/mail/messages/{id}", body: .json(patch))
     }
 
     /// GET /api/v1/mail/followups
@@ -1373,75 +1319,35 @@ public enum MailClientAPI {
         kind: String? = nil,
         limit: Int? = nil
     ) -> APIRequest<MailFollowupsResponse> {
-        var params: [URLQueryItem] = []
-        APIQuery.append(&params, "status", status)
-        APIQuery.append(&params, "kind", kind)
-        APIQuery.append(&params, "limit", limit)
-        return APIRequest(
-            method: "GET",
-            template: "/mail/followups",
-            path: "/api/v1/mail/followups",
-            query: params,
-            decode: .json
+        APIRequest.get(
+            "/mail/followups",
+            query: APIQuery.items(("status", status), ("kind", kind), ("limit", limit))
         )
     }
 
     /// GET /api/v1/mail/followups/due
     public static func listDueFollowups(limit: Int? = nil) -> APIRequest<MailFollowupsResponse> {
-        var params: [URLQueryItem] = []
-        APIQuery.append(&params, "limit", limit)
-        return APIRequest(
-            method: "GET",
-            template: "/mail/followups/due",
-            path: "/api/v1/mail/followups/due",
-            query: params,
-            decode: .json
-        )
+        APIRequest.get("/mail/followups/due", query: APIQuery.items(("limit", limit)))
     }
 
     /// POST /api/v1/mail/followups
     public static func createFollowup(_ input: MailCreateFollowupInput) -> APIRequest<MailFollowup> {
-        APIRequest(
-            method: "POST",
-            template: "/mail/followups",
-            path: "/api/v1/mail/followups",
-            body: .json(input),
-            decode: .json
-        )
+        APIRequest.post("/mail/followups", body: .json(input))
     }
 
     /// PATCH /api/v1/mail/followups/{id}
     public static func updateFollowup(id: String, _ input: MailUpdateFollowupInput) -> APIRequest<MailFollowup> {
-        APIRequest(
-            method: "PATCH",
-            template: "/mail/followups/{id}",
-            path: "/api/v1/mail/followups/\(APIPath.escape(id))",
-            body: .json(input),
-            decode: .json
-        )
+        APIRequest.patch("/mail/followups/\(APIPath.escape(id))", template: "/mail/followups/{id}", body: .json(input))
     }
 
     /// GET /api/v1/mail/newsletters/digest
     public static func newsletterDigest(limit: Int? = nil) -> APIRequest<MailNewsletterDigest> {
-        var params: [URLQueryItem] = []
-        APIQuery.append(&params, "limit", limit)
-        return APIRequest(
-            method: "GET",
-            template: "/mail/newsletters/digest",
-            path: "/api/v1/mail/newsletters/digest",
-            query: params,
-            decode: .json
-        )
+        APIRequest.get("/mail/newsletters/digest", query: APIQuery.items(("limit", limit)))
     }
 
     /// GET /api/v1/mail/senders
     public static func listSenderDecisions() -> APIRequest<MailSenderDecisionsResponse> {
-        APIRequest(
-            method: "GET",
-            template: "/mail/senders",
-            path: "/api/v1/mail/senders",
-            decode: .json
-        )
+        APIRequest.get("/mail/senders")
     }
 
     /// PUT /api/v1/mail/senders/{email}
@@ -1450,12 +1356,10 @@ public enum MailClientAPI {
         decision: String,
         note: String = ""
     ) -> APIRequest<MailSenderDecision> {
-        APIRequest(
-            method: "PUT",
+        APIRequest.put(
+            "/mail/senders/\(APIPath.escape(email))",
             template: "/mail/senders/{email}",
-            path: "/api/v1/mail/senders/\(APIPath.escape(email))",
-            body: .json(SetSenderDecisionBody(decision: decision, note: note)),
-            decode: .json
+            body: .json(SetSenderDecisionBody(decision: decision, note: note))
         )
     }
 
@@ -1466,10 +1370,8 @@ public enum MailClientAPI {
         unsubscribePost: String = "",
         dryRun: Bool = false
     ) -> APIRequest<MailUnsubscribeResult> {
-        APIRequest(
-            method: "POST",
-            template: "/mail/unsubscribe",
-            path: "/api/v1/mail/unsubscribe",
+        APIRequest.post(
+            "/mail/unsubscribe",
             body: .json(
                 UnsubscribeBody(
                     senderEmail: senderEmail,
@@ -1477,8 +1379,7 @@ public enum MailClientAPI {
                     unsubscribePost: unsubscribePost,
                     dryRun: dryRun
                 )
-            ),
-            decode: .json
+            )
         )
     }
 }

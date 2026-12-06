@@ -97,24 +97,13 @@ public struct DoctorRepairResponse: Codable, Sendable, Equatable {
 public enum DoctorAPI {
     /// GET /api/v1/doctor
     public static func report() -> APIRequest<DoctorReport> {
-        APIRequest(
-            method: "GET",
-            template: "/doctor",
-            path: "/api/v1/doctor",
-            decode: .json
-        )
+        .get("/doctor")
     }
 
     /// POST /api/v1/doctor/repair
     public static func repair(action: String) -> APIRequest<DoctorRepairResponse> {
-        struct Body: Encodable { let action: String }
-        return APIRequest(
-            method: "POST",
-            template: "/doctor/repair",
-            path: "/api/v1/doctor/repair",
-            body: .json(Body(action: action)),
-            decode: .json
-        )
+        struct Body: Encodable, Sendable { let action: String }
+        return .post("/doctor/repair", body: .json(Body(action: action)))
     }
 }
 
@@ -187,19 +176,19 @@ public struct HeartbeatDigestsResponse: Codable, Sendable, Equatable {
 
 public enum HeartbeatAPI {
     public static func getConfig() -> APIRequest<HeartbeatConfig> {
-        APIRequest(method: "GET", template: "/heartbeat/config", path: "/api/v1/heartbeat/config", decode: .json)
+        .get("/heartbeat/config")
     }
 
     public static func updateConfig(_ config: HeartbeatConfig) -> APIRequest<HeartbeatConfig> {
-        APIRequest(method: "PUT", template: "/heartbeat/config", path: "/api/v1/heartbeat/config", body: .json(config), decode: .json)
+        .put("/heartbeat/config", body: .json(config))
     }
 
     public static func runCheck() -> APIRequest<HeartbeatDigest> {
-        APIRequest(method: "POST", template: "/heartbeat/run", path: "/api/v1/heartbeat/run", decode: .json)
+        .post("/heartbeat/run")
     }
 
     public static func listDigests(limit: Int = 10) -> APIRequest<HeartbeatDigestsResponse> {
-        APIRequest(method: "GET", template: "/heartbeat/digests", path: "/api/v1/heartbeat/digests?limit=\(limit)", decode: .json)
+        .get("/heartbeat/digests", query: APIQuery.items(("limit", limit)))
     }
 }
 
@@ -246,19 +235,17 @@ public struct CapabilityProfilesResponse: Codable, Sendable, Equatable {
 
 public enum CapabilityProfilesAPI {
     public static func list() -> APIRequest<CapabilityProfilesResponse> {
-        APIRequest(method: "GET", template: "/capability-profiles", path: "/api/v1/capability-profiles", decode: .json)
+        .get("/capability-profiles")
     }
 
     public static func assign(targetType: String, targetId: String, profile: String) -> APIRequest<APIEmpty> {
-        struct Body: Encodable {
+        struct Body: Encodable, Sendable {
             let target_type: String
             let target_id: String
             let profile: String
         }
-        return APIRequest(
-            method: "PUT",
-            template: "/capability-profiles/assign",
-            path: "/api/v1/capability-profiles/assign",
+        return .put(
+            "/capability-profiles/assign",
             body: .json(Body(target_type: targetType, target_id: targetId, profile: profile)),
             decode: .empty
         )

@@ -784,6 +784,8 @@ final class CalendarTests: XCTestCase {
         let foldingBody = ChatTranscriptLogic.bodyForReplyFolding(longMapReply, suppressInlineMaps: true)
         XCTAssertEqual(foldingBody, "Updated the map with all 50 stops.")
         XCTAssertFalse(ChatReplyFoldingLogic.isFoldableReply(foldingBody))
+    }
+
     // MARK: - Saved Place Matching & Calendar Event QOL Tests
 
     func testSavedPlaceMatcherQuickPickAndSearchRanking() {
