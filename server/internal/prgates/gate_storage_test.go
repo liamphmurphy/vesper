@@ -151,6 +151,8 @@ func TestPromptMarkdownDedupeGuidanceAndConfiguredCommands(t *testing.T) {
 		"- tests: `make test-server-changed …` (Changed tests)",
 		"Avoid duplicate runs",
 		"staging reuses passing clean-worktree gate results for the same commit",
+		"Merge first, then gate",
+		"before* `run_pr_gates`, and don't move HEAD after it passes",
 		"Draft-first backup & ready promotion",
 		"mark the PR ready for review",
 	} {
