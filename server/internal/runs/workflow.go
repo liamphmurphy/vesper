@@ -18,7 +18,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/liamphmurphy/vesper/server/internal/agentdef"
-	"github.com/liamphmurphy/vesper/server/internal/agents"
 	"github.com/liamphmurphy/vesper/server/internal/apperr"
 	"github.com/liamphmurphy/vesper/server/internal/artifacts"
 	"github.com/liamphmurphy/vesper/server/internal/chatmodels"
@@ -967,81 +966,61 @@ func (e *WorkflowEngine) startAgent(ctx context.Context, q *store.Queries, chat 
 		return uuid.Nil, "The project is archived.", nil
 	}
 	web := n.Type == NodeAgent && n.Config.Web
-	var agent store.Agent
-	var spec agentdef.Resolved
-	if n.Type == NodeAgent && n.Config.AgentHandle != "" {
-		agent, err = q.GetAgentByHandle(ctx, store.GetAgentByHandleParams{WorkspaceID: run.WorkspaceID, Handle: n.Config.AgentHandle})
-		if errors.Is(err, pgx.ErrNoRows) {
-			return uuid.Nil, fmt.Sprintf("No persona @%s works on tickets or runs.", n.Config.AgentHandle), nil
-		} else if err != nil {
-			return uuid.Nil, "", err
+	agent, base, err := assistantSpec(ctx, q, run.WorkspaceID, p.Key)
+	if err != nil {
+		return uuid.Nil, "", err
+	}
+	extra, reason, err := workflowPersonaVoice(ctx, q, chat, n)
+	if err != nil || reason != "" {
+		return uuid.Nil, reason, err
+	}
+	harness, model, effort, images := chat.Harness, chat.Model, chat.Effort, n.Type == NodeAgent && n.Config.Images
+	if n.Type == NodeAgent && !images {
+		if ho := strings.TrimSpace(n.Config.HarnessOverride); ho != "" {
+			if ho != harness {
+				effort = ""
+			}
+			harness = ho
 		}
-		base, err := agents.Resolve(ctx, q, run.WorkspaceID, agent, p.Key)
-		if err != nil {
-			return uuid.Nil, "", err
+		if mo := strings.TrimSpace(n.Config.ModelOverride); mo != "" {
+			model = mo
 		}
-		if n.Config.Images {
-			return uuid.Nil, "Image steps run as a persona, not an agent.", nil
-		}
-		spec = WorkflowSpec(base, "", "", "", web, false, "")
-	} else {
-		a, base, err := assistantSpec(ctx, q, run.WorkspaceID, p.Key)
-		if err != nil {
-			return uuid.Nil, "", err
-		}
-		agent = a
-		extra, reason, err := workflowPersonaVoice(ctx, q, chat, n)
+	}
+	directImageEngine, directImageModel := "", ""
+	if images {
+		reason, err := workflowImagePersona(ctx, q, chat, n)
 		if err != nil || reason != "" {
 			return uuid.Nil, reason, err
 		}
-		harness, model, effort, images := chat.Harness, chat.Model, chat.Effort, n.Type == NodeAgent && n.Config.Images
-		if n.Type == NodeAgent && !images {
-			if ho := strings.TrimSpace(n.Config.HarnessOverride); ho != "" {
-				if ho != harness {
-					effort = ""
-				}
-				harness = ho
-			}
-			if mo := strings.TrimSpace(n.Config.ModelOverride); mo != "" {
-				model = mo
-			}
+		engine, engineModel, reason, err := e.workflowImageEngine(ctx, q, chat, n)
+		if err != nil || reason != "" {
+			return uuid.Nil, reason, err
 		}
-		directImageEngine, directImageModel := "", ""
-		if images {
-			reason, err := workflowImagePersona(ctx, q, chat, n)
-			if err != nil || reason != "" {
-				return uuid.Nil, reason, err
-			}
-			engine, engineModel, reason, err := e.workflowImageEngine(ctx, q, chat, n)
-			if err != nil || reason != "" {
-				return uuid.Nil, reason, err
-			}
-			if engine == EngineGemini {
-				// Direct Gemini API image steps don't launch a CLI harness; keep a
-				// valid harness on the run row and pass the Gemini image options in
-				// HarnessOptions for the runner to intercept.
-				directImageEngine, directImageModel = engine, engineModel
+		if engine == EngineGemini {
+			// Direct Gemini API image steps don't launch a CLI harness; keep a
+			// valid harness on the run row and pass the Gemini image options in
+			// HarnessOptions for the runner to intercept.
+			directImageEngine, directImageModel = engine, engineModel
+			effort = ""
+		} else {
+			// The chat's effort belongs to the chat's own harness and model.
+			if chat.Harness != engine || chat.Model != engineModel {
 				effort = ""
+			}
+			harness, model = engine, engineModel
+			if agentdef.CapsOf(engine).WorkflowImageDelivery() == "collected" {
+				extra += fmt.Sprintf(workflowImageInstructionsCollected, MaxWorkflowImagesPerStep)
 			} else {
-				// The chat's effort belongs to the chat's own harness and model.
-				if chat.Harness != engine || chat.Model != engineModel {
-					effort = ""
-				}
-				harness, model = engine, engineModel
-				if agentdef.CapsOf(engine).CollectsGeneratedImages {
-					extra += fmt.Sprintf(workflowImageInstructionsCollected, MaxWorkflowImagesPerStep)
-				} else {
-					extra += fmt.Sprintf(workflowImageInstructions, MaxWorkflowImagesPerStep)
-				}
+				extra += fmt.Sprintf(workflowImageInstructions, MaxWorkflowImagesPerStep)
 			}
 		}
-		spec = WorkflowSpec(base, harness, model, effort, web, images, extra)
-		if directImageEngine != "" {
-			spec.HarnessOptions[agentdef.OptionImageGeneration] = "true"
-			spec.HarnessOptions[agentdef.OptionImageEngine] = directImageEngine
-			if directImageModel != "" {
-				spec.HarnessOptions[agentdef.OptionImageModel] = directImageModel
-			}
+	}
+	spec := WorkflowSpec(base, harness, model, effort, web, images, extra)
+	if directImageEngine != "" {
+		spec.HarnessOptions[agentdef.OptionImageGeneration] = "true"
+		spec.HarnessOptions[agentdef.OptionImageEngine] = directImageEngine
+		if directImageModel != "" {
+			spec.HarnessOptions[agentdef.OptionImageModel] = directImageModel
 		}
 	}
 	// Never attach privileged Custom App MCP servers to web-isolated steps or

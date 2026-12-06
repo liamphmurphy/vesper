@@ -97,7 +97,6 @@ public enum WorkflowsLogic {
             if c.images == true {
                 return "Persona · images · \(imageEngineName(c.imageEngine))"
             }
-            if let handle = c.agentHandle, !handle.isEmpty { return "@\(handle)" }
             var parts: [String] = []
             if let harness = c.harnessOverride, !harness.isEmpty {
                 parts.append(harness == "local" ? "Local" : harness.capitalized)

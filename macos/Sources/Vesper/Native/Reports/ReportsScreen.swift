@@ -41,8 +41,6 @@ struct ReportsScreen: View {
     var body: some View {
         let store = context.store
         let projects = (store.entry(Self.bootstrapRequest).data?.projects ?? []).filter { !$0.archived }
-        let agents = store.entry(Self.bootstrapRequest).data?.agents ?? []
-        let agentNames = Dictionary(agents.map { ($0.handle, $0.name) }, uniquingKeysWith: { _, latest in latest })
         let currentChrome = NativeChrome(
             title: "Reports",
             subtitle: tab.label,
@@ -68,7 +66,7 @@ struct ReportsScreen: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 20) {
                         if tab == .costs {
-                            costsContent(entry: costsEntry, agentNames: agentNames)
+                            costsContent(entry: costsEntry)
                         } else {
                             highlightsContent(entry: highlightsEntry)
                         }
@@ -120,7 +118,6 @@ struct ReportsScreen: View {
             entries.append(contentsOf: report.models.prefix(10).map { ("rep:models", $0.label) })
             entries.append(contentsOf: report.projects.prefix(10).map { ("rep:projects", $0.label) })
             entries.append(contentsOf: report.purposes.prefix(10).map { ("rep:purposes", $0.label) })
-            entries.append(contentsOf: report.topTickets.map { ("rep:ticket:\($0.key)", "\($0.key) \($0.title)") })
             return entries
         }
         if tab == .highlights, let resp = highlights {
@@ -157,7 +154,7 @@ struct ReportsScreen: View {
     }
 
     @ViewBuilder
-    private func costsContent(entry: QueryEntry<API.CostReport>, agentNames: [String: String]) -> some View {
+    private func costsContent(entry: QueryEntry<API.CostReport>) -> some View {
         let p = theme.palette
         if let err = ReportsLogic.rangeError(from: activeRange.from, to: activeRange.to) {
             Text(err).foregroundStyle(theme.swiftUIColor("pill-blocked-fg", fallback: .red))
@@ -168,8 +165,9 @@ struct ReportsScreen: View {
                 Task { _ = await context.store.refetch(costsRequest) }
             }
         } else if let report = entry.data {
+            let actorNames = Dictionary(report.agents.map { ($0.key, $0.label) }, uniquingKeysWith: { _, latest in latest })
             let stacked = ReportsLogic.stackSeries(days: report.days, by: groupBy)
-            let points = ReportsLogic.chartPoints(from: stacked, by: groupBy, agentNames: agentNames)
+            let points = ReportsLogic.chartPoints(from: stacked, by: groupBy, agentNames: actorNames)
             let cpp = ReportsLogic.costPerPoint(micros: report.estimated.costMicros, points: report.estimated.points)
 
             HStack(spacing: 12) {
@@ -211,7 +209,7 @@ struct ReportsScreen: View {
             .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border))
 
             HStack(alignment: .top, spacing: 16) {
-                breakdownCard(title: "By agent", slices: report.agents, total: report.total.costMicros)
+                breakdownCard(title: "By persona", slices: report.agents, total: report.total.costMicros)
                     .id("rep:agents")
                 breakdownCard(title: "By model", slices: report.models, total: report.total.costMicros)
                     .id("rep:models")
@@ -222,34 +220,6 @@ struct ReportsScreen: View {
                     .id("rep:projects")
                 breakdownCard(title: "By purpose", slices: report.purposes, total: report.total.costMicros)
                     .id("rep:purposes")
-            }
-
-            if !report.topTickets.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Top tickets").font(.headline)
-                    ForEach(report.topTickets, id: \.key) { ticket in
-                        Button {
-                            context.navigate("/tickets/\(ticket.key)")
-                        } label: {
-                            HStack {
-                                Text(ticket.key).font(.caption.monospaced()).foregroundStyle(p.secondaryText)
-                                Text(ticket.title).lineLimit(1)
-                                Spacer()
-                                if let pts = ticket.points {
-                                    Text("\(pts) pt").font(.caption).foregroundStyle(p.secondaryText)
-                                }
-                                Text(ReportsLogic.usd(micros: ticket.costMicros)).font(.callout.monospacedDigit().weight(.medium))
-                            }
-                            .padding(.vertical, 6)
-                        }
-                        .buttonStyle(.plain)
-                        .id("rep:ticket:\(ticket.key)")
-                        Divider()
-                    }
-                }
-                .padding(16)
-                .background(p.surface, in: RoundedRectangle(cornerRadius: 10))
-                .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border))
             }
         }
     }

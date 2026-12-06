@@ -1030,16 +1030,8 @@ struct ChatSkillProposalCardView: View {
     let proposal: SkillProposal
     var onResolved: (@MainActor () -> Void)? = nil
 
-    private struct OverrideSheetTarget: Identifiable {
-        let id = UUID()
-        let detail: API.AgentDetail
-        let project: API.Project
-    }
-
     @State private var expanded = false
     @State private var busy = false
-    @State private var openingOverride = false
-    @State private var overrideTarget: OverrideSheetTarget?
     @State private var errorMessage: String?
 
     var body: some View {
@@ -1161,16 +1153,7 @@ struct ChatSkillProposalCardView: View {
                     .buttonStyle(.vesper(.danger))
                     .disabled(busy)
 
-                    if proposal.scope == "project" {
-                        Button("Edit in override\u{2026}") {
-                            Task { await openOverrideSheet() }
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .disabled(busy || openingOverride)
-                    }
-
-                    if busy || openingOverride { ProgressView().controlSize(.small) }
+                    if busy { ProgressView().controlSize(.small) }
                     Spacer()
                 }
             }
@@ -1187,48 +1170,6 @@ struct ChatSkillProposalCardView: View {
             RoundedRectangle(cornerRadius: 10)
                 .stroke(proposal.isFlagged ? Color.red.opacity(0.45) : p.border)
         )
-        .sheet(item: $overrideTarget) { target in
-            AgentOverrideSheet(
-                detail: target.detail,
-                project: target.project,
-                prefillSkill: proposal.isCuratorCleanup ? nil : API.AgentSkill(
-                    body: proposal.body,
-                    description: proposal.description,
-                    name: proposal.name
-                )
-            ) { _ in
-                onResolved?()
-            }
-            .environment(context)
-        }
-    }
-
-    private func openOverrideSheet() async {
-        guard let client = context.store.client else { return }
-        openingOverride = true
-        errorMessage = nil
-        defer { openingOverride = false }
-
-        let handle = proposal.targetId.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !handle.isEmpty else { return }
-
-        do {
-            let detail = try await client.send(API.getAgent(handle: handle))
-            let projects = context.store.entry(API.getBootstrap()).data?.projects ?? []
-            let matchedProject: API.Project? = {
-                if let key = proposal.projectKey?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty {
-                    return projects.first { $0.key.caseInsensitiveCompare(key) == .orderedSame }
-                }
-                return projects.first
-            }()
-            if let project = matchedProject {
-                overrideTarget = OverrideSheetTarget(detail: detail, project: project)
-            } else {
-                context.navigate("/agents/\(handle)")
-            }
-        } catch {
-            errorMessage = error.localizedDescription
-        }
     }
 
     private func decide(approve: Bool) async {

@@ -19,8 +19,7 @@ struct WelcomeWizardTests {
             roleTitle: ""
         )
         return API.Bootstrap(
-            agents: [],
-            counts: API.Bootstrap.Counts(inbox: 0, liveAgents: 0, needsYou: 0, wikiSuggestions: 0),
+            counts: API.Bootstrap.Counts(inbox: 0, needsYou: 0, wikiSuggestions: 0),
             epics: [],
             labels: [],
             me: user,

@@ -471,7 +471,7 @@ public enum CommandPaletteLogic {
 
     private static let typeScopePrefixes: [(String, CommandPaletteType)] = [
         ("/chat", .chat),
-        ("/agents", .people),
+        ("/personas", .people),
         ("/workflows", .workflow),
         ("/library", .library),
         ("/scheduled", .scheduled),

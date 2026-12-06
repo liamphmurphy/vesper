@@ -92,10 +92,10 @@ func TestWorkflowImageSettingIsValidated(t *testing.T) {
 	t.Parallel()
 	e := newChatEnv(t)
 	id := e.want("POST", "/workflows", map[string]any{"name": "Bad"}, http.StatusCreated)["id"].(string)
-	nodes, edges := imageStepGraph(map[string]any{"agent_handle": "atlas"})
+	nodes, edges := imageStepGraph(map[string]any{"image_engine": "bogus"})
 	list := []map[string]any{{"from": edges[0][0], "to": edges[0][1]}, {"from": edges[1][0], "to": edges[1][1]}}
 	e.want("PATCH", "/workflows/"+id, map[string]any{"graph": map[string]any{"nodes": nodes, "edges": list}}, 200)
-	e.invalid("POST", "/workflows/"+id+"/publish", nil, "graph", "Image steps run as a persona")
+	e.invalid("POST", "/workflows/"+id+"/publish", nil, "graph", "Image engine must be")
 }
 
 // generatedStep starts an image step, stores an image against it, and finishes it.

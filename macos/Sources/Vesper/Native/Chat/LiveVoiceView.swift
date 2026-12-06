@@ -541,7 +541,7 @@ private struct AvatarStage: View {
             Circle()
                 .fill(tint.opacity(0.18))
                 .scaleEffect(1.12 + (reduceMotion ? 0 : swell))
-            WorkPersonaAvatarView(id: persona?.id, handle: persona?.handle, name: persona?.name ?? "Assistant", size: size, state: state, active: talking, preferCharacter: true)
+            WorkPersonaAvatarView(id: persona?.id, handle: nil, name: persona?.name ?? "Assistant", size: size, state: state, active: talking, preferCharacter: true)
         }
         .frame(width: size * 1.4, height: size * 1.4)
         .animation(.easeOut(duration: 0.12), value: level)

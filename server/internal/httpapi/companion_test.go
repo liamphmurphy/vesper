@@ -325,7 +325,6 @@ func TestCompanionBearerTokenRestrictedFromAdminAndExportRoutes(t *testing.T) {
 		{http.MethodDelete, "/api/v1/companion/devices/" + dev.ID.String()},
 		{http.MethodGet, "/api/v1/sign-ins"},
 		{http.MethodPost, "/api/v1/browser-extension-token"},
-		{http.MethodPost, "/api/v1/agents/assistant/tokens"},
 		{http.MethodPut, "/api/v1/chats/00000000-0000-0000-0000-000000000001/local-only"},
 		{http.MethodGet, "/api/v1/runner/settings"},
 		{http.MethodGet, "/api/v1/knowledge/folder-syncs"},

@@ -23,12 +23,11 @@ func (s *Service) loadPersonas(ctx context.Context, ws, userID uuid.UUID, ids []
 	}
 	rows, err := s.Pool.Query(ctx, `
 		SELECT p.id, p.name, p.color,
-		       COALESCE(NULLIF(a.role, ''), p.tone, ''),
+		       COALESCE(p.tone, ''),
 		       COALESCE(p.custom_instructions, ''),
 		       COALESCE(p.default_harness, ''),
 		       COALESCE(p.default_model, '')
 		FROM personas p
-		LEFT JOIN agents a ON a.id = p.id AND a.workspace_id = p.workspace_id
 		WHERE p.workspace_id = $1 AND p.user_id = $2 AND p.id = ANY($3)`,
 		ws, userID, ids)
 	if err != nil {

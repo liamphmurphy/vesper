@@ -150,164 +150,6 @@ extension API {
         }
     }
 
-    public struct Agent: Codable, Sendable, Equatable {
-        public var colorIndex: Swift.Int
-        public var handle: Swift.String
-        public var id: Swift.String
-        /// main is a persona's work record: it is assigned tickets and may delegate parts of them to fresh copies of itself; the assistant is the workspace's Personal Assistant, which every chat runs as (it can't be created, edited, deleted or assigned tickets)
-        public var kind: AgentKind
-        public var model: Swift.String
-        public var name: Swift.String
-        public var role: Swift.String
-        public var specialty: Swift.String
-        public var status: Status
-
-        public struct Status: APIStringEnum {
-            public let rawValue: Swift.String
-            public init(rawValue: Swift.String) { self.rawValue = rawValue }
-            public static let running = Status(rawValue: "running")
-            public static let waiting = Status(rawValue: "waiting")
-            public static let blocked = Status(rawValue: "blocked")
-            public static let idle = Status(rawValue: "idle")
-            public static let allKnown: [Status] = [running, waiting, blocked, idle]
-        }
-
-        public init(
-            colorIndex: Swift.Int,
-            handle: Swift.String,
-            id: Swift.String,
-            kind: AgentKind,
-            model: Swift.String,
-            name: Swift.String,
-            role: Swift.String,
-            specialty: Swift.String,
-            status: Status
-        ) {
-            self.colorIndex = colorIndex
-            self.handle = handle
-            self.id = id
-            self.kind = kind
-            self.model = model
-            self.name = name
-            self.role = role
-            self.specialty = specialty
-            self.status = status
-        }
-
-        enum CodingKeys: Swift.String, CodingKey {
-            case colorIndex = "color_index"
-            case handle
-            case id
-            case kind
-            case model
-            case name
-            case role
-            case specialty
-            case status
-        }
-
-        public init(from decoder: any Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            self.colorIndex = try c.decode(Swift.Int.self, forKey: .colorIndex)
-            self.handle = try c.decode(Swift.String.self, forKey: .handle)
-            self.id = try c.decode(Swift.String.self, forKey: .id)
-            self.kind = try c.decode(AgentKind.self, forKey: .kind)
-            self.model = try c.decode(Swift.String.self, forKey: .model)
-            self.name = try c.decode(Swift.String.self, forKey: .name)
-            self.role = try c.decode(Swift.String.self, forKey: .role)
-            self.specialty = try c.decode(Swift.String.self, forKey: .specialty)
-            self.status = try c.decode(Status.self, forKey: .status)
-        }
-
-        public func encode(to encoder: any Encoder) throws {
-            var c = encoder.container(keyedBy: CodingKeys.self)
-            try c.encode(colorIndex, forKey: .colorIndex)
-            try c.encode(handle, forKey: .handle)
-            try c.encode(id, forKey: .id)
-            try c.encode(kind, forKey: .kind)
-            try c.encode(model, forKey: .model)
-            try c.encode(name, forKey: .name)
-            try c.encode(role, forKey: .role)
-            try c.encode(specialty, forKey: .specialty)
-            try c.encode(status, forKey: .status)
-        }
-    }
-
-    public struct AgentDetail: Codable, Sendable, Equatable {
-        public var agent: Agent
-        public var catalog: [ScopeInfo]
-        public var definition: DefinitionVersion
-        public var harnesses: [HarnessInfo]
-        public var overrides: [ProjectOverride]
-        public var spec: AgentSpec
-        public var specialty: Swift.String
-        public var versions: [DefinitionVersion]
-
-        public init(
-            agent: Agent,
-            catalog: [ScopeInfo],
-            definition: DefinitionVersion,
-            harnesses: [HarnessInfo],
-            overrides: [ProjectOverride],
-            spec: AgentSpec,
-            specialty: Swift.String,
-            versions: [DefinitionVersion]
-        ) {
-            self.agent = agent
-            self.catalog = catalog
-            self.definition = definition
-            self.harnesses = harnesses
-            self.overrides = overrides
-            self.spec = spec
-            self.specialty = specialty
-            self.versions = versions
-        }
-
-        enum CodingKeys: Swift.String, CodingKey {
-            case agent
-            case catalog
-            case definition
-            case harnesses
-            case overrides
-            case spec
-            case specialty
-            case versions
-        }
-
-        public init(from decoder: any Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            self.agent = try c.decode(Agent.self, forKey: .agent)
-            self.catalog = try c.decodeIfPresent([ScopeInfo].self, forKey: .catalog) ?? []
-            self.definition = try c.decode(DefinitionVersion.self, forKey: .definition)
-            self.harnesses = try c.decodeIfPresent([HarnessInfo].self, forKey: .harnesses) ?? []
-            self.overrides = try c.decodeIfPresent([ProjectOverride].self, forKey: .overrides) ?? []
-            self.spec = try c.decode(AgentSpec.self, forKey: .spec)
-            self.specialty = try c.decode(Swift.String.self, forKey: .specialty)
-            self.versions = try c.decodeIfPresent([DefinitionVersion].self, forKey: .versions) ?? []
-        }
-
-        public func encode(to encoder: any Encoder) throws {
-            var c = encoder.container(keyedBy: CodingKeys.self)
-            try c.encode(agent, forKey: .agent)
-            try c.encode(catalog, forKey: .catalog)
-            try c.encode(definition, forKey: .definition)
-            try c.encode(harnesses, forKey: .harnesses)
-            try c.encode(overrides, forKey: .overrides)
-            try c.encode(spec, forKey: .spec)
-            try c.encode(specialty, forKey: .specialty)
-            try c.encode(versions, forKey: .versions)
-        }
-    }
-
-    /// main is a persona's work record: it is assigned tickets and may delegate parts of them to fresh copies of itself; the assistant is the workspace's Personal Assistant, which every chat runs as (it can't be created, edited, deleted or assigned tickets)
-    public struct AgentKind: APIStringEnum {
-        public let rawValue: Swift.String
-        public init(rawValue: Swift.String) { self.rawValue = rawValue }
-        public static let main = AgentKind(rawValue: "main")
-        public static let assistant = AgentKind(rawValue: "assistant")
-        public static let allKnown: [AgentKind] = [main, assistant]
-    }
-
     public struct AgentMemory: Codable, Sendable, Equatable {
         public var enabled: Swift.Bool
         /// selective: bounded relevant previews loaded on demand; index: the Memory page; linked: full linked pages; search: plus title search hits
@@ -356,189 +198,6 @@ extension API {
         }
     }
 
-    public struct AgentOverride: Codable, Sendable, Equatable {
-        public var budget: Budget?
-        public var harness: Harness?
-        public var instructionsAppend: Swift.String?
-        public var mcpServersAdd: [McpServer]?
-        public var model: Swift.String?
-        public var scopes: [Swift.String: ScopeMode]?
-        /// What the project's tests need running (microVM runner only; the containers run under Docker inside the guest VM)
-        public var services: [AgentService]?
-        public var setup: [Swift.String]?
-        /// Skills appended after removals; existing names are skipped unless removed first.
-        public var skillsAdd: [AgentSkill]?
-        /// Agent skill names to remove; unknown names are ignored.
-        public var skillsRemove: [Swift.String]?
-
-        public init(
-            budget: Budget? = nil,
-            harness: Harness? = nil,
-            instructionsAppend: Swift.String? = nil,
-            mcpServersAdd: [McpServer]? = nil,
-            model: Swift.String? = nil,
-            scopes: [Swift.String: ScopeMode]? = nil,
-            services: [AgentService]? = nil,
-            setup: [Swift.String]? = nil,
-            skillsAdd: [AgentSkill]? = nil,
-            skillsRemove: [Swift.String]? = nil
-        ) {
-            self.budget = budget
-            self.harness = harness
-            self.instructionsAppend = instructionsAppend
-            self.mcpServersAdd = mcpServersAdd
-            self.model = model
-            self.scopes = scopes
-            self.services = services
-            self.setup = setup
-            self.skillsAdd = skillsAdd
-            self.skillsRemove = skillsRemove
-        }
-
-        enum CodingKeys: Swift.String, CodingKey {
-            case budget
-            case harness
-            case instructionsAppend = "instructions_append"
-            case mcpServersAdd = "mcp_servers_add"
-            case model
-            case scopes
-            case services
-            case setup
-            case skillsAdd = "skills_add"
-            case skillsRemove = "skills_remove"
-        }
-
-        public init(from decoder: any Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            self.budget = try c.decodeIfPresent(Budget.self, forKey: .budget)
-            self.harness = try c.decodeIfPresent(Harness.self, forKey: .harness)
-            self.instructionsAppend = try c.decodeIfPresent(Swift.String.self, forKey: .instructionsAppend)
-            self.mcpServersAdd = try c.decodeIfPresent([McpServer].self, forKey: .mcpServersAdd)
-            self.model = try c.decodeIfPresent(Swift.String.self, forKey: .model)
-            self.scopes = try c.decodeIfPresent([Swift.String: ScopeMode].self, forKey: .scopes)
-            self.services = try c.decodeIfPresent([AgentService].self, forKey: .services)
-            self.setup = try c.decodeIfPresent([Swift.String].self, forKey: .setup)
-            self.skillsAdd = try c.decodeIfPresent([AgentSkill].self, forKey: .skillsAdd)
-            self.skillsRemove = try c.decodeIfPresent([Swift.String].self, forKey: .skillsRemove)
-        }
-
-        public func encode(to encoder: any Encoder) throws {
-            var c = encoder.container(keyedBy: CodingKeys.self)
-            try c.encodeIfPresent(budget, forKey: .budget)
-            try c.encodeIfPresent(harness, forKey: .harness)
-            try c.encodeIfPresent(instructionsAppend, forKey: .instructionsAppend)
-            try c.encodeIfPresent(mcpServersAdd, forKey: .mcpServersAdd)
-            try c.encodeIfPresent(model, forKey: .model)
-            try c.encodeIfPresent(scopes, forKey: .scopes)
-            try c.encodeIfPresent(services, forKey: .services)
-            try c.encodeIfPresent(setup, forKey: .setup)
-            try c.encodeIfPresent(skillsAdd, forKey: .skillsAdd)
-            try c.encodeIfPresent(skillsRemove, forKey: .skillsRemove)
-        }
-    }
-
-    public struct AgentOverview: Codable, Sendable, Equatable {
-        public var agent: Agent
-        public var assignments: [AgentWork]
-        public var harness: Swift.String
-        public var maxConcurrency: Swift.Int
-        public var planningRuns: [PlanningWork]
-        public var queue: [WorkTicket]
-        public var queueCount: Swift.Int
-        public var scopes: [AgentScopeSummary]
-        public var stats: PerformanceStats
-
-        public init(
-            agent: Agent,
-            assignments: [AgentWork],
-            harness: Swift.String,
-            maxConcurrency: Swift.Int,
-            planningRuns: [PlanningWork],
-            queue: [WorkTicket],
-            queueCount: Swift.Int,
-            scopes: [AgentScopeSummary],
-            stats: PerformanceStats
-        ) {
-            self.agent = agent
-            self.assignments = assignments
-            self.harness = harness
-            self.maxConcurrency = maxConcurrency
-            self.planningRuns = planningRuns
-            self.queue = queue
-            self.queueCount = queueCount
-            self.scopes = scopes
-            self.stats = stats
-        }
-
-        enum CodingKeys: Swift.String, CodingKey {
-            case agent
-            case assignments
-            case harness
-            case maxConcurrency = "max_concurrency"
-            case planningRuns = "planning_runs"
-            case queue
-            case queueCount = "queue_count"
-            case scopes
-            case stats
-        }
-
-        public init(from decoder: any Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            self.agent = try c.decode(Agent.self, forKey: .agent)
-            self.assignments = try c.decodeIfPresent([AgentWork].self, forKey: .assignments) ?? []
-            self.harness = try c.decode(Swift.String.self, forKey: .harness)
-            self.maxConcurrency = try c.decode(Swift.Int.self, forKey: .maxConcurrency)
-            self.planningRuns = try c.decodeIfPresent([PlanningWork].self, forKey: .planningRuns) ?? []
-            self.queue = try c.decodeIfPresent([WorkTicket].self, forKey: .queue) ?? []
-            self.queueCount = try c.decode(Swift.Int.self, forKey: .queueCount)
-            self.scopes = try c.decodeIfPresent([AgentScopeSummary].self, forKey: .scopes) ?? []
-            self.stats = try c.decode(PerformanceStats.self, forKey: .stats)
-        }
-
-        public func encode(to encoder: any Encoder) throws {
-            var c = encoder.container(keyedBy: CodingKeys.self)
-            try c.encode(agent, forKey: .agent)
-            try c.encode(assignments, forKey: .assignments)
-            try c.encode(harness, forKey: .harness)
-            try c.encode(maxConcurrency, forKey: .maxConcurrency)
-            try c.encode(planningRuns, forKey: .planningRuns)
-            try c.encode(queue, forKey: .queue)
-            try c.encode(queueCount, forKey: .queueCount)
-            try c.encode(scopes, forKey: .scopes)
-            try c.encode(stats, forKey: .stats)
-        }
-    }
-
-    public struct AgentOverviewList: Codable, Sendable, Equatable {
-        public var agents: [AgentOverview]
-        public var statsAsOf: Swift.String
-
-        public init(
-            agents: [AgentOverview],
-            statsAsOf: Swift.String
-        ) {
-            self.agents = agents
-            self.statsAsOf = statsAsOf
-        }
-
-        enum CodingKeys: Swift.String, CodingKey {
-            case agents
-            case statsAsOf = "stats_as_of"
-        }
-
-        public init(from decoder: any Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            self.agents = try c.decodeIfPresent([AgentOverview].self, forKey: .agents) ?? []
-            self.statsAsOf = try c.decode(Swift.String.self, forKey: .statsAsOf)
-        }
-
-        public func encode(to encoder: any Encoder) throws {
-            var c = encoder.container(keyedBy: CodingKeys.self)
-            try c.encode(agents, forKey: .agents)
-            try c.encode(statsAsOf, forKey: .statsAsOf)
-        }
-    }
-
     public struct AgentRef: Codable, Sendable, Equatable {
         public var colorIndex: Swift.Int
         public var handle: Swift.String
@@ -578,163 +237,6 @@ extension API {
             try c.encode(handle, forKey: .handle)
             try c.encode(id, forKey: .id)
             try c.encode(name, forKey: .name)
-        }
-    }
-
-    public struct AgentRunSummary: Codable, Sendable, Equatable {
-        /// Input served from cache where the provider reported cache usage
-        public var cachedInputTokens: Swift.Int?
-        public var costSource: Swift.String?
-        public var costUsd: Swift.Double
-        public var endedAt: Swift.String?
-        public var harness: Swift.String
-        public var id: Swift.String
-        public var model: Swift.String
-        public var startedAt: Swift.String
-        public var state: Swift.String
-        public var ticket: WorkTicket
-        public var tokens: Swift.Int
-        public var toolCalls: Swift.Int
-        /// Reported input not served from cache
-        public var uncachedInputTokens: Swift.Int?
-        /// Input whose cache breakdown was not reported
-        public var unreportedInputTokens: Swift.Int?
-
-        public init(
-            cachedInputTokens: Swift.Int? = nil,
-            costSource: Swift.String? = nil,
-            costUsd: Swift.Double,
-            endedAt: Swift.String? = nil,
-            harness: Swift.String,
-            id: Swift.String,
-            model: Swift.String,
-            startedAt: Swift.String,
-            state: Swift.String,
-            ticket: WorkTicket,
-            tokens: Swift.Int,
-            toolCalls: Swift.Int,
-            uncachedInputTokens: Swift.Int? = nil,
-            unreportedInputTokens: Swift.Int? = nil
-        ) {
-            self.cachedInputTokens = cachedInputTokens
-            self.costSource = costSource
-            self.costUsd = costUsd
-            self.endedAt = endedAt
-            self.harness = harness
-            self.id = id
-            self.model = model
-            self.startedAt = startedAt
-            self.state = state
-            self.ticket = ticket
-            self.tokens = tokens
-            self.toolCalls = toolCalls
-            self.uncachedInputTokens = uncachedInputTokens
-            self.unreportedInputTokens = unreportedInputTokens
-        }
-
-        enum CodingKeys: Swift.String, CodingKey {
-            case cachedInputTokens = "cached_input_tokens"
-            case costSource = "cost_source"
-            case costUsd = "cost_usd"
-            case endedAt = "ended_at"
-            case harness
-            case id
-            case model
-            case startedAt = "started_at"
-            case state
-            case ticket
-            case tokens
-            case toolCalls = "tool_calls"
-            case uncachedInputTokens = "uncached_input_tokens"
-            case unreportedInputTokens = "unreported_input_tokens"
-        }
-
-        public init(from decoder: any Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            self.cachedInputTokens = try c.decodeIfPresent(Swift.Int.self, forKey: .cachedInputTokens)
-            self.costSource = try c.decodeIfPresent(Swift.String.self, forKey: .costSource)
-            self.costUsd = try c.decode(Swift.Double.self, forKey: .costUsd)
-            self.endedAt = try c.decodeIfPresent(Swift.String.self, forKey: .endedAt)
-            self.harness = try c.decode(Swift.String.self, forKey: .harness)
-            self.id = try c.decode(Swift.String.self, forKey: .id)
-            self.model = try c.decode(Swift.String.self, forKey: .model)
-            self.startedAt = try c.decode(Swift.String.self, forKey: .startedAt)
-            self.state = try c.decode(Swift.String.self, forKey: .state)
-            self.ticket = try c.decode(WorkTicket.self, forKey: .ticket)
-            self.tokens = try c.decode(Swift.Int.self, forKey: .tokens)
-            self.toolCalls = try c.decode(Swift.Int.self, forKey: .toolCalls)
-            self.uncachedInputTokens = try c.decodeIfPresent(Swift.Int.self, forKey: .uncachedInputTokens)
-            self.unreportedInputTokens = try c.decodeIfPresent(Swift.Int.self, forKey: .unreportedInputTokens)
-        }
-
-        public func encode(to encoder: any Encoder) throws {
-            var c = encoder.container(keyedBy: CodingKeys.self)
-            try c.encodeIfPresent(cachedInputTokens, forKey: .cachedInputTokens)
-            try c.encodeIfPresent(costSource, forKey: .costSource)
-            try c.encode(costUsd, forKey: .costUsd)
-            try c.encodeIfPresent(endedAt, forKey: .endedAt)
-            try c.encode(harness, forKey: .harness)
-            try c.encode(id, forKey: .id)
-            try c.encode(model, forKey: .model)
-            try c.encode(startedAt, forKey: .startedAt)
-            try c.encode(state, forKey: .state)
-            try c.encode(ticket, forKey: .ticket)
-            try c.encode(tokens, forKey: .tokens)
-            try c.encode(toolCalls, forKey: .toolCalls)
-            try c.encodeIfPresent(uncachedInputTokens, forKey: .uncachedInputTokens)
-            try c.encodeIfPresent(unreportedInputTokens, forKey: .unreportedInputTokens)
-        }
-    }
-
-    public struct AgentScopeSummary: Codable, Sendable, Equatable {
-        public var enforcement: Enforcement
-        public var how: Swift.String
-        public var mode: ScopeMode
-        public var scope: Swift.String
-
-        public struct Enforcement: APIStringEnum {
-            public let rawValue: Swift.String
-            public init(rawValue: Swift.String) { self.rawValue = rawValue }
-            public static let credential = Enforcement(rawValue: "credential")
-            public static let brokered = Enforcement(rawValue: "brokered")
-            public static let harness = Enforcement(rawValue: "harness")
-            public static let none = Enforcement(rawValue: "none")
-            public static let allKnown: [Enforcement] = [credential, brokered, harness, none]
-        }
-
-        public init(
-            enforcement: Enforcement,
-            how: Swift.String,
-            mode: ScopeMode,
-            scope: Swift.String
-        ) {
-            self.enforcement = enforcement
-            self.how = how
-            self.mode = mode
-            self.scope = scope
-        }
-
-        enum CodingKeys: Swift.String, CodingKey {
-            case enforcement
-            case how
-            case mode
-            case scope
-        }
-
-        public init(from decoder: any Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            self.enforcement = try c.decode(Enforcement.self, forKey: .enforcement)
-            self.how = try c.decode(Swift.String.self, forKey: .how)
-            self.mode = try c.decode(ScopeMode.self, forKey: .mode)
-            self.scope = try c.decode(Swift.String.self, forKey: .scope)
-        }
-
-        public func encode(to encoder: any Encoder) throws {
-            var c = encoder.container(keyedBy: CodingKeys.self)
-            try c.encode(enforcement, forKey: .enforcement)
-            try c.encode(how, forKey: .how)
-            try c.encode(mode, forKey: .mode)
-            try c.encode(scope, forKey: .scope)
         }
     }
 
@@ -848,237 +350,6 @@ extension API {
             try c.encode(body, forKey: .body)
             try c.encode(description, forKey: .description)
             try c.encode(name, forKey: .name)
-        }
-    }
-
-    public struct AgentSpec: Codable, Sendable, Equatable {
-        public var budget: Budget
-        public var fallbacks: [HarnessFallback]?
-        public var harness: Harness
-        /// Per-harness key/values passed only to that harness's adapter
-        public var harnessOptions: [Swift.String: [Swift.String: Swift.String]]
-        public var instructions: Swift.String
-        public var maxConcurrency: Swift.Int
-        public var mcpServers: [McpServer]
-        public var memory: AgentMemory?
-        public var model: Swift.String
-        /// Require independent reviewer or QA approval before Done
-        public var reviewRequired: Swift.Bool?
-        public var scopes: [Swift.String: ScopeMode]
-        /// Playbooks the agent loads on demand (native skills on Claude Code, an AGENTS.md index elsewhere)
-        public var skills: [AgentSkill]?
-
-        public init(
-            budget: Budget,
-            fallbacks: [HarnessFallback]? = nil,
-            harness: Harness,
-            harnessOptions: [Swift.String: [Swift.String: Swift.String]],
-            instructions: Swift.String,
-            maxConcurrency: Swift.Int,
-            mcpServers: [McpServer],
-            memory: AgentMemory? = nil,
-            model: Swift.String,
-            reviewRequired: Swift.Bool? = nil,
-            scopes: [Swift.String: ScopeMode],
-            skills: [AgentSkill]? = nil
-        ) {
-            self.budget = budget
-            self.fallbacks = fallbacks
-            self.harness = harness
-            self.harnessOptions = harnessOptions
-            self.instructions = instructions
-            self.maxConcurrency = maxConcurrency
-            self.mcpServers = mcpServers
-            self.memory = memory
-            self.model = model
-            self.reviewRequired = reviewRequired
-            self.scopes = scopes
-            self.skills = skills
-        }
-
-        enum CodingKeys: Swift.String, CodingKey {
-            case budget
-            case fallbacks
-            case harness
-            case harnessOptions = "harness_options"
-            case instructions
-            case maxConcurrency = "max_concurrency"
-            case mcpServers = "mcp_servers"
-            case memory
-            case model
-            case reviewRequired = "review_required"
-            case scopes
-            case skills
-        }
-
-        public init(from decoder: any Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            self.budget = try c.decode(Budget.self, forKey: .budget)
-            self.fallbacks = try c.decodeIfPresent([HarnessFallback].self, forKey: .fallbacks)
-            self.harness = try c.decode(Harness.self, forKey: .harness)
-            self.harnessOptions = try c.decodeIfPresent([Swift.String: [Swift.String: Swift.String]].self, forKey: .harnessOptions) ?? [:]
-            self.instructions = try c.decode(Swift.String.self, forKey: .instructions)
-            self.maxConcurrency = try c.decode(Swift.Int.self, forKey: .maxConcurrency)
-            self.mcpServers = try c.decodeIfPresent([McpServer].self, forKey: .mcpServers) ?? []
-            self.memory = try c.decodeIfPresent(AgentMemory.self, forKey: .memory)
-            self.model = try c.decode(Swift.String.self, forKey: .model)
-            self.reviewRequired = try c.decodeIfPresent(Swift.Bool.self, forKey: .reviewRequired)
-            self.scopes = try c.decodeIfPresent([Swift.String: ScopeMode].self, forKey: .scopes) ?? [:]
-            self.skills = try c.decodeIfPresent([AgentSkill].self, forKey: .skills)
-        }
-
-        public func encode(to encoder: any Encoder) throws {
-            var c = encoder.container(keyedBy: CodingKeys.self)
-            try c.encode(budget, forKey: .budget)
-            try c.encodeIfPresent(fallbacks, forKey: .fallbacks)
-            try c.encode(harness, forKey: .harness)
-            try c.encode(harnessOptions, forKey: .harnessOptions)
-            try c.encode(instructions, forKey: .instructions)
-            try c.encode(maxConcurrency, forKey: .maxConcurrency)
-            try c.encode(mcpServers, forKey: .mcpServers)
-            try c.encodeIfPresent(memory, forKey: .memory)
-            try c.encode(model, forKey: .model)
-            try c.encodeIfPresent(reviewRequired, forKey: .reviewRequired)
-            try c.encode(scopes, forKey: .scopes)
-            try c.encodeIfPresent(skills, forKey: .skills)
-        }
-    }
-
-    public struct AgentToken: Codable, Sendable, Equatable {
-        public var createdAt: Swift.String
-        public var createdBy: UserRef?
-        public var id: Swift.String
-        public var label: Swift.String
-        public var lastUsedAt: Swift.String?
-        public var prefix: Swift.String
-        public var revokedAt: Swift.String?
-
-        public init(
-            createdAt: Swift.String,
-            createdBy: UserRef? = nil,
-            id: Swift.String,
-            label: Swift.String,
-            lastUsedAt: Swift.String? = nil,
-            prefix: Swift.String,
-            revokedAt: Swift.String? = nil
-        ) {
-            self.createdAt = createdAt
-            self.createdBy = createdBy
-            self.id = id
-            self.label = label
-            self.lastUsedAt = lastUsedAt
-            self.prefix = prefix
-            self.revokedAt = revokedAt
-        }
-
-        enum CodingKeys: Swift.String, CodingKey {
-            case createdAt = "created_at"
-            case createdBy = "created_by"
-            case id
-            case label
-            case lastUsedAt = "last_used_at"
-            case prefix
-            case revokedAt = "revoked_at"
-        }
-
-        public init(from decoder: any Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            self.createdAt = try c.decode(Swift.String.self, forKey: .createdAt)
-            self.createdBy = try c.decodeIfPresent(UserRef.self, forKey: .createdBy)
-            self.id = try c.decode(Swift.String.self, forKey: .id)
-            self.label = try c.decode(Swift.String.self, forKey: .label)
-            self.lastUsedAt = try c.decodeIfPresent(Swift.String.self, forKey: .lastUsedAt)
-            self.prefix = try c.decode(Swift.String.self, forKey: .prefix)
-            self.revokedAt = try c.decodeIfPresent(Swift.String.self, forKey: .revokedAt)
-        }
-
-        public func encode(to encoder: any Encoder) throws {
-            var c = encoder.container(keyedBy: CodingKeys.self)
-            try c.encode(createdAt, forKey: .createdAt)
-            try c.encodeIfPresent(createdBy, forKey: .createdBy)
-            try c.encode(id, forKey: .id)
-            try c.encode(label, forKey: .label)
-            try c.encodeIfPresent(lastUsedAt, forKey: .lastUsedAt)
-            try c.encode(prefix, forKey: .prefix)
-            try c.encodeIfPresent(revokedAt, forKey: .revokedAt)
-        }
-    }
-
-    public struct AgentWork: Codable, Sendable, Equatable {
-        public var harness: Swift.String
-        public var model: Swift.String
-        public var runId: Swift.String
-        public var startedAt: Swift.String
-        public var state: Swift.String
-        public var step: Swift.String
-        public var stepPosition: Swift.Int
-        public var stepsDone: Swift.Int
-        public var stepsTotal: Swift.Int
-        public var ticket: WorkTicket
-
-        public init(
-            harness: Swift.String,
-            model: Swift.String,
-            runId: Swift.String,
-            startedAt: Swift.String,
-            state: Swift.String,
-            step: Swift.String,
-            stepPosition: Swift.Int,
-            stepsDone: Swift.Int,
-            stepsTotal: Swift.Int,
-            ticket: WorkTicket
-        ) {
-            self.harness = harness
-            self.model = model
-            self.runId = runId
-            self.startedAt = startedAt
-            self.state = state
-            self.step = step
-            self.stepPosition = stepPosition
-            self.stepsDone = stepsDone
-            self.stepsTotal = stepsTotal
-            self.ticket = ticket
-        }
-
-        enum CodingKeys: Swift.String, CodingKey {
-            case harness
-            case model
-            case runId = "run_id"
-            case startedAt = "started_at"
-            case state
-            case step
-            case stepPosition = "step_position"
-            case stepsDone = "steps_done"
-            case stepsTotal = "steps_total"
-            case ticket
-        }
-
-        public init(from decoder: any Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            self.harness = try c.decode(Swift.String.self, forKey: .harness)
-            self.model = try c.decode(Swift.String.self, forKey: .model)
-            self.runId = try c.decode(Swift.String.self, forKey: .runId)
-            self.startedAt = try c.decode(Swift.String.self, forKey: .startedAt)
-            self.state = try c.decode(Swift.String.self, forKey: .state)
-            self.step = try c.decode(Swift.String.self, forKey: .step)
-            self.stepPosition = try c.decode(Swift.Int.self, forKey: .stepPosition)
-            self.stepsDone = try c.decode(Swift.Int.self, forKey: .stepsDone)
-            self.stepsTotal = try c.decode(Swift.Int.self, forKey: .stepsTotal)
-            self.ticket = try c.decode(WorkTicket.self, forKey: .ticket)
-        }
-
-        public func encode(to encoder: any Encoder) throws {
-            var c = encoder.container(keyedBy: CodingKeys.self)
-            try c.encode(harness, forKey: .harness)
-            try c.encode(model, forKey: .model)
-            try c.encode(runId, forKey: .runId)
-            try c.encode(startedAt, forKey: .startedAt)
-            try c.encode(state, forKey: .state)
-            try c.encode(step, forKey: .step)
-            try c.encode(stepPosition, forKey: .stepPosition)
-            try c.encode(stepsDone, forKey: .stepsDone)
-            try c.encode(stepsTotal, forKey: .stepsTotal)
-            try c.encode(ticket, forKey: .ticket)
         }
     }
 
@@ -2707,7 +1978,6 @@ extension API {
     }
 
     public struct Bootstrap: Codable, Sendable, Equatable {
-        public var agents: [Agent]
         public var counts: Counts
         public var epics: [Epic]
         public var labels: [Label]
@@ -2718,26 +1988,22 @@ extension API {
 
         public struct Counts: Codable, Sendable, Equatable {
             public var inbox: Swift.Int
-            public var liveAgents: Swift.Int
             /// Open inbox items the person has to act on (the sidebar's Needs you badge); Updates are not counted
             public var needsYou: Swift.Int
             public var wikiSuggestions: Swift.Int
 
             public init(
                 inbox: Swift.Int,
-                liveAgents: Swift.Int,
                 needsYou: Swift.Int,
                 wikiSuggestions: Swift.Int
             ) {
                 self.inbox = inbox
-                self.liveAgents = liveAgents
                 self.needsYou = needsYou
                 self.wikiSuggestions = wikiSuggestions
             }
 
             enum CodingKeys: Swift.String, CodingKey {
                 case inbox
-                case liveAgents = "live_agents"
                 case needsYou = "needs_you"
                 case wikiSuggestions = "wiki_suggestions"
             }
@@ -2745,7 +2011,6 @@ extension API {
             public init(from decoder: any Decoder) throws {
                 let c = try decoder.container(keyedBy: CodingKeys.self)
                 self.inbox = try c.decode(Swift.Int.self, forKey: .inbox)
-                self.liveAgents = try c.decode(Swift.Int.self, forKey: .liveAgents)
                 self.needsYou = try c.decode(Swift.Int.self, forKey: .needsYou)
                 self.wikiSuggestions = try c.decode(Swift.Int.self, forKey: .wikiSuggestions)
             }
@@ -2753,14 +2018,12 @@ extension API {
             public func encode(to encoder: any Encoder) throws {
                 var c = encoder.container(keyedBy: CodingKeys.self)
                 try c.encode(inbox, forKey: .inbox)
-                try c.encode(liveAgents, forKey: .liveAgents)
                 try c.encode(needsYou, forKey: .needsYou)
                 try c.encode(wikiSuggestions, forKey: .wikiSuggestions)
             }
         }
 
         public init(
-            agents: [Agent],
             counts: Counts,
             epics: [Epic],
             labels: [Label],
@@ -2769,7 +2032,6 @@ extension API {
             users: [User],
             workspace: Workspace
         ) {
-            self.agents = agents
             self.counts = counts
             self.epics = epics
             self.labels = labels
@@ -2780,7 +2042,6 @@ extension API {
         }
 
         enum CodingKeys: Swift.String, CodingKey {
-            case agents
             case counts
             case epics
             case labels
@@ -2792,7 +2053,6 @@ extension API {
 
         public init(from decoder: any Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
-            self.agents = try c.decodeIfPresent([Agent].self, forKey: .agents) ?? []
             self.counts = try c.decode(Counts.self, forKey: .counts)
             self.epics = try c.decodeIfPresent([Epic].self, forKey: .epics) ?? []
             self.labels = try c.decodeIfPresent([Label].self, forKey: .labels) ?? []
@@ -2804,7 +2064,6 @@ extension API {
 
         public func encode(to encoder: any Encoder) throws {
             var c = encoder.container(keyedBy: CodingKeys.self)
-            try c.encode(agents, forKey: .agents)
             try c.encode(counts, forKey: .counts)
             try c.encode(epics, forKey: .epics)
             try c.encode(labels, forKey: .labels)
@@ -11414,7 +10673,6 @@ extension API {
     }
 
     public struct Dashboard: Codable, Sendable, Equatable {
-        public var agents: [AgentOverview]
         public var attention: [InboxItem]
         public var counts: WorkflowCounts
         public var projects: [ProjectOverview]
@@ -11426,7 +10684,6 @@ extension API {
         public var weeklySpend: WeeklySpend?
 
         public init(
-            agents: [AgentOverview],
             attention: [InboxItem],
             counts: WorkflowCounts,
             projects: [ProjectOverview],
@@ -11436,7 +10693,6 @@ extension API {
             stats: RangeStats,
             weeklySpend: WeeklySpend? = nil
         ) {
-            self.agents = agents
             self.attention = attention
             self.counts = counts
             self.projects = projects
@@ -11448,7 +10704,6 @@ extension API {
         }
 
         enum CodingKeys: Swift.String, CodingKey {
-            case agents
             case attention
             case counts
             case projects
@@ -11461,7 +10716,6 @@ extension API {
 
         public init(from decoder: any Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
-            self.agents = try c.decodeIfPresent([AgentOverview].self, forKey: .agents) ?? []
             self.attention = try c.decodeIfPresent([InboxItem].self, forKey: .attention) ?? []
             self.counts = try c.decode(WorkflowCounts.self, forKey: .counts)
             self.projects = try c.decodeIfPresent([ProjectOverview].self, forKey: .projects) ?? []
@@ -11474,7 +10728,6 @@ extension API {
 
         public func encode(to encoder: any Encoder) throws {
             var c = encoder.container(keyedBy: CodingKeys.self)
-            try c.encode(agents, forKey: .agents)
             try c.encode(attention, forKey: .attention)
             try c.encode(counts, forKey: .counts)
             try c.encode(projects, forKey: .projects)
@@ -11588,54 +10841,6 @@ extension API {
             try c.encode(slideCount, forKey: .slideCount)
             try c.encode(title, forKey: .title)
             try c.encode(updatedAt, forKey: .updatedAt)
-        }
-    }
-
-    public struct DefinitionVersion: Codable, Sendable, Equatable {
-        public var createdAt: Swift.String
-        public var createdBy: UserRef?
-        public var id: Swift.String
-        public var note: Swift.String
-        public var version: Swift.Int
-
-        public init(
-            createdAt: Swift.String,
-            createdBy: UserRef? = nil,
-            id: Swift.String,
-            note: Swift.String,
-            version: Swift.Int
-        ) {
-            self.createdAt = createdAt
-            self.createdBy = createdBy
-            self.id = id
-            self.note = note
-            self.version = version
-        }
-
-        enum CodingKeys: Swift.String, CodingKey {
-            case createdAt = "created_at"
-            case createdBy = "created_by"
-            case id
-            case note
-            case version
-        }
-
-        public init(from decoder: any Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            self.createdAt = try c.decode(Swift.String.self, forKey: .createdAt)
-            self.createdBy = try c.decodeIfPresent(UserRef.self, forKey: .createdBy)
-            self.id = try c.decode(Swift.String.self, forKey: .id)
-            self.note = try c.decode(Swift.String.self, forKey: .note)
-            self.version = try c.decode(Swift.Int.self, forKey: .version)
-        }
-
-        public func encode(to encoder: any Encoder) throws {
-            var c = encoder.container(keyedBy: CodingKeys.self)
-            try c.encode(createdAt, forKey: .createdAt)
-            try c.encodeIfPresent(createdBy, forKey: .createdBy)
-            try c.encode(id, forKey: .id)
-            try c.encode(note, forKey: .note)
-            try c.encode(version, forKey: .version)
         }
     }
 
@@ -13920,81 +13125,6 @@ extension API {
             try c.encode(harness, forKey: .harness)
             try c.encodeIfPresent(harnessOptions, forKey: .harnessOptions)
             try c.encode(model, forKey: .model)
-        }
-    }
-
-    public struct HarnessInfo: Codable, Sendable, Equatable {
-        public var label: Swift.String
-        public var name: Harness
-        public var nativeCost: Swift.Bool
-        /// The harness discovers Vesper skills by itself
-        public var nativeSkills: Swift.Bool?
-        public var permissionPrompt: Swift.Bool
-        public var resume: Swift.Bool
-        /// fetch_url can open the harness's web search results; otherwise only URLs the person gave
-        public var searchResultUrls: Swift.Bool?
-        /// A message sent during a running turn joins it; otherwise the turn is interrupted and the message answered next
-        public var steer: Swift.Bool?
-        public var toolGating: Swift.Bool
-
-        public init(
-            label: Swift.String,
-            name: Harness,
-            nativeCost: Swift.Bool,
-            nativeSkills: Swift.Bool? = nil,
-            permissionPrompt: Swift.Bool,
-            resume: Swift.Bool,
-            searchResultUrls: Swift.Bool? = nil,
-            steer: Swift.Bool? = nil,
-            toolGating: Swift.Bool
-        ) {
-            self.label = label
-            self.name = name
-            self.nativeCost = nativeCost
-            self.nativeSkills = nativeSkills
-            self.permissionPrompt = permissionPrompt
-            self.resume = resume
-            self.searchResultUrls = searchResultUrls
-            self.steer = steer
-            self.toolGating = toolGating
-        }
-
-        enum CodingKeys: Swift.String, CodingKey {
-            case label
-            case name
-            case nativeCost = "native_cost"
-            case nativeSkills = "native_skills"
-            case permissionPrompt = "permission_prompt"
-            case resume
-            case searchResultUrls = "search_result_urls"
-            case steer
-            case toolGating = "tool_gating"
-        }
-
-        public init(from decoder: any Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            self.label = try c.decode(Swift.String.self, forKey: .label)
-            self.name = try c.decode(Harness.self, forKey: .name)
-            self.nativeCost = try c.decode(Swift.Bool.self, forKey: .nativeCost)
-            self.nativeSkills = try c.decodeIfPresent(Swift.Bool.self, forKey: .nativeSkills)
-            self.permissionPrompt = try c.decode(Swift.Bool.self, forKey: .permissionPrompt)
-            self.resume = try c.decode(Swift.Bool.self, forKey: .resume)
-            self.searchResultUrls = try c.decodeIfPresent(Swift.Bool.self, forKey: .searchResultUrls)
-            self.steer = try c.decodeIfPresent(Swift.Bool.self, forKey: .steer)
-            self.toolGating = try c.decode(Swift.Bool.self, forKey: .toolGating)
-        }
-
-        public func encode(to encoder: any Encoder) throws {
-            var c = encoder.container(keyedBy: CodingKeys.self)
-            try c.encode(label, forKey: .label)
-            try c.encode(name, forKey: .name)
-            try c.encode(nativeCost, forKey: .nativeCost)
-            try c.encodeIfPresent(nativeSkills, forKey: .nativeSkills)
-            try c.encode(permissionPrompt, forKey: .permissionPrompt)
-            try c.encode(resume, forKey: .resume)
-            try c.encodeIfPresent(searchResultUrls, forKey: .searchResultUrls)
-            try c.encodeIfPresent(steer, forKey: .steer)
-            try c.encode(toolGating, forKey: .toolGating)
         }
     }
 
@@ -19990,8 +19120,6 @@ extension API {
         public var defaultHarness: Harness?
         /// Default model for new chats and runs; absent means Auto
         public var defaultModel: Swift.String?
-        /// Its @handle for tickets and runs; absent for a persona that has never worked
-        public var handle: Swift.String?
         public var id: Swift.String
         /// Offered in the chat switcher and the @ menu. A chat opened from its profile works either way.
         public var inChatList: Swift.Bool
@@ -20012,26 +19140,6 @@ extension API {
         /// Per-persona microVM Nix package and runtime capability settings.
         public var vmDeps: PersonaVMDeps?
         public var voice: PersonaVoice
-        /// What the persona does besides chatting. tickets: it can be assigned tickets and runs
-        /// them. Its harness, model, work brief, permissions and limits are its work definition
-        /// (/agents/{handle}, by its handle). Turning work off is refused (409) while it holds open
-        /// tickets or has a run in progress.
-        public var work: PersonaWork
-        /// The model its runs use; absent when it doesn't work
-        public var workModel: Swift.String?
-        /// Its work record's status; absent when it doesn't work
-        public var workStatus: WorkStatus?
-
-        /// Its work record's status; absent when it doesn't work
-        public struct WorkStatus: APIStringEnum {
-            public let rawValue: Swift.String
-            public init(rawValue: Swift.String) { self.rawValue = rawValue }
-            public static let running = WorkStatus(rawValue: "running")
-            public static let waiting = WorkStatus(rawValue: "waiting")
-            public static let blocked = WorkStatus(rawValue: "blocked")
-            public static let idle = WorkStatus(rawValue: "idle")
-            public static let allKnown: [WorkStatus] = [running, waiting, blocked, idle]
-        }
 
         public init(
             avatarUrl: Swift.String? = nil,
@@ -20045,7 +19153,6 @@ extension API {
             defaultEffort: ChatEffort? = nil,
             defaultHarness: Harness? = nil,
             defaultModel: Swift.String? = nil,
-            handle: Swift.String? = nil,
             id: Swift.String,
             inChatList: Swift.Bool,
             isDefault: Swift.Bool,
@@ -20058,10 +19165,7 @@ extension API {
             tone: PersonaTone,
             updatedAt: Swift.String,
             vmDeps: PersonaVMDeps? = nil,
-            voice: PersonaVoice,
-            work: PersonaWork,
-            workModel: Swift.String? = nil,
-            workStatus: WorkStatus? = nil
+            voice: PersonaVoice
         ) {
             self.avatarUrl = avatarUrl
             self.capabilities = capabilities
@@ -20074,7 +19178,6 @@ extension API {
             self.defaultEffort = defaultEffort
             self.defaultHarness = defaultHarness
             self.defaultModel = defaultModel
-            self.handle = handle
             self.id = id
             self.inChatList = inChatList
             self.isDefault = isDefault
@@ -20088,9 +19191,6 @@ extension API {
             self.updatedAt = updatedAt
             self.vmDeps = vmDeps
             self.voice = voice
-            self.work = work
-            self.workModel = workModel
-            self.workStatus = workStatus
         }
 
         enum CodingKeys: Swift.String, CodingKey {
@@ -20105,7 +19205,6 @@ extension API {
             case defaultEffort = "default_effort"
             case defaultHarness = "default_harness"
             case defaultModel = "default_model"
-            case handle
             case id
             case inChatList = "in_chat_list"
             case isDefault = "is_default"
@@ -20119,9 +19218,6 @@ extension API {
             case updatedAt = "updated_at"
             case vmDeps = "vm_deps"
             case voice
-            case work
-            case workModel = "work_model"
-            case workStatus = "work_status"
         }
 
         public init(from decoder: any Decoder) throws {
@@ -20137,7 +19233,6 @@ extension API {
             self.defaultEffort = try c.decodeIfPresent(ChatEffort.self, forKey: .defaultEffort)
             self.defaultHarness = try c.decodeIfPresent(Harness.self, forKey: .defaultHarness)
             self.defaultModel = try c.decodeIfPresent(Swift.String.self, forKey: .defaultModel)
-            self.handle = try c.decodeIfPresent(Swift.String.self, forKey: .handle)
             self.id = try c.decode(Swift.String.self, forKey: .id)
             self.inChatList = try c.decode(Swift.Bool.self, forKey: .inChatList)
             self.isDefault = try c.decode(Swift.Bool.self, forKey: .isDefault)
@@ -20151,9 +19246,6 @@ extension API {
             self.updatedAt = try c.decode(Swift.String.self, forKey: .updatedAt)
             self.vmDeps = try c.decodeIfPresent(PersonaVMDeps.self, forKey: .vmDeps)
             self.voice = try c.decode(PersonaVoice.self, forKey: .voice)
-            self.work = try c.decode(PersonaWork.self, forKey: .work)
-            self.workModel = try c.decodeIfPresent(Swift.String.self, forKey: .workModel)
-            self.workStatus = try c.decodeIfPresent(WorkStatus.self, forKey: .workStatus)
         }
 
         public func encode(to encoder: any Encoder) throws {
@@ -20169,7 +19261,6 @@ extension API {
             try c.encodeIfPresent(defaultEffort, forKey: .defaultEffort)
             try c.encodeIfPresent(defaultHarness, forKey: .defaultHarness)
             try c.encodeIfPresent(defaultModel, forKey: .defaultModel)
-            try c.encodeIfPresent(handle, forKey: .handle)
             try c.encode(id, forKey: .id)
             try c.encode(inChatList, forKey: .inChatList)
             try c.encode(isDefault, forKey: .isDefault)
@@ -20183,9 +19274,6 @@ extension API {
             try c.encode(updatedAt, forKey: .updatedAt)
             try c.encodeIfPresent(vmDeps, forKey: .vmDeps)
             try c.encode(voice, forKey: .voice)
-            try c.encode(work, forKey: .work)
-            try c.encodeIfPresent(workModel, forKey: .workModel)
-            try c.encodeIfPresent(workStatus, forKey: .workStatus)
         }
     }
 
@@ -20759,11 +19847,6 @@ extension API {
         /// Empty for the provider's default voice
         public var voiceName: Swift.String?
         public var voiceStyle: Swift.String?
-        /// What the persona does besides chatting. tickets: it can be assigned tickets and runs
-        /// them. Its harness, model, work brief, permissions and limits are its work definition
-        /// (/agents/{handle}, by its handle). Turning work off is refused (409) while it holds open
-        /// tickets or has a run in progress.
-        public var work: PersonaWork?
 
         /// Empty string or 'default' clears reasoning effort back to automatic
         public struct DefaultEffort: APIStringEnum {
@@ -20809,8 +19892,7 @@ extension API {
             vmDeps: PersonaVMDeps? = nil,
             voiceMode: PersonaVoiceMode? = nil,
             voiceName: Swift.String? = nil,
-            voiceStyle: Swift.String? = nil,
-            work: PersonaWork? = nil
+            voiceStyle: Swift.String? = nil
         ) {
             self.capabilities = capabilities
             self.codeMode = codeMode
@@ -20830,7 +19912,6 @@ extension API {
             self.voiceMode = voiceMode
             self.voiceName = voiceName
             self.voiceStyle = voiceStyle
-            self.work = work
         }
 
         enum CodingKeys: Swift.String, CodingKey {
@@ -20852,7 +19933,6 @@ extension API {
             case voiceMode = "voice_mode"
             case voiceName = "voice_name"
             case voiceStyle = "voice_style"
-            case work
         }
 
         public init(from decoder: any Decoder) throws {
@@ -20875,7 +19955,6 @@ extension API {
             self.voiceMode = try c.decodeIfPresent(PersonaVoiceMode.self, forKey: .voiceMode)
             self.voiceName = try c.decodeIfPresent(Swift.String.self, forKey: .voiceName)
             self.voiceStyle = try c.decodeIfPresent(Swift.String.self, forKey: .voiceStyle)
-            self.work = try c.decodeIfPresent(PersonaWork.self, forKey: .work)
         }
 
         public func encode(to encoder: any Encoder) throws {
@@ -20898,7 +19977,6 @@ extension API {
             try c.encodeIfPresent(voiceMode, forKey: .voiceMode)
             try c.encodeIfPresent(voiceName, forKey: .voiceName)
             try c.encodeIfPresent(voiceStyle, forKey: .voiceStyle)
-            try c.encodeIfPresent(work, forKey: .work)
         }
     }
 
@@ -21303,18 +20381,6 @@ extension API {
         public static let allKnown: [PersonaVoiceMode] = [off, popout, always]
     }
 
-    /// What the persona does besides chatting. tickets: it can be assigned tickets and runs
-    /// them. Its harness, model, work brief, permissions and limits are its work definition
-    /// (/agents/{handle}, by its handle). Turning work off is refused (409) while it holds open
-    /// tickets or has a run in progress.
-    public struct PersonaWork: APIStringEnum {
-        public let rawValue: Swift.String
-        public init(rawValue: Swift.String) { self.rawValue = rawValue }
-        public static let none = PersonaWork(rawValue: "none")
-        public static let tickets = PersonaWork(rawValue: "tickets")
-        public static let allKnown: [PersonaWork] = [none, tickets]
-    }
-
     public struct PlanStep: Codable, Sendable, Equatable {
         public var position: Swift.Int
         public var state: State
@@ -21565,60 +20631,6 @@ extension API {
             try c.encode(state, forKey: .state)
             try c.encode(ticketKeys, forKey: .ticketKeys)
             try c.encode(updatedAt, forKey: .updatedAt)
-        }
-    }
-
-    public struct PlanningWork: Codable, Sendable, Equatable {
-        public var goal: Swift.String
-        public var harness: Swift.String
-        public var id: Swift.String
-        public var model: Swift.String
-        public var runId: Swift.String
-        public var state: Swift.String
-
-        public init(
-            goal: Swift.String,
-            harness: Swift.String,
-            id: Swift.String,
-            model: Swift.String,
-            runId: Swift.String,
-            state: Swift.String
-        ) {
-            self.goal = goal
-            self.harness = harness
-            self.id = id
-            self.model = model
-            self.runId = runId
-            self.state = state
-        }
-
-        enum CodingKeys: Swift.String, CodingKey {
-            case goal
-            case harness
-            case id
-            case model
-            case runId = "run_id"
-            case state
-        }
-
-        public init(from decoder: any Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            self.goal = try c.decode(Swift.String.self, forKey: .goal)
-            self.harness = try c.decode(Swift.String.self, forKey: .harness)
-            self.id = try c.decode(Swift.String.self, forKey: .id)
-            self.model = try c.decode(Swift.String.self, forKey: .model)
-            self.runId = try c.decode(Swift.String.self, forKey: .runId)
-            self.state = try c.decode(Swift.String.self, forKey: .state)
-        }
-
-        public func encode(to encoder: any Encoder) throws {
-            var c = encoder.container(keyedBy: CodingKeys.self)
-            try c.encode(goal, forKey: .goal)
-            try c.encode(harness, forKey: .harness)
-            try c.encode(id, forKey: .id)
-            try c.encode(model, forKey: .model)
-            try c.encode(runId, forKey: .runId)
-            try c.encode(state, forKey: .state)
         }
     }
 
@@ -22006,54 +21018,6 @@ extension API {
             try c.encodeIfPresent(repoUrl, forKey: .repoUrl)
             try c.encode(revision, forKey: .revision)
             try c.encodeIfPresent(spaceId, forKey: .spaceId)
-        }
-    }
-
-    public struct ProjectOverride: Codable, Sendable, Equatable {
-        public var changes: [Swift.String]
-        public var override: AgentOverride
-        public var project: Project
-        public var updatedAt: Swift.String
-        public var version: Swift.Int
-
-        public init(
-            changes: [Swift.String],
-            override: AgentOverride,
-            project: Project,
-            updatedAt: Swift.String,
-            version: Swift.Int
-        ) {
-            self.changes = changes
-            self.override = override
-            self.project = project
-            self.updatedAt = updatedAt
-            self.version = version
-        }
-
-        enum CodingKeys: Swift.String, CodingKey {
-            case changes
-            case override
-            case project
-            case updatedAt = "updated_at"
-            case version
-        }
-
-        public init(from decoder: any Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            self.changes = try c.decodeIfPresent([Swift.String].self, forKey: .changes) ?? []
-            self.override = try c.decode(AgentOverride.self, forKey: .override)
-            self.project = try c.decode(Project.self, forKey: .project)
-            self.updatedAt = try c.decode(Swift.String.self, forKey: .updatedAt)
-            self.version = try c.decode(Swift.Int.self, forKey: .version)
-        }
-
-        public func encode(to encoder: any Encoder) throws {
-            var c = encoder.container(keyedBy: CodingKeys.self)
-            try c.encode(changes, forKey: .changes)
-            try c.encode(override, forKey: .override)
-            try c.encode(project, forKey: .project)
-            try c.encode(updatedAt, forKey: .updatedAt)
-            try c.encode(version, forKey: .version)
         }
     }
 
@@ -25382,55 +24346,6 @@ extension API {
         public func encode(to encoder: any Encoder) throws {
             var c = encoder.container(keyedBy: CodingKeys.self)
             try c.encode(tasks, forKey: .tasks)
-        }
-    }
-
-    public struct ScopeInfo: Codable, Sendable, Equatable {
-        /// Only possible through the Vesper API (wiki edits), so every mode is enforced server-side
-        public var apiOnly: Swift.Bool?
-        public var brokered: Swift.Bool
-        public var description: Swift.String
-        public var scope: Swift.String
-        public var secret: Swift.String?
-
-        public init(
-            apiOnly: Swift.Bool? = nil,
-            brokered: Swift.Bool,
-            description: Swift.String,
-            scope: Swift.String,
-            secret: Swift.String? = nil
-        ) {
-            self.apiOnly = apiOnly
-            self.brokered = brokered
-            self.description = description
-            self.scope = scope
-            self.secret = secret
-        }
-
-        enum CodingKeys: Swift.String, CodingKey {
-            case apiOnly = "api_only"
-            case brokered
-            case description
-            case scope
-            case secret
-        }
-
-        public init(from decoder: any Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            self.apiOnly = try c.decodeIfPresent(Swift.Bool.self, forKey: .apiOnly)
-            self.brokered = try c.decode(Swift.Bool.self, forKey: .brokered)
-            self.description = try c.decode(Swift.String.self, forKey: .description)
-            self.scope = try c.decode(Swift.String.self, forKey: .scope)
-            self.secret = try c.decodeIfPresent(Swift.String.self, forKey: .secret)
-        }
-
-        public func encode(to encoder: any Encoder) throws {
-            var c = encoder.container(keyedBy: CodingKeys.self)
-            try c.encodeIfPresent(apiOnly, forKey: .apiOnly)
-            try c.encode(brokered, forKey: .brokered)
-            try c.encode(description, forKey: .description)
-            try c.encode(scope, forKey: .scope)
-            try c.encodeIfPresent(secret, forKey: .secret)
         }
     }
 
@@ -31022,182 +29937,6 @@ extension API {
             try c.encode(id, forKey: .id)
             try c.encode(name, forKey: .name)
             try c.encode(slug, forKey: .slug)
-        }
-    }
-
-    public struct SaveAgentDefinitionBody: Codable, Sendable, Equatable {
-        public var colorIndex: Swift.Int
-        public var name: Swift.String
-        /// What changed, for the version list
-        public var note: Swift.String?
-        public var role: Swift.String
-        public var spec: AgentSpec
-        public var specialty: Swift.String
-
-        public init(
-            colorIndex: Swift.Int,
-            name: Swift.String,
-            note: Swift.String? = nil,
-            role: Swift.String,
-            spec: AgentSpec,
-            specialty: Swift.String
-        ) {
-            self.colorIndex = colorIndex
-            self.name = name
-            self.note = note
-            self.role = role
-            self.spec = spec
-            self.specialty = specialty
-        }
-
-        enum CodingKeys: Swift.String, CodingKey {
-            case colorIndex = "color_index"
-            case name
-            case note
-            case role
-            case spec
-            case specialty
-        }
-
-        public init(from decoder: any Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            self.colorIndex = try c.decode(Swift.Int.self, forKey: .colorIndex)
-            self.name = try c.decode(Swift.String.self, forKey: .name)
-            self.note = try c.decodeIfPresent(Swift.String.self, forKey: .note)
-            self.role = try c.decode(Swift.String.self, forKey: .role)
-            self.spec = try c.decode(AgentSpec.self, forKey: .spec)
-            self.specialty = try c.decode(Swift.String.self, forKey: .specialty)
-        }
-
-        public func encode(to encoder: any Encoder) throws {
-            var c = encoder.container(keyedBy: CodingKeys.self)
-            try c.encode(colorIndex, forKey: .colorIndex)
-            try c.encode(name, forKey: .name)
-            try c.encodeIfPresent(note, forKey: .note)
-            try c.encode(role, forKey: .role)
-            try c.encode(spec, forKey: .spec)
-            try c.encode(specialty, forKey: .specialty)
-        }
-    }
-
-    public struct ListAgentRunsResponse: Codable, Sendable, Equatable {
-        public var hasMore: Swift.Bool
-        public var runs: [AgentRunSummary]
-
-        public init(
-            hasMore: Swift.Bool,
-            runs: [AgentRunSummary]
-        ) {
-            self.hasMore = hasMore
-            self.runs = runs
-        }
-
-        enum CodingKeys: Swift.String, CodingKey {
-            case hasMore = "has_more"
-            case runs
-        }
-
-        public init(from decoder: any Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            self.hasMore = try c.decode(Swift.Bool.self, forKey: .hasMore)
-            self.runs = try c.decodeIfPresent([AgentRunSummary].self, forKey: .runs) ?? []
-        }
-
-        public func encode(to encoder: any Encoder) throws {
-            var c = encoder.container(keyedBy: CodingKeys.self)
-            try c.encode(hasMore, forKey: .hasMore)
-            try c.encode(runs, forKey: .runs)
-        }
-    }
-
-    public struct ListAgentTokensResponse: Codable, Sendable, Equatable {
-        /// Where agents connect
-        public var mcpUrl: Swift.String
-        public var tokens: [AgentToken]
-
-        public init(
-            mcpUrl: Swift.String,
-            tokens: [AgentToken]
-        ) {
-            self.mcpUrl = mcpUrl
-            self.tokens = tokens
-        }
-
-        enum CodingKeys: Swift.String, CodingKey {
-            case mcpUrl = "mcp_url"
-            case tokens
-        }
-
-        public init(from decoder: any Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            self.mcpUrl = try c.decode(Swift.String.self, forKey: .mcpUrl)
-            self.tokens = try c.decodeIfPresent([AgentToken].self, forKey: .tokens) ?? []
-        }
-
-        public func encode(to encoder: any Encoder) throws {
-            var c = encoder.container(keyedBy: CodingKeys.self)
-            try c.encode(mcpUrl, forKey: .mcpUrl)
-            try c.encode(tokens, forKey: .tokens)
-        }
-    }
-
-    public struct CreateAgentTokenBody: Codable, Sendable, Equatable {
-        public var label: Swift.String?
-
-        public init(
-            label: Swift.String? = nil
-        ) {
-            self.label = label
-        }
-
-        enum CodingKeys: Swift.String, CodingKey {
-            case label
-        }
-
-        public init(from decoder: any Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            self.label = try c.decodeIfPresent(Swift.String.self, forKey: .label)
-        }
-
-        public func encode(to encoder: any Encoder) throws {
-            var c = encoder.container(keyedBy: CodingKeys.self)
-            try c.encodeIfPresent(label, forKey: .label)
-        }
-    }
-
-    public struct CreateAgentTokenResponse: Codable, Sendable, Equatable {
-        public var info: AgentToken
-        public var mcpUrl: Swift.String
-        public var token: Swift.String
-
-        public init(
-            info: AgentToken,
-            mcpUrl: Swift.String,
-            token: Swift.String
-        ) {
-            self.info = info
-            self.mcpUrl = mcpUrl
-            self.token = token
-        }
-
-        enum CodingKeys: Swift.String, CodingKey {
-            case info
-            case mcpUrl = "mcp_url"
-            case token
-        }
-
-        public init(from decoder: any Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            self.info = try c.decode(AgentToken.self, forKey: .info)
-            self.mcpUrl = try c.decode(Swift.String.self, forKey: .mcpUrl)
-            self.token = try c.decode(Swift.String.self, forKey: .token)
-        }
-
-        public func encode(to encoder: any Encoder) throws {
-            var c = encoder.container(keyedBy: CodingKeys.self)
-            try c.encode(info, forKey: .info)
-            try c.encode(mcpUrl, forKey: .mcpUrl)
-            try c.encode(token, forKey: .token)
         }
     }
 

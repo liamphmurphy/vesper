@@ -51,7 +51,7 @@ public enum ReportsLogic {
 
         public var label: String {
             switch self {
-            case .agents: "By agent"
+            case .agents: "By persona"
             case .models: "By model"
             }
         }

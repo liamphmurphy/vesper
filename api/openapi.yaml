@@ -34,7 +34,6 @@ tags:
   - name: workspace
   - name: tickets
   - name: artifacts
-  - name: agents
   - name: secrets
   - name: runs
   - name: chats
@@ -49,24 +48,6 @@ tags:
   - name: designs
     description: Flows, diagrams and wireframes in the Designs app
 paths:
-  /agents/{handle}/runs:
-    get:
-      operationId: listAgentRuns
-      parameters:
-        - { name: handle, in: path, required: true, schema: { type: string } }
-        - { name: offset, in: query, schema: { type: integer, minimum: 0, maximum: 100000, default: 0 } }
-      responses:
-        "200":
-          description: Run history, newest first, 50 per page
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [runs, has_more]
-                properties:
-                  runs: { type: array, items: { $ref: "#/components/schemas/AgentRunSummary" } }
-                  has_more: { type: boolean }
-        default: { $ref: "#/components/responses/Error" }
   /dashboard:
     get:
       operationId: getDashboard
@@ -224,17 +205,6 @@ paths:
       responses:
         "204":
           description: Deleted
-        default: { $ref: "#/components/responses/Error" }
-  /agent-overviews:
-    get:
-      operationId: listAgentOverviews
-      summary: Live AgentOverviewList data and recorded performance statistics
-      responses:
-        "200":
-          description: Overview
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/AgentOverviewList" }
         default: { $ref: "#/components/responses/Error" }
   /delegation-efficiency:
     get:
@@ -1005,162 +975,6 @@ paths:
           content:
             "*/*":
               schema: { type: string, format: binary }
-        default: { $ref: "#/components/responses/Error" }
-
-  /agents/{handle}:
-    parameters:
-      - $ref: "#/components/parameters/AgentHandle"
-    get:
-      operationId: getAgent
-      summary: An agent with its current definition, history and project overrides
-      tags: [agents]
-      responses:
-        "200":
-          description: The agent
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/AgentDetail" }
-        default: { $ref: "#/components/responses/Error" }
-    delete:
-      operationId: deleteAgent
-      summary: Delete an agent (archived, so run history stays); 409 while it has open tickets or runs in progress
-      tags: [agents]
-      responses:
-        "204": { description: Deleted }
-        default: { $ref: "#/components/responses/Error" }
-
-  /agents/{handle}/definition:
-    parameters:
-      - $ref: "#/components/parameters/AgentHandle"
-    put:
-      operationId: saveAgentDefinition
-      summary: Save a new immutable definition version (runs in progress keep their snapshot)
-      tags: [agents]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [name, role, specialty, color_index, spec]
-              properties:
-                name: { type: string }
-                role: { type: string }
-                specialty: { type: string }
-                color_index: { type: integer }
-                spec: { $ref: "#/components/schemas/AgentSpec" }
-                note: { type: string, description: "What changed, for the version list" }
-      responses:
-        "200":
-          description: The agent at its new version
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/AgentDetail" }
-        default: { $ref: "#/components/responses/Error" }
-
-  /agents/{handle}/overrides/{project}:
-    parameters:
-      - $ref: "#/components/parameters/AgentHandle"
-      - name: project
-        in: path
-        required: true
-        description: Project key
-        schema: { type: string }
-    put:
-      operationId: setAgentOverride
-      summary: Set a project's override. An empty override removes it. Scopes can only tighten.
-      tags: [agents]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/AgentOverride" }
-      responses:
-        "200":
-          description: The agent with its overrides
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/AgentDetail" }
-        default: { $ref: "#/components/responses/Error" }
-
-  /agents/{handle}/resolved:
-    parameters:
-      - $ref: "#/components/parameters/AgentHandle"
-      - name: project
-        in: query
-        description: Project key; omit for the bare definition
-        schema: { type: string }
-    get:
-      operationId: getResolvedDefinition
-      summary: The definition merged with a project's override, as a run would snapshot it
-      tags: [agents]
-      responses:
-        "200":
-          description: Resolved definition
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/ResolvedDefinition" }
-        default: { $ref: "#/components/responses/Error" }
-
-  /agents/{handle}/tokens:
-    parameters:
-      - $ref: "#/components/parameters/AgentHandle"
-    get:
-      operationId: listAgentTokens
-      summary: Tokens for unmanaged sessions (bring your own agent)
-      tags: [agents]
-      responses:
-        "200":
-          description: Tokens, newest first
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [tokens, mcp_url]
-                properties:
-                  tokens: { type: array, items: { $ref: "#/components/schemas/AgentToken" } }
-                  mcp_url: { type: string, description: Where agents connect }
-        default: { $ref: "#/components/responses/Error" }
-    post:
-      operationId: createAgentToken
-      summary: Mint a token. The plaintext is returned once and never stored.
-      tags: [agents]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                label: { type: string, maxLength: 80 }
-      responses:
-        "201":
-          description: Created
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [token, info, mcp_url]
-                properties:
-                  token: { type: string }
-                  info: { $ref: "#/components/schemas/AgentToken" }
-                  mcp_url: { type: string }
-        default: { $ref: "#/components/responses/Error" }
-
-  /agents/{handle}/tokens/{tokenId}:
-    parameters:
-      - $ref: "#/components/parameters/AgentHandle"
-      - name: tokenId
-        in: path
-        required: true
-        schema: { type: string, format: uuid }
-    delete:
-      operationId: revokeAgentToken
-      summary: Revoke a token immediately
-      tags: [agents]
-      responses:
-        "204":
-          description: Revoked
         default: { $ref: "#/components/responses/Error" }
 
   /instance/export:
@@ -7901,11 +7715,6 @@ components:
       description: Ticket key, e.g. PAY-214
       schema: { type: string, pattern: "^[A-Z][A-Z0-9]{1,9}-[0-9]+$" }
 
-    AgentHandle:
-      name: handle
-      in: path
-      required: true
-      schema: { type: string }
     ArtifactId:
       name: id
       in: path
@@ -8071,23 +7880,6 @@ components:
         archived: { type: boolean }
         revision: { type: integer }
         space_id: { type: string, format: uuid, description: "The space whose work this is (LAZYAGENTS-213); absent only for work a space stopped tracking (then archived)" }
-    AgentKind:
-      type: string
-      enum: [main, assistant]
-      description: "main is a persona's work record: it is assigned tickets and may delegate parts of them to fresh copies of itself; the assistant is the workspace's Personal Assistant, which every chat runs as (it can't be created, edited, deleted or assigned tickets)"
-    Agent:
-      type: object
-      required: [id, name, handle, kind, color_index, role, specialty, model, status]
-      properties:
-        kind: { $ref: "#/components/schemas/AgentKind" }
-        id: { type: string, format: uuid }
-        name: { type: string }
-        handle: { type: string }
-        color_index: { type: integer }
-        role: { type: string }
-        specialty: { type: string }
-        model: { type: string }
-        status: { type: string, enum: [running, waiting, blocked, idle] }
     Epic:
       type: object
       required: [id, project_id, name, health, requires_mockup, status, criteria_total, criteria_done, points_total, points_done, tickets_total, tickets_open]
@@ -8171,23 +7963,21 @@ components:
         color: { type: string }
     Bootstrap:
       type: object
-      required: [workspace, me, users, projects, agents, epics, labels, counts]
+      required: [workspace, me, users, projects, epics, labels, counts]
       properties:
         workspace: { $ref: "#/components/schemas/Workspace" }
         me: { $ref: "#/components/schemas/User" }
         users: { type: array, items: { $ref: "#/components/schemas/User" } }
         projects: { type: array, items: { $ref: "#/components/schemas/Project" } }
-        agents: { type: array, items: { $ref: "#/components/schemas/Agent" } }
         epics: { type: array, items: { $ref: "#/components/schemas/Epic" } }
         labels: { type: array, items: { $ref: "#/components/schemas/Label" } }
         counts:
           type: object
-          required: [inbox, needs_you, live_agents, wiki_suggestions]
+          required: [inbox, needs_you, wiki_suggestions]
           properties:
             inbox: { type: integer }
             needs_you: { type: integer, description: "Open inbox items the person has to act on (the sidebar's Needs you badge); Updates are not counted" }
             wiki_suggestions: { type: integer }
-            live_agents: { type: integer }
 
     TicketStatus:
       type: string
@@ -9469,32 +9259,6 @@ components:
         harness_options:
           type: object
           additionalProperties: { type: string }
-    AgentSpec:
-      type: object
-      required: [harness, model, instructions, scopes, budget, max_concurrency, mcp_servers, harness_options]
-      properties:
-        harness: { $ref: "#/components/schemas/Harness" }
-        model: { type: string }
-        fallbacks: { type: array, maxItems: 8, items: { $ref: "#/components/schemas/HarnessFallback" } }
-        instructions: { type: string }
-        review_required: { type: boolean, default: false, description: Require independent reviewer or QA approval before Done }
-        scopes:
-          type: object
-          additionalProperties: { $ref: "#/components/schemas/ScopeMode" }
-        budget: { $ref: "#/components/schemas/Budget" }
-        max_concurrency: { type: integer }
-        mcp_servers: { type: array, items: { $ref: "#/components/schemas/McpServer" } }
-        harness_options:
-          type: object
-          description: Per-harness key/values passed only to that harness's adapter
-          additionalProperties:
-            type: object
-            additionalProperties: { type: string }
-        memory: { $ref: "#/components/schemas/AgentMemory" }
-        skills:
-          type: array
-          description: Playbooks the agent loads on demand (native skills on Claude Code, an AGENTS.md index elsewhere)
-          items: { $ref: "#/components/schemas/AgentSkill" }
     AgentSkill:
       type: object
       required: [name, description, body]
@@ -9542,21 +9306,6 @@ components:
       required: [environments]
       properties:
         environments: { type: array, items: { $ref: "#/components/schemas/TestEnvironment" } }
-    AgentOverride:
-      type: object
-      properties:
-        harness: { $ref: "#/components/schemas/Harness" }
-        model: { type: string }
-        instructions_append: { type: string }
-        skills_add: { type: array, maxItems: 30, items: { $ref: "#/components/schemas/AgentSkill" }, description: "Skills appended after removals; existing names are skipped unless removed first." }
-        skills_remove: { type: array, items: { type: string }, description: "Agent skill names to remove; unknown names are ignored." }
-        scopes:
-          type: object
-          additionalProperties: { $ref: "#/components/schemas/ScopeMode" }
-        budget: { $ref: "#/components/schemas/Budget" }
-        mcp_servers_add: { type: array, items: { $ref: "#/components/schemas/McpServer" } }
-        setup: { type: array, items: { type: string } }
-        services: { type: array, maxItems: 5, items: { $ref: "#/components/schemas/AgentService" }, description: "What the project's tests need running (microVM runner only; the containers run under Docker inside the guest VM)" }
     ResolvedScope:
       type: object
       required: [scope, mode, source, enforcement, how, description]
@@ -9590,70 +9339,6 @@ components:
           type: object
           description: Fields a project changed, e.g. {"harness":"project"}
           additionalProperties: { type: string, enum: [agent, project] }
-    DefinitionVersion:
-      type: object
-      required: [id, version, note, created_at]
-      properties:
-        id: { type: string, format: uuid }
-        version: { type: integer }
-        note: { type: string }
-        created_by: { $ref: "#/components/schemas/UserRef" }
-        created_at: { type: string, format: date-time }
-    ProjectOverride:
-      type: object
-      required: [project, override, changes, version, updated_at]
-      properties:
-        project: { $ref: "#/components/schemas/Project" }
-        override: { $ref: "#/components/schemas/AgentOverride" }
-        changes: { type: array, items: { type: string } }
-        version: { type: integer }
-        updated_at: { type: string, format: date-time }
-    HarnessInfo:
-      type: object
-      required: [name, label, tool_gating, permission_prompt, native_cost, resume]
-      properties:
-        name: { $ref: "#/components/schemas/Harness" }
-        label: { type: string }
-        tool_gating: { type: boolean }
-        permission_prompt: { type: boolean }
-        native_cost: { type: boolean }
-        resume: { type: boolean }
-        steer: { type: boolean, description: "A message sent during a running turn joins it; otherwise the turn is interrupted and the message answered next" }
-        search_result_urls: { type: boolean, description: "fetch_url can open the harness's web search results; otherwise only URLs the person gave" }
-        native_skills: { type: boolean, description: "The harness discovers Vesper skills by itself" }
-    ScopeInfo:
-      type: object
-      required: [scope, description, brokered]
-      properties:
-        scope: { type: string }
-        description: { type: string }
-        secret: { type: string }
-        brokered: { type: boolean }
-        api_only: { type: boolean, description: "Only possible through the Vesper API (wiki edits), so every mode is enforced server-side" }
-    AgentDetail:
-      type: object
-      required: [agent, specialty, definition, spec, versions, overrides, harnesses, catalog]
-      properties:
-        agent: { $ref: "#/components/schemas/Agent" }
-        specialty: { type: string }
-        definition: { $ref: "#/components/schemas/DefinitionVersion" }
-        spec: { $ref: "#/components/schemas/AgentSpec" }
-        versions: { type: array, items: { $ref: "#/components/schemas/DefinitionVersion" } }
-        overrides: { type: array, items: { $ref: "#/components/schemas/ProjectOverride" } }
-        harnesses: { type: array, items: { $ref: "#/components/schemas/HarnessInfo" } }
-        catalog: { type: array, items: { $ref: "#/components/schemas/ScopeInfo" } }
-
-    AgentToken:
-      type: object
-      required: [id, prefix, label, created_at]
-      properties:
-        id: { type: string, format: uuid }
-        prefix: { type: string }
-        label: { type: string }
-        created_by: { $ref: "#/components/schemas/UserRef" }
-        created_at: { type: string, format: date-time }
-        last_used_at: { type: string, format: date-time }
-        revoked_at: { type: string, format: date-time }
     SecretInfo:
       type: object
       description: Secret metadata. Values are write-only; no part of a value is ever returned.
@@ -10558,55 +10243,6 @@ components:
         status: { $ref: "#/components/schemas/TicketStatus" }
         priority: { $ref: "#/components/schemas/Priority" }
 
-    AgentWork:
-      type: object
-      required: [run_id, ticket, state, harness, model, started_at, step, step_position, steps_done, steps_total]
-      properties:
-        run_id: { type: string, format: uuid }
-        ticket: { $ref: "#/components/schemas/WorkTicket" }
-        state: { type: string }
-        harness: { type: string }
-        model: { type: string }
-        started_at: { type: string, format: date-time }
-        step: { type: string }
-        step_position: { type: integer }
-        steps_done: { type: integer }
-        steps_total: { type: integer }
-
-    PlanningWork:
-      type: object
-      required: [id, run_id, goal, state, harness, model]
-      properties:
-        id: { type: string, format: uuid }
-        run_id: { type: string, format: uuid }
-        goal: { type: string }
-        state: { type: string }
-        harness: { type: string }
-        model: { type: string }
-
-    AgentScopeSummary:
-      type: object
-      required: [scope, mode, enforcement, how]
-      properties:
-        scope: { type: string }
-        mode: { $ref: "#/components/schemas/ScopeMode" }
-        enforcement: { type: string, enum: [credential, brokered, harness, none] }
-        how: { type: string }
-
-    AgentOverview:
-      type: object
-      required: [agent, max_concurrency, harness, planning_runs, assignments, queue, queue_count, stats, scopes]
-      properties:
-        agent: { $ref: "#/components/schemas/Agent" }
-        max_concurrency: { type: integer }
-        harness: { type: string }
-        planning_runs: { type: array, items: { $ref: "#/components/schemas/PlanningWork" } }
-        assignments: { type: array, items: { $ref: "#/components/schemas/AgentWork" } }
-        queue: { type: array, items: { $ref: "#/components/schemas/WorkTicket" } }
-        queue_count: { type: integer }
-        stats: { $ref: "#/components/schemas/PerformanceStats" }
-        scopes: { type: array, items: { $ref: "#/components/schemas/AgentScopeSummary" } }
-
     DelegationEfficiency:
       type: object
       required: [agent_id, handle, name, delegations, checked, first_pass, first_pass_rate, repair_loops, bounces, child_cost_usd_micros, parent_cost_usd_micros, total_cost_usd_micros, avg_seconds, avg_setup_seconds, avg_harness_seconds, avg_checks_seconds]
@@ -10633,13 +10269,6 @@ components:
       required: [agents]
       properties:
         agents: { type: array, items: { $ref: "#/components/schemas/DelegationEfficiency" } }
-
-    AgentOverviewList:
-      type: object
-      required: [agents, stats_as_of]
-      properties:
-        agents: { type: array, items: { $ref: "#/components/schemas/AgentOverview" } }
-        stats_as_of: { type: string, format: date-time }
 
     ProjectOverview:
       type: object
@@ -10684,12 +10313,11 @@ components:
 
     Dashboard:
       type: object
-      required: [stats, counts, review_over_day, agents, projects, attention, recent_artifacts, runner]
+      required: [stats, counts, review_over_day, projects, attention, recent_artifacts, runner]
       properties:
         stats: { $ref: "#/components/schemas/RangeStats" }
         counts: { $ref: "#/components/schemas/WorkflowCounts" }
         review_over_day: { type: integer }
-        agents: { type: array, items: { $ref: "#/components/schemas/AgentOverview" } }
         projects: { type: array, items: { $ref: "#/components/schemas/ProjectOverview" } }
         attention: { type: array, items: { $ref: "#/components/schemas/InboxItem" } }
         recent_artifacts: { type: array, items: { $ref: "#/components/schemas/OverviewArtifact" } }
@@ -10705,25 +10333,6 @@ components:
         cost_usd: { type: number, format: double }
         runs: { type: integer, description: Runs started this week }
         unpriced_runs: { type: integer, description: "Runs whose cost is unknown or partial, so cost_usd may be low" }
-
-    AgentRunSummary:
-      type: object
-      required: [id, ticket, state, harness, model, started_at, cost_usd, tool_calls, tokens]
-      properties:
-        id: { type: string, format: uuid }
-        ticket: { $ref: "#/components/schemas/WorkTicket" }
-        state: { type: string }
-        harness: { type: string }
-        model: { type: string }
-        started_at: { type: string, format: date-time }
-        ended_at: { type: string, format: date-time }
-        cached_input_tokens: { type: integer, format: int64, description: Input served from cache where the provider reported cache usage }
-        uncached_input_tokens: { type: integer, format: int64, description: Reported input not served from cache }
-        unreported_input_tokens: { type: integer, format: int64, description: Input whose cache breakdown was not reported }
-        cost_usd: { type: number, format: double }
-        cost_source: { type: string }
-        tool_calls: { type: integer }
-        tokens: { type: integer, format: int64 }
 
     TicketProposal:
       type: object
@@ -12793,17 +12402,13 @@ components:
         Its tone and custom instructions shape the assistant's voice in chats
         only; they never change scopes, tools or memory rules. Only the
         structured capabilities (and repos) widen what its chats may do.
-      required: [id, name, tone, color, custom_instructions, capabilities, repos, is_default, chat_count, in_chat_list, work, voice, revision, created_at, updated_at]
+      required: [id, name, tone, color, custom_instructions, capabilities, repos, is_default, chat_count, in_chat_list, voice, revision, created_at, updated_at]
       properties:
         id: { type: string, format: uuid }
         name: { type: string }
         in_chat_list: { type: boolean, description: "Offered in the chat switcher and the @ menu. A chat opened from its profile works either way." }
         suggest_followups: { type: boolean, description: "Whether this persona may offer up to 3 clickable follow-up prompts above the composer after replies (defaults to true)" }
         code_mode: { type: boolean, description: "Whether its chats get Code Mode: run_script, which runs read-only Vesper tool calls from one short script (defaults to true)" }
-        work: { $ref: "#/components/schemas/PersonaWork" }
-        handle: { type: string, description: "Its @handle for tickets and runs; absent for a persona that has never worked" }
-        work_model: { type: string, description: "The model its runs use; absent when it doesn't work" }
-        work_status: { type: string, enum: [running, waiting, blocked, idle], description: "Its work record's status; absent when it doesn't work" }
         default_harness: { $ref: "#/components/schemas/Harness", description: "Default harness for new chats and runs; absent means Auto" }
         default_model: { type: string, maxLength: 100, description: "Default model for new chats and runs; absent means Auto" }
         default_effort: { $ref: "#/components/schemas/ChatEffort", description: "Default reasoning effort for new chats and runs; absent means automatic" }
@@ -12850,14 +12455,6 @@ components:
             properties:
               name: { type: string }
               tone: { type: string }
-    PersonaWork:
-      type: string
-      enum: [none, tickets]
-      description: |
-        What the persona does besides chatting. tickets: it can be assigned tickets and runs
-        them. Its harness, model, work brief, permissions and limits are its work definition
-        (/agents/{handle}, by its handle). Turning work off is refused (409) while it holds open
-        tickets or has a run in progress.
     PersonaList:
       type: object
       required: [personas]
@@ -12893,7 +12490,6 @@ components:
         in_chat_list: { type: boolean }
         suggest_followups: { type: boolean, description: "Whether this persona may offer up to 3 follow-up prompts after replies" }
         code_mode: { type: boolean, description: "Whether its chats get Code Mode (run_script)" }
-        work: { $ref: "#/components/schemas/PersonaWork" }
         name: { type: string, minLength: 1, maxLength: 60 }
         tone: { $ref: "#/components/schemas/PersonaTone" }
         color: { type: string, pattern: "^#[0-9a-fA-F]{6}$" }

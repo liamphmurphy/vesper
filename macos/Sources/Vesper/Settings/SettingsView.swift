@@ -89,7 +89,6 @@ final class SettingsNavigation {
     var selection: SettingsPane = .you
     var searchText = ""
     var personaId: String?
-    var personaFilter: SettingsPersonaFilter = .all
     var memoryFocusId: String?
     var secretsTab: SettingsSecretsTab = .provider
     var secretId: String?
@@ -102,7 +101,6 @@ final class SettingsNavigation {
         case .pane(
             let pane,
             let personaId,
-            let personaFilter,
             let memoryFocusId,
             let secretsTab,
             let secretId,
@@ -112,7 +110,6 @@ final class SettingsNavigation {
         ):
             self.selection = pane
             self.personaId = personaId
-            self.personaFilter = personaFilter
             self.memoryFocusId = memoryFocusId
             self.secretsTab = secretsTab
             self.secretId = secretId

@@ -334,8 +334,7 @@ public enum WorkPersona {
         guard !personas.isEmpty else { return nil }
         if let id, let byId = personas.first(where: { $0.id == id }) { return byId }
         if let handle {
-            let h = handle.trimmingCharacters(in: .whitespaces).lowercased()
-            if let byHandle = personas.first(where: { $0.handle?.lowercased() == h || $0.id == handle }) { return byHandle }
+            if let byHandle = personas.first(where: { $0.id == handle }) { return byHandle }
         }
         let lower = name.trimmingCharacters(in: .whitespaces).lowercased()
         return lower.isEmpty ? nil : personas.first { $0.name.trimmingCharacters(in: .whitespaces).lowercased() == lower }

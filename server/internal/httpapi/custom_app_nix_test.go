@@ -55,6 +55,7 @@ esac
 		s.Blobs = f.Store
 		s.ArtifactBucket = avatarBucket
 		s.CustomAppNixScratchDir = filepath.Join(t.TempDir(), "nix-scratch")
+		s.CustomAppNixAllowHostFallback = true
 		s.CustomAppNixResolve = func(_ context.Context, pkg string) (string, error) {
 			if pkg == "demo" {
 				return pkgDir, nil
