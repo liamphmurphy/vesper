@@ -62,9 +62,10 @@ type WritebackAck struct {
 	ID       uuid.UUID `json:"id"`
 	OK       bool      `json:"ok"`
 	QueuedAt time.Time `json:"queued_at"`
-	// ExternalID is Apple's identifier for a created item.
+	// ExternalID is Apple's identifier for a created item, or the updated
+	// identifier when an update changes it (e.g. moving a recurring occurrence).
 	ExternalID string `json:"external_id,omitempty"`
-	// CalendarName is the Apple calendar or list a created item landed in.
+	// CalendarName is the Apple calendar or list a created or updated item landed in.
 	CalendarName string `json:"calendar_name,omitempty"`
 	Error        string `json:"error,omitempty"`
 }
@@ -336,7 +337,8 @@ func (s *Service) AckEventKitWritebacks(ctx context.Context, ws, user uuid.UUID,
 			}
 			res.Applied++
 			changedSince := queuedAt.After(a.QueuedAt)
-			if op == writebackOpCreate {
+			switch op {
+			case writebackOpCreate:
 				ext := strings.TrimSpace(a.ExternalID)
 				if ext == "" || ek == nil {
 					return apperr.Invalid("external_id", "a created item needs Apple's identifier")
@@ -353,8 +355,43 @@ func (s *Service) AckEventKitWritebacks(ctx context.Context, ws, user uuid.UUID,
 					}
 					continue
 				}
-			} else if changedSince {
-				continue
+			case writebackOpUpdate:
+				ext := strings.TrimSpace(a.ExternalID)
+				calName := strings.TrimSpace(a.CalendarName)
+				if ext != "" && ek != nil {
+					if err := linkCreatedItem(ctx, tx, ws, user, *ek, kind, itemID, ext, calName); err != nil {
+						return err
+					}
+					if changedSince {
+						if _, err := tx.Exec(ctx, `
+							UPDATE calendar_writebacks SET external_id = $2
+							WHERE id = $1`, a.ID, ext); err != nil {
+							return err
+						}
+						continue
+					}
+				} else if calName != "" {
+					table, nameCol := "calendar_events", "calendar_name"
+					if kind == writebackKindReminder {
+						table, nameCol = "reminders", "list_name"
+					}
+					if _, err := tx.Exec(ctx, `
+						UPDATE `+table+`
+						SET `+nameCol+` = $4, updated_at = now()
+						WHERE id = $1 AND workspace_id = $2 AND user_id = $3`,
+						itemID, ws, user, calName); err != nil {
+						return err
+					}
+					if changedSince {
+						continue
+					}
+				} else if changedSince {
+					continue
+				}
+			default:
+				if changedSince {
+					continue
+				}
 			}
 			if _, err := tx.Exec(ctx, `DELETE FROM calendar_writebacks WHERE id = $1`, a.ID); err != nil {
 				return err

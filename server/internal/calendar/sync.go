@@ -505,7 +505,14 @@ func (s *Service) IngestEventKitSync(ctx context.Context, ws, user uuid.UUID, in
 				DELETE FROM calendar_events
 				WHERE workspace_id = $1 AND user_id = $2 AND source_id = $3
 				  AND external_id <> ''
-				  AND end_at >= $4 AND start_at <= $5`,
+				  AND end_at >= $4 AND start_at <= $5
+				  AND NOT EXISTS (
+					SELECT 1 FROM calendar_writebacks w
+					WHERE w.workspace_id = calendar_events.workspace_id
+					  AND w.user_id = calendar_events.user_id
+					  AND w.item_kind = 'event'
+					  AND w.item_id = calendar_events.id
+				  )`,
 				ws, user, sourceID, in.WindowStart.UTC(), in.WindowEnd.UTC())
 			if err != nil {
 				return zero, err
@@ -517,7 +524,14 @@ func (s *Service) IngestEventKitSync(ctx context.Context, ws, user uuid.UUID, in
 				WHERE workspace_id = $1 AND user_id = $2 AND source_id = $3
 				  AND external_id <> ''
 				  AND end_at >= $4 AND start_at <= $5
-				  AND NOT (external_id = ANY($6))`,
+				  AND NOT (external_id = ANY($6))
+				  AND NOT EXISTS (
+					SELECT 1 FROM calendar_writebacks w
+					WHERE w.workspace_id = calendar_events.workspace_id
+					  AND w.user_id = calendar_events.user_id
+					  AND w.item_kind = 'event'
+					  AND w.item_id = calendar_events.id
+				  )`,
 				ws, user, sourceID, in.WindowStart.UTC(), in.WindowEnd.UTC(), seenEventExtIDs)
 			if err != nil {
 				return zero, err
@@ -586,7 +600,14 @@ func (s *Service) IngestEventKitSync(ctx context.Context, ws, user uuid.UUID, in
 			tag, err := tx.Exec(ctx, `
 				DELETE FROM reminders
 				WHERE workspace_id = $1 AND user_id = $2 AND source_id = $3
-				  AND external_id <> ''`, ws, user, sourceID)
+				  AND external_id <> ''
+				  AND NOT EXISTS (
+					SELECT 1 FROM calendar_writebacks w
+					WHERE w.workspace_id = reminders.workspace_id
+					  AND w.user_id = reminders.user_id
+					  AND w.item_kind = 'reminder'
+					  AND w.item_id = reminders.id
+				  )`, ws, user, sourceID)
 			if err != nil {
 				return zero, err
 			}
@@ -596,7 +617,14 @@ func (s *Service) IngestEventKitSync(ctx context.Context, ws, user uuid.UUID, in
 				DELETE FROM reminders
 				WHERE workspace_id = $1 AND user_id = $2 AND source_id = $3
 				  AND external_id <> ''
-				  AND NOT (external_id = ANY($4))`, ws, user, sourceID, seenReminderExtIDs)
+				  AND NOT (external_id = ANY($4))
+				  AND NOT EXISTS (
+					SELECT 1 FROM calendar_writebacks w
+					WHERE w.workspace_id = reminders.workspace_id
+					  AND w.user_id = reminders.user_id
+					  AND w.item_kind = 'reminder'
+					  AND w.item_id = reminders.id
+				  )`, ws, user, sourceID, seenReminderExtIDs)
 			if err != nil {
 				return zero, err
 			}

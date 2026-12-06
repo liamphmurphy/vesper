@@ -223,3 +223,176 @@ func TestNoWritebacksWithoutApple(t *testing.T) {
 		t.Fatalf("items made before Apple was connected were queued: %+v", res.Writebacks)
 	}
 }
+
+// TestEventKitSyncDoesNotPrunePendingWritebacks verifies that an Apple event
+// moved from outside the sync window into [WindowStart, WindowEnd] in Vesper
+// (or a reminder with a pending writeback) is not pruned before writeback runs.
+func TestEventKitSyncDoesNotPrunePendingWritebacks(t *testing.T) {
+	e := newTestEnv(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	winStart := now.Add(-7 * 24 * time.Hour)
+	winEnd := now.Add(30 * 24 * time.Hour)
+	outsideStart := now.Add(60 * 24 * time.Hour)
+	insideStart := now.Add(48 * time.Hour)
+	longAgo := now.Add(-time.Hour)
+
+	// 1. Sync an Apple event that lives outside [-7d, +30d] (say via a wider initial sync)
+	// and an Apple reminder.
+	farEvent := calendar.EventKitEventInput{
+		ExternalID: "ek-far-event", CalendarName: "Work", Title: "Quarterly Planning",
+		StartAt: outsideStart, EndAt: outsideStart.Add(time.Hour), LastModifiedAt: &longAgo,
+	}
+	rem := calendar.EventKitReminderInput{
+		ExternalID: "ek-pending-rem", Title: "Follow up", LastModifiedAt: &longAgo,
+	}
+	if _, err := e.svc.IngestEventKitSync(e.ctx, e.ws, e.user, calendar.EventKitSyncInput{
+		Events:    []calendar.EventKitEventInput{farEvent},
+		Reminders: []calendar.EventKitReminderInput{rem},
+	}); err != nil {
+		t.Fatalf("initial IngestEventKitSync: %v", err)
+	}
+
+	// 2. Move the event in Vesper into [winStart, winEnd] and edit the reminder,
+	// queueing pending update writebacks.
+	events, err := e.svc.ListEvents(e.ctx, e.ws, e.user, calendar.EventFilter{})
+	if err != nil || len(events) != 1 {
+		t.Fatalf("ListEvents: err=%v len=%d", err, len(events))
+	}
+	movedEnd := insideStart.Add(time.Hour)
+	if _, err := e.svc.UpdateEvent(e.ctx, e.ws, e.user, events[0].ID, calendar.UpdateEventInput{
+		StartAt: &insideStart, EndAt: &movedEnd,
+	}); err != nil {
+		t.Fatalf("UpdateEvent: %v", err)
+	}
+	rems, err := e.svc.ListReminders(e.ctx, e.ws, e.user, calendar.ReminderFilter{})
+	if err != nil || len(rems) != 1 {
+		t.Fatalf("ListReminders: err=%v len=%d", err, len(rems))
+	}
+	if _, err := e.svc.CompleteReminder(e.ctx, e.ws, e.user, rems[0].ID, true); err != nil {
+		t.Fatalf("CompleteReminder: %v", err)
+	}
+
+	// 3. A concurrent Apple sync runs for [winStart, winEnd] where neither item
+	// appears in Apple's payload yet (event is still outside the window in Apple).
+	res, err := e.svc.IngestEventKitSync(e.ctx, e.ws, e.user, calendar.EventKitSyncInput{
+		WindowStart:           &winStart,
+		WindowEnd:             &winEnd,
+		PruneMissingReminders: true,
+		Events:                nil,
+		Reminders:             nil,
+	})
+	if err != nil {
+		t.Fatalf("IngestEventKitSync: %v", err)
+	}
+	if res.EventsDeleted != 0 || res.RemindersDeleted != 0 {
+		t.Fatalf("pending writeback items were pruned: eventsDeleted=%d remindersDeleted=%d", res.EventsDeleted, res.RemindersDeleted)
+	}
+	if len(res.Writebacks) != 2 {
+		t.Fatalf("expected 2 pending writebacks preserved, got %+v", res.Writebacks)
+	}
+
+	// Confirm the event and reminder still exist in Vesper.
+	events, err = e.svc.ListEvents(e.ctx, e.ws, e.user, calendar.EventFilter{})
+	if err != nil || len(events) != 1 || events[0].ExternalID != "ek-far-event" {
+		t.Fatalf("expected moved event to survive pruning, err=%v events=%+v", err, events)
+	}
+	rems, err = e.svc.ListReminders(e.ctx, e.ws, e.user, calendar.ReminderFilter{})
+	if err != nil || len(rems) != 1 || rems[0].ExternalID != "ek-pending-rem" {
+		t.Fatalf("expected pending reminder to survive pruning, err=%v rems=%+v", err, rems)
+	}
+}
+
+// TestEventKitWritebackUpdatePersistsNewExternalID verifies that when Apple
+// EventKit moves a recurring occurrence and returns a new occurrence-encoded
+// external_id on an "update" ack, Vesper persists the new external_id.
+func TestEventKitWritebackUpdatePersistsNewExternalID(t *testing.T) {
+	e := newTestEnv(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	winStart := now.Add(-24 * time.Hour)
+	winEnd := now.Add(30 * 24 * time.Hour)
+	origStart := now.Add(24 * time.Hour)
+	newStart := now.Add(26 * time.Hour)
+	longAgo := now.Add(-time.Hour)
+
+	const oldExtID = "ek-series-1::2026-12-07T06:00:00Z"
+	const newExtID = "ek-series-1::2026-12-07T08:00:00Z"
+
+	// Initial sync imports the recurring occurrence.
+	if _, err := e.svc.IngestEventKitSync(e.ctx, e.ws, e.user, calendar.EventKitSyncInput{
+		WindowStart: &winStart, WindowEnd: &winEnd,
+		Events: []calendar.EventKitEventInput{{
+			ExternalID: oldExtID, CalendarName: "Work", Title: "Weekly Sync",
+			StartAt: origStart, EndAt: origStart.Add(time.Hour), LastModifiedAt: &longAgo,
+		}},
+	}); err != nil {
+		t.Fatalf("initial sync: %v", err)
+	}
+
+	events, err := e.svc.ListEvents(e.ctx, e.ws, e.user, calendar.EventFilter{})
+	if err != nil || len(events) != 1 {
+		t.Fatalf("ListEvents: err=%v len=%d", err, len(events))
+	}
+	evID := events[0].ID
+
+	// Move the occurrence in Vesper, queueing an "update" writeback.
+	newEnd := newStart.Add(time.Hour)
+	if _, err := e.svc.UpdateEvent(e.ctx, e.ws, e.user, evID, calendar.UpdateEventInput{
+		StartAt: &newStart, EndAt: &newEnd,
+	}); err != nil {
+		t.Fatalf("UpdateEvent: %v", err)
+	}
+
+	res, err := e.svc.IngestEventKitSync(e.ctx, e.ws, e.user, calendar.EventKitSyncInput{
+		WindowStart: &winStart, WindowEnd: &winEnd,
+		Events: []calendar.EventKitEventInput{{
+			ExternalID: oldExtID, CalendarName: "Work", Title: "Weekly Sync",
+			StartAt: origStart, EndAt: origStart.Add(time.Hour), LastModifiedAt: &longAgo,
+		}},
+	})
+	if err != nil {
+		t.Fatalf("sync for writebacks: %v", err)
+	}
+	if len(res.Writebacks) != 1 || res.Writebacks[0].Op != "update" {
+		t.Fatalf("expected 1 update writeback, got %+v", res.Writebacks)
+	}
+	wb := res.Writebacks[0]
+
+	// EventKit applies the move and acks with the new occurrence-encoded ExternalID.
+	ackRes, err := e.svc.AckEventKitWritebacks(e.ctx, e.ws, e.user, calendar.WritebackAckInput{
+		Results: []calendar.WritebackAck{{
+			ID:           wb.ID,
+			OK:           true,
+			QueuedAt:     wb.QueuedAt,
+			ExternalID:   newExtID,
+			CalendarName: "Engineering",
+		}},
+	})
+	if err != nil || ackRes.Applied != 1 {
+		t.Fatalf("AckEventKitWritebacks: err=%v res=%+v", err, ackRes)
+	}
+
+	// Verify the event's external_id and calendar_name were updated in DB.
+	events, err = e.svc.ListEvents(e.ctx, e.ws, e.user, calendar.EventFilter{})
+	if err != nil || len(events) != 1 {
+		t.Fatalf("ListEvents after ack: err=%v len=%d", err, len(events))
+	}
+	if events[0].ID != evID || events[0].ExternalID != newExtID || events[0].CalendarName != "Engineering" {
+		t.Fatalf("expected updated external_id=%q calendar_name=%q on id=%s, got %+v",
+			newExtID, "Engineering", evID, events[0])
+	}
+
+	// Subsequent Apple sync with the new external_id updates the same row with no duplicate.
+	if _, err := e.svc.IngestEventKitSync(e.ctx, e.ws, e.user, calendar.EventKitSyncInput{
+		WindowStart: &winStart, WindowEnd: &winEnd,
+		Events: []calendar.EventKitEventInput{{
+			ExternalID: newExtID, CalendarName: "Engineering", Title: "Weekly Sync",
+			StartAt: newStart, EndAt: newEnd, LastModifiedAt: &longAgo,
+		}},
+	}); err != nil {
+		t.Fatalf("follow-up sync: %v", err)
+	}
+	events, err = e.svc.ListEvents(e.ctx, e.ws, e.user, calendar.EventFilter{})
+	if err != nil || len(events) != 1 || events[0].ID != evID || events[0].ExternalID != newExtID {
+		t.Fatalf("expected single row with new external_id after follow-up sync, err=%v events=%+v", err, events)
+	}
+}
