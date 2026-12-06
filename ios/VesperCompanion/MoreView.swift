@@ -16,6 +16,9 @@ struct MoreView: View {
         NavigationStack(path: $path) {
             List {
                 Section {
+                    NavigationLink(value: MoreRoute.calendar) {
+                        Label("Calendar & Reminders", systemImage: "calendar")
+                    }
                     NavigationLink(value: MoreRoute.spaces) {
                         Label("Spaces", systemImage: "square.stack.3d.up")
                     }
@@ -62,6 +65,8 @@ struct MoreView: View {
             .navigationTitle("More")
             .navigationDestination(for: MoreRoute.self) { route in
                 switch route {
+                case .calendar:
+                    CalendarView(connection: connection)
                 case .spaces:
                     SpacesView(connection: connection)
                 case .space(let spaceId):
