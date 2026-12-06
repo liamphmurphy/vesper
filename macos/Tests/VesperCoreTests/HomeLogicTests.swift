@@ -43,94 +43,164 @@ final class HomeLogicTests: XCTestCase {
         XCTAssertEqual(engPills[1].label, "2 approvals ›")
     }
 
-    func testNavModelIncludesMissionAppsToolsAndRouting() {
+    private func customApp(slug: String, name: String, description: String = "", icon: String = "dashboard") -> API.CustomAppSummary {
+        API.CustomAppSummary(
+            capabilities: [:],
+            createdAt: "2026-11-20T00:00:00Z",
+            currentSeq: 1,
+            dbSizeBytes: 4096,
+            description: description,
+            hasMcpServer: false,
+            icon: icon,
+            id: "id-\(slug)",
+            manifest: API.CustomAppManifest(entry: "index.tsx", toolScope: .appOnly),
+            mcpTools: nil,
+            mounts: nil,
+            name: name,
+            slug: slug,
+            spaceId: nil,
+            updatedAt: "2026-11-20T00:00:00Z"
+        )
+    }
+
+    func testNavModelListsEveryCustomAppAndReplacesTheAppsHub() throws {
         let summary = HomeSummary(
             lens: "all",
             counts: HomeCounts(totalWaiting: 4),
             homeApps: [HomeAppSummary(slug: "finance", name: "Finance", category: "personal", href: "/apps/finance")]
         )
+        let apps = [
+            customApp(slug: "finance", name: "Finance", description: "Track expenses", icon: "dollar"),
+            customApp(slug: "reading", name: "Reading List"),
+        ]
 
-        // Default calm state: secondary tools stay tucked away, with a compact "More tools…" item.
-        let calmNav = HomeLogic.navModel(summary: summary, spaces: [], lens: .all)
-        XCTAssertEqual(calmNav.id, HomeLogic.navId)
-        XCTAssertEqual(calmNav.sections.map(\.id), ["primary", "apps"])
-        XCTAssertEqual(calmNav.sections[0].items[1].trailing, "4")
-        XCTAssertTrue(calmNav.sections[0].items.contains(where: { $0.id == "nav:/apps" && $0.title == "Custom Apps" }))
-        XCTAssertTrue(calmNav.sections[0].items.contains(where: { $0.id == "nav:more-tools" && $0.href == "/apps" }))
-        XCTAssertEqual(calmNav.sections[1].items.first?.title, "Finance")
+        let nav = HomeLogic.navModel(summary: summary, spaces: [], lens: .all, apps: apps)
+        XCTAssertEqual(nav.id, HomeLogic.navId)
+        XCTAssertEqual(nav.actions?.map(\.id), [HomeLogic.quickCaptureAction, HomeLogic.newAppAction])
+        XCTAssertEqual(nav.search?.id, HomeLogic.searchId)
+        XCTAssertEqual(nav.sections[0].items[1].trailing, "4")
 
-        let calmDevNav = HomeLogic.navModel(summary: summary, spaces: [], lens: .all, devWorkspaceEnabled: true)
-        XCTAssertEqual(calmDevNav.sections.map(\.id), ["primary", "apps"])
+        // The old hub's entry points are gone; nothing in Home's sidebar points at /apps itself.
+        let allHrefs = nav.sections.flatMap(\.items).compactMap(\.href)
+        XCTAssertFalse(allHrefs.contains("/apps"))
+        XCTAssertFalse(nav.sections[0].items.contains(where: { $0.title == "Custom Apps" || $0.id == "nav:more-tools" }))
 
-        // Full opt-in: reveals all secondary tools in a collapsible Tools section.
-        let optInNav = HomeLogic.navModel(summary: summary, spaces: [], lens: .all, showSecondaryTools: true)
-        XCTAssertEqual(optInNav.sections.map(\.id), ["primary", "apps", "tools"])
-        XCTAssertFalse(optInNav.sections[0].items.contains(where: { $0.id == "nav:more-tools" }))
-
-        let toolsSection = optInNav.sections[2]
-        XCTAssertEqual(toolsSection.title, "Tools")
-        XCTAssertEqual(toolsSection.collapsible, true)
-        XCTAssertEqual(toolsSection.collapsed, false)
-        // Primary Home items are not duplicated in the collapsible Tools section.
-        let toolHrefs = Set(toolsSection.items.compactMap(\.href))
-        XCTAssertFalse(toolHrefs.contains("/mission"))
-        XCTAssertFalse(toolHrefs.contains("/calendar"))
-        XCTAssertFalse(toolHrefs.contains("/mail"))
-        XCTAssertFalse(toolHrefs.contains("/workflows"))
-        XCTAssertTrue(toolHrefs.contains("/prs"))
-        XCTAssertTrue(toolHrefs.contains("/http"))
-        XCTAssertFalse(toolHrefs.contains("/dev"))
-
-        let devNav = HomeLogic.navModel(
-            summary: summary,
-            spaces: [],
-            lens: .all,
-            devWorkspaceEnabled: true,
-            showSecondaryTools: true
+        // Every app is listed, not only the ones that post to the Home feed; feed apps are marked.
+        let appsSection = try XCTUnwrap(nav.sections.first(where: { $0.id == "apps" }))
+        XCTAssertEqual(appsSection.items.map(\.href), ["/apps/finance", "/apps/reading"])
+        XCTAssertEqual(appsSection.items.map(\.trailing), [HomeLogic.homeFeedMarker, nil])
+        XCTAssertEqual(appsSection.items[0].icon, "dollar")
+        XCTAssertEqual(appsSection.badge?.text, "2")
+        XCTAssertEqual(
+            appsSection.items[0].contextMenu?.compactMap(\.label),
+            ["Open in Standalone Window", "Open in New Tab", "Delete App\u{2026}"]
         )
-        let devToolHrefs = Set(devNav.sections[2].items.compactMap(\.href))
-        XCTAssertTrue(devToolHrefs.contains("/dev"))
 
-        // Per-tool opt-in: reveals only pinned secondary tools without dumping all 11.
-        let pinnedNav = HomeLogic.navModel(
-            summary: summary,
+        let empty = HomeLogic.navModel(summary: summary, spaces: [], lens: .all)
+        XCTAssertEqual(empty.sections.first(where: { $0.id == "apps" })?.items, [])
+        XCTAssertNotNil(empty.sections.first(where: { $0.id == "apps" })?.emptyText)
+        let loading = HomeLogic.navModel(summary: nil, spaces: [], lens: .all, appsLoading: true)
+        XCTAssertEqual(loading.sections.first(where: { $0.id == "apps" })?.emptyText, "Loading\u{2026}")
+    }
+
+    func testNavModelToolsDisclosure() {
+        // Calm default: no Tools section; every secondary tool waits, collapsed, under More tools.
+        let calm = HomeLogic.navModel(summary: nil, spaces: [], lens: .all)
+        XCTAssertEqual(calm.sections.map(\.id), ["primary", "apps", "more-tools"])
+        let more = calm.sections[2]
+        XCTAssertEqual(more.collapsible, true)
+        XCTAssertEqual(more.collapsed, true)
+        XCTAssertEqual(more.badge?.text, "\(more.items.count)")
+        let moreHrefs = Set(more.items.compactMap(\.href))
+        XCTAssertTrue(moreHrefs.contains("/prs"))
+        XCTAssertTrue(moreHrefs.contains("/http"))
+        XCTAssertFalse(moreHrefs.contains("/dev"))
+        // Primary Home items are never duplicated as tools.
+        for core in ["/mission", "/calendar", "/mail", "/workflows"] {
+            XCTAssertFalse(moreHrefs.contains(core), core)
+        }
+
+        // Show-all setting: everything is in Tools and nothing is tucked away.
+        let all = HomeLogic.navModel(summary: nil, spaces: [], lens: .all, devWorkspaceEnabled: true, showSecondaryTools: true)
+        XCTAssertEqual(all.sections.map(\.id), ["primary", "apps", "tools"])
+        XCTAssertTrue(all.sections[2].items.contains(where: { $0.href == "/dev" }))
+
+        // Pinned tools show in Tools; the rest stay in More tools.
+        let pinned = HomeLogic.navModel(
+            summary: nil,
             spaces: [],
             lens: .all,
-            devWorkspaceEnabled: false,
-            showSecondaryTools: false,
             optedInToolHrefs: ["/prs", "/war-room", "/mission", "/dev"]
         )
-        XCTAssertEqual(pinnedNav.sections.map(\.id), ["primary", "apps", "tools"])
-        XCTAssertEqual(pinnedNav.sections[2].items.compactMap(\.href), ["/war-room", "/prs"])
+        XCTAssertEqual(pinned.sections.map(\.id), ["primary", "apps", "tools", "more-tools"])
+        XCTAssertEqual(pinned.sections[2].items.compactMap(\.href), ["/war-room", "/prs"])
+        XCTAssertFalse(pinned.sections[3].items.contains(where: { $0.href == "/prs" }))
+    }
 
-        // Opting into /dev when devWorkspaceEnabled is false does not emit an empty Tools section.
-        let devDisabledPinnedNav = HomeLogic.navModel(
-            summary: summary,
-            spaces: [],
-            lens: .all,
-            devWorkspaceEnabled: false,
-            showSecondaryTools: false,
-            optedInToolHrefs: ["/dev"]
+    func testNavSearchFiltersAppsAndFindsTuckedAwayTools() {
+        let apps = [
+            customApp(slug: "budget", name: "Budget", description: "Track expenses"),
+            customApp(slug: "reading", name: "Reading List"),
+        ]
+        let spaces = [API.ChatSpace(
+            chatCount: 2,
+            color: .blue,
+            connectorIds: [],
+            createdAt: "2026-12-01T00:00:00Z",
+            description: "",
+            id: "sp-1",
+            inlineTokens: 0,
+            instructions: "",
+            memoryCount: 0,
+            name: "Vesper",
+            sourceCount: 0,
+            spaceMemory: true,
+            updatedAt: "2026-12-05T00:00:00Z"
+        )]
+
+        let byDescription = HomeLogic.navModel(summary: nil, spaces: spaces, lens: .all, apps: apps, search: "expenses")
+        XCTAssertEqual(byDescription.sections.map(\.id), ["apps"])
+        XCTAssertEqual(byDescription.sections[0].items.map(\.href), ["/apps/budget"])
+        XCTAssertEqual(byDescription.search?.value, "expenses")
+
+        // Search reaches secondary tools even when none are opted in, without the collapsed section.
+        let tool = HomeLogic.navModel(summary: nil, spaces: spaces, lens: .all, apps: apps, search: "HTTP")
+        XCTAssertEqual(tool.sections.map(\.id), ["apps", "tools"])
+        XCTAssertEqual(tool.sections[1].items.compactMap(\.href), ["/http"])
+        XCTAssertEqual(tool.sections[0].emptyText, "No apps match.")
+
+        let primary = HomeLogic.navModel(summary: nil, spaces: spaces, lens: .all, apps: apps, search: "mail")
+        XCTAssertEqual(primary.sections.first?.items.map(\.href), ["/mail"])
+    }
+
+    func testSidebarIntents() {
+        func intent(_ command: NativeCommand) -> HomeLogic.SidebarIntent? {
+            HomeLogic.sidebarIntent(for: command)
+        }
+        let id = HomeLogic.navId
+
+        XCTAssertEqual(intent(.navAction(navigatorId: id, actionId: HomeLogic.quickCaptureAction)), .navigate("/chat?new", newTab: false))
+        XCTAssertEqual(intent(.navAction(navigatorId: id, actionId: HomeLogic.newAppAction)), .newApp)
+        XCTAssertEqual(intent(.navActivate(navigatorId: id, itemId: "nav:/mission")), .navigate("/mission", newTab: false))
+        XCTAssertEqual(intent(.navActivate(navigatorId: id, itemId: "nav:/reminders")), .navigate("/calendar", newTab: false))
+        XCTAssertEqual(intent(.navActivate(navigatorId: id, itemId: "nav:/apps/budget", newTab: true)), .navigate("/apps/budget", newTab: true))
+        XCTAssertEqual(intent(.navActivate(navigatorId: id, itemId: "nav:/prs")), .navigate("/prs", newTab: false))
+        XCTAssertEqual(
+            intent(.navAction(navigatorId: id, actionId: HomeLogic.openStandaloneMenu, itemId: "nav:/apps/budget")),
+            .openStandalone(slug: "budget")
         )
-        XCTAssertEqual(devDisabledPinnedNav.sections.map(\.id), ["primary", "apps"])
-
-        let devEnabledPinnedNav = HomeLogic.navModel(
-            summary: summary,
-            spaces: [],
-            lens: .all,
-            devWorkspaceEnabled: true,
-            showSecondaryTools: false,
-            optedInToolHrefs: ["/dev"]
+        XCTAssertEqual(
+            intent(.navAction(navigatorId: id, actionId: HomeLogic.deleteAppMenu, itemId: "nav:/apps/budget")),
+            .deleteApp(slug: "budget")
         )
-        XCTAssertEqual(devEnabledPinnedNav.sections.map(\.id), ["primary", "apps", "tools"])
-        XCTAssertEqual(devEnabledPinnedNav.sections[2].items.compactMap(\.href), ["/dev"])
+        XCTAssertEqual(
+            intent(.navAction(navigatorId: id, actionId: HomeLogic.openNewTabMenu, itemId: "nav:/http")),
+            .navigate("/http", newTab: true)
+        )
+        XCTAssertEqual(intent(.navSearch(navigatorId: id, searchId: HomeLogic.searchId, value: "bud")), .search("bud"))
 
-        XCTAssertEqual(HomeLogic.destination(for: .navAction(navigatorId: HomeLogic.navId, actionId: "quick-capture")), "/chat?new")
-        XCTAssertEqual(HomeLogic.destination(for: .navActivate(navigatorId: HomeLogic.navId, itemId: "nav:/mission")), "/mission")
-        XCTAssertEqual(HomeLogic.destination(for: .navActivate(navigatorId: HomeLogic.navId, itemId: "nav:/maps")), "/maps")
-        XCTAssertEqual(HomeLogic.destination(for: .navActivate(navigatorId: HomeLogic.navId, itemId: "nav:/apps")), "/apps")
-        XCTAssertEqual(HomeLogic.destination(for: .navActivate(navigatorId: HomeLogic.navId, itemId: "nav:more-tools")), "/apps")
-        XCTAssertEqual(HomeLogic.destination(for: .navActivate(navigatorId: HomeLogic.navId, itemId: "nav:/apps/finance")), "/apps/finance")
-        XCTAssertEqual(HomeLogic.destination(for: .navActivate(navigatorId: HomeLogic.navId, itemId: "nav:/prs")), "/prs")
+        // App-only menu actions on a tool row, and commands for other navigators, are ignored.
+        XCTAssertNil(intent(.navAction(navigatorId: id, actionId: HomeLogic.deleteAppMenu, itemId: "nav:/http")))
+        XCTAssertNil(intent(.navActivate(navigatorId: "chat", itemId: "nav:/mission")))
     }
 }

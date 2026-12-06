@@ -18,7 +18,8 @@ struct InboxConsolidatedRedirectView: View {
 /// Native `/home`: calm editorial daily cockpit with activity-adaptive lenses
 /// (`All` · `Personal` · `Engineering`), inline omni-composer + animated persona strip,
 /// ephemeral Right Now fleet card, Waiting-for-you triage pills, Today agenda, and
-/// 100% native SwiftUI Custom App & Persona MCP cards.
+/// 100% native SwiftUI Custom App & Persona MCP cards. Its sidebar is also where every
+/// Custom App and tool lives: it replaced the old `/apps` hub.
 struct HomeScreen: View {
     @Environment(NativeScreenContext.self) private var context
     @Environment(\.vesperTheme) private var theme
@@ -38,11 +39,15 @@ struct HomeScreen: View {
     @State private var sendingPrompt = false
     @State private var completingIds: Set<String> = []
     @State private var watched: [QueryKey] = []
+    @State private var navSearch = ""
+    @State private var showNewAppSheet = false
+    @State private var deleteTarget: API.CustomAppSummary?
 
     private static let personasRequest = API.listPersonas()
     private static let spacesRequest = API.listChatSpaces()
     private static let repositoriesRequest = API.searchRepositories()
     private static let devWorkspaceRequest = API.getDevWorkspace()
+    private static let appsRequest = API.listCustomApps()
 
     private var summaryRequest: APIRequest<HomeSummary> {
         HomeAPI.summary(lens: lens)
@@ -106,6 +111,28 @@ struct HomeScreen: View {
             context.onCommand = nil
             for key in watched { context.store.stopObserving(key) }
             watched = []
+        }
+        .sheet(isPresented: $showNewAppSheet) {
+            NewCustomAppSheet(initialTemplate: .blank) { created in
+                showNewAppSheet = false
+                context.navigate("/apps/\(created.slug)")
+            }
+            .environment(context)
+            .environment(\.vesperTheme, theme)
+        }
+        .alert(
+            "Delete \(deleteTarget?.name ?? "app")?",
+            isPresented: Binding(
+                get: { deleteTarget != nil },
+                set: { if !$0 { deleteTarget = nil } }
+            )
+        ) {
+            Button("Cancel", role: .cancel) { deleteTarget = nil }
+            Button("Delete", role: .destructive) {
+                if let target = deleteTarget { deleteApp(target) }
+            }
+        } message: {
+            Text("This permanently deletes the app, its version history, and its embedded SQLite database.")
         }
     }
 
@@ -757,10 +784,11 @@ struct HomeScreen: View {
                     .font(.system(size: 14.5, weight: .bold))
                     .foregroundStyle(p.text)
                 Spacer()
-                Button("Custom Apps →") { context.navigate("/apps") }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 11))
-                    .foregroundStyle(p.secondaryText)
+                if !summary.homeApps.isEmpty {
+                    Text("From apps marked \(HomeLogic.homeFeedMarker) in the sidebar")
+                        .font(.system(size: 11))
+                        .foregroundStyle(p.tertiaryText)
+                }
             }
 
             if summary.cards.isEmpty {
@@ -942,12 +970,16 @@ struct HomeScreen: View {
     private func buildChrome(summary: HomeSummary?, spaces: [API.ChatSpace]) -> NativeChrome {
         let devEnabled = context.store.entry(Self.devWorkspaceRequest).data?.enabled ?? false
         let optedInHrefs = AppsHomeLogic.decodePinnedToolHrefs(pinnedSecondaryToolsRaw)
+        let appsEntry = context.store.entry(Self.appsRequest)
         return NativeChrome(
             title: "Home",
             navigator: HomeLogic.navModel(
                 summary: summary,
                 spaces: spaces,
                 lens: lens,
+                apps: appsEntry.data?.apps ?? [],
+                appsLoading: appsEntry.isFetching && appsEntry.data == nil,
+                search: navSearch,
                 devWorkspaceEnabled: devEnabled,
                 showSecondaryTools: showSecondaryTools,
                 optedInToolHrefs: optedInHrefs
@@ -956,8 +988,36 @@ struct HomeScreen: View {
     }
 
     private func handleCommand(_ command: NativeCommand) {
-        if let dest = HomeLogic.destination(for: command) {
-            context.navigate(dest)
+        guard let intent = HomeLogic.sidebarIntent(for: command) else { return }
+        switch intent {
+        case .navigate(let path, let newTab):
+            if newTab { context.openInNewTab(path) } else { context.navigate(path) }
+        case .newApp:
+            showNewAppSheet = true
+        case .openStandalone(let slug):
+            context.openStandaloneCustomApp(slug: slug)
+        case .deleteApp(let slug):
+            deleteTarget = context.store.entry(Self.appsRequest).data?.apps.first(where: { $0.slug == slug })
+        case .search(let value):
+            navSearch = value
+        }
+    }
+
+    private func deleteApp(_ app: API.CustomAppSummary) {
+        deleteTarget = nil
+        Task {
+            do {
+                _ = try await context.store.mutate(
+                    API.deleteCustomApp(slug: app.slug),
+                    invalidating: QueryInvalidation(resources: ["custom-apps", "home"])
+                )
+                context.closeStandaloneCustomApp(slug: app.slug)
+                _ = await context.store.refetch(Self.appsRequest)
+                context.showToast(ToastItemModel(id: "home.app.del.\(app.slug)", title: "Deleted \(app.name)", tone: .success))
+            } catch {
+                let msg = (error as? APIError)?.userMessage ?? error.localizedDescription
+                context.showToast(ToastItemModel(id: "home.app.del.\(app.slug)", title: "Couldn\u{2019}t delete \(app.name)", description: msg, tone: .error))
+            }
         }
     }
 
@@ -975,6 +1035,7 @@ struct HomeScreen: View {
         track(Self.spacesRequest)
         track(Self.repositoriesRequest)
         track(Self.devWorkspaceRequest)
+        track(Self.appsRequest)
         watched = keys
     }
 }
