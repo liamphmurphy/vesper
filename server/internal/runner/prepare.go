@@ -172,7 +172,7 @@ func SetupScriptWithCheckpoint(repoURL, baseBranch, epicBranch, checkpoint, bran
 			b.WriteString("  if git fetch --quiet origin " + shellQuote("+refs/heads/"+epicBranch+":refs/remotes/origin/"+epicBranch) + " 2>/dev/null; then echo '→ stacking on epic branch " + strings.ReplaceAll(epicBranch, "'", "") + "'; git checkout -q --detach " + shellQuote("origin/"+epicBranch) + "; else echo '→ epic branch " + strings.ReplaceAll(epicBranch, "'", "") + " not on origin yet: starting from the base branch'; fi\n")
 		}
 		if checkpoint != "" {
-			b.WriteString("  if git fetch --quiet origin " + shellQuote("+refs/heads/"+checkpoint+":refs/remotes/origin/"+checkpoint) + " 2>/dev/null; then git checkout -q --detach " + shellQuote("origin/"+checkpoint) + "; echo '" + checkpointRecovered + " " + strings.ReplaceAll(checkpoint, "'", "") + "'; else echo '→ checkpoint " + strings.ReplaceAll(checkpoint, "'", "") + " is no longer on origin: starting without it'; fi\n")
+			b.WriteString("  if " + repositories.FetchCheckpoint(checkpoint) + "; then git checkout -q --detach FETCH_HEAD; echo '" + checkpointRecovered + " " + strings.ReplaceAll(checkpoint, "'", "") + "'; else echo '→ checkpoint " + strings.ReplaceAll(checkpoint, "'", "") + " is no longer on origin: starting without it'; fi\n")
 		}
 	} else {
 		b.WriteString("  echo '→ no repository configured for this project: starting an empty one'\n")
