@@ -302,6 +302,7 @@ func (r *Runner) runLocalTurn(
 	emitEvent := harness.TrackPlans(func(e harness.Event) {
 		payload, b := redactPayload(e.Payload, sensitive)
 		opening.see(e.Type, payload)
+		c.skillReads.observe(e.Type, payload)
 		if e.Type == "tool_call" || e.Type == "tool_use" {
 			c.streamer.Reset()
 		}
@@ -346,6 +347,7 @@ func (r *Runner) runLocalTurn(
 
 	close(ch)
 	flusher.Wait()
+	r.flushSkillUsage(ctx, q, c, c.skillReads)
 
 	expired, _ := stopSupervise()
 	stopSupervise = nil

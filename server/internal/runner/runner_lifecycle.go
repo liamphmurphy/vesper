@@ -658,6 +658,7 @@ type runCtx struct {
 	prGateCache        *prGateTier2Cache
 	remediationAttempt int
 	isolateGit         bool // see isolatedGitConfig
+	skillReads         *skillReadTracker
 }
 
 func (c runCtx) caller() agents.Caller {

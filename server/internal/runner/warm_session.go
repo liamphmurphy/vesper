@@ -449,6 +449,7 @@ func (r *Runner) runWarmTurn(
 			activity.Store(true)
 			payload, b := redactPayload(e.Payload, ws.sensitive)
 			opening.see(e.Type, payload)
+			c.skillReads.observe(e.Type, payload)
 			if e.Type == "tool_call" || e.Type == "tool_use" {
 				c.streamer.Reset()
 			}
