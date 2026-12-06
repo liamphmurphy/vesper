@@ -14,6 +14,7 @@ struct ChatTranscriptView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(ChatSuggestedPromptsPreference.enabledKey) private var showSuggestedPrompts = true
     @AppStorage(ChatSuggestedPromptsPreference.clickActionKey) private var suggestedPromptClickActionRaw = ChatSuggestedPromptsPreference.ClickAction.send.rawValue
+    @AppStorage(VMDepsDisplay.dismissedReceiptsDefaultsKey) private var dismissedVMDepReceiptsRaw = ""
 
     let chatId: String
     let session: API.ChatSession?
@@ -89,6 +90,9 @@ struct ChatTranscriptView: View {
     private var asidesRequest: APIRequest<API.ChatAsideList> {
         API.listChatAsides(id: chatId)
     }
+    private var vmDependenciesRequest: APIRequest<API.ChatVMDependenciesResponse> {
+        API.listChatVMDependencies(id: chatId)
+    }
 
     private var isRunning: Bool {
         session?.state == .running
@@ -106,6 +110,15 @@ struct ChatTranscriptView: View {
         let pushes = ChatPushPlacement.place(
             store.entry(pushRequestsRequest).data?.requests ?? [],
             messages: messages,
+            running: isRunning,
+            currentRunId: session?.currentRunId,
+            hasMore: messagesEntry.data?.hasMore ?? false
+        )
+        let dismissedVMDepIds = Set(VMDepsDisplay.parseDismissedReceiptIds(dismissedVMDepReceiptsRaw))
+        let vmDepReceipts = VMDepsDisplay.placeSettledRequests(
+            store.entry(vmDependenciesRequest).data?.requests ?? [],
+            messages: messages,
+            dismissedIds: dismissedVMDepIds,
             running: isRunning,
             currentRunId: session?.currentRunId,
             hasMore: messagesEntry.data?.hasMore ?? false
@@ -346,6 +359,7 @@ struct ChatTranscriptView: View {
                                     canvases: parsed.hasCanvasSegment ? canvases : [],
                                     audios: audiosByMessage[message.id] ?? [],
                                     videos: videosByMessage[message.id] ?? [],
+                                    vmDepReceipts: vmDepReceipts.byMessage[message.id] ?? [],
                                     personas: personas,
                                     harnessModels: harnessModels,
                                     findRow: idx,
@@ -358,6 +372,7 @@ struct ChatTranscriptView: View {
                                     isScheduledReply: isScheduledReply,
                                     suppressInlineMaps: suppressInlineMaps,
                                     avatarSize: chatAvatarSize,
+                                    onDismissVMDepReceipt: dismissVMDepReceipt,
                                     onScrollToSelf: {
                                         withAnimation(.easeOut(duration: 0.2)) {
                                             proxy.scrollTo(message.id, anchor: .top)
@@ -381,6 +396,12 @@ struct ChatTranscriptView: View {
                                 if let placed = pushes.afterMessage[message.id] {
                                     ChatPushRequestStackView(requests: placed, avatarSize: chatAvatarSize)
                                 }
+                                if let afterReceipts = vmDepReceipts.afterMessage[message.id], !afterReceipts.isEmpty {
+                                    ChatVMDependencyReceiptChipsView(
+                                        requests: afterReceipts,
+                                        onDismiss: dismissVMDepReceipt
+                                    )
+                                }
                             }
 
                             // Unattached generated media (not linked to a specific message)
@@ -393,6 +414,12 @@ struct ChatTranscriptView: View {
 
                             if !pushes.trailing.isEmpty {
                                 ChatPushRequestStackView(requests: pushes.trailing, avatarSize: chatAvatarSize)
+                            }
+                            if !vmDepReceipts.trailing.isEmpty {
+                                ChatVMDependencyReceiptChipsView(
+                                    requests: vmDepReceipts.trailing,
+                                    onDismiss: dismissVMDepReceipt
+                                )
                             }
 
                             VStack(alignment: .leading, spacing: 18) {
@@ -436,6 +463,13 @@ struct ChatTranscriptView: View {
                             .animation(showLiveTurn && !reduceMotion ? .spring(response: 0.34, dampingFraction: 0.86) : nil, value: showLiveTurn)
                             if !pushes.live.isEmpty {
                                 ChatPushRequestStackView(requests: pushes.live, avatarSize: chatAvatarSize)
+                            }
+                            if !vmDepReceipts.live.isEmpty {
+                                ChatVMDependencyReceiptChipsView(
+                                    requests: vmDepReceipts.live,
+                                    onDismiss: dismissVMDepReceipt
+                                )
+                                .padding(.leading, chatAvatarSize.points + chatAvatarSize.gutterSpacing)
                             }
 
                             if let sessionError = session?.error, !sessionError.isEmpty, session?.state == .failed {
@@ -772,6 +806,14 @@ struct ChatTranscriptView: View {
         context.store.entry(asidesRequest).data?.asides.contains { $0.state == .running } ?? false
     }
 
+    private func dismissVMDepReceipt(_ requestId: String) {
+        let existing = VMDepsDisplay.parseDismissedReceiptIds(dismissedVMDepReceiptsRaw)
+        let updated = VMDepsDisplay.addingDismissedReceiptId(requestId, to: existing)
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+            dismissedVMDepReceiptsRaw = VMDepsDisplay.encodeDismissedReceiptIds(updated)
+        }
+    }
+
     private func watch() {
         let store = context.store
         for key in watched { store.stopObserving(key) }
@@ -790,6 +832,7 @@ struct ChatTranscriptView: View {
         track(videosRequest)
         track(pushRequestsRequest)
         track(asidesRequest)
+        track(vmDependenciesRequest)
         watched = keys
     }
 
@@ -989,6 +1032,7 @@ private struct ChatMessageRowView: View, Equatable {
     let canvases: [API.ChatCanvasSummary]
     let audios: [API.ChatAudio]
     let videos: [API.ChatVideo]
+    var vmDepReceipts: [API.VMDependencyRequest] = []
     let personas: [API.Persona]
     let harnessModels: [API.ChatHarnessModels]
     let findRow: Int
@@ -1002,6 +1046,8 @@ private struct ChatMessageRowView: View, Equatable {
     let isScheduledReply: Bool
     var suppressInlineMaps: Bool = false
     var avatarSize: AppearanceChatAvatarSize? = nil
+    /// Dismisses a settled inline VM dependency receipt chip from this turn.
+    let onDismissVMDepReceipt: @MainActor (String) -> Void
     /// Scrolls the transcript's proxy to this row; captures nothing that changes between passes.
     let onScrollToSelf: @MainActor () -> Void
 
@@ -1028,6 +1074,7 @@ private struct ChatMessageRowView: View, Equatable {
             && lhs.canvases == rhs.canvases
             && lhs.audios == rhs.audios
             && lhs.videos == rhs.videos
+            && lhs.vmDepReceipts == rhs.vmDepReceipts
             && lhs.personas == rhs.personas
             && lhs.harnessModels == rhs.harnessModels
             && lhs.findRow == rhs.findRow
@@ -1335,6 +1382,12 @@ private struct ChatMessageRowView: View, Equatable {
                 ForEach(videos, id: \.id) { video in
                     ChatVideoCardView(chatId: chatId, video: video)
                 }
+                if !vmDepReceipts.isEmpty {
+                    ChatVMDependencyReceiptChipsView(
+                        requests: vmDepReceipts,
+                        onDismiss: onDismissVMDepReceipt
+                    )
+                }
                 HStack(spacing: 10) {
                     Rectangle().fill(p.border).frame(height: 1)
                     Text(message.bodyMd)
@@ -1509,6 +1562,13 @@ private struct ChatMessageRowView: View, Equatable {
                                 personaId: personaId,
                                 morphId: turnWindow.since.map { "turn-card-\($0)" },
                                 morphNamespace: morphNamespace
+                            )
+                        }
+
+                        if !vmDepReceipts.isEmpty {
+                            ChatVMDependencyReceiptChipsView(
+                                requests: vmDepReceipts,
+                                onDismiss: onDismissVMDepReceipt
                             )
                         }
 
