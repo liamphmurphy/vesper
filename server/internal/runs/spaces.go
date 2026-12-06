@@ -14,7 +14,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/liamphmurphy/vesper/server/internal/apperr"
-	"github.com/liamphmurphy/vesper/server/internal/projects"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 )
 
@@ -97,7 +96,6 @@ type SpaceInput struct {
 	Name, Description, Color, Instructions *string
 	PersonaID                              *uuid.UUID
 	ClearPersona                           bool
-	Project                                *string
 	ConnectorIDs                           *[]uuid.UUID
 	SpaceMemory                            *bool
 	CoordinatorEnabled                     *bool
@@ -105,7 +103,7 @@ type SpaceInput struct {
 	CoordinatorThreadBudgetTokens          *int64
 	ClearCoordinatorThreadBudget           bool
 	CoordinatorMaxParallel                 *int
-	// Then runs in CreateSpace's transaction once the space exists (making it track work), so
+	// Then runs in CreateSpace's transaction once the space exists, so
 	// a failure there leaves no space behind.
 	Then func(q *store.Queries, sp store.ChatSpace) error
 }
@@ -114,8 +112,6 @@ type SpaceInput struct {
 type spaceFields struct {
 	name, description, color, instructions *string
 	persona                                *uuid.UUID
-	project                                *uuid.UUID
-	clearProject                           bool
 	connectors                             []uuid.UUID
 }
 
@@ -155,17 +151,6 @@ func (s *Service) checkSpace(ctx context.Context, q *store.Queries, ws, user uui
 			return f, err
 		}
 		f.persona = in.PersonaID
-	}
-	if in.Project != nil {
-		if *in.Project == "" {
-			f.clearProject = true
-		} else {
-			p, err := lockAttachableProject(ctx, q, ws, *in.Project)
-			if err != nil {
-				return f, err
-			}
-			f.project = &p.ID
-		}
 	}
 	if in.ConnectorIDs != nil {
 		f.connectors = []uuid.UUID{}
@@ -213,7 +198,7 @@ func (s *Service) CreateSpace(ctx context.Context, ws, user uuid.UUID, in SpaceI
 		if err != nil {
 			return err
 		}
-		arg := store.CreateChatSpaceParams{WorkspaceID: ws, UserID: user, Name: *f.name, Color: SpaceColors[0], PersonaID: f.persona, ProjectID: f.project,
+		arg := store.CreateChatSpaceParams{WorkspaceID: ws, UserID: user, Name: *f.name, Color: SpaceColors[0], PersonaID: f.persona,
 			ConnectorIds: f.connectors, SpaceMemory: in.SpaceMemory == nil || *in.SpaceMemory}
 		if arg.ConnectorIds == nil {
 			arg.ConnectorIds = []uuid.UUID{}
@@ -250,23 +235,8 @@ func (s *Service) UpdateSpace(ctx context.Context, ws, user, id uuid.UUID, in Sp
 		if err != nil {
 			return err
 		}
-		if in.Project != nil {
-			// Theirs first, so the message below never names another person's key.
-			if _, err := q.GetChatSpace(ctx, store.GetChatSpaceParams{ID: id, WorkspaceID: ws, UserID: user}); errors.Is(err, pgx.ErrNoRows) {
-				return apperr.ErrNotFound
-			} else if err != nil {
-				return err
-			}
-			own, err := q.GetProjectBySpace(ctx, &id)
-			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-				return err
-			}
-			if err == nil && (f.project == nil || *f.project != own.ID) {
-				return apperr.Invalid("project", "a space that tracks work files tickets under its own key, %s", own.Key)
-			}
-		}
 		out, err = q.UpdateChatSpace(ctx, store.UpdateChatSpaceParams{ID: id, WorkspaceID: ws, UserID: user, Name: f.name, Description: f.description, Color: f.color,
-			Instructions: f.instructions, PersonaID: f.persona, ClearPersona: in.ClearPersona, ProjectID: f.project, ClearProject: f.clearProject,
+			Instructions: f.instructions, PersonaID: f.persona, ClearPersona: in.ClearPersona,
 			ConnectorIds: f.connectors, SpaceMemory: in.SpaceMemory})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return apperr.ErrNotFound
@@ -274,11 +244,8 @@ func (s *Service) UpdateSpace(ctx context.Context, ws, user, id uuid.UUID, in Sp
 		if err != nil {
 			return err
 		}
-		if out, err = s.enableOrUpdateSpaceCoordinator(ctx, q, ws, user, out, in); err != nil {
-			return err
-		}
-		// A space and the work it tracks are one thing: its name and color are the work's too.
-		return q.SyncProjectFromSpace(ctx, store.SyncProjectFromSpaceParams{Name: out.Name, Color: projects.SpaceColorHex[out.Color], SpaceID: &out.ID})
+		out, err = s.enableOrUpdateSpaceCoordinator(ctx, q, ws, user, out, in)
+		return err
 	})
 	return out, err
 }
@@ -299,16 +266,6 @@ func chatSpace(ctx context.Context, q *store.Queries, ws, user uuid.UUID, in *Ch
 	}
 	if in.PersonaID == nil && sp.PersonaID != nil {
 		in.PersonaID = sp.PersonaID
-	}
-	if in.Project == "" && sp.ProjectID != nil {
-		p, err := q.GetProject(ctx, store.GetProjectParams{ID: *sp.ProjectID, WorkspaceID: ws})
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return nil, err
-		}
-		// An archived project is skipped rather than failing the new chat.
-		if err == nil && !p.Archived {
-			in.Project = p.Key
-		}
 	}
 	if in.ConnectorIDs == nil {
 		in.ConnectorIDs = sp.ConnectorIds

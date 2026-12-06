@@ -144,7 +144,7 @@ func TestChatAudioNeedsACodingChat(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := e.persona("Talker", false, false)
-	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Project: "PAY", Title: "No code", PersonaID: &p.ID})
+	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Title: "No code", PersonaID: &p.ID})
 	if err != nil {
 		t.Fatal(err)
 	}

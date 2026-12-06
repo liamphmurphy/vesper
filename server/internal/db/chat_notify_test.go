@@ -21,7 +21,7 @@ func mustExec(t *testing.T, pool *pgxpool.Pool, sql string, args ...any) {
 func TestChatNotifyPayload(t *testing.T) {
 	pool := testdb.New(t)
 	ctx := context.Background()
-	var ws, user, agent, project string
+	var ws, user, agent string
 	must := func(err error) {
 		t.Helper()
 		if err != nil {
@@ -30,7 +30,6 @@ func TestChatNotifyPayload(t *testing.T) {
 	}
 	must(pool.QueryRow(ctx, `INSERT INTO workspaces(name,slug) VALUES('W','w') RETURNING id`).Scan(&ws))
 	must(pool.QueryRow(ctx, `INSERT INTO users(workspace_id,name,email,initials,password_hash) VALUES($1,'U','u@example.com','U','x') RETURNING id`, ws).Scan(&user))
-	must(pool.QueryRow(ctx, `INSERT INTO projects(workspace_id,key,name,color) VALUES($1,'PRJ','P','#000') RETURNING id`, ws).Scan(&project))
 	must(pool.QueryRow(ctx, `INSERT INTO agents(workspace_id,name,handle) VALUES($1,'A','atlas') RETURNING id`, ws).Scan(&agent))
 
 	conn, err := pool.Acquire(ctx)
@@ -70,7 +69,7 @@ func TestChatNotifyPayload(t *testing.T) {
 	}
 
 	var chat string
-	must(pool.QueryRow(ctx, `INSERT INTO chat_sessions(workspace_id,project_id,created_by,agent_id,harness,model) VALUES($1,$2,$3,$4,'codex','m') RETURNING id`, ws, project, user, agent).Scan(&chat))
+	must(pool.QueryRow(ctx, `INSERT INTO chat_sessions(workspace_id,created_by,agent_id,harness,model) VALUES($1,$2,$3,'codex','m') RETURNING id`, ws, user, agent).Scan(&chat))
 	expect("session insert", chat)
 	mustExec(t, pool, `INSERT INTO chat_messages(session_id,seq,role,body_md) VALUES($1,1,'user','hi'),($1,2,'assistant','yo')`, chat)
 	expect("message insert (chat id, not message id)", chat)

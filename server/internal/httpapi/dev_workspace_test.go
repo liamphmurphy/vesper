@@ -12,7 +12,6 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/seed"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/testdb"
-	"github.com/liamphmurphy/vesper/server/internal/tracker"
 )
 
 func TestOpenDevWorkspaceBranch(t *testing.T) {
@@ -24,9 +23,8 @@ func TestOpenDevWorkspaceBranch(t *testing.T) {
 	if _, err := seed.Run(ctx, pool, seed.Options{Demo: true, Artifacts: arts}); err != nil {
 		t.Fatal(err)
 	}
-	tr := &tracker.Service{Pool: pool}
-	rs := &runs.Service{Pool: pool, Tracker: tr, Artifacts: arts}
-	handler := (&Server{AnonymousAPI: true, Pool: pool, Q: q, Tracker: tr, Runs: rs, Artifacts: arts}).Handler()
+	rs := &runs.Service{Pool: pool, Artifacts: arts}
+	handler := (&Server{AnonymousAPI: true, Pool: pool, Q: q, Runs: rs, Artifacts: arts}).Handler()
 
 	do := func(method, path string, body any) (int, map[string]any) {
 		t.Helper()
@@ -105,9 +103,8 @@ func TestStopStackDevWorkspacesLeavesEnabledStopped(t *testing.T) {
 	if _, err := seed.Run(ctx, pool, seed.Options{Demo: true, Artifacts: arts}); err != nil {
 		t.Fatal(err)
 	}
-	tr := &tracker.Service{Pool: pool}
-	rs := &runs.Service{Pool: pool, Tracker: tr, Artifacts: arts}
-	handler := (&Server{AnonymousAPI: true, Pool: pool, Q: q, Tracker: tr, Runs: rs, Artifacts: arts}).Handler()
+	rs := &runs.Service{Pool: pool, Artifacts: arts}
+	handler := (&Server{AnonymousAPI: true, Pool: pool, Q: q, Runs: rs, Artifacts: arts}).Handler()
 
 	raw, _ := json.Marshal(map[string]any{"enabled": true})
 	req := httptest.NewRequest("PATCH", "/api/v1/dev-workspace", bytes.NewReader(raw))

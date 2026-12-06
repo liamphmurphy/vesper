@@ -900,14 +900,13 @@ func (q *Queries) GetLibraryItem(ctx context.Context, arg GetLibraryItemParams) 
 }
 
 const getLibraryItemDetail = `-- name: GetLibraryItemDetail :one
-SELECT l.id, l.workspace_id, l.user_id, l.kind, l.title, l.filename, l.content_type, l.size_bytes, l.blob_key, l.chat_id, l.message_id, l.persona_id, l.created_at, l.reference, l.reference_persona_id, l.source, l.url, l.note, l.site, l.video_id, l.link_status, l.summary, l.duration_ms, l.width, l.height, l.poster_key, l.peaks, l.method, l.detail, l.source_id, l.source_stamp, c.title AS chat_title, p.name AS persona_name, pr.key AS project_key, rp.name AS reference_persona_name,
+SELECT l.id, l.workspace_id, l.user_id, l.kind, l.title, l.filename, l.content_type, l.size_bytes, l.blob_key, l.chat_id, l.message_id, l.persona_id, l.created_at, l.reference, l.reference_persona_id, l.source, l.url, l.note, l.site, l.video_id, l.link_status, l.summary, l.duration_ms, l.width, l.height, l.poster_key, l.peaks, l.method, l.detail, l.source_id, l.source_stamp, c.title AS chat_title, p.name AS persona_name, rp.name AS reference_persona_name,
   sc.title AS source_title, sc.kind AS source_kind, sc.updated_at AS source_updated_at
 FROM library_items l
 LEFT JOIN chat_canvases sc ON sc.id = l.source_id
 LEFT JOIN chat_sessions c ON c.id = l.chat_id
 LEFT JOIN personas p ON p.id = l.persona_id
 LEFT JOIN personas rp ON rp.id = l.reference_persona_id
-LEFT JOIN projects pr ON pr.id = c.project_id
 WHERE l.id = $1 AND l.workspace_id = $2 AND l.user_id = $3
 `
 
@@ -951,7 +950,6 @@ type GetLibraryItemDetailRow struct {
 	SourceStamp          *time.Time
 	ChatTitle            *string
 	PersonaName          *string
-	ProjectKey           *string
 	ReferencePersonaName *string
 	SourceTitle          *string
 	SourceKind           *string
@@ -996,7 +994,6 @@ func (q *Queries) GetLibraryItemDetail(ctx context.Context, arg GetLibraryItemDe
 		&i.SourceStamp,
 		&i.ChatTitle,
 		&i.PersonaName,
-		&i.ProjectKey,
 		&i.ReferencePersonaName,
 		&i.SourceTitle,
 		&i.SourceKind,
@@ -1176,14 +1173,13 @@ func (q *Queries) LibraryReferences(ctx context.Context, arg LibraryReferencesPa
 }
 
 const listLibraryItems = `-- name: ListLibraryItems :many
-SELECT l.id, l.workspace_id, l.user_id, l.kind, l.title, l.filename, l.content_type, l.size_bytes, l.blob_key, l.chat_id, l.message_id, l.persona_id, l.created_at, l.reference, l.reference_persona_id, l.source, l.url, l.note, l.site, l.video_id, l.link_status, l.summary, l.duration_ms, l.width, l.height, l.poster_key, l.peaks, l.method, l.detail, l.source_id, l.source_stamp, c.title AS chat_title, p.name AS persona_name, pr.key AS project_key, rp.name AS reference_persona_name,
+SELECT l.id, l.workspace_id, l.user_id, l.kind, l.title, l.filename, l.content_type, l.size_bytes, l.blob_key, l.chat_id, l.message_id, l.persona_id, l.created_at, l.reference, l.reference_persona_id, l.source, l.url, l.note, l.site, l.video_id, l.link_status, l.summary, l.duration_ms, l.width, l.height, l.poster_key, l.peaks, l.method, l.detail, l.source_id, l.source_stamp, c.title AS chat_title, p.name AS persona_name, rp.name AS reference_persona_name,
   sc.title AS source_title, sc.kind AS source_kind, sc.updated_at AS source_updated_at
 FROM library_items l
 LEFT JOIN chat_canvases sc ON sc.id = l.source_id
 LEFT JOIN chat_sessions c ON c.id = l.chat_id
 LEFT JOIN personas p ON p.id = l.persona_id
 LEFT JOIN personas rp ON rp.id = l.reference_persona_id
-LEFT JOIN projects pr ON pr.id = c.project_id
 WHERE l.workspace_id = $1 AND l.user_id = $2
   AND ($3::text IS NULL OR l.kind = $3)
 ORDER BY l.created_at DESC, l.id DESC
@@ -1232,7 +1228,6 @@ type ListLibraryItemsRow struct {
 	SourceStamp          *time.Time
 	ChatTitle            *string
 	PersonaName          *string
-	ProjectKey           *string
 	ReferencePersonaName *string
 	SourceTitle          *string
 	SourceKind           *string
@@ -1290,7 +1285,6 @@ func (q *Queries) ListLibraryItems(ctx context.Context, arg ListLibraryItemsPara
 			&i.SourceStamp,
 			&i.ChatTitle,
 			&i.PersonaName,
-			&i.ProjectKey,
 			&i.ReferencePersonaName,
 			&i.SourceTitle,
 			&i.SourceKind,

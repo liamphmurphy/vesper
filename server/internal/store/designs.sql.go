@@ -13,39 +13,6 @@ import (
 	"github.com/google/uuid"
 )
 
-const addDesignFrameLinks = `-- name: AddDesignFrameLinks :exec
-INSERT INTO design_frame_links (canvas_id, node_id, ticket_id)
-SELECT DISTINCT $1::uuid, n.node_id, t.id
-FROM unnest($2::text[]) WITH ORDINALITY AS n(node_id, i)
-JOIN unnest($3::text[]) WITH ORDINALITY AS k(ticket_key, i) USING (i)
-JOIN chat_canvases cv ON cv.id = $1::uuid
-JOIN chat_sessions c ON c.id = cv.session_id
-JOIN tickets t ON t.workspace_id = c.workspace_id AND t.key = k.ticket_key
-ON CONFLICT DO NOTHING
-`
-
-type AddDesignFrameLinksParams struct {
-	CanvasID   uuid.UUID
-	NodeIds    []string
-	TicketKeys []string
-}
-
-// Indexes a design's frame → ticket links from its current body. Ticket keys
-// resolve within the design's workspace; unknown keys are skipped.
-func (q *Queries) AddDesignFrameLinks(ctx context.Context, arg AddDesignFrameLinksParams) error {
-	_, err := q.db.Exec(ctx, addDesignFrameLinks, arg.CanvasID, arg.NodeIds, arg.TicketKeys)
-	return err
-}
-
-const clearDesignFrameLinks = `-- name: ClearDesignFrameLinks :exec
-DELETE FROM design_frame_links WHERE canvas_id = $1
-`
-
-func (q *Queries) ClearDesignFrameLinks(ctx context.Context, canvasID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, clearDesignFrameLinks, canvasID)
-	return err
-}
-
 const copyDesignAssets = `-- name: CopyDesignAssets :exec
 INSERT INTO design_assets (canvas_id, id, workspace_id, user_id, blob_key, mime, width, height, size_bytes)
 SELECT $1::uuid, id, workspace_id, user_id, blob_key, mime, width, height, size_bytes FROM design_assets WHERE canvas_id = $2::uuid
@@ -365,8 +332,7 @@ func (q *Queries) GetDesignDraft(ctx context.Context, arg GetDesignDraftParams) 
 const getDesignSettings = `-- name: GetDesignSettings :one
 SELECT cv.id AS canvas_id,
   COALESCE(s.direct_edit, false)::boolean AS direct_edit,
-  COALESCE(s.persona_paused, false)::boolean AS persona_paused,
-  s.project_id
+  COALESCE(s.persona_paused, false)::boolean AS persona_paused
 FROM chat_canvases cv LEFT JOIN design_settings s ON s.canvas_id = cv.id
 WHERE cv.id = $1
 `
@@ -375,50 +341,14 @@ type GetDesignSettingsRow struct {
 	CanvasID      uuid.UUID
 	DirectEdit    bool
 	PersonaPaused bool
-	ProjectID     *uuid.UUID
 }
 
 // A design's switches; a design without a row has the defaults.
 func (q *Queries) GetDesignSettings(ctx context.Context, id uuid.UUID) (GetDesignSettingsRow, error) {
 	row := q.db.QueryRow(ctx, getDesignSettings, id)
 	var i GetDesignSettingsRow
-	err := row.Scan(
-		&i.CanvasID,
-		&i.DirectEdit,
-		&i.PersonaPaused,
-		&i.ProjectID,
-	)
+	err := row.Scan(&i.CanvasID, &i.DirectEdit, &i.PersonaPaused)
 	return i, err
-}
-
-const listDesignFrameLinks = `-- name: ListDesignFrameLinks :many
-SELECT l.node_id, t.key AS ticket_key FROM design_frame_links l JOIN tickets t ON t.id = l.ticket_id
-WHERE l.canvas_id = $1 ORDER BY l.node_id, t.key
-`
-
-type ListDesignFrameLinksRow struct {
-	NodeID    string
-	TicketKey string
-}
-
-func (q *Queries) ListDesignFrameLinks(ctx context.Context, canvasID uuid.UUID) ([]ListDesignFrameLinksRow, error) {
-	rows, err := q.db.Query(ctx, listDesignFrameLinks, canvasID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ListDesignFrameLinksRow{}
-	for rows.Next() {
-		var i ListDesignFrameLinksRow
-		if err := rows.Scan(&i.NodeID, &i.TicketKey); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const listDesignProposals = `-- name: ListDesignProposals :many
@@ -470,67 +400,14 @@ func (q *Queries) ListDesignProposals(ctx context.Context, arg ListDesignProposa
 	return items, nil
 }
 
-const listTicketDesignFrames = `-- name: ListTicketDesignFrames :many
-SELECT l.canvas_id, l.node_id, cv.title, v.body
-FROM (SELECT DISTINCT fl.canvas_id, fl.node_id, t.workspace_id FROM design_frame_links fl JOIN tickets t ON t.id = fl.ticket_id
-      WHERE t.id = $1 OR ($2::uuid IS NOT NULL AND t.epic_id = $2::uuid)) l
-JOIN chat_canvases cv ON cv.id = l.canvas_id AND cv.kind = 'design'
-JOIN chat_sessions c ON c.id = cv.session_id AND c.workspace_id = l.workspace_id
-JOIN LATERAL (SELECT body FROM chat_canvas_versions WHERE canvas_id = cv.id ORDER BY seq DESC LIMIT 1) v ON true
-ORDER BY cv.updated_at DESC, l.node_id
-LIMIT 10
-`
-
-type ListTicketDesignFramesParams struct {
-	TicketID uuid.UUID
-	EpicID   *uuid.UUID
-}
-
-type ListTicketDesignFramesRow struct {
-	CanvasID uuid.UUID
-	NodeID   string
-	Title    string
-	Body     string
-}
-
-// The design frames linked to a ticket, or for an epic review (epic_id set)
-// to any ticket of the epic, with their design's current body. Most recently
-// changed designs first; at most 10 frames reach a run.
-func (q *Queries) ListTicketDesignFrames(ctx context.Context, arg ListTicketDesignFramesParams) ([]ListTicketDesignFramesRow, error) {
-	rows, err := q.db.Query(ctx, listTicketDesignFrames, arg.TicketID, arg.EpicID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ListTicketDesignFramesRow{}
-	for rows.Next() {
-		var i ListTicketDesignFramesRow
-		if err := rows.Scan(
-			&i.CanvasID,
-			&i.NodeID,
-			&i.Title,
-			&i.Body,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listUserDesigns = `-- name: ListUserDesigns :many
-SELECT cv.id, cv.title, cv.updated_at, c.id AS chat_id, v.seq, v.body, s.project_id,
+SELECT cv.id, cv.title, cv.updated_at, c.id AS chat_id, v.seq, v.body,
   (SELECT count(*) FROM design_proposals p WHERE p.canvas_id = cv.id AND p.status = 'pending')::int AS pending_proposals,
   EXISTS (SELECT 1 FROM chat_canvas_versions a WHERE a.canvas_id = cv.id AND a.author_type = 'agent')::boolean AS persona_edited
 FROM chat_canvases cv
 JOIN chat_sessions c ON c.id = cv.session_id
 JOIN LATERAL (SELECT seq, body FROM chat_canvas_versions WHERE canvas_id = cv.id ORDER BY seq DESC LIMIT 1) v ON true
-LEFT JOIN design_settings s ON s.canvas_id = cv.id
 WHERE c.workspace_id = $1 AND c.created_by = $2 AND cv.kind = 'design' AND NOT c.hidden
-  AND ($3::uuid IS NULL OR s.project_id = $3::uuid)
 ORDER BY cv.updated_at DESC, cv.id DESC
 LIMIT 200
 `
@@ -538,7 +415,6 @@ LIMIT 200
 type ListUserDesignsParams struct {
 	WorkspaceID uuid.UUID
 	UserID      uuid.UUID
-	ProjectID   *uuid.UUID
 }
 
 type ListUserDesignsRow struct {
@@ -548,14 +424,13 @@ type ListUserDesignsRow struct {
 	ChatID           uuid.UUID
 	Seq              int32
 	Body             string
-	ProjectID        *uuid.UUID
 	PendingProposals int32
 	PersonaEdited    bool
 }
 
 // The person's designs with their current bodies, most recently changed first.
 func (q *Queries) ListUserDesigns(ctx context.Context, arg ListUserDesignsParams) ([]ListUserDesignsRow, error) {
-	rows, err := q.db.Query(ctx, listUserDesigns, arg.WorkspaceID, arg.UserID, arg.ProjectID)
+	rows, err := q.db.Query(ctx, listUserDesigns, arg.WorkspaceID, arg.UserID)
 	if err != nil {
 		return nil, err
 	}
@@ -570,7 +445,6 @@ func (q *Queries) ListUserDesigns(ctx context.Context, arg ListUserDesignsParams
 			&i.ChatID,
 			&i.Seq,
 			&i.Body,
-			&i.ProjectID,
 			&i.PendingProposals,
 			&i.PersonaEdited,
 		); err != nil {
@@ -858,26 +732,20 @@ func (q *Queries) UpdateDesignDraft(ctx context.Context, arg UpdateDesignDraftPa
 }
 
 const upsertDesignSettings = `-- name: UpsertDesignSettings :exec
-INSERT INTO design_settings (canvas_id, direct_edit, persona_paused, project_id)
-VALUES ($1, $2, $3, $4)
+INSERT INTO design_settings (canvas_id, direct_edit, persona_paused)
+VALUES ($1, $2, $3)
 ON CONFLICT (canvas_id) DO UPDATE SET direct_edit = EXCLUDED.direct_edit, persona_paused = EXCLUDED.persona_paused,
-  project_id = EXCLUDED.project_id, updated_at = now()
+  updated_at = now()
 `
 
 type UpsertDesignSettingsParams struct {
 	CanvasID      uuid.UUID
 	DirectEdit    bool
 	PersonaPaused bool
-	ProjectID     *uuid.UUID
 }
 
 func (q *Queries) UpsertDesignSettings(ctx context.Context, arg UpsertDesignSettingsParams) error {
-	_, err := q.db.Exec(ctx, upsertDesignSettings,
-		arg.CanvasID,
-		arg.DirectEdit,
-		arg.PersonaPaused,
-		arg.ProjectID,
-	)
+	_, err := q.db.Exec(ctx, upsertDesignSettings, arg.CanvasID, arg.DirectEdit, arg.PersonaPaused)
 	return err
 }
 

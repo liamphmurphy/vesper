@@ -47,7 +47,7 @@ func TestLiveToolApprovalInTurn(t *testing.T) {
 		e.runner.Cfg.ToolApprovalWait = 5 * time.Second
 		e.runner.Cfg.ToolApprovalPoll = 20 * time.Millisecond
 
-		chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Project: "PAY"})
+		chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -69,7 +69,7 @@ func TestLiveToolApprovalInTurn(t *testing.T) {
 			ap = aps[0]
 			return true
 		})
-		if ap.TicketID != nil || ap.ChatID == nil || *ap.ChatID != chat.ID {
+		if ap.ChatID == nil || *ap.ChatID != chat.ID {
 			t.Fatalf("unexpected chat approval scope: %+v", ap)
 		}
 		note := ""
@@ -99,45 +99,6 @@ func TestLiveToolApprovalInTurn(t *testing.T) {
 
 	t.Run("chat_deny", func(t *testing.T) {
 		runChatCase(t, false, "tool_denied")
-	})
-
-	t.Run("ticket_approve", func(t *testing.T) {
-		e := setup(t)
-		e.setenv("FAKE_HARNESS_MODE", "tool-approval-live")
-		e.runner.Cfg.ToolApprovalWait = 5 * time.Second
-		e.runner.Cfg.ToolApprovalPoll = 20 * time.Millisecond
-
-		e.dispatch("PAY-214")
-		run := e.run("PAY-214")
-		requireToolApprovalOnRun(t, e, run.ID)
-
-		var ap store.ApprovalRequest
-		e.tickUntil("pending live ticket approval", func() bool {
-			aps, err := e.q.ListApprovalsForRun(e.ctx, run.ID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, a := range aps {
-				if a.State == "pending" {
-					ap = a
-					return true
-				}
-			}
-			return false
-		})
-		if cur := e.run("PAY-214"); cur.State != "running" {
-			t.Fatalf("expected ticket run to still be running while waiting live, got %s", cur.State)
-		}
-		if _, err := e.runs.Decide(e.ctx, e.ws, e.me.ID, ap.ID, true, ""); err != nil {
-			t.Fatal(err)
-		}
-		e.tickUntil("ticket run completion after live approval", func() bool {
-			return e.run("PAY-214").State == "completed"
-		})
-		turns, err := e.q.ListTurns(e.ctx, run.ID)
-		if err != nil || len(turns) != 1 {
-			t.Fatalf("expected single live turn on ticket, turns=%d err=%v", len(turns), err)
-		}
 	})
 }
 
@@ -186,7 +147,7 @@ func TestLiveChatSteering(t *testing.T) {
 	t.Run("codex_live", func(t *testing.T) {
 		e := setup(t)
 		e.setenv("FAKE_HARNESS_MODE", "steer-live")
-		chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Project: "PAY"})
+		chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -215,7 +176,7 @@ func TestLiveChatSteering(t *testing.T) {
 		e.setenv("FAKE_HARNESS_MODE", "steer-live")
 		e.setenv("FAKE_HARNESS_REJECT_STEER", "1")
 		e.setenv("FAKE_HARNESS_STEER_ON_RESUME", "1")
-		chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Project: "PAY"})
+		chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -253,7 +214,7 @@ func TestLiveChatSteering(t *testing.T) {
 	t.Run("antigravity_fallback", func(t *testing.T) {
 		e := setup(t)
 		e.setenv("FAKE_HARNESS_MODE", "steer-live")
-		chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Project: "PAY"})
+		chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{})
 		if err != nil {
 			t.Fatal(err)
 		}

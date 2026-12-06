@@ -188,6 +188,18 @@ func TestHomeSummaryExcludesClearedInboxNotifications(t *testing.T) {
 	svc := &home.Service{Pool: pool, Q: q}
 	now := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
 
+	if err := q.UpsertGitHubPRApproval(ctx, store.UpsertGitHubPRApprovalParams{
+		WorkspaceID: u.WorkspaceID,
+		Repository:  "acme/app",
+		Number:      42,
+		Title:       "Ship inbox check",
+		Url:         "https://github.com/acme/app/pull/42",
+		Approver:    "ana",
+		ApprovedAt:  now.Add(-time.Hour),
+	}); err != nil {
+		t.Fatalf("seed pr approval: %v", err)
+	}
+
 	beforeRows, err := q.ListInbox(ctx, store.ListInboxParams{UserID: u.ID, WorkspaceID: u.WorkspaceID})
 	if err != nil {
 		t.Fatalf("ListInbox before: %v", err)

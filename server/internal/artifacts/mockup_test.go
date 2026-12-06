@@ -8,7 +8,6 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/artifacts"
 	"github.com/liamphmurphy/vesper/server/internal/pageview"
 	"github.com/liamphmurphy/vesper/server/internal/store"
-	"github.com/liamphmurphy/vesper/server/internal/tracker"
 )
 
 const wireframe = `<?xml version="1.0"?>
@@ -87,7 +86,7 @@ func TestCreateMockup(t *testing.T) {
 	f := setup(t)
 	ctx := context.Background()
 
-	a, err := f.svc.Create(ctx, f.ws, f.maya, artifacts.NewArtifact{ProjectKey: "PAY", Type: "mockup", Title: "Checkout", Content: md(wireframe)})
+	a, err := f.svc.Create(ctx, f.ws, f.maya, artifacts.NewArtifact{Type: "mockup", Title: "Checkout", Content: md(wireframe)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +113,7 @@ func TestCreateMockup(t *testing.T) {
 
 	// An uploaded .svg is read into text like markdown.
 	file := &artifacts.File{Name: "login.svg", ContentType: "image/svg+xml", Size: int64(len(wireframe)), Body: strings.NewReader(wireframe)}
-	b, err := f.svc.Create(ctx, f.ws, f.maya, artifacts.NewArtifact{ProjectKey: "PAY", Type: "mockup", Content: artifacts.Content{File: file}})
+	b, err := f.svc.Create(ctx, f.ws, f.maya, artifacts.NewArtifact{Type: "mockup", Content: artifacts.Content{File: file}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,10 +128,10 @@ func TestCreateMockup(t *testing.T) {
 
 	// Anything else is rejected, as are unsafe documents and markdown versions.
 	png := &artifacts.File{Name: "shot.png", ContentType: "image/png", Size: 3, Body: strings.NewReader("abc")}
-	if _, err := f.svc.Create(ctx, f.ws, f.maya, artifacts.NewArtifact{ProjectKey: "PAY", Type: "mockup", Title: "x", Content: artifacts.Content{File: png}}); err == nil {
+	if _, err := f.svc.Create(ctx, f.ws, f.maya, artifacts.NewArtifact{Type: "mockup", Title: "x", Content: artifacts.Content{File: png}}); err == nil {
 		t.Error("png accepted as a mockup")
 	}
-	if _, err := f.svc.Create(ctx, f.ws, f.maya, artifacts.NewArtifact{ProjectKey: "PAY", Type: "mockup", Title: "x", Content: md(`<svg onload="x()"/>`)}); err == nil {
+	if _, err := f.svc.Create(ctx, f.ws, f.maya, artifacts.NewArtifact{Type: "mockup", Title: "x", Content: md(`<svg onload="x()"/>`)}); err == nil {
 		t.Error("unsafe svg accepted")
 	}
 	if _, err := f.svc.AddVersion(ctx, f.ws, f.maya, a.ID, artifacts.NewVersion{Content: md("# markdown")}); err == nil {
@@ -159,7 +158,7 @@ func TestCreateMockup(t *testing.T) {
 		t.Errorf("stored %q, want %q", deref(v2.BodyMd), want)
 	}
 	// An .svg design stays a blob.
-	d, err := f.svc.Create(ctx, f.ws, f.maya, artifacts.NewArtifact{ProjectKey: "PAY", Type: "design", Title: "Icon", Content: artifacts.Content{File: &artifacts.File{Name: "i.svg", ContentType: "image/svg+xml", Size: 5, Body: strings.NewReader("<svg>")}}})
+	d, err := f.svc.Create(ctx, f.ws, f.maya, artifacts.NewArtifact{Type: "design", Title: "Icon", Content: artifacts.Content{File: &artifacts.File{Name: "i.svg", ContentType: "image/svg+xml", Size: 5, Body: strings.NewReader("<svg>")}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,93 +169,5 @@ func TestCreateMockup(t *testing.T) {
 	// ...and an SVG file can be a new version of a design or a report.
 	if _, err := f.svc.AddVersion(ctx, f.ws, f.maya, d.ID, artifacts.NewVersion{Content: artifacts.Content{File: &artifacts.File{Name: "i2.svg", ContentType: "image/svg+xml", Size: 5, Body: strings.NewReader("<svg>")}}}); err != nil {
 		t.Errorf("svg file version of a design: %v", err)
-	}
-}
-
-func TestMockupGate(t *testing.T) {
-	f := setup(t)
-	ctx := context.Background()
-	epics, _ := f.q.ListEpics(ctx, f.ws)
-	var epic store.Epic
-	for _, e := range epics {
-		if e.Name == "Refunds API" {
-			epic = e
-		}
-	}
-	newTicket := func(inEpic bool, requires bool) store.Ticket {
-		in := tracker.NewTicket{ProjectKey: "PAY", Title: "UI work", RequiresMockup: requires}
-		if inEpic {
-			in.EpicID = &epic.ID
-		}
-		tk, err := f.tr.Create(ctx, f.ws, tracker.UserActor(f.maya.ID), in)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return tk
-	}
-	gate := func(tk store.Ticket) artifacts.Gate {
-		tk, _ = f.q.GetTicketByID(ctx, tk.ID)
-		g, err := artifacts.MockupGate(ctx, f.q, tk)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return g
-	}
-
-	plain := newTicket(false, false)
-	if g := gate(plain); g.Required || !g.Unblocked() {
-		t.Fatalf("plain ticket gate = %+v", g)
-	}
-	flagged := newTicket(false, true)
-	if g := gate(flagged); !g.Required || g.FromEpic || g.Approved || g.Unblocked() {
-		t.Fatalf("flagged gate = %+v", g)
-	}
-
-	inEpic := newTicket(true, false)
-	if _, err := f.tr.SetEpicRequiresMockup(ctx, f.ws, epic.ID, true); err != nil {
-		t.Fatal(err)
-	}
-	if g := gate(inEpic); !g.Required || !g.FromEpic {
-		t.Fatalf("epic-required gate = %+v", g)
-	}
-
-	// An epic-level mockup is a candidate; approving its current version opens the gate.
-	m, err := f.svc.Create(ctx, f.ws, f.maya, artifacts.NewArtifact{ProjectKey: "PAY", Type: "mockup", Title: "Refund screen", EpicID: &epic.ID, Content: md(wireframe)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	g := gate(inEpic)
-	if len(g.Mockups) != 1 || g.Mockups[0].ReviewState != "pending" || g.Approved {
-		t.Fatalf("epic mockup gate = %+v", g)
-	}
-	if len(gate(flagged).Mockups) != 0 {
-		t.Fatal("epic mockup leaked to a ticket outside the epic")
-	}
-	approve := func() {
-		m, _ = f.q.GetArtifact(ctx, store.GetArtifactParams{ID: m.ID, WorkspaceID: f.ws, Viewer: pageview.From(ctx).UserID})
-		state := "approved"
-		if _, err := f.q.ReviewArtifactVersion(ctx, store.ReviewArtifactVersionParams{ID: *m.CurrentVersionID, ReviewState: &state, ReviewedByUserID: &f.maya.ID, ReviewPins: []byte("[]")}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	approve()
-	if g := gate(inEpic); !g.Approved || !g.Unblocked() {
-		t.Fatalf("approved gate = %+v", g)
-	}
-	// A new version resets to pending and closes the gate again.
-	if _, err := f.svc.AddVersion(ctx, f.ws, f.maya, m.ID, artifacts.NewVersion{Content: md(wireframe + "\n")}); err != nil {
-		t.Fatal(err)
-	}
-	if g := gate(inEpic); g.Approved || g.Mockups[0].ReviewState != "pending" || g.Mockups[0].VersionLabel != "v2" {
-		t.Fatalf("after new version = %+v", g)
-	}
-
-	// An attached mockup counts for the flagged ticket.
-	if err := f.tr.AttachArtifact(ctx, f.ws, tracker.UserActor(f.maya.ID), flagged.Key, m.ID, "context"); err != nil {
-		t.Fatal(err)
-	}
-	approve()
-	if g := gate(flagged); !g.Approved || len(g.Mockups) != 1 {
-		t.Fatalf("attached gate = %+v", g)
 	}
 }

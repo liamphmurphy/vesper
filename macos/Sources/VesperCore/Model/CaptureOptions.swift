@@ -3,16 +3,6 @@ import Foundation
 // What Quick Capture and the send picker list from the API (desktop/src/native.ts capture-options,
 // send-files-get). Parsed leniently: a missing or odd field just drops that entry.
 
-public struct ProjectSummary: Sendable, Equatable, Identifiable {
-    public var key: String
-    public var name: String
-    public var id: String { key }
-    public init(key: String, name: String) {
-        self.key = key
-        self.name = name
-    }
-}
-
 public struct ChatSummary: Sendable, Equatable, Identifiable {
     public var id: String
     public var title: String
@@ -45,15 +35,6 @@ public enum CaptureOptions {
         }
         let def = root["default_persona_id"] as? String ?? ""
         return PersonaList(personas: list, defaultPersonaId: list.contains { $0.id == def } ? def : "")
-    }
-
-    /// GET /api/v1/projects → [{key,name,archived}], archived ones dropped.
-    public static func parseProjects(_ data: Data) -> [ProjectSummary] {
-        (object(data) as? [[String: Any]] ?? []).compactMap { p in
-            guard let key = p["key"] as? String, let name = p["name"] as? String, (p["archived"] as? Bool) != true,
-                  key.range(of: #"^[A-Z][A-Z0-9_]{0,31}\z"#, options: .regularExpression) != nil else { return nil }
-            return ProjectSummary(key: key, name: name)
-        }
     }
 
     /// GET /api/v1/chats?persona_id=all → { chats: [{id,title}] }, at most `limit`.

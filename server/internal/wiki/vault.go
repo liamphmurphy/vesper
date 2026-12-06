@@ -120,11 +120,6 @@ func exportVault(ctx context.Context, q *store.Queries, ws uuid.UUID, w io.Write
 				return err
 			}
 		}
-		if r.ProjectKey != nil {
-			if err := add("project", *r.ProjectKey); err != nil {
-				return err
-			}
-		}
 		keys := []string{}
 		for k := range props {
 			if !reservedFrontmatter(k) {
@@ -231,7 +226,6 @@ func (s *Service) Import(ctx context.Context, ws, userID uuid.UUID, data []byte)
 			if err != nil {
 				return apperr.Invalid("file", "%s: invalid frontmatter: %v", name, err)
 			}
-			project, _ := props["project"].(string)
 			title, _ := props["title"].(string)
 			var displayTitle *string
 			if title != "" {
@@ -247,7 +241,7 @@ func (s *Service) Import(ctx context.Context, ws, userID uuid.UUID, data []byte)
 				continue
 			}
 			p := strings.TrimSuffix(name, path.Ext(name))
-			r, err := s.write(ctx, q, ws, artifacts.Actor{Type: "user", ID: userID}, Save{Path: p, Body: body, Title: displayTitle, Properties: props, ProjectKey: project, Note: "Imported"}, artifacts.Published)
+			r, err := s.write(ctx, q, ws, artifacts.Actor{Type: "user", ID: userID}, Save{Path: p, Body: body, Title: displayTitle, Properties: props, Note: "Imported"}, artifacts.Published)
 			if err != nil {
 				var ve *apperr.ValidationError
 				if asValidation(err, &ve) {

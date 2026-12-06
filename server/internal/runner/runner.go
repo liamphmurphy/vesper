@@ -7,13 +7,10 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"math"
 	"path"
 	"strings"
 	"sync/atomic"
 	"time"
-
-	"github.com/google/uuid"
 
 	"github.com/liamphmurphy/vesper/server/internal/agentdef"
 	"github.com/liamphmurphy/vesper/server/internal/agents"
@@ -73,16 +70,8 @@ func (r *Runner) turn(ctx context.Context, turn store.RunTurn) {
 		r.Log.Error("load run", "run", turn.RunID, "err", err)
 		return
 	}
-	if c.run.Purpose == "ticket" || runs.IsChatPurpose(c.run.Purpose) {
-		// Once the turn has settled the run's state: see advanceChatTicketRuns.
-		defer func() {
-			qctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), controlTimeout)
-			defer cancel()
-			r.advanceChatTicketRuns(qctx)
-		}()
-	}
 	q := r.q()
-	log := r.Log.With("run", c.run.ID, "ticket", c.ticket.Key, "turn", turn.Seq)
+	log := r.Log.With("run", c.run.ID, "label", c.label, "turn", turn.Seq)
 	if c.run.State != "running" {
 		if runs.IsChatPurpose(c.run.Purpose) && c.run.State == "paused" {
 			r.finishChatTurn(ctx, c, turn, harness.Result{}, 130, nil, nil, chatTurnCode{}, chatImages{})
@@ -164,21 +153,7 @@ func (r *Runner) turn(ctx context.Context, turn store.RunTurn) {
 				log.Error("load usage baseline", "err", err)
 				return
 			}
-			var ok bool
-			baseline, ok = sessionBaseline(turns, turn.Seq, c.spec.Harness, *c.run.HarnessSessionID)
-			// A continued delegated run resumes the earlier run's session, whose
-			// running totals are in that run's turns.
-			var contract runs.Contract
-			if !ok && len(c.run.Contract) > 0 && json.Unmarshal(c.run.Contract, &contract) == nil && contract.ContinueRunID != "" {
-				if prev, err := uuid.Parse(contract.ContinueRunID); err == nil {
-					prevTurns, err := q.ListTurns(ctx, prev)
-					if err != nil {
-						log.Error("load usage baseline", "err", err)
-						return
-					}
-					baseline, _ = sessionBaseline(prevTurns, math.MaxInt32, c.spec.Harness, *c.run.HarnessSessionID)
-				}
-			}
+			baseline, _ = sessionBaseline(turns, turn.Seq, c.spec.Harness, *c.run.HarnessSessionID)
 		}
 	}
 	h, err := harness.ForConfigured(c.spec.Harness, r.Cfg.ModelPrices, baseline)
@@ -186,7 +161,7 @@ func (r *Runner) turn(ctx context.Context, turn store.RunTurn) {
 		r.end(ctx, c, "failed", err.Error(), runs.VerbRunFailed)
 		return
 	}
-	plan, err := PlanSecrets(ctx, q, c.run.WorkspaceID, &c.project.ID, c.spec)
+	plan, err := PlanSecrets(ctx, q, c.run.WorkspaceID, nil, c.spec)
 	if err != nil {
 		if runs.IsChatPurpose(c.run.Purpose) {
 			r.failChat(ctx, c, "Could not load chat credentials.")
@@ -198,7 +173,7 @@ func (r *Runner) turn(ctx context.Context, turn store.RunTurn) {
 	if runs.IsChatPurpose(c.run.Purpose) {
 		plan = ChatSecretPlan(plan, c.spec)
 	}
-	env, err := SecretEnv(ctx, r.Secrets, c.run.WorkspaceID, &c.project.ID, plan)
+	env, err := SecretEnv(ctx, r.Secrets, c.run.WorkspaceID, nil, plan)
 	if err != nil {
 		r.end(ctx, c, "failed", "Couldn't decrypt secrets: "+err.Error(), runs.VerbRunFailed)
 		return
@@ -260,88 +235,13 @@ func (r *Runner) turn(ctx context.Context, turn store.RunTurn) {
 		r.inferTestEnv(ctx, c, testEnvRepo(ctx, q, c), testFiles)
 		r.recordRecoveredChatCheckpoints(ctx, c.run.ID, output)
 	}
-	ctxFiles, err := ContextFiles(ctx, q, c.agent, c.ticket, c.spec.Memory)
-	if err != nil {
-		log.Warn("context files", "err", err)
-	}
-	if r.Attachments != nil {
-		ctxFiles = append(ctxFiles, MockupSnapshotFiles(ctx, q, r.Attachments, r.Cfg.AttachmentBucket, c.ticket, ctxFiles)...)
-	}
-	if c.run.Purpose == "ticket" && c.run.TicketID != nil {
-		// Linked design frames (ADR-designs §3.11); bounded so a slow renderer can't hold the turn.
-		dctx, cancel := context.WithTimeout(ctx, designContextTimeout)
-		frames, err := DesignFrameFiles(dctx, q, r.Designs, c.ticket)
-		cancel()
-		if err != nil {
-			log.Warn("design frames", "err", err)
-		}
-		ctxFiles = append(ctxFiles, frames...)
-		if m, err := r.repoMapFile(ctx, q, c, env); err != nil {
-			log.Warn("repo map", "err", err)
-		} else if m != nil {
-			ctxFiles = append(ctxFiles, *m)
-		}
-	}
-	if c.run.Purpose == "planning" {
-		source, err := PlanningContextFile(ctx, q, c.run)
-		if err != nil {
-			r.end(ctx, c, "failed", "Could not load planning source: "+err.Error(), runs.VerbRunFailed)
-			return
-		}
-		if source != nil {
-			ctxFiles = append(ctxFiles, *source)
-		}
-		refFiles, err := PlanningRefFiles(ctx, q, c.run)
-		if err != nil {
-			r.end(ctx, c, "failed", "Could not load the plan's attached context: "+err.Error(), runs.VerbRunFailed)
-			return
-		}
-		ctxFiles = append(ctxFiles, refFiles...)
-	}
+	var ctxFiles []ContextFile
 	prompt := turn.InputMessage
 	if handoff != "" {
 		prompt = handoff
 	}
-	if turn.Trigger == "delegation" {
-		parked, err := r.parkDelegation(ctx, c.run, turn)
-		if err != nil {
-			log.Error("park delegation report", "err", err)
-			return
-		}
-		if parked {
-			return
-		}
-		prompt += r.delegationReport(ctx, c, env, int(turn.Seq))
-		if planRollover && handoff == "" {
-			// The session is already gone: brief the fresh one like a delegation rollover.
-			if brief, err := r.rolloverPrompt(ctx, c, turn.Seq, prompt, env); err != nil {
-				log.Warn("rollover brief", "err", err)
-			} else {
-				prompt = brief
-			}
-		} else if r.shouldRollOver(c) {
-			// Continue in a fresh session: everything the main agent needs next
-			// is in the run's state, git and the report, and its checkout was
-			// clean when its children started.
-			brief, err := r.rolloverPrompt(ctx, c, turn.Seq, prompt, env)
-			if err != nil {
-				log.Warn("rollover brief; resuming the session", "err", err)
-			} else if err := q.SetRunSession(ctx, store.SetRunSessionParams{ID: c.run.ID, HarnessSessionID: nil}); err != nil {
-				log.Warn("rollover: clear session; resuming it", "err", err)
-			} else {
-				r.resetContextTokens(ctx, c)
-				r.event(ctx, c.run.ID, "lifecycle", map[string]any{"state": "session_rollover", "reason": "delegation", "context_tokens": c.run.ContextTokens})
-				c.run.HarnessSessionID = nil
-				prompt = brief
-				// The fresh session's usage starts from zero.
-				if fresh, ferr := harness.ForConfigured(c.spec.Harness, r.Cfg.ModelPrices, harness.Usage{}); ferr == nil {
-					h = fresh
-				}
-			}
-		}
-	}
 	if planRollover {
-		if handoff == "" && turn.Trigger != "delegation" {
+		if handoff == "" {
 			if brief, err := r.planStepPrompt(ctx, c, prompt, env); err != nil {
 				log.Warn("rollover brief", "err", err)
 			} else {
@@ -349,9 +249,6 @@ func (r *Runner) turn(ctx context.Context, turn store.RunTurn) {
 			}
 		}
 		r.takePlanStepRollover(ctx, c)
-	}
-	if c.run.ParentRunID != nil && turn.Seq == 1 {
-		prompt += r.checkoutSection(ctx, c, env)
 	}
 	var unpackedFiles map[string][]byte // a zip's files: delivered, but not listed in ## Context
 	if runs.IsChatPurpose(c.run.Purpose) {
@@ -506,7 +403,7 @@ func (r *Runner) turn(ctx context.Context, turn store.RunTurn) {
 	// value (the ticket key is in env too).
 	sensitive := sensitiveEnv(env)
 	env["VESPER_RUN_ID"] = c.run.ID.String()
-	env["VESPER_TICKET"] = c.ticket.Key
+	env["VESPER_TICKET"] = c.label
 	if !runs.IsChatPurpose(c.run.Purpose) || allowedScope(c.spec, "repo:write") {
 		// After sensitiveEnv: the person's name and email aren't secrets to
 		// scrub from the transcript.
@@ -808,7 +705,7 @@ func (r *Runner) turn(ctx context.Context, turn store.RunTurn) {
 		r.markProviderLimited(ctx, c, limitMsg)
 	}
 	r.recordUsage(ctx, c, res.RateLimits)
-	if code != 0 && res.Error == "" && (c.run.ParentRunID != nil || runs.IsChatPurpose(c.run.Purpose)) {
+	if code != 0 && res.Error == "" && runs.IsChatPurpose(c.run.Purpose) {
 		// A session the CLI can't resume is reported on stderr only.
 		for _, line := range strings.Split(string(raw), "\n") {
 			if strings.HasPrefix(line, "[stderr] ") && sessionGone.MatchString(line) {

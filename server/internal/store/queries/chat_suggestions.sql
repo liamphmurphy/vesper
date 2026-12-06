@@ -3,7 +3,7 @@
 -- name: NextChatSuggestionsDue :one
 -- The most recently active chat whose owner is due a new batch: it has gone
 -- quiet since their last batch and nothing was attempted lately.
-SELECT c.workspace_id, c.created_by, c.project_id, c.harness, c.model
+SELECT c.workspace_id, c.created_by, c.harness, c.model
 FROM chat_sessions c
 LEFT JOIN chat_suggestions s ON s.workspace_id = c.workspace_id AND s.user_id = c.created_by
 WHERE NOT c.hidden AND NOT c.archived AND NOT c.temporary

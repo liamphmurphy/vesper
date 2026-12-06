@@ -7,19 +7,20 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
 
+	"github.com/liamphmurphy/vesper/server/internal/db"
 	"github.com/liamphmurphy/vesper/server/internal/testdb"
 )
 
 // 00102 opens first-run setup only on installs no browser has signed in to:
 // an install already in use must not become claimable by whoever arrives next.
 func TestOwnerPasswordMigrationClaimsInstallsInUse(t *testing.T) {
-	pool := testdb.New(t)
+	pool := testdb.NewUnmigrated(t)
 	ctx := context.Background()
-	sqldb := stdlib.OpenDBFromPool(pool)
-	defer sqldb.Close()
-	if err := goose.DownToContext(ctx, sqldb, ".", 101); err != nil {
+	if err := db.MigrateTo(ctx, pool, 101); err != nil {
 		t.Fatal(err)
 	}
+	sqldb := stdlib.OpenDBFromPool(pool)
+	defer sqldb.Close()
 	if _, err := pool.Exec(ctx, `
 		WITH ws AS (INSERT INTO workspaces(name,slug) VALUES('W','w') RETURNING id)
 		INSERT INTO users(workspace_id,name,email,initials,password_hash) SELECT id,'U','u@example.com','U','x' FROM ws`); err != nil {

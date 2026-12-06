@@ -2,16 +2,11 @@
 -- Without a persona_id the chat gets its creator's default persona (none
 -- when they have no default). Callers check that a given persona_id is the
 -- creator's own.
-INSERT INTO chat_sessions (workspace_id, project_id, title, created_by, agent_id, harness, model, effort, auto_model, persona_id, hidden, space_id, temporary)
-VALUES (sqlc.arg(workspace_id), sqlc.arg(project_id), sqlc.arg(title), sqlc.arg(created_by), sqlc.arg(agent_id), sqlc.arg(harness), sqlc.arg(model), sqlc.arg(effort), sqlc.arg(auto_model),
+INSERT INTO chat_sessions (workspace_id, title, created_by, agent_id, harness, model, effort, auto_model, persona_id, hidden, space_id, temporary)
+VALUES (sqlc.arg(workspace_id), sqlc.arg(title), sqlc.arg(created_by), sqlc.arg(agent_id), sqlc.arg(harness), sqlc.arg(model), sqlc.arg(effort), sqlc.arg(auto_model),
   COALESCE(sqlc.narg(persona_id)::uuid, (SELECT p.id FROM personas p WHERE p.workspace_id = sqlc.arg(workspace_id) AND p.user_id = sqlc.arg(created_by) AND p.is_default)), sqlc.arg(hidden),
   sqlc.narg(space_id), sqlc.arg(temporary))
 RETURNING *;
-
--- name: SetChatProject :one
--- Returns no row when the revision is stale.
-UPDATE chat_sessions SET project_id = sqlc.narg(project_id), revision = revision + 1, updated_at = now()
-WHERE id = sqlc.arg(id) AND workspace_id = sqlc.arg(workspace_id) AND revision = sqlc.arg(revision) RETURNING *;
 
 -- name: SetChatConnectors :one
 UPDATE chat_sessions SET connector_ids = $2 WHERE id = $1 RETURNING *;
@@ -38,10 +33,10 @@ WHERE id = @id AND repo_url IS NOT NULL;
 
 -- name: ListChatSessions :many
 SELECT c.* FROM chat_sessions c
-WHERE c.workspace_id = $1 AND c.project_id = $2 AND c.created_by = $3 AND NOT c.archived AND NOT c.hidden
+WHERE c.workspace_id = $1 AND c.created_by = $2 AND NOT c.archived AND NOT c.hidden
   AND NOT EXISTS (SELECT 1 FROM chat_spaces sp WHERE sp.id = c.space_id AND sp.app IS NOT NULL)
 ORDER BY COALESCE(c.last_message_at, c.created_at) DESC, c.id DESC
-LIMIT $4;
+LIMIT $3;
 
 -- name: GetChatSession :one
 SELECT * FROM chat_sessions WHERE id = $1 AND workspace_id = $2;
@@ -133,12 +128,11 @@ ORDER BY m.seq DESC LIMIT sqlc.arg(row_limit);
 SELECT count(*)::bigint FROM chat_messages WHERE session_id = $1 AND role IN ('user', 'assistant');
 
 -- name: ListChatsForUser :many
--- One page of a person's chats: archived or not, optionally one project, or only
--- persistent scheduled chats when scheduled_only is true.
-SELECT c.* FROM chat_sessions c LEFT JOIN projects p ON p.id = c.project_id
+-- One page of a person's chats: archived or not, or only persistent scheduled
+-- chats when scheduled_only is true.
+SELECT c.* FROM chat_sessions c
 WHERE c.workspace_id = $1 AND c.created_by = $2 AND c.archived = sqlc.arg(archived) AND NOT c.hidden
   AND (NOT sqlc.arg(scheduled_only)::bool OR EXISTS (SELECT 1 FROM scheduled_tasks st WHERE st.chat_id = c.id))
-  AND (sqlc.narg(project_key)::text IS NULL OR p.key = sqlc.narg(project_key)::text)
   -- persona_filter: 'all', 'none' (chats without a persona) or 'id': chats
   -- the persona hosts or joined (chat_participants).
   AND CASE sqlc.arg(persona_filter)::text
@@ -451,15 +445,8 @@ WITH candidates AS (
   SELECT pgp.chat_id AS id FROM pr_gate_proposals pgp
   WHERE pgp.state = 'pending'
   UNION
-  SELECT tc.chat_id AS id FROM ticket_change_requests tc
-  WHERE tc.state = 'pending'
-  UNION
   SELECT ar.chat_id AS id FROM approval_requests ar
   WHERE ar.chat_id IS NOT NULL AND ar.state = 'pending'
-  UNION
-  SELECT ctr.chat_id AS id FROM runs r
-  JOIN chat_ticket_runs ctr ON ctr.run_id = r.id
-  WHERE r.workspace_id = $1 AND r.state = 'waiting' AND r.wait_reason IN ('human_reply', 'approval')
 )
 SELECT c.id, c.title, c.state, c.persona_id, c.speaker_persona_id, c.space_id,
   coalesce(c.last_message_at, c.created_at)::timestamptz AS last_activity_at,
@@ -471,14 +458,11 @@ SELECT c.id, c.title, c.state, c.persona_id, c.speaker_persona_id, c.space_id,
 FROM candidates cand
 JOIN chat_sessions c ON c.id = cand.id
 CROSS JOIN LATERAL (SELECT count(*)::int AS unread FROM chat_messages m WHERE m.session_id = c.id AND m.role = 'assistant' AND m.seq > c.last_read_seq) u
--- waiting_approval: a persona, character, ticket change proposal, live tool approval, or a run this chat started waiting on the person.
+-- waiting_approval: a persona, character, PR gate proposal, or live tool approval.
 CROSS JOIN LATERAL (SELECT coalesce(EXISTS(SELECT 1 FROM persona_proposals pp WHERE pp.chat_id = c.id AND pp.state = 'pending')
   OR EXISTS(SELECT 1 FROM persona_character_proposals pcp WHERE pcp.chat_id = c.id AND pcp.state = 'pending')
   OR EXISTS(SELECT 1 FROM pr_gate_proposals pgp WHERE pgp.chat_id = c.id AND pgp.state = 'pending')
-  OR EXISTS(SELECT 1 FROM ticket_change_requests tc WHERE tc.chat_id = c.id AND tc.state = 'pending')
-  OR EXISTS(SELECT 1 FROM approval_requests ar WHERE ar.chat_id = c.id AND ar.state = 'pending')
-  OR EXISTS(SELECT 1 FROM chat_ticket_runs ctr JOIN runs r ON r.id = ctr.run_id
-    WHERE ctr.chat_id = c.id AND r.state = 'waiting' AND r.wait_reason IN ('human_reply', 'approval')), false)::bool AS waiting_approval) p
+  OR EXISTS(SELECT 1 FROM approval_requests ar WHERE ar.chat_id = c.id AND ar.state = 'pending'), false)::bool AS waiting_approval) p
 LEFT JOIN LATERAL (SELECT m.persona_id, m.body_md, m.seq FROM chat_messages m WHERE m.session_id = c.id AND m.role = 'assistant' ORDER BY m.seq DESC LIMIT 1) l ON true
 WHERE c.workspace_id = $1 AND c.created_by = $2 AND NOT c.archived AND NOT c.hidden
   AND NOT EXISTS (SELECT 1 FROM chat_spaces sp WHERE sp.id = c.space_id AND sp.app IS NOT NULL)
@@ -539,67 +523,13 @@ hits AS (
   ORDER BY rank DESC, m.created_at DESC
   LIMIT sqlc.arg(row_limit)
 )
-SELECT h.id, h.session_id, h.seq, h.role, h.created_at, c.title AS chat_title, c.archived, pr.key AS project_key, p.name AS persona_name,
+SELECT h.id, h.session_id, h.seq, h.role, h.created_at, c.title AS chat_title, c.archived, p.name AS persona_name,
   ts_headline('english', left(h.body_md, 200000), q.tsq, 'StartSel=' || chr(57344) || ',StopSel=' || chr(57345) || ',MaxWords=30,MinWords=12,MaxFragments=1')::text AS snippet
 FROM hits h
 CROSS JOIN q
 JOIN chat_sessions c ON c.id = h.session_id
-LEFT JOIN projects pr ON pr.id = c.project_id
 LEFT JOIN personas p ON p.id = COALESCE(h.persona_id, c.persona_id)
 ORDER BY h.rank DESC, h.created_at DESC;
-
--- name: AddChatTicketRun :exec
-INSERT INTO chat_ticket_runs (chat_id, run_id, message_id, ticket_id) VALUES ($1, $2, $3, $4);
-
--- name: ChatTicketRunForMessageTicket :one
--- The run a reply's dispatch card already started for this ticket.
-SELECT * FROM chat_ticket_runs WHERE message_id = $1 AND ticket_id = $2;
-
--- name: ListChatTicketRuns :many
--- The ticket runs a chat started, oldest first, with what the tray shows.
-SELECT r.id AS run_id, ctr.message_id, r.state, r.wait_reason, r.started_at, r.ended_at, r.cost_usd_micros,
-  t.key AS ticket_key, t.title AS ticket_title, t.pr_url, t.pr_state, t.branch, p.repo_url AS repository, a.handle AS agent_handle,
-  (SELECT count(*) FROM plan_steps ps WHERE ps.run_id = r.id)::int AS steps_total,
-  (SELECT count(*) FROM plan_steps ps WHERE ps.run_id = r.id AND ps.state = 'done')::int AS steps_done,
-  COALESCE((SELECT ps.text FROM plan_steps ps WHERE ps.run_id = r.id AND ps.state <> 'done' ORDER BY ps.position LIMIT 1), '')::text AS current_step,
-  -- What the agent is doing: its latest tool call, with only the shell command
-  -- (capped), which is all the tray's activity label reads.
-  coalesce(tc.tool, '')::text AS activity_tool, coalesce(tc.command, '')::text AS activity_command,
-  coalesce(ap.id::text, '')::text AS approval_id, coalesce(ap.scope, '')::text AS approval_scope, coalesce(ap.action_summary, '')::text AS approval_action,
-  coalesce(ap.risk_summary, '')::text AS approval_risk, coalesce(left(ap.action_detail::text, 2000), '')::text AS approval_detail
-FROM chat_ticket_runs ctr
-JOIN runs r ON r.id = ctr.run_id
-JOIN tickets t ON t.id = r.ticket_id
-JOIN projects p ON p.id = t.project_id
-JOIN agents a ON a.id = r.agent_id
-LEFT JOIN LATERAL (SELECT e.payload->>'tool' AS tool, left(e.payload->'input'->>'command', 300) AS command
-  FROM run_events e WHERE e.run_id = r.id AND e.type = 'tool_call' ORDER BY e.seq DESC LIMIT 1) tc ON true
-LEFT JOIN LATERAL (SELECT * FROM approval_requests x WHERE x.run_id = r.id AND x.state = 'pending' ORDER BY x.created_at DESC LIMIT 1) ap ON true
-WHERE ctr.chat_id = $1
-ORDER BY ctr.created_at, r.id;
-
--- name: ChatTicketRunsToReport :many
--- Chat-started runs whose news the chat hasn't heard yet: waiting on the
--- person (each wait is keyed by the turn that asked), or ended. A cancelled
--- run isn't news: the person stopped it.
-SELECT ctr.chat_id, ctr.run_id, ctr.reported, r.state, coalesce(r.wait_reason, '')::text AS wait_reason,
-  coalesce((SELECT rt.id::text FROM run_turns rt WHERE rt.run_id = r.id ORDER BY rt.seq DESC LIMIT 1), '')::text AS last_turn
-FROM chat_ticket_runs ctr JOIN runs r ON r.id = ctr.run_id
-WHERE ((r.state = 'waiting' AND r.wait_reason IN ('human_reply', 'approval'))
-    OR (r.state IN ('completed', 'failed', 'blocked') AND ctr.reported <> r.state))
-ORDER BY ctr.created_at;
-
--- name: LockChatTicketRun :one
-SELECT * FROM chat_ticket_runs WHERE chat_id = $1 AND run_id = $2 FOR UPDATE;
-
--- name: SetChatTicketRunReported :exec
-UPDATE chat_ticket_runs SET reported = $3, reported_at = now() WHERE chat_id = $1 AND run_id = $2;
-
--- name: RunWaitQuestion :one
--- What a run's agent asked when it last called await_human ('' if it said nothing).
-SELECT coalesce((SELECT nullif(trim(e.payload->>'reason'), '') FROM activity_events e
-  WHERE e.ticket_id = sqlc.arg(ticket_id) AND e.verb = 'waiting_for_human' AND e.payload->>'run_id' = sqlc.arg(run_id)::text
-  ORDER BY e.created_at DESC LIMIT 1), '')::text AS question;
 
 -- name: PendingApprovalForRun :one
 SELECT * FROM approval_requests WHERE run_id = $1 AND state = 'pending' ORDER BY created_at DESC LIMIT 1;
@@ -743,14 +673,14 @@ RETURNING *;
 
 -- name: CreateForkedChatSession :one
 INSERT INTO chat_sessions (
-  workspace_id, project_id, title, created_by, agent_id, harness, model, effort, auto_model,
+  workspace_id, title, created_by, agent_id, harness, model, effort, auto_model,
   persona_id, speaker_persona_id, repo_url, commit_email, space_id, connector_ids, secret_ids,
   auto_rollover_tokens, forked_from_chat_id, forked_from_message_id, last_message_at
 )
 VALUES (
-  $1, $2, $3, $4, $5, $6, $7, $8, $9,
-  $10, $11, $12, $13, $14, $15, $16,
-  $17, $18, $19, $20
+  $1, $2, $3, $4, $5, $6, $7, $8,
+  $9, $10, $11, $12, $13, $14, $15,
+  $16, $17, $18, $19
 )
 RETURNING *;
 

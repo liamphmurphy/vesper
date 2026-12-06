@@ -1,6 +1,6 @@
 -- name: RecordRunCheckpoint :exec
-INSERT INTO run_checkpoints (workspace_id, run_id, chat_id, ticket_id, repo_url, branch, commit_sha, tree_sha, source_branch, has_uncommitted)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+INSERT INTO run_checkpoints (workspace_id, run_id, chat_id, repo_url, branch, commit_sha, tree_sha, source_branch, has_uncommitted)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 ON CONFLICT (repo_url, branch) DO UPDATE SET
   run_id = coalesce(EXCLUDED.run_id, run_checkpoints.run_id),
   commit_sha = coalesce(EXCLUDED.commit_sha, run_checkpoints.commit_sha),
@@ -13,11 +13,6 @@ ON CONFLICT (repo_url, branch) DO UPDATE SET
 -- name: OpenChatCheckpoints :many
 SELECT * FROM run_checkpoints
 WHERE chat_id = sqlc.arg(chat_id)::uuid AND repo_url = sqlc.arg(repo_url) AND deleted_at IS NULL
-ORDER BY created_at, id;
-
--- name: OpenTicketCheckpoints :many
-SELECT * FROM run_checkpoints
-WHERE ticket_id = sqlc.arg(ticket_id)::uuid AND deleted_at IS NULL
 ORDER BY created_at, id;
 
 -- name: MarkCheckpointRecovered :exec

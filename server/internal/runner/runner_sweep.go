@@ -24,7 +24,6 @@ func (r *Runner) sweepFast(ctx context.Context) {
 	defer r.advanceLearning(ctx)
 	defer r.advanceResearch(ctx)
 	defer r.advanceWorkflows(ctx)
-	defer r.advanceChatTicketRuns(ctx)
 	defer r.processMailTriage(ctx, time.Now())
 	defer r.processSkillMining(ctx)
 	r.expireIdleChats(ctx)

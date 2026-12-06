@@ -12,7 +12,6 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/seed"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/testdb"
-	"github.com/liamphmurphy/vesper/server/internal/tracker"
 )
 
 func TestClassifyTurn(t *testing.T) {
@@ -108,8 +107,8 @@ func TestChatClassifierLogsFiring(t *testing.T) {
 		t.Fatal(err)
 	}
 	me, _ := q.GetLocalUser(ctx)
-	rs := &Service{Pool: pool, Tracker: &tracker.Service{Pool: pool}, Artifacts: arts}
-	chat, err := rs.StartChat(ctx, me.WorkspaceID, me.ID, ChatInput{Project: "PAY"})
+	rs := &Service{Pool: pool, Artifacts: arts}
+	chat, err := rs.StartChat(ctx, me.WorkspaceID, me.ID, ChatInput{})
 	if err != nil {
 		t.Fatal(err)
 	}

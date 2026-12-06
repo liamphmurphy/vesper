@@ -8,7 +8,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/liamphmurphy/vesper/server/internal/agents"
-	"github.com/liamphmurphy/vesper/server/internal/apperr"
 	"github.com/liamphmurphy/vesper/server/internal/artifacts"
 	"github.com/liamphmurphy/vesper/server/internal/runs"
 )
@@ -30,26 +29,12 @@ func mockupCardFence(card MockupCard) (string, error) {
 	return "```mockup\n" + string(raw) + "\n```", nil
 }
 
-// createChatMockup is create_mockup in a chat: the mockup lands in the chat's
-// project if it has one (or standalone when it doesn't), and the reply carries
-// it as a card instead of the run waiting for a review.
+// createChatMockup is create_mockup in a chat: the reply carries it as a card
+// for the person to decide on in place.
 func createChatMockup(ctx context.Context, d Deps, c agents.Caller, scope *chatScope, in MockupIn, id *uuid.UUID) (any, error) {
-	project := strings.TrimSpace(in.Project)
-	if id == nil && strings.TrimSpace(in.Ticket) == "" {
-		if project == "" {
-			project = scope.ProjectKey
-		}
-		if project != "" {
-			p, err := scope.targetProject(ctx, d, c.Agent.WorkspaceID, project)
-			if err != nil {
-				return nil, err
-			}
-			project = p.Key
-		}
-	}
 	out, err := d.Runs.CreateChatMockup(ctx, c, runs.ChatMockup{
-		ChatID: scope.ChatID, ProjectKey: project, TicketKey: strings.TrimSpace(in.Ticket),
-		Title: strings.TrimSpace(in.Title), SVG: in.SVG, Note: strings.TrimSpace(in.Note), MockupID: id,
+		ChatID: scope.ChatID,
+		Title:  strings.TrimSpace(in.Title), SVG: in.SVG, Note: strings.TrimSpace(in.Note), MockupID: id,
 	})
 	if err != nil {
 		return nil, err
@@ -64,13 +49,4 @@ func createChatMockup(ctx context.Context, d Deps, c agents.Caller, scope *chatS
 		"tell_the_person": "Put card in your reply exactly as given (a ```mockup fence): the chat shows this version there for the person to approve or request changes on. " +
 			"Their decision reaches you with their next message. To revise, call create_mockup with this mockup_id and post the new card.",
 	}, nil
-}
-
-// chatOnlyMockupArgs refuses the chat's arguments in a run, whose mockups
-// stay in its ticket's project.
-func chatOnlyMockupArgs(in MockupIn) error {
-	if strings.TrimSpace(in.Project) != "" {
-		return apperr.Invalid("project", "a run's mockups stay in its ticket's project; project is for chats")
-	}
-	return nil
 }

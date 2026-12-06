@@ -250,7 +250,7 @@ func (r *Runner) afterTurn(ctx context.Context, runID uuid.UUID, res harness.Res
 	}
 	switch c.run.State {
 	case "completed", "failed", "cancelled":
-		if c.run.ParentRunID == nil && c.run.State == "completed" {
+		if c.run.State == "completed" {
 			r.cleanup(ctx, runID) // failed and cancelled runs keep their checkout
 		}
 		return
@@ -277,9 +277,6 @@ func (r *Runner) afterTurn(ctx context.Context, runID uuid.UUID, res harness.Res
 	}
 	if res.UsageLimited {
 		r.hold(ctx, c, limitMsg)
-		return
-	}
-	if (waitErr != nil || code != 0 || res.IsError) && r.retryFreshSession(ctx, c, res) {
 		return
 	}
 	if waitErr != nil || code != 0 || res.IsError {
@@ -322,12 +319,7 @@ func (r *Runner) afterTurn(ctx context.Context, runID uuid.UUID, res harness.Res
 			if err := q.SetIdleTurns(ctx, store.SetIdleTurnsParams{ID: runID, IdleTurns: c.run.IdleTurns + 1}); err != nil {
 				return err
 			}
-			_, err := q.StartTurn(ctx, store.StartTurnParams{RunID: runID, Trigger: "resume", InputMessage: func() string {
-				if c.run.Purpose == "planning" {
-					return "You stopped without submitting a draft. Finish this planning run with propose_tickets; do not use complete_run or claim_ticket."
-				}
-				return IdleNudge
-			}()})
+			_, err := q.StartTurn(ctx, store.StartTurnParams{RunID: runID, Trigger: "resume", InputMessage: IdleNudge})
 			return err
 		})
 		if err != nil {
@@ -335,17 +327,7 @@ func (r *Runner) afterTurn(ctx context.Context, runID uuid.UUID, res harness.Res
 		}
 		return
 	}
-	if c.run.Purpose == "planning" {
-		r.end(ctx, c, "failed", "The planner stopped without submitting proposals. Start a new plan to retry.", runs.VerbRunFailed)
-		return
-	}
-	if c.run.ParentRunID != nil {
-		// Nobody to hand it to but the main agent, which gets told it didn't finish.
-		r.end(ctx, c, "failed", "The sub agent stopped without calling complete_run. Last message: "+lastLines(res.Final, 8), runs.VerbRunFailed)
-		return
-	}
-	// Second idle turn: hand it to a person; an @mention resumes it.
-	reason := "The agent stopped without finishing. Reply with @" + c.agent.Handle + " to continue."
+	// Second idle turn: hand it to a person.
 	err = pgx.BeginFunc(ctx, r.Pool, func(tx pgx.Tx) error {
 		q := store.New(tx)
 		wait := "human_reply"
@@ -353,10 +335,6 @@ func (r *Runner) afterTurn(ctx context.Context, runID uuid.UUID, res harness.Res
 			return err
 		}
 		if err := q.SetIdleTurns(ctx, store.SetIdleTurnsParams{ID: runID, IdleTurns: 0}); err != nil {
-			return err
-		}
-		if err := runnerRecord(ctx, q, c.run.WorkspaceID, c.ticket.ID, c.ticket.EpicID, r.system(), runs.VerbWaitingForHuman,
-			map[string]any{"run_id": runID, "reason": reason, "last_message": lastLines(res.Final, 8)}, nil); err != nil {
 			return err
 		}
 		return runs.RecomputeAgentStatus(ctx, q, c.agent.ID)
@@ -368,42 +346,6 @@ func (r *Runner) afterTurn(ctx context.Context, runID uuid.UUID, res harness.Res
 
 // sessionGone matches the CLIs' errors for a session id they can't resume.
 var sessionGone = regexp.MustCompile(`(?i)no conversation found|no rollout found|session[^\n]{0,40}(not found|expired|invalid|unknown)|(cannot|could not|couldn't|unable to) (resume|find)[^\n]{0,40}(session|thread|conversation)|thread[^\n]{0,20}not found`)
-
-// retryFreshSession handles a delegated run that continues an earlier run and
-// whose first turn failed because the harness could not resume that run's
-// session (expired, or lost with a volume): it forgets the session and starts
-// the turn again fresh, once. The worktree still holds the earlier work.
-// Detection is by error text, so an unrecognised message just fails the run.
-func (r *Runner) retryFreshSession(ctx context.Context, c runCtx, res harness.Result) bool {
-	var contract runs.Contract
-	if c.run.ParentRunID == nil || json.Unmarshal(c.run.Contract, &contract) != nil || !contract.ResumeSession || !sessionGone.MatchString(res.Error) {
-		return false
-	}
-	turns, err := r.q().ListTurns(ctx, c.run.ID)
-	if err != nil || len(turns) != 1 {
-		return false
-	}
-	contract.ResumeSession = false
-	raw, _ := json.Marshal(contract)
-	err = pgx.BeginFunc(ctx, r.Pool, func(tx pgx.Tx) error {
-		q := store.New(tx)
-		if err := q.SetRunSession(ctx, store.SetRunSessionParams{ID: c.run.ID, HarnessSessionID: nil}); err != nil {
-			return err
-		}
-		if _, err := q.SetRunContract(ctx, store.SetRunContractParams{ID: c.run.ID, Contract: raw}); err != nil {
-			return err
-		}
-		_, err := q.StartTurn(ctx, store.StartTurnParams{RunID: c.run.ID, Trigger: "resume", InputMessage: turns[0].InputMessage +
-			"\n\n(Your earlier conversation could not be resumed, so this is a fresh session. Your earlier work is still in this worktree: check git log and git diff before you start.)"})
-		return err
-	})
-	if err != nil {
-		r.Log.Error("fresh session retry", "run", c.run.ID, "err", err)
-		return false
-	}
-	r.event(ctx, c.run.ID, "lifecycle", map[string]any{"state": "session_reset", "reason": res.Error})
-	return true
-}
 
 // checkSpec refuses specs the runner cannot execute, before any credential or
 // workspace is touched.

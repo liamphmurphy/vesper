@@ -10,7 +10,6 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/seed"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/testdb"
-	"github.com/liamphmurphy/vesper/server/internal/tracker"
 )
 
 // The Personal Assistant is created once per workspace, sidesteps a taken
@@ -51,9 +50,6 @@ func TestEnsureAssistant(t *testing.T) {
 		if r.ID == a.ID {
 			t.Fatal("the assistant is in the roster")
 		}
-	}
-	if _, err := (&tracker.Service{Pool: pool}).Create(ctx, ws, tracker.UserActor(me.ID), tracker.NewTicket{ProjectKey: "PAY", Title: "For the assistant", AssigneeAgentID: &a.ID}); err == nil || !strings.Contains(err.Error(), "Personal Assistant") {
-		t.Fatal("assigned a ticket to the assistant")
 	}
 	if _, err := svc.SaveDefinition(ctx, ws, me.ID, a.Handle, agents.Identity{Name: "PA"}, spec, "Edit it"); err == nil || !strings.Contains(err.Error(), "managed by Vesper") {
 		t.Fatal("edited the assistant into a main agent")

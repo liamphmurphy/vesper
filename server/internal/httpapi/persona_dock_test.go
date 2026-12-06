@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/liamphmurphy/vesper/server/internal/agents"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 )
 
@@ -271,19 +272,19 @@ func TestPersonaDockLiveToolApproval(t *testing.T) {
 	seq := e.reply(chat, &gwen, "Checking the repo.")
 	e.want("POST", fmt.Sprintf("/chats/%s/read", chat), map[string]any{"seq": seq}, 204)
 
-	agents, err := e.q.ListAgents(context.Background(), e.me.WorkspaceID)
-	if err != nil || len(agents) == 0 {
-		t.Fatalf("list agents: %v", err)
+	assistant, err := agents.EnsureAssistant(context.Background(), e.q, e.me.WorkspaceID)
+	if err != nil {
+		t.Fatalf("ensure assistant: %v", err)
 	}
 	run, err := e.q.CreateRun(context.Background(), store.CreateRunParams{
-		WorkspaceID: e.me.WorkspaceID, AgentID: agents[0].ID, Mode: "managed", State: "running",
+		WorkspaceID: e.me.WorkspaceID, AgentID: assistant.ID, Mode: "managed", State: "running",
 		Harness: "claude", Model: "claude-sonnet-4-6", Purpose: "chat", ResolvedSpec: json.RawMessage("{}"),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	ap, err := e.q.CreateApproval(context.Background(), store.CreateApprovalParams{
-		WorkspaceID: e.me.WorkspaceID, RunID: run.ID, ChatID: &chat, AgentID: agents[0].ID,
+		WorkspaceID: e.me.WorkspaceID, RunID: run.ID, ChatID: &chat, AgentID: assistant.ID,
 		Scope: "tests:run", ActionSummary: "Allow Bash for tests:run", ActionDetail: json.RawMessage(`{"tool_name":"Bash"}`),
 		RiskSummary: "Harness tool requested this exact input",
 	})

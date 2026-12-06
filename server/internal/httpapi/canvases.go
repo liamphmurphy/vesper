@@ -140,22 +140,12 @@ func (s *Server) PromoteChatCanvas(ctx context.Context, req api.PromoteChatCanva
 	if err != nil {
 		return nil, err
 	}
-	// A chat's default project, if it has one; without it the artifact is
-	// saved outside any project, like a report.
-	var projectKey string
-	if c.ProjectID != nil {
-		p, err := s.Q.GetProject(ctx, store.GetProjectParams{ID: *c.ProjectID, WorkspaceID: c.WorkspaceID})
-		if err != nil {
-			return nil, err
-		}
-		projectKey = p.Key
-	}
 	u, _, ws := me(ctx)
 	typ := "design"
 	if cv.Kind == canvas.KindSVG {
 		typ = "mockup"
 	}
-	a, err := s.Artifacts.Create(ctx, ws, artifacts.Actor{Type: "user", ID: u.ID}, artifacts.NewArtifact{ProjectKey: projectKey, Type: typ, Title: cv.Title, Content: artifacts.Content{BodyMD: &v.Body}})
+	a, err := s.Artifacts.Create(ctx, ws, artifacts.Actor{Type: "user", ID: u.ID}, artifacts.NewArtifact{Type: typ, Title: cv.Title, Content: artifacts.Content{BodyMD: &v.Body}})
 	if err != nil {
 		return nil, err
 	}

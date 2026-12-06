@@ -19,62 +19,58 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/seed"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/testdb"
-	"github.com/liamphmurphy/vesper/server/internal/tracker"
 )
 
-// delegate hands work to a fresh copy of the caller: there's no roster to pick
-// from, and read_only gives a copy without repo:write.
-func TestDelegateToolStartsACopy(t *testing.T) {
-	if _, ok := ByName["list_subagents"]; ok {
-		t.Fatal("list_subagents is still a tool")
+func createRunningSubagentTestRun(t *testing.T, ctx context.Context, q *store.Queries, ws uuid.UUID) (store.Agent, store.Run) {
+	t.Helper()
+	ag, err := agents.EnsureAssistant(ctx, q, ws)
+	if err != nil {
+		t.Fatalf("ensure assistant: %v", err)
 	}
-	pool := testdb.New(t)
-	ctx := context.Background()
-	if _, err := seed.Run(ctx, pool, seed.Options{Demo: true}); err != nil {
-		t.Fatal(err)
+	spec := agentdef.Resolved{
+		Harness: agentdef.HarnessClaudeCode,
+		Model:   "sonnet",
+		Scopes: []agentdef.ResolvedScope{
+			{Scope: "repo:read", Mode: agentdef.Allowed},
+			{Scope: "repo:write", Mode: agentdef.Allowed},
+		},
 	}
-	q := store.New(pool)
-	me, _ := q.GetLocalUser(ctx)
-	ws := me.WorkspaceID
-	svc := &runs.Service{Pool: pool, Tracker: &tracker.Service{Pool: pool}, Poll: 20 * time.Millisecond}
-	out, err := svc.Dispatch(ctx, ws, me.ID, []string{"PAY-214"})
+	rawSpec, err := json.Marshal(spec)
 	if err != nil {
 		t.Fatal(err)
 	}
-	parent := out[0]
-	vol := parent.ID.String()
-	if err := q.SetRunWorkspace(ctx, store.SetRunWorkspaceParams{ID: parent.ID, WorkspaceVolume: &vol}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := q.SetRunState(ctx, store.SetRunStateParams{ID: parent.ID, State: "running"}); err != nil {
-		t.Fatal(err)
-	}
-	atlas, _ := q.GetAgentByHandle(ctx, store.GetAgentByHandleParams{WorkspaceID: ws, Handle: "atlas"})
-	exp := time.Now().Add(time.Hour)
-	tok, _, err := agents.IssueToken(ctx, q, atlas.ID, "run", "", &parent.ID, nil, &exp)
+	run, err := q.CreateRun(ctx, store.CreateRunParams{
+		WorkspaceID:  ws,
+		AgentID:      ag.ID,
+		Mode:         "managed",
+		State:        "running",
+		ResolvedSpec: rawSpec,
+		Harness:      spec.Harness,
+		Model:        spec.Model,
+		Purpose:      "chat",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := agents.ResolveToken(ctx, q, tok)
+	me, err := q.GetLocalUser(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := ByName["delegate"].call(ctx, Deps{Q: q, Runs: svc}, c, json.RawMessage(`{"task":"Review the diff","read_only":true}`))
+	chat, err := q.CreateChatSession(ctx, store.CreateChatSessionParams{
+		WorkspaceID: ws,
+		Title:       "Subagent test",
+		CreatedBy:   me.ID,
+		AgentID:     ag.ID,
+		Harness:     spec.Harness,
+		Model:       spec.Model,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := res.(map[string]any)
-	if got["state"] != "delegated" || got["agent"] != "atlas" || got["read_only"] != true {
-		t.Fatalf("delegate = %v", got)
-	}
-	child, err := q.GetRun(ctx, store.GetRunParams{ID: got["run_id"].(uuid.UUID), WorkspaceID: ws})
-	if err != nil {
+	if _, err := q.SetChatRunState(ctx, store.SetChatRunStateParams{ID: chat.ID, CurrentRunID: &run.ID, State: "running"}); err != nil {
 		t.Fatal(err)
 	}
-	spec, _ := runs.Spec(child)
-	if child.AgentID != atlas.ID || child.ParentRunID == nil || *child.ParentRunID != parent.ID || spec.Mode("repo:write") != agentdef.Denied {
-		t.Fatalf("child %+v, repo:write %v", child, spec.Mode("repo:write"))
-	}
+	return ag, run
 }
 
 func TestRunSubagentToolLifecycleAndValidation(t *testing.T) {
@@ -86,16 +82,8 @@ func TestRunSubagentToolLifecycleAndValidation(t *testing.T) {
 	q := store.New(pool)
 	me, _ := q.GetLocalUser(ctx)
 	ws := me.WorkspaceID
-	svc := &runs.Service{Pool: pool, Tracker: &tracker.Service{Pool: pool}, Poll: 20 * time.Millisecond}
-	out, err := svc.Dispatch(ctx, ws, me.ID, []string{"PAY-214"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	run := out[0]
-	if _, err := q.SetRunState(ctx, store.SetRunStateParams{ID: run.ID, State: "running"}); err != nil {
-		t.Fatal(err)
-	}
-	atlas, _ := q.GetAgentByHandle(ctx, store.GetAgentByHandleParams{WorkspaceID: ws, Handle: "atlas"})
+	svc := &runs.Service{Pool: pool, Poll: 20 * time.Millisecond}
+	atlas, run := createRunningSubagentTestRun(t, ctx, q, ws)
 	exp := time.Now().Add(time.Hour)
 	tok, _, err := agents.IssueToken(ctx, q, atlas.ID, "run", "", &run.ID, nil, &exp)
 	if err != nil {
@@ -217,16 +205,8 @@ func TestRunSubagentsToolBatchLifecycle(t *testing.T) {
 	q := store.New(pool)
 	me, _ := q.GetLocalUser(ctx)
 	ws := me.WorkspaceID
-	svc := &runs.Service{Pool: pool, Tracker: &tracker.Service{Pool: pool}, Poll: 20 * time.Millisecond}
-	out, err := svc.Dispatch(ctx, ws, me.ID, []string{"PAY-214"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	run := out[0]
-	if _, err := q.SetRunState(ctx, store.SetRunStateParams{ID: run.ID, State: "running"}); err != nil {
-		t.Fatal(err)
-	}
-	atlas, _ := q.GetAgentByHandle(ctx, store.GetAgentByHandleParams{WorkspaceID: ws, Handle: "atlas"})
+	svc := &runs.Service{Pool: pool, Poll: 20 * time.Millisecond}
+	atlas, run := createRunningSubagentTestRun(t, ctx, q, ws)
 	exp := time.Now().Add(time.Hour)
 	tok, _, err := agents.IssueToken(ctx, q, atlas.ID, "run", "", &run.ID, nil, &exp)
 	if err != nil {
@@ -408,9 +388,8 @@ func TestRunSubagentTierPersistenceAndCeiling(t *testing.T) {
 	me, _ := q.GetLocalUser(ctx)
 	ws := me.WorkspaceID
 	svc := &runs.Service{
-		Pool:    pool,
-		Tracker: &tracker.Service{Pool: pool},
-		Poll:    20 * time.Millisecond,
+		Pool: pool,
+		Poll: 20 * time.Millisecond,
 		ModelDiscovery: func(_ context.Context, h, _ string) ([]chatmodels.Model, error) {
 			if h == agentdef.HarnessClaudeCode {
 				return []chatmodels.Model{
@@ -422,14 +401,7 @@ func TestRunSubagentTierPersistenceAndCeiling(t *testing.T) {
 			return nil, nil
 		},
 	}
-	out, err := svc.Dispatch(ctx, ws, me.ID, []string{"PAY-214"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	run := out[0]
-	if _, err := q.SetRunState(ctx, store.SetRunStateParams{ID: run.ID, State: "running"}); err != nil {
-		t.Fatal(err)
-	}
+	atlas, run := createRunningSubagentTestRun(t, ctx, q, ws)
 	// Configure parent run as a standard Claude Sonnet parent with high effort.
 	spec, err := runs.Spec(run)
 	if err != nil {
@@ -445,8 +417,6 @@ func TestRunSubagentTierPersistenceAndCeiling(t *testing.T) {
 	if _, err := pool.Exec(ctx, "UPDATE runs SET resolved_spec=$1 WHERE id=$2", rawSpec, run.ID); err != nil {
 		t.Fatal(err)
 	}
-
-	atlas, _ := q.GetAgentByHandle(ctx, store.GetAgentByHandleParams{WorkspaceID: ws, Handle: "atlas"})
 	exp := time.Now().Add(time.Hour)
 	tok, _, err := agents.IssueToken(ctx, q, atlas.ID, "run", "", &run.ID, nil, &exp)
 	if err != nil {
@@ -633,18 +603,9 @@ func TestToolPolicySubagentJobHeader(t *testing.T) {
 	q := store.New(pool)
 	me, _ := q.GetLocalUser(ctx)
 	ws := me.WorkspaceID
-	svc := &runs.Service{Pool: pool, Tracker: &tracker.Service{Pool: pool}, Poll: 20 * time.Millisecond}
-	out, err := svc.Dispatch(ctx, ws, me.ID, []string{"PAY-214", "PAY-224"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	runA, runB := out[0], out[1]
-	for _, id := range []uuid.UUID{runA.ID, runB.ID} {
-		if _, err := q.SetRunState(ctx, store.SetRunStateParams{ID: id, State: "running"}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	atlas, _ := q.GetAgentByHandle(ctx, store.GetAgentByHandleParams{WorkspaceID: ws, Handle: "atlas"})
+	svc := &runs.Service{Pool: pool, Poll: 20 * time.Millisecond}
+	atlas, runA := createRunningSubagentTestRun(t, ctx, q, ws)
+	_, runB := createRunningSubagentTestRun(t, ctx, q, ws)
 	exp := time.Now().Add(time.Hour)
 	tok, _, err := agents.IssueToken(ctx, q, atlas.ID, "run", "", &runA.ID, nil, &exp)
 	if err != nil {
@@ -744,16 +705,8 @@ func TestPolicyOnlyTokenScopedToToolPolicy(t *testing.T) {
 	q := store.New(pool)
 	me, _ := q.GetLocalUser(ctx)
 	ws := me.WorkspaceID
-	svc := &runs.Service{Pool: pool, Tracker: &tracker.Service{Pool: pool}, Poll: 20 * time.Millisecond}
-	out, err := svc.Dispatch(ctx, ws, me.ID, []string{"PAY-214"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	runA := out[0]
-	if _, err := q.SetRunState(ctx, store.SetRunStateParams{ID: runA.ID, State: "running"}); err != nil {
-		t.Fatal(err)
-	}
-	atlas, _ := q.GetAgentByHandle(ctx, store.GetAgentByHandleParams{WorkspaceID: ws, Handle: "atlas"})
+	svc := &runs.Service{Pool: pool, Poll: 20 * time.Millisecond}
+	atlas, runA := createRunningSubagentTestRun(t, ctx, q, ws)
 	exp := time.Now().Add(time.Hour)
 	policyTok, _, err := agents.IssueToken(ctx, q, atlas.ID, agents.TokenKindPolicy, "subagent", &runA.ID, nil, &exp)
 	if err != nil {

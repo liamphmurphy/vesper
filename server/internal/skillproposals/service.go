@@ -34,7 +34,6 @@ type Proposal struct {
 	Kind               string     `json:"kind"`
 	Scope              string     `json:"scope"`
 	TargetID           string     `json:"target_id"`
-	ProjectKey         string     `json:"project_key,omitempty"`
 	Name               string     `json:"name"`
 	Description        string     `json:"description"`
 	Body               string     `json:"body"`
@@ -79,7 +78,6 @@ type ProposeRequest struct {
 	Kind               string
 	Scope              string
 	TargetID           string
-	ProjectKey         string
 	Name               string
 	Description        string
 	Body               string
@@ -96,7 +94,7 @@ type ProposeRequest struct {
 }
 
 // NormalizeScope maps legacy "global" scope into canonical active_skills scopes
-// ("workspace", "space", "persona", "project").
+// ("workspace", "space", "persona").
 func NormalizeScope(scope, targetID string) (string, string) {
 	s := strings.ToLower(strings.TrimSpace(scope))
 	t := strings.TrimSpace(targetID)
@@ -108,7 +106,7 @@ func NormalizeScope(scope, targetID string) (string, string) {
 		return "persona", t
 	case "workspace":
 		return "workspace", ""
-	case "space", "persona", "project":
+	case "space", "persona":
 		return s, t
 	default:
 		return s, t
@@ -156,7 +154,7 @@ func NewService(pool *pgxpool.Pool) *Service {
 
 func validProposalScope(scope string) bool {
 	switch scope {
-	case "global", "workspace", "space", "persona", "project":
+	case "global", "workspace", "space", "persona":
 		return true
 	default:
 		return false
@@ -173,7 +171,7 @@ func validProposalKind(kind string) bool {
 }
 
 const proposalSelectCols = `
-	id, workspace_id, chat_id, kind, scope, target_id, project_key,
+	id, workspace_id, chat_id, kind, scope, target_id,
 	name, description, body, rationale, replaces_skill,
 	guard_status, guard_findings, resolved_skill_count, max_skills, status,
 	source_kind, source_run_id, source_turn_id, source_event_id,
@@ -184,7 +182,7 @@ const proposalSelectCols = `
 func scanProposal(row pgx.Row) (Proposal, error) {
 	var p Proposal
 	err := row.Scan(
-		&p.ID, &p.WorkspaceID, &p.ChatID, &p.Kind, &p.Scope, &p.TargetID, &p.ProjectKey,
+		&p.ID, &p.WorkspaceID, &p.ChatID, &p.Kind, &p.Scope, &p.TargetID,
 		&p.Name, &p.Description, &p.Body, &p.Rationale, &p.ReplacesSkill,
 		&p.GuardStatus, &p.GuardFindings, &p.ResolvedSkillCount, &p.MaxSkills, &p.Status,
 		&p.SourceKind, &p.SourceRunID, &p.SourceTurnID, &p.SourceEventID,
@@ -218,7 +216,7 @@ func (s *Service) notifyChange(ctx context.Context, eventType string, ids ...str
 func (s *Service) Propose(ctx context.Context, req ProposeRequest) (Proposal, error) {
 	scope := strings.ToLower(strings.TrimSpace(req.Scope))
 	if !validProposalScope(scope) {
-		return Proposal{}, fmt.Errorf("scope must be 'workspace', 'space', 'persona', 'project', or 'global'")
+		return Proposal{}, fmt.Errorf("scope must be 'workspace', 'space', 'persona', or 'global'")
 	}
 	targetID := strings.TrimSpace(req.TargetID)
 	if scope != "workspace" && targetID == "" {
@@ -270,7 +268,6 @@ func (s *Service) Propose(ctx context.Context, req ProposeRequest) (Proposal, er
 		Kind:               kind,
 		Scope:              scope,
 		TargetID:           targetID,
-		ProjectKey:         strings.TrimSpace(req.ProjectKey),
 		Name:               req.Name,
 		Description:        strings.TrimSpace(req.Description),
 		Body:               req.Body,
@@ -307,14 +304,14 @@ func (s *Service) Propose(ctx context.Context, req ProposeRequest) (Proposal, er
 		}
 		err := s.pool.QueryRow(ctx, `
 			INSERT INTO skill_proposals (
-				id, workspace_id, chat_id, kind, scope, target_id, project_key,
+				id, workspace_id, chat_id, kind, scope, target_id,
 				name, description, body, rationale, replaces_skill,
 				guard_status, guard_findings, resolved_skill_count, max_skills, status,
 				source_kind, source_run_id, source_turn_id, source_event_id,
 				evidence_summary, fingerprint, model_used
-			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)
+			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)
 			RETURNING created_at
-		`, p.ID, p.WorkspaceID, p.ChatID, p.Kind, p.Scope, p.TargetID, p.ProjectKey,
+		`, p.ID, p.WorkspaceID, p.ChatID, p.Kind, p.Scope, p.TargetID,
 			p.Name, p.Description, p.Body, p.Rationale, p.ReplacesSkill,
 			p.GuardStatus, p.GuardFindings, p.ResolvedSkillCount, p.MaxSkills, p.Status,
 			p.SourceKind, p.SourceRunID, p.SourceTurnID, p.SourceEventID,
@@ -408,7 +405,7 @@ func (s *Service) UpsertActiveSkill(ctx context.Context, sk ActiveSkill) (Active
 		return ActiveSkill{}, errors.New("database not configured")
 	}
 	scope, targetID := NormalizeScope(sk.Scope, sk.TargetID)
-	if scope != "workspace" && scope != "space" && scope != "persona" && scope != "project" {
+	if scope != "workspace" && scope != "space" && scope != "persona" {
 		return ActiveSkill{}, fmt.Errorf("invalid active skill scope %q", sk.Scope)
 	}
 	if !skillNameRe.MatchString(sk.Name) {

@@ -25,7 +25,7 @@ func (s *Server) SearchChats(ctx context.Context, req api.SearchChatsRequestObje
 		return nil, err
 	}
 	for _, r := range rows {
-		out.Hits = append(out.Hits, api.ChatSearchHit{MessageId: r.ID, ChatId: r.SessionID, ChatTitle: r.ChatTitle, ProjectKey: r.ProjectKey,
+		out.Hits = append(out.Hits, api.ChatSearchHit{MessageId: r.ID, ChatId: r.SessionID, ChatTitle: r.ChatTitle,
 			Role: api.ChatSearchHitRole(r.Role), Archived: r.Archived, PersonaName: r.PersonaName, Snippet: r.Snippet, CreatedAt: r.CreatedAt})
 	}
 	return api.SearchChats200JSONResponse(out), nil

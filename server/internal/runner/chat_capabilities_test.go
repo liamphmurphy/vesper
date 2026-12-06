@@ -66,7 +66,7 @@ func TestCodingChatRepoSetupPushAndResume(t *testing.T) {
 	gitIn(t, filepath.Dir(bare), "clone", "-q", "--bare", seed, bare)
 
 	p := e.persona("Pair Programmer", true, false, "https://github.com/acme/app")
-	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Project: "PAY", Title: "Code chat", PersonaID: &p.ID})
+	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Title: "Code chat", PersonaID: &p.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,7 +219,7 @@ func TestCapabilityChangeEndsSegment(t *testing.T) {
 	ps := &personas.Service{Pool: e.pool}
 	o := personas.Owner{WorkspaceID: e.ws, UserID: e.me.ID}
 	p := e.persona("Artist", false, false)
-	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Project: "PAY", Title: "Art", PersonaID: &p.ID, Message: &runs.ChatMessageInput{Body: "one"}})
+	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Title: "Art", PersonaID: &p.ID, Message: &runs.ChatMessageInput{Body: "one"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -300,7 +300,7 @@ func TestImageHarvest(t *testing.T) {
 	blobs := &putBlobs{m: map[string][]byte{}}
 	e.runner.Blobs, e.runner.Attachments, e.runner.Cfg.AttachmentBucket = blobs, blobs, "artifacts"
 	p := e.persona("Artist", false, true)
-	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Project: "PAY", Title: "Art", PersonaID: &p.ID})
+	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Title: "Art", PersonaID: &p.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -392,7 +392,7 @@ func TestImageHarvestQuota(t *testing.T) {
 	blobs := &putBlobs{m: map[string][]byte{}}
 	e.runner.Blobs, e.runner.Attachments, e.runner.Cfg.AttachmentBucket = blobs, blobs, "artifacts"
 	p := e.persona("Artist", false, true)
-	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Project: "PAY", Title: "Art", PersonaID: &p.ID})
+	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Title: "Art", PersonaID: &p.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -430,7 +430,7 @@ func TestChatSVGFenceFollowsCapability(t *testing.T) {
 	ps := &personas.Service{Pool: e.pool}
 	o := personas.Owner{WorkspaceID: e.ws, UserID: e.me.ID}
 	p := e.persona("Drafter", false, false)
-	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Project: "PAY", Title: "Svg", PersonaID: &p.ID, Message: &runs.ChatMessageInput{Body: "one"}})
+	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Title: "Svg", PersonaID: &p.ID, Message: &runs.ChatMessageInput{Body: "one"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -457,7 +457,7 @@ func TestChatRefreshesToolsAndInstructionsInPlace(t *testing.T) {
 	t.Parallel()
 	e := setup(t)
 	e.setenv("FAKE_HARNESS_MODE", "chat")
-	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Project: "PAY", Title: "Notes", Message: &runs.ChatMessageInput{Body: "one"}})
+	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Title: "Notes", Message: &runs.ChatMessageInput{Body: "one"}})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -66,7 +66,9 @@ struct PersonaEntityQuery: EntityStringQuery {
         let query = string.trimmingCharacters(in: .whitespacesAndNewlines)
         let all = try await Self.all()
         guard !query.isEmpty else { return all }
-        return all.filter { $0.name.localizedCaseInsensitiveContains(query) }
+        return all.filter {
+            $0.name.localizedCaseInsensitiveContains(query)
+        }
     }
 
     func suggestedEntities() async throws -> [PersonaEntity] {

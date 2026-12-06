@@ -109,7 +109,7 @@ private struct ChatActivityGraphPane: View {
     }
 
     private var childIds: [String] {
-        runEntry.data?.childRuns.map(\.id) ?? []
+        []
     }
 
     private var childDetails: [API.RunDetail] {
@@ -401,8 +401,8 @@ private struct ChatActivityGraphPane: View {
         switch node {
         case .turn(let t):
             return RunGraphLogic.finalMessage(detail.events.filter { turnMap[$0.seq] == t.turn })
-        case .subagentRun(let s):
-            return detail.childRuns.first(where: { $0.id == s.runId })?.outcome
+        case .subagentRun:
+            return nil
         case .subagentJob(let j):
             if !j.error.isEmpty { return j.error }
             if !j.resultText.isEmpty { return j.resultText }

@@ -302,8 +302,6 @@ final class AuxLogicTests: XCTestCase {
         let personas = CaptureOptions.parsePersonas(Data(#"{"personas":[{"id":"\#(id)","name":"Ada"},{"id":"bad","name":"x"}],"default_persona_id":"\#(id)"}"#.utf8))
         XCTAssertEqual(personas.personas, [PersonaSummary(id: id, name: "Ada")])
         XCTAssertEqual(personas.defaultPersonaId, id)
-        let projects = CaptureOptions.parseProjects(Data(#"[{"key":"ABC","name":"A"},{"key":"OLD","name":"O","archived":true},{"key":"bad key","name":"B"}]"#.utf8))
-        XCTAssertEqual(projects, [ProjectSummary(key: "ABC", name: "A")])
         let chats = CaptureOptions.parseChats(Data(#"{"chats":[{"id":"\#(id)","title":"Hi"},{"id":"zzz","title":"no"}]}"#.utf8))
         XCTAssertEqual(chats, [ChatSummary(id: id, title: "Hi")])
     }

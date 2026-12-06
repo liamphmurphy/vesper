@@ -465,7 +465,7 @@ func (q *Queries) ListChatContextPreferences(ctx context.Context, arg ListChatCo
 }
 
 const listSemanticEmbeddings = `-- name: ListSemanticEmbeddings :many
-SELECT workspace_id, source_kind, source_id, chunk_index, owner_user_id, audience, persona_id, space_id, project_id, memory_type, title, path, snippet, content_hash, model, dim, vector_f16, source_updated, updated_at FROM semantic_embeddings
+SELECT workspace_id, source_kind, source_id, chunk_index, owner_user_id, audience, persona_id, space_id, memory_type, title, path, snippet, content_hash, model, dim, vector_f16, source_updated, updated_at FROM semantic_embeddings
 WHERE workspace_id = $1
 ORDER BY source_kind, source_id, chunk_index
 `
@@ -488,7 +488,6 @@ func (q *Queries) ListSemanticEmbeddings(ctx context.Context, workspaceID uuid.U
 			&i.Audience,
 			&i.PersonaID,
 			&i.SpaceID,
-			&i.ProjectID,
 			&i.MemoryType,
 			&i.Title,
 			&i.Path,
@@ -679,7 +678,7 @@ func (q *Queries) ListSemanticSourceChatMessages(ctx context.Context, workspaceI
 }
 
 const listSemanticSourceChats = `-- name: ListSemanticSourceChats :many
-SELECT c.id, c.created_by, c.space_id, c.project_id, c.title,
+SELECT c.id, c.created_by, c.space_id, c.title,
        coalesce(c.last_message_at, c.updated_at) AS source_updated,
        coalesce((
          SELECT string_agg(left(m.body_md, 600), E'\n' ORDER BY m.created_at DESC)
@@ -698,7 +697,6 @@ type ListSemanticSourceChatsRow struct {
 	ID            uuid.UUID
 	CreatedBy     uuid.UUID
 	SpaceID       *uuid.UUID
-	ProjectID     *uuid.UUID
 	Title         string
 	SourceUpdated time.Time
 	RecentText    string
@@ -717,7 +715,6 @@ func (q *Queries) ListSemanticSourceChats(ctx context.Context, workspaceID uuid.
 			&i.ID,
 			&i.CreatedBy,
 			&i.SpaceID,
-			&i.ProjectID,
 			&i.Title,
 			&i.SourceUpdated,
 			&i.RecentText,
@@ -903,7 +900,7 @@ func (q *Queries) ListSemanticSourceMemories(ctx context.Context, workspaceID uu
 }
 
 const listSemanticSourcePages = `-- name: ListSemanticSourcePages :many
-SELECT a.id, a.title, coalesce(a.path, '')::text AS path, a.audience, a.owner_user_id, a.project_id,
+SELECT a.id, a.title, coalesce(a.path, '')::text AS path, a.audience, a.owner_user_id,
        coalesce(v.body_md, '')::text AS body_md, a.updated_at
 FROM artifacts a
 JOIN artifact_versions v ON v.id = a.current_version_id
@@ -917,7 +914,6 @@ type ListSemanticSourcePagesRow struct {
 	Path        string
 	Audience    string
 	OwnerUserID *uuid.UUID
-	ProjectID   *uuid.UUID
 	BodyMd      string
 	UpdatedAt   time.Time
 }
@@ -937,7 +933,6 @@ func (q *Queries) ListSemanticSourcePages(ctx context.Context, workspaceID uuid.
 			&i.Path,
 			&i.Audience,
 			&i.OwnerUserID,
-			&i.ProjectID,
 			&i.BodyMd,
 			&i.UpdatedAt,
 		); err != nil {
@@ -1173,19 +1168,18 @@ func (q *Queries) UpsertChatContextPreference(ctx context.Context, arg UpsertCha
 const upsertSemanticEmbedding = `-- name: UpsertSemanticEmbedding :exec
 INSERT INTO semantic_embeddings (
   workspace_id, source_kind, source_id, chunk_index,
-  owner_user_id, audience, persona_id, space_id, project_id, memory_type,
+  owner_user_id, audience, persona_id, space_id, memory_type,
   title, path, snippet, content_hash, model, dim, vector_f16, source_updated, updated_at
 ) VALUES (
   $1, $2, $3, $4,
-  $5, $6, $7, $8, $9, $10,
-  $11, $12, $13, $14, $15, $16, $17, $18, now()
+  $5, $6, $7, $8, $9,
+  $10, $11, $12, $13, $14, $15, $16, $17, now()
 )
 ON CONFLICT (workspace_id, source_kind, source_id, chunk_index) DO UPDATE SET
   owner_user_id  = EXCLUDED.owner_user_id,
   audience       = EXCLUDED.audience,
   persona_id     = EXCLUDED.persona_id,
   space_id       = EXCLUDED.space_id,
-  project_id     = EXCLUDED.project_id,
   memory_type    = EXCLUDED.memory_type,
   title          = EXCLUDED.title,
   path           = EXCLUDED.path,
@@ -1207,7 +1201,6 @@ type UpsertSemanticEmbeddingParams struct {
 	Audience      string
 	PersonaID     *uuid.UUID
 	SpaceID       *uuid.UUID
-	ProjectID     *uuid.UUID
 	MemoryType    string
 	Title         string
 	Path          string
@@ -1229,7 +1222,6 @@ func (q *Queries) UpsertSemanticEmbedding(ctx context.Context, arg UpsertSemanti
 		arg.Audience,
 		arg.PersonaID,
 		arg.SpaceID,
-		arg.ProjectID,
 		arg.MemoryType,
 		arg.Title,
 		arg.Path,

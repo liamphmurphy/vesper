@@ -110,12 +110,10 @@ final class InboxLogicTests: XCTestCase {
             id: "approval:1",
             kind: .approval,
             needsYou: true,
-            project: "PAY",
             read: false,
             resolved: false,
             runId: "r1",
             summary: "Approve push",
-            ticketKey: "PAY-12",
             title: "Push branch"
         )
         let doneItem = API.InboxItem(
@@ -126,20 +124,16 @@ final class InboxLogicTests: XCTestCase {
             id: "question:2",
             kind: .question,
             needsYou: true,
-            project: "PAY",
             read: true,
             resolved: false,
             runId: "r2",
             summary: "Answered",
-            ticketKey: "PAY-13",
             title: "Clarify spec"
         )
         let nav = InboxLogic.navModel(
             items: [openApproval, doneItem],
             view: .open,
             sort: .oldest,
-            projectFilter: "",
-            projects: [],
             selectedItemId: "approval:1",
             now: base
         )
@@ -156,10 +150,6 @@ final class InboxLogicTests: XCTestCase {
         XCTAssertEqual(
             InboxLogic.navAction(for: .navFilter(navigatorId: InboxLogic.navId, filterId: InboxLogic.sortFilterId, value: "newest", checked: true)),
             .selectSort(.newest)
-        )
-        XCTAssertEqual(
-            InboxLogic.navAction(for: .navFilter(navigatorId: InboxLogic.navId, filterId: InboxLogic.spaceFilterId, value: "PAY", checked: true)),
-            .selectSpace("PAY")
         )
         XCTAssertEqual(
             InboxLogic.navAction(for: .navActivate(navigatorId: InboxLogic.navId, itemId: "item:approval:1")),

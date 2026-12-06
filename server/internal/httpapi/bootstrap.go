@@ -3,8 +3,6 @@ package httpapi
 import (
 	"context"
 
-	"github.com/google/uuid"
-
 	"github.com/liamphmurphy/vesper/server/internal/api"
 	"github.com/liamphmurphy/vesper/server/internal/pageview"
 	"github.com/liamphmurphy/vesper/server/internal/runs"
@@ -18,18 +16,6 @@ func (s *Server) GetBootstrap(ctx context.Context, _ api.GetBootstrapRequestObje
 		return nil, err
 	}
 	users, err := s.Q.ListUsers(ctx, ws)
-	if err != nil {
-		return nil, err
-	}
-	projects, err := s.Q.ListProjects(ctx, ws)
-	if err != nil {
-		return nil, err
-	}
-	epics, err := s.Q.ListEpics(ctx, ws)
-	if err != nil {
-		return nil, err
-	}
-	labels, err := s.Q.ListLabels(ctx, ws)
 	if err != nil {
 		return nil, err
 	}
@@ -56,25 +42,9 @@ func (s *Server) GetBootstrap(ctx context.Context, _ api.GetBootstrapRequestObje
 		Workspace: wsOut,
 		Me:        profile,
 		Users:     make([]api.User, 0, len(users)),
-		Projects:  make([]api.Project, 0, len(projects)),
-		Epics:     make([]api.Epic, 0, len(epics)),
-		Labels:    make([]api.Label, 0, len(labels)),
 	}
 	for _, x := range users {
 		out.Users = append(out.Users, toUser(x))
-	}
-	for _, x := range projects {
-		out.Projects = append(out.Projects, toProject(x))
-	}
-	rollups, err := s.epicRollups(ctx, epics)
-	if err != nil {
-		return nil, err
-	}
-	for _, x := range epics {
-		out.Epics = append(out.Epics, toEpic(x, rollups[x.ID]))
-	}
-	for _, x := range labels {
-		out.Labels = append(out.Labels, toLabel(x))
 	}
 	items, err := s.Q.ListInbox(ctx, store.ListInboxParams{WorkspaceID: ws, UserID: u.ID})
 	if err != nil {
@@ -93,21 +63,5 @@ func (s *Server) GetBootstrap(ctx context.Context, _ api.GetBootstrapRequestObje
 		return nil, err
 	}
 	out.Counts.WikiSuggestions = int(sugg)
-	return out, nil
-}
-
-func (s *Server) epicRollups(ctx context.Context, epics []store.Epic) (map[uuid.UUID]store.EpicRollupsRow, error) {
-	ids := make([]uuid.UUID, 0, len(epics))
-	for _, e := range epics {
-		ids = append(ids, e.ID)
-	}
-	rows, err := s.Q.EpicRollups(ctx, ids)
-	if err != nil {
-		return nil, err
-	}
-	out := make(map[uuid.UUID]store.EpicRollupsRow, len(rows))
-	for _, r := range rows {
-		out[r.EpicID] = r
-	}
 	return out, nil
 }

@@ -112,24 +112,6 @@ func hydrate(ctx context.Context, q *store.Queries, ws uuid.UUID, refs map[strin
 			out[nodeKey(links.KindArtifact, a.ID)] = links.ArtifactTarget(store.Artifact{ID: a.ID, Type: a.Type, Title: a.Title, Path: a.Path, Number: a.Number}, "")
 		}
 	}
-	if ids := by[links.KindTicket]; len(ids) > 0 {
-		rows, err := q.TicketsByIDs(ctx, store.TicketsByIDsParams{WorkspaceID: ws, Ids: ids})
-		if err != nil {
-			return nil, err
-		}
-		for _, t := range rows {
-			out[nodeKey(links.KindTicket, t.ID)] = links.TicketTarget(store.Ticket{ID: t.ID, Key: t.Key, Title: t.Title, Status: t.Status})
-		}
-	}
-	if ids := by[links.KindEpic]; len(ids) > 0 {
-		rows, err := q.EpicsByIDs(ctx, store.EpicsByIDsParams{WorkspaceID: ws, Ids: ids})
-		if err != nil {
-			return nil, err
-		}
-		for _, e := range rows {
-			out[nodeKey(links.KindEpic, e.ID)] = links.EpicTarget(store.Epic{ID: e.ID, Name: e.Name})
-		}
-	}
 	if ids := by[links.KindAgent]; len(ids) > 0 {
 		rows, err := q.AgentsByIDs(ctx, store.AgentsByIDsParams{WorkspaceID: ws, Ids: ids})
 		if err != nil {
@@ -151,29 +133,27 @@ type Hit struct {
 	Score   float64 `json:"score"`
 }
 
-// Search is full-text search over artifacts (notes included) and tickets,
-// with well-linked pages ranked higher. kinds filters by artifact type or
-// "ticket"; empty means everything.
-func Search(ctx context.Context, q *store.Queries, ws uuid.UUID, text string, kinds []string, projectID *uuid.UUID, limit int) ([]Hit, error) {
-	return search(ctx, q, ws, text, kinds, projectID, limit, false)
+// Search is full-text search over artifacts (notes included), with well-linked
+// pages ranked higher. kinds filters by artifact type; empty means everything.
+func Search(ctx context.Context, q *store.Queries, ws uuid.UUID, text string, kinds []string, _ *uuid.UUID, limit int) ([]Hit, error) {
+	return search(ctx, q, ws, text, kinds, limit, false)
 }
 
 // PaletteHit is a search hit for the ⌘K palette, with its context line and
 // when it last changed.
 type PaletteHit struct {
 	Hit
-	Group     string // "ticket", "page" or "artifact"
+	Group     string // "page" or "artifact"
 	Detail    string
 	UpdatedAt time.Time
 }
 
 // SearchPalette is Search for people typing: partial words and typos in titles
 // match too, and so do a page's folder path and aliases; title matches score
-// higher and finished tickets lower. Tickets, pages and other artifacts are
-// each capped at perKind, so one can't crowd the others out, and counts holds
-// how many of each matched before the cap. groups narrows to some of "ticket",
-// "page" and "artifact"; empty means all three.
-func SearchPalette(ctx context.Context, q *store.Queries, ws uuid.UUID, text string, groups []string, projectID *uuid.UUID, perKind int) ([]PaletteHit, map[string]int, error) {
+// higher. Pages and other artifacts are each capped at perKind, so one can't
+// crowd the other out, and counts holds how many of each matched before the
+// cap. groups narrows to some of "page" and "artifact"; empty means both.
+func SearchPalette(ctx context.Context, q *store.Queries, ws uuid.UUID, text string, groups []string, _ *uuid.UUID, perKind int) ([]PaletteHit, map[string]int, error) {
 	want := func(g string) bool { return len(groups) == 0 || slices.Contains(groups, g) }
 	hits := []PaletteHit{}
 	counts := map[string]int{}
@@ -183,7 +163,7 @@ func SearchPalette(ctx context.Context, q *store.Queries, ws uuid.UUID, text str
 			types = []string{"note"}
 		}
 		rows, err := q.SearchKnowledgeArtifacts(ctx, store.SearchKnowledgeArtifactsParams{
-			Q: text, Fuzzy: true, WorkspaceID: ws, Types: types, ProjectID: projectID, PerGroup: int32(perKind), Lim: int32(2 * perKind),
+			Q: text, Fuzzy: true, WorkspaceID: ws, Types: types, PerGroup: int32(perKind), Lim: int32(2 * perKind),
 			Viewer: pageview.From(ctx).UserID, IncludeAgent: pageview.From(ctx).IncludeAgent,
 		})
 		if err != nil {
@@ -209,33 +189,17 @@ func SearchPalette(ctx context.Context, q *store.Queries, ws uuid.UUID, text str
 			})
 		}
 	}
-	if want("ticket") {
-		rows, err := q.SearchKnowledgeTickets(ctx, store.SearchKnowledgeTicketsParams{Q: text, Fuzzy: true, WorkspaceID: ws, ProjectID: projectID, Lim: int32(perKind)})
-		if err != nil {
-			return nil, nil, err
-		}
-		for _, r := range rows {
-			counts["ticket"] = int(r.Total)
-			hits = append(hits, PaletteHit{
-				Hit:   Hit{Target: links.TicketTarget(store.Ticket{ID: r.ID, Key: r.Key, Title: r.Title, Status: r.Status}), Snippet: r.Snippet, Score: r.Score},
-				Group: "ticket", Detail: deref(r.Assignee), UpdatedAt: r.UpdatedAt,
-			})
-		}
-	}
 	slices.SortStableFunc(hits, func(a, b PaletteHit) int { return cmp.Compare(b.Score, a.Score) })
 	return hits, counts, nil
 }
 
-func search(ctx context.Context, q *store.Queries, ws uuid.UUID, text string, kinds []string, projectID *uuid.UUID, limit int, fuzzy bool) ([]Hit, error) {
+func search(ctx context.Context, q *store.Queries, ws uuid.UUID, text string, kinds []string, limit int, fuzzy bool) ([]Hit, error) {
 	if limit <= 0 || limit > 50 {
 		limit = 10
 	}
 	var types []string
-	wantTickets := len(kinds) == 0
 	for _, k := range kinds {
-		if k == "ticket" {
-			wantTickets = true
-		} else {
+		if k != "ticket" {
 			types = append(types, k)
 		}
 	}
@@ -246,23 +210,13 @@ func search(ctx context.Context, q *store.Queries, ws uuid.UUID, text string, ki
 			tf = types
 		}
 		rows, err := q.SearchKnowledgeArtifacts(ctx, store.SearchKnowledgeArtifactsParams{
-			Q: text, Fuzzy: fuzzy, WorkspaceID: ws, Types: tf, ProjectID: projectID, PerGroup: int32(limit), Lim: int32(limit), Viewer: pageview.From(ctx).UserID, IncludeAgent: pageview.From(ctx).IncludeAgent,
+			Q: text, Fuzzy: fuzzy, WorkspaceID: ws, Types: tf, PerGroup: int32(limit), Lim: int32(limit), Viewer: pageview.From(ctx).UserID, IncludeAgent: pageview.From(ctx).IncludeAgent,
 		})
 		if err != nil {
 			return nil, err
 		}
 		for _, r := range rows {
 			hits = append(hits, Hit{Target: links.ArtifactTarget(store.Artifact{ID: r.ID, Type: r.Type, Title: r.Title, Path: r.Path, Number: r.Number}, ""),
-				Snippet: r.Snippet, Score: r.Score})
-		}
-	}
-	if wantTickets {
-		rows, err := q.SearchKnowledgeTickets(ctx, store.SearchKnowledgeTicketsParams{Q: text, Fuzzy: fuzzy, WorkspaceID: ws, ProjectID: projectID, Lim: int32(limit)})
-		if err != nil {
-			return nil, err
-		}
-		for _, r := range rows {
-			hits = append(hits, Hit{Target: links.TicketTarget(store.Ticket{ID: r.ID, Key: r.Key, Title: r.Title, Status: r.Status}),
 				Snippet: r.Snippet, Score: r.Score})
 		}
 	}
@@ -294,10 +248,6 @@ func Autocomplete(ctx context.Context, q *store.Queries, ws uuid.UUID, text stri
 		switch r.Kind {
 		case "note":
 			t.Kind, t.ArtifactType, t.Path, t.Href = links.KindArtifact, "note", deref(r.Sub), links.NoteHref(deref(r.Sub))
-		case "ticket":
-			t.Kind, t.DisplayID, t.Title, t.Href = links.KindTicket, r.Label, deref(r.Sub), "/tickets/"+r.Label
-		case "epic":
-			t.Kind, t.Href = links.KindEpic, "/epics?epic="+id.String()
 		case "agent":
 			t.Kind, t.DisplayID, t.Title, t.Href = links.KindAgent, r.Label, deref(r.Sub), "/agents/"+r.Label[1:]
 		default:

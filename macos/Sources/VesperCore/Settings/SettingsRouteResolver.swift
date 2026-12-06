@@ -52,7 +52,6 @@ public enum SettingsDestination: Sendable, Equatable {
         anchor: String? = nil,
         runnerRunId: String? = nil
     )
-    case spaceRedirect(projectKey: String?)
 
     public var pane: SettingsPane? {
         if case .pane(let pane, _, _, _, _, _, _, _) = self { return pane }
@@ -152,9 +151,6 @@ public enum SettingsRouteResolver {
         }
         if path == "/customization" || path.hasPrefix("/customization/") {
             return resolveCustomization(items, hash: hash)
-        }
-        if path == "/settings/projects" {
-            return .spaceRedirect(projectKey: nonEmpty(queryValue("project", in: items)))
         }
         if path == "/settings/runner" {
             return .pane(pane: .runners, runnerRunId: nonEmpty(queryValue("run_id", in: items)))

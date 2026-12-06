@@ -243,7 +243,7 @@ func TestSpaceCoordinatorBudgetPauseApprovalsAndMemoryProposals(t *testing.T) {
 	}
 	foundBudget := false
 	for _, it := range inbox {
-		if it.Kind == "budget_paused" && it.ChatID != nil && *it.ChatID == childChat.ID && it.SpaceID != nil && *it.SpaceID == sp.ID {
+		if it.Kind == "budget_paused" && it.ChatID == childChat.ID && it.SpaceID == sp.ID {
 			foundBudget = true
 		}
 	}
@@ -309,7 +309,7 @@ func TestSpaceCoordinatorBudgetPauseApprovalsAndMemoryProposals(t *testing.T) {
 	}
 	foundProp := false
 	for _, it := range inbox2 {
-		if it.Kind == "space_memory_proposal" && it.SpaceID != nil && *it.SpaceID == sp.ID {
+		if it.Kind == "space_memory_proposal" && it.SpaceID == sp.ID {
 			foundProp = true
 		}
 	}

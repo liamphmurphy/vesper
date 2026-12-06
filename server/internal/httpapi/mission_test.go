@@ -20,7 +20,6 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/seed"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/testdb"
-	"github.com/liamphmurphy/vesper/server/internal/tracker"
 	"github.com/liamphmurphy/vesper/server/internal/wiki"
 )
 
@@ -38,14 +37,12 @@ func TestMissionPendingPushRequestsAndKnowledgeReviews(t *testing.T) {
 		t.Fatal(err)
 	}
 	ws := me.WorkspaceID
-	tr := &tracker.Service{Pool: pool}
-	rs := &runs.Service{Pool: pool, Tracker: tr, Artifacts: arts}
+	rs := &runs.Service{Pool: pool, Artifacts: arts}
 	wk := &wiki.Service{Pool: pool, Artifacts: arts}
 	handler := (&Server{
 		AnonymousAPI: true,
 		Pool:         pool,
 		Q:            q,
-		Tracker:      tr,
 		Runs:         rs,
 		Artifacts:    arts,
 		Wiki:         wk,
@@ -229,15 +226,13 @@ func TestMissionClearQueueAndMCPTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	ws := me.WorkspaceID
-	tr := &tracker.Service{Pool: pool}
-	rs := &runs.Service{Pool: pool, Tracker: tr, Artifacts: arts}
+	rs := &runs.Service{Pool: pool, Artifacts: arts}
 	wk := &wiki.Service{Pool: pool, Artifacts: arts}
 	ml := &mail.Service{Pool: pool, Q: q}
 	srv := &Server{
 		AnonymousAPI: true,
 		Pool:         pool,
 		Q:            q,
-		Tracker:      tr,
 		Runs:         rs,
 		Artifacts:    arts,
 		Wiki:         wk,

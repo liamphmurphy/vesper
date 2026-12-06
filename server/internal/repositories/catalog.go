@@ -53,7 +53,7 @@ func Name(url string) string {
 func Directory(url string) string { return ".vesper-run/repos/" + Name(url) }
 
 type Revealer interface {
-	Reveal(context.Context, uuid.UUID, *uuid.UUID, string) (string, error)
+	Reveal(context.Context, uuid.UUID, string) (string, error)
 }
 type Service struct {
 	Q       *store.Queries
@@ -144,7 +144,7 @@ func (s *Service) token(ctx context.Context, o Owner) (string, error) {
 	if s.Secrets == nil {
 		return "", apperr.Conflict("add a GitHub token in Settings → Provider credentials to discover organization repositories")
 	}
-	token, err := s.Secrets.Reveal(ctx, o.WorkspaceID, nil, "git:pat")
+	token, err := s.Secrets.Reveal(ctx, o.WorkspaceID, "git:pat")
 	if err != nil {
 		return "", apperr.Conflict("a GitHub token is required; check Settings → Provider credentials")
 	}

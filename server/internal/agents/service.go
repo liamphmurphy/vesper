@@ -1,5 +1,5 @@
-// Package agents manages agent identities, their versioned definitions and
-// per-project overrides (docs/dev/plan.md §6.1). The merge rules live in agentdef.
+// Package agents manages agent identities and their versioned definitions
+// (docs/dev/plan.md §6.1). The merge rules live in agentdef.
 package agents
 
 import (
@@ -67,12 +67,6 @@ func DecodeSpec(raw []byte) (agentdef.Spec, error) {
 	var s agentdef.Spec
 	err := json.Unmarshal(raw, &s)
 	return s, err
-}
-
-func DecodeOverride(raw []byte) (agentdef.Override, error) {
-	var o agentdef.Override
-	err := json.Unmarshal(raw, &o)
-	return o, err
 }
 
 // DefaultSpec is what a new agent starts with: read and write the repo, run
@@ -158,8 +152,8 @@ func (s *Service) SaveDefinition(ctx context.Context, ws uuid.UUID, by uuid.UUID
 }
 
 // Delete archives an agent: it disappears from lists and can't be assigned or
-// delegated to, but its runs, chats and finished tickets stay intact. It is
-// refused while the agent holds open tickets or has a run in progress.
+// delegated to, but its runs and chats stay intact. It is refused while the
+// agent has a run in progress.
 func (s *Service) Delete(ctx context.Context, ws uuid.UUID, handle string) error {
 	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		q := store.New(tx)
@@ -169,13 +163,6 @@ func (s *Service) Delete(ctx context.Context, ws uuid.UUID, handle string) error
 		}
 		if a.Kind == KindAssistant {
 			return apperr.Conflict("the Personal Assistant can't be deleted")
-		}
-		n, err := q.CountOpenTicketsForAgent(ctx, &a.ID)
-		if err != nil {
-			return err
-		}
-		if n > 0 {
-			return apperr.Conflict("@%s is assigned %d open ticket(s); reassign or finish them before deleting it", a.Handle, n)
 		}
 		runs, err := q.CountActiveRunsForAgent(ctx, a.ID)
 		if err != nil {
@@ -188,34 +175,6 @@ func (s *Service) Delete(ctx context.Context, ws uuid.UUID, handle string) error
 			return err
 		}
 		return q.ArchiveAgent(ctx, a.ID)
-	})
-}
-
-// SetOverride stores a project's override; an empty override deletes it.
-func (s *Service) SetOverride(ctx context.Context, ws uuid.UUID, by uuid.UUID, handle, projectKey string, o agentdef.Override) error {
-	if err := o.Normalize(); err != nil {
-		return toAppErr(err)
-	}
-	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
-		q := store.New(tx)
-		a, err := q.GetAgentByHandle(ctx, store.GetAgentByHandleParams{WorkspaceID: ws, Handle: handle})
-		if err != nil {
-			return notFound(err)
-		}
-		p, err := q.GetProjectByKey(ctx, store.GetProjectByKeyParams{WorkspaceID: ws, Key: projectKey})
-		if err != nil {
-			return notFound(err)
-		}
-		if o.Empty() {
-			_, err = q.DeleteOverride(ctx, store.DeleteOverrideParams{AgentID: a.ID, ProjectID: p.ID})
-			return err
-		}
-		raw, err := json.Marshal(o)
-		if err != nil {
-			return err
-		}
-		_, err = q.UpsertOverride(ctx, store.UpsertOverrideParams{AgentID: a.ID, ProjectID: p.ID, Spec: raw, UpdatedByUserID: &by})
-		return err
 	})
 }
 
@@ -232,31 +191,13 @@ func CurrentSpec(ctx context.Context, q *store.Queries, a store.Agent) (agentdef
 	return sp, v, err
 }
 
-// Resolve merges the agent's current definition with a project's override.
-// projectKey "" resolves the bare definition.
-func Resolve(ctx context.Context, q *store.Queries, ws uuid.UUID, a store.Agent, projectKey string) (agentdef.Resolved, error) {
+// Resolve resolves the agent's current definition.
+func Resolve(ctx context.Context, q *store.Queries, _ uuid.UUID, a store.Agent, _ string) (agentdef.Resolved, error) {
 	sp, _, err := CurrentSpec(ctx, q, a)
 	if err != nil {
 		return agentdef.Resolved{}, err
 	}
-	if projectKey == "" {
-		return agentdef.Resolve(sp, nil), nil
-	}
-	p, err := q.GetProjectByKey(ctx, store.GetProjectByKeyParams{WorkspaceID: ws, Key: projectKey})
-	if err != nil {
-		return agentdef.Resolved{}, notFound(err)
-	}
-	row, err := q.GetOverride(ctx, store.GetOverrideParams{AgentID: a.ID, ProjectID: p.ID})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return agentdef.Resolve(sp, nil), nil
-	} else if err != nil {
-		return agentdef.Resolved{}, err
-	}
-	o, err := DecodeOverride(row.Spec)
-	if err != nil {
-		return agentdef.Resolved{}, err
-	}
-	return agentdef.Resolve(sp, &o), nil
+	return agentdef.Resolve(sp, nil), nil
 }
 
 // ResolveRunnable is Resolve for callers that are about to start work: a

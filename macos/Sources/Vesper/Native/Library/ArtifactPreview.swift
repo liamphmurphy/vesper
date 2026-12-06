@@ -83,11 +83,6 @@ struct ArtifactPreviewPane: View {
                         Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
                     }
                 }
-                GridRow {
-                    meta("Epic") {
-                        if let epic = a.epic { Text(epic.name).foregroundStyle(theme.palette.accent) } else { Text("None").foregroundStyle(theme.palette.tertiaryText) }
-                    }
-                }
             }
             if !outline.isEmpty {
                 section("Outline") {
@@ -125,29 +120,6 @@ struct ArtifactPreviewPane: View {
                             .overlay(RoundedRectangle(cornerRadius: 4).stroke(theme.swiftUIColor("border-strong", fallback: theme.palette.border)))
                             .help("\(reader.reads) reads")
                         }
-                    }
-                }
-            }
-            if !a.tickets.isEmpty {
-                section("Tickets") {
-                    ForEach(a.tickets.prefix(6), id: \.key) { t in
-                        Button { context.navigate("/tickets/\(t.key)") } label: {
-                            HStack(spacing: 8) {
-                                Text(t.key).font(.system(size: theme.pointSize(.small), design: .monospaced))
-                                    .foregroundStyle(theme.palette.tertiaryText).frame(width: 64, alignment: .leading)
-                                Text(t.title).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-                                if t.relation.rawValue == "generated" {
-                                    Text("generated").font(.system(size: theme.pointSize(.small) - 1))
-                                        .foregroundStyle(theme.swiftUIColor("doc-report", fallback: theme.palette.secondaryText))
-                                }
-                            }
-                            .frame(height: 28)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    if a.tickets.count > 6 {
-                        Text("and \(a.tickets.count - 6) more").font(.system(size: theme.pointSize(.small))).foregroundStyle(theme.palette.tertiaryText)
                     }
                 }
             }
@@ -272,41 +244,6 @@ private struct SheetField<Content: View>: View {
     }
 }
 
-/// Space and Epic pickers, shared by Upload and New mockup.
-private struct SpaceEpicPickers: View {
-    @Environment(NativeScreenContext.self) private var context
-    @Binding var projectKey: String
-    @Binding var epicId: String
-
-    private static let bootstrap = API.getBootstrap()
-
-    var body: some View {
-        let boot = context.store.entry(Self.bootstrap).data
-        let projects = (boot?.projects ?? []).filter { !$0.archived }
-        let project = projects.first { $0.key == projectKey } ?? projects.first
-        let epics = (boot?.epics ?? []).filter { $0.projectId == project?.id }
-        HStack(alignment: .top, spacing: 12) {
-            SheetField(label: "Space") {
-                Picker("Space", selection: Binding(get: { project?.key ?? "" }, set: { projectKey = $0; epicId = "" })) {
-                    ForEach(projects, id: \.key) { Text($0.name).tag($0.key) }
-                }
-                .labelsHidden()
-            }
-            SheetField(label: "Epic") {
-                Picker("Epic", selection: $epicId) {
-                    Text("No epic").tag("")
-                    ForEach(epics, id: \.id) { Text($0.name).tag($0.id) }
-                }
-                .labelsHidden()
-            }
-        }
-        .task { context.store.load(Self.bootstrap) }
-        .onChange(of: projects.map(\.key), initial: true) { _, keys in
-            if !keys.contains(projectKey), let first = keys.first { projectKey = first }
-        }
-    }
-}
-
 /// The picked files, each removable, with a button to pick more (the web's FilePicker).
 private struct FileList: View {
     @Environment(\.vesperTheme) private var theme
@@ -389,28 +326,25 @@ private func mimeType(_ url: URL) -> String {
     UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
 }
 
-/// Add artifact: upload files or write markdown, with its type, space, epic and title.
+/// Add artifact: upload files or write markdown, with its type and title.
 struct ArtifactUploadSheet: View {
     @Environment(NativeScreenContext.self) private var context
     @Environment(\.vesperTheme) private var theme
     @Environment(\.dismiss) private var dismiss
     let initialFiles: [URL]
-    let defaultProject: String
     let created: (API.Artifact) -> Void
 
     @State private var write = false
     @State private var files: [URL] = []
     @State private var body_ = ""
     @State private var type = API.ArtifactType.spec
-    @State private var projectKey = ""
-    @State private var epicId = ""
     @State private var title = ""
     @State private var progress: String?
     @State private var error: String?
     @State private var busy = false
 
     var body: some View {
-        let ready = !projectKey.isEmpty && (write ? !body_.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty : !files.isEmpty)
+        let ready = write ? !body_.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty : !files.isEmpty
         SheetShell(title: "Add artifact") {
             Picker("Source", selection: $write) {
                 Text("Upload").tag(false)
@@ -431,16 +365,13 @@ struct ArtifactUploadSheet: View {
                     if let first = picked.first { type = LibraryLogic.guessType(name: first.lastPathComponent, mime: mimeType(first)) }
                 }
             }
-            HStack(alignment: .top, spacing: 12) {
-                SheetField(label: "Type") {
-                    Picker("Type", selection: $type) {
-                        ForEach(LibraryLogic.uploadTypes.indices, id: \.self) { i in
-                            Text(LibraryLogic.uploadTypes[i].label).tag(LibraryLogic.uploadTypes[i].type)
-                        }
+            SheetField(label: "Type") {
+                Picker("Type", selection: $type) {
+                    ForEach(LibraryLogic.uploadTypes.indices, id: \.self) { i in
+                        Text(LibraryLogic.uploadTypes[i].label).tag(LibraryLogic.uploadTypes[i].type)
                     }
-                    .labelsHidden()
                 }
-                SpaceEpicPickers(projectKey: $projectKey, epicId: $epicId)
+                .labelsHidden()
             }
             if write || files.count <= 1 {
                 SheetField(label: "Title", hint: "Optional. Defaults to the first heading, then the filename.") {
@@ -462,16 +393,13 @@ struct ArtifactUploadSheet: View {
         }
         .onAppear {
             files = initialFiles
-            projectKey = defaultProject
             if let first = initialFiles.first { type = LibraryLogic.guessType(name: first.lastPathComponent, mime: mimeType(first)) }
         }
     }
 
     private func form() -> APIMultipartForm {
         var f = APIMultipartForm()
-        f.addField("project_key", projectKey)
         f.addField("type", type.rawValue)
-        if !epicId.isEmpty { f.addField("epic_id", epicId) }
         return f
     }
 
@@ -522,18 +450,15 @@ struct NewMockupSheet: View {
     @Environment(NativeScreenContext.self) private var context
     @Environment(\.vesperTheme) private var theme
     @Environment(\.dismiss) private var dismiss
-    let defaultProject: String
 
     @State private var title = ""
     @State private var upload = false
     @State private var files: [URL] = []
-    @State private var projectKey = ""
-    @State private var epicId = ""
     @State private var error: String?
     @State private var busy = false
 
     var body: some View {
-        let ready = !projectKey.isEmpty && (upload ? files.count == 1 : !title.trimmingCharacters(in: .whitespaces).isEmpty)
+        let ready = upload ? files.count == 1 : !title.trimmingCharacters(in: .whitespaces).isEmpty
         SheetShell(title: "New mockup") {
             SheetField(label: "Title") {
                 TextField("e.g. Payout batching \u{2014} settings screen", text: $title).textFieldStyle(.roundedBorder)
@@ -555,7 +480,6 @@ struct NewMockupSheet: View {
                 Text("A 1280\u{00D7}800 wireframe with a header, sidebar and content blocks. You\u{2019}ll edit the SVG source next.")
                     .foregroundStyle(theme.palette.tertiaryText)
             }
-            SpaceEpicPickers(projectKey: $projectKey, epicId: $epicId)
         } footer: {
             if let error {
                 Text(error).foregroundStyle(theme.swiftUIColor("pill-blocked-fg", fallback: .red)).font(.system(size: theme.pointSize(.small)))
@@ -567,7 +491,6 @@ struct NewMockupSheet: View {
                 .disabled(!ready || busy)
                 .keyboardShortcut(.defaultAction)
         }
-        .onAppear { projectKey = defaultProject }
     }
 
     private func submit() async {
@@ -576,9 +499,7 @@ struct NewMockupSheet: View {
         error = nil
         defer { busy = false }
         var f = APIMultipartForm()
-        f.addField("project_key", projectKey)
         f.addField("type", "mockup")
-        if !epicId.isEmpty { f.addField("epic_id", epicId) }
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty { f.addField("title", trimmed) }
         if upload, let file = files.first {

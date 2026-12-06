@@ -81,30 +81,33 @@ func TestSyncNeedsYouQueriesRealApprovalsAndSkillProposals(t *testing.T) {
 	pool := testdb.New(t)
 	ctx := context.Background()
 
-	var wsID, agentID, projID, ticketID, runID, approvalID, skillPropID uuid.UUID
+	var wsID, userID, agentID, chatID, runID, approvalID, skillPropID uuid.UUID
 	if err := pool.QueryRow(ctx, `INSERT INTO workspaces (slug, name) VALUES ('mb-sync', 'MB Sync') RETURNING id`).Scan(&wsID); err != nil {
 		t.Fatalf("insert workspace: %v", err)
+	}
+	if err := pool.QueryRow(ctx, `INSERT INTO users (workspace_id, email, name, initials, password_hash) VALUES ($1, 'mb@example.com', 'MB User', 'MU', 'hash') RETURNING id`, wsID).Scan(&userID); err != nil {
+		t.Fatalf("insert user: %v", err)
 	}
 	if err := pool.QueryRow(ctx, `INSERT INTO agents (workspace_id, name, handle) VALUES ($1, 'Bridge Agent', 'bridge-agent') RETURNING id`, wsID).Scan(&agentID); err != nil {
 		t.Fatalf("insert agent: %v", err)
 	}
-	if err := pool.QueryRow(ctx, `INSERT INTO projects (workspace_id, key, name, color) VALUES ($1, 'MB', 'MB Project', '#60A5FA') RETURNING id`, wsID).Scan(&projID); err != nil {
-		t.Fatalf("insert project: %v", err)
-	}
-	if err := pool.QueryRow(ctx, `INSERT INTO tickets (workspace_id, project_id, number, key, title) VALUES ($1, $2, 1, 'MB-1', 'Bridge ticket') RETURNING id`, wsID, projID).Scan(&ticketID); err != nil {
-		t.Fatalf("insert ticket: %v", err)
+	if err := pool.QueryRow(ctx, `
+		INSERT INTO chat_sessions (workspace_id, title, created_by, agent_id, harness, model)
+		VALUES ($1, 'Bridge Chat', $2, $3, 'codex', 'test') RETURNING id
+	`, wsID, userID, agentID).Scan(&chatID); err != nil {
+		t.Fatalf("insert chat_session: %v", err)
 	}
 	if err := pool.QueryRow(ctx, `
-		INSERT INTO runs (workspace_id, ticket_id, agent_id, mode, state, resolved_spec, harness, model, purpose)
-		VALUES ($1, $2, $3, 'managed', 'running', '{}'::jsonb, 'codex', 'test', 'ticket') RETURNING id
-	`, wsID, ticketID, agentID).Scan(&runID); err != nil {
+		INSERT INTO runs (workspace_id, agent_id, mode, state, resolved_spec, harness, model, purpose)
+		VALUES ($1, $2, 'managed', 'running', '{}'::jsonb, 'codex', 'test', 'chat') RETURNING id
+	`, wsID, agentID).Scan(&runID); err != nil {
 		t.Fatalf("insert run: %v", err)
 	}
 
 	if err := pool.QueryRow(ctx, `
-		INSERT INTO approval_requests (workspace_id, run_id, ticket_id, agent_id, scope, action_summary, state)
+		INSERT INTO approval_requests (workspace_id, run_id, chat_id, agent_id, scope, action_summary, state)
 		VALUES ($1, $2, $3, $4, 'git:push', 'Push fix/sql-guardrails', 'pending') RETURNING id
-	`, wsID, runID, ticketID, agentID).Scan(&approvalID); err != nil {
+	`, wsID, runID, chatID, agentID).Scan(&approvalID); err != nil {
 		t.Fatalf("insert approval_requests: %v", err)
 	}
 	if err := pool.QueryRow(ctx, `

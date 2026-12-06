@@ -32,19 +32,19 @@ func TestBoxBindsIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ws, p := uuid.New(), uuid.New()
-	nonce, ct, _ := b.seal(ws, nil, "git:pat", []byte("ghp_secret"))
-	if pt, err := b.open(ws, nil, "git:pat", nonce, ct); err != nil || string(pt) != "ghp_secret" {
+	ws, otherWS := uuid.New(), uuid.New()
+	nonce, ct, _ := b.seal(ws, "git:pat", []byte("ghp_secret"))
+	if pt, err := b.open(ws, "git:pat", nonce, ct); err != nil || string(pt) != "ghp_secret" {
 		t.Fatalf("round trip: %q %v", pt, err)
 	}
-	if _, err := b.open(ws, nil, "deploy:staging", nonce, ct); err == nil {
+	if _, err := b.open(ws, "deploy:staging", nonce, ct); err == nil {
 		t.Fatal("ciphertext moved to another name decrypted")
 	}
-	if _, err := b.open(ws, &p, "git:pat", nonce, ct); err == nil {
-		t.Fatal("ciphertext moved to a project decrypted")
+	if _, err := b.open(otherWS, "git:pat", nonce, ct); err == nil {
+		t.Fatal("ciphertext moved to another workspace decrypted")
 	}
 	other, _ := NewBox(key())
-	if _, err := other.open(ws, nil, "git:pat", nonce, ct); err == nil {
+	if _, err := other.open(ws, "git:pat", nonce, ct); err == nil {
 		t.Fatal("wrong key decrypted")
 	}
 	if _, err := NewBox("dG9vIHNob3J0"); err == nil {
@@ -152,13 +152,13 @@ func TestSSHKeyStorageRoundTrip(t *testing.T) {
 	if _, err := s.Set(ctx, me.WorkspaceID, me.ID, SetInput{Name: "git:ssh", Value: strings.ReplaceAll(value, "\n", "\r\n")}); err != nil {
 		t.Fatal(err)
 	}
-	got, err := s.Reveal(ctx, me.WorkspaceID, nil, "git:ssh")
+	got, err := s.Reveal(ctx, me.WorkspaceID, "git:ssh")
 	if err != nil || got != value {
 		t.Fatal("stored SSH key did not retain its contents and line breaks")
 	}
 }
 
-func TestSetRevealAndProjectPrecedence(t *testing.T) {
+func TestSetAndReveal(t *testing.T) {
 	pool := testdb.New(t)
 	ctx := context.Background()
 	if _, err := seed.Run(ctx, pool, seed.Options{Demo: true}); err != nil {
@@ -167,7 +167,6 @@ func TestSetRevealAndProjectPrecedence(t *testing.T) {
 	q := store.New(pool)
 	me, _ := q.GetLocalUser(ctx)
 	ws := me.WorkspaceID
-	pay, _ := q.GetProjectByKey(ctx, store.GetProjectByKeyParams{WorkspaceID: ws, Key: "PAY"})
 	box, _ := NewBox(key())
 	s := &Service{Q: q, Box: box}
 
@@ -182,25 +181,14 @@ func TestSetRevealAndProjectPrecedence(t *testing.T) {
 	if _, err := s.Set(ctx, ws, me.ID, SetInput{Name: "db:staging", Value: "postgres://ws-level-dsn-5678"}); err != nil {
 		t.Fatal(err)
 	}
-	if v, err := s.Reveal(ctx, ws, nil, "db:staging"); err != nil || v != "postgres://ws-level-dsn-5678" {
+	if v, err := s.Reveal(ctx, ws, "db:staging"); err != nil || v != "postgres://ws-level-dsn-5678" {
 		t.Fatalf("reveal after replace: %q %v", v, err)
 	}
-	// A project secret wins for that project only.
-	if _, err := s.Set(ctx, ws, me.ID, SetInput{Name: "db:staging", Value: "postgres://pay-dsn", ProjectID: &pay.ID}); err != nil {
-		t.Fatal(err)
-	}
-	if v, _ := s.Reveal(ctx, ws, &pay.ID, "db:staging"); v != "postgres://pay-dsn" {
-		t.Fatalf("project secret = %q", v)
-	}
-	other := uuid.New()
-	if v, _ := s.Reveal(ctx, ws, &other, "db:staging"); v != "postgres://ws-level-dsn-5678" {
-		t.Fatalf("fallback to workspace = %q", v)
-	}
 	rows, _ := q.ListSecrets(ctx, ws)
-	if len(rows) != 2 {
-		t.Fatalf("secrets = %d, want 2", len(rows))
+	if len(rows) != 1 {
+		t.Fatalf("secrets = %d, want 1", len(rows))
 	}
-	if _, err := s.Reveal(ctx, ws, nil, "nope:missing"); !errors.Is(err, apperr.ErrNotFound) {
+	if _, err := s.Reveal(ctx, ws, "nope:missing"); !errors.Is(err, apperr.ErrNotFound) {
 		t.Fatalf("missing = %v", err)
 	}
 	var ve *apperr.ValidationError

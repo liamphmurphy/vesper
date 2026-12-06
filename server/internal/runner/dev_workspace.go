@@ -268,10 +268,10 @@ func (r *Runner) devWorkspaceGitEnv(ctx context.Context, workspaceID uuid.UUID) 
 		return nil
 	}
 	var env []string
-	if tok, err := r.Secrets.Reveal(ctx, workspaceID, nil, "git:pat"); err == nil && tok != "" {
+	if tok, err := r.Secrets.Reveal(ctx, workspaceID, "git:pat"); err == nil && tok != "" {
 		env = append(env, "GH_TOKEN="+tok)
 	}
-	if key, err := r.Secrets.Reveal(ctx, workspaceID, nil, "git:ssh"); err == nil && key != "" {
+	if key, err := r.Secrets.Reveal(ctx, workspaceID, "git:ssh"); err == nil && key != "" {
 		env = append(env, SSHKeyEnv+"="+key)
 	}
 	return env

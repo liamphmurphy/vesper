@@ -20,7 +20,6 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/seed"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/testdb"
-	"github.com/liamphmurphy/vesper/server/internal/tracker"
 	"github.com/liamphmurphy/vesper/server/internal/wiki"
 )
 
@@ -56,9 +55,8 @@ func TestConnectorProxyEnforcesPermissions(t *testing.T) {
 	}
 	me, _ := q.GetLocalUser(ctx)
 	ws := me.WorkspaceID
-	tr := &tracker.Service{Pool: pool}
-	rs := &runs.Service{Pool: pool, Tracker: tr, Artifacts: arts}
-	srv := &Server{AnonymousAPI: true, Pool: pool, Q: q, Tracker: tr, Runs: rs, Artifacts: arts, Wiki: &wiki.Service{Pool: pool, Artifacts: arts, Tracker: tr}, PublicURL: "http://localhost"}
+	rs := &runs.Service{Pool: pool, Artifacts: arts}
+	srv := &Server{AnonymousAPI: true, Pool: pool, Q: q, Runs: rs, Artifacts: arts, Wiki: &wiki.Service{Pool: pool, Artifacts: arts}, PublicURL: "http://localhost"}
 	vesper := httptest.NewServer(srv.Handler())
 	releaseOnCleanup(t, vesper.Close)
 	up := upstreamMCP(t)
@@ -206,7 +204,7 @@ func TestScheduledTaskCatchesUpOnce(t *testing.T) {
 	}
 	me, _ := q.GetLocalUser(ctx)
 	ws := me.WorkspaceID
-	rs := &runs.Service{Pool: pool, Tracker: &tracker.Service{Pool: pool}, Artifacts: arts, ModelDiscovery: testChatModels}
+	rs := &runs.Service{Pool: pool, Artifacts: arts, ModelDiscovery: testChatModels}
 	task, err := rs.CreateScheduledTask(ctx, ws, me.ID, runs.ScheduledTaskInput{Name: "Brief", Kind: "prompt", Instructions: "Summarise.", Enabled: true,
 		Schedule: runs.Schedule{Frequency: "daily", AtTime: "08:00", Timezone: "UTC", MonthDay: 1, Weekdays: []int32{}}})
 	if err != nil {
@@ -272,7 +270,7 @@ func TestScheduledTaskUnlimitedAndConfiguredCaps(t *testing.T) {
 	}
 	me, _ := q.GetLocalUser(ctx)
 	ws := me.WorkspaceID
-	rs := &runs.Service{Pool: pool, Tracker: &tracker.Service{Pool: pool}, Artifacts: arts, ModelDiscovery: testChatModels}
+	rs := &runs.Service{Pool: pool, Artifacts: arts, ModelDiscovery: testChatModels}
 	sched := runs.Schedule{Frequency: "daily", AtTime: "08:00", Timezone: "UTC", MonthDay: 1, Weekdays: []int32{}}
 
 	// Invalid caps are rejected.
@@ -363,15 +361,15 @@ func TestScheduledTaskLaunchesInProjectSpace(t *testing.T) {
 	}
 	me, _ := q.GetLocalUser(ctx)
 	ws := me.WorkspaceID
-	tr := &tracker.Service{Pool: pool}
-	rs := &runs.Service{Pool: pool, Tracker: tr, Artifacts: arts}
+	rs := &runs.Service{Pool: pool, Artifacts: arts}
 
-	pay, err := q.GetProjectByKey(ctx, store.GetProjectByKeyParams{WorkspaceID: ws, Key: "PAY"})
-	if err != nil || pay.SpaceID == nil {
-		t.Fatalf("seeded PAY project/space: %+v, %v", pay, err)
+	spaceName := "Payments"
+	paySpace, err := rs.CreateSpace(ctx, ws, me.ID, runs.SpaceInput{Name: &spaceName})
+	if err != nil {
+		t.Fatal(err)
 	}
 	const spaceRepo = "https://github.com/acme/payments.git"
-	if _, err := q.AddChatSpaceRepository(ctx, store.AddChatSpaceRepositoryParams{SpaceID: *pay.SpaceID, RepoUrl: spaceRepo}); err != nil {
+	if _, err := q.AddChatSpaceRepository(ctx, store.AddChatSpaceRepositoryParams{SpaceID: paySpace.ID, RepoUrl: spaceRepo}); err != nil {
 		t.Fatal(err)
 	}
 	coder, err := q.CreatePersona(ctx, store.CreatePersonaParams{WorkspaceID: ws, UserID: me.ID, Name: "Coder", Tone: "neutral", Color: "#22aa66", CanCode: true, Repos: []string{}})
@@ -381,7 +379,7 @@ func TestScheduledTaskLaunchesInProjectSpace(t *testing.T) {
 
 	sched := runs.Schedule{Frequency: "weekly", Weekdays: []int32{0}, MonthDay: 1, AtTime: "08:00", Timezone: "America/Los_Angeles"}
 	task, err := rs.CreateScheduledTask(ctx, ws, me.ID, runs.ScheduledTaskInput{
-		Name: "Space audit", Kind: "prompt", Instructions: "Check deps.", PersonaID: &coder.ID, Project: pay.Key, Enabled: true, Schedule: sched,
+		Name: "Space audit", Kind: "prompt", Instructions: "Check deps.", PersonaID: &coder.ID, SpaceID: &paySpace.ID, Enabled: true, Schedule: sched,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -397,11 +395,8 @@ func TestScheduledTaskLaunchesInProjectSpace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if chat.ProjectID == nil || *chat.ProjectID != pay.ID {
-		t.Fatalf("chat.ProjectID = %v, want %v", chat.ProjectID, pay.ID)
-	}
-	if chat.SpaceID == nil || *chat.SpaceID != *pay.SpaceID {
-		t.Fatalf("chat.SpaceID = %v, want %v", chat.SpaceID, *pay.SpaceID)
+	if chat.SpaceID == nil || *chat.SpaceID != paySpace.ID {
+		t.Fatalf("chat.SpaceID = %v, want %v", chat.SpaceID, paySpace.ID)
 	}
 	repos, err := q.ChatRepositories(ctx, chat.ID)
 	if err != nil {

@@ -372,7 +372,7 @@ func collectAlerts(inboxRows []store.ListInboxRow, pushRows []store.ListPendingP
 			href = "/inbox"
 		}
 		var runID string
-		if r.RunID != nil {
+		if r.RunID != uuid.Nil {
 			runID = r.RunID.String()
 		}
 

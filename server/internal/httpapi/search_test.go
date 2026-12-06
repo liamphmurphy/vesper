@@ -47,8 +47,10 @@ func TestSearchCapsEachTypeAndFindsEveryKind(t *testing.T) {
 	e := newChatEnv(t)
 	ctx := context.Background()
 	for i := range 20 {
-		e.want("POST", "/tickets", map[string]any{"project_key": "PAY", "title": fmt.Sprintf("Runner networking %d", i),
-			"description_md": "Route it through Tailscale on the homelab box."}, http.StatusCreated)
+		if _, err := e.pool.Exec(ctx, `INSERT INTO scheduled_tasks(workspace_id,user_id,name,kind,frequency) VALUES($1,$2,$3,'prompt','daily')`,
+			e.me.WorkspaceID, e.me.ID, fmt.Sprintf("Tailscale task %d", i)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	arts := &artifacts.Service{Pool: e.pool}
 	body := "MagicDNS gives the host a name; no ports open on the router."
@@ -73,16 +75,16 @@ func TestSearchCapsEachTypeAndFindsEveryKind(t *testing.T) {
 	exec(`INSERT INTO chat_canvases(session_id,kind,title) VALUES($1,'text','Tailscale ACL draft')`, chatID)
 
 	hits, counts := e.searchHits("/search?q=tailscale")
-	if n := len(hitsOf(hits, "ticket")); n != 8 {
-		t.Errorf("tickets in the All list = %d, want the cap of 8", n)
+	if n := len(hitsOf(hits, "scheduled")); n != 8 {
+		t.Errorf("scheduled tasks in the All list = %d, want the cap of 8", n)
 	}
-	if counts["ticket"].(float64) < 20 {
-		t.Errorf("ticket count %v, want every match (at least 20)", counts["ticket"])
+	if counts["scheduled"].(float64) < 20 {
+		t.Errorf("scheduled count %v, want every match (at least 20)", counts["scheduled"])
 	}
 	if !hasTitle(hitsOf(hits, "artifact"), "Tailscale setup") {
-		t.Error("the page named for the word was crowded out by tickets")
+		t.Error("the page named for the word was crowded out by scheduled tasks")
 	}
-	for kind, title := range map[string]string{"space": "Tailscale homelab", "scheduled": "Tailscale key check", "course": "Tailscale basics", "canvas": "Tailscale ACL draft", "chat": "Tailscale ACLs"} {
+	for kind, title := range map[string]string{"space": "Tailscale homelab", "course": "Tailscale basics", "canvas": "Tailscale ACL draft", "chat": "Tailscale ACLs"} {
 		if !hasTitle(hitsOf(hits, kind), title) {
 			t.Errorf("no %s hit %q", kind, title)
 		}
@@ -115,9 +117,9 @@ func TestSearchCapsEachTypeAndFindsEveryKind(t *testing.T) {
 	}
 
 	// One type lifts the cap and leaves the rest out.
-	hits, _ = e.searchHits("/search?q=tailscale&kind=ticket")
-	if n := len(hits); n < 20 || len(hitsOf(hits, "ticket")) != n {
-		t.Errorf("kind=ticket returned %d hits (%d tickets), want every ticket and nothing else", n, len(hitsOf(hits, "ticket")))
+	hits, _ = e.searchHits("/search?q=tailscale&kind=scheduled")
+	if n := len(hits); n < 20 || len(hitsOf(hits, "scheduled")) != n {
+		t.Errorf("kind=scheduled returned %d hits (%d scheduled), want every scheduled task and nothing else", n, len(hitsOf(hits, "scheduled")))
 	}
 	hits, _ = e.searchHits("/search?q=tailscale&kind=space")
 	if len(hits) != 1 || !hasTitle(hits, "Tailscale homelab") {

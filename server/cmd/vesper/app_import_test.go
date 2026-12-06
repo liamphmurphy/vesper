@@ -280,7 +280,7 @@ func TestAppImportInspectSecretPreserveAndDropSecrets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	revealed, err := (&secrets.Service{Q: store.New(pool), Box: box}).Reveal(ctx, wsID, nil, "git:pat")
+	revealed, err := (&secrets.Service{Q: store.New(pool), Box: box}).Reveal(ctx, wsID, "git:pat")
 	if err != nil || revealed != "ghp_imported_token_123" {
 		pool.Close()
 		t.Fatalf("expected decrypted secret after import, got %q err=%v", revealed, err)

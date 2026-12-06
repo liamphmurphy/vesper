@@ -94,30 +94,22 @@ func CleanTitle(title string) (string, error) {
 	return title, nil
 }
 
-// start makes a chat in the Designs space holding a design canvas with body,
-// and records the project the chat ended up in.
-func (s *Service) start(ctx context.Context, ws, user uuid.UUID, title, body, note, project string) (store.ChatCanvas, store.ChatSession, error) {
+// start makes a chat in the Designs space holding a design canvas with body.
+func (s *Service) start(ctx context.Context, ws, user uuid.UUID, title, body, note string) (store.ChatCanvas, store.ChatSession, error) {
 	sp, err := s.EnsureSpace(ctx, ws, user)
 	if err != nil {
 		return store.ChatCanvas{}, store.ChatSession{}, err
 	}
-	chat, err := s.Runs.StartChat(ctx, ws, user, runs.ChatInput{Title: title, SpaceID: &sp.ID, Project: project})
+	chat, err := s.Runs.StartChat(ctx, ws, user, runs.ChatInput{Title: title, SpaceID: &sp.ID})
 	if err != nil {
 		return store.ChatCanvas{}, chat, err
 	}
 	cv, _, err := s.canvases().Create(ctx, chat.ID, canvas.New{Kind: canvas.KindDesign, Title: title, Body: body, Note: note}, canvas.Actor{Type: "user", ID: user})
-	if err != nil {
-		return cv, chat, err
-	}
-	if chat.ProjectID != nil {
-		err = store.New(s.Pool).UpsertDesignSettings(ctx, store.UpsertDesignSettingsParams{CanvasID: cv.ID, ProjectID: chat.ProjectID})
-	}
 	return cv, chat, err
 }
 
 // Create starts a design from a starter (design.Starters; "" is blank).
-// project is a project key, or empty.
-func (s *Service) Create(ctx context.Context, ws, user uuid.UUID, title, starter, project string) (store.ChatCanvas, store.ChatSession, error) {
+func (s *Service) Create(ctx context.Context, ws, user uuid.UUID, title, starter, _ string) (store.ChatCanvas, store.ChatSession, error) {
 	title, err := CleanTitle(title)
 	if err != nil {
 		return store.ChatCanvas{}, store.ChatSession{}, err
@@ -130,17 +122,16 @@ func (s *Service) Create(ctx context.Context, ws, user uuid.UUID, title, starter
 	if starter != "" && starter != "blank" {
 		note = "Started from the " + starter + " starter"
 	}
-	return s.start(ctx, ws, user, title, body, note, project)
+	return s.start(ctx, ws, user, title, body, note)
 }
 
 // CreateInChat starts a design from a starter in an existing chat: a persona's
 // design_create, so the design opens beside the conversation that asked for
-// it and the persona's design tools reach it there. project is a project key
-// ("" keeps the chat's own project). In a turn (turn non-nil) the design
-// starts blank and the starter goes into the turn's draft, so its placeholder
-// frames are only ever the persona's scaffolding: the person sees what the
-// persona made of them when the turn ends.
-func (s *Service) CreateInChat(ctx context.Context, ws uuid.UUID, chat store.ChatSession, title, starter, project string, by canvas.Actor, runID, turn *uuid.UUID) (store.ChatCanvas, store.ChatCanvasVersion, error) {
+// it and the persona's design tools reach it there. In a turn (turn non-nil)
+// the design starts blank and the starter goes into the turn's draft, so its
+// placeholder frames are only ever the persona's scaffolding: the person sees
+// what the persona made of them when the turn ends.
+func (s *Service) CreateInChat(ctx context.Context, ws uuid.UUID, chat store.ChatSession, title, starter, _ string, by canvas.Actor, runID, turn *uuid.UUID) (store.ChatCanvas, store.ChatCanvasVersion, error) {
 	title, err := CleanTitle(title)
 	if err != nil {
 		return store.ChatCanvas{}, store.ChatCanvasVersion{}, err
@@ -161,17 +152,6 @@ func (s *Service) CreateInChat(ctx context.Context, ws uuid.UUID, chat store.Cha
 		}
 	}
 	q := store.New(s.Pool)
-	projectID := chat.ProjectID
-	if project != "" {
-		p, err := q.GetProjectByKey(ctx, store.GetProjectByKeyParams{WorkspaceID: ws, Key: project})
-		if errors.Is(err, pgx.ErrNoRows) {
-			return store.ChatCanvas{}, store.ChatCanvasVersion{}, apperr.Invalid("project", "there's no project %s", project)
-		}
-		if err != nil {
-			return store.ChatCanvas{}, store.ChatCanvasVersion{}, err
-		}
-		projectID = &p.ID
-	}
 	note := ""
 	if starter != "" && starter != "blank" {
 		note = "Started from the " + starter + " starter"
@@ -179,11 +159,6 @@ func (s *Service) CreateInChat(ctx context.Context, ws uuid.UUID, chat store.Cha
 	cv, v, err := s.canvases().Create(ctx, chat.ID, canvas.New{Kind: canvas.KindDesign, Title: title, Body: body, Note: note}, by)
 	if err != nil {
 		return cv, v, err
-	}
-	if projectID != nil {
-		if err = q.UpsertDesignSettings(ctx, store.UpsertDesignSettingsParams{CanvasID: cv.ID, ProjectID: projectID}); err != nil {
-			return cv, v, err
-		}
 	}
 	if len(seed) > 0 {
 		raw, err := json.Marshal(seed)
@@ -197,8 +172,8 @@ func (s *Service) CreateInChat(ctx context.Context, ws uuid.UUID, chat store.Cha
 	return cv, v, err
 }
 
-// Duplicate copies a design's current version, with fresh ids, its images and
-// its project into a new design and chat. Proposals and switches stay behind.
+// Duplicate copies a design's current version, with fresh ids and its images
+// into a new design and chat. Proposals and switches stay behind.
 func (s *Service) Duplicate(ctx context.Context, ws, user uuid.UUID, src store.GetMyCanvasRow) (store.ChatCanvas, store.ChatSession, error) {
 	q := store.New(s.Pool)
 	cur, err := q.LatestChatCanvasVersion(ctx, src.ID)
@@ -209,22 +184,11 @@ func (s *Service) Duplicate(ctx context.Context, ws, user uuid.UUID, src store.G
 	if err != nil {
 		return store.ChatCanvas{}, store.ChatSession{}, err
 	}
-	set, err := q.GetDesignSettings(ctx, src.ID)
-	if err != nil {
-		return store.ChatCanvas{}, store.ChatSession{}, err
-	}
-	project := ""
-	if set.ProjectID != nil {
-		p, err := q.GetProject(ctx, store.GetProjectParams{ID: *set.ProjectID, WorkspaceID: ws})
-		if err == nil {
-			project = p.Key
-		}
-	}
 	title := "Copy of " + src.Title
 	if r := []rune(title); len(r) > 200 {
 		title = string(r[:200])
 	}
-	cv, chat, err := s.start(ctx, ws, user, title, body, fmt.Sprintf("Copied from %s", src.Title), project)
+	cv, chat, err := s.start(ctx, ws, user, title, body, fmt.Sprintf("Copied from %s", src.Title))
 	if err != nil {
 		return cv, chat, err
 	}
@@ -261,7 +225,7 @@ func (s *Service) UpdateSettings(ctx context.Context, id uuid.UUID, directEdit, 
 	if paused != nil {
 		cur.PersonaPaused = *paused
 	}
-	if err := q.UpsertDesignSettings(ctx, store.UpsertDesignSettingsParams{CanvasID: id, DirectEdit: cur.DirectEdit, PersonaPaused: cur.PersonaPaused, ProjectID: cur.ProjectID}); err != nil {
+	if err := q.UpsertDesignSettings(ctx, store.UpsertDesignSettingsParams{CanvasID: id, DirectEdit: cur.DirectEdit, PersonaPaused: cur.PersonaPaused}); err != nil {
 		return cur, err
 	}
 	return cur, nil

@@ -14,7 +14,6 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/seed"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/testdb"
-	"github.com/liamphmurphy/vesper/server/internal/tracker"
 )
 
 func postJSON(h http.Handler, path, body string, c *http.Cookie, header ...string) *httptest.ResponseRecorder {
@@ -143,7 +142,7 @@ func TestClaimedInstallSetsPasswordOnlyWhenSignedIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	q := store.New(pool)
-	h := (&Server{Pool: pool, Q: q, Tracker: &tracker.Service{Pool: pool}, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}).Handler()
+	h := (&Server{Pool: pool, Q: q, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}).Handler()
 	cookie := signIn(t, q, h)
 	// What migration 00102 does for an install that already had a session.
 	if _, err := pool.Exec(context.Background(), `UPDATE users SET claimed_at = now()`); err != nil {

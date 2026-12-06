@@ -1,33 +1,12 @@
--- name: ClearDesignFrameLinks :exec
-DELETE FROM design_frame_links WHERE canvas_id = $1;
-
--- name: AddDesignFrameLinks :exec
--- Indexes a design's frame → ticket links from its current body. Ticket keys
--- resolve within the design's workspace; unknown keys are skipped.
-INSERT INTO design_frame_links (canvas_id, node_id, ticket_id)
-SELECT DISTINCT @canvas_id::uuid, n.node_id, t.id
-FROM unnest(@node_ids::text[]) WITH ORDINALITY AS n(node_id, i)
-JOIN unnest(@ticket_keys::text[]) WITH ORDINALITY AS k(ticket_key, i) USING (i)
-JOIN chat_canvases cv ON cv.id = @canvas_id::uuid
-JOIN chat_sessions c ON c.id = cv.session_id
-JOIN tickets t ON t.workspace_id = c.workspace_id AND t.key = k.ticket_key
-ON CONFLICT DO NOTHING;
-
--- name: ListDesignFrameLinks :many
-SELECT l.node_id, t.key AS ticket_key FROM design_frame_links l JOIN tickets t ON t.id = l.ticket_id
-WHERE l.canvas_id = $1 ORDER BY l.node_id, t.key;
-
 -- name: ListUserDesigns :many
 -- The person's designs with their current bodies, most recently changed first.
-SELECT cv.id, cv.title, cv.updated_at, c.id AS chat_id, v.seq, v.body, s.project_id,
+SELECT cv.id, cv.title, cv.updated_at, c.id AS chat_id, v.seq, v.body,
   (SELECT count(*) FROM design_proposals p WHERE p.canvas_id = cv.id AND p.status = 'pending')::int AS pending_proposals,
   EXISTS (SELECT 1 FROM chat_canvas_versions a WHERE a.canvas_id = cv.id AND a.author_type = 'agent')::boolean AS persona_edited
 FROM chat_canvases cv
 JOIN chat_sessions c ON c.id = cv.session_id
 JOIN LATERAL (SELECT seq, body FROM chat_canvas_versions WHERE canvas_id = cv.id ORDER BY seq DESC LIMIT 1) v ON true
-LEFT JOIN design_settings s ON s.canvas_id = cv.id
 WHERE c.workspace_id = @workspace_id AND c.created_by = @user_id AND cv.kind = 'design' AND NOT c.hidden
-  AND (sqlc.narg(project_id)::uuid IS NULL OR s.project_id = sqlc.narg(project_id)::uuid)
 ORDER BY cv.updated_at DESC, cv.id DESC
 LIMIT 200;
 
@@ -35,16 +14,15 @@ LIMIT 200;
 -- A design's switches; a design without a row has the defaults.
 SELECT cv.id AS canvas_id,
   COALESCE(s.direct_edit, false)::boolean AS direct_edit,
-  COALESCE(s.persona_paused, false)::boolean AS persona_paused,
-  s.project_id
+  COALESCE(s.persona_paused, false)::boolean AS persona_paused
 FROM chat_canvases cv LEFT JOIN design_settings s ON s.canvas_id = cv.id
 WHERE cv.id = $1;
 
 -- name: UpsertDesignSettings :exec
-INSERT INTO design_settings (canvas_id, direct_edit, persona_paused, project_id)
-VALUES (@canvas_id, @direct_edit, @persona_paused, @project_id)
+INSERT INTO design_settings (canvas_id, direct_edit, persona_paused)
+VALUES (@canvas_id, @direct_edit, @persona_paused)
 ON CONFLICT (canvas_id) DO UPDATE SET direct_edit = EXCLUDED.direct_edit, persona_paused = EXCLUDED.persona_paused,
-  project_id = EXCLUDED.project_id, updated_at = now();
+  updated_at = now();
 
 -- name: CreateDesignAsset :one
 INSERT INTO design_assets (canvas_id, id, workspace_id, user_id, blob_key, mime, width, height, size_bytes)
@@ -145,16 +123,3 @@ ORDER BY seq;
 -- name: CountDesignProposalsByCanvas :many
 SELECT canvas_id, count(*)::int AS pending FROM design_proposals
 WHERE canvas_id = ANY(@ids::uuid[]) AND status = 'pending' GROUP BY canvas_id;
-
--- name: ListTicketDesignFrames :many
--- The design frames linked to a ticket, or for an epic review (epic_id set)
--- to any ticket of the epic, with their design's current body. Most recently
--- changed designs first; at most 10 frames reach a run.
-SELECT l.canvas_id, l.node_id, cv.title, v.body
-FROM (SELECT DISTINCT fl.canvas_id, fl.node_id, t.workspace_id FROM design_frame_links fl JOIN tickets t ON t.id = fl.ticket_id
-      WHERE t.id = @ticket_id OR (sqlc.narg(epic_id)::uuid IS NOT NULL AND t.epic_id = sqlc.narg(epic_id)::uuid)) l
-JOIN chat_canvases cv ON cv.id = l.canvas_id AND cv.kind = 'design'
-JOIN chat_sessions c ON c.id = cv.session_id AND c.workspace_id = l.workspace_id
-JOIN LATERAL (SELECT body FROM chat_canvas_versions WHERE canvas_id = cv.id ORDER BY seq DESC LIMIT 1) v ON true
-ORDER BY cv.updated_at DESC, l.node_id
-LIMIT 10;

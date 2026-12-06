@@ -136,11 +136,6 @@ private struct InboxItemDetail: View {
                         if let spaceId = item.spaceId, !spaceId.isEmpty {
                             NeedsYouPill(text: store.spaceNamesById[spaceId] ?? "Space")
                         }
-                        if let key = item.ticketKey, !key.isEmpty {
-                            Text(key)
-                                .font(.caption.monospaced().weight(.semibold))
-                                .foregroundStyle(.secondary)
-                        }
                         Spacer()
                         Text(APIDate.waited(item.createdAt))
                             .font(.caption)

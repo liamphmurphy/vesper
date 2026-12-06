@@ -412,10 +412,9 @@ func (c *repoMapCache) put(key, m string) {
 // repoMapEvent is the lifecycle event that records a run's base commit.
 const repoMapEvent = "repo_map"
 
-// wantsRepoMap: top-level ticket runs with a repository, with the setting on.
+// wantsRepoMap: runs with a repository, with the setting on.
 func (r *Runner) wantsRepoMap(c runCtx) bool {
-	return r.Cfg.RepoMap && c.run.Purpose == "ticket" && c.run.TicketID != nil && c.run.ParentRunID == nil &&
-		c.project.RepoUrl != nil && *c.project.RepoUrl != ""
+	return r.Cfg.RepoMap && c.repoURL != nil && *c.repoURL != ""
 }
 
 // repoMapFile is the run's map as a context file, or nil when it has none.
@@ -429,7 +428,7 @@ func (r *Runner) repoMapFile(ctx context.Context, q *store.Queries, c runCtx, en
 	if err != nil || commit == "" {
 		return nil, err
 	}
-	repo := testenv.RepoKey(*c.project.RepoUrl)
+	repo := testenv.RepoKey(*c.repoURL)
 	key := repo + "@" + commit
 	if m, ok := r.repoMaps.get(key); ok {
 		return &ContextFile{Path: RepoMapPath, Body: []byte(m)}, nil

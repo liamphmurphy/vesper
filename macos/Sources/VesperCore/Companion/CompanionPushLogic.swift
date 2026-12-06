@@ -21,7 +21,6 @@ public struct CompanionPushPayload: Equatable, Sendable {
     public var kind: String
     public var href: String
     public var runID: String?
-    public var ticketKey: String?
     public var agentHandle: String?
     public var pushRequestID: String?
 
@@ -30,7 +29,6 @@ public struct CompanionPushPayload: Equatable, Sendable {
         kind: String = "",
         href: String = "",
         runID: String? = nil,
-        ticketKey: String? = nil,
         agentHandle: String? = nil,
         pushRequestID: String? = nil
     ) {
@@ -38,7 +36,6 @@ public struct CompanionPushPayload: Equatable, Sendable {
         self.kind = kind
         self.href = href
         self.runID = runID
-        self.ticketKey = ticketKey
         self.agentHandle = agentHandle
         self.pushRequestID = pushRequestID
     }
@@ -55,7 +52,6 @@ public struct CompanionPushPayload: Equatable, Sendable {
             kind: nonEmpty("kind") ?? "",
             href: nonEmpty("href") ?? "/inbox",
             runID: nonEmpty("run_id"),
-            ticketKey: nonEmpty("ticket_key"),
             agentHandle: nonEmpty("agent_handle"),
             pushRequestID: nonEmpty("push_request_id")
         )
@@ -112,11 +108,6 @@ public enum CompanionPushLogic {
             let alert = desktopAlert(for: payload)
             return NotificationLogic.decisionRequest(alert, approve ? .approve : .deny)
 
-        case CompanionPushAction.reply:
-            guard let replyText else { return nil }
-            let alert = desktopAlert(for: payload)
-            return NotificationLogic.replyRequest(alert, replyText)
-
         default:
             return nil
         }
@@ -150,7 +141,6 @@ public enum CompanionPushLogic {
             kind: payload.kind,
             itemId: payload.itemID,
             runId: payload.runID,
-            ticketKey: payload.ticketKey,
             agentHandle: payload.agentHandle
         )
     }

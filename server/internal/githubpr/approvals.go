@@ -128,7 +128,7 @@ func (s *Service) ListApproved(ctx context.Context, token string) ([]Approved, e
 
 // Revealer reads a stored secret (secrets.Service).
 type Revealer interface {
-	Reveal(ctx context.Context, ws uuid.UUID, project *uuid.UUID, name string) (string, error)
+	Reveal(ctx context.Context, ws uuid.UUID, name string) (string, error)
 }
 
 // ApprovalSyncer polls each workspace's GitHub token for approved pull requests
@@ -176,7 +176,7 @@ func (a *ApprovalSyncer) Once(ctx context.Context) error {
 }
 
 func (a *ApprovalSyncer) syncWorkspace(ctx context.Context, ws uuid.UUID) error {
-	token, err := a.Secrets.Reveal(ctx, ws, nil, "git:pat")
+	token, err := a.Secrets.Reveal(ctx, ws, "git:pat")
 	if err != nil {
 		return err
 	}

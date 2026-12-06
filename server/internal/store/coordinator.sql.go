@@ -150,8 +150,7 @@ SELECT (
   (SELECT count(*) FROM vm_dependency_requests vd WHERE vd.chat_id = $1 AND vd.state = 'pending') +
   (SELECT count(*) FROM persona_proposals pp WHERE pp.chat_id = $1 AND pp.state = 'pending') +
   (SELECT count(*) FROM persona_character_proposals pcp WHERE pcp.chat_id = $1 AND pcp.state = 'pending') +
-  (SELECT count(*) FROM pr_gate_proposals pgp WHERE pgp.chat_id = $1 AND pgp.state = 'pending') +
-  (SELECT count(*) FROM ticket_change_requests tc WHERE tc.chat_id = $1 AND tc.state = 'pending')
+  (SELECT count(*) FROM pr_gate_proposals pgp WHERE pgp.chat_id = $1 AND pgp.state = 'pending')
 )::int AS pending_count
 `
 
@@ -246,7 +245,7 @@ func (q *Queries) DecideSpaceMemoryProposal(ctx context.Context, arg DecideSpace
 }
 
 const getSpaceByCoordinatorChatID = `-- name: GetSpaceByCoordinatorChatID :one
-SELECT id, workspace_id, user_id, name, description, color, instructions, persona_id, project_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel FROM chat_spaces
+SELECT id, workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel FROM chat_spaces
 WHERE coordinator_chat_id = $1
 `
 
@@ -262,7 +261,6 @@ func (q *Queries) GetSpaceByCoordinatorChatID(ctx context.Context, coordinatorCh
 		&i.Color,
 		&i.Instructions,
 		&i.PersonaID,
-		&i.ProjectID,
 		&i.ConnectorIds,
 		&i.SpaceMemory,
 		&i.CreatedAt,
@@ -343,9 +341,6 @@ SELECT kind, id, summary, created_at FROM (
   UNION ALL
   SELECT 'pr_gate_proposal'::text, pgp.id::text, coalesce(nullif(pgp.summary, ''), 'Update PR gate settings')::text, pgp.created_at
   FROM pr_gate_proposals pgp WHERE pgp.chat_id = $1 AND pgp.state = 'pending'
-  UNION ALL
-  SELECT 'ticket_change'::text, tc.id::text, 'Ticket change request'::text, tc.created_at
-  FROM ticket_change_requests tc WHERE tc.chat_id = $1 AND tc.state = 'pending'
 ) items
 ORDER BY created_at DESC
 LIMIT 20
@@ -385,7 +380,7 @@ func (q *Queries) ListPendingChatApprovalSummaries(ctx context.Context, chatID *
 
 const listSpaceCoordinatorThreads = `-- name: ListSpaceCoordinatorThreads :many
 SELECT
-  c.id, c.workspace_id, c.project_id, c.title, c.created_by, c.agent_id, c.harness, c.model, c.current_run_id, c.state, c.archived, c.revision, c.created_at, c.updated_at, c.last_message_at, c.persona_id, c.repo_url, c.effort, c.speaker_persona_id, c.queued_persona_ids, c.relay_turns, c.relay_limit, c.interrupt_message_id, c.last_read_seq, c.hidden, c.connector_ids, c.space_id, c.work_branches, c.commit_email, c.secret_ids, c.temporary, c.pending_repo_url, c.parent_chat_id, c.auto_model, c.anchor_message_id, c.second_opinion, c.last_assistant_seq, c.compact_pending, c.compact_focus, c.auto_rollover_tokens, c.forked_from_chat_id, c.forked_from_message_id, c.local_only, c.parent_coordinator_chat_id, c.coordinator_state, c.coordinator_brief, c.coordinator_tier, c.coordinator_resolution_note, c.coordinator_digest, c.token_budget_cap, c.budget_paused_reason,
+  c.id, c.workspace_id, c.title, c.created_by, c.agent_id, c.harness, c.model, c.current_run_id, c.state, c.archived, c.revision, c.created_at, c.updated_at, c.last_message_at, c.persona_id, c.repo_url, c.effort, c.speaker_persona_id, c.queued_persona_ids, c.relay_turns, c.relay_limit, c.interrupt_message_id, c.last_read_seq, c.hidden, c.connector_ids, c.space_id, c.work_branches, c.commit_email, c.secret_ids, c.temporary, c.pending_repo_url, c.parent_chat_id, c.auto_model, c.anchor_message_id, c.second_opinion, c.last_assistant_seq, c.compact_pending, c.compact_focus, c.auto_rollover_tokens, c.forked_from_chat_id, c.forked_from_message_id, c.local_only, c.parent_coordinator_chat_id, c.coordinator_state, c.coordinator_brief, c.coordinator_tier, c.coordinator_resolution_note, c.coordinator_digest, c.token_budget_cap, c.budget_paused_reason,
   coalesce(p.name, '')::text AS persona_name,
   coalesce(p.color, '')::text AS persona_color,
   (
@@ -396,8 +391,7 @@ SELECT
     (SELECT count(*) FROM vm_dependency_requests vd WHERE vd.chat_id = c.id AND vd.state = 'pending') +
     (SELECT count(*) FROM persona_proposals pp WHERE pp.chat_id = c.id AND pp.state = 'pending') +
     (SELECT count(*) FROM persona_character_proposals pcp WHERE pcp.chat_id = c.id AND pcp.state = 'pending') +
-    (SELECT count(*) FROM pr_gate_proposals pgp WHERE pgp.chat_id = c.id AND pgp.state = 'pending') +
-    (SELECT count(*) FROM ticket_change_requests tc WHERE tc.chat_id = c.id AND tc.state = 'pending')
+    (SELECT count(*) FROM pr_gate_proposals pgp WHERE pgp.chat_id = c.id AND pgp.state = 'pending')
   )::int AS pending_approvals,
   coalesce((
     SELECT sum(r.input_tokens + r.output_tokens)
@@ -447,7 +441,6 @@ type ListSpaceCoordinatorThreadsParams struct {
 type ListSpaceCoordinatorThreadsRow struct {
 	ID                        uuid.UUID
 	WorkspaceID               uuid.UUID
-	ProjectID                 *uuid.UUID
 	Title                     string
 	CreatedBy                 uuid.UUID
 	AgentID                   uuid.UUID
@@ -518,7 +511,6 @@ func (q *Queries) ListSpaceCoordinatorThreads(ctx context.Context, arg ListSpace
 		if err := rows.Scan(
 			&i.ID,
 			&i.WorkspaceID,
-			&i.ProjectID,
 			&i.Title,
 			&i.CreatedBy,
 			&i.AgentID,
@@ -644,7 +636,7 @@ func (q *Queries) ListSpaceMemoryProposals(ctx context.Context, arg ListSpaceMem
 
 const lockChatSpace = `-- name: LockChatSpace :one
 
-SELECT id, workspace_id, user_id, name, description, color, instructions, persona_id, project_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel FROM chat_spaces
+SELECT id, workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel FROM chat_spaces
 WHERE id = $1 AND workspace_id = $2 AND user_id = $3
 FOR UPDATE
 `
@@ -669,7 +661,6 @@ func (q *Queries) LockChatSpace(ctx context.Context, arg LockChatSpaceParams) (C
 		&i.Color,
 		&i.Instructions,
 		&i.PersonaID,
-		&i.ProjectID,
 		&i.ConnectorIds,
 		&i.SpaceMemory,
 		&i.CreatedAt,
@@ -734,7 +725,7 @@ UPDATE chat_sessions SET
   budget_paused_reason = NULL,
   updated_at = now()
 WHERE id = $6
-RETURNING id, workspace_id, project_id, title, created_by, agent_id, harness, model, current_run_id, state, archived, revision, created_at, updated_at, last_message_at, persona_id, repo_url, effort, speaker_persona_id, queued_persona_ids, relay_turns, relay_limit, interrupt_message_id, last_read_seq, hidden, connector_ids, space_id, work_branches, commit_email, secret_ids, temporary, pending_repo_url, parent_chat_id, auto_model, anchor_message_id, second_opinion, last_assistant_seq, compact_pending, compact_focus, auto_rollover_tokens, forked_from_chat_id, forked_from_message_id, local_only, parent_coordinator_chat_id, coordinator_state, coordinator_brief, coordinator_tier, coordinator_resolution_note, coordinator_digest, token_budget_cap, budget_paused_reason
+RETURNING id, workspace_id, title, created_by, agent_id, harness, model, current_run_id, state, archived, revision, created_at, updated_at, last_message_at, persona_id, repo_url, effort, speaker_persona_id, queued_persona_ids, relay_turns, relay_limit, interrupt_message_id, last_read_seq, hidden, connector_ids, space_id, work_branches, commit_email, secret_ids, temporary, pending_repo_url, parent_chat_id, auto_model, anchor_message_id, second_opinion, last_assistant_seq, compact_pending, compact_focus, auto_rollover_tokens, forked_from_chat_id, forked_from_message_id, local_only, parent_coordinator_chat_id, coordinator_state, coordinator_brief, coordinator_tier, coordinator_resolution_note, coordinator_digest, token_budget_cap, budget_paused_reason
 `
 
 type SetChatSessionCoordinatorChildParams struct {
@@ -759,7 +750,6 @@ func (q *Queries) SetChatSessionCoordinatorChild(ctx context.Context, arg SetCha
 	err := row.Scan(
 		&i.ID,
 		&i.WorkspaceID,
-		&i.ProjectID,
 		&i.Title,
 		&i.CreatedBy,
 		&i.AgentID,
@@ -820,7 +810,7 @@ UPDATE chat_spaces SET
   coordinator_max_parallel = coalesce($6::int, coordinator_max_parallel),
   updated_at = now()
 WHERE id = $7 AND workspace_id = $8 AND user_id = $9
-RETURNING id, workspace_id, user_id, name, description, color, instructions, persona_id, project_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel
+RETURNING id, workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel
 `
 
 type SetChatSpaceCoordinatorParams struct {
@@ -857,7 +847,6 @@ func (q *Queries) SetChatSpaceCoordinator(ctx context.Context, arg SetChatSpaceC
 		&i.Color,
 		&i.Instructions,
 		&i.PersonaID,
-		&i.ProjectID,
 		&i.ConnectorIds,
 		&i.SpaceMemory,
 		&i.CreatedAt,
@@ -880,7 +869,7 @@ UPDATE chat_sessions SET
   budget_paused_reason = NULL::text,
   updated_at = now()
 WHERE id = $4
-RETURNING id, workspace_id, project_id, title, created_by, agent_id, harness, model, current_run_id, state, archived, revision, created_at, updated_at, last_message_at, persona_id, repo_url, effort, speaker_persona_id, queued_persona_ids, relay_turns, relay_limit, interrupt_message_id, last_read_seq, hidden, connector_ids, space_id, work_branches, commit_email, secret_ids, temporary, pending_repo_url, parent_chat_id, auto_model, anchor_message_id, second_opinion, last_assistant_seq, compact_pending, compact_focus, auto_rollover_tokens, forked_from_chat_id, forked_from_message_id, local_only, parent_coordinator_chat_id, coordinator_state, coordinator_brief, coordinator_tier, coordinator_resolution_note, coordinator_digest, token_budget_cap, budget_paused_reason
+RETURNING id, workspace_id, title, created_by, agent_id, harness, model, current_run_id, state, archived, revision, created_at, updated_at, last_message_at, persona_id, repo_url, effort, speaker_persona_id, queued_persona_ids, relay_turns, relay_limit, interrupt_message_id, last_read_seq, hidden, connector_ids, space_id, work_branches, commit_email, secret_ids, temporary, pending_repo_url, parent_chat_id, auto_model, anchor_message_id, second_opinion, last_assistant_seq, compact_pending, compact_focus, auto_rollover_tokens, forked_from_chat_id, forked_from_message_id, local_only, parent_coordinator_chat_id, coordinator_state, coordinator_brief, coordinator_tier, coordinator_resolution_note, coordinator_digest, token_budget_cap, budget_paused_reason
 `
 
 type UpdateChatSessionBudgetCapParams struct {
@@ -901,7 +890,6 @@ func (q *Queries) UpdateChatSessionBudgetCap(ctx context.Context, arg UpdateChat
 	err := row.Scan(
 		&i.ID,
 		&i.WorkspaceID,
-		&i.ProjectID,
 		&i.Title,
 		&i.CreatedBy,
 		&i.AgentID,
@@ -961,7 +949,7 @@ UPDATE chat_sessions SET
   budget_paused_reason = $3,
   updated_at = now()
 WHERE id = $4
-RETURNING id, workspace_id, project_id, title, created_by, agent_id, harness, model, current_run_id, state, archived, revision, created_at, updated_at, last_message_at, persona_id, repo_url, effort, speaker_persona_id, queued_persona_ids, relay_turns, relay_limit, interrupt_message_id, last_read_seq, hidden, connector_ids, space_id, work_branches, commit_email, secret_ids, temporary, pending_repo_url, parent_chat_id, auto_model, anchor_message_id, second_opinion, last_assistant_seq, compact_pending, compact_focus, auto_rollover_tokens, forked_from_chat_id, forked_from_message_id, local_only, parent_coordinator_chat_id, coordinator_state, coordinator_brief, coordinator_tier, coordinator_resolution_note, coordinator_digest, token_budget_cap, budget_paused_reason
+RETURNING id, workspace_id, title, created_by, agent_id, harness, model, current_run_id, state, archived, revision, created_at, updated_at, last_message_at, persona_id, repo_url, effort, speaker_persona_id, queued_persona_ids, relay_turns, relay_limit, interrupt_message_id, last_read_seq, hidden, connector_ids, space_id, work_branches, commit_email, secret_ids, temporary, pending_repo_url, parent_chat_id, auto_model, anchor_message_id, second_opinion, last_assistant_seq, compact_pending, compact_focus, auto_rollover_tokens, forked_from_chat_id, forked_from_message_id, local_only, parent_coordinator_chat_id, coordinator_state, coordinator_brief, coordinator_tier, coordinator_resolution_note, coordinator_digest, token_budget_cap, budget_paused_reason
 `
 
 type UpdateChatSessionCoordinatorDigestParams struct {
@@ -982,7 +970,6 @@ func (q *Queries) UpdateChatSessionCoordinatorDigest(ctx context.Context, arg Up
 	err := row.Scan(
 		&i.ID,
 		&i.WorkspaceID,
-		&i.ProjectID,
 		&i.Title,
 		&i.CreatedBy,
 		&i.AgentID,
@@ -1048,7 +1035,7 @@ UPDATE chat_sessions SET
   END,
   updated_at = now()
 WHERE id = $6
-RETURNING id, workspace_id, project_id, title, created_by, agent_id, harness, model, current_run_id, state, archived, revision, created_at, updated_at, last_message_at, persona_id, repo_url, effort, speaker_persona_id, queued_persona_ids, relay_turns, relay_limit, interrupt_message_id, last_read_seq, hidden, connector_ids, space_id, work_branches, commit_email, secret_ids, temporary, pending_repo_url, parent_chat_id, auto_model, anchor_message_id, second_opinion, last_assistant_seq, compact_pending, compact_focus, auto_rollover_tokens, forked_from_chat_id, forked_from_message_id, local_only, parent_coordinator_chat_id, coordinator_state, coordinator_brief, coordinator_tier, coordinator_resolution_note, coordinator_digest, token_budget_cap, budget_paused_reason
+RETURNING id, workspace_id, title, created_by, agent_id, harness, model, current_run_id, state, archived, revision, created_at, updated_at, last_message_at, persona_id, repo_url, effort, speaker_persona_id, queued_persona_ids, relay_turns, relay_limit, interrupt_message_id, last_read_seq, hidden, connector_ids, space_id, work_branches, commit_email, secret_ids, temporary, pending_repo_url, parent_chat_id, auto_model, anchor_message_id, second_opinion, last_assistant_seq, compact_pending, compact_focus, auto_rollover_tokens, forked_from_chat_id, forked_from_message_id, local_only, parent_coordinator_chat_id, coordinator_state, coordinator_brief, coordinator_tier, coordinator_resolution_note, coordinator_digest, token_budget_cap, budget_paused_reason
 `
 
 type UpdateChatSessionCoordinatorStateParams struct {
@@ -1073,7 +1060,6 @@ func (q *Queries) UpdateChatSessionCoordinatorState(ctx context.Context, arg Upd
 	err := row.Scan(
 		&i.ID,
 		&i.WorkspaceID,
-		&i.ProjectID,
 		&i.Title,
 		&i.CreatedBy,
 		&i.AgentID,

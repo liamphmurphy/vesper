@@ -18,7 +18,6 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/seed"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/testdb"
-	"github.com/liamphmurphy/vesper/server/internal/tracker"
 )
 
 // generate_image queues an image only in a chat on a non-Codex harness whose
@@ -35,14 +34,13 @@ func TestGenerateImageTool(t *testing.T) {
 	me, _ := q.GetLocalUser(ctx)
 	ws := me.WorkspaceID
 	codexUp := true
-	tr := &tracker.Service{Pool: pool}
-	rs := &runs.Service{Pool: pool, Tracker: tr, Artifacts: arts, ModelDiscovery: func(_ context.Context, h, _ string) ([]chatmodels.Model, error) {
+	rs := &runs.Service{Pool: pool, Artifacts: arts, ModelDiscovery: func(_ context.Context, h, _ string) ([]chatmodels.Model, error) {
 		if (h == agentdef.HarnessCodex || h == agentdef.HarnessAntigravity) && !codexUp {
 			return nil, errors.New("down")
 		}
 		return []chatmodels.Model{{ID: h + "-m1"}, {ID: h + "-m2", Default: true}}, nil
 	}}
-	handler := (&Server{AnonymousAPI: true, Pool: pool, Q: q, Tracker: tr, Runs: rs, Artifacts: arts}).Handler()
+	handler := (&Server{AnonymousAPI: true, Pool: pool, Q: q, Runs: rs, Artifacts: arts}).Handler()
 	call := func(token string, args any) (int, map[string]any) {
 		t.Helper()
 		raw, _ := json.Marshal(args)
@@ -61,7 +59,7 @@ func TestGenerateImageTool(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	chat, err := rs.StartChat(ctx, ws, me.ID, runs.ChatInput{Project: "PAY", PersonaID: &p.ID})
+	chat, err := rs.StartChat(ctx, ws, me.ID, runs.ChatInput{PersonaID: &p.ID})
 	if err != nil {
 		t.Fatal(err)
 	}

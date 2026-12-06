@@ -636,7 +636,7 @@ private struct WelcomeConnectHarnessStep: View {
 
             VStack(spacing: 10) {
                 ForEach(OnboardingLogic.harnessCards) { spec in
-                    let stored = secretInfos.contains { $0.name == spec.secretName && $0.project == nil }
+                    let stored = secretInfos.contains { $0.name == spec.secretName }
                     WizardHarnessCard(
                         spec: spec,
                         pasteEnabled: !hostLogins && !secretsOff,

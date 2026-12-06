@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/liamphmurphy/vesper/server/internal/agentdef"
-	"github.com/liamphmurphy/vesper/server/internal/agents"
 	"github.com/liamphmurphy/vesper/server/internal/artifacts"
 	"github.com/liamphmurphy/vesper/server/internal/runs"
 	"github.com/liamphmurphy/vesper/server/internal/semantic"
@@ -72,7 +71,7 @@ func TestChatAutoRAGInjectsContextAndEmitsProvenanceEvent(t *testing.T) {
 
 	reader := e.persona("Ops Assistant", false, false)
 	e.setenv("FAKE_HARNESS_MODE", "chat")
-	if err := (&agents.Service{Pool: e.pool}).SetOverride(e.ctx, e.ws, e.me.ID, e.assistant().Handle, "PAY", agentdef.Override{
+	if err := e.setOverride(agentdef.Override{
 		Harness: agentdef.HarnessClaudeCode,
 		Budget:  agentdef.Budget{MaxTurns: 1, MaxRuntime: "5s"},
 	}); err != nil {
@@ -81,7 +80,6 @@ func TestChatAutoRAGInjectsContextAndEmitsProvenanceEvent(t *testing.T) {
 
 	// 1. Regular chat recalls the indexed Knowledge page and emits context_recalled lifecycle event.
 	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{
-		Project:   "PAY",
 		Title:     "Replication check",
 		PersonaID: &reader.ID,
 		Message:   &runs.ChatMessageInput{Body: "How do I inspect Postgres WAL replication lag before failover?"},
@@ -138,7 +136,6 @@ func TestChatAutoRAGInjectsContextAndEmitsProvenanceEvent(t *testing.T) {
 
 	// 2. Temporary chat must NEVER run Auto-RAG recall.
 	tempChat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{
-		Project:   "PAY",
 		Title:     "Temp chat",
 		PersonaID: &reader.ID,
 		Temporary: true,
@@ -197,7 +194,7 @@ func TestChatAutoRAGUsesCleanUserMessageNotTurnScaffolding(t *testing.T) {
 	ada := e.persona("Ada", false, false)
 	bea := e.persona("Bea", false, false)
 	e.setenv("FAKE_HARNESS_MODE", "chat")
-	if err := (&agents.Service{Pool: e.pool}).SetOverride(e.ctx, e.ws, e.me.ID, e.assistant().Handle, "PAY", agentdef.Override{
+	if err := e.setOverride(agentdef.Override{
 		Harness: agentdef.HarnessClaudeCode,
 		Budget:  agentdef.Budget{MaxTurns: 1, MaxRuntime: "5s"},
 	}); err != nil {
@@ -208,7 +205,6 @@ func TestChatAutoRAGUsesCleanUserMessageNotTurnScaffolding(t *testing.T) {
 	//    but Auto-RAG must embed ONLY the raw user message.
 	rawFirst := "How do I inspect Postgres WAL replication lag before failover?"
 	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{
-		Project:   "PAY",
 		PersonaID: &ada.ID,
 		Message:   &runs.ChatMessageInput{Body: rawFirst},
 	})

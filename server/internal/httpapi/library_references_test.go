@@ -23,7 +23,6 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/seed"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/testdb"
-	"github.com/liamphmurphy/vesper/server/internal/tracker"
 )
 
 // uploadLibrary POSTs data to /library as the multipart file part.
@@ -152,11 +151,10 @@ func TestGenerateImageReferences(t *testing.T) {
 	}
 	me, _ := q.GetLocalUser(ctx)
 	ws := me.WorkspaceID
-	tr := &tracker.Service{Pool: pool}
-	rs := &runs.Service{Pool: pool, Tracker: tr, Artifacts: arts, ModelDiscovery: func(_ context.Context, h, _ string) ([]chatmodels.Model, error) {
+	rs := &runs.Service{Pool: pool, Artifacts: arts, ModelDiscovery: func(_ context.Context, h, _ string) ([]chatmodels.Model, error) {
 		return []chatmodels.Model{{ID: h + "-m1", Default: true}}, nil
 	}}
-	handler := (&Server{AnonymousAPI: true, Pool: pool, Q: q, Tracker: tr, Runs: rs, Artifacts: arts}).Handler()
+	handler := (&Server{AnonymousAPI: true, Pool: pool, Q: q, Runs: rs, Artifacts: arts}).Handler()
 	images := true
 	ps := &personas.Service{Pool: pool}
 	owner := personas.Owner{WorkspaceID: ws, UserID: me.ID}
@@ -168,7 +166,7 @@ func TestGenerateImageReferences(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	chat, err := rs.StartChat(ctx, ws, me.ID, runs.ChatInput{Project: "PAY", PersonaID: &p.ID})
+	chat, err := rs.StartChat(ctx, ws, me.ID, runs.ChatInput{PersonaID: &p.ID})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -346,33 +346,6 @@ func CleanupChatCheckpointsAtPR(ctx context.Context, gh *GitHub, q *store.Querie
 	}, ckpts)
 }
 
-// CleanupTicketCheckpoints cleans up open checkpoints for a ticket against a
-// known PR URL, branch, and head SHA.
-func CleanupTicketCheckpoints(ctx context.Context, gh *GitHub, q *store.Queries, ticketID uuid.UUID, prURL, prBranch, prHeadSHA string, runID *uuid.UUID, cleanHead, skipChecked bool) ([]string, error) {
-	if prURL == "" || prHeadSHA == "" {
-		return nil, nil
-	}
-	ckpts, err := q.OpenTicketCheckpoints(ctx, ticketID)
-	if err != nil || len(ckpts) == 0 {
-		return nil, err
-	}
-	owner, name, _, ok := ParsePRURL(prURL)
-	if !ok {
-		return nil, nil
-	}
-	return CleanupCheckpoints(ctx, gh, q, CheckpointTarget{
-		Owner:              owner,
-		Name:               name,
-		PRURL:              prURL,
-		PRBranch:           prBranch,
-		PRHeadSHA:          prHeadSHA,
-		RunID:              runID,
-		CleanHead:          cleanHead,
-		IsTicket:           true,
-		SkipAlreadyChecked: skipChecked,
-	}, ckpts)
-}
-
 // CommitContainedInPR reports whether commitSHA (with optional treeSHA) is
 // already contained in prHeadSHA.
 func CommitContainedInPR(ctx context.Context, gh *GitHub, owner, name, prHeadSHA, commitSHA, treeSHA string) (bool, error) {

@@ -2,25 +2,25 @@
 
 -- name: CreateScheduledTask :one
 INSERT INTO scheduled_tasks (
-  workspace_id, user_id, name, kind, instructions, workflow_id, persona_id, project_id, space_id, chat_id,
+  workspace_id, user_id, name, kind, instructions, workflow_id, persona_id, space_id, chat_id,
   connector_ids, custom_app_id, custom_app_tool, custom_app_args,
   frequency, weekdays, month_day, at_time, timezone, cron, enabled,
   fresh_chat_per_run, fresh_context_per_run, max_minutes, max_cost_micros, next_run_at
 )
 VALUES (
-  $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
-  $11, $12, $13, $14,
-  $15, $16, $17, $18, $19, $20, $21,
-  $22, $23, $24, $25, $26
+  $1, $2, $3, $4, $5, $6, $7, $8, $9,
+  $10, $11, $12, $13,
+  $14, $15, $16, $17, $18, $19, $20,
+  $21, $22, $23, $24, $25
 ) RETURNING *;
 
 -- name: UpdateScheduledTask :one
 -- Returns no row when the revision is stale.
 UPDATE scheduled_tasks
-SET name = $4, kind = $5, instructions = $6, workflow_id = $7, persona_id = $8, project_id = $9, space_id = $10, chat_id = $11,
-    connector_ids = $12, custom_app_id = $13, custom_app_tool = $14, custom_app_args = $15,
-    frequency = $16, weekdays = $17, month_day = $18, at_time = $19, timezone = $20, cron = $21, enabled = $22,
-    fresh_chat_per_run = $23, fresh_context_per_run = $24, max_minutes = $25, max_cost_micros = $26, next_run_at = $27,
+SET name = $4, kind = $5, instructions = $6, workflow_id = $7, persona_id = $8, space_id = $9, chat_id = $10,
+    connector_ids = $11, custom_app_id = $12, custom_app_tool = $13, custom_app_args = $14,
+    frequency = $15, weekdays = $16, month_day = $17, at_time = $18, timezone = $19, cron = $20, enabled = $21,
+    fresh_chat_per_run = $22, fresh_context_per_run = $23, max_minutes = $24, max_cost_micros = $25, next_run_at = $26,
     revision = revision + 1, updated_at = now()
 WHERE id = $1 AND workspace_id = $2 AND revision = $3 RETURNING *;
 
