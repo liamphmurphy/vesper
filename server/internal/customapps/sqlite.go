@@ -282,6 +282,7 @@ type sqliteCacheEntry struct {
 	db       *sql.DB
 	revision int64
 	loaded   bool
+	evicted  bool
 }
 
 func (s *Service) sqliteEntry(appID uuid.UUID) *sqliteCacheEntry {
@@ -359,6 +360,7 @@ func (e *sqliteCacheEntry) closeHandleLocked() {
 
 func (e *sqliteCacheEntry) closeAndRemoveLocked() {
 	e.closeHandleLocked()
+	e.evicted = true
 	if e.dir != "" {
 		_ = os.RemoveAll(e.dir)
 		e.dir = ""
@@ -580,8 +582,6 @@ func (s *Service) runReadBatch(ctx context.Context, appID uuid.UUID, stmts []SQL
 	qctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	entry := s.sqliteEntry(appID)
-
 	execReads := func(db *sql.DB) (SQLBatchResult, error) {
 		results := make([]SQLResult, len(stmts))
 		if len(stmts) == 1 {
@@ -607,17 +607,31 @@ func (s *Service) runReadBatch(ctx context.Context, appID uuid.UUID, stmts []SQL
 		return SQLBatchResult{Results: results, ReadOnly: true}, nil
 	}
 
-	// Fast path: concurrent WAL readers without taking a Postgres row lock.
-	entry.mu.RLock()
-	if entry.loaded && entry.revision == meta.Revision && entry.db != nil {
-		res, err := execReads(entry.db)
-		entry.mu.RUnlock()
-		return res, err
-	}
-	entry.mu.RUnlock()
+	var entry *sqliteCacheEntry
+	for {
+		entry = s.sqliteEntry(appID)
 
-	// Cache miss or stale revision: hydrate under write lock, still without FOR UPDATE.
-	entry.mu.Lock()
+		// Fast path: concurrent WAL readers without taking a Postgres row lock.
+		entry.mu.RLock()
+		if entry.evicted {
+			entry.mu.RUnlock()
+			continue
+		}
+		if entry.loaded && entry.revision == meta.Revision && entry.db != nil {
+			res, err := execReads(entry.db)
+			entry.mu.RUnlock()
+			return res, err
+		}
+		entry.mu.RUnlock()
+
+		// Cache miss or stale revision: hydrate under write lock, still without FOR UPDATE.
+		entry.mu.Lock()
+		if entry.evicted {
+			entry.mu.Unlock()
+			continue
+		}
+		break
+	}
 	defer entry.mu.Unlock()
 	if !entry.loaded || entry.revision != meta.Revision || entry.db == nil {
 		row, err := q.GetCustomAppDatabase(ctx, appID)
@@ -639,8 +653,16 @@ func (s *Service) runWriteBatch(ctx context.Context, appID uuid.UUID, stmts []SQ
 	qctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	entry := s.sqliteEntry(appID)
-	entry.mu.Lock()
+	var entry *sqliteCacheEntry
+	for {
+		entry = s.sqliteEntry(appID)
+		entry.mu.Lock()
+		if entry.evicted {
+			entry.mu.Unlock()
+			continue
+		}
+		break
+	}
 	defer entry.mu.Unlock()
 
 	var out SQLBatchResult

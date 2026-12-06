@@ -96,13 +96,66 @@ final class LiveActivityManager {
     func reconcile(runs: [API.Run], connection: CompanionConnectionManager) async {
         let now = Date()
         let activeActivities = Activity<AgentRunActivityAttributes>.activities
-        var activitiesByRunID: [String: Activity<AgentRunActivityAttributes>] = [:]
+        var activitiesByRunID: [String: [Activity<AgentRunActivityAttributes>]] = [:]
+        var activitiesByID: [String: Activity<AgentRunActivityAttributes>] = [:]
         for activity in activeActivities {
-            activitiesByRunID[activity.attributes.runID] = activity
+            activitiesByRunID[activity.attributes.runID, default: []].append(activity)
+            activitiesByID[activity.id] = activity
             observeActivity(activity, connection: connection)
         }
 
-        let liveRunByID = Dictionary(uniqueKeysWithValues: runs.map { ($0.id, $0) })
+        let snapshots = activeActivities.map { activity in
+            CompanionLiveActivityLogic.ExistingActivitySnapshot(
+                activityID: activity.id,
+                runID: activity.attributes.runID,
+                isTerminal: activity.content.state.isTerminal,
+                updatedAtEpoch: activity.content.state.updatedAtEpoch
+            )
+        }
+        let plan = CompanionLiveActivityLogic.planReconcile(
+            existing: snapshots,
+            liveRuns: runs,
+            now: now
+        )
+
+        // 1. End finished activities (runs that left the live set) FIRST so they free slots
+        //    under the 3-activity cap before we start newly arrived runs.
+        var terminalStateByRunID: [String: AgentRunLiveActivityState] = [:]
+        for finished in plan.finishedActivitiesToEnd {
+            guard let activity = activitiesByID[finished.activityID] else { continue }
+            let finalState: AgentRunLiveActivityState
+            if let cached = terminalStateByRunID[finished.runID] {
+                finalState = cached
+            } else {
+                let resolved = await resolveTerminalState(
+                    runID: finished.runID,
+                    previous: activity.content.state,
+                    connection: connection,
+                    now: now
+                )
+                terminalStateByRunID[finished.runID] = resolved
+                finalState = resolved
+            }
+            let finalContent = ActivityContent(state: finalState, staleDate: nil)
+            await Self.endActivity(
+                id: activity.id,
+                content: finalContent,
+                dismissalPolicy: .after(now.addingTimeInterval(300))
+            )
+        }
+
+        // 2. End any duplicate activities for the same live runID (keeping only the primary).
+        for duplicate in plan.duplicateActivitiesToEnd {
+            guard let activity = activitiesByID[duplicate.activityID] else { continue }
+            let finalContent = ActivityContent(state: activity.content.state, staleDate: nil)
+            await Self.endActivity(
+                id: activity.id,
+                content: finalContent,
+                dismissalPolicy: .immediate
+            )
+        }
+
+        // 3. Update existing primary activities and start new local ones up to the concurrency cap.
         let candidates = runs
             .filter { CompanionLiveActivityLogic.shouldTrackLocally($0, now: now) }
             .sorted { a, b in
@@ -112,13 +165,15 @@ final class LiveActivityManager {
                 return APIDate.epoch(a.startedAt) > APIDate.epoch(b.startedAt)
             }
 
-        // 1. Update existing activities or start new local ones (up to concurrency cap).
-        var liveCount = activeActivities.filter { !$0.content.state.isTerminal }.count
+        var liveCount = plan.remainingLiveCount
+        var primaryActivityIDByRunID = plan.primaryActivityIDByRunID
         for run in candidates {
             let nextState = CompanionLiveActivityLogic.contentState(for: run, now: now)
             let content = ActivityContent(state: nextState, staleDate: now.addingTimeInterval(300))
 
-            if let existing = activitiesByRunID[run.id] {
+            if let existingID = primaryActivityIDByRunID[run.id],
+               let existing = activitiesByID[existingID]
+            {
                 if !CompanionLiveActivityLogic.visiblyEqual(existing.content.state, nextState) {
                     await Self.updateActivity(id: existing.id, content: content)
                 }
@@ -132,31 +187,14 @@ final class LiveActivityManager {
             do {
                 let created = try Activity.request(attributes: attrs, content: content, pushType: .token)
                 liveCount += 1
-                activitiesByRunID[run.id] = created
+                primaryActivityIDByRunID[run.id] = created.id
+                activitiesByID[created.id] = created
+                activitiesByRunID[run.id, default: []].append(created)
                 observeActivity(created, connection: connection)
                 lastError = nil
             } catch {
                 lastError = error.localizedDescription
             }
-        }
-
-        // 2. End any non-terminal activity whose run has left the live set.
-        for (runID, activity) in activitiesByRunID {
-            guard liveRunByID[runID] == nil else { continue }
-            guard !activity.content.state.isTerminal else { continue }
-
-            let finalState = await resolveTerminalState(
-                runID: runID,
-                previous: activity.content.state,
-                connection: connection,
-                now: now
-            )
-            let finalContent = ActivityContent(state: finalState, staleDate: nil)
-            await Self.endActivity(
-                id: activity.id,
-                content: finalContent,
-                dismissalPolicy: .after(now.addingTimeInterval(300))
-            )
         }
     }
 
@@ -249,6 +287,12 @@ final class LiveActivityManager {
         observedActivityIDs.remove(activityID)
         activityTokenTasks.removeValue(forKey: activityID)?.cancel()
         activityStateTasks.removeValue(forKey: activityID)?.cancel()
+
+        let stillHasActiveForRun = Activity<AgentRunActivityAttributes>.activities.contains {
+            $0.id != activityID && $0.attributes.runID == runID && $0.activityState == .active
+        }
+        guard !stillHasActiveForRun else { return }
+
         latestRunTokens.removeValue(forKey: runID)
         syncedRunTokens.removeValue(forKey: runID)
 

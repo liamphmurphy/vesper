@@ -134,6 +134,31 @@ func (n *Nix) recordProfileHash(appID uuid.UUID, hash string) {
 	n.mu.Unlock()
 }
 
+func (n *Nix) lockProfileSync(appID uuid.UUID) func() {
+	n.profileSyncMu.Lock()
+	if n.profileSyncLocks == nil {
+		n.profileSyncLocks = make(map[uuid.UUID]*profileSyncLock)
+	}
+	lk, ok := n.profileSyncLocks[appID]
+	if !ok {
+		lk = &profileSyncLock{}
+		n.profileSyncLocks[appID] = lk
+	}
+	lk.refs++
+	n.profileSyncMu.Unlock()
+
+	lk.mu.Lock()
+	return func() {
+		lk.mu.Unlock()
+		n.profileSyncMu.Lock()
+		lk.refs--
+		if lk.refs == 0 && n.profileSyncLocks[appID] == lk {
+			delete(n.profileSyncLocks, appID)
+		}
+		n.profileSyncMu.Unlock()
+	}
+}
+
 // SyncProfile pre-materializes an app's approved manifest nix_packages into
 // /workspace/.vesper-nix-profile inside the app's persistent microVM so
 // subsequent nix.run/nix.start invocations skip `nix shell` evaluation and run
@@ -144,6 +169,11 @@ func (n *Nix) SyncProfile(ctx context.Context, appID uuid.UUID, slug string, mou
 	}
 	if appID == uuid.Nil {
 		return NixProfileStatus{}, apperr.Invalid("app_id", "custom app id is required")
+	}
+	unlock := n.lockProfileSync(appID)
+	defer unlock()
+	if err := ctx.Err(); err != nil {
+		return NixProfileStatus{}, fmt.Errorf("sync Nix profile: %w", err)
 	}
 	approved, pending := PartitionNixPackages(manifestPkgs, caps)
 	wantHash := nixProfileHash(n.flakeRef(), approved)
@@ -232,7 +262,7 @@ func (n *Nix) SyncProfile(ctx context.Context, appID uuid.UUID, slug string, mou
 	var script strings.Builder
 	script.WriteString("set -e\n")
 	script.WriteString("mkdir -p /workspace /tmp/vesper-nix-sync-home/.cache /tmp/vesper-nix-sync-home/.config\n")
-	script.WriteString("rm -rf " + shellQuote(guestNixProfilePath+".next") + " " + shellQuote(guestNixProfilePath+".next-*") + "\n")
+	script.WriteString("rm -rf " + shellQuote(guestNixProfilePath+".next") + " " + shellQuote(guestNixProfilePath+".next-") + "*\n")
 	script.WriteString("nix --extra-experimental-features 'nix-command flakes' profile install --profile " + shellQuote(guestNixProfilePath+".next"))
 	for _, pkg := range approved {
 		script.WriteByte(' ')
@@ -282,18 +312,35 @@ func (n *Nix) SyncProfile(ctx context.Context, appID uuid.UUID, slug string, mou
 		_, _ = io.Copy(&stderr, proc.Stderr())
 	}()
 
-	code, werr := proc.Wait()
-	wg.Wait()
-	if werr != nil {
-		return NixProfileStatus{}, fmt.Errorf("sync Nix profile: %w", werr)
+	type waitRes struct {
+		code int
+		err  error
 	}
-	if code != 0 {
+	waitCh := make(chan waitRes, 1)
+	go func() {
+		code, werr := proc.Wait()
+		wg.Wait()
+		waitCh <- waitRes{code: code, err: werr}
+	}()
+
+	var res waitRes
+	select {
+	case res = <-waitCh:
+	case <-tctx.Done():
+		_ = proc.Kill(2 * time.Second)
+		<-waitCh
+		return NixProfileStatus{}, fmt.Errorf("sync Nix profile: %w", tctx.Err())
+	}
+	if res.err != nil {
+		return NixProfileStatus{}, fmt.Errorf("sync Nix profile: %w", res.err)
+	}
+	if res.code != 0 {
 		detail := strings.TrimSpace(stderr.String())
 		if detail == "" {
 			detail = strings.TrimSpace(stdout.String())
 		}
 		if detail == "" {
-			detail = fmt.Sprintf("exit status %d", code)
+			detail = fmt.Sprintf("exit status %d", res.code)
 		}
 		return NixProfileStatus{}, apperr.Conflict("Nix profile sync failed: %s", truncate(sanitizeJobText(detail), 1000))
 	}

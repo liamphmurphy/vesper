@@ -247,4 +247,83 @@ struct TabContainerTests {
         #expect(container.current === vcB)
         #expect(container.findBar.target === vcB.findModel)
     }
+
+    @Test("exiting split-pane via show(_:) freezes all non-active sibling controllers so hidden tabs stop observing SSE")
+    func exitingSplitFreezesAllHiddenSiblingControllers() {
+        final class VisibilityVC: NSViewController, TabVisibilityNotifying {
+            var visibilityHistory: [Bool] = []
+            var isTabVisible: Bool = false
+
+            override func loadView() { view = NSView() }
+
+            func setTabVisible(_ visible: Bool) {
+                isTabVisible = visible
+                visibilityHistory.append(visible)
+            }
+        }
+
+        let (window, container) = makeHostedContainer()
+        window.isReleasedWhenClosed = false
+        window.setContentSize(NSSize(width: 900, height: 600))
+
+        let idA = UUID(), idB = UUID(), idC = UUID()
+        let vcA = VisibilityVC(), vcB = VisibilityVC(), vcC = VisibilityVC()
+        let map: [UUID: NSViewController] = [idA: vcA, idB: vcB, idC: vcC]
+
+        var layout = SplitPaneLayout(content: idA)
+        layout.splitFocused(axis: .horizontal, newContent: idB)
+        layout.splitFocused(axis: .vertical, newContent: idC)
+        // Focused pane is now C; all three panes are visible.
+        container.showSplitLayout(layout) { map[$0] }
+        #expect(container.isSplitActive)
+        #expect(vcA.isTabVisible)
+        #expect(vcB.isTabVisible)
+        #expect(vcC.isTabVisible)
+
+        // Zooming collapses back to show(vcC). Even though current === vcC, siblings A and B must
+        // be frozen with setTabVisible(false) so they don't keep observing SSE while hidden.
+        layout.toggleZoom()
+        container.showSplitLayout(layout) { map[$0] }
+        #expect(!container.isSplitActive)
+        #expect(container.current === vcC)
+        #expect(!vcA.isTabVisible)
+        #expect(!vcB.isTabVisible)
+        #expect(vcC.isTabVisible)
+        #expect(vcA.view.isHidden)
+        #expect(vcB.view.isHidden)
+        #expect(!vcC.view.isHidden)
+    }
+
+    @Test("separate-layout split-pane Cmd+W (closeActiveTab) closes only the focused pane instead of the whole window")
+    func separateLayoutSplitCloseActiveTabClosesOnlyFocusedPane() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vesper-split-close-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let app = AppModel(dataDirectory: tempDir, stack: nil, devConnection: nil)
+        let tabA = app.makeTab(kind: .vesper, path: "/chat")
+        let tabB = app.makeTab(kind: .vesper, path: "/mail")
+        let windowController = MainWindowController(app: app, compact: false, tabs: [tabA])
+        defer {
+            windowController.window?.close()
+            tabA.teardown()
+            tabB.teardown()
+        }
+
+        let didSplit = windowController.splitPane(axis: .horizontal, with: tabB)
+        #expect(didSplit)
+        #expect(windowController.isSplitActive)
+        #expect(windowController.content === tabB)
+        #expect(windowController.tabs.list.count == 2)
+
+        // Simulate ⌘W in separate layout while split: must close only the focused pane (tabB),
+        // leaving the window open with tabA as the sole remaining tab.
+        windowController.closeActiveTab()
+
+        #expect(!windowController.isSplitActive)
+        #expect(windowController.tabs.list.count == 1)
+        #expect(windowController.content === tabA)
+        #expect(windowController.window != nil)
+    }
 }

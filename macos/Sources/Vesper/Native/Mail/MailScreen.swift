@@ -63,7 +63,7 @@ struct MailScreen: View {
     // Modals & confirmations
     @State var composeReplyContext: MailReplySeed? = nil
     @State var composeSheetPresented = false
-    @State private var sendConfirmDraft: MailDraft?
+    @State var sendConfirmDraft: MailDraft?
     @State var followupSheetSeed: MailFollowupSeed? = nil
     @State var addAccountSheetPresented = false
     @State private var confirmUnsubscribeMessage: MailMessageItem?
@@ -433,7 +433,7 @@ struct MailScreen: View {
 
                 HStack(spacing: 6) {
                     Button {
-                        approveDraft(draft, mode: "imap_draft")
+                        approveDraft(draft, mode: "imap_draft", preferInlineBody: true)
                     } label: {
                         Label("Save to IMAP Drafts", systemImage: "tray.and.arrow.down")
                     }
@@ -441,7 +441,7 @@ struct MailScreen: View {
                     .disabled(isBusy)
 
                     Button {
-                        sendConfirmDraft = draft
+                        prepareSendConfirmation(draft, preferInlineBody: true)
                     } label: {
                         Label("Send via SMTP\u{2026}", systemImage: "paperplane.fill")
                     }
@@ -1092,7 +1092,7 @@ struct MailScreen: View {
                         .disabled(isBusy)
 
                         Button {
-                            approveDraft(draft, mode: "imap_draft")
+                            approveDraft(draft, mode: "imap_draft", preferInlineBody: false)
                         } label: {
                             Label("Save to IMAP Drafts", systemImage: "tray.and.arrow.down")
                         }
@@ -1100,7 +1100,7 @@ struct MailScreen: View {
                         .disabled(isBusy)
 
                         Button {
-                            sendConfirmDraft = draft
+                            prepareSendConfirmation(draft, preferInlineBody: false)
                         } label: {
                             Label("Send via SMTP\u{2026}", systemImage: "paperplane.fill")
                         }

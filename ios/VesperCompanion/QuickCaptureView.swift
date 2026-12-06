@@ -226,13 +226,7 @@ struct QuickCaptureView: View {
         photoConfirmation = nil
         defer { uploadingPhoto = false }
 
-        let finalPrepared: ImageUploadHelper.PreparedPhoto
-        if !photoTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-           let renamed = ImageUploadHelper.prepare(capturedPhoto.thumbnail, preferredName: photoTitle) {
-            finalPrepared = renamed
-        } else {
-            finalPrepared = capturedPhoto
-        }
+        let finalPrepared = ImageUploadHelper.renaming(capturedPhoto, preferredName: photoTitle)
 
         do {
             let created = try await client.uploadLibraryItem(

@@ -1004,7 +1004,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         removeConfirmed(tab)
     }
 
-    func closeActiveTab() { closeTab(content) }
+    func closeActiveTab() {
+        if paneLayout.isSplit {
+            closeFocusedPane()
+            return
+        }
+        closeTab(content)
+    }
 
     func closeOtherTabs(than tab: WebContentController) {
         guard let index = tabs.list.items.firstIndex(where: { $0 === tab }) else { return }

@@ -784,32 +784,39 @@ struct CommandPaletteView: View {
 
     // MARK: - Keyboard Dispatch
 
-    private func handleFieldAction(_ action: CommandPaletteFieldAction) {
+    private func handleFieldAction(_ action: CommandPaletteFieldAction) -> Bool {
         switch action {
         case .moveUp:
             model.moveUp()
+            return true
         case .moveDown:
             model.moveDown()
+            return true
         case .moveHome:
             model.moveHome()
+            return true
         case .moveEnd:
             model.moveEnd()
+            return true
         case .confirm(let newTab, let attach, let createKnowledge):
             model.confirm(newTab: newTab, attach: attach, createKnowledge: createKnowledge)
+            return true
         case .tab(let back):
             model.stepChip(back: back)
+            return true
         case .expandRight:
-            _ = model.expandSelectedChat()
+            return model.expandSelectedChat()
         case .collapseLeft:
-            _ = model.collapseSelectedChat()
+            return model.collapseSelectedChat()
         case .backspaceOnEmpty:
-            _ = model.handleBackspaceOnEmpty()
+            return model.handleBackspaceOnEmpty()
         case .approve:
-            _ = model.approveSelected()
+            return model.approveSelected()
         case .deny:
-            _ = model.denySelected()
+            return model.denySelected()
         case .escape:
             model.handleEscape()
+            return true
         }
     }
 }
@@ -837,7 +844,7 @@ struct CommandPaletteSearchField: NSViewRepresentable {
     let textColor: NSColor
     let placeholderColor: NSColor
     let focusTick: Int
-    let onAction: (CommandPaletteFieldAction) -> Void
+    let onAction: (CommandPaletteFieldAction) -> Bool
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -917,63 +924,50 @@ struct CommandPaletteSearchField: NSViewRepresentable {
 
             switch commandSelector {
             case #selector(NSResponder.moveUp(_:)):
-                parent.onAction(.moveUp)
-                return true
+                return parent.onAction(.moveUp)
             case #selector(NSResponder.moveDown(_:)):
-                parent.onAction(.moveDown)
-                return true
+                return parent.onAction(.moveDown)
             case #selector(NSResponder.moveToBeginningOfDocument(_:)):
-                parent.onAction(.moveHome)
-                return true
+                return parent.onAction(.moveHome)
             case #selector(NSResponder.moveToEndOfDocument(_:)):
-                parent.onAction(.moveEnd)
-                return true
+                return parent.onAction(.moveEnd)
             case #selector(NSResponder.insertNewline(_:)):
-                parent.onAction(.confirm(
+                return parent.onAction(.confirm(
                     newTab: flags.contains(.command),
                     attach: flags.contains(.option),
                     createKnowledge: flags.contains(.shift)
                 ))
-                return true
             case #selector(NSResponder.insertTab(_:)):
-                parent.onAction(.tab(back: false))
-                return true
+                return parent.onAction(.tab(back: false))
             case #selector(NSResponder.insertBacktab(_:)):
-                parent.onAction(.tab(back: true))
-                return true
+                return parent.onAction(.tab(back: true))
             case #selector(NSResponder.cancelOperation(_:)):
-                parent.onAction(.escape)
-                return true
+                return parent.onAction(.escape)
             case #selector(NSResponder.deleteBackward(_:)):
                 if textView.string.isEmpty {
-                    parent.onAction(.backspaceOnEmpty)
-                    return true
+                    return parent.onAction(.backspaceOnEmpty)
                 }
                 return false
             case #selector(NSResponder.moveRight(_:)):
                 let range = textView.selectedRange()
                 if range.length == 0 && range.location == (textView.string as NSString).length {
-                    parent.onAction(.expandRight)
-                    return true
+                    return parent.onAction(.expandRight)
                 }
                 return false
             case #selector(NSResponder.moveLeft(_:)):
                 let range = textView.selectedRange()
                 if range.length == 0 && range.location == (textView.string as NSString).length {
-                    parent.onAction(.collapseLeft)
-                    return true
+                    return parent.onAction(.collapseLeft)
                 }
                 return false
             default:
                 // Support ⌥A (approve) and ⌥D (deny) on approval rows
                 if flags == .option, let chars = NSApp.currentEvent?.charactersIgnoringModifiers?.lowercased() {
                     if chars == "a" {
-                        parent.onAction(.approve)
-                        return true
+                        return parent.onAction(.approve)
                     }
                     if chars == "d" {
-                        parent.onAction(.deny)
-                        return true
+                        return parent.onAction(.deny)
                     }
                 }
                 return false

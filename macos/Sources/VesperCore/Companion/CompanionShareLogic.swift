@@ -85,6 +85,54 @@ public enum CompanionShareLogic {
             "properties": .object(["url": .string(url.absoluteString)]),
         ]))
     }
+
+    /// Sanitizes a user-supplied upload filename while preserving the original file extension
+    /// from `originalFileName` (falling back to `mime`). Returns `originalFileName` unchanged
+    /// when `preferredName` is empty or contains only whitespace/dots.
+    public static func sanitizedUploadFileName(
+        preferredName: String,
+        originalFileName: String,
+        mime: String
+    ) -> String {
+        let trimmed = preferredName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return originalFileName }
+
+        let safe = trimmed
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: "\\", with: "-")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !safe.isEmpty, !safe.allSatisfy({ $0 == "." }) else { return originalFileName }
+
+        let ext = preferredUploadExtension(originalFileName: originalFileName, mime: mime)
+        guard !ext.isEmpty else { return safe }
+
+        let lower = safe.lowercased()
+        if (ext == "jpg" || ext == "jpeg"), (lower.hasSuffix(".jpg") || lower.hasSuffix(".jpeg")) {
+            return safe
+        }
+        if lower.hasSuffix(".\(ext)") {
+            return safe
+        }
+        return "\(safe).\(ext)"
+    }
+
+    private static func preferredUploadExtension(originalFileName: String, mime: String) -> String {
+        let fromName = (originalFileName as NSString).pathExtension
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        if !fromName.isEmpty {
+            return fromName
+        }
+        switch mime.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "image/jpeg", "image/jpg": return "jpg"
+        case "image/png": return "png"
+        case "image/heic": return "heic"
+        case "image/heif": return "heif"
+        case "image/webp": return "webp"
+        case "image/gif": return "gif"
+        default: return ""
+        }
+    }
 }
 
 /// Downscales and re-encodes images with ImageIO, which decodes straight to the target size. A

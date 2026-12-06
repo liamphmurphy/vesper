@@ -2,9 +2,15 @@ package customapps
 
 import (
 	"context"
+	"errors"
 	"io"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/liamphmurphy/vesper/server/internal/agentdef"
 	"github.com/liamphmurphy/vesper/server/internal/seed"
@@ -240,5 +246,183 @@ func TestNixVMFastPathProfileExecAndAppFileStaging(t *testing.T) {
 	}
 	if _, err := validateNixInlineFiles(map[string]string{".mounts/foo": "x"}); err == nil {
 		t.Fatal("expected .mounts inline file to be rejected")
+	}
+}
+
+func TestNixProfileSyncRespectsContextCancellation(t *testing.T) {
+	vm := newFakeVMBackend()
+	nix := &Nix{}
+	nix.SetVM(vm)
+
+	appID := uuid.New()
+	started := make(chan struct{}, 1)
+	var wasKilled atomic.Bool
+
+	vm.onStart = func(_ VMExecRequest, _ *io.PipeReader, _, _ *io.PipeWriter, killed <-chan struct{}) int {
+		started <- struct{}{}
+		<-killed
+		wasKilled.Store(true)
+		return 137
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := nix.SyncProfile(ctx, appID, "hang-app", nil, Capabilities{
+			"nix:python3": agentdef.Allowed,
+		}, []string{"python3"})
+		errCh <- err
+	}()
+
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for SyncProfile process to start")
+	}
+	cancel()
+
+	select {
+	case err := <-errCh:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("SyncProfile err = %v, want context.Canceled", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("SyncProfile did not return after context cancellation")
+	}
+
+	if !wasKilled.Load() {
+		t.Fatal("expected hanging SyncProfile process to be killed on cancellation")
+	}
+	vm.mu.Lock()
+	defer vm.mu.Unlock()
+	if len(vm.synced) == 0 || vm.synced[len(vm.synced)-1].AllowCacheUpstream {
+		t.Fatalf("expected SyncAppVMPolicy to restore AllowCacheUpstream=false, got %+v", vm.synced)
+	}
+}
+
+func TestNixProfileSyncSerializesConcurrentCallsAndUnquotedGlob(t *testing.T) {
+	vm := newFakeVMBackend()
+	nix := &Nix{}
+	nix.SetVM(vm)
+
+	appID := uuid.New()
+	wantHash := nixProfileHash("nixpkgs", []string{"python3"})
+	firstStarted := make(chan struct{}, 1)
+	releaseFirst := make(chan struct{})
+	var inFlight atomic.Int32
+	var maxConcurrent atomic.Int32
+	var capturedScript atomic.Value
+
+	vm.onStart = func(req VMExecRequest, _ *io.PipeReader, stdout, _ *io.PipeWriter, _ <-chan struct{}) int {
+		cur := inFlight.Add(1)
+		for {
+			prev := maxConcurrent.Load()
+			if cur <= prev || maxConcurrent.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		defer inFlight.Add(-1)
+
+		capturedScript.Store(req.Argv[len(req.Argv)-1])
+		select {
+		case firstStarted <- struct{}{}:
+		default:
+		}
+		<-releaseFirst
+
+		vm.mu.Lock()
+		// Nobody should have turned off AllowCacheUpstream while this sync is still running.
+		if len(vm.synced) > 0 {
+			t.Errorf("SyncAppVMPolicy called prematurely while sync was in-flight: %+v", vm.synced)
+		}
+		vm.files[guestNixProfileHashPath] = []byte(wantHash + "\n")
+		vm.files[guestNixProfilePkgsPath] = []byte("python3\n")
+		vm.mu.Unlock()
+
+		_, _ = io.WriteString(stdout, "installed\n")
+		return 0
+	}
+
+	caps := Capabilities{"nix:python3": agentdef.Allowed}
+	pkgs := []string{"python3"}
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 2)
+	statuses := make(chan NixProfileStatus, 2)
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		st, err := nix.SyncProfile(context.Background(), appID, "race-app", nil, caps, pkgs)
+		if err != nil {
+			errs <- err
+			return
+		}
+		statuses <- st
+	}()
+
+	select {
+	case <-firstStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for first SyncProfile to start")
+	}
+
+	// Launch a second concurrent SyncProfile for the same app while the first is still running.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		st, err := nix.SyncProfile(context.Background(), appID, "race-app", nil, caps, pkgs)
+		if err != nil {
+			errs <- err
+			return
+		}
+		statuses <- st
+	}()
+
+	// Give the second goroutine time to hit the per-app mutex; it must not disable
+	// AllowCacheUpstream or start a second process while the first is in flight.
+	time.Sleep(30 * time.Millisecond)
+	vm.mu.Lock()
+	prematureSyncs := len(vm.synced)
+	prematureExecs := len(vm.execReqs)
+	vm.mu.Unlock()
+	if prematureSyncs != 0 {
+		close(releaseFirst)
+		wg.Wait()
+		t.Fatalf("second SyncProfile disabled AllowCacheUpstream while first was running (synced=%d)", prematureSyncs)
+	}
+	if prematureExecs != 1 {
+		close(releaseFirst)
+		wg.Wait()
+		t.Fatalf("concurrent SyncProfile started %d execs, want 1", prematureExecs)
+	}
+
+	close(releaseFirst)
+	wg.Wait()
+	close(errs)
+	close(statuses)
+
+	for err := range errs {
+		t.Fatalf("SyncProfile error: %v", err)
+	}
+	if len(statuses) != 2 {
+		t.Fatalf("expected 2 successful statuses, got %d", len(statuses))
+	}
+	for st := range statuses {
+		if !st.Materialized {
+			t.Fatalf("expected Materialized=true, got %+v", st)
+		}
+	}
+	if maxConcurrent.Load() != 1 {
+		t.Fatalf("max concurrent profile syncs = %d, want 1", maxConcurrent.Load())
+	}
+
+	// Verify cleanup command keeps '*' outside single quotes so the shell expands the glob.
+	script, _ := capturedScript.Load().(string)
+	wantCleanup := "rm -rf '/workspace/.vesper-nix-profile.next' '/workspace/.vesper-nix-profile.next-'*\n"
+	if !strings.Contains(script, wantCleanup) {
+		t.Fatalf("expected unquoted glob cleanup %q in script:\n%s", wantCleanup, script)
 	}
 }
