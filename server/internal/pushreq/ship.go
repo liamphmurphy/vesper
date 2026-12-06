@@ -10,9 +10,9 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/store"
 )
 
-// StagingPrefix names the branches the runner stages reviewed commits on,
-// under the namespace Vesper already pushes checkpoints to.
-const StagingPrefix = "vesper-checkpoint/push/"
+// StagingPrefix names the refs the runner stages reviewed commits on, under
+// the hidden namespace Vesper already pushes checkpoints to.
+const StagingPrefix = CheckpointRefPrefix + "push/"
 
 // StagingBranch is where request id's commit waits for the person.
 func StagingBranch(id fmt.Stringer) string { return StagingPrefix + id.String() }

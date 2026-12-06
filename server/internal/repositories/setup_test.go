@@ -75,3 +75,64 @@ func TestSetupScriptWithFork(t *testing.T) {
 		t.Fatalf("expected %s=%q in git config, got %q", BranchConfig, forkBranch, gotCfg)
 	}
 }
+
+// A chat recovers its checkpoint wherever it is on origin: a hidden ref, a
+// branch saved before those, or such a branch since moved to a hidden ref.
+func TestSetupScriptRecoversCheckpoint(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	bare := filepath.Join(tmp, "origin.git")
+	work := filepath.Join(tmp, "seed")
+	run := func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(cmd.Environ(),
+			"GIT_AUTHOR_NAME=Tester", "GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=Tester", "GIT_COMMITTER_EMAIL=test@example.com",
+		)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v in %s failed: %v\n%s", args, dir, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	run(tmp, "init", "-q", "--bare", bare)
+	run(tmp, "clone", "-q", bare, work)
+	run(work, "checkout", "-q", "-B", "main")
+	run(work, "commit", "-q", "--allow-empty", "-m", "base")
+	run(work, "push", "-q", "origin", "main")
+
+	refs := map[string]string{
+		"hidden": "refs/vesper/checkpoints/chat/abc/new",
+		"legacy": "refs/heads/vesper-checkpoint/chat/abc/legacy",
+		"moved":  "refs/vesper/checkpoints/chat/abc/moved",
+	}
+	want := map[string]string{}
+	for name, ref := range refs {
+		run(work, "commit", "-q", "--allow-empty", "-m", name)
+		want[name] = run(work, "rev-parse", "HEAD")
+		run(work, "push", "-q", "origin", "HEAD:"+ref)
+	}
+
+	for name, stored := range map[string]string{
+		"hidden": "refs/vesper/checkpoints/chat/abc/new",
+		"legacy": "vesper-checkpoint/chat/abc/legacy",
+		"moved":  "vesper-checkpoint/chat/abc/moved",
+	} {
+		ws := filepath.Join(tmp, "ws-"+name)
+		script := SetupScript("file://"+bare, ws, nil, &stored, "Tester", "test@example.com")
+		cmd := exec.Command("sh", "-c", script)
+		cmd.Dir = tmp
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s: setup failed: %v\n%s", name, err, out)
+		}
+		if !strings.Contains(string(out), "recovered checkpoint "+stored) {
+			t.Fatalf("%s: not recovered:\n%s", name, out)
+		}
+		if got := run(ws, "rev-parse", "HEAD"); got != want[name] {
+			t.Fatalf("%s: HEAD = %s, want %s", name, got, want[name])
+		}
+	}
+}

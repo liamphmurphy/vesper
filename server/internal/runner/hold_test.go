@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/liamphmurphy/vesper/server/internal/pushreq"
 	"github.com/liamphmurphy/vesper/server/internal/secrets"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/tracker"
@@ -226,8 +227,11 @@ func TestCheckpointRecoveredByNextRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if after.CheckpointBranch == nil || !strings.HasPrefix(*after.CheckpointBranch, "vesper-checkpoint/pay-214/") {
-		t.Fatalf("branch %v", after.CheckpointBranch)
+	if after.CheckpointBranch == nil || !strings.HasPrefix(*after.CheckpointBranch, pushreq.CheckpointRefPrefix+"pay-214/") {
+		t.Fatalf("checkpoint ref %v", after.CheckpointBranch)
+	}
+	if branches := gitIn(t, bare, "for-each-ref", "--format=%(refname)", "refs/heads/"); strings.Contains(branches, "vesper-checkpoint") {
+		t.Fatalf("the checkpoint must not be a branch:\n%s", branches)
 	}
 	files := gitIn(t, bare, "ls-tree", "-r", "--name-only", *after.CheckpointBranch)
 	if !strings.Contains(files, "before-fallback.txt") {
