@@ -97,7 +97,8 @@ func found(err error) (bool, error) {
 // key, note path, note title, another artifact's title, epic name, then a
 // renamed note's old path. Nothing found is an unresolved (ghost) target.
 func Resolve(ctx context.Context, q *store.Queries, ws uuid.UUID, target, anchor string) (Target, error) {
-	target = strings.TrimSpace(target)
+	// Links indexed before Parse dropped the prefix are stored with it.
+	target = TrimKindPrefix(strings.TrimSpace(target))
 	slug := ""
 	if anchor = strings.TrimSpace(anchor); anchor != "" {
 		slug = Slug(anchor)

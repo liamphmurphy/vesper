@@ -51,6 +51,28 @@ func TestSnippetClipsLongLines(t *testing.T) {
 	}
 }
 
+// Chat entity cards write [[page:Path]]. Left on the target, the prefix made
+// the link an unresolved ghost that "Create page" turned into a stray page at
+// the literal path "page:Path".
+func TestParseDropsPageKindPrefix(t *testing.T) {
+	for in, want := range map[string]string{
+		"[[page:Decisions/Roadmap]]":         "Decisions/Roadmap",
+		"[[Page:Decisions/Roadmap#Why|why]]": "Decisions/Roadmap",
+		"[[wiki:Rollback runbook]]":          "Rollback runbook",
+		"[[Page: A title with a colon]]":     "Page: A title with a colon",
+		"[[page:]]":                          "page:",
+		"[[Homepage:Intro]]":                 "Homepage:Intro",
+	} {
+		if r := ParseRef(in); r.Target != want {
+			t.Errorf("ParseRef(%q).Target = %q, want %q", in, r.Target, want)
+		}
+	}
+	refs := Parse("See [[page:Decisions/Roadmap]].")
+	if len(refs) != 1 || refs[0].Target != "Decisions/Roadmap" || refs[0].Raw != "[[page:Decisions/Roadmap]]" {
+		t.Fatalf("Parse = %+v", refs)
+	}
+}
+
 func TestParseRefAndPaths(t *testing.T) {
 	r := ParseRef("[[Ledger v2 — Product requirements#Reconciliation performance]]")
 	if r.Target != "Ledger v2 — Product requirements" || r.Anchor != "Reconciliation performance" {
