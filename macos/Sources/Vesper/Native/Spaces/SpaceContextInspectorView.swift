@@ -1,16 +1,25 @@
 import SwiftUI
 import VesperCore
 
-/// Right-rail Context dock for `/spaces/:id`: manages live Repositories, live Knowledge links,
-/// Space persona/memory/instructions, static sources, and conditional Branches/PRs.
+/// A Space's context editors: live Repositories, live Knowledge links, persona/memory/instructions,
+/// Coordinator settings, browser tabs, connectors, static sources, and Branches/PRs.
+/// `.dock` is the flat inspector a Space chat shows; `.panel` is the Space hub's Context panel,
+/// the same editors in collapsible sections plus pending memory proposals and Coordinator spend.
 struct SpaceContextInspectorView: View {
+    enum Layout { case dock, panel }
+
     let spaceId: String
     let tabId: String
     let onEditSpace: () -> Void
     let onManageSources: () -> Void
+    var layout: Layout = .dock
 
     @Environment(NativeScreenContext.self) private var context
     @Environment(\.vesperTheme) private var theme
+
+    @State private var expandedSections: Set<String> = ["instructions"]
+    @State private var busyProposalIds: Set<String> = []
+    @State private var proposalError: String?
 
     @State private var addingRepo = false
     @State private var newRepoURL = ""
@@ -43,6 +52,12 @@ struct SpaceContextInspectorView: View {
     private var knowledgeRequest: APIRequest<API.ListChatSpaceKnowledgeLinksResponse> { API.listChatSpaceKnowledgeLinks(spaceId: spaceId) }
     private var sourcesRequest: APIRequest<API.ChatSpaceSourceList> { API.listChatSpaceSources(spaceId: spaceId) }
     private var branchesRequest: APIRequest<API.ListChatSpaceBranchesResponse> { API.listChatSpaceBranches(spaceId: spaceId) }
+    private var proposalsRequest: APIRequest<API.SpaceMemoryProposalList> {
+        API.listChatSpaceMemoryProposals(spaceId: spaceId, state: .pending)
+    }
+    private var threadsRequest: APIRequest<API.SpaceCoordinatorThreadsResponse> {
+        API.listChatSpaceCoordinatorThreads(spaceId: spaceId)
+    }
 
     var body: some View {
         let p = theme.palette
@@ -55,28 +70,49 @@ struct SpaceContextInspectorView: View {
         let connectors = context.store.entry(Self.connectorsRequest).data?.connectors ?? []
 
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                if tabId == "branches" {
-                    branchesSection(branches: branches, p: p)
-                } else {
-                    if let space {
-                        personaAndMemorySection(space: space, personas: personas, p: p)
+            switch layout {
+            case .dock:
+                VStack(alignment: .leading, spacing: 18) {
+                    if tabId == "branches" {
+                        branchesSection(branches: branches, p: p)
+                    } else {
+                        if let space {
+                            personaAndMemorySection(space: space, personas: personas, p: p)
+                            Divider()
+                        }
+                        repositoriesSection(repos: repos, p: p)
                         Divider()
-                    }
-                    repositoriesSection(repos: repos, p: p)
-                    Divider()
-                    knowledgeSection(links: links, p: p)
-                    Divider()
-                    if let space {
-                        browserTabsSection(space: space, p: p)
+                        knowledgeSection(links: links, p: p)
                         Divider()
-                        connectorsSection(space: space, connectors: connectors, p: p)
-                        Divider()
-                        sourcesSection(space: space, sourcesData: sourcesData, p: p)
+                        if let space {
+                            browserTabsSection(space: space, p: p)
+                            Divider()
+                            connectorsSection(space: space, connectors: connectors, p: p)
+                            Divider()
+                            sourcesSection(space: space, sourcesData: sourcesData, p: p)
+                        }
                     }
                 }
+                .padding(14)
+            case .panel:
+                if let space {
+                    panelSections(
+                        space: space,
+                        repos: repos,
+                        links: links,
+                        sourcesData: sourcesData,
+                        branches: branches,
+                        personas: personas,
+                        connectors: connectors,
+                        p: p
+                    )
+                } else {
+                    ProgressView()
+                        .controlSize(.small)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 24)
+                }
             }
-            .padding(14)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .onAppear {
@@ -87,10 +123,332 @@ struct SpaceContextInspectorView: View {
             context.store.load(branchesRequest)
             context.store.load(Self.personasRequest)
             context.store.load(Self.connectorsRequest)
+            if layout == .panel {
+                context.store.load(proposalsRequest)
+            }
         }
         .task(id: addingKnowledge) {
             guard addingKnowledge else { return }
             await loadKnowledgePages()
+        }
+    }
+
+    // MARK: - Panel Layout
+
+    private func panelSections(
+        space: API.ChatSpace,
+        repos: [API.ChatSpaceRepository],
+        links: [API.ChatSpaceKnowledgeLink],
+        sourcesData: API.ChatSpaceSourceList?,
+        branches: [API.ChatSpaceBranch],
+        personas: [API.Persona],
+        connectors: [API.Connector],
+        p: NativePalette
+    ) -> some View {
+        let proposals = (context.store.entry(proposalsRequest).data?.proposals ?? []).filter { $0.state == .pending }
+        let hasCoordinator = space.coordinatorChatId?.isEmpty == false
+        let budget = hasCoordinator
+            ? SpaceBoardLogic.budgetSummary(context.store.entry(threadsRequest).data?.threads ?? [])
+            : nil
+        let attachedIds = Set(space.connectorIds)
+        let attachedConnectors = connectors.filter { attachedIds.contains($0.id) }.count
+        let instructions = space.instructions.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        return VStack(alignment: .leading, spacing: 0) {
+            panelSection("instructions", title: "Instructions", count: nil, p: p) {
+                Button("Edit") { onEditSpace() }
+                    .buttonStyle(.plain)
+                    .font(.system(size: theme.pointSize(.small) - 1))
+                    .foregroundStyle(p.accent)
+            } content: {
+                if instructions.isEmpty {
+                    Text("No instructions yet. Every chat in \(space.name) starts with them once you add some.")
+                        .font(.system(size: theme.pointSize(.small) - 0.5))
+                        .foregroundStyle(p.tertiaryText)
+                } else {
+                    instructionsPreview(instructions, lineLimit: 6, p: p)
+                }
+            }
+
+            panelSection("repository", title: "Repository", count: repos.count, p: p) {
+                repositoriesAccessory(p: p)
+            } content: {
+                repositoriesBody(repos: repos, p: p)
+                if !branches.isEmpty {
+                    branchesSummary(branches: branches, p: p)
+                }
+            }
+
+            panelSection("memory", title: "Memory", count: space.memoryCount + proposals.count, p: p) {
+                EmptyView()
+            } content: {
+                if let proposalError {
+                    Text(proposalError)
+                        .font(.system(size: 11))
+                        .foregroundStyle(theme.swiftUIColor("pill-blocked-fg", fallback: .red))
+                }
+                ForEach(proposals, id: \.id) { proposal in
+                    memoryProposalCard(proposal, p: p)
+                }
+                memoryControls(space: space, p: p)
+            }
+
+            panelSection("knowledge", title: "Knowledge", count: links.count, p: p) {
+                knowledgeAccessory(p: p)
+            } content: {
+                knowledgeBody(links: links, p: p)
+            }
+
+            panelSection("sources", title: "Sources", count: sourcesData?.sources.count ?? space.sourceCount, p: p) {
+                sourcesAccessory(p: p)
+            } content: {
+                sourcesBody(space: space, sourcesData: sourcesData, p: p)
+            }
+
+            panelSection("personas", title: "Personas", count: nil, p: p) {
+                EmptyView()
+            } content: {
+                personaPicker(space: space, personas: personas, p: p)
+            }
+
+            panelSection("connectors", title: "Connectors", count: attachedConnectors, p: p) {
+                connectorsAccessory(space: space, connectors: connectors, p: p)
+            } content: {
+                connectorsBody(space: space, connectors: connectors, p: p)
+            }
+
+            if let browser = context.window()?.app.browser {
+                panelSection(
+                    "browser",
+                    title: "Browser tabs",
+                    count: browser.linkedTabGroups(forSpaceId: space.id).reduce(0) { $0 + $1.tabs.count },
+                    p: p
+                ) {
+                    browserTabsAccessory(space: space, p: p)
+                } content: {
+                    browserTabsBody(space: space, p: p)
+                }
+            }
+
+            panelSection("budget", title: hasCoordinator ? "Coordinator & budget" : "Coordinator", count: nil, p: p) {
+                EmptyView()
+            } content: {
+                if let budget {
+                    budgetMeter(budget, p: p)
+                }
+                coordinatorControls(space: space, p: p)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    /// A collapsible panel section: a ▾/▸ header row with a right-aligned count, then its editors.
+    private func panelSection<Accessory: View, Content: View>(
+        _ id: String,
+        title: String,
+        count: Int?,
+        p: NativePalette,
+        @ViewBuilder accessory: () -> Accessory,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        let open = expandedSections.contains(id)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        if open { expandedSections.remove(id) } else { expandedSections.insert(id) }
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: open ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(p.tertiaryText)
+                            .frame(width: 10)
+                        Text(title)
+                            .font(.system(size: theme.pointSize(.small), weight: .semibold))
+                            .foregroundStyle(p.text)
+                        Spacer(minLength: 4)
+                        if let count {
+                            Text("\(count)")
+                                .font(.system(size: theme.pointSize(.small) - 1).monospacedDigit())
+                                .foregroundStyle(p.tertiaryText)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(count.map { "\(title), \($0)" } ?? title)
+                .accessibilityValue(open ? "Expanded" : "Collapsed")
+                .accessibilityHint(open ? "Collapse section" : "Expand section")
+
+                if open {
+                    accessory()
+                }
+            }
+
+            if open {
+                VStack(alignment: .leading, spacing: 8) {
+                    content()
+                }
+                .padding(.leading, 16)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+    }
+
+    private func memoryProposalCard(_ proposal: API.SpaceMemoryProposal, p: NativePalette) -> some View {
+        let isBusy = busyProposalIds.contains(proposal.id)
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 5) {
+                Image(systemName: "brain")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(p.accent)
+                Text("Proposed memory")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(p.accent)
+                Spacer()
+                Text(APIDate.shortAgo(proposal.createdAt))
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(p.tertiaryText)
+            }
+            Text(proposal.title)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(p.text)
+            Text(proposal.fact)
+                .font(.system(size: 11.5))
+                .foregroundStyle(p.secondaryText)
+                .lineLimit(3)
+            HStack(spacing: 6) {
+                Button("Keep") { decideProposal(proposal.id, .approve) }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .accessibilityLabel("Keep memory: \(proposal.title)")
+                Button("Dismiss") { decideProposal(proposal.id, .reject) }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .accessibilityLabel("Dismiss memory: \(proposal.title)")
+                if isBusy { ProgressView().controlSize(.mini) }
+                Spacer()
+            }
+            .disabled(isBusy)
+        }
+        .padding(8)
+        .background(p.surface, in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.accent.opacity(0.35)))
+    }
+
+    private func budgetMeter(_ budget: SpaceBoardLogic.BudgetSummary, p: NativePalette) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                Text("Thread spend")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(p.secondaryText)
+                Spacer()
+                Text(budget.label)
+                    .font(.system(size: 11.5).monospacedDigit())
+                    .foregroundStyle(p.text)
+            }
+            if let fraction = budget.fraction {
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(p.border.opacity(0.6))
+                        Capsule()
+                            .fill(fraction >= 0.95 ? theme.swiftUIColor("state-waiting", fallback: .orange) : p.accent)
+                            .frame(width: max(2, geo.size.width * fraction))
+                    }
+                }
+                .frame(height: 3)
+                .accessibilityElement()
+                .accessibilityLabel("Thread spend")
+                .accessibilityValue("\(Int((fraction * 100).rounded())) percent of cap")
+            }
+        }
+    }
+
+    private func branchesSummary(branches: [API.ChatSpaceBranch], p: NativePalette) -> some View {
+        let openPRs = SpaceBoardLogic.openPRCount(branches)
+        let active = SpacesLogic.activeBranches(branches)
+        let closed = SpacesLogic.closedBranches(branches)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.triangle.pull")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(p.secondaryText)
+                Text(openPRs == 1 ? "1 open PR" : "\(openPRs) open PRs")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(p.text)
+                Spacer()
+                Button {
+                    syncBranches()
+                } label: {
+                    if syncingBranches {
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(p.accent)
+                    }
+                }
+                .buttonStyle(.plain)
+                .disabled(syncingBranches)
+                .help("Check GitHub for merged or closed pull requests")
+                .accessibilityLabel("Refresh pull requests")
+            }
+            ForEach(active, id: \.spaceBranchKey) { b in
+                HStack(spacing: 6) {
+                    Text(b.branch)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(p.secondaryText)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    if let prUrl = b.prUrl, !prUrl.isEmpty {
+                        Button(b.prNumber.map { "#\($0) \u{2197}" } ?? "PR \u{2197}") {
+                            context.openExternal(prUrl)
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(p.accent)
+                    } else {
+                        Text(SpacesLogic.branchStatusLabel(for: b))
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(p.tertiaryText)
+                    }
+                }
+            }
+            if !closed.isEmpty {
+                DisclosureGroup(isExpanded: $showClosedBranches) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(closed, id: \.spaceBranchKey) { b in
+                            branchRow(b, dimmed: true, p: p)
+                        }
+                    }
+                    .padding(.top, 6)
+                } label: {
+                    Text("Merged & Closed (\(closed.count))")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(p.secondaryText)
+                }
+            }
+        }
+    }
+
+    private func decideProposal(_ proposalId: String, _ decision: API.SpaceMemoryProposalDecision.Decision) {
+        guard !busyProposalIds.contains(proposalId) else { return }
+        busyProposalIds.insert(proposalId)
+        proposalError = nil
+        Task {
+            defer { busyProposalIds.remove(proposalId) }
+            do {
+                try await SpaceCoordinatorActions.decideMemoryProposal(
+                    context,
+                    spaceId: spaceId,
+                    proposalId: proposalId,
+                    decision: decision
+                )
+            } catch {
+                proposalError = SpaceCoordinatorActions.errorMessage(error)
+            }
         }
     }
 
@@ -109,154 +467,170 @@ struct SpaceContextInspectorView: View {
                     .foregroundStyle(p.accent)
             }
 
-            HStack {
-                Text("Persona")
-                    .font(.system(size: 12))
-                    .foregroundStyle(p.secondaryText)
-                Spacer()
-                Picker("Persona", selection: Binding(
-                    get: { space.personaId ?? "" },
-                    set: { next in patchSpace(API.ChatSpacePatch(personaId: next)) }
-                )) {
-                    Text("Default persona").tag("")
-                    ForEach(personas, id: \.id) { persona in
-                        Text(persona.name).tag(persona.id)
-                    }
-                }
-                .labelsHidden()
-                .pickerStyle(.menu)
-                .controlSize(.small)
-            }
-
-            Toggle(isOn: Binding(
-                get: { space.spaceMemory },
-                set: { checked in patchSpace(API.ChatSpacePatch(spaceMemory: checked)) }
-            )) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Isolated memory").font(.system(size: 12)).foregroundStyle(p.text)
-                    Text(space.spaceMemory ? "Memories stay in \(space.name)" : "Shares general memory")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(p.tertiaryText)
-                }
-            }
-            .toggleStyle(.switch)
-            .controlSize(.mini)
-
-            if let memLabel = SpacesLogic.memoryCountLabel(space.memoryCount) {
-                Button {
-                    context.navigate("/customization?space=\(space.id)")
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "brain")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(p.accent)
-                        Text(memLabel)
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(p.text)
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(p.tertiaryText)
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-                    .background(p.surface, in: RoundedRectangle(cornerRadius: 6))
-                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border.opacity(0.7), lineWidth: 1))
-                    .contentShape(RoundedRectangle(cornerRadius: 6))
-                }
-                .buttonStyle(.plain)
-                .help("Open \(space.name) memory in Settings")
-            }
-
-            Toggle(isOn: Binding(
-                get: { space.coordinatorChatId != nil },
-                set: { enabled in patchSpace(API.ChatSpacePatch(coordinatorEnabled: enabled)) }
-            )) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Space Coordinator").font(.system(size: 12)).foregroundStyle(p.text)
-                    Text(space.coordinatorChatId != nil ? "Orchestrates parallel child threads" : "Opt in to parallel thread hub")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(p.tertiaryText)
-                }
-            }
-            .toggleStyle(.switch)
-            .controlSize(.mini)
-
-            if space.coordinatorChatId != nil {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text("Default tier")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(p.secondaryText)
-                        Spacer()
-                        Picker("Default tier", selection: Binding(
-                            get: { space.coordinatorDefaultTier ?? .auto },
-                            set: { tier in patchSpace(API.ChatSpacePatch(coordinatorDefaultTier: tier)) }
-                        )) {
-                            ForEach(API.SpaceCoordinatorTier.allKnown, id: \.rawValue) { tier in
-                                Text(SpaceCoordinatorLogic.tierLabel(tier)).tag(tier)
-                            }
-                        }
-                        .labelsHidden()
-                        .pickerStyle(.menu)
-                        .controlSize(.small)
-                    }
-
-                    HStack {
-                        Text("Max parallel")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(p.secondaryText)
-                        Spacer()
-                        Stepper(
-                            "\(space.coordinatorMaxParallel ?? 4)",
-                            value: Binding(
-                                get: { space.coordinatorMaxParallel ?? 4 },
-                                set: { next in patchSpace(API.ChatSpacePatch(coordinatorMaxParallel: next)) }
-                            ),
-                            in: 1...16
-                        )
-                        .font(.system(size: 11.5).monospacedDigit())
-                        .controlSize(.small)
-                    }
-
-                    HStack {
-                        Text("Thread budget")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(p.secondaryText)
-                        Spacer()
-                        Menu {
-                            Button("No cap") {
-                                patchSpace(API.ChatSpacePatch(clearCoordinatorThreadBudget: true))
-                            }
-                            ForEach(SpaceCoordinatorLogic.budgetPresets, id: \.self) { cap in
-                                Button("\(SpacesLogic.formatTokens(cap)) tokens") {
-                                    patchSpace(API.ChatSpacePatch(coordinatorThreadBudgetTokens: cap))
-                                }
-                            }
-                        } label: {
-                            Text(space.coordinatorThreadBudgetTokens.map { "\(SpacesLogic.formatTokens($0)) tok" } ?? "No cap")
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(p.text)
-                        }
-                        .controlSize(.small)
-                    }
-                }
-                .padding(8)
-                .background(p.surface, in: RoundedRectangle(cornerRadius: 6))
-                .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border))
-            }
+            personaPicker(space: space, personas: personas, p: p)
+            memoryControls(space: space, p: p)
+            coordinatorControls(space: space, p: p)
 
             let instr = space.instructions.trimmingCharacters(in: .whitespacesAndNewlines)
             if !instr.isEmpty {
-                Text(instr)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(p.secondaryText)
-                    .lineLimit(4)
-                    .padding(8)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(p.surface, in: RoundedRectangle(cornerRadius: 6))
-                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border))
+                instructionsPreview(instr, lineLimit: 4, p: p)
             }
+        }
+    }
+
+    private func instructionsPreview(_ instructions: String, lineLimit: Int, p: NativePalette) -> some View {
+        Text(instructions)
+            .font(.system(size: 11.5))
+            .foregroundStyle(p.secondaryText)
+            .lineLimit(lineLimit)
+            .padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(p.surface, in: RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border))
+    }
+
+    private func personaPicker(space: API.ChatSpace, personas: [API.Persona], p: NativePalette) -> some View {
+        HStack {
+            Text("Persona")
+                .font(.system(size: 12))
+                .foregroundStyle(p.secondaryText)
+            Spacer()
+            Picker("Persona", selection: Binding(
+                get: { space.personaId ?? "" },
+                set: { next in patchSpace(API.ChatSpacePatch(personaId: next)) }
+            )) {
+                Text("Default persona").tag("")
+                ForEach(personas, id: \.id) { persona in
+                    Text(persona.name).tag(persona.id)
+                }
+            }
+            .labelsHidden()
+            .pickerStyle(.menu)
+            .controlSize(.small)
+        }
+    }
+
+    @ViewBuilder
+    private func memoryControls(space: API.ChatSpace, p: NativePalette) -> some View {
+        Toggle(isOn: Binding(
+            get: { space.spaceMemory },
+            set: { checked in patchSpace(API.ChatSpacePatch(spaceMemory: checked)) }
+        )) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Isolated memory").font(.system(size: 12)).foregroundStyle(p.text)
+                Text(space.spaceMemory ? "Memories stay in \(space.name)" : "Shares general memory")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(p.tertiaryText)
+            }
+        }
+        .toggleStyle(.switch)
+        .controlSize(.mini)
+
+        if let memLabel = SpacesLogic.memoryCountLabel(space.memoryCount) {
+            Button {
+                context.navigate("/customization?space=\(space.id)")
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "brain")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(p.accent)
+                    Text(memLabel)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(p.text)
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(p.tertiaryText)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(p.surface, in: RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border.opacity(0.7), lineWidth: 1))
+                .contentShape(RoundedRectangle(cornerRadius: 6))
+            }
+            .buttonStyle(.plain)
+            .help("Open \(space.name) memory in Settings")
+        }
+    }
+
+    @ViewBuilder
+    private func coordinatorControls(space: API.ChatSpace, p: NativePalette) -> some View {
+        Toggle(isOn: Binding(
+            get: { space.coordinatorChatId != nil },
+            set: { enabled in patchSpace(API.ChatSpacePatch(coordinatorEnabled: enabled)) }
+        )) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Space Coordinator").font(.system(size: 12)).foregroundStyle(p.text)
+                Text(space.coordinatorChatId != nil ? "Orchestrates parallel child threads" : "Opt in to parallel thread hub")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(p.tertiaryText)
+            }
+        }
+        .toggleStyle(.switch)
+        .controlSize(.mini)
+
+        if space.coordinatorChatId != nil {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("Default tier")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(p.secondaryText)
+                    Spacer()
+                    Picker("Default tier", selection: Binding(
+                        get: { space.coordinatorDefaultTier ?? .auto },
+                        set: { tier in patchSpace(API.ChatSpacePatch(coordinatorDefaultTier: tier)) }
+                    )) {
+                        ForEach(API.SpaceCoordinatorTier.allKnown, id: \.rawValue) { tier in
+                            Text(SpaceCoordinatorLogic.tierLabel(tier)).tag(tier)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .controlSize(.small)
+                }
+
+                HStack {
+                    Text("Max parallel")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(p.secondaryText)
+                    Spacer()
+                    Stepper(
+                        "\(space.coordinatorMaxParallel ?? 4)",
+                        value: Binding(
+                            get: { space.coordinatorMaxParallel ?? 4 },
+                            set: { next in patchSpace(API.ChatSpacePatch(coordinatorMaxParallel: next)) }
+                        ),
+                        in: 1...16
+                    )
+                    .font(.system(size: 11.5).monospacedDigit())
+                    .controlSize(.small)
+                }
+
+                HStack {
+                    Text("Thread budget")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(p.secondaryText)
+                    Spacer()
+                    Menu {
+                        Button("No cap") {
+                            patchSpace(API.ChatSpacePatch(clearCoordinatorThreadBudget: true))
+                        }
+                        ForEach(SpaceCoordinatorLogic.budgetPresets, id: \.self) { cap in
+                            Button("\(SpacesLogic.formatTokens(cap)) tokens") {
+                                patchSpace(API.ChatSpacePatch(coordinatorThreadBudgetTokens: cap))
+                            }
+                        }
+                    } label: {
+                        Text(space.coordinatorThreadBudgetTokens.map { "\(SpacesLogic.formatTokens($0)) tok" } ?? "No cap")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(p.text)
+                    }
+                    .controlSize(.small)
+                }
+            }
+            .padding(8)
+            .background(p.surface, in: RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border))
         }
     }
 
@@ -265,8 +639,7 @@ struct SpaceContextInspectorView: View {
     @ViewBuilder
     private func browserTabsSection(space: API.ChatSpace, p: NativePalette) -> some View {
         if let browser = context.window()?.app.browser {
-            let linked = browser.linkedTabGroups(forSpaceId: space.id)
-            let totalTabs = linked.reduce(0) { $0 + $1.tabs.count }
+            let totalTabs = browser.linkedTabGroups(forSpaceId: space.id).reduce(0) { $0 + $1.tabs.count }
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Text("BROWSER TABS")
@@ -278,17 +651,34 @@ struct SpaceContextInspectorView: View {
                             .foregroundStyle(p.tertiaryText)
                     }
                     Spacer()
-                    Button {
-                        _ = browser.createLinkedTabGroup(forSpace: space, openBrowser: true)
-                    } label: {
-                        Image(systemName: "plus")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(p.accent)
-                    }
-                    .buttonStyle(.plain)
-                    .help("Create Browser tab group linked to \(space.name)")
+                    browserTabsAccessory(space: space, p: p)
                 }
+                browserTabsBody(space: space, p: p)
+            }
+        }
+    }
 
+    @ViewBuilder
+    private func browserTabsAccessory(space: API.ChatSpace, p: NativePalette) -> some View {
+        if let browser = context.window()?.app.browser {
+            Button {
+                _ = browser.createLinkedTabGroup(forSpace: space, openBrowser: true)
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(p.accent)
+            }
+            .buttonStyle(.plain)
+            .help("Create Browser tab group linked to \(space.name)")
+            .accessibilityLabel("Create Browser tab group")
+        }
+    }
+
+    @ViewBuilder
+    private func browserTabsBody(space: API.ChatSpace, p: NativePalette) -> some View {
+        if let browser = context.window()?.app.browser {
+            let linked = browser.linkedTabGroups(forSpaceId: space.id)
+            VStack(alignment: .leading, spacing: 8) {
                 if linked.isEmpty {
                     Text("No Browser tab groups linked yet. Link one to auto-route web clippings and highlights into this Space.")
                         .font(.system(size: 11.5))
@@ -388,18 +778,28 @@ struct SpaceContextInspectorView: View {
                         .foregroundStyle(p.tertiaryText)
                 }
                 Spacer()
-                Button {
-                    addingRepo.toggle()
-                    repoError = nil
-                } label: {
-                    Image(systemName: addingRepo ? "xmark" : "plus")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(p.accent)
-                }
-                .buttonStyle(.plain)
-                .help("Attach a Git repository")
+                repositoriesAccessory(p: p)
             }
+            repositoriesBody(repos: repos, p: p)
+        }
+    }
 
+    private func repositoriesAccessory(p: NativePalette) -> some View {
+        Button {
+            addingRepo.toggle()
+            repoError = nil
+        } label: {
+            Image(systemName: addingRepo ? "xmark" : "plus")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(p.accent)
+        }
+        .buttonStyle(.plain)
+        .help("Attach a Git repository")
+        .accessibilityLabel(addingRepo ? "Cancel attaching a repository" : "Attach a Git repository")
+    }
+
+    private func repositoriesBody(repos: [API.ChatSpaceRepository], p: NativePalette) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
             if repos.isEmpty && !addingRepo {
                 Text("No repositories attached. Coding chats auto-attach repos listed here.")
                     .font(.system(size: 11.5))
@@ -486,23 +886,33 @@ struct SpaceContextInspectorView: View {
                         .foregroundStyle(p.tertiaryText)
                 }
                 Spacer()
-                Button {
-                    addingKnowledge.toggle()
-                    knowledgeError = nil
-                    if addingKnowledge {
-                        suggestionsDismissed = false
-                        selectedSuggestionIndex = 0
-                        knowledgePathFocused = true
-                    }
-                } label: {
-                    Image(systemName: addingKnowledge ? "xmark" : "plus")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(p.accent)
-                }
-                .buttonStyle(.plain)
-                .help("Link a Knowledge folder or page")
+                knowledgeAccessory(p: p)
             }
+            knowledgeBody(links: links, p: p)
+        }
+    }
 
+    private func knowledgeAccessory(p: NativePalette) -> some View {
+        Button {
+            addingKnowledge.toggle()
+            knowledgeError = nil
+            if addingKnowledge {
+                suggestionsDismissed = false
+                selectedSuggestionIndex = 0
+                knowledgePathFocused = true
+            }
+        } label: {
+            Image(systemName: addingKnowledge ? "xmark" : "plus")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(p.accent)
+        }
+        .buttonStyle(.plain)
+        .help("Link a Knowledge folder or page")
+        .accessibilityLabel(addingKnowledge ? "Cancel linking Knowledge" : "Link a Knowledge folder or page")
+    }
+
+    private func knowledgeBody(links: [API.ChatSpaceKnowledgeLink], p: NativePalette) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
             if links.isEmpty && !addingKnowledge {
                 Text("Link a Knowledge folder or pin key pages so Space chats know where notes live.")
                     .font(.system(size: 11.5))
@@ -730,7 +1140,6 @@ struct SpaceContextInspectorView: View {
     private func connectorsSection(space: API.ChatSpace, connectors: [API.Connector], p: NativePalette) -> some View {
         let attachedSet = Set(space.connectorIds)
         let attached = connectors.filter { attachedSet.contains($0.id) }
-        let available = connectors.filter { !attachedSet.contains($0.id) }
 
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
@@ -743,19 +1152,35 @@ struct SpaceContextInspectorView: View {
                         .foregroundStyle(p.tertiaryText)
                 }
                 Spacer()
-                if !available.isEmpty {
-                    Button {
-                        addingConnector.toggle()
-                    } label: {
-                        Image(systemName: addingConnector ? "xmark" : "plus")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(p.accent)
-                    }
-                    .buttonStyle(.plain)
-                    .help("Add a connector to this space")
-                }
+                connectorsAccessory(space: space, connectors: connectors, p: p)
             }
+            connectorsBody(space: space, connectors: connectors, p: p)
+        }
+    }
 
+    @ViewBuilder
+    private func connectorsAccessory(space: API.ChatSpace, connectors: [API.Connector], p: NativePalette) -> some View {
+        let attachedSet = Set(space.connectorIds)
+        if connectors.contains(where: { !attachedSet.contains($0.id) }) {
+            Button {
+                addingConnector.toggle()
+            } label: {
+                Image(systemName: addingConnector ? "xmark" : "plus")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(p.accent)
+            }
+            .buttonStyle(.plain)
+            .help("Add a connector to this space")
+            .accessibilityLabel(addingConnector ? "Cancel adding a connector" : "Add a connector to this space")
+        }
+    }
+
+    private func connectorsBody(space: API.ChatSpace, connectors: [API.Connector], p: NativePalette) -> some View {
+        let attachedSet = Set(space.connectorIds)
+        let attached = connectors.filter { attachedSet.contains($0.id) }
+        let available = connectors.filter { !attachedSet.contains($0.id) }
+
+        return VStack(alignment: .leading, spacing: 8) {
             if connectors.isEmpty {
                 Text("No connectors configured yet. Add one in Settings \u{2192} Connectors.")
                     .font(.system(size: 11.5))
@@ -827,9 +1252,6 @@ struct SpaceContextInspectorView: View {
 
     private func sourcesSection(space: API.ChatSpace, sourcesData: API.ChatSpaceSourceList?, p: NativePalette) -> some View {
         let sources = sourcesData?.sources ?? []
-        let inlineTokens = sourcesData?.inlineTokens ?? space.inlineTokens
-        let inlineBudget = sourcesData?.inlineBudget ?? 40_000
-        let fraction = inlineBudget > 0 ? min(1.0, Double(inlineTokens) / Double(inlineBudget)) : 0
 
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
@@ -842,12 +1264,27 @@ struct SpaceContextInspectorView: View {
                         .foregroundStyle(p.tertiaryText)
                 }
                 Spacer()
-                Button("Manage") { onManageSources() }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 11))
-                    .foregroundStyle(p.accent)
+                sourcesAccessory(p: p)
             }
+            sourcesBody(space: space, sourcesData: sourcesData, p: p)
+        }
+    }
 
+    private func sourcesAccessory(p: NativePalette) -> some View {
+        Button("Manage") { onManageSources() }
+            .buttonStyle(.plain)
+            .font(.system(size: 11))
+            .foregroundStyle(p.accent)
+            .accessibilityLabel("Manage sources")
+    }
+
+    private func sourcesBody(space: API.ChatSpace, sourcesData: API.ChatSpaceSourceList?, p: NativePalette) -> some View {
+        let sources = sourcesData?.sources ?? []
+        let inlineTokens = sourcesData?.inlineTokens ?? space.inlineTokens
+        let inlineBudget = sourcesData?.inlineBudget ?? 40_000
+        let fraction = inlineBudget > 0 ? min(1.0, Double(inlineTokens) / Double(inlineBudget)) : 0
+
+        return VStack(alignment: .leading, spacing: 8) {
             if sources.isEmpty {
                 Text("Static files, snippets, and links attached to this Space.")
                     .font(.system(size: 11.5))
