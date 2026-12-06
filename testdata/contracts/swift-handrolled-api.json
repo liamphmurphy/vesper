@@ -7,32 +7,7 @@
       "sources": []
     },
     "capability_profiles": {
-      "assignments": [
-        {
-          "target_type": "space",
-          "target_id": "00000000-0000-4000-8000-000000000001",
-          "target_name": "Billing Migration",
-          "profile": "full_workbench"
-        },
-        {
-          "target_type": "space",
-          "target_id": "00000000-0000-4000-8000-000000000002",
-          "target_name": "Developer Docs",
-          "profile": "full_workbench"
-        },
-        {
-          "target_type": "space",
-          "target_id": "00000000-0000-4000-8000-000000000003",
-          "target_name": "Mobile App v3",
-          "profile": "full_workbench"
-        },
-        {
-          "target_type": "space",
-          "target_id": "00000000-0000-4000-8000-000000000004",
-          "target_name": "Payments Platform",
-          "profile": "full_workbench"
-        }
-      ],
+      "assignments": [],
       "profiles": [
         {
           "id": "read_only",
@@ -52,6 +27,7 @@
             "move_",
             "propose_",
             "request_push",
+            "request_packages",
             "custom_app_sql",
             "send_",
             "mail_move_",
@@ -107,6 +83,7 @@
             "delete_",
             "move_",
             "request_push",
+            "request_packages",
             "custom_app_sql",
             "mail_move_",
             "mail_delete_",
@@ -159,8 +136,8 @@
           "name": "workspace",
           "local_path": "/workspace",
           "default_branch": "main",
-          "current_branch": "feat/eval-code-mode-benchmark-suite",
-          "commit": "4fe4cf4f8bb3"
+          "current_branch": "refactor/drop-work-mode-schema-and-agents",
+          "commit": "00b6e36b5799"
         }
       ]
     },
@@ -190,7 +167,7 @@
           "name": "Postgres \u0026 Schema",
           "category": "database",
           "status": "ok",
-          "summary": "Connected (0s) · migration v243"
+          "summary": "Connected (0s) · migration v256"
         },
         {
           "id": "vm_runtime",

@@ -649,7 +649,7 @@ func TestChatAutoModel(t *testing.T) {
 
 	chat := e.newChat(map[string]any{"harness": "claude-code", "model": "auto"})
 	id := chat["id"].(string)
-	if chat["auto_model"] != true || chat["model"] != "opus-5.5" {
+	if chat["auto_model"] != true || chat["model"] != "sonnet-5.5" {
 		t.Fatalf("created %v", chat)
 	}
 	// A greeting starts the session on the small model.

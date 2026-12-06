@@ -21,7 +21,7 @@ func TestRecoverReclaimsDeadRunnersTurns(t *testing.T) {
 	turn := func(runnerID string) uuid.UUID {
 		var run, id uuid.UUID
 		if err := e.pool.QueryRow(e.ctx, `INSERT INTO runs (workspace_id, agent_id, mode, state, resolved_spec, harness, model, purpose, runner_id)
-			VALUES ($1,$2,'managed','running','{}','codex','test','chat',$3) RETURNING id`, e.ws, agent.ID, runnerID).Scan(&run); err != nil {
+			VALUES ($1,$2,'managed','running','{}','codex','test','workflow',$3) RETURNING id`, e.ws, agent.ID, runnerID).Scan(&run); err != nil {
 			t.Fatal(err)
 		}
 		if err := e.pool.QueryRow(e.ctx, `INSERT INTO run_turns (run_id, seq, trigger, status, process_started_at) VALUES ($1, 1, 'start', 'running', now()) RETURNING id`, run).Scan(&id); err != nil {
@@ -59,7 +59,7 @@ func TestRecoverResumesStrandedRuns(t *testing.T) {
 	stranded := func(runnerID string) uuid.UUID {
 		var run uuid.UUID
 		if err := e.pool.QueryRow(e.ctx, `INSERT INTO runs (workspace_id, agent_id, mode, state, resolved_spec, harness, model, purpose, runner_id)
-			VALUES ($1,$2,'managed','running','{}','codex','test','chat',$3) RETURNING id`, e.ws, agent.ID, runnerID).Scan(&run); err != nil {
+			VALUES ($1,$2,'managed','running','{}','codex','test','workflow',$3) RETURNING id`, e.ws, agent.ID, runnerID).Scan(&run); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := e.pool.Exec(e.ctx, `INSERT INTO run_turns (run_id, seq, trigger, status, process_started_at, ended_at, exit_code) VALUES ($1, 1, 'start', 'done', now(), now(), 137)`, run); err != nil {

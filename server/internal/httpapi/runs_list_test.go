@@ -158,14 +158,6 @@ func TestListRunEventsAndBatchHydration(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	parentRun, err := q.CreateRun(ctx, store.CreateRunParams{
-		WorkspaceID: ws, AgentID: atlas.ID, Mode: "managed", State: "running",
-		ResolvedSpec: json.RawMessage(`{}`), Harness: "codex", Model: "m", Purpose: "workflow",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
 	chatOld, err := q.CreateRun(ctx, store.CreateRunParams{
 		WorkspaceID: ws, AgentID: atlas.ID, Mode: "managed", State: "completed",
 		ResolvedSpec: json.RawMessage(`{}`), Harness: "codex", Model: "m", Purpose: "chat",
@@ -229,7 +221,7 @@ func TestListRunEventsAndBatchHydration(t *testing.T) {
 	// GetRun hydrates subagent_jobs with spawn decision metadata (reason, tiers, model, effort, batch_id, tokens).
 	batchID := uuid.New()
 	sj, err := q.CreateSubagentJob(ctx, store.CreateSubagentJobParams{
-		RunID:         parentRun.ID,
+		RunID:         chatOld.ID,
 		AgentType:     "explorer",
 		Role:          "Code Seeker",
 		Prompt:        "find handlers",
@@ -256,7 +248,7 @@ func TestListRunEventsAndBatchHydration(t *testing.T) {
 
 	// GetRun hydrates subagent_jobs.
 	getRec := httptest.NewRecorder()
-	handler.ServeHTTP(getRec, httptest.NewRequest("GET", "/api/v1/runs/"+parentRun.ID.String(), nil))
+	handler.ServeHTTP(getRec, httptest.NewRequest("GET", "/api/v1/runs/"+chatOld.ID.String(), nil))
 	if getRec.Code != 200 {
 		t.Fatalf("getRun status=%d body=%s", getRec.Code, getRec.Body.String())
 	}

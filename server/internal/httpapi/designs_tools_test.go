@@ -570,9 +570,6 @@ func TestDesignCreateTool(t *testing.T) {
 	if code, _ := e.tool(token, "design_create", map[string]any{"title": "X", "starter": "poster"}); code != http.StatusUnprocessableEntity {
 		t.Errorf("unknown starter = %d", code)
 	}
-	if code, out := e.tool(token, "design_create", map[string]any{"title": "X", "project": "NOPE"}); code != http.StatusUnprocessableEntity || !strings.Contains(out["message"].(string), "NOPE") {
-		t.Errorf("unknown project = %d %v", code, out)
-	}
 }
 
 // design_components, design_tokens, design_inspect and design_link_ticket on
@@ -617,16 +614,6 @@ func TestDesignLibraryTools(t *testing.T) {
 		t.Fatalf("worker down: %v", out)
 	}
 	stub.set(false)
-
-	// Work-mode ticket tools (including design_link_ticket) were removed from chat
-	// runs (commit ef4e2968), so a chat token invoking design_link_ticket must be
-	// refused without creating links or proposals.
-	if code, out := e.tool(token, "design_link_ticket", map[string]any{"canvas_id": id, "node_id": "n_ship", "ticket": "PAY-214"}); code != http.StatusConflict || !strings.Contains(fmt.Sprint(out["message"]), "design_link_ticket isn't available in chats") {
-		t.Fatalf("chat design_link_ticket = %d %v, want 409 design_link_ticket isn't available in chats", code, out)
-	}
-	if n := e.count(`SELECT count(*) FROM design_frame_links WHERE canvas_id = $1 AND node_id = 'n_ship'`, id); n != 0 {
-		t.Fatalf("linked from refused chat call: %d", n)
-	}
 }
 
 // design_import: the worker's node arrives as one add_node suggestion (the

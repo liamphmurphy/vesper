@@ -47,17 +47,13 @@ func (e *chatEnv) ticketRunToken() string {
 	e.t.Helper()
 	ctx, ws := e.t.Context(), e.me.WorkspaceID
 	worker, err := e.q.CreateAgent(ctx, store.CreateAgentParams{
-		WorkspaceID: ws, Name: "Worker", Handle: "worker-" + uuid.NewString()[:8],
-		Role: "Worker", Status: "active", Kind: "agent",
+		WorkspaceID: ws, Name: "Atlas", Handle: "atlas",
+		Role: "Worker", Status: "idle", Kind: "main",
 	})
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	run, err := e.q.CreateRun(ctx, store.CreateRunParams{WorkspaceID: ws, AgentID: worker.ID, Mode: "managed", State: "running", Purpose: "workflow", Harness: "claude", Model: "test", ResolvedSpec: json.RawMessage(`{}`)})
-	if err != nil {
-		e.t.Fatal(err)
-	}
-	token, _, err := agents.IssueToken(ctx, e.q, worker.ID, "run", "embeds", &run.ID, nil, nil)
+	token, _, err := agents.IssueToken(ctx, e.q, worker.ID, "unmanaged", "embeds", nil, nil, nil)
 	if err != nil {
 		e.t.Fatal(err)
 	}

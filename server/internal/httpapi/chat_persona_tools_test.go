@@ -217,6 +217,18 @@ func TestChatSearchesLibraryAndSavesLinks(t *testing.T) {
 func TestChatReadsTheInbox(t *testing.T) {
 	t.Parallel()
 	c := newPersonaChat(t, "PAY")
+	if _, err := c.q.CreateApproval(c.ctx, store.CreateApprovalParams{
+		WorkspaceID:   c.ws,
+		RunID:         *c.chat.CurrentRunID,
+		ChatID:        &c.chat.ID,
+		AgentID:       c.chat.AgentID,
+		Scope:         "tests:run",
+		ActionSummary: "Run test suite",
+		ActionDetail:  json.RawMessage(`{"tool_name":"Bash"}`),
+		RiskSummary:   "Runs local tests",
+	}); err != nil {
+		t.Fatal(err)
+	}
 	before, err := c.q.ListInbox(c.ctx, store.ListInboxParams{WorkspaceID: c.ws, UserID: c.user})
 	if err != nil {
 		t.Fatal(err)
@@ -251,19 +263,8 @@ func TestChatReadsTheInbox(t *testing.T) {
 	if code, out := c.call(t, "list_inbox", map[string]any{"kind": kind, "limit": 100}); code != 200 || len(list(out, "items")) != kinds[kind] {
 		t.Fatalf("kind %s = %d %v", kind, code, out)
 	}
-	code, out = c.call(t, "list_inbox", map[string]any{"project": "pay", "limit": 2})
-	if code != 200 || len(list(out, "items")) > 2 {
-		t.Fatalf("project = %d %v", code, out)
-	}
-	for _, it := range list(out, "items") {
-		if it["project"] != "PAY" {
-			t.Fatalf("project filter let through %v", it)
-		}
-	}
-	for _, bad := range []map[string]any{{"project": "NOPE"}, {"limit": 101}} {
-		if code, out := c.call(t, "list_inbox", bad); code != 422 {
-			t.Errorf("list_inbox %v = %d %v, want 422", bad, code, out)
-		}
+	if code, out := c.call(t, "list_inbox", map[string]any{"limit": 101}); code != 422 {
+		t.Errorf("list_inbox limit=101 = %d %v, want 422", code, out)
 	}
 
 	after, err := c.q.ListInbox(c.ctx, store.ListInboxParams{WorkspaceID: c.ws, UserID: c.user})

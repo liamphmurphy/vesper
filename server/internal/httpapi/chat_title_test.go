@@ -86,7 +86,7 @@ func TestSetChatTitleTool(t *testing.T) {
 	}
 
 	// A caller outside a chat is refused.
-	worker, err := q.CreateAgent(ctx, store.CreateAgentParams{WorkspaceID: ws, Name: "Worker", Handle: "worker", Role: "Worker", Status: "active", Kind: "agent"})
+	worker, err := q.CreateAgent(ctx, store.CreateAgentParams{WorkspaceID: ws, Name: "Worker", Handle: "worker", Role: "Worker", Status: "idle", Kind: "main"})
 	if err != nil {
 		t.Fatal(err)
 	}

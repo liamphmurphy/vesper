@@ -66,19 +66,18 @@ func TestChatSpacesAndTheirChats(t *testing.T) {
 	e.invalid("POST", "/chat-spaces", map[string]any{"name": "   "}, "name", "1–80")
 	e.invalid("POST", "/chat-spaces", map[string]any{"name": "X", "color": "plaid"}, "color", "must be one of")
 	e.invalid("POST", "/chat-spaces", map[string]any{"name": "X", "persona_id": uuid.NewString()}, "persona_id", "unknown persona")
-	e.invalid("POST", "/chat-spaces", map[string]any{"name": "X", "project": "NOPE"}, "project", "unknown project")
 
 	sp := e.want("POST", "/chat-spaces", map[string]any{"name": "  Health ", "description": "Workouts, nutrition\nand recovery", "color": "green",
-		"instructions": "Act as my coach.", "persona_id": nora, "project": "PAY"}, http.StatusCreated)
+		"instructions": "Act as my coach.", "persona_id": nora}, http.StatusCreated)
 	id := sp["id"].(string)
-	if sp["name"] != "Health" || sp["description"] != "Workouts, nutrition and recovery" || sp["space_memory"] != true || sp["project"] != "PAY" ||
+	if sp["name"] != "Health" || sp["description"] != "Workouts, nutrition and recovery" || sp["space_memory"] != true ||
 		sp["persona_id"] != nora || len(sp["connector_ids"].([]any)) != 0 || sp["chat_count"].(float64) != 0 {
 		t.Fatalf("created %v", sp)
 	}
 
-	// A chat started in the space gets its persona and project.
+	// A chat started in the space gets its persona.
 	chat := e.want("POST", "/chats", map[string]any{"space_id": id}, http.StatusCreated)
-	if chat["project"] != "PAY" || chat["persona"].(map[string]any)["id"] != nora {
+	if chat["persona"].(map[string]any)["id"] != nora {
 		t.Fatalf("defaults not applied: %v", chat)
 	}
 	ref := chat["space"].(map[string]any)
@@ -86,7 +85,7 @@ func TestChatSpacesAndTheirChats(t *testing.T) {
 		t.Fatalf("space ref %v", ref)
 	}
 	// Given ones win over the space's.
-	own := e.want("POST", "/chats", map[string]any{"space_id": id, "project": "PAY", "persona_id": nil}, http.StatusCreated)
+	own := e.want("POST", "/chats", map[string]any{"space_id": id, "persona_id": nil}, http.StatusCreated)
 	if own["space"] == nil {
 		t.Fatal("not in the space")
 	}

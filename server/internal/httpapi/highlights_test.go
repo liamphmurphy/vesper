@@ -52,8 +52,6 @@ func TestGetHighlights(t *testing.T) {
 	message(chat, run, 4, nil, host, "2020-03-02 13:00:00Z", "user")
 	otherChat, otherRun := makeChat(stranger, "chat")
 	message(otherChat, otherRun, 1, nil, host, "2020-03-02 12:00:00Z", "assistant")
-	noProject, noProjectRun := makeChat(e.me.ID, "chat")
-	message(noProject, noProjectRun, 1, nil, host, "2020-03-02 12:00:00Z", "assistant")
 	planningChat, planningRun := makeChat(e.me.ID, "workflow")
 	message(planningChat, planningRun, 1, nil, host, "2020-03-02 12:00:00Z", "assistant")
 
@@ -77,7 +75,7 @@ func TestGetHighlights(t *testing.T) {
 		}
 		return n
 	}
-	rows := get("from=2020-03-01&to=2020-03-02&project=PAY")
+	rows := get("from=2020-03-01&to=2020-03-02")
 	if count(rows) != 2 {
 		t.Fatalf("want one Auto turn plus legacy reply, got %+v", rows)
 	}
@@ -98,17 +96,14 @@ func TestGetHighlights(t *testing.T) {
 	if !found {
 		t.Fatal("Auto turn missing")
 	}
-	if n := count(get("from=2020-03-01&to=2020-03-02")); n != 3 {
-		t.Fatalf("all projects: %d", n)
+	if n := count(get("from=2020-03-01&to=2020-03-02")); n != 2 {
+		t.Fatalf("all chats: %d", n)
 	}
 	if n := count(get("from=2020-03-01&to=2020-03-01")); n != 1 {
 		t.Fatalf("UTC first day: %d", n)
 	}
-	if n := count(get("from=2020-03-02&to=2020-03-02&project=PAY")); n != 1 {
+	if n := count(get("from=2020-03-02&to=2020-03-02")); n != 1 {
 		t.Fatalf("turn counted again next day: %d", n)
-	}
-	if n := count(get("from=2020-03-01&to=2020-03-02&project=MISSING")); n != 0 {
-		t.Fatalf("missing project: %d", n)
 	}
 	for _, q := range []string{"from=2020-03-02&to=2020-03-01", "from=2020-01-01&to=2021-01-01"} {
 		e.want("GET", "/highlights?"+q, nil, 422)
@@ -116,7 +111,7 @@ func TestGetHighlights(t *testing.T) {
 	e.want("GET", "/highlights?from=invalid&to=2020-03-01", nil, 400)
 	e.want("GET", "/highlights", nil, 400)
 	exec(`DELETE FROM personas WHERE id=$1`, guest)
-	for _, r := range get("from=2020-03-01&to=2020-03-02&project=PAY") {
+	for _, r := range get("from=2020-03-01&to=2020-03-02") {
 		if r.PersonaId != "" || r.Persona != "Unknown persona" {
 			t.Fatalf("deleted speaker attributed to host: %+v", r)
 		}

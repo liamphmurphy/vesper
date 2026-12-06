@@ -106,7 +106,7 @@ func TestWikiIndexes(t *testing.T) {
 	}
 
 	// Citations: reads grouped by run, chats resolved, run-less reads apart.
-	atlas, err := q.CreateAgent(ctx, store.CreateAgentParams{WorkspaceID: ws, Name: "Atlas", Handle: "atlas", Role: "Engineer", Status: "active", Kind: "agent"})
+	atlas, err := q.CreateAgent(ctx, store.CreateAgentParams{WorkspaceID: ws, Name: "Atlas", Handle: "atlas", Role: "Engineer", Status: "idle", Kind: "main"})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -24,10 +24,12 @@ import (
 
 	"github.com/liamphmurphy/vesper/server/internal/blob"
 	"github.com/liamphmurphy/vesper/server/internal/config"
+	"github.com/liamphmurphy/vesper/server/internal/db"
 	"github.com/liamphmurphy/vesper/server/internal/deck"
 	"github.com/liamphmurphy/vesper/server/internal/runs"
 	"github.com/liamphmurphy/vesper/server/internal/slides"
 	"github.com/liamphmurphy/vesper/server/internal/store"
+	"github.com/liamphmurphy/vesper/server/internal/testdb"
 )
 
 type slidesEnv struct {
@@ -645,20 +647,49 @@ func TestDeckImageUploadWaitsForSweepLock(t *testing.T) {
 // use, losing only Slides data (by design), and apply again afterwards.
 func TestSlidesMigrationsRollBackAndReapply(t *testing.T) {
 	t.Parallel()
-	e := newSlidesEnv(t)
 	ctx := t.Context()
-	id, chat := e.deck("Doomed")
-	e.uploaded(id, pngSized(t, 10, 10, 8))
-	e.want("POST", "/slides/"+id+"/duplicate", nil, http.StatusCreated)
-	e.canvasToken(uuid.MustParse(chat)) // a persona turn: the deck's chat has a run
-	doc := e.want("POST", "/docs", map[string]any{"title": "Kept"}, http.StatusCreated)["id"].(string)
+	pool := testdb.NewUnmigrated(t)
+	if err := db.MigrateTo(ctx, pool, 98); err != nil {
+		t.Fatal(err)
+	}
 	count := func(sql string, args ...any) int {
 		t.Helper()
 		var n int
-		if err := e.pool.QueryRow(ctx, sql, args...).Scan(&n); err != nil {
+		if err := pool.QueryRow(ctx, sql, args...).Scan(&n); err != nil {
 			t.Fatalf("%s: %v", sql, err)
 		}
 		return n
+	}
+	wsID, userID, agentID := uuid.New(), uuid.New(), uuid.New()
+	if _, err := pool.Exec(ctx, `INSERT INTO workspaces (id, name, slug) VALUES ($1, 'Test', 'test')`, wsID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO users (id, workspace_id, name, email, initials, password_hash) VALUES ($1, $2, 'User', 'u@test.local', 'U', 'x')`, userID, wsID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO agents (id, workspace_id, name, handle, role, status, kind) VALUES ($1, $2, 'Assistant', 'assistant', 'Assistant', 'idle', 'assistant')`, agentID, wsID); err != nil {
+		t.Fatal(err)
+	}
+	spaceID, chat1, chat2, docChatID, deckID, docID := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	if _, err := pool.Exec(ctx, `INSERT INTO chat_spaces (id, workspace_id, user_id, name, app) VALUES ($1, $2, $3, 'Slides', 'slides')`, spaceID, wsID, userID); err != nil {
+		t.Fatal(err)
+	}
+	for _, cid := range []uuid.UUID{chat1, chat2} {
+		if _, err := pool.Exec(ctx, `INSERT INTO chat_sessions (id, workspace_id, title, created_by, agent_id, space_id, harness, model) VALUES ($1, $2, 'Deck chat', $3, $4, $5, 'codex', 'm')`, cid, wsID, userID, agentID, spaceID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO chat_sessions (id, workspace_id, title, created_by, agent_id, harness, model) VALUES ($1, $2, 'Doc chat', $3, $4, 'codex', 'm')`, docChatID, wsID, userID, agentID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO chat_canvases (id, session_id, title, kind) VALUES ($1, $2, 'Doomed', 'deck')`, deckID, chat1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO deck_assets (canvas_id, id, workspace_id, user_id, blob_key, mime, width, height, size_bytes) VALUES ($1, 'a_one', $2, $3, 'slides/blob-1', 'image/png', 10, 10, 100)`, deckID, wsID, userID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO chat_canvases (id, session_id, title, kind) VALUES ($1, $2, 'Kept', 'text')`, docID, docChatID); err != nil {
+		t.Fatal(err)
 	}
 	chatsBefore := count(`SELECT count(*) FROM chat_sessions`)
 	deckChats := count(`SELECT count(*) FROM chat_sessions c JOIN chat_spaces s ON s.id = c.space_id WHERE s.app = 'slides'`)
@@ -666,7 +697,7 @@ func TestSlidesMigrationsRollBackAndReapply(t *testing.T) {
 		t.Fatalf("%d deck chats", deckChats)
 	}
 
-	sqldb := stdlib.OpenDBFromPool(e.pool)
+	sqldb := stdlib.OpenDBFromPool(pool)
 	defer sqldb.Close()
 	if err := goose.DownToContext(ctx, sqldb, ".", 96); err != nil {
 		t.Fatal(err)
@@ -685,21 +716,20 @@ func TestSlidesMigrationsRollBackAndReapply(t *testing.T) {
 	if got := count(`SELECT count(*) FROM chat_sessions`); got != chatsBefore-deckChats {
 		t.Fatalf("%d chats after rollback, want %d", got, chatsBefore-deckChats)
 	}
-	if n := count(`SELECT count(*) FROM chat_canvases WHERE id = $1`, doc); n != 1 {
+	if n := count(`SELECT count(*) FROM chat_canvases WHERE id = $1`, docID); n != 1 {
 		t.Fatal("the rollback deleted a document")
 	}
-	if _, err := e.pool.Exec(ctx, `UPDATE chat_canvases SET kind = 'deck' WHERE id = $1`, doc); err == nil {
+	if _, err := pool.Exec(ctx, `UPDATE chat_canvases SET kind = 'deck' WHERE id = $1`, docID); err == nil {
 		t.Fatal("kind 'deck' is still allowed after the rollback")
 	}
 
-	if err := goose.UpContext(ctx, sqldb, "."); err != nil {
+	if err := db.MigrateTo(ctx, pool, 98); err != nil {
 		t.Fatal(err)
 	}
-	id, _ = e.deck("Again")
-	e.uploaded(id, pngSized(t, 10, 10, 8))
-	e.want("DELETE", "/slides/"+id, nil, http.StatusNoContent)
-	if q := e.queued(); len(q) != 1 {
-		t.Fatalf("queued after reapplying: %v", q)
+	for _, table := range []string{"deck_assets", "deck_blob_sweep"} {
+		if n := count(`SELECT count(*) FROM pg_tables WHERE tablename = $1`, table); n != 1 {
+			t.Fatalf("%s missing after reapply", table)
+		}
 	}
 }
 

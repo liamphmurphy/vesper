@@ -55,7 +55,7 @@ func TestGetCosts(t *testing.T) {
 	}
 	ws := user.WorkspaceID
 	mkAgent := func(name, handle string) store.Agent {
-		a, err := q.CreateAgent(ctx, store.CreateAgentParams{WorkspaceID: ws, Name: name, Handle: handle, Role: "Engineer", Status: "active", Kind: "agent"})
+		a, err := q.CreateAgent(ctx, store.CreateAgentParams{WorkspaceID: ws, Name: name, Handle: handle, Role: "Engineer", Status: "idle", Kind: "main"})
 		if err != nil {
 			t.Fatal(err)
 		}
