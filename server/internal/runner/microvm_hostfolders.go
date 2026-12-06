@@ -12,10 +12,12 @@ import (
 )
 
 const (
-	hostWorkspaceMarker    = "host_workspace"
-	maxHostGitPointerBytes = 64 << 10
-	maxNestedGitDirDepth   = 8
-	safeHostGitAttributes  = "# Managed by Vesper to neutralize repo-defined diff/filter/merge drivers on the host.\n* !diff !filter !merge\n"
+	hostWorkspaceMarker          = "host_workspace"
+	maxHostGitPointerBytes       = 64 << 10
+	maxNestedGitDirDepth         = 8
+	maxHostWorkspaceGitScanDepth = 8
+	maxHostWorkspaceGitScanDirs  = 4096
+	safeHostGitAttributes        = "# Managed by Vesper to neutralize repo-defined diff/filter/merge drivers on the host.\n* !diff !filter !merge\n"
 )
 
 // dangerousHostGitConfigRegexp matches repository-local git config keys that can
@@ -92,49 +94,6 @@ func (b *MicroVM) ensureSafeHostGitConfig(hostDir string) {
 		return
 	}
 
-	gitInfo, err := root.Lstat(".git")
-	if err != nil {
-		return
-	}
-
-	var relGitDir, absGitDir string
-	switch {
-	case gitInfo.Mode()&os.ModeSymlink != 0:
-		// Never follow or modify the symlink target; remove the symlink inside
-		// hostDir so host git cannot follow it to an attacker-controlled dir.
-		_ = root.Remove(".git")
-		return
-	case gitInfo.IsDir():
-		realGit, rerr := filepath.EvalSymlinks(filepath.Join(realHost, ".git"))
-		if rerr != nil || realGit != filepath.Join(realHost, ".git") {
-			return
-		}
-		relGitDir = ".git"
-		absGitDir = realGit
-	case gitInfo.Mode().IsRegular():
-		raw, rerr := readRootFileBounded(root, ".git", maxHostGitPointerBytes)
-		if rerr != nil {
-			_ = root.Remove(".git")
-			return
-		}
-		line := firstLine(string(raw))
-		if !strings.HasPrefix(line, "gitdir:") {
-			return
-		}
-		target := strings.TrimSpace(strings.TrimPrefix(line, "gitdir:"))
-		var ok bool
-		relGitDir, absGitDir, ok = resolveSafeInRoot(root, realHost, ".", target)
-		if !ok {
-			// External, symlinked, or invalid gitdir pointer: never touch the
-			// target, and remove the .git pointer inside hostDir.
-			_ = root.Remove(".git")
-			return
-		}
-	default:
-		_ = root.Remove(".git")
-		return
-	}
-
 	gitBin, gerr := exec.LookPath("git")
 	if gerr != nil {
 		return
@@ -182,7 +141,91 @@ func (b *MicroVM) ensureSafeHostGitConfig(hostDir string) {
 		sanitizeNestedGitDirs(root, realHost, filepath.Join(relDir, "worktrees"), 0, sanitizeGitDir)
 	}
 
-	sanitizeGitDir(relGitDir, absGitDir)
+	sanitizeDotGitEntry := func(dotGitRel string) {
+		gitInfo, err := root.Lstat(dotGitRel)
+		if err != nil {
+			return
+		}
+		switch {
+		case gitInfo.Mode()&os.ModeSymlink != 0:
+			// Never follow or modify the symlink target; remove the symlink inside
+			// hostDir so host git cannot follow it to an attacker-controlled dir.
+			_ = root.Remove(dotGitRel)
+		case gitInfo.IsDir():
+			expectedAbs := filepath.Join(realHost, dotGitRel)
+			realGit, rerr := filepath.EvalSymlinks(expectedAbs)
+			if rerr != nil || realGit != expectedAbs {
+				return
+			}
+			sanitizeGitDir(dotGitRel, realGit)
+		case gitInfo.Mode().IsRegular():
+			raw, rerr := readRootFileBounded(root, dotGitRel, maxHostGitPointerBytes)
+			if rerr != nil {
+				_ = root.Remove(dotGitRel)
+				return
+			}
+			line := firstLine(string(raw))
+			if !strings.HasPrefix(line, "gitdir:") {
+				return
+			}
+			target := strings.TrimSpace(strings.TrimPrefix(line, "gitdir:"))
+			parentRel := filepath.Dir(dotGitRel)
+			relGitDir, absGitDir, ok := resolveSafeInRoot(root, realHost, parentRel, target)
+			if !ok {
+				// External, symlinked, or invalid gitdir pointer: never touch the
+				// target, and remove the .git pointer inside hostDir.
+				_ = root.Remove(dotGitRel)
+				return
+			}
+			sanitizeGitDir(relGitDir, absGitDir)
+		default:
+			_ = root.Remove(dotGitRel)
+		}
+	}
+
+	// Walk the shared workspace (bounded by depth and directory count, never
+	// following symlinks) so both the top-level .git and any guest-created
+	// nested repositories or .git pointer files in subdirectories are sanitized.
+	scanned := 0
+	walkHostWorkspaceForGit(root, ".", 0, &scanned, sanitizeDotGitEntry)
+}
+
+func walkHostWorkspaceForGit(root *os.Root, relDir string, depth int, scanned *int, onDotGit func(dotGitRel string)) {
+	if depth > maxHostWorkspaceGitScanDepth || *scanned >= maxHostWorkspaceGitScanDirs {
+		return
+	}
+	*scanned++
+	dir, err := root.Open(relDir)
+	if err != nil {
+		return
+	}
+	entries, rerr := dir.ReadDir(-1)
+	_ = dir.Close()
+	if rerr != nil {
+		return
+	}
+	var subdirs []string
+	for _, entry := range entries {
+		name := entry.Name()
+		childRel := name
+		if relDir != "." {
+			childRel = filepath.Join(relDir, name)
+		}
+		if name == ".git" {
+			onDotGit(childRel)
+			continue
+		}
+		if entry.Type()&os.ModeSymlink != 0 || !entry.IsDir() {
+			continue
+		}
+		subdirs = append(subdirs, childRel)
+	}
+	for _, sub := range subdirs {
+		if *scanned >= maxHostWorkspaceGitScanDirs {
+			return
+		}
+		walkHostWorkspaceForGit(root, sub, depth+1, scanned, onDotGit)
+	}
 }
 
 func sanitizeHostGitConfigFile(root *os.Root, gitBin string, gitEnv []string, relDir, absDir, cfgName string, createIfMissing bool) {
