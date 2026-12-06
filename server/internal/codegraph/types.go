@@ -33,10 +33,13 @@ const (
 
 // Language constants identify supported source languages.
 const (
-	LangGo    = "go"
-	LangSwift = "swift"
-	LangTS    = "ts"
-	LangJS    = "js"
+	LangGo     = "go"
+	LangSwift  = "swift"
+	LangTS     = "ts"
+	LangJS     = "js"
+	LangKotlin = "kotlin"
+	LangPython = "python"
+	LangRust   = "rust"
 )
 
 const (
@@ -91,6 +94,9 @@ type ParsedFile struct {
 }
 
 // ParseFile parses a single source file into a ParsedFile based on its extension.
+// When the vesper-codegraph Rust sidecar is available it uses tree-sitter AST
+// parsing (supporting Go, Swift, TypeScript/TSX, JavaScript/JSX, Kotlin,
+// Python, and Rust); otherwise it falls back to the built-in pure-Go parsers.
 // It never panics on malformed or partial source files.
 func ParseFile(relPath string, content []byte) *ParsedFile {
 	norm := normalizeRelPath(relPath)
@@ -98,7 +104,15 @@ func ParseFile(relPath string, content []byte) *ParsedFile {
 	if lang == "" {
 		return &ParsedFile{Path: norm}
 	}
+	if parsed, ok := parseFilesViaSidecar([]FileEntry{{Path: norm, Content: content}}); ok {
+		if pf, exists := parsed[norm]; exists && pf != nil {
+			return pf
+		}
+	}
+	return parseFileGo(norm, lang, content)
+}
 
+func parseFileGo(norm, lang string, content []byte) *ParsedFile {
 	switch lang {
 	case LangGo:
 		return parseGoFile(norm, content)
@@ -131,6 +145,12 @@ func languageForPath(relPath string) string {
 		return LangTS
 	case ".js", ".jsx":
 		return LangJS
+	case ".kt", ".kts":
+		return LangKotlin
+	case ".py":
+		return LangPython
+	case ".rs":
+		return LangRust
 	default:
 		return ""
 	}

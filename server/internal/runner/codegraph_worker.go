@@ -567,8 +567,8 @@ func parseGitPorcelainPaths(out string) (dirty, deleted []string) {
 func (r *Runner) readAllCodeGraphFilesExec(ctx context.Context, ws, dir string, env map[string]string) ([]codegraph.FileEntry, error) {
 	script := fmt.Sprintf(`python3 - <<'PY'
 import base64, os, sys
-ignored = {"vendor", "node_modules", ".git", "dist", "build", ".build", ".vesper-run", ".lazyagents", "third_party"}
-exts = {".go", ".swift", ".ts", ".tsx", ".js", ".jsx"}
+ignored = {"vendor", "node_modules", ".git", "dist", "build", ".build", ".vesper-run", ".lazyagents", "third_party", "target", "__pycache__", ".venv", ".gradle"}
+exts = {".go", ".swift", ".ts", ".tsx", ".js", ".jsx", ".kt", ".kts", ".py", ".rs"}
 max_size = %d
 max_files = %d
 count = 0
@@ -719,6 +719,10 @@ var ripgrepIgnoredGlobs = []string{
 	"!.vesper-run/**",
 	"!.lazyagents/**",
 	"!third_party/**",
+	"!target/**",
+	"!__pycache__/**",
+	"!.venv/**",
+	"!.gradle/**",
 }
 
 func (r *Runner) runCodeGraphGrep(ctx context.Context, ws, dir string, params codegraph.GrepQuery, env map[string]string) (codegraph.GrepResult, error) {
@@ -777,6 +781,9 @@ func (r *Runner) runCodeGraphGrep(ctx context.Context, ws, dir string, params co
 }
 
 func runLocalGrep(ctx context.Context, root string, params codegraph.GrepQuery) ([]codegraph.RawGrepHit, bool, string, error) {
+	if hits, trunc, used, err := codegraph.GrepDirSidecar(root, params, codegraph.DefaultMaxRawGrepHits); used {
+		return hits, trunc, "vesper-codegraph", err
+	}
 	rgBin, err := exec.LookPath("rg")
 	if err != nil {
 		hits, trunc, serr := codegraph.ScanDirGrep(root, params, codegraph.DefaultMaxRawGrepHits)
