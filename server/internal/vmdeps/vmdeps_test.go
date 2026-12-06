@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestValidNixAttr(t *testing.T) {
@@ -99,5 +100,79 @@ func TestWorkspaceConfigToolboxAndRegistry(t *testing.T) {
 	}
 	if !strings.Contains(string(reg), DefaultNixpkgsRev) || !strings.Contains(string(reg), `"nixpkgs"`) {
 		t.Fatalf("unexpected registry json: %s", string(reg))
+	}
+}
+
+func TestWorkspaceConfigSelfHealsLegacyRevAndTracksAutoUpdate(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+
+	// Empty config defaults to nixos-unstable, auto_update=true, bi-weekly (14d).
+	def := ParseWorkspaceConfig(nil)
+	if def.NixpkgsChannel != "nixos-unstable" || def.NixpkgsRev != DefaultNixpkgsRev || !def.AutoUpdate || def.RefreshIntervalDays != 14 {
+		t.Fatalf("unexpected default config: %+v", def)
+	}
+	if !def.NeedsRefresh(now) {
+		t.Fatal("default config with nil PinnedAt should need bootstrap refresh")
+	}
+
+	// Legacy placeholder SHA paired with nixos-25.05 self-heals to nixos-unstable
+	// + real compiled-in fallback and clears PinnedAt for immediate bootstrap.
+	legacyRaw := []byte(`{"nixpkgs_channel":"nixos-25.05","nixpkgs_rev":"` + LegacyInvalidNixpkgsRev + `","pinned_at":"2026-12-05T00:00:00Z","approved_toolbox":["jq"]}`)
+	healed := ParseWorkspaceConfig(legacyRaw)
+	if healed.NixpkgsChannel != DefaultNixpkgsChannel || healed.NixpkgsRev != DefaultNixpkgsRev {
+		t.Fatalf("expected self-heal to nixos-unstable + real fallback, got %+v", healed)
+	}
+	if healed.PinnedAt != nil || !healed.AutoUpdate || !healed.NeedsRefresh(now) {
+		t.Fatalf("healed config should bootstrap refresh: %+v", healed)
+	}
+	if len(healed.ApprovedToolbox) != 1 || healed.ApprovedToolbox[0] != "jq" {
+		t.Fatalf("toolbox should be preserved on self-heal: %+v", healed.ApprovedToolbox)
+	}
+
+	// Explicit auto_update=false and custom pin must be preserved.
+	manualRaw := []byte(`{"nixpkgs_channel":"nixos-25.05","nixpkgs_rev":"deadbeef1234","auto_update":false,"refresh_interval_days":7}`)
+	manual := ParseWorkspaceConfig(manualRaw)
+	if manual.AutoUpdate || manual.NixpkgsChannel != "nixos-25.05" || manual.NixpkgsRev != "deadbeef1234" || manual.RefreshIntervalDays != 7 {
+		t.Fatalf("explicit manual config not preserved: %+v", manual)
+	}
+	if manual.NeedsRefresh(now) {
+		t.Fatal("manual config with auto_update=false must not auto-refresh")
+	}
+
+	// ApplyResolvedRev records PreviousNixpkgsRev when rev advances and updates PinnedAt.
+	const revA = "1111111111111111111111111111111111111111"
+	const revB = "2222222222222222222222222222222222222222"
+	cfg1, changed, err := def.ApplyResolvedRev(revA, now)
+	if err != nil || !changed || cfg1.NixpkgsRev != revA || cfg1.PreviousNixpkgsRev != DefaultNixpkgsRev {
+		t.Fatalf("ApplyResolvedRev(revA) = %+v changed=%v err=%v", cfg1, changed, err)
+	}
+	if cfg1.NeedsRefresh(now.Add(13 * 24 * time.Hour)) {
+		t.Fatal("should not refresh before 14 days")
+	}
+	if !cfg1.NeedsRefresh(now.Add(14 * 24 * time.Hour)) {
+		t.Fatal("should refresh once 14 days have elapsed")
+	}
+
+	// Re-resolving the same rev keeps PreviousNixpkgsRev and stamps PinnedAt.
+	cfgSame, changed, err := cfg1.ApplyResolvedRev(revA, now.Add(15*24*time.Hour))
+	if err != nil || changed || cfgSame.PreviousNixpkgsRev != DefaultNixpkgsRev {
+		t.Fatalf("ApplyResolvedRev(same) = %+v changed=%v err=%v", cfgSame, changed, err)
+	}
+
+	// Advancing to revB saves revA as PreviousNixpkgsRev; Rollback swaps back and pauses auto_update.
+	cfg2, changed, err := cfg1.ApplyResolvedRev(revB, now.Add(15*24*time.Hour))
+	if err != nil || !changed || cfg2.NixpkgsRev != revB || cfg2.PreviousNixpkgsRev != revA {
+		t.Fatalf("ApplyResolvedRev(revB) = %+v changed=%v err=%v", cfg2, changed, err)
+	}
+	rolled, err := cfg2.Rollback(now.Add(16 * 24 * time.Hour))
+	if err != nil {
+		t.Fatalf("Rollback err = %v", err)
+	}
+	if rolled.NixpkgsRev != revA || rolled.PreviousNixpkgsRev != revB || rolled.AutoUpdate {
+		t.Fatalf("unexpected rollback state: %+v", rolled)
+	}
+	if rolled.NeedsRefresh(now.Add(100 * 24 * time.Hour)) {
+		t.Fatal("rolled back config must pause auto_update so runner does not re-advance")
 	}
 }
