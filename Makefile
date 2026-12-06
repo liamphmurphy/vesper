@@ -3,7 +3,7 @@
 # headless design worker on the host against a local Postgres for development.
 SHELL := /bin/bash
 
-.PHONY: help signin dev-infra dev-infra-stop stop-dev dev api worker worker-deps runner gen gen-check test test-server test-server-shard test-server-changed test-worker test-mac test-mac-changed build-ios lint lint-server lint-macos lint-worker lint-vendor-agnostic build build-server reset mac-app mac-golden
+.PHONY: help signin dev-infra dev-infra-stop stop-dev dev api worker worker-deps runner gen gen-check test test-server test-server-shard test-server-changed test-worker test-rust test-mac test-mac-changed build-ios lint lint-server lint-rust lint-macos lint-worker lint-vendor-agnostic build build-server build-rust reset mac-app mac-golden
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-13s %s\n", $$1, $$2}'
@@ -92,6 +92,9 @@ test-worker: worker-deps ## Typecheck the design worker and run its unit tests
 	cd design-worker && npm run typecheck
 	cd design-worker && npm test
 
+test-rust: ## Run Rust sidecar unit tests (vesper-sandbox, vesper-codegraph)
+	cargo test --manifest-path rust/Cargo.toml --workspace
+
 test-mac: ## Build and run the macOS app Swift tests (macos/Makefile)
 	$(MAKE) -C macos check
 
@@ -125,6 +128,10 @@ lint-macos: ## Check macOS/iOS Swift sources for Xcode-incompatible @main in mai
 lint-worker: worker-deps ## Typecheck the design worker
 	cd design-worker && npm run typecheck
 
+lint-rust: ## Run cargo fmt --check and clippy on the Rust sidecars
+	cargo fmt --manifest-path rust/Cargo.toml --all -- --check
+	cargo clippy --manifest-path rust/Cargo.toml --workspace --all-targets -- -D warnings
+
 lint-vendor-agnostic: ## Verify new Vesper tooling and features are vendor-agnostic across harnesses
 	@scripts/lint-vendor-agnostic.sh
 
@@ -133,7 +140,10 @@ lint: lint-server lint-macos lint-worker lint-vendor-agnostic ## Run all static 
 build-server: ## Build all Go server packages
 	cd server && go build ./...
 
-build: build-server worker-deps ## Build server and design-worker
+build-rust: ## Build release Rust sidecar binaries (vesper-sandbox, vesper-codegraph)
+	cargo build --manifest-path rust/Cargo.toml --release --bins
+
+build: build-server build-rust worker-deps ## Build server, Rust sidecars, and design-worker
 	cd design-worker && npm run build
 
 reset: ## Stop the dev Postgres and delete all local dev data (.dev/pgdata, blobs)

@@ -33,6 +33,10 @@ var ignoredDirs = map[string]bool{
 	".vesper-run":  true,
 	".lazyagents":  true,
 	"third_party":  true,
+	"target":       true,
+	"__pycache__":  true,
+	".venv":        true,
+	".gradle":      true,
 }
 
 // SupportedFile reports whether relPath is a supported source file outside
@@ -112,43 +116,52 @@ func BuildFromFiles(commit string, files []FileEntry) *Index {
 		valid = append(valid, FileEntry{Path: norm, Content: f.Content})
 	}
 
-	parsed := make(map[string]*ParsedFile, len(valid))
-	if len(valid) < 32 {
-		for _, f := range valid {
-			parsed[f.Path] = ParseFile(f.Path, f.Content)
-		}
-	} else {
-		results := make([]*ParsedFile, len(valid))
-		workers := runtime.GOMAXPROCS(0)
-		if workers < 2 {
-			workers = 2
-		}
-		if workers > len(valid) {
-			workers = len(valid)
-		}
-		jobs := make(chan int, len(valid))
-		for i := range valid {
-			jobs <- i
-		}
-		close(jobs)
-
-		var wg sync.WaitGroup
-		wg.Add(workers)
-		for w := 0; w < workers; w++ {
-			go func() {
-				defer wg.Done()
-				for i := range jobs {
-					results[i] = ParseFile(valid[i].Path, valid[i].Content)
-				}
-			}()
-		}
-		wg.Wait()
-		for i, pf := range results {
-			parsed[valid[i].Path] = pf
-		}
+	parsed, ok := parseFilesViaSidecar(valid)
+	if !ok {
+		parsed = parseFilesBatchGo(valid)
 	}
 
 	return buildIndexFromParsed(commit, 0, parsed)
+}
+
+func parseFilesBatchGo(valid []FileEntry) map[string]*ParsedFile {
+	parsed := make(map[string]*ParsedFile, len(valid))
+	if len(valid) < 32 {
+		for _, f := range valid {
+			parsed[f.Path] = parseFileGo(f.Path, languageForPath(f.Path), f.Content)
+		}
+		return parsed
+	}
+	results := make([]*ParsedFile, len(valid))
+	workers := runtime.GOMAXPROCS(0)
+	if workers < 2 {
+		workers = 2
+	}
+	if workers > len(valid) {
+		workers = len(valid)
+	}
+	jobs := make(chan int, len(valid))
+	for i := range valid {
+		jobs <- i
+	}
+	close(jobs)
+
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for w := 0; w < workers; w++ {
+		go func() {
+			defer wg.Done()
+			for i := range jobs {
+				f := valid[i]
+				results[i] = parseFileGo(f.Path, languageForPath(f.Path), f.Content)
+			}
+		}()
+	}
+	wg.Wait()
+	for i, pf := range results {
+		parsed[valid[i].Path] = pf
+	}
+	return parsed
 }
 
 // ReadDirFiles walks root and reads up to MaxFiles supported source files
@@ -223,6 +236,7 @@ func (idx *Index) Overlay(dirty []FileEntry, deleted []string) *Index {
 		delete(nextFiles, norm)
 		touched[norm] = struct{}{}
 	}
+	toParse := make([]FileEntry, 0, len(dirty))
 	for _, f := range dirty {
 		norm := normalizeRelPath(f.Path)
 		if norm == "" {
@@ -233,7 +247,16 @@ func (idx *Index) Overlay(dirty []FileEntry, deleted []string) *Index {
 			delete(nextFiles, norm)
 			continue
 		}
-		nextFiles[norm] = ParseFile(norm, f.Content)
+		toParse = append(toParse, FileEntry{Path: norm, Content: f.Content})
+	}
+	if len(toParse) > 0 {
+		parsed, ok := parseFilesViaSidecar(toParse)
+		if !ok {
+			parsed = parseFilesBatchGo(toParse)
+		}
+		for p, pf := range parsed {
+			nextFiles[p] = pf
+		}
 	}
 
 	return buildIndexFromParsed(idx.Commit, len(touched), nextFiles)

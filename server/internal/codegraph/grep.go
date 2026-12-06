@@ -186,6 +186,10 @@ func ClassifyFile(relPath string) string {
 		strings.HasSuffix(base, ".spec.tsx") ||
 		strings.HasSuffix(base, ".spec.js") ||
 		strings.HasSuffix(base, ".spec.jsx") ||
+		strings.HasSuffix(base, "_test.py") ||
+		(strings.HasPrefix(base, "test_") && strings.HasSuffix(base, ".py")) ||
+		strings.HasSuffix(base, "test.kt") ||
+		strings.HasSuffix(base, "tests.kt") ||
 		strings.Contains(lower, "/__tests__/") ||
 		strings.Contains(lower, "/testdata/") ||
 		strings.HasPrefix(lower, "testdata/") ||

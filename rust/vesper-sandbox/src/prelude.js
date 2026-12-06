@@ -1,5 +1,5 @@
 // prelude.js runs in every fresh sandbox before the script. It takes the
-// host functions Go registered into this closure, removes them and everything
+// host functions registered into this closure, removes them and everything
 // else that reaches outside the sandbox from the global object, and leaves the
 // script `tools` and `console`.
 "use strict";
@@ -9,17 +9,36 @@
   const hostLog = g.__vesper_log;
   const toolNames = JSON.parse(g.__vesper_tools);
 
-  // QuickJS's libc helpers reach the host clock and filesystem, and timers
-  // throttle promise jobs in its event loop. eval and the Function
-  // constructors would let a script assemble an import() the Go-side source
-  // check never saw.
+  // eval and the Function constructors are disabled so a script can't
+  // dynamically assemble code at run time.
   const refuse = function () {
     throw new TypeError("run_script can't generate code at run time");
   };
   for (const f of [function () {}, async function () {}, function* () {}, async function* () {}]) {
-    Object.defineProperty(Object.getPrototypeOf(f), "constructor", { value: refuse, writable: false, configurable: false });
+    Object.defineProperty(Object.getPrototypeOf(f), "constructor", {
+      value: refuse,
+      writable: false,
+      configurable: false,
+    });
   }
-  for (const name of ["__vesper_call", "__vesper_wait", "__vesper_log", "__vesper_tools", "std", "os", "bjson", "print", "navigator", "scriptArgs", "setTimeout", "clearTimeout", "setInterval", "clearInterval", "eval", "Function"]) {
+  for (const name of [
+    "__vesper_call",
+    "__vesper_wait",
+    "__vesper_log",
+    "__vesper_tools",
+    "std",
+    "os",
+    "bjson",
+    "print",
+    "navigator",
+    "scriptArgs",
+    "setTimeout",
+    "clearTimeout",
+    "setInterval",
+    "clearInterval",
+    "eval",
+    "Function",
+  ]) {
     delete g[name];
   }
 
@@ -69,15 +88,30 @@
     value: async function (main) {
       if (started) throw new TypeError("__vesper_run is internal to run_script");
       started = true;
-      let done = false, failed = false, value, error;
-      main().then((v) => { done = true; value = v; }, (e) => { done = true; failed = true; error = e; });
+      let done = false,
+        failed = false,
+        value,
+        error;
+      main().then(
+        (v) => {
+          done = true;
+          value = v;
+        },
+        (e) => {
+          done = true;
+          failed = true;
+          error = e;
+        }
+      );
       let idle = 0;
       while (!done) {
         for (let i = 0; i < SETTLE_LAPS && !done; i++) await null;
         if (done) break;
         if (pending.size === 0) {
           idle += SETTLE_LAPS;
-          if (idle > IDLE_LAPS) throw new Error("the script is awaiting something no tool call will settle");
+          if (idle > IDLE_LAPS) {
+            throw new Error("the script is awaiting something no tool call will settle");
+          }
           continue;
         }
         idle = 0;
