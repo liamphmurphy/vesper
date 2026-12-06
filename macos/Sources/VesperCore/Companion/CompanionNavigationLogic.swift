@@ -70,6 +70,7 @@ public enum CompanionRouteLogic: Sendable {
         case spaces
         case space(id: String)
         case calendar
+        case maps
         case activityWork
     }
 
@@ -94,6 +95,8 @@ public enum CompanionRouteLogic: Sendable {
             return .space(id: parts[1])
         case ("calendar", 1):
             return .calendar
+        case ("maps", 1):
+            return .maps
         case ("tickets", 2), ("epics", 2):
             return .activityWork
         default:
