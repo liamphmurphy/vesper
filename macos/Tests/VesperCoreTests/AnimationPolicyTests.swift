@@ -50,9 +50,14 @@ final class AnimationPolicyTests: XCTestCase {
         XCTAssertEqual(working.preferred, 120)
 
         let idle = AnimationPolicy.displayLinkFrameRate(working: false, lowPowerMode: false)
-        XCTAssertEqual(idle.minimum, 60)
-        XCTAssertEqual(idle.maximum, 120)
-        XCTAssertEqual(idle.preferred, 120)
+        XCTAssertEqual(idle.minimum, 24)
+        XCTAssertEqual(idle.maximum, 30)
+        XCTAssertEqual(idle.preferred, 30)
+
+        let lowPowerIdle = AnimationPolicy.displayLinkFrameRate(working: false, lowPowerMode: true)
+        XCTAssertEqual(lowPowerIdle.minimum, 24)
+        XCTAssertEqual(lowPowerIdle.maximum, 30)
+        XCTAssertEqual(lowPowerIdle.preferred, 30)
 
         let lowPowerWorking = AnimationPolicy.displayLinkFrameRate(working: true, lowPowerMode: true)
         XCTAssertEqual(lowPowerWorking.minimum, 30)
@@ -64,6 +69,10 @@ final class AnimationPolicyTests: XCTestCase {
         XCTAssertEqual(external.minimum, 60)
         XCTAssertEqual(external.maximum, 60)
         XCTAssertEqual(external.preferred, 60)
+
+        // Idle profile stays capped at 30Hz on both 60Hz external and 120Hz ProMotion panels.
+        XCTAssertEqual(idle.clamped(toScreenMaxFPS: 60), idle)
+        XCTAssertEqual(idle.clamped(toScreenMaxFPS: 120), idle)
 
         // Clamping onto a 120Hz ProMotion panel preserves the full 80–120Hz range.
         let proMotion = working.clamped(toScreenMaxFPS: 120)
