@@ -476,6 +476,12 @@ struct MapPlacesView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
+                } else if pendingOfflineCount > 0 {
+                    NavigationLink(value: MoreRoute.offlineQueue) {
+                        Text("Queue").font(.caption.weight(.semibold))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
                 }
             }
         }

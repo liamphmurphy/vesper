@@ -16,6 +16,7 @@ enum MoreRoute: Hashable {
     case learn
     case library
     case connection
+    case offlineQueue
     case diagnostics
 }
 

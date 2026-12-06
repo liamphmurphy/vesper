@@ -60,6 +60,24 @@ struct MoreView: View {
                             }
                         }
                     }
+                    NavigationLink(value: MoreRoute.offlineQueue) {
+                        HStack {
+                            Label("Offline Sync Queue", systemImage: "arrow.triangle.2.circlepath.circle")
+                            Spacer()
+                            if connection.offlineQueue.pendingCount > 0 {
+                                Text("\(connection.offlineQueue.pendingCount)")
+                                    .font(.caption.weight(.semibold).monospacedDigit())
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 2)
+                                    .background(Color.orange.opacity(0.18), in: Capsule())
+                                    .foregroundStyle(.orange)
+                            } else {
+                                Text("Synced")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
                     NavigationLink(value: MoreRoute.diagnostics) {
                         Label("Diagnostics", systemImage: "stethoscope")
                     }
@@ -82,6 +100,8 @@ struct MoreView: View {
                     LibraryView(connection: connection)
                 case .connection:
                     CompanionSettingsView(connection: connection)
+                case .offlineQueue:
+                    OfflineQueueView(connection: connection)
                 case .diagnostics:
                     DiagnosticsView()
                 }

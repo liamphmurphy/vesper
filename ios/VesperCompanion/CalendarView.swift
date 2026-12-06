@@ -340,6 +340,13 @@ struct CalendarView: View {
                         .buttonStyle(.borderedProminent)
                         .controlSize(.small)
                         .disabled(connection.offlineQueue.isFlushing)
+                    } else if pendingCalendarSyncCount > 0 {
+                        NavigationLink(value: MoreRoute.offlineQueue) {
+                            Text("Queue")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
                     }
                 }
                 .padding(.vertical, 2)
