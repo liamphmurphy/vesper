@@ -101,6 +101,34 @@ func SectionText(md, anchor string) (string, bool) {
 	return "", false
 }
 
+// isRule reports a thematic break: three or more of the same -, * or _,
+// optionally spaced ("---", "* * *").
+func isRule(trimmed string) bool {
+	t := strings.ReplaceAll(trimmed, " ", "")
+	if len(t) < 3 || !strings.ContainsRune("-*_", rune(t[0])) {
+		return false
+	}
+	return strings.Trim(t, t[:1]) == ""
+}
+
+// frontmatterEnd is the index of the first line after a leading "---" block
+// with no blank line in it, or 0 when the body doesn't open with one. A lone
+// opening "---" is a rule, not frontmatter.
+func frontmatterEnd(lines []string) int {
+	if len(lines) == 0 || strings.TrimSpace(lines[0]) != "---" {
+		return 0
+	}
+	for i, line := range lines[1:] {
+		switch strings.TrimSpace(line) {
+		case "":
+			return 0
+		case "---":
+			return i + 2
+		}
+	}
+	return 0
+}
+
 func stripInline(s string) string {
 	return inlineMD.ReplaceAllStringFunc(s, func(m string) string {
 		if strings.HasPrefix(m, "[") {
@@ -130,7 +158,8 @@ func PlainText(md string) string {
 func Summary(md string) string {
 	var para []string
 	inFence := false
-	for _, line := range strings.Split(md, "\n") {
+	lines := strings.Split(md, "\n")
+	for _, line := range lines[frontmatterEnd(lines):] {
 		t := strings.TrimSpace(line)
 		if fence.MatchString(line) {
 			inFence = !inFence
@@ -145,7 +174,7 @@ func Summary(md string) string {
 			}
 			continue
 		}
-		if strings.HasPrefix(t, "#") || strings.HasPrefix(t, "- ") || strings.HasPrefix(t, "* ") || strings.HasPrefix(t, "|") || strings.HasPrefix(t, ">") {
+		if strings.HasPrefix(t, "#") || strings.HasPrefix(t, "- ") || strings.HasPrefix(t, "* ") || strings.HasPrefix(t, "|") || strings.HasPrefix(t, ">") || isRule(t) {
 			if len(para) > 0 {
 				break
 			}

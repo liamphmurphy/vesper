@@ -44,9 +44,11 @@ struct KnowledgeExplorerView: View {
             tree,
             expanded: effectiveExpanded,
             showAll: controller.showAllFolders,
-            activePageId: controller.activeDestination.activePageId,
             activeAttachmentId: controller.activeDestination.activeAttachmentId
         )
+        // While filtering, rows show full titles: the tree holds only matches, so a prefix
+        // "shared by the folder" would come and go with each keystroke.
+        let decor = isFiltering ? KnowledgeExplorerDecor() : KnowledgeShellLogic.explorerDecor(for: tree)
         let selectableRowIds = flatRows.compactMap { row -> String? in
             switch row.kind {
             case .folder, .page: return row.id
@@ -57,6 +59,8 @@ struct KnowledgeExplorerView: View {
         let entry = context.store.entry(controller.treeListRequest)
 
         VStack(spacing: 0) {
+            // Sets the Knowledge tools apart from the app switcher row the shell draws just above.
+            Divider().overlay(p.border)
             headerBar
             modePicker
             filterField
@@ -110,7 +114,8 @@ struct KnowledgeExplorerView: View {
                                 allRows: allRows,
                                 selectableIds: selectableRowIds,
                                 expanded: effectiveExpanded,
-                                tree: tree
+                                tree: tree,
+                                decor: decor
                             )
                         }
                     }
@@ -254,7 +259,7 @@ struct KnowledgeExplorerView: View {
             .hoverTooltip("New page, deck, design or folder")
         }
         .padding(.horizontal, 10)
-        .padding(.top, 4)
+        .padding(.top, 6)
         .padding(.bottom, 6)
     }
 
@@ -527,13 +532,6 @@ struct KnowledgeExplorerView: View {
                     .foregroundStyle(active ? p.text : p.secondaryText)
                     .lineLimit(1)
                 Spacer(minLength: 4)
-                if page.wordCount > 0 {
-                    Text(KnowledgeShellLogic.formatWordCount(page.wordCount))
-                        .font(.system(size: theme.pointSize(.micro)))
-                        .monospacedDigit()
-                        .foregroundStyle(p.tertiaryText)
-                        .help(KnowledgeShellLogic.formatWordCountTooltip(page.wordCount))
-                }
                 if page.pending > 0 {
                     Circle()
                         .fill(theme.swiftUIColor("pill-human-fg", fallback: .orange))
@@ -546,6 +544,7 @@ struct KnowledgeExplorerView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .help(pageTooltip(page))
         .draggable(KnowledgeDragItem.page(page).encodeDragPayload())
         .contextMenu {
             pageContextMenu(page: page, rowId: "p:\(page.id)", selectableIds: [], allRows: allRows, tree: tree)
@@ -560,7 +559,8 @@ struct KnowledgeExplorerView: View {
         allRows: [KnowledgePageRow],
         selectableIds: [String],
         expanded: Set<String>,
-        tree: KnowledgeTreeFolder
+        tree: KnowledgeTreeFolder,
+        decor: KnowledgeExplorerDecor
     ) -> some View {
         switch row.kind {
         case .folder(let folder):
@@ -569,6 +569,7 @@ struct KnowledgeExplorerView: View {
                 rowId: row.id,
                 depth: row.depth,
                 isExpanded: expanded.contains(folder.path),
+                allShared: decor.sharedFolders.contains(folder.path),
                 allRows: allRows,
                 selectableIds: selectableIds,
                 tree: tree
@@ -578,6 +579,7 @@ struct KnowledgeExplorerView: View {
                 page,
                 rowId: row.id,
                 depth: row.depth,
+                decor: decor,
                 allRows: allRows,
                 selectableIds: selectableIds,
                 tree: tree
@@ -594,6 +596,7 @@ struct KnowledgeExplorerView: View {
         rowId: String,
         depth: Int,
         isExpanded: Bool,
+        allShared: Bool,
         allRows: [KnowledgePageRow],
         selectableIds: [String],
         tree: KnowledgeTreeFolder
@@ -649,23 +652,29 @@ struct KnowledgeExplorerView: View {
                     .font(.system(size: theme.pointSize(.micro), weight: .semibold))
                     .foregroundStyle(p.accent)
             } else if !isRenaming {
-                if !isAttachments && folder.wordCount > 0 {
-                    Text(KnowledgeShellLogic.formatWordCount(folder.wordCount))
-                        .font(.system(size: theme.pointSize(.micro)))
-                        .monospacedDigit()
+                if allShared {
+                    Image(systemName: "person.2")
+                        .font(.system(size: 9.5))
                         .foregroundStyle(p.tertiaryText)
-                        .help(KnowledgeShellLogic.formatWordCountTooltip(folder.wordCount))
+                        .help("Every page in this folder is shared")
                 }
-                if isInbox || isAttachments || folder.name == "Proposed" {
+                // Only folders whose count means "waiting on you" get the accent pill.
+                if isInbox || folder.name == "Proposed" {
                     Text("\(folder.count)")
                         .font(.system(size: theme.pointSize(.micro), weight: .semibold))
                         .foregroundStyle(p.accent)
                         .padding(.horizontal, 5)
                         .padding(.vertical, 1)
                         .background(theme.swiftUIColor("accent-soft", fallback: p.selected), in: Capsule())
+                } else if folder.count > 0 {
+                    Text("\(folder.count)")
+                        .font(.system(size: theme.pointSize(.micro)))
+                        .monospacedDigit()
+                        .foregroundStyle(p.tertiaryText)
                 }
             }
         }
+        .help(folderTooltip(folder, isAttachments: isAttachments))
         .padding(.leading, CGFloat(6 + depth * 12))
         .padding(.trailing, 6)
         .frame(height: 22)
@@ -729,6 +738,7 @@ struct KnowledgeExplorerView: View {
         _ page: KnowledgePageRow,
         rowId: String,
         depth: Int,
+        decor: KnowledgeExplorerDecor,
         allRows: [KnowledgePageRow],
         selectableIds: [String],
         tree: KnowledgeTreeFolder
@@ -738,6 +748,8 @@ struct KnowledgeExplorerView: View {
         let isSelected = controller.selection.selected.contains(rowId)
         let isRenaming = controller.inlineRenameRowId == rowId
         let parentFolder = KnowledgeShellLogic.parentOf(page.path)
+        let symbol = KnowledgeShellLogic.pageSymbol(for: page)
+        let isPlainDocument = symbol == KnowledgeShellLogic.pageSymbol(kind: .document)
 
         return HStack(spacing: 5) {
             if controller.selectMode || controller.selection.selected.count > 1 {
@@ -745,11 +757,6 @@ struct KnowledgeExplorerView: View {
                     .font(.system(size: 11))
                     .foregroundStyle(isSelected ? p.accent : p.tertiaryText)
             }
-
-            Image(systemName: KnowledgeShellLogic.pageSymbol(for: page))
-                .font(.system(size: 11.5))
-                .foregroundStyle(active ? p.accent : p.secondaryText)
-                .frame(width: 14)
 
             if isRenaming {
                 TextField("Page title", text: $controller.inlineRenameText)
@@ -760,7 +767,10 @@ struct KnowledgeExplorerView: View {
                     .onSubmit { controller.commitInlineRename(in: context) }
                     .onExitCommand { controller.cancelInlineRename() }
             } else {
-                Text(KnowledgeShellLogic.displayTitle(for: page))
+                Text(KnowledgeShellLogic.explorerTitle(
+                    KnowledgeShellLogic.displayTitle(for: page),
+                    droppingPrefix: decor.titlePrefixes[parentFolder]
+                ))
                     .font(.system(size: theme.pointSize(.small), weight: active ? .semibold : .regular))
                     .foregroundStyle(active ? p.text : p.secondaryText)
                     .lineLimit(1)
@@ -769,31 +779,31 @@ struct KnowledgeExplorerView: View {
             Spacer(minLength: 4)
 
             if !isRenaming {
-                if page.wordCount > 0 {
-                    Text(KnowledgeShellLogic.formatWordCount(page.wordCount))
-                        .font(.system(size: theme.pointSize(.micro)))
-                        .monospacedDigit()
-                        .foregroundStyle(p.tertiaryText)
-                        .help(KnowledgeShellLogic.formatWordCountTooltip(page.wordCount))
-                }
                 if page.pending > 0 {
                     Circle()
                         .fill(theme.swiftUIColor("pill-human-fg", fallback: .orange))
                         .frame(width: 6, height: 6)
                         .help("\(page.pending) pending suggestion(s)")
                 }
-                if page.audience == .shared {
+                // Plain documents are the default, so only the other kinds carry a glyph.
+                if !isPlainDocument {
+                    Image(systemName: symbol)
+                        .font(.system(size: 10))
+                        .foregroundStyle(p.tertiaryText)
+                }
+                if page.audience == .shared && !decor.sharedFolders.contains(parentFolder) {
                     Image(systemName: "person.2")
                         .font(.system(size: 9.5))
                         .foregroundStyle(p.tertiaryText)
                 }
             }
         }
-        .padding(.leading, CGFloat(18 + depth * 12))
+        .padding(.leading, CGFloat(28 + depth * 12))
         .padding(.trailing, 6)
         .frame(height: 22)
         .background((active || isSelected) ? p.selected : .clear, in: RoundedRectangle(cornerRadius: 5))
         .contentShape(Rectangle())
+        .help(pageTooltip(page))
         .onTapGesture {
             let modifiers = context.currentEventModifiers
             if !controller.selectMode && controller.selection.selected.count <= 1 && modifiers.contains(.command) {
@@ -812,6 +822,22 @@ struct KnowledgeExplorerView: View {
         .contextMenu {
             pageContextMenu(page: page, rowId: rowId, selectableIds: selectableIds, allRows: allRows, tree: tree)
         }
+    }
+
+    /// The full title (rows may hide a shared prefix or truncate) and the word count that used to sit on the row.
+    private func pageTooltip(_ page: KnowledgePageRow) -> String {
+        let title = KnowledgeShellLogic.displayTitle(for: page)
+        guard page.wordCount > 0 else { return title }
+        return "\(title) \u{00B7} \(KnowledgeShellLogic.formatWordCountTooltip(page.wordCount))"
+    }
+
+    private func folderTooltip(_ folder: KnowledgeTreeFolder, isAttachments: Bool) -> String {
+        if isAttachments {
+            return "\(folder.count) \(folder.count == 1 ? "file" : "files")"
+        }
+        let pages = "\(folder.count) \(folder.count == 1 ? "page" : "pages")"
+        guard folder.wordCount > 0 else { return pages }
+        return "\(pages) \u{00B7} \(KnowledgeShellLogic.formatWordCountTooltip(folder.wordCount))"
     }
 
     private func attachmentRow(_ attachment: KnowledgeAttachment, depth: Int) -> some View {
@@ -1184,15 +1210,12 @@ struct KnowledgeExplorerView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            footerButton(title: "Import Obsidian vault", symbol: "square.and.arrow.up", trailing: nil) {
-                controller.sheet = .vaultImport
-            }
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 6)
     }
 
-    private func footerButton(title: String, symbol: String, trailing: String?, action: @escaping () -> Void) -> some View {
+    private func footerButton(title: String, symbol: String, trailing: String, action: @escaping () -> Void) -> some View {
         let p = theme.palette
         return Button(action: action) {
             HStack(spacing: 6) {
@@ -1205,11 +1228,9 @@ struct KnowledgeExplorerView: View {
                     .foregroundStyle(p.secondaryText)
                     .lineLimit(1)
                 Spacer()
-                if let trailing {
-                    Text(trailing)
-                        .font(.system(size: theme.pointSize(.micro)))
-                        .foregroundStyle(p.tertiaryText)
-                }
+                Text(trailing)
+                    .font(.system(size: theme.pointSize(.micro)))
+                    .foregroundStyle(p.tertiaryText)
             }
             .padding(.horizontal, 6)
             .frame(height: 22)
