@@ -2,8 +2,8 @@ import Foundation
 
 /// Scenes for the person-facing features that arrived after the web port: mail, sheets,
 /// calendar, meetings, the Co-Pilot browser, context recall, the war room, the eval lab,
-/// Deep Reader and skills. Each plays the same 4.8s story as the scenes before it, and rests
-/// on its finished picture under Reduce Motion.
+/// Deep Reader and skills, and for a command running in another machine. Each plays the same
+/// 4.8s story as the scenes before it, and rests on its finished picture under Reduce Motion.
 extension ActivitySceneCatalog {
     static let featureDefinitions: [ActivitySceneKind: ActivitySceneDefinition] = [
         .mail: mailScene,
@@ -16,6 +16,7 @@ extension ActivitySceneCatalog {
         .eval: evalScene,
         .reader: readerScene,
         .skills: skillsScene,
+        .machine: machineScene,
     ]
 
     /// A line that draws itself left to right from `start` (story fraction) over `span`.
@@ -544,6 +545,88 @@ extension ActivitySceneCatalog {
                     ])
                 ).withBaseTransform(MotionTransform(rot: 90))
             ),
+        ]
+    )
+
+    // MARK: - machine (a VM, container or remote host)
+    private static let machinePromptRows: [(y: Double, end: Double)] = [(15, 82), (22, 94), (29, 72)]
+
+    /// The host links to a machine that powers on, boots, and runs the command at its prompt.
+    private static let machineScene = ActivitySceneDefinition(
+        kind: .machine,
+        nodes: [
+            .rect(x: 12, y: 19, width: 16, height: 12, rx: 2, style: .paper),
+            .path(d: "M15.5 23.5H24.5 M15.5 27H21.5", style: SceneStyle.line.withStrokeWidth(1.2)),
+            drawnLine("M28 25H36", "scene-mc-link", start: 0.02, span: 0.06, style: SceneStyle.lineAccent.withStrokeWidth(1.5)),
+            .path(d: "M67 43h10l2 6H65z", style: .paper),
+            .path(d: "M56 50.5H88", style: .line),
+            .rect(x: 36, y: 3, width: 72, height: 40, rx: 4, style: .paper),
+            .rect(x: 41, y: 8, width: 62, height: 28, rx: 2, style: SceneStyle(fill: .surfaceSunken)),
+            .circle(cx: 101, cy: 39.5, r: 1.4, style: .muted),
+            popIn("scene-mc-led", at: 0.04, [.circle(cx: 101, cy: 39.5, r: 1.4, style: .done)]),
+            // Booting: a power glyph over a filling bar, gone once the prompt appears.
+            .group(
+                style: SceneStyle.none.withOpacity(0).withAnimation(
+                    storyAnim("scene-mc-boot", [
+                        .at(0.0, opacity: 0),
+                        .at(0.06, opacity: 0),
+                        .at(0.1, opacity: 1),
+                        .at(0.4, opacity: 1),
+                        .at(0.45, opacity: 0),
+                        .at(1.0, opacity: 0),
+                    ])
+                ),
+                children: [
+                    .path(
+                        d: "M69.4 14.6a4.2 4.2 0 1 0 5.2 0M72 12.6v4.4",
+                        style: SceneStyle.lineAccent.withStrokeWidth(1.5)
+                    ),
+                    .rect(x: 56, y: 26, width: 32, height: 3, rx: 1.5, style: SceneStyle(fill: .borderSubtle)),
+                    .rect(
+                        x: 56, y: 26, width: 32, height: 3, rx: 1.5,
+                        style: SceneStyle.accent.withOrigin(.leftCenter).withAnimation(
+                            storyAnim("scene-mc-bar", easing: .linear, [
+                                .at(0.0, sx: 0),
+                                .at(0.1, sx: 0),
+                                .at(0.4, sx: 1),
+                                .at(1.0, sx: 1),
+                            ])
+                        )
+                    ),
+                ]
+            ),
+        ] + machinePromptRows.enumerated().flatMap { i, row -> [SceneNode] in
+            let at = 0.46 + Double(i) * 0.1
+            let last = i == machinePromptRows.count - 1
+            return [
+                slideIn("scene-mc-p\(i)", at: at, dx: -3, span: 0.06, [
+                    .path(
+                        d: "M46 \(fmt(row.y - 2.2))l2.4 2.2-2.4 2.2",
+                        style: SceneStyle.lineAccent.withStrokeWidth(1.3).withLineJoin(.round)
+                    ),
+                ]),
+                drawnLine(
+                    "M52 \(fmt(row.y))H\(fmt(row.end))", "scene-mc-l\(i)", start: at + 0.02, span: 0.1,
+                    style: (last ? SceneStyle.lineDone : SceneStyle.line).withStrokeWidth(1.6)
+                ),
+            ]
+        } + [
+            .rect(
+                x: 74.5, y: 27, width: 3, height: 4, rx: 0.5,
+                style: SceneStyle.accent.withAnimation(
+                    storyAnim("scene-mc-cur", easing: .linear, [
+                        .at(0.0, opacity: 0),
+                        .at(0.78, opacity: 0),
+                        .at(0.79, opacity: 1),
+                        .at(0.83, opacity: 1),
+                        .at(0.84, opacity: 0),
+                        .at(0.87, opacity: 0),
+                        .at(0.88, opacity: 1),
+                        .at(1.0, opacity: 0),
+                    ])
+                )
+            ),
+            popIn("scene-mc-ok", at: 0.78, doneBadge(x: 106, y: 7)),
         ]
     )
 }

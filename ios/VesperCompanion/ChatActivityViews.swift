@@ -69,6 +69,7 @@ extension ActivitySceneKind {
         case .eval: "chart.bar.xaxis"
         case .reader: "highlighter"
         case .skills: "wand.and.stars"
+        case .machine: "desktopcomputer"
         }
     }
 

@@ -2,7 +2,7 @@ import CoreGraphics
 import Foundation
 
 /// Every activity scene a chat turn can show: the 59 `ChatStatusKind` values ported from the web's
-/// `chat-ui.ts`, `script`, and the ten feature scenes in `ActivitySceneCatalog+Features.swift`.
+/// `chat-ui.ts`, `script`, the ten feature scenes in `ActivitySceneCatalog+Features.swift`, and `machine`.
 public enum ActivitySceneKind: String, CaseIterable, Sendable, Hashable, Codable {
     case thinking
     case nextStep = "next-step"
@@ -76,6 +76,8 @@ public enum ActivitySceneKind: String, CaseIterable, Sendable, Hashable, Codable
     case eval
     case reader
     case skills
+    /// A command running in another machine: a VM, a container or a remote host (`ShellCommandActivity`).
+    case machine
 
     /// Aliases split off a broader kind (`SCENE_OF` in `activity-scene.tsx`).
     public static let splitAliases: [ActivitySceneKind: ActivitySceneKind] = [
