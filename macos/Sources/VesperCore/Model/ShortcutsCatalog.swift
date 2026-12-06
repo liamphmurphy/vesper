@@ -81,7 +81,7 @@ public enum KeyboardShortcutsCatalog: Sendable {
             ("Deny selected item", ["D"]),
             ("Undo mail triage move", ["U"]),
             ("Mark inbox item done", ["E"]),
-            ("Filter All / Inbox / Pushes / Knowledge / Mail", ["1–5"]),
+            ("Switch queue filter", ["1–5"]),
         ]),
         ShortcutSection(title: "Mail", items: [
             ("Next / previous message", ["J", "K"]),
