@@ -325,6 +325,10 @@ struct ChatPRGatesReceiptView: View {
                 PRGateConfigModifiedBanner()
             }
 
+            if let note = PRGateConfigDisplay.skippedGatesNote(for: report) {
+                PRGateSkippedBanner(note: note)
+            }
+
             if showChecklist && !checks.isEmpty {
                 PRGateChecklistContentView(
                     checks: checks,
@@ -367,6 +371,9 @@ struct ChatPRGatesReceiptView: View {
         }
         if report.failedCount > 0 {
             return "\(report.failedCount) of \(max(report.totalCount, checks.count)) quality gate\(report.failedCount == 1 ? "" : "s") failed"
+        }
+        if report.gatesSkipped == true {
+            return "Quality gates skipped at your request"
         }
         if allTier2Reused {
             if let ms = report.durationMs, ms > 0 {
@@ -782,6 +789,27 @@ private struct PRGateConfigModifiedBanner: View {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 11, weight: .semibold))
             Text("Modifies .vesper/gates.yaml — verified against base branch rules; auto-push blocked.")
+                .font(.system(size: theme.pointSize(.micro), weight: .medium))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .foregroundStyle(warn)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(warn.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
+    }
+}
+
+private struct PRGateSkippedBanner: View {
+    let note: String
+    @Environment(\.vesperTheme) private var theme
+
+    var body: some View {
+        let warn = theme.swiftUIColor("state-human", fallback: .orange)
+        HStack(spacing: 6) {
+            Image(systemName: "forward.fill")
+                .font(.system(size: 11, weight: .semibold))
+            Text(note)
                 .font(.system(size: theme.pointSize(.micro), weight: .medium))
                 .fixedSize(horizontal: false, vertical: true)
         }

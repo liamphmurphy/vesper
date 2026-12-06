@@ -57,6 +57,17 @@ func TestPersonaPRGatesCRUDAndCatalog(t *testing.T) {
 		t.Fatalf("patched pr_gates = %v", pg2)
 	}
 
+	// The ask-first run mode round-trips without turning the preset custom.
+	asked := e.want("PATCH", "/personas/"+id, map[string]any{
+		"revision": patched["revision"],
+		"pr_gates": map[string]any{"preset": "standard", "run_mode": "ask"},
+	}, http.StatusOK)
+	pg3 := asked["pr_gates"].(map[string]any)
+	if pg3["run_mode"] != "ask" || pg3["preset"] != "standard" {
+		t.Fatalf("ask run mode pr_gates = %v", pg3)
+	}
+	patched = asked
+
 	// Invalid title bound is rejected with 422.
 	e.invalid("PATCH", "/personas/"+id, map[string]any{
 		"revision": patched["revision"],
@@ -278,6 +289,41 @@ func TestPRGateProposalFlowAndMCPTools(t *testing.T) {
 	pushes := e.want("GET", "/chats/"+chat.ID.String()+"/push-requests", nil, http.StatusOK)["requests"].([]any)
 	if len(pushes) != 1 || pushes[0].(map[string]any)["gate_report"] == nil {
 		t.Fatalf("push request missing seeded gate_report: %v", pushes)
+	}
+
+	// 5. skip_gates needs the person's words, so a persona can't skip silently.
+	code, noReason := e.tool(tok, "request_push", map[string]any{
+		"branch": "feat/skip-gates", "title": "Skip the gates", "body": "No sections", "skip_gates": true,
+	})
+	if code == http.StatusOK {
+		t.Fatalf("skip_gates without a reason = %d %v", code, noReason)
+	}
+
+	// With the reason, the PR contract isn't checked and the seeded report
+	// records the skip for staging and the push card.
+	code, skipped := e.tool(tok, "request_push", map[string]any{
+		"branch": "feat/skip-gates", "title": "Skip the gates", "body": "No sections",
+		"skip_gates": true, "skip_gates_reason": "skip PR gates",
+	})
+	if code != http.StatusOK || skipped["gates_skipped"] != true {
+		t.Fatalf("request_push with skip_gates = %d %v", code, skipped)
+	}
+	pushes = e.want("GET", "/chats/"+chat.ID.String()+"/push-requests", nil, http.StatusOK)["requests"].([]any)
+	var skippedReport map[string]any
+	for _, raw := range pushes {
+		if pr := raw.(map[string]any); pr["branch"] == "feat/skip-gates" {
+			skippedReport, _ = pr["gate_report"].(map[string]any)
+		}
+	}
+	if skippedReport == nil || skippedReport["gates_skipped"] != true || skippedReport["skip_reason"] != "skip PR gates" {
+		t.Fatalf("skipped push gate_report = %v", skippedReport)
+	}
+	for _, raw := range skippedReport["checks"].([]any) {
+		ch := raw.(map[string]any)
+		wantSkipped := ch["id"] != prgates.GateNoSecretsAndPatterns
+		if (ch["status"] == "skipped") != wantSkipped {
+			t.Fatalf("check %v status %v, want skipped=%v", ch["id"], ch["status"], wantSkipped)
+		}
 	}
 }
 

@@ -28,6 +28,9 @@ type RequestPushIn struct {
 	Title      string `json:"title" jsonschema:"Pull request title: imperative, at most 72 characters"`
 	Body       string `json:"body,omitempty" jsonschema:"Pull request description in Markdown"`
 	Draft      bool   `json:"draft,omitempty" jsonschema:"Open the pull request as a draft"`
+	SkipGates  bool   `json:"skip_gates,omitempty" jsonschema:"Skip this persona's PR quality gates for this push. Only when the person asked you to in this chat, never on your own. Vesper still scans for secrets, and the push always waits for the person's approval on the card"`
+	// SkipGatesReason is recorded on the push card so the person sees why.
+	SkipGatesReason string `json:"skip_gates_reason,omitempty" jsonschema:"Required with skip_gates: quote what the person said when they asked to skip the gates"`
 }
 
 func requestPush(ctx context.Context, d Deps, c agents.Caller, in RequestPushIn) (any, error) {
@@ -57,6 +60,13 @@ func requestPush(ctx context.Context, d Deps, c agents.Caller, in RequestPushIn)
 	}
 	if len(in.Body) > 60000 {
 		return nil, apperr.Invalid("body", "at most 60000 characters")
+	}
+	in.SkipGatesReason = strings.TrimSpace(in.SkipGatesReason)
+	if in.SkipGates && in.SkipGatesReason == "" {
+		return nil, apperr.Invalid("skip_gates_reason", "required with skip_gates: quote what the person said when they asked to skip the gates")
+	}
+	if len([]rune(in.SkipGatesReason)) > prgates.MaxSkipReasonLength {
+		return nil, apperr.Invalid("skip_gates_reason", "at most %d characters", prgates.MaxSkipReasonLength)
 	}
 	chat, err := d.Q.GetChatSession(ctx, store.GetChatSessionParams{ID: s.ChatID, WorkspaceID: ws})
 	if err != nil {
@@ -105,7 +115,15 @@ func requestPush(ctx context.Context, d Deps, c agents.Caller, in RequestPushIn)
 		}
 	}
 	var initialReport []byte
-	if policy.AnyEnabled() {
+	skipping := in.SkipGates && policy.AnyEnabled()
+	if skipping {
+		// Staging reads the skip back from this report, so it must be recorded
+		// even when no gate is left to run.
+		runPolicy, skippedIDs := policy.WithGatesSkipped()
+		rep := prgates.NewPendingReport(runPolicy, personaName, repo.RepoUrl, in.Branch)
+		rep.MarkGatesSkipped(in.SkipGatesReason, skippedIDs)
+		initialReport, _ = json.Marshal(rep)
+	} else if policy.AnyEnabled() {
 		rep := prgates.NewPendingReport(policy, personaName, repo.RepoUrl, in.Branch)
 		if policy.PRContract {
 			contract := prgates.CheckPRContract(policy, in.Title, in.Body, in.Draft)
@@ -145,8 +163,11 @@ func requestPush(ctx context.Context, d Deps, c agents.Caller, in RequestPushIn)
 		tell = "Requested. The person always allows pushes to this repository: when your turn ends Vesper stages the commit at the tip of " + in.Branch +
 			" (uncommitted changes are left out, so commit everything first), pushes it and opens the pull request. Say it will be pushed when your turn ends, not that it's done."
 	}
-	if policy.AnyEnabled() {
+	switch {
+	case skipping:
+		tell += " The PR quality gates are skipped for this push, as the person asked; Vesper still scans it for secrets, and it won't be pushed until the person approves it on the card."
+	case policy.AnyEnabled():
 		tell += " Vesper will also independently run this persona's PR quality gates (" + policy.Preset + ") while staging; any failed gate blocks auto-push and requires explicit human override."
 	}
-	return map[string]any{"request_id": r.ID, "state": r.State, "repository": repo.RepoUrl, "branch": in.Branch, "gates_enabled": policy.EnabledCount(), "tell_the_person": tell}, nil
+	return map[string]any{"request_id": r.ID, "state": r.State, "repository": repo.RepoUrl, "branch": in.Branch, "gates_enabled": policy.EnabledCount(), "gates_skipped": skipping, "tell_the_person": tell}, nil
 }

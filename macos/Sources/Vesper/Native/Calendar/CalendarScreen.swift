@@ -10,7 +10,7 @@ struct CalendarScreen: View {
     @Environment(NativeScreenContext.self) var context
     @Environment(\.vesperTheme) var theme
 
-    @State var eventKit = EventKitBridge()
+    @State var eventKit = EventKitBridge.shared
 
     @State var loading = true
     @State var errorMessage: String? = nil
@@ -229,14 +229,16 @@ struct CalendarScreen: View {
         }
         .task(id: "\(agendaRange.rawValue)|\(Int(anchorDate.timeIntervalSince1970))") {
             if let client = context.store.client {
-                eventKit.startObserving(using: client) { _ in
+                eventKit.setSyncCompletedHandler { _ in
                     Task { await reloadAll() }
                 }
+                eventKit.startBackgroundSync(using: client)
             }
             await reloadAll()
         }
         .onDisappear {
-            eventKit.stopObserving()
+            // Background sync keeps running; only this screen's reload hook goes away.
+            eventKit.setSyncCompletedHandler(nil)
             context.onCommand = nil
             context.find.texts = []
         }

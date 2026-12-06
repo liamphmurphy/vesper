@@ -85,6 +85,11 @@ type Report struct {
 	RemediationAttempt     int          `json:"remediation_attempt,omitempty"`
 	MaxRemediationAttempts int          `json:"max_remediation_attempts,omitempty"`
 	Checks                 []GateResult `json:"checks"`
+
+	// GatesSkipped is set when the person asked to skip the gates for this
+	// push; SkipReason quotes them. Such a report never auto-ships.
+	GatesSkipped bool   `json:"gates_skipped,omitempty"`
+	SkipReason   string `json:"skip_reason,omitempty"`
 }
 
 // DiffFile is the minimal language-agnostic view of one changed file in a diff.
@@ -165,6 +170,8 @@ func (r *Report) Recount(finished bool) {
 			r.Status = StatusSkipped
 		case r.FailedCount > 0:
 			r.Status = StatusFailed
+		case r.GatesSkipped:
+			r.Status = StatusSkipped
 		default:
 			r.Status = StatusPassed
 		}

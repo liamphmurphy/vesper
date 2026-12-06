@@ -95,6 +95,8 @@ final class SystemServices {
         eventStream.onEvent = { [weak self] type in
             self?.inboxMonitor.handleServerEvent(type)
             self?.runMonitor.handleServerEvent(type)
+            // Vesper queued a change for Apple Calendar or Reminders.
+            if type.hasPrefix("calendar") { EventKitBridge.shared.syncSoon() }
         }
         eventStream.onServerEvent = { [weak self] event in
             self?.chatStreams.handle(event)
@@ -155,6 +157,7 @@ final class SystemServices {
         eventStream.stop()
         chatStreams.clearAll()
         folderSyncWatcher.stop()
+        EventKitBridge.shared.stopObserving()
         callDetectorWatcher.stop()
         inboxMonitor.stop()
         runMonitor.stop()
@@ -181,6 +184,7 @@ final class SystemServices {
         store.setClient(client, namespace: ns == "127.0.0.1" || ns == "localhost" ? "local" : ns)
         eventStream.start(client: client)
         folderSyncWatcher.start(client: client, store: store)
+        EventKitBridge.shared.startBackgroundSync(using: client)
         callDetectorWatcher.start(client: client) { [weak self] call in
             guard let self else { return }
             let href = CallDetectorWatcher.recorderHref(for: call)

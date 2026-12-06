@@ -339,8 +339,7 @@ final class CalendarTests: XCTestCase {
                     completed: false
                 )
             ],
-            pruneMissingReminders: true,
-            approvedSince: "2026-11-29T00:00:00Z"
+            pruneMissingReminders: true
         )
         let encoded = try JSONEncoder().encode(req)
         let decodedReq = try JSONDecoder().decode(EventKitSyncRequest.self, from: encoded)
@@ -353,15 +352,23 @@ final class CalendarTests: XCTestCase {
           "events_deleted": 1,
           "reminders_upserted": 8,
           "reminders_deleted": 0,
-          "approved_proposals": [
+          "writebacks": [
             {
-              "id": "prop-approved-1",
-              "kind": "create_event",
-              "payload": {"title": "Focus Block", "start_at": "2026-11-30T10:00:00Z", "end_at": "2026-11-30T11:00:00Z"},
-              "reason": "Protect morning focus",
-              "status": "approved"
+              "id": "wb-1",
+              "item_kind": "event",
+              "op": "create",
+              "queued_at": "2026-11-29T21:59:58.123456Z",
+              "event": {"id": "ev-1", "title": "Focus Block", "start_at": "2026-11-30T10:00:00Z", "end_at": "2026-11-30T11:00:00Z", "calendar_name": "Work"}
+            },
+            {
+              "id": "wb-2",
+              "item_kind": "reminder",
+              "op": "delete",
+              "external_id": "ek-rem-9",
+              "queued_at": "2026-11-29T21:59:59Z"
             }
           ],
+          "writebacks_failed": 1,
           "synced_at": "2026-11-29T22:00:00Z"
         }
         """.data(using: .utf8)!
@@ -371,8 +378,39 @@ final class CalendarTests: XCTestCase {
         XCTAssertEqual(resp.eventsUpserted, 12)
         XCTAssertEqual(resp.eventsDeleted, 1)
         XCTAssertEqual(resp.remindersUpserted, 8)
-        XCTAssertEqual(resp.approvedProposals.count, 1)
-        XCTAssertEqual(resp.approvedProposals[0].payload["title"]?.stringValue, "Focus Block")
+        XCTAssertEqual(resp.writebacks.count, 2)
+        XCTAssertEqual(resp.writebacks[0].event?.title, "Focus Block")
+        XCTAssertEqual(resp.writebacks[0].externalId, "")
+        XCTAssertNil(resp.writebacks[1].event)
+        XCTAssertEqual(resp.writebacks[1].externalId, "ek-rem-9")
+        XCTAssertEqual(resp.writebacksFailed, 1)
+
+        // The acknowledgement echoes queued_at untouched so the server can tell whether
+        // Vesper changed the item again while Apple applied it.
+        let ack = CalendarWritebackAckBody(results: [
+            .applied(resp.writebacks[0], externalId: "ek-new", calendarName: "Work"),
+            .failed(resp.writebacks[1], "read-only list"),
+        ])
+        let ackJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(ack)) as? [String: Any])
+        let results = try XCTUnwrap(ackJSON["results"] as? [[String: Any]])
+        XCTAssertEqual(results[0]["queued_at"] as? String, "2026-11-29T21:59:58.123456Z")
+        XCTAssertEqual(results[0]["external_id"] as? String, "ek-new")
+        XCTAssertEqual(results[0]["ok"] as? Bool, true)
+        XCTAssertEqual(results[1]["ok"] as? Bool, false)
+        XCTAssertEqual(results[1]["error"] as? String, "read-only list")
+    }
+
+    func testSplitOccurrenceExternalId() {
+        let split = CalendarLogic.splitOccurrenceExternalId("ABC-123:XYZ@1764500400")
+        XCTAssertEqual(split.baseId, "ABC-123:XYZ")
+        XCTAssertEqual(split.occurrenceStart, Date(timeIntervalSince1970: 1_764_500_400))
+
+        XCTAssertEqual(CalendarLogic.splitOccurrenceExternalId("plain-id").baseId, "plain-id")
+        XCTAssertNil(CalendarLogic.splitOccurrenceExternalId("plain-id").occurrenceStart)
+        // An "@" that isn't followed by seconds belongs to the identifier.
+        XCTAssertNil(CalendarLogic.splitOccurrenceExternalId("user@example.com").occurrenceStart)
+        XCTAssertEqual(CalendarLogic.splitOccurrenceExternalId("user@example.com").baseId, "user@example.com")
+        XCTAssertNil(CalendarLogic.splitOccurrenceExternalId("@123").occurrenceStart)
     }
 
     func testApproveProposalAndFreeSlotDecoding() throws {

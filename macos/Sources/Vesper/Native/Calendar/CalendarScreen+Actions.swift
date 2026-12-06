@@ -130,7 +130,10 @@ extension CalendarScreen {
     func syncAppleCalendar() {
         guard let client = context.store.client else { return }
         Task {
-            if let res = await eventKit.syncNow(using: client) {
+            let res = await eventKit.syncNow(using: client)
+            // A first-time grant happens here; keep Apple in step from now on.
+            eventKit.startBackgroundSync(using: client)
+            if let res {
                 context.showToast(
                     ToastItemModel(
                         id: "calendar.eventkit.synced",

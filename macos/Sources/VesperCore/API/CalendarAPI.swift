@@ -727,6 +727,8 @@ public struct EventKitSyncEventPayload: Codable, Sendable, Equatable, Hashable {
     public var status: String?
     public var attendees: [CalendarAttendee]?
     public var recurrenceRule: String?
+    /// Apple's last-modified date, which settles a conflict with a Vesper change still on its way.
+    public var lastModifiedAt: String?
 
     enum CodingKeys: String, CodingKey {
         case title, notes, location, url, timezone, status, attendees
@@ -740,6 +742,7 @@ public struct EventKitSyncEventPayload: Codable, Sendable, Equatable, Hashable {
         case endAt = "end_at"
         case allDay = "all_day"
         case recurrenceRule = "recurrence_rule"
+        case lastModifiedAt = "last_modified_at"
     }
 
     public init(
@@ -759,8 +762,10 @@ public struct EventKitSyncEventPayload: Codable, Sendable, Equatable, Hashable {
         timezone: String? = nil,
         status: String? = nil,
         attendees: [CalendarAttendee]? = nil,
-        recurrenceRule: String? = nil
+        recurrenceRule: String? = nil,
+        lastModifiedAt: String? = nil
     ) {
+        self.lastModifiedAt = lastModifiedAt
         self.externalId = externalId
         self.calendarName = calendarName
         self.calendarColor = calendarColor
@@ -790,6 +795,8 @@ public struct EventKitSyncReminderPayload: Codable, Sendable, Equatable, Hashabl
     public var priority: Int
     public var completed: Bool
     public var completedAt: String?
+    /// Apple's last-modified date (see `EventKitSyncEventPayload.lastModifiedAt`).
+    public var lastModifiedAt: String?
 
     enum CodingKeys: String, CodingKey {
         case title, notes, priority, completed
@@ -797,6 +804,7 @@ public struct EventKitSyncReminderPayload: Codable, Sendable, Equatable, Hashabl
         case listName = "list_name"
         case dueAt = "due_at"
         case completedAt = "completed_at"
+        case lastModifiedAt = "last_modified_at"
     }
 
     public init(
@@ -807,8 +815,10 @@ public struct EventKitSyncReminderPayload: Codable, Sendable, Equatable, Hashabl
         dueAt: String? = nil,
         priority: Int = 0,
         completed: Bool = false,
-        completedAt: String? = nil
+        completedAt: String? = nil,
+        lastModifiedAt: String? = nil
     ) {
+        self.lastModifiedAt = lastModifiedAt
         self.externalId = externalId
         self.listName = listName
         self.title = title
@@ -827,7 +837,6 @@ public struct EventKitSyncRequest: Codable, Sendable, Equatable, Hashable {
     public var events: [EventKitSyncEventPayload]
     public var reminders: [EventKitSyncReminderPayload]
     public var pruneMissingReminders: Bool
-    public var approvedSince: String?
 
     enum CodingKeys: String, CodingKey {
         case events, reminders
@@ -835,7 +844,6 @@ public struct EventKitSyncRequest: Codable, Sendable, Equatable, Hashable {
         case windowStart = "window_start"
         case windowEnd = "window_end"
         case pruneMissingReminders = "prune_missing_reminders"
-        case approvedSince = "approved_since"
     }
 
     public init(
@@ -844,8 +852,7 @@ public struct EventKitSyncRequest: Codable, Sendable, Equatable, Hashable {
         windowEnd: String? = nil,
         events: [EventKitSyncEventPayload] = [],
         reminders: [EventKitSyncReminderPayload] = [],
-        pruneMissingReminders: Bool = true,
-        approvedSince: String? = nil
+        pruneMissingReminders: Bool = true
     ) {
         self.sourceName = sourceName
         self.windowStart = windowStart
@@ -853,7 +860,6 @@ public struct EventKitSyncRequest: Codable, Sendable, Equatable, Hashable {
         self.events = events
         self.reminders = reminders
         self.pruneMissingReminders = pruneMissingReminders
-        self.approvedSince = approvedSince
     }
 }
 
@@ -863,7 +869,10 @@ public struct EventKitSyncResponse: Codable, Sendable, Equatable, Hashable {
     public var eventsDeleted: Int
     public var remindersUpserted: Int
     public var remindersDeleted: Int
-    public var approvedProposals: [CalendarProposal]
+    /// Vesper changes waiting to be applied to Apple Calendar & Reminders.
+    public var writebacks: [CalendarWriteback]
+    /// Changes Apple refused too often to retry.
+    public var writebacksFailed: Int
     public var syncedAt: String
 
     enum CodingKeys: String, CodingKey {
@@ -872,7 +881,8 @@ public struct EventKitSyncResponse: Codable, Sendable, Equatable, Hashable {
         case eventsDeleted = "events_deleted"
         case remindersUpserted = "reminders_upserted"
         case remindersDeleted = "reminders_deleted"
-        case approvedProposals = "approved_proposals"
+        case writebacks
+        case writebacksFailed = "writebacks_failed"
         case syncedAt = "synced_at"
     }
 
@@ -882,7 +892,8 @@ public struct EventKitSyncResponse: Codable, Sendable, Equatable, Hashable {
         eventsDeleted: Int = 0,
         remindersUpserted: Int = 0,
         remindersDeleted: Int = 0,
-        approvedProposals: [CalendarProposal] = [],
+        writebacks: [CalendarWriteback] = [],
+        writebacksFailed: Int = 0,
         syncedAt: String = ""
     ) {
         self.sourceId = sourceId
@@ -890,7 +901,8 @@ public struct EventKitSyncResponse: Codable, Sendable, Equatable, Hashable {
         self.eventsDeleted = eventsDeleted
         self.remindersUpserted = remindersUpserted
         self.remindersDeleted = remindersDeleted
-        self.approvedProposals = approvedProposals
+        self.writebacks = writebacks
+        self.writebacksFailed = writebacksFailed
         self.syncedAt = syncedAt
     }
 
@@ -901,9 +913,113 @@ public struct EventKitSyncResponse: Codable, Sendable, Equatable, Hashable {
         eventsDeleted = try c.decodeIfPresent(Int.self, forKey: .eventsDeleted) ?? 0
         remindersUpserted = try c.decodeIfPresent(Int.self, forKey: .remindersUpserted) ?? 0
         remindersDeleted = try c.decodeIfPresent(Int.self, forKey: .remindersDeleted) ?? 0
-        approvedProposals = try c.decodeIfPresent([CalendarProposal].self, forKey: .approvedProposals) ?? []
+        writebacks = try c.decodeIfPresent([CalendarWriteback].self, forKey: .writebacks) ?? []
+        writebacksFailed = try c.decodeIfPresent(Int.self, forKey: .writebacksFailed) ?? 0
         syncedAt = try c.decodeIfPresent(String.self, forKey: .syncedAt) ?? ""
     }
+}
+
+/// One Vesper change for the EventKit bridge to apply to Apple Calendar or Reminders.
+/// `event` or `reminder` carries the item's current state for creates and updates.
+public struct CalendarWriteback: Codable, Sendable, Equatable, Hashable, Identifiable {
+    public var id: String
+    /// "event" or "reminder".
+    public var itemKind: String
+    /// "create", "update" or "delete".
+    public var op: String
+    /// Apple's identifier for updates and deletes.
+    public var externalId: String
+    /// Echoed back in the acknowledgement so a later Vesper edit isn't lost.
+    public var queuedAt: String
+    public var event: CalendarEvent?
+    public var reminder: CalendarReminder?
+
+    enum CodingKeys: String, CodingKey {
+        case id, op, event, reminder
+        case itemKind = "item_kind"
+        case externalId = "external_id"
+        case queuedAt = "queued_at"
+    }
+
+    public init(
+        id: String,
+        itemKind: String,
+        op: String,
+        externalId: String = "",
+        queuedAt: String,
+        event: CalendarEvent? = nil,
+        reminder: CalendarReminder? = nil
+    ) {
+        self.id = id
+        self.itemKind = itemKind
+        self.op = op
+        self.externalId = externalId
+        self.queuedAt = queuedAt
+        self.event = event
+        self.reminder = reminder
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        itemKind = try c.decode(String.self, forKey: .itemKind)
+        op = try c.decode(String.self, forKey: .op)
+        externalId = try c.decodeIfPresent(String.self, forKey: .externalId) ?? ""
+        queuedAt = try c.decode(String.self, forKey: .queuedAt)
+        event = try c.decodeIfPresent(CalendarEvent.self, forKey: .event)
+        reminder = try c.decodeIfPresent(CalendarReminder.self, forKey: .reminder)
+    }
+}
+
+/// How the EventKit bridge applied one `CalendarWriteback`.
+public struct CalendarWritebackAck: Codable, Sendable, Equatable, Hashable {
+    public var id: String
+    public var ok: Bool
+    public var queuedAt: String
+    /// Apple's identifier for a created item.
+    public var externalId: String?
+    /// The Apple calendar or list a created item landed in.
+    public var calendarName: String?
+    public var error: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, ok, error
+        case queuedAt = "queued_at"
+        case externalId = "external_id"
+        case calendarName = "calendar_name"
+    }
+
+    public init(id: String, ok: Bool, queuedAt: String, externalId: String? = nil, calendarName: String? = nil, error: String? = nil) {
+        self.id = id
+        self.ok = ok
+        self.queuedAt = queuedAt
+        self.externalId = externalId
+        self.calendarName = calendarName
+        self.error = error
+    }
+
+    /// Success for `writeback`, carrying Apple's identifier and calendar for a create.
+    public static func applied(_ writeback: CalendarWriteback, externalId: String? = nil, calendarName: String? = nil) -> Self {
+        Self(id: writeback.id, ok: true, queuedAt: writeback.queuedAt, externalId: externalId, calendarName: calendarName)
+    }
+
+    /// Failure for `writeback`; the server retries it a few times before giving up.
+    public static func failed(_ writeback: CalendarWriteback, _ message: String) -> Self {
+        Self(id: writeback.id, ok: false, queuedAt: writeback.queuedAt, error: message)
+    }
+}
+
+public struct CalendarWritebackAckBody: Codable, Sendable, Equatable {
+    public var results: [CalendarWritebackAck]
+
+    public init(results: [CalendarWritebackAck]) {
+        self.results = results
+    }
+}
+
+public struct CalendarWritebackAckResponse: Codable, Sendable, Equatable {
+    public var applied: Int
+    public var failed: Int
 }
 
 // MARK: - Mutation Bodies
@@ -1271,6 +1387,11 @@ public enum CalendarAPI {
         APIRequest.post("/calendar/sync/eventkit", body: .json(payload))
     }
 
+    /// POST /api/v1/calendar/sync/eventkit/writebacks/ack
+    public static func ackEventKitWritebacks(_ body: CalendarWritebackAckBody) -> APIRequest<CalendarWritebackAckResponse> {
+        APIRequest.post("/calendar/sync/eventkit/writebacks/ack", body: .json(body))
+    }
+
     // --- Events ---
 
     /// GET /api/v1/calendar/events
@@ -1580,6 +1701,18 @@ public enum CalendarAPI {
 // MARK: - Pure Calendar Logic
 
 public enum CalendarLogic: Sendable {
+    /// Splits the external ID the EventKit bridge gives one occurrence of a repeating event
+    /// (`<eventIdentifier>@<start, Unix seconds>`) into the series identifier and the occurrence's
+    /// start. A plain identifier has no occurrence start.
+    public static func splitOccurrenceExternalId(_ externalId: String) -> (baseId: String, occurrenceStart: Date?) {
+        guard let at = externalId.lastIndex(of: "@") else { return (externalId, nil) }
+        let base = String(externalId[..<at])
+        guard !base.isEmpty, let seconds = Int64(externalId[externalId.index(after: at)...]) else {
+            return (externalId, nil)
+        }
+        return (base, Date(timeIntervalSince1970: TimeInterval(seconds)))
+    }
+
     /// Formats a `Date` as an RFC 3339 UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`).
     public static func isoString(from date: Date) -> String {
         let formatter = ISO8601DateFormatter()

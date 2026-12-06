@@ -217,14 +217,8 @@ func (s *Service) ApproveProposal(ctx context.Context, ws, user, id uuid.UUID) (
 		if raw.EventID == uuid.Nil {
 			return zero, apperr.Invalid("event_id", "is required in delete_event payload")
 		}
-		tag, err := tx.Exec(ctx, `
-			DELETE FROM calendar_events
-			WHERE id = $1 AND workspace_id = $2 AND user_id = $3`, raw.EventID, ws, user)
-		if err != nil {
+		if err := deleteEventQ(ctx, tx, ws, user, raw.EventID); err != nil {
 			return zero, err
-		}
-		if tag.RowsAffected() == 0 {
-			return zero, apperr.ErrNotFound
 		}
 		appliedEventID = &raw.EventID
 
@@ -446,10 +440,6 @@ func (s *Service) DailyBriefing(ctx context.Context, ws, user uuid.UUID, day tim
 }
 
 // --- Scan & utility helpers ---
-
-type queryRower interface {
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-}
 
 type rowScanner interface {
 	Scan(dest ...any) error

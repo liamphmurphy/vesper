@@ -173,6 +173,22 @@ func (s *Server) calendarRoutes(mux *http.ServeMux) {
 		writeJSON(w, http.StatusOK, res)
 	})
 
+	// The EventKit bridge reports how it applied the writebacks a sync returned.
+	mux.HandleFunc("POST /api/v1/calendar/sync/eventkit/writebacks/ack", func(w http.ResponseWriter, r *http.Request) {
+		u, _, ws := me(r.Context())
+		var body calendar.WritebackAckInput
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
+			s.responseError(w, r, apperr.Invalid("body", "invalid JSON"))
+			return
+		}
+		res, err := s.calendarService().AckEventKitWritebacks(r.Context(), ws, u.ID, body)
+		if err != nil {
+			s.responseError(w, r, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+	})
+
 	// --- Events ---
 
 	mux.HandleFunc("GET /api/v1/calendar/events", func(w http.ResponseWriter, r *http.Request) {

@@ -377,8 +377,10 @@ func (s *Service) SyncCalDAVSource(ctx context.Context, ws, user, sourceID uuid.
 
 // IngestEventKitSync performs an idempotent batch sync from the macOS EventKit
 // bridge: ensures/reuses an 'eventkit' source, upserts events and reminders,
-// prunes stale external IDs within the synced window, and returns approved
-// proposals waiting to be written back to EventKit.
+// prunes stale external IDs within the synced window, and returns the Vesper
+// changes waiting to be written back to EventKit. An Apple version of an item
+// with a Vesper change still waiting for Apple is kept only when Apple changed
+// it later; otherwise Vesper's change stands and goes out in this response.
 func (s *Service) IngestEventKitSync(ctx context.Context, ws, user uuid.UUID, in EventKitSyncInput) (EventKitSyncResult, error) {
 	var zero EventKitSyncResult
 	tx, err := s.Pool.Begin(ctx)
@@ -409,6 +411,15 @@ func (s *Service) IngestEventKitSync(ctx context.Context, ws, user uuid.UUID, in
 		return zero, err
 	}
 
+	pendingEvents, err := pendingAppleChanges(ctx, tx, ws, user, sourceID, writebackKindEvent)
+	if err != nil {
+		return zero, err
+	}
+	pendingReminders, err := pendingAppleChanges(ctx, tx, ws, user, sourceID, writebackKindReminder)
+	if err != nil {
+		return zero, err
+	}
+
 	eventsUpserted := 0
 	seenEventExtIDs := make([]string, 0, len(in.Events))
 	for _, ev := range in.Events {
@@ -417,6 +428,11 @@ func (s *Service) IngestEventKitSync(ctx context.Context, ws, user uuid.UUID, in
 			continue
 		}
 		seenEventExtIDs = append(seenEventExtIDs, extID)
+		if keep, err := keepAppleVersion(ctx, tx, pendingEvents, extID, ev.LastModifiedAt); err != nil {
+			return zero, err
+		} else if !keep {
+			continue
+		}
 
 		calName := strings.TrimSpace(ev.CalendarName)
 		if calName == "" {
@@ -518,6 +534,11 @@ func (s *Service) IngestEventKitSync(ctx context.Context, ws, user uuid.UUID, in
 			continue
 		}
 		seenReminderExtIDs = append(seenReminderExtIDs, extID)
+		if keep, err := keepAppleVersion(ctx, tx, pendingReminders, extID, r.LastModifiedAt); err != nil {
+			return zero, err
+		} else if !keep {
+			continue
+		}
 
 		listName := strings.TrimSpace(r.ListName)
 		if listName == "" {
@@ -591,8 +612,11 @@ func (s *Service) IngestEventKitSync(ctx context.Context, ws, user uuid.UUID, in
 		return zero, err
 	}
 
-	// Collect approved proposals awaiting EventKit writeback.
-	approvedProposals, err := queryApprovedProposalsForWriteback(ctx, tx, ws, user, in.ApprovedSince)
+	writebacks, err := pendingWritebacks(ctx, tx, ws, user)
+	if err != nil {
+		return zero, err
+	}
+	failed, err := countFailedWritebacks(ctx, tx, ws, user)
 	if err != nil {
 		return zero, err
 	}
@@ -607,55 +631,25 @@ func (s *Service) IngestEventKitSync(ctx context.Context, ws, user uuid.UUID, in
 		EventsDeleted:     eventsDeleted,
 		RemindersUpserted: remindersUpserted,
 		RemindersDeleted:  remindersDeleted,
-		ApprovedProposals: approvedProposals,
+		Writebacks:        writebacks,
+		WritebacksFailed:  failed,
 		SyncedAt:          syncedAt,
 	}, nil
 }
 
-func queryApprovedProposalsForWriteback(ctx context.Context, q pgx.Tx, ws, user uuid.UUID, since *time.Time) ([]Proposal, error) {
-	var (
-		rows pgx.Rows
-		err  error
-	)
-	if since != nil {
-		rows, err = q.Query(ctx, `
-			SELECT id, workspace_id, user_id, session_id, persona_id, kind, payload_json,
-			       reason, status, applied_event_id, applied_reminder_id, created_at, decided_at
-			FROM calendar_proposals
-			WHERE workspace_id = $1 AND user_id = $2 AND status = 'approved'
-			  AND decided_at >= $3
-			ORDER BY decided_at ASC
-			LIMIT 100`, ws, user, since.UTC())
-	} else {
-		rows, err = q.Query(ctx, `
-			SELECT p.id, p.workspace_id, p.user_id, p.session_id, p.persona_id, p.kind, p.payload_json,
-			       p.reason, p.status, p.applied_event_id, p.applied_reminder_id, p.created_at, p.decided_at
-			FROM calendar_proposals p
-			LEFT JOIN calendar_events e ON e.id = p.applied_event_id
-			LEFT JOIN reminders r ON r.id = p.applied_reminder_id
-			WHERE p.workspace_id = $1 AND p.user_id = $2 AND p.status = 'approved'
-			  AND (
-			    (p.applied_event_id IS NOT NULL AND (e.id IS NULL OR e.external_id = ''))
-			    OR (p.applied_reminder_id IS NOT NULL AND (r.id IS NULL OR r.external_id = ''))
-			    OR (p.applied_event_id IS NULL AND p.applied_reminder_id IS NULL)
-			  )
-			ORDER BY p.decided_at ASC
-			LIMIT 100`, ws, user)
+// keepAppleVersion reports whether an incoming Apple version of an item should
+// be stored. With a Vesper change to it still waiting for Apple, the later
+// change wins: a newer Apple version drops the queued Vesper change.
+func keepAppleVersion(ctx context.Context, tx pgx.Tx, pending map[string]pendingWriteback, extID string, appleModified *time.Time) (bool, error) {
+	p, ok := pending[extID]
+	if !ok {
+		return true, nil
 	}
-	if err != nil {
-		return nil, err
+	if !appleWins(appleModified, p) {
+		return false, nil
 	}
-	defer rows.Close()
-
-	out := []Proposal{}
-	for rows.Next() {
-		p, err := scanProposal(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, p)
-	}
-	return out, rows.Err()
+	_, err := tx.Exec(ctx, `DELETE FROM calendar_writebacks WHERE id = $1`, p.id)
+	return true, err
 }
 
 func (s *Service) recordSourceError(ctx context.Context, sourceID uuid.UUID, syncErr error) {

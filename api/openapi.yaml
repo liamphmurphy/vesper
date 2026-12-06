@@ -13050,6 +13050,10 @@ components:
         require_override: { type: boolean }
         auto_remediate: { type: boolean }
         max_remediation_attempts: { type: integer }
+        run_mode:
+          type: string
+          enum: [always, ask]
+          description: "always (the default): the persona runs the gates unless the person says to skip them. ask: the persona asks the person before running them."
     PRGateCommandSpec:
       type: object
       required: [name, run]
@@ -13149,6 +13153,12 @@ components:
         require_override: { type: boolean }
         remediation_attempt: { type: integer }
         max_remediation_attempts: { type: integer }
+        gates_skipped:
+          type: boolean
+          description: The person asked to skip the gates for this push. Only the secrets scan ran, and the push never auto-ships.
+        skip_reason:
+          type: string
+          description: What the person said when they asked to skip the gates.
         checks: { type: array, items: { $ref: "#/components/schemas/PRGateCheckResult" } }
     PRGateProposal:
       type: object
