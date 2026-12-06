@@ -170,6 +170,8 @@ public struct ChatStatblockSpec: ChatRichBlockSpec {
     public var creature: Creature?
     public var spell: Spell?
     public var item: Item?
+    /// Trimmed fence body captured by `parse(_:)`, so "Save to Knowledge" preserves the rich block.
+    public var rawSource: String?
 
     public static func parse(_ code: String) -> Result<ChatStatblockSpec, ChatVisualizationError> {
         ChatRichBlockJSON.object(code, kind: .statblock).flatMap { obj in
@@ -181,7 +183,8 @@ public struct ChatStatblockSpec: ChatRichBlockSpec {
                 title: ChatRichBlockJSON.string(obj, "title") ?? name,
                 kind: kind,
                 name: name,
-                path: ChatRichBlockJSON.string(obj, "path")
+                path: ChatRichBlockJSON.string(obj, "path"),
+                rawSource: code.trimmingCharacters(in: .whitespacesAndNewlines)
             )
             switch kind {
             case .creature: spec.creature = parseCreature(obj)
@@ -403,12 +406,19 @@ public struct ChatStatblockSpec: ChatRichBlockSpec {
     public var knowledgePage: KnowledgePageInput { knowledgePage(at: knowledgePath) }
 
     /// The page "Save to Knowledge" creates, at `path` (the saver moves on to "Name 2" when the
-    /// first is taken). A creature follows the NPC template's sections (the create API would
-    /// replace the body with the bare template, so they're written out here) with the stat block
-    /// after them; the properties make the pages filterable.
-    public func knowledgePage(at path: String) -> KnowledgePageInput {
+    /// first is taken). Preserves the fenced `statblock` block so Knowledge renders the full native
+    /// stat sheet (falling back to `markdownBody` when no source is available), while keeping the
+    /// structured frontmatter properties for Bases and filtering.
+    public func knowledgePage(at path: String, source: String? = nil) -> KnowledgePageInput {
         var body = "# \(name)\n\n"
         var properties: [String: JSONValue] = ["source": .string("statblock")]
+        let fenceSource = (source ?? rawSource)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let blockContent: String
+        if let fenceSource, !fenceSource.isEmpty {
+            blockContent = KnowledgeRichBlockModel.fencedMarkdown(tag: "statblock", body: fenceSource)
+        } else {
+            blockContent = markdownBody
+        }
         switch kind {
         case .creature:
             properties["type"] = .string("NPC")
@@ -416,7 +426,7 @@ public struct ChatStatblockSpec: ChatRichBlockSpec {
                 if let cr = c.cr { properties["cr"] = .string(cr) }
                 if let t = c.creatureType { properties["creature_type"] = .string(t) }
             }
-            body += "## Role\n\n## Motivation\n\n## Connections\n\n## Stat block\n\n" + markdownBody + "\n"
+            body += "## Role\n\n## Motivation\n\n## Connections\n\n## Stat block\n\n" + blockContent + "\n"
         case .spell:
             properties["type"] = .string("Spell")
             if let s = spell {
@@ -424,14 +434,14 @@ public struct ChatStatblockSpec: ChatRichBlockSpec {
                 if let school = s.school { properties["school"] = .string(school) }
                 if !s.classes.isEmpty { properties["classes"] = .array(s.classes.map(JSONValue.string)) }
             }
-            body += markdownBody + "\n"
+            body += blockContent + "\n"
         case .item:
             properties["type"] = .string("Item")
             if let i = item {
                 if let r = i.rarity { properties["rarity"] = .string(r) }
                 if let c = i.category { properties["category"] = .string(c) }
             }
-            body += markdownBody + "\n"
+            body += blockContent + "\n"
         }
         return KnowledgePageInput(title: name, path: path, bodyMd: body, properties: properties)
     }

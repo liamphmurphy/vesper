@@ -13,15 +13,17 @@ public struct KnowledgeProseSegment: Sendable, Equatable, Hashable, Identifiable
     }
 }
 
-/// Either a prose slice or an embedded GFM pipe table.
+/// Either a prose slice, an embedded GFM pipe table, or a fenced rich block.
 public enum KnowledgeDocumentSegment: Sendable, Equatable, Hashable, Identifiable {
     case prose(KnowledgeProseSegment)
     case table(MarkdownTableModel)
+    case richBlock(KnowledgeRichBlockModel)
 
     public var id: String {
         switch self {
         case .prose(let p): return p.id
         case .table(let t): return t.id
+        case .richBlock(let b): return b.id
         }
     }
 
@@ -29,6 +31,7 @@ public enum KnowledgeDocumentSegment: Sendable, Equatable, Hashable, Identifiabl
         switch self {
         case .prose(let p): return p.text
         case .table(let t): return t.serialize()
+        case .richBlock(let b): return b.serialize()
         }
     }
 
@@ -36,27 +39,40 @@ public enum KnowledgeDocumentSegment: Sendable, Equatable, Hashable, Identifiabl
         if case .table = self { return true }
         return false
     }
+
+    public var isRichBlock: Bool {
+        if case .richBlock = self { return true }
+        return false
+    }
 }
 
 // MARK: - Unified Position, Selection & Find Match
 
-/// A unified caret position across prose segments and embedded table cells.
+/// A unified caret position across prose segments, embedded table cells, and rich block sources.
 public enum DocumentPosition: Sendable, Equatable, Hashable, Comparable {
     /// UTF-16 offset within `segments[segmentIndex]` (a prose segment).
     case prose(segmentIndex: Int, utf16Offset: Int)
     /// UTF-16 offset within cell `(row, column)` of `segments[segmentIndex]` (a table segment).
     /// `row == 0` is the header row; `row >= 1` are body rows.
     case tableCell(segmentIndex: Int, row: Int, column: Int, utf16Offset: Int)
+    /// UTF-16 offset within the editable body of `segments[segmentIndex]` (a rich block segment).
+    case richBlock(segmentIndex: Int, utf16Offset: Int)
 
     public var segmentIndex: Int {
         switch self {
         case .prose(let seg, _): return seg
         case .tableCell(let seg, _, _, _): return seg
+        case .richBlock(let seg, _): return seg
         }
     }
 
     public var isInTable: Bool {
         if case .tableCell = self { return true }
+        return false
+    }
+
+    public var isInRichBlock: Bool {
+        if case .richBlock = self { return true }
         return false
     }
 
@@ -71,9 +87,15 @@ public enum DocumentPosition: Sendable, Equatable, Hashable, Comparable {
             if lRow != rRow { return lRow < rRow }
             if lCol != rCol { return lCol < rCol }
             return lOff < rOff
-        case (.prose, .tableCell):
+        case (.richBlock(_, let lOff), .richBlock(_, let rOff)):
+            return lOff < rOff
+        case (.prose, _):
             return true
-        case (.tableCell, .prose):
+        case (_, .prose):
+            return false
+        case (.tableCell, .richBlock):
+            return true
+        case (.richBlock, .tableCell):
             return false
         }
     }
@@ -106,13 +128,15 @@ public struct DocumentSelection: Sendable, Equatable, Hashable {
     }
 }
 
-/// A single `⌘F` find match located in either prose or a table cell, ordered in document order.
+/// A single `⌘F` find match located in prose, a table cell, or a rich block, ordered in document order.
 public struct DocumentFindMatch: Sendable, Equatable, Hashable {
     public let position: DocumentPosition
-    /// UTF-16 range of the match within that prose segment or table cell string.
+    /// UTF-16 range of the match within that prose segment, table cell, or rich block body.
     public let range: NSRange
     public let matchedText: String
     public let isInTable: Bool
+
+    public var isInRichBlock: Bool { position.isInRichBlock }
 
     public init(position: DocumentPosition, range: NSRange, matchedText: String, isInTable: Bool) {
         self.position = position
@@ -128,6 +152,7 @@ public struct DocumentFindMatch: Sendable, Equatable, Hashable {
 public enum DocumentEditKind: Sendable, Equatable, Hashable {
     case proseEdit(segmentIndex: Int)
     case tableEdit(segmentIndex: Int, description: String)
+    case richBlockEdit(segmentIndex: Int, description: String)
 }
 
 private struct DocumentUndoEntry: Sendable, Equatable {
@@ -159,9 +184,15 @@ public struct KnowledgeEditorDocument: Sendable, Equatable {
     public var undoCount: Int { undoStack.count }
     public var redoCount: Int { redoStack.count }
 
-    /// `true` if the current serialized output differs from `originalMarkdown` or any table is dirty.
+    /// `true` if the current serialized output differs from `originalMarkdown` or any embedded block is dirty.
     public var isDirty: Bool {
-        if segments.contains(where: { if case .table(let t) = $0 { return t.isDirty }; return false }) {
+        if segments.contains(where: {
+            switch $0 {
+            case .prose: return false
+            case .table(let t): return t.isDirty
+            case .richBlock(let b): return b.isDirty
+            }
+        }) {
             return true
         }
         return serialize() != originalMarkdown
@@ -173,26 +204,44 @@ public struct KnowledgeEditorDocument: Sendable, Equatable {
         self.segments = Self.buildSegments(from: markdown)
     }
 
+    private struct ExtractedBlock {
+        let range: NSRange
+        let segment: KnowledgeDocumentSegment
+    }
+
     private static func buildSegments(from markdown: String) -> [KnowledgeDocumentSegment] {
         let tables = MarkdownTableModel.parseTables(in: markdown)
-        if tables.isEmpty {
+        let richBlocks = KnowledgeRichBlockModel.parseRichBlocks(in: markdown)
+        if tables.isEmpty && richBlocks.isEmpty {
             return [.prose(KnowledgeProseSegment(id: "prose-0", text: markdown))]
         }
+
+        var extracted: [ExtractedBlock] = []
+        extracted.reserveCapacity(tables.count + richBlocks.count)
+        for table in tables {
+            extracted.append(ExtractedBlock(range: table.sourceRange, segment: .table(table)))
+        }
+        for block in richBlocks {
+            extracted.append(ExtractedBlock(range: block.sourceRange, segment: .richBlock(block)))
+        }
+        extracted.sort { $0.range.location < $1.range.location }
 
         let ns = markdown as NSString
         var result: [KnowledgeDocumentSegment] = []
         var cursor = 0
         var proseCounter = 0
 
-        for table in tables {
-            let start = table.sourceRange.location
+        for item in extracted {
+            let start = item.range.location
+            // Guard defensively against any overlapping ranges.
+            guard start >= cursor else { continue }
             if start > cursor {
                 let text = ns.substring(with: NSRange(location: cursor, length: start - cursor))
                 result.append(.prose(KnowledgeProseSegment(id: "prose-\(proseCounter)", text: text)))
                 proseCounter += 1
             }
-            result.append(.table(table))
-            cursor = start + table.sourceRange.length
+            result.append(item.segment)
+            cursor = start + item.range.length
         }
 
         if cursor < ns.length {
@@ -217,10 +266,22 @@ public struct KnowledgeEditorDocument: Sendable, Equatable {
         segments.indices.filter { segments[$0].isTable }
     }
 
+    /// Indices of all `.richBlock` segments in `segments`.
+    public var richBlockSegmentIndices: [Int] {
+        segments.indices.filter { segments[$0].isRichBlock }
+    }
+
     /// Returns the `MarkdownTableModel` at `segmentIndex`, if that segment is a table.
     public func table(at segmentIndex: Int) -> MarkdownTableModel? {
         guard segmentIndex >= 0, segmentIndex < segments.count else { return nil }
         if case .table(let t) = segments[segmentIndex] { return t }
+        return nil
+    }
+
+    /// Returns the `KnowledgeRichBlockModel` at `segmentIndex`, if that segment is a rich block.
+    public func richBlock(at segmentIndex: Int) -> KnowledgeRichBlockModel? {
+        guard segmentIndex >= 0, segmentIndex < segments.count else { return nil }
+        if case .richBlock(let b) = segments[segmentIndex] { return b }
         return nil
     }
 
@@ -368,6 +429,64 @@ public struct KnowledgeEditorDocument: Sendable, Equatable {
         return true
     }
 
+    /// Applies an arbitrary mutation to the rich block at `segmentIndex`, recording an undo entry only if it changed.
+    @discardableResult
+    public mutating func editRichBlock(
+        at segmentIndex: Int,
+        description: String = "Edit rich block",
+        _ mutate: (inout KnowledgeRichBlockModel) -> Void
+    ) -> Bool {
+        guard segmentIndex >= 0, segmentIndex < segments.count,
+              case .richBlock(var block) = segments[segmentIndex] else {
+            return false
+        }
+        let before = block
+        mutate(&block)
+        guard block != before else { return false }
+
+        pushUndo(kind: .richBlockEdit(segmentIndex: segmentIndex, description: description))
+        segments[segmentIndex] = .richBlock(block)
+        return true
+    }
+
+    /// Applies edited source text inside the fenced rich block at `segmentIndex`, re-parsing its payload.
+    @discardableResult
+    public mutating func applyRichBlockBody(_ newBody: String, at segmentIndex: Int) -> Bool {
+        editRichBlock(at: segmentIndex, description: "Edit rich block source") { block in
+            _ = block.applyBody(newBody)
+        }
+    }
+
+    /// Removes the rich block at `segmentIndex`, coalescing adjacent prose segments and recording an undo entry.
+    @discardableResult
+    public mutating func removeRichBlock(at segmentIndex: Int) -> Bool {
+        guard segmentIndex >= 0, segmentIndex < segments.count,
+              case .richBlock = segments[segmentIndex] else {
+            return false
+        }
+        pushUndo(kind: .richBlockEdit(segmentIndex: segmentIndex, description: "Delete rich block"))
+        segments.remove(at: segmentIndex)
+
+        if segments.isEmpty {
+            segments = [.prose(KnowledgeProseSegment(id: "prose-0", text: ""))]
+            return true
+        }
+
+        // Coalesce adjacent prose segments if removing the block left two prose slices touching.
+        if segmentIndex > 0, segmentIndex < segments.count,
+           case .prose(var prev) = segments[segmentIndex - 1],
+           case .prose(let next) = segments[segmentIndex] {
+            var tail = next.text
+            if prev.text.hasSuffix("\n") && tail.hasPrefix("\n") {
+                tail.removeFirst()
+            }
+            prev.text += tail
+            segments[segmentIndex - 1] = .prose(prev)
+            segments.remove(at: segmentIndex)
+        }
+        return true
+    }
+
     // MARK: Undo / Redo
 
     private mutating func pushUndo(kind: DocumentEditKind) {
@@ -422,12 +541,14 @@ public struct KnowledgeEditorDocument: Sendable, Equatable {
                     startCell: (sRow, sCol, sOff),
                     endCell: (eRow, eCol, eOff)
                 )
+            case (.richBlock(let b), .richBlock(_, let sOff), .richBlock(_, let eOff)):
+                return utf16Substring(of: b.body, from: sOff, to: eOff)
             default:
                 return ""
             }
         }
 
-        // Cross-segment selection spanning prose and/or tables.
+        // Cross-segment selection spanning prose, tables, and/or rich blocks.
         var pieces: [String] = []
         for idx in start.segmentIndex...end.segmentIndex {
             switch segments[idx] {
@@ -468,6 +589,9 @@ public struct KnowledgeEditorDocument: Sendable, Equatable {
                 } else {
                     pieces.append(t.serialize())
                 }
+
+            case .richBlock(let b):
+                pieces.append(b.serialize())
             }
         }
         return pieces.joined()
@@ -586,6 +710,17 @@ public struct KnowledgeEditorDocument: Sendable, Equatable {
                             ))
                         }
                     }
+                }
+
+            case .richBlock(let block):
+                let ns = block.body as NSString
+                for range in findRanges(of: query, in: ns, options: options) {
+                    matches.append(DocumentFindMatch(
+                        position: .richBlock(segmentIndex: segIdx, utf16Offset: range.location),
+                        range: range,
+                        matchedText: ns.substring(with: range),
+                        isInTable: false
+                    ))
                 }
             }
         }

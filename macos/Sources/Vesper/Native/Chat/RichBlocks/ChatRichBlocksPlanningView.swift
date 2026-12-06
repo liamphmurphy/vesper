@@ -257,7 +257,7 @@ struct ChatDecisionCardView: View {
                 }
                 facts
                 if let kill = spec.killCriteria { killCriteria(kill) }
-                actions
+                if env.allowSaveToKnowledge { actions }
             }
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -462,7 +462,7 @@ struct ChatDecisionCardView: View {
         Task {
             do {
                 let page = try await ChatRichBlockKnowledgeSaver.create(store: context.store, path: spec.knowledgePath) {
-                    spec.knowledgePageInput(path: $0, savedOn: savedOn)
+                    spec.knowledgePageInput(path: $0, savedOn: savedOn, source: env.source)
                 }
                 let path = page.path ?? spec.knowledgePath
                 ChatRichBlockStateStore.shared.set(env, Self.savedPathField, .string(path))

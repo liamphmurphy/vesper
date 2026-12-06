@@ -47,7 +47,7 @@ var (
 		"Read before drawing any SVG in a reply (svg-image or svg-steps blocks, an SVG canvas): required structure, the theme palette, and layout rules for diagrams.",
 		AssistantSVGSection)
 	SkillRichBlocks = assistantSkill("vesper-rich-blocks",
-		"Read before writing a run, stacktrace, changeset, flame, logs, cron, code-tour, estimate, decision, positions, palette, gauge, annotate, ask, quiz, week, workout, recipe, itinerary, statblock, initiative, handout or scene block in a reply: when each fits, its JSON fields and a working example.",
+		"Read before writing a run, stacktrace, changeset, flame, logs, cron, code-tour, estimate, decision, positions, palette, gauge, annotate, ask, quiz, week, workout, recipe, itinerary, statblock, initiative, handout or scene block in a chat reply, Knowledge page or Doc: when each fits, its JSON fields and a working example.",
 		RichBlocksPlaybook)
 	SkillPersonaCharacter = assistantSkill("vesper-persona-character",
 		"Read before designing or iterating on an animated 64x64 SVG character for a persona (propose_persona_character, or character_svg on propose_persona): viewBox rules, currentColor, action-state animations (idle, thinking, reading, coding, creating, needs-you), and layer visibility.",

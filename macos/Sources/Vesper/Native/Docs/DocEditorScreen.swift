@@ -671,6 +671,24 @@ struct DocEditorView: View {
                                 }
                             )
                             .allowsHitTesting(!readOnly)
+                        case .richBlock(let block):
+                            KnowledgeRichBlockSegmentView(
+                                ownerId: canvasId,
+                                block: block,
+                                segmentIndex: index,
+                                readOnly: readOnly,
+                                onApplySource: { updatedBody in
+                                    guard !readOnly else { return }
+                                    if document.applyRichBlockBody(updatedBody, at: index) {
+                                        scheduleAutosave(chatId: chatId)
+                                    }
+                                },
+                                onDelete: readOnly ? nil : {
+                                    if document.removeRichBlock(at: index) {
+                                        scheduleAutosave(chatId: chatId)
+                                    }
+                                }
+                            )
                         }
                     }
                 }
