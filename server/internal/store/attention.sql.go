@@ -202,6 +202,26 @@ WITH items AS (
  (smp.state <> 'pending'), NULL::uuid, smp.run_id, NULL::uuid, smp.coordinator_chat_id::uuid, smp.space_id::uuid
  FROM space_memory_proposals smp
  WHERE smp.workspace_id=$4 AND smp.user_id=$1 AND smp.state='pending'
+ UNION ALL
+ -- Proposal-gated skills (agent-proposed, auto-mined from friction, or Curator cleanup).
+ SELECT ('skill_proposal:'||sp.id)::text, 'skill_proposal'::text,
+ CASE sp.kind
+   WHEN 'curator_cleanup' THEN 'Remove stale skill: '||sp.name
+   WHEN 'auto_mined' THEN 'Learned skill: '||sp.name
+   ELSE 'Skill proposal: '||sp.name
+ END::text,
+ coalesce(nullif(sp.evidence_summary,''), nullif(sp.rationale,''), left(sp.description, 240))::text,
+ CASE
+   WHEN sp.chat_id IS NOT NULL THEN '/chat/'||sp.chat_id
+   WHEN sp.scope='space' AND sp.target_id<>'' THEN '/spaces/'||sp.target_id
+   WHEN sp.scope='project' AND sp.target_id<>'' THEN '/agents/'||sp.target_id
+   ELSE '/settings?section=personas'
+ END::text,
+ coalesce(sp.project_key,'')::text, ''::text, sp.created_at,
+ (sp.status <> 'pending'), NULL::uuid, sp.source_run_id, NULL::uuid, sp.chat_id::uuid, cs.space_id::uuid
+ FROM skill_proposals sp LEFT JOIN chat_sessions cs ON cs.id=sp.chat_id
+ WHERE sp.workspace_id=$4 AND sp.status='pending'
+   AND (sp.chat_id IS NULL OR cs.created_by=$1)
 )
 SELECT items.id, items.kind, items.title, items.summary, items.href, items.project, items.ticket_key, items.created_at, items.resolved,
  items.run_id, items.artifact_id, items.chat_id, items.space_id, ag.id AS agent_id, coalesce(ag.handle,'')::text AS agent_handle, coalesce(ag.name,'')::text AS agent_name, coalesce(ag.color_index,0)::int AS agent_color_index,

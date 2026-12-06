@@ -10,7 +10,7 @@ public enum NotificationLogic {
         "mention": "Mention", "suggestion": "Wiki edit", "workflow_gate": "Workflow gate", "scheduled": "Scheduled task",
         "connector_approval": "Connector approval", "secret_approval": "Secret approval", "vm_dep_approval": "VM dependency approval",
         "secret_expiring": "Secret expiring", "merged": "PR merged", "pr_approved": "PR approved",
-        "budget_paused": "Budget paused", "space_memory_proposal": "Space memory",
+        "budget_paused": "Budget paused", "space_memory_proposal": "Space memory", "skill_proposal": "Learned skill",
     ]
 
     static let notifiableKinds = Set(NotificationKind.all)

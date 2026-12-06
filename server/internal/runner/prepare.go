@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/liamphmurphy/vesper/server/internal/agentdef"
 	"github.com/liamphmurphy/vesper/server/internal/agents"
@@ -28,6 +29,7 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/repositories"
 	"github.com/liamphmurphy/vesper/server/internal/runs"
 	"github.com/liamphmurphy/vesper/server/internal/secrets"
+	"github.com/liamphmurphy/vesper/server/internal/skillproposals"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/wiki"
 )
@@ -802,6 +804,10 @@ func chatMemoryIndex(ctx context.Context, q *store.Queries, run store.Run) (stri
 // planning runs never load a persona. Errors only come from chat turns, with
 // the outcome to show in the conversation.
 func agentsSection(ctx context.Context, q *store.Queries, c runCtx, paths []string) ([]byte, []agentdef.Skill, string, error) {
+	return agentsSectionWithPool(ctx, nil, q, c, paths)
+}
+
+func agentsSectionWithPool(ctx context.Context, pool *pgxpool.Pool, q *store.Queries, c runCtx, paths []string) ([]byte, []agentdef.Skill, string, error) {
 	maxParallelDelegations := runs.MaxParallelDelegations
 	baseSpec := c.spec
 	if q != nil {
@@ -876,6 +882,23 @@ func agentsSection(ctx context.Context, q *store.Queries, c runCtx, paths []stri
 		}
 		spec.Instructions += tutor
 		skills := agents.AssistantSkills(spec.Mode("repo:write") == agentdef.Allowed, buildWorkflows, svg)
+		if pool != nil {
+			var personaTargets []string
+			if speakerID := chatSpeaker(chat); speakerID != nil && *speakerID != uuid.Nil {
+				personaTargets = append(personaTargets, speakerID.String())
+			}
+			if persona != nil && strings.TrimSpace(persona.Name) != "" {
+				personaTargets = append(personaTargets, persona.Name)
+			}
+			learned, lerr := skillproposals.NewService(pool).ResolveChatSkills(ctx, chat.WorkspaceID, chat.SpaceID, personaTargets...)
+			if lerr != nil {
+				return nil, nil, "Could not load active skills.", fmt.Errorf("chat active skills: %w", lerr)
+			}
+			if len(learned) > 0 {
+				skills = harness.MergeSkills(skills, learned)
+			}
+		}
+		spec.Skills = harness.MergeSkills(spec.Skills, skills)
 		return harness.ChatAgentsMDInSpace(spec, paths, c.project.Key, idx, persona, group, runs.SpaceSectionWithContext(space, spaceFiles, spaceLive), chat.Temporary), skills, "", nil
 	case runs.PurposeResearch, runs.PurposeWorkflow, runs.PurposeLearning:
 		return []byte(baseSpec.Instructions), nil, "", nil

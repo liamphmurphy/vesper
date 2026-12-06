@@ -119,12 +119,14 @@ public enum LiveUpdates {
         "mail": ["mail", "home"],
         "workflow_run": ["workflow-runs", "workflows"],
         "scheduled": ["scheduled-tasks", "chats", "inbox", "bootstrap", "home"],
+        "skill_proposal": ["skill-proposals", "active-skills", "inbox", "bootstrap"],
+        "skill_mining": ["skill-mining-jobs", "skill-proposals"],
     ]
 
     /// Hints that change one narrow thing, so they don't also refresh the dashboards.
     static let quiet: Set<String> = [
         "video.updated", "audio.updated", "code_review.updated", "push_request.updated", "pr_feedback.updated",
-        "custom_app.updated", "browser_share.updated", "http.updated",
+        "custom_app.updated", "browser_share.updated", "http.updated", "skill_mining.updated",
     ]
 
     /// Web key roots that aren't a literal segment of the API paths they cache, mapped to the

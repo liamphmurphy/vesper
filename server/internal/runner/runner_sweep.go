@@ -26,6 +26,7 @@ func (r *Runner) sweepFast(ctx context.Context) {
 	defer r.advanceWorkflows(ctx)
 	defer r.advanceChatTicketRuns(ctx)
 	defer r.processMailTriage(ctx, time.Now())
+	defer r.processSkillMining(ctx)
 	r.expireIdleChats(ctx)
 	ids, err := r.q().EndedRunsWithWorkspace(ctx, append([]uuid.UUID{}, r.otherBackend...))
 	if err != nil {

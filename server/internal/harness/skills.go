@@ -81,3 +81,75 @@ func SkillFilesFor(skills []agentdef.Skill, name string) map[string][]byte {
 	}
 	return out
 }
+
+// SkillNameFromPath extracts the skill slug when a tool call reads a Vesper
+// skill playbook across any harness skill directory (.claude/skills,
+// .agents/skills, or .vesper-run/skills). Returns "" for non-skill paths.
+func SkillNameFromPath(p string) string {
+	norm := strings.ReplaceAll(strings.TrimSpace(p), "\\", "/")
+	if norm == "" {
+		return ""
+	}
+	// Strip surrounding quotes if pulled out of a shell command token.
+	norm = strings.Trim(norm, `"'`+"`")
+	for _, marker := range []string{
+		"/" + claudeSkillsDir + "/",
+		claudeSkillsDir + "/",
+		"/.agents/skills/",
+		".agents/skills/",
+		"/" + plainSkillsDir + "/",
+		plainSkillsDir + "/",
+	} {
+		idx := strings.Index(norm, marker)
+		if idx < 0 {
+			continue
+		}
+		// Ensure relative markers only match at the start of the path.
+		if !strings.HasPrefix(marker, "/") && idx > 0 {
+			continue
+		}
+		rest := norm[idx+len(marker):]
+		slash := strings.IndexByte(rest, '/')
+		if slash <= 0 {
+			continue
+		}
+		name := rest[:slash]
+		file := rest[slash+1:]
+		if name == "." || name == ".." || strings.Contains(name, "/") {
+			continue
+		}
+		if strings.EqualFold(file, "SKILL.md") {
+			return name
+		}
+	}
+	return ""
+}
+
+// MergeSkills merges multiple skill slices into a deduplicated slice where
+// later sets override earlier skills of the same name, capped at agentdef.MaxSkills.
+func MergeSkills(sets ...[]agentdef.Skill) []agentdef.Skill {
+	byName := make(map[string]agentdef.Skill)
+	var order []string
+	for _, set := range sets {
+		for _, sk := range set {
+			if sk.Name == "" {
+				continue
+			}
+			if _, ok := byName[sk.Name]; !ok {
+				order = append(order, sk.Name)
+			}
+			byName[sk.Name] = sk
+		}
+	}
+	if len(order) == 0 {
+		return nil
+	}
+	out := make([]agentdef.Skill, 0, min(len(order), agentdef.MaxSkills))
+	for _, name := range order {
+		if len(out) >= agentdef.MaxSkills {
+			break
+		}
+		out = append(out, byName[name])
+	}
+	return out
+}
