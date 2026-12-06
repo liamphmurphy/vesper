@@ -505,3 +505,159 @@ func TestProposalsLifecycleAndDailyBriefing(t *testing.T) {
 		t.Fatalf("expected 0 events after delete_event proposal, got %d", len(evs))
 	}
 }
+
+func TestSyncCalDAVSourcePrunesExternallyDeleted(t *testing.T) {
+	e := newTestEnv(t)
+
+	winStart := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+	winEnd := time.Date(2026, 12, 20, 23, 59, 59, 0, time.UTC)
+
+	initialXML := `<?xml version="1.0" encoding="utf-8"?>
+<D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">
+  <D:response><D:propstat><D:prop>
+    <C:calendar-data>BEGIN:VCALENDAR
+VERSION:2.0
+BEGIN:VEVENT
+UID:ev-keep
+DTSTART:20261212T100000Z
+DTEND:20261212T110000Z
+SUMMARY:Kept Meeting
+END:VEVENT
+BEGIN:VEVENT
+UID:ev-delete
+DTSTART:20261214T100000Z
+DTEND:20261214T110000Z
+SUMMARY:Deleted Externally
+END:VEVENT
+BEGIN:VEVENT
+UID:ev-outside
+DTSTART:20261228T100000Z
+DTEND:20261228T110000Z
+SUMMARY:Outside Window
+END:VEVENT
+BEGIN:VTODO
+UID:todo-keep
+DUE:20261213T120000Z
+SUMMARY:Kept Todo
+END:VTODO
+BEGIN:VTODO
+UID:todo-delete
+DUE:20261215T120000Z
+SUMMARY:Deleted Todo
+END:VTODO
+BEGIN:VTODO
+UID:todo-outside
+DUE:20261229T120000Z
+SUMMARY:Outside Window Todo
+END:VTODO
+END:VCALENDAR</C:calendar-data>
+  </D:prop></D:propstat></D:response>
+</D:multistatus>`
+
+	afterDeleteXML := `<?xml version="1.0" encoding="utf-8"?>
+<D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">
+  <D:response><D:propstat><D:prop>
+    <C:calendar-data>BEGIN:VCALENDAR
+VERSION:2.0
+BEGIN:VEVENT
+UID:ev-keep
+DTSTART:20261212T100000Z
+DTEND:20261212T110000Z
+SUMMARY:Kept Meeting
+END:VEVENT
+BEGIN:VTODO
+UID:todo-keep
+DUE:20261213T120000Z
+SUMMARY:Kept Todo
+END:VTODO
+END:VCALENDAR</C:calendar-data>
+  </D:prop></D:propstat></D:response>
+</D:multistatus>`
+
+	phase := 1
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch phase {
+		case 1:
+			w.Header().Set("Content-Type", "application/xml")
+			w.WriteHeader(http.StatusMultiStatus)
+			_, _ = io.WriteString(w, initialXML)
+		case 2:
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = io.WriteString(w, "upstream failure")
+		case 3:
+			w.Header().Set("Content-Type", "application/xml")
+			w.WriteHeader(http.StatusMultiStatus)
+			_, _ = io.WriteString(w, afterDeleteXML)
+		}
+	}))
+	defer srv.Close()
+	e.svc.HTTPClient = srv.Client()
+
+	src, err := e.svc.UpsertSource(e.ctx, e.ws, e.user, calendar.UpsertSourceInput{
+		Kind:      "caldav",
+		Name:      "CalDAV Prune Test",
+		CalDAVURL: srv.URL + "/calendars/main/",
+		Username:  "user@example.com",
+		Password:  "pw",
+	})
+	if err != nil {
+		t.Fatalf("UpsertSource: %v", err)
+	}
+
+	// Phase 1: initial sync populates all 3 events and 3 reminders.
+	r1, err := e.svc.SyncCalDAVSource(e.ctx, e.ws, e.user, src.ID, winStart, winEnd)
+	if err != nil {
+		t.Fatalf("SyncCalDAVSource phase 1: %v", err)
+	}
+	if r1.EventsUpserted != 3 || r1.RemindersUpserted != 3 || r1.EventsDeleted != 0 || r1.RemindersDeleted != 0 {
+		t.Fatalf("unexpected phase 1 result: %+v", r1)
+	}
+
+	// Phase 2: fetch error must NOT prune anything.
+	phase = 2
+	if _, err := e.svc.SyncCalDAVSource(e.ctx, e.ws, e.user, src.ID, winStart, winEnd); err == nil {
+		t.Fatalf("expected error on phase 2 HTTP 500")
+	}
+	evsAfterErr, err := e.svc.ListEvents(e.ctx, e.ws, e.user, calendar.EventFilter{})
+	if err != nil {
+		t.Fatalf("ListEvents after error: %v", err)
+	}
+	if len(evsAfterErr) != 3 {
+		t.Fatalf("expected all 3 events preserved after failed fetch, got %d", len(evsAfterErr))
+	}
+
+	// Phase 3: server no longer returns ev-delete or todo-delete inside [winStart, winEnd].
+	// Only in-window missing items should be pruned; ev-keep, ev-outside, todo-keep, todo-outside stay intact.
+	phase = 3
+	r3, err := e.svc.SyncCalDAVSource(e.ctx, e.ws, e.user, src.ID, winStart, winEnd)
+	if err != nil {
+		t.Fatalf("SyncCalDAVSource phase 3: %v", err)
+	}
+	if r3.EventsUpserted != 1 || r3.EventsDeleted != 1 || r3.RemindersUpserted != 1 || r3.RemindersDeleted != 1 {
+		t.Fatalf("unexpected phase 3 result: %+v", r3)
+	}
+
+	evs, err := e.svc.ListEvents(e.ctx, e.ws, e.user, calendar.EventFilter{})
+	if err != nil {
+		t.Fatalf("ListEvents phase 3: %v", err)
+	}
+	gotEvIDs := map[string]bool{}
+	for _, ev := range evs {
+		gotEvIDs[ev.ExternalID] = true
+	}
+	if len(evs) != 2 || !gotEvIDs["ev-keep"] || !gotEvIDs["ev-outside"] || gotEvIDs["ev-delete"] {
+		t.Fatalf("unexpected remaining events: %+v", gotEvIDs)
+	}
+
+	rems, err := e.svc.ListReminders(e.ctx, e.ws, e.user, calendar.ReminderFilter{})
+	if err != nil {
+		t.Fatalf("ListReminders phase 3: %v", err)
+	}
+	gotRemIDs := map[string]bool{}
+	for _, r := range rems {
+		gotRemIDs[r.ExternalID] = true
+	}
+	if len(rems) != 2 || !gotRemIDs["todo-keep"] || !gotRemIDs["todo-outside"] || gotRemIDs["todo-delete"] {
+		t.Fatalf("unexpected remaining reminders: %+v", gotRemIDs)
+	}
+}

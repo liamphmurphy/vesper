@@ -267,7 +267,9 @@ type SetFocusStateInput struct {
 type SyncResult struct {
 	SourceID          uuid.UUID `json:"source_id"`
 	EventsUpserted    int       `json:"events_upserted"`
+	EventsDeleted     int       `json:"events_deleted"`
 	RemindersUpserted int       `json:"reminders_upserted"`
+	RemindersDeleted  int       `json:"reminders_deleted"`
 	SyncedAt          time.Time `json:"synced_at"`
 }
 
