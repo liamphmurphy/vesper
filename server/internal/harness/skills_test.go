@@ -67,7 +67,7 @@ func TestChatAgentsMDIncludesSkillsPromptInFirstAntigravityRule(t *testing.T) {
 	section := ChatAgentsMDInSpace(spec, nil, "", "", nil, "", "", false)
 	files, _ := InstructionFiles(agentdef.HarnessAntigravity, section)
 	first := string(files[".agents/rules/vesper-01.md"])
-	if !strings.Contains(first, "## Skills") || !strings.Contains(first, "propose_skill") {
-		t.Fatalf("expected ## Skills and propose_skill in vesper-01.md so Antigravity never trims it; got len=%d", len(first))
+	if !strings.Contains(first, "## Creating skills") || !strings.Contains(first, "propose_skill") {
+		t.Fatalf("expected ## Creating skills and propose_skill in vesper-01.md so Antigravity never trims it; got len=%d", len(first))
 	}
 }

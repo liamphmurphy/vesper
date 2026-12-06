@@ -22,6 +22,7 @@ func TestMiningJobLifecycleAndRollbackAcceleration(t *testing.T) {
 	chatID := uuid.New()
 
 	// Enqueue turn_rollback delayed 5 minutes; secrets are scrubbed before persistence.
+	fakeToken := "ghp_" + strings.Repeat("a", 26)
 	job, created, err := svc.EnqueueMiningJob(ctx, EnqueueMiningJobRequest{
 		WorkspaceID:   wsID,
 		ChatID:        &chatID,
@@ -32,14 +33,14 @@ func TestMiningJobLifecycleAndRollbackAcceleration(t *testing.T) {
 		RunAfter:      time.Now().Add(5 * time.Minute),
 		Payload: MiningPayload{
 			TriggerSummary: "Rolled back turn #2",
-			FailureContext: "Failed with token ghp_1234567890abcdefghij123456 in server/foo.go",
+			FailureContext: "Failed with token " + fakeToken + " in server/foo.go",
 			ChangedFiles:   []string{"server/foo.go"},
 		},
 	})
 	if err != nil || !created {
 		t.Fatalf("EnqueueMiningJob = %+v created=%v err=%v", job, created, err)
 	}
-	if strings.Contains(job.Payload.FailureContext, "ghp_1234567890") {
+	if strings.Contains(job.Payload.FailureContext, fakeToken) {
 		t.Fatalf("expected secret scrubbed from mining payload, got %q", job.Payload.FailureContext)
 	}
 
