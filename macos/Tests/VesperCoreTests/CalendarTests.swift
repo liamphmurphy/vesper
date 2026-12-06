@@ -671,6 +671,121 @@ final class CalendarTests: XCTestCase {
         XCTAssertEqual(spec?.routes[0].waypoints[2].query, "Guardian Games, Portland OR")
     }
 
+    func testSuppressInlineMapsOmitsCoordinateAndQueryMapBlocksWhilePreservingProse() {
+        let coordMarkdown = """
+        Here is your drive to Seattle:
+
+        ```map
+        {
+          "title": "Portland to Seattle",
+          "pins": [
+            {"label": "Portland", "lat": 45.5231, "lon": -122.6765},
+            {"label": "Seattle", "lat": 47.6062, "lon": -122.3321}
+          ],
+          "routes": [
+            {"label": "I-5 North", "points": [[45.5231, -122.6765], [47.6062, -122.3321]]}
+          ]
+        }
+        ```
+
+        Plan on about 3 hours depending on traffic.
+        """
+
+        // Regular Chat still renders the inline map card.
+        let regular = ChatTranscriptLogic.parseMessage(coordMarkdown)
+        XCTAssertEqual(regular.suppressedMapCount, 0)
+        XCTAssertTrue(regular.segments.contains { if case .map = $0 { return true }; return false })
+
+        // Map & Places suppresses the inline map card while keeping prose and main-map spec intact.
+        let suppressed = ChatTranscriptLogic.parseMessage(coordMarkdown, suppressInlineMaps: true)
+        XCTAssertEqual(suppressed.suppressedMapCount, 1)
+        XCTAssertFalse(suppressed.segments.contains { if case .map = $0 { return true }; return false })
+        XCTAssertFalse(suppressed.segments.contains { if case .invalidBlock = $0 { return true }; return false })
+        XCTAssertEqual(suppressed.segments.count, 2)
+        if case .markdown(let first) = suppressed.segments[0],
+           case .markdown(let second) = suppressed.segments[1] {
+            XCTAssertEqual(first.trimmingCharacters(in: .whitespacesAndNewlines), "Here is your drive to Seattle:")
+            XCTAssertEqual(second.trimmingCharacters(in: .whitespacesAndNewlines), "Plan on about 3 hours depending on traffic.")
+        } else {
+            XCTFail("Expected only markdown prose segments when inline maps are suppressed")
+        }
+        XCTAssertNotNil(MapCanvasOverlaySpec.extractLatest(from: coordMarkdown))
+
+        // Query/address-only map blocks (geocoded by MapKit on the main canvas) are also suppressed
+        // instead of surfacing an invalid-block error card in the docked chat.
+        let queryOnlyMarkdown = """
+        Plotted your coffee stop on the map.
+
+        ```map
+        {
+          "title": "Coffee Route",
+          "routes": [
+            {"label": "Walk", "points": ["Home", "Heart Coffee Roasters, Portland OR"]}
+          ]
+        }
+        ```
+        """
+        let suppressedQuery = ChatTranscriptLogic.parseMessage(queryOnlyMarkdown, suppressInlineMaps: true)
+        XCTAssertEqual(suppressedQuery.suppressedMapCount, 1)
+        XCTAssertEqual(suppressedQuery.segments.count, 1)
+        if case .markdown(let prose) = suppressedQuery.segments.first {
+            XCTAssertEqual(prose.trimmingCharacters(in: .whitespacesAndNewlines), "Plotted your coffee stop on the map.")
+        } else {
+            XCTFail("Expected only markdown prose for query-only map block")
+        }
+        XCTAssertNotNil(MapCanvasOverlaySpec.extractLatest(from: queryOnlyMarkdown))
+
+        // Truly malformed JSON still surfaces an invalid-block error rather than failing silently.
+        let malformedMarkdown = "Tried to route it:\n\n```map\n{not valid json\n```"
+        let malformed = ChatTranscriptLogic.parseMessage(malformedMarkdown, suppressInlineMaps: true)
+        XCTAssertEqual(malformed.suppressedMapCount, 0)
+        XCTAssertTrue(malformed.segments.contains {
+            if case .invalidBlock(let kind, _, _) = $0 { return kind == "map" }
+            return false
+        })
+    }
+
+    func testParsedMessageCacheSeparatesSuppressedInlineMaps() {
+        let cache = ChatParsedMessageCache(maxEntries: 8)
+        let md = "Route:\n\n```map\n{\"pins\":[{\"label\":\"PDX\",\"lat\":45.52,\"lon\":-122.68}]}\n```"
+
+        let regular = cache.parsed(messageId: "m1", bodyMd: md, extractSources: true, knownPersonaNames: [], suppressInlineMaps: false)
+        let mapsHost = cache.parsed(messageId: "m1", bodyMd: md, extractSources: true, knownPersonaNames: [], suppressInlineMaps: true)
+
+        XCTAssertEqual(cache.count, 2)
+        XCTAssertTrue(regular.segments.contains { if case .map = $0 { return true }; return false })
+        XCTAssertEqual(regular.suppressedMapCount, 0)
+        XCTAssertEqual(mapsHost.segments.count, 1)
+        if case .markdown(let prose) = mapsHost.segments.first {
+            XCTAssertEqual(prose.trimmingCharacters(in: .whitespacesAndNewlines), "Route:")
+        } else {
+            XCTFail("Expected only markdown prose in cached mapsHost parse")
+        }
+        XCTAssertEqual(mapsHost.suppressedMapCount, 1)
+    }
+
+    func testStreamingDisplayAndReplyFoldingRespectSuppressInlineMaps() {
+        let openMap = "Drawing your route:\n\n```map\n{\"title\":\"Today's Route\",\"pins\":[{\"label\":\"Home\""
+        let streamingMap = ChatStreamingMarkdownLogic.prepareForDisplay(openMap)
+        XCTAssertEqual(streamingMap.visiblePendingRichBlock(suppressInlineMaps: false)?.kind, "map")
+        XCTAssertNil(streamingMap.visiblePendingRichBlock(suppressInlineMaps: true))
+
+        // Non-map rich blocks (like charts) still show their streaming placeholder.
+        let openChart = "Metrics:\n\n```chart\n{\"type\":\"bar\",\"title\":\"Miles\""
+        let streamingChart = ChatStreamingMarkdownLogic.prepareForDisplay(openChart)
+        XCTAssertEqual(streamingChart.visiblePendingRichBlock(suppressInlineMaps: true)?.kind, "chart")
+
+        // A long map JSON block shouldn't trigger reply folding when suppressed.
+        let manyPins = (0..<50).map { i in
+            "    {\"label\": \"Stop \(i)\", \"lat\": 45.52, \"lon\": -122.68}"
+        }.joined(separator: ",\n")
+        let longMapReply = "Updated the map with all 50 stops.\n\n```map\n{\n  \"pins\": [\n\(manyPins)\n  ]\n}\n```"
+        XCTAssertTrue(ChatReplyFoldingLogic.isFoldableReply(longMapReply))
+        let foldingBody = ChatTranscriptLogic.bodyForReplyFolding(longMapReply, suppressInlineMaps: true)
+        XCTAssertEqual(foldingBody, "Updated the map with all 50 stops.")
+        XCTAssertFalse(ChatReplyFoldingLogic.isFoldableReply(foldingBody))
+    }
+
     // MARK: - Saved Place Matching & Calendar Event QOL Tests
 
     func testSavedPlaceMatcherQuickPickAndSearchRanking() {

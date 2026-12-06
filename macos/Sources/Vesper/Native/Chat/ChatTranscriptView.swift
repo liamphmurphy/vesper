@@ -29,6 +29,8 @@ struct ChatTranscriptView: View {
     var isDocked: Bool = false
     /// The host pins the running turn's plan above its composer (`ChatLivePlanBar`).
     var pinsPlanBar: Bool = false
+    /// Omit inline ` ```map ` cards and placeholders because the host renders them on a main map canvas.
+    var suppressInlineMaps: Bool = false
     /// Posts a reply as the person; returns the error to show, nil once it's posted.
     let onSendReply: @MainActor (String) async -> String?
     /// Stages text directly into the composer without sending (used by suggested prompt Edit).
@@ -304,7 +306,8 @@ struct ChatTranscriptView: View {
                                     messageId: activeVariant?.id ?? message.id,
                                     bodyMd: effectiveBodyMd,
                                     extractSources: !isUser,
-                                    knownPersonaNames: knownPersonaNames
+                                    knownPersonaNames: knownPersonaNames,
+                                    suppressInlineMaps: suppressInlineMaps
                                 )
                                 let persona = message.persona ?? session?.persona
                                 let speakerName = persona?.name ?? session?.agent.name ?? "Assistant"
@@ -341,6 +344,7 @@ struct ChatTranscriptView: View {
                                     isReadingAloud: readingMessageId == message.id,
                                     isLatestScheduledBoundary: isLatestScheduledBoundary,
                                     isScheduledReply: isScheduledReply,
+                                    suppressInlineMaps: suppressInlineMaps,
                                     avatarSize: chatAvatarSize,
                                     onScrollToSelf: {
                                         withAnimation(.easeOut(duration: 0.2)) {
@@ -392,6 +396,7 @@ struct ChatTranscriptView: View {
                                         isStopping: isStopping,
                                         isSettling: !isRunning,
                                         pinsPlanBar: pinsPlanBar,
+                                        suppressInlineMaps: suppressInlineMaps,
                                         morphId: effectiveLiveSince.map { "turn-card-\($0)" },
                                         morphNamespace: activityMorphNamespace,
                                         avatarSize: chatAvatarSize,
@@ -974,6 +979,7 @@ private struct ChatMessageRowView: View, Equatable {
     let isReadingAloud: Bool
     let isLatestScheduledBoundary: Bool
     let isScheduledReply: Bool
+    var suppressInlineMaps: Bool = false
     var avatarSize: AppearanceChatAvatarSize? = nil
     /// Scrolls the transcript's proxy to this row; captures nothing that changes between passes.
     let onScrollToSelf: @MainActor () -> Void
@@ -1011,6 +1017,7 @@ private struct ChatMessageRowView: View, Equatable {
             && lhs.isReadingAloud == rhs.isReadingAloud
             && lhs.isLatestScheduledBoundary == rhs.isLatestScheduledBoundary
             && lhs.isScheduledReply == rhs.isScheduledReply
+            && lhs.suppressInlineMaps == rhs.suppressInlineMaps
             && lhs.avatarSize == rhs.avatarSize
     }
 
@@ -1050,8 +1057,13 @@ private struct ChatMessageRowView: View, Equatable {
     @State private var hoverState = ChatRowHoverState()
     @FocusState private var editFieldFocused: Bool
 
+    private var foldableBody: String {
+        guard parsed.suppressedMapCount > 0 else { return displayedBodyMd }
+        return ChatTranscriptLogic.bodyForReplyFolding(displayedBodyMd, suppressInlineMaps: suppressInlineMaps)
+    }
+
     private var isFoldableReply: Bool {
-        message.role == .assistant && ChatReplyFoldingLogic.isFoldableReply(displayedBodyMd)
+        message.role == .assistant && ChatReplyFoldingLogic.isFoldableReply(foldableBody)
     }
 
     private var previewRequest: APIRequest<API.LinkPreviews>? {
@@ -1396,15 +1408,16 @@ private struct ChatMessageRowView: View, Equatable {
                                 .contentShape(Rectangle())
                                 .onTapGesture { companion.finishReveal() }
                         } else if isReplyCollapsed && isFoldableReply {
+                            let collapsedText = foldableBody
                             VStack(alignment: .leading, spacing: 8) {
-                                Text(ChatReplyFoldingLogic.collapsedPreview(message.bodyMd))
+                                Text(ChatReplyFoldingLogic.collapsedPreview(collapsedText))
                                     .font(.system(size: theme.pointSize(.small)))
                                     .foregroundStyle(p.secondaryText)
                                     .lineLimit(5)
                                 Button {
                                     isReplyCollapsed = false
                                 } label: {
-                                    Label("Expand full reply (\(ChatReplyFoldingLogic.lineCount(message.bodyMd)) lines)", systemImage: "arrow.up.left.and.arrow.down.right")
+                                    Label("Expand full reply (\(ChatReplyFoldingLogic.lineCount(collapsedText)) lines)", systemImage: "arrow.up.left.and.arrow.down.right")
                                 }
                                 .buttonStyle(.vesper())
                             }
@@ -1413,8 +1426,14 @@ private struct ChatMessageRowView: View, Equatable {
                             .background(p.surface, in: RoundedRectangle(cornerRadius: 10))
                             .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border))
                         } else {
-                            ForEach(Array(parsed.segments.enumerated()), id: \.offset) { _, segment in
-                                segmentView(segment, citationNumbers: citationNumbers)
+                            if parsed.segments.isEmpty && parsed.suppressedMapCount > 0 {
+                                Text("Updated the map.")
+                                    .font(.system(size: theme.pointSize(.small)))
+                                    .foregroundStyle(p.secondaryText)
+                            } else {
+                                ForEach(Array(parsed.segments.enumerated()), id: \.offset) { _, segment in
+                                    segmentView(segment, citationNumbers: citationNumbers)
+                                }
                             }
                             if !parsed.entityRefs.isEmpty {
                                 ChatEntityCardsStripView(refs: parsed.entityRefs)
@@ -1748,7 +1767,9 @@ private struct ChatMessageRowView: View, Equatable {
         case .plot(let spec):
             ChatPlotCardView(spec: spec)
         case .map(let spec):
-            ChatMapCardView(spec: spec)
+            if !suppressInlineMaps {
+                ChatMapCardView(spec: spec)
+            }
         case .dataTable(let spec):
             ChatDataTableCardView(spec: spec)
         case .codeGroup(let spec):

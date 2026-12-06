@@ -99,6 +99,16 @@ public struct StreamingMarkdownDisplay: Sendable, Equatable {
     public var isEmpty: Bool {
         markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && pendingRichBlock == nil
     }
+
+    /// Pending rich-block placeholder to render in the transcript, omitting ` ```map ` blocks when
+    /// the host screen (such as Map & Places) draws them directly on its main map canvas.
+    public func visiblePendingRichBlock(suppressInlineMaps: Bool) -> StreamingPendingRichBlock? {
+        guard let pending = pendingRichBlock else { return nil }
+        if suppressInlineMaps && ChatMapSpec.isMapFence(pending.kind) {
+            return nil
+        }
+        return pending
+    }
 }
 
 /// Stabilizes in-progress streaming markdown so code fences highlight live and incomplete rich

@@ -105,6 +105,7 @@ private struct ChatLiveMarkdownBlock: View {
     let display: StreamingMarkdownDisplay
     let live: Bool
     let fadeInitial: Bool
+    var suppressInlineMaps: Bool = false
 
     private var streamMessageKey: String {
         let suffix = (runId?.isEmpty == false ? runId! : chatId)
@@ -119,10 +120,17 @@ private struct ChatLiveMarkdownBlock: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if !display.markdown.isEmpty {
-                if Self.mayContainRichSegments(display.markdown) {
-                    let segments = ChatTranscriptLogic.parseSegments(display.markdown)
+        let pendingRichBlock = display.visiblePendingRichBlock(suppressInlineMaps: suppressInlineMaps)
+        let usesSegments = !display.markdown.isEmpty && Self.mayContainRichSegments(display.markdown)
+        let segments: [ChatMessageSegment] = usesSegments
+            ? ChatTranscriptLogic.parseSegments(display.markdown, suppressInlineMaps: suppressInlineMaps)
+            : []
+        let hasPlainMarkdown = !display.markdown.isEmpty && !usesSegments
+        let hasVisible = hasPlainMarkdown || !segments.isEmpty || (live && pendingRichBlock != nil)
+
+        if hasVisible {
+            VStack(alignment: .leading, spacing: 10) {
+                if usesSegments {
                     let lastMarkdownIndex = segments.lastIndex {
                         if case .markdown = $0 { return true }
                         return false
@@ -130,10 +138,10 @@ private struct ChatLiveMarkdownBlock: View {
                     ForEach(Array(segments.enumerated()), id: \.offset) { idx, segment in
                         liveSegmentView(
                             segment,
-                            fadeTail: live && !reduceMotion && display.pendingRichBlock == nil && idx == lastMarkdownIndex
+                            fadeTail: live && !reduceMotion && pendingRichBlock == nil && idx == lastMarkdownIndex
                         )
                     }
-                } else {
+                } else if hasPlainMarkdown {
                     MarkdownView(
                         markdown: display.markdown,
                         textStyle: .chat,
@@ -142,13 +150,13 @@ private struct ChatLiveMarkdownBlock: View {
                         fadeInitialContent: fadeInitial
                     )
                 }
+                if live, let pending = pendingRichBlock {
+                    ChatStreamingRichBlockPlaceholderView(pending: pending)
+                        .transition(.opacity)
+                }
             }
-            if live, let pending = display.pendingRichBlock {
-                ChatStreamingRichBlockPlaceholderView(pending: pending)
-                    .transition(.opacity)
-            }
+            .animation(.easeOut(duration: 0.2), value: pendingRichBlock?.kind)
         }
-        .animation(.easeOut(duration: 0.2), value: display.pendingRichBlock?.kind)
     }
 
     @ViewBuilder
@@ -183,7 +191,9 @@ private struct ChatLiveMarkdownBlock: View {
         case .plot(let spec):
             ChatPlotCardView(spec: spec)
         case .map(let spec):
-            ChatMapCardView(spec: spec)
+            if !suppressInlineMaps {
+                ChatMapCardView(spec: spec)
+            }
         case .dataTable(let spec):
             ChatDataTableCardView(spec: spec)
         case .codeGroup(let spec):
@@ -280,6 +290,7 @@ struct ChatLiveStreamCanvasView: View {
     let chatEnteredAt: Date
     /// The run events' opening line, used when joining mid-turn after the opening line closed.
     let confirmedOpening: String?
+    var suppressInlineMaps: Bool = false
     let onTextGrowth: @MainActor () -> Void
 
     @State private var controller = ChatStreamingTextController()
@@ -329,7 +340,8 @@ struct ChatLiveStreamCanvasView: View {
                         runId: runId,
                         display: block.display,
                         live: block.live,
-                        fadeInitial: block.fadeInitial
+                        fadeInitial: block.fadeInitial,
+                        suppressInlineMaps: suppressInlineMaps
                     )
                 }
             }
