@@ -631,3 +631,124 @@ func TestMicroVMStartResolvesRelativeDirAndFiles(t *testing.T) {
 		}
 	}
 }
+
+func TestMicroVMClockSyncWallClockSleepJump(t *testing.T) {
+	t.Parallel()
+
+	now := time.Now()
+	if got := elapsedSincePause(time.Time{}, now); got != 0 {
+		t.Fatalf("zero pausedAt = %v, want 0", got)
+	}
+	if got := elapsedSincePause(now.Add(-5*time.Second), now); got != 5*time.Second {
+		t.Fatalf("monotonic delta = %v, want 5s", got)
+	}
+	// Strip monotonic clock to simulate an 8-hour macOS sleep where wall clock
+	// jumped forward while monotonic time froze.
+	slept := now.Round(0).Add(-8 * time.Hour)
+	if got := elapsedSincePause(slept, now); got < 7*time.Hour+59*time.Minute {
+		t.Fatalf("wall-clock jump delta = %v, want ~8h", got)
+	}
+
+	synced := make(chan []string, 2)
+	drv := &microvm.MemDriver{
+		Handler: func(_ context.Context, conn net.Conn) {
+			f, err := guestproto.ReadFrame(conn)
+			if err != nil {
+				return
+			}
+			var req guestproto.Request
+			_ = json.Unmarshal(f.Data, &req)
+			resp, _ := json.Marshal(guestproto.Response{ID: f.ID})
+			_ = guestproto.WriteFrame(conn, guestproto.Frame{Type: guestproto.FrameResp, ID: f.ID, Data: resp})
+			if req.Op == guestproto.OpExecStart {
+				var execReq guestproto.ExecReq
+				_ = json.Unmarshal(req.V, &execReq)
+				if len(execReq.Argv) > 0 && execReq.Argv[0] == "/bin/date" {
+					synced <- execReq.Argv
+				}
+				ex, _ := json.Marshal(guestproto.ExecExit{Code: 0})
+				_ = guestproto.WriteFrame(conn, guestproto.Frame{Type: guestproto.FrameExecExit, ID: f.ID, Data: ex})
+			}
+		},
+	}
+	b := spareBackend(t, drv)
+	b.SpareVMs = 0
+	b.ClockSyncAfter = time.Hour
+
+	runTrue(t, b, "r-sleep")
+
+	b.runsMu.Lock()
+	rvm := b.vms["r-sleep"]
+	b.runsMu.Unlock()
+
+	rvm.mu.Lock()
+	if err := rvm.vm.(microvm.Pauser).Pause(context.Background()); err != nil {
+		rvm.mu.Unlock()
+		t.Fatalf("Pause: %v", err)
+	}
+	// Simulate macOS lid-close overnight: wall clock is 2h in the past while
+	// monotonic time barely moved.
+	rvm.pausedAt = time.Now().Round(0).Add(-2 * time.Hour)
+	rvm.mu.Unlock()
+
+	runTrue(t, b, "r-sleep")
+	select {
+	case argv := <-synced:
+		if len(argv) < 4 || argv[0] != "/bin/date" || argv[1] != "-u" || argv[2] != "-s" {
+			t.Fatalf("unexpected clock sync argv: %v", argv)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("expected guest clock sync after wall-clock sleep jump")
+	}
+}
+
+func TestMicroVMClockSyncWaitTimeout(t *testing.T) {
+	t.Parallel()
+
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	defer close(release)
+
+	drv := &microvm.MemDriver{
+		Handler: func(_ context.Context, conn net.Conn) {
+			f, err := guestproto.ReadFrame(conn)
+			if err != nil {
+				return
+			}
+			var req guestproto.Request
+			_ = json.Unmarshal(f.Data, &req)
+			resp, _ := json.Marshal(guestproto.Response{ID: f.ID})
+			_ = guestproto.WriteFrame(conn, guestproto.Frame{Type: guestproto.FrameResp, ID: f.ID, Data: resp})
+			if req.Op == guestproto.OpExecStart {
+				select {
+				case started <- struct{}{}:
+				default:
+				}
+				// Stall without sending FrameExecExit to simulate a hung guestd.
+				<-release
+			}
+		},
+	}
+	vm, err := drv.Start(context.Background(), microvm.VMConfig{})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() { _ = vm.Stop(context.Background()) }()
+
+	b := &MicroVM{}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	b.syncGuestClock(ctx, vm)
+	elapsed := time.Since(start)
+
+	select {
+	case <-started:
+	default:
+		t.Fatal("expected StartExec to reach guest handler")
+	}
+	if elapsed > 500*time.Millisecond {
+		t.Fatalf("syncGuestClock hung for %v after context deadline", elapsed)
+	}
+}

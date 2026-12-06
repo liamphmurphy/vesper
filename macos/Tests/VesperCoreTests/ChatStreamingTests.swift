@@ -876,4 +876,111 @@ final class ChatStreamingTests: XCTestCase {
         XCTAssertEqual(foldedDone.prGateLive?.status, "passed")
         XCTAssertFalse(foldedDone.prGateLive?.isRunning ?? true)
     }
+
+    func testChatStreamStoreEnforcesLRUBoundsAndPrunesTerminalBackgroundRuns() {
+        let store = ChatStreamStore(throttleInterval: .zero)
+
+        // Fill streams and lastStreamedReplies up to capacity.
+        for i in 0..<ChatStreamStore.maxTrackedStreams {
+            store.handle(ServerEvent(
+                type: "chat.delta",
+                ids: ["chat-\(i)"],
+                chatDelta: ChatDeltaPayload(
+                    chatId: "chat-\(i)",
+                    runId: "run-s-\(i)",
+                    turnId: "turn-\(i)",
+                    seq: 1,
+                    delta: "Reply \(i)",
+                    reset: true
+                )
+            ))
+        }
+        XCTAssertEqual(store.streams.count, ChatStreamStore.maxTrackedStreams)
+        XCTAssertEqual(store.lastStreamedReplyCount, ChatStreamStore.maxTrackedStreamedReplies)
+
+        // Touch chat-0 so chat-1 becomes the least-recently-used entry, then insert one more chat.
+        store.handle(ServerEvent(
+            type: "chat.delta",
+            ids: ["chat-0"],
+            chatDelta: ChatDeltaPayload(
+                chatId: "chat-0",
+                runId: "run-s-0",
+                turnId: "turn-0",
+                seq: 2,
+                delta: " updated",
+                reset: false
+            )
+        ))
+        store.handle(ServerEvent(
+            type: "chat.delta",
+            ids: ["chat-overflow"],
+            chatDelta: ChatDeltaPayload(
+                chatId: "chat-overflow",
+                runId: "run-s-overflow",
+                turnId: "turn-overflow",
+                seq: 1,
+                delta: "Overflow reply",
+                reset: true
+            )
+        ))
+
+        XCTAssertEqual(store.streams.count, ChatStreamStore.maxTrackedStreams)
+        XCTAssertEqual(store.lastStreamedReplyCount, ChatStreamStore.maxTrackedStreamedReplies)
+        XCTAssertNotNil(store.stream(for: "chat-0"), "Recently touched chat must survive LRU eviction")
+        XCTAssertNil(store.stream(for: "chat-1"), "Oldest untouched chat must be evicted")
+        XCTAssertNotNil(store.stream(for: "chat-overflow"))
+
+        // Bound ephemeralRunEvents to maxTrackedEphemeralRuns via LRU.
+        for i in 0..<(ChatStreamStore.maxTrackedEphemeralRuns + 5) {
+            store.handle(ServerEvent(
+                type: "run.event",
+                ids: ["bg-run-\(i)"],
+                runEvent: RunEventPushPayload(
+                    runId: "bg-run-\(i)",
+                    eventType: "tool_call",
+                    at: "2026-12-06T00:00:00Z",
+                    payload: ["tool": .string("Read")]
+                )
+            ))
+        }
+        XCTAssertEqual(store.ephemeralRunEvents.count, ChatStreamStore.maxTrackedEphemeralRuns)
+        XCTAssertTrue(store.ephemeralEvents(for: "bg-run-0").isEmpty, "Oldest background run must be evicted")
+        XCTAssertFalse(store.ephemeralEvents(for: "bg-run-\(ChatStreamStore.maxTrackedEphemeralRuns + 4)").isEmpty)
+
+        // Terminal lifecycle event immediately prunes a background run with no mounted stream.
+        let latestBgRun = "bg-run-\(ChatStreamStore.maxTrackedEphemeralRuns + 4)"
+        store.handle(ServerEvent(
+            type: "run.event",
+            ids: [latestBgRun],
+            runEvent: RunEventPushPayload(
+                runId: latestBgRun,
+                eventType: "lifecycle",
+                at: "2026-12-06T00:01:00Z",
+                payload: ["state": .string("completed")]
+            )
+        ))
+        XCTAssertTrue(store.ephemeralEvents(for: latestBgRun).isEmpty, "Terminal lifecycle event must prune finished background run")
+
+        // Active streaming chat retains ephemeral events across terminal lifecycle until reconcile completes handoff.
+        store.handle(ServerEvent(
+            type: "chat.delta",
+            ids: ["active-chat"],
+            chatDelta: ChatDeltaPayload(chatId: "active-chat", runId: "active-run", turnId: "t-active", seq: 1, delta: "Done", reset: true, done: true)
+        ))
+        store.handle(ServerEvent(
+            type: "run.event",
+            ids: ["active-run"],
+            runEvent: RunEventPushPayload(runId: "active-run", chatId: "active-chat", eventType: "tool_call", at: "2026-12-06T00:02:00Z")
+        ))
+        store.handle(ServerEvent(
+            type: "run.event",
+            ids: ["active-run"],
+            runEvent: RunEventPushPayload(runId: "active-run", chatId: "active-chat", eventType: "lifecycle", at: "2026-12-06T00:02:05Z", payload: ["state": .string("completed")])
+        ))
+        XCTAssertFalse(store.ephemeralEvents(for: "active-run").isEmpty, "Open streaming chat must keep ephemeral events until reconcile handoff")
+
+        store.reconcile(chatId: "active-chat", runId: "active-run", isRunning: false, messages: [], isAuthoritative: true, messagesAuthoritative: true)
+        XCTAssertNil(store.stream(for: "active-chat"))
+        XCTAssertTrue(store.ephemeralEvents(for: "active-run").isEmpty)
+    }
 }

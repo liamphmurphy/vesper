@@ -352,3 +352,176 @@ func TestFolderSyncRejectsSymlinksAndUnsafeRoots(t *testing.T) {
 		t.Fatalf("outsideSwapFile was altered via dir symlink: err=%v got=%q", err, string(got))
 	}
 }
+
+func TestFolderSyncDeletionRenameAndEditVsDeleteSafety(t *testing.T) {
+	pool := testdb.New(t)
+	ctx := context.Background()
+	q := store.New(pool)
+	arts := &artifacts.Service{Pool: pool}
+	if _, err := seed.Run(ctx, pool, seed.Options{Demo: false, Artifacts: arts}); err != nil {
+		t.Fatal(err)
+	}
+	me, err := q.GetLocalUser(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws := me.WorkspaceID
+	wk := &wiki.Service{Pool: pool, Artifacts: arts}
+	fsSvc := wiki.NewFolderSyncService(wk, nil)
+
+	dir := t.TempDir()
+	writeDisk := func(rel, content string) {
+		t.Helper()
+		full := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	diskExists := func(rel string) bool {
+		_, err := os.Stat(filepath.Join(dir, filepath.FromSlash(rel)))
+		return err == nil
+	}
+	pageExists := func(pagePath string) (store.Artifact, bool) {
+		note, err := q.GetNoteByPath(ctx, store.GetNoteByPathParams{
+			WorkspaceID: ws, Path: pagePath, Viewer: &me.ID,
+		})
+		if err != nil {
+			return store.Artifact{}, false
+		}
+		return note, true
+	}
+
+	// Seed 5 initial files on disk and sync them into Vesper.
+	writeDisk("delete-on-disk.md", "# Delete On Disk\n\nBody A.\n")
+	writeDisk("rename-me.md", "# Rename Me\n\nBody B.\n")
+	writeDisk("delete-in-vesper.md", "# Delete In Vesper\n\nBody C.\n")
+	writeDisk("disk-del-vesper-edit.md", "# Disk Del Vesper Edit\n\nInitial D.\n")
+	writeDisk("vesper-del-disk-edit.md", "# Vesper Del Disk Edit\n\nInitial E.\n")
+
+	binding, err := fsSvc.CreateSync(ctx, ws, me.ID, wiki.FolderSyncCreateInput{
+		LocalPath:       dir,
+		KnowledgePrefix: "DelVault",
+		Direction:       wiki.SyncDirectionBidirectional,
+		ConflictPolicy:  wiki.ConflictPolicyKeepBoth,
+	})
+	if err != nil {
+		t.Fatalf("CreateSync: %v", err)
+	}
+	_, rep, err := fsSvc.SyncNow(ctx, ws, me.ID, binding.ID)
+	if err != nil {
+		t.Fatalf("initial SyncNow: %v", err)
+	}
+	if rep.Pulled != 5 || len(rep.Errors) != 0 {
+		t.Fatalf("expected 5 pulled with no errors, got %+v", rep)
+	}
+
+	// 1. Delete a synced disk file -> Vesper page must be deleted, disk file must NOT resurrect.
+	if err := os.Remove(filepath.Join(dir, "delete-on-disk.md")); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Rename a synced disk file -> new Vesper page created, old Vesper page removed (no zombie duplicate).
+	if err := os.Rename(filepath.Join(dir, "rename-me.md"), filepath.Join(dir, "renamed.md")); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Delete a synced Vesper page -> unchanged disk file must be deleted, NOT re-imported.
+	delPage, ok := pageExists("DelVault/delete-in-vesper")
+	if !ok {
+		t.Fatal("expected DelVault/delete-in-vesper to exist before deletion")
+	}
+	if err := wk.DeletePageAsUser(ctx, ws, me.ID, delPage.ID); err != nil {
+		t.Fatalf("DeletePageAsUser: %v", err)
+	}
+
+	// 4a. Edit-vs-delete safety: delete on disk while Vesper edited -> Vesper edit wins & pushes back to disk.
+	if err := os.Remove(filepath.Join(dir, "disk-del-vesper-edit.md")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wk.SaveAsUser(ctx, ws, me.ID, wiki.Save{
+		Path: "DelVault/disk-del-vesper-edit",
+		Body: "# Disk Del Vesper Edit\n\nPreserved Vesper edit.\n",
+		Mode: wiki.ModeReplace,
+	}); err != nil {
+		t.Fatalf("SaveAsUser: %v", err)
+	}
+
+	// 4b. Edit-vs-delete safety: delete in Vesper while disk edited -> disk edit wins & re-imports to Vesper.
+	vesperDelPage, ok := pageExists("DelVault/vesper-del-disk-edit")
+	if !ok {
+		t.Fatal("expected DelVault/vesper-del-disk-edit to exist")
+	}
+	if err := wk.DeletePageAsUser(ctx, ws, me.ID, vesperDelPage.ID); err != nil {
+		t.Fatalf("DeletePageAsUser: %v", err)
+	}
+	writeDisk("vesper-del-disk-edit.md", "# Vesper Del Disk Edit\n\nPreserved disk edit.\n")
+
+	// Run sync pass!
+	_, rep2, err := fsSvc.SyncNow(ctx, ws, me.ID, binding.ID)
+	if err != nil {
+		t.Fatalf("SyncNow after edits/deletes: %v", err)
+	}
+	if len(rep2.Errors) != 0 {
+		t.Fatalf("unexpected sync errors: %+v", rep2.Errors)
+	}
+	if rep2.Deleted != 3 {
+		t.Fatalf("expected 3 deletions (delete-on-disk, rename-me old, delete-in-vesper), got %+v", rep2)
+	}
+
+	// Verify 1: delete-on-disk is gone from both Vesper and disk.
+	if _, ok := pageExists("DelVault/delete-on-disk"); ok {
+		t.Fatal("deleted disk file's Vesper page was not removed")
+	}
+	if diskExists("delete-on-disk.md") {
+		t.Fatal("deleted disk file was resurrected on disk")
+	}
+
+	// Verify 2: rename-me is gone and renamed exists.
+	if _, ok := pageExists("DelVault/rename-me"); ok {
+		t.Fatal("old Vesper page remained after disk rename (zombie duplicate)")
+	}
+	if diskExists("rename-me.md") {
+		t.Fatal("old disk filename was resurrected after rename")
+	}
+	if _, ok := pageExists("DelVault/renamed"); !ok {
+		t.Fatal("renamed disk file was not imported into Vesper")
+	}
+
+	// Verify 3: delete-in-vesper is gone from both disk and Vesper.
+	if diskExists("delete-in-vesper.md") {
+		t.Fatal("deleted Vesper page's disk file was not removed")
+	}
+	if _, ok := pageExists("DelVault/delete-in-vesper"); ok {
+		t.Fatal("deleted Vesper page was re-imported from disk")
+	}
+
+	// Verify 4a: Vesper edit survived disk delete and was pushed back to disk.
+	gotDisk, err := os.ReadFile(filepath.Join(dir, "disk-del-vesper-edit.md"))
+	if err != nil || !strings.Contains(string(gotDisk), "Preserved Vesper edit.") {
+		t.Fatalf("expected Vesper edit preserved on disk, err=%v content=%q", err, string(gotDisk))
+	}
+
+	// Verify 4b: Disk edit survived Vesper delete and was re-imported to Vesper.
+	reimported, ok := pageExists("DelVault/vesper-del-disk-edit")
+	if !ok || reimported.CurrentVersionID == nil {
+		t.Fatal("expected edited disk file to be re-imported into Vesper")
+	}
+	ver, err := q.GetArtifactVersion(ctx, store.GetArtifactVersionParams{
+		ID: *reimported.CurrentVersionID, ArtifactID: reimported.ID, WorkspaceID: ws, Viewer: &me.ID,
+	})
+	if err != nil || ver.BodyMd == nil || !strings.Contains(*ver.BodyMd, "Preserved disk edit.") {
+		t.Fatalf("expected re-imported Vesper page to have disk edit, err=%v body=%v", err, ver.BodyMd)
+	}
+
+	// Run one more sync pass to confirm stability (nothing resurrects, 3 surviving files unchanged).
+	view3, rep3, err := fsSvc.SyncNow(ctx, ws, me.ID, binding.ID)
+	if err != nil {
+		t.Fatalf("stability SyncNow: %v", err)
+	}
+	if rep3.Pulled != 0 || rep3.Pushed != 0 || rep3.Deleted != 0 || rep3.Unchanged != 3 || view3.FilesSynced != 3 {
+		t.Fatalf("expected stable 3 unchanged files, got rep=%+v view=%+v", rep3, view3)
+	}
+}

@@ -238,6 +238,15 @@ func (r *Runner) start(ctx context.Context, run store.Run) {
 		fail("Couldn't create the workspace: " + err.Error())
 		return
 	}
+	// Record workspace_volume immediately so failed, timed-out, or cancelled
+	// setups are tracked and never orphan allocated workspace disks.
+	vol := run.ID.String()
+	if err := r.q().SetRunWorkspace(ctx, store.SetRunWorkspaceParams{ID: run.ID, WorkspaceVolume: &vol}); err != nil {
+		_ = r.Backend.RemoveWorkspace(context.Background(), vol)
+		fail("Couldn't record the workspace: " + err.Error())
+		return
+	}
+	c.run.WorkspaceVolume = &vol
 	branch := BranchName(c.agent.Handle, c.ticket.Key, c.ticket.Title)
 	if c.ticket.Branch != nil && *c.ticket.Branch != "" {
 		branch = *c.ticket.Branch
@@ -361,10 +370,6 @@ func (r *Runner) start(ctx context.Context, run store.Run) {
 			return errors.New("setup execution lease was lost")
 		}
 		if runs.IsChatPurpose(c.run.Purpose) && cur.State == "paused" {
-			vol := run.ID.String()
-			if err := q.SetRunWorkspace(ctx, store.SetRunWorkspaceParams{ID: run.ID, WorkspaceVolume: &vol}); err != nil {
-				return err
-			}
 			if err := idleChat(ctx, q, chat, cur, "idle"); err != nil {
 				return err
 			}
@@ -372,10 +377,6 @@ func (r *Runner) start(ctx context.Context, run store.Run) {
 		}
 		if cur.State != "starting" {
 			return nil // cancelled while setting up
-		}
-		vol := run.ID.String()
-		if err := q.SetRunWorkspace(ctx, store.SetRunWorkspaceParams{ID: run.ID, WorkspaceVolume: &vol}); err != nil {
-			return err
 		}
 		if _, err := q.SetRunState(ctx, store.SetRunStateParams{ID: run.ID, State: "running"}); err != nil {
 			return err

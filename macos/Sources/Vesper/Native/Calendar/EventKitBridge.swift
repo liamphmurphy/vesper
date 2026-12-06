@@ -42,6 +42,47 @@ struct EventKitSyncCounts: Sendable, Equatable {
     var writtenBack: Int = 0
 }
 
+/// Coalesces concurrent sync triggers so a `syncSoon()` or `syncNow()` arriving while a
+/// sync pass is already in flight latches a single follow-up pass instead of being dropped.
+struct EventKitSyncCoalescer: Sendable, Equatable {
+    private(set) var isSyncing: Bool = false
+    private(set) var needsResync: Bool = false
+
+    /// Attempts to begin a sync pass. Returns `true` if the caller should execute the pass;
+    /// returns `false` and latches `needsResync` if a pass is already in flight.
+    mutating func beginSync() -> Bool {
+        if isSyncing {
+            needsResync = true
+            return false
+        }
+        isSyncing = true
+        needsResync = false
+        return true
+    }
+
+    /// Records an external sync trigger (such as `syncSoon()`). Returns `true` if the caller
+    /// should schedule a sync now, or `false` if a pass is already running (latching `needsResync`).
+    mutating func requestSync() -> Bool {
+        if isSyncing {
+            needsResync = true
+            return false
+        }
+        return true
+    }
+
+    /// Completes the active sync pass and returns whether a follow-up pass was latched.
+    mutating func endSync() -> Bool {
+        isSyncing = false
+        let shouldResync = needsResync
+        needsResync = false
+        return shouldResync
+    }
+
+    mutating func reset() {
+        needsResync = false
+    }
+}
+
 /// Bridges Apple's native EventKit (`EKEventStore`) with the Vesper Calendar API:
 /// requests permissions, pushes local Calendar events & Reminders into Vesper,
 /// applies the changes Vesper queued for Apple (creates, edits, deletes, completions)
@@ -78,6 +119,7 @@ final class EventKitBridge {
     @ObservationIgnored private var unsentAcks: [CalendarWritebackAck] = []
     @ObservationIgnored private var onSyncCompleted: (@MainActor (EventKitSyncResponse) -> Void)? = nil
     @ObservationIgnored private var debounceTask: Task<Void, Never>? = nil
+    @ObservationIgnored private var syncCoalescer = EventKitSyncCoalescer()
     @ObservationIgnored private var suppressStoreChangedUntil: Date = .distantPast
     @ObservationIgnored nonisolated(unsafe) private var storeChangedObserver: (any NSObjectProtocol)? = nil
 
@@ -212,6 +254,7 @@ final class EventKitBridge {
         debounceTask = nil
         periodicSyncTask?.cancel()
         periodicSyncTask = nil
+        syncCoalescer.reset()
         autoSyncClient = nil
         onSyncCompleted = nil
         if let observer = storeChangedObserver {
@@ -246,6 +289,7 @@ final class EventKitBridge {
     /// Syncs shortly, e.g. when the server says Vesper queued a change for Apple. Unlike a
     /// store-changed notification this isn't an echo of our own write, so it isn't suppressed.
     func syncSoon() {
+        guard syncCoalescer.requestSync() else { return }
         scheduleDebouncedSync(respectingSuppression: false)
     }
 
@@ -271,10 +315,22 @@ final class EventKitBridge {
         daysBack: Int = 7,
         daysForward: Int = 30
     ) async -> EventKitSyncResponse? {
-        guard !isSyncing else { return nil }
+        guard syncCoalescer.beginSync() else { return nil }
         isSyncing = true
         lastError = nil
-        defer { isSyncing = false }
+        defer {
+            isSyncing = false
+            if syncCoalescer.endSync() {
+                let followUpClient = autoSyncClient ?? client
+                Task { @MainActor [weak self] in
+                    _ = await self?.syncNow(
+                        using: followUpClient,
+                        daysBack: daysBack,
+                        daysForward: daysForward
+                    )
+                }
+            }
+        }
 
         #if canImport(EventKit)
         refreshAuthorizationStatus()
@@ -284,6 +340,7 @@ final class EventKitBridge {
             _ = await requestAccess()
         }
         if !calendarAuth.isAuthorized && !remindersAuth.isAuthorized {
+            syncCoalescer.reset()
             if lastError == nil {
                 lastError = "Grant Calendar or Reminders access in System Settings \u{2192} Privacy & Security."
             }
@@ -352,6 +409,7 @@ final class EventKitBridge {
             return nil
         }
         #else
+        syncCoalescer.reset()
         lastError = "EventKit is unavailable on this platform."
         return nil
         #endif
@@ -398,6 +456,26 @@ final class EventKitBridge {
         return "\(baseId)@\(Int64(ts.rounded(.towardZero)))"
     }
 
+    /// Computes the canonical external ID for an Apple Calendar event, matching the format
+    /// used during import so rescheduled recurring occurrences keep Vesper's `external_id` in sync.
+    nonisolated static func canonicalEventExternalId(
+        baseId: String,
+        startDate: Date?,
+        hasRecurrenceRules: Bool
+    ) -> String {
+        if hasRecurrenceRules, let startDate {
+            return recurrenceOccurrenceExternalId(baseId: baseId, startDate: startDate)
+        }
+        return baseId
+    }
+
+    /// User-facing error when a writeback targets a read-only Apple Calendar or Reminders list.
+    nonisolated static func readOnlyErrorMessage(calendarTitle: String?, kind: String) -> String {
+        let fallback = kind == "reminder" ? "Reminders" : "Calendar"
+        let appName = kind == "reminder" ? "Apple Reminders" : "Apple Calendar"
+        return "\u{201C}\(calendarTitle ?? fallback)\u{201D} is read-only in \(appName)"
+    }
+
     // MARK: - EventKit Read / Write Helpers
 
     #if canImport(EventKit)
@@ -424,9 +502,11 @@ final class EventKitBridge {
         for ev in ekEvents {
             guard let startDate = ev.startDate, let endDate = ev.endDate else { continue }
             let baseID = ev.eventIdentifier ?? ev.calendarItemExternalIdentifier ?? UUID().uuidString
-            let externalId = ev.hasRecurrenceRules
-                ? Self.recurrenceOccurrenceExternalId(baseId: baseID, startDate: startDate)
-                : baseID
+            let externalId = Self.canonicalEventExternalId(
+                baseId: baseID,
+                startDate: startDate,
+                hasRecurrenceRules: ev.hasRecurrenceRules
+            )
 
             var attendees: [CalendarAttendee] = []
             if let participants = ev.attendees {
@@ -588,7 +668,7 @@ final class EventKitBridge {
                 // Already gone from Apple: its next sync removes it from Vesper too.
                 guard let ekEvent = findEvent(externalId: wb.externalId) else { return .applied(wb) }
                 guard ekEvent.calendar?.allowsContentModifications ?? false else {
-                    return .failed(wb, "“\(ekEvent.calendar?.title ?? "Calendar")” is read-only in Apple Calendar")
+                    return .failed(wb, Self.readOnlyErrorMessage(calendarTitle: ekEvent.calendar?.title, kind: "event"))
                 }
                 if event.calendarName.caseInsensitiveCompare(ekEvent.calendar?.title ?? "") != .orderedSame,
                    let moved = writableCalendar(named: event.calendarName, for: .event) {
@@ -596,9 +676,22 @@ final class EventKitBridge {
                 }
                 guard fill(ekEvent, from: event) else { return .failed(wb, "Invalid event dates") }
                 try eventStore.save(ekEvent, span: .thisEvent, commit: true)
-                return .applied(wb)
+                let updatedExternalId: String?
+                if let baseID = ekEvent.eventIdentifier ?? ekEvent.calendarItemExternalIdentifier {
+                    updatedExternalId = Self.canonicalEventExternalId(
+                        baseId: baseID,
+                        startDate: ekEvent.startDate,
+                        hasRecurrenceRules: ekEvent.hasRecurrenceRules
+                    )
+                } else {
+                    updatedExternalId = nil
+                }
+                return .applied(wb, externalId: updatedExternalId, calendarName: ekEvent.calendar?.title)
             case "delete":
                 guard let ekEvent = findEvent(externalId: wb.externalId) else { return .applied(wb) }
+                guard ekEvent.calendar?.allowsContentModifications ?? false else {
+                    return .failed(wb, Self.readOnlyErrorMessage(calendarTitle: ekEvent.calendar?.title, kind: "event"))
+                }
                 try eventStore.remove(ekEvent, span: .thisEvent, commit: true)
                 return .applied(wb)
             default:
@@ -630,7 +723,7 @@ final class EventKitBridge {
                     return .applied(wb)
                 }
                 guard ekReminder.calendar?.allowsContentModifications ?? false else {
-                    return .failed(wb, "“\(ekReminder.calendar?.title ?? "Reminders")” is read-only in Apple Reminders")
+                    return .failed(wb, Self.readOnlyErrorMessage(calendarTitle: ekReminder.calendar?.title, kind: "reminder"))
                 }
                 if reminder.listName.caseInsensitiveCompare(ekReminder.calendar?.title ?? "") != .orderedSame,
                    let moved = writableCalendar(named: reminder.listName, for: .reminder) {
@@ -642,6 +735,9 @@ final class EventKitBridge {
             case "delete":
                 guard let ekReminder = eventStore.calendarItem(withIdentifier: wb.externalId) as? EKReminder else {
                     return .applied(wb)
+                }
+                guard ekReminder.calendar?.allowsContentModifications ?? false else {
+                    return .failed(wb, Self.readOnlyErrorMessage(calendarTitle: ekReminder.calendar?.title, kind: "reminder"))
                 }
                 try eventStore.remove(ekReminder, commit: true)
                 return .applied(wb)

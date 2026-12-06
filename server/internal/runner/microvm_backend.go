@@ -514,7 +514,7 @@ func (b *MicroVM) acquireVM(ctx context.Context, runID string) (*runVM, error) {
 				}
 				rvm.mu.Lock()
 			} else if !rvm.pausedAt.IsZero() {
-				pausedDur = time.Since(rvm.pausedAt)
+				pausedDur = elapsedSincePause(rvm.pausedAt, time.Now())
 				rvm.pausedAt = time.Time{}
 				resumedVM = rvm.vm
 			}
@@ -734,6 +734,22 @@ func (b *MicroVM) clockSyncAfter() time.Duration {
 	return defaultClockSyncAfter
 }
 
+// elapsedSincePause returns the greater of monotonic and wall-clock elapsed
+// time between pausedAt and now. Go's monotonic clock freezes while macOS
+// sleeps, so checking the wall-clock delta ensures guest clocks resync after
+// host sleep/wake even when monotonic time barely advanced.
+func elapsedSincePause(pausedAt, now time.Time) time.Duration {
+	if pausedAt.IsZero() {
+		return 0
+	}
+	mono := now.Sub(pausedAt)
+	wall := now.Round(0).Sub(pausedAt.Round(0))
+	if wall > mono {
+		return wall
+	}
+	return mono
+}
+
 // syncGuestClock best-effort updates guest wall-clock time after a long pause
 // so TLS certificate and OAuth expiry checks inside the guest do not see stale time.
 func (b *MicroVM) syncGuestClock(ctx context.Context, vm microvm.VM) {
@@ -748,7 +764,17 @@ func (b *MicroVM) syncGuestClock(ctx context.Context, vm microvm.VM) {
 	defer rp.Close()
 	go func() { _, _ = io.Copy(io.Discard, rp.Stdout()) }()
 	go func() { _, _ = io.Copy(io.Discard, rp.Stderr()) }()
-	_, _ = rp.Wait()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = rp.Wait()
+	}()
+	select {
+	case <-done:
+	case <-sctx.Done():
+		_ = rp.Close()
+		<-done
+	}
 }
 
 // armIdleTimer stops rvm's VM (generation gen) once it has sat idle for

@@ -340,7 +340,6 @@ forbidden_patterns:
 	stage := func(branch, script string) (store.PushRequest, prgates.Report) {
 		t.Helper()
 		e.postSh(chat.ID, "cd "+dir+" && git checkout -q main && git checkout -q -b "+branch+" && "+script+" && git add -A && git commit -qm 'Change'")
-		// The chat has a run only once a message has been posted.
 		run := e.chatRun(chat.ID)
 		// No PR contract sections in the body: skipped gates don't check it.
 		req, err := e.q.CreatePushRequest(e.ctx, store.CreatePushRequestParams{

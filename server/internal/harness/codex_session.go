@@ -524,6 +524,9 @@ func (s *codexPersistentSession) RunTurn(ctx context.Context, t Turn, cb Session
 		}
 		if msg.Method != "" {
 			if done := st.handleNotification(msg.Method, msg.Params); done {
+				if st.hasTokenUsage {
+					s.c.Baseline = st.res.Usage
+				}
 				return st.res, nil
 			}
 		}
