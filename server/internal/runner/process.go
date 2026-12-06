@@ -147,13 +147,24 @@ func captureProcessStreaming(ctx context.Context, proc Process, onLine func(stri
 	return out[0].String() + out[1].String(), code, errors.Join(err, drainErr, readErr[0], readErr[1])
 }
 
+// externalSteerGrace is how long supervise waits for hook- or MCP-based
+// mid-turn steer delivery (e.g. Antigravity PreInvocation/PostInvocation/Stop
+// hooks or Vesper MCP tool-result piggyback) to claim a pending steer before
+// falling back to a clean interrupt-and-resume so silent/stuck turns never stall.
+const externalSteerGrace = 3 * time.Second
+
+type pendingSteer struct {
+	steer              store.ChatSteer
+	fallbackIfDeferred bool
+}
+
 // supervise polls state separately from timers: database backpressure must
 // never prevent the runtime deadline or runner shutdown from killing a process.
 // The returned function joins both goroutines and reports runtime expiry.
 func (r *Runner) supervise(ctx context.Context, c runCtx, proc Process, runtime time.Duration, streamErrors <-chan error, control func() harness.SessionControl) func() (bool, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	states := make(chan string, 1)
-	steers := make(chan store.ChatSteer, 1)
+	steers := make(chan pendingSteer, 1)
 	var workers sync.WaitGroup
 	workers.Add(2)
 	go func() {
@@ -186,13 +197,27 @@ func (r *Runner) supervise(ctx context.Context, c runCtx, proc Process, runtime 
 				if runs.IsChatPurpose(c.run.Purpose) && run.State == "running" && control != nil {
 					if ctrl := control(); ctrl != nil {
 						ext, isExt := ctrl.(harness.ExternalSteerControl)
-						if !isExt || !ext.ExternalSteerDelivery() {
+						external := isExt && ext.ExternalSteerDelivery()
+						claim := !external
+						if external {
+							sctx, sstop := context.WithTimeout(ctx, controlTimeout)
+							var stale bool
+							qerr := r.Pool.QueryRow(sctx, `
+								SELECT EXISTS(
+									SELECT 1 FROM chat_steers
+									WHERE run_id = $1 AND state = 'pending'
+									  AND created_at <= now() - ($2 * interval '1 millisecond')
+								)`, c.run.ID, externalSteerGrace.Milliseconds()).Scan(&stale)
+							sstop()
+							claim = qerr == nil && stale
+						}
+						if claim {
 							sctx, sstop := context.WithTimeout(ctx, controlTimeout)
 							steer, serr := r.q().ClaimNextChatSteer(sctx, c.run.ID)
 							sstop()
 							if serr == nil {
 								select {
-								case steers <- steer:
+								case steers <- pendingSteer{steer: steer, fallbackIfDeferred: external}:
 								case <-ctx.Done():
 									return
 								}
@@ -239,8 +264,8 @@ func (r *Runner) supervise(ctx context.Context, c runCtx, proc Process, runtime 
 			case <-grace:
 				_ = proc.Kill()
 				return
-			case steer := <-steers:
-				if r.deliverChatSteer(ctx, c, steer, control) {
+			case item := <-steers:
+				if r.deliverChatSteer(ctx, c, item.steer, control, item.fallbackIfDeferred) {
 					_ = proc.Kill()
 					return
 				}
@@ -277,7 +302,7 @@ func (r *Runner) supervise(ctx context.Context, c runCtx, proc Process, runtime 
 // session, falling back to an interrupt/next-turn handoff if the session cannot
 // accept steering input. It reports whether the process should be killed to
 // complete an interrupt fallback.
-func (r *Runner) deliverChatSteer(ctx context.Context, c runCtx, steer store.ChatSteer, control func() harness.SessionControl) bool {
+func (r *Runner) deliverChatSteer(ctx context.Context, c runCtx, steer store.ChatSteer, control func() harness.SessionControl, fallbackIfDeferred bool) bool {
 	var ctrl harness.SessionControl
 	if control != nil {
 		ctrl = control()
@@ -301,6 +326,9 @@ func (r *Runner) deliverChatSteer(ctx context.Context, c runCtx, steer store.Cha
 		r.event(context.WithoutCancel(ctx), c.run.ID, "lifecycle", payload)
 		return false
 	} else if errors.Is(err, harness.ErrSteerDeferred) {
+		if fallbackIfDeferred {
+			return r.fallbackChatSteer(ctx, c, steer)
+		}
 		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		_ = r.q().MarkChatSteerState(fctx, store.MarkChatSteerStateParams{ID: steer.ID, State: "pending"})
