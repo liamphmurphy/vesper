@@ -121,9 +121,39 @@ final class CompanionSharingTests: XCTestCase {
     func testDirectClientFailsOverToTailscale() async throws {
         let store = InMemoryCompanionStore(token: "tok", host: host)
         let conn = try await CompanionDirectClient.connect(store: store, probe: { url in url.host == "studio.tail.ts.net" })
+        defer { conn.invalidate() }
         XCTAssertEqual(conn.endpoint.transport, .tailscale)
         XCTAssertEqual(conn.client.baseURL.absoluteString, "https://studio.tail.ts.net:8443")
         XCTAssertEqual(conn.client.sessionToken, "tok")
+    }
+
+    func testDirectConnectionInvalidatesPinnedSession() async throws {
+        final class InvalidationSpy: NSObject, URLSessionDelegate, @unchecked Sendable {
+            private let lock = NSLock()
+            private var _invalidatedCount = 0
+            var invalidatedCount: Int { lock.withLock { _invalidatedCount } }
+            func urlSession(_ session: URLSession, didBecomeInvalidWithError error: Error?) {
+                lock.withLock { _invalidatedCount += 1 }
+            }
+        }
+
+        let spy = InvalidationSpy()
+        let store = InMemoryCompanionStore(token: "tok", host: host)
+        let conn = try await CompanionDirectClient.connect(
+            store: store,
+            probe: { url in url.host == "192.168.1.20" },
+            sessionFactory: { _ in
+                URLSession(configuration: .ephemeral, delegate: spy, delegateQueue: nil)
+            }
+        )
+        XCTAssertEqual(spy.invalidatedCount, 0)
+
+        conn.invalidate()
+        for _ in 0..<40 {
+            if spy.invalidatedCount == 1 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(spy.invalidatedCount, 1, "CompanionDirectConnection.invalidate() must invalidate its URLSession")
     }
 
     func testDirectClientReportsUnreachableMac() async {
@@ -178,6 +208,62 @@ final class CompanionSharingTests: XCTestCase {
         XCTAssertEqual(untitled.body["title"], .string("example.com"))
 
         XCTAssertThrowsError(try CompanionShareLogic.savedLinkRequest(url: URL(string: "file:///etc/hosts")!, title: "", comment: "").get())
+    }
+
+    func testSanitizedUploadFileNamePreservesExtensionAndSanitizesSlashes() {
+        // Appends extension from original file name when user omits it.
+        XCTAssertEqual(
+            CompanionShareLogic.sanitizedUploadFileName(
+                preferredName: " whiteboard/notes ",
+                originalFileName: "photo-20261206-120000.jpg",
+                mime: "image/jpeg"
+            ),
+            "whiteboard-notes.jpg"
+        )
+        // Preserves non-JPEG extension from original file name.
+        XCTAssertEqual(
+            CompanionShareLogic.sanitizedUploadFileName(
+                preferredName: "diagram\\v2",
+                originalFileName: "capture.png",
+                mime: "image/png"
+            ),
+            "diagram-v2.png"
+        )
+        // Does not double-append extension when already present.
+        XCTAssertEqual(
+            CompanionShareLogic.sanitizedUploadFileName(
+                preferredName: "receipt.jpeg",
+                originalFileName: "photo.jpg",
+                mime: "image/jpeg"
+            ),
+            "receipt.jpeg"
+        )
+        // Falls back to MIME type when original file name has no extension.
+        XCTAssertEqual(
+            CompanionShareLogic.sanitizedUploadFileName(
+                preferredName: "sketch",
+                originalFileName: "untitled",
+                mime: "image/heic"
+            ),
+            "sketch.heic"
+        )
+        // Keeps original filename when preferred name is blank or dots-only.
+        XCTAssertEqual(
+            CompanionShareLogic.sanitizedUploadFileName(
+                preferredName: "   ",
+                originalFileName: "photo-1.jpg",
+                mime: "image/jpeg"
+            ),
+            "photo-1.jpg"
+        )
+        XCTAssertEqual(
+            CompanionShareLogic.sanitizedUploadFileName(
+                preferredName: "...",
+                originalFileName: "photo-1.jpg",
+                mime: "image/jpeg"
+            ),
+            "photo-1.jpg"
+        )
     }
 
     // MARK: - Image downscaling

@@ -24,20 +24,13 @@ struct SpacesView: View {
                     )
                 } else {
                     ForEach(spaces, id: \.id) { space in
-                        NavigationLink(value: space.id) {
+                        NavigationLink(value: MoreRoute.space(space.id)) {
                             SpaceRow(space: space)
                         }
                     }
                 }
             }
             .navigationTitle("Spaces")
-            .navigationDestination(for: String.self) { spaceId in
-                SpaceDetailView(
-                    connection: connection,
-                    spaceId: spaceId,
-                    initialSpace: spaces.first(where: { $0.id == spaceId })
-                )
-            }
             .refreshable { await load() }
             .task(id: connection.state) { await load() }
             .onChange(of: connection.eventVersion) { _, _ in

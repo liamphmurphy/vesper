@@ -94,14 +94,21 @@ type Nix struct {
 	MaxConcurrentPerApp int
 	MaxMountCopyBytes   int64
 
-	mu            sync.Mutex
-	vmBackend     VMBackend
-	rpcBroker     *AppRPCBroker
-	active        map[uuid.UUID]*activeNixJob
-	cache         map[string]cachedNixPkg
-	inflight      map[string]*resolveFlight
-	profileHashes map[uuid.UUID]string
-	wg            sync.WaitGroup
+	mu               sync.Mutex
+	vmBackend        VMBackend
+	rpcBroker        *AppRPCBroker
+	active           map[uuid.UUID]*activeNixJob
+	cache            map[string]cachedNixPkg
+	inflight         map[string]*resolveFlight
+	profileHashes    map[uuid.UUID]string
+	profileSyncMu    sync.Mutex
+	profileSyncLocks map[uuid.UUID]*profileSyncLock
+	wg               sync.WaitGroup
+}
+
+type profileSyncLock struct {
+	mu   sync.Mutex
+	refs int
 }
 
 const vmWorkDirPrefix = "vm:"

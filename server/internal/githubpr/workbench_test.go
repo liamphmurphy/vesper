@@ -3,16 +3,19 @@ package githubpr_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/liamphmurphy/vesper/server/internal/apperr"
 	"github.com/liamphmurphy/vesper/server/internal/githubpr"
 	"github.com/liamphmurphy/vesper/server/internal/seed"
 	"github.com/liamphmurphy/vesper/server/internal/store"
@@ -439,5 +442,81 @@ func TestWorkbenchStoreAndParallelPreReview(t *testing.T) {
 	rejected, err := st.RejectReview(ctx, ws, me.ID, active.Draft.ID)
 	if err != nil || rejected.Status != "rejected" {
 		t.Fatalf("RejectReview: err=%v rev=%+v", err, rejected)
+	}
+}
+
+func TestWorkbenchStoreClaimReviewForSubmitConcurrencyAndRevert(t *testing.T) {
+	pool := testdb.New(t)
+	ctx := context.Background()
+	if _, err := seed.Run(ctx, pool, seed.Options{}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	me, err := store.New(pool).GetLocalUser(ctx)
+	if err != nil {
+		t.Fatalf("GetLocalUser: %v", err)
+	}
+	ws := me.WorkspaceID
+	st := &githubpr.WorkbenchStore{Pool: pool}
+
+	rev, _, err := st.ProposeReview(ctx, ws, me.ID, githubpr.ProposeReviewInput{
+		RepoOwner:  "acme",
+		RepoName:   "vesper",
+		PRNumber:   109,
+		HeadSHA:    "head109",
+		DraftEvent: "APPROVE",
+		DraftBody:  "LGTM",
+	})
+	if err != nil {
+		t.Fatalf("ProposeReview: %v", err)
+	}
+
+	// Concurrent claims: exactly one must win; the other must receive Conflict.
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	var wins, conflicts atomic.Int32
+	errs := make(chan error, 2)
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			claimed, prior, _, cerr := st.ClaimReviewForSubmit(ctx, ws, me.ID, rev.ID)
+			if cerr == nil {
+				if claimed.Status != "submitting" || prior != "pending_approval" {
+					errs <- errors.New("unexpected claimed state: " + claimed.Status + "/" + prior)
+					return
+				}
+				wins.Add(1)
+				return
+			}
+			var ce *apperr.ConflictError
+			if errors.As(cerr, &ce) {
+				conflicts.Add(1)
+				return
+			}
+			errs <- cerr
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+	for cerr := range errs {
+		t.Fatalf("unexpected ClaimReviewForSubmit error: %v", cerr)
+	}
+	if wins.Load() != 1 || conflicts.Load() != 1 {
+		t.Fatalf("wins=%d conflicts=%d, want 1 and 1", wins.Load(), conflicts.Load())
+	}
+
+	// Revert restores pending_approval so a subsequent claim + submit succeeds.
+	if err := st.RevertReviewSubmit(ctx, rev.ID, "pending_approval"); err != nil {
+		t.Fatalf("RevertReviewSubmit: %v", err)
+	}
+	reclaimed, prior, _, err := st.ClaimReviewForSubmit(ctx, ws, me.ID, rev.ID)
+	if err != nil || reclaimed.Status != "submitting" || prior != "pending_approval" {
+		t.Fatalf("re-claim after revert: rev=%+v prior=%q err=%v", reclaimed, prior, err)
+	}
+	submitted, err := st.MarkReviewSubmitted(ctx, rev.ID, nil)
+	if err != nil || submitted.Status != "submitted" {
+		t.Fatalf("MarkReviewSubmitted: rev=%+v err=%v", submitted, err)
 	}
 }

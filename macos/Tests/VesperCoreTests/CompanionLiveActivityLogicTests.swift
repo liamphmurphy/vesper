@@ -143,7 +143,68 @@ struct CompanionLiveActivityLogicTests {
         #expect(CompanionLiveActivityLogic.compactTrailingBadge(for: completedState) == "Done")
     }
 
+    @Test("Reconcile plan ends finished activities first so new runs aren't blocked by the 3-activity cap")
+    func reconcileEndsFinishedBeforeStartingNew() {
+        let now = Date(timeIntervalSince1970: 1_760_000_010)
+        let startedISO = ISO8601DateFormatter().string(from: now.addingTimeInterval(-10))
+
+        let runLive1 = makeRun(id: "run-live-1", purpose: .ticket, state: .running, startedAt: startedISO, toolCalls: 2)
+        let runLive2 = makeRun(id: "run-live-2", purpose: .ticket, state: .running, startedAt: startedISO, toolCalls: 2)
+        let runNew = makeRun(id: "run-new", purpose: .ticket, state: .running, startedAt: startedISO, toolCalls: 1)
+
+        // 3 existing non-terminal activities, one of which ("run-finished") just left the live set.
+        let existing: [CompanionLiveActivityLogic.ExistingActivitySnapshot] = [
+            .init(activityID: "act-fin", runID: "run-finished", isTerminal: false, updatedAtEpoch: 100),
+            .init(activityID: "act-1", runID: "run-live-1", isTerminal: false, updatedAtEpoch: 101),
+            .init(activityID: "act-2", runID: "run-live-2", isTerminal: false, updatedAtEpoch: 102),
+        ]
+
+        let plan = CompanionLiveActivityLogic.planReconcile(
+            existing: existing,
+            liveRuns: [runLive1, runLive2, runNew],
+            now: now
+        )
+
+        #expect(plan.finishedActivitiesToEnd.map(\.activityID) == ["act-fin"])
+        #expect(plan.duplicateActivitiesToEnd.isEmpty)
+        #expect(plan.remainingLiveCount == 2)
+        #expect(plan.primaryActivityIDByRunID == ["run-live-1": "act-1", "run-live-2": "act-2"])
+        #expect(plan.runIDsToStart == ["run-new"])
+    }
+
+    @Test("Reconcile plan deduplicates per-run activities and frees slots for new runs")
+    func reconcileDeduplicatesAndFreesSlots() {
+        let now = Date(timeIntervalSince1970: 1_760_000_010)
+        let startedISO = ISO8601DateFormatter().string(from: now.addingTimeInterval(-10))
+
+        let runLive1 = makeRun(id: "run-live-1", purpose: .ticket, state: .running, startedAt: startedISO, toolCalls: 2)
+        let runLive2 = makeRun(id: "run-live-2", purpose: .ticket, state: .running, startedAt: startedISO, toolCalls: 2)
+        let runNew = makeRun(id: "run-new", purpose: .ticket, state: .running, startedAt: startedISO, toolCalls: 1)
+
+        // Two activities for "run-live-1", one for "run-live-2" (3 total), plus two duplicates for a finished run.
+        let existing: [CompanionLiveActivityLogic.ExistingActivitySnapshot] = [
+            .init(activityID: "act-1-old", runID: "run-live-1", isTerminal: false, updatedAtEpoch: 100),
+            .init(activityID: "act-1-new", runID: "run-live-1", isTerminal: false, updatedAtEpoch: 200),
+            .init(activityID: "act-2", runID: "run-live-2", isTerminal: false, updatedAtEpoch: 150),
+            .init(activityID: "act-fin-a", runID: "run-finished", isTerminal: false, updatedAtEpoch: 90),
+            .init(activityID: "act-fin-b", runID: "run-finished", isTerminal: false, updatedAtEpoch: 95),
+        ]
+
+        let plan = CompanionLiveActivityLogic.planReconcile(
+            existing: existing,
+            liveRuns: [runLive1, runLive2, runNew],
+            now: now
+        )
+
+        #expect(plan.finishedActivitiesToEnd.map(\.activityID) == ["act-fin-a", "act-fin-b"])
+        #expect(plan.duplicateActivitiesToEnd.map(\.activityID) == ["act-1-old"])
+        #expect(plan.primaryActivityIDByRunID == ["run-live-1": "act-1-new", "run-live-2": "act-2"])
+        #expect(plan.remainingLiveCount == 2)
+        #expect(plan.runIDsToStart == ["run-new"])
+    }
+
     private func makeRun(
+        id: String = "11111111-1111-1111-1111-111111111111",
         purpose: API.Run.Purpose,
         state: API.Run.State,
         startedAt: String,
@@ -151,7 +212,7 @@ struct CompanionLiveActivityLogicTests {
     ) -> API.Run {
         let json = """
         {
-          "id": "11111111-1111-1111-1111-111111111111",
+          "id": "\(id)",
           "agent": { "id": "33333333-3333-3333-3333-333333333333", "name": "Judy", "handle": "judy", "color_index": 0 },
           "approval_scopes": [],
           "cost_usd": 0,
