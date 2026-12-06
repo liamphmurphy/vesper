@@ -29,13 +29,10 @@ enum IOSCalendarStyle {
         }
     }
 
-    static func openInAppleMaps(title: String, lat: Double, lng: Double) {
-        let location = CLLocation(latitude: lat, longitude: lng)
-        let item = MKMapItem(location: location, address: nil)
-        item.name = title
-        item.openInMaps(launchOptions: [
-            MKLaunchOptionsDirectionsModeKey: MKLaunchOptionsDirectionsModeDriving,
-        ])
+    /// Apple Maps directions from the current location to one coordinate. A nil `mode` uses the
+    /// person's default transport in Maps (for lists with no Drive/Walk/Transit picker).
+    static func appleMapsDirectionsURL(lat: Double, lng: Double, mode: AppleMapsHandoff.Mode? = nil) -> URL? {
+        AppleMapsHandoff.directionsURL(through: [MapAnchorLogic.Coordinate(lat: lat, lng: lng)], mode: mode)
     }
 }
 

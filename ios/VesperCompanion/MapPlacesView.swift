@@ -10,6 +10,8 @@ import VesperCore
 struct MapPlacesView: View {
     let connection: CompanionConnectionManager
 
+    @Environment(\.openURL) private var openURL
+
     private enum TabMode: String, CaseIterable {
         case itinerary = "Itinerary"
         case places = "Saved Places"
@@ -33,6 +35,14 @@ struct MapPlacesView: View {
             case .driving: return "car.fill"
             case .walking: return "figure.walk"
             case .transit: return "tram.fill"
+            }
+        }
+
+        var handoffMode: AppleMapsHandoff.Mode {
+            switch self {
+            case .driving: return .driving
+            case .walking: return .walking
+            case .transit: return .transit
             }
         }
     }
@@ -179,6 +189,20 @@ struct MapPlacesView: View {
 
     private var pendingOfflineCount: Int {
         connection.offlineQueue.items.filter { $0.category == .places || $0.category == .calendar }.count
+    }
+
+    /// Stops still ahead on the selected day (ended events dropped), for the day-route handoff.
+    private var remainingRouteStops: [MapAnchorLogic.Coordinate] {
+        AppleMapsHandoff.remainingStops(
+            dayStops.map {
+                AppleMapsHandoff.TimedStop(
+                    coordinate: MapAnchorLogic.Coordinate(lat: $0.location.lat, lng: $0.location.lng),
+                    endISO: $0.event.endAt,
+                    allDay: $0.event.allDay
+                )
+            },
+            now: Date()
+        )
     }
 
     private var routeComputeKey: String {
@@ -585,8 +609,28 @@ struct MapPlacesView: View {
                     description: Text("Calendar events with physical locations or saved-place names for this day appear here.")
                 )
             } else {
+                let remaining = remainingRouteStops
+                if !remaining.isEmpty,
+                   let routeURL = AppleMapsHandoff.directionsURL(through: remaining, mode: transport.handoffMode) {
+                    Button {
+                        openURL(routeURL)
+                    } label: {
+                        Label(
+                            remaining.count == 1
+                                ? "Navigate to Next Stop in Maps"
+                                : "Start Route in Maps (\(remaining.count) stops)",
+                            systemImage: "arrow.triangle.turn.up.right.diamond.fill"
+                        )
+                        .font(.subheadline.weight(.semibold))
+                    }
+                }
                 ForEach(dayStops) { stop in
                     let leg = legs.first(where: { $0.id == "leg->\(stop.id)" })
+                    let stopDirectionsURL = IOSCalendarStyle.appleMapsDirectionsURL(
+                        lat: stop.location.lat,
+                        lng: stop.location.lng,
+                        mode: transport.handoffMode
+                    )
                     Button {
                         selectedStopId = stop.id
                         focusMap(lat: stop.location.lat, lng: stop.location.lng)
@@ -630,6 +674,17 @@ struct MapPlacesView: View {
                                 }
                             }
                             Spacer()
+                            if let stopDirectionsURL {
+                                Button {
+                                    openURL(stopDirectionsURL)
+                                } label: {
+                                    Image(systemName: "arrow.triangle.turn.up.right.circle.fill")
+                                        .font(.title3)
+                                        .foregroundStyle(Color.accentColor)
+                                }
+                                .buttonStyle(.borderless)
+                                .accessibilityLabel("Navigate in Apple Maps")
+                            }
                             Button {
                                 editingEvent = stop.event
                             } label: {
@@ -643,16 +698,14 @@ struct MapPlacesView: View {
                     }
                     .buttonStyle(.plain)
                     .swipeActions(edge: .leading, allowsFullSwipe: true) {
-                        Button {
-                            IOSCalendarStyle.openInAppleMaps(
-                                title: stop.location.title,
-                                lat: stop.location.lat,
-                                lng: stop.location.lng
-                            )
-                        } label: {
-                            Label("Directions", systemImage: "arrow.triangle.turn.up.right.diamond.fill")
+                        if let stopDirectionsURL {
+                            Button {
+                                openURL(stopDirectionsURL)
+                            } label: {
+                                Label("Directions", systemImage: "arrow.triangle.turn.up.right.diamond.fill")
+                            }
+                            .tint(.blue)
                         }
-                        .tint(.blue)
                     }
                 }
             }
@@ -729,6 +782,8 @@ struct MapPlacesView: View {
             } else {
                 ForEach(filteredPlaces) { place in
                     let isPending = placeOverlay.pendingIds.contains(place.id)
+                    // No Drive/Walk/Transit picker on this tab, so Maps picks the person's default mode.
+                    let placeDirectionsURL = IOSCalendarStyle.appleMapsDirectionsURL(lat: place.lat, lng: place.lng)
                     Button {
                         focusMap(lat: place.lat, lng: place.lng)
                         editingPlace = place
@@ -773,6 +828,17 @@ struct MapPlacesView: View {
                                 }
                             }
                             Spacer()
+                            if let placeDirectionsURL {
+                                Button {
+                                    openURL(placeDirectionsURL)
+                                } label: {
+                                    Image(systemName: "arrow.triangle.turn.up.right.circle.fill")
+                                        .font(.title3)
+                                        .foregroundStyle(Color.accentColor)
+                                }
+                                .buttonStyle(.borderless)
+                                .accessibilityLabel("Navigate in Apple Maps")
+                            }
                         }
                         .padding(.vertical, 2)
                     }
@@ -785,12 +851,14 @@ struct MapPlacesView: View {
                         }
                     }
                     .swipeActions(edge: .leading, allowsFullSwipe: true) {
-                        Button {
-                            IOSCalendarStyle.openInAppleMaps(title: place.label, lat: place.lat, lng: place.lng)
-                        } label: {
-                            Label("Directions", systemImage: "map.fill")
+                        if let placeDirectionsURL {
+                            Button {
+                                openURL(placeDirectionsURL)
+                            } label: {
+                                Label("Directions", systemImage: "map.fill")
+                            }
+                            .tint(.blue)
                         }
-                        .tint(.blue)
                     }
                 }
             }

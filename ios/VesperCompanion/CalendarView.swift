@@ -7,6 +7,8 @@ import VesperCore
 struct CalendarView: View {
     let connection: CompanionConnectionManager
 
+    @Environment(\.openURL) private var openURL
+
     private enum Mode: String, CaseIterable {
         case agenda = "Agenda"
         case reminders = "Reminders"
@@ -493,13 +495,10 @@ struct CalendarView: View {
                             }
                         }
                         .swipeActions(edge: .leading, allowsFullSwipe: true) {
-                            if let resolvedLoc {
+                            if let resolvedLoc,
+                               let directionsURL = IOSCalendarStyle.appleMapsDirectionsURL(lat: resolvedLoc.lat, lng: resolvedLoc.lng) {
                                 Button {
-                                    IOSCalendarStyle.openInAppleMaps(
-                                        title: resolvedLoc.title,
-                                        lat: resolvedLoc.lat,
-                                        lng: resolvedLoc.lng
-                                    )
+                                    openURL(directionsURL)
                                 } label: {
                                     Label("Directions", systemImage: "map.fill")
                                 }
