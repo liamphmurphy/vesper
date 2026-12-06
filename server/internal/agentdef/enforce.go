@@ -22,8 +22,15 @@ type Caps struct {
 	// the runner interrupts the turn and answers the message in the next one.
 	Steer bool `json:"steer,omitempty"`
 	// SearchResultURLs: the harness's web search reports result URLs, so
-	// fetch_url can open them. Otherwise it may only open URLs the person gave.
+	// fetch_url can open them. Otherwise it may only open URLs the person gave
+	// or returned by Vesper's web_search MCP tool.
 	SearchResultURLs bool `json:"search_result_urls,omitempty"`
+	// Vision: the harness accepts inline image attachments in chat turns.
+	Vision bool `json:"vision,omitempty"`
+	// Subagents: the harness can delegate in-turn subagents cleanly.
+	Subagents bool `json:"subagents,omitempty"`
+	// FullTier: full multi-tool harness tier (false for lightweight offline harnesses).
+	FullTier bool `json:"full_tier,omitempty"`
 }
 
 // cliMCPToolTimeoutSec bounds a Vesper MCP tool call on the CLI harnesses.
@@ -45,6 +52,9 @@ var Capabilities = map[string]Caps{
 		SkillsDir:              ".claude/skills",
 		Steer:                  true,
 		SearchResultURLs:       true,
+		Vision:                 true,
+		Subagents:              true,
+		FullTier:               true,
 	},
 	HarnessCodex: {
 		ToolGating:             true,
@@ -58,6 +68,9 @@ var Capabilities = map[string]Caps{
 		MCPToolTimeoutSec:      cliMCPToolTimeoutSec,
 		SkillsDir:              ".agents/skills",
 		Steer:                  true,
+		Vision:                 true,
+		Subagents:              true,
+		FullTier:               true,
 	},
 	HarnessAntigravity: {
 		ToolGating:              true,
@@ -70,6 +83,9 @@ var Capabilities = map[string]Caps{
 		MCPToolTimeoutSec:       cliMCPToolTimeoutSec,
 		SkillsDir:               ".agents/skills",
 		Steer:                   true,
+		Vision:                  true,
+		Subagents:               true,
+		FullTier:                true,
 	},
 	HarnessLocal: {
 		ToolGating:           true,

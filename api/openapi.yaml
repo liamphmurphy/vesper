@@ -12187,6 +12187,17 @@ components:
       type: string
       enum: [low, medium, high, xhigh, max]
       description: "Reasoning effort; absent means the harness's own default"
+    HarnessCapabilities:
+      type: object
+      required: [steer, search_result_urls, native_cost, native_skills, vision, subagents, offline_tier]
+      properties:
+        steer: { type: boolean, description: "True when mid-turn steers join the active turn without aborting it" }
+        search_result_urls: { type: boolean, description: "True when the harness's built-in web search exposes structured URLs to fetch_url (Vesper's web_search MCP tool works everywhere)" }
+        native_cost: { type: boolean, description: "True when the harness reports USD cost directly rather than Vesper estimating from tokens" }
+        native_skills: { type: boolean, description: "True when the harness natively discovers Vesper skills directories" }
+        vision: { type: boolean, description: "True when inline image attachments are supported in chat turns" }
+        subagents: { type: boolean, description: "True when in-turn subagent delegation is supported" }
+        offline_tier: { type: boolean, description: "True for lightweight local/offline harnesses" }
     ChatHarnessModels:
       type: object
       required: [harness, label, available, models]
@@ -12196,6 +12207,7 @@ components:
         available: { type: boolean }
         checking: { type: boolean, description: "True while initial model discovery is pending; clients should poll until it finishes" }
         unavailable_reason: { type: string, description: "e.g. no harness:openai secret" }
+        capabilities: { $ref: "#/components/schemas/HarnessCapabilities" }
         models: { type: array, items: { $ref: "#/components/schemas/ChatModel" } }
     PersonaTone:
       type: string
