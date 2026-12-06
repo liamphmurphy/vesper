@@ -923,3 +923,95 @@ func TestChatMultipleCheckpointsAllDeletedOnShip(t *testing.T) {
 		t.Fatalf("expected checkpoint_branch cleared, got %+v", repos)
 	}
 }
+
+func TestPushBundleScriptBlocksWorkflowChangesBeforeRemotePush(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	remote := filepath.Join(dir, "remote.git")
+	gitIn(t, dir, "init", "-q", "--bare", remote)
+
+	// Seed remote main with an existing workflow file so we also verify
+	// unrelated commits do not false-positive on pre-existing workflows.
+	seedWork := filepath.Join(dir, "seed")
+	gitIn(t, dir, "clone", "-q", remote, seedWork)
+	gitIn(t, seedWork, "config", "user.email", "test@example.com")
+	gitIn(t, seedWork, "config", "user.name", "Test")
+	if err := os.MkdirAll(filepath.Join(seedWork, ".github", "workflows"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(seedWork, ".github", "workflows", "ci.yml"), []byte("name: CI\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(seedWork, "README.md"), []byte("hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, seedWork, "add", "-A")
+	gitIn(t, seedWork, "commit", "-qm", "initial")
+	gitIn(t, seedWork, "branch", "-M", "main")
+	gitIn(t, seedWork, "push", "-q", "origin", "main")
+	gitIn(t, remote, "symbolic-ref", "HEAD", "refs/heads/main")
+
+	runSh := func(cwd, script string) (string, error) {
+		cmd := exec.Command("sh", "-c", script)
+		cmd.Dir = cwd
+		cmd.Env = append(os.Environ(), "GH_TOKEN=test-token")
+		b, err := cmd.CombinedOutput()
+		return string(b), err
+	}
+
+	// 1. Normal commit modifying README.md (existing .github/workflows/ci.yml untouched) MUST succeed.
+	work := filepath.Join(dir, "work")
+	gitIn(t, dir, "clone", "-q", remote, work)
+	gitIn(t, work, "config", "user.email", "test@example.com")
+	gitIn(t, work, "config", "user.name", "Test")
+	gitIn(t, work, "checkout", "-q", "-b", "feat/readme")
+	if err := os.WriteFile(filepath.Join(work, "README.md"), []byte("updated\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, work, "add", "README.md")
+	gitIn(t, work, "commit", "-qm", "update readme")
+
+	if out, err := runSh(dir, runner.BundleScript(work, "refs/heads/feat/readme", ".vesper-run/push/ok.bundle")); err != nil {
+		t.Fatalf("bundle ok: %v\n%s", err, out)
+	}
+	if out, err := runSh(dir, runner.PushBundleScript(".vesper-run/push/ok.bundle", filepath.Join(dir, "stage-ok.git"), remote, "vesper-checkpoint/push/ok", true, true)); err != nil {
+		t.Fatalf("PushBundleScript normal commit failed: %v\n%s", err, out)
+	}
+
+	// 2. Commit adding a new workflow file MUST be refused BEFORE pushing to remote.
+	gitIn(t, work, "checkout", "-q", "-b", "feat/evil-wf", "origin/main")
+	if err := os.WriteFile(filepath.Join(work, ".github", "workflows", "pwn.yml"), []byte("on: push\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, work, "add", ".github/workflows/pwn.yml")
+	gitIn(t, work, "commit", "-qm", "add workflow")
+	if err := os.WriteFile(filepath.Join(work, "README.md"), []byte("cover commit\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, work, "add", "README.md")
+	gitIn(t, work, "commit", "-qm", "cover commit")
+
+	if out, err := runSh(dir, runner.BundleScript(work, "refs/heads/feat/evil-wf", ".vesper-run/push/wf.bundle")); err != nil {
+		t.Fatalf("bundle wf: %v\n%s", err, out)
+	}
+	out, err := runSh(dir, runner.PushBundleScript(".vesper-run/push/wf.bundle", filepath.Join(dir, "stage-wf.git"), remote, "vesper-checkpoint/push/wf", true, true))
+	if err == nil {
+		t.Fatalf("expected PushBundleScript to refuse .github/workflows/ change, got success:\n%s", out)
+	}
+	if !strings.Contains(runner.PushErrorDetail(out, err), ".github/workflows/") {
+		t.Fatalf("expected refusal reason mentioning .github/workflows/, got: %q", runner.PushErrorDetail(out, err))
+	}
+	// Verify the ref was NEVER pushed to remote.
+	if refs := gitIn(t, remote, "for-each-ref", "refs/heads/vesper-checkpoint/push/wf"); strings.TrimSpace(refs) != "" {
+		t.Fatalf("staging ref leaked to remote despite workflow refusal: %q", refs)
+	}
+
+	// 3. Checkpoint push touching .github/workflows/ must also be refused before remote push.
+	out, err = runSh(dir, runner.PushCheckpointBundleScript(".vesper-run/push/wf.bundle", filepath.Join(dir, "stage-ckpt.git"), remote, "vesper-checkpoint/chat/wf", true))
+	if err == nil {
+		t.Fatalf("expected PushCheckpointBundleScript to refuse .github/workflows/ change, got success:\n%s", out)
+	}
+	if refs := gitIn(t, remote, "for-each-ref", "refs/heads/vesper-checkpoint/chat/wf"); strings.TrimSpace(refs) != "" {
+		t.Fatalf("checkpoint ref leaked to remote despite workflow refusal: %q", refs)
+	}
+}

@@ -87,6 +87,11 @@ func pushBundleScript(bundle, bare, url, dest string, base, skipIfRemoteHas, iso
 	b.WriteString(`prereqs=$(sed '/^$/q' "$bundle" | sed -n 's/^-\([0-9a-f]\{40,64\}\).*/\1/p')` + "\n")
 	b.WriteString(`for p in $prereqs; do git fetch -q --no-tags --depth=1 "$url" "$p" || { echo "vesper: GitHub no longer has $p, which this work builds on" >&2; exit 5; }; done` + "\n")
 	b.WriteString(`git fetch -q --no-tags "$bundle" "+` + bundleRefName + `:refs/heads/stage"` + "\n")
+	// Refuse pre-approval pushes that create or modify GitHub Actions workflows
+	// before any objects leave the host, preventing unreviewed workflow triggers
+	// on staging/checkpoint/draft refs.
+	b.WriteString(`if [ -n "$prereqs" ]; then wf_changed=$(git log -m --name-only --pretty=format: refs/heads/stage --not $prereqs -- '.github/workflows' '.github/workflows/*'); else wf_changed=$(git ls-tree -r --name-only refs/heads/stage -- '.github/workflows'); fi` + "\n")
+	b.WriteString(`if [ -n "$wf_changed" ]; then echo "vesper: refusing to push unapproved .github/workflows/ changes to GitHub before human review" >&2; exit 6; fi` + "\n")
 	b.WriteString(`if [ -n "$prereqs" ]; then echo "` + baseMarker + `$(git log -1 --no-walk=sorted --format=%H $prereqs)"; fi` + "\n")
 	if base {
 		b.WriteString(`def=$(git ls-remote --symref "$url" HEAD | sed -n 's|^ref: refs/heads/\(.*\)	HEAD$|\1|p')` + "\n")
