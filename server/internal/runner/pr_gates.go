@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/liamphmurphy/vesper/server/internal/agentapi"
+	"github.com/liamphmurphy/vesper/server/internal/codegraph"
 	"github.com/liamphmurphy/vesper/server/internal/personas"
 	"github.com/liamphmurphy/vesper/server/internal/prgates"
 	"github.com/liamphmurphy/vesper/server/internal/pushreq"
@@ -777,6 +778,41 @@ func (r *Runner) executePRGates(ctx context.Context, c runCtx, in prGateExecInpu
 	}
 	var pendingCache []cachedTier2Entry
 
+	// Lazily resolve the CodeGraph index at most once per gate execution so both
+	// affected-test discovery (VESPER_AFFECTED_TEST_FILES) and no_unwired_exports
+	// share the exact same commit-cached symbol graph.
+	var (
+		cgOnce sync.Once
+		cgIdx  *codegraph.Index
+		cgErr  error
+	)
+	getCodeGraph := func() (*codegraph.Index, error) {
+		cgOnce.Do(func() {
+			cgIdx, _, cgErr = r.resolveCodeGraphIndex(ctx, wsID(c.run), verifyDir, nil)
+		})
+		return cgIdx, cgErr
+	}
+	var (
+		affectedOnce  sync.Once
+		affectedTests []string
+	)
+	getAffectedTests := func() []string {
+		affectedOnce.Do(func() {
+			if len(changedPaths) == 0 {
+				return
+			}
+			idx, err := getCodeGraph()
+			if err != nil || idx == nil {
+				return
+			}
+			affectedTests = idx.BlastRadius(codegraph.BlastRadiusRequest{
+				ChangedFiles: changedPaths,
+				MaxDepth:     3,
+			}).AffectedTests
+		})
+		return affectedTests
+	}
+
 	// Tier 2 command-based gates (executed in credential-free workspace!).
 	runCmdGate := func(enabled bool, id, name string, cmds []prgates.CommandSpec) {
 		if !enabled {
@@ -818,7 +854,11 @@ func (r *Runner) executePRGates(ctx context.Context, c runCtx, in prGateExecInpu
 					return reusedTier2Result(cached)
 				}
 			}
-			res := r.runGateCommands(ctx, c, verifyDir, matched, changedPaths, in.BaseSHA, in.HeadSHA, src, func(update prgates.GateResult, forceStaging bool) {
+			var affected []string
+			if id == prgates.GateTests {
+				affected = getAffectedTests()
+			}
+			res := r.runGateCommands(ctx, c, verifyDir, matched, changedPaths, affected, in.BaseSHA, in.HeadSHA, src, func(update prgates.GateResult, forceStaging bool) {
 				update.ID = id
 				update.Name = name
 				update.Tier = 2
@@ -853,7 +893,7 @@ func (r *Runner) executePRGates(ctx context.Context, c runCtx, in prGateExecInpu
 					return reusedTier2Result(cached)
 				}
 			}
-			idx, _, err := r.resolveCodeGraphIndex(ctx, wsID(c.run), verifyDir, nil)
+			idx, err := getCodeGraph()
 			if err != nil {
 				return prgates.GateResult{
 					Status:  prgates.StatusSkipped,
@@ -978,6 +1018,7 @@ func (r *Runner) runGateCommands(
 	checkoutDir string,
 	cmds []prgates.CommandSpec,
 	changedPaths []string,
+	affectedTestFiles []string,
 	baseSHA, headSHA, source string,
 	onProgress func(update prgates.GateResult, forceStaging bool),
 ) prgates.GateResult {
@@ -989,6 +1030,9 @@ func (r *Runner) runGateCommands(
 	maps.Copy(env, serviceEnv)
 	env["VESPER_RUN_ID"] = c.run.ID.String()
 	env["VESPER_CHANGED_FILES"] = strings.Join(changedPaths, "\n")
+	if len(affectedTestFiles) > 0 {
+		env["VESPER_AFFECTED_TEST_FILES"] = strings.Join(affectedTestFiles, "\n")
+	}
 	env["VESPER_BASE_SHA"] = baseSHA
 	env["VESPER_HEAD_SHA"] = headSHA
 

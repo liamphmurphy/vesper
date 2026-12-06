@@ -1666,3 +1666,101 @@ commands:
 		}
 	}
 }
+
+func TestRunnerPRGatesInjectsCodeGraphAffectedTestFiles(t *testing.T) {
+	for _, name := range []string{"GH_TOKEN", "GITHUB_TOKEN", "GIT_PAT"} {
+		t.Setenv(name, "")
+		os.Unsetenv(name)
+	}
+	e := setup(t)
+	e.setenv("FAKE_HARNESS_MODE", "chat")
+
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	outFile := filepath.Join(t.TempDir(), "affected-tests.txt")
+	bare := bareRepo(t)
+	gitIn(t, bare, "symbolic-ref", "HEAD", "refs/heads/main")
+	seedDir := t.TempDir()
+	gitIn(t, seedDir, "clone", "-q", bare, ".")
+	gitIn(t, seedDir, "config", "user.email", "test@example.com")
+	gitIn(t, seedDir, "config", "user.name", "Test")
+	must(os.MkdirAll(filepath.Join(seedDir, ".vesper"), 0o755))
+	must(os.MkdirAll(filepath.Join(seedDir, "pkg/svc"), 0o755))
+	must(os.MkdirAll(filepath.Join(seedDir, "pkg/api"), 0o755))
+	gatesYAML := "version: 1\ncommands:\n  tests:\n    - name: Capture affected tests\n      run: printf '%s\\n' \"$VESPER_AFFECTED_TEST_FILES\" > " + outFile + "\n"
+	must(os.WriteFile(filepath.Join(seedDir, ".vesper", "gates.yaml"), []byte(gatesYAML), 0o644))
+	must(os.WriteFile(filepath.Join(seedDir, "pkg/svc/calc.go"), []byte("package svc\n\nfunc Compute() int { return 1 }\n"), 0o644))
+	must(os.WriteFile(filepath.Join(seedDir, "pkg/api/handler.go"), []byte("package api\n\nimport \"example/pkg/svc\"\n\nfunc Handle() int { return svc.Compute() }\n"), 0o644))
+	must(os.WriteFile(filepath.Join(seedDir, "pkg/api/handler_test.go"), []byte("package api\n\nimport \"testing\"\n\nfunc TestHandle(t *testing.T) { _ = Handle() }\n"), 0o644))
+	must(os.WriteFile(filepath.Join(seedDir, "pkg/api/unrelated_test.go"), []byte("package api\n\nimport \"testing\"\n\nfunc TestUnrelated(t *testing.T) {}\n"), 0o644))
+	gitIn(t, seedDir, "add", ".")
+	gitIn(t, seedDir, "commit", "-qm", "Seed repo for affected tests")
+	gitIn(t, seedDir, "push", "-q", "origin", "main")
+
+	config := filepath.Join(t.TempDir(), "gitconfig")
+	if out, err := exec.Command("git", "config", "--file", config, "url."+bare+".insteadOf", "https://github.com/acme/affected.git").CombinedOutput(); err != nil {
+		t.Fatalf("rewrite: %v %s", err, out)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", config)
+	sec := e.runner.Secrets.(*secrets.Service)
+	_, err := sec.Set(e.ctx, e.ws, e.me.ID, secrets.SetInput{Name: "git:pat", Value: "ghp_testtoken123"})
+	must(err)
+
+	p := e.persona("AffectedBot", true, false)
+	pol := prgates.Policy{Preset: prgates.PresetCustom, Tests: true}
+	polBytes, err := pol.MarshalJSONBytes()
+	must(err)
+	_, err = e.q.SetPersonaPRGates(e.ctx, store.SetPersonaPRGatesParams{
+		ID: p.ID, WorkspaceID: e.ws, UserID: e.me.ID, PrGates: polBytes,
+	})
+	must(err)
+
+	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{PersonaID: &p.ID})
+	must(err)
+	_, err = e.runs.SetChatRepository(e.ctx, e.ws, e.me.ID, chat.ID, "acme/affected", nil)
+	must(err)
+	dir := ".vesper-run/repos/acme/affected"
+	e.postSh(chat.ID, "cd "+dir+" && git checkout -q -b feat/affected && printf '\\n// touch\\n' >> pkg/svc/calc.go && git add pkg/svc/calc.go && git commit -qm 'Touch calc'")
+	run := e.chatRun(chat.ID)
+
+	runParams, _ := json.Marshal(agentapi.PRGateRunJobParams{
+		Repository:  "https://github.com/acme/affected.git",
+		Directory:   dir,
+		Branch:      "feat/affected",
+		Policy:      pol,
+		PersonaName: "AffectedBot",
+		UserID:      e.me.ID.String(),
+	})
+	job, err := e.q.CreatePRGateJob(e.ctx, store.CreatePRGateJobParams{RunID: run.ID, Op: "run", Params: runParams})
+	must(err)
+	marker := filepath.Join(t.TempDir(), "done-affected")
+	go func() {
+		deadline := time.Now().Add(15 * time.Second)
+		for time.Now().Before(deadline) {
+			if j, jerr := e.q.GetPRGateJob(e.ctx, job.ID); jerr == nil && (j.Status == "completed" || j.Status == "failed") {
+				_ = os.WriteFile(marker, []byte(j.Status), 0o644)
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		_ = os.WriteFile(marker, []byte("timeout"), 0o644)
+	}()
+	e.postSh(chat.ID, "i=0; while [ ! -f '"+marker+"' ] && [ $i -lt 500 ]; do sleep 0.02; i=$((i+1)); done")
+
+	doneJob, err := e.q.GetPRGateJob(e.ctx, job.ID)
+	must(err)
+	if doneJob.Status != "completed" {
+		t.Fatalf("job status=%q err=%q", doneJob.Status, doneJob.Error)
+	}
+	raw, err := os.ReadFile(outFile)
+	must(err)
+	got := strings.TrimSpace(string(raw))
+	if !strings.Contains(got, "pkg/api/handler_test.go") || strings.Contains(got, "unrelated_test.go") {
+		t.Fatalf("VESPER_AFFECTED_TEST_FILES = %q, want pkg/api/handler_test.go without unrelated_test.go", got)
+	}
+}
