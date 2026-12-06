@@ -25,6 +25,9 @@ type ClaudeAuth struct {
 		Scopes           []string `json:"scopes,omitempty"`
 		SubscriptionType string   `json:"subscriptionType,omitempty"`
 		RateLimitTier    string   `json:"rateLimitTier,omitempty"`
+		AccountUUID      string   `json:"accountUuid,omitempty"`
+		OrganizationUUID string   `json:"organizationUuid,omitempty"`
+		EmailAddress     string   `json:"emailAddress,omitempty"`
 	} `json:"claudeAiOauth"`
 }
 
@@ -63,6 +66,39 @@ func ClaudeAuthRefreshed(current, next string) bool {
 	}
 	if strings.HasPrefix(cur.ClaudeAiOauth.RefreshToken, "sk-ant-ort") && !strings.HasPrefix(n.ClaudeAiOauth.RefreshToken, "sk-ant-ort") {
 		return false
+	}
+	// Reject account or subscription swaps when identity/plan metadata is present.
+	if cur.ClaudeAiOauth.AccountUUID != "" && n.ClaudeAiOauth.AccountUUID != cur.ClaudeAiOauth.AccountUUID {
+		return false
+	}
+	if cur.ClaudeAiOauth.OrganizationUUID != "" && n.ClaudeAiOauth.OrganizationUUID != cur.ClaudeAiOauth.OrganizationUUID {
+		return false
+	}
+	if cur.ClaudeAiOauth.EmailAddress != "" && !strings.EqualFold(strings.TrimSpace(n.ClaudeAiOauth.EmailAddress), strings.TrimSpace(cur.ClaudeAiOauth.EmailAddress)) {
+		return false
+	}
+	if curSub, hasSub := jwtSubject(cur.ClaudeAiOauth.AccessToken); hasSub {
+		nextSub, ok := jwtSubject(n.ClaudeAiOauth.AccessToken)
+		if !ok || nextSub != curSub {
+			return false
+		}
+	}
+	if cur.ClaudeAiOauth.SubscriptionType != "" && n.ClaudeAiOauth.SubscriptionType != cur.ClaudeAiOauth.SubscriptionType {
+		return false
+	}
+	if cur.ClaudeAiOauth.RateLimitTier != "" && n.ClaudeAiOauth.RateLimitTier != cur.ClaudeAiOauth.RateLimitTier {
+		return false
+	}
+	if len(cur.ClaudeAiOauth.Scopes) > 0 {
+		have := make(map[string]bool, len(n.ClaudeAiOauth.Scopes))
+		for _, s := range n.ClaudeAiOauth.Scopes {
+			have[s] = true
+		}
+		for _, req := range cur.ClaudeAiOauth.Scopes {
+			if !have[req] {
+				return false
+			}
+		}
 	}
 	return true
 }
