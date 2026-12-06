@@ -196,6 +196,17 @@ final class PersonaCharacterTests: XCTestCase {
         XCTAssertEqual(CharacterState.forActivity(.secret), .needsYou)
     }
 
+    func testBothCharacterTablesAgreeForEveryScene() {
+        for kind in ActivitySceneKind.allCases {
+            XCTAssertEqual(CharacterState.forActivity(kind), PersonaCharacterSanitizer.characterStateForStatus(kind), kind.rawValue)
+        }
+        // Only a call that waits on the person asks for them; a feature scene is the persona working.
+        let features: [ActivitySceneKind] = [.mail, .sheets, .calendar, .meeting, .copilot, .recall, .warRoom, .eval, .reader, .skills]
+        for kind in features {
+            XCTAssertNotEqual(CharacterState.forActivity(kind), .needsYou, kind.rawValue)
+        }
+    }
+
     func testActivityStateAsksForThePersonWhileAwaitingAndFreezesWhileStopping() {
         XCTAssertEqual(CharacterState.forActivity(.writingCode, awaiting: true), .needsYou)
         XCTAssertEqual(CharacterState.forActivity(.writingCode, awaiting: true, stopping: true), .staticState)

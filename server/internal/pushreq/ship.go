@@ -10,9 +10,9 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/store"
 )
 
-// StagingPrefix names the branches the runner stages reviewed commits on,
-// under the namespace Vesper already pushes checkpoints to.
-const StagingPrefix = "vesper-checkpoint/push/"
+// StagingPrefix names the refs the runner stages reviewed commits on, under
+// the hidden namespace Vesper already pushes checkpoints to.
+const StagingPrefix = CheckpointRefPrefix + "push/"
 
 // StagingBranch is where request id's commit waits for the person.
 func StagingBranch(id fmt.Stringer) string { return StagingPrefix + id.String() }
@@ -159,8 +159,8 @@ func Ship(ctx context.Context, gh *GitHub, r store.PushRequest) (Result, error) 
 		out.PRState = "open"
 	}
 	if r.StagingRef != nil && *r.StagingRef != "" {
-		// Best effort: the branch already shipped, a leftover staging branch is only clutter.
-		_ = gh.DeleteBranch(ctx, owner, name, *r.StagingRef)
+		// Best effort: the branch already shipped, a leftover staging ref is only clutter.
+		gh.deleteCheckpoint(ctx, owner, name, *r.StagingRef)
 	}
 	return out, nil
 }
@@ -184,13 +184,13 @@ func refuse(err error) error {
 	return err
 }
 
-// Discard drops a declined or replaced request's staging branch, best effort.
+// Discard drops a declined or replaced request's staging ref, best effort.
 func Discard(ctx context.Context, gh *GitHub, r store.PushRequest) {
 	owner, name, ok := ParseRepo(r.RepoUrl)
 	if !ok || r.StagingRef == nil || *r.StagingRef == "" {
 		return
 	}
-	_ = gh.DeleteBranch(ctx, owner, name, *r.StagingRef)
+	gh.deleteCheckpoint(ctx, owner, name, *r.StagingRef)
 }
 
 // Finish records how shipping a claimed request went: pushed with its pull

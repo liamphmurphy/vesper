@@ -2095,7 +2095,7 @@ func (r *Runner) backupDraftPRBeforeTier2(ctx context.Context, c runCtx, in prGa
 		}
 		if tempRef != "" {
 			defer func() {
-				_ = gh.DeleteBranch(context.WithoutCancel(ctx), owner, name, tempRef)
+				_ = gh.DeleteRef(context.WithoutCancel(ctx), owner, name, tempRef)
 			}()
 		}
 		if baseBranch == "" {

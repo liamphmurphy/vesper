@@ -49,8 +49,8 @@ func BundleScript(dir, rev, bundle string) string {
 	b.WriteString(`commit=$(git rev-parse --verify -q ` + shellQuote(rev+"^{commit}") + `) || { echo "vesper: no ` + strings.ReplaceAll(rev, "'", "") + ` in the checkout" >&2; exit 3; }` + "\n")
 	b.WriteString("git update-ref " + bundleRefName + ` "$commit"` + "\n")
 	b.WriteString(`mkdir -p "$root/` + pushRoot + `" && rm -f "$root/"` + shellQuote(bundle) + "\n")
-	b.WriteString(`if [ -n "$(git rev-list -1 ` + bundleRefName + ` --not --exclude='origin/` + checkpointPrefix + `*' --remotes=origin)" ]; then` + "\n")
-	b.WriteString(`  git bundle create -q "$root/"` + shellQuote(bundle) + " " + bundleRefName + ` --not --exclude='origin/` + checkpointPrefix + `*' --remotes=origin` + "\n")
+	b.WriteString(`if [ -n "$(git rev-list -1 ` + bundleRefName + ` --not --exclude='origin/` + pushreq.LegacyCheckpointPrefix + `*' --remotes=origin)" ]; then` + "\n")
+	b.WriteString(`  git bundle create -q "$root/"` + shellQuote(bundle) + " " + bundleRefName + ` --not --exclude='origin/` + pushreq.LegacyCheckpointPrefix + `*' --remotes=origin` + "\n")
 	b.WriteString("  echo " + bundleMarker + "\nfi\n")
 	b.WriteString("git update-ref -d " + bundleRefName + "\n")
 	return b.String()
@@ -58,7 +58,8 @@ func BundleScript(dir, rev, bundle string) string {
 
 // PushBundleScript is step 2: into a new bare repository at bare (removed
 // first), fetch the bundle's prerequisites shallowly from url, take the
-// bundle's commit as refs/heads/stage, and push it to dest. It prints
+// bundle's commit as refs/heads/stage, and push it to dest (a full ref; a
+// bare name is a branch). It prints
 // baseMarker with the newest prerequisite, where the pushed commits leave the
 // remote's history. When base is set it also reads the remote's default
 // branch and prints stagedMarker with its name.
@@ -100,9 +101,9 @@ func pushBundleScript(bundle, bare, url, dest string, base, skipIfRemoteHas, iso
 	}
 	if skipIfRemoteHas {
 		b.WriteString(`stage_sha=$(git rev-parse refs/heads/stage)` + "\n")
-		b.WriteString(`if remote_heads=$(git ls-remote --heads "$url" 2>/dev/null) && printf '%s\n' "$remote_heads" | grep -v '[[:space:]]refs/heads/` + checkpointPrefix + `' | grep -q "^${stage_sha}[[:space:]]"; then echo '` + checkpointRemoteHas + `'; exit 0; fi` + "\n")
+		b.WriteString(`if remote_heads=$(git ls-remote --heads "$url" 2>/dev/null) && printf '%s\n' "$remote_heads" | grep -v '[[:space:]]refs/heads/` + pushreq.LegacyCheckpointPrefix + `' | grep -q "^${stage_sha}[[:space:]]"; then echo '` + checkpointRemoteHas + `'; exit 0; fi` + "\n")
 	}
-	b.WriteString(`git push -q --no-verify "$url" ` + shellQuote("+refs/heads/stage:refs/heads/"+dest) + "\n")
+	b.WriteString(`git push -q --no-verify "$url" ` + shellQuote("+refs/heads/stage:"+pushreq.CheckpointRefs(dest)[0]) + "\n")
 	return b.String()
 }
 
