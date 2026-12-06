@@ -11,6 +11,15 @@ protocol FindTargetProviding: AnyObject {
 
 extension WebContentController: FindTargetProviding {}
 
+/// Allows `TabContainerController` to pause/resume scoped observations (e.g. SSE / `QueryStore`)
+/// when a tab controller transitions between visible and hidden states.
+@MainActor
+protocol TabVisibilityNotifying: AnyObject {
+    func setTabVisible(_ visible: Bool)
+}
+
+extension WebContentController: TabVisibilityNotifying {}
+
 /// Holds the window's mounted tab view controllers in the split view's content item, plus the
 /// floating find bar and optional binary split-pane tiling (2–4 panes).
 ///
@@ -78,7 +87,12 @@ final class TabContainerController: NSViewController, NSSplitViewDelegate {
             tearDownSplitHost()
         }
         guard controller !== current || visibleControllers.count > 1 else { return }
-        if let old = current, old !== controller {
+        var frozen = Set<ObjectIdentifier>()
+        for vc in visibleControllers where vc !== controller {
+            freezeHidden(vc)
+            frozen.insert(ObjectIdentifier(vc))
+        }
+        if let old = current, old !== controller, !frozen.contains(ObjectIdentifier(old)) {
             freezeHidden(old)
         }
         current = controller
@@ -196,7 +210,7 @@ final class TabContainerController: NSViewController, NSSplitViewDelegate {
 
         for (_, vc) in resolvedPanes {
             vc.view.isHidden = false
-            (vc as? WebContentController)?.setTabVisible(true)
+            (vc as? any TabVisibilityNotifying)?.setTabVisible(true)
         }
 
         installClickMonitorIfNeeded()
@@ -449,7 +463,7 @@ final class TabContainerController: NSViewController, NSSplitViewDelegate {
         child.autoresizingMask = []
         child.frame = frozenFrame
         child.isHidden = true
-        (controller as? WebContentController)?.setTabVisible(false)
+        (controller as? any TabVisibilityNotifying)?.setTabVisible(false)
     }
 
     /// Re-attaches edge constraints for the active tab so it tracks the container's current bounds.
@@ -470,7 +484,7 @@ final class TabContainerController: NSViewController, NSSplitViewDelegate {
             activeConstraints[key] = constraints
         }
         child.isHidden = false
-        (controller as? WebContentController)?.setTabVisible(true)
+        (controller as? any TabVisibilityNotifying)?.setTabVisible(true)
         view.needsLayout = true
     }
 
