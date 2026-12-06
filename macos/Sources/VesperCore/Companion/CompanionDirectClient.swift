@@ -5,6 +5,24 @@ public struct CompanionDirectConnection: Sendable {
     public var client: APIClient
     public var host: CompanionPairedHost
     public var endpoint: CompanionCandidateEndpoint
+    private let session: URLSession
+
+    init(
+        client: APIClient,
+        host: CompanionPairedHost,
+        endpoint: CompanionCandidateEndpoint,
+        session: URLSession
+    ) {
+        self.client = client
+        self.host = host
+        self.endpoint = endpoint
+        self.session = session
+    }
+
+    /// Releases the pinned `URLSession` and its TLS delegate once the caller is done with this connection.
+    public func invalidate() {
+        session.finishTasksAndInvalidate()
+    }
 }
 
 public enum CompanionDirectClientError: Error, Equatable, Sendable {
@@ -25,9 +43,12 @@ public enum CompanionDirectClientError: Error, Equatable, Sendable {
 /// process (the share extension) that has no use for Bonjour, the SSE stream or the offline cache.
 /// It resolves the endpoint and pins TLS exactly as the manager does, from the same stored pairing.
 public enum CompanionDirectClient {
+    public typealias SessionFactory = @Sendable (_ fingerprintSHA256: String) -> URLSession
+
     public static func connect(
         store: CompanionCredentialStore = KeychainCompanionStore(),
-        probe: CompanionEndpointResolver.HealthProbe? = nil
+        probe: CompanionEndpointResolver.HealthProbe? = nil,
+        sessionFactory: SessionFactory? = nil
     ) async throws -> CompanionDirectConnection {
         guard let host = store.loadHost(), let token = store.loadToken() else {
             throw CompanionDirectClientError.notPaired
@@ -41,10 +62,17 @@ public enum CompanionDirectClient {
         ) else {
             throw CompanionDirectClientError.unreachable(hostName: host.hostName)
         }
+        let session = sessionFactory?(host.certSHA256) ?? makePinnedSession(fingerprintSHA256: host.certSHA256)
+        let client = APIClient(
+            baseURL: endpoint.url,
+            auth: .bearer(token),
+            transport: APIClient.transport(session: session)
+        )
         return CompanionDirectConnection(
-            client: makeAPIClient(host: host, token: token, endpoint: endpoint),
+            client: client,
             host: host,
-            endpoint: endpoint
+            endpoint: endpoint,
+            session: session
         )
     }
 
@@ -54,15 +82,19 @@ public enum CompanionDirectClient {
         token: String,
         endpoint: CompanionCandidateEndpoint
     ) -> APIClient {
-        let session = CompanionTLSPinning.makePinnedSession(
-            fingerprintSHA256: host.certSHA256,
-            timeoutForRequest: 20,
-            timeoutForResource: 120
-        )
+        let session = makePinnedSession(fingerprintSHA256: host.certSHA256)
         return APIClient(
             baseURL: endpoint.url,
             auth: .bearer(token),
             transport: APIClient.transport(session: session)
+        )
+    }
+
+    private static func makePinnedSession(fingerprintSHA256: String) -> URLSession {
+        CompanionTLSPinning.makePinnedSession(
+            fingerprintSHA256: fingerprintSHA256,
+            timeoutForRequest: 20,
+            timeoutForResource: 120
         )
     }
 }
