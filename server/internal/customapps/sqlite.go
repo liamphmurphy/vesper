@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -81,32 +80,35 @@ func ClassifySQL(query string) (readOnly bool, err error) {
 	if len(tokens) == 0 {
 		return false, apperr.Invalid("query", "SQL query is empty")
 	}
-	for _, tok := range tokens {
+	seenVacuum := false
+	pragmaCount := 0
+	for i, tok := range tokens {
 		if blockedKeywords[tok] {
 			return false, apperr.Invalid("query", "%s is not allowed", tok)
 		}
-	}
-	first := tokens[0]
-	if first == "VACUUM" {
-		for _, tok := range tokens[1:] {
-			if tok == "INTO" {
-				return false, apperr.Invalid("query", "VACUUM INTO is not allowed")
+		if tok == "VACUUM" {
+			seenVacuum = true
+		} else if seenVacuum && tok == "INTO" {
+			return false, apperr.Invalid("query", "VACUUM INTO is not allowed")
+		}
+		if tok == "PRAGMA" {
+			pragmaCount++
+			if i != 0 || pragmaCount > 1 || hasAssign || len(tokens) < 2 || !safePragmas[tokens[1]] {
+				return false, apperr.Invalid("query", "only read-only schema PRAGMA statements (table_info, table_list, index_list, index_info, foreign_key_list) are allowed")
 			}
 		}
 	}
-	if first == "PRAGMA" {
-		if hasAssign || len(tokens) < 2 || !safePragmas[tokens[1]] {
-			return false, apperr.Invalid("query", "only read-only schema PRAGMA statements (table_info, table_list, index_list, index_info, foreign_key_list) are allowed")
-		}
-		return true, nil
-	}
+	first := tokens[0]
 	for _, tok := range tokens {
 		if writeKeywords[tok] {
+			if first == "PRAGMA" {
+				return false, apperr.Invalid("query", "PRAGMA cannot be combined with write statements")
+			}
 			return false, nil
 		}
 	}
 	switch first {
-	case "SELECT", "EXPLAIN", "VALUES", "WITH":
+	case "SELECT", "EXPLAIN", "VALUES", "WITH", "PRAGMA":
 		return true, nil
 	default:
 		return false, apperr.Invalid("query", "unsupported SQL statement %q", first)
@@ -159,6 +161,16 @@ func tokenizeSQL(s string) (tokens []string, hasAssign bool) {
 				i++
 			}
 			i += 2
+			continue
+		}
+		if c == '[' {
+			i++
+			for i < len(s) && s[i] != ']' {
+				i++
+			}
+			if i < len(s) {
+				i++
+			}
 			continue
 		}
 		if c == '\'' || c == '"' || c == '`' {
@@ -280,6 +292,7 @@ type sqliteCacheEntry struct {
 	dir      string
 	dbPath   string
 	db       *sql.DB
+	roDB     *sql.DB
 	revision int64
 	loaded   bool
 }
@@ -330,26 +343,22 @@ func (s *Service) closeSQLiteCache() {
 	}
 }
 
-func openWALSQLite(ctx context.Context, dbPath string) (*sql.DB, error) {
-	u := &url.URL{
-		Scheme:   "file",
-		Path:     dbPath,
-		RawQuery: "_pragma=foreign_keys(1)&_pragma=busy_timeout(3000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)",
-	}
-	db, err := sql.Open(sqliteDriver, u.String())
-	if err != nil {
-		return nil, err
-	}
-	db.SetMaxOpenConns(4)
-	db.SetMaxIdleConns(2)
-	if err := db.PingContext(ctx); err != nil {
-		_ = db.Close()
-		return nil, err
-	}
-	return db, nil
+func openWALSQLite(ctx context.Context, dbPath string, readOnly bool) (*sql.DB, error) {
+	return OpenHardenedSQLite(ctx, dbPath, HardenedSQLiteOptions{
+		ReadOnly:      readOnly,
+		JournalMode:   "WAL",
+		BusyTimeoutMS: 3000,
+		Synchronous:   "NORMAL",
+		MaxOpenConns:  4,
+		MaxIdleConns:  2,
+	})
 }
 
 func (e *sqliteCacheEntry) closeHandleLocked() {
+	if e.roDB != nil {
+		_ = e.roDB.Close()
+		e.roDB = nil
+	}
 	if e.db != nil {
 		_ = e.db.Close()
 		e.db = nil
@@ -384,11 +393,17 @@ func (e *sqliteCacheEntry) hydrateLocked(ctx context.Context, dbBytes []byte, re
 			return err
 		}
 	}
-	db, err := openWALSQLite(ctx, e.dbPath)
+	db, err := openWALSQLite(ctx, e.dbPath, false)
 	if err != nil {
 		return err
 	}
+	roDB, err := openWALSQLite(ctx, e.dbPath, true)
+	if err != nil {
+		_ = db.Close()
+		return err
+	}
 	e.db = db
+	e.roDB = roDB
 	e.revision = revision
 	e.loaded = true
 	return nil
@@ -400,21 +415,31 @@ func (e *sqliteCacheEntry) snapshotLocked(ctx context.Context) ([]byte, error) {
 	if e.db == nil {
 		return nil, nil
 	}
-	var busy, logPages, checkpointed int
-	err := e.db.QueryRowContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &logPages, &checkpointed)
-	if err != nil || busy != 0 {
+	// Run the internal checkpoint on a short-lived unexposed handle so the
+	// hardened pool handles never allow PRAGMA wal_checkpoint from user SQL.
+	checkpointBusy := true
+	if adminDB, oerr := sql.Open(sqliteDriver, e.dbPath); oerr == nil {
+		var busy, logPages, checkpointed int
+		if err := adminDB.QueryRowContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &logPages, &checkpointed); err == nil && busy == 0 {
+			checkpointBusy = false
+		}
+		_ = adminDB.Close()
+	}
+	if checkpointBusy {
 		// Fall back to closing and reopening so all WAL pages flush into app.db.
-		_ = e.db.Close()
-		e.db = nil
-		e.loaded = false
+		e.closeHandleLocked()
 		b, rerr := os.ReadFile(e.dbPath)
 		if rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
 			return nil, rerr
 		}
-		reopened, oerr := openWALSQLite(ctx, e.dbPath)
-		if oerr == nil {
-			e.db = reopened
-			e.loaded = true
+		if reopened, oerr := openWALSQLite(ctx, e.dbPath, false); oerr == nil {
+			if reopenedRO, rroErr := openWALSQLite(ctx, e.dbPath, true); rroErr == nil {
+				e.db = reopened
+				e.roDB = reopenedRO
+				e.loaded = true
+			} else {
+				_ = reopened.Close()
+			}
 		}
 		return b, nil
 	}
@@ -444,9 +469,18 @@ func execSQLiteBytes(ctx context.Context, dbBytes []byte, query string, params [
 		}
 	}
 
-	db, err := sql.Open(sqliteDriver, dbPath)
+	qctx, cancel := context.WithTimeout(ctx, sqlTimeout)
+	defer cancel()
+
+	db, err := OpenHardenedSQLite(qctx, dbPath, HardenedSQLiteOptions{
+		ReadOnly:      readOnly,
+		JournalMode:   "DELETE",
+		BusyTimeoutMS: 2000,
+		MaxOpenConns:  1,
+		MaxIdleConns:  1,
+	})
 	if err != nil {
-		return SQLResult{}, nil, err
+		return SQLResult{}, nil, apperr.Invalid("query", "sqlite init: %v", err)
 	}
 	closed := false
 	closeDB := func() error {
@@ -457,13 +491,6 @@ func execSQLiteBytes(ctx context.Context, dbBytes []byte, query string, params [
 		return db.Close()
 	}
 	defer closeDB()
-
-	qctx, cancel := context.WithTimeout(ctx, sqlTimeout)
-	defer cancel()
-
-	if _, err := db.ExecContext(qctx, "PRAGMA journal_mode = DELETE; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 2000;"); err != nil {
-		return SQLResult{}, nil, apperr.Invalid("query", "sqlite init: %v", err)
-	}
 
 	out, err := runSingleSQLStmt(qctx, db, query, params, readOnly, allowMulti)
 	if err != nil {
@@ -609,8 +636,8 @@ func (s *Service) runReadBatch(ctx context.Context, appID uuid.UUID, stmts []SQL
 
 	// Fast path: concurrent WAL readers without taking a Postgres row lock.
 	entry.mu.RLock()
-	if entry.loaded && entry.revision == meta.Revision && entry.db != nil {
-		res, err := execReads(entry.db)
+	if entry.loaded && entry.revision == meta.Revision && entry.roDB != nil {
+		res, err := execReads(entry.roDB)
 		entry.mu.RUnlock()
 		return res, err
 	}
@@ -619,7 +646,7 @@ func (s *Service) runReadBatch(ctx context.Context, appID uuid.UUID, stmts []SQL
 	// Cache miss or stale revision: hydrate under write lock, still without FOR UPDATE.
 	entry.mu.Lock()
 	defer entry.mu.Unlock()
-	if !entry.loaded || entry.revision != meta.Revision || entry.db == nil {
+	if !entry.loaded || entry.revision != meta.Revision || entry.roDB == nil {
 		row, err := q.GetCustomAppDatabase(ctx, appID)
 		if err != nil {
 			return SQLBatchResult{}, err
@@ -628,7 +655,7 @@ func (s *Service) runReadBatch(ctx context.Context, appID uuid.UUID, stmts []SQL
 			return SQLBatchResult{}, err
 		}
 	}
-	return execReads(entry.db)
+	return execReads(entry.roDB)
 }
 
 func (s *Service) runWriteBatch(ctx context.Context, appID uuid.UUID, stmts []SQLStatement, perStmtReadOnly []bool) (SQLBatchResult, error) {

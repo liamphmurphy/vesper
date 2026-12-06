@@ -20,15 +20,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
-	_ "modernc.org/sqlite"
 
 	"github.com/liamphmurphy/vesper/server/internal/apperr"
 	"github.com/liamphmurphy/vesper/server/internal/customapps"
 	"github.com/liamphmurphy/vesper/server/internal/db"
 	"github.com/liamphmurphy/vesper/server/internal/secrets"
 )
-
-const sqliteDriverName = "sqlite"
 
 // Service implements Native Database Studio across Vesper's built-in Postgres,
 // auto-discovered Custom App SQLite databases, and user-saved connections.
@@ -1413,6 +1410,10 @@ func (s *Service) explainSQLite(ctx context.Context, rc *resolvedConn, sqlText s
 		Hints:   []string{},
 	}
 
+	if err := checkSQLiteBlockedTokens(sqlText); err != nil {
+		return plan, err
+	}
+
 	db, cleanup, err := s.openSQLite(ctx, rc, true)
 	if err != nil {
 		return plan, err
@@ -1774,21 +1775,16 @@ func (s *Service) openSQLite(ctx context.Context, rc *resolvedConn, readOnly boo
 }
 
 func openSQLiteFile(ctx context.Context, dbPath string, readOnly bool) (*sql.DB, error) {
-	db, err := sql.Open(sqliteDriverName, dbPath)
+	// Pin to 1 connection with the hardened authorizer (denying ATTACH, DETACH,
+	// VACUUM, load_extension, write PRAGMAs, and—when readOnly—all writes and
+	// PRAGMA query_only = OFF) plus SQLITE_LIMIT_ATTACHED = 0.
+	db, err := customapps.OpenHardenedSQLite(ctx, dbPath, customapps.HardenedSQLiteOptions{
+		ReadOnly:      readOnly,
+		BusyTimeoutMS: 2000,
+		MaxOpenConns:  1,
+		MaxIdleConns:  1,
+	})
 	if err != nil {
-		return nil, err
-	}
-	// Pin to 1 connection so connection-level PRAGMAs (especially query_only = ON)
-	// apply deterministically to every query executed on this handle.
-	db.SetMaxOpenConns(1)
-	db.SetMaxIdleConns(1)
-
-	pragmas := "PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 2000;"
-	if readOnly {
-		pragmas += " PRAGMA query_only = ON;"
-	}
-	if _, err := db.ExecContext(ctx, pragmas); err != nil {
-		_ = db.Close()
 		return nil, fmt.Errorf("dbstudio: sqlite init: %w", err)
 	}
 	return db, nil
@@ -1959,12 +1955,15 @@ func pgOIDTypeName(oid uint32) string {
 
 func checkSQLiteBlockedTokens(sqlText string) error {
 	tokens := tokenizeSQLKeywords(sqlText)
-	for i, tok := range tokens {
+	seenVacuum := false
+	for _, tok := range tokens {
 		switch tok {
 		case "ATTACH", "DETACH", "LOAD_EXTENSION":
 			return apperr.Invalid("sql", "%s is not allowed", tok)
 		case "VACUUM":
-			if i+1 < len(tokens) && tokens[i+1] == "INTO" {
+			seenVacuum = true
+		case "INTO":
+			if seenVacuum {
 				return apperr.Invalid("sql", "VACUUM INTO is not allowed")
 			}
 		}
@@ -2009,6 +2008,16 @@ func tokenizeSQLKeywords(s string) []string {
 				i++
 			}
 			i += 2
+			continue
+		}
+		if c == '[' {
+			i++
+			for i < len(s) && s[i] != ']' {
+				i++
+			}
+			if i < len(s) {
+				i++
+			}
 			continue
 		}
 		if c == '\'' || c == '"' || c == '`' {

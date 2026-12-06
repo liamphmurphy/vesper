@@ -552,3 +552,89 @@ func TestVesperLocalBlocksSuperuserEscapesAndSensitiveTables(t *testing.T) {
 		}
 	}
 }
+
+func TestSQLiteHardeningBlocksAttachBracketBypassVacuumIntoAndQueryOnlyDisable(t *testing.T) {
+	ctx := context.Background()
+	svc, _, ws, userID := seedFixture(t, false)
+
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "saved.db")
+	if err := os.WriteFile(dbPath, makeSampleSQLiteBytes(t), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	otherPath := filepath.Join(dir, "other.db")
+	otherDB, err := sql.Open("sqlite", otherPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := otherDB.Exec("CREATE TABLE host_secrets (val TEXT); INSERT INTO host_secrets VALUES ('leaked');"); err != nil {
+		t.Fatal(err)
+	}
+	_ = otherDB.Close()
+
+	readOnlyTrue := true
+	conn, err := svc.CreateConnection(ctx, ws, userID, CreateConnectionInput{
+		Name:            "Local SQLite",
+		Driver:          DriverSQLite,
+		SQLitePath:      dbPath,
+		ReadOnlyDefault: &readOnlyTrue,
+	})
+	if err != nil {
+		t.Fatalf("CreateConnection: %v", err)
+	}
+
+	outPath := filepath.Join(dir, "vacuum-out.db")
+
+	// Read-only mode must block PRAGMA query_only = OFF, writes, ATTACH via [bracket] trick, and VACUUM INTO.
+	roAttacks := []string{
+		"PRAGMA query_only = OFF; INSERT INTO projects (id, name) VALUES (99, 'pwn')",
+		"SELECT 1 AS [a'b]; ATTACH '" + otherPath + "' AS y; SELECT * FROM y.host_secrets; --'",
+		"CREATE TABLE t(x); VACUUM INTO '" + outPath + "'",
+		"VACUUM main INTO '" + outPath + "'",
+		"INSERT INTO projects (id, name) VALUES (99, 'pwn')",
+	}
+	for _, q := range roAttacks {
+		if _, err := svc.RunQuery(ctx, ws, userID, conn.ID, QueryRequest{
+			SQL:           q,
+			ReadOnly:      true,
+			ForceReadOnly: true,
+		}); err == nil {
+			t.Errorf("read-only SQLite RunQuery allowed %q", q)
+		}
+	}
+
+	// Even in writable mode, ATTACH via [bracket] trick and VACUUM INTO must be blocked.
+	rwAttacks := []string{
+		"SELECT 1 AS [a'b]; ATTACH '" + otherPath + "' AS y; SELECT * FROM y.host_secrets; --'",
+		"CREATE TABLE tmp_x(a); VACUUM INTO '" + outPath + "'",
+	}
+	for _, q := range rwAttacks {
+		if _, err := svc.RunQuery(ctx, ws, userID, conn.ID, QueryRequest{
+			SQL:      q,
+			ReadOnly: false,
+		}); err == nil {
+			t.Errorf("writable SQLite RunQuery allowed %q", q)
+		}
+	}
+	if _, err := os.Stat(outPath); !os.IsNotExist(err) {
+		t.Fatalf("VACUUM INTO created host file %s", outPath)
+	}
+
+	// ExplainQuery must also reject bracket-bypass ATTACH.
+	if _, err := svc.ExplainQuery(ctx, ws, userID, conn.ID, "SELECT 1 AS [a'b]; ATTACH '"+otherPath+"' AS y; SELECT * FROM y.host_secrets; --'", false); err == nil {
+		t.Errorf("ExplainQuery allowed bracket-bypass ATTACH")
+	}
+
+	// Verify projects table was not modified.
+	res, err := svc.RunQuery(ctx, ws, userID, conn.ID, QueryRequest{
+		SQL:           "SELECT count(*) FROM projects",
+		ReadOnly:      true,
+		ForceReadOnly: true,
+	})
+	if err != nil {
+		t.Fatalf("count projects: %v", err)
+	}
+	if len(res.Rows) != 1 || res.Rows[0][0] != int64(2) {
+		t.Fatalf("projects count = %+v, want 2", res.Rows)
+	}
+}
