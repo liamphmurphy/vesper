@@ -2,6 +2,15 @@ import AppKit
 import VesperCore
 import WebKit
 
+/// Exposes a tab view controller's active `FindTarget` so `TabContainerController` can keep the
+/// window find bar bound to the focused pane across single-tab and split-pane focus switches.
+@MainActor
+protocol FindTargetProviding: AnyObject {
+    var findTarget: (any FindTarget)? { get }
+}
+
+extension WebContentController: FindTargetProviding {}
+
 /// Holds the window's mounted tab view controllers in the split view's content item, plus the
 /// floating find bar and optional binary split-pane tiling (2–4 panes).
 ///
@@ -78,6 +87,7 @@ final class TabContainerController: NSViewController, NSSplitViewDelegate {
             updateFindTarget(nil)
             return
         }
+        updateFindTarget(resolveFindTarget(for: controller))
         if let existingIdx = mounted.firstIndex(where: { $0 === controller }) {
             mounted.remove(at: existingIdx)
             mounted.append(controller)
@@ -126,6 +136,7 @@ final class TabContainerController: NSViewController, NSSplitViewDelegate {
            prev.zoomedPaneId == layout.zoomedPaneId {
             activeSplitLayout = layout
             current = focusedController
+            updateFindTarget(resolveFindTarget(for: focusedController))
             updateFocusHighlights(focusedPaneId: layout.focusedPaneId)
             return
         }
@@ -153,6 +164,7 @@ final class TabContainerController: NSViewController, NSSplitViewDelegate {
         activeSplitLayout = layout
         isSplitActive = true
         current = focusedController
+        updateFindTarget(resolveFindTarget(for: focusedController))
         visibleControllers = resolvedPanes.map(\.controller)
 
         let host = NSView()
@@ -210,6 +222,13 @@ final class TabContainerController: NSViewController, NSSplitViewDelegate {
             }
             findBar.target = target
         }
+    }
+
+    private func resolveFindTarget(for controller: NSViewController?) -> (any FindTarget)? {
+        if let provider = controller as? any FindTargetProviding {
+            return provider.findTarget
+        }
+        return controller as? any FindTarget
     }
 
     func teardown() {

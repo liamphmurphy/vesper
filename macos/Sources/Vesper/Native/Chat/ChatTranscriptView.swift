@@ -155,11 +155,23 @@ struct ChatTranscriptView: View {
         )
         let baseLimit = windowState.chatId == chatId ? windowState.limit : ChatTranscriptWindow.initialLimit
         let queryMessageId = context.match.query["message"]
+        let findTargetId: String? = {
+            guard !context.find.query.isEmpty,
+                  let idx = context.find.current,
+                  messages.indices.contains(idx) else { return nil }
+            return messages[idx].id
+        }()
         let requestedTargetId = scrollToMessageRequest?.messageId ?? queryMessageId
-        let effectiveLimit = ChatTranscriptWindow.effectiveLimit(
-            messageIds: messages.map(\.id),
+        let messageIds = messages.map(\.id)
+        let baseEffectiveLimit = ChatTranscriptWindow.effectiveLimit(
+            messageIds: messageIds,
             visibleLimit: baseLimit,
             targetMessageId: requestedTargetId
+        )
+        let effectiveLimit = ChatTranscriptWindow.effectiveLimit(
+            messageIds: messageIds,
+            visibleLimit: baseEffectiveLimit,
+            targetMessageId: findTargetId
         )
         let visibleRange = ChatTranscriptWindow.visibleRange(totalCount: messages.count, visibleLimit: effectiveLimit)
         let hiddenCount = visibleRange.lowerBound
@@ -276,7 +288,7 @@ struct ChatTranscriptView: View {
                                 ChatPushRequestStackView(requests: pushes.leading, avatarSize: chatAvatarSize)
                             }
 
-                            ForEach(Array(visibleMessages.enumerated()), id: \.element.message.id) { rowOffset, item in
+                            ForEach(visibleMessages, id: \.message.id) { item in
                                 let idx = item.index
                                 let message = item.message
                                 let nextBody = idx + 1 < messages.count ? messages[idx + 1].bodyMd : nil
@@ -311,7 +323,7 @@ struct ChatTranscriptView: View {
                                 )
                                 let persona = message.persona ?? session?.persona
                                 let speakerName = persona?.name ?? session?.agent.name ?? "Assistant"
-                                let isFindCurrent = !context.find.query.isEmpty && context.find.current == rowOffset
+                                let isFindCurrent = !context.find.query.isEmpty && context.find.current == idx
                                 let isLastMessage = idx == messages.count - 1
                                 ChatMessageRowView(
                                     chatId: chatId,
@@ -336,7 +348,7 @@ struct ChatTranscriptView: View {
                                     videos: videosByMessage[message.id] ?? [],
                                     personas: personas,
                                     harnessModels: harnessModels,
-                                    findRow: rowOffset,
+                                    findRow: idx,
                                     morphNamespace: isLastMessage ? activityMorphNamespace : nil,
                                     actions: rowActions,
                                     actionsPresent: rowActions.present,
@@ -661,8 +673,8 @@ struct ChatTranscriptView: View {
                             proxy.scrollTo("transcript-bottom", anchor: .bottom)
                         }
                     }
-                    .onChange(of: visibleMessages.map { "\($0.message.id):\($0.message.bodyMd.count)" }, initial: true) { _, _ in
-                        context.find.texts = visibleMessages.map { $0.message.bodyMd }
+                    .onChange(of: messages.map { "\($0.id):\($0.bodyMd.count)" }, initial: true) { _, _ in
+                        context.find.texts = messages.map(\.bodyMd)
                     }
                     .onChange(of: "\(chatId)|\(session?.unread ?? 0)|\(latestScheduledTriggerId ?? "")|\(lastUserMessage?.id ?? "")", initial: true) { _, _ in
                         if unreadScheduledTrigger.chatId != chatId {
@@ -679,9 +691,18 @@ struct ChatTranscriptView: View {
                         }
                     }
                     .onChange(of: context.find.current) { _, idx in
-                        guard let idx, visibleMessages.indices.contains(idx) else { return }
+                        guard let idx, messages.indices.contains(idx) else { return }
+                        let targetId = messages[idx].id
+                        let requiredLimit = ChatTranscriptWindow.effectiveLimit(
+                            messageIds: messages.map(\.id),
+                            visibleLimit: baseLimit,
+                            targetMessageId: targetId
+                        )
+                        if requiredLimit > baseLimit {
+                            windowState = (chatId: chatId, limit: requiredLimit)
+                        }
                         withAnimation(.easeOut(duration: 0.2)) {
-                            proxy.scrollTo(visibleMessages[idx].message.id, anchor: .center)
+                            proxy.scrollTo(targetId, anchor: .center)
                         }
                     }
                 }
