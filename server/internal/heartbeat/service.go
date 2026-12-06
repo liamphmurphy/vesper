@@ -115,7 +115,7 @@ func NewService(pool *pgxpool.Pool, bridge *msgbridge.Service) *Service {
 	return &Service{
 		pool:   pool,
 		bridge: bridge,
-		nowFn:  func() time.Time { return time.Now().UTC() },
+		nowFn:  time.Now,
 	}
 }
 
