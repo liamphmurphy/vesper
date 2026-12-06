@@ -38,7 +38,6 @@ public enum NativeScreen: String, Sendable, CaseIterable {
     case spaceDetail
     case artifactDetail
     case artifactReview
-    case agentDetail
     case docEditor
     case slidesEditor
     case slidesPresent
@@ -81,7 +80,7 @@ public enum NativeScreen: String, Sendable, CaseIterable {
         case .knowledge, .knowledgeGraph, .knowledgePage, .docEditor, .slidesEditor, .designEditor, .sheetDetail: .knowledge
         case .library, .artifactDetail, .artifactReview: .library
         case .browser: .browser
-        case .inbox, .mission, .pdf, .setup, .agentDetail, .slidesPresent, .designPresent, .printKnowledge, .printArtifact, .debugPlaceholder, .markdownDebug, .scenesDebug, .embedsDebug: nil
+        case .inbox, .mission, .pdf, .setup, .slidesPresent, .designPresent, .printKnowledge, .printArtifact, .debugPlaceholder, .markdownDebug, .scenesDebug, .embedsDebug: nil
         }
     }
 }
@@ -187,8 +186,6 @@ public struct NativeRouteRegistry: Sendable {
         NativeRoute("/spaces", .spacesHome),
         NativeRoute("/spaces/new", .spaceNew),
         NativeRoute("/spaces/:id", .spaceDetail),
-        // Persona work definition & overrides editor.
-        NativeRoute("/agents/:handle", .agentDetail),
         // Root landing, onboarding setup, and legacy /apps (now Home) and /apps/docs|slides|designs redirects.
         NativeRoute("/", .rootLanding),
         NativeRoute("/setup", .setup),

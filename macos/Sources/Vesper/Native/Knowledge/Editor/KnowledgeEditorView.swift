@@ -275,6 +275,13 @@ struct KnowledgeEditorView: View {
                             guard let req, req.pageId == page.id else { return }
                             jumpToHeading(req.heading, scrollProxy: scrollProxy)
                         }
+                        .onChange(of: activeFindIndex) { _, _ in
+                            guard let active = activeFindMatch,
+                                  case .richBlock(let segIdx, _) = active.position else { return }
+                            withAnimation(.easeOut(duration: 0.16)) {
+                                scrollProxy.scrollTo("editor-segment-\(segIdx)", anchor: .center)
+                            }
+                        }
                     }
                     if completionSession.isOpen {
                         KnowledgeCompletionPopoverView(session: completionSession) { idx in
@@ -782,6 +789,9 @@ struct KnowledgeEditorView: View {
                 case .table(let table):
                     tableSegmentView(table: table, index: index)
                         .id("editor-segment-\(index)")
+                case .richBlock(let block):
+                    richBlockSegmentView(block: block, index: index)
+                        .id("editor-segment-\(index)")
                 }
             }
         }
@@ -919,6 +929,28 @@ struct KnowledgeEditorView: View {
                 document.selection = DocumentSelection(collapsedAt: .tableCell(
                     segmentIndex: index, row: coord.row, column: coord.column, utf16Offset: 0
                 ))
+            }
+        )
+    }
+
+    private func richBlockSegmentView(block: KnowledgeRichBlockModel, index: Int) -> some View {
+        let matchCount = findMatches.filter { $0.isInRichBlock && $0.position.segmentIndex == index }.count
+        let isActiveMatch = activeFindMatch.map { $0.isInRichBlock && $0.position.segmentIndex == index } ?? false
+        return KnowledgeRichBlockSegmentView(
+            ownerId: page.id,
+            block: block,
+            segmentIndex: index,
+            findMatchCount: matchCount,
+            hasActiveFindMatch: isActiveMatch,
+            onApplySource: { updatedBody in
+                if document.applyRichBlockBody(updatedBody, at: index) {
+                    noteDocumentEdited()
+                }
+            },
+            onDelete: {
+                if document.removeRichBlock(at: index) {
+                    noteDocumentEdited()
+                }
             }
         )
     }
@@ -1909,6 +1941,8 @@ struct KnowledgeEditorView: View {
             selectionRequest = KnowledgeTextSelectionRequest(token: selectionToken, segmentIndex: segIdx, range: findMatches[nextIndex].range)
         case .tableCell(let segIdx, let row, let col, _):
             requestedTableFocus = (segIdx, TableCellCoordinate(row: row, column: col))
+        case .richBlock(let segIdx, let offset):
+            document.selection = DocumentSelection(collapsedAt: .richBlock(segmentIndex: segIdx, utf16Offset: offset))
         }
         return true
     }
@@ -1926,11 +1960,11 @@ struct KnowledgeEditorView: View {
     }
 
     private func proseMatchRanges(forSegment index: Int) -> [NSRange] {
-        findMatches.compactMap { !$0.isInTable && $0.position.segmentIndex == index ? $0.range : nil }
+        findMatches.compactMap { !$0.isInTable && !$0.isInRichBlock && $0.position.segmentIndex == index ? $0.range : nil }
     }
 
     private func activeProseMatchRange(forSegment index: Int) -> NSRange? {
-        guard let active = activeFindMatch, !active.isInTable, active.position.segmentIndex == index else { return nil }
+        guard let active = activeFindMatch, !active.isInTable, !active.isInRichBlock, active.position.segmentIndex == index else { return nil }
         return active.range
     }
 

@@ -539,6 +539,7 @@ func TestCustomAppAPIProxyDeniesFolderSyncs(t *testing.T) {
 func TestCustomAppMCPBatchSQLAndNixProfileSync(t *testing.T) {
 	t.Parallel()
 	e := newChatEnvServer(t, nil, func(s *Server) {
+		s.CustomAppNixAllowHostFallback = true
 		s.CustomAppNixResolve = func(_ context.Context, pkg string) (string, error) {
 			return t.TempDir(), nil
 		}

@@ -180,3 +180,14 @@ func TestAssistantInstructionsSpacesAndNoWorkReferences(t *testing.T) {
 		}
 	}
 }
+
+func TestAssistantKnowledgeSectionTeachesRichBlocks(t *testing.T) {
+	for _, want := range []string{"Rich blocks in Knowledge", "statblock", "vesper-rich-blocks", "create_page or patch_page"} {
+		if !strings.Contains(agents.AssistantKnowledgeSection, want) {
+			t.Errorf("AssistantKnowledgeSection missing %q", want)
+		}
+	}
+	if !strings.Contains(agents.RichBlocksPlaybook, "Knowledge pages") {
+		t.Errorf("RichBlocksPlaybook should note that rich blocks render in Knowledge pages")
+	}
+}

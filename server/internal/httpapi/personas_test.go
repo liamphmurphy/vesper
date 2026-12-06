@@ -449,61 +449,25 @@ func TestChatRepoSelection(t *testing.T) {
 	}
 }
 
-// A persona's work is its agents row with the persona's id: turning it on makes that row (and
-// a handle), and turning it off archives it, refused while the persona holds open tickets.
-// Renaming the persona renames its work. Taking tickets is the only work.
-func TestPersonaWork(t *testing.T) {
+// Deleting a persona succeeds even if a legacy kind='main' row with its UUID
+// still exists in the agents table (e.g. from before Work-mode agents were retired).
+func TestPersonaDeleteIgnoresLegacyAgentRow(t *testing.T) {
 	t.Parallel()
 	e := newChatEnv(t)
 	ctx := context.Background()
-	p := e.want("POST", "/personas", map[string]any{"name": "Dr. Mara"}, http.StatusCreated)
+	p := e.want("POST", "/personas", map[string]any{"name": "Tech Lead"}, http.StatusCreated)
 	id := p["id"].(string)
-	if p["work"] != "none" || p["in_chat_list"] != true || p["handle"] != nil {
-		t.Fatalf("new persona %v, want work none, in the chat list, no handle", p)
+	if _, err := e.pool.Exec(ctx, `INSERT INTO agents(id, workspace_id, name, handle, kind) VALUES($1, $2, 'Tech Lead', 'tech-lead', 'main')`, id, e.me.WorkspaceID); err != nil {
+		t.Fatalf("insert legacy main agent: %v", err)
 	}
-
-	p = e.want("PATCH", "/personas/"+id, map[string]any{"revision": 1, "work": "tickets"}, 200)
-	if p["work"] != "tickets" || p["handle"] != "dr-mara" || p["work_status"] != "idle" || p["work_model"] == nil {
-		t.Fatalf("after tickets %v", p)
-	}
-	var kind, handle string
-	if err := e.pool.QueryRow(ctx, `SELECT kind, handle FROM agents WHERE id=$1 AND archived_at IS NULL`, id).Scan(&kind, &handle); err != nil || kind != "main" || handle != "dr-mara" {
-		t.Fatalf("work record kind=%q handle=%q err=%v", kind, handle, err)
-	}
-	// It can be assigned a ticket now, by handle, like any agent.
-	ticket := e.want("POST", "/tickets", map[string]any{"project_key": "PAY", "title": "Check the ledger", "assignee_agent_id": id}, http.StatusCreated)
-
-	// Work can't stop while it holds one.
-	rev := int(p["revision"].(float64))
-	e.invalid("PATCH", "/personas/"+id, map[string]any{"revision": rev, "work": "helper"}, "work", "")
-	e.want("PATCH", "/personas/"+id, map[string]any{"revision": rev, "work": "none"}, http.StatusConflict)
-	rev++
-	e.want("DELETE", "/personas/"+id, nil, http.StatusConflict)
-	e.want("PATCH", "/tickets/"+ticket["key"].(string), map[string]any{"revision": int(ticket["revision"].(float64)), "status": "done"}, 200)
-
-	p = e.want("PATCH", "/personas/"+id, map[string]any{"revision": rev, "name": "Mara", "in_chat_list": false, "work": "none"}, 200)
-	if p["work"] != "none" || p["in_chat_list"] != false || p["handle"] != "dr-mara" {
-		t.Fatalf("after none %v: the handle stays, the work stops", p)
-	}
-	var name string
-	var archived bool
-	if err := e.pool.QueryRow(ctx, `SELECT name, archived_at IS NOT NULL FROM agents WHERE id=$1`, id).Scan(&name, &archived); err != nil || name != "Mara" || !archived {
-		t.Fatalf("work record name=%q archived=%v err=%v", name, archived, err)
-	}
-	// Back on: the same record, revived.
-	p = e.want("PATCH", "/personas/"+id, map[string]any{"revision": int(p["revision"].(float64)), "work": "tickets"}, 200)
-	if p["work"] != "tickets" || p["handle"] != "dr-mara" {
-		t.Fatalf("revived %v", p)
-	}
-	e.invalid("PATCH", "/personas/"+id, map[string]any{"revision": int(p["revision"].(float64)), "work": "everything"}, "work", "")
+	e.want("DELETE", "/personas/"+id, nil, http.StatusNoContent)
 }
 
-func TestPersonaDefaultModelAndWorkSync(t *testing.T) {
+func TestPersonaDefaultModel(t *testing.T) {
 	t.Parallel()
 	e := newChatEnv(t)
-	ctx := context.Background()
 
-	// 1. Non-worker persona sets a default harness, model, and effort; new chats inherit it.
+	// 1. Persona sets a default harness, model, and effort; new chats inherit it.
 	p := e.want("POST", "/personas", map[string]any{
 		"name": "Reviewer", "default_harness": "codex", "default_model": "gpt-5-codex", "default_effort": "high",
 	}, http.StatusCreated)
@@ -516,84 +480,21 @@ func TestPersonaDefaultModelAndWorkSync(t *testing.T) {
 		t.Fatalf("chat inherited %v", chat)
 	}
 
-	// 2. Enabling work inherits the persona's default harness/model/effort on the agent definition.
-	p = e.want("PATCH", "/personas/"+id, map[string]any{"revision": p["revision"], "work": "tickets"}, http.StatusOK)
-	if p["work_model"] != "gpt-5-codex" {
-		t.Fatalf("started work_model = %v, want gpt-5-codex", p["work_model"])
-	}
-	detail := e.want("GET", "/agents/"+p["handle"].(string), nil, http.StatusOK)
-	spec := detail["spec"].(map[string]any)
-	if spec["harness"] != "codex" || spec["model"] != "gpt-5-codex" {
-		t.Fatalf("agent spec after starting work = %v", spec)
-	}
-	if opts := spec["harness_options"].(map[string]any)["codex"].(map[string]any); opts["effort"] != "high" {
-		t.Fatalf("agent effort after starting work = %v, want high", opts)
-	}
-	// The UI learns per harness what a turn can do: steer, open search results, load skills.
-	wantCaps := map[string][3]bool{"claude-code": {true, true, true}, "codex": {true, false, true}, "antigravity": {true, false, true}}
-	for _, h := range detail["harnesses"].([]any) {
-		h := h.(map[string]any)
-		want, ok := wantCaps[h["name"].(string)]
-		if ok && (h["steer"] != want[0] || h["search_result_urls"] != want[1] || h["native_skills"] != want[2]) {
-			t.Fatalf("harness caps %v, want steer/search_result_urls/native_skills %v", h, want)
-		}
-	}
-
-	// 3. Add a fallback for claude-code/opus-5.5 on the agent, then switch persona's default
-	// to claude-code/opus-5.5: work definition updates AND matching fallback is stripped.
-	spec["fallbacks"] = []any{map[string]any{"harness": "claude-code", "model": "opus-5.5"}}
-	e.want("PUT", "/agents/"+p["handle"].(string)+"/definition", map[string]any{
-		"name": p["name"], "role": "", "specialty": "", "color_index": 0, "spec": spec, "note": "Add fallback",
-	}, http.StatusOK)
-	// Direct agent definition save keeps persona default synced; refetch persona for latest revision.
-	p = e.want("GET", "/personas/"+id, nil, http.StatusOK)
+	// 2. Updating default model and clearing back to Auto works.
 	p = e.want("PATCH", "/personas/"+id, map[string]any{
 		"revision": p["revision"], "default_harness": "claude-code", "default_model": "opus-5.5", "default_effort": "default",
 	}, http.StatusOK)
-	if p["default_harness"] != "claude-code" || p["default_model"] != "opus-5.5" || p["default_effort"] != nil || p["work_model"] != "opus-5.5" {
+	if p["default_harness"] != "claude-code" || p["default_model"] != "opus-5.5" || p["default_effort"] != nil {
 		t.Fatalf("updated persona = %v", p)
 	}
-	detail = e.want("GET", "/agents/"+p["handle"].(string), nil, http.StatusOK)
-	spec = detail["spec"].(map[string]any)
-	if spec["harness"] != "claude-code" || spec["model"] != "opus-5.5" {
-		t.Fatalf("agent spec after persona update = %v", spec)
-	}
-	if fbs, ok := spec["fallbacks"].([]any); ok && len(fbs) != 0 {
-		t.Fatalf("matching fallback should be removed, got %v", fbs)
-	}
-	var dbModel string
-	if err := e.pool.QueryRow(ctx, `SELECT model FROM agents WHERE id = $1`, id).Scan(&dbModel); err != nil || dbModel != "opus-5.5" {
-		t.Fatalf("agents.model = %q err=%v", dbModel, err)
-	}
-
-	// 4. Editing via PUT /agents/{handle}/definition syncs back to persona.
-	spec["harness"], spec["model"] = "codex", "gpt-5"
-	spec["harness_options"] = map[string]any{"codex": map[string]any{"effort": "medium"}}
-	e.want("PUT", "/agents/"+p["handle"].(string)+"/definition", map[string]any{
-		"name": p["name"], "role": "", "specialty": "", "color_index": 0, "spec": spec,
-	}, http.StatusOK)
-	p = e.want("GET", "/personas/"+id, nil, http.StatusOK)
-	if p["default_harness"] != "codex" || p["default_model"] != "gpt-5" || p["default_effort"] != "medium" {
-		t.Fatalf("persona after PUT definition = %v", p)
-	}
-
-	// 5. Stopping work, clearing back to Auto, and resuming work keeps things valid.
-	p = e.want("PATCH", "/personas/"+id, map[string]any{"revision": p["revision"], "work": "none"}, http.StatusOK)
 	p = e.want("PATCH", "/personas/"+id, map[string]any{
 		"revision": p["revision"], "default_harness": "", "default_model": "auto", "default_effort": "",
 	}, http.StatusOK)
 	if p["default_harness"] != nil || p["default_model"] != nil || p["default_effort"] != nil {
 		t.Fatalf("cleared to Auto = %v", p)
 	}
-	p = e.want("PATCH", "/personas/"+id, map[string]any{
-		"revision": p["revision"], "default_harness": "antigravity", "default_model": "gemini-2.5-pro",
-	}, http.StatusOK)
-	p = e.want("PATCH", "/personas/"+id, map[string]any{"revision": p["revision"], "work": "tickets"}, http.StatusOK)
-	if p["work_model"] != "gemini-2.5-pro" {
-		t.Fatalf("resumed work_model = %v, want gemini-2.5-pro", p["work_model"])
-	}
 
-	// 6. Validation errors.
+	// 3. Validation errors.
 	rev := int(p["revision"].(float64))
 	e.invalid("PATCH", "/personas/"+id, map[string]any{"revision": rev, "default_harness": "codex", "default_model": "auto"}, "default_model", "")
 	e.invalid("PATCH", "/personas/"+id, map[string]any{"revision": rev, "default_effort": "ludicrous"}, "default_effort", "")

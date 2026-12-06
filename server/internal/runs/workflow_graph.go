@@ -89,11 +89,10 @@ var ValidWorkflowToolScopes = []string{
 type WorkflowConfig struct {
 	// Prompt is an enrich or agent step's instructions, a gate's message, or an
 	// output's body. An empty output body uses what the node's parents produced.
-	Prompt      string `json:"prompt,omitempty" jsonschema:"Instructions for enrich and agent; message for gate; body template for outputs (empty uses the parents' output). Supports {{input}} and {{node_id.output}}"`
-	PersonaID   string `json:"persona_id,omitempty" jsonschema:"agent: a persona's id to run as; empty uses the chat's persona"`
-	AgentHandle string `json:"agent_handle,omitempty" jsonschema:"agent: the @handle of a persona that works (takes tickets or helps on runs), to run with its work definition (harness, model, work brief, scopes) instead of as a chat persona"`
-	Web         bool   `json:"web,omitempty" jsonschema:"agent: read the web. A web step can't read the workspace"`
-	Images      bool   `json:"images,omitempty" jsonschema:"agent: generate images. The step runs as a persona allowed to make images, on image_engine; not available with agent_handle"`
+	Prompt    string `json:"prompt,omitempty" jsonschema:"Instructions for enrich and agent; message for gate; body template for outputs (empty uses the parents' output). Supports {{input}} and {{node_id.output}}"`
+	PersonaID string `json:"persona_id,omitempty" jsonschema:"agent: a persona's id to run as; empty uses the chat's persona"`
+	Web       bool   `json:"web,omitempty" jsonschema:"agent: read the web. A web step can't read the workspace"`
+	Images    bool   `json:"images,omitempty" jsonschema:"agent: generate images. The step runs as a persona allowed to make images, on image_engine"`
 	// ImageEngine picks the engine an images step runs on.
 	ImageEngine string   `json:"image_engine,omitempty" jsonschema:"agent with images: auto (default; the first connected of Codex, Antigravity, and Gemini API), codex, antigravity or gemini. Defaults to the persona's, then the workspace's, engine"`
 	Show        []string `json:"show,omitempty" jsonschema:"gate: ids of upstream nodes whose output the reviewer sees; empty shows the gate's parents"`
@@ -366,12 +365,6 @@ func ValidateWorkflow(g WorkflowGraph) []WorkflowIssue {
 		case NodeAgent:
 			if strings.TrimSpace(c.Prompt) == "" {
 				add(n.ID, "Say what this step should do")
-			}
-			if c.PersonaID != "" && c.AgentHandle != "" {
-				add(n.ID, "Choose a persona or an agent, not both")
-			}
-			if c.Images && c.AgentHandle != "" {
-				add(n.ID, "Image steps run as a persona: remove the agent handle")
 			}
 			if c.ImageEngine != "" && !ValidImageEngine(c.ImageEngine) {
 				add(n.ID, "Image engine must be auto, codex or antigravity")

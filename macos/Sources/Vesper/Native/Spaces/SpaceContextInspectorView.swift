@@ -165,7 +165,7 @@ struct SpaceContextInspectorView: View {
                     .contentShape(RoundedRectangle(cornerRadius: 6))
                 }
                 .buttonStyle(.plain)
-                .help("Open \(space.name) memories and overrides in Settings")
+                .help("Open \(space.name) memory in Settings")
             }
 
             Toggle(isOn: Binding(

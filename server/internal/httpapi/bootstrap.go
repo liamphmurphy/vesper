@@ -25,10 +25,6 @@ func (s *Server) GetBootstrap(ctx context.Context, _ api.GetBootstrapRequestObje
 	if err != nil {
 		return nil, err
 	}
-	agents, err := s.Q.ListAgents(ctx, ws)
-	if err != nil {
-		return nil, err
-	}
 	epics, err := s.Q.ListEpics(ctx, ws)
 	if err != nil {
 		return nil, err
@@ -61,7 +57,6 @@ func (s *Server) GetBootstrap(ctx context.Context, _ api.GetBootstrapRequestObje
 		Me:        profile,
 		Users:     make([]api.User, 0, len(users)),
 		Projects:  make([]api.Project, 0, len(projects)),
-		Agents:    make([]api.Agent, 0, len(agents)),
 		Epics:     make([]api.Epic, 0, len(epics)),
 		Labels:    make([]api.Label, 0, len(labels)),
 	}
@@ -70,21 +65,6 @@ func (s *Server) GetBootstrap(ctx context.Context, _ api.GetBootstrapRequestObje
 	}
 	for _, x := range projects {
 		out.Projects = append(out.Projects, toProject(x))
-	}
-	statuses, err := s.liveAgentStatuses(ctx, ws)
-	if err != nil {
-		return nil, err
-	}
-	for _, x := range agents {
-		a := toAgent(x)
-		a.Status = api.AgentStatusIdle
-		if st, ok := statuses[x.ID]; ok {
-			a.Status = st
-		}
-		out.Agents = append(out.Agents, a)
-		if a.Status == api.AgentStatusRunning {
-			out.Counts.LiveAgents++
-		}
 	}
 	rollups, err := s.epicRollups(ctx, epics)
 	if err != nil {

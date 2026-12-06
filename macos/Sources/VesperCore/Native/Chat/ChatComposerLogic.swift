@@ -293,7 +293,7 @@ public struct ChatMentionCandidate: Sendable, Equatable, Hashable, Identifiable 
         self.init(
             id: persona.id,
             name: persona.name,
-            handle: persona.handle,
+            handle: nil,
             isDefault: persona.isDefault,
             inChatList: persona.inChatList
         )

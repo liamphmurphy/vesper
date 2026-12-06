@@ -108,16 +108,18 @@ struct ChatStatblockCardView: View {
                 context.copyToClipboard(spec.markdownFallback)
                 context.showToast(ToastItemModel(id: "statblock.copy", title: "Copied \(spec.name)", tone: .success))
             }
-            if saving {
-                ProgressView().controlSize(.mini)
-            } else {
-                TabHeaderButton(
-                    symbol: saved ? "checkmark.circle" : "books.vertical",
-                    help: saved ? "Saved to Knowledge" : "Save to Knowledge at \(spec.knowledgePath)"
-                ) {
-                    save()
+            if env.allowSaveToKnowledge {
+                if saving {
+                    ProgressView().controlSize(.mini)
+                } else {
+                    TabHeaderButton(
+                        symbol: saved ? "checkmark.circle" : "books.vertical",
+                        help: saved ? "Saved to Knowledge" : "Save to Knowledge at \(spec.knowledgePath)"
+                    ) {
+                        save()
+                    }
+                    .disabled(saved)
                 }
-                .disabled(saved)
             }
         }
     }
@@ -133,7 +135,7 @@ struct ChatStatblockCardView: View {
         Task {
             defer { store.set(env, "saving", nil) }
             do {
-                let page = try await ChatRichBlockKnowledgeSaver.create(store: context.store, path: spec.knowledgePath) { spec.knowledgePage(at: $0) }
+                let page = try await ChatRichBlockKnowledgeSaver.create(store: context.store, path: spec.knowledgePath) { spec.knowledgePage(at: $0, source: env.source) }
                 store.set(env, "saved", .bool(true))
                 context.showToast(ToastItemModel(id: "statblock.knowledge", title: "Saved to Knowledge", description: page.path, tone: .success))
             } catch {

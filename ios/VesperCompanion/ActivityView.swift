@@ -48,11 +48,11 @@ struct ActivityView: View {
                     ContentUnavailableView(
                         "Nothing Running",
                         systemImage: "moon.zzz",
-                        description: Text("Agent runs, chat replies, workflows and scheduled jobs show up here while they work.")
+                        description: Text("Active runs, chat replies, workflows and scheduled jobs show up here while they work.")
                     )
                 }
                 if !liveRuns.isEmpty {
-                    Section("Agent Runs (\(liveRuns.count))") {
+                    Section("Active Runs (\(liveRuns.count))") {
                         ForEach(liveRuns, id: \.id) { run in
                             NavigationLink(value: ActivityRoute.run(run.id)) {
                                 ActivityRunRow(run: run)

@@ -105,8 +105,7 @@ struct ChatComposerLayoutTests {
             revision: 1,
             tone: .playful,
             updatedAt: "2026-11-01T00:00:00Z",
-            voice: API.PersonaVoice(mode: .off, name: "", style: ""),
-            work: .none
+            voice: API.PersonaVoice(mode: .off, name: "", style: "")
         )
         let session = API.ChatSession(
             agent: API.AgentRef(colorIndex: 0, handle: "judy", id: "agent-1", name: "Judy"),

@@ -141,13 +141,29 @@ final class ChatRichBlocksPlanningTests: XCTestCase {
     func testDecisionKnowledgePage() throws {
         let spec = try ChatDecisionSpec.parse(decisionExample).get()
         let page = spec.knowledgePageMarkdown(savedOn: savedOn, timeZone: utc)
-        XCTAssertTrue(page.hasPrefix("- **Status:** Decided\n- **Date:** 2026-12-01\n- **Confidence:** 80%\n- **Review by:** 2026-12-31"))
-        XCTAssertTrue(page.contains("## Question\n\nHow should 23 new block kinds reach the transcript?"))
-        XCTAssertTrue(page.contains("### One .richBlock segment (chosen)"))
-        XCTAssertTrue(page.contains("### A segment per kind\n\n**Pros**\n\n- Mirrors the older blocks"))
-        XCTAssertTrue(page.contains("## Decision\n\nWe chose **One .richBlock segment**."))
-        XCTAssertTrue(page.contains("## Rationale\n\nKeeps iOS compiling"))
-        XCTAssertTrue(page.contains("## Kill criteria\n\nA kind needs"))
+        XCTAssertTrue(page.hasPrefix("- **Status:** Decided\n- **Date:** 2026-12-01\n- **Confidence:** 80%\n- **Review by:** 2026-12-31\n\n```decision\n"))
+        let doc = KnowledgeEditorDocument(markdown: page)
+        XCTAssertEqual(doc.richBlockSegmentIndices.count, 1)
+        if case .richBlock(.decision(let roundTripped))? = doc.richBlockSegmentIndices.first.flatMap({ doc.richBlock(at: $0)?.payload }) {
+            XCTAssertEqual(roundTripped.title, "Rich blocks share one transcript segment")
+            XCTAssertEqual(roundTripped.chosenOption?.name, "One .richBlock segment")
+        } else {
+            XCTFail("saved decision page must parse back into a richBlock segment in KnowledgeEditorDocument")
+        }
+
+        // Programmatically constructed specs without rawSource fall back to ADR prose.
+        let proseOnly = ChatDecisionSpec(
+            title: spec.title,
+            question: spec.question,
+            options: spec.options,
+            rationale: spec.rationale,
+            confidence: spec.confidence,
+            reviewInDays: spec.reviewInDays,
+            killCriteria: spec.killCriteria
+        ).knowledgePageMarkdown(savedOn: savedOn, timeZone: utc)
+        XCTAssertTrue(proseOnly.contains("## Question\n\nHow should 23 new block kinds reach the transcript?"))
+        XCTAssertTrue(proseOnly.contains("### One .richBlock segment (chosen)"))
+        XCTAssertTrue(proseOnly.contains("## Decision\n\nWe chose **One .richBlock segment**."))
 
         let input = spec.knowledgePageInput(savedOn: savedOn, timeZone: utc)
         XCTAssertEqual(input.title, "Rich blocks share one transcript segment")
@@ -177,7 +193,8 @@ final class ChatRichBlocksPlanningTests: XCTestCase {
         XCTAssertNil(undecided.ledgerRequest)
         XCTAssertEqual(undecided.recordTitle, "Which?")
         XCTAssertTrue(undecided.markdownFallback.contains("**Decision:** Undecided"))
-        XCTAssertTrue(undecided.knowledgePageMarkdown(savedOn: savedOn, timeZone: utc).contains("Not decided yet."))
+        XCTAssertTrue(undecided.knowledgePageMarkdown(savedOn: savedOn, timeZone: utc).contains("- **Status:** Undecided"))
+        XCTAssertTrue(undecided.knowledgePageMarkdown(savedOn: savedOn, timeZone: utc).contains("```decision"))
 
         let several = try ChatDecisionSpec.parse(#"{"title":"A/B","options":[{"name":"A"},{"name":"B","chosen":true},{"name":"C","chosen":true}],"confidence":100,"path":"Team/ADRs/"}"#).get()
         XCTAssertEqual(several.chosenIndex, 1)

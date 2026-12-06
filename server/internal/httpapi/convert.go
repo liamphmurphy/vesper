@@ -22,11 +22,15 @@ func toUserRef(u store.User) *api.UserRef {
 	return &api.UserRef{Id: u.ID, Name: u.Name, Initials: u.Initials, AvatarColor: u.AvatarColor, AvatarUrl: userAvatarURL(u)}
 }
 
-func toAgent(a store.Agent) api.Agent {
-	return api.Agent{
-		Id: a.ID, Name: a.Name, Handle: a.Handle, Kind: api.AgentKind(a.Kind), ColorIndex: int(a.ColorIndex),
-		Role: a.Role, Specialty: a.Specialty, Model: a.Model, Status: api.AgentStatus(a.Status),
+// recode converts between internal domain structs and API types that share JSON shapes.
+func recode[T any](v any) (T, error) {
+	var out T
+	b, err := json.Marshal(v)
+	if err != nil {
+		return out, err
 	}
+	err = json.Unmarshal(b, &out)
+	return out, err
 }
 
 func toAgentRef(a store.Agent) *api.AgentRef {

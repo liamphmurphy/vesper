@@ -2,12 +2,9 @@ package httpapi
 
 import (
 	"context"
-	"sort"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/liamphmurphy/vesper/server/internal/agentdef"
-	"github.com/liamphmurphy/vesper/server/internal/agents"
 	"github.com/liamphmurphy/vesper/server/internal/api"
 	"github.com/liamphmurphy/vesper/server/internal/links"
 	"github.com/liamphmurphy/vesper/server/internal/metrics"
@@ -18,101 +15,6 @@ import (
 
 func workTicket(id uuid.UUID, key, title, status, priority string) api.WorkTicket {
 	return api.WorkTicket{Id: id, Key: key, Title: title, Status: api.TicketStatus(status), Priority: api.Priority(priority)}
-}
-func agentStatus(work []api.AgentWork) api.AgentStatus {
-	status := "idle"
-	rank := map[string]int{"idle": 0, "waiting": 1, "blocked": 2, "running": 3}
-	for _, w := range work {
-		st := "running"
-		switch w.State {
-		case "queued":
-			continue
-		case "waiting", "waiting_for_quota", "paused":
-			st = "waiting"
-		case "blocked":
-			st = "blocked"
-		}
-		if rank[st] > rank[status] {
-			status = st
-		}
-	}
-	return api.AgentStatus(status)
-}
-func (s *Server) agentOverviews(ctx context.Context, ws uuid.UUID) (api.AgentOverviewList, error) {
-	out := api.AgentOverviewList{Agents: []api.AgentOverview{}}
-	snap, err := metrics.Get(ctx, s.Pool, ws, "7d")
-	if err != nil {
-		return out, err
-	}
-	out.StatsAsOf = snap.GeneratedAt
-	liveStatuses, err := s.liveAgentStatuses(ctx, ws)
-	if err != nil {
-		return out, err
-	}
-	roster, err := s.Q.ListAgents(ctx, ws)
-	if err != nil {
-		return out, err
-	}
-	planning, err := s.Q.ActivePlanningWork(ctx, ws)
-	if err != nil {
-		return out, err
-	}
-	work, err := s.Q.OverviewRuns(ctx, ws)
-	if err != nil {
-		return out, err
-	}
-	queue, err := s.Q.OverviewAgentTickets(ctx, ws)
-	if err != nil {
-		return out, err
-	}
-	for _, a := range roster {
-		spec, _, err := agents.CurrentSpec(ctx, s.Q, a)
-		if err != nil {
-			return out, err
-		}
-		stats, err := recode[api.PerformanceStats](snap.Agents[a.ID])
-		if err != nil {
-			return out, err
-		}
-		o := api.AgentOverview{Agent: toAgent(a), MaxConcurrency: spec.MaxConcurrency, Harness: spec.Harness, PlanningRuns: []api.PlanningWork{}, Assignments: []api.AgentWork{}, Queue: []api.WorkTicket{}, Scopes: []api.AgentScopeSummary{}, Stats: stats}
-		for _, p := range planning {
-			if p.AgentID == a.ID {
-				o.PlanningRuns = append(o.PlanningRuns, api.PlanningWork{Id: p.ID, RunId: p.RunID, Goal: p.Goal, State: p.State, Harness: p.Harness, Model: p.Model})
-			}
-		}
-		for _, w := range work {
-			if w.AgentID == a.ID {
-				o.Assignments = append(o.Assignments, api.AgentWork{RunId: w.ID, Ticket: workTicket(*w.TicketID, w.Key, w.Title, w.Status, w.Priority), State: w.State, Harness: w.Harness, Model: w.Model, StartedAt: w.StartedAt, Step: w.Step, StepPosition: int(w.StepPosition), StepsDone: int(w.StepsDone), StepsTotal: int(w.StepsTotal)})
-			}
-		}
-		o.Agent.Status = api.AgentStatusIdle
-		if st, ok := liveStatuses[a.ID]; ok {
-			o.Agent.Status = st
-		}
-		for _, t := range queue {
-			if t.AssigneeAgentID != nil && *t.AssigneeAgentID == a.ID {
-				o.Queue = append(o.Queue, workTicket(t.ID, t.Key, t.Title, t.Status, t.Priority))
-				o.QueueCount = int(t.QueueCount)
-			}
-		}
-		names := make([]string, 0, len(spec.Scopes))
-		for name := range spec.Scopes {
-			names = append(names, name)
-		}
-		sort.Strings(names)
-		for _, name := range names {
-			mode := spec.Scopes[name]
-			level, how := agentdef.EnforcementFor(name, mode, spec.Harness)
-			o.Scopes = append(o.Scopes, api.AgentScopeSummary{Scope: name, Mode: api.ScopeMode(mode), Enforcement: api.AgentScopeSummaryEnforcement(level), How: how})
-		}
-		out.Agents = append(out.Agents, o)
-	}
-	return out, nil
-}
-func (s *Server) ListAgentOverviews(ctx context.Context, _ api.ListAgentOverviewsRequestObject) (api.ListAgentOverviewsResponseObject, error) {
-	_, _, ws := me(ctx)
-	out, err := s.agentOverviews(ctx, ws)
-	return api.ListAgentOverviews200JSONResponse(out), err
 }
 func increment(c *api.WorkflowCounts, status string, n int) {
 	c.Total += n
@@ -298,10 +200,6 @@ func (s *Server) GetDashboard(ctx context.Context, req api.GetDashboardRequestOb
 	if err != nil {
 		return nil, err
 	}
-	agents, err := s.agentOverviews(ctx, ws)
-	if err != nil {
-		return nil, err
-	}
 	inbox, err := s.ListInbox(ctx, api.ListInboxRequestObject{})
 	if err != nil {
 		return nil, err
@@ -329,7 +227,7 @@ func (s *Server) GetDashboard(ctx context.Context, req api.GetDashboardRequestOb
 		return nil, err
 	}
 	weekly := api.WeeklySpend{Since: since, CostUsd: float64(spend.CostUsdMicros) / 1e6, Runs: int(spend.Runs), UnpricedRuns: int(spend.UnpricedRuns)}
-	return api.GetDashboard200JSONResponse{Stats: stats, Counts: overview.counts, Projects: overview.projects, Agents: agents.Agents, Attention: attention, RecentArtifacts: overview.artifacts, Runner: runner, ReviewOverDay: int(old), WeeklySpend: &weekly}, nil
+	return api.GetDashboard200JSONResponse{Stats: stats, Counts: overview.counts, Projects: overview.projects, Attention: attention, RecentArtifacts: overview.artifacts, Runner: runner, ReviewOverDay: int(old), WeeklySpend: &weekly}, nil
 }
 
 // weekStart is Monday 00:00 UTC of the week containing t.
@@ -337,62 +235,4 @@ func weekStart(t time.Time) time.Time {
 	t = t.UTC()
 	day := time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
 	return day.AddDate(0, 0, -((int(day.Weekday()) + 6) % 7))
-}
-
-// Used by bootstrap so seeded status labels cannot masquerade as live work.
-func (s *Server) liveAgentStatuses(ctx context.Context, ws uuid.UUID) (map[uuid.UUID]api.AgentStatus, error) {
-	rows, err := s.Q.LiveAgentRunStates(ctx, ws)
-	if err != nil {
-		return nil, err
-	}
-	groups := map[uuid.UUID][]api.AgentWork{}
-	for _, r := range rows {
-		groups[r.AgentID] = append(groups[r.AgentID], api.AgentWork{State: r.State})
-	}
-	out := map[uuid.UUID]api.AgentStatus{}
-	for id, group := range groups {
-		out[id] = agentStatus(group)
-	}
-	return out, nil
-}
-
-func (s *Server) ListAgentRuns(ctx context.Context, req api.ListAgentRunsRequestObject) (api.ListAgentRunsResponseObject, error) {
-	_, _, ws := me(ctx)
-	a, err := s.agentByHandle(ctx, ws, req.Handle)
-	if err != nil {
-		return nil, err
-	}
-	offset := 0
-	if req.Params.Offset != nil {
-		offset = *req.Params.Offset
-	}
-	if offset < 0 || offset > 100000 {
-		return nil, &tracker.ValidationError{Field: "offset", Msg: "must be between 0 and 100000"}
-	}
-	rows, err := s.Q.AgentRunHistory(ctx, store.AgentRunHistoryParams{WorkspaceID: ws, AgentID: a.ID, Skip: int32(offset)})
-	if err != nil {
-		return nil, err
-	}
-	out := api.ListAgentRuns200JSONResponse{Runs: []api.AgentRunSummary{}, HasMore: len(rows) > 50}
-	if len(rows) > 50 {
-		rows = rows[:50]
-	}
-	ids := make([]uuid.UUID, len(rows))
-	for i, row := range rows {
-		ids[i] = row.ID
-	}
-	cacheRows, err := s.Q.CacheUsageForRuns(ctx, ids)
-	if err != nil {
-		return nil, err
-	}
-	cache := map[uuid.UUID]store.CacheUsageForRunsRow{}
-	for _, row := range cacheRows {
-		cache[row.RunID] = row
-	}
-	for _, r := range rows {
-		c := cache[r.ID]
-		cached, uncached, unknown := cacheBreakdown(r.InputTokens, c.CachedInputTokens, c.ReportedInputTokens)
-		out.Runs = append(out.Runs, api.AgentRunSummary{CachedInputTokens: &cached, UncachedInputTokens: &uncached, UnreportedInputTokens: &unknown, Id: r.ID, Ticket: workTicket(r.TicketID, r.Key, r.Title, r.Status, r.Priority), State: r.State, Harness: r.Harness, Model: r.Model, StartedAt: r.StartedAt, EndedAt: r.EndedAt, CostUsd: float64(r.CostUsdMicros) / 1e6, CostSource: r.CostSource, ToolCalls: int(r.ToolCalls), Tokens: r.Tokens})
-	}
-	return out, nil
 }

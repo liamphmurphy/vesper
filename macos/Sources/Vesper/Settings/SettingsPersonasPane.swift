@@ -4,7 +4,7 @@ import VesperCore
 private enum PersonaDetailTab: String, CaseIterable, Identifiable {
     case profile = "Profile"
     case model = "Model"
-    case work = "Work"
+    case capabilities = "Capabilities"
     case connectors = "Connectors"
     case memory = "Memory"
     var id: String { rawValue }
@@ -27,33 +27,18 @@ struct SettingsPersonasPane: View {
     var body: some View {
         let entry = store?.entry(API.listPersonas())
         let all = PersonaUIHelpers.sortPersonas(entry?.data?.personas ?? [])
-        let filtered = all.filter { p in
-            switch navigation.personaFilter {
-            case .all: return true
-            case .chat: return p.work == .none
-            case .tickets: return p.work == .tickets
-            }
-        }
-        let selected = filtered.first(where: { $0.id == navigation.personaId })
-            ?? all.first(where: { $0.id == navigation.personaId })
-            ?? filtered.first
+        let selected = all.first(where: { $0.id == navigation.personaId })
+            ?? all.first
 
         VStack(spacing: 0) {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Personas").font(.title2.weight(.semibold))
-                    Text("Custom assistants, models, tools, and ticket-running agents.")
+                    Text("Custom assistants, models, tools, and capabilities.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                Picker("Filter", selection: $navigation.personaFilter) {
-                    Text("All").tag(SettingsPersonaFilter.all)
-                    Text("Chat").tag(SettingsPersonaFilter.chat)
-                    Text("Takes tickets").tag(SettingsPersonaFilter.tickets)
-                }
-                .pickerStyle(.segmented)
-                .frame(width: 240)
 
                 Button("New Persona") {
                     newName = ""
@@ -76,7 +61,7 @@ struct SettingsPersonasPane: View {
 
             if entry?.hasData == true {
                 HSplitView {
-                    List(filtered, id: \.id, selection: Binding(
+                    List(all, id: \.id, selection: Binding(
                         get: { selected?.id },
                         set: { navigation.personaId = $0 }
                     )) { persona in
@@ -94,14 +79,9 @@ struct SettingsPersonasPane: View {
                                         SettingsBadge(label: "Default", tone: .done)
                                     }
                                 }
-                                HStack(spacing: 6) {
-                                    if let handle = persona.handle, !handle.isEmpty {
-                                        Text("@\(handle)").font(.caption.monospaced()).foregroundStyle(.secondary)
-                                    }
-                                    Text(persona.work == .tickets ? "Takes tickets" : "Chat")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
+                                Text("\(persona.chatCount) chats")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
                             }
                             Spacer()
                         }
@@ -227,7 +207,6 @@ private struct PersonaDetailView: View {
     @State private var model: String = ""
     @State private var effort: String = ""
 
-    @State private var work: API.PersonaWork = .none
     @State private var capCode = false
     @State private var capImages = false
     @State private var capImageEngine = ""
@@ -297,9 +276,6 @@ private struct PersonaDetailView: View {
                             }
                         }
                         HStack(spacing: 8) {
-                            if let handle = persona.handle {
-                                Text("@\(handle)").font(.caption.monospaced()).foregroundStyle(.secondary)
-                            }
                             Text("\(persona.chatCount) chats").font(.caption).foregroundStyle(.secondary)
                         }
                     }
@@ -336,7 +312,7 @@ private struct PersonaDetailView: View {
                 switch detailTab {
                 case .profile: profileTab
                 case .model: modelTab
-                case .work: workTab
+                case .capabilities: capabilitiesTab
                 case .connectors: connectorsTab
                 case .memory: memoryTab
                 }
@@ -493,27 +469,8 @@ private struct PersonaDetailView: View {
         }
     }
 
-    @ViewBuilder private var workTab: some View {
-        SettingsCard("Work & Permissions") {
-            Picker("Role", selection: $work) {
-                Text("Chat only").tag(API.PersonaWork.none)
-                Text("Takes tickets").tag(API.PersonaWork.tickets)
-            }
-            .pickerStyle(.segmented)
-
-            if let handle = persona.handle, work == .tickets {
-                HStack {
-                    Text("Work definition, branch prompt, and run permissions live in the agent editor.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Button("Open @\(handle)") {
-                        aux.openInMainWindow("/agents/\(handle)")
-                    }
-                }
-            }
-
-            Divider()
+    @ViewBuilder private var capabilitiesTab: some View {
+        SettingsCard("Capabilities & Permissions") {
             Text("Capabilities").font(.subheadline.weight(.medium))
             Toggle("Code in repositories (clone, edit, commit branches)", isOn: $capCode)
             Toggle("Generate images", isOn: $capImages)
@@ -572,7 +529,7 @@ private struct PersonaDetailView: View {
 
             HStack {
                 Spacer()
-                Button(busy ? "Saving…" : "Save Work & Abilities") {
+                Button(busy ? "Saving…" : "Save Capabilities") {
                     let caps = API.PersonaCapabilities(
                         code: capCode,
                         connectors: capConnectors,
@@ -589,8 +546,7 @@ private struct PersonaDetailView: View {
                         prGates: currentPRGatesPolicy(),
                         repos: repos,
                         revision: persona.revision,
-                        vmDeps: currentVMDeps(),
-                        work: work
+                        vmDeps: currentVMDeps()
                     ))
                 }
                 .buttonStyle(.borderedProminent)
@@ -1078,7 +1034,6 @@ private struct PersonaDetailView: View {
         harness = p.defaultHarness?.rawValue ?? ""
         model = p.defaultModel ?? ""
         effort = p.defaultEffort?.rawValue ?? ""
-        work = p.work
         capCode = p.capabilities.code
         capImages = p.capabilities.images
         capImageEngine = p.capabilities.imageEngine ?? ""
