@@ -165,24 +165,6 @@ func TestIngestEventKitSync_IdempotentPruningAndWriteback(t *testing.T) {
 	winStart := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	winEnd := time.Date(2026, 12, 31, 23, 59, 59, 0, time.UTC)
 
-	// Approve a local proposal so EventKit sync returns it for writeback.
-	payload, _ := json.Marshal(calendar.CreateEventInput{
-		Title:   "Persona Scheduled Sync",
-		StartAt: time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC),
-		EndAt:   time.Date(2026, 12, 5, 10, 30, 0, 0, time.UTC),
-	})
-	prop, err := e.svc.CreateProposal(e.ctx, e.ws, e.user, calendar.CreateProposalInput{
-		Kind:    "create_event",
-		Payload: payload,
-		Reason:  "User asked to book sync",
-	})
-	if err != nil {
-		t.Fatalf("CreateProposal: %v", err)
-	}
-	if _, err := e.svc.ApproveProposal(e.ctx, e.ws, e.user, prop.ID); err != nil {
-		t.Fatalf("ApproveProposal: %v", err)
-	}
-
 	// Batch 1: 2 events, 2 reminders.
 	r1, err := e.svc.IngestEventKitSync(e.ctx, e.ws, e.user, calendar.EventKitSyncInput{
 		WindowStart: &winStart,
@@ -214,8 +196,25 @@ func TestIngestEventKitSync_IdempotentPruningAndWriteback(t *testing.T) {
 	if r1.EventsUpserted != 2 || r1.RemindersUpserted != 2 {
 		t.Fatalf("unexpected batch 1 result: %+v", r1)
 	}
-	if len(r1.ApprovedProposals) != 1 || r1.ApprovedProposals[0].ID != prop.ID {
-		t.Fatalf("expected approved proposal for writeback, got %+v", r1.ApprovedProposals)
+	if len(r1.Writebacks) != 0 {
+		t.Fatalf("nothing should wait for Apple yet: %+v", r1.Writebacks)
+	}
+	// With Apple connected, an approved proposal is queued for Apple Calendar.
+	payload, _ := json.Marshal(calendar.CreateEventInput{
+		Title:   "Persona Scheduled Sync",
+		StartAt: time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC),
+		EndAt:   time.Date(2026, 12, 5, 10, 30, 0, 0, time.UTC),
+	})
+	prop, err := e.svc.CreateProposal(e.ctx, e.ws, e.user, calendar.CreateProposalInput{
+		Kind:    "create_event",
+		Payload: payload,
+		Reason:  "User asked to book sync",
+	})
+	if err != nil {
+		t.Fatalf("CreateProposal: %v", err)
+	}
+	if _, err := e.svc.ApproveProposal(e.ctx, e.ws, e.user, prop.ID); err != nil {
+		t.Fatalf("ApproveProposal: %v", err)
 	}
 
 	// Batch 2: updates ek-ev-1, drops ek-ev-2 (in window) and ek-rem-2 (pruned).
@@ -244,6 +243,10 @@ func TestIngestEventKitSync_IdempotentPruningAndWriteback(t *testing.T) {
 	}
 	if r2.EventsUpserted != 1 || r2.EventsDeleted != 1 || r2.RemindersUpserted != 1 || r2.RemindersDeleted != 1 {
 		t.Fatalf("unexpected batch 2 result: %+v", r2)
+	}
+	if len(r2.Writebacks) != 1 || r2.Writebacks[0].Op != "create" || r2.Writebacks[0].Event == nil ||
+		r2.Writebacks[0].Event.Title != "Persona Scheduled Sync" {
+		t.Fatalf("expected the approved event queued for Apple, got %+v (proposal %s)", r2.Writebacks, prop.ID)
 	}
 
 	rems, err := e.svc.ListReminders(e.ctx, e.ws, e.user, calendar.ReminderFilter{})

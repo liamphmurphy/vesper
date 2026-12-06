@@ -84,10 +84,18 @@ func (s *Service) ListEvents(ctx context.Context, ws, user uuid.UUID, f EventFil
 
 // CreateEvent inserts a new calendar event.
 func (s *Service) CreateEvent(ctx context.Context, ws, user uuid.UUID, in CreateEventInput) (Event, error) {
-	return s.createEventQ(ctx, s.Pool, ws, user, in)
+	var ev Event
+	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		var err error
+		ev, err = s.createEventQ(ctx, tx, ws, user, in)
+		return err
+	})
+	return ev, err
 }
 
-func (s *Service) createEventQ(ctx context.Context, q queryRower, ws, user uuid.UUID, in CreateEventInput) (Event, error) {
+// createEventQ inserts an event and, for a Vesper-own one, queues it for
+// Apple Calendar.
+func (s *Service) createEventQ(ctx context.Context, q dbtx, ws, user uuid.UUID, in CreateEventInput) (Event, error) {
 	var zero Event
 	title := strings.TrimSpace(in.Title)
 	if title == "" {
@@ -147,15 +155,29 @@ func (s *Service) createEventQ(ctx context.Context, q queryRower, ws, user uuid.
 		strings.TrimSpace(in.URL), in.StartAt.UTC(), endAt.UTC(),
 		in.AllDay, tz, status, attJSON, strings.TrimSpace(in.RecurrenceRule),
 	)
-	return scanEvent(row)
+	ev, err := scanEvent(row)
+	if err != nil {
+		return zero, err
+	}
+	if err := queueWriteback(ctx, q, ws, user, writebackKindEvent, ev.ID, ev.SourceID, ev.ExternalID); err != nil {
+		return zero, err
+	}
+	return ev, nil
 }
 
 // UpdateEvent applies partial updates to an existing calendar event.
 func (s *Service) UpdateEvent(ctx context.Context, ws, user, id uuid.UUID, in UpdateEventInput) (Event, error) {
-	return s.updateEventQ(ctx, s.Pool, ws, user, id, in)
+	var ev Event
+	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		var err error
+		ev, err = s.updateEventQ(ctx, tx, ws, user, id, in)
+		return err
+	})
+	return ev, err
 }
 
-func (s *Service) updateEventQ(ctx context.Context, q queryRower, ws, user, id uuid.UUID, in UpdateEventInput) (Event, error) {
+// updateEventQ updates an event and queues the change for Apple Calendar.
+func (s *Service) updateEventQ(ctx context.Context, q dbtx, ws, user, id uuid.UUID, in UpdateEventInput) (Event, error) {
 	var zero Event
 	cur, err := scanEvent(q.QueryRow(ctx, `
 		SELECT id, workspace_id, user_id, source_id, external_id, calendar_name, calendar_color,
@@ -264,21 +286,40 @@ func (s *Service) updateEventQ(ctx context.Context, q queryRower, ws, user, id u
 		cur.URL, cur.StartAt.UTC(), cur.EndAt.UTC(), cur.AllDay,
 		cur.Timezone, cur.Status, attJSON, cur.RecurrenceRule,
 	)
-	return scanEvent(row)
+	ev, err := scanEvent(row)
+	if err != nil {
+		return zero, err
+	}
+	if err := queueWriteback(ctx, q, ws, user, writebackKindEvent, ev.ID, ev.SourceID, ev.ExternalID); err != nil {
+		return zero, err
+	}
+	return ev, nil
 }
 
 // DeleteEvent removes a calendar event.
 func (s *Service) DeleteEvent(ctx context.Context, ws, user, id uuid.UUID) error {
-	tag, err := s.Pool.Exec(ctx, `
+	return s.inTx(ctx, func(tx pgx.Tx) error {
+		return deleteEventQ(ctx, tx, ws, user, id)
+	})
+}
+
+// deleteEventQ deletes an event and queues its deletion from Apple Calendar.
+func deleteEventQ(ctx context.Context, q dbtx, ws, user, id uuid.UUID) error {
+	var (
+		sourceID   *uuid.UUID
+		externalID string
+	)
+	err := q.QueryRow(ctx, `
 		DELETE FROM calendar_events
-		WHERE id = $1 AND workspace_id = $2 AND user_id = $3`, id, ws, user)
+		WHERE id = $1 AND workspace_id = $2 AND user_id = $3
+		RETURNING source_id, external_id`, id, ws, user).Scan(&sourceID, &externalID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return apperr.ErrNotFound
+	}
 	if err != nil {
 		return err
 	}
-	if tag.RowsAffected() == 0 {
-		return apperr.ErrNotFound
-	}
-	return nil
+	return queueWritebackDelete(ctx, q, ws, user, writebackKindEvent, id, sourceID, externalID)
 }
 
 // --- Free Slots ---
@@ -507,10 +548,18 @@ func (s *Service) ListReminders(ctx context.Context, ws, user uuid.UUID, f Remin
 
 // CreateReminder inserts a new reminder.
 func (s *Service) CreateReminder(ctx context.Context, ws, user uuid.UUID, in CreateReminderInput) (Reminder, error) {
-	return s.createReminderQ(ctx, s.Pool, ws, user, in)
+	var r Reminder
+	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		var err error
+		r, err = s.createReminderQ(ctx, tx, ws, user, in)
+		return err
+	})
+	return r, err
 }
 
-func (s *Service) createReminderQ(ctx context.Context, q queryRower, ws, user uuid.UUID, in CreateReminderInput) (Reminder, error) {
+// createReminderQ inserts a reminder and, for a Vesper-own one, queues it for
+// Apple Reminders.
+func (s *Service) createReminderQ(ctx context.Context, q dbtx, ws, user uuid.UUID, in CreateReminderInput) (Reminder, error) {
 	var zero Reminder
 	title := strings.TrimSpace(in.Title)
 	if title == "" {
@@ -542,13 +591,36 @@ func (s *Service) createReminderQ(ctx context.Context, q queryRower, ws, user uu
 		ws, user, in.SourceID, strings.TrimSpace(in.ExternalID), listName,
 		title, in.Notes, in.DueAt, in.Priority, in.Completed, completedAt,
 	)
-	return scanReminder(row)
+	return queuedReminder(ctx, q, ws, user, row)
+}
+
+// queuedReminder scans a reminder just written and queues it for Apple.
+func queuedReminder(ctx context.Context, q dbtx, ws, user uuid.UUID, row pgx.Row) (Reminder, error) {
+	r, err := scanReminder(row)
+	if err != nil {
+		return Reminder{}, err
+	}
+	if err := queueWriteback(ctx, q, ws, user, writebackKindReminder, r.ID, r.SourceID, r.ExternalID); err != nil {
+		return Reminder{}, err
+	}
+	return r, nil
 }
 
 // UpdateReminder applies partial updates to a reminder.
 func (s *Service) UpdateReminder(ctx context.Context, ws, user, id uuid.UUID, in UpdateReminderInput) (Reminder, error) {
+	var r Reminder
+	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		var err error
+		r, err = updateReminderQ(ctx, tx, ws, user, id, in)
+		return err
+	})
+	return r, err
+}
+
+// updateReminderQ updates a reminder and queues the change for Apple.
+func updateReminderQ(ctx context.Context, q dbtx, ws, user, id uuid.UUID, in UpdateReminderInput) (Reminder, error) {
 	var zero Reminder
-	cur, err := scanReminder(s.Pool.QueryRow(ctx, `
+	cur, err := scanReminder(q.QueryRow(ctx, `
 		SELECT id, workspace_id, user_id, source_id, external_id, list_name,
 		       title, notes, due_at, priority, completed, completed_at, created_at, updated_at
 		FROM reminders
@@ -601,7 +673,7 @@ func (s *Service) UpdateReminder(ctx context.Context, ws, user, id uuid.UUID, in
 		}
 	}
 
-	row := s.Pool.QueryRow(ctx, `
+	row := q.QueryRow(ctx, `
 		UPDATE reminders
 		SET list_name = $4, title = $5, notes = $6, due_at = $7,
 		    priority = $8, completed = $9, completed_at = $10, updated_at = now()
@@ -611,15 +683,22 @@ func (s *Service) UpdateReminder(ctx context.Context, ws, user, id uuid.UUID, in
 		id, ws, user, cur.ListName, cur.Title, cur.Notes, cur.DueAt,
 		cur.Priority, cur.Completed, cur.CompletedAt,
 	)
-	return scanReminder(row)
+	return queuedReminder(ctx, q, ws, user, row)
 }
 
 // CompleteReminder marks a reminder completed or incomplete.
 func (s *Service) CompleteReminder(ctx context.Context, ws, user, id uuid.UUID, completed bool) (Reminder, error) {
-	return s.completeReminderQ(ctx, s.Pool, ws, user, id, completed)
+	var r Reminder
+	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		var err error
+		r, err = s.completeReminderQ(ctx, tx, ws, user, id, completed)
+		return err
+	})
+	return r, err
 }
 
-func (s *Service) completeReminderQ(ctx context.Context, q queryRower, ws, user, id uuid.UUID, completed bool) (Reminder, error) {
+// completeReminderQ marks a reminder done or not and queues it for Apple.
+func (s *Service) completeReminderQ(ctx context.Context, q dbtx, ws, user, id uuid.UUID, completed bool) (Reminder, error) {
 	var completedAt *time.Time
 	if completed {
 		now := time.Now().UTC()
@@ -633,7 +712,7 @@ func (s *Service) completeReminderQ(ctx context.Context, q queryRower, ws, user,
 		          title, notes, due_at, priority, completed, completed_at, created_at, updated_at`,
 		id, ws, user, completed, completedAt,
 	)
-	r, err := scanReminder(row)
+	r, err := queuedReminder(ctx, q, ws, user, row)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Reminder{}, apperr.ErrNotFound
 	}
@@ -642,14 +721,21 @@ func (s *Service) completeReminderQ(ctx context.Context, q queryRower, ws, user,
 
 // DeleteReminder deletes a reminder.
 func (s *Service) DeleteReminder(ctx context.Context, ws, user, id uuid.UUID) error {
-	tag, err := s.Pool.Exec(ctx, `
-		DELETE FROM reminders
-		WHERE id = $1 AND workspace_id = $2 AND user_id = $3`, id, ws, user)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
-		return apperr.ErrNotFound
-	}
-	return nil
+	return s.inTx(ctx, func(tx pgx.Tx) error {
+		var (
+			sourceID   *uuid.UUID
+			externalID string
+		)
+		err := tx.QueryRow(ctx, `
+			DELETE FROM reminders
+			WHERE id = $1 AND workspace_id = $2 AND user_id = $3
+			RETURNING source_id, external_id`, id, ws, user).Scan(&sourceID, &externalID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return apperr.ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		return queueWritebackDelete(ctx, tx, ws, user, writebackKindReminder, id, sourceID, externalID)
+	})
 }

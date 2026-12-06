@@ -39,6 +39,27 @@ func TestCalendarRemindersFocusHTTPAndMCPFlow(t *testing.T) {
 		t.Fatalf("unexpected sync result: %v", syncRes)
 	}
 
+	// A reminder made in Vesper goes to Apple with the next sync and stops
+	// once the bridge acknowledges it.
+	e.want("POST", "/calendar/reminders", map[string]any{"title": "Renew passport"}, http.StatusCreated)
+	pending := e.want("POST", "/calendar/sync/eventkit", map[string]any{}, http.StatusOK)["writebacks"].([]any)
+	if len(pending) != 1 {
+		t.Fatalf("writebacks = %v, want the new reminder", pending)
+	}
+	wb := pending[0].(map[string]any)
+	if wb["op"] != "create" || wb["item_kind"] != "reminder" || wb["reminder"].(map[string]any)["title"] != "Renew passport" {
+		t.Fatalf("writeback = %v", wb)
+	}
+	acked := e.want("POST", "/calendar/sync/eventkit/writebacks/ack", map[string]any{
+		"results": []map[string]any{{"id": wb["id"], "ok": true, "queued_at": wb["queued_at"], "external_id": "ek-passport"}},
+	}, http.StatusOK)
+	if acked["applied"].(float64) != 1 {
+		t.Fatalf("ack = %v", acked)
+	}
+	if again := e.want("POST", "/calendar/sync/eventkit", map[string]any{}, http.StatusOK)["writebacks"].([]any); len(again) != 0 {
+		t.Fatalf("acknowledged writeback redelivered: %v", again)
+	}
+
 	// 2. Focus state PUT/GET.
 	focus := e.want("PUT", "/calendar/focus", map[string]any{
 		"mode":                   "Deep Work",

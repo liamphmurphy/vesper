@@ -290,6 +290,9 @@ type EventKitEventInput struct {
 	Status         string     `json:"status,omitempty"`
 	Attendees      []Attendee `json:"attendees,omitempty"`
 	RecurrenceRule string     `json:"recurrence_rule,omitempty"`
+	// LastModifiedAt is Apple's last-modified date, which settles a conflict
+	// with a Vesper change still waiting to reach Apple.
+	LastModifiedAt *time.Time `json:"last_modified_at,omitempty"`
 }
 
 // EventKitReminderInput is one reminder pushed from the macOS EventKit bridge.
@@ -302,6 +305,8 @@ type EventKitReminderInput struct {
 	Priority    int        `json:"priority,omitempty"`
 	Completed   bool       `json:"completed,omitempty"`
 	CompletedAt *time.Time `json:"completed_at,omitempty"`
+	// LastModifiedAt is Apple's last-modified date (see EventKitEventInput).
+	LastModifiedAt *time.Time `json:"last_modified_at,omitempty"`
 }
 
 // EventKitSyncInput is the batch payload sent by the macOS EventKit bridge.
@@ -312,19 +317,20 @@ type EventKitSyncInput struct {
 	Events                []EventKitEventInput    `json:"events"`
 	Reminders             []EventKitReminderInput `json:"reminders"`
 	PruneMissingReminders bool                    `json:"prune_missing_reminders,omitempty"`
-	ApprovedSince         *time.Time              `json:"approved_since,omitempty"`
 }
 
-// EventKitSyncResult reports EventKit ingestion counts plus approved proposals
-// waiting to be written back to Apple Calendar / Reminders.
+// EventKitSyncResult reports EventKit ingestion counts plus the Vesper
+// changes waiting to be written to Apple Calendar / Reminders.
 type EventKitSyncResult struct {
-	SourceID          uuid.UUID  `json:"source_id"`
-	EventsUpserted    int        `json:"events_upserted"`
-	EventsDeleted     int        `json:"events_deleted"`
-	RemindersUpserted int        `json:"reminders_upserted"`
-	RemindersDeleted  int        `json:"reminders_deleted"`
-	ApprovedProposals []Proposal `json:"approved_proposals"`
-	SyncedAt          time.Time  `json:"synced_at"`
+	SourceID          uuid.UUID   `json:"source_id"`
+	EventsUpserted    int         `json:"events_upserted"`
+	EventsDeleted     int         `json:"events_deleted"`
+	RemindersUpserted int         `json:"reminders_upserted"`
+	RemindersDeleted  int         `json:"reminders_deleted"`
+	Writebacks        []Writeback `json:"writebacks"`
+	// WritebacksFailed counts changes Apple refused too often to retry.
+	WritebacksFailed int       `json:"writebacks_failed"`
+	SyncedAt         time.Time `json:"synced_at"`
 }
 
 // DailyBriefingResult summarizes a day's schedule, reminders, proposals, and Focus state.
