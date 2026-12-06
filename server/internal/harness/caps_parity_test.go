@@ -11,19 +11,19 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/runs"
 )
 
-// TestCapabilitiesMatchAdapters holds every CLI harness's row in
+// TestCapabilitiesMatchAdapters holds every harness's row in
 // agentdef.Capabilities to what its adapter actually does, through the session
-// path the runner uses. The UI and the server read the table to decide what a
-// turn can do; a row that drifts from its adapter fails here.
+// (or invocation) path the runner uses. The UI and the server read the table to
+// decide what a turn can do; a row that drifts from its adapter fails here.
 func TestCapabilitiesMatchAdapters(t *testing.T) {
 	cases := []struct {
 		harness, model string
-		adapter        SessionHarness
+		adapter        Harness
 		// mcpTimeoutSec reads the timeout the invocation gives Vesper's MCP server.
 		mcpTimeoutSec func(Invocation) int
 		steer         func(*testing.T) error
 		// events runs a shell call and a web search with its results through
-		// the adapter's session parser.
+		// the adapter's parser.
 		events func(*testing.T) []Event
 	}{
 		{
@@ -118,9 +118,30 @@ func TestCapabilitiesMatchAdapters(t *testing.T) {
 				return evs
 			},
 		},
+		{
+			harness: agentdef.HarnessLocal, model: "qwen2.5-coder:32b", adapter: NewLocalHarness(),
+			mcpTimeoutSec: func(inv Invocation) int {
+				n, _ := strconv.Atoi(inv.Env["VESPER_LOCAL_MCP_TIMEOUT_SEC"])
+				return n
+			},
+			steer: func(*testing.T) error { return ErrSteerUnsupported },
+			events: func(*testing.T) []Event {
+				p := NewLocalHarness().NewParser("qwen2.5-coder:32b")
+				var evs []Event
+				for _, l := range []string{
+					`{"type":"tool_call","tool_call_id":"sh1","tool_name":"Bash","tool_args":"{\"command\":\"ls\"}"}`,
+					`{"type":"tool_result","tool_call_id":"sh1","tool_name":"Bash","tool_output":"go.mod\n"}`,
+					`{"type":"tool_call","tool_call_id":"ws1","tool_name":"WebSearch","tool_args":"{\"query\":\"vesper\"}"}`,
+					`{"type":"tool_result","tool_call_id":"ws1","tool_name":"WebSearch","tool_output":"Vesper overview"}`,
+				} {
+					evs = append(evs, p.Line([]byte(l))...)
+				}
+				return evs
+			},
+		},
 	}
-	if len(cases) != len(agentdef.Harnesses)-1 { // every harness but local
-		t.Fatalf("parity covers %d harnesses; add the new one", len(cases))
+	if len(cases) != len(agentdef.Harnesses) {
+		t.Fatalf("parity covers %d harnesses, want %d; add the new one", len(cases), len(agentdef.Harnesses))
 	}
 	for _, c := range cases {
 		t.Run(c.harness, func(t *testing.T) {
@@ -129,20 +150,42 @@ func TestCapabilitiesMatchAdapters(t *testing.T) {
 			s.Harness, s.Model = c.harness, c.model
 			s.HarnessOptions[agentdef.OptionWebSearch] = "true"
 			s.Skills = []agentdef.Skill{{Name: "probe", Description: "A probe skill.", Body: "Probe."}}
-			inv, err := c.adapter.SessionInvocation(ws, Turn{Spec: s, Prompt: "go"})
+			sh, isSession := c.adapter.(SessionHarness)
+			var (
+				inv Invocation
+				err error
+			)
+			if isSession {
+				inv, err = sh.SessionInvocation(ws, Turn{Spec: s, Prompt: "go"})
+			} else {
+				inv, err = c.adapter.Invocation(ws, Turn{Spec: s, Prompt: "go"})
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
 			md := string(ChatAgentsMD(s, nil, "", "", nil))
 
+			if caps.Subagents && !isSession {
+				t.Errorf("table says subagents=true, but adapter does not implement SessionHarness")
+			}
+			if got := agentdef.SubagentsOn(s); got != caps.Subagents {
+				t.Errorf("SubagentsOn = %v, table says subagents=%v", got, caps.Subagents)
+			}
+			if hasGuide := strings.Contains(md, "## Subagents"); hasGuide != caps.Subagents {
+				t.Errorf("AGENTS.md has ## Subagents = %v, table says subagents=%v", hasGuide, caps.Subagents)
+			}
 			if got := c.mcpTimeoutSec(inv); caps.MCPToolTimeoutSec == 0 || got != caps.MCPToolTimeoutSec {
 				t.Errorf("MCP tool timeout: invocation gives %ds, table says %ds", got, caps.MCPToolTimeoutSec)
 			}
-			if _, ok := inv.Files[caps.SkillsDir+"/probe/SKILL.md"]; !ok || caps.SkillsDir == "" {
-				t.Errorf("SkillsDir %q: invocation writes no skill there", caps.SkillsDir)
-			}
-			if strings.Contains(md, "## Skills") {
-				t.Error("a harness that discovers skills also got an AGENTS.md skills index")
+			if caps.SkillsDir != "" {
+				if _, ok := inv.Files[caps.SkillsDir+"/probe/SKILL.md"]; !ok {
+					t.Errorf("SkillsDir %q: invocation writes no skill there", caps.SkillsDir)
+				}
+				if strings.Contains(md, "## Skills") {
+					t.Error("a harness that discovers skills also got an AGENTS.md skills index")
+				}
+			} else if !strings.Contains(md, "## Skills") {
+				t.Error("a harness without SkillsDir must get an AGENTS.md skills index")
 			}
 			err = c.steer(t)
 			if errors.Is(err, ErrSteerUnsupported) == caps.Steer {

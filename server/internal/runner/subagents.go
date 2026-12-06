@@ -198,6 +198,10 @@ func (r *Runner) runSubagentJob(ctx context.Context, c runCtx, job store.Subagen
 		failJob(err.Error(), harness.Usage{}, 0)
 		return
 	}
+	if !agentdef.CapsOf(subSpec.Harness).Subagents {
+		failJob("subagent harness "+subSpec.Harness+" does not support subagents", harness.Usage{}, 0)
+		return
+	}
 	sh, ok := h.(harness.SessionHarness)
 	if !ok {
 		failJob("subagent harness does not support bidirectional sessions", harness.Usage{}, 0)
