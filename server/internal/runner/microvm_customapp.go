@@ -209,7 +209,7 @@ func (b *MicroVM) acquireCustomAppVM(ctx context.Context, spec customapps.VMAppS
 					}
 				}
 				_ = vm.SetMemoryTarget(uint64(b.customAppMemoryMB()) << 20)
-				if time.Since(pausedAt) >= b.clockSyncAfter() {
+				if elapsedSincePause(pausedAt, time.Now()) >= b.clockSyncAfter() {
 					go b.syncGuestClock(context.Background(), vm)
 				}
 			}
