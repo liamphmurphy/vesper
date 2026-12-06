@@ -1136,6 +1136,9 @@ struct ChatLiveActivityCardView: View {
     var pinsPlanBar: Bool = false
     /// Omit inline ` ```map ` cards and placeholders because the host renders them on a main map canvas.
     var suppressInlineMaps: Bool = false
+    /// True once `request_push` has created a live/staging push card for this turn, so the
+    /// standalone Stage-1 PR gates card hands off cleanly without ever rendering twice.
+    var hasLivePushRequest: Bool = false
     var morphId: String? = nil
     var morphNamespace: Namespace.ID? = nil
     var avatarSize: AppearanceChatAvatarSize? = nil
@@ -1206,6 +1209,7 @@ struct ChatLiveActivityCardView: View {
         }()
         let alertNotices = activity.runnerNotices.filter { $0.tone == .warning || $0.tone == .danger }
         let isQuietOrStuck = activity.liveness?.isQuiet == true || activity.quiet
+        let showLivePRGatePipeline = activity.prGateLive != nil && !hasLivePushRequest && activity.prGateStaging == nil
         let canCompactToRibbon = ChatLiveCaptionLogic.shouldCompactBottomDiorama(
             hasVisibleText: hasVisibleText,
             isDraftingProse: isDraftingProse,
@@ -1216,7 +1220,7 @@ struct ChatLiveActivityCardView: View {
             hasSandboxPrep: sandboxPrep != nil,
             hasSubagents: !activity.subagents.isEmpty,
             hasActiveScript: activity.activeScript != nil,
-            hasPRGateLive: activity.prGateLive != nil,
+            hasPRGateLive: showLivePRGatePipeline,
             hasAlertNotices: !alertNotices.isEmpty,
             isQuietOrStuck: isQuietOrStuck,
             stepsExpandedByUser: false
@@ -1357,27 +1361,6 @@ struct ChatLiveActivityCardView: View {
                                 .padding(.vertical, 8)
                         }
 
-                        // Live run_pr_gates self-check. Once push staging starts, the push card
-                        // owns the gates, so a finished self-check folds to one line here.
-                        if let prGateLive = activity.prGateLive, !prGateLive.isRunning, activity.prGateStaging != nil {
-                            Divider()
-                            ChatPRGatesSelfCheckLineView(state: prGateLive)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
-                        } else if let prGateLive = activity.prGateLive {
-                            Divider()
-                            ChatPRGatesWorkingSectionView(
-                                state: prGateLive,
-                                live: !isStopping,
-                                now: now,
-                                onInspectLogs: { context.showLogs() },
-                                onCancelTurn: { cancelActiveTurn() },
-                                onOpenDraftPR: { context.openExternal($0) }
-                            )
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 10)
-                        }
-
                         // Smart plan deduplication: when ChatPinnedPlanChecklistBar is already visible
                         // directly above the composer, omit the echoed plan row here and show only planless steps.
                         if !deduplicatePlanSteps && !displaySteps.isEmpty {
@@ -1463,6 +1446,21 @@ struct ChatLiveActivityCardView: View {
                             isActivelyThinking: activity.timingPhase == .thinking && !isStopping && !isSettling,
                             thinkingDurationMs: activity.thinkingDurationMs
                         )
+                    }
+
+                    // Unified step-by-step PR quality gates card during mid-turn `run_pr_gates`.
+                    // Hands off in-place to `ChatPushRequestCardView` the moment `request_push`
+                    // creates a push request, so only one gate pipeline card ever renders.
+                    if showLivePRGatePipeline, let prGateLive = activity.prGateLive {
+                        ChatPRGatesLivePipelineCardView(
+                            state: prGateLive,
+                            live: !isStopping,
+                            now: now,
+                            onInspectLogs: { context.showLogs() },
+                            onCancelTurn: { cancelActiveTurn() },
+                            onOpenDraftPR: { context.openExternal($0) }
+                        )
+                        .frame(maxWidth: 720, alignment: .leading)
                     }
                 }
             }

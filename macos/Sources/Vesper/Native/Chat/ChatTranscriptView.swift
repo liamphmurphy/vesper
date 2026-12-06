@@ -391,7 +391,12 @@ struct ChatTranscriptView: View {
                                     ChatReplyAsidesView(parentChatId: chatId, asides: asked, speakerName: speakerName)
                                 }
                                 if let placed = pushes.byMessage[message.id] {
-                                    ChatPushRequestStackView(requests: placed, avatarSize: chatAvatarSize)
+                                    ChatPushRequestStackView(
+                                        requests: placed,
+                                        avatarSize: chatAvatarSize,
+                                        liveRunId: message.runId,
+                                        liveSince: turnWindows[message.id]?.since
+                                    )
                                 }
                                 if let placed = pushes.afterMessage[message.id] {
                                     ChatPushRequestStackView(requests: placed, avatarSize: chatAvatarSize)
@@ -413,7 +418,12 @@ struct ChatTranscriptView: View {
                             }
 
                             if !pushes.trailing.isEmpty {
-                                ChatPushRequestStackView(requests: pushes.trailing, avatarSize: chatAvatarSize)
+                                ChatPushRequestStackView(
+                                    requests: pushes.trailing,
+                                    avatarSize: chatAvatarSize,
+                                    liveRunId: showLiveTurn ? effectiveLiveRunId : nil,
+                                    liveSince: showLiveTurn ? effectiveLiveSince : nil
+                                )
                             }
                             if !vmDepReceipts.trailing.isEmpty {
                                 ChatVMDependencyReceiptChipsView(
@@ -436,6 +446,7 @@ struct ChatTranscriptView: View {
                                         isSettling: !isRunning,
                                         pinsPlanBar: pinsPlanBar,
                                         suppressInlineMaps: suppressInlineMaps,
+                                        hasLivePushRequest: !pushes.live.isEmpty || pushes.trailing.contains { $0.state == .staging },
                                         morphId: effectiveLiveSince.map { "turn-card-\($0)" },
                                         morphNamespace: activityMorphNamespace,
                                         avatarSize: chatAvatarSize,
@@ -462,7 +473,12 @@ struct ChatTranscriptView: View {
                             // synchronously on the swap frame so streamed text never ghosts twice.
                             .animation(showLiveTurn && !reduceMotion ? .spring(response: 0.34, dampingFraction: 0.86) : nil, value: showLiveTurn)
                             if !pushes.live.isEmpty {
-                                ChatPushRequestStackView(requests: pushes.live, avatarSize: chatAvatarSize)
+                                ChatPushRequestStackView(
+                                    requests: pushes.live,
+                                    avatarSize: chatAvatarSize,
+                                    liveRunId: effectiveLiveRunId,
+                                    liveSince: effectiveLiveSince
+                                )
                             }
                             if !vmDepReceipts.live.isEmpty {
                                 ChatVMDependencyReceiptChipsView(

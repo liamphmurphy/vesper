@@ -59,17 +59,33 @@ struct PRGatePipelineRenderTests {
             tests: #"{ "id": "tests", "name": "Tests pass", "tier": 2, "category": "verification", "status": "pending", "blocking": true }"#,
             status: "running", passed: 3, running: 1
         )
-        let selfCheckLine = ChatPRGateLiveState(
-            phase: "finished", status: "passed", durationMs: 1700,
-            passedCount: 5, totalCount: 5,
-            checks: [ChatPRGateCheck(id: "lint", name: "Lint", status: .passed)],
-            stage: "self_check", headSHA: "a1b2c3d4e5f6"
+        let liveSelfCheck = ChatPRGateLiveState(
+            phase: "progress",
+            status: "running",
+            preset: "custom",
+            repository: "https://github.com/liamphmurphy/vesper.git",
+            branch: "feat/unify-pr-gate-pipeline-card",
+            configSource: ".vesper/gates.yaml",
+            draftPRURL: "https://github.com/liamphmurphy/vesper/pull/858",
+            draftPRNumber: 858,
+            passedCount: 3,
+            runningCount: 1,
+            totalCount: 5,
+            checks: [
+                ChatPRGateCheck(id: "pr_contract", name: "PR contract enforced", tier: 1, status: .passed, durationMs: 2),
+                ChatPRGateCheck(id: "clean_worktree", name: "Clean worktree", tier: 1, status: .passed, durationMs: 4),
+                ChatPRGateCheck(id: "no_secrets_and_patterns", name: "No secrets or forbidden patterns", tier: 1, status: .passed, durationMs: 6),
+                ChatPRGateCheck(id: "lint", name: "Lint & format clean", tier: 2, status: .running, progressLabel: "1/2", activeDetail: "make lint-macos"),
+                ChatPRGateCheck(id: "tests", name: "Tests pass", tier: 2, status: .pending),
+            ],
+            stage: "self_check",
+            headSHA: "a1b2c3d4e5f6"
         )
 
         let theme = ThemeTokens(mode: .dark)
-        let size = NSSize(width: 640, height: 760)
+        let size = NSSize(width: 680, height: 1020)
         let host = NSHostingView(rootView: VStack(alignment: .leading, spacing: 18) {
-            ChatPRGatesSelfCheckLineView(state: selfCheckLine)
+            ChatPRGatesLivePipelineCardView(state: liveSelfCheck, live: true)
             ChatPRGatesReceiptView(report: reused, pushState: .pending)
             ChatPRGatesReceiptView(report: rerun, live: true, pushState: .staging)
             Spacer(minLength: 0)
