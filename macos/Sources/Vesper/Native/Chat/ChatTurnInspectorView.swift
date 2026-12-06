@@ -27,6 +27,8 @@ struct ChatTurnInspectorView: View {
     var onOpenPlaygroundURL: (URL) -> Void = { NSWorkspace.shared.open($0) }
     /// A `run_script` call to expand and scroll to ("Open in Inspector" on a script step).
     var focusScriptId: String? = nil
+    /// A clicked workspace `file:line` reference to open and highlight in the Branch/Code tab.
+    var focusCodeFile: ChatCodeReviewLogic.FileFocusTarget? = nil
 
     @State private var mode: Mode = .live
     @State private var expandedPaths: Set<String> = []
@@ -116,7 +118,7 @@ struct ChatTurnInspectorView: View {
             case .live:
                 liveWorkbenchBody(summary: currentSummary, p: p)
             case .branch:
-                ChatCodeInspectorView(chatId: chatId)
+                ChatCodeInspectorView(chatId: chatId, focusCodeFile: focusCodeFile)
                     .id("code:\(chatId)")
             case .visual:
                 visualWorkbenchBody(p: p)
@@ -157,6 +159,9 @@ struct ChatTurnInspectorView: View {
         }
         .onChange(of: focusScriptId, initial: true) { _, focus in
             if focus != nil { mode = .live }
+        }
+        .onChange(of: focusCodeFile, initial: true) { _, focus in
+            if focus != nil { mode = .branch }
         }
         .onChange(of: initialMode) { _, requested in
             if let requested {

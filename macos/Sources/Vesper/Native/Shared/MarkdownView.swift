@@ -36,6 +36,7 @@ struct MarkdownView: View {
 
     @Environment(NativeScreenContext.self) private var context
     @Environment(\.vesperTheme) private var theme
+    @Environment(\.chatOpenCodeFile) private var chatOpenCodeFile
     @State private var cache = ParsedMarkdown()
     @State private var highlights: [MarkdownCodeBlock: [[CodeToken]]] = [:]
     @State private var expanded: Set<Int> = []
@@ -233,6 +234,14 @@ struct MarkdownView: View {
             if url.scheme == "mailto" { NSWorkspace.shared.open(url) } else { context.openExternal(url.absoluteString) }
         case .ghost(let target):
             createPage(target)
+        case .workspaceFile(let ref):
+            if !newTab, chatOpenCodeFile?(ref) == true { return }
+            if FileManager.default.fileExists(atPath: ref.path) {
+                NSWorkspace.shared.open(URL(fileURLWithPath: ref.path))
+            } else {
+                context.copyToClipboard(ref.copyableReference)
+                context.showToast(ToastItemModel(id: "markdown.file.copy", title: "Copied \(ref.displayLabel)", tone: .success))
+            }
         case .copyCode(let index):
             guard index < codeBlocks.count else { return }
             NSPasteboard.general.clearContents()

@@ -328,4 +328,27 @@ final class MarkdownRendererTests: XCTestCase {
         XCTAssertEqual(splitDoc.footnotes.count, 1)
         XCTAssertEqual(splitDoc.footnotes[0].blocks, [.paragraph([.text("Resolved footnote.")])])
     }
+
+    func testChatWorkspaceFileLinksRenderWithInlineCodePillLinkAndTooltip() throws {
+        let doc = MarkdownParser.parse("Inspect `server/internal/runs/scheduled.go:513-585` and [go.mod](file:///workspace/server/go.mod#L3).", chat: true)
+        let r = MarkdownRenderer.render(doc, theme: theme, options: MarkdownRenderOptions(textStyle: .chat))
+
+        let codeLink = try XCTUnwrap(attribute(.link, of: "server/internal/runs/scheduled.go:513-585", in: r) as? URL)
+        XCTAssertEqual(
+            MarkdownLinkTarget(url: codeLink),
+            .workspaceFile(WorkspaceFileReference(path: "server/internal/runs/scheduled.go", line: 513, endLine: 585))
+        )
+        XCTAssertNotNil(attribute(.markdownInlineCode, of: "server/internal/runs/scheduled.go:513-585", in: r) as? MarkdownInlineCodeStyle)
+        XCTAssertEqual(
+            attribute(.toolTip, of: "server/internal/runs/scheduled.go:513-585", in: r) as? String,
+            "Open server/internal/runs/scheduled.go (lines 513–585)"
+        )
+
+        let explicitLink = try XCTUnwrap(attribute(.link, of: "go.mod", in: r) as? URL)
+        XCTAssertEqual(
+            MarkdownLinkTarget(url: explicitLink),
+            .workspaceFile(WorkspaceFileReference(path: "server/go.mod", line: 3))
+        )
+        XCTAssertEqual(attribute(.toolTip, of: "go.mod", in: r) as? String, "Open server/go.mod at line 3")
+    }
 }

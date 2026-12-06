@@ -101,4 +101,58 @@ final class ChatCodeReviewLogicTests: XCTestCase {
         let totals = spec.weightedTotals()
         XCTAssertEqual(totals["dup"] ?? 0, 8, accuracy: 0.001)
     }
+
+    func testResolveFileAndDiffScrollItemID() {
+        let changed = API.ChatCodeChange(additions: 2, binary: false, deletions: 1, path: "macos/Sources/Vesper/ChatScreen.swift", status: .modified, truncated: false)
+        let unchanged = API.CodeReviewFile(binary: false, content: "line 1\nline 2\n", path: "server/internal/runs/scheduled.go", size: 14, truncated: false)
+        let dupA = API.CodeReviewFile(binary: false, content: "", path: "a/README.md", size: 0, truncated: false)
+        let dupB = API.CodeReviewFile(binary: false, content: "", path: "b/README.md", size: 0, truncated: false)
+        let review = API.CodeReview(
+            branch: "feat/demo",
+            commits: [],
+            dirty: false,
+            files: [changed],
+            live: false,
+            repository: "https://github.com/liamphmurphy/vesper.git",
+            tree: [unchanged, dupA, dupB],
+            updatedAt: "2026-12-06T00:00:00Z"
+        )
+
+        // Exact match in changed files
+        let exact = ChatCodeReviewLogic.resolveFile(
+            WorkspaceFileReference(path: "macos/Sources/Vesper/ChatScreen.swift", line: 42),
+            in: [review],
+            preferredRepo: nil
+        )
+        XCTAssertEqual(exact, .init(repository: review.repository, path: "macos/Sources/Vesper/ChatScreen.swift", inChanges: true, inTree: false))
+
+        // Exact match in unchanged tree (including /workspace/ normalization)
+        let treeMatch = ChatCodeReviewLogic.resolveFile(
+            WorkspaceFileReference(path: "/workspace/server/internal/runs/scheduled.go", line: 2),
+            in: [review],
+            preferredRepo: nil
+        )
+        XCTAssertEqual(treeMatch, .init(repository: review.repository, path: "server/internal/runs/scheduled.go", inChanges: false, inTree: true))
+
+        // Unique suffix match works, ambiguous suffix is rejected
+        let suffixMatch = ChatCodeReviewLogic.resolveFile(
+            WorkspaceFileReference(path: "ChatScreen.swift", line: 10),
+            in: [review],
+            preferredRepo: nil
+        )
+        XCTAssertEqual(suffixMatch?.path, "macos/Sources/Vesper/ChatScreen.swift")
+        XCTAssertNil(ChatCodeReviewLogic.resolveFile(WorkspaceFileReference(path: "README.md", line: 1), in: [review], preferredRepo: nil))
+
+        // Diff line scroll ID resolves exact newLine, falls back to oldLine, returns nil outside hunks
+        let patch = """
+        @@ -10,3 +10,3 @@
+         let keep = 1
+        -let oldVal = 2
+        +let newVal = 3
+         return keep
+        """
+        let items = ChatCodeReviewLogic.flattenHunks(RunFilesLogic.parseHunks(patch))
+        XCTAssertNotNil(ChatCodeReviewLogic.diffScrollItemID(forLine: 11, in: items))
+        XCTAssertNil(ChatCodeReviewLogic.diffScrollItemID(forLine: 99, in: items))
+    }
 }

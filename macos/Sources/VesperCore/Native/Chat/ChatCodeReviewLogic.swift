@@ -173,6 +173,105 @@ public enum ChatCodeReviewLogic {
         }
     }
 
+    public struct FileFocusTarget: Sendable, Equatable, Hashable {
+        public let token: Int
+        public let reference: WorkspaceFileReference
+
+        public init(token: Int, reference: WorkspaceFileReference) {
+            self.token = token
+            self.reference = reference
+        }
+    }
+
+    public struct ResolvedFileMatch: Sendable, Equatable {
+        public let repository: String
+        public let path: String
+        public let inChanges: Bool
+        public let inTree: Bool
+
+        public init(repository: String, path: String, inChanges: Bool, inTree: Bool) {
+            self.repository = repository
+            self.path = path
+            self.inChanges = inChanges
+            self.inTree = inTree
+        }
+    }
+
+    /// Resolves a clicked workspace file reference against a chat's code reviews, preferring exact
+    /// matches in `preferredRepo`, then exact matches across repos, then a unique suffix match.
+    public static func resolveFile(
+        _ reference: WorkspaceFileReference,
+        in reviews: [API.CodeReview],
+        preferredRepo: String?
+    ) -> ResolvedFileMatch? {
+        var needle = reference.path.trimmingCharacters(in: .whitespacesAndNewlines)
+        while needle.hasPrefix("./") { needle = String(needle.dropFirst(2)) }
+        if needle.hasPrefix("/workspace/") { needle = String(needle.dropFirst("/workspace/".count)) }
+        guard !needle.isEmpty, !reviews.isEmpty else { return nil }
+
+        let orderedReviews: [API.CodeReview]
+        if let preferredRepo, let idx = reviews.firstIndex(where: { $0.repository == preferredRepo }) {
+            var copy = reviews
+            let first = copy.remove(at: idx)
+            orderedReviews = [first] + copy
+        } else {
+            orderedReviews = reviews
+        }
+
+        // 1. Exact path match.
+        for review in orderedReviews {
+            let inChanges = review.files.contains { $0.path == needle }
+            let inTree = (review.tree ?? []).contains { $0.path == needle }
+            if inChanges || inTree {
+                return ResolvedFileMatch(repository: review.repository, path: needle, inChanges: inChanges, inTree: inTree)
+            }
+        }
+
+        // 2. Unique suffix match (e.g. `ChatScreen.swift` or `Sources/Vesper/App.swift`).
+        let suffix = "/" + needle
+        for review in orderedReviews {
+            let changedPaths = Set(review.files.map(\.path))
+            let treePaths = Set((review.tree ?? []).map(\.path))
+            let allPaths = changedPaths.union(treePaths)
+            let matches = allPaths.filter { $0.hasSuffix(suffix) }
+            if matches.count == 1, let matched = matches.first {
+                return ResolvedFileMatch(
+                    repository: review.repository,
+                    path: matched,
+                    inChanges: changedPaths.contains(matched),
+                    inTree: treePaths.contains(matched)
+                )
+            }
+        }
+
+        return nil
+    }
+
+    /// Finds the `DiffDisplayItem.id` to scroll to for a 1-based target line in a flattened diff:
+    /// prefers exact `newLine`, then exact `oldLine`, else `nil` when the line is outside all hunks.
+    public static func diffScrollItemID(forLine line: Int, in items: [DiffDisplayItem]) -> String? {
+        guard line > 0 else { return nil }
+        for item in items {
+            if case .row(_, let row, _) = item, row.newLine == line {
+                return item.id
+            }
+        }
+        for item in items {
+            if case .row(_, let row, _) = item, row.oldLine == line {
+                return item.id
+            }
+        }
+        return nil
+    }
+
+    /// Whether a diff row corresponds to any line in `range` (checking `newLine`, then `oldLine`).
+    public static func diffRowMatches(_ row: RunFilesLogic.DiffRow, range: ClosedRange<Int>?) -> Bool {
+        guard let range else { return false }
+        if let n = row.newLine, range.contains(n) { return true }
+        if row.newLine == nil, let o = row.oldLine, range.contains(o) { return true }
+        return false
+    }
+
     public static func formatBytes(_ bytes: Int) -> String {
         if bytes <= 0 { return "0 B" }
         if bytes < 1024 { return "\(bytes) B" }

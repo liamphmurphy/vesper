@@ -51,4 +51,72 @@ final class MarkdownSourceTests: XCTestCase {
         XCTAssertEqual(MarkdownSource.fenceLabel(""), "text")
         XCTAssertEqual(MarkdownSource.fenceLabel("go main.go"), "go")
     }
+
+    func testWorkspaceFileReferenceParsingAndGuards() {
+        // Valid workspace file references
+        XCTAssertEqual(
+            WorkspaceFileReference.parse("server/internal/runs/scheduled.go:513-585"),
+            WorkspaceFileReference(path: "server/internal/runs/scheduled.go", line: 513, endLine: 585)
+        )
+        XCTAssertEqual(
+            WorkspaceFileReference.parse("./server/go.mod:3:1"),
+            WorkspaceFileReference(path: "server/go.mod", line: 3, column: 1)
+        )
+        XCTAssertEqual(
+            WorkspaceFileReference.parse("deploy/microvm/kernel.Dockerfile"),
+            WorkspaceFileReference(path: "deploy/microvm/kernel.Dockerfile")
+        )
+        XCTAssertEqual(
+            WorkspaceFileReference.parse("deploy/agent-base/Dockerfile:5"),
+            WorkspaceFileReference(path: "deploy/agent-base/Dockerfile", line: 5)
+        )
+        XCTAssertEqual(
+            WorkspaceFileReference.parse("ChatScreen.swift:42"),
+            WorkspaceFileReference(path: "ChatScreen.swift", line: 42)
+        )
+        XCTAssertEqual(
+            WorkspaceFileReference.parse("Makefile:10"),
+            WorkspaceFileReference(path: "Makefile", line: 10)
+        )
+        XCTAssertEqual(
+            WorkspaceFileReference.parse("server/main.go#L12-L20"),
+            WorkspaceFileReference(path: "server/main.go", line: 12, endLine: 20)
+        )
+
+        // False-positive guards
+        XCTAssertNil(WorkspaceFileReference.parse("https://example.com/path/file.go"))
+        XCTAssertNil(WorkspaceFileReference.parse("github.com/jackc/pgx/v5"))
+        XCTAssertNil(WorkspaceFileReference.parse("golang.org/x/net"))
+        XCTAssertNil(WorkspaceFileReference.parse("origin/main"))
+        XCTAssertNil(WorkspaceFileReference.parse("application/json"))
+        XCTAssertNil(WorkspaceFileReference.parse("/api/v1/chats"))
+        XCTAssertNil(WorkspaceFileReference.parse("../secret.txt"))
+        XCTAssertNil(WorkspaceFileReference.parse("server/../etc/passwd"))
+        XCTAssertNil(WorkspaceFileReference.parse("v1.2.3"))
+        XCTAssertNil(WorkspaceFileReference.parse("ActivitySceneView.swift"))
+        XCTAssertNil(WorkspaceFileReference.parse("git diff server/go.mod"))
+    }
+
+    func testFileURLDecodingAndWorkspaceLinkRewriting() {
+        let containerURL = URL(string: "file:///workspace/server/internal/runs/scheduled.go#L513-L585")!
+        XCTAssertEqual(
+            MarkdownLinkTarget(url: containerURL),
+            .workspaceFile(WorkspaceFileReference(path: "server/internal/runs/scheduled.go", line: 513, endLine: 585))
+        )
+
+        let localURL = URL(string: "file:///Users/liam/notes.md#L12")!
+        XCTAssertEqual(
+            MarkdownLinkTarget(url: localURL),
+            .workspaceFile(WorkspaceFileReference(path: "/Users/liam/notes.md", line: 12))
+        )
+
+        let input = "Check `server/go.mod:3` and deploy/microvm/kernel.Dockerfile:5, not https://example.com/a/b.go or `origin/main` or [already](https://x.io/a/b.go).\n```\nserver/ignored.go:1\n```"
+        let rewritten = MarkdownSource.linkWorkspaceFiles(input)
+        XCTAssertTrue(rewritten.contains("[`server/go.mod:3`](vesper-file:server%2Fgo.mod?line=3)"))
+        XCTAssertTrue(rewritten.contains("[deploy/microvm/kernel.Dockerfile:5](vesper-file:deploy%2Fmicrovm%2Fkernel.Dockerfile?line=5),"))
+        XCTAssertTrue(rewritten.contains("https://example.com/a/b.go"))
+        XCTAssertTrue(rewritten.contains("`origin/main`"))
+        XCTAssertTrue(rewritten.contains("[already](https://x.io/a/b.go)"))
+        XCTAssertTrue(rewritten.contains("```\nserver/ignored.go:1\n```"))
+    }
 }

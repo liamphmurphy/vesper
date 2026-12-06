@@ -7,11 +7,12 @@ import Foundation
 public enum MarkdownSource {
     public static let wikiLinkScheme = "wikilink:"
     public static let citeScheme = "cite:"
+    public static let workspaceFileScheme = "vesper-file:"
 
     /// The source as the web's Markdown component sees it (ChatMarkdown's rewrites first in chat).
     public static func prepare(_ markdown: String, chat: Bool = false, citations: [Int] = []) -> String {
         var md = markdown
-        if chat { md = linkCitations(linkTicketKeys(md), numbers: citations) }
+        if chat { md = linkWorkspaceFiles(linkCitations(linkTicketKeys(md), numbers: citations)) }
         return markMath(linkify(md))
     }
 
@@ -181,6 +182,54 @@ public enum MarkdownSource {
                 let digits = ns.substring(with: m.range(at: 1))
                 out += ns.substring(with: NSRange(location: last, length: m.range.location - last))
                 out += known.contains(Int(digits) ?? -1) ? "[\(digits)](\(citeScheme)\(digits))" : ns.substring(with: m.range)
+                last = m.range.location + m.range.length
+            }
+            return out + ns.substring(from: last)
+        }
+    }
+
+    // MARK: Workspace file links (chat)
+
+    // Skip existing markdown links/images `[...](...)`, wikilinks `[[...]]`, and explicit URLs.
+    private static let workspaceFileSkip = regex("(!?\\[[^\\]\\n]+\\]\\([^)\\n]+\\)|!?\\[\\[[^\\[\\]\\n]+?\\]\\]|(?:https?|file|mailto):[^\\s)\\]>]+)")
+    // Inline code span or bare path token outside skipped constructs.
+    private static let workspaceFileToken = regex("(`[^`\\n]+`|(?<![A-Za-z0-9_./:@#\\\\-])(?:\\./)?[A-Za-z0-9_.+\\-/]+(?:(?::[0-9]+(?:-[0-9]+|:[0-9]+)?)|(?:#L?[0-9]+(?:-L?[0-9]+)?))?)")
+    private static let trailingSentencePunctuation = CharacterSet(charactersIn: ".,;:!?)}\"'")
+
+    /// Turns workspace file references in chat prose and inline code spans (`dir/file.swift:42`,
+    /// `Makefile:10`, `deploy/microvm/kernel.Dockerfile`) into clickable `vesper-file:` links.
+    /// Existing Markdown links, wikilinks, URLs, and fenced code blocks are left untouched.
+    public static func linkWorkspaceFiles(_ md: String) -> String {
+        eachUnskippedPart(md, skip: workspaceFileSkip) { part in
+            let ns = part as NSString
+            let matches = workspaceFileToken.matches(in: part, range: NSRange(location: 0, length: ns.length))
+            guard !matches.isEmpty else { return part }
+            var out = ""
+            var last = 0
+            for m in matches {
+                let raw = ns.substring(with: m.range)
+                out += ns.substring(with: NSRange(location: last, length: m.range.location - last))
+                if raw.hasPrefix("`") && raw.hasSuffix("`") && raw.count >= 3 {
+                    let inner = String(raw.dropFirst().dropLast())
+                    if let ref = WorkspaceFileReference.parse(inner) {
+                        out += "[\(raw)](\(ref.url.absoluteString))"
+                    } else {
+                        out += raw
+                    }
+                } else {
+                    var candidate = raw
+                    var trailing = ""
+                    while let lastScalar = candidate.unicodeScalars.last,
+                          trailingSentencePunctuation.contains(lastScalar) {
+                        trailing.insert(Character(lastScalar), at: trailing.startIndex)
+                        candidate.removeLast()
+                    }
+                    if let ref = WorkspaceFileReference.parse(candidate) {
+                        out += "[\(escapeText(candidate))](\(ref.url.absoluteString))\(trailing)"
+                    } else {
+                        out += raw
+                    }
+                }
                 last = m.range.location + m.range.length
             }
             return out + ns.substring(from: last)

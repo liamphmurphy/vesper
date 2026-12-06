@@ -563,10 +563,12 @@ private struct Builder {
         case .code(let code):
             // Rounded neutral pill painted by `MarkdownLayoutFragment` instead of a sharp selection-blue `.backgroundColor`.
             attributes[.font] = NSFont.monospacedSystemFont(ofSize: theme.contentPointSize(.mono), weight: .regular)
-            attributes[.foregroundColor] = self.color("text", .labelColor)
+            attributes[.foregroundColor] = link != nil ? color : self.color("text", .labelColor)
             attributes[.markdownInlineCode] = MarkdownInlineCodeStyle(
                 fill: self.color("surface-raised", self.color("surface", NSColor.labelColor.withAlphaComponent(0.08))),
-                border: self.color("border-subtle", self.color("border", NSColor.separatorColor.withAlphaComponent(0.45)))
+                border: link != nil
+                    ? color.withAlphaComponent(0.32)
+                    : self.color("border-subtle", self.color("border", NSColor.separatorColor.withAlphaComponent(0.45)))
             )
             return NSAttributedString(string: code, attributes: attributes)
         case .math(let tex):
@@ -646,8 +648,13 @@ private struct Builder {
                 return inlineText(children, font: font, color: accent)
             }
         }
-        let s = NSMutableAttributedString(attributedString: inlineText(children, font: font, color: accent, link: URL(string: url)))
-        if let title, !title.isEmpty { s.addAttribute(.toolTip, value: title, range: NSRange(location: 0, length: s.length)) }
+        let parsedURL = URL(string: url)
+        let s = NSMutableAttributedString(attributedString: inlineText(children, font: font, color: accent, link: parsedURL))
+        if let title, !title.isEmpty {
+            s.addAttribute(.toolTip, value: title, range: NSRange(location: 0, length: s.length))
+        } else if let parsedURL, case .workspaceFile(let ref)? = MarkdownLinkTarget(url: parsedURL) {
+            s.addAttribute(.toolTip, value: ref.tooltip, range: NSRange(location: 0, length: s.length))
+        }
         return s
     }
 

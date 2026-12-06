@@ -543,7 +543,8 @@ extension ChatScreen {
                         onOpenPlaygroundURL: { url in
                             NSWorkspace.shared.open(url)
                         },
-                        focusScriptId: model.focusedScriptId
+                        focusScriptId: model.focusedScriptId,
+                        focusCodeFile: model.focusedCodeFile
                     )
                     .id("turn:\(currentChatId)")
                     .environment(context)

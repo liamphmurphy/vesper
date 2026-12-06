@@ -83,4 +83,28 @@ struct ChatCitationBubbleTests {
         presenter.dismiss(animated: false)
         #expect(!presenter.isVisible)
     }
+
+    @Test("MarkdownTextView reports workspaceFile target on file:line link click")
+    func markdownTextViewReportsWorkspaceFileTarget() {
+        let textView = MarkdownTextView()
+        textView.frame = NSRect(x: 0, y: 0, width: 480, height: 120)
+
+        let doc = MarkdownParser.parse("Inspect `server/internal/runs/scheduled.go:513`.", chat: true)
+        let rendering = MarkdownRenderer.render(doc, theme: ThemeTokens(mode: .dark), options: MarkdownRenderOptions(textStyle: .chat))
+        textView.show(rendering)
+        _ = textView.fittingHeight(width: 480)
+
+        let range = (textView.string as NSString).range(of: "server/internal/runs/scheduled.go:513")
+        #expect(range.location != NSNotFound)
+        let linkURL = rendering.text.attribute(.link, at: range.location, effectiveRange: nil) as? URL
+        #expect(linkURL != nil)
+
+        var receivedTarget: MarkdownLinkTarget?
+        textView.onLink = { target, _, _ in
+            receivedTarget = target
+        }
+        let handled = textView.textView(textView, clickedOnLink: linkURL!, at: range.location)
+        #expect(handled)
+        #expect(receivedTarget == .workspaceFile(WorkspaceFileReference(path: "server/internal/runs/scheduled.go", line: 513)))
+    }
 }

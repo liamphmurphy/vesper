@@ -44,11 +44,19 @@ final class ChatScreenModel {
 
     var inspectorOpen = false {
         // A focus is a one-off request; reopening the Turn tab later should show the latest turn.
-        didSet { if !inspectorOpen { focusedScriptId = nil } }
+        didSet {
+            if !inspectorOpen {
+                focusedScriptId = nil
+                focusedCodeFile = nil
+            }
+        }
     }
     var inspectorTabId = ""
     /// The `run_script` call the Turn Inspector expands and scrolls to.
     var focusedScriptId: String?
+    /// A clicked workspace `file:line` reference to open and highlight in the Code Inspector.
+    var focusedCodeFile: ChatCodeReviewLogic.FileFocusTarget?
+    @ObservationIgnored var codeFileToken = 0
     var activeDesignId: String?
     var activeCanvasId: String?
     var designReviewing = false
@@ -103,10 +111,20 @@ final class ChatScreenModel {
         scrollToMessageRequest = nil
         focusedTurnMessageId = nil
         focusedScriptId = nil
+        focusedCodeFile = nil
     }
 
     func openScriptInspector(scriptId: String) {
         focusedScriptId = scriptId
+        inspectorTabId = ChatInspectorLogic.turnTabId
+        inspectorOpen = true
+    }
+
+    func openCodeFile(_ reference: WorkspaceFileReference) {
+        codeFileToken += 1
+        focusedCodeFile = ChatCodeReviewLogic.FileFocusTarget(token: codeFileToken, reference: reference)
+        forceShowCode = true
+        workbenchInitialMode = .branch
         inspectorTabId = ChatInspectorLogic.turnTabId
         inspectorOpen = true
     }
@@ -813,6 +831,14 @@ struct ChatScreen: View {
         )
         .environment(\.chatOpenScriptInspector, { scriptId in
             model.openScriptInspector(scriptId: scriptId)
+        })
+        .environment(\.chatOpenCodeFile, { ref in
+            let codeReviews = context.store.entry(API.getChatCodeReview(id: chatId)).data?.repositories ?? []
+            let hasWorkspace = !(session?.repoUrl ?? "").isEmpty || !codeReviews.isEmpty
+            guard hasWorkspace else { return false }
+            context.store.load(API.getChatCodeReview(id: chatId))
+            model.openCodeFile(ref)
+            return true
         })
     }
 

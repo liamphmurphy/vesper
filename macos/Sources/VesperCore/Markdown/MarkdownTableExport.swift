@@ -106,6 +106,8 @@ public enum MarkdownTableExport {
                     "[\(url.dropFirst(MarkdownSource.citeScheme.count))]"
                 } else if url.hasPrefix(MarkdownSource.wikiLinkScheme) {
                     "[[\(String(url.dropFirst(MarkdownSource.wikiLinkScheme.count)).removingPercentEncoding ?? markdownInline(c))]]"
+                } else if url.hasPrefix(MarkdownSource.workspaceFileScheme) {
+                    markdownInline(c)
                 } else {
                     "[\(markdownInline(c))](\(url))"
                 }

@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import VesperCore
 
@@ -9,6 +10,7 @@ struct ChatCodeInspectorView: View {
     @Environment(\.vesperTheme) private var theme
 
     let chatId: String
+    var focusCodeFile: ChatCodeReviewLogic.FileFocusTarget? = nil
 
     @State private var selectedRepo: String?
     @State private var mode: ChatCodeReviewLogic.Mode = .branch
@@ -24,6 +26,11 @@ struct ChatCodeInspectorView: View {
     @State private var sendingReview = false
     @State private var sendError: String?
     @State private var watchedKeys: [QueryKey] = []
+    @State private var lastAppliedFocusToken = 0
+    @State private var highlightedLineRangeByPath: [String: ClosedRange<Int>] = [:]
+    @State private var showFullFilePaths: Set<String> = []
+    @State private var scrollTargetId: String? = nil
+    @State private var scrollRequestToken = 0
 
     @MainActor
     private final class ParsedCodeDetailCache {
@@ -66,7 +73,8 @@ struct ChatCodeInspectorView: View {
 
     var body: some View {
         let p = theme.palette
-        let reviews = context.store.entry(codeReviewRequest).data?.repositories ?? []
+        let reviewsEntry = context.store.entry(codeReviewRequest)
+        let reviews = reviewsEntry.data?.repositories ?? []
         let chat = context.store.entry(chatRequest).data
         // Only track messagesRequest in `.turn` mode so active-chat 1.5s polling does not force
         // full diff re-renders while inspecting branch changes.
@@ -98,6 +106,16 @@ struct ChatCodeInspectorView: View {
         }
         .task(id: "\(chatId):\(mode.rawValue)") {
             syncWatches()
+        }
+        .onChange(of: focusCodeFile, initial: true) { _, focus in
+            if let focus {
+                applyFocusCodeFile(focus, reviews: reviews, reviewsLoaded: reviewsEntry.hasData && !reviewsEntry.isFetching, preferredRepo: selectedRepo ?? chat?.repoUrl)
+            }
+        }
+        .onChange(of: reviews.count) { _, _ in
+            if let focus = focusCodeFile, focus.token != lastAppliedFocusToken {
+                applyFocusCodeFile(focus, reviews: reviews, reviewsLoaded: reviewsEntry.hasData && !reviewsEntry.isFetching, preferredRepo: selectedRepo ?? chat?.repoUrl)
+            }
         }
         .onDisappear {
             for key in watchedKeys { context.store.stopObserving(key) }
@@ -428,6 +446,10 @@ struct ChatCodeInspectorView: View {
     ) -> some View {
         let palette = CodePalette(theme: theme)
         if let path {
+            let canToggleFullFile = change != nil && treeFile?.content != nil
+            let showingFullFile = (change == nil) || (canToggleFullFile && showFullFilePaths.contains(path))
+            let focusedRange = highlightedLineRangeByPath[path]
+
             VStack(spacing: 0) {
                 HStack(spacing: 6) {
                     Text(path)
@@ -441,6 +463,21 @@ struct ChatCodeInspectorView: View {
                             .lineLimit(1)
                     }
                     Spacer()
+                    if canToggleFullFile {
+                        Picker("View mode", selection: Binding(
+                            get: { showingFullFile },
+                            set: { full in
+                                if full { showFullFilePaths.insert(path) } else { showFullFilePaths.remove(path) }
+                            }
+                        )) {
+                            Text("Diff").tag(false)
+                            Text("File").tag(true)
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .controlSize(.mini)
+                        .frame(width: 92)
+                    }
                     Button {
                         context.copyToClipboard(path)
                         context.showToast(ToastItemModel(id: "code.copyPath", title: "Copied path", tone: .success))
@@ -458,94 +495,116 @@ struct ChatCodeInspectorView: View {
 
                 Divider()
 
-                let detailKey = "\(path):\(ChatCodeReviewLogic.contentFingerprint(change?.patch)):\(ChatCodeReviewLogic.contentFingerprint(treeFile?.content))"
+                let detailKey = "\(path):\(showingFullFile ? "file" : "diff"):\(ChatCodeReviewLogic.contentFingerprint(change?.patch)):\(ChatCodeReviewLogic.contentFingerprint(treeFile?.content))"
                 let activeHighlights = highlightedDetailKey == detailKey ? highlightedLines : [:]
 
-                ScrollView([.vertical, .horizontal]) {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        if let change {
-                            if change.binary {
-                                Text("Binary file — no diff preview.")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(p.tertiaryText)
-                                    .padding(14)
-                            } else if let patch = change.patch, !patch.isEmpty {
-                                let parsed = parseCache.diff(key: detailKey, patch: patch)
-                                ForEach(parsed.items) { item in
-                                    switch item {
-                                    case .hunkHeader(_, let header):
-                                        Text(header)
-                                            .font(.system(size: theme.pointSize(.mono), design: .monospaced))
-                                            .foregroundStyle(p.tertiaryText)
-                                            .padding(.horizontal, 8)
-                                            .padding(.vertical, 4)
-                                            .frame(maxWidth: .infinity, alignment: .leading)
-                                            .background(theme.swiftUIColor("surface-sunken", fallback: p.surface))
-                                    case .row(let hunkId, let row, let tokenIndex):
-                                        let tokenLines = activeHighlights["hunk:\(hunkId)"]
-                                        let tokens = tokenIndex.flatMap { idx in
-                                            tokenLines.flatMap { idx < $0.count ? $0[idx] : nil }
-                                        }
-                                        diffItemRow(
-                                            row: row,
-                                            tokens: tokens,
-                                            path: path,
-                                            repoKey: repoKey,
-                                            comments: comments,
-                                            palette: palette,
-                                            p: p
-                                        )
-                                    }
-                                }
-                                if change.truncated {
-                                    Text("Diff truncated to stay within review limits.")
-                                        .font(.system(size: 11))
+                ScrollViewReader { scrollProxy in
+                    ScrollView([.vertical, .horizontal]) {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            if !showingFullFile, let change {
+                                if change.binary {
+                                    Text("Binary file — no diff preview.")
+                                        .font(.system(size: 12))
                                         .foregroundStyle(p.tertiaryText)
-                                        .padding(10)
-                                }
-                            } else {
-                                Text("No textual diff available.")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(p.tertiaryText)
-                                    .padding(14)
-                            }
-                        } else if let treeFile {
-                            if treeFile.binary {
-                                Text("Binary file (\(ChatCodeReviewLogic.formatBytes(treeFile.size))).")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(p.tertiaryText)
-                                    .padding(14)
-                            } else if let content = treeFile.content {
-                                let lines = parseCache.lines(key: detailKey, content: content)
-                                let tokenLines = activeHighlights["file"]
-                                ForEach(lines.indices, id: \.self) { idx in
-                                    let line = lines[idx]
-                                    let tokens = tokenLines.flatMap { idx < $0.count ? $0[idx] : nil }
-                                    HStack(alignment: .top, spacing: 0) {
-                                        Text("\(idx + 1)")
-                                            .font(.system(size: theme.pointSize(.mono), design: .monospaced))
-                                            .foregroundStyle(p.tertiaryText)
-                                            .frame(width: 40, alignment: .trailing)
-                                            .padding(.trailing, 10)
-                                        highlightedText(line: line, tokens: tokens, palette: palette)
-                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                        .padding(14)
+                                } else if let patch = change.patch, !patch.isEmpty {
+                                    let parsed = parseCache.diff(key: detailKey, patch: patch)
+                                    ForEach(parsed.items) { item in
+                                        switch item {
+                                        case .hunkHeader(_, let header):
+                                            Text(header)
+                                                .font(.system(size: theme.pointSize(.mono), design: .monospaced))
+                                                .foregroundStyle(p.tertiaryText)
+                                                .padding(.horizontal, 8)
+                                                .padding(.vertical, 4)
+                                                .frame(maxWidth: .infinity, alignment: .leading)
+                                                .background(theme.swiftUIColor("surface-sunken", fallback: p.surface))
+                                                .id(item.id)
+                                        case .row(let hunkId, let row, let tokenIndex):
+                                            let tokenLines = activeHighlights["hunk:\(hunkId)"]
+                                            let tokens = tokenIndex.flatMap { idx in
+                                                tokenLines.flatMap { idx < $0.count ? $0[idx] : nil }
+                                            }
+                                            diffItemRow(
+                                                row: row,
+                                                tokens: tokens,
+                                                path: path,
+                                                repoKey: repoKey,
+                                                comments: comments,
+                                                isHighlightedLine: ChatCodeReviewLogic.diffRowMatches(row, range: focusedRange),
+                                                palette: palette,
+                                                p: p
+                                            )
+                                            .id(item.id)
+                                        }
                                     }
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 1)
+                                    if change.truncated {
+                                        Text("Diff truncated to stay within review limits.")
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(p.tertiaryText)
+                                            .padding(10)
+                                    }
+                                } else {
+                                    Text("No textual diff available.")
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(p.tertiaryText)
+                                        .padding(14)
                                 }
-                            } else {
-                                Text("File content not captured (\(ChatCodeReviewLogic.formatBytes(treeFile.size))).")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(p.tertiaryText)
-                                    .padding(14)
+                            } else if let treeFile {
+                                if treeFile.binary {
+                                    Text("Binary file (\(ChatCodeReviewLogic.formatBytes(treeFile.size))).")
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(p.tertiaryText)
+                                        .padding(14)
+                                } else if let content = treeFile.content {
+                                    let lines = parseCache.lines(key: detailKey, content: content)
+                                    let tokenLines = activeHighlights["file"]
+                                    ForEach(lines.indices, id: \.self) { idx in
+                                        let lineNo = idx + 1
+                                        let line = lines[idx]
+                                        let tokens = tokenLines.flatMap { idx < $0.count ? $0[idx] : nil }
+                                        let isHighlighted = focusedRange?.contains(lineNo) == true
+                                        HStack(alignment: .top, spacing: 0) {
+                                            Text("\(lineNo)")
+                                                .font(.system(size: theme.pointSize(.mono), design: .monospaced))
+                                                .foregroundStyle(isHighlighted ? p.accent : p.tertiaryText)
+                                                .frame(width: 40, alignment: .trailing)
+                                                .padding(.trailing, 10)
+                                            highlightedText(line: line, tokens: tokens, palette: palette)
+                                                .frame(maxWidth: .infinity, alignment: .leading)
+                                        }
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 1)
+                                        .background(isHighlighted ? p.accent.opacity(0.14) : Color.clear)
+                                        .overlay(alignment: .leading) {
+                                            if isHighlighted {
+                                                Rectangle().fill(p.accent).frame(width: 2.5)
+                                            }
+                                        }
+                                        .id("file-line:\(lineNo)")
+                                    }
+                                } else {
+                                    Text("File content not captured (\(ChatCodeReviewLogic.formatBytes(treeFile.size))).")
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(p.tertiaryText)
+                                        .padding(14)
+                                }
+                            }
+                        }
+                        .textSelection(.enabled)
+                        .frame(minWidth: 360, alignment: .leading)
+                    }
+                    .onChange(of: scrollRequestToken, initial: true) { _, _ in
+                        guard let targetId = scrollTargetId else { return }
+                        DispatchQueue.main.async {
+                            withAnimation(.easeOut(duration: 0.18)) {
+                                scrollProxy.scrollTo(targetId, anchor: .center)
                             }
                         }
                     }
-                    .textSelection(.enabled)
-                    .frame(minWidth: 360, alignment: .leading)
                 }
                 .task(id: detailKey) {
-                    await highlight(detailKey: detailKey, path: path, change: change, treeFile: treeFile)
+                    await highlight(detailKey: detailKey, path: path, change: change, treeFile: treeFile, showingFullFile: showingFullFile)
                 }
             }
         } else {
@@ -563,6 +622,7 @@ struct ChatCodeInspectorView: View {
         path: String,
         repoKey: String,
         comments: [String: ChatCodeReviewLogic.LineComment],
+        isHighlightedLine: Bool,
         palette: CodePalette,
         p: NativePalette
     ) -> some View {
@@ -573,7 +633,14 @@ struct ChatCodeInspectorView: View {
         let isEditing = editingKey == "\(repoKey)::\(cKey)"
 
         VStack(alignment: .leading, spacing: 0) {
-            diffRow(row: row, tokens: tokens, palette: palette, p: p, hasComment: existingComment != nil) {
+            diffRow(
+                row: row,
+                tokens: tokens,
+                palette: palette,
+                p: p,
+                hasComment: existingComment != nil,
+                isHighlightedLine: isHighlightedLine
+            ) {
                 guard lineNumber > 0, row.kind != .meta, row.kind != .hunk else { return }
                 editingKey = "\(repoKey)::\(cKey)"
                 editingDraft = existingComment?.body ?? ""
@@ -682,6 +749,7 @@ struct ChatCodeInspectorView: View {
         palette: CodePalette,
         p: NativePalette,
         hasComment: Bool,
+        isHighlightedLine: Bool = false,
         onCommentTap: @escaping () -> Void
     ) -> some View {
         let prefix: String
@@ -714,10 +782,10 @@ struct ChatCodeInspectorView: View {
 
             Text(row.oldLine.map(String.init) ?? "")
                 .frame(width: 34, alignment: .trailing)
-                .foregroundStyle(p.tertiaryText)
+                .foregroundStyle(isHighlightedLine ? p.accent : p.tertiaryText)
             Text(row.newLine.map(String.init) ?? "")
                 .frame(width: 34, alignment: .trailing)
-                .foregroundStyle(p.tertiaryText)
+                .foregroundStyle(isHighlightedLine ? p.accent : p.tertiaryText)
             Text(prefix)
                 .frame(width: 16, alignment: .center)
                 .foregroundStyle(gutterFg)
@@ -727,7 +795,12 @@ struct ChatCodeInspectorView: View {
         .font(.system(size: theme.pointSize(.mono), design: .monospaced))
         .padding(.horizontal, 6)
         .padding(.vertical, 1.5)
-        .background(bg)
+        .background(isHighlightedLine ? p.accent.opacity(0.16) : bg)
+        .overlay(alignment: .leading) {
+            if isHighlightedLine {
+                Rectangle().fill(p.accent).frame(width: 2.5)
+            }
+        }
     }
 
     private func commitsPopoverView(commits: [API.CodeCommit], p: NativePalette) -> some View {
@@ -776,13 +849,83 @@ struct ChatCodeInspectorView: View {
             .font(.system(size: theme.pointSize(.mono), design: .monospaced))
     }
 
-    private func highlight(detailKey: String, path: String, change: API.ChatCodeChange?, treeFile: API.CodeReviewFile?) async {
+    private func applyFocusCodeFile(
+        _ focus: ChatCodeReviewLogic.FileFocusTarget,
+        reviews: [API.CodeReview],
+        reviewsLoaded: Bool,
+        preferredRepo: String?
+    ) {
+        guard focus.token != lastAppliedFocusToken else { return }
+        if let match = ChatCodeReviewLogic.resolveFile(focus.reference, in: reviews, preferredRepo: preferredRepo) {
+            lastAppliedFocusToken = focus.token
+            selectedRepo = match.repository
+            mode = .branch
+            selectedPathByRepo[match.repository] = match.path
+            if !match.inChanges && match.inTree {
+                showAllTreeFiles = true
+            }
+            let targetLine = focus.reference.line
+            if let line = targetLine {
+                let end = max(line, focus.reference.endLine ?? line)
+                highlightedLineRangeByPath[match.path] = line...end
+            } else {
+                highlightedLineRangeByPath.removeValue(forKey: match.path)
+            }
+
+            let review = reviews.first(where: { $0.repository == match.repository })
+            let change = review?.files.first(where: { $0.path == match.path })
+            let treeFile = review?.tree?.first(where: { $0.path == match.path })
+
+            if let line = targetLine {
+                if let patch = change?.patch, !patch.isEmpty {
+                    let items = ChatCodeReviewLogic.flattenHunks(RunFilesLogic.parseHunks(patch))
+                    if let diffId = ChatCodeReviewLogic.diffScrollItemID(forLine: line, in: items) {
+                        showFullFilePaths.remove(match.path)
+                        scrollTargetId = diffId
+                        scrollRequestToken += 1
+                    } else if treeFile?.content != nil {
+                        showFullFilePaths.insert(match.path)
+                        scrollTargetId = "file-line:\(line)"
+                        scrollRequestToken += 1
+                    } else {
+                        showFullFilePaths.remove(match.path)
+                        scrollTargetId = items.first?.id
+                        scrollRequestToken += 1
+                    }
+                } else if treeFile?.content != nil {
+                    showFullFilePaths.insert(match.path)
+                    scrollTargetId = "file-line:\(line)"
+                    scrollRequestToken += 1
+                }
+            } else {
+                showFullFilePaths.remove(match.path)
+                scrollTargetId = nil
+            }
+            return
+        }
+
+        guard reviewsLoaded else { return }
+        lastAppliedFocusToken = focus.token
+        let ref = focus.reference
+        if FileManager.default.fileExists(atPath: ref.path) {
+            NSWorkspace.shared.open(URL(fileURLWithPath: ref.path))
+        } else {
+            context.copyToClipboard(ref.copyableReference)
+            context.showToast(ToastItemModel(
+                id: "code.file.missing",
+                title: "Not in branch snapshot — copied \(ref.displayLabel)",
+                tone: .neutral
+            ))
+        }
+    }
+
+    private func highlight(detailKey: String, path: String, change: API.ChatCodeChange?, treeFile: API.CodeReviewFile?, showingFullFile: Bool) async {
         if highlightedDetailKey == detailKey && !highlightedLines.isEmpty { return }
         highlightedDetailKey = detailKey
         highlightedLines = [:]
         guard let language = RunFilesLogic.language(forPath: path) else { return }
 
-        if let patch = change?.patch, !patch.isEmpty {
+        if !showingFullFile, let patch = change?.patch, !patch.isEmpty {
             let hunks = parseCache.diff(key: detailKey, patch: patch).hunks
             var collected: [String: [[CodeToken]]] = [:]
             var pending = 0
