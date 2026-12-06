@@ -392,6 +392,8 @@ struct ChatChartCardView: View {
 struct ChatMapCardView: View {
     let spec: ChatMapSpec
 
+    @Environment(\.openURL) private var openURL
+
     var body: some View {
         let b = spec.bounds
         let region = MKCoordinateRegion(
@@ -408,6 +410,7 @@ struct ChatMapCardView: View {
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
+                directionsControl
             }
             Map(initialPosition: .region(region)) {
                 ForEach(spec.pins) { pin in
@@ -424,6 +427,37 @@ struct ChatMapCardView: View {
         }
         .padding(12)
         .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    /// Hands a pin to Apple Maps for turn-by-turn directions from the current location. Pins in a
+    /// chat map are usually alternatives (places to pick from), not an ordered trip, so each pin
+    /// gets its own directions rather than one multi-stop route.
+    @ViewBuilder
+    private var directionsControl: some View {
+        if spec.pins.count == 1, let pin = spec.pins.first,
+           let url = IOSCalendarStyle.appleMapsDirectionsURL(lat: pin.lat, lng: pin.lon) {
+            Button {
+                openURL(url)
+            } label: {
+                Label("Directions", systemImage: "arrow.triangle.turn.up.right.diamond.fill")
+                    .font(.caption.weight(.semibold))
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+        } else if spec.pins.count > 1 {
+            Menu {
+                ForEach(spec.pins) { pin in
+                    if let url = IOSCalendarStyle.appleMapsDirectionsURL(lat: pin.lat, lng: pin.lon) {
+                        Button(pin.label) { openURL(url) }
+                    }
+                }
+            } label: {
+                Label("Directions", systemImage: "arrow.triangle.turn.up.right.diamond.fill")
+                    .font(.caption.weight(.semibold))
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+        }
     }
 }
 
