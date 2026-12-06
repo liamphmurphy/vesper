@@ -459,3 +459,96 @@ func TestSavedQueriesCRUDAndBrowseTableSQLiRejection(t *testing.T) {
 		t.Fatalf("expected ValidationError for injected sortDir, got %v", err)
 	}
 }
+
+func TestVesperLocalBlocksSuperuserEscapesAndSensitiveTables(t *testing.T) {
+	ctx := context.Background()
+	svc, _, ws, userID := seedFixture(t, false)
+
+	// Session must run as the dedicated non-superuser role vesper_ro.
+	res, err := svc.RunQuery(ctx, ws, userID, BuiltinVesperLocalID, QueryRequest{
+		SQL:           "SELECT current_user, current_setting('is_superuser')",
+		ReadOnly:      true,
+		ForceReadOnly: true,
+	})
+	if err != nil {
+		t.Fatalf("session identity query failed: %v", err)
+	}
+	if len(res.Rows) != 1 || res.Rows[0][0] != "vesper_ro" || res.Rows[0][1] != "off" {
+		t.Fatalf("unexpected session identity: %+v", res.Rows)
+	}
+
+	// Host file read, command execution, role escalation, and sensitive tables/columns must all be denied.
+	blockedQueries := []string{
+		"SELECT pg_read_file('/etc/passwd')",
+		"SELECT pg_ls_dir('/')",
+		"COPY (SELECT 1) TO PROGRAM 'true'",
+		"RESET ROLE; SELECT pg_read_file('/etc/passwd')",
+		"SET ROLE vesper",
+		"SELECT * FROM secrets",
+		"SELECT * FROM sign_ins",
+		"SELECT * FROM agent_tokens",
+		"SELECT * FROM browser_sessions",
+		"SELECT * FROM db_studio_connections",
+		"SELECT * FROM user_secrets",
+		"SELECT * FROM connectors",
+		"SELECT password_hash FROM users",
+		"SELECT * FROM users",
+		"SELECT execution_token FROM runs",
+		"SELECT execution_token FROM run_turns",
+	}
+	for _, sqlText := range blockedQueries {
+		if _, err := svc.RunQuery(ctx, ws, userID, BuiltinVesperLocalID, QueryRequest{
+			SQL:           sqlText,
+			ReadOnly:      true,
+			ForceReadOnly: true,
+		}); err == nil {
+			t.Errorf("expected query %q to be denied on vesper:local, but it succeeded", sqlText)
+		}
+	}
+
+	// EXPLAIN ANALYZE must also run as vesper_ro and reject pg_read_file / sensitive tables.
+	for _, sqlText := range []string{
+		"SELECT pg_read_file('/etc/passwd')",
+		"SELECT * FROM secrets",
+		"SELECT password_hash FROM users",
+	} {
+		if _, err := svc.ExplainQuery(ctx, ws, userID, BuiltinVesperLocalID, sqlText, true); err == nil {
+			t.Errorf("expected ExplainQuery(analyze=true) for %q to be denied on vesper:local, but it succeeded", sqlText)
+		}
+	}
+
+	// InspectSchema must not expose excluded tables or excluded columns.
+	sg, err := svc.InspectSchema(ctx, ws, userID, BuiltinVesperLocalID)
+	if err != nil {
+		t.Fatalf("InspectSchema: %v", err)
+	}
+	for _, tbl := range sg.Tables {
+		switch tbl.Name {
+		case "secrets", "sign_ins", "agent_tokens", "user_secrets", "db_studio_connections", "connectors":
+			t.Errorf("InspectSchema exposed sensitive table %q", tbl.Name)
+		case "users":
+			for _, col := range tbl.Columns {
+				if col.Name == "password_hash" {
+					t.Errorf("InspectSchema exposed users.password_hash")
+				}
+			}
+		case "runs", "run_turns":
+			for _, col := range tbl.Columns {
+				if col.Name == "execution_token" {
+					t.Errorf("InspectSchema exposed %s.execution_token", tbl.Name)
+				}
+			}
+		}
+	}
+
+	// BrowseTable on users must succeed and omit password_hash.
+	browseRes, err := svc.BrowseTable(ctx, ws, userID, BuiltinVesperLocalID, "public", "users", 10, 0, "email", "ASC")
+	if err != nil {
+		t.Fatalf("BrowseTable(users): %v", err)
+	}
+	for _, col := range browseRes.Columns {
+		if col == "password_hash" {
+			t.Fatalf("BrowseTable(users) returned password_hash")
+		}
+	}
+}

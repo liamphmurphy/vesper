@@ -24,6 +24,7 @@ import (
 
 	"github.com/liamphmurphy/vesper/server/internal/apperr"
 	"github.com/liamphmurphy/vesper/server/internal/customapps"
+	"github.com/liamphmurphy/vesper/server/internal/db"
 	"github.com/liamphmurphy/vesper/server/internal/secrets"
 )
 
@@ -318,15 +319,17 @@ func (s *Service) TestConnection(ctx context.Context, ws, userID uuid.UUID, conn
 	}, nil
 }
 
-func (s *Service) testPostgres(ctx context.Context, rc *resolvedConn) (string, error) {
+func (s *Service) connectPostgres(ctx context.Context, rc *resolvedConn) (*pgx.Conn, error) {
 	if rc.useVesperPool {
-		var version string
-		if err := s.Pool.QueryRow(ctx, "SELECT version()").Scan(&version); err != nil {
-			return "", err
-		}
-		return version, nil
+		// Always authenticate as the dedicated non-superuser read-only role
+		// (vesper_ro) rather than using s.Pool's privileged superuser role.
+		return db.ConnectReadOnly(ctx, s.Pool)
 	}
-	conn, err := pgx.Connect(ctx, rc.pgDSN)
+	return pgx.Connect(ctx, rc.pgDSN)
+}
+
+func (s *Service) testPostgres(ctx context.Context, rc *resolvedConn) (string, error) {
+	conn, err := s.connectPostgres(ctx, rc)
 	if err != nil {
 		return "", err
 	}
@@ -380,31 +383,19 @@ func (s *Service) inspectPostgresSchema(ctx context.Context, rc *resolvedConn) (
 		ForeignKeys:  []ForeignKeyEdge{},
 	}
 
-	var tx pgx.Tx
-	var closeFn func()
-	if rc.useVesperPool {
-		var err error
-		tx, err = s.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
-		if err != nil {
-			return sg, fmt.Errorf("dbstudio: begin inspect tx: %w", err)
-		}
-		closeFn = func() { _ = tx.Rollback(ctx) }
-	} else {
-		conn, err := pgx.Connect(ctx, rc.pgDSN)
-		if err != nil {
-			return sg, fmt.Errorf("dbstudio: connect postgres: %w", err)
-		}
-		tx, err = conn.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
-		if err != nil {
-			_ = conn.Close(ctx)
-			return sg, fmt.Errorf("dbstudio: begin inspect tx: %w", err)
-		}
-		closeFn = func() {
-			_ = tx.Rollback(ctx)
-			_ = conn.Close(ctx)
-		}
+	conn, err := s.connectPostgres(ctx, rc)
+	if err != nil {
+		return sg, fmt.Errorf("dbstudio: connect postgres: %w", err)
 	}
-	defer closeFn()
+	tx, err := conn.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		_ = conn.Close(ctx)
+		return sg, fmt.Errorf("dbstudio: begin inspect tx: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback(ctx)
+		_ = conn.Close(ctx)
+	}()
 
 	type tableKey struct {
 		schema string
@@ -509,6 +500,12 @@ func (s *Service) inspectPostgresSchema(ctx context.Context, rc *resolvedConn) (
 		); err != nil {
 			fkRows.Close()
 			return sg, err
+		}
+		if _, ok := tableIdx[tableKey{schema: fk.FromSchema, name: fk.FromTable}]; !ok {
+			continue
+		}
+		if _, ok := tableIdx[tableKey{schema: fk.ToSchema, name: fk.ToTable}]; !ok {
+			continue
 		}
 		sg.ForeignKeys = append(sg.ForeignKeys, fk)
 		fkByCol[colKey{schema: fk.FromSchema, table: fk.FromTable, col: fk.FromColumn}] = fk
@@ -854,33 +851,19 @@ func (s *Service) runPostgresQuery(ctx context.Context, rc *resolvedConn, sqlTex
 		txOpts.AccessMode = pgx.ReadOnly
 	}
 
-	var (
-		tx      pgx.Tx
-		closeFn func()
-		err     error
-	)
-	if rc.useVesperPool {
-		tx, err = s.Pool.BeginTx(ctx, txOpts)
-		if err != nil {
-			return out, fmt.Errorf("dbstudio: begin tx: %w", err)
-		}
-		closeFn = func() { _ = tx.Rollback(ctx) }
-	} else {
-		conn, cerr := pgx.Connect(ctx, rc.pgDSN)
-		if cerr != nil {
-			return out, fmt.Errorf("dbstudio: connect postgres: %w", cerr)
-		}
-		tx, err = conn.BeginTx(ctx, txOpts)
-		if err != nil {
-			_ = conn.Close(ctx)
-			return out, fmt.Errorf("dbstudio: begin tx: %w", err)
-		}
-		closeFn = func() {
-			_ = tx.Rollback(ctx)
-			_ = conn.Close(ctx)
-		}
+	conn, cerr := s.connectPostgres(ctx, rc)
+	if cerr != nil {
+		return out, fmt.Errorf("dbstudio: connect postgres: %w", cerr)
 	}
-	defer closeFn()
+	tx, err := conn.BeginTx(ctx, txOpts)
+	if err != nil {
+		_ = conn.Close(ctx)
+		return out, fmt.Errorf("dbstudio: begin tx: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback(ctx)
+		_ = conn.Close(ctx)
+	}()
 
 	if _, err := tx.Exec(ctx, fmt.Sprintf("SET LOCAL statement_timeout = '%dms'", timeoutMS)); err != nil {
 		return out, fmt.Errorf("dbstudio: set statement_timeout: %w", err)
@@ -1204,7 +1187,18 @@ func (s *Service) BrowseTable(ctx context.Context, ws, userID uuid.UUID, connKey
 	}
 
 	var q strings.Builder
-	q.WriteString("SELECT * FROM ")
+	q.WriteString("SELECT ")
+	if len(matched.Columns) > 0 {
+		for i, c := range matched.Columns {
+			if i > 0 {
+				q.WriteString(", ")
+			}
+			q.WriteString(quoteIdent(c.Name))
+		}
+	} else {
+		q.WriteByte('*')
+	}
+	q.WriteString(" FROM ")
 	q.WriteString(targetRef)
 	if sortCol != "" {
 		q.WriteString(" ORDER BY ")
@@ -1284,34 +1278,20 @@ func (s *Service) explainPostgres(ctx context.Context, rc *resolvedConn, sqlText
 		Hints:   []string{},
 	}
 
-	var (
-		tx      pgx.Tx
-		closeFn func()
-		err     error
-	)
-	if rc.useVesperPool {
-		tx, err = s.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
-		if err != nil {
-			return plan, fmt.Errorf("dbstudio: begin explain tx: %w", err)
-		}
-		closeFn = func() { _ = tx.Rollback(ctx) }
-	} else {
-		conn, cerr := pgx.Connect(ctx, rc.pgDSN)
-		if cerr != nil {
-			return plan, fmt.Errorf("dbstudio: connect postgres: %w", cerr)
-		}
-		tx, err = conn.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
-		if err != nil {
-			_ = conn.Close(ctx)
-			return plan, fmt.Errorf("dbstudio: begin explain tx: %w", err)
-		}
-		closeFn = func() {
-			_ = tx.Rollback(ctx)
-			_ = conn.Close(ctx)
-		}
+	conn, cerr := s.connectPostgres(ctx, rc)
+	if cerr != nil {
+		return plan, fmt.Errorf("dbstudio: connect postgres: %w", cerr)
+	}
+	tx, err := conn.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		_ = conn.Close(ctx)
+		return plan, fmt.Errorf("dbstudio: begin explain tx: %w", err)
 	}
 	// Always roll back EXPLAIN transactions so even ANALYZE can never persist changes.
-	defer closeFn()
+	defer func() {
+		_ = tx.Rollback(ctx)
+		_ = conn.Close(ctx)
+	}()
 
 	if _, err := tx.Exec(ctx, "SET LOCAL statement_timeout = '15000ms'"); err != nil {
 		return plan, err
