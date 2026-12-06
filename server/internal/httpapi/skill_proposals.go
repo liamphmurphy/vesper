@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -14,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/liamphmurphy/vesper/server/internal/agentdef"
-	"github.com/liamphmurphy/vesper/server/internal/agents"
 	"github.com/liamphmurphy/vesper/server/internal/skillproposals"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 )
@@ -30,83 +28,8 @@ func (s *Server) skillProposalsService() *skillproposals.Service {
 	return s.skillProposalsSvc
 }
 
-// mergeOverrideSkill applies a skill proposal onto an existing project override
-// using read-modify-write so previously approved skills and other override
-// settings are preserved.
-func (s *Server) mergeOverrideSkill(ctx context.Context, ws, userID uuid.UUID, prop skillproposals.Proposal) error {
-	var o agentdef.Override
-	if s.Q != nil {
-		ag, err := s.Q.GetAgentByHandle(ctx, store.GetAgentByHandleParams{WorkspaceID: ws, Handle: prop.TargetID})
-		if err != nil {
-			return err
-		}
-		pr, err := s.Q.GetProjectByKey(ctx, store.GetProjectByKeyParams{WorkspaceID: ws, Key: prop.ProjectKey})
-		if err != nil {
-			return err
-		}
-		row, err := s.Q.GetOverride(ctx, store.GetOverrideParams{AgentID: ag.ID, ProjectID: pr.ID})
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
-		if err == nil {
-			decoded, derr := agents.DecodeOverride(row.Spec)
-			if derr != nil {
-				return derr
-			}
-			o = decoded
-		}
-	}
-
-	if prop.Kind == "curator_cleanup" {
-		o.SkillsAdd = slices.DeleteFunc(o.SkillsAdd, func(sk agentdef.Skill) bool {
-			return sk.Name == prop.Name
-		})
-		if !slices.Contains(o.SkillsRemove, prop.Name) {
-			o.SkillsRemove = append(o.SkillsRemove, prop.Name)
-		}
-	} else {
-		replaces := strings.TrimSpace(prop.ReplacesSkill)
-		o.SkillsAdd = slices.DeleteFunc(o.SkillsAdd, func(sk agentdef.Skill) bool {
-			return sk.Name == prop.Name || (replaces != "" && sk.Name == replaces)
-		})
-		o.SkillsRemove = slices.DeleteFunc(o.SkillsRemove, func(name string) bool {
-			return name == prop.Name
-		})
-		if replaces != "" && replaces != prop.Name && !slices.Contains(o.SkillsRemove, replaces) {
-			o.SkillsRemove = append(o.SkillsRemove, replaces)
-		}
-		o.SkillsAdd = append(o.SkillsAdd, agentdef.Skill{
-			Name:        prop.Name,
-			Description: prop.Description,
-			Body:        prop.Body,
-		})
-	}
-	return s.Agents.SetOverride(ctx, ws, userID, prop.TargetID, prop.ProjectKey, o)
-}
-
 func (s *Server) applyApprovedSkillProposal(ctx context.Context, ws, userID uuid.UUID, prop skillproposals.Proposal) error {
 	svc := s.skillProposalsService()
-	if prop.Scope == "project" && prop.ProjectKey != "" && s.Agents != nil {
-		if err := s.mergeOverrideSkill(ctx, ws, userID, prop); err != nil {
-			return err
-		}
-		projectTarget := strings.TrimSpace(prop.TargetID) + ":" + strings.TrimSpace(prop.ProjectKey)
-		if prop.Kind == "curator_cleanup" {
-			return svc.DisableActiveSkillByName(ctx, ws, "project", projectTarget, prop.Name)
-		}
-		propID := prop.ID
-		_, err := svc.UpsertActiveSkill(ctx, skillproposals.ActiveSkill{
-			WorkspaceID:      ws,
-			Scope:            "project",
-			TargetID:         projectTarget,
-			Name:             prop.Name,
-			Description:      prop.Description,
-			Body:             prop.Body,
-			SourceProposalID: &propID,
-		})
-		return err
-	}
-
 	normScope, normTarget := skillproposals.NormalizeScope(prop.Scope, prop.TargetID)
 	if prop.Kind == "curator_cleanup" {
 		return svc.DisableActiveSkillByName(ctx, ws, normScope, normTarget, prop.Name)

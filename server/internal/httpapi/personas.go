@@ -97,16 +97,12 @@ func (s *Server) toPersonas(ctx context.Context, rows []store.Persona) ([]api.Pe
 	for _, c := range counts {
 		n[c.PersonaID] = int(c.N)
 	}
-	work, err := s.personas().WorkRecords(ctx, personaOwner(ctx))
-	if err != nil {
-		return nil, err
-	}
 	for _, p := range rows {
 		suggestFollowups, codeMode := p.SuggestFollowups, p.CodeMode
 		item := api.Persona{
 			Id: p.ID, Name: p.Name, Tone: api.PersonaTone(p.Tone), Color: p.Color, AvatarUrl: personaAvatarURL(p), CharacterSvg: p.CharacterSvg,
 			CustomInstructions: p.CustomInstructions, Capabilities: *toPersonaCapabilities(p), PrGates: toAPIPersonaPRGates(p.PrGates), VmDeps: toAPIPersonaVMDeps(p.VmDeps, p.CanCode), Repos: reposOrEmpty(p.Repos), IsDefault: p.IsDefault, ChatCount: n[p.ID], LastUsedAt: p.LastUsedAt,
-			InChatList: p.InChatList, SuggestFollowups: &suggestFollowups, CodeMode: &codeMode, Work: api.PersonaWork(personas.WorkNone),
+			InChatList: p.InChatList, SuggestFollowups: &suggestFollowups, CodeMode: &codeMode,
 			Voice:    toPersonaVoice(p),
 			Revision: int(p.Revision), CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt,
 		}
@@ -117,13 +113,6 @@ func (s *Server) toPersonas(ctx context.Context, rows []store.Persona) ([]api.Pe
 		if p.DefaultEffort != "" {
 			e := api.ChatEffort(p.DefaultEffort)
 			item.DefaultEffort = &e
-		}
-		if a, ok := work[p.ID]; ok {
-			item.Handle = &a.Handle
-			if item.Work = api.PersonaWork(personas.WorkOf(&a)); item.Work != personas.WorkNone {
-				model, status := a.Model, api.PersonaWorkStatus(a.Status)
-				item.WorkModel, item.WorkStatus = &model, &status
-			}
 		}
 		out = append(out, item)
 	}
@@ -222,12 +211,6 @@ func (s *Server) UpdatePersona(ctx context.Context, req api.UpdatePersonaRequest
 	})
 	if err != nil {
 		return nil, err
-	}
-	if b.Work != nil {
-		u, _, _ := me(ctx)
-		if p, _, err = s.personas().SetWork(ctx, personaOwner(ctx), req.Id, string(*b.Work), u.ID); err != nil {
-			return nil, err
-		}
 	}
 	out, err := s.toPersona(ctx, p)
 	return api.UpdatePersona200JSONResponse(out), err

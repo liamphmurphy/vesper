@@ -21,9 +21,10 @@ func TestCustomAppInvokeSQLBatchAndNixProfileEndpoints(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv := &Server{
-		Pool:         pool,
-		Q:            store.New(pool),
-		AnonymousAPI: true,
+		Pool:                          pool,
+		Q:                             store.New(pool),
+		AnonymousAPI:                  true,
+		CustomAppNixAllowHostFallback: true,
 		CustomAppNixResolve: func(_ context.Context, pkg string) (string, error) {
 			return t.TempDir(), nil
 		},

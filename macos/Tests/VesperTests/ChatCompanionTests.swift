@@ -24,8 +24,7 @@ struct ChatCompanionTests {
             revision: 1,
             tone: .playful,
             updatedAt: "2026-11-01T00:00:00Z",
-            voice: API.PersonaVoice(mode: voiceMode, name: "", style: ""),
-            work: .none
+            voice: API.PersonaVoice(mode: voiceMode, name: "", style: "")
         )
     }
 

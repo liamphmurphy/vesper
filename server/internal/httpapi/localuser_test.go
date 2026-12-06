@@ -81,7 +81,7 @@ func TestFreshBootHasOnlyTheOwnerAndFullyEnabledAssistant(t *testing.T) {
 		t.Fatal(err)
 	}
 	var boot struct {
-		Users, Agents, Projects, Epics, Labels []json.RawMessage
+		Users, Projects, Epics, Labels []json.RawMessage
 	}
 	rec := get(h, "/api/v1/bootstrap")
 	if rec.Code != http.StatusOK {
@@ -90,7 +90,7 @@ func TestFreshBootHasOnlyTheOwnerAndFullyEnabledAssistant(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &boot); err != nil {
 		t.Fatal(err)
 	}
-	if len(boot.Users) != 1 || len(boot.Agents)+len(boot.Projects)+len(boot.Epics)+len(boot.Labels) != 0 {
+	if len(boot.Users) != 1 || len(boot.Projects)+len(boot.Epics)+len(boot.Labels) != 0 {
 		t.Fatalf("fresh boot contains demo data: %s", rec.Body)
 	}
 	me, err := s.Q.GetLocalUser(ctx)

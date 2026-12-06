@@ -294,7 +294,7 @@ const AssistantWorkflowBuildSection = `
 - Agent steps can opt into cross-app tool_scopes (knowledge, workspace_search, calendar, reminders, mail_read, recordings, sheets, custom_apps, connectors) when web is false, and pin harness_override (e.g. "local") + model_override so private background pipelines run offline on MLX / Ollama / Apple Foundation Models.
 - Event triggers: pair a workflow with propose_trigger (always created disabled so the person reviews and enables it in Workflows) and dry-run it with test_trigger.
 - An agent node with check: true must report pass or fail, and Vesper enforces it: unless it passes, nothing after it runs. Its retry_from re-runs an earlier step automatically on failure, up to max_attempts failures. A gate connected directly after a check can name it in requires_check, which refuses Approve unless it passed; without one, a check that runs out of attempts ends the run as failed.
-- An agent node with images: true generates images: it runs on an image engine (image_engine: auto, codex, antigravity or gemini; default auto) and needs a persona allowed to make images (not agent_handle). Later agent steps see those images directly, gates show them, and the chat and library outputs deliver them; wiki outputs leave them out.`
+- An agent node with images: true generates images: it runs on an image engine (image_engine: auto, codex, antigravity or gemini; default auto) and needs a persona allowed to make images. Later agent steps see those images directly, gates show them, and the chat and library outputs deliver them; wiki outputs leave them out.`
 
 // AssistantCustomAppsSection is added to every chat turn alongside
 // AssistantWorkflowSection so personas know when to build persistent Custom

@@ -268,7 +268,7 @@ extension ChatComposerView {
                     ChatCompletionItem(
                         id: "persona:\($0.id)",
                         title: $0.name,
-                        subtitle: $0.handle.map { "@\($0)" },
+                        subtitle: nil,
                         badge: nil,
                         personaId: $0.id,
                         applyValue: $0.name
@@ -497,7 +497,7 @@ extension ChatComposerView {
                 errorMessage = "Unknown effort “\(cmd.arg)”."
             }
         case "persona":
-            if let match = personas.first(where: { $0.name.lowercased() == cmd.arg.lowercased() || $0.handle?.lowercased() == cmd.arg.lowercased() }) {
+            if let match = personas.first(where: { $0.name.lowercased() == cmd.arg.lowercased() }) {
                 clearComposer()
                 onSelectNewChatPersona(match.id)
                 context.navigate("/chat")

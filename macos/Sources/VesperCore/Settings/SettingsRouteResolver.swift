@@ -36,20 +36,15 @@ public enum SettingsPane: String, CaseIterable, Sendable, Hashable, Codable {
     case updates
 }
 
-public enum SettingsPersonaFilter: String, CaseIterable, Sendable, Equatable, Hashable {
-    case all, chat, tickets
-}
-
 public enum SettingsSecretsTab: String, CaseIterable, Sendable, Equatable, Hashable {
     case provider, api
 }
 
-/// Typed destination resolved from `/settings*`, `/customization*`, `/memory`, `/personas`, or `/agents`.
+/// Typed destination resolved from `/settings*`, `/customization*`, `/memory`, or `/personas`.
 public enum SettingsDestination: Sendable, Equatable {
     case pane(
         pane: SettingsPane,
         personaId: String? = nil,
-        personaFilter: SettingsPersonaFilter = .all,
         memoryFocusId: String? = nil,
         secretsTab: SettingsSecretsTab = .provider,
         secretId: String? = nil,
@@ -60,13 +55,13 @@ public enum SettingsDestination: Sendable, Equatable {
     case spaceRedirect(projectKey: String?)
 
     public var pane: SettingsPane? {
-        if case .pane(let pane, _, _, _, _, _, _, _, _) = self { return pane }
+        if case .pane(let pane, _, _, _, _, _, _, _) = self { return pane }
         return nil
     }
 }
 
 /// Swift port of `web/lib/settings-nav.ts` plus `/settings/runner`, `/settings/projects`,
-/// `/customization*`, `/memory`, `/personas`, and `/agents` link resolution.
+/// `/customization*`, `/memory`, and `/personas` link resolution.
 public enum SettingsRouteResolver {
     public static let defaultPane: SettingsPane = .you
 
@@ -106,7 +101,7 @@ public enum SettingsRouteResolver {
         .appearance: "theme dark light mode font text size palette colors harness activity",
         .memory: "memories facts import export forget everything",
         .promptTemplates: "prompt templates slash commands macros snippets clipboard variables",
-        .personas: "personas agents models roles permissions tickets",
+        .personas: "personas models roles permissions capabilities",
         .secrets: "provider credentials api secrets keys tokens oauth anthropic openai google github ssh pat",
         .connectors: "mcp servers tools oauth integration",
         .messagingBridge: "messaging bridge imessage signal sms triage allowlist quiet hours alerts mobile",
@@ -116,7 +111,7 @@ public enum SettingsRouteResolver {
         .localModels: "local offline ollama mlx lmstudio apple intelligence foundation models privacy lock",
         .runners: "runner backends microvm docker fake concurrency slots host folders environment test",
         .devWorkspace: "nix lazyvim neovim tmux gitconfig container ssh dev",
-        .spaces: "space memory overrides skills project instructions",
+        .spaces: "space memory isolation instructions",
         .signIn: "password authentication login browser session",
         .backups: "export archive zip migrate move restore instance encrypt encryption password time machine",
         .general: "menu bar dock login launch layout tabs",
@@ -155,17 +150,6 @@ public enum SettingsRouteResolver {
         if path == "/personas" {
             return resolveSettingsQuery(items, hash: hash, forcedSection: "personas")
         }
-        // Only exact `/agents` moved to Settings; `/agents/:handle` stays the agent editor.
-        if path == "/agents" {
-            var patched = items.filter { $0.name != "section" && $0.name != "filter" }
-            patched.append(URLQueryItem(name: "section", value: "personas"))
-            if let existingFilter = queryValue("filter", in: items), !existingFilter.isEmpty {
-                patched.append(URLQueryItem(name: "filter", value: existingFilter))
-            } else {
-                patched.append(URLQueryItem(name: "filter", value: "tickets"))
-            }
-            return resolveSettingsQuery(patched, hash: hash)
-        }
         if path == "/customization" || path.hasPrefix("/customization/") {
             return resolveCustomization(items, hash: hash)
         }
@@ -193,17 +177,14 @@ public enum SettingsRouteResolver {
 
     private static func resolveCustomization(_ items: [URLQueryItem], hash: String) -> SettingsDestination {
         if let space = nonEmpty(queryValue("space", in: items)) {
-            let normHash = normalizeHash(hash)
-            return .pane(pane: .spaces, spaceId: space, anchor: normHash == "overrides" ? "overrides" : nil)
+            return .pane(pane: .spaces, spaceId: space)
         }
         if let who = nonEmpty(queryValue("who", in: items)) {
             switch who {
             case "person":
                 return .pane(pane: .you)
             case "personas":
-                return .pane(pane: .personas, personaFilter: .all)
-            case "agents":
-                return .pane(pane: .personas, personaFilter: .tickets)
+                return .pane(pane: .personas)
             case "connectors":
                 return .pane(pane: .connectors)
             case "secrets":
@@ -236,13 +217,13 @@ public enum SettingsRouteResolver {
                 if let personaId = nonEmpty(queryValue("persona", in: items)) {
                     return .pane(pane: .personas, personaId: personaId)
                 }
-                return .pane(pane: .personas, personaFilter: parsePersonaFilter(queryValue("filter", in: items)))
+                return .pane(pane: .personas)
             }
             if section == "persona" {
                 if let personaId = nonEmpty(queryValue("persona", in: items)) ?? nonEmpty(queryValue("id", in: items)) {
                     return .pane(pane: .personas, personaId: personaId)
                 }
-                return .pane(pane: .personas, personaFilter: .all)
+                return .pane(pane: .personas)
             }
             if section == "secrets" {
                 let secretId = nonEmpty(queryValue("secret", in: items))
@@ -255,7 +236,7 @@ public enum SettingsRouteResolver {
                 return .pane(pane: .workspace, anchor: anchor)
             }
             if section == "spaces" {
-                return .pane(pane: .spaces, spaceId: nonEmpty(queryValue("space", in: items)), anchor: normHash == "overrides" ? "overrides" : nil)
+                return .pane(pane: .spaces, spaceId: nonEmpty(queryValue("space", in: items)))
             }
         }
 
@@ -266,7 +247,7 @@ public enum SettingsRouteResolver {
             return .pane(pane: .memory, memoryFocusId: focusId)
         }
         if let spaceId = nonEmpty(queryValue("space", in: items)) {
-            return .pane(pane: .spaces, spaceId: spaceId, anchor: normHash == "overrides" ? "overrides" : nil)
+            return .pane(pane: .spaces, spaceId: spaceId)
         }
         if let secretId = nonEmpty(queryValue("secret", in: items)) {
             return .pane(pane: .secrets, secretsTab: .api, secretId: secretId)
@@ -276,11 +257,10 @@ public enum SettingsRouteResolver {
         case "workspace": return .pane(pane: .workspace)
         case "spaces": return .pane(pane: .spaces)
         case "memory": return .pane(pane: .memory)
-        case "personas": return .pane(pane: .personas, personaFilter: .all)
+        case "personas": return .pane(pane: .personas)
         case "secrets": return .pane(pane: .secrets, secretsTab: .provider)
         case "images": return .pane(pane: .workspace, anchor: "images")
         case "media": return .pane(pane: .workspace, anchor: "media")
-        case "overrides": return .pane(pane: .spaces, anchor: "overrides")
         default:
             if let pane = simpleWebSections[normHash] ?? macSections[normHash] {
                 return .pane(pane: pane)
@@ -311,11 +291,6 @@ public enum SettingsRouteResolver {
     private static func nonEmpty(_ s: String?) -> String? {
         guard let s, !s.isEmpty else { return nil }
         return s
-    }
-
-    private static func parsePersonaFilter(_ raw: String?) -> SettingsPersonaFilter {
-        guard let raw, let f = SettingsPersonaFilter(rawValue: raw) else { return .all }
-        return f
     }
 
     private static func normalizeHash(_ hash: String) -> String {

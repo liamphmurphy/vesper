@@ -626,10 +626,6 @@ func companionRouteBlocked(_ string, rawPath string) bool {
 		}
 	}
 	// Block nested sensitive sub-resources:
-	// - Agent MCP bearer token management: /api/v1/agents/{handle}/tokens...
-	if hasPathPrefix(p, "/api/v1/agents") && (strings.HasSuffix(p, "/tokens") || strings.Contains(p, "/tokens/")) {
-		return true
-	}
 	// - Media provider API key mutations: /api/v1/media/providers/{id}/secret
 	if hasPathPrefix(p, "/api/v1/media/providers") && (strings.HasSuffix(p, "/secret") || strings.Contains(p, "/secret/")) {
 		return true

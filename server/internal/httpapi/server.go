@@ -148,12 +148,15 @@ type Server struct {
 	CustomAppNixScratchDir string
 	// CustomAppNixDisableSandbox disables Seatbelt sandboxing for Nix jobs, for tests.
 	CustomAppNixDisableSandbox bool
-	customAppNix               *customapps.Nix
-	customAppNixOnce           sync.Once
-	customAppSvc               *customapps.Service
-	customAppSvcOnce           sync.Once
-	customAppVMMu              sync.RWMutex
-	customAppVM                customapps.VMBackend
+	// CustomAppNixAllowHostFallback opts into host-side Nix execution when no microVM
+	// backend is attached, for tests. Production leaves this false (fail-closed).
+	CustomAppNixAllowHostFallback bool
+	customAppNix                  *customapps.Nix
+	customAppNixOnce              sync.Once
+	customAppSvc                  *customapps.Service
+	customAppSvcOnce              sync.Once
+	customAppVMMu                 sync.RWMutex
+	customAppVM                   customapps.VMBackend
 	// GitHubAPIURL is GitHub's REST API for shipping approved pushes;
 	// api.github.com when empty (tests point elsewhere).
 	GitHubAPIURL string

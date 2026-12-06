@@ -104,10 +104,11 @@ func (s *Server) nixRunner() *customapps.Nix {
 			return
 		}
 		s.customAppNix = &customapps.Nix{
-			Pool:           s.Pool,
-			ScratchDir:     s.CustomAppNixScratchDir,
-			Resolve:        s.CustomAppNixResolve,
-			DisableSandbox: s.CustomAppNixDisableSandbox,
+			Pool:              s.Pool,
+			ScratchDir:        s.CustomAppNixScratchDir,
+			Resolve:           s.CustomAppNixResolve,
+			DisableSandbox:    s.CustomAppNixDisableSandbox,
+			AllowHostFallback: s.CustomAppNixAllowHostFallback,
 		}
 		if vm := s.customAppVMBackend(); vm != nil {
 			s.customAppNix.SetVM(vm)

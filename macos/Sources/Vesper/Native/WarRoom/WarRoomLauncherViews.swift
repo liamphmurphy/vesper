@@ -222,7 +222,7 @@ struct WarRoomLauncherForm: View {
                                     HStack(spacing: 8) {
                                         WorkPersonaAvatarView(
                                             id: persona.id,
-                                            handle: persona.handle,
+                                            handle: nil,
                                             name: persona.name,
                                             size: 24,
                                             preferCharacter: true
