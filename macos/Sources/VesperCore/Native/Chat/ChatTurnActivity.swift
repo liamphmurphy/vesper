@@ -970,53 +970,336 @@ public struct ChatTurnActivity: Sendable, Equatable {
     public static func statusOf(tool rawTool: String, input: JSONValue) -> ChatStatusInfo {
         let tool = bareTool(rawTool)
         switch tool {
-        case "read_page", "read_artifact", "get_backlinks", "search_knowledge", "find_pattern",
-             "list_page_versions", "list_page_reviews", "knowledge_graph", "list_imports":
+        // Knowledge
+        case "read_page", "read_artifact", "get_backlinks", "search_knowledge", "find_pattern", "list_pages", "page_outline", "list_page_versions", "list_page_reviews", "knowledge_graph", "list_imports":
             return ChatStatusInfo(kind: .wiki, phrase: "looking through the wiki")
-        case "write_note", "create_page", "patch_page", "capture_note", "daily_note", "set_properties", "suggest_links":
+        case "write_note", "create_page", "patch_page", "capture_note", "daily_note", "set_properties", "suggest_links", "librarian_pass":
             return ChatStatusInfo(kind: .wiki, phrase: "writing a wiki note")
+        case "move_page", "move_folder":
+            return ChatStatusInfo(kind: .wiki, phrase: "moving pages")
+        case "delete_page", "delete_folder":
+            return ChatStatusInfo(kind: .wiki, phrase: "deleting pages")
+        case "file_capture":
+            return ChatStatusInfo(kind: .wiki, phrase: "filing a note")
+        case "restore_page_version":
+            return ChatStatusInfo(kind: .wiki, phrase: "restoring an earlier version")
+        case "attach_file":
+            return ChatStatusInfo(kind: .wiki, phrase: "attaching a file")
+        case "withdraw_suggestion":
+            return ChatStatusInfo(kind: .wiki, phrase: "withdrawing a suggestion")
+        case "set_page_controls":
+            return ChatStatusInfo(kind: .wiki, phrase: "changing a page's settings")
+        case "attach_chat_to_page", "promote_canvas":
+            return ChatStatusInfo(kind: .wiki, phrase: "saving to Knowledge")
+        case "import_vault", "confirm_import", "cancel_import", "undo_import":
+            return ChatStatusInfo(kind: .wiki, phrase: "working on a vault import")
+        case "list_bases", "query_base":
+            return ChatStatusInfo(kind: .wiki, phrase: "querying a Knowledge base")
+        case "create_base":
+            return ChatStatusInfo(kind: .wiki, phrase: "setting up a Knowledge base")
+        case "update_base_properties":
+            return ChatStatusInfo(kind: .wiki, phrase: "updating page properties")
+        case "list_folder_syncs":
+            return ChatStatusInfo(kind: .wiki, phrase: "checking your folder syncs")
+        case "sync_folder_now":
+            return ChatStatusInfo(kind: .wiki, phrase: "syncing a folder into Knowledge")
+        // Tickets and runs
         case "get_ticket", "list_epics", "list_tickets", "get_epic", "claim_ticket", "next_ticket":
             return ChatStatusInfo(kind: .ticketLookup, phrase: "checking tickets")
         case "create_ticket", "create_epic", "update_ticket", "comment_ticket", "update_ticket_blockers", "update_epic":
             return ChatStatusInfo(kind: .tickets, phrase: "updating a ticket")
         case "list_runs", "get_run", "reply_to_run":
             return ChatStatusInfo(kind: .runs, phrase: "checking on runs")
-        case "search_memory", "read_memory", "forget_memory":
+        case "set_plan", "TodoWrite", "todowrite", "TaskCreate", "TaskUpdate":
+            return ChatStatusInfo(kind: .nextStep, phrase: "planning its next steps")
+        // Memory and past chats
+        case "search_memory", "read_memory":
             return ChatStatusInfo(kind: .memory, phrase: "recalling what it knows about you")
+        case "forget_memory":
+            return ChatStatusInfo(kind: .memory, phrase: "forgetting that")
         case "save_memory", "update_memory":
             return ChatStatusInfo(kind: .memorySave, phrase: "making a note")
-        case "search_chats", "read_chat":
+        case "search_chats":
             return ChatStatusInfo(kind: .chatHistory, phrase: "looking back through your past chats")
+        case "read_chat":
+            return ChatStatusInfo(kind: .chatHistory, phrase: "rereading an earlier chat")
+        case "search_workspace", "recall_context":
+            return ChatStatusInfo(kind: .recall, phrase: "pulling context from across your apps")
+        // Web and browser
         case "WebSearch", "web_search", "websearch":
             return ChatStatusInfo(kind: .web, phrase: "searching the web")
-        case "WebFetch", "webfetch", "browser_snapshot", "fetch_url":
+        case "WebFetch", "webfetch", "fetch_url":
             return ChatStatusInfo(kind: .webPage, phrase: "reading a page")
+        case "browser_snapshot":
+            return ChatStatusInfo(kind: .webPage, phrase: "reading the browser tab you shared")
+        case "browser_observe":
+            return ChatStatusInfo(kind: .copilot, phrase: "looking over the browser tab")
+        case "browser_act":
+            return ChatStatusInfo(kind: .copilot, phrase: "driving the browser")
         case "get_video_transcript":
             return ChatStatusInfo(kind: .video, phrase: "watching a video")
-        case "generate_image", "image_generation", "image_gen":
-            return ChatStatusInfo(kind: .image, phrase: "creating an image")
-        case "canvas_list", "canvas_read", "canvas_create", "canvas_patch":
-            return ChatStatusInfo(kind: .canvas, phrase: "working on a canvas")
+        // Saved links, Library and Home
+        case "list_saved_links":
+            return ChatStatusInfo(kind: .savedLinks, phrase: "checking your saved links")
+        case "save_link":
+            return ChatStatusInfo(kind: .savedLinks, phrase: "saving a link")
+        case "search_library":
+            return ChatStatusInfo(kind: .library, phrase: "looking through your Library")
+        case "read_library_item":
+            return ChatStatusInfo(kind: .library, phrase: "opening something from your Library")
+        case "save_file":
+            return ChatStatusInfo(kind: .library, phrase: "saving a file to your Library")
+        case "list_inbox", "list_home_feed":
+            return ChatStatusInfo(kind: .inbox, phrase: "checking what needs you")
+        case "clear_inbox":
+            return ChatStatusInfo(kind: .inbox, phrase: "clearing your inbox")
+        case "post_home_card":
+            return ChatStatusInfo(kind: .inbox, phrase: "posting to your Home feed")
+        case "dismiss_home_card":
+            return ChatStatusInfo(kind: .inbox, phrase: "dismissing a Home card")
+        // Mail
+        case "mail_list_messages", "mail_search", "mail_list_mailboxes", "mail_triage_log":
+            return ChatStatusInfo(kind: .mail, phrase: "checking your mail")
+        case "mail_read_thread":
+            return ChatStatusInfo(kind: .mail, phrase: "reading an email thread")
+        case "mail_propose_draft":
+            return ChatStatusInfo(kind: .mail, phrase: "drafting an email")
+        case "mail_extract_attachment":
+            return ChatStatusInfo(kind: .mail, phrase: "saving an email attachment")
+        case "mail_snooze_thread", "mail_track_followup":
+            return ChatStatusInfo(kind: .mail, phrase: "setting a mail reminder")
+        case "mail_propose_unsubscribe":
+            return ChatStatusInfo(kind: .mail, phrase: "lining up an unsubscribe")
+        case "mail_move_messages", "mail_undo_move", "mail_create_mailbox", "mail_rename_mailbox":
+            return ChatStatusInfo(kind: .mail, phrase: "sorting your mail")
+        case "mail_list_rules", "mail_create_rule", "mail_delete_rule", "mail_clear_triage_log":
+            return ChatStatusInfo(kind: .mail, phrase: "tidying your mail rules")
+        // Sheets
+        case "sheet_list", "sheet_read":
+            return ChatStatusInfo(kind: .sheets, phrase: "looking through your sheets")
+        case "sheet_evaluate_formula", "sheet_query_pivot":
+            return ChatStatusInfo(kind: .sheets, phrase: "crunching numbers in a sheet")
+        case "sheet_create":
+            return ChatStatusInfo(kind: .sheets, phrase: "starting a sheet")
+        case "sheet_propose_edits":
+            return ChatStatusInfo(kind: .sheets, phrase: "suggesting sheet edits")
+        case "sheet_bind_base":
+            return ChatStatusInfo(kind: .sheets, phrase: "linking a sheet to Knowledge")
+        case "sheet_add_chart":
+            return ChatStatusInfo(kind: .chart, phrase: "charting a sheet")
+        case "sheet_import_file":
+            return ChatStatusInfo(kind: .financeSort, phrase: "importing a statement")
+        // Calendar, reminders and places
+        case "list_calendar_events", "find_free_slots":
+            return ChatStatusInfo(kind: .calendar, phrase: "checking your calendar")
+        case "propose_calendar_event":
+            return ChatStatusInfo(kind: .calendar, phrase: "proposing a calendar event")
+        case "list_reminders":
+            return ChatStatusInfo(kind: .calendar, phrase: "checking your reminders")
+        case "create_reminder":
+            return ChatStatusInfo(kind: .calendar, phrase: "setting a reminder")
+        case "complete_reminder":
+            return ChatStatusInfo(kind: .calendar, phrase: "checking off a reminder")
+        case "list_saved_places", "save_place":
+            return ChatStatusInfo(kind: .calendar, phrase: "checking your places")
+        // Meetings and recordings
+        case "list_recordings", "read_recording", "search_transcripts":
+            return ChatStatusInfo(kind: .meeting, phrase: "going through your recordings")
+        case "get_live_meeting_context":
+            return ChatStatusInfo(kind: .meeting, phrase: "following the meeting")
+        case "append_meeting_note":
+            return ChatStatusInfo(kind: .meeting, phrase: "taking meeting notes")
+        case "match_meeting_speakers":
+            return ChatStatusInfo(kind: .meeting, phrase: "matching meeting speakers")
+        case "extract_meeting_commitments":
+            return ChatStatusInfo(kind: .meeting, phrase: "pulling out action items")
+        case "update_recording_notes":
+            return ChatStatusInfo(kind: .meeting, phrase: "writing up the meeting")
+        // Deep Reader and retention
+        case "list_reader_annotations":
+            return ChatStatusInfo(kind: .reader, phrase: "checking your highlights")
+        case "create_reader_annotation":
+            return ChatStatusInfo(kind: .reader, phrase: "highlighting a passage")
+        case "list_retention_cards":
+            return ChatStatusInfo(kind: .learning, phrase: "checking your flashcards")
+        case "create_retention_cards":
+            return ChatStatusInfo(kind: .learning, phrase: "making flashcards")
+        case "record_retention_review":
+            return ChatStatusInfo(kind: .learning, phrase: "logging a flashcard review")
+        // Spaces, personas, schedules, learning and research
+        case "list_spaces":
+            return ChatStatusInfo(kind: .space, phrase: "looking over your spaces")
+        case "create_space":
+            return ChatStatusInfo(kind: .space, phrase: "setting up a space")
+        case "list_space_threads", "read_thread_digest":
+            return ChatStatusInfo(kind: .space, phrase: "checking on the space's threads")
+        case "spawn_space_thread":
+            return ChatStatusInfo(kind: .space, phrase: "starting a thread in the space")
+        case "steer_space_thread", "update_space_thread_state":
+            return ChatStatusInfo(kind: .space, phrase: "steering a thread")
+        case "propose_space_memory":
+            return ChatStatusInfo(kind: .memorySave, phrase: "suggesting a space memory")
+        case "propose_persona":
+            return ChatStatusInfo(kind: .persona, phrase: "sketching a new persona")
+        case "propose_persona_character":
+            return ChatStatusInfo(kind: .persona, phrase: "designing an animated character")
+        case "create_scheduled_task":
+            return ChatStatusInfo(kind: .schedule, phrase: "scheduling a task")
+        case "list_scheduled_tasks":
+            return ChatStatusInfo(kind: .schedule, phrase: "checking your scheduled tasks")
+        case "update_scheduled_task":
+            return ChatStatusInfo(kind: .schedule, phrase: "changing a scheduled task")
+        case "delete_scheduled_task":
+            return ChatStatusInfo(kind: .schedule, phrase: "removing a scheduled task")
+        case "create_learning_module":
+            return ChatStatusInfo(kind: .learning, phrase: "starting a learning module")
+        case "list_learning_modules":
+            return ChatStatusInfo(kind: .learning, phrase: "looking over your learning modules")
+        case "get_learning_progress":
+            return ChatStatusInfo(kind: .learning, phrase: "checking your progress")
+        case "submit_research_report":
+            return ChatStatusInfo(kind: .research, phrase: "writing up its research")
+        // Skills
+        case "list_skill_proposals", "list_skill_mining_jobs":
+            return ChatStatusInfo(kind: .skills, phrase: "checking its skills")
+        case "propose_skill":
+            return ChatStatusInfo(kind: .skills, phrase: "writing up a skill")
+        case "trigger_skill_mining":
+            return ChatStatusInfo(kind: .skills, phrase: "learning from this chat")
+        // War room and decisions
+        case "start_war_room":
+            return ChatStatusInfo(kind: .warRoom, phrase: "convening a war room")
+        case "get_war_room_synthesis":
+            return ChatStatusInfo(kind: .warRoom, phrase: "reading the war room's verdict")
+        case "list_due_decision_reviews":
+            return ChatStatusInfo(kind: .warRoom, phrase: "checking decisions due for review")
+        case "record_decision_outcome":
+            return ChatStatusInfo(kind: .warRoom, phrase: "scoring a past decision")
+        // Eval lab
+        case "list_eval_suites", "create_eval_suite":
+            return ChatStatusInfo(kind: .eval, phrase: "setting up an eval")
+        case "run_eval":
+            return ChatStatusInfo(kind: .eval, phrase: "running an eval")
+        case "compare_eval_runs":
+            return ChatStatusInfo(kind: .eval, phrase: "comparing eval runs")
+        // Canvases, designs and playgrounds
+        case "canvas_list", "canvas_read":
+            return ChatStatusInfo(kind: .canvas, phrase: "looking at a canvas")
+        case "canvas_create":
+            return ChatStatusInfo(kind: .canvas, phrase: "drafting a canvas")
+        case "canvas_patch":
+            return ChatStatusInfo(kind: .canvas, phrase: "revising a canvas")
         case "canvas_comment", "canvas_reply":
             return ChatStatusInfo(kind: .canvasComment, phrase: "commenting on a canvas")
-        case "design_create", "design_patch", "design_comment", "design_reply":
-            return ChatStatusInfo(kind: .design, phrase: "working on a design")
-        case "design_list", "design_read", "design_outline", "design_flows", "design_render":
+        case "design_create":
+            return ChatStatusInfo(kind: .design, phrase: "starting a design")
+        case "create_mockup":
+            return ChatStatusInfo(kind: .design, phrase: "creating a mockup")
+        case "design_patch":
+            return ChatStatusInfo(kind: .design, phrase: "suggesting design changes")
+        case "design_import":
+            return ChatStatusInfo(kind: .design, phrase: "importing a diagram into a design")
+        case "design_comment", "design_reply":
+            return ChatStatusInfo(kind: .design, phrase: "commenting on a design")
+        case "design_list":
+            return ChatStatusInfo(kind: .designView, phrase: "looking through your designs")
+        case "design_read", "design_outline", "design_components", "design_tokens", "design_inspect":
             return ChatStatusInfo(kind: .designView, phrase: "looking at a design")
+        case "design_flows":
+            return ChatStatusInfo(kind: .designView, phrase: "tracing a design's flow")
+        case "design_render":
+            return ChatStatusInfo(kind: .designView, phrase: "rendering a design")
+        case "design_comments":
+            return ChatStatusInfo(kind: .designView, phrase: "reading comments on a design")
         case "start_playground", "playground_status", "stop_playground", "set_playground_openapi":
             return ChatStatusInfo(kind: .playground, phrase: "working on the playground")
-        case "list_workflows", "read_workflow", "propose_workflow_edit":
-            return ChatStatusInfo(kind: .workflow, phrase: "working on a workflow")
+        // Workflows and automations
+        case "list_workflows", "read_workflow":
+            return ChatStatusInfo(kind: .workflow, phrase: "looking over a workflow")
+        case "propose_workflow_edit":
+            return ChatStatusInfo(kind: .workflow, phrase: "sketching a workflow")
+        case "list_triggers":
+            return ChatStatusInfo(kind: .workflow, phrase: "checking your automations")
+        case "propose_trigger":
+            return ChatStatusInfo(kind: .workflow, phrase: "sketching an automation")
+        case "test_trigger":
+            return ChatStatusInfo(kind: .workflow, phrase: "dry-running an automation")
+        // Media
+        case "generate_image", "image_generation", "image_gen":
+            return ChatStatusInfo(kind: .image, phrase: "creating an image")
         case "start_video", "update_video", "finish_video", "fail_video":
             return ChatStatusInfo(kind: .videoRender, phrase: "rendering a video")
         case "start_audio", "update_audio", "finish_audio", "fail_audio", "generate_music":
             return ChatStatusInfo(kind: .audioRender, phrase: "rendering audio")
         case "render_pdf":
             return ChatStatusInfo(kind: .pdf, phrase: "creating a PDF")
+        // Connectors, secrets, apps and data
+        case "list_connectors":
+            return ChatStatusInfo(kind: .connector, phrase: "checking your connectors")
+        case "propose_connector":
+            return ChatStatusInfo(kind: .connector, phrase: "suggesting a connector")
+        case "list_messaging_bridges":
+            return ChatStatusInfo(kind: .inbox, phrase: "checking your messaging bridges")
+        case "send_channel_notification":
+            return ChatStatusInfo(kind: .inbox, phrase: "sending you a notification")
+        case "list_local_models":
+            return ChatStatusInfo(kind: .install, phrase: "checking your local models")
+        case "list_secret_names":
+            return ChatStatusInfo(kind: .secret, phrase: "checking which secrets you have")
+        case "propose_secret":
+            return ChatStatusInfo(kind: .secret, phrase: "asking for a secret")
+        case "list_custom_apps", "get_custom_app":
+            return ChatStatusInfo(kind: .customApp, phrase: "inspecting a custom app")
+        case "create_custom_app":
+            return ChatStatusInfo(kind: .customApp, phrase: "creating a custom app")
+        case "update_custom_app", "sync_custom_app_nix_profile":
+            return ChatStatusInfo(kind: .customApp, phrase: "updating a custom app")
+        case "delete_custom_app":
+            return ChatStatusInfo(kind: .customApp, phrase: "deleting a custom app")
+        case "custom_app_sql":
+            return ChatStatusInfo(kind: .database, phrase: "querying app data")
+        case "db_inspect_schema":
+            return ChatStatusInfo(kind: .database, phrase: "inspecting a database schema")
+        case "db_run_readonly_query":
+            return ChatStatusInfo(kind: .database, phrase: "running a read-only query")
+        case "http_list_workspaces", "http_get_workspace":
+            return ChatStatusInfo(kind: .http, phrase: "checking HTTP collections")
+        case "http_save_request":
+            return ChatStatusInfo(kind: .http, phrase: "saving an HTTP request")
+        case "http_run_request":
+            return ChatStatusInfo(kind: .http, phrase: "sending an HTTP request")
+        // Delegation and Code Mode
         case "Agent", "Task", "delegate", "run_subagent", "run_subagents":
             return ChatStatusInfo(kind: .subagent, phrase: "delegating to a helper")
         case "run_script":
             return ChatStatusInfo(kind: .script, phrase: "running a script")
+        case "search_tools":
+            return ChatStatusInfo(kind: .script, phrase: "looking up tools for a script")
+        // Repositories, code and pull requests
+        case "search_repositories":
+            return ChatStatusInfo(kind: .repoSearch, phrase: "looking for a repository")
+        case "use_repository":
+            return ChatStatusInfo(kind: .repoAttach, phrase: "checking out a repository")
+        case "code_symbols", "code_definition", "code_callers":
+            return ChatStatusInfo(kind: .searchingCode, phrase: "tracing symbols in the code")
+        case "code_grep", "code_search":
+            return ChatStatusInfo(kind: .searchingCode, phrase: "searching the code")
+        case "codegraph_blast_radius":
+            return ChatStatusInfo(kind: .searchingCode, phrase: "tracing what a change touches")
+        case "codegraph_package_deps":
+            return ChatStatusInfo(kind: .searchingCode, phrase: "mapping package dependencies")
+        case "sync_workspace_edits", "list_turn_checkpoints":
+            return ChatStatusInfo(kind: .repoHistory, phrase: "looking over the workspace's changes")
+        case "request_packages":
+            return ChatStatusInfo(kind: .install, phrase: "asking to install packages")
+        case "list_installed_packages":
+            return ChatStatusInfo(kind: .install, phrase: "checking installed packages")
+        case "get_pr_diff", "get_pr_review_guide":
+            return ChatStatusInfo(kind: .pullRequest, phrase: "reviewing a pull request")
+        case "list_pr_checks":
+            return ChatStatusInfo(kind: .tests, phrase: "checking a pull request's checks")
+        case "propose_pr_review", "draft_pr_thread_reply":
+            return ChatStatusInfo(kind: .pullRequest, phrase: "drafting a pull request review")
         case "request_push":
             return ChatStatusInfo(kind: .push, phrase: "asking to push a branch")
         case "get_pr_gate_config":
@@ -1029,6 +1312,11 @@ public struct ChatTurnActivity: Sendable, Equatable {
             return ChatStatusInfo(kind: .tests, phrase: "running PR quality gates")
         case "propose_pr_gate_settings":
             return ChatStatusInfo(kind: .persona, phrase: "proposing PR quality gate settings")
+        // Bookkeeping that isn't work worth picturing
+        case "whoami":
+            return ChatStatusInfo(kind: .thinking, phrase: "getting its bearings")
+        case "set_chat_title":
+            return ChatStatusInfo(kind: .thinking, phrase: "naming the conversation")
         case "Read", "read", "read_file", "LS", "list", "list_dir":
             if let fp = input["file_path"]?.stringValue,
                fp.contains(".vesper-run/attachments/generated/") || fp.contains(".lazyagents/attachments/generated/") {
@@ -1046,9 +1334,19 @@ public struct ChatTurnActivity: Sendable, Equatable {
             return replyBlockStatus(input["kind"]?.stringValue ?? "")
         default:
             if tool.hasPrefix("vesper_secrets.") { return ChatStatusInfo(kind: .secret, phrase: "checking its secrets") }
+            if let github = githubConnectorStatus(tool) { return github }
             if tool.contains(".") { return ChatStatusInfo(kind: .connector, phrase: "using a connector") }
             return ChatStatusInfo(kind: .thinking, phrase: "working on it")
         }
+    }
+
+    /// A GitHub connector's tools (`github.create_pull_request` once `bareTool` strips the MCP prefix)
+    /// get the GitHub scenes rather than the generic connector plug.
+    private static func githubConnectorStatus(_ tool: String) -> ChatStatusInfo? {
+        guard tool.contains(/(^|[._-])github[._-]/.ignoresCase()) else { return nil }
+        return tool.contains(/(create|update|merge)\w*pull_?request/.ignoresCase())
+            ? ChatStatusInfo(kind: .pullRequest, phrase: "preparing a pull request")
+            : ChatStatusInfo(kind: .github, phrase: "working on GitHub")
     }
 
     /// Extracts a concise, human-scannable concrete target (filename, search pattern, command, URL,

@@ -213,14 +213,15 @@ public enum PersonaCharacterSanitizer {
         if stopping { return .staticState }
         if awaiting { return .needsYou }
         switch kind {
-        case .thinking, .nextStep, .memory, .memorySave, .inbox, .choices, .subagent, .learning:
+        case .thinking, .nextStep, .memory, .memorySave, .inbox, .choices, .subagent, .learning,
+             .recall, .warRoom, .skills:
             return .thinking
         case .readingCode, .searchingCode, .wiki, .ticketLookup, .chatHistory, .repoSearch,
              .web, .webPage, .savedLinks, .research, .library, .projects, .imageView,
-             .designView, .repoHistory, .finance, .runs, .schedule:
+             .designView, .repoHistory, .finance, .runs, .schedule, .mail, .sheets, .calendar, .meeting, .reader:
             return .reading
         case .writingCode, .tests, .build, .install, .terminal, .github, .commit, .push,
-             .pullRequest, .repoAttach, .playground, .customApp, .database, .http, .workflow, .script:
+             .pullRequest, .repoAttach, .playground, .customApp, .database, .http, .workflow, .script, .copilot, .eval:
             return .coding
         case .writingReply, .canvas, .canvasComment, .design, .image, .video, .videoRender,
              .audioRender, .chart, .diagram, .app, .pdf, .persona, .space, .tickets, .financeSort:
