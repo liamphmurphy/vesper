@@ -68,7 +68,7 @@ extension PRWorkbenchScreen {
                 current.guide = restored
                 context.store.setData(current, for: request)
             }
-            actionError = "Couldn't save the viewed mark: \(error.localizedDescription)"
+            actionError = "Couldn't save the viewed mark: \(Self.userFacingErrorMessage(error))"
         }
     }
 
@@ -118,7 +118,7 @@ extension PRWorkbenchScreen {
                 tone: .success
             ))
         } catch {
-            actionError = error.localizedDescription
+            actionError = Self.userFacingErrorMessage(error)
         }
     }
 
@@ -144,7 +144,7 @@ extension PRWorkbenchScreen {
             syncedDraftReviewId = saved.id
             context.showToast(ToastItemModel(id: "pr.draftSaved", title: "Review draft saved", tone: .success))
         } catch {
-            actionError = error.localizedDescription
+            actionError = Self.userFacingErrorMessage(error)
         }
     }
 
@@ -181,7 +181,7 @@ extension PRWorkbenchScreen {
                 isPersonaProposal: false
             )
         } catch {
-            actionError = error.localizedDescription
+            actionError = Self.userFacingErrorMessage(error)
         }
     }
 
@@ -213,7 +213,7 @@ extension PRWorkbenchScreen {
                 tone: .success
             ))
         } catch {
-            actionError = error.localizedDescription
+            actionError = Self.userFacingErrorMessage(error)
         }
     }
 
@@ -228,7 +228,7 @@ extension PRWorkbenchScreen {
             )
             context.showToast(ToastItemModel(id: "pr.rejected", title: "Proposed review rejected", tone: .neutral))
         } catch {
-            actionError = error.localizedDescription
+            actionError = Self.userFacingErrorMessage(error)
         }
     }
 
@@ -259,7 +259,7 @@ extension PRWorkbenchScreen {
             )
             return true
         } catch {
-            actionError = error.localizedDescription
+            actionError = Self.userFacingErrorMessage(error)
             return false
         }
     }
@@ -273,7 +273,7 @@ extension PRWorkbenchScreen {
             )
             return true
         } catch {
-            actionError = error.localizedDescription
+            actionError = Self.userFacingErrorMessage(error)
             return false
         }
     }
@@ -287,7 +287,7 @@ extension PRWorkbenchScreen {
             )
             return true
         } catch {
-            actionError = error.localizedDescription
+            actionError = Self.userFacingErrorMessage(error)
             return false
         }
     }
@@ -302,7 +302,7 @@ extension PRWorkbenchScreen {
             context.showToast(ToastItemModel(id: "pr.promoted", title: "Promoted to staged review comment", tone: .success))
             return true
         } catch {
-            actionError = error.localizedDescription
+            actionError = Self.userFacingErrorMessage(error)
             return false
         }
     }
@@ -316,7 +316,7 @@ extension PRWorkbenchScreen {
             )
             return true
         } catch {
-            actionError = error.localizedDescription
+            actionError = Self.userFacingErrorMessage(error)
             return false
         }
     }
@@ -337,7 +337,7 @@ extension PRWorkbenchScreen {
             context.showToast(ToastItemModel(id: "pr.replied", title: "Reply posted on GitHub", tone: .success))
             return true
         } catch {
-            actionError = error.localizedDescription
+            actionError = Self.userFacingErrorMessage(error)
             return false
         }
     }
@@ -357,7 +357,7 @@ extension PRWorkbenchScreen {
             )
             return true
         } catch {
-            actionError = error.localizedDescription
+            actionError = Self.userFacingErrorMessage(error)
             return false
         }
     }
@@ -374,7 +374,7 @@ extension PRWorkbenchScreen {
             )
             checkLogsById[checkId] = log
         } catch {
-            checkLogError = error.localizedDescription
+            checkLogError = Self.userFacingErrorMessage(error)
         }
     }
 
@@ -409,7 +409,7 @@ extension PRWorkbenchScreen {
                 }
             }
         } catch {
-            actionError = error.localizedDescription
+            actionError = Self.userFacingErrorMessage(error)
         }
     }
 

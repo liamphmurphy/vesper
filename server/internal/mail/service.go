@@ -231,8 +231,11 @@ func (s *Service) credentialsFor(acct store.MailAccount) (AccountCredentials, er
 	return AccountCredentials{
 		Email:      acct.Email,
 		Password:   string(pw),
+		AuthMode:   acct.AuthMode,
 		IMAPHost:   acct.ImapHost,
 		IMAPPort:   int(acct.ImapPort),
+		SMTPHost:   acct.SmtpHost,
+		SMTPPort:   int(acct.SmtpPort),
 		CardDAVURL: acct.CarddavUrl,
 	}, nil
 }

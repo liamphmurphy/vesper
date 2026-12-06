@@ -110,6 +110,7 @@ func (d *Dispatcher) listen(ctx context.Context) {
 		return
 	}
 
+	lctx, cancel := context.WithCancel(ctx)
 	wake := make(chan struct{}, 1)
 	done := make(chan struct{})
 	go func() {
@@ -117,7 +118,7 @@ func (d *Dispatcher) listen(ctx context.Context) {
 		var timer *time.Timer
 		for {
 			select {
-			case <-ctx.Done():
+			case <-lctx.Done():
 				if timer != nil {
 					timer.Stop()
 				}
@@ -136,16 +137,13 @@ func (d *Dispatcher) listen(ctx context.Context) {
 				}
 			case <-timerChan(timer):
 				timer = nil
-				d.SyncAll(ctx)
+				d.SyncAll(lctx)
 			}
 		}
 	}()
 	defer func() {
-		// Ensure goroutine exits when listen returns on DB reconnect.
-		select {
-		case <-done:
-		default:
-		}
+		cancel()
+		<-done
 	}()
 
 	for {
@@ -270,6 +268,10 @@ func (d *Dispatcher) SyncUser(ctx context.Context, workspaceID, userID uuid.UUID
 	}
 
 	alerts := collectAlerts(inboxRows, pushRows)
+	activeIDs := make(map[string]struct{}, len(alerts))
+	for _, a := range alerts {
+		activeIDs[a.ID] = struct{}{}
+	}
 
 	d.mu.Lock()
 	userSeen, ok := d.seen[userID]
@@ -277,26 +279,56 @@ func (d *Dispatcher) SyncUser(ctx context.Context, workspaceID, userID uuid.UUID
 		userSeen = make(map[string]struct{})
 		d.seen[userID] = userSeen
 	}
+	for id := range userSeen {
+		if _, active := activeIDs[id]; !active {
+			delete(userSeen, id)
+		}
+	}
 	baselineDone := d.initialized[userID]
 	var toSend []Alert
-	for _, a := range alerts {
-		if _, exists := userSeen[a.ID]; exists {
-			continue
+	if !baselineDone {
+		for _, a := range alerts {
+			userSeen[a.ID] = struct{}{}
 		}
-		userSeen[a.ID] = struct{}{}
-		if baselineDone {
+		d.initialized[userID] = true
+	} else {
+		for _, a := range alerts {
+			if _, exists := userSeen[a.ID]; exists {
+				continue
+			}
 			toSend = append(toSend, a)
 		}
 	}
-	d.initialized[userID] = true
 	d.mu.Unlock()
 
+	var errs []error
 	for _, a := range toSend {
-		if _, err := d.Service.SendToUser(ctx, workspaceID, userID, a); err != nil {
-			return err
+		results, err := d.Service.SendToUser(ctx, workspaceID, userID, a)
+		if err != nil {
+			errs = append(errs, err)
+			continue
 		}
+		if len(results) > 0 {
+			anySent := false
+			for _, r := range results {
+				if r.Sent {
+					anySent = true
+					break
+				}
+			}
+			if !anySent {
+				errs = append(errs, fmt.Errorf("apns delivery failed for alert %s: %s", a.ID, results[0].Error))
+				continue
+			}
+		}
+		d.mu.Lock()
+		if d.seen[userID] == nil {
+			d.seen[userID] = make(map[string]struct{})
+		}
+		d.seen[userID][a.ID] = struct{}{}
+		d.mu.Unlock()
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 func collectAlerts(inboxRows []store.ListInboxRow, pushRows []store.ListPendingPushRequestsRow) []Alert {

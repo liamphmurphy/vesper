@@ -258,10 +258,12 @@ func (s *Service) SyncCalDAVSource(ctx context.Context, ws, user, sourceID uuid.
 	defer tx.Rollback(ctx)
 
 	eventsUpserted := 0
+	seenEventExtIDs := make([]string, 0, len(parsed.Events))
 	for _, ev := range parsed.Events {
 		if ev.ExternalID == "" || ev.StartAt.IsZero() {
 			continue
 		}
+		seenEventExtIDs = append(seenEventExtIDs, ev.ExternalID)
 		calName := ev.CalendarName
 		if calName == "" {
 			calName = name
@@ -314,11 +316,55 @@ func (s *Service) SyncCalDAVSource(ctx context.Context, ws, user, sourceID uuid.
 		eventsUpserted++
 	}
 
+	eventsDeleted := 0
+	if end.After(start) {
+		if len(seenEventExtIDs) == 0 {
+			tag, err := tx.Exec(ctx, `
+				DELETE FROM calendar_events
+				WHERE workspace_id = $1 AND user_id = $2 AND source_id = $3
+				  AND external_id <> ''
+				  AND end_at >= $4 AND start_at <= $5
+				  AND NOT EXISTS (
+					SELECT 1 FROM calendar_writebacks w
+					WHERE w.workspace_id = calendar_events.workspace_id
+					  AND w.user_id = calendar_events.user_id
+					  AND w.item_kind = 'event'
+					  AND w.item_id = calendar_events.id
+				  )`,
+				ws, user, sourceID, start.UTC(), end.UTC())
+			if err != nil {
+				return zero, err
+			}
+			eventsDeleted = int(tag.RowsAffected())
+		} else {
+			tag, err := tx.Exec(ctx, `
+				DELETE FROM calendar_events
+				WHERE workspace_id = $1 AND user_id = $2 AND source_id = $3
+				  AND external_id <> ''
+				  AND end_at >= $4 AND start_at <= $5
+				  AND NOT (external_id = ANY($6))
+				  AND NOT EXISTS (
+					SELECT 1 FROM calendar_writebacks w
+					WHERE w.workspace_id = calendar_events.workspace_id
+					  AND w.user_id = calendar_events.user_id
+					  AND w.item_kind = 'event'
+					  AND w.item_id = calendar_events.id
+				  )`,
+				ws, user, sourceID, start.UTC(), end.UTC(), seenEventExtIDs)
+			if err != nil {
+				return zero, err
+			}
+			eventsDeleted = int(tag.RowsAffected())
+		}
+	}
+
 	remindersUpserted := 0
+	seenReminderExtIDs := make([]string, 0, len(parsed.Todos))
 	for _, td := range parsed.Todos {
 		if td.ExternalID == "" {
 			continue
 		}
+		seenReminderExtIDs = append(seenReminderExtIDs, td.ExternalID)
 		listName := td.ListName
 		if listName == "" {
 			listName = name
@@ -353,6 +399,48 @@ func (s *Service) SyncCalDAVSource(ctx context.Context, ws, user, sourceID uuid.
 		remindersUpserted++
 	}
 
+	remindersDeleted := 0
+	if end.After(start) {
+		if len(seenReminderExtIDs) == 0 {
+			tag, err := tx.Exec(ctx, `
+				DELETE FROM reminders
+				WHERE workspace_id = $1 AND user_id = $2 AND source_id = $3
+				  AND external_id <> ''
+				  AND (due_at IS NULL OR (due_at >= $4 AND due_at <= $5))
+				  AND NOT EXISTS (
+					SELECT 1 FROM calendar_writebacks w
+					WHERE w.workspace_id = reminders.workspace_id
+					  AND w.user_id = reminders.user_id
+					  AND w.item_kind = 'reminder'
+					  AND w.item_id = reminders.id
+				  )`,
+				ws, user, sourceID, start.UTC(), end.UTC())
+			if err != nil {
+				return zero, err
+			}
+			remindersDeleted = int(tag.RowsAffected())
+		} else {
+			tag, err := tx.Exec(ctx, `
+				DELETE FROM reminders
+				WHERE workspace_id = $1 AND user_id = $2 AND source_id = $3
+				  AND external_id <> ''
+				  AND (due_at IS NULL OR (due_at >= $4 AND due_at <= $5))
+				  AND NOT (external_id = ANY($6))
+				  AND NOT EXISTS (
+					SELECT 1 FROM calendar_writebacks w
+					WHERE w.workspace_id = reminders.workspace_id
+					  AND w.user_id = reminders.user_id
+					  AND w.item_kind = 'reminder'
+					  AND w.item_id = reminders.id
+				  )`,
+				ws, user, sourceID, start.UTC(), end.UTC(), seenReminderExtIDs)
+			if err != nil {
+				return zero, err
+			}
+			remindersDeleted = int(tag.RowsAffected())
+		}
+	}
+
 	syncedAt := time.Now().UTC()
 	if _, err := tx.Exec(ctx, `
 		UPDATE calendar_sources
@@ -368,7 +456,9 @@ func (s *Service) SyncCalDAVSource(ctx context.Context, ws, user, sourceID uuid.
 	return SyncResult{
 		SourceID:          sourceID,
 		EventsUpserted:    eventsUpserted,
+		EventsDeleted:     eventsDeleted,
 		RemindersUpserted: remindersUpserted,
+		RemindersDeleted:  remindersDeleted,
 		SyncedAt:          syncedAt,
 	}, nil
 }

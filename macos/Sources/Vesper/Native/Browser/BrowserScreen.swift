@@ -2,6 +2,59 @@ import AppKit
 import SwiftUI
 import VesperCore
 
+/// Tracks mounted `BrowserScreen` panes per `ShellState` so Focus Mode restores
+/// `sidebarHidden` / `railHidden` when the last Browser pane disappears without
+/// clobbering another split Browser pane in the same tab.
+@MainActor
+final class BrowserFocusModeShellTracker {
+    static let shared = BrowserFocusModeShellTracker()
+
+    private struct Entry {
+        var paneIds: Set<UUID> = []
+        var hidShellChrome = false
+    }
+
+    private var entries: [ObjectIdentifier: Entry] = [:]
+
+    func register(paneId: UUID, state: ShellState, focusMode: Bool) {
+        let key = ObjectIdentifier(state)
+        var entry = entries[key] ?? Entry()
+        entry.paneIds.insert(paneId)
+        entries[key] = entry
+        sync(state: state, focusMode: focusMode)
+    }
+
+    func sync(state: ShellState, focusMode: Bool) {
+        let key = ObjectIdentifier(state)
+        var entry = entries[key] ?? Entry()
+        if focusMode {
+            state.sidebarHidden = true
+            state.railHidden = true
+            entry.hidShellChrome = true
+        } else if entry.hidShellChrome || state.sidebarHidden || state.railHidden {
+            state.sidebarHidden = false
+            state.railHidden = false
+            entry.hidShellChrome = false
+        }
+        entries[key] = entry
+    }
+
+    func unregister(paneId: UUID, state: ShellState) {
+        let key = ObjectIdentifier(state)
+        guard var entry = entries[key] else { return }
+        entry.paneIds.remove(paneId)
+        if entry.paneIds.isEmpty {
+            if entry.hidShellChrome {
+                state.sidebarHidden = false
+                state.railHidden = false
+            }
+            entries.removeValue(forKey: key)
+        } else {
+            entries[key] = entry
+        }
+    }
+}
+
 /// Native internal Browser screen: slim single-row omnibox + WebExtensions + Keychain AutoFill +
 /// Split View + Downloads + Vesper integration controls above isolated `WKWebView` panes.
 struct BrowserScreen: View {
@@ -25,6 +78,7 @@ struct BrowserScreen: View {
     @State var darkModePopoverOpen = false
     @State private var omniboxPeekVisible = false
     @State private var sidebarPeekVisible = false
+    @State private var focusPaneId = UUID()
 
     private var anyPopoverOpen: Bool {
         sharePopoverOpen || coPilotPopoverOpen || shieldPopoverOpen || siteSecurityPopoverOpen || autofillPopoverOpen || extensionsPopoverOpen || downloadsPopoverOpen || knowledgePopoverOpen || darkModePopoverOpen
@@ -48,6 +102,29 @@ struct BrowserScreen: View {
         context.window()?.app.browser
     }
 
+    var boundTabId: UUID? {
+        context.match.query["tab"].flatMap(UUID.init(uuidString:))
+    }
+
+    static func resolveTab(
+        boundTabId: UUID?,
+        tabs: [BrowserTabSession],
+        activeTab: BrowserTabSession?
+    ) -> BrowserTabSession? {
+        if let boundTabId, let bound = tabs.first(where: { $0.id == boundTabId }) {
+            return bound
+        }
+        return activeTab
+    }
+
+    static func resolveTab(boundTabId: UUID?, in store: BrowserStore) -> BrowserTabSession? {
+        resolveTab(boundTabId: boundTabId, tabs: store.tabs, activeTab: store.activeTab)
+    }
+
+    func effectiveTab(in store: BrowserStore) -> BrowserTabSession? {
+        Self.resolveTab(boundTabId: boundTabId, in: store)
+    }
+
     var body: some View {
         Group {
             if let store {
@@ -63,6 +140,9 @@ struct BrowserScreen: View {
         }
         .onDisappear {
             context.find.searcher = nil
+            if let state = context.window()?.state {
+                BrowserFocusModeShellTracker.shared.unregister(paneId: focusPaneId, state: state)
+            }
         }
         .onChange(of: context.match) { _, _ in
             handleIncomingQueryURL()
@@ -71,8 +151,7 @@ struct BrowserScreen: View {
 
     @ViewBuilder
     private func browserContent(store: BrowserStore) -> some View {
-        let boundTabId = context.match.query["tab"].flatMap(UUID.init(uuidString:))
-        let activeTab = boundTabId.flatMap { id in store.tabs.first(where: { $0.id == id }) } ?? store.activeTab
+        let activeTab = effectiveTab(in: store)
         let chromeAutoHidden = store.isFocusMode || store.layoutConfig.autoHideOmnibox
         let showOmnibox = !chromeAutoHidden || isEditingOmnibox || omniboxPeekVisible || anyPopoverOpen
         let canHoverPeekSidebar = store.layoutConfig.hoverPeekSidebar && (context.window()?.isSidebarCollapsed == true || store.isFocusMode)
@@ -219,13 +298,13 @@ struct BrowserScreen: View {
         .onChange(of: store.activeProfileId) { _, _ in
             syncActiveTabChrome(store: store)
         }
-        .onChange(of: store.activeTab?.id) { _, _ in
+        .onChange(of: activeTab?.id) { _, _ in
             syncActiveTabChrome(store: store)
         }
-        .onChange(of: store.activeTab?.urlString) { _, _ in
+        .onChange(of: activeTab?.urlString) { _, _ in
             syncActiveTabChrome(store: store)
         }
-        .onChange(of: store.activeTab?.title) { _, _ in
+        .onChange(of: activeTab?.title) { _, _ in
             syncActiveTabChrome(store: store)
         }
         .onChange(of: store.focusAddressBarTick) { _, _ in
@@ -245,7 +324,7 @@ struct BrowserScreen: View {
             isEditingOmnibox = focused
             selectedSuggestionIndex = nil
             if focused {
-                omniboxText = store.activeTab?.urlString ?? ""
+                omniboxText = effectiveTab(in: store)?.urlString ?? ""
             } else {
                 syncOmniboxDisplay(store: store)
             }
@@ -439,14 +518,15 @@ struct BrowserScreen: View {
     private func attachToShell() {
         guard let store else { return }
         context.sidebarView = AnyView(BrowserSidebarView(store: store, context: context))
-        syncFocusModeToShell(store.isFocusMode)
+        if let state = context.window()?.state {
+            BrowserFocusModeShellTracker.shared.register(paneId: focusPaneId, state: state, focusMode: store.isFocusMode)
+        }
         syncActiveTabChrome(store: store)
     }
 
     private func syncFocusModeToShell(_ focus: Bool) {
         guard let state = context.window()?.state else { return }
-        state.sidebarHidden = focus
-        state.railHidden = focus
+        BrowserFocusModeShellTracker.shared.sync(state: state, focusMode: focus)
     }
 
     private func handleIncomingQueryURL() {
@@ -459,7 +539,7 @@ struct BrowserScreen: View {
     }
 
     private func syncActiveTabChrome(store: BrowserStore) {
-        let tab = store.activeTab
+        let tab = effectiveTab(in: store)
         context.find.searcher = tab?.webView
         context.chrome = NativeChrome(
             title: tab?.displayTitle ?? "Browser",
@@ -473,7 +553,7 @@ struct BrowserScreen: View {
     }
 
     func syncOmniboxDisplay(store: BrowserStore) {
-        guard let tab = store.activeTab, tab.hasLoadedPage else {
+        guard let tab = effectiveTab(in: store), tab.hasLoadedPage else {
             omniboxText = ""
             return
         }
@@ -487,7 +567,7 @@ struct BrowserScreen: View {
 
     private func focusOmnibox(store: BrowserStore) {
         omniboxPeekVisible = true
-        omniboxText = store.activeTab?.urlString ?? ""
+        omniboxText = effectiveTab(in: store)?.urlString ?? ""
         context.window()?.window?.makeFirstResponder(nil)
         omniboxFocused = true
     }

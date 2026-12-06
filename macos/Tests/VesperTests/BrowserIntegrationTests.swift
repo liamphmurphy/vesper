@@ -750,6 +750,64 @@ struct BrowserIntegrationTests {
         let expandedObs = await session.evaluateCoPilotObserve()
         #expect(expandedObs.elements.count == 135)
     }
+
+    @Test("Browser Focus Mode restores sidebar and rail on disappear without clobbering split panes")
+    func focusModeShellTrackerCleanupAndSplitPanes() {
+        let tracker = BrowserFocusModeShellTracker()
+        let state = ShellState()
+        let paneA = UUID()
+        let paneB = UUID()
+
+        // Single pane enters Focus Mode -> hides sidebar and rail.
+        tracker.register(paneId: paneA, state: state, focusMode: true)
+        #expect(state.sidebarHidden)
+        #expect(state.railHidden)
+
+        // Navigating away (pane disappears) -> restores both sidebar and rail.
+        tracker.unregister(paneId: paneA, state: state)
+        #expect(!state.sidebarHidden)
+        #expect(!state.railHidden)
+
+        // Returning to Browser while Focus Mode is still active -> re-applies hiding.
+        tracker.register(paneId: paneA, state: state, focusMode: true)
+        #expect(state.sidebarHidden)
+        #expect(state.railHidden)
+
+        // Split pane opens alongside paneA; closing paneB keeps paneA's Focus Mode intact.
+        tracker.register(paneId: paneB, state: state, focusMode: true)
+        tracker.unregister(paneId: paneB, state: state)
+        #expect(state.sidebarHidden)
+        #expect(state.railHidden)
+
+        // Closing the last Browser pane restores shell chrome.
+        tracker.unregister(paneId: paneA, state: state)
+        #expect(!state.sidebarHidden)
+        #expect(!state.railHidden)
+
+        // When Focus Mode was never enabled, unregistering does not clobber another screen's sidebar state.
+        tracker.register(paneId: paneA, state: state, focusMode: false)
+        state.sidebarHidden = true
+        tracker.unregister(paneId: paneA, state: state)
+        #expect(state.sidebarHidden)
+    }
+
+    @Test("BrowserScreen.resolveTab honors boundTabId for split panes and falls back to activeTab")
+    func splitPaneBoundTabResolution() {
+        let tabA = BrowserTabSession(record: BrowserTabRecord())
+        let tabB = BrowserTabSession(record: BrowserTabRecord())
+
+        // Split pane bound to tabB resolves tabB even when tabA is the store's activeTab.
+        let resolvedBound = BrowserScreen.resolveTab(boundTabId: tabB.id, tabs: [tabA, tabB], activeTab: tabA)
+        #expect(resolvedBound?.id == tabB.id)
+
+        // Unbound pane resolves activeTab.
+        let resolvedDefault = BrowserScreen.resolveTab(boundTabId: nil, tabs: [tabA, tabB], activeTab: tabA)
+        #expect(resolvedDefault?.id == tabA.id)
+
+        // Stale/closed boundTabId falls back cleanly to activeTab.
+        let resolvedFallback = BrowserScreen.resolveTab(boundTabId: UUID(), tabs: [tabA, tabB], activeTab: tabA)
+        #expect(resolvedFallback?.id == tabA.id)
+    }
 }
 
 @MainActor

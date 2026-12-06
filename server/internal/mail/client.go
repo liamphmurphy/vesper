@@ -239,14 +239,7 @@ func toAccountSummary(row store.MailAccount) AccountSummary {
 }
 
 func (s *Service) accountCredentials(acct store.MailAccount) (AccountCredentials, error) {
-	creds, err := s.credentialsFor(acct)
-	if err != nil {
-		return AccountCredentials{}, err
-	}
-	creds.AuthMode = acct.AuthMode
-	creds.SMTPHost = acct.SmtpHost
-	creds.SMTPPort = int(acct.SmtpPort)
-	return creds, nil
+	return s.credentialsFor(acct)
 }
 
 func (s *Service) getAccountOwnedByID(ctx context.Context, ws, user, accountID uuid.UUID) (store.MailAccount, error) {

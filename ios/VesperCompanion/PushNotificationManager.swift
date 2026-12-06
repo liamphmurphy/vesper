@@ -80,6 +80,12 @@ final class PushNotificationManager: NSObject {
         Task { await syncTokenIfReady(with: CompanionServices.connection) }
     }
 
+    /// Clears the synced-token marker so re-pairing in the same app session
+    /// immediately re-uploads the cached APNs device token.
+    func resetSyncedTokens() {
+        lastSyncedToken = nil
+    }
+
     /// Uploads the current APNs device token to the paired Mac whenever connected.
     func syncTokenIfReady(with connection: CompanionConnectionManager) async {
         guard let token = deviceTokenHex, !token.isEmpty else { return }
@@ -164,31 +170,34 @@ extension PushNotificationManager: UNUserNotificationCenterDelegate {
         }
         let actionID = response.actionIdentifier
         let replyText = (response as? UNTextInputNotificationResponse)?.userText
+        await handleAction(payload: payload, actionID: actionID, replyText: replyText)
+    }
 
-        await MainActor.run {
-            if actionID == UNNotificationDefaultActionIdentifier {
-                if let url = CompanionPushLogic.deepLinkURL(for: payload) {
-                    AppRouter.shared.open(url: url)
-                }
-                return
+    private func handleAction(
+        payload: CompanionPushPayload,
+        actionID: String,
+        replyText: String?
+    ) async {
+        if actionID == UNNotificationDefaultActionIdentifier {
+            if let url = CompanionPushLogic.deepLinkURL(for: payload) {
+                AppRouter.shared.open(url: url)
             }
-
-            guard let call = CompanionPushLogic.actionRequest(
-                for: payload,
-                actionIdentifier: actionID,
-                replyText: replyText
-            ) else {
-                return
-            }
-
-            Task { @MainActor in
-                let connection = CompanionServices.connection
-                if connection.apiClient == nil {
-                    await connection.start()
-                }
-                guard let client = connection.apiClient else { return }
-                _ = try? await client.send(call)
-            }
+            return
         }
+
+        guard let call = CompanionPushLogic.actionRequest(
+            for: payload,
+            actionIdentifier: actionID,
+            replyText: replyText
+        ) else {
+            return
+        }
+
+        let connection = CompanionServices.connection
+        if connection.apiClient == nil {
+            await connection.start()
+        }
+        guard let client = connection.apiClient else { return }
+        _ = try? await client.send(call)
     }
 }

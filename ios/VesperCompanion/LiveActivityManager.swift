@@ -65,6 +65,13 @@ final class LiveActivityManager {
         }
     }
 
+    /// Clears synced-token markers so re-pairing in the same app session
+    /// immediately re-uploads the push-to-start token and any active run tokens.
+    func resetSyncedTokens() {
+        lastSyncedStartToken = nil
+        syncedRunTokens.removeAll()
+    }
+
     /// Uploads the cached push-to-start token and any pending per-run push tokens whenever
     /// the paired Mac connection comes online.
     func syncTokensIfReady(with connection: CompanionConnectionManager) async {

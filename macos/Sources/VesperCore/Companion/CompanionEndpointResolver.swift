@@ -68,13 +68,23 @@ public enum CompanionEndpointResolver {
     /// Default pinned-TLS health probe with a tight 2-second timeout so LAN→Tailscale failover
     /// feels instantaneous when leaving home Wi-Fi.
     public static func makeHealthProbe(fingerprintSHA256: String, timeout: TimeInterval = 2.0) -> HealthProbe {
-        let session = CompanionTLSPinning.makePinnedSession(
-            fingerprintSHA256: fingerprintSHA256,
-            timeoutForRequest: timeout,
-            timeoutForResource: timeout
-        )
+        makeHealthProbe(timeout: timeout) {
+            CompanionTLSPinning.makePinnedSession(
+                fingerprintSHA256: fingerprintSHA256,
+                timeoutForRequest: timeout,
+                timeoutForResource: timeout
+            )
+        }
+    }
+
+    static func makeHealthProbe(
+        timeout: TimeInterval = 2.0,
+        sessionFactory: @escaping @Sendable () -> URLSession
+    ) -> HealthProbe {
         return { baseURL in
             guard let url = URL(string: "/api/v1/health", relativeTo: baseURL)?.absoluteURL else { return false }
+            let session = sessionFactory()
+            defer { session.finishTasksAndInvalidate() }
             var req = URLRequest(url: url, timeoutInterval: timeout)
             req.httpMethod = "GET"
             do {

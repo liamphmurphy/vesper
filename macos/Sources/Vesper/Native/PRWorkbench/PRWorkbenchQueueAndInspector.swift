@@ -87,7 +87,7 @@ extension PRWorkbenchScreen {
             Divider().overlay(p.border)
 
             if let error = entry.error, feed == nil {
-                QueryErrorView(message: error.localizedDescription) {
+                QueryErrorView(message: error.userMessage) {
                     context.store.load(listRequest)
                 }
             } else if entry.isFetching && feed == nil {

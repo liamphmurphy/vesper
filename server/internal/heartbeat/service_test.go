@@ -203,3 +203,49 @@ func TestHeartbeatRunCheckCollectsSeededSignals(t *testing.T) {
 		t.Fatalf("expected seeded signals (score=%d) to interrupt at default threshold %d", digest.UrgencyScore, digest.Threshold)
 	}
 }
+
+func TestQuietHoursRespectsLocalTimezone(t *testing.T) {
+	pdt := time.FixedZone("PDT", -7*3600)
+
+	// Verify NewService defaults nowFn to local time (time.Local) rather than time.UTC.
+	// In Go, time.Local and time.UTC are distinct *time.Location values even on UTC hosts.
+	svc := NewService(nil, nil)
+	if gotLoc := svc.nowFn().Location(); gotLoc != time.Local {
+		t.Fatalf("NewService().nowFn().Location() = %v, want time.Local (%v)", gotLoc, time.Local)
+	}
+
+	// Case 1: 23:00 local (-07:00) == 06:00 UTC.
+	// With quiet hours 22:00-05:30, local 23:00 must be suppressed even though UTC 06:00 is daytime.
+	cfgEarlyEnd := DefaultConfig(uuid.New())
+	cfgEarlyEnd.QuietHoursEnabled = true
+	cfgEarlyEnd.QuietHoursStart = "22:00"
+	cfgEarlyEnd.QuietHoursEnd = "05:30"
+
+	local2300 := time.Date(2026, 12, 3, 23, 0, 0, 0, pdt)
+	if ShouldInterrupt(90, cfgEarlyEnd, local2300) {
+		t.Fatalf("expected quiet hours to suppress interruption at local 23:00 (%v)", local2300)
+	}
+	if !ShouldInterrupt(90, cfgEarlyEnd, local2300.UTC()) {
+		t.Fatalf("expected UTC 06:00 (%v) to be outside 22:00-05:30", local2300.UTC())
+	}
+
+	// Case 2: Default quiet hours 22:00-07:00.
+	// 16:00 local (-07:00) == 23:00 UTC: must interrupt in local time, even though UTC is in quiet hours.
+	cfgDefault := DefaultConfig(uuid.New())
+	local1600 := time.Date(2026, 12, 3, 16, 0, 0, 0, pdt)
+	if !ShouldInterrupt(90, cfgDefault, local1600) {
+		t.Fatalf("expected interruption at local 16:00 (%v) even though UTC is 23:00", local1600)
+	}
+	if ShouldInterrupt(90, cfgDefault, local1600.UTC()) {
+		t.Fatalf("expected UTC 23:00 (%v) to be inside 22:00-07:00", local1600.UTC())
+	}
+
+	// Case 3: 00:30 local (-07:00) == 07:30 UTC: must be suppressed in local time, even though UTC is daytime.
+	local0030 := time.Date(2026, 12, 4, 0, 30, 0, 0, pdt)
+	if ShouldInterrupt(90, cfgDefault, local0030) {
+		t.Fatalf("expected quiet hours to suppress interruption at local 00:30 (%v) even though UTC is 07:30", local0030)
+	}
+	if !ShouldInterrupt(90, cfgDefault, local0030.UTC()) {
+		t.Fatalf("expected UTC 07:30 (%v) to be outside 22:00-07:00", local0030.UTC())
+	}
+}

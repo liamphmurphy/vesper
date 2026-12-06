@@ -20,11 +20,61 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/apperr"
 )
 
-const imapDialTimeout = 20 * time.Second
+const (
+	imapDialTimeout  = 20 * time.Second
+	imapOpTimeout    = 30 * time.Second
+	imapCloseTimeout = 5 * time.Second
+)
 
 // IMAPClient wraps an authenticated emersion/go-imap/v2 connection.
 type IMAPClient struct {
-	c *imapclient.Client
+	c    *imapclient.Client
+	conn net.Conn
+}
+
+// beginOp enforces an I/O deadline on the underlying connection (from
+// ctx.Deadline() if present, otherwise imapOpTimeout) and watches ctx.Done()
+// via context.AfterFunc. When the context is canceled or the deadline expires,
+// it expires the deadline and closes the underlying connection so emersion/go-imap's
+// decoder loop exits immediately instead of resetting its internal 30s read timeout.
+func (ic *IMAPClient) beginOp(ctx context.Context) (func(), error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if ic == nil || ic.conn == nil {
+		return func() {}, nil
+	}
+	opCtx := ctx
+	opCancel := func() {}
+	deadline, hasDeadline := ctx.Deadline()
+	if !hasDeadline {
+		opCtx, opCancel = context.WithTimeout(ctx, imapOpTimeout)
+		deadline, _ = opCtx.Deadline()
+	}
+	_ = ic.conn.SetDeadline(deadline)
+
+	stop := context.AfterFunc(opCtx, func() {
+		_ = ic.conn.SetDeadline(time.Now())
+		_ = ic.conn.Close()
+	})
+	return func() {
+		notTriggered := stop()
+		opCancel()
+		if notTriggered {
+			// Context was not canceled and did not time out; clear the deadline for subsequent commands.
+			_ = ic.conn.SetDeadline(time.Time{})
+		}
+	}, nil
+}
+
+func opErr(ctx context.Context, err error) error {
+	if err != nil && ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
 }
 
 // xoauth2SASLClient implements the SASL XOAUTH2 mechanism (RFC 7628 / Google
@@ -70,39 +120,61 @@ func DialIMAP(ctx context.Context, creds AccountCredentials) (Client, error) {
 		return nil, fmt.Errorf("imap tls handshake: %w", err)
 	}
 	c := imapclient.New(tlsConn, nil)
+	ic := &IMAPClient{c: c, conn: tlsConn}
+	done, err := ic.beginOp(ctx)
+	if err != nil {
+		_ = c.Close()
+		return nil, fmt.Errorf("imap auth: %w", err)
+	}
 	if strings.EqualFold(strings.TrimSpace(creds.AuthMode), "oauth2") {
 		if err := c.Authenticate(&xoauth2SASLClient{
 			username: creds.Email,
 			token:    creds.Password,
 		}); err != nil {
+			done()
 			_ = c.Close()
-			return nil, fmt.Errorf("imap xoauth2 authenticate: %w", err)
+			return nil, fmt.Errorf("imap xoauth2 authenticate: %w", opErr(ctx, err))
 		}
 	} else {
 		if err := c.Login(creds.Email, creds.Password).Wait(); err != nil {
+			done()
 			_ = c.Close()
-			return nil, fmt.Errorf("imap login: %w", err)
+			return nil, fmt.Errorf("imap login: %w", opErr(ctx, err))
 		}
 	}
-	return &IMAPClient{c: c}, nil
+	done()
+	return ic, nil
 }
 
 func (ic *IMAPClient) Close() error {
 	if ic == nil || ic.c == nil {
 		return nil
 	}
+	if ic.conn != nil {
+		_ = ic.conn.SetDeadline(time.Now().Add(imapCloseTimeout))
+	}
 	_ = ic.c.Logout().Wait()
 	return ic.c.Close()
 }
 
-func (ic *IMAPClient) TestConnection(_ context.Context) error {
-	if _, err := ic.c.Select("INBOX", &imap.SelectOptions{ReadOnly: true}).Wait(); err != nil {
+func (ic *IMAPClient) TestConnection(ctx context.Context) error {
+	done, err := ic.beginOp(ctx)
+	if err != nil {
 		return fmt.Errorf("select INBOX: %w", err)
+	}
+	defer done()
+	if _, err := ic.c.Select("INBOX", &imap.SelectOptions{ReadOnly: true}).Wait(); err != nil {
+		return fmt.Errorf("select INBOX: %w", opErr(ctx, err))
 	}
 	return nil
 }
 
-func (ic *IMAPClient) ListMailboxes(_ context.Context) ([]Mailbox, error) {
+func (ic *IMAPClient) ListMailboxes(ctx context.Context) ([]Mailbox, error) {
+	done, err := ic.beginOp(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("imap list: %w", err)
+	}
+	defer done()
 	items, err := ic.c.List("", "*", &imap.ListOptions{
 		ReturnStatus: &imap.StatusOptions{
 			NumMessages: true,
@@ -110,7 +182,7 @@ func (ic *IMAPClient) ListMailboxes(_ context.Context) ([]Mailbox, error) {
 		},
 	}).Collect()
 	if err != nil {
-		return nil, fmt.Errorf("imap list: %w", err)
+		return nil, fmt.Errorf("imap list: %w", opErr(ctx, err))
 	}
 	out := make([]Mailbox, 0, len(items))
 	for _, it := range items {
@@ -133,36 +205,51 @@ func (ic *IMAPClient) ListMailboxes(_ context.Context) ([]Mailbox, error) {
 	return out, nil
 }
 
-func (ic *IMAPClient) CreateMailbox(_ context.Context, name string) error {
+func (ic *IMAPClient) CreateMailbox(ctx context.Context, name string) error {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return errors.New("mailbox name is required")
 	}
-	if err := ic.c.Create(name, nil).Wait(); err != nil {
+	done, err := ic.beginOp(ctx)
+	if err != nil {
 		return fmt.Errorf("imap create %q: %w", name, err)
+	}
+	defer done()
+	if err := ic.c.Create(name, nil).Wait(); err != nil {
+		return fmt.Errorf("imap create %q: %w", name, opErr(ctx, err))
 	}
 	return nil
 }
 
-func (ic *IMAPClient) RenameMailbox(_ context.Context, oldName, newName string) error {
+func (ic *IMAPClient) RenameMailbox(ctx context.Context, oldName, newName string) error {
 	oldName, newName = strings.TrimSpace(oldName), strings.TrimSpace(newName)
 	if oldName == "" || newName == "" {
 		return errors.New("both old and new mailbox names are required")
 	}
-	if err := ic.c.Rename(oldName, newName, nil).Wait(); err != nil {
+	done, err := ic.beginOp(ctx)
+	if err != nil {
 		return fmt.Errorf("imap rename %q -> %q: %w", oldName, newName, err)
+	}
+	defer done()
+	if err := ic.c.Rename(oldName, newName, nil).Wait(); err != nil {
+		return fmt.Errorf("imap rename %q -> %q: %w", oldName, newName, opErr(ctx, err))
 	}
 	return nil
 }
 
-func (ic *IMAPClient) Search(_ context.Context, q SearchQuery) ([]MessageSummary, error) {
+func (ic *IMAPClient) Search(ctx context.Context, q SearchQuery) ([]MessageSummary, error) {
 	mailbox := strings.TrimSpace(q.Mailbox)
 	if mailbox == "" {
 		mailbox = "INBOX"
 	}
-	sel, err := ic.c.Select(mailbox, &imap.SelectOptions{ReadOnly: true}).Wait()
+	done, err := ic.beginOp(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("imap select %q: %w", mailbox, err)
+	}
+	defer done()
+	sel, err := ic.c.Select(mailbox, &imap.SelectOptions{ReadOnly: true}).Wait()
+	if err != nil {
+		return nil, fmt.Errorf("imap select %q: %w", mailbox, opErr(ctx, err))
 	}
 	limit := q.Limit
 	if limit <= 0 {
@@ -188,7 +275,7 @@ func (ic *IMAPClient) Search(_ context.Context, q SearchQuery) ([]MessageSummary
 
 	res, err := ic.c.UIDSearch(criteria, nil).Wait()
 	if err != nil {
-		return nil, fmt.Errorf("imap search: %w", err)
+		return nil, fmt.Errorf("imap search: %w", opErr(ctx, err))
 	}
 	uids := res.AllUIDs()
 	if len(uids) == 0 {
@@ -200,13 +287,22 @@ func (ic *IMAPClient) Search(_ context.Context, q SearchQuery) ([]MessageSummary
 	if len(uids) > limit {
 		uids = uids[:limit]
 	}
-	return ic.fetchSummaries(uids, sel.UIDValidity, false)
+	msgs, err := ic.fetchSummaries(uids, sel.UIDValidity, false)
+	if err != nil {
+		return nil, opErr(ctx, err)
+	}
+	return msgs, nil
 }
 
-func (ic *IMAPClient) FetchNewInbox(_ context.Context, lastUIDValidity, lastSeenUID uint32, limit int) (InboxFetchResult, error) {
-	sel, err := ic.c.Select("INBOX", &imap.SelectOptions{ReadOnly: true}).Wait()
+func (ic *IMAPClient) FetchNewInbox(ctx context.Context, lastUIDValidity, lastSeenUID uint32, limit int) (InboxFetchResult, error) {
+	done, err := ic.beginOp(ctx)
 	if err != nil {
 		return InboxFetchResult{}, fmt.Errorf("imap select INBOX: %w", err)
+	}
+	defer done()
+	sel, err := ic.c.Select("INBOX", &imap.SelectOptions{ReadOnly: true}).Wait()
+	if err != nil {
+		return InboxFetchResult{}, fmt.Errorf("imap select INBOX: %w", opErr(ctx, err))
 	}
 	out := InboxFetchResult{
 		UIDValidity: sel.UIDValidity,
@@ -236,7 +332,7 @@ func (ic *IMAPClient) FetchNewInbox(_ context.Context, lastUIDValidity, lastSeen
 	uidSet.AddRange(imap.UID(lastSeenUID+1), 0) // lastSeenUID+1:*
 	res, err := ic.c.UIDSearch(&imap.SearchCriteria{UID: []imap.UIDSet{uidSet}}, nil).Wait()
 	if err != nil {
-		return out, fmt.Errorf("imap search new uids: %w", err)
+		return out, fmt.Errorf("imap search new uids: %w", opErr(ctx, err))
 	}
 	raw := res.AllUIDs()
 	uids := make([]imap.UID, 0, len(raw))
@@ -254,7 +350,7 @@ func (ic *IMAPClient) FetchNewInbox(_ context.Context, lastUIDValidity, lastSeen
 	}
 	msgs, err := ic.fetchSummaries(uids, sel.UIDValidity, true)
 	if err != nil {
-		return out, err
+		return out, opErr(ctx, err)
 	}
 	out.Messages = msgs
 	for _, m := range msgs {
@@ -265,39 +361,49 @@ func (ic *IMAPClient) FetchNewInbox(_ context.Context, lastUIDValidity, lastSeen
 	return out, nil
 }
 
-func (ic *IMAPClient) MoveByUID(_ context.Context, sourceFolder string, uids []uint32, targetFolder string) error {
+func (ic *IMAPClient) MoveByUID(ctx context.Context, sourceFolder string, uids []uint32, targetFolder string) error {
 	if len(uids) == 0 {
 		return nil
 	}
 	if sourceFolder == "" {
 		sourceFolder = "INBOX"
 	}
-	if _, err := ic.c.Select(sourceFolder, nil).Wait(); err != nil {
+	done, err := ic.beginOp(ctx)
+	if err != nil {
 		return fmt.Errorf("imap select %q: %w", sourceFolder, err)
+	}
+	defer done()
+	if _, err := ic.c.Select(sourceFolder, nil).Wait(); err != nil {
+		return fmt.Errorf("imap select %q: %w", sourceFolder, opErr(ctx, err))
 	}
 	var set imap.UIDSet
 	for _, u := range uids {
 		set.AddNum(imap.UID(u))
 	}
 	if _, err := ic.c.Move(set, targetFolder).Wait(); err != nil {
-		return fmt.Errorf("imap move to %q: %w", targetFolder, err)
+		return fmt.Errorf("imap move to %q: %w", targetFolder, opErr(ctx, err))
 	}
 	return nil
 }
 
-func (ic *IMAPClient) MoveByMessageID(_ context.Context, sourceFolder, messageID, targetFolder string) (bool, error) {
+func (ic *IMAPClient) MoveByMessageID(ctx context.Context, sourceFolder, messageID, targetFolder string) (bool, error) {
 	messageID = strings.TrimSpace(messageID)
 	if messageID == "" {
 		return false, nil
 	}
-	if _, err := ic.c.Select(sourceFolder, nil).Wait(); err != nil {
+	done, err := ic.beginOp(ctx)
+	if err != nil {
 		return false, fmt.Errorf("imap select %q: %w", sourceFolder, err)
+	}
+	defer done()
+	if _, err := ic.c.Select(sourceFolder, nil).Wait(); err != nil {
+		return false, fmt.Errorf("imap select %q: %w", sourceFolder, opErr(ctx, err))
 	}
 	res, err := ic.c.UIDSearch(&imap.SearchCriteria{
 		Header: []imap.SearchCriteriaHeaderField{{Key: "Message-ID", Value: messageID}},
 	}, nil).Wait()
 	if err != nil {
-		return false, fmt.Errorf("imap search message-id: %w", err)
+		return false, fmt.Errorf("imap search message-id: %w", opErr(ctx, err))
 	}
 	uids := res.AllUIDs()
 	if len(uids) == 0 {
@@ -308,20 +414,25 @@ func (ic *IMAPClient) MoveByMessageID(_ context.Context, sourceFolder, messageID
 		set.AddNum(u)
 	}
 	if _, err := ic.c.Move(set, targetFolder).Wait(); err != nil {
-		return false, fmt.Errorf("imap move to %q: %w", targetFolder, err)
+		return false, fmt.Errorf("imap move to %q: %w", targetFolder, opErr(ctx, err))
 	}
 	return true, nil
 }
 
 // FetchMessage fetches the full raw RFC 5322 bytes of a message by UID without
 // marking it as \Seen.
-func (ic *IMAPClient) FetchMessage(_ context.Context, folder string, uid uint32) ([]byte, error) {
+func (ic *IMAPClient) FetchMessage(ctx context.Context, folder string, uid uint32) ([]byte, error) {
 	folder = strings.TrimSpace(folder)
 	if folder == "" {
 		folder = "INBOX"
 	}
-	if _, err := ic.c.Select(folder, &imap.SelectOptions{ReadOnly: true}).Wait(); err != nil {
+	done, err := ic.beginOp(ctx)
+	if err != nil {
 		return nil, fmt.Errorf("imap select %q: %w", folder, err)
+	}
+	defer done()
+	if _, err := ic.c.Select(folder, &imap.SelectOptions{ReadOnly: true}).Wait(); err != nil {
+		return nil, fmt.Errorf("imap select %q: %w", folder, opErr(ctx, err))
 	}
 	var set imap.UIDSet
 	set.AddNum(imap.UID(uid))
@@ -331,7 +442,7 @@ func (ic *IMAPClient) FetchMessage(_ context.Context, folder string, uid uint32)
 		BodySection: []*imap.FetchItemBodySection{bodySection},
 	}).Collect()
 	if err != nil {
-		return nil, fmt.Errorf("imap fetch uid %d: %w", uid, err)
+		return nil, fmt.Errorf("imap fetch uid %d: %w", uid, opErr(ctx, err))
 	}
 	for _, buf := range buffers {
 		if uint32(buf.UID) == uid || len(buffers) == 1 {
@@ -345,25 +456,30 @@ func (ic *IMAPClient) FetchMessage(_ context.Context, folder string, uid uint32)
 
 // AppendDraft appends a raw RFC 5322 message to the given Drafts mailbox with
 // \Draft and \Seen flags and returns the newly assigned UID (if reported by the server).
-func (ic *IMAPClient) AppendDraft(_ context.Context, folder string, raw []byte) (uint32, error) {
+func (ic *IMAPClient) AppendDraft(ctx context.Context, folder string, raw []byte) (uint32, error) {
 	folder = strings.TrimSpace(folder)
 	if folder == "" {
 		folder = "Drafts"
 	}
+	done, err := ic.beginOp(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("imap append: %w", err)
+	}
+	defer done()
 	appendCmd := ic.c.Append(folder, int64(len(raw)), &imap.AppendOptions{
 		Flags: []imap.Flag{imap.FlagDraft, imap.FlagSeen},
 		Time:  time.Now(),
 	})
 	if _, err := appendCmd.Write(raw); err != nil {
 		_ = appendCmd.Close()
-		return 0, fmt.Errorf("imap append write: %w", err)
+		return 0, fmt.Errorf("imap append write: %w", opErr(ctx, err))
 	}
 	if err := appendCmd.Close(); err != nil {
-		return 0, fmt.Errorf("imap append close: %w", err)
+		return 0, fmt.Errorf("imap append close: %w", opErr(ctx, err))
 	}
 	data, err := appendCmd.Wait()
 	if err != nil {
-		return 0, fmt.Errorf("imap append wait: %w", err)
+		return 0, fmt.Errorf("imap append wait: %w", opErr(ctx, err))
 	}
 	if data == nil {
 		return 0, nil
@@ -373,14 +489,19 @@ func (ic *IMAPClient) AppendDraft(_ context.Context, folder string, raw []byte) 
 
 // FetchFolderMessages fetches the newest messages in the given mailbox for
 // local cache synchronization (implements SyncClient).
-func (ic *IMAPClient) FetchFolderMessages(_ context.Context, folder string, limit int) ([]MessageSummary, error) {
+func (ic *IMAPClient) FetchFolderMessages(ctx context.Context, folder string, limit int) ([]MessageSummary, error) {
 	folder = strings.TrimSpace(folder)
 	if folder == "" {
 		folder = "INBOX"
 	}
-	sel, err := ic.c.Select(folder, &imap.SelectOptions{ReadOnly: true}).Wait()
+	done, err := ic.beginOp(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("imap select %q: %w", folder, err)
+	}
+	defer done()
+	sel, err := ic.c.Select(folder, &imap.SelectOptions{ReadOnly: true}).Wait()
+	if err != nil {
+		return nil, fmt.Errorf("imap select %q: %w", folder, opErr(ctx, err))
 	}
 	if sel.NumMessages == 0 {
 		return []MessageSummary{}, nil
@@ -393,7 +514,7 @@ func (ic *IMAPClient) FetchFolderMessages(_ context.Context, folder string, limi
 	}
 	res, err := ic.c.UIDSearch(&imap.SearchCriteria{}, nil).Wait()
 	if err != nil {
-		return nil, fmt.Errorf("imap search %q: %w", folder, err)
+		return nil, fmt.Errorf("imap search %q: %w", folder, opErr(ctx, err))
 	}
 	uids := res.AllUIDs()
 	if len(uids) == 0 {
@@ -404,12 +525,16 @@ func (ic *IMAPClient) FetchFolderMessages(_ context.Context, folder string, limi
 	if len(uids) > limit {
 		uids = uids[:limit]
 	}
-	return ic.fetchSummaries(uids, sel.UIDValidity, true)
+	msgs, err := ic.fetchSummaries(uids, sel.UIDValidity, true)
+	if err != nil {
+		return nil, opErr(ctx, err)
+	}
+	return msgs, nil
 }
 
 // SetMessageFlags updates \Seen and/or \Flagged IMAP flags on a single message
 // UID (implements SyncClient).
-func (ic *IMAPClient) SetMessageFlags(_ context.Context, folder string, uid uint32, seen *bool, flagged *bool) error {
+func (ic *IMAPClient) SetMessageFlags(ctx context.Context, folder string, uid uint32, seen *bool, flagged *bool) error {
 	if seen == nil && flagged == nil {
 		return nil
 	}
@@ -417,8 +542,13 @@ func (ic *IMAPClient) SetMessageFlags(_ context.Context, folder string, uid uint
 	if folder == "" {
 		folder = "INBOX"
 	}
-	if _, err := ic.c.Select(folder, nil).Wait(); err != nil {
+	done, err := ic.beginOp(ctx)
+	if err != nil {
 		return fmt.Errorf("imap select %q: %w", folder, err)
+	}
+	defer done()
+	if _, err := ic.c.Select(folder, nil).Wait(); err != nil {
+		return fmt.Errorf("imap select %q: %w", folder, opErr(ctx, err))
 	}
 	var set imap.UIDSet
 	set.AddNum(imap.UID(uid))
@@ -443,7 +573,7 @@ func (ic *IMAPClient) SetMessageFlags(_ context.Context, folder string, uid uint
 			Silent: true,
 			Flags:  addFlags,
 		}, nil).Close(); err != nil {
-			return fmt.Errorf("imap add flags: %w", err)
+			return fmt.Errorf("imap add flags: %w", opErr(ctx, err))
 		}
 	}
 	if len(delFlags) > 0 {
@@ -452,7 +582,7 @@ func (ic *IMAPClient) SetMessageFlags(_ context.Context, folder string, uid uint
 			Silent: true,
 			Flags:  delFlags,
 		}, nil).Close(); err != nil {
-			return fmt.Errorf("imap del flags: %w", err)
+			return fmt.Errorf("imap del flags: %w", opErr(ctx, err))
 		}
 	}
 	return nil
