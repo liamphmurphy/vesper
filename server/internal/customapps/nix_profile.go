@@ -171,8 +171,8 @@ func (n *Nix) SyncProfile(ctx context.Context, appID uuid.UUID, slug string, mou
 	}
 
 	if vm == nil {
-		// Host-mode resolver (primarily tests): pre-warm resolvePackage cache.
-		if n.Resolve != nil {
+		// Host-mode resolver (explicit opt-in only, primarily tests): pre-warm resolvePackage cache.
+		if n.Resolve != nil && hostNixAllowed(n.AllowHostFallback) {
 			for _, pkg := range approved {
 				if _, err := n.resolvePackage(ctx, pkg); err != nil {
 					return NixProfileStatus{}, err

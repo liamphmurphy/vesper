@@ -55,7 +55,15 @@ const (
 	nixResolveTimeout             = 10 * time.Minute
 	nixOutputFlushEvery           = time.Second
 	nixInterruptedText            = "job was interrupted (Vesper restarted); start it again"
+	allowHostNixEnv               = "VESPER_ALLOW_HOST_NIX"
 )
+
+func hostNixAllowed(explicit bool) bool {
+	if explicit {
+		return true
+	}
+	return strings.TrimSpace(os.Getenv(allowHostNixEnv)) == "1"
+}
 
 var (
 	nixEnvKeyRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,63}$`)
@@ -75,6 +83,7 @@ type Nix struct {
 	FlakeRef            string
 	Resolve             func(ctx context.Context, pkg string) (string, error)
 	DisableSandbox      bool
+	AllowHostFallback   bool
 	MaxTimeout          time.Duration
 	DefaultStartTimeout time.Duration
 	DefaultRunTimeout   time.Duration
@@ -600,6 +609,11 @@ func (n *Nix) start(ctx context.Context, appID uuid.UUID, slug string, appMounts
 			n.runJobInVM(jobCtx, vm, aj, row, spec, guestJobRoot, guestWorkDir, v, rpcEnv, timeout)
 		}()
 		return nixJobFromRow(row, []NixFile{}), aj, nil
+	}
+
+	if !hostNixAllowed(n.AllowHostFallback) {
+		_, _ = q.DeleteCustomAppNixJob(context.WithoutCancel(ctx), store.DeleteCustomAppNixJobParams{ID: row.ID, AppID: appID})
+		return NixJob{}, nil, apperr.Conflict("custom app Nix jobs require an isolated microVM backend")
 	}
 
 	jobRoot := filepath.Join(n.scratchRoot(), appID.String(), row.ID.String())

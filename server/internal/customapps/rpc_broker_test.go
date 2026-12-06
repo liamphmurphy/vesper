@@ -87,9 +87,10 @@ func TestPolyglotPythonScriptCallsHostSQLBatchAndEnforcesCapabilities(t *testing
 	}
 
 	nixRunner := &Nix{
-		Pool:           pool,
-		ScratchDir:     t.TempDir(),
-		DisableSandbox: true,
+		Pool:              pool,
+		ScratchDir:        t.TempDir(),
+		DisableSandbox:    true,
+		AllowHostFallback: true,
 		Resolve: func(_ context.Context, pkg string) (string, error) {
 			if pkg == "python3" {
 				return pyPkgDir, nil

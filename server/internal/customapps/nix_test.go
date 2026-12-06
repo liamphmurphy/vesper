@@ -119,8 +119,9 @@ esac
 	media := &Media{Pool: pool, Blobs: blobs, Bucket: "artifacts", MaxBytes: 4 << 20}
 	t.Cleanup(media.Close)
 	nix := &Nix{
-		Pool:       pool,
-		ScratchDir: filepath.Join(t.TempDir(), "scratch"),
+		Pool:              pool,
+		ScratchDir:        filepath.Join(t.TempDir(), "scratch"),
+		AllowHostFallback: true,
 		Resolve: func(_ context.Context, pkg string) (string, error) {
 			if p, ok := pkgs[pkg]; ok {
 				return p, nil
@@ -691,5 +692,26 @@ esac
 	}
 	if strings.TrimSpace(res.Stdout) != "yt-dlp-ok ffmpeg=ffmpeg-ok" {
 		t.Fatalf("unexpected stdout = %q", res.Stdout)
+	}
+}
+
+func TestNixDeniesHostFallbackWithoutOptIn(t *testing.T) {
+	t.Setenv(allowHostNixEnv, "")
+	e := newNixEnv(t)
+	e.nix.AllowHostFallback = false
+	ctx := context.Background()
+
+	_, err := e.nix.Run(ctx, e.appID, "feed", nil, NixStartInput{
+		Packages: []string{"demo"},
+		Command:  "demo",
+	})
+	var ce *apperr.ConflictError
+	if !errors.As(err, &ce) {
+		t.Fatalf("expected ConflictError when VM is unavailable and AllowHostFallback=false, got %v", err)
+	}
+
+	_, err = e.nix.SyncProfile(ctx, e.appID, "feed", nil, Capabilities{"nix:demo": agentdef.Allowed}, []string{"demo"})
+	if !errors.As(err, &ce) {
+		t.Fatalf("expected ConflictError from SyncProfile when VM is unavailable and AllowHostFallback=false, got %v", err)
 	}
 }
