@@ -456,25 +456,35 @@ struct KnowledgeHomeView: View {
 
     private func vaultOverviewSection(summary: KnowledgeHomeSummary, templates: [String]) -> some View {
         let p = theme.palette
+        // A metric card only earns its place when there's something to act on; with nothing
+        // to report, the section is just templates and says so.
+        let showMetrics = summary.unresolvedCount > 0 || summary.orphanCount > 0
+        let hasOverview = showMetrics || !summary.topTags.isEmpty
         return VStack(alignment: .leading, spacing: 14) {
-            sectionTitle("OVERVIEW & TEMPLATES")
+            sectionTitle(hasOverview ? "OVERVIEW & TEMPLATES" : "TEMPLATES")
 
-            HStack(spacing: 10) {
-                overviewMetricCard(
-                    title: "Unresolved links",
-                    count: summary.unresolvedCount,
-                    symbol: "link",
-                    actionLabel: "Connect notes \u{2192}"
-                ) {
-                    context.navigate("/knowledge/connect")
-                }
-                overviewMetricCard(
-                    title: "Orphan pages",
-                    count: summary.orphanCount,
-                    symbol: "doc.questionmark",
-                    actionLabel: "View orphans \u{2192}"
-                ) {
-                    controller.openSearch(orphans: true, in: context)
+            if showMetrics {
+                HStack(spacing: 10) {
+                    if summary.unresolvedCount > 0 {
+                        overviewMetricCard(
+                            title: "Unresolved links",
+                            count: summary.unresolvedCount,
+                            symbol: "link",
+                            actionLabel: "Connect notes \u{2192}"
+                        ) {
+                            context.navigate("/knowledge/connect")
+                        }
+                    }
+                    if summary.orphanCount > 0 {
+                        overviewMetricCard(
+                            title: "Orphan pages",
+                            count: summary.orphanCount,
+                            symbol: "doc.questionmark",
+                            actionLabel: "View orphans \u{2192}"
+                        ) {
+                            controller.openSearch(orphans: true, in: context)
+                        }
+                    }
                 }
             }
 
@@ -502,9 +512,11 @@ struct KnowledgeHomeView: View {
             }
 
             VStack(alignment: .leading, spacing: 6) {
-                Text("Templates")
-                    .font(.system(size: theme.pointSize(.small), weight: .semibold))
-                    .foregroundStyle(p.secondaryText)
+                if hasOverview {
+                    Text("Templates")
+                        .font(.system(size: theme.pointSize(.small), weight: .semibold))
+                        .foregroundStyle(p.secondaryText)
+                }
                 FlowLayout(spacing: 8) {
                     Button("Blank page") {
                         controller.createDocument(in: context)
