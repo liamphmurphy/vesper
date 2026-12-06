@@ -554,6 +554,93 @@ final class ChatStreamingTests: XCTestCase {
         XCTAssertFalse(store.wasStreamed(chatId: "c1", message: finalMsg))
     }
 
+    // Regression test for the turn-end vanish-and-reappear bugs:
+    // 1) `chat.delta(done: true)` arrives before `finishChatTurn` commits the reply while
+    //    `messages.last` is still the triggering user message -> stream must NOT clear early.
+    // 2) `API.getChat` flips `isRunning = false` before `API.listChatMessages` finishes
+    //    (`messagesAuthoritative == false`) -> stream & ephemeral events must stay held until
+    //    the persisted reply lands, then clear immediately on the exact frame it arrives.
+    func testTurnEndRaceHoldsLiveStreamUntilPersistedReplyLands() {
+        let store = ChatStreamStore(throttleInterval: .zero)
+        let u1 = API.ChatMessage(bodyMd: "Fix the streaming glitch", createdAt: "2026-12-05T17:00:00Z", id: "u1", role: .user, runId: "r1", seq: 1)
+
+        store.handle(ServerEvent(
+            type: "chat.delta",
+            ids: ["c1"],
+            chatDelta: ChatDeltaPayload(chatId: "c1", runId: "r1", turnId: "t1", seq: 1, delta: "Done!", reset: true, done: false)
+        ))
+        store.handle(ServerEvent(
+            type: "chat.delta",
+            ids: ["c1"],
+            chatDelta: ChatDeltaPayload(chatId: "c1", runId: "r1", turnId: "t1", seq: 2, delta: "\n```followups\n- Next | detail | send\n```", reset: false, done: true)
+        ))
+        store.handle(ServerEvent(
+            type: "run.event",
+            ids: ["r1"],
+            runEvent: RunEventPushPayload(runId: "r1", chatId: "c1", eventType: "tool_call", at: "2026-12-05T17:00:01Z")
+        ))
+        XCTAssertEqual(store.stream(for: "c1")?.hasAnyText, true)
+        XCTAssertEqual(store.stream(for: "c1")?.isDone, true)
+
+        // 1. Runner closed streamer (done=true) while finishChatTurn is still running and messages.last is still u1.
+        store.reconcile(chatId: "c1", runId: "r1", isRunning: true, messages: [u1], isAuthoritative: true, messagesAuthoritative: true)
+        XCTAssertNotNil(store.stream(for: "c1"), "Done stream must NOT be wiped while still waiting for its reply after triggering user message")
+        XCTAssertFalse(store.isSuperseded(chatId: "c1", runId: "r1", messages: [u1]))
+
+        // 2. API.getChat returned state=idle before API.listChatMessages finished refetching.
+        store.reconcile(chatId: "c1", runId: "r1", isRunning: false, messages: [u1], isAuthoritative: true, messagesAuthoritative: false)
+        XCTAssertNotNil(store.stream(for: "c1"), "Stream must stay mounted during getChat-before-listChatMessages handoff race")
+        XCTAssertFalse(store.ephemeralEvents(for: "r1").isEmpty, "Ephemeral run events must stay available while settling")
+        XCTAssertTrue(ChatStreamStore.shouldKeepLiveTurnMounted(
+            isRunning: false,
+            wasShowingLiveTurn: true,
+            hasActiveStream: true,
+            streamSuperseded: false,
+            messagesAuthoritative: false
+        ))
+
+        // 3. API.listChatMessages delivers the persisted short reply (with server-stripped followups).
+        let a1 = API.ChatMessage(bodyMd: "Done!", createdAt: "2026-12-05T17:00:05Z", id: "a1", role: .assistant, runId: "r1", seq: 2)
+        XCTAssertTrue(store.isSuperseded(chatId: "c1", runId: "r1", messages: [u1, a1]), "Short reply with stripped followups must match synchronously")
+        XCTAssertFalse(ChatStreamStore.shouldKeepLiveTurnMounted(
+            isRunning: false,
+            wasShowingLiveTurn: true,
+            hasActiveStream: true,
+            streamSuperseded: true,
+            messagesAuthoritative: false
+        ), "Must unmount live turn on the exact frame persisted reply lands (no duplicate frame)")
+
+        store.reconcile(chatId: "c1", runId: "r1", isRunning: false, messages: [u1, a1], isAuthoritative: true, messagesAuthoritative: true)
+        XCTAssertNil(store.stream(for: "c1"))
+        XCTAssertTrue(store.ephemeralEvents(for: "r1").isEmpty)
+        XCTAssertTrue(store.wasStreamed(chatId: "c1", message: a1))
+    }
+
+    func testStoppedTurnClearsOnceMessagesBecomeAuthoritative() {
+        let store = ChatStreamStore(throttleInterval: .zero)
+        let u1 = API.ChatMessage(bodyMd: "Question", createdAt: "2026-12-05T17:00:00Z", id: "u1", role: .user, runId: "r1", seq: 1)
+        store.handle(ServerEvent(
+            type: "chat.delta",
+            ids: ["c1"],
+            chatDelta: ChatDeltaPayload(chatId: "c1", runId: "r1", turnId: "t1", seq: 1, delta: "Halfway", reset: true, done: false)
+        ))
+
+        // Held while messages refetching
+        store.reconcile(chatId: "c1", runId: "r1", isRunning: false, messages: [u1], isAuthoritative: true, messagesAuthoritative: false)
+        XCTAssertNotNil(store.stream(for: "c1"))
+
+        // Cleared once messages refetch confirms no reply landed (stopped/cancelled turn)
+        store.reconcile(chatId: "c1", runId: "r1", isRunning: false, messages: [u1], isAuthoritative: true, messagesAuthoritative: true)
+        XCTAssertNil(store.stream(for: "c1"))
+        XCTAssertFalse(ChatStreamStore.shouldKeepLiveTurnMounted(
+            isRunning: false,
+            wasShowingLiveTurn: true,
+            hasActiveStream: false,
+            streamSuperseded: true,
+            messagesAuthoritative: true
+        ))
+    }
+
     func testChatStreamingPacerSmoothsBurstsOnWordBoundariesAndSpeedsUpOnBacklog() {
         var pacer = ChatStreamingPacer()
         let burst = "Adaptive pacing turns jagged forty millisecond server chunks into a calm continuous flow without making fast models feel sluggish or delayed."
