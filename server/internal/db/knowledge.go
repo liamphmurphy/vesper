@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/liamphmurphy/vesper/server/internal/artifacts"
@@ -123,6 +124,49 @@ func backfillKnowledge(ctx context.Context, pool *pgxpool.Pool) error {
 			return q.MarkDocPageIndexed(ctx, a.ID)
 		})
 		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// backfillRuleSummaries recomputes the stored summary of pages saved before
+// artifacts.Summary learned to skip horizontal rules and frontmatter, which
+// left "---" as the preview Knowledge Home shows. It selects only summaries
+// that open with a rule, so after the first start it finds nothing to write.
+func backfillRuleSummaries(ctx context.Context, pool *pgxpool.Pool) error {
+	rows, err := pool.Query(ctx, `
+		SELECT a.id, a.summary, v.body_md
+		FROM artifacts a JOIN artifact_versions v ON v.id = a.current_version_id
+		WHERE a.type = 'note' AND v.body_md IS NOT NULL AND a.summary ~ '^(---|[*]{3}|___)'`)
+	if err != nil {
+		return err
+	}
+	type fix struct {
+		id      uuid.UUID
+		summary string
+	}
+	var fixes []fix
+	for rows.Next() {
+		var id uuid.UUID
+		var old, body string
+		if err := rows.Scan(&id, &old, &body); err != nil {
+			rows.Close()
+			return err
+		}
+		if s := artifacts.Summary(body); s != old {
+			fixes = append(fixes, fix{id, s})
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, f := range fixes {
+		// artifacts_touch sets updated_at to now() unless the update changes it,
+		// which would float every fixed page to the top of Recent. A microsecond
+		// nudge keeps the page's place.
+		if _, err := pool.Exec(ctx, `UPDATE artifacts SET summary = $2, updated_at = updated_at + interval '1 microsecond' WHERE id = $1`, f.id, f.summary); err != nil {
 			return err
 		}
 	}
