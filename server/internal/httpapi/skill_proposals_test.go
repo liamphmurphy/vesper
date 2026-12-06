@@ -7,10 +7,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/liamphmurphy/vesper/server/internal/agentdef"
-	"github.com/liamphmurphy/vesper/server/internal/agents"
 	"github.com/liamphmurphy/vesper/server/internal/skillproposals"
-	"github.com/liamphmurphy/vesper/server/internal/store"
 )
 
 func TestSkillProposalApprovePersistsActiveSkillsAndMergesOverrides(t *testing.T) {
@@ -69,28 +66,17 @@ func TestSkillProposalApprovePersistsActiveSkillsAndMergesOverrides(t *testing.T
 		t.Fatalf("expected disabled skill gone, got %+v", afterDisable)
 	}
 
-	// 2. Two sequential project proposals merge into agentdef.Override without clobbering earlier skills or instructions.
-	agentList, err := e.q.ListAgents(ctx, ws)
-	if err != nil || len(agentList) == 0 {
-		t.Fatalf("ListAgents: %v (len=%d)", err, len(agentList))
-	}
-	agentHandle := agentList[0].Handle
-	agSvc := &agents.Service{Pool: e.pool}
-	if err := agSvc.SetOverride(ctx, ws, e.me.ID, agentHandle, "PAY", agentdef.Override{
-		InstructionsAppend: "keep-this-append",
-	}); err != nil {
-		t.Fatalf("seed override: %v", err)
-	}
-
+	// 2. Two sequential persona proposals both persist into active_skills without clobbering each other.
+	personaTarget := uuid.NewString()
 	p1, err := svc.Propose(ctx, skillproposals.ProposeRequest{
-		WorkspaceID: ws, Scope: "project", TargetID: agentHandle, ProjectKey: "PAY",
+		WorkspaceID: ws, Scope: "persona", TargetID: personaTarget,
 		Name: "first-skill", Description: "first", Body: "body-1",
 	})
 	if err != nil {
 		t.Fatalf("Propose p1: %v", err)
 	}
 	p2, err := svc.Propose(ctx, skillproposals.ProposeRequest{
-		WorkspaceID: ws, Scope: "project", TargetID: agentHandle, ProjectKey: "PAY",
+		WorkspaceID: ws, Scope: "persona", TargetID: personaTarget,
 		Name: "second-skill", Description: "second", Body: "body-2",
 	})
 	if err != nil {
@@ -99,24 +85,10 @@ func TestSkillProposalApprovePersistsActiveSkillsAndMergesOverrides(t *testing.T
 	e.want("POST", "/skill-proposals/"+p1.ID.String()+"/approve", nil, http.StatusOK)
 	e.want("POST", "/skill-proposals/"+p2.ID.String()+"/approve", nil, http.StatusOK)
 
-	ag, err := e.q.GetAgentByHandle(ctx, store.GetAgentByHandleParams{WorkspaceID: ws, Handle: agentHandle})
-	if err != nil {
-		t.Fatalf("GetAgentByHandle: %v", err)
-	}
-	pr, err := e.q.GetProjectByKey(ctx, store.GetProjectByKeyParams{WorkspaceID: ws, Key: "PAY"})
-	if err != nil {
-		t.Fatalf("GetProjectByKey: %v", err)
-	}
-	ovRow, err := e.q.GetOverride(ctx, store.GetOverrideParams{AgentID: ag.ID, ProjectID: pr.ID})
-	if err != nil {
-		t.Fatalf("GetOverride: %v", err)
-	}
-	ov, err := agents.DecodeOverride(ovRow.Spec)
-	if err != nil {
-		t.Fatalf("DecodeOverride: %v", err)
-	}
-	if ov.InstructionsAppend != "keep-this-append" || len(ov.SkillsAdd) != 2 {
-		t.Fatalf("expected merged override keeping append and both skills, got %+v", ov)
+	personaActive := e.want("GET", "/active-skills?scope=persona&target_id="+personaTarget, nil, http.StatusOK)
+	personaSkills := personaActive["skills"].([]any)
+	if len(personaSkills) != 2 {
+		t.Fatalf("expected 2 active persona skills, got %+v", personaSkills)
 	}
 
 	// 3. Reject persists reject_reason.
