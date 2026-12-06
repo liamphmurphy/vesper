@@ -33,11 +33,13 @@ private final class DisplayLinkTrampoline: NSObject {
 /// `CGContext` via `NSView.displayLink(target:selector:)` + `CAFrameRateRange`, completely
 /// bypassing SwiftUI view-graph diffing on every frame.
 ///
-/// - Requests 120 Hz on ProMotion panels (clamped automatically to the current screen's max refresh
-///   rate, e.g. 60 Hz on external monitors) and updates dynamically when dragged between displays.
+/// - Requests 120 Hz while working and 24–30 Hz while idle on ProMotion panels (clamped
+///   automatically to the current screen's max refresh rate, e.g. 60 Hz on external monitors) and
+///   updates dynamically when dragged between displays.
 /// - Attaches to `RunLoop.Mode.common` so animations stay smooth during scrolling, popover/menu
 ///   tracking, and live split-view transitions.
-/// - Tears down its `CADisplayLink` completely when `isAnimating == false`, hidden, or detached.
+/// - Tears down its `CADisplayLink` completely when `isAnimating == false`, hidden, detached,
+///   zero-sized, or scrolled outside its enclosing scroll view's visible viewport.
 @MainActor
 final class DisplayLinkCanvasNSView: NSView {
     var isAnimating: Bool = false {
@@ -66,6 +68,8 @@ final class DisplayLinkCanvasNSView: NSView {
     private var displayLink: CADisplayLink?
     private var screenObserver: NSObjectProtocol?
     private weak var observedWindow: NSWindow?
+    private var clipViewObservers: [NSObjectProtocol] = []
+    private var observedClipViewIDs: [ObjectIdentifier] = []
     private var latestTimestamp: CFTimeInterval = CACurrentMediaTime()
     private(set) var drawCallCount: Int = 0
     private(set) var appliedFrameRateRange: CAFrameRateRange?
@@ -85,12 +89,19 @@ final class DisplayLinkCanvasNSView: NSView {
     override var isOpaque: Bool { false }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
+    override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        rebindScrollObservers()
+        syncDisplayLink()
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         rebindScreenObserver()
+        rebindScrollObservers()
         syncContentsScale()
         syncDisplayLink()
-        if window != nil {
+        if window != nil && hasVisibleBounds {
             needsDisplay = true
         }
     }
@@ -110,7 +121,18 @@ final class DisplayLinkCanvasNSView: NSView {
         let changed = frame.size != newSize
         super.setFrameSize(newSize)
         if changed {
-            needsDisplay = true
+            syncDisplayLink()
+            if hasVisibleBounds {
+                needsDisplay = true
+            }
+        }
+    }
+
+    override func setFrameOrigin(_ newOrigin: NSPoint) {
+        let changed = frame.origin != newOrigin
+        super.setFrameOrigin(newOrigin)
+        if changed {
+            syncDisplayLink()
         }
     }
 
@@ -122,6 +144,7 @@ final class DisplayLinkCanvasNSView: NSView {
     func teardown() {
         stopDisplayLink()
         removeScreenObserver()
+        removeScrollObservers()
         shouldDraw = nil
         drawFrame = nil
     }
@@ -135,9 +158,31 @@ final class DisplayLinkCanvasNSView: NSView {
         drawFrame(cg, bounds.size, timestamp)
     }
 
+    /// True when the view has non-zero bounds intersecting its `visibleRect`.
+    /// On macOS 14+ (`clipsToBounds == false` by default), `visibleRect` for a scrolled-offscreen
+    /// subview can return the non-empty enclosing clip viewport in local coordinates with zero
+    /// overlap against `bounds`, so intersecting with `bounds` is required.
+    var hasVisibleBounds: Bool {
+        guard bounds.width > 0, bounds.height > 0 else { return false }
+        let clipped = visibleRect.intersection(bounds)
+        return !clipped.isNull && !clipped.isEmpty
+    }
+
+    private var shouldSuspendForOffscreen: Bool {
+        if bounds.width <= 0 || bounds.height <= 0 {
+            return true
+        }
+        // Only tear down the CADisplayLink for an offscreen view when an enclosing NSClipView
+        // observer is attached to wake us back up when scrolled/resized into view.
+        return !clipViewObservers.isEmpty && !hasVisibleBounds
+    }
+
     fileprivate func handleDisplayLinkTick(_ link: CADisplayLink) {
-        guard isAnimating, window != nil, !isHiddenOrHasHiddenAncestor else {
+        guard isAnimating, window != nil, !isHiddenOrHasHiddenAncestor, !shouldSuspendForOffscreen else {
             stopDisplayLink()
+            return
+        }
+        guard hasVisibleBounds else {
             return
         }
         let target = link.targetTimestamp > 0 ? link.targetTimestamp : CACurrentMediaTime()
@@ -149,7 +194,7 @@ final class DisplayLinkCanvasNSView: NSView {
     }
 
     private func syncDisplayLink() {
-        let shouldRun = isAnimating && window != nil && !isHiddenOrHasHiddenAncestor
+        let shouldRun = isAnimating && window != nil && !isHiddenOrHasHiddenAncestor && !shouldSuspendForOffscreen
         if shouldRun {
             if displayLink == nil {
                 startDisplayLink()
@@ -225,6 +270,56 @@ final class DisplayLinkCanvasNSView: NSView {
             self.screenObserver = nil
         }
         observedWindow = nil
+    }
+
+    private func rebindScrollObservers() {
+        guard window != nil else {
+            removeScrollObservers()
+            return
+        }
+        var clipViews: [NSClipView] = []
+        var cursor = superview
+        while let current = cursor {
+            if let clip = current as? NSClipView {
+                clipViews.append(clip)
+            }
+            cursor = current.superview
+        }
+        let ids = clipViews.map(ObjectIdentifier.init)
+        guard ids != observedClipViewIDs else { return }
+
+        removeScrollObservers()
+        observedClipViewIDs = ids
+        let center = NotificationCenter.default
+        for clip in clipViews {
+            clip.postsBoundsChangedNotifications = true
+            clip.postsFrameChangedNotifications = true
+            for name in [NSView.boundsDidChangeNotification, NSView.frameDidChangeNotification] {
+                let token = center.addObserver(forName: name, object: clip, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        self?.handleClipVisibilityChange()
+                    }
+                }
+                clipViewObservers.append(token)
+            }
+        }
+    }
+
+    private func removeScrollObservers() {
+        let center = NotificationCenter.default
+        for token in clipViewObservers {
+            center.removeObserver(token)
+        }
+        clipViewObservers.removeAll()
+        observedClipViewIDs.removeAll()
+    }
+
+    private func handleClipVisibilityChange() {
+        let hadLink = displayLink != nil
+        syncDisplayLink()
+        if !hadLink && displayLink != nil {
+            needsDisplay = true
+        }
     }
 }
 
