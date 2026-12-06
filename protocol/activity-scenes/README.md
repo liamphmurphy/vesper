@@ -15,3 +15,14 @@ node web/scripts/activity-scene-fixtures.mjs
 
 `ActivitySceneTests` (`make -C macos test`) verifies 100% coverage of every `ChatStatusKind`,
 split alias mapping, transition timings, and animation durations/easings/directions/fill modes/keyframe stops.
+
+## Chat tools
+
+`chat-tools.json` lists every MCP tool a chat or Space Coordinator can call. `TestChatToolsFixture`
+(`server/internal/agentapi`) keeps it equal to the server's `chatTools` and `coordinatorTools`, and
+`ChatToolSceneCoverageTests` fails for any tool in it that `ChatTurnActivity.statusOf` leaves on the
+generic "working on it" scene. After adding a chat tool, regenerate the list and give the tool a scene:
+
+```bash
+cd server && go test ./internal/agentapi -run TestChatToolsFixture -update
+```
