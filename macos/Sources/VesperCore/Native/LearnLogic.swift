@@ -283,13 +283,6 @@ public enum LearnLogic {
         return text.isEmpty ? nil : text
     }
 
-    public static func defaultProjectKey(projects: [API.Project], preferred: String? = nil) -> String? {
-        if let preferred, !preferred.isEmpty, let match = projects.first(where: { $0.key == preferred && !$0.archived }) {
-            return match.key
-        }
-        return projects.first(where: { !$0.archived })?.key
-    }
-
     public struct ModelSelection: Sendable, Equatable, Hashable {
         public var harness: String
         public var model: String

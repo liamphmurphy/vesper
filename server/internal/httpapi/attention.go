@@ -2,27 +2,32 @@ package httpapi
 
 import (
 	"context"
-	"errors"
 	"maps"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/liamphmurphy/vesper/server/internal/api"
+	"github.com/liamphmurphy/vesper/server/internal/apperr"
 	"github.com/liamphmurphy/vesper/server/internal/links"
 	"github.com/liamphmurphy/vesper/server/internal/memory"
 	"github.com/liamphmurphy/vesper/server/internal/pageview"
 	"github.com/liamphmurphy/vesper/server/internal/runs"
 	"github.com/liamphmurphy/vesper/server/internal/semantic"
 	"github.com/liamphmurphy/vesper/server/internal/store"
-	"github.com/liamphmurphy/vesper/server/internal/tracker"
 	"github.com/liamphmurphy/vesper/server/internal/wiki"
 )
 
+func nonNilUUID(id uuid.UUID) *uuid.UUID {
+	if id == uuid.Nil {
+		return nil
+	}
+	return &id
+}
+
 func (s *Server) ListInbox(ctx context.Context, req api.ListInboxRequestObject) (api.ListInboxResponseObject, error) {
 	u, _, ws := me(ctx)
-	rows, err := s.Q.ListInbox(ctx, store.ListInboxParams{UserID: u.ID, WorkspaceID: ws, Project: req.Params.Project, SpaceID: req.Params.SpaceId})
+	rows, err := s.Q.ListInbox(ctx, store.ListInboxParams{UserID: u.ID, WorkspaceID: ws, SpaceID: req.Params.SpaceId})
 	if err != nil {
 		return nil, err
 	}
@@ -35,7 +40,7 @@ func (s *Server) ListInbox(ctx context.Context, req api.ListInboxRequestObject) 
 		if r.Kind == "mention" {
 			r.Summary = clip(r.Summary, 240)
 		}
-		item := api.InboxItem{Id: r.ID, Kind: api.InboxItemKind(r.Kind), NeedsYou: needsYou, Title: r.Title, Summary: r.Summary, Href: r.Href, Project: r.Project, TicketKey: r.TicketKey, CreatedAt: r.CreatedAt, Resolved: r.Resolved, Read: r.Read, RunId: r.RunID, ArtifactId: r.ArtifactID, ChatId: r.ChatID, SpaceId: r.SpaceID}
+		item := api.InboxItem{Id: r.ID, Kind: api.InboxItemKind(r.Kind), NeedsYou: needsYou, Title: r.Title, Summary: r.Summary, Href: r.Href, CreatedAt: r.CreatedAt, Resolved: r.Resolved, Read: r.Read, RunId: nonNilUUID(r.RunID), ArtifactId: r.ArtifactID, ChatId: nonNilUUID(r.ChatID), SpaceId: nonNilUUID(r.SpaceID)}
 		if r.AgentID != nil {
 			item.Agent = &api.AgentRef{Id: *r.AgentID, Handle: r.AgentHandle, Name: r.AgentName, ColorIndex: int(r.AgentColorIndex)}
 		}
@@ -61,7 +66,7 @@ func clip(s string, n int) string {
 
 func (s *Server) ReadInboxItem(ctx context.Context, req api.ReadInboxItemRequestObject) (api.ReadInboxItemResponseObject, error) {
 	if req.Body == nil || len(req.Body.Id) == 0 || len(req.Body.Id) > 200 {
-		return nil, &tracker.ValidationError{Field: "id", Msg: "invalid item id"}
+		return nil, &apperr.ValidationError{Field: "id", Msg: "invalid item id"}
 	}
 	u, _, _ := me(ctx)
 	if err := s.Q.ReadInboxItem(ctx, store.ReadInboxItemParams{UserID: u.ID, ItemID: req.Body.Id}); err != nil {
@@ -74,7 +79,7 @@ func (s *Server) ReadInboxItem(ctx context.Context, req api.ReadInboxItemRequest
 // item is open again unless the server has resolved it meanwhile.
 func (s *Server) UnreadInboxItem(ctx context.Context, req api.UnreadInboxItemRequestObject) (api.UnreadInboxItemResponseObject, error) {
 	if req.Body == nil || len(req.Body.Id) == 0 || len(req.Body.Id) > 200 {
-		return nil, &tracker.ValidationError{Field: "id", Msg: "invalid item id"}
+		return nil, &apperr.ValidationError{Field: "id", Msg: "invalid item id"}
 	}
 	u, _, _ := me(ctx)
 	if err := s.Q.UnreadInboxItem(ctx, store.UnreadInboxItemParams{UserID: u.ID, ItemID: req.Body.Id}); err != nil {
@@ -87,14 +92,14 @@ const maxBulkInboxIDs = 500
 
 func validateInboxIDs(ids []string) ([]string, error) {
 	if len(ids) > maxBulkInboxIDs {
-		return nil, &tracker.ValidationError{Field: "ids", Msg: "at most 500 item ids"}
+		return nil, &apperr.ValidationError{Field: "ids", Msg: "at most 500 item ids"}
 	}
 	seen := make(map[string]struct{}, len(ids))
 	clean := make([]string, 0, len(ids))
 	for _, raw := range ids {
 		id := strings.TrimSpace(raw)
 		if len(id) == 0 || len(id) > 200 {
-			return nil, &tracker.ValidationError{Field: "ids", Msg: "invalid item id"}
+			return nil, &apperr.ValidationError{Field: "ids", Msg: "invalid item id"}
 		}
 		if _, dup := seen[id]; dup {
 			continue
@@ -125,7 +130,7 @@ func (s *Server) readAllInbox(
 			scope = api.ReadAllInboxItemsJSONBodyScopeAll
 		}
 		if !scope.Valid() {
-			return nil, &tracker.ValidationError{Field: "scope", Msg: "must be all, needs_you, or updates"}
+			return nil, &apperr.ValidationError{Field: "scope", Msg: "must be all, needs_you, or updates"}
 		}
 		rows, err := s.Q.ListInbox(ctx, store.ListInboxParams{
 			UserID:      userID,
@@ -173,7 +178,6 @@ func (s *Server) ReadAllInboxItems(ctx context.Context, req api.ReadAllInboxItem
 		if req.Body.Scope != nil {
 			scope = *req.Body.Scope
 		}
-		project = req.Body.Project
 		if req.Body.SpaceId != nil {
 			id := uuid.UUID(*req.Body.SpaceId)
 			spaceID = &id
@@ -191,14 +195,14 @@ func (s *Server) ReadAllInboxItems(ctx context.Context, req api.ReadAllInboxItem
 
 func (s *Server) UnreadAllInboxItems(ctx context.Context, req api.UnreadAllInboxItemsRequestObject) (api.UnreadAllInboxItemsResponseObject, error) {
 	if req.Body == nil || len(req.Body.Ids) == 0 {
-		return nil, &tracker.ValidationError{Field: "ids", Msg: "at least one item id is required"}
+		return nil, &apperr.ValidationError{Field: "ids", Msg: "at least one item id is required"}
 	}
 	ids, err := validateInboxIDs(req.Body.Ids)
 	if err != nil {
 		return nil, err
 	}
 	if len(ids) == 0 {
-		return nil, &tracker.ValidationError{Field: "ids", Msg: "at least one item id is required"}
+		return nil, &apperr.ValidationError{Field: "ids", Msg: "at least one item id is required"}
 	}
 	u, _, _ := me(ctx)
 	if err := s.Q.UnreadInboxItems(ctx, store.UnreadInboxItemsParams{UserID: u.ID, ItemIds: ids}); err != nil {
@@ -215,25 +219,14 @@ func (s *Server) Search(ctx context.Context, req api.SearchRequestObject) (api.S
 		return out, nil
 	}
 	if len(text) > 500 {
-		return nil, &tracker.ValidationError{Field: "q", Msg: "query too long"}
-	}
-	var project *store.Project
-	if req.Params.Project != nil && *req.Params.Project != "" {
-		p, err := s.Q.GetProjectByKey(ctx, store.GetProjectByKeyParams{WorkspaceID: ws, Key: *req.Params.Project})
-		if errors.Is(err, pgx.ErrNoRows) {
-			return out, nil
-		}
-		if err != nil {
-			return nil, err
-		}
-		project = &p
+		return nil, &apperr.ValidationError{Field: "q", Msg: "query too long"}
 	}
 	// Each type is capped so a common one can't push the rest out of the
 	// palette; asking for one type lifts the cap so its chip can list them all.
 	kind := ""
 	if req.Params.Kind != nil {
 		if !req.Params.Kind.Valid() {
-			return nil, &tracker.ValidationError{Field: "kind", Msg: "unknown type"}
+			return nil, &apperr.ValidationError{Field: "kind", Msg: "unknown type"}
 		}
 		kind = string(*req.Params.Kind)
 	}
@@ -241,16 +234,12 @@ func (s *Server) Search(ctx context.Context, req api.SearchRequestObject) (api.S
 	if kind != "" {
 		perKind = 50
 	}
-	var projectID *uuid.UUID
-	if project != nil {
-		projectID = &project.ID
-	}
-	if kind == "" || kind == "ticket" || kind == "page" || kind == "artifact" {
+	if kind == "" || kind == "page" || kind == "artifact" {
 		var groups []string
 		if kind != "" {
 			groups = []string{kind}
 		}
-		hits, counts, err := wiki.SearchPalette(ctx, s.Q, ws, text, groups, projectID, perKind)
+		hits, counts, err := wiki.SearchPalette(ctx, s.Q, ws, text, groups, nil, perKind)
 		if err != nil {
 			return nil, err
 		}
@@ -267,7 +256,7 @@ func (s *Server) Search(ctx context.Context, req api.SearchRequestObject) (api.S
 			only = &kind
 		}
 		targets, err := s.Q.SearchAttentionTargets(ctx, store.SearchAttentionTargetsParams{
-			WorkspaceID: ws, UserID: u.ID, Q: text, Project: req.Params.Project, OnlyKind: only, PerKind: int32(perKind), Lim: int32(5 * perKind),
+			WorkspaceID: ws, UserID: u.ID, Q: text, OnlyKind: only, PerKind: int32(perKind), Lim: int32(5 * perKind),
 		})
 		if err != nil {
 			return nil, err
@@ -295,7 +284,7 @@ func (s *Server) Search(ctx context.Context, req api.SearchRequestObject) (api.S
 		return nil, err
 	}
 	for _, m := range messages {
-		if m.Archived || (project != nil && (m.ProjectKey == nil || *m.ProjectKey != project.Key)) {
+		if m.Archived {
 			continue
 		}
 		// The chat is the target and the message its anchor, so the palette can
@@ -319,7 +308,7 @@ func (s *Server) Search(ctx context.Context, req api.SearchRequestObject) (api.S
 			Snippet: snippet, Score: 0.05, Detail: &author, UpdatedAt: &at,
 		})
 	}
-	s.fuseSemanticPaletteHits(ctx, ws, u.ID, text, kind, projectID, perKind, deref(req.Params.IncludeAgent), &out)
+	s.fuseSemanticPaletteHits(ctx, ws, u.ID, text, kind, nil, perKind, deref(req.Params.IncludeAgent), &out)
 	return out, nil
 }
 

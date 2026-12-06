@@ -152,13 +152,9 @@ func (q *Queries) ArtifactsByIDs(ctx context.Context, arg ArtifactsByIDsParams) 
 
 const backlinks = `-- name: Backlinks :many
 SELECT l.id, l.source_kind, l.source_id, l.target_kind, l.target_anchor, l.raw_text, l.snippet, l.created_at,
-  ar.type AS source_type, ar.title AS source_title, ar.path AS source_path, ar.number AS source_number,
-  t.key AS ticket_key, t.title AS ticket_title,
-  c.author_type AS comment_author_type, c.author_id AS comment_author_id
+  ar.type AS source_type, ar.title AS source_title, ar.path AS source_path, ar.number AS source_number
 FROM knowledge_links l
 LEFT JOIN artifacts ar ON l.source_kind = 'artifact' AND ar.id = l.source_id
-LEFT JOIN tickets t ON t.id = l.source_ticket_id
-LEFT JOIN comments c ON l.source_kind = 'comment' AND c.id = l.source_id
 WHERE (l.source_kind <> 'artifact' OR (artifact_visible(ar.audience, ar.owner_user_id, $1::uuid)))
   AND (l.target_kind NOT IN ('artifact','section') OR EXISTS (SELECT 1 FROM artifacts dst WHERE dst.id = l.target_id AND artifact_visible(dst.audience, dst.owner_user_id, $1::uuid)))
   AND l.workspace_id = $2
@@ -176,22 +172,18 @@ type BacklinksParams struct {
 }
 
 type BacklinksRow struct {
-	ID                uuid.UUID
-	SourceKind        string
-	SourceID          uuid.UUID
-	TargetKind        string
-	TargetAnchor      string
-	RawText           string
-	Snippet           string
-	CreatedAt         time.Time
-	SourceType        *string
-	SourceTitle       *string
-	SourcePath        *string
-	SourceNumber      *int32
-	TicketKey         *string
-	TicketTitle       *string
-	CommentAuthorType *string
-	CommentAuthorID   *uuid.UUID
+	ID           uuid.UUID
+	SourceKind   string
+	SourceID     uuid.UUID
+	TargetKind   string
+	TargetAnchor string
+	RawText      string
+	Snippet      string
+	CreatedAt    time.Time
+	SourceType   *string
+	SourceTitle  *string
+	SourcePath   *string
+	SourceNumber *int32
 }
 
 // Links to a target (an artifact's sections count as the artifact), with
@@ -223,10 +215,6 @@ func (q *Queries) Backlinks(ctx context.Context, arg BacklinksParams) ([]Backlin
 			&i.SourceTitle,
 			&i.SourcePath,
 			&i.SourceNumber,
-			&i.TicketKey,
-			&i.TicketTitle,
-			&i.CommentAuthorType,
-			&i.CommentAuthorID,
 		); err != nil {
 			return nil, err
 		}
@@ -359,45 +347,10 @@ func (q *Queries) DeletePropertyAliases(ctx context.Context, artifactID uuid.UUI
 	return err
 }
 
-const epicsByIDs = `-- name: EpicsByIDs :many
-SELECT id, name FROM epics WHERE workspace_id = $1 AND id = ANY($2::uuid[])
-`
-
-type EpicsByIDsParams struct {
-	WorkspaceID uuid.UUID
-	Ids         []uuid.UUID
-}
-
-type EpicsByIDsRow struct {
-	ID   uuid.UUID
-	Name string
-}
-
-func (q *Queries) EpicsByIDs(ctx context.Context, arg EpicsByIDsParams) ([]EpicsByIDsRow, error) {
-	rows, err := q.db.Query(ctx, epicsByIDs, arg.WorkspaceID, arg.Ids)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []EpicsByIDsRow{}
-	for rows.Next() {
-		var i EpicsByIDsRow
-		if err := rows.Scan(&i.ID, &i.Name); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const exportNotes = `-- name: ExportNotes :many
-SELECT ar.id, ar.path, ar.title, ar.audience, ar.author_type, ar.author_id, ar.created_at, ar.updated_at, v.body_md, v.properties, p.key AS project_key
+SELECT ar.id, ar.path, ar.title, ar.audience, ar.author_type, ar.author_id, ar.created_at, ar.updated_at, v.body_md, v.properties
 FROM artifacts ar
 JOIN artifact_versions v ON v.id = ar.current_version_id
-LEFT JOIN projects p ON p.id = ar.project_id
 WHERE artifact_visible(ar.audience, ar.owner_user_id, $2::uuid) AND ar.workspace_id = $1 AND ar.type = 'note'
 ORDER BY lower(ar.path)
 `
@@ -418,7 +371,6 @@ type ExportNotesRow struct {
 	UpdatedAt  time.Time
 	BodyMd     *string
 	Properties json.RawMessage
-	ProjectKey *string
 }
 
 func (q *Queries) ExportNotes(ctx context.Context, arg ExportNotesParams) ([]ExportNotesRow, error) {
@@ -441,7 +393,6 @@ func (q *Queries) ExportNotes(ctx context.Context, arg ExportNotesParams) ([]Exp
 			&i.UpdatedAt,
 			&i.BodyMd,
 			&i.Properties,
-			&i.ProjectKey,
 		); err != nil {
 			return nil, err
 		}
@@ -454,7 +405,7 @@ func (q *Queries) ExportNotes(ctx context.Context, arg ExportNotesParams) ([]Exp
 }
 
 const findArtifactByTitle = `-- name: FindArtifactByTitle :one
-SELECT id, workspace_id, project_id, epic_id, type, title, number, summary, author_type, author_id, current_version_id, search_text, search, created_at, updated_at, path, audience, owner_user_id, persona_direct, persona_paused, chat_session_id, canvas_id, sheet_workbook_id FROM artifacts WHERE artifact_visible(audience, owner_user_id, $2::uuid) AND workspace_id = $1 AND type <> 'note' AND lower(title) = lower($3)
+SELECT id, workspace_id, type, title, number, summary, author_type, author_id, current_version_id, search_text, search, created_at, updated_at, path, audience, owner_user_id, persona_direct, persona_paused, chat_session_id, canvas_id, sheet_workbook_id FROM artifacts WHERE artifact_visible(audience, owner_user_id, $2::uuid) AND workspace_id = $1 AND type <> 'note' AND lower(title) = lower($3)
 ORDER BY updated_at DESC LIMIT 1
 `
 
@@ -470,8 +421,6 @@ func (q *Queries) FindArtifactByTitle(ctx context.Context, arg FindArtifactByTit
 	err := row.Scan(
 		&i.ID,
 		&i.WorkspaceID,
-		&i.ProjectID,
-		&i.EpicID,
 		&i.Type,
 		&i.Title,
 		&i.Number,
@@ -495,39 +444,8 @@ func (q *Queries) FindArtifactByTitle(ctx context.Context, arg FindArtifactByTit
 	return i, err
 }
 
-const findEpicByName = `-- name: FindEpicByName :one
-SELECT id, workspace_id, project_id, name, objective, owner_user_id, start_date, target_date, health, icon, created_at, updated_at, requires_mockup, status FROM epics WHERE workspace_id = $1 AND lower(name) = lower($2) LIMIT 1
-`
-
-type FindEpicByNameParams struct {
-	WorkspaceID uuid.UUID
-	Name        string
-}
-
-func (q *Queries) FindEpicByName(ctx context.Context, arg FindEpicByNameParams) (Epic, error) {
-	row := q.db.QueryRow(ctx, findEpicByName, arg.WorkspaceID, arg.Name)
-	var i Epic
-	err := row.Scan(
-		&i.ID,
-		&i.WorkspaceID,
-		&i.ProjectID,
-		&i.Name,
-		&i.Objective,
-		&i.OwnerUserID,
-		&i.StartDate,
-		&i.TargetDate,
-		&i.Health,
-		&i.Icon,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.RequiresMockup,
-		&i.Status,
-	)
-	return i, err
-}
-
 const findNoteByAlias = `-- name: FindNoteByAlias :one
-SELECT ar.id, ar.workspace_id, ar.project_id, ar.epic_id, ar.type, ar.title, ar.number, ar.summary, ar.author_type, ar.author_id, ar.current_version_id, ar.search_text, ar.search, ar.created_at, ar.updated_at, ar.path, ar.audience, ar.owner_user_id, ar.persona_direct, ar.persona_paused, ar.chat_session_id, ar.canvas_id, ar.sheet_workbook_id FROM artifact_aliases al JOIN artifacts ar ON ar.id = al.artifact_id
+SELECT ar.id, ar.workspace_id, ar.type, ar.title, ar.number, ar.summary, ar.author_type, ar.author_id, ar.current_version_id, ar.search_text, ar.search, ar.created_at, ar.updated_at, ar.path, ar.audience, ar.owner_user_id, ar.persona_direct, ar.persona_paused, ar.chat_session_id, ar.canvas_id, ar.sheet_workbook_id FROM artifact_aliases al JOIN artifacts ar ON ar.id = al.artifact_id
 WHERE artifact_visible(ar.audience, ar.owner_user_id, $2::uuid) AND al.workspace_id = $1 AND lower(al.path) = lower($3)
 ORDER BY (ar.audience = 'private') DESC, al.created_at DESC LIMIT 1
 `
@@ -544,8 +462,6 @@ func (q *Queries) FindNoteByAlias(ctx context.Context, arg FindNoteByAliasParams
 	err := row.Scan(
 		&i.ID,
 		&i.WorkspaceID,
-		&i.ProjectID,
-		&i.EpicID,
 		&i.Type,
 		&i.Title,
 		&i.Number,
@@ -570,7 +486,7 @@ func (q *Queries) FindNoteByAlias(ctx context.Context, arg FindNoteByAliasParams
 }
 
 const findNotesByTitle = `-- name: FindNotesByTitle :many
-SELECT id, workspace_id, project_id, epic_id, type, title, number, summary, author_type, author_id, current_version_id, search_text, search, created_at, updated_at, path, audience, owner_user_id, persona_direct, persona_paused, chat_session_id, canvas_id, sheet_workbook_id FROM artifacts WHERE artifact_visible(audience, owner_user_id, $2::uuid) AND workspace_id = $1 AND type = 'note' AND lower(title) = lower($3)
+SELECT id, workspace_id, type, title, number, summary, author_type, author_id, current_version_id, search_text, search, created_at, updated_at, path, audience, owner_user_id, persona_direct, persona_paused, chat_session_id, canvas_id, sheet_workbook_id FROM artifacts WHERE artifact_visible(audience, owner_user_id, $2::uuid) AND workspace_id = $1 AND type = 'note' AND lower(title) = lower($3)
   AND current_version_id IS NOT NULL
 ORDER BY (audience = 'private') DESC, length(path), path
 `
@@ -594,8 +510,6 @@ func (q *Queries) FindNotesByTitle(ctx context.Context, arg FindNotesByTitlePara
 		if err := rows.Scan(
 			&i.ID,
 			&i.WorkspaceID,
-			&i.ProjectID,
-			&i.EpicID,
 			&i.Type,
 			&i.Title,
 			&i.Number,
@@ -740,7 +654,7 @@ func (q *Queries) GetCanvasPage(ctx context.Context, arg GetCanvasPageParams) (G
 
 const getNoteByPath = `-- name: GetNoteByPath :one
 
-SELECT id, workspace_id, project_id, epic_id, type, title, number, summary, author_type, author_id, current_version_id, search_text, search, created_at, updated_at, path, audience, owner_user_id, persona_direct, persona_paused, chat_session_id, canvas_id, sheet_workbook_id FROM artifacts WHERE artifact_visible(audience, owner_user_id, $2::uuid) AND workspace_id = $1 AND type = 'note' AND lower(path) = lower($3) ORDER BY (audience = 'private') DESC LIMIT 1
+SELECT id, workspace_id, type, title, number, summary, author_type, author_id, current_version_id, search_text, search, created_at, updated_at, path, audience, owner_user_id, persona_direct, persona_paused, chat_session_id, canvas_id, sheet_workbook_id FROM artifacts WHERE artifact_visible(audience, owner_user_id, $2::uuid) AND workspace_id = $1 AND type = 'note' AND lower(path) = lower($3) ORDER BY (audience = 'private') DESC LIMIT 1
 `
 
 type GetNoteByPathParams struct {
@@ -756,8 +670,6 @@ func (q *Queries) GetNoteByPath(ctx context.Context, arg GetNoteByPathParams) (A
 	err := row.Scan(
 		&i.ID,
 		&i.WorkspaceID,
-		&i.ProjectID,
-		&i.EpicID,
 		&i.Type,
 		&i.Title,
 		&i.Number,
@@ -808,8 +720,8 @@ func (q *Queries) GetSheetPage(ctx context.Context, arg GetSheetPageParams) (Get
 
 const graphEdges = `-- name: GraphEdges :many
 SELECT DISTINCT
-  CASE WHEN l.source_kind = 'artifact' THEN 'artifact' ELSE 'ticket' END::text AS source_kind,
-  CASE WHEN l.source_kind = 'artifact' THEN l.source_id ELSE l.source_ticket_id END::uuid AS source_id,
+  l.source_kind::text AS source_kind,
+  l.source_id::uuid AS source_id,
   CASE WHEN l.target_kind = 'section' THEN 'artifact' ELSE l.target_kind END::text AS target_kind,
   l.target_id::uuid AS target_id
 FROM knowledge_links l
@@ -817,7 +729,7 @@ WHERE (l.source_kind <> 'artifact' OR EXISTS (SELECT 1 FROM artifacts src WHERE 
  AND (l.target_kind NOT IN ('artifact','section') OR EXISTS (SELECT 1 FROM artifacts dst WHERE dst.id = l.target_id AND artifact_visible(dst.audience, dst.owner_user_id, $1::uuid) AND ($2::boolean OR dst.audience <> 'agent')))
  AND l.workspace_id = $3 AND l.target_kind <> 'unresolved'
   AND (
-    (CASE WHEN l.source_kind = 'artifact' THEN l.source_id ELSE l.source_ticket_id END) = ANY($4::uuid[])
+    l.source_id = ANY($4::uuid[])
     OR l.target_id = ANY($4::uuid[])
   )
 `
@@ -836,8 +748,8 @@ type GraphEdgesRow struct {
 	TargetID   uuid.UUID
 }
 
-// Resolved links among artifacts, tickets, epics and agents: (source, target)
-// pairs for the local graph. Comment links count as their ticket's.
+// Resolved links among artifacts and agents: (source, target)
+// pairs for the local graph.
 func (q *Queries) GraphEdges(ctx context.Context, arg GraphEdgesParams) ([]GraphEdgesRow, error) {
 	rows, err := q.db.Query(ctx, graphEdges,
 		arg.Viewer,
@@ -869,9 +781,9 @@ func (q *Queries) GraphEdges(ctx context.Context, arg GraphEdgesParams) ([]Graph
 }
 
 const insertLink = `-- name: InsertLink :exec
-INSERT INTO knowledge_links (workspace_id, source_kind, source_id, source_version_id, source_ticket_id,
+INSERT INTO knowledge_links (workspace_id, source_kind, source_id, source_version_id,
   target_kind, target_id, target_anchor, target_text, raw_text, snippet, position)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 `
 
 type InsertLinkParams struct {
@@ -879,7 +791,6 @@ type InsertLinkParams struct {
 	SourceKind      string
 	SourceID        uuid.UUID
 	SourceVersionID *uuid.UUID
-	SourceTicketID  *uuid.UUID
 	TargetKind      string
 	TargetID        *uuid.UUID
 	TargetAnchor    string
@@ -895,7 +806,6 @@ func (q *Queries) InsertLink(ctx context.Context, arg InsertLinkParams) error {
 		arg.SourceKind,
 		arg.SourceID,
 		arg.SourceVersionID,
-		arg.SourceTicketID,
 		arg.TargetKind,
 		arg.TargetID,
 		arg.TargetAnchor,
@@ -908,7 +818,7 @@ func (q *Queries) InsertLink(ctx context.Context, arg InsertLinkParams) error {
 }
 
 const linksFromSource = `-- name: LinksFromSource :many
-SELECT id, workspace_id, source_kind, source_id, source_version_id, source_ticket_id, target_kind, target_id, target_anchor, target_text, raw_text, snippet, position, created_at FROM knowledge_links WHERE source_kind = $1 AND source_id = $2 ORDER BY position
+SELECT id, workspace_id, source_kind, source_id, source_version_id, target_kind, target_id, target_anchor, target_text, raw_text, snippet, position, created_at FROM knowledge_links WHERE source_kind = $1 AND source_id = $2 ORDER BY position
 `
 
 type LinksFromSourceParams struct {
@@ -931,47 +841,6 @@ func (q *Queries) LinksFromSource(ctx context.Context, arg LinksFromSourceParams
 			&i.SourceKind,
 			&i.SourceID,
 			&i.SourceVersionID,
-			&i.SourceTicketID,
-			&i.TargetKind,
-			&i.TargetID,
-			&i.TargetAnchor,
-			&i.TargetText,
-			&i.RawText,
-			&i.Snippet,
-			&i.Position,
-			&i.CreatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const linksFromTicket = `-- name: LinksFromTicket :many
-SELECT id, workspace_id, source_kind, source_id, source_version_id, source_ticket_id, target_kind, target_id, target_anchor, target_text, raw_text, snippet, position, created_at FROM knowledge_links WHERE source_ticket_id = $1 ORDER BY created_at, position
-`
-
-// Links in a ticket's description and its comments.
-func (q *Queries) LinksFromTicket(ctx context.Context, sourceTicketID *uuid.UUID) ([]KnowledgeLink, error) {
-	rows, err := q.db.Query(ctx, linksFromTicket, sourceTicketID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []KnowledgeLink{}
-	for rows.Next() {
-		var i KnowledgeLink
-		if err := rows.Scan(
-			&i.ID,
-			&i.WorkspaceID,
-			&i.SourceKind,
-			&i.SourceID,
-			&i.SourceVersionID,
-			&i.SourceTicketID,
 			&i.TargetKind,
 			&i.TargetID,
 			&i.TargetAnchor,
@@ -1049,14 +918,12 @@ func (q *Queries) ListADRDocs(ctx context.Context, arg ListADRDocsParams) ([]Lis
 
 const listArtifactCitations = `-- name: ListArtifactCitations :many
 SELECT ru.id AS run_id, ru.purpose, a.id AS agent_id, a.name AS agent_name, a.handle AS agent_handle, a.color_index AS agent_color_index,
-  t.key AS ticket_key, t.title AS ticket_title,
   coalesce(cs.id::text, '')::text AS chat_id, coalesce(cs.title, '')::text AS chat_title,
   count(*)::int AS reads, max(r.read_at)::timestamptz AS last_read_at
 FROM artifact_reads r
 JOIN artifact_versions v ON v.id = r.version_id
 JOIN runs ru ON ru.id = r.run_id AND ru.workspace_id = $1
 JOIN agents a ON a.id = r.agent_id
-LEFT JOIN tickets t ON t.id = ru.ticket_id
 LEFT JOIN LATERAL (
   SELECT s.id, s.title FROM chat_sessions s
   WHERE ru.purpose IN ('chat', 'space_coordinator') AND s.workspace_id = ru.workspace_id AND s.created_by = $2::uuid
@@ -1064,7 +931,7 @@ LEFT JOIN LATERAL (
   LIMIT 1
 ) cs ON true
 WHERE v.artifact_id = $3
-GROUP BY ru.id, a.id, t.id, cs.id, cs.title
+GROUP BY ru.id, a.id, cs.id, cs.title
 ORDER BY max(r.read_at) DESC
 `
 
@@ -1081,8 +948,6 @@ type ListArtifactCitationsRow struct {
 	AgentName       string
 	AgentHandle     string
 	AgentColorIndex int32
-	TicketKey       *string
-	TicketTitle     *string
 	ChatID          string
 	ChatTitle       string
 	Reads           int32
@@ -1090,7 +955,7 @@ type ListArtifactCitationsRow struct {
 }
 
 // Reads of an artifact grouped by the run that made them (runs that still
-// exist, in the workspace), with the run's ticket or chat. Chats are private
+// exist, in the workspace), with the run's chat. Chats are private
 // to their creator: another person's chat run keeps its purpose but no chat.
 func (q *Queries) ListArtifactCitations(ctx context.Context, arg ListArtifactCitationsParams) ([]ListArtifactCitationsRow, error) {
 	rows, err := q.db.Query(ctx, listArtifactCitations, arg.WorkspaceID, arg.Viewer, arg.ArtifactID)
@@ -1108,8 +973,6 @@ func (q *Queries) ListArtifactCitations(ctx context.Context, arg ListArtifactCit
 			&i.AgentName,
 			&i.AgentHandle,
 			&i.AgentColorIndex,
-			&i.TicketKey,
-			&i.TicketTitle,
 			&i.ChatID,
 			&i.ChatTitle,
 			&i.Reads,
@@ -1172,7 +1035,7 @@ func (q *Queries) ListArtifactUnlinkedReaders(ctx context.Context, artifactID uu
 }
 
 const listNotes = `-- name: ListNotes :many
-SELECT ar.id, ar.path, ar.title, ar.audience, ar.author_type, ar.author_id, ar.updated_at, ar.project_id,
+SELECT ar.id, ar.path, ar.title, ar.audience, ar.author_type, ar.author_id, ar.updated_at,
   (ar.current_version_id IS NOT NULL)::bool AS published,
   (SELECT count(*) FROM artifact_versions v WHERE v.artifact_id = ar.id AND v.state = 'suggested')::int AS suggestions,
   ar.canvas_id, coalesce((SELECT cv.kind FROM chat_canvases cv WHERE cv.id = ar.canvas_id), '')::text AS canvas_kind,
@@ -1198,7 +1061,6 @@ type ListNotesRow struct {
 	AuthorType      string
 	AuthorID        uuid.UUID
 	UpdatedAt       time.Time
-	ProjectID       *uuid.UUID
 	Published       bool
 	Suggestions     int32
 	CanvasID        *uuid.UUID
@@ -1228,7 +1090,6 @@ func (q *Queries) ListNotes(ctx context.Context, arg ListNotesParams) ([]ListNot
 			&i.AuthorType,
 			&i.AuthorID,
 			&i.UpdatedAt,
-			&i.ProjectID,
 			&i.Published,
 			&i.Suggestions,
 			&i.CanvasID,
@@ -1414,51 +1275,6 @@ func (q *Queries) MentionCandidatesArtifacts(ctx context.Context, arg MentionCan
 			&i.Path,
 			&i.Number,
 			&i.BodyMd,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const mentionCandidatesTickets = `-- name: MentionCandidatesTickets :many
-SELECT id, key, title, description_md FROM tickets
-WHERE workspace_id = $1 AND id <> $2
-  AND (search @@ phraseto_tsquery('english', $3) OR description_md ILIKE '%' || $3 || '%')
-LIMIT 50
-`
-
-type MentionCandidatesTicketsParams struct {
-	WorkspaceID uuid.UUID
-	ExcludeID   uuid.UUID
-	Phrase      string
-}
-
-type MentionCandidatesTicketsRow struct {
-	ID            uuid.UUID
-	Key           string
-	Title         string
-	DescriptionMd string
-}
-
-func (q *Queries) MentionCandidatesTickets(ctx context.Context, arg MentionCandidatesTicketsParams) ([]MentionCandidatesTicketsRow, error) {
-	rows, err := q.db.Query(ctx, mentionCandidatesTickets, arg.WorkspaceID, arg.ExcludeID, arg.Phrase)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []MentionCandidatesTicketsRow{}
-	for rows.Next() {
-		var i MentionCandidatesTicketsRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.Key,
-			&i.Title,
-			&i.DescriptionMd,
 		); err != nil {
 			return nil, err
 		}
@@ -1685,12 +1501,12 @@ func (q *Queries) ResolveLinks(ctx context.Context, arg ResolveLinksParams) (int
 }
 
 const searchKnowledgeArtifacts = `-- name: SearchKnowledgeArtifacts :many
-SELECT id, type, title, path, number, summary, project_id, updated_at, snippet, score, total::int AS total FROM (
-  SELECT m.id, m.type, m.title, m.path, m.number, m.summary, m.project_id, m.updated_at, m.snippet, m.score,
+SELECT id, type, title, path, number, summary, updated_at, snippet, score, total::int AS total FROM (
+  SELECT m.id, m.type, m.title, m.path, m.number, m.summary, m.updated_at, m.snippet, m.score,
     row_number() OVER (PARTITION BY m.type = 'note' ORDER BY m.score DESC, m.updated_at DESC) AS n,
     count(*) OVER (PARTITION BY m.type = 'note') AS total
   FROM (
-    SELECT ar.id, ar.type, ar.title, ar.path, ar.number, ar.summary, ar.project_id, ar.updated_at,
+    SELECT ar.id, ar.type, ar.title, ar.path, ar.number, ar.summary, ar.updated_at,
       ts_headline('english', ar.search_text, websearch_to_tsquery('english', $1),
         'MaxWords=30, MinWords=10, MaxFragments=1, StartSel=«, StopSel=»')::text AS snippet,
       (ts_rank(ar.search, websearch_to_tsquery('english', $1)) *
@@ -1704,12 +1520,11 @@ SELECT id, type, title, path, number, summary, project_id, updated_at, snippet, 
                OR ar.path ILIKE '%' || $1 || '%'
                OR EXISTS (SELECT 1 FROM artifact_aliases al WHERE al.artifact_id = ar.id AND al.path ILIKE '%' || $1 || '%'))))
       AND ($6::text[] IS NULL OR ar.type = ANY($6::text[]))
-      AND ($7::uuid IS NULL OR ar.project_id IS NULL OR ar.project_id = $7)
   ) m
 ) ranked
-WHERE n <= $8::int
+WHERE n <= $7::int
 ORDER BY score DESC, updated_at DESC
-LIMIT $9
+LIMIT $8
 `
 
 type SearchKnowledgeArtifactsParams struct {
@@ -1719,7 +1534,6 @@ type SearchKnowledgeArtifactsParams struct {
 	Fuzzy        bool
 	WorkspaceID  uuid.UUID
 	Types        []string
-	ProjectID    *uuid.UUID
 	PerGroup     int32
 	Lim          int32
 }
@@ -1731,7 +1545,6 @@ type SearchKnowledgeArtifactsRow struct {
 	Path      *string
 	Number    *int32
 	Summary   string
-	ProjectID *uuid.UUID
 	UpdatedAt time.Time
 	Snippet   string
 	Score     float64
@@ -1751,7 +1564,6 @@ func (q *Queries) SearchKnowledgeArtifacts(ctx context.Context, arg SearchKnowle
 		arg.Fuzzy,
 		arg.WorkspaceID,
 		arg.Types,
-		arg.ProjectID,
 		arg.PerGroup,
 		arg.Lim,
 	)
@@ -1769,86 +1581,7 @@ func (q *Queries) SearchKnowledgeArtifacts(ctx context.Context, arg SearchKnowle
 			&i.Path,
 			&i.Number,
 			&i.Summary,
-			&i.ProjectID,
 			&i.UpdatedAt,
-			&i.Snippet,
-			&i.Score,
-			&i.Total,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const searchKnowledgeTickets = `-- name: SearchKnowledgeTickets :many
-SELECT t.id, t.key, t.title, t.status, t.project_id, t.updated_at, a.name AS assignee,
-  ts_headline('english', t.title || E'\n' || t.description_md, websearch_to_tsquery('english', $1),
-    'MaxWords=30, MinWords=10, MaxFragments=1, StartSel=«, StopSel=»')::text AS snippet,
-  ((ts_rank(t.search, websearch_to_tsquery('english', $1))
-    + CASE WHEN $2::boolean THEN word_similarity(lower($1), lower(t.title)) ELSE 0 END)
-   * CASE WHEN $2::boolean AND t.status IN ('done', 'canceled') THEN 0.7 ELSE 1 END)::float8 AS score,
-  count(*) OVER ()::int AS total
-FROM tickets t
-LEFT JOIN agents a ON a.id = t.assignee_agent_id
-WHERE t.workspace_id = $3
-  AND (t.search @@ websearch_to_tsquery('english', $1) OR t.key = upper($1)
-       OR ($2::boolean AND (t.title ILIKE '%' || $1 || '%'
-           OR word_similarity(lower($1), lower(t.title)) >= 0.3)))
-  AND ($4::uuid IS NULL OR t.project_id = $4)
-ORDER BY score DESC, t.updated_at DESC
-LIMIT $5
-`
-
-type SearchKnowledgeTicketsParams struct {
-	Q           string
-	Fuzzy       bool
-	WorkspaceID uuid.UUID
-	ProjectID   *uuid.UUID
-	Lim         int32
-}
-
-type SearchKnowledgeTicketsRow struct {
-	ID        uuid.UUID
-	Key       string
-	Title     string
-	Status    string
-	ProjectID uuid.UUID
-	UpdatedAt time.Time
-	Assignee  *string
-	Snippet   string
-	Score     float64
-	Total     int32
-}
-
-// total is how many tickets matched before the limit.
-func (q *Queries) SearchKnowledgeTickets(ctx context.Context, arg SearchKnowledgeTicketsParams) ([]SearchKnowledgeTicketsRow, error) {
-	rows, err := q.db.Query(ctx, searchKnowledgeTickets,
-		arg.Q,
-		arg.Fuzzy,
-		arg.WorkspaceID,
-		arg.ProjectID,
-		arg.Lim,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []SearchKnowledgeTicketsRow{}
-	for rows.Next() {
-		var i SearchKnowledgeTicketsRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.Key,
-			&i.Title,
-			&i.Status,
-			&i.ProjectID,
-			&i.UpdatedAt,
-			&i.Assignee,
 			&i.Snippet,
 			&i.Score,
 			&i.Total,
@@ -1864,7 +1597,7 @@ func (q *Queries) SearchKnowledgeTickets(ctx context.Context, arg SearchKnowledg
 }
 
 const setNotePath = `-- name: SetNotePath :one
-UPDATE artifacts SET path = $2, title = $3, audience = CASE WHEN lower($2::text) LIKE 'agents/%' OR lower($2::text) LIKE 'patterns/proposed/%' THEN 'agent' WHEN audience = 'agent' THEN 'shared' ELSE audience END WHERE id = $1 RETURNING id, workspace_id, project_id, epic_id, type, title, number, summary, author_type, author_id, current_version_id, search_text, search, created_at, updated_at, path, audience, owner_user_id, persona_direct, persona_paused, chat_session_id, canvas_id, sheet_workbook_id
+UPDATE artifacts SET path = $2, title = $3, audience = CASE WHEN lower($2::text) LIKE 'agents/%' OR lower($2::text) LIKE 'patterns/proposed/%' THEN 'agent' WHEN audience = 'agent' THEN 'shared' ELSE audience END WHERE id = $1 RETURNING id, workspace_id, type, title, number, summary, author_type, author_id, current_version_id, search_text, search, created_at, updated_at, path, audience, owner_user_id, persona_direct, persona_paused, chat_session_id, canvas_id, sheet_workbook_id
 `
 
 type SetNotePathParams struct {
@@ -1879,8 +1612,6 @@ func (q *Queries) SetNotePath(ctx context.Context, arg SetNotePathParams) (Artif
 	err := row.Scan(
 		&i.ID,
 		&i.WorkspaceID,
-		&i.ProjectID,
-		&i.EpicID,
 		&i.Type,
 		&i.Title,
 		&i.Number,
@@ -1904,20 +1635,6 @@ func (q *Queries) SetNotePath(ctx context.Context, arg SetNotePathParams) (Artif
 	return i, err
 }
 
-const setTicketDescription = `-- name: SetTicketDescription :exec
-UPDATE tickets SET description_md = $2 WHERE id = $1
-`
-
-type SetTicketDescriptionParams struct {
-	ID            uuid.UUID
-	DescriptionMd string
-}
-
-func (q *Queries) SetTicketDescription(ctx context.Context, arg SetTicketDescriptionParams) error {
-	_, err := q.db.Exec(ctx, setTicketDescription, arg.ID, arg.DescriptionMd)
-	return err
-}
-
 const suggestTargets = `-- name: SuggestTargets :many
 SELECT kind, id, label, sub, sort FROM (
   SELECT 'note'::text AS kind, ar.id, ar.title AS label, ar.path AS sub, 0 AS sort, ar.updated_at AS at
@@ -1929,12 +1646,6 @@ SELECT kind, id, label, sub, sort FROM (
     FROM artifacts ar WHERE artifact_visible(ar.audience, ar.owner_user_id, $2::uuid) AND ($3::boolean OR ar.audience <> 'agent') AND ar.workspace_id = $1 AND ar.type <> 'note' AND ar.current_version_id IS NOT NULL
       AND (ar.title ILIKE '%' || $4 || '%'
            OR (ar.type = 'adr' AND ('ADR-' || lpad(ar.number::text, 3, '0')) ILIKE '%' || $4 || '%'))
-  UNION ALL
-  SELECT 'ticket', t.id, t.key, t.title, 2, t.updated_at
-    FROM tickets t WHERE t.workspace_id = $1 AND (t.key ILIKE $4 || '%' OR t.title ILIKE '%' || $4 || '%')
-  UNION ALL
-  SELECT 'epic', e.id, e.name, 'Epic', 3, e.created_at
-    FROM epics e WHERE e.workspace_id = $1 AND e.name ILIKE '%' || $4 || '%'
   UNION ALL
   SELECT 'agent', a.id, '@' || a.handle, a.name, 4, a.created_at
     FROM agents a WHERE a.workspace_id = $1 AND a.archived_at IS NULL AND (a.handle ILIKE $4 || '%' OR a.name ILIKE $4 || '%'
@@ -1959,7 +1670,7 @@ type SuggestTargetsRow struct {
 	Sort  int32
 }
 
-// [[ autocomplete: notes, artifacts, tickets, epics and agents by prefix or substring.
+// [[ autocomplete: notes, artifacts and agents by prefix or substring.
 func (q *Queries) SuggestTargets(ctx context.Context, arg SuggestTargetsParams) ([]SuggestTargetsRow, error) {
 	rows, err := q.db.Query(ctx, suggestTargets,
 		arg.WorkspaceID,
@@ -1980,71 +1691,6 @@ func (q *Queries) SuggestTargets(ctx context.Context, arg SuggestTargetsParams) 
 			&i.Label,
 			&i.Sub,
 			&i.Sort,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const ticketArtifactIDs = `-- name: TicketArtifactIDs :many
-SELECT artifact_id FROM ticket_artifacts WHERE ticket_id = $1
-`
-
-func (q *Queries) TicketArtifactIDs(ctx context.Context, ticketID uuid.UUID) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, ticketArtifactIDs, ticketID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []uuid.UUID{}
-	for rows.Next() {
-		var artifact_id uuid.UUID
-		if err := rows.Scan(&artifact_id); err != nil {
-			return nil, err
-		}
-		items = append(items, artifact_id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const ticketsByIDs = `-- name: TicketsByIDs :many
-SELECT id, key, title, status FROM tickets WHERE workspace_id = $1 AND id = ANY($2::uuid[])
-`
-
-type TicketsByIDsParams struct {
-	WorkspaceID uuid.UUID
-	Ids         []uuid.UUID
-}
-
-type TicketsByIDsRow struct {
-	ID     uuid.UUID
-	Key    string
-	Title  string
-	Status string
-}
-
-func (q *Queries) TicketsByIDs(ctx context.Context, arg TicketsByIDsParams) ([]TicketsByIDsRow, error) {
-	rows, err := q.db.Query(ctx, ticketsByIDs, arg.WorkspaceID, arg.Ids)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []TicketsByIDsRow{}
-	for rows.Next() {
-		var i TicketsByIDsRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.Key,
-			&i.Title,
-			&i.Status,
 		); err != nil {
 			return nil, err
 		}

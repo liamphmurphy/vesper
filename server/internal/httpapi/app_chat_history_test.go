@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/liamphmurphy/vesper/server/internal/agents"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 )
 
@@ -57,7 +58,7 @@ func TestAppChatsStayInTheirApps(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			legacy, err := e.q.ListChatSessions(ctx, store.ListChatSessionsParams{WorkspaceID: e.me.WorkspaceID, ProjectID: chat.ProjectID, CreatedBy: e.me.ID, Limit: 50})
+			legacy, err := e.q.ListChatSessions(ctx, store.ListChatSessionsParams{WorkspaceID: e.me.WorkspaceID, CreatedBy: e.me.ID, Limit: 50})
 			if err != nil || len(legacy) != 1 || legacy[0].ID != chat.ID {
 				t.Fatalf("project chat list = %v, %v", legacy, err)
 			}
@@ -87,10 +88,11 @@ func TestPersonaDockChatsAssistantSeqAndProposalIndex(t *testing.T) {
 	e := newChatEnv(t)
 	ctx := context.Background()
 
-	var agentID uuid.UUID
-	if err := e.pool.QueryRow(ctx, `SELECT id FROM agents WHERE workspace_id=$1 LIMIT 1`, e.me.WorkspaceID).Scan(&agentID); err != nil {
+	assistant, err := agents.EnsureAssistant(ctx, e.q, e.me.WorkspaceID)
+	if err != nil {
 		t.Fatal(err)
 	}
+	agentID := assistant.ID
 	var chatID uuid.UUID
 	if err := e.pool.QueryRow(ctx, `
 		INSERT INTO chat_sessions (workspace_id, title, created_by, agent_id, harness, model)
@@ -185,12 +187,6 @@ func TestPersonaDockChatsAssistantSeqAndProposalIndex(t *testing.T) {
 		    AND (c.state = 'running' OR c.last_assistant_seq > c.last_read_seq)
 		  UNION
 		  SELECT pp.chat_id AS id FROM persona_proposals pp WHERE pp.state = 'pending'
-		  UNION
-		  SELECT tc.chat_id AS id FROM ticket_change_requests tc WHERE tc.state = 'pending'
-		  UNION
-		  SELECT ctr.chat_id AS id FROM runs r
-		  JOIN chat_ticket_runs ctr ON ctr.run_id = r.id
-		  WHERE r.workspace_id = $1 AND r.state = 'waiting' AND r.wait_reason IN ('human_reply', 'approval')
 		)
 		SELECT c.id FROM candidates cand
 		JOIN chat_sessions c ON c.id = cand.id

@@ -132,23 +132,6 @@ func (q *Queries) CreatePersonaAgent(ctx context.Context, arg CreatePersonaAgent
 	return i, err
 }
 
-const deleteOverride = `-- name: DeleteOverride :execrows
-DELETE FROM agent_project_overrides WHERE agent_id = $1 AND project_id = $2
-`
-
-type DeleteOverrideParams struct {
-	AgentID   uuid.UUID
-	ProjectID uuid.UUID
-}
-
-func (q *Queries) DeleteOverride(ctx context.Context, arg DeleteOverrideParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteOverride, arg.AgentID, arg.ProjectID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const getAgentByHandle = `-- name: GetAgentByHandle :one
 SELECT id, workspace_id, name, handle, color_index, role, specialty, model, status, max_concurrency, created_at, updated_at, current_definition_version_id, kind, archived_at FROM agents WHERE workspace_id = $1 AND handle = $2 AND archived_at IS NULL
 `
@@ -200,31 +183,6 @@ func (q *Queries) GetDefinitionVersion(ctx context.Context, id uuid.UUID) (Agent
 	return i, err
 }
 
-const getOverride = `-- name: GetOverride :one
-SELECT id, agent_id, project_id, spec, version, updated_by_user_id, created_at, updated_at FROM agent_project_overrides WHERE agent_id = $1 AND project_id = $2
-`
-
-type GetOverrideParams struct {
-	AgentID   uuid.UUID
-	ProjectID uuid.UUID
-}
-
-func (q *Queries) GetOverride(ctx context.Context, arg GetOverrideParams) (AgentProjectOverride, error) {
-	row := q.db.QueryRow(ctx, getOverride, arg.AgentID, arg.ProjectID)
-	var i AgentProjectOverride
-	err := row.Scan(
-		&i.ID,
-		&i.AgentID,
-		&i.ProjectID,
-		&i.Spec,
-		&i.Version,
-		&i.UpdatedByUserID,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
 const listDefinitionVersions = `-- name: ListDefinitionVersions :many
 SELECT id, agent_id, version, spec, note, created_by_user_id, created_at FROM agent_definition_versions WHERE agent_id = $1 ORDER BY version DESC
 `
@@ -246,59 +204,6 @@ func (q *Queries) ListDefinitionVersions(ctx context.Context, agentID uuid.UUID)
 			&i.Note,
 			&i.CreatedByUserID,
 			&i.CreatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listOverrides = `-- name: ListOverrides :many
-SELECT o.id, o.agent_id, o.project_id, o.spec, o.version, o.updated_by_user_id, o.created_at, o.updated_at, p.key AS project_key, p.name AS project_name, p.color AS project_color
-FROM agent_project_overrides o JOIN projects p ON p.id = o.project_id
-WHERE o.agent_id = $1
-ORDER BY p.created_at
-`
-
-type ListOverridesRow struct {
-	ID              uuid.UUID
-	AgentID         uuid.UUID
-	ProjectID       uuid.UUID
-	Spec            json.RawMessage
-	Version         int32
-	UpdatedByUserID *uuid.UUID
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
-	ProjectKey      string
-	ProjectName     string
-	ProjectColor    string
-}
-
-func (q *Queries) ListOverrides(ctx context.Context, agentID uuid.UUID) ([]ListOverridesRow, error) {
-	rows, err := q.db.Query(ctx, listOverrides, agentID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ListOverridesRow{}
-	for rows.Next() {
-		var i ListOverridesRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.AgentID,
-			&i.ProjectID,
-			&i.Spec,
-			&i.Version,
-			&i.UpdatedByUserID,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.ProjectKey,
-			&i.ProjectName,
-			&i.ProjectColor,
 		); err != nil {
 			return nil, err
 		}
@@ -446,43 +351,6 @@ func (q *Queries) UpdateAgentFromDefinition(ctx context.Context, arg UpdateAgent
 		&i.CurrentDefinitionVersionID,
 		&i.Kind,
 		&i.ArchivedAt,
-	)
-	return i, err
-}
-
-const upsertOverride = `-- name: UpsertOverride :one
-INSERT INTO agent_project_overrides (agent_id, project_id, spec, updated_by_user_id)
-VALUES ($1, $2, $3, $4)
-ON CONFLICT (agent_id, project_id) DO UPDATE
-SET spec = EXCLUDED.spec, updated_by_user_id = EXCLUDED.updated_by_user_id,
-    version = agent_project_overrides.version + 1
-RETURNING id, agent_id, project_id, spec, version, updated_by_user_id, created_at, updated_at
-`
-
-type UpsertOverrideParams struct {
-	AgentID         uuid.UUID
-	ProjectID       uuid.UUID
-	Spec            json.RawMessage
-	UpdatedByUserID *uuid.UUID
-}
-
-func (q *Queries) UpsertOverride(ctx context.Context, arg UpsertOverrideParams) (AgentProjectOverride, error) {
-	row := q.db.QueryRow(ctx, upsertOverride,
-		arg.AgentID,
-		arg.ProjectID,
-		arg.Spec,
-		arg.UpdatedByUserID,
-	)
-	var i AgentProjectOverride
-	err := row.Scan(
-		&i.ID,
-		&i.AgentID,
-		&i.ProjectID,
-		&i.Spec,
-		&i.Version,
-		&i.UpdatedByUserID,
-		&i.CreatedAt,
-		&i.UpdatedAt,
 	)
 	return i, err
 }

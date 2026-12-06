@@ -34,7 +34,7 @@ func (e env) proposalChat(t *testing.T, images bool, prompt string) store.ChatSe
 	if _, err := (&personas.Service{Pool: e.pool}).Update(e.ctx, personas.Owner{WorkspaceID: e.ws, UserID: e.me.ID}, maker.ID, personas.Patch{Revision: maker.Revision, Personas: &yes}); err != nil {
 		t.Fatal(err)
 	}
-	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Project: "PAY", Title: "Make one", PersonaID: &maker.ID, Message: &runs.ChatMessageInput{Body: prompt}})
+	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Title: "Make one", PersonaID: &maker.ID, Message: &runs.ChatMessageInput{Body: prompt}})
 	if err != nil {
 		t.Fatal(err)
 	}

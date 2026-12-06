@@ -14,7 +14,6 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/semantic"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/testdb"
-	"github.com/liamphmurphy/vesper/server/internal/tracker"
 	"github.com/liamphmurphy/vesper/server/internal/wiki"
 )
 
@@ -33,13 +32,11 @@ func TestSemanticSearchHybridRelatedAndPowerState(t *testing.T) {
 	}
 	ws := me.WorkspaceID
 	wk := &wiki.Service{Pool: pool, Artifacts: arts}
-	tr := &tracker.Service{Pool: pool}
 	sem := semantic.New(q, semantic.NewLocalConceptEmbedder(), nil)
 	handler := (&Server{
 		AnonymousAPI: true,
 		Pool:         pool,
 		Q:            q,
-		Tracker:      tr,
 		Artifacts:    arts,
 		Wiki:         wk,
 		Semantic:     sem,

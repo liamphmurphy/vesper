@@ -181,14 +181,7 @@ func (s *Service) StartResearch(ctx context.Context, ws, user, chatID uuid.UUID,
 		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		p, err := chatProject(ctx, q, chat)
-		if err != nil {
-			return err
-		}
-		if p.Archived {
-			return apperr.Conflict("restore the archived project before researching")
-		}
-		job, err = createResearchRuns(ctx, q, ws, user, chat, p.Key, &msg.ID, researchKindChat, in)
+		job, err = createResearchRuns(ctx, q, ws, user, chat, "", &msg.ID, researchKindChat, in)
 		return err
 	})
 	return job, err
@@ -399,7 +392,7 @@ func (s *Service) saveResearchReport(ctx context.Context, c Caller, chatID uuid.
 		return job, err
 	}
 	a, err := s.Artifacts.Create(ctx, job.WorkspaceID, artifacts.Actor{Type: "agent", ID: c.Agent.ID}, artifacts.NewArtifact{
-		ProjectKey: projectKey, Type: "report", Title: job.Title, Summary: truncate(in.BottomLine, 500), Content: artifacts.Content{BodyMD: &in.BodyMD}})
+		Type: "report", Title: job.Title, Summary: truncate(in.BottomLine, 500), Content: artifacts.Content{BodyMD: &in.BodyMD}})
 	if err != nil {
 		return job, err
 	}
@@ -668,10 +661,6 @@ func advanceResearchJob(ctx context.Context, q *store.Queries, chatID, jobID uui
 }
 
 func startResearchWriteUp(ctx context.Context, q *store.Queries, chat store.ChatSession, job store.ResearchJob) error {
-	p, err := chatProject(ctx, q, chat)
-	if err != nil || p.Archived {
-		return err
-	}
 	tasks, err := q.ListResearchTasks(ctx, job.ID)
 	if err != nil {
 		return err
@@ -688,7 +677,7 @@ func startResearchWriteUp(ctx context.Context, q *store.Queries, chat store.Chat
 	if err != nil {
 		return err
 	}
-	chat, _, _, err = startChatTurn(ctx, q, chat, p.Key, researchWriteUpPrompt(job, tasks, sp), "high", false, 0)
+	chat, _, _, err = startChatTurn(ctx, q, chat, "", researchWriteUpPrompt(job, tasks, sp), "high", false, 0)
 	if err != nil {
 		var busy *apperr.ConflictError
 		if errors.As(err, &busy) {

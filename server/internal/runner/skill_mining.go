@@ -391,11 +391,6 @@ func (r *Runner) fastMiningSpec(ctx context.Context, q *store.Queries, job skill
 // miningEnv passes only the harness credential needed for the tool-less turn.
 func (r *Runner) miningEnv(ctx context.Context, q *store.Queries, job skillproposals.MiningJob, spec agentdef.Resolved) (map[string]string, error) {
 	var projectID *uuid.UUID
-	if job.ChatID != nil && q != nil {
-		if chat, err := q.GetChatSession(ctx, store.GetChatSessionParams{ID: *job.ChatID, WorkspaceID: job.WorkspaceID}); err == nil {
-			projectID = chat.ProjectID
-		}
-	}
 	plan, err := PlanSecrets(ctx, q, job.WorkspaceID, projectID, spec)
 	if err != nil {
 		return nil, err

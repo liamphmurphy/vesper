@@ -17,7 +17,6 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/seed"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/testdb"
-	"github.com/liamphmurphy/vesper/server/internal/tracker"
 	"github.com/liamphmurphy/vesper/server/internal/wiki"
 )
 
@@ -48,9 +47,18 @@ func setup(t *testing.T) env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	atlas, _ := q.GetAgentByHandle(ctx, store.GetAgentByHandleParams{WorkspaceID: ws, Handle: "atlas"})
-	echo, _ := q.GetAgentByHandle(ctx, store.GetAgentByHandleParams{WorkspaceID: ws, Handle: "echo"})
-	return env{ctx, q, ws, me, &wiki.Service{Pool: pool, Artifacts: arts, Tracker: &tracker.Service{Pool: pool}}, atlas, echo, adr}
+	if _, err := pool.Exec(ctx, `INSERT INTO agents(workspace_id, name, handle) VALUES($1, 'Atlas', 'atlas'), ($1, 'Echo', 'echo') ON CONFLICT DO NOTHING`, ws); err != nil {
+		t.Fatal(err)
+	}
+	atlas, err := q.GetAgentByHandle(ctx, store.GetAgentByHandleParams{WorkspaceID: ws, Handle: "atlas"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	echo, err := q.GetAgentByHandle(ctx, store.GetAgentByHandleParams{WorkspaceID: ws, Handle: "echo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return env{ctx, q, ws, me, &wiki.Service{Pool: pool, Artifacts: arts}, atlas, echo, adr}
 }
 
 func invalid(err error) bool {
@@ -79,7 +87,7 @@ func (e env) linksFrom(t *testing.T, id uuid.UUID) []store.KnowledgeLink {
 func TestLinksGhostsAndRename(t *testing.T) {
 	e := setup(t)
 	r := e.save(t, "Ops/Rollback plan",
-		"# Rollback runbook\n\nFollow [[ADR-012#Decision]] for [[PAY-214]], ask [[@atlas]], see [[Ledger v2]] and [[Partition gotchas]].\n")
+		"# Rollback runbook\n\nFollow [[ADR-012#Decision]], ask [[@atlas]], and see [[Partition gotchas]].\n")
 	if !r.Created || r.State != artifacts.Published || r.Note.Title != "Rollback plan" {
 		t.Fatalf("result %+v", r)
 	}
@@ -87,15 +95,15 @@ func TestLinksGhostsAndRename(t *testing.T) {
 	for _, l := range e.linksFrom(t, r.Note.ID) {
 		kinds = append(kinds, l.TargetKind)
 	}
-	if strings.Join(kinds, ",") != "section,ticket,agent,epic,unresolved" {
+	if strings.Join(kinds, ",") != "section,agent,unresolved" {
 		t.Fatalf("kinds %v", kinds)
 	}
 
 	// The ghost resolves when the page is created.
 	g := e.save(t, "Payments/Partition gotchas", "Triggers block ALTER on ledger_entries.")
 	ls := e.linksFrom(t, r.Note.ID)
-	if ls[4].TargetKind != "artifact" || *ls[4].TargetID != g.Note.ID {
-		t.Fatalf("ghost not resolved: %+v", ls[4])
+	if ls[2].TargetKind != "artifact" || *ls[2].TargetID != g.Note.ID {
+		t.Fatalf("ghost not resolved: %+v", ls[2])
 	}
 
 	// Backlinks on ADR-012 count the runbook (as a section citation).
@@ -108,7 +116,7 @@ func TestLinksGhostsAndRename(t *testing.T) {
 	if _, err := e.svc.Rename(e.ctx, e.ws, g.Note.ID, "Payments/Ledger/Partition gotchas"); err != nil {
 		t.Fatal(err)
 	}
-	if ls := e.linksFrom(t, r.Note.ID); *ls[4].TargetID != g.Note.ID {
+	if ls := e.linksFrom(t, r.Note.ID); *ls[2].TargetID != g.Note.ID {
 		t.Fatal("rename broke the link")
 	}
 	tg, err := links.Resolve(e.ctx, e.q, e.ws, "Payments/Partition gotchas", "")
@@ -134,36 +142,6 @@ func TestLinksGhostsAndRename(t *testing.T) {
 		if _, err := e.svc.SaveAsUser(e.ctx, e.ws, e.me.ID, wiki.Save{Path: p, Body: "x"}); !invalid(err) {
 			t.Errorf("path %q: %v", p, err)
 		}
-	}
-}
-
-func TestTicketAndCommentLinks(t *testing.T) {
-	e := setup(t)
-	tr := &tracker.Service{Pool: e.svc.Pool}
-	desc := "Context: [[ADR-012]] and [[Not yet written]]."
-	if _, err := tr.Update(e.ctx, e.ws, tracker.UserActor(e.me.ID), "PAY-224", tracker.Patch{DescriptionMd: &desc}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tr.Comment(e.ctx, e.ws, tracker.UserActor(e.me.ID), "PAY-224", tracker.NewComment{BodyMd: "Also [[ADR-012#Consequences]]"}); err != nil {
-		t.Fatal(err)
-	}
-	bl, err := wiki.Backlinks(e.ctx, e.q, e.ws, wiki.Ref{Kind: "artifact", ID: e.adr.ID})
-	if err != nil {
-		t.Fatal(err)
-	}
-	kinds := map[string]string{}
-	for _, m := range bl {
-		kinds[m.SourceKind] = m.Source.DisplayID
-	}
-	if kinds["ticket"] != "PAY-224" || kinds["comment"] != "PAY-224" {
-		t.Fatalf("backlinks %+v", bl)
-	}
-	// The ghost from the description resolves when someone writes the page.
-	e.save(t, "Not yet written", "Now it is.")
-	tk, _ := tracker.Get(e.ctx, e.q, e.ws, "PAY-224")
-	ls, _ := e.q.LinksFromSource(e.ctx, store.LinksFromSourceParams{SourceKind: "ticket", SourceID: tk.ID})
-	if len(ls) != 2 || ls[1].TargetKind != "artifact" {
-		t.Fatalf("ticket links %+v", ls)
 	}
 }
 
@@ -290,83 +268,15 @@ func deref(s *string) string {
 	return *s
 }
 
-// The Phase 4.5 exit: Atlas's memory note about PAY-214 reaches its next
-// run on PAY-224 through ADR-012, and ADR-012 lists the note as a backlink.
-func TestRunContext(t *testing.T) {
-	e := setup(t)
-	tr := &tracker.Service{Pool: e.svc.Pool}
-	note, err := e.svc.AgentWrite(e.ctx, e.atlas, nil, wiki.Save{Path: "agents/atlas/Partition rollback gotchas",
-		Body: "# Partition rollback gotchas\n\nDetaching a partition takes a lock; see [[ADR-012]]. Learned on [[PAY-214]].\n"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := tr.AttachArtifact(e.ctx, e.ws, tracker.UserActor(e.me.ID), "PAY-224", e.adr.ID, "context"); err != nil {
-		t.Fatal(err)
-	}
-	e.save(t, "Payments/Unrelated", "Nothing to do with ledgers.")
-	tk, _ := tracker.Get(e.ctx, e.q, e.ws, "PAY-224")
-
-	pages, err := wiki.RunContext(e.ctx, e.q, e.atlas, tk, agentdef.Memory{Enabled: true, Inject: "linked", MaxTokens: 4000})
-	if err != nil {
-		t.Fatal(err)
-	}
-	refs := []string{}
-	for _, p := range pages {
-		refs = append(refs, p.Ref+" ("+p.Reason+")")
-	}
-	// The index, then Atlas's own note, then team pages linking to the PRD.
-	if len(pages) < 2 || pages[0].Ref != "agents/atlas/Memory" || pages[1].Target.ID == nil || *pages[1].Target.ID != note.Note.ID ||
-		pages[1].Reason != "Links to ADR-012" {
-		t.Fatalf("context: %v", refs)
-	}
-	for _, p := range pages {
-		if p.Ref == "Payments/Unrelated" {
-			t.Fatalf("unrelated page injected: %v", refs)
-		}
-	}
-	// Index only.
-	if p, _ := wiki.RunContext(e.ctx, e.q, e.atlas, tk, agentdef.Memory{Enabled: true, Inject: "index", MaxTokens: 4000}); len(p) != 1 {
-		t.Fatalf("index-only: %d", len(p))
-	}
-	// Disabled.
-	if p, _ := wiki.RunContext(e.ctx, e.q, e.atlas, tk, agentdef.Memory{}); len(p) != 0 {
-		t.Fatal("disabled memory still injected")
-	}
-	// Budget trims: the second page is cut.
-	long := strings.Repeat("A line about partitions and rollback.\n", 400)
-	if _, err := e.svc.AgentWrite(e.ctx, e.atlas, nil, wiki.Save{Path: "agents/atlas/Partition rollback gotchas", Body: long + "[[ADR-012]]"}); err != nil {
-		t.Fatal(err)
-	}
-	p, _ := wiki.RunContext(e.ctx, e.q, e.atlas, tk, agentdef.Memory{Enabled: true, Inject: "linked", MaxTokens: 500})
-	if len(p) != 2 || !p[1].Truncated {
-		t.Fatalf("budget: %d pages", len(p))
-	}
-	// Search: the ticket title finds a note nobody linked.
-	e.save(t, "Payments/Ledger partition rollback checklist", "Steps for a rollback of the ledger partition.")
-	p, _ = wiki.RunContext(e.ctx, e.q, e.atlas, tk, agentdef.Memory{Enabled: true, Inject: "search", MaxTokens: 50000})
-	found := false
-	for _, x := range p {
-		found = found || x.Reason == "Matches the ticket title"
-	}
-	if !found {
-		t.Fatal("search injection found nothing")
-	}
-
-	bl, _ := wiki.Backlinks(e.ctx, e.q, e.ws, wiki.Ref{Kind: "artifact", ID: e.adr.ID})
-	if len(bl) == 0 || bl[0].Source.Path != "agents/atlas/Partition rollback gotchas" {
-		t.Fatalf("ADR-012 backlinks %+v", bl)
-	}
-}
-
 func TestGraphSearchVault(t *testing.T) {
 	e := setup(t)
-	a := e.save(t, "Hub", "[[ADR-012]] [[PAY-214]] [[Spoke]]")
+	a := e.save(t, "Hub", "[[ADR-012]] [[Spoke]]")
 	e.save(t, "Spoke", "Back to [[Hub]].")
 	nodes, edges, err := wiki.LocalGraph(e.ctx, e.q, e.ws, wiki.Ref{Kind: "artifact", ID: a.Note.ID}, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(nodes) != 4 || len(edges) != 4 {
+	if len(nodes) != 3 || len(edges) != 3 {
 		t.Fatalf("graph: %d nodes, %d edges", len(nodes), len(edges))
 	}
 	hits, err := wiki.Search(e.ctx, e.q, e.ws, "partitioning", nil, nil, 10)
@@ -388,144 +298,5 @@ func TestGraphSearchVault(t *testing.T) {
 	}
 	if _, err := e.svc.Import(e.ctx, e.ws, e.me.ID, []byte("not a zip")); !invalid(err) {
 		t.Fatal("bad zip accepted")
-	}
-}
-
-// Published patterns matching the ticket come right after the memory index.
-func TestRunContextPatterns(t *testing.T) {
-	e := setup(t)
-	tk, _ := tracker.Get(e.ctx, e.q, e.ws, "PAY-224")
-	tk.DescriptionMd = ""
-	linked := agentdef.Memory{Enabled: true, Inject: "linked", MaxTokens: 4000}
-	refs := func(m agentdef.Memory, tk store.Ticket) []string {
-		t.Helper()
-		pages, err := wiki.RunContext(e.ctx, e.q, e.atlas, tk, m)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var out []string
-		for _, p := range pages {
-			out = append(out, p.Ref+" ("+p.Reason+")")
-		}
-		return out
-	}
-	hasPattern := func(rs []string) bool {
-		for _, r := range rs {
-			if strings.HasPrefix(r, "Patterns/") {
-				return true
-			}
-		}
-		return false
-	}
-
-	tk.Title = "Retry flaky ledger webhook deliveries"
-	e.save(t, "Patterns/API/Retry webhook deliveries with backoff", "Topic: API\nTags: webhooks, retries\n\n## When to use\n\nDelivering webhooks that can fail.\n\n## Rule\n\nRetry with exponential backoff.\n")
-	e.save(t, "Patterns/Proposed/Retry ledger webhook deliveries forever", "Topic: API\nTags: webhooks, retries\n\n## Rule\n\nRetry ledger webhook deliveries.\n")
-
-	// Title match: the pattern sits right after the index; the proposal never appears.
-	want := "Patterns/API/Retry webhook deliveries with backoff (Pattern: matches the ticket)"
-	for _, inject := range []string{"linked", "search"} {
-		rs := refs(agentdef.Memory{Enabled: true, Inject: inject, MaxTokens: 4000}, tk)
-		if len(rs) < 2 || rs[0] != "agents/atlas/Memory (Your memory index)" || rs[1] != want {
-			t.Fatalf("%s: %v", inject, rs)
-		}
-		for _, r := range rs {
-			if strings.Contains(r, "Proposed") {
-				t.Fatalf("%s: proposed pattern injected: %v", inject, rs)
-			}
-		}
-	}
-	// A match in the description counts too.
-	tk2 := tk
-	tk2.Title = "Ledger work"
-	tk2.DescriptionMd = "## Context\n\nOur **webhook deliveries** fail now and then; please add retries with backoff."
-	if rs := refs(linked, tk2); !hasPattern(rs) {
-		t.Fatalf("description match: %v", rs)
-	}
-	// Unrelated tickets and inject=index get none.
-	tk3 := tk
-	tk3.Title = "Update the onboarding illustrations"
-	if rs := refs(linked, tk3); hasPattern(rs) {
-		t.Fatalf("unrelated: %v", rs)
-	}
-	if rs := refs(agentdef.Memory{Enabled: true, Inject: "index", MaxTokens: 4000}, tk); hasPattern(rs) {
-		t.Fatalf("index: %v", rs)
-	}
-	// The budget still bounds the total.
-	pages, err := wiki.RunContext(e.ctx, e.q, e.atlas, tk, agentdef.Memory{Enabled: true, Inject: "linked", MaxTokens: 5})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(pages) == 0 || !pages[len(pages)-1].Truncated && len(pages) > 1 {
-		t.Fatalf("budget: %d pages", len(pages))
-	}
-	if n := len(pages); n > 2 {
-		t.Fatalf("budget not respected: %d pages", n)
-	}
-}
-
-// Regression: patterns linking each other used to be injected into unrelated
-// tickets that shared a single common word.
-func TestRunContextPatternsNeedRealOverlap(t *testing.T) {
-	e := setup(t)
-	tk, _ := tracker.Get(e.ctx, e.q, e.ws, "PAY-224")
-	e.save(t, "Patterns/Web/Avoid known Playwright and Next e2e traps", "Topic: Web\nTags: playwright, e2e, nextjs\n\n## Rule\n\nSee [[Patterns/Web/Put web logic in node-testable modules]]. Chat pages need stable selectors.\n")
-	e.save(t, "Patterns/Web/Put web logic in node-testable modules", "Topic: Web\nTags: nextjs, testing\n\n## Rule\n\nKeep logic out of components; see [[Patterns/Web/Avoid known Playwright and Next e2e traps]]. Chat state too.\n")
-	e.save(t, "Patterns/Architecture/Isolate harness tool policy", "Topic: Architecture\nTags: harness, policy\n\n## Rule\n\nGenerate the tool policy per run.\n")
-	patterns := func(title, desc string) []string {
-		t.Helper()
-		x := tk
-		x.Title, x.DescriptionMd = title, desc
-		pages, err := wiki.RunContext(e.ctx, e.q, e.atlas, x, agentdef.Memory{Enabled: true, Inject: "linked", MaxTokens: 8000})
-		if err != nil {
-			t.Fatal(err)
-		}
-		var out []string
-		for _, p := range pages {
-			if strings.HasPrefix(p.Ref, "Patterns/") {
-				out = append(out, p.Ref)
-			}
-		}
-		return out
-	}
-	// One shared common word ("chat", "testing" in a body) is not enough.
-	if got := patterns("Retry chat webhook failures in the runner", ""); len(got) != 0 {
-		t.Fatalf("single common word matched: %v", got)
-	}
-	// Two body-only words still miss: a title or tag match is required.
-	if got := patterns("Chat state flakiness", "components"); len(got) != 0 {
-		t.Fatalf("body-only match: %v", got)
-	}
-	// Real title/tag overlap picks the right pattern, not the React ones.
-	got := patterns("Fix harness tool policy for chat runs", "")
-	if len(got) != 1 || got[0] != "Patterns/Architecture/Isolate harness tool policy" {
-		t.Fatalf("policy ticket: %v", got)
-	}
-}
-
-func TestSelectiveMemoryUsesBoundedRelevantPreviews(t *testing.T) {
-	e := setup(t)
-	tr := &tracker.Service{Pool: e.svc.Pool}
-	tk, _ := tracker.Get(e.ctx, e.q, e.ws, "PAY-214")
-	long := strings.Repeat("Partition rollback locking guidance. ", 200)
-	for _, name := range []string{"One", "Two", "Three", "Four"} {
-		if _, err := e.svc.AgentWrite(e.ctx, e.atlas, nil, wiki.Save{Path: "agents/atlas/" + name, Body: long + " [[PAY-214]]"}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := tr.AttachArtifact(e.ctx, e.ws, tracker.UserActor(e.me.ID), "PAY-214", e.adr.ID, "context"); err != nil {
-		t.Fatal(err)
-	}
-	pages, err := wiki.RunContext(e.ctx, e.q, e.atlas, tk, agentdef.DefaultMemory)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(pages) == 0 || len(pages) > 3 {
-		t.Fatalf("%d previews", len(pages))
-	}
-	for _, p := range pages {
-		if p.Ref == "agents/atlas/Memory" || !p.Preview || len([]rune(p.Markdown)) > 1100 || !strings.Contains(p.Markdown, "read_page(") {
-			t.Fatalf("%+v", p)
-		}
 	}
 }

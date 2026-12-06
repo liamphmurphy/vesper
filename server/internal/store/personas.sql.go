@@ -36,7 +36,7 @@ UPDATE personas SET
   avatar_content_type = NULL,
   revision = revision + 1, updated_at = now()
 WHERE id = $1 AND workspace_id = $2 AND user_id = $3
-RETURNING id, workspace_id, user_id, name, tone, color, avatar_key, avatar_content_type, custom_instructions, is_default, last_used_at, revision, created_at, updated_at, can_code, can_generate_images, repos, can_create_personas, can_create_svgs, can_create_workflows, can_create_connectors, image_engine, ticket_edits, in_chat_list, default_harness, default_model, default_effort, character_svg, voice_mode, voice_name, voice_style, local_only, suggest_followups, pr_gates, code_mode, vm_deps
+RETURNING id, workspace_id, user_id, name, tone, color, avatar_key, avatar_content_type, custom_instructions, is_default, last_used_at, revision, created_at, updated_at, can_code, can_generate_images, repos, can_create_personas, can_create_svgs, can_create_workflows, can_create_connectors, image_engine, in_chat_list, default_harness, default_model, default_effort, character_svg, voice_mode, voice_name, voice_style, local_only, suggest_followups, pr_gates, code_mode, vm_deps
 `
 
 type ClearPersonaCharacterParams struct {
@@ -72,7 +72,6 @@ func (q *Queries) ClearPersonaCharacter(ctx context.Context, arg ClearPersonaCha
 		&i.CanCreateWorkflows,
 		&i.CanCreateConnectors,
 		&i.ImageEngine,
-		&i.TicketEdits,
 		&i.InChatList,
 		&i.DefaultHarness,
 		&i.DefaultModel,
@@ -108,7 +107,7 @@ func (q *Queries) CountPersonas(ctx context.Context, arg CountPersonasParams) (i
 
 const createPersona = `-- name: CreatePersona :one
 INSERT INTO personas (workspace_id, user_id, name, tone, color, custom_instructions, is_default, can_code, can_generate_images, repos, can_create_personas, can_create_svgs, can_create_workflows, can_create_connectors, default_harness, default_model, default_effort, suggest_followups, pr_gates, code_mode, vm_deps)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, COALESCE($18::boolean, true), COALESCE($19::jsonb, '{}'::jsonb), COALESCE($20::boolean, true), COALESCE($21::jsonb, '{}'::jsonb)) RETURNING id, workspace_id, user_id, name, tone, color, avatar_key, avatar_content_type, custom_instructions, is_default, last_used_at, revision, created_at, updated_at, can_code, can_generate_images, repos, can_create_personas, can_create_svgs, can_create_workflows, can_create_connectors, image_engine, ticket_edits, in_chat_list, default_harness, default_model, default_effort, character_svg, voice_mode, voice_name, voice_style, local_only, suggest_followups, pr_gates, code_mode, vm_deps
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, COALESCE($18::boolean, true), COALESCE($19::jsonb, '{}'::jsonb), COALESCE($20::boolean, true), COALESCE($21::jsonb, '{}'::jsonb)) RETURNING id, workspace_id, user_id, name, tone, color, avatar_key, avatar_content_type, custom_instructions, is_default, last_used_at, revision, created_at, updated_at, can_code, can_generate_images, repos, can_create_personas, can_create_svgs, can_create_workflows, can_create_connectors, image_engine, in_chat_list, default_harness, default_model, default_effort, character_svg, voice_mode, voice_name, voice_style, local_only, suggest_followups, pr_gates, code_mode, vm_deps
 `
 
 type CreatePersonaParams struct {
@@ -183,7 +182,6 @@ func (q *Queries) CreatePersona(ctx context.Context, arg CreatePersonaParams) (P
 		&i.CanCreateWorkflows,
 		&i.CanCreateConnectors,
 		&i.ImageEngine,
-		&i.TicketEdits,
 		&i.InChatList,
 		&i.DefaultHarness,
 		&i.DefaultModel,
@@ -203,7 +201,7 @@ func (q *Queries) CreatePersona(ctx context.Context, arg CreatePersonaParams) (P
 
 const createPersonaForAgent = `-- name: CreatePersonaForAgent :one
 INSERT INTO personas (id, workspace_id, user_id, name, color, default_harness, default_model, default_effort)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id, workspace_id, user_id, name, tone, color, avatar_key, avatar_content_type, custom_instructions, is_default, last_used_at, revision, created_at, updated_at, can_code, can_generate_images, repos, can_create_personas, can_create_svgs, can_create_workflows, can_create_connectors, image_engine, ticket_edits, in_chat_list, default_harness, default_model, default_effort, character_svg, voice_mode, voice_name, voice_style, local_only, suggest_followups, pr_gates, code_mode, vm_deps
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id, workspace_id, user_id, name, tone, color, avatar_key, avatar_content_type, custom_instructions, is_default, last_used_at, revision, created_at, updated_at, can_code, can_generate_images, repos, can_create_personas, can_create_svgs, can_create_workflows, can_create_connectors, image_engine, in_chat_list, default_harness, default_model, default_effort, character_svg, voice_mode, voice_name, voice_style, local_only, suggest_followups, pr_gates, code_mode, vm_deps
 `
 
 type CreatePersonaForAgentParams struct {
@@ -254,7 +252,6 @@ func (q *Queries) CreatePersonaForAgent(ctx context.Context, arg CreatePersonaFo
 		&i.CanCreateWorkflows,
 		&i.CanCreateConnectors,
 		&i.ImageEngine,
-		&i.TicketEdits,
 		&i.InChatList,
 		&i.DefaultHarness,
 		&i.DefaultModel,
@@ -273,7 +270,7 @@ func (q *Queries) CreatePersonaForAgent(ctx context.Context, arg CreatePersonaFo
 }
 
 const defaultPersona = `-- name: DefaultPersona :one
-SELECT id, workspace_id, user_id, name, tone, color, avatar_key, avatar_content_type, custom_instructions, is_default, last_used_at, revision, created_at, updated_at, can_code, can_generate_images, repos, can_create_personas, can_create_svgs, can_create_workflows, can_create_connectors, image_engine, ticket_edits, in_chat_list, default_harness, default_model, default_effort, character_svg, voice_mode, voice_name, voice_style, local_only, suggest_followups, pr_gates, code_mode, vm_deps FROM personas WHERE workspace_id = $1 AND user_id = $2 AND is_default
+SELECT id, workspace_id, user_id, name, tone, color, avatar_key, avatar_content_type, custom_instructions, is_default, last_used_at, revision, created_at, updated_at, can_code, can_generate_images, repos, can_create_personas, can_create_svgs, can_create_workflows, can_create_connectors, image_engine, in_chat_list, default_harness, default_model, default_effort, character_svg, voice_mode, voice_name, voice_style, local_only, suggest_followups, pr_gates, code_mode, vm_deps FROM personas WHERE workspace_id = $1 AND user_id = $2 AND is_default
 `
 
 type DefaultPersonaParams struct {
@@ -307,7 +304,6 @@ func (q *Queries) DefaultPersona(ctx context.Context, arg DefaultPersonaParams) 
 		&i.CanCreateWorkflows,
 		&i.CanCreateConnectors,
 		&i.ImageEngine,
-		&i.TicketEdits,
 		&i.InChatList,
 		&i.DefaultHarness,
 		&i.DefaultModel,
@@ -326,7 +322,7 @@ func (q *Queries) DefaultPersona(ctx context.Context, arg DefaultPersonaParams) 
 }
 
 const deletePersona = `-- name: DeletePersona :one
-DELETE FROM personas WHERE id = $1 AND workspace_id = $2 AND user_id = $3 RETURNING id, workspace_id, user_id, name, tone, color, avatar_key, avatar_content_type, custom_instructions, is_default, last_used_at, revision, created_at, updated_at, can_code, can_generate_images, repos, can_create_personas, can_create_svgs, can_create_workflows, can_create_connectors, image_engine, ticket_edits, in_chat_list, default_harness, default_model, default_effort, character_svg, voice_mode, voice_name, voice_style, local_only, suggest_followups, pr_gates, code_mode, vm_deps
+DELETE FROM personas WHERE id = $1 AND workspace_id = $2 AND user_id = $3 RETURNING id, workspace_id, user_id, name, tone, color, avatar_key, avatar_content_type, custom_instructions, is_default, last_used_at, revision, created_at, updated_at, can_code, can_generate_images, repos, can_create_personas, can_create_svgs, can_create_workflows, can_create_connectors, image_engine, in_chat_list, default_harness, default_model, default_effort, character_svg, voice_mode, voice_name, voice_style, local_only, suggest_followups, pr_gates, code_mode, vm_deps
 `
 
 type DeletePersonaParams struct {
@@ -361,7 +357,6 @@ func (q *Queries) DeletePersona(ctx context.Context, arg DeletePersonaParams) (P
 		&i.CanCreateWorkflows,
 		&i.CanCreateConnectors,
 		&i.ImageEngine,
-		&i.TicketEdits,
 		&i.InChatList,
 		&i.DefaultHarness,
 		&i.DefaultModel,
@@ -380,7 +375,7 @@ func (q *Queries) DeletePersona(ctx context.Context, arg DeletePersonaParams) (P
 }
 
 const getPersona = `-- name: GetPersona :one
-SELECT id, workspace_id, user_id, name, tone, color, avatar_key, avatar_content_type, custom_instructions, is_default, last_used_at, revision, created_at, updated_at, can_code, can_generate_images, repos, can_create_personas, can_create_svgs, can_create_workflows, can_create_connectors, image_engine, ticket_edits, in_chat_list, default_harness, default_model, default_effort, character_svg, voice_mode, voice_name, voice_style, local_only, suggest_followups, pr_gates, code_mode, vm_deps FROM personas WHERE id = $1 AND workspace_id = $2 AND user_id = $3
+SELECT id, workspace_id, user_id, name, tone, color, avatar_key, avatar_content_type, custom_instructions, is_default, last_used_at, revision, created_at, updated_at, can_code, can_generate_images, repos, can_create_personas, can_create_svgs, can_create_workflows, can_create_connectors, image_engine, in_chat_list, default_harness, default_model, default_effort, character_svg, voice_mode, voice_name, voice_style, local_only, suggest_followups, pr_gates, code_mode, vm_deps FROM personas WHERE id = $1 AND workspace_id = $2 AND user_id = $3
 `
 
 type GetPersonaParams struct {
@@ -415,7 +410,6 @@ func (q *Queries) GetPersona(ctx context.Context, arg GetPersonaParams) (Persona
 		&i.CanCreateWorkflows,
 		&i.CanCreateConnectors,
 		&i.ImageEngine,
-		&i.TicketEdits,
 		&i.InChatList,
 		&i.DefaultHarness,
 		&i.DefaultModel,
@@ -501,7 +495,7 @@ func (q *Queries) ListPersonaWork(ctx context.Context, arg ListPersonaWorkParams
 }
 
 const listPersonas = `-- name: ListPersonas :many
-SELECT id, workspace_id, user_id, name, tone, color, avatar_key, avatar_content_type, custom_instructions, is_default, last_used_at, revision, created_at, updated_at, can_code, can_generate_images, repos, can_create_personas, can_create_svgs, can_create_workflows, can_create_connectors, image_engine, ticket_edits, in_chat_list, default_harness, default_model, default_effort, character_svg, voice_mode, voice_name, voice_style, local_only, suggest_followups, pr_gates, code_mode, vm_deps FROM personas WHERE workspace_id = $1 AND user_id = $2
+SELECT id, workspace_id, user_id, name, tone, color, avatar_key, avatar_content_type, custom_instructions, is_default, last_used_at, revision, created_at, updated_at, can_code, can_generate_images, repos, can_create_personas, can_create_svgs, can_create_workflows, can_create_connectors, image_engine, in_chat_list, default_harness, default_model, default_effort, character_svg, voice_mode, voice_name, voice_style, local_only, suggest_followups, pr_gates, code_mode, vm_deps FROM personas WHERE workspace_id = $1 AND user_id = $2
 ORDER BY is_default DESC, last_used_at DESC NULLS LAST, lower(btrim(name)), id
 `
 
@@ -543,7 +537,6 @@ func (q *Queries) ListPersonas(ctx context.Context, arg ListPersonasParams) ([]P
 			&i.CanCreateWorkflows,
 			&i.CanCreateConnectors,
 			&i.ImageEngine,
-			&i.TicketEdits,
 			&i.InChatList,
 			&i.DefaultHarness,
 			&i.DefaultModel,
@@ -606,7 +599,7 @@ UPDATE personas SET is_default = true,
   revision = CASE WHEN is_default THEN revision ELSE revision + 1 END,
   updated_at = CASE WHEN is_default THEN updated_at ELSE now() END
 WHERE id = $1 AND workspace_id = $2 AND user_id = $3
-RETURNING id, workspace_id, user_id, name, tone, color, avatar_key, avatar_content_type, custom_instructions, is_default, last_used_at, revision, created_at, updated_at, can_code, can_generate_images, repos, can_create_personas, can_create_svgs, can_create_workflows, can_create_connectors, image_engine, ticket_edits, in_chat_list, default_harness, default_model, default_effort, character_svg, voice_mode, voice_name, voice_style, local_only, suggest_followups, pr_gates, code_mode, vm_deps
+RETURNING id, workspace_id, user_id, name, tone, color, avatar_key, avatar_content_type, custom_instructions, is_default, last_used_at, revision, created_at, updated_at, can_code, can_generate_images, repos, can_create_personas, can_create_svgs, can_create_workflows, can_create_connectors, image_engine, in_chat_list, default_harness, default_model, default_effort, character_svg, voice_mode, voice_name, voice_style, local_only, suggest_followups, pr_gates, code_mode, vm_deps
 `
 
 type MarkDefaultPersonaParams struct {
@@ -642,7 +635,6 @@ func (q *Queries) MarkDefaultPersona(ctx context.Context, arg MarkDefaultPersona
 		&i.CanCreateWorkflows,
 		&i.CanCreateConnectors,
 		&i.ImageEngine,
-		&i.TicketEdits,
 		&i.InChatList,
 		&i.DefaultHarness,
 		&i.DefaultModel,
@@ -761,7 +753,7 @@ func (q *Queries) PersonaNameTaken(ctx context.Context, arg PersonaNameTakenPara
 }
 
 const personaOwnerOf = `-- name: PersonaOwnerOf :one
-SELECT p.id, p.workspace_id, p.user_id, p.name, p.tone, p.color, p.avatar_key, p.avatar_content_type, p.custom_instructions, p.is_default, p.last_used_at, p.revision, p.created_at, p.updated_at, p.can_code, p.can_generate_images, p.repos, p.can_create_personas, p.can_create_svgs, p.can_create_workflows, p.can_create_connectors, p.image_engine, p.ticket_edits, p.in_chat_list, p.default_harness, p.default_model, p.default_effort, p.character_svg, p.voice_mode, p.voice_name, p.voice_style, p.local_only, p.suggest_followups, p.pr_gates, p.code_mode, p.vm_deps FROM personas p WHERE p.id = $1 AND p.workspace_id = $2
+SELECT p.id, p.workspace_id, p.user_id, p.name, p.tone, p.color, p.avatar_key, p.avatar_content_type, p.custom_instructions, p.is_default, p.last_used_at, p.revision, p.created_at, p.updated_at, p.can_code, p.can_generate_images, p.repos, p.can_create_personas, p.can_create_svgs, p.can_create_workflows, p.can_create_connectors, p.image_engine, p.in_chat_list, p.default_harness, p.default_model, p.default_effort, p.character_svg, p.voice_mode, p.voice_name, p.voice_style, p.local_only, p.suggest_followups, p.pr_gates, p.code_mode, p.vm_deps FROM personas p WHERE p.id = $1 AND p.workspace_id = $2
 `
 
 type PersonaOwnerOfParams struct {
@@ -797,7 +789,6 @@ func (q *Queries) PersonaOwnerOf(ctx context.Context, arg PersonaOwnerOfParams) 
 		&i.CanCreateWorkflows,
 		&i.CanCreateConnectors,
 		&i.ImageEngine,
-		&i.TicketEdits,
 		&i.InChatList,
 		&i.DefaultHarness,
 		&i.DefaultModel,
@@ -816,7 +807,7 @@ func (q *Queries) PersonaOwnerOf(ctx context.Context, arg PersonaOwnerOfParams) 
 }
 
 const personasByIDs = `-- name: PersonasByIDs :many
-SELECT id, workspace_id, user_id, name, tone, color, avatar_key, avatar_content_type, custom_instructions, is_default, last_used_at, revision, created_at, updated_at, can_code, can_generate_images, repos, can_create_personas, can_create_svgs, can_create_workflows, can_create_connectors, image_engine, ticket_edits, in_chat_list, default_harness, default_model, default_effort, character_svg, voice_mode, voice_name, voice_style, local_only, suggest_followups, pr_gates, code_mode, vm_deps FROM personas WHERE id = ANY($1::uuid[]) AND workspace_id = $2 AND user_id = $3
+SELECT id, workspace_id, user_id, name, tone, color, avatar_key, avatar_content_type, custom_instructions, is_default, last_used_at, revision, created_at, updated_at, can_code, can_generate_images, repos, can_create_personas, can_create_svgs, can_create_workflows, can_create_connectors, image_engine, in_chat_list, default_harness, default_model, default_effort, character_svg, voice_mode, voice_name, voice_style, local_only, suggest_followups, pr_gates, code_mode, vm_deps FROM personas WHERE id = ANY($1::uuid[]) AND workspace_id = $2 AND user_id = $3
 `
 
 type PersonasByIDsParams struct {
@@ -858,7 +849,6 @@ func (q *Queries) PersonasByIDs(ctx context.Context, arg PersonasByIDsParams) ([
 			&i.CanCreateWorkflows,
 			&i.CanCreateConnectors,
 			&i.ImageEngine,
-			&i.TicketEdits,
 			&i.InChatList,
 			&i.DefaultHarness,
 			&i.DefaultModel,
@@ -910,7 +900,7 @@ INSERT INTO personas (workspace_id, user_id, name, is_default,
     can_code, can_generate_images, can_create_personas, can_create_svgs,
     can_create_workflows, can_create_connectors)
 VALUES ($1, $2, 'Assistant', true, true, true, true, true, true, true)
-ON CONFLICT DO NOTHING RETURNING id, workspace_id, user_id, name, tone, color, avatar_key, avatar_content_type, custom_instructions, is_default, last_used_at, revision, created_at, updated_at, can_code, can_generate_images, repos, can_create_personas, can_create_svgs, can_create_workflows, can_create_connectors, image_engine, ticket_edits, in_chat_list, default_harness, default_model, default_effort, character_svg, voice_mode, voice_name, voice_style, local_only, suggest_followups, pr_gates, code_mode, vm_deps
+ON CONFLICT DO NOTHING RETURNING id, workspace_id, user_id, name, tone, color, avatar_key, avatar_content_type, custom_instructions, is_default, last_used_at, revision, created_at, updated_at, can_code, can_generate_images, repos, can_create_personas, can_create_svgs, can_create_workflows, can_create_connectors, image_engine, in_chat_list, default_harness, default_model, default_effort, character_svg, voice_mode, voice_name, voice_style, local_only, suggest_followups, pr_gates, code_mode, vm_deps
 `
 
 type SeedDefaultPersonaParams struct {
@@ -945,7 +935,6 @@ func (q *Queries) SeedDefaultPersona(ctx context.Context, arg SeedDefaultPersona
 		&i.CanCreateWorkflows,
 		&i.CanCreateConnectors,
 		&i.ImageEngine,
-		&i.TicketEdits,
 		&i.InChatList,
 		&i.DefaultHarness,
 		&i.DefaultModel,
@@ -970,7 +959,7 @@ UPDATE personas SET
   character_svg = NULL,
   revision = revision + 1, updated_at = now()
 WHERE id = $3 AND workspace_id = $4 AND user_id = $5
-RETURNING id, workspace_id, user_id, name, tone, color, avatar_key, avatar_content_type, custom_instructions, is_default, last_used_at, revision, created_at, updated_at, can_code, can_generate_images, repos, can_create_personas, can_create_svgs, can_create_workflows, can_create_connectors, image_engine, ticket_edits, in_chat_list, default_harness, default_model, default_effort, character_svg, voice_mode, voice_name, voice_style, local_only, suggest_followups, pr_gates, code_mode, vm_deps
+RETURNING id, workspace_id, user_id, name, tone, color, avatar_key, avatar_content_type, custom_instructions, is_default, last_used_at, revision, created_at, updated_at, can_code, can_generate_images, repos, can_create_personas, can_create_svgs, can_create_workflows, can_create_connectors, image_engine, in_chat_list, default_harness, default_model, default_effort, character_svg, voice_mode, voice_name, voice_style, local_only, suggest_followups, pr_gates, code_mode, vm_deps
 `
 
 type SetPersonaAvatarParams struct {
@@ -1014,7 +1003,6 @@ func (q *Queries) SetPersonaAvatar(ctx context.Context, arg SetPersonaAvatarPara
 		&i.CanCreateWorkflows,
 		&i.CanCreateConnectors,
 		&i.ImageEngine,
-		&i.TicketEdits,
 		&i.InChatList,
 		&i.DefaultHarness,
 		&i.DefaultModel,
@@ -1039,7 +1027,7 @@ UPDATE personas SET
   avatar_content_type = CASE WHEN $2::bool THEN $4::text ELSE avatar_content_type END,
   revision = revision + 1, updated_at = now()
 WHERE id = $5 AND workspace_id = $6 AND user_id = $7
-RETURNING id, workspace_id, user_id, name, tone, color, avatar_key, avatar_content_type, custom_instructions, is_default, last_used_at, revision, created_at, updated_at, can_code, can_generate_images, repos, can_create_personas, can_create_svgs, can_create_workflows, can_create_connectors, image_engine, ticket_edits, in_chat_list, default_harness, default_model, default_effort, character_svg, voice_mode, voice_name, voice_style, local_only, suggest_followups, pr_gates, code_mode, vm_deps
+RETURNING id, workspace_id, user_id, name, tone, color, avatar_key, avatar_content_type, custom_instructions, is_default, last_used_at, revision, created_at, updated_at, can_code, can_generate_images, repos, can_create_personas, can_create_svgs, can_create_workflows, can_create_connectors, image_engine, in_chat_list, default_harness, default_model, default_effort, character_svg, voice_mode, voice_name, voice_style, local_only, suggest_followups, pr_gates, code_mode, vm_deps
 `
 
 type SetPersonaCharacterParams struct {
@@ -1087,7 +1075,6 @@ func (q *Queries) SetPersonaCharacter(ctx context.Context, arg SetPersonaCharact
 		&i.CanCreateWorkflows,
 		&i.CanCreateConnectors,
 		&i.ImageEngine,
-		&i.TicketEdits,
 		&i.InChatList,
 		&i.DefaultHarness,
 		&i.DefaultModel,
@@ -1108,7 +1095,7 @@ func (q *Queries) SetPersonaCharacter(ctx context.Context, arg SetPersonaCharact
 const setPersonaImageEngine = `-- name: SetPersonaImageEngine :one
 UPDATE personas SET image_engine = $1, revision = revision + 1, updated_at = now()
 WHERE id = $2 AND workspace_id = $3 AND user_id = $4
-RETURNING id, workspace_id, user_id, name, tone, color, avatar_key, avatar_content_type, custom_instructions, is_default, last_used_at, revision, created_at, updated_at, can_code, can_generate_images, repos, can_create_personas, can_create_svgs, can_create_workflows, can_create_connectors, image_engine, ticket_edits, in_chat_list, default_harness, default_model, default_effort, character_svg, voice_mode, voice_name, voice_style, local_only, suggest_followups, pr_gates, code_mode, vm_deps
+RETURNING id, workspace_id, user_id, name, tone, color, avatar_key, avatar_content_type, custom_instructions, is_default, last_used_at, revision, created_at, updated_at, can_code, can_generate_images, repos, can_create_personas, can_create_svgs, can_create_workflows, can_create_connectors, image_engine, in_chat_list, default_harness, default_model, default_effort, character_svg, voice_mode, voice_name, voice_style, local_only, suggest_followups, pr_gates, code_mode, vm_deps
 `
 
 type SetPersonaImageEngineParams struct {
@@ -1151,7 +1138,6 @@ func (q *Queries) SetPersonaImageEngine(ctx context.Context, arg SetPersonaImage
 		&i.CanCreateWorkflows,
 		&i.CanCreateConnectors,
 		&i.ImageEngine,
-		&i.TicketEdits,
 		&i.InChatList,
 		&i.DefaultHarness,
 		&i.DefaultModel,
@@ -1172,7 +1158,7 @@ func (q *Queries) SetPersonaImageEngine(ctx context.Context, arg SetPersonaImage
 const setPersonaPRGates = `-- name: SetPersonaPRGates :one
 UPDATE personas SET pr_gates = $1::jsonb, revision = revision + 1, updated_at = now()
 WHERE id = $2 AND workspace_id = $3 AND user_id = $4
-RETURNING id, workspace_id, user_id, name, tone, color, avatar_key, avatar_content_type, custom_instructions, is_default, last_used_at, revision, created_at, updated_at, can_code, can_generate_images, repos, can_create_personas, can_create_svgs, can_create_workflows, can_create_connectors, image_engine, ticket_edits, in_chat_list, default_harness, default_model, default_effort, character_svg, voice_mode, voice_name, voice_style, local_only, suggest_followups, pr_gates, code_mode, vm_deps
+RETURNING id, workspace_id, user_id, name, tone, color, avatar_key, avatar_content_type, custom_instructions, is_default, last_used_at, revision, created_at, updated_at, can_code, can_generate_images, repos, can_create_personas, can_create_svgs, can_create_workflows, can_create_connectors, image_engine, in_chat_list, default_harness, default_model, default_effort, character_svg, voice_mode, voice_name, voice_style, local_only, suggest_followups, pr_gates, code_mode, vm_deps
 `
 
 type SetPersonaPRGatesParams struct {
@@ -1214,72 +1200,6 @@ func (q *Queries) SetPersonaPRGates(ctx context.Context, arg SetPersonaPRGatesPa
 		&i.CanCreateWorkflows,
 		&i.CanCreateConnectors,
 		&i.ImageEngine,
-		&i.TicketEdits,
-		&i.InChatList,
-		&i.DefaultHarness,
-		&i.DefaultModel,
-		&i.DefaultEffort,
-		&i.CharacterSvg,
-		&i.VoiceMode,
-		&i.VoiceName,
-		&i.VoiceStyle,
-		&i.LocalOnly,
-		&i.SuggestFollowups,
-		&i.PrGates,
-		&i.CodeMode,
-		&i.VmDeps,
-	)
-	return i, err
-}
-
-const setPersonaTicketEdits = `-- name: SetPersonaTicketEdits :one
-UPDATE personas SET ticket_edits = $1, revision = revision + 1, updated_at = now()
-WHERE id = $2 AND workspace_id = $3 AND user_id = $4
-RETURNING id, workspace_id, user_id, name, tone, color, avatar_key, avatar_content_type, custom_instructions, is_default, last_used_at, revision, created_at, updated_at, can_code, can_generate_images, repos, can_create_personas, can_create_svgs, can_create_workflows, can_create_connectors, image_engine, ticket_edits, in_chat_list, default_harness, default_model, default_effort, character_svg, voice_mode, voice_name, voice_style, local_only, suggest_followups, pr_gates, code_mode, vm_deps
-`
-
-type SetPersonaTicketEditsParams struct {
-	TicketEdits string
-	ID          uuid.UUID
-	WorkspaceID uuid.UUID
-	UserID      uuid.UUID
-}
-
-// Whether its ticket edits wait for the person ('ask') or apply at once
-// ('allow'). Apart from UpdatePersona like the image engine, so "Always allow"
-// on a chat card needn't know the revision; it bumps the revision like any edit.
-func (q *Queries) SetPersonaTicketEdits(ctx context.Context, arg SetPersonaTicketEditsParams) (Persona, error) {
-	row := q.db.QueryRow(ctx, setPersonaTicketEdits,
-		arg.TicketEdits,
-		arg.ID,
-		arg.WorkspaceID,
-		arg.UserID,
-	)
-	var i Persona
-	err := row.Scan(
-		&i.ID,
-		&i.WorkspaceID,
-		&i.UserID,
-		&i.Name,
-		&i.Tone,
-		&i.Color,
-		&i.AvatarKey,
-		&i.AvatarContentType,
-		&i.CustomInstructions,
-		&i.IsDefault,
-		&i.LastUsedAt,
-		&i.Revision,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.CanCode,
-		&i.CanGenerateImages,
-		&i.Repos,
-		&i.CanCreatePersonas,
-		&i.CanCreateSvgs,
-		&i.CanCreateWorkflows,
-		&i.CanCreateConnectors,
-		&i.ImageEngine,
-		&i.TicketEdits,
 		&i.InChatList,
 		&i.DefaultHarness,
 		&i.DefaultModel,
@@ -1304,7 +1224,7 @@ UPDATE personas SET
   default_effort = $3,
   revision = revision + 1, updated_at = now()
 WHERE id = $4 AND workspace_id = $5
-RETURNING id, workspace_id, user_id, name, tone, color, avatar_key, avatar_content_type, custom_instructions, is_default, last_used_at, revision, created_at, updated_at, can_code, can_generate_images, repos, can_create_personas, can_create_svgs, can_create_workflows, can_create_connectors, image_engine, ticket_edits, in_chat_list, default_harness, default_model, default_effort, character_svg, voice_mode, voice_name, voice_style, local_only, suggest_followups, pr_gates, code_mode, vm_deps
+RETURNING id, workspace_id, user_id, name, tone, color, avatar_key, avatar_content_type, custom_instructions, is_default, last_used_at, revision, created_at, updated_at, can_code, can_generate_images, repos, can_create_personas, can_create_svgs, can_create_workflows, can_create_connectors, image_engine, in_chat_list, default_harness, default_model, default_effort, character_svg, voice_mode, voice_name, voice_style, local_only, suggest_followups, pr_gates, code_mode, vm_deps
 `
 
 type SyncPersonaDefaultModelParams struct {
@@ -1348,7 +1268,6 @@ func (q *Queries) SyncPersonaDefaultModel(ctx context.Context, arg SyncPersonaDe
 		&i.CanCreateWorkflows,
 		&i.CanCreateConnectors,
 		&i.ImageEngine,
-		&i.TicketEdits,
 		&i.InChatList,
 		&i.DefaultHarness,
 		&i.DefaultModel,
@@ -1404,7 +1323,7 @@ UPDATE personas SET
   vm_deps = COALESCE($22::jsonb, vm_deps),
   revision = revision + 1, updated_at = now()
 WHERE id = $23 AND workspace_id = $24 AND user_id = $25 AND revision = $26
-RETURNING id, workspace_id, user_id, name, tone, color, avatar_key, avatar_content_type, custom_instructions, is_default, last_used_at, revision, created_at, updated_at, can_code, can_generate_images, repos, can_create_personas, can_create_svgs, can_create_workflows, can_create_connectors, image_engine, ticket_edits, in_chat_list, default_harness, default_model, default_effort, character_svg, voice_mode, voice_name, voice_style, local_only, suggest_followups, pr_gates, code_mode, vm_deps
+RETURNING id, workspace_id, user_id, name, tone, color, avatar_key, avatar_content_type, custom_instructions, is_default, last_used_at, revision, created_at, updated_at, can_code, can_generate_images, repos, can_create_personas, can_create_svgs, can_create_workflows, can_create_connectors, image_engine, in_chat_list, default_harness, default_model, default_effort, character_svg, voice_mode, voice_name, voice_style, local_only, suggest_followups, pr_gates, code_mode, vm_deps
 `
 
 type UpdatePersonaParams struct {
@@ -1490,7 +1409,6 @@ func (q *Queries) UpdatePersona(ctx context.Context, arg UpdatePersonaParams) (P
 		&i.CanCreateWorkflows,
 		&i.CanCreateConnectors,
 		&i.ImageEngine,
-		&i.TicketEdits,
 		&i.InChatList,
 		&i.DefaultHarness,
 		&i.DefaultModel,

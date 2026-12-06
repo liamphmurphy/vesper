@@ -59,7 +59,7 @@ func TestExportInstanceDownloadsAnArchive(t *testing.T) {
 	for _, f := range zr.File {
 		have[f.Name] = true
 	}
-	for _, want := range []string{"manifest.json", "db/tickets.csv", "db/users.csv"} {
+	for _, want := range []string{"manifest.json", "db/users.csv", "db/chat_sessions.csv"} {
 		if !have[want] {
 			t.Errorf("archive has no %s", want)
 		}
@@ -175,7 +175,7 @@ func TestBackupEncryptionLifecycleAndEncryptedExport(t *testing.T) {
 	for _, f := range zr.File {
 		have[f.Name] = true
 	}
-	for _, want := range []string{"manifest.json", "db/tickets.csv", "db/users.csv"} {
+	for _, want := range []string{"manifest.json", "db/users.csv", "db/chat_sessions.csv"} {
 		if !have[want] {
 			t.Errorf("decrypted archive missing %s", want)
 		}

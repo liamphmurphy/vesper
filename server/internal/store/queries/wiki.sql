@@ -25,14 +25,11 @@ ON CONFLICT (artifact_id, path) DO UPDATE SET artifact_id = EXCLUDED.artifact_id
 -- name: DeleteAlias :exec
 DELETE FROM artifact_aliases WHERE workspace_id = $1 AND artifact_id=sqlc.arg(artifact_id) AND lower(path) = lower(sqlc.arg(path)) AND kind='moved';
 
--- name: FindEpicByName :one
-SELECT * FROM epics WHERE workspace_id = $1 AND lower(name) = lower(sqlc.arg(name)) LIMIT 1;
-
 -- name: SetNotePath :one
 UPDATE artifacts SET path = $2, title = $3, audience = CASE WHEN lower($2::text) LIKE 'agents/%' OR lower($2::text) LIKE 'patterns/proposed/%' THEN 'agent' WHEN audience = 'agent' THEN 'shared' ELSE audience END WHERE id = $1 RETURNING *;
 
 -- name: ListNotes :many
-SELECT ar.id, ar.path, ar.title, ar.audience, ar.author_type, ar.author_id, ar.updated_at, ar.project_id,
+SELECT ar.id, ar.path, ar.title, ar.audience, ar.author_type, ar.author_id, ar.updated_at,
   (ar.current_version_id IS NOT NULL)::bool AS published,
   (SELECT count(*) FROM artifact_versions v WHERE v.artifact_id = ar.id AND v.state = 'suggested')::int AS suggestions,
   ar.canvas_id, coalesce((SELECT cv.kind FROM chat_canvases cv WHERE cv.id = ar.canvas_id), '')::text AS canvas_kind,
@@ -46,9 +43,9 @@ ORDER BY lower(ar.path);
 DELETE FROM knowledge_links WHERE source_kind = $1 AND source_id = $2;
 
 -- name: InsertLink :exec
-INSERT INTO knowledge_links (workspace_id, source_kind, source_id, source_version_id, source_ticket_id,
+INSERT INTO knowledge_links (workspace_id, source_kind, source_id, source_version_id,
   target_kind, target_id, target_anchor, target_text, raw_text, snippet, position)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12);
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11);
 
 -- name: UnresolvedTargets :many
 SELECT DISTINCT target_text FROM knowledge_links WHERE workspace_id = $1 AND target_kind = 'unresolved';
@@ -74,13 +71,9 @@ SELECT * FROM knowledge_links WHERE source_kind = $1 AND source_id = $2 ORDER BY
 -- Links to a target (an artifact's sections count as the artifact), with
 -- what the UI needs to name the source.
 SELECT l.id, l.source_kind, l.source_id, l.target_kind, l.target_anchor, l.raw_text, l.snippet, l.created_at,
-  ar.type AS source_type, ar.title AS source_title, ar.path AS source_path, ar.number AS source_number,
-  t.key AS ticket_key, t.title AS ticket_title,
-  c.author_type AS comment_author_type, c.author_id AS comment_author_id
+  ar.type AS source_type, ar.title AS source_title, ar.path AS source_path, ar.number AS source_number
 FROM knowledge_links l
 LEFT JOIN artifacts ar ON l.source_kind = 'artifact' AND ar.id = l.source_id
-LEFT JOIN tickets t ON t.id = l.source_ticket_id
-LEFT JOIN comments c ON l.source_kind = 'comment' AND c.id = l.source_id
 WHERE (l.source_kind <> 'artifact' OR (artifact_visible(ar.audience, ar.owner_user_id, sqlc.narg(viewer)::uuid)))
   AND (l.target_kind NOT IN ('artifact','section') OR EXISTS (SELECT 1 FROM artifacts dst WHERE dst.id = l.target_id AND artifact_visible(dst.audience, dst.owner_user_id, sqlc.narg(viewer)::uuid)))
   AND l.workspace_id = sqlc.arg(workspace_id)
@@ -101,24 +94,18 @@ WHERE artifact_visible(ar.audience, ar.owner_user_id, sqlc.narg(viewer)::uuid) A
   AND (ar.search @@ phraseto_tsquery('english', sqlc.arg(phrase)) OR v.body_md ILIKE '%' || sqlc.arg(phrase) || '%')
 LIMIT 50;
 
--- name: MentionCandidatesTickets :many
-SELECT id, key, title, description_md FROM tickets
-WHERE workspace_id = $1 AND id <> sqlc.arg(exclude_id)
-  AND (search @@ phraseto_tsquery('english', sqlc.arg(phrase)) OR description_md ILIKE '%' || sqlc.arg(phrase) || '%')
-LIMIT 50;
-
 -- name: SearchKnowledgeArtifacts :many
 -- Full-text search over artifacts, boosted by how many sources link to them.
 -- At most per_group pages and per_group other artifacts, so neither crowds out
 -- the other; total is how many of that group matched before the cut. Fuzzy
 -- (people typing) also matches a page's folder path and its aliases, so a
 -- folder's name finds the pages in it.
-SELECT id, type, title, path, number, summary, project_id, updated_at, snippet, score, total::int AS total FROM (
+SELECT id, type, title, path, number, summary, updated_at, snippet, score, total::int AS total FROM (
   SELECT m.*,
     row_number() OVER (PARTITION BY m.type = 'note' ORDER BY m.score DESC, m.updated_at DESC) AS n,
     count(*) OVER (PARTITION BY m.type = 'note') AS total
   FROM (
-    SELECT ar.id, ar.type, ar.title, ar.path, ar.number, ar.summary, ar.project_id, ar.updated_at,
+    SELECT ar.id, ar.type, ar.title, ar.path, ar.number, ar.summary, ar.updated_at,
       ts_headline('english', ar.search_text, websearch_to_tsquery('english', sqlc.arg(q)),
         'MaxWords=30, MinWords=10, MaxFragments=1, StartSel=«, StopSel=»')::text AS snippet,
       (ts_rank(ar.search, websearch_to_tsquery('english', sqlc.arg(q))) *
@@ -132,34 +119,14 @@ SELECT id, type, title, path, number, summary, project_id, updated_at, snippet, 
                OR ar.path ILIKE '%' || sqlc.arg(q) || '%'
                OR EXISTS (SELECT 1 FROM artifact_aliases al WHERE al.artifact_id = ar.id AND al.path ILIKE '%' || sqlc.arg(q) || '%'))))
       AND (sqlc.narg(types)::text[] IS NULL OR ar.type = ANY(sqlc.narg(types)::text[]))
-      AND (sqlc.narg(project_id)::uuid IS NULL OR ar.project_id IS NULL OR ar.project_id = sqlc.narg(project_id))
   ) m
 ) ranked
 WHERE n <= sqlc.arg(per_group)::int
 ORDER BY score DESC, updated_at DESC
 LIMIT sqlc.arg(lim);
 
--- name: SearchKnowledgeTickets :many
--- total is how many tickets matched before the limit.
-SELECT t.id, t.key, t.title, t.status, t.project_id, t.updated_at, a.name AS assignee,
-  ts_headline('english', t.title || E'\n' || t.description_md, websearch_to_tsquery('english', sqlc.arg(q)),
-    'MaxWords=30, MinWords=10, MaxFragments=1, StartSel=«, StopSel=»')::text AS snippet,
-  ((ts_rank(t.search, websearch_to_tsquery('english', sqlc.arg(q)))
-    + CASE WHEN sqlc.arg(fuzzy)::boolean THEN word_similarity(lower(sqlc.arg(q)), lower(t.title)) ELSE 0 END)
-   * CASE WHEN sqlc.arg(fuzzy)::boolean AND t.status IN ('done', 'canceled') THEN 0.7 ELSE 1 END)::float8 AS score,
-  count(*) OVER ()::int AS total
-FROM tickets t
-LEFT JOIN agents a ON a.id = t.assignee_agent_id
-WHERE t.workspace_id = sqlc.arg(workspace_id)
-  AND (t.search @@ websearch_to_tsquery('english', sqlc.arg(q)) OR t.key = upper(sqlc.arg(q))
-       OR (sqlc.arg(fuzzy)::boolean AND (t.title ILIKE '%' || sqlc.arg(q) || '%'
-           OR word_similarity(lower(sqlc.arg(q)), lower(t.title)) >= 0.3)))
-  AND (sqlc.narg(project_id)::uuid IS NULL OR t.project_id = sqlc.narg(project_id))
-ORDER BY score DESC, t.updated_at DESC
-LIMIT sqlc.arg(lim);
-
 -- name: SuggestTargets :many
--- [[ autocomplete: notes, artifacts, tickets, epics and agents by prefix or substring.
+-- [[ autocomplete: notes, artifacts and agents by prefix or substring.
 SELECT kind, id, label, sub, sort FROM (
   SELECT 'note'::text AS kind, ar.id, ar.title AS label, ar.path AS sub, 0 AS sort, ar.updated_at AS at
     FROM artifacts ar WHERE artifact_visible(ar.audience, ar.owner_user_id, sqlc.narg(viewer)::uuid) AND (sqlc.arg(include_agent)::boolean OR ar.audience <> 'agent') AND ar.workspace_id = $1 AND ar.type = 'note' AND ar.current_version_id IS NOT NULL
@@ -170,12 +137,6 @@ SELECT kind, id, label, sub, sort FROM (
     FROM artifacts ar WHERE artifact_visible(ar.audience, ar.owner_user_id, sqlc.narg(viewer)::uuid) AND (sqlc.arg(include_agent)::boolean OR ar.audience <> 'agent') AND ar.workspace_id = $1 AND ar.type <> 'note' AND ar.current_version_id IS NOT NULL
       AND (ar.title ILIKE '%' || sqlc.arg(q) || '%'
            OR (ar.type = 'adr' AND ('ADR-' || lpad(ar.number::text, 3, '0')) ILIKE '%' || sqlc.arg(q) || '%'))
-  UNION ALL
-  SELECT 'ticket', t.id, t.key, t.title, 2, t.updated_at
-    FROM tickets t WHERE t.workspace_id = $1 AND (t.key ILIKE sqlc.arg(q) || '%' OR t.title ILIKE '%' || sqlc.arg(q) || '%')
-  UNION ALL
-  SELECT 'epic', e.id, e.name, 'Epic', 3, e.created_at
-    FROM epics e WHERE e.workspace_id = $1 AND e.name ILIKE '%' || sqlc.arg(q) || '%'
   UNION ALL
   SELECT 'agent', a.id, '@' || a.handle, a.name, 4, a.created_at
     FROM agents a WHERE a.workspace_id = $1 AND a.archived_at IS NULL AND (a.handle ILIKE sqlc.arg(q) || '%' OR a.name ILIKE sqlc.arg(q) || '%'
@@ -205,19 +166,18 @@ WHERE artifact_visible(ar.audience, ar.owner_user_id, sqlc.narg(viewer)::uuid) A
 UPDATE artifact_versions SET state = $2, decided_by_id = $3, decided_at = now() WHERE id = $1;
 
 -- name: ExportNotes :many
-SELECT ar.id, ar.path, ar.title, ar.audience, ar.author_type, ar.author_id, ar.created_at, ar.updated_at, v.body_md, v.properties, p.key AS project_key
+SELECT ar.id, ar.path, ar.title, ar.audience, ar.author_type, ar.author_id, ar.created_at, ar.updated_at, v.body_md, v.properties
 FROM artifacts ar
 JOIN artifact_versions v ON v.id = ar.current_version_id
-LEFT JOIN projects p ON p.id = ar.project_id
 WHERE artifact_visible(ar.audience, ar.owner_user_id, sqlc.narg(viewer)::uuid) AND ar.workspace_id = $1 AND ar.type = 'note'
 ORDER BY lower(ar.path);
 
 -- name: GraphEdges :many
--- Resolved links among artifacts, tickets, epics and agents: (source, target)
--- pairs for the local graph. Comment links count as their ticket's.
+-- Resolved links among artifacts and agents: (source, target)
+-- pairs for the local graph.
 SELECT DISTINCT
-  CASE WHEN l.source_kind = 'artifact' THEN 'artifact' ELSE 'ticket' END::text AS source_kind,
-  CASE WHEN l.source_kind = 'artifact' THEN l.source_id ELSE l.source_ticket_id END::uuid AS source_id,
+  l.source_kind::text AS source_kind,
+  l.source_id::uuid AS source_id,
   CASE WHEN l.target_kind = 'section' THEN 'artifact' ELSE l.target_kind END::text AS target_kind,
   l.target_id::uuid AS target_id
 FROM knowledge_links l
@@ -225,27 +185,15 @@ WHERE (l.source_kind <> 'artifact' OR EXISTS (SELECT 1 FROM artifacts src WHERE 
  AND (l.target_kind NOT IN ('artifact','section') OR EXISTS (SELECT 1 FROM artifacts dst WHERE dst.id = l.target_id AND artifact_visible(dst.audience, dst.owner_user_id, sqlc.narg(viewer)::uuid) AND (sqlc.arg(include_agent)::boolean OR dst.audience <> 'agent')))
  AND l.workspace_id = sqlc.arg(workspace_id) AND l.target_kind <> 'unresolved'
   AND (
-    (CASE WHEN l.source_kind = 'artifact' THEN l.source_id ELSE l.source_ticket_id END) = ANY(sqlc.arg(ids)::uuid[])
+    l.source_id = ANY(sqlc.arg(ids)::uuid[])
     OR l.target_id = ANY(sqlc.arg(ids)::uuid[])
   );
-
--- name: TicketsByIDs :many
-SELECT id, key, title, status FROM tickets WHERE workspace_id = sqlc.arg(workspace_id) AND id = ANY(sqlc.arg(ids)::uuid[]);
 
 -- name: ArtifactsByIDs :many
 SELECT id, type, title, path, number FROM artifacts WHERE workspace_id = sqlc.arg(workspace_id) AND artifact_visible(audience, owner_user_id, sqlc.narg(viewer)::uuid) AND (sqlc.arg(include_agent)::boolean OR audience <> 'agent') AND id = ANY(sqlc.arg(ids)::uuid[]);
 
--- name: EpicsByIDs :many
-SELECT id, name FROM epics WHERE workspace_id = sqlc.arg(workspace_id) AND id = ANY(sqlc.arg(ids)::uuid[]);
-
 -- name: AgentsByIDs :many
 SELECT id, name, handle, color_index FROM agents WHERE workspace_id = sqlc.arg(workspace_id) AND id = ANY(sqlc.arg(ids)::uuid[]);
-
--- name: TicketArtifactIDs :many
-SELECT artifact_id FROM ticket_artifacts WHERE ticket_id = $1;
-
--- name: SetTicketDescription :exec
-UPDATE tickets SET description_md = $2 WHERE id = $1;
 
 -- name: DeleteArtifact :exec
 DELETE FROM artifacts WHERE id = $1 AND workspace_id = $2;
@@ -256,10 +204,6 @@ UPDATE artifact_versions SET label = $2 WHERE id = $1;
 -- name: NoteLinksTo :one
 -- Does a note already link to this artifact (memory index bookkeeping)?
 SELECT EXISTS (SELECT 1 FROM knowledge_links WHERE source_kind = 'artifact' AND source_id = $1 AND target_id = $2)::bool;
-
--- name: LinksFromTicket :many
--- Links in a ticket's description and its comments.
-SELECT * FROM knowledge_links WHERE source_ticket_id = $1 ORDER BY created_at, position;
 
 -- name: FindPatterns :many
 -- Published patterns only (Patterns/<Topic>/<Title>, never Patterns/Proposed/).
@@ -334,17 +278,15 @@ ORDER BY ar.updated_at DESC;
 
 -- name: ListArtifactCitations :many
 -- Reads of an artifact grouped by the run that made them (runs that still
--- exist, in the workspace), with the run's ticket or chat. Chats are private
+-- exist, in the workspace), with the run's chat. Chats are private
 -- to their creator: another person's chat run keeps its purpose but no chat.
 SELECT ru.id AS run_id, ru.purpose, a.id AS agent_id, a.name AS agent_name, a.handle AS agent_handle, a.color_index AS agent_color_index,
-  t.key AS ticket_key, t.title AS ticket_title,
   coalesce(cs.id::text, '')::text AS chat_id, coalesce(cs.title, '')::text AS chat_title,
   count(*)::int AS reads, max(r.read_at)::timestamptz AS last_read_at
 FROM artifact_reads r
 JOIN artifact_versions v ON v.id = r.version_id
 JOIN runs ru ON ru.id = r.run_id AND ru.workspace_id = sqlc.arg(workspace_id)
 JOIN agents a ON a.id = r.agent_id
-LEFT JOIN tickets t ON t.id = ru.ticket_id
 LEFT JOIN LATERAL (
   SELECT s.id, s.title FROM chat_sessions s
   WHERE ru.purpose IN ('chat', 'space_coordinator') AND s.workspace_id = ru.workspace_id AND s.created_by = sqlc.arg(viewer)::uuid
@@ -352,7 +294,7 @@ LEFT JOIN LATERAL (
   LIMIT 1
 ) cs ON true
 WHERE v.artifact_id = sqlc.arg(artifact_id)
-GROUP BY ru.id, a.id, t.id, cs.id, cs.title
+GROUP BY ru.id, a.id, cs.id, cs.title
 ORDER BY max(r.read_at) DESC;
 
 -- name: ListArtifactUnlinkedReaders :many

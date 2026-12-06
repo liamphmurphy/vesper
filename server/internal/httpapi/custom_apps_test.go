@@ -92,7 +92,7 @@ func TestCustomAppsHTTPInvokeAndCapabilities(t *testing.T) {
 	prompt := e.want("POST", "/custom-apps/finance/invoke", map[string]any{
 		"kind":   "api",
 		"method": "GET",
-		"path":   "/api/v1/projects",
+		"path":   "/api/v1/knowledge/pages",
 	}, http.StatusOK)
 	if prompt["status"] != "approval_required" || prompt["capability"] != "vesper.api:read" {
 		t.Fatalf("prompt = %v", prompt)
@@ -101,7 +101,7 @@ func TestCustomAppsHTTPInvokeAndCapabilities(t *testing.T) {
 	okRes := e.want("POST", "/custom-apps/finance/invoke", map[string]any{
 		"kind":         "api",
 		"method":       "GET",
-		"path":         "/api/v1/projects",
+		"path":         "/api/v1/knowledge/pages",
 		"approved":     true,
 		"always_allow": true,
 	}, http.StatusOK)
@@ -113,7 +113,7 @@ func TestCustomAppsHTTPInvokeAndCapabilities(t *testing.T) {
 	okAgain := e.want("POST", "/custom-apps/finance/invoke", map[string]any{
 		"kind":   "api",
 		"method": "GET",
-		"path":   "/api/v1/projects",
+		"path":   "/api/v1/knowledge/pages",
 	}, http.StatusOK)
 	if okAgain["status"] != "ok" {
 		t.Fatalf("second api invoke = %v", okAgain)

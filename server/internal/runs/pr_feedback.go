@@ -15,7 +15,6 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/personas"
 	"github.com/liamphmurphy/vesper/server/internal/repositories"
 	"github.com/liamphmurphy/vesper/server/internal/store"
-	"github.com/liamphmurphy/vesper/server/internal/tracker"
 )
 
 // PRCheckFailure mirrors prsync.FailedCheck for decoding stored JSONB feedback.
@@ -270,98 +269,4 @@ func (s *Service) AddressPushRequestPRFeedback(ctx context.Context, ws, userID, 
 		return nil
 	})
 	return msg, err
-}
-
-// AddressTicketPRFeedback resumes a waiting ticket run or dispatches a fresh
-// managed run on the ticket's branch to fix CI failures or address review comments.
-func (s *Service) AddressTicketPRFeedback(ctx context.Context, ws, userID uuid.UUID, key, mode string) (store.Run, error) {
-	var run store.Run
-	if err := validatePRFeedbackMode(mode); err != nil {
-		return run, err
-	}
-	err := s.tx(ctx, func(q *store.Queries) error {
-		if err := tracker.LockTicketProjects(ctx, q, ws, []string{key}); err != nil {
-			if errors.Is(err, tracker.ErrNotFound) {
-				return apperr.ErrNotFound
-			}
-			return err
-		}
-		t, err := q.LockTicketByKey(ctx, store.LockTicketByKeyParams{WorkspaceID: ws, Key: strings.ToUpper(strings.TrimSpace(key))})
-		if errors.Is(err, pgx.ErrNoRows) {
-			return apperr.ErrNotFound
-		}
-		if err != nil {
-			return err
-		}
-		if t.PrUrl == nil || *t.PrUrl == "" {
-			return apperr.Conflict("%s has no pull request", t.Key)
-		}
-		if t.PrState != nil && *t.PrState != "open" && *t.PrState != "draft" {
-			return apperr.Conflict("pull request is already %s", *t.PrState)
-		}
-		if t.Status == "done" || t.Status == "canceled" {
-			return apperr.Conflict("%s is %s", t.Key, t.Status)
-		}
-		fbRow, err := q.GetPRFeedback(ctx, store.GetPRFeedbackParams{WorkspaceID: ws, PrUrl: *t.PrUrl})
-		if errors.Is(err, pgx.ErrNoRows) {
-			return apperr.Conflict("no PR feedback has been synced yet")
-		}
-		if err != nil {
-			return err
-		}
-		prompt, err := FormatPRFeedbackPrompt(mode, *t.PrUrl, deref(t.Branch), DecodePRFeedback(fbRow), false)
-		if err != nil {
-			return err
-		}
-
-		live, err := q.ActiveRunForTicket(ctx, &t.ID)
-		switch {
-		case err == nil:
-			if live.State != "waiting" || deref(live.WaitReason) != "human_reply" {
-				return apperr.Conflict("%s already has a %s run", t.Key, live.State)
-			}
-			live, err = q.LockRun(ctx, live.ID)
-			if err != nil {
-				return err
-			}
-			if _, err := q.CreateComment(ctx, store.CreateCommentParams{
-				WorkspaceID: ws, TicketID: t.ID, AuthorType: "user", AuthorID: userID, BodyMd: prompt,
-			}); err != nil {
-				return err
-			}
-			if err := resume(ctx, q, live, "comment", prompt); err != nil {
-				return err
-			}
-			live, err = q.GetRun(ctx, store.GetRunParams{ID: live.ID, WorkspaceID: ws})
-			if err != nil {
-				return err
-			}
-			run = live
-		case errors.Is(err, pgx.ErrNoRows):
-			if _, err := q.CreateComment(ctx, store.CreateCommentParams{
-				WorkspaceID: ws, TicketID: t.ID, AuthorType: "user", AuthorID: userID, BodyMd: prompt,
-			}); err != nil {
-				return err
-			}
-			run, err = dispatchTicketWithPrompt(ctx, q, ws, userID, t.Key, "key", prompt)
-			if err != nil {
-				return err
-			}
-		default:
-			return err
-		}
-
-		if mode == "ci" || mode == "all" {
-			if err := q.ReadInboxItem(ctx, store.ReadInboxItemParams{UserID: userID, ItemID: "pr_ci_failed:ticket:" + t.ID.String()}); err != nil {
-				return err
-			}
-		}
-		if mode == "review" || mode == "all" {
-			if err := q.ReadInboxItem(ctx, store.ReadInboxItemParams{UserID: userID, ItemID: "pr_review_comments:ticket:" + t.ID.String()}); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	return run, err
 }

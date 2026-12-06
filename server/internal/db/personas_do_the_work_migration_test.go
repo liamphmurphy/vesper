@@ -3,20 +3,14 @@ package db_test
 import (
 	"testing"
 
-	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
 )
 
 // Agents become personas with the agent's own id, so everything keyed on the agent (runs,
 // tickets, approvals) needs no rewrite; the assistant and archived agents don't.
 func TestPersonasDoTheWorkMigration(t *testing.T) {
-	f := newConstraintFixture(t)
+	f, sqlDB := newFixtureAtVersion(t, 133)
 	ctx := t.Context()
-	sqlDB := stdlib.OpenDBFromPool(f.pool)
-	defer sqlDB.Close()
-	if err := goose.DownToContext(ctx, sqlDB, ".", 133); err != nil {
-		t.Fatal(err)
-	}
 	// A later user doesn't own them: the workspace's first person does.
 	mustExec(t, f.pool, `INSERT INTO users(workspace_id,name,email,initials,password_hash,created_at) VALUES($1,'Bo','bo@example.com','B','x',now()+interval '1 day')`, f.ws)
 	// An existing persona already uses the name Builder.
@@ -41,7 +35,7 @@ func TestPersonasDoTheWorkMigration(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := goose.UpContext(ctx, sqlDB, "."); err != nil {
+	if err := goose.UpToContext(ctx, sqlDB, ".", 134); err != nil {
 		t.Fatal(err)
 	}
 
@@ -89,7 +83,7 @@ func TestPersonasDoTheWorkMigration(t *testing.T) {
 	if err := f.pool.QueryRow(ctx, `SELECT count(*) FROM personas WHERE id=$1`, builder).Scan(&n); err != nil || n != 1 {
 		t.Fatal(n, err)
 	}
-	if err := goose.UpContext(ctx, sqlDB, "."); err != nil {
+	if err := goose.UpToContext(ctx, sqlDB, ".", 134); err != nil {
 		t.Fatal(err)
 	}
 }

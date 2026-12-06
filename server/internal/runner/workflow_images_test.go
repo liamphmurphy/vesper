@@ -43,7 +43,7 @@ func newWFImageEnv(t *testing.T) wfImageEnv {
 	e.runs.ModelDiscovery = func(_ context.Context, h, _ string) ([]chatmodels.Model, error) {
 		return []chatmodels.Model{{ID: h + "-main", Default: true}}, nil
 	}
-	engine := runs.NewWorkflowEngine(e.pool, e.runs.Artifacts, e.runs.Tracker)
+	engine := runs.NewWorkflowEngine(e.pool, e.runs.Artifacts)
 	engine.Catalog = e.runs.ChatCatalog()
 	e.runner.Workflows = engine
 	return wfImageEnv{env: e, blobs: blobs, log: log}
@@ -64,7 +64,7 @@ func (e wfImageEnv) start(t *testing.T) store.WorkflowRun {
 func (e wfImageEnv) startGraph(t *testing.T, g runs.WorkflowGraph) store.WorkflowRun {
 	t.Helper()
 	p := e.persona("Artist", false, true)
-	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Project: "PAY", Title: "Maps", PersonaID: &p.ID})
+	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Title: "Maps", PersonaID: &p.ID})
 	if err != nil {
 		t.Fatal(err)
 	}

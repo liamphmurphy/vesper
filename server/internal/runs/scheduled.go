@@ -44,7 +44,6 @@ type ScheduledTaskInput struct {
 	Instructions       string
 	WorkflowID         *uuid.UUID
 	PersonaID          *uuid.UUID
-	Project            string
 	SpaceID            *uuid.UUID
 	ChatID             *uuid.UUID
 	ConnectorIDs       []uuid.UUID
@@ -78,8 +77,6 @@ func (s *Service) customApps() *customapps.Service {
 }
 
 type resolvedScheduledFields struct {
-	project       *uuid.UUID
-	projectKey    string
 	spaceID       *uuid.UUID
 	customAppID   *uuid.UUID
 	customAppTool string
@@ -166,7 +163,6 @@ func (s *Service) scheduledFields(ctx context.Context, q *store.Queries, ws, use
 		in.Instructions = ""
 		in.WorkflowID = nil
 		in.PersonaID = nil
-		in.Project = ""
 		in.SpaceID = nil
 		in.ChatID = nil
 		in.ConnectorIDs = nil
@@ -195,7 +191,7 @@ func (s *Service) scheduledFields(ctx context.Context, q *store.Queries, ws, use
 			return out, err
 		}
 	}
-	// Resolve Space and Project cleanly: any Space (personal or work-tracking) may own a task.
+	// Resolve Space cleanly: any non-app Space may own a task.
 	if in.SpaceID != nil {
 		sp, err := q.GetChatSpace(ctx, store.GetChatSpaceParams{ID: *in.SpaceID, WorkspaceID: ws, UserID: user})
 		if errors.Is(err, pgx.ErrNoRows) || (err == nil && sp.App != nil) {
@@ -205,38 +201,6 @@ func (s *Service) scheduledFields(ctx context.Context, q *store.Queries, ws, use
 			return out, err
 		}
 		out.spaceID = &sp.ID
-		if in.Project == "" {
-			if p, err := q.GetProjectBySpace(ctx, &sp.ID); err == nil && !p.Archived {
-				out.project = &p.ID
-				out.projectKey = p.Key
-			} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-				return out, err
-			} else if sp.ProjectID != nil {
-				p, err := OptionalProject(ctx, q, ws, sp.ProjectID)
-				if err != nil {
-					return out, err
-				}
-				if p.Key != "" && !p.Archived {
-					out.project = &p.ID
-					out.projectKey = p.Key
-				}
-			}
-		}
-	}
-	if in.Project != "" {
-		p, err := lockAttachableProject(ctx, q, ws, in.Project)
-		if err != nil {
-			return out, err
-		}
-		out.project = &p.ID
-		out.projectKey = p.Key
-		if out.spaceID == nil && p.SpaceID != nil {
-			if sp, err := q.GetChatSpace(ctx, store.GetChatSpaceParams{ID: *p.SpaceID, WorkspaceID: ws, UserID: user}); err == nil && sp.App == nil {
-				out.spaceID = p.SpaceID
-			} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-				return out, err
-			}
-		}
 	}
 	nextAt, err := in.Schedule.Next(time.Now())
 	if err != nil {
@@ -276,13 +240,9 @@ func (s *Service) CreateScheduledTask(ctx context.Context, ws, user uuid.UUID, i
 				if f.spaceID == nil && chat.SpaceID != nil {
 					f.spaceID = chat.SpaceID
 				}
-				if f.project == nil && chat.ProjectID != nil {
-					f.project = chat.ProjectID
-				}
 				chatID = &chat.ID
 			} else {
 				chat, err := s.startChat(ctx, q, ws, user, ChatInput{
-					Project:      f.projectKey,
 					SpaceID:      f.spaceID,
 					Title:        in.Name,
 					PersonaID:    in.PersonaID,
@@ -303,7 +263,6 @@ func (s *Service) CreateScheduledTask(ctx context.Context, ws, user uuid.UUID, i
 			Instructions:       in.Instructions,
 			WorkflowID:         in.WorkflowID,
 			PersonaID:          in.PersonaID,
-			ProjectID:          f.project,
 			SpaceID:            f.spaceID,
 			ChatID:             chatID,
 			ConnectorIds:       in.ConnectorIDs,
@@ -347,7 +306,6 @@ func (s *Service) UpdateScheduledTask(ctx context.Context, ws, user, id uuid.UUI
 			chatID = nil
 		} else if chatID == nil {
 			chat, err := s.startChat(ctx, q, ws, user, ChatInput{
-				Project:      f.projectKey,
 				SpaceID:      f.spaceID,
 				Title:        in.Name,
 				PersonaID:    in.PersonaID,
@@ -377,11 +335,6 @@ func (s *Service) UpdateScheduledTask(ctx context.Context, ws, user, id uuid.UUI
 							return err
 						}
 					}
-					if !uuidPtrEqual(chat.ProjectID, f.project) {
-						if _, err = q.SetChatProject(ctx, store.SetChatProjectParams{ID: chat.ID, WorkspaceID: ws, ProjectID: f.project, Revision: chat.Revision}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-							return err
-						}
-					}
 				}
 			} else if !errors.Is(err, pgx.ErrNoRows) {
 				return err
@@ -396,7 +349,6 @@ func (s *Service) UpdateScheduledTask(ctx context.Context, ws, user, id uuid.UUI
 			Instructions:       in.Instructions,
 			WorkflowID:         in.WorkflowID,
 			PersonaID:          in.PersonaID,
-			ProjectID:          f.project,
 			SpaceID:            f.spaceID,
 			ChatID:             chatID,
 			ConnectorIds:       in.ConnectorIDs,
@@ -434,29 +386,15 @@ func uuidPtrEqual(a, b *uuid.UUID) bool {
 	return *a == *b
 }
 
-func (s *Service) resolveTaskSpaceAndProject(ctx context.Context, q *store.Queries, t store.ScheduledTask) (projectKey string, spaceID *uuid.UUID, err error) {
-	p, err := OptionalProject(ctx, q, t.WorkspaceID, t.ProjectID)
-	if err != nil {
-		return "", nil, err
-	}
-	projectKey = p.Key
+func (s *Service) resolveTaskSpace(ctx context.Context, q *store.Queries, t store.ScheduledTask) (spaceID *uuid.UUID, err error) {
 	if t.SpaceID != nil {
 		if sp, err := q.GetChatSpace(ctx, store.GetChatSpaceParams{ID: *t.SpaceID, WorkspaceID: t.WorkspaceID, UserID: t.UserID}); err == nil && sp.App == nil {
 			spaceID = t.SpaceID
 		} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return "", nil, err
+			return nil, err
 		}
 	}
-	if spaceID == nil && p.SpaceID != nil {
-		// Only attach the project's space when this user owns it; chatSpace rejects
-		// spaces belonging to another user.
-		if sp, err := q.GetChatSpace(ctx, store.GetChatSpaceParams{ID: *p.SpaceID, WorkspaceID: t.WorkspaceID, UserID: t.UserID}); err == nil && sp.App == nil {
-			spaceID = p.SpaceID
-		} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return "", nil, err
-		}
-	}
-	return projectKey, spaceID, nil
+	return spaceID, nil
 }
 
 // launchScheduled triggers a scheduled run:
@@ -467,14 +405,14 @@ func (s *Service) resolveTaskSpaceAndProject(ctx context.Context, q *store.Queri
 //   - workflow: spawns a hidden container chat and starts the workflow run.
 func (s *Service) launchScheduled(ctx context.Context, t store.ScheduledTask, run store.ScheduledTaskRun) error {
 	return s.tx(ctx, func(q *store.Queries) error {
-		projectKey, spaceID, err := s.resolveTaskSpaceAndProject(ctx, q, t)
+		spaceID, err := s.resolveTaskSpace(ctx, q, t)
 		if err != nil {
 			return err
 		}
 		if t.Kind == "prompt" && !t.FreshChatPerRun {
-			return s.launchPersistentPromptScheduled(ctx, q, t, run, projectKey, spaceID)
+			return s.launchPersistentPromptScheduled(ctx, q, t, run, spaceID)
 		}
-		in := ChatInput{Project: projectKey, SpaceID: spaceID, Title: t.Name, PersonaID: t.PersonaID, Hidden: true}
+		in := ChatInput{SpaceID: spaceID, Title: t.Name, PersonaID: t.PersonaID, Hidden: true}
 		if t.Kind == "prompt" {
 			in.ConnectorIDs = t.ConnectorIds
 			in.Message = &ChatMessageInput{
@@ -510,7 +448,7 @@ func (s *Service) launchScheduled(ctx context.Context, t store.ScheduledTask, ru
 	})
 }
 
-func (s *Service) launchPersistentPromptScheduled(ctx context.Context, q *store.Queries, t store.ScheduledTask, run store.ScheduledTaskRun, projectKey string, spaceID *uuid.UUID) error {
+func (s *Service) launchPersistentPromptScheduled(ctx context.Context, q *store.Queries, t store.ScheduledTask, run store.ScheduledTaskRun, spaceID *uuid.UUID) error {
 	var chat store.ChatSession
 	var found bool
 	if t.ChatID != nil {
@@ -531,7 +469,6 @@ func (s *Service) launchPersistentPromptScheduled(ctx context.Context, q *store.
 		var triggerMsg *store.ChatMessage
 		var err error
 		chat, triggerMsg, err = s.startChatWithMessage(ctx, q, t.WorkspaceID, t.UserID, ChatInput{
-			Project:      projectKey,
 			SpaceID:      spaceID,
 			Title:        t.Name,
 			PersonaID:    t.PersonaID,

@@ -413,16 +413,11 @@ func (e *WorkflowEngine) executeActionNode(
 		if strings.EqualFold(param("mode"), "append") || strings.EqualFold(n.Config.Mode, "append") {
 			mode = wiki.ModeAppend
 		}
-		p, err := OptionalProject(ctx, store.New(e.Pool), run.WorkspaceID, run.ProjectID)
-		if err != nil {
-			return "", "", err
-		}
 		res, err := e.Wiki.SaveAsUser(ctx, run.WorkspaceID, run.UserID, wiki.Save{
-			Path:       pagePath,
-			Body:       body,
-			Mode:       mode,
-			ProjectKey: p.Key,
-			Note:       "Automation: " + run.Name,
+			Path: pagePath,
+			Body: body,
+			Mode: mode,
+			Note: "Automation: " + run.Name,
 		})
 		if err != nil {
 			return "", workflowEffectError("the Knowledge page", err), workflowInternal(err)

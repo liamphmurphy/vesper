@@ -304,10 +304,10 @@ func LearningSpec(base agentdef.Resolved, harness, model, effort, role string, m
 
 // CourseInput starts a module.
 type CourseInput struct {
-	Project, Topic, Goal, Level string
-	MinutesBudget               int
-	PersonaID                   *uuid.UUID
-	Harness, Model, Effort      string
+	Topic, Goal, Level     string
+	MinutesBudget          int
+	PersonaID              *uuid.UUID
+	Harness, Model, Effort string
 }
 
 func (in *CourseInput) validate() error {
@@ -340,11 +340,7 @@ func loadLearningEnv(ctx context.Context, q *store.Queries, c store.LearningCour
 	if e.chat, err = q.GetChatSession(ctx, store.GetChatSessionParams{ID: c.ChatID, WorkspaceID: c.WorkspaceID}); err != nil {
 		return e, err
 	}
-	p, err := chatProject(ctx, q, e.chat)
-	if err != nil {
-		return e, err
-	}
-	e.agent, e.base, err = assistantSpec(ctx, q, c.WorkspaceID, p.Key)
+	e.agent, e.base, err = assistantSpec(ctx, q, c.WorkspaceID, "")
 	return e, err
 }
 
@@ -381,7 +377,7 @@ func (s *Service) StartCourse(ctx context.Context, ws, user uuid.UUID, in Course
 		return c, err
 	}
 	err := s.tx(ctx, func(q *store.Queries) error {
-		chat, err := s.startChat(ctx, q, ws, user, ChatInput{Project: in.Project, Title: "Tutor: " + firstLine(in.Topic, 80), Harness: in.Harness, Model: in.Model, Effort: in.Effort, PersonaID: in.PersonaID, Hidden: true, NoRepo: true})
+		chat, err := s.startChat(ctx, q, ws, user, ChatInput{Title: "Tutor: " + firstLine(in.Topic, 80), Harness: in.Harness, Model: in.Model, Effort: in.Effort, PersonaID: in.PersonaID, Hidden: true, NoRepo: true})
 		if err != nil {
 			return err
 		}
@@ -582,14 +578,7 @@ func (s *Service) ApproveCourse(ctx context.Context, ws, user, id uuid.UUID, max
 		if err != nil {
 			return err
 		}
-		p, err := chatProject(ctx, q, chat)
-		if err != nil {
-			return err
-		}
-		if p.Archived {
-			return apperr.Conflict("restore the archived project before building this module")
-		}
-		job, err := createResearchRuns(ctx, q, ws, user, chat, p.Key, nil, researchKindCourse, in)
+		job, err := createResearchRuns(ctx, q, ws, user, chat, "", nil, researchKindCourse, in)
 		if err != nil {
 			return err
 		}

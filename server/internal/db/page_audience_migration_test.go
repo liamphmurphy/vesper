@@ -4,19 +4,20 @@ import (
 	"context"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/liamphmurphy/vesper/server/internal/db"
 	"github.com/liamphmurphy/vesper/server/internal/testdb"
 	"github.com/pressly/goose/v3"
 	"testing"
 )
 
 func TestPageAudienceMigration(t *testing.T) {
-	pool := testdb.New(t)
+	pool := testdb.NewUnmigrated(t)
 	ctx := context.Background()
-	sqlDB := stdlib.OpenDBFromPool(pool)
-	defer sqlDB.Close()
-	if err := goose.DownToContext(ctx, sqlDB, ".", 113); err != nil {
+	if err := db.MigrateTo(ctx, pool, 113); err != nil {
 		t.Fatal(err)
 	}
+	sqlDB := stdlib.OpenDBFromPool(pool)
+	defer sqlDB.Close()
 	var ws, user uuid.UUID
 	if err := pool.QueryRow(ctx, `INSERT INTO workspaces(name,slug) VALUES('Audience','audience') RETURNING id`).Scan(&ws); err != nil {
 		t.Fatal(err)
@@ -37,7 +38,7 @@ func TestPageAudienceMigration(t *testing.T) {
 	if _, err := pool.Exec(ctx, `INSERT INTO artifacts(workspace_id,project_id,type,title,number,author_type,author_id) VALUES($1,$3,'adr','Decision',1,'user',$2)`, ws, user, project); err != nil {
 		t.Fatal(err)
 	}
-	if err := goose.UpContext(ctx, sqlDB, "."); err != nil {
+	if err := goose.UpToContext(ctx, sqlDB, ".", 115); err != nil {
 		t.Fatal(err)
 	}
 	for path, want := range paths {

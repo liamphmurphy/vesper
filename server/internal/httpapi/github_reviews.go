@@ -25,7 +25,7 @@ func (s *Server) ListGitHubReviewRequests(ctx context.Context, req api.ListGitHu
 	var token string
 	if s.Secrets != nil {
 		var err error
-		token, err = s.Secrets.Reveal(ctx, ws, nil, "git:pat")
+		token, err = s.Secrets.Reveal(ctx, ws, "git:pat")
 		if err != nil && !errors.Is(err, apperr.ErrNotFound) && !errors.Is(err, secrets.ErrNoKey) {
 			return nil, err
 		}

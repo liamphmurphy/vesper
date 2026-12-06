@@ -7,13 +7,11 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/liamphmurphy/vesper/server/internal/agentdef"
-	"github.com/liamphmurphy/vesper/server/internal/agents"
 	"github.com/liamphmurphy/vesper/server/internal/artifacts"
 	"github.com/liamphmurphy/vesper/server/internal/personas"
 	"github.com/liamphmurphy/vesper/server/internal/seed"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/testdb"
-	"github.com/liamphmurphy/vesper/server/internal/tracker"
 )
 
 // Segments end only for what a persona's capabilities change, a repository
@@ -28,7 +26,7 @@ func TestChatSegmentsAndCapabilities(t *testing.T) {
 		t.Fatal(err)
 	}
 	me, _ := q.GetLocalUser(ctx)
-	rs := &Service{Pool: pool, Tracker: &tracker.Service{Pool: pool}, Artifacts: arts}
+	rs := &Service{Pool: pool, Artifacts: arts}
 	ps := &personas.Service{Pool: pool}
 	owner := personas.Owner{WorkspaceID: me.WorkspaceID, UserID: me.ID}
 	yes, repo := true, "https://github.com/acme/app"
@@ -39,7 +37,7 @@ func TestChatSegmentsAndCapabilities(t *testing.T) {
 	}
 
 	// No persona given: the default's id is stored on the chat.
-	chat, err := rs.StartChat(ctx, me.WorkspaceID, me.ID, ChatInput{Project: "PAY"})
+	chat, err := rs.StartChat(ctx, me.WorkspaceID, me.ID, ChatInput{})
 	if err != nil || chat.PersonaID == nil || *chat.PersonaID != p.ID || chat.RepoUrl == nil || *chat.RepoUrl != repo {
 		t.Fatalf("default persona chat %+v, %v", chat, err)
 	}
@@ -64,18 +62,6 @@ func TestChatSegmentsAndCapabilities(t *testing.T) {
 	run, _ := q.GetRun(ctx, store.GetRunParams{ID: first, WorkspaceID: me.WorkspaceID})
 	if spec, _ := Spec(run); spec.Mode("repo:write") != agentdef.Allowed {
 		t.Fatalf("a coding chat must start coding: %+v", spec.Scopes)
-	}
-
-	// Editing the assistant's definition keeps the segment.
-	assistant, err := agents.EnsureAssistant(ctx, q, me.WorkspaceID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := (&agents.Service{Pool: pool}).SetOverride(ctx, me.WorkspaceID, me.ID, assistant.Handle, "PAY", agentdef.Override{InstructionsAppend: "Be brief."}); err != nil {
-		t.Fatal(err)
-	}
-	if got := post("two"); got != first {
-		t.Fatal("an unrelated change to the assistant's definition ended the segment")
 	}
 
 	// Removing a discovery shortcut does not revoke coding or end the segment.

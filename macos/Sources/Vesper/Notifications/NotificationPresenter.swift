@@ -71,24 +71,6 @@ final class NotificationPresenter: NSObject, UNUserNotificationCenterDelegate {
         switch NotificationLogic.alertActionFor(alert, actionsEnabled: policy.actions) {
         case .decide:
             content.categoryIdentifier = Category.approval
-        case .reply(let placeholder):
-            let identifier = Category.question + "." + placeholder
-            let reply = UNTextInputNotificationAction(
-                identifier: ActionID.reply, title: "Reply", options: [.authenticationRequired],
-                textInputButtonTitle: "Send", textInputPlaceholder: placeholder)
-            let category = UNNotificationCategory(identifier: identifier, actions: [reply], intentIdentifiers: [], options: [])
-            content.categoryIdentifier = identifier
-            Task {
-                var categories = await center.notificationCategories()
-                categories.insert(category)
-                center.setNotificationCategories(categories)
-                do {
-                    try await center.add(UNNotificationRequest(identifier: alert.signature, content: content, trigger: nil))
-                } catch {
-                    vlog("notifications: failed to deliver reply alert \(alert.signature): \(error)")
-                }
-            }
-            return
         case .none:
             break
         }
@@ -180,7 +162,6 @@ final class NotificationPresenter: NSObject, UNUserNotificationCenterDelegate {
             "kind": alert.kind, "itemId": alert.itemId,
         ]
         if let v = alert.runId { info["runId"] = v }
-        if let v = alert.ticketKey { info["ticketKey"] = v }
         if let v = alert.agentHandle { info["agentHandle"] = v }
         return info
     }
@@ -189,7 +170,7 @@ final class NotificationPresenter: NSObject, UNUserNotificationCenterDelegate {
         guard let href = info["href"], let kind = info["kind"] else { return nil }
         return DesktopAlert(
             title: info["title"] ?? "", body: info["body"] ?? "", href: href, signature: info["signature"] ?? "",
-            kind: kind, itemId: info["itemId"] ?? "", runId: info["runId"], ticketKey: info["ticketKey"],
+            kind: kind, itemId: info["itemId"] ?? "", runId: info["runId"],
             agentHandle: info["agentHandle"])
     }
 

@@ -2,17 +2,14 @@ package agentapi
 
 import (
 	"context"
-	"errors"
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/liamphmurphy/vesper/server/internal/agents"
 	"github.com/liamphmurphy/vesper/server/internal/apperr"
 	"github.com/liamphmurphy/vesper/server/internal/ingestguard"
 	"github.com/liamphmurphy/vesper/server/internal/memory"
-	"github.com/liamphmurphy/vesper/server/internal/runs"
 	"github.com/liamphmurphy/vesper/server/internal/semantic"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 )
@@ -150,43 +147,9 @@ func (m chatMemory) reach() memory.Owner {
 	return o
 }
 
-// runMemory is what a persona's ticket run may read (ScopeRun): nil when the caller isn't
-// a ticket run, or its work record has no persona.
-func runMemory(ctx context.Context, d Deps, c agents.Caller) (*memory.Owner, error) {
-	if c.RunID == nil {
-		return nil, nil
-	}
-	run, err := d.Q.GetRun(ctx, store.GetRunParams{ID: *c.RunID, WorkspaceID: c.Agent.WorkspaceID})
-	if err != nil || run.TicketID == nil || runs.IsChatPurpose(run.Purpose) {
-		return nil, err
-	}
-	p, err := d.Q.PersonaOwnerOf(ctx, store.PersonaOwnerOfParams{ID: run.AgentID, WorkspaceID: run.WorkspaceID})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	o := memory.Owner{WorkspaceID: p.WorkspaceID, UserID: p.UserID, PersonaID: &p.ID, Scope: memory.ScopeRun}
-	// Entries saved in the ticket's space (when it keeps its own memory) are part of it too.
-	t, err := d.Q.GetTicketByID(ctx, *run.TicketID)
-	if err != nil {
-		return nil, err
-	}
-	proj, err := d.Q.GetProject(ctx, store.GetProjectParams{ID: t.ProjectID, WorkspaceID: run.WorkspaceID})
-	if err != nil {
-		return nil, err
-	}
-	if proj.SpaceID != nil {
-		sp, err := d.Q.GetChatSpace(ctx, store.GetChatSpaceParams{ID: *proj.SpaceID, WorkspaceID: run.WorkspaceID, UserID: p.UserID})
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return nil, err
-		}
-		if err == nil && sp.SpaceMemory {
-			o.SpaceID = &sp.ID
-		}
-	}
-	return &o, nil
+// runMemory is kept as a no-op helper after ticket runs were removed.
+func runMemory(_ context.Context, _ Deps, _ agents.Caller) (*memory.Owner, error) {
+	return nil, nil
 }
 
 func searchMemory(ctx context.Context, d Deps, c agents.Caller, in SearchMemoryIn) (any, error) {

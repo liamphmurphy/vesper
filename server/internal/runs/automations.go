@@ -657,7 +657,6 @@ func (s *Service) dispatchTrigger(ctx context.Context, q *store.Queries, t trigg
 		WorkspaceID:         t.WorkspaceID,
 		UserID:              t.UserID,
 		ChatID:              chat.ID,
-		ProjectID:           chat.ProjectID,
 		WorkflowID:          &wf.ID,
 		Name:                wf.Name,
 		Version:             wf.PublishedVersion,

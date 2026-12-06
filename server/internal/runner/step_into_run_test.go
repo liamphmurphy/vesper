@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/liamphmurphy/vesper/server/internal/agents"
 	"github.com/liamphmurphy/vesper/server/internal/artifacts"
 	"github.com/liamphmurphy/vesper/server/internal/playground"
 	"github.com/liamphmurphy/vesper/server/internal/runs"
@@ -87,13 +88,13 @@ func TestStepIntoRunAttachRevertAndHandBack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ags, err := q.ListAgents(ctx, me.WorkspaceID)
-	if err != nil || len(ags) == 0 {
-		t.Fatalf("list agents: %v (len=%d)", err, len(ags))
+	assistant, err := agents.EnsureAssistant(ctx, q, me.WorkspaceID)
+	if err != nil {
+		t.Fatal(err)
 	}
 	runRow, err := q.CreateRun(ctx, store.CreateRunParams{
 		WorkspaceID:  me.WorkspaceID,
-		AgentID:      ags[0].ID,
+		AgentID:      assistant.ID,
 		Mode:         "managed",
 		State:        "running",
 		ResolvedSpec: []byte(`{}`),
@@ -108,7 +109,7 @@ func TestStepIntoRunAttachRevertAndHandBack(t *testing.T) {
 		WorkspaceID: me.WorkspaceID,
 		Title:       "Fix race",
 		CreatedBy:   me.ID,
-		AgentID:     ags[0].ID,
+		AgentID:     assistant.ID,
 		Harness:     "claude-code",
 		Model:       "opus",
 	})

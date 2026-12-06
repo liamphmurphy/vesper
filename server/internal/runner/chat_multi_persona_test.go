@@ -42,7 +42,7 @@ func TestMentionsBringPersonasIntoChat(t *testing.T) {
 		t.Fatal(err)
 	}
 	ada, bea, cal := e.persona("Ada", false, false), e.persona("Bea", false, false), e.persona("Cal", false, false)
-	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Project: "PAY", Title: "Group", PersonaID: &ada.ID, Message: &runs.ChatMessageInput{Body: "hello"}})
+	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Title: "Group", PersonaID: &ada.ID, Message: &runs.ChatMessageInput{Body: "hello"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +107,7 @@ func TestRelayLimitFollowsThePerson(t *testing.T) {
 		e.persona(n, false, false)
 		mentions = append(mentions, "@"+n)
 	}
-	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Project: "PAY", Title: "Crowd"})
+	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Title: "Crowd"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +165,7 @@ func TestPersonaProposalNeedsApproval(t *testing.T) {
 		return len(list)
 	}
 	before := count()
-	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Project: "PAY", Title: "Make one", PersonaID: &maker.ID, Message: &runs.ChatMessageInput{Body: "hi"}})
+	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Title: "Make one", PersonaID: &maker.ID, Message: &runs.ChatMessageInput{Body: "hi"}})
 	if err != nil {
 		t.Fatal(err)
 	}

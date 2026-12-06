@@ -29,10 +29,11 @@ func TestSteersClaimEndpointAndMCPPiggyback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ags, err := q.ListAgents(ctx, me.WorkspaceID)
-	if err != nil || len(ags) == 0 {
-		t.Fatalf("list agents: %v", err)
+	ag, err := agents.EnsureAssistant(ctx, q, me.WorkspaceID)
+	if err != nil {
+		t.Fatalf("ensure assistant: %v", err)
 	}
+	ags := []store.Agent{ag}
 	runRow, err := q.CreateRun(ctx, store.CreateRunParams{
 		WorkspaceID:  me.WorkspaceID,
 		AgentID:      ags[0].ID,

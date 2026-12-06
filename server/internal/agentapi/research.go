@@ -32,7 +32,7 @@ func submitResearchReport(ctx context.Context, d Deps, c agents.Caller, in runs.
 	if s == nil {
 		return nil, apperr.Conflict("submit_research_report only works in a chat with a person")
 	}
-	job, sp, err := d.Runs.SaveResearchReport(ctx, c, s.ChatID, s.ProjectKey, in)
+	job, sp, err := d.Runs.SaveResearchReport(ctx, c, s.ChatID, "", in)
 	if err != nil {
 		return nil, err
 	}

@@ -41,7 +41,7 @@ public enum NotificationLogic {
             if !baselineInitialized || alreadySeen { continue }
             if !item.needsYou && !notifiableKinds.contains(item.kind) { continue }
             let label = kindLabels[item.kind] ?? "Vesper"
-            let parts = [item.agent?.name, item.ticketKey, item.summary?.trimmingCharacters(in: .whitespacesAndNewlines)]
+            let parts = [item.agent?.name, item.summary?.trimmingCharacters(in: .whitespacesAndNewlines)]
                 .compactMap { $0 }.filter { !$0.isEmpty }
             alerts.append(DesktopAlert(
                 title: "\(label): \(item.title)",
@@ -51,7 +51,6 @@ public enum NotificationLogic {
                 kind: item.kind,
                 itemId: item.id,
                 runId: item.runId.flatMap { $0.isEmpty ? nil : $0 },
-                ticketKey: item.ticketKey.flatMap { $0.isEmpty ? nil : $0 },
                 agentHandle: item.agent?.handle.flatMap { $0.isEmpty ? nil : $0 }
             ))
         }
@@ -62,7 +61,7 @@ public enum NotificationLogic {
         if type == "reset" { return true }
         if type == RunLogic.streamedEventsHint || type == "chat.delta" || type == "run.event" { return false }
         let entity = type.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? ""
-        return ["inbox", "run", "approval", "ticket", "workflow", "pr_feedback", "scheduled", "chat"].contains(entity)
+        return ["inbox", "run", "approval", "workflow", "pr_feedback", "scheduled", "chat"].contains(entity)
     }
 
     // MARK: Quiet hours, grouping, actions
@@ -91,17 +90,15 @@ public enum NotificationLogic {
         return policy.kinds[alert.kind] != false
     }
 
-    /// Notification Center thread: one ticket, else one run. Nil when grouping is off or nothing to group by.
+    /// Notification Center thread: one run. Nil when grouping is off or nothing to group by.
     public static func alertGroupId(_ alert: DesktopAlert, groupByWork: Bool) -> String? {
         if !groupByWork { return nil }
-        if let t = alert.ticketKey, !t.isEmpty { return "ticket:\(t)" }
         if let r = alert.runId, !r.isEmpty { return "run:\(r)" }
         return nil
     }
 
     public enum AlertAction: Equatable, Sendable {
         case decide(approve: String, decline: String)
-        case reply(placeholder: String)
         case none
     }
 
@@ -109,9 +106,6 @@ public enum NotificationLogic {
     public static func alertActionFor(_ alert: DesktopAlert, actionsEnabled: Bool) -> AlertAction {
         if !actionsEnabled { return .none }
         if decisionRequest(alert, .approve) != nil { return .decide(approve: "Approve", decline: "Decline") }
-        if alert.kind == "question", let t = alert.ticketKey, !t.isEmpty, let h = alert.agentHandle, !h.isEmpty {
-            return .reply(placeholder: "Reply to \(h)")
-        }
         return .none
     }
 
@@ -139,19 +133,6 @@ public enum NotificationLogic {
         }
     }
 
-    /// A reply to a run's question: a ticket comment mentioning the agent.
-    public static func replyRequest(_ alert: DesktopAlert, _ reply: String) -> APICall? {
-        let text = reply.trimmingCharacters(in: .whitespacesAndNewlines)
-        if text.isEmpty || text.utf16.count > 20_000 { return nil }
-        guard alert.kind == "question", let ticket = alert.ticketKey, let handle = alert.agentHandle,
-              ticket.range(of: #"^[A-Z][A-Z0-9_]{0,31}-[1-9][0-9]{0,8}\z"#, options: .regularExpression) != nil,
-              handle.range(of: #"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\z"#, options: .regularExpression) != nil
-        else { return nil }
-        let escaped = NSRegularExpression.escapedPattern(for: handle)
-        let mentioned = text.range(of: "(^|[^\\w@])@\(escaped)(?![\\w-])", options: [.regularExpression, .caseInsensitive]) != nil
-        return APICall(path: "/api/v1/tickets/\(ticket)/comments", body: ["body_md": .string(mentioned ? text : "@\(handle) \(text)")])
-    }
-
     /// The Touch ID scope an inbox approval kind falls under.
     public static func touchIdScopeForKind(_ kind: String) -> TouchIdScope? {
         switch kind {
@@ -165,4 +146,3 @@ public enum NotificationLogic {
 }
 
 let uuidPattern = #"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\z"#
-let ticketKeyPattern = #"^[A-Z][A-Z0-9_]{0,31}-[1-9][0-9]{0,8}\z"#

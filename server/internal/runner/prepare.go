@@ -8,7 +8,6 @@ import (
 	"io"
 	"maps"
 	"path"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -20,18 +19,15 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/agentdef"
 	"github.com/liamphmurphy/vesper/server/internal/agents"
 	"github.com/liamphmurphy/vesper/server/internal/apperr"
-	"github.com/liamphmurphy/vesper/server/internal/artifacts"
 	"github.com/liamphmurphy/vesper/server/internal/blob"
 	"github.com/liamphmurphy/vesper/server/internal/chatmodels"
 	"github.com/liamphmurphy/vesper/server/internal/harness"
 	"github.com/liamphmurphy/vesper/server/internal/memory"
-	"github.com/liamphmurphy/vesper/server/internal/pageview"
 	"github.com/liamphmurphy/vesper/server/internal/repositories"
 	"github.com/liamphmurphy/vesper/server/internal/runs"
 	"github.com/liamphmurphy/vesper/server/internal/secrets"
 	"github.com/liamphmurphy/vesper/server/internal/skillproposals"
 	"github.com/liamphmurphy/vesper/server/internal/store"
-	"github.com/liamphmurphy/vesper/server/internal/wiki"
 )
 
 var nonSlug = regexp.MustCompile(`[^a-z0-9]+`)
@@ -281,67 +277,7 @@ type ContextFile struct {
 	Path       string
 	Body       []byte
 	ArtifactID uuid.UUID
-	VersionID  *uuid.UUID // pinned planning source, rather than the current version
-}
-
-// ContextFiles are the ticket's markdown artifacts plus the wiki memory the
-// run starts with (§6.5, §12.3).
-func ContextFiles(ctx context.Context, q *store.Queries, agent store.Agent, t store.Ticket, mem agentdef.Memory) ([]ContextFile, error) {
-	ctx = pageview.Run(ctx)
-	var out []ContextFile
-	seen := map[string]bool{}
-	add := func(path string, body string, id uuid.UUID) {
-		ext := filepath.Ext(path)
-		base := strings.TrimSuffix(path, ext)
-		for n := 2; seen[path]; n++ {
-			path = base + fmt.Sprintf("-%d", n) + ext
-		}
-		seen[path] = true
-		out = append(out, ContextFile{Path: path, Body: []byte(body), ArtifactID: id})
-	}
-	docs, err := q.ListTicketArtifacts(ctx, store.ListTicketArtifactsParams{TicketID: t.ID, AssigneeAgentID: &agent.ID, Viewer: pageview.From(ctx).UserID})
-	if err != nil {
-		return nil, err
-	}
-	ids := make([]uuid.UUID, 0, len(docs))
-	for _, d := range docs {
-		ids = append(ids, d.ID)
-	}
-	// Epic-level mockups gate this ticket too, so deliver them with the attached ones.
-	if gate, err := artifacts.MockupGate(ctx, q, t); err == nil {
-		for _, m := range gate.Mockups {
-			if !slices.Contains(ids, m.ID) {
-				ids = append(ids, m.ID)
-			}
-		}
-	}
-	for _, id := range ids {
-		a, err := q.GetArtifact(ctx, store.GetArtifactParams{ID: id, WorkspaceID: t.WorkspaceID, Viewer: pageview.From(ctx).UserID})
-		if err != nil || a.CurrentVersionID == nil {
-			continue
-		}
-		v, err := q.GetArtifactVersion(ctx, store.GetArtifactVersionParams{ID: *a.CurrentVersionID, ArtifactID: a.ID, WorkspaceID: t.WorkspaceID, Viewer: pageview.From(ctx).UserID})
-		if err != nil || v.BodyMd == nil {
-			continue // files (designs) aren't delivered as text
-		}
-		title := a.Title
-		if id := artifacts.DisplayID(a.Type, a.Number); id != nil {
-			title = *id + " " + title
-		}
-		add(contextName(a.Type, title), *v.BodyMd, a.ID)
-	}
-	pages, err := wiki.RunContext(ctx, q, agent, t, mem)
-	if err != nil {
-		return nil, err
-	}
-	for _, p := range pages {
-		if slices.Contains(ids, *p.Target.ID) {
-			continue
-		} // attached artifacts are already staged
-		header := fmt.Sprintf("<!-- wiki page %s (%s) -->\n", p.Ref, p.Reason)
-		add(contextName("wiki", strings.ReplaceAll(p.Ref, "/", " ")), header+p.Markdown, *p.Target.ID)
-	}
-	return out, nil
+	VersionID  *uuid.UUID
 }
 
 // envName turns a secret name into an env var: db:staging → DB_STAGING.
@@ -401,7 +337,7 @@ func HarnessKey(spec agentdef.Resolved) (struct {
 
 // Revealer decrypts secrets (secrets.Service).
 type Revealer interface {
-	Reveal(ctx context.Context, ws uuid.UUID, project *uuid.UUID, name string) (string, error)
+	Reveal(ctx context.Context, ws uuid.UUID, name string) (string, error)
 }
 
 // SecretDecision says what happens to one secret in a run.
@@ -416,8 +352,8 @@ type SecretDecision struct {
 // PlanSecrets decides which secrets a run gets (§6.3 credential layer): a
 // secret is injected only when the scope it grants is allowed; the harness
 // key is always injected. git:pat also becomes GH_TOKEN/GITHUB_TOKEN.
-func PlanSecrets(ctx context.Context, q *store.Queries, ws uuid.UUID, project *uuid.UUID, spec agentdef.Resolved) ([]SecretDecision, error) {
-	rows, err := q.SecretsForRun(ctx, store.SecretsForRunParams{WorkspaceID: ws, ProjectID: project})
+func PlanSecrets(ctx context.Context, q *store.Queries, ws uuid.UUID, _ *uuid.UUID, spec agentdef.Resolved) ([]SecretDecision, error) {
+	rows, err := q.SecretsForRun(ctx, ws)
 	if err != nil {
 		return nil, err
 	}
@@ -508,7 +444,7 @@ func SecretEnv(ctx context.Context, rv Revealer, ws uuid.UUID, project *uuid.UUI
 		if !d.Injected {
 			continue
 		}
-		v, err := rv.Reveal(ctx, ws, project, d.Name)
+		v, err := rv.Reveal(ctx, ws, d.Name)
 		if errors.Is(err, apperr.ErrNotFound) || errors.Is(err, secrets.ErrNoKey) {
 			continue // no SECRETS_KEY: nothing can be revealed
 		} else if err != nil {
@@ -586,53 +522,6 @@ func sensitiveEnv(env map[string]string) map[string]string {
 		}
 	}
 	return out
-}
-
-// PlanningContextFile delivers exactly the source version approved at start,
-// even if a new version is published while the run is queued.
-func PlanningContextFile(ctx context.Context, q *store.Queries, run store.Run) (*ContextFile, error) {
-	ctx = pageview.Run(ctx)
-	p, err := q.PlanningSessionForRun(ctx, run.ID)
-	if err != nil {
-		return nil, err
-	}
-	if p.ArtifactID == nil || p.SourceVersionID == nil {
-		return nil, nil
-	}
-	v, err := q.GetArtifactVersion(ctx, store.GetArtifactVersionParams{ID: *p.SourceVersionID, ArtifactID: *p.ArtifactID, WorkspaceID: run.WorkspaceID, Viewer: pageview.From(ctx).UserID})
-	if err != nil {
-		return nil, err
-	}
-	if v.BodyMd == nil {
-		return nil, apperr.Invalid("source", "planning source is not markdown")
-	}
-	return &ContextFile{Path: ".vesper-run/planning-source.md", Body: []byte(*v.BodyMd), ArtifactID: *p.ArtifactID, VersionID: p.SourceVersionID}, nil
-}
-
-// PlanningRefFiles delivers what the person attached when starting a plan, at
-// the paths its prompt already lists. A reference that no longer resolves
-// (deleted since the plan was queued) is skipped; the planner sees it missing.
-func PlanningRefFiles(ctx context.Context, q *store.Queries, run store.Run) ([]ContextFile, error) {
-	p, err := q.PlanningSessionForRun(ctx, run.ID)
-	if err != nil {
-		return nil, err
-	}
-	var refs []runs.ChatContextRef
-	if err = json.Unmarshal(p.ContextRefs, &refs); err != nil || len(refs) == 0 {
-		return nil, err
-	}
-	var files []ContextFile
-	for i, ref := range refs {
-		d, err := runs.ResolveChatRefs(ctx, q, run.WorkspaceID, uuid.Nil, []runs.ChatContextRef{ref})
-		if errors.As(err, new(*apperr.ValidationError)) {
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		files = append(files, ContextFile{Path: runs.PlanningRefPath(i), Body: []byte(d[0].Body), ArtifactID: derefID(d[0].ArtifactID)})
-	}
-	return files, nil
 }
 
 // ChatTurnContext delivers the references attached to a chat turn's message.
@@ -808,11 +697,9 @@ func agentsSection(ctx context.Context, q *store.Queries, c runCtx, paths []stri
 }
 
 func agentsSectionWithPool(ctx context.Context, pool *pgxpool.Pool, q *store.Queries, c runCtx, paths []string) ([]byte, []agentdef.Skill, string, error) {
-	maxParallelDelegations := runs.MaxParallelDelegations
 	baseSpec := c.spec
 	if q != nil {
 		if cfg, err := q.WorkspaceRunnerSettings(ctx, c.run.WorkspaceID); err == nil {
-			maxParallelDelegations = runs.ClampParallelDelegations(int(cfg.MaxParallelDelegations))
 			if !cfg.SubagentTierRouting {
 				baseSpec.HarnessOptions = maps.Clone(baseSpec.HarnessOptions)
 				if baseSpec.HarnessOptions == nil {
@@ -899,17 +786,15 @@ func agentsSectionWithPool(ctx context.Context, pool *pgxpool.Pool, q *store.Que
 			}
 		}
 		spec.Skills = harness.MergeSkills(spec.Skills, skills)
-		return harness.ChatAgentsMDInSpace(spec, paths, c.project.Key, idx, persona, group, runs.SpaceSectionWithContext(space, spaceFiles, spaceLive), chat.Temporary), skills, "", nil
+		return harness.ChatAgentsMDInSpace(spec, paths, "", idx, persona, group, runs.SpaceSectionWithContext(space, spaceFiles, spaceLive), chat.Temporary), skills, "", nil
 	case runs.PurposeResearch, runs.PurposeWorkflow, runs.PurposeLearning:
 		return []byte(baseSpec.Instructions), nil, "", nil
-	case "planning":
-		return []byte(baseSpec.Instructions + "\nRead these context files first:\n" + strings.Join(paths, "\n")), nil, "", nil
 	}
 	voice, err := runVoice(ctx, q, c.run)
 	if err != nil {
 		return nil, nil, "Could not load the persona doing this work.", fmt.Errorf("run voice: %w", err)
 	}
-	return harness.PersonaAgentsMD("", baseSpec, paths, c.ticket.Key, c.run.ParentRunID != nil, voice, maxParallelDelegations), nil, "", nil
+	return harness.PersonaAgentsMD("", baseSpec, paths, c.label, false, voice, 0), nil, "", nil
 }
 
 // runVoice is the voice of the persona whose work record runs this ticket: its name, tone

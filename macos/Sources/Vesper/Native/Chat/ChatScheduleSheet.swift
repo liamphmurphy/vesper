@@ -64,12 +64,7 @@ struct ChatScheduleSheet: View {
         switch mode {
         case .edit(let taskId):
             if let existing = tasks.first(where: { $0.id == taskId }) {
-                var d = ScheduledLogic.TaskDraft.from(existing)
-                if d.spaceId == nil, let proj = d.project,
-                   let matched = spaces.first(where: { $0.work?.key == proj || $0.project == proj }) {
-                    d.spaceId = matched.id
-                }
-                _draft = State(initialValue: d)
+                _draft = State(initialValue: ScheduledLogic.TaskDraft.from(existing))
                 _showLimits = State(initialValue: existing.maxMinutes != nil || existing.maxCostMicros != nil)
             } else {
                 _draft = State(initialValue: ScheduledLogic.TaskDraft.blank())
@@ -87,7 +82,6 @@ struct ChatScheduleSheet: View {
             d.personaId = defaultPersonaId
             if let spId = defaultSpaceId, let matched = spaces.first(where: { $0.id == spId }) {
                 d.spaceId = matched.id
-                d.project = matched.work?.key ?? matched.project
             }
             _draft = State(initialValue: d)
             _attachToCurrentChat = State(initialValue: attachChatId != nil)
@@ -157,14 +151,7 @@ struct ChatScheduleSheet: View {
                             Picker("", selection: Binding(
                                 get: { draft.spaceId ?? "" },
                                 set: { next in
-                                    if next.isEmpty {
-                                        draft.spaceId = nil
-                                        draft.project = nil
-                                    } else {
-                                        draft.spaceId = next
-                                        let sp = spaces.first(where: { $0.id == next })
-                                        draft.project = sp?.work?.key ?? sp?.project
-                                    }
+                                    draft.spaceId = next.isEmpty ? nil : next
                                 }
                             )) {
                                 Text("Personal (no Space)").tag("")

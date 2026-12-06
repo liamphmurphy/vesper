@@ -40,8 +40,7 @@ public enum DockModel {
         if !needs.isEmpty {
             out.append(.header("Needs you (\(needs.count))"))
             for item in needs.prefix(input.maxItems) {
-                let who = item.ticketKey.flatMap { $0.isEmpty ? nil : "\($0) · " } ?? ""
-                out.append(.item(label: TrayModel.clipLabel("\(who)\(item.title)"), action: .openHref(item.href.isEmpty ? "/inbox" : item.href)))
+                out.append(.item(label: TrayModel.clipLabel(item.title), action: .openHref(item.href.isEmpty ? "/inbox" : item.href)))
             }
             if needs.count > input.maxItems { out.append(.item(label: "Show all \(needs.count) in Inbox…", action: .openHref("/inbox"))) }
             out.append(.separator)

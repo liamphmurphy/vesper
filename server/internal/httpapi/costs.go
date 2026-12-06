@@ -93,15 +93,9 @@ type costDayAcc struct {
 	agents, models map[string]int64
 }
 
-type costTicketAcc struct {
-	id   uuid.UUID
-	cost int64
-	runs map[uuid.UUID]*api.CostRun
-}
-
 // GetCosts aggregates spend from the run cost counters (LAZYAGENTS-60). Every
-// figure comes from one CostUnits snapshot, so the total, each breakdown, the
-// days and the top tickets reconcile with each other and with the cost chips.
+// figure comes from one CostUnits snapshot, so the total, each breakdown and the
+// days reconcile with each other and with the cost chips.
 func (s *Server) GetCosts(ctx context.Context, req api.GetCostsRequestObject) (api.GetCostsResponseObject, error) {
 	u, _, ws := me(ctx)
 	p := req.Params
@@ -125,28 +119,9 @@ func (s *Server) GetCosts(ctx context.Context, req api.GetCostsRequestObject) (a
 	}
 	out := api.GetCosts200JSONResponse{
 		From: p.From, To: p.To,
-		Total: api.CostSlice{Key: "total", Label: "Total"},
-		Days:  make([]api.CostDay, 0, len(days)), Agents: []api.CostSlice{}, Projects: []api.CostSlice{},
-		Models: []api.CostSlice{}, Purposes: []api.CostSlice{}, TopTickets: []api.CostTicket{},
-	}
-	if p.Project != nil && *p.Project != "" {
-		pr, err := s.Q.GetProjectByKey(ctx, store.GetProjectByKeyParams{WorkspaceID: ws, Key: *p.Project})
-		if errors.Is(err, pgx.ErrNoRows) {
-			fillCostDays(&out, days, nil)
-			return out, nil
-		} else if err != nil {
-			return nil, err
-		}
-		arg.ProjectID = &pr.ID
-	}
-	if p.Ticket != nil && *p.Ticket != "" {
-		t, err := s.Q.GetTicketByKey(ctx, store.GetTicketByKeyParams{WorkspaceID: ws, Key: *p.Ticket})
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, apperr.ErrNotFound
-		} else if err != nil {
-			return nil, err
-		}
-		arg.TicketID = &t.ID
+		Total:  api.CostSlice{Key: "total", Label: "Total"},
+		Days:   make([]api.CostDay, 0, len(days)),
+		Agents: []api.CostSlice{}, Models: []api.CostSlice{}, Purposes: []api.CostSlice{},
 	}
 	if p.Chat != nil {
 		// Chats are private to their creator, like their runs (readableRun).
@@ -157,11 +132,6 @@ func (s *Server) GetCosts(ctx context.Context, req api.GetCostsRequestObject) (a
 			return nil, err
 		}
 		arg.ChatID = &c.ID
-	}
-
-	if p.Epic != nil {
-		// Workspace-scoped by the query itself: another workspace's epic matches no runs.
-		arg.EpicID = p.Epic
 	}
 	rows, err := s.Q.CostUnits(ctx, arg)
 	if err != nil {
@@ -175,19 +145,10 @@ func (s *Server) GetCosts(ctx context.Context, req api.GetCostsRequestObject) (a
 	for _, a := range agentList {
 		agents[a.ID] = a
 	}
-	projectList, err := s.Q.ListProjects(ctx, ws)
-	if err != nil {
-		return nil, err
-	}
-	projects := make(map[string]store.Project, len(projectList))
-	for _, pr := range projectList {
-		projects[pr.ID.String()] = pr
-	}
 
 	total := newCostAcc("total", "Total", "")
-	byAgent, byProject, byModel, byPurpose := costGroup{}, costGroup{}, costGroup{}, costGroup{}
+	byAgent, byModel, byPurpose := costGroup{}, costGroup{}, costGroup{}
 	byDay := map[string]*costDayAcc{}
-	tickets := map[uuid.UUID]*costTicketAcc{}
 	for _, r := range rows {
 		if r.RunID == nil {
 			continue
@@ -196,11 +157,6 @@ func (s *Server) GetCosts(ctx context.Context, req api.GetCostsRequestObject) (a
 		total.add(run, r)
 		a := agents[r.AgentID]
 		byAgent.add(a.Handle, a.Name, "", run, r)
-		if pr, ok := projects[r.ProjectID]; ok {
-			byProject.add(pr.Key, pr.Name, pr.Key, run, r)
-		} else {
-			byProject.add("", "No project", "", run, r)
-		}
 		modelKey := r.Harness + "/" + r.Model
 		byModel.add(modelKey, r.Model, r.Harness, run, r)
 		byPurpose.add(r.Purpose, cmp.Or(costPurposeLabels[r.Purpose], r.Purpose), "", run, r)
@@ -215,29 +171,11 @@ func (s *Server) GetCosts(ctx context.Context, req api.GetCostsRequestObject) (a
 		d.runs[run] = struct{}{}
 		d.agents[a.Handle] += r.CostMicros
 		d.models[modelKey] += r.CostMicros
-
-		if r.TicketID != nil {
-			t := tickets[*r.TicketID]
-			if t == nil {
-				t = &costTicketAcc{id: *r.TicketID, runs: map[uuid.UUID]*api.CostRun{}}
-				tickets[*r.TicketID] = t
-			}
-			t.cost += r.CostMicros
-			cr := t.runs[run]
-			if cr == nil {
-				cr = &api.CostRun{Id: run, ParentRunId: r.ParentRunID, Agent: a.Handle, Model: r.Model, State: r.State, StartedAt: r.StartedAt}
-				t.runs[run] = cr
-			}
-			cr.CostMicros += r.CostMicros
-		}
 	}
 	out.Total = total.slice()
 	out.UnpricedRuns = len(total.unpriced)
-	out.Agents, out.Projects, out.Models, out.Purposes = byAgent.slices(), byProject.slices(), byModel.slices(), byPurpose.slices()
+	out.Agents, out.Models, out.Purposes = byAgent.slices(), byModel.slices(), byPurpose.slices()
 	fillCostDays(&out, days, byDay)
-	if err := s.fillCostTickets(ctx, ws, &out, tickets); err != nil {
-		return nil, err
-	}
 	return out, nil
 }
 
@@ -251,49 +189,4 @@ func fillCostDays(out *api.GetCosts200JSONResponse, days []time.Time, byDay map[
 		}
 		out.Days = append(out.Days, item)
 	}
-}
-
-// fillCostTickets adds the most expensive tickets and the spend and points of
-// every estimated ticket in the range (cost per point).
-func (s *Server) fillCostTickets(ctx context.Context, ws uuid.UUID, out *api.GetCosts200JSONResponse, tickets map[uuid.UUID]*costTicketAcc) error {
-	if len(tickets) == 0 {
-		return nil
-	}
-	ids := make([]uuid.UUID, 0, len(tickets))
-	for id := range tickets {
-		ids = append(ids, id)
-	}
-	info, err := s.Q.CostTickets(ctx, store.CostTicketsParams{WorkspaceID: ws, Ids: ids})
-	if err != nil {
-		return err
-	}
-	ranked := make([]api.CostTicket, 0, len(info))
-	for _, t := range info {
-		acc := tickets[t.ID]
-		if t.EstimatePoints != nil {
-			out.Estimated.Tickets++
-			out.Estimated.Points += int(*t.EstimatePoints)
-			out.Estimated.CostMicros += acc.cost
-		}
-		if acc.cost <= 0 {
-			continue
-		}
-		item := api.CostTicket{Key: t.Key, Title: t.Title, ProjectKey: t.ProjectKey, CostMicros: acc.cost, Runs: make([]api.CostRun, 0, len(acc.runs))}
-		if t.EstimatePoints != nil {
-			pts := int(*t.EstimatePoints)
-			item.Points = &pts
-		}
-		for _, r := range acc.runs {
-			item.Runs = append(item.Runs, *r)
-		}
-		slices.SortFunc(item.Runs, func(a, b api.CostRun) int {
-			return cmp.Or(b.StartedAt.Compare(a.StartedAt), cmp.Compare(a.Id.String(), b.Id.String()))
-		})
-		ranked = append(ranked, item)
-	}
-	slices.SortFunc(ranked, func(a, b api.CostTicket) int {
-		return cmp.Or(cmp.Compare(b.CostMicros, a.CostMicros), cmp.Compare(a.Key, b.Key))
-	})
-	out.TopTickets = ranked[:min(len(ranked), costTopTickets)]
-	return nil
 }

@@ -32,7 +32,6 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/seed"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/testdb"
-	"github.com/liamphmurphy/vesper/server/internal/tracker"
 )
 
 func assertValidationErr(t *testing.T, err error, wantField, wantSubstr string) {
@@ -295,7 +294,7 @@ func newSlidesFixture(t *testing.T) *slidesFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rs := &runs.Service{Pool: pool, Tracker: &tracker.Service{Pool: pool}, Artifacts: arts}
+	rs := &runs.Service{Pool: pool, Artifacts: arts}
 	return &slidesFixture{
 		pool: pool,
 		q:    q,

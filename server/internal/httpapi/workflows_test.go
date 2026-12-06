@@ -62,7 +62,7 @@ func (e *chatEnv) finishWFStep(t *testing.T, runID, node, output string) map[str
 
 func (e *chatEnv) advanceWorkflows(t *testing.T) {
 	t.Helper()
-	if err := runs.NewWorkflowEngine(e.pool, e.runs.Artifacts, e.runs.Tracker).AdvanceAll(context.Background()); err != nil {
+	if err := runs.NewWorkflowEngine(e.pool, e.runs.Artifacts).AdvanceAll(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 }

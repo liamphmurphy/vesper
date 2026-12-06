@@ -48,7 +48,7 @@ func designVersionOut(v store.ChatCanvasVersion) api.DesignVersion {
 }
 
 func designSettingsOut(st designs.Settings) api.DesignSettings {
-	return api.DesignSettings{DirectEdit: st.DirectEdit, PersonaPaused: st.PersonaPaused, ProjectId: nullUUID(st.ProjectID)}
+	return api.DesignSettings{DirectEdit: st.DirectEdit, PersonaPaused: st.PersonaPaused}
 }
 
 func designProposalOut(p store.DesignProposal) (api.DesignProposal, error) {
@@ -78,24 +78,14 @@ func designProposalOut(p store.DesignProposal) (api.DesignProposal, error) {
 
 func (s *Server) ListDesigns(ctx context.Context, req api.ListDesignsRequestObject) (api.ListDesignsResponseObject, error) {
 	u, _, ws := me(ctx)
-	var project *uuid.UUID
-	if req.Params.Project != nil && *req.Params.Project != "" {
-		p, err := s.Q.GetProjectByKey(ctx, store.GetProjectByKeyParams{WorkspaceID: ws, Key: *req.Params.Project})
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, apperr.Invalid("project", "no such project")
-		} else if err != nil {
-			return nil, err
-		}
-		project = &p.ID
-	}
-	rows, err := s.Q.ListUserDesigns(ctx, store.ListUserDesignsParams{WorkspaceID: ws, UserID: u.ID, ProjectID: project})
+	rows, err := s.Q.ListUserDesigns(ctx, store.ListUserDesignsParams{WorkspaceID: ws, UserID: u.ID})
 	if err != nil {
 		return nil, err
 	}
 	out := make([]api.DesignSummary, 0, len(rows))
 	for _, r := range rows {
 		pages, frames := design.Summary(r.Body)
-		out = append(out, api.DesignSummary{Id: r.ID, Title: r.Title, ChatId: r.ChatID, UpdatedAt: r.UpdatedAt, ProjectId: nullUUID(r.ProjectID),
+		out = append(out, api.DesignSummary{Id: r.ID, Title: r.Title, ChatId: r.ChatID, UpdatedAt: r.UpdatedAt,
 			Seq: r.Seq, Pages: pages, Frames: frames, PendingProposals: int(r.PendingProposals), PersonaEdited: r.PersonaEdited})
 	}
 	return api.ListDesigns200JSONResponse{Designs: out}, nil
@@ -103,14 +93,14 @@ func (s *Server) ListDesigns(ctx context.Context, req api.ListDesignsRequestObje
 
 func (s *Server) CreateDesign(ctx context.Context, req api.CreateDesignRequestObject) (api.CreateDesignResponseObject, error) {
 	u, _, ws := me(ctx)
-	var title, starter, project string
+	var title, starter string
 	if b := req.Body; b != nil {
-		title, project = deref(b.Title), deref(b.Project)
+		title = deref(b.Title)
 		if b.Starter != nil {
 			starter = string(*b.Starter)
 		}
 	}
-	cv, chat, err := s.designs().Create(ctx, ws, u.ID, title, starter, project)
+	cv, chat, err := s.designs().Create(ctx, ws, u.ID, title, starter, "")
 	if err != nil {
 		return nil, err
 	}

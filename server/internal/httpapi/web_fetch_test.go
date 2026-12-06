@@ -18,7 +18,6 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/seed"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/testdb"
-	"github.com/liamphmurphy/vesper/server/internal/tracker"
 )
 
 func TestFetchURLToolAuthorizationAndParsing(t *testing.T) {
@@ -32,8 +31,7 @@ func TestFetchURLToolAuthorizationAndParsing(t *testing.T) {
 	}
 	me, _ := q.GetLocalUser(ctx)
 	ws := me.WorkspaceID
-	tr := &tracker.Service{Pool: pool}
-	rs := &runs.Service{Pool: pool, Tracker: tr, Artifacts: arts}
+	rs := &runs.Service{Pool: pool, Artifacts: arts}
 
 	// Upstream mock public server (JSON template endpoint, HTML page, RSS feed).
 	mux := http.NewServeMux()
@@ -62,7 +60,6 @@ func TestFetchURLToolAuthorizationAndParsing(t *testing.T) {
 		AnonymousAPI:          true,
 		Pool:                  pool,
 		Q:                     q,
-		Tracker:               tr,
 		Runs:                  rs,
 		Artifacts:             arts,
 		WebFetchTransport:     upstream.Client().Transport,

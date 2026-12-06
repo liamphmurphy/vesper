@@ -63,13 +63,6 @@ func (s *Service) EditLastChatMessage(ctx context.Context, ws, user, id uuid.UUI
 		if chat.State == "running" || chat.InterruptMessageID != nil {
 			return apperr.Conflict("wait for the reply to finish, or stop it first")
 		}
-		p, err := chatProject(ctx, q, chat)
-		if err != nil {
-			return err
-		}
-		if p.Archived {
-			return apperr.Conflict("restore the archived project before chatting")
-		}
 		if opt.Harness != "" || opt.Model != "" || opt.Effort != "" {
 			cur := chatmodels.Selection{Harness: chat.Harness, Model: chat.Model, Effort: chat.Effort, AutoModel: chat.AutoModel}
 			sel, err := s.ChatCatalog().Resolve(ctx, q, chat.WorkspaceID, cur, chatmodels.Selection{Harness: opt.Harness, Model: opt.Model, Effort: opt.Effort})
@@ -101,7 +94,7 @@ func (s *Service) EditLastChatMessage(ctx context.Context, ws, user, id uuid.UUI
 		if chat, err = q.SetChatSpeaker(ctx, store.SetChatSpeakerParams{ID: chat.ID, SpeakerPersonaID: speaker, QueuedPersonaIds: queue, RelayTurns: 0, RelayLimit: int32(RelayLimitIn(body))}); err != nil {
 			return err
 		}
-		_, run, turn, err := startClassifiedChatTurn(ctx, q, chat, p.Key, editNote(last.BodyMd, body)+body, body, false, true, s.HandoffChars)
+		_, run, turn, err := startClassifiedChatTurn(ctx, q, chat, "", editNote(last.BodyMd, body)+body, body, false, true, s.HandoffChars)
 		if err != nil {
 			return err
 		}

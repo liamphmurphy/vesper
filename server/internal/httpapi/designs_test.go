@@ -18,10 +18,12 @@ import (
 
 	"github.com/liamphmurphy/vesper/server/internal/apperr"
 	"github.com/liamphmurphy/vesper/server/internal/canvas"
+	"github.com/liamphmurphy/vesper/server/internal/db"
 	"github.com/liamphmurphy/vesper/server/internal/design"
 	"github.com/liamphmurphy/vesper/server/internal/designs"
 	"github.com/liamphmurphy/vesper/server/internal/runs"
 	"github.com/liamphmurphy/vesper/server/internal/store"
+	"github.com/liamphmurphy/vesper/server/internal/testdb"
 )
 
 const designFixtures = "../../../design-worker/lib/designs/fixtures"
@@ -136,15 +138,11 @@ func TestDesignLifecycle(t *testing.T) {
 	// Save: the person's edit, against the current version.
 	seq, _ := e.current(id)
 	body := e.minimal()
-	body["pages"].([]any)[0].(map[string]any)["children"].([]any)[0].(map[string]any)["linked_tickets"] = []any{e.payKey, "NOPE-1"}
 	if code, out := e.save(id, seq, body); code != http.StatusCreated || out["seq"] != float64(seq+1) || out["author_type"] != "user" {
 		t.Fatalf("save = %d %v", code, out)
 	}
 	if code, _ := e.save(id, seq, body); code != http.StatusConflict {
 		t.Fatalf("stale save = %d, want 409", code)
-	}
-	if n := e.count(`SELECT count(*) FROM design_frame_links WHERE canvas_id = $1 AND node_id = 'n_home'`, id); n != 1 {
-		t.Fatalf("%d frame links, want the PAY ticket's only", n)
 	}
 	bad := e.minimal()
 	bad["pages"].([]any)[0].(map[string]any)["children"].([]any)[0].(map[string]any)["shadow"] = 4
@@ -548,47 +546,87 @@ func TestDesignImageChecks(t *testing.T) {
 // it applies again.
 func TestDesignsMigrationRollsBackAndReapplies(t *testing.T) {
 	t.Parallel()
-	e := newDesignsEnv(t)
 	ctx := t.Context()
-	id, _ := e.design(map[string]any{"starter": "diagram"})
-	e.uploadTo("/designs/"+id+"/assets", pngSized(t, 10, 10, 3))
-	doc := e.want("POST", "/docs", map[string]any{"title": "Kept"}, http.StatusCreated)["id"].(string)
-	chatsBefore := e.count(`SELECT count(*) FROM chat_sessions`)
+	pool := testdb.NewUnmigrated(t)
+	if err := db.MigrateTo(ctx, pool, 113); err != nil {
+		t.Fatal(err)
+	}
+	count := func(sql string, args ...any) int {
+		t.Helper()
+		var n int
+		if err := pool.QueryRow(ctx, sql, args...).Scan(&n); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+		return n
+	}
+	wsID, userID, agentID := uuid.New(), uuid.New(), uuid.New()
+	if _, err := pool.Exec(ctx, `INSERT INTO workspaces (id, name, slug) VALUES ($1, 'Test', 'test')`, wsID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO users (id, workspace_id, name, email, initials, password_hash) VALUES ($1, $2, 'User', 'u@test.local', 'U', 'x')`, userID, wsID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO agents (id, workspace_id, name, handle, role, status, kind) VALUES ($1, $2, 'Assistant', 'assistant', 'Assistant', 'idle', 'assistant')`, agentID, wsID); err != nil {
+		t.Fatal(err)
+	}
+	spaceID, chatID, docChatID, designID, docID := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	if _, err := pool.Exec(ctx, `INSERT INTO chat_spaces (id, workspace_id, user_id, name, app) VALUES ($1, $2, $3, 'Designs', 'designs')`, spaceID, wsID, userID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO chat_sessions (id, workspace_id, title, created_by, agent_id, space_id, harness, model) VALUES ($1, $2, 'Design chat', $3, $4, $5, 'codex', 'm')`, chatID, wsID, userID, agentID, spaceID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO chat_sessions (id, workspace_id, title, created_by, agent_id, harness, model) VALUES ($1, $2, 'Doc chat', $3, $4, 'codex', 'm')`, docChatID, wsID, userID, agentID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO chat_canvases (id, session_id, title, kind) VALUES ($1, $2, 'My design', 'design')`, designID, chatID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO design_assets (canvas_id, id, workspace_id, user_id, blob_key, mime, width, height, size_bytes) VALUES ($1, 'a_one', $2, $3, 'designs/blob-1', 'image/png', 10, 10, 100)`, designID, wsID, userID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO chat_canvases (id, session_id, title, kind) VALUES ($1, $2, 'Kept', 'text')`, docID, docChatID); err != nil {
+		t.Fatal(err)
+	}
+	chatsBefore := count(`SELECT count(*) FROM chat_sessions`)
 
-	sqldb := stdlib.OpenDBFromPool(e.pool)
+	sqldb := stdlib.OpenDBFromPool(pool)
 	defer sqldb.Close()
 	if err := goose.DownToContext(ctx, sqldb, ".", 112); err != nil {
 		t.Fatal(err)
 	}
 	for _, table := range []string{"design_assets", "design_settings", "design_proposals", "design_frame_links"} {
-		if n := e.count(`SELECT count(*) FROM pg_tables WHERE tablename = $1`, table); n != 0 {
+		if n := count(`SELECT count(*) FROM pg_tables WHERE tablename = $1`, table); n != 0 {
 			t.Fatalf("%s survived the rollback", table)
 		}
 	}
-	if n := e.count(`SELECT count(*) FROM chat_canvases WHERE kind = 'design'`); n != 0 {
+	if n := count(`SELECT count(*) FROM chat_canvases WHERE kind = 'design'`); n != 0 {
 		t.Fatalf("%d designs survived", n)
 	}
-	if n := e.count(`SELECT count(*) FROM chat_spaces WHERE app = 'designs'`); n != 0 {
+	if n := count(`SELECT count(*) FROM chat_spaces WHERE app = 'designs'`); n != 0 {
 		t.Fatalf("%d Designs spaces survived", n)
 	}
-	if got := e.count(`SELECT count(*) FROM chat_sessions`); got != chatsBefore-1 {
+	if got := count(`SELECT count(*) FROM chat_sessions`); got != chatsBefore-1 {
 		t.Fatalf("%d chats after rollback, want %d", got, chatsBefore-1)
 	}
-	if q := e.queued(); len(q) != 1 || !strings.HasPrefix(q[0], "designs/") {
-		t.Fatalf("queued blobs: %v", q)
+	if n := count(`SELECT count(*) FROM deck_blob_sweep WHERE blob_key LIKE 'designs/%'`); n != 1 {
+		t.Fatalf("queued design blobs = %d, want 1", n)
 	}
-	if n := e.count(`SELECT count(*) FROM chat_canvases WHERE id = $1`, doc); n != 1 {
+	if n := count(`SELECT count(*) FROM chat_canvases WHERE id = $1`, docID); n != 1 {
 		t.Fatal("the rollback deleted a document")
 	}
-	if _, err := e.pool.Exec(ctx, `UPDATE chat_canvases SET kind = 'design' WHERE id = $1`, doc); err == nil {
+	if _, err := pool.Exec(ctx, `UPDATE chat_canvases SET kind = 'design' WHERE id = $1`, docID); err == nil {
 		t.Fatal("kind 'design' is still allowed after the rollback")
 	}
 
-	if err := goose.UpContext(ctx, sqldb, "."); err != nil {
+	if err := db.MigrateTo(ctx, pool, 113); err != nil {
 		t.Fatal(err)
 	}
-	id, _ = e.design(map[string]any{})
-	e.want("DELETE", "/designs/"+id, nil, http.StatusNoContent)
+	for _, table := range []string{"design_assets", "design_settings", "design_proposals", "design_frame_links"} {
+		if n := count(`SELECT count(*) FROM pg_tables WHERE tablename = $1`, table); n != 1 {
+			t.Fatalf("%s missing after reapply", table)
+		}
+	}
 }
 
 // design_flows answers the acceptance design's prototype as JSON and Mermaid,

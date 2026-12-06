@@ -4,20 +4,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
 )
 
 // Helpers ("sub" agents) stop working: archived, their runs kept, and main
 // records from then on, so the schema no longer allows "sub".
 func TestRetireSubAgentsMigration(t *testing.T) {
-	f := newConstraintFixture(t)
+	f, sqlDB := newFixtureAtVersion(t, 164)
 	ctx := t.Context()
-	sqlDB := stdlib.OpenDBFromPool(f.pool)
-	defer sqlDB.Close()
-	if err := goose.DownToContext(ctx, sqlDB, ".", 164); err != nil {
-		t.Fatal(err)
-	}
 	var live, gone string
 	if err := f.pool.QueryRow(ctx, `INSERT INTO agents(workspace_id,name,handle,kind) VALUES($1,'Scribe','scribe','sub') RETURNING id`, f.ws).Scan(&live); err != nil {
 		t.Fatal(err)
@@ -25,7 +19,7 @@ func TestRetireSubAgentsMigration(t *testing.T) {
 	if err := f.pool.QueryRow(ctx, `INSERT INTO agents(workspace_id,name,handle,kind,archived_at) VALUES($1,'Old','old','sub','2026-01-02T00:00:00Z') RETURNING id`, f.ws).Scan(&gone); err != nil {
 		t.Fatal(err)
 	}
-	if err := goose.UpContext(ctx, sqlDB, "."); err != nil {
+	if err := goose.UpToContext(ctx, sqlDB, ".", 165); err != nil {
 		t.Fatal(err)
 	}
 	for id, wantArchivedAt := range map[string]*time.Time{live: nil, gone: new(time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC))} {
@@ -49,7 +43,7 @@ func TestRetireSubAgentsMigration(t *testing.T) {
 	}
 	mustExec(t, f.pool, `INSERT INTO agents(workspace_id,name,handle,kind) VALUES($1,'S','s3','sub')`, f.ws)
 	mustExec(t, f.pool, `DELETE FROM agents WHERE handle='s3'`)
-	if err := goose.UpContext(ctx, sqlDB, "."); err != nil {
+	if err := goose.UpToContext(ctx, sqlDB, ".", 165); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -20,10 +20,7 @@ struct WelcomeWizardTests {
         )
         return API.Bootstrap(
             counts: API.Bootstrap.Counts(inbox: 0, needsYou: 0, wikiSuggestions: 0),
-            epics: [],
-            labels: [],
             me: user,
-            projects: [],
             users: [user],
             workspace: API.Workspace(id: "ws1", name: "Vesper", slug: "vesper")
         )

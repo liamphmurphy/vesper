@@ -47,7 +47,7 @@ func TestLibraryKeepsGeneratedImages(t *testing.T) {
 		t.Fatalf("items %v", items)
 	}
 	it := items[0].(map[string]any)
-	if it["title"] != "Cats" || it["kind"] != "image" || it["chat_id"] != chatID.String() || it["project_key"] == nil {
+	if it["title"] != "Cats" || it["kind"] != "image" || it["chat_id"] != chatID.String() {
 		t.Fatalf("item %v", it)
 	}
 	id := it["id"].(string)

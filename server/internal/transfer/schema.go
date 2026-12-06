@@ -23,7 +23,6 @@ var excluded = map[string]string{
 	"harness_model_listings":          "cache of the models each harness login offers; the runner refills it",
 	"provider_usage":                  "observed provider usage, refreshed by the runner",
 	"provider_limits":                 "observed provider rate limits, refreshed by the runner",
-	"metric_snapshots":                "cached dashboard metrics, recomputed on demand",
 	"browser_extension_tokens":        "the built-in browser's credential: the Mac app mints a new one at launch",
 	"browser_share_screenshots":       "the latest screenshot of a shared browser tab, replaced at every snapshot",
 	"backup_encryption":               "backup encryption password: never exported inside the archive it protects",

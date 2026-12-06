@@ -253,15 +253,15 @@ func TestDeletingTemporaryOrHiddenChatKeepsSuggestions(t *testing.T) {
 	e.setenv("FAKE_HARNESS_LOG", log)
 	e.setenv("FAKE_HARNESS_MODE", "chat")
 	keep := e.startChat("Regular conversation")
-	tempManual, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Project: "PAY", Title: "Temp manual", Temporary: true, Message: &runs.ChatMessageInput{Body: "Ephemeral 1"}})
+	tempManual, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Title: "Temp manual", Temporary: true, Message: &runs.ChatMessageInput{Body: "Ephemeral 1"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	tempExpired, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Project: "PAY", Title: "Temp expired", Temporary: true, Message: &runs.ChatMessageInput{Body: "Ephemeral 2"}})
+	tempExpired, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Title: "Temp expired", Temporary: true, Message: &runs.ChatMessageInput{Body: "Ephemeral 2"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	hidden, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Project: "PAY", Title: "Hidden chat", Hidden: true, Message: &runs.ChatMessageInput{Body: "Internal"}})
+	hidden, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Title: "Hidden chat", Hidden: true, Message: &runs.ChatMessageInput{Body: "Internal"}})
 	if err != nil {
 		t.Fatal(err)
 	}

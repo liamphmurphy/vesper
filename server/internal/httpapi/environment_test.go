@@ -7,11 +7,11 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/liamphmurphy/vesper/server/internal/agents"
 	"github.com/liamphmurphy/vesper/server/internal/api"
 	"github.com/liamphmurphy/vesper/server/internal/seed"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/testdb"
-	"github.com/liamphmurphy/vesper/server/internal/tracker"
 )
 
 func TestRunnerEnvironmentSnapshots(t *testing.T) {
@@ -26,17 +26,13 @@ func TestRunnerEnvironmentSnapshots(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	agent, err := q.GetAgentByHandle(ctx, store.GetAgentByHandleParams{WorkspaceID: me.WorkspaceID, Handle: "atlas"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ticket, err := tracker.Get(ctx, q, me.WorkspaceID, "PAY-214")
+	agent, err := agents.EnsureAssistant(ctx, q, me.WorkspaceID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	makeRun := func(workspace uuid.UUID, status string) uuid.UUID {
 		t.Helper()
-		r, err := q.CreateRun(ctx, store.CreateRunParams{WorkspaceID: workspace, TicketID: &ticket.ID, AgentID: agent.ID, Mode: "managed", State: "completed", ResolvedSpec: json.RawMessage(`{}`), Harness: "codex", Model: "fake", Purpose: "ticket"})
+		r, err := q.CreateRun(ctx, store.CreateRunParams{WorkspaceID: workspace, AgentID: agent.ID, Mode: "managed", State: "completed", ResolvedSpec: json.RawMessage(`{}`), Harness: "codex", Model: "fake", Purpose: "chat"})
 		if err != nil {
 			t.Fatal(err)
 		}

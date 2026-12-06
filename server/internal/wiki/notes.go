@@ -23,7 +23,6 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/links"
 	"github.com/liamphmurphy/vesper/server/internal/pageview"
 	"github.com/liamphmurphy/vesper/server/internal/store"
-	"github.com/liamphmurphy/vesper/server/internal/tracker"
 )
 
 // PageSavedEvent is emitted after a Knowledge page is saved by a person.
@@ -42,7 +41,6 @@ type Service struct {
 	Objects     VaultObjects // optional object storage override for isolated tests
 	Pool        *pgxpool.Pool
 	Artifacts   *artifacts.Service
-	Tracker     *tracker.Service
 	OnPageSaved func(ctx context.Context, ev PageSavedEvent)
 }
 
@@ -78,7 +76,6 @@ type Save struct {
 	Path            string
 	Body            string
 	Mode            string     // default replace
-	ProjectKey      string     // new notes only; "" = workspace-wide
 	Note            string     // version note
 	ForceSuggestion bool       // librarian actions always request review
 	BaseID          *uuid.UUID // the version the editor started from; stale saves are refused
@@ -198,7 +195,7 @@ func (s *Service) write(ctx context.Context, q *store.Queries, ws uuid.UUID, by 
 		if audience == "" && by.Type == "agent" {
 			audience = "agent"
 		}
-		a, err := s.Artifacts.CreateNoteTx(ctx, q, ws, by, path, in.ProjectKey, in.Body, state, artifacts.NoteMetadata{Title: title, Properties: raw, Audience: audience})
+		a, err := s.Artifacts.CreateNoteTx(ctx, q, ws, by, path, in.Body, state, artifacts.NoteMetadata{Title: title, Properties: raw, Audience: audience})
 		if err != nil {
 			return Result{}, err
 		}
@@ -466,7 +463,7 @@ func (s *Service) addToIndex(ctx context.Context, q *store.Queries, agent store.
 	idx, err := q.GetNoteByPath(ctx, store.GetNoteByPathParams{WorkspaceID: agent.WorkspaceID, Path: index, Viewer: pageview.From(ctx).UserID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		body := fmt.Sprintf("# %s's memory\n\nNotes %s keeps while working: gotchas, decisions and dead ends worth remembering next time.\n\n%s\n", agent.Name, agent.Name, line)
-		_, err = s.Artifacts.CreateNoteTx(ctx, q, agent.WorkspaceID, by, index, "", body, artifacts.Published, artifacts.NoteMetadata{Audience: "agent"})
+		_, err = s.Artifacts.CreateNoteTx(ctx, q, agent.WorkspaceID, by, index, body, artifacts.Published, artifacts.NoteMetadata{Audience: "agent"})
 		return err
 	} else if err != nil {
 		return err

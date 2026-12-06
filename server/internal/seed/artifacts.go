@@ -4,14 +4,11 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/liamphmurphy/vesper/server/internal/artifacts"
-	"github.com/liamphmurphy/vesper/server/internal/pageview"
 	"github.com/liamphmurphy/vesper/server/internal/store"
-	"github.com/liamphmurphy/vesper/server/internal/tracker"
 )
 
 type demoDoc struct {
@@ -237,16 +234,13 @@ const designSVG = `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="3
 <g fill="#A1A1AA"><rect x="56" y="60" width="60" height="8" rx="4"/><rect x="196" y="60" width="72" height="8" rx="4"/><rect x="336" y="60" width="50" height="8" rx="4"/></g>
 </svg>`
 
-func seedArtifacts(ctx context.Context, svc *artifacts.Service, q *store.Queries, tr *tracker.Service, ws uuid.UUID,
-	users map[string]store.User, agents map[string]store.Agent, epics map[string]store.Epic) error {
-	byTitle := map[string]store.Artifact{}
+func seedArtifacts(ctx context.Context, svc *artifacts.Service, ws uuid.UUID, users map[string]store.User) error {
 	for _, d := range demoDocs {
-		by := artifacts.Actor{Type: "user"}
-		if d.agent {
-			by = artifacts.Actor{Type: "agent", ID: agents[d.author].ID}
-		} else {
-			by.ID = users[d.author].ID
+		authorUser, ok := users[d.author]
+		if !ok {
+			authorUser = users["maya"]
 		}
+		by := artifacts.Actor{Type: "user", ID: authorUser.ID}
 		// Earlier versions first, so the history panel has something to show.
 		labels := append(append([]string{}, d.versions...), d.label)
 		body := d.body
@@ -254,14 +248,10 @@ func seedArtifacts(ctx context.Context, svc *artifacts.Service, q *store.Queries
 		if len(labels) == 1 {
 			first = body
 		}
-		in := artifacts.NewArtifact{ProjectKey: d.project, Type: d.typ, Title: d.title, Summary: d.summary,
+		in := artifacts.NewArtifact{Type: d.typ, Title: d.title, Summary: d.summary,
 			VersionLabel: labels[0], Content: artifacts.Content{BodyMD: &first}}
 		if d.number > 0 {
 			in.Number = &d.number
-		}
-		if d.epic != "" {
-			e := epics[d.epic]
-			in.EpicID = &e.ID
 		}
 		a, err := svc.Create(ctx, ws, by, in)
 		if err != nil {
@@ -276,64 +266,18 @@ func seedArtifacts(ctx context.Context, svc *artifacts.Service, q *store.Queries
 				return err
 			}
 		}
-		byTitle[d.title] = a
 	}
 
 	// The design export needs object storage; skipped when there is none (tests).
 	if svc.Blobs != nil {
 		svg := designSVG
-		e := epics["Offline mode"]
-		a, err := svc.Create(ctx, ws, artifacts.Actor{Type: "user", ID: users["lena"].ID}, artifacts.NewArtifact{
-			ProjectKey: "MOB", Type: "design", Title: "Session refresh flow — screens", EpicID: &e.ID, VersionLabel: "Figma export",
+		if _, err := svc.Create(ctx, ws, artifacts.Actor{Type: "user", ID: users["lena"].ID}, artifacts.NewArtifact{
+			Type: "design", Title: "Session refresh flow — screens", VersionLabel: "Figma export",
 			Summary: "Three screens for re-authenticating after a session expires offline.",
 			Content: artifacts.Content{File: &artifacts.File{Name: "session-refresh.svg", ContentType: "image/svg+xml",
 				Size: int64(len(svg)), Body: strings.NewReader(svg)}},
-		})
-		if err != nil {
+		}); err != nil {
 			return fmt.Errorf("seed design: %w", err)
-		}
-		byTitle[a.Title] = a
-	}
-
-	// Reload so CurrentVersionID reflects the last version written.
-	for title, a := range byTitle {
-		fresh, err := q.GetArtifact(ctx, store.GetArtifactParams{ID: a.ID, WorkspaceID: ws, Viewer: pageview.From(ctx).UserID})
-		if err != nil {
-			return err
-		}
-		byTitle[title] = fresh
-	}
-	readAt := time.Now().Add(-26 * time.Hour)
-	for _, r := range demoReads {
-		a := byTitle[r.title]
-		for anchor, n := range r.anchors {
-			for range n {
-				if err := artifacts.RecordRead(ctx, q, a, agents[r.agent].ID, nil, anchor, &readAt); err != nil {
-					return fmt.Errorf("seed read %q#%s: %w", r.title, anchor, err)
-				}
-			}
-		}
-	}
-
-	// PAY-214's context artifacts and the report Atlas generated (ticket-detail.html).
-	maya := tracker.UserActor(users["maya"].ID)
-	atlas := tracker.Actor{Type: "agent", ID: ptr(agents["atlas"].ID)}
-	for _, t := range []string{"Ledger v2 — Product requirements", "Ledger partitioning — Technical spec", "Postgres declarative partitioning"} {
-		if err := tr.AttachArtifact(ctx, ws, maya, "PAY-214", byTitle[t].ID, "context"); err != nil {
-			return err
-		}
-	}
-	if err := tr.AttachArtifact(ctx, ws, atlas, "PAY-214", byTitle["Migration dry-run report — PAY-214"].ID, "generated"); err != nil {
-		return err
-	}
-	for _, k := range []string{"PAY-187", "PAY-221", "PAY-224", "PAY-226"} {
-		if err := tr.AttachArtifact(ctx, ws, maya, k, byTitle["Ledger v2 — Product requirements"].ID, "context"); err != nil {
-			return err
-		}
-	}
-	for _, k := range []string{"PAY-198", "PAY-209", "PAY-219"} {
-		if err := tr.AttachArtifact(ctx, ws, maya, k, byTitle["Refunds API — Product requirements"].ID, "context"); err != nil {
-			return err
 		}
 	}
 	return nil

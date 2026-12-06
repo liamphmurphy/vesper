@@ -20,7 +20,6 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/seed"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/testdb"
-	"github.com/liamphmurphy/vesper/server/internal/tracker"
 )
 
 // personaChat is a running chat on the demo workspace, answered by a persona,
@@ -51,13 +50,12 @@ func newPersonaChat(t *testing.T, project string) *personaChat {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tr := &tracker.Service{Pool: pool}
-	rs := &runs.Service{Pool: pool, Tracker: tr, Artifacts: arts}
+	rs := &runs.Service{Pool: pool, Artifacts: arts}
 	p, err := q.CreatePersona(ctx, store.CreatePersonaParams{WorkspaceID: me.WorkspaceID, UserID: me.ID, Name: "Hackerman", Tone: "neutral", Color: "#9b8cff", Repos: []string{}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	chat, err := rs.StartChat(ctx, me.WorkspaceID, me.ID, runs.ChatInput{Project: project, Title: "Tools", PersonaID: &p.ID, Message: &runs.ChatMessageInput{Body: "hello"}})
+	chat, err := rs.StartChat(ctx, me.WorkspaceID, me.ID, runs.ChatInput{Title: "Tools", PersonaID: &p.ID, Message: &runs.ChatMessageInput{Body: "hello"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +69,7 @@ func newPersonaChat(t *testing.T, project string) *personaChat {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler := (&Server{AnonymousAPI: true, Pool: pool, Q: q, Tracker: tr, Runs: rs, Artifacts: arts}).Handler()
+	handler := (&Server{AnonymousAPI: true, Pool: pool, Q: q, Runs: rs, Artifacts: arts}).Handler()
 	return &personaChat{ctx: ctx, pool: pool, q: q, rs: rs, ws: me.WorkspaceID, user: me.ID, persona: p.ID, chat: chat, token: token, handler: handler}
 }
 
@@ -115,14 +113,14 @@ func TestChatManagesScheduledTasks(t *testing.T) {
 	}
 	maxMin := int32(30)
 	maxCost := int64(2_000_000)
-	if _, err := c.rs.UpdateScheduledTask(c.ctx, c.ws, c.user, task.ID, runs.ScheduledTaskInput{Revision: task.Revision, Name: task.Name, Kind: task.Kind, Instructions: task.Instructions, PersonaID: task.PersonaID, Project: "PAY",
+	if _, err := c.rs.UpdateScheduledTask(c.ctx, c.ws, c.user, task.ID, runs.ScheduledTaskInput{Revision: task.Revision, Name: task.Name, Kind: task.Kind, Instructions: task.Instructions, PersonaID: task.PersonaID,
 		Enabled: true, MaxMinutes: &maxMin, MaxCostMicros: &maxCost, Schedule: runs.Schedule{Frequency: "weekly", Weekdays: []int32{1}, MonthDay: 1, AtTime: "08:00", Timezone: "America/Los_Angeles"}}); err != nil {
 		t.Fatal(err)
 	}
 
 	code, out = c.call(t, "list_scheduled_tasks", map[string]any{})
 	tasks := list(out, "tasks")
-	if code != 200 || len(tasks) != 1 || tasks[0]["task_id"] != id || tasks[0]["at_time"] != "08:00" || tasks[0]["enabled"] != true || tasks[0]["project"] != "PAY" {
+	if code != 200 || len(tasks) != 1 || tasks[0]["task_id"] != id || tasks[0]["at_time"] != "08:00" || tasks[0]["enabled"] != true {
 		t.Fatalf("list_scheduled_tasks = %d %v", code, out)
 	}
 	rev := tasks[0]["revision"]
@@ -219,6 +217,18 @@ func TestChatSearchesLibraryAndSavesLinks(t *testing.T) {
 func TestChatReadsTheInbox(t *testing.T) {
 	t.Parallel()
 	c := newPersonaChat(t, "PAY")
+	if _, err := c.q.CreateApproval(c.ctx, store.CreateApprovalParams{
+		WorkspaceID:   c.ws,
+		RunID:         *c.chat.CurrentRunID,
+		ChatID:        &c.chat.ID,
+		AgentID:       c.chat.AgentID,
+		Scope:         "tests:run",
+		ActionSummary: "Run test suite",
+		ActionDetail:  json.RawMessage(`{"tool_name":"Bash"}`),
+		RiskSummary:   "Runs local tests",
+	}); err != nil {
+		t.Fatal(err)
+	}
 	before, err := c.q.ListInbox(c.ctx, store.ListInboxParams{WorkspaceID: c.ws, UserID: c.user})
 	if err != nil {
 		t.Fatal(err)
@@ -253,19 +263,8 @@ func TestChatReadsTheInbox(t *testing.T) {
 	if code, out := c.call(t, "list_inbox", map[string]any{"kind": kind, "limit": 100}); code != 200 || len(list(out, "items")) != kinds[kind] {
 		t.Fatalf("kind %s = %d %v", kind, code, out)
 	}
-	code, out = c.call(t, "list_inbox", map[string]any{"project": "pay", "limit": 2})
-	if code != 200 || len(list(out, "items")) > 2 {
-		t.Fatalf("project = %d %v", code, out)
-	}
-	for _, it := range list(out, "items") {
-		if it["project"] != "PAY" {
-			t.Fatalf("project filter let through %v", it)
-		}
-	}
-	for _, bad := range []map[string]any{{"project": "NOPE"}, {"limit": 101}} {
-		if code, out := c.call(t, "list_inbox", bad); code != 422 {
-			t.Errorf("list_inbox %v = %d %v, want 422", bad, code, out)
-		}
+	if code, out := c.call(t, "list_inbox", map[string]any{"limit": 101}); code != 422 {
+		t.Errorf("list_inbox limit=101 = %d %v, want 422", code, out)
 	}
 
 	after, err := c.q.ListInbox(c.ctx, store.ListInboxParams{WorkspaceID: c.ws, UserID: c.user})

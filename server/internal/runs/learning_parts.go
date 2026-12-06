@@ -94,13 +94,6 @@ func startNextPart(ctx context.Context, q *store.Queries, c store.LearningCourse
 	if err != nil {
 		return c, err
 	}
-	p, err := chatProject(ctx, q, e.chat)
-	if err != nil {
-		return c, err
-	}
-	if p.Archived {
-		return c, apperr.Conflict("restore the archived project before building the next part")
-	}
 	prompt, err := learningPartScopePrompt(ctx, q, c, o)
 	if err != nil {
 		return c, err

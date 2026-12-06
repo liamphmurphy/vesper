@@ -10,8 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/google/uuid"
-
 	"github.com/liamphmurphy/vesper/server/internal/agents"
 	"github.com/liamphmurphy/vesper/server/internal/artifacts"
 	"github.com/liamphmurphy/vesper/server/internal/personas"
@@ -19,7 +17,6 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/seed"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/testdb"
-	"github.com/liamphmurphy/vesper/server/internal/tracker"
 	"github.com/liamphmurphy/vesper/server/internal/wiki"
 )
 
@@ -35,11 +32,9 @@ func TestChatRunToolAuthorization(t *testing.T) {
 	}
 	me, _ := q.GetLocalUser(ctx)
 	ws := me.WorkspaceID
-	atlas, _ := q.GetAgentByHandle(ctx, store.GetAgentByHandleParams{WorkspaceID: ws, Handle: "atlas"})
-	tr := &tracker.Service{Pool: pool}
-	rs := &runs.Service{Pool: pool, Tracker: tr, Artifacts: arts}
-	wk := &wiki.Service{Pool: pool, Artifacts: arts, Tracker: tr}
-	handler := (&Server{AnonymousAPI: true, Pool: pool, Q: q, Tracker: tr, Runs: rs, Artifacts: arts, Wiki: wk}).Handler()
+	rs := &runs.Service{Pool: pool, Artifacts: arts}
+	wk := &wiki.Service{Pool: pool, Artifacts: arts}
+	handler := (&Server{AnonymousAPI: true, Pool: pool, Q: q, Runs: rs, Artifacts: arts, Wiki: wk}).Handler()
 	call := func(token, name string, args any) (int, map[string]any) {
 		t.Helper()
 		raw, _ := json.Marshal(args)
@@ -55,11 +50,11 @@ func TestChatRunToolAuthorization(t *testing.T) {
 	// Content: the same word in a PAY page, a MOB page, a workspace-wide note and one ticket per project.
 	const word = "zebrafoxtrot"
 	md := "# Title\n\n## Findings\n\n" + word + " body\n"
-	payDoc, err := arts.Create(ctx, ws, artifacts.Actor{Type: "user", ID: me.ID}, artifacts.NewArtifact{ProjectKey: "PAY", Type: "spec", Title: "Pay " + word, Content: artifacts.Content{BodyMD: &md}})
+	payDoc, err := arts.Create(ctx, ws, artifacts.Actor{Type: "user", ID: me.ID}, artifacts.NewArtifact{Type: "spec", Title: "Pay " + word, Content: artifacts.Content{BodyMD: &md}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	mobDoc, err := arts.Create(ctx, ws, artifacts.Actor{Type: "user", ID: me.ID}, artifacts.NewArtifact{ProjectKey: "MOB", Type: "spec", Title: "Mob " + word, Content: artifacts.Content{BodyMD: &md}})
+	mobDoc, err := arts.Create(ctx, ws, artifacts.Actor{Type: "user", ID: me.ID}, artifacts.NewArtifact{Type: "spec", Title: "Mob " + word, Content: artifacts.Content{BodyMD: &md}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,10 +62,10 @@ func TestChatRunToolAuthorization(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = wk.SaveAsUser(ctx, ws, me.ID, wiki.Save{Path: "Shared/Mob links " + word, ProjectKey: "MOB", Body: "secret " + word + " cites [[Pay " + word + "]]"}); err != nil {
+	if _, err = wk.SaveAsUser(ctx, ws, me.ID, wiki.Save{Path: "Shared/Mob links " + word, Body: "secret " + word + " cites [[Pay " + word + "]]"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = wk.SaveAsUser(ctx, ws, me.ID, wiki.Save{Path: "Shared/Pay links " + word, ProjectKey: "PAY", Body: "public " + word + " cites [[Pay " + word + "]]"}); err != nil {
+	if _, err = wk.SaveAsUser(ctx, ws, me.ID, wiki.Save{Path: "Shared/Pay links " + word, Body: "public " + word + " cites [[Pay " + word + "]]"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -80,7 +75,7 @@ func TestChatRunToolAuthorization(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	chat, err := rs.StartChat(ctx, ws, me.ID, runs.ChatInput{Project: "PAY", Title: "Tools", PersonaID: &reader.ID, Message: &runs.ChatMessageInput{Body: "hello"}})
+	chat, err := rs.StartChat(ctx, ws, me.ID, runs.ChatInput{Title: "Tools", PersonaID: &reader.ID, Message: &runs.ChatMessageInput{Body: "hello"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,10 +87,7 @@ func TestChatRunToolAuthorization(t *testing.T) {
 	if _, err = q.SetRunState(ctx, store.SetRunStateParams{ID: runID, State: "running"}); err != nil {
 		t.Fatal(err)
 	}
-	// Every chat runs as the workspace's Personal Assistant, not the agent that used to be picked.
-	if chat.AgentID == atlas.ID {
-		t.Fatal("chat runs as atlas, not the Personal Assistant")
-	}
+	// Every chat runs as the workspace's Personal Assistant.
 	assistant, err := q.GetAgent(ctx, store.GetAgentParams{ID: chat.AgentID, WorkspaceID: ws})
 	if err != nil || assistant.Kind != agents.KindAssistant {
 		t.Fatalf("chat agent = %+v, %v", assistant, err)
@@ -186,14 +178,14 @@ func TestChatRunToolAuthorization(t *testing.T) {
 		t.Fatalf("propose_workflow_edit without the capability = %d %v", code, out)
 	}
 
-	// whoami is chat-specific: no ticket queue, chat named.
+	// whoami is chat-specific: chat named, with instructions.
 	_, who := call(token, "whoami", map[string]any{})
 	ins := fmt.Sprint(who["instructions"])
-	if who["chat_id"] != chat.ID.String() || !strings.Contains(ins, "[[") || len(who["queue"].([]any)) != 0 || len(who["live_runs"].([]any)) != 0 {
+	if who["chat_id"] != chat.ID.String() || !strings.Contains(ins, "[[") {
 		t.Fatalf("chat whoami = %v", who)
 	}
 
-	// Search covers every project; a project argument narrows it.
+	// Search covers workspace knowledge.
 	titles := func(args map[string]any) string {
 		code, out := call(token, "search_knowledge", args)
 		if code != 200 {
@@ -209,12 +201,6 @@ func TestChatRunToolAuthorization(t *testing.T) {
 	got := titles(map[string]any{"q": word})
 	if !strings.Contains(got, "Pay "+word) || !strings.Contains(got, "Global "+word) || !strings.Contains(got, "Mob "+word) {
 		t.Fatalf("workspace search = %s", got)
-	}
-	if narrowed := titles(map[string]any{"q": word, "project": "pay"}); !strings.Contains(narrowed, "Pay "+word) || strings.Contains(narrowed, "Mob") {
-		t.Fatalf("search narrowed to PAY = %s", narrowed)
-	}
-	if code, out := call(token, "search_knowledge", map[string]any{"q": word, "project": "NOPE"}); code != 422 {
-		t.Fatalf("unknown project search = %d %v", code, out)
 	}
 
 	// Another project's content reads like the chat's own.
@@ -243,28 +229,12 @@ func TestChatRunToolAuthorization(t *testing.T) {
 	}
 
 	// The assistant's tokens work only inside chat runs.
-	payTicket, err := tracker.Get(ctx, q, ws, "PAY-214")
+	tok, _, err := agents.IssueToken(ctx, q, assistant.ID, "unmanaged", "chat", nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	payRun, err := q.CreateRun(ctx, store.CreateRunParams{WorkspaceID: ws, TicketID: &payTicket.ID, AgentID: atlas.ID, Mode: "managed", State: "running",
-		ResolvedSpec: json.RawMessage(`{}`), Harness: "codex", Model: "m", Purpose: "ticket"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	payRunID := payRun.ID
-	for _, rid := range []*uuid.UUID{nil, &payRunID} {
-		kind := "run"
-		if rid == nil {
-			kind = "unmanaged"
-		}
-		tok, _, err := agents.IssueToken(ctx, q, assistant.ID, kind, "chat", rid, nil, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if code, out := call(tok, "get_ticket", map[string]any{"ticket": "PAY-214"}); code != 409 || !strings.Contains(fmt.Sprint(out["message"]), "only works inside chats") {
-			t.Fatalf("assistant outside a chat (run %v) = %d %v", rid, code, out)
-		}
+	if code, out := call(tok, "search_knowledge", map[string]any{"q": word}); code != 409 || !strings.Contains(fmt.Sprint(out["message"]), "only works inside chats") {
+		t.Fatalf("assistant outside a chat = %d %v", code, out)
 	}
 
 	// A finished chat run is refused even for allowed tools.

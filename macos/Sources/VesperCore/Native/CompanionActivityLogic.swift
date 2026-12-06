@@ -77,7 +77,6 @@ public enum CompanionActivityLogic {
 
     public static func title(of run: API.Run) -> String {
         if let work = run.workTitle, !work.isEmpty { return work }
-        if !run.ticketKey.isEmpty { return run.ticketKey }
         return "\(run.purpose.rawValue.capitalized) run"
     }
 
@@ -105,8 +104,7 @@ public enum CompanionActivityLogic {
         let terminal = RunLogic.terminalStates.contains(run.state.rawValue)
         if run.purpose == .chat { return terminal ? [] : [.cancel] }
         if terminal {
-            let canRetry = run.purpose == .ticket && run.parentRunId == nil && (run.state == .failed || run.state == .cancelled)
-            return canRetry ? [.retry] : []
+            return []
         }
         switch run.state {
         case .running: return [.pause, .cancel]

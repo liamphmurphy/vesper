@@ -39,7 +39,7 @@ func TestChatPersonaAppliesPerTurn(t *testing.T) {
 	if _, err := mem.Save(e.ctx, mo.Persona(p.ID), memory.Input{Title: "First essay together", Summary: "We fixed the intro", Type: memory.TypeMoment}, memory.Source{Label: "manual"}); err != nil {
 		t.Fatal(err)
 	}
-	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Project: "PAY", Title: "Persona chat", PersonaID: &p.ID, Message: &runs.ChatMessageInput{Body: "Message one"}})
+	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Title: "Persona chat", PersonaID: &p.ID, Message: &runs.ChatMessageInput{Body: "Message one"}})
 	if err != nil {
 		t.Fatal(err)
 	}

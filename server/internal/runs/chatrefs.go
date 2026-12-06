@@ -104,23 +104,6 @@ func resolveChatRef(ctx context.Context, q *store.Queries, ws, chat uuid.UUID, r
 		}
 		d.Title, d.Body = title, body
 		return d, nil
-	case "ticket":
-		if r.Selection != nil {
-			return d, bad("only a canvas ref has a selection")
-		}
-		if r.Key == "" || r.ID != nil {
-			return d, bad("a ticket ref needs a key and no id")
-		}
-		t, err := q.GetTicketByKey(ctx, store.GetTicketByKeyParams{WorkspaceID: ws, Key: r.Key})
-		if errors.Is(err, pgx.ErrNoRows) {
-			return d, unknown
-		}
-		if err != nil {
-			return d, err
-		}
-		d.Title = t.Key + " " + t.Title
-		d.Body = fmt.Sprintf("# %s %s\n\nStatus: %s\nPriority: %s\n\n%s\n", t.Key, t.Title, t.Status, t.Priority, t.DescriptionMd)
-		return d, nil
 	case "artifact", "section", "page":
 		if r.Selection != nil {
 			return d, bad("only a canvas ref has a selection")

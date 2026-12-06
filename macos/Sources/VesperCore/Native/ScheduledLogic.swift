@@ -438,7 +438,6 @@ public enum ScheduledLogic {
         public var instructions: String
         public var workflowId: String?
         public var personaId: String?
-        public var project: String?
         public var spaceId: String?
         public var chatId: String?
         public var connectorIds: [String]
@@ -465,7 +464,6 @@ public enum ScheduledLogic {
                 instructions: "",
                 workflowId: nil,
                 personaId: nil,
-                project: nil,
                 spaceId: nil,
                 chatId: nil,
                 connectorIds: [],
@@ -502,7 +500,6 @@ public enum ScheduledLogic {
                 instructions: task.instructions,
                 workflowId: task.workflowId,
                 personaId: task.personaId,
-                project: task.project,
                 spaceId: task.spaceId,
                 chatId: task.chatId,
                 connectorIds: task.connectorIds,
@@ -543,7 +540,6 @@ public enum ScheduledLogic {
                 monthDay: monthDay,
                 name: name.trimmingCharacters(in: .whitespacesAndNewlines),
                 personaId: kind == .customApp ? nil : personaId,
-                project: kind == .customApp ? nil : project,
                 revision: revision,
                 spaceId: kind == .customApp ? nil : spaceId,
                 timezone: timezone.trimmingCharacters(in: .whitespacesAndNewlines),

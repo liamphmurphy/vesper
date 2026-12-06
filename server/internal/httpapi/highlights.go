@@ -15,12 +15,8 @@ func (s *Server) GetHighlights(ctx context.Context, req api.GetHighlightsRequest
 	if p.To.Time.Before(p.From.Time) || p.To.Time.Sub(p.From.Time) >= costMaxDays*24*time.Hour {
 		return nil, apperr.Invalid("to", "choose a range of 1 to 366 days")
 	}
-	project := p.Project
-	if project != nil && *project == "" {
-		project = nil
-	}
 	rows, err := s.Q.HighlightsBuckets(ctx, store.HighlightsBucketsParams{
-		WorkspaceID: ws, UserID: u.ID, FromTime: p.From.Time, UntilTime: p.To.Time.AddDate(0, 0, 1), ProjectKey: project,
+		WorkspaceID: ws, UserID: u.ID, FromTime: p.From.Time, UntilTime: p.To.Time.AddDate(0, 0, 1),
 	})
 	if err != nil {
 		return nil, err

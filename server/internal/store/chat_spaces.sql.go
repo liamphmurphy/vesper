@@ -161,7 +161,7 @@ func (q *Queries) ChatSpaceStats(ctx context.Context, ids []uuid.UUID) ([]ChatSp
 }
 
 const chatSpacesByIDs = `-- name: ChatSpacesByIDs :many
-SELECT id, workspace_id, user_id, name, description, color, instructions, persona_id, project_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel FROM chat_spaces WHERE id = ANY($1::uuid[]) AND workspace_id = $2 AND user_id = $3
+SELECT id, workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel FROM chat_spaces WHERE id = ANY($1::uuid[]) AND workspace_id = $2 AND user_id = $3
 `
 
 type ChatSpacesByIDsParams struct {
@@ -188,7 +188,6 @@ func (q *Queries) ChatSpacesByIDs(ctx context.Context, arg ChatSpacesByIDsParams
 			&i.Color,
 			&i.Instructions,
 			&i.PersonaID,
-			&i.ProjectID,
 			&i.ConnectorIds,
 			&i.SpaceMemory,
 			&i.CreatedAt,
@@ -259,7 +258,7 @@ const createAppSpace = `-- name: CreateAppSpace :one
 INSERT INTO chat_spaces (workspace_id, user_id, name, description, color, instructions, connector_ids, space_memory, app)
 VALUES ($1, $2, $3, $4, $5, $6, '{}', true, $7::text)
 ON CONFLICT (workspace_id, user_id, app) WHERE app IS NOT NULL DO UPDATE SET updated_at = chat_spaces.updated_at
-RETURNING id, workspace_id, user_id, name, description, color, instructions, persona_id, project_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel
+RETURNING id, workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel
 `
 
 type CreateAppSpaceParams struct {
@@ -293,7 +292,6 @@ func (q *Queries) CreateAppSpace(ctx context.Context, arg CreateAppSpaceParams) 
 		&i.Color,
 		&i.Instructions,
 		&i.PersonaID,
-		&i.ProjectID,
 		&i.ConnectorIds,
 		&i.SpaceMemory,
 		&i.CreatedAt,
@@ -310,9 +308,9 @@ func (q *Queries) CreateAppSpace(ctx context.Context, arg CreateAppSpaceParams) 
 }
 
 const createChatSpace = `-- name: CreateChatSpace :one
-INSERT INTO chat_spaces (workspace_id, user_id, name, description, color, instructions, persona_id, project_id, connector_ids, space_memory)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::uuid[], $10)
-RETURNING id, workspace_id, user_id, name, description, color, instructions, persona_id, project_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel
+INSERT INTO chat_spaces (workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8::uuid[], $9)
+RETURNING id, workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel
 `
 
 type CreateChatSpaceParams struct {
@@ -323,7 +321,6 @@ type CreateChatSpaceParams struct {
 	Color        string
 	Instructions string
 	PersonaID    *uuid.UUID
-	ProjectID    *uuid.UUID
 	ConnectorIds []uuid.UUID
 	SpaceMemory  bool
 }
@@ -337,7 +334,6 @@ func (q *Queries) CreateChatSpace(ctx context.Context, arg CreateChatSpaceParams
 		arg.Color,
 		arg.Instructions,
 		arg.PersonaID,
-		arg.ProjectID,
 		arg.ConnectorIds,
 		arg.SpaceMemory,
 	)
@@ -351,7 +347,6 @@ func (q *Queries) CreateChatSpace(ctx context.Context, arg CreateChatSpaceParams
 		&i.Color,
 		&i.Instructions,
 		&i.PersonaID,
-		&i.ProjectID,
 		&i.ConnectorIds,
 		&i.SpaceMemory,
 		&i.CreatedAt,
@@ -641,7 +636,7 @@ func (q *Queries) DeleteChatSpaceTask(ctx context.Context, arg DeleteChatSpaceTa
 
 const getAppSpace = `-- name: GetAppSpace :one
 
-SELECT id, workspace_id, user_id, name, description, color, instructions, persona_id, project_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel FROM chat_spaces WHERE workspace_id = $1 AND user_id = $2 AND app = $3::text
+SELECT id, workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel FROM chat_spaces WHERE workspace_id = $1 AND user_id = $2 AND app = $3::text
 `
 
 type GetAppSpaceParams struct {
@@ -664,7 +659,6 @@ func (q *Queries) GetAppSpace(ctx context.Context, arg GetAppSpaceParams) (ChatS
 		&i.Color,
 		&i.Instructions,
 		&i.PersonaID,
-		&i.ProjectID,
 		&i.ConnectorIds,
 		&i.SpaceMemory,
 		&i.CreatedAt,
@@ -681,7 +675,7 @@ func (q *Queries) GetAppSpace(ctx context.Context, arg GetAppSpaceParams) (ChatS
 }
 
 const getChatSpace = `-- name: GetChatSpace :one
-SELECT id, workspace_id, user_id, name, description, color, instructions, persona_id, project_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel FROM chat_spaces WHERE id = $1 AND workspace_id = $2 AND user_id = $3
+SELECT id, workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel FROM chat_spaces WHERE id = $1 AND workspace_id = $2 AND user_id = $3
 `
 
 type GetChatSpaceParams struct {
@@ -702,7 +696,6 @@ func (q *Queries) GetChatSpace(ctx context.Context, arg GetChatSpaceParams) (Cha
 		&i.Color,
 		&i.Instructions,
 		&i.PersonaID,
-		&i.ProjectID,
 		&i.ConnectorIds,
 		&i.SpaceMemory,
 		&i.CreatedAt,
@@ -719,7 +712,7 @@ func (q *Queries) GetChatSpace(ctx context.Context, arg GetChatSpaceParams) (Cha
 }
 
 const getChatSpaceByID = `-- name: GetChatSpaceByID :one
-SELECT id, workspace_id, user_id, name, description, color, instructions, persona_id, project_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel FROM chat_spaces WHERE id = $1
+SELECT id, workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel FROM chat_spaces WHERE id = $1
 `
 
 // For a chat's own space, whose owner is the chat's creator.
@@ -735,7 +728,6 @@ func (q *Queries) GetChatSpaceByID(ctx context.Context, id uuid.UUID) (ChatSpace
 		&i.Color,
 		&i.Instructions,
 		&i.PersonaID,
-		&i.ProjectID,
 		&i.ConnectorIds,
 		&i.SpaceMemory,
 		&i.CreatedAt,
@@ -1361,7 +1353,7 @@ func (q *Queries) ListChatSpaceTasks(ctx context.Context, spaceID uuid.UUID) ([]
 }
 
 const listChatSpaces = `-- name: ListChatSpaces :many
-SELECT id, workspace_id, user_id, name, description, color, instructions, persona_id, project_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel FROM chat_spaces WHERE workspace_id = $1 AND user_id = $2 AND app IS NULL ORDER BY created_at, id
+SELECT id, workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel FROM chat_spaces WHERE workspace_id = $1 AND user_id = $2 AND app IS NULL ORDER BY created_at, id
 `
 
 type ListChatSpacesParams struct {
@@ -1390,7 +1382,6 @@ func (q *Queries) ListChatSpaces(ctx context.Context, arg ListChatSpacesParams) 
 			&i.Color,
 			&i.Instructions,
 			&i.PersonaID,
-			&i.ProjectID,
 			&i.ConnectorIds,
 			&i.SpaceMemory,
 			&i.CreatedAt,
@@ -1551,7 +1542,7 @@ func (q *Queries) RenameSpaceKnowledgeLinksPage(ctx context.Context, arg RenameS
 }
 
 const setChatSpace = `-- name: SetChatSpace :one
-UPDATE chat_sessions SET space_id = $1 WHERE id = $2 RETURNING id, workspace_id, project_id, title, created_by, agent_id, harness, model, current_run_id, state, archived, revision, created_at, updated_at, last_message_at, persona_id, repo_url, effort, speaker_persona_id, queued_persona_ids, relay_turns, relay_limit, interrupt_message_id, last_read_seq, hidden, connector_ids, space_id, work_branches, commit_email, secret_ids, temporary, pending_repo_url, parent_chat_id, auto_model, anchor_message_id, second_opinion, last_assistant_seq, compact_pending, compact_focus, auto_rollover_tokens, forked_from_chat_id, forked_from_message_id, local_only, parent_coordinator_chat_id, coordinator_state, coordinator_brief, coordinator_tier, coordinator_resolution_note, coordinator_digest, token_budget_cap, budget_paused_reason
+UPDATE chat_sessions SET space_id = $1 WHERE id = $2 RETURNING id, workspace_id, title, created_by, agent_id, harness, model, current_run_id, state, archived, revision, created_at, updated_at, last_message_at, persona_id, repo_url, effort, speaker_persona_id, queued_persona_ids, relay_turns, relay_limit, interrupt_message_id, last_read_seq, hidden, connector_ids, space_id, work_branches, commit_email, secret_ids, temporary, pending_repo_url, parent_chat_id, auto_model, anchor_message_id, second_opinion, last_assistant_seq, compact_pending, compact_focus, auto_rollover_tokens, forked_from_chat_id, forked_from_message_id, local_only, parent_coordinator_chat_id, coordinator_state, coordinator_brief, coordinator_tier, coordinator_resolution_note, coordinator_digest, token_budget_cap, budget_paused_reason
 `
 
 type SetChatSpaceParams struct {
@@ -1565,7 +1556,6 @@ func (q *Queries) SetChatSpace(ctx context.Context, arg SetChatSpaceParams) (Cha
 	err := row.Scan(
 		&i.ID,
 		&i.WorkspaceID,
-		&i.ProjectID,
 		&i.Title,
 		&i.CreatedBy,
 		&i.AgentID,
@@ -1625,12 +1615,11 @@ UPDATE chat_spaces SET
   color = coalesce($3, color),
   instructions = coalesce($4, instructions),
   persona_id = CASE WHEN $5::bool THEN NULL ELSE coalesce($6, persona_id) END,
-  project_id = CASE WHEN $7::bool THEN NULL ELSE coalesce($8, project_id) END,
-  connector_ids = coalesce($9::uuid[], connector_ids),
-  space_memory = coalesce($10, space_memory),
+  connector_ids = coalesce($7::uuid[], connector_ids),
+  space_memory = coalesce($8, space_memory),
   updated_at = now()
-WHERE id = $11 AND workspace_id = $12 AND user_id = $13
-RETURNING id, workspace_id, user_id, name, description, color, instructions, persona_id, project_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel
+WHERE id = $9 AND workspace_id = $10 AND user_id = $11
+RETURNING id, workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel
 `
 
 type UpdateChatSpaceParams struct {
@@ -1640,8 +1629,6 @@ type UpdateChatSpaceParams struct {
 	Instructions *string
 	ClearPersona bool
 	PersonaID    *uuid.UUID
-	ClearProject bool
-	ProjectID    *uuid.UUID
 	ConnectorIds []uuid.UUID
 	SpaceMemory  *bool
 	ID           uuid.UUID
@@ -1649,8 +1636,7 @@ type UpdateChatSpaceParams struct {
 	UserID       uuid.UUID
 }
 
-// Absent fields keep their value. clear_persona and clear_project reset those
-// defaults (the default persona; no project).
+// Absent fields keep their value. clear_persona resets the default persona.
 func (q *Queries) UpdateChatSpace(ctx context.Context, arg UpdateChatSpaceParams) (ChatSpace, error) {
 	row := q.db.QueryRow(ctx, updateChatSpace,
 		arg.Name,
@@ -1659,8 +1645,6 @@ func (q *Queries) UpdateChatSpace(ctx context.Context, arg UpdateChatSpaceParams
 		arg.Instructions,
 		arg.ClearPersona,
 		arg.PersonaID,
-		arg.ClearProject,
-		arg.ProjectID,
 		arg.ConnectorIds,
 		arg.SpaceMemory,
 		arg.ID,
@@ -1677,7 +1661,6 @@ func (q *Queries) UpdateChatSpace(ctx context.Context, arg UpdateChatSpaceParams
 		&i.Color,
 		&i.Instructions,
 		&i.PersonaID,
-		&i.ProjectID,
 		&i.ConnectorIds,
 		&i.SpaceMemory,
 		&i.CreatedAt,

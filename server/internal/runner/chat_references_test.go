@@ -69,7 +69,7 @@ func TestChatImageJobUsesReferences(t *testing.T) {
 	p := e.persona("Artist", false, true)
 	e.referenceImage(blobs, "persona", &p.ID, "image/png", "persona-likeness")
 	e.referenceImage(blobs, "self", nil, "image/jpeg", "person-likeness")
-	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Project: "PAY", Title: "Art", PersonaID: &p.ID, Message: &runs.ChatMessageInput{Body: "image: us at the beach"}})
+	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Title: "Art", PersonaID: &p.ID, Message: &runs.ChatMessageInput{Body: "image: us at the beach"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +161,7 @@ func TestCodexChatGetsReferences(t *testing.T) {
 	p := e.persona("Artist", false, true)
 	e.referenceImage(blobs, "persona", &p.ID, "image/webp", "persona-likeness")
 	self := e.referenceImage(blobs, "self", nil, "image/png", "person-likeness")
-	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Project: "PAY", Title: "Art", PersonaID: &p.ID})
+	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Title: "Art", PersonaID: &p.ID})
 	if err != nil {
 		t.Fatal(err)
 	}

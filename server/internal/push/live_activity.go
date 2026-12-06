@@ -612,11 +612,9 @@ func (d *Dispatcher) queryLiveActivityRuns(ctx context.Context, workspaceID uuid
 			r.harness,
 			r.purpose,
 			coalesce(a.name, '')::text,
-			coalesce(t.key, '')::text,
+			''::text,
 			coalesce(cs.chat_id::text, wr.chat_id::text, rj.chat_id::text, lc.chat_id::text, '')::text,
 			coalesce(
-				nullif(trim(t.title), ''),
-				nullif(trim(ps.goal), ''),
 				nullif(trim(wr.name), ''),
 				nullif(trim(rj.title), ''),
 				nullif(trim(lc.topic), ''),
@@ -625,13 +623,11 @@ func (d *Dispatcher) queryLiveActivityRuns(ctx context.Context, workspaceID uuid
 			)::text,
 			r.started_at,
 			r.tool_calls,
-			coalesce(pl.steps_done, 0)::int,
-			coalesce(pl.steps_total, 0)::int,
-			coalesce(pl.current_step, '')::text
+			0::int,
+			0::int,
+			''::text
 		FROM runs r
 		LEFT JOIN agents a ON a.id = r.agent_id
-		LEFT JOIN tickets t ON t.id = r.ticket_id
-		LEFT JOIN planning_sessions ps ON ps.run_id = r.id
 		LEFT JOIN LATERAL (
 			SELECT w.name, w.chat_id
 			FROM workflow_steps ws
@@ -663,22 +659,7 @@ func (d *Dispatcher) queryLiveActivityRuns(ctx context.Context, workspaceID uuid
 			ORDER BY (c.current_run_id = r.id) DESC
 			LIMIT 1
 		) cs ON true
-		LEFT JOIN LATERAL (
-			SELECT
-				count(*)::int AS steps_total,
-				count(*) FILTER (WHERE p.state IN ('done', 'skipped'))::int AS steps_done,
-				coalesce((
-					SELECT p2.text
-					FROM plan_steps p2
-					WHERE p2.run_id = r.id AND p2.state = 'current'
-					ORDER BY p2.position
-					LIMIT 1
-				), '') AS current_step
-			FROM plan_steps p
-			WHERE p.run_id = r.id
-		) pl ON true
 		WHERE r.workspace_id = $1
-		  AND r.parent_run_id IS NULL
 		  AND (
 			r.state IN ('queued', 'starting', 'running', 'waiting', 'paused', 'waiting_for_quota')
 			OR r.id = ANY($2::uuid[])

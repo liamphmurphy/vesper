@@ -23,9 +23,9 @@ UPDATE agent_tokens SET revoked_at = now()
 WHERE id = $1 AND agent_id = $2 AND revoked_at IS NULL;
 
 -- name: UpsertSecret :one
-INSERT INTO secrets (id, workspace_id, project_id, name, grants_scope, nonce, ciphertext, created_by_user_id)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-ON CONFLICT (workspace_id, coalesce(project_id, '00000000-0000-0000-0000-000000000000'::uuid), name) DO UPDATE
+INSERT INTO secrets (id, workspace_id, name, grants_scope, nonce, ciphertext, created_by_user_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
+ON CONFLICT (workspace_id, name) DO UPDATE
 SET grants_scope = EXCLUDED.grants_scope, nonce = EXCLUDED.nonce, ciphertext = EXCLUDED.ciphertext,
     created_by_user_id = EXCLUDED.created_by_user_id
 RETURNING *;
@@ -33,17 +33,13 @@ RETURNING *;
 -- name: FindSecret :one
 SELECT * FROM secrets
 WHERE workspace_id = $1 AND name = $2
-  AND (project_id IS NULL OR project_id = sqlc.narg(project_id))
--- A project's own secret beats the workspace one.
-ORDER BY project_id IS NULL
 LIMIT 1;
 
 -- name: ListSecrets :many
-SELECT s.id, s.project_id, s.name, s.grants_scope, s.created_at, s.updated_at, s.last_used_at,
-       p.key AS project_key, p.name AS project_name, p.color AS project_color
-FROM secrets s LEFT JOIN projects p ON p.id = s.project_id
-WHERE s.workspace_id = $1
-ORDER BY s.project_id NULLS FIRST, s.name;
+SELECT id, name, grants_scope, created_at, updated_at, last_used_at
+FROM secrets
+WHERE workspace_id = $1
+ORDER BY name;
 
 -- name: DeleteSecret :execrows
 DELETE FROM secrets WHERE id = $1 AND workspace_id = $2;
@@ -59,4 +55,4 @@ SELECT EXISTS (SELECT 1 FROM secrets WHERE workspace_id = $1 AND name = $2)::boo
 -- Metadata only: an opaque version of the workspace-level secret's stored value.
 -- The AES-GCM nonce is fresh on every write and untouched by reads, unlike
 -- updated_at, which last_used_at bumps on every reveal. Not secret.
-SELECT encode(nonce, 'hex') FROM secrets WHERE workspace_id = $1 AND name = $2 AND project_id IS NULL;
+SELECT encode(nonce, 'hex') FROM secrets WHERE workspace_id = $1 AND name = $2;

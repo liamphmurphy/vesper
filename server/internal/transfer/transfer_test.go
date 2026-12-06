@@ -118,7 +118,7 @@ func (m *memBlobs) EnsureBucket(_ context.Context, bucket string) error {
 func seed(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	ctx := t.Context()
-	var ws, project, user, agent, version, ticket, run string
+	var ws, user, agent, version, chat, run string
 	q := func(dst any, sql string, args ...any) {
 		t.Helper()
 		if err := pool.QueryRow(ctx, sql, args...).Scan(dst); err != nil {
@@ -133,22 +133,20 @@ func seed(t *testing.T, pool *pgxpool.Pool) {
 	}
 	q(&ws, `INSERT INTO workspaces(name,slug) VALUES('Acme','acme') RETURNING id`)
 	q(&user, `INSERT INTO users(workspace_id,name,email,initials,password_hash) VALUES($1,'Ann','ann@example.com','A','x') RETURNING id`, ws)
-	q(&project, `INSERT INTO projects(workspace_id,key,name,color) VALUES($1,'PRJ','Project, "quoted"','#123456') RETURNING id`, ws)
 	q(&agent, `INSERT INTO agents(workspace_id,name,handle) VALUES($1,'A','atlas') RETURNING id`, ws)
 	q(&version, `INSERT INTO agent_definition_versions(agent_id,version,spec) VALUES($1,1,'{"model":"m","tools":["a","b"]}') RETURNING id`, agent)
 	x(`UPDATE agents SET current_definition_version_id=$2 WHERE id=$1`, agent, version)
+	q(&chat, `INSERT INTO chat_sessions(workspace_id,title,created_by,agent_id,harness,model) VALUES($1,'Chat, "quoted"',$2,$3,'claude-code','m') RETURNING id`, ws, user, agent)
 	for n := 1; n <= 3; n++ {
-		desc := "Ticket " + fmt.Sprint(n) + "\nwith a newline, a comma, a \"quote\" and unicode: héllo ✓"
-		q(&ticket, `INSERT INTO tickets(workspace_id,project_id,number,key,title,status,description_md,assignee_agent_id) VALUES($1,$2,$3,$4,'T','todo',$5,$6) RETURNING id`,
-			ws, project, n, fmt.Sprintf("PRJ-%d", n), desc, agent)
+		body := "Message " + fmt.Sprint(n) + "\nwith a newline, a comma, a \"quote\" and unicode: héllo ✓"
+		x(`INSERT INTO chat_messages(session_id,seq,role,body_md) VALUES($1,$2,'user',$3)`, chat, n, body)
 	}
-	// NULL and an empty string must stay different through CSV.
-	x(`UPDATE tickets SET branch = '' WHERE number = 2`)
-	x(`UPDATE tickets SET branch = NULL WHERE number = 3`)
-	x(`INSERT INTO comments(workspace_id,ticket_id,author_type,author_id,body_md) VALUES($1,$2,'user',$3,'looks good')`, ws, ticket, user)
 	x(`INSERT INTO memories(workspace_id,user_id,title,tags) VALUES($1,$2,'Prefers metric','{a,"b c",""}')`, ws, user)
-	q(&run, `INSERT INTO runs(workspace_id,ticket_id,agent_id,mode,state,resolved_spec,harness,model,purpose,definition_version_id)
-		VALUES($1,$2,$3,'managed','completed','{"k":[1,2,{"x":null}]}','claude-code','m','ticket',$4) RETURNING id`, ws, ticket, agent, version)
+	// NULL and an empty string must stay different through CSV.
+	q(&run, `INSERT INTO runs(workspace_id,agent_id,mode,state,resolved_spec,harness,model,purpose,definition_version_id,outcome)
+		VALUES($1,$2,'managed','completed','{"k":[1,2,{"x":null}]}','claude-code','m','chat',$3,'') RETURNING id`, ws, agent, version)
+	x(`INSERT INTO runs(workspace_id,agent_id,mode,state,resolved_spec,harness,model,purpose,definition_version_id,outcome)
+		VALUES($1,$2,'managed','completed','{}','claude-code','m','chat',$3,NULL)`, ws, agent, version)
 	for range 3 {
 		x(`INSERT INTO run_events(run_id,type,payload) VALUES($1,'message','{"n":1}')`, run)
 	}
@@ -271,7 +269,7 @@ func TestRoundTrip(t *testing.T) {
 			t.Errorf("table %s differs:\n source: %q\n target: %q", table, rows, got[table])
 		}
 	}
-	for _, table := range []string{"tickets", "agents", "agent_definition_versions", "runs", "run_events", "memories", "comments", "personas"} {
+	for _, table := range []string{"chat_sessions", "chat_messages", "agents", "agent_definition_versions", "runs", "run_events", "memories", "personas"} {
 		if len(want[table]) == 0 {
 			t.Errorf("seed left %s empty, so the round trip proves nothing about it", table)
 		}
@@ -329,8 +327,8 @@ func TestImportIntoUnmigratedDatabase(t *testing.T) {
 	if v < m.SchemaVersion {
 		t.Errorf("target is at schema %d, below the export's %d", v, m.SchemaVersion)
 	}
-	if want, got := dump(t, src), dump(t, dst); !slices.Equal(want["tickets"], got["tickets"]) || len(got["tickets"]) != 3 {
-		t.Errorf("tickets differ after import: %q vs %q", want["tickets"], got["tickets"])
+	if want, got := dump(t, src), dump(t, dst); !slices.Equal(want["chat_messages"], got["chat_messages"]) || len(got["chat_messages"]) != 3 {
+		t.Errorf("chat_messages differ after import: %q vs %q", want["chat_messages"], got["chat_messages"])
 	}
 }
 
@@ -391,9 +389,9 @@ func TestLoadOrderPutsParentsFirstAndBreaksCycles(t *testing.T) {
 	for i, tb := range schema.Tables {
 		pos[tb.Name] = i
 	}
-	if pos["workspaces"] > pos["tickets"] || pos["projects"] > pos["tickets"] || pos["tickets"] > pos["comments"] {
-		t.Errorf("parents must load before children: workspaces=%d projects=%d tickets=%d comments=%d",
-			pos["workspaces"], pos["projects"], pos["tickets"], pos["comments"])
+	if pos["workspaces"] > pos["users"] || pos["users"] > pos["memories"] || pos["runs"] > pos["run_events"] {
+		t.Errorf("parents must load before children: workspaces=%d users=%d memories=%d runs=%d run_events=%d",
+			pos["workspaces"], pos["users"], pos["memories"], pos["runs"], pos["run_events"])
 	}
 	// agents <-> agent_definition_versions is a real cycle: it breaks at one side only.
 	var agentKeys int
@@ -452,7 +450,7 @@ func TestImportRefusals(t *testing.T) {
 		if _, err := (&transfer.Exporter{Pool: src, Blobs: newMemBlobs(), SecretsKey: key}).Export(t.Context(), &buf); err != nil {
 			t.Fatal(err)
 		}
-		bad := corruptEntry(t, buf.Bytes(), "db/tickets.csv")
+		bad := corruptEntry(t, buf.Bytes(), "db/chat_messages.csv")
 		dst := testdb.NewUnmigrated(t)
 		err := (&transfer.Importer{Pool: dst, Blobs: newMemBlobs(), SecretsKey: key}).Import(t.Context(), bad)
 		if err == nil {
@@ -495,7 +493,7 @@ func corruptEntry(t *testing.T, archive []byte, name string) *zip.Reader {
 		body, _ := io.ReadAll(rc)
 		rc.Close()
 		if f.Name == name {
-			body = bytes.Replace(body, []byte("Ticket"), []byte("Ticket!"), 1)
+			body = bytes.Replace(body, []byte("Message"), []byte("Message!"), 1)
 		}
 		w, _ := zw.Create(f.Name)
 		_, _ = w.Write(body)
@@ -798,15 +796,15 @@ func TestImportSkipsLegacyExcludedCustomAppMedia(t *testing.T) {
 	if err := (&transfer.Importer{Pool: dst, Blobs: dstBlobs}).Import(ctx, legacyZR); err != nil {
 		t.Fatalf("import legacy archive: %v", err)
 	}
-	var appsCount, mediaCount, ticketsCount int
+	var appsCount, mediaCount, msgsCount int
 	if err := dst.QueryRow(ctx, `SELECT count(*) FROM custom_apps WHERE id = $1`, appID).Scan(&appsCount); err != nil || appsCount != 1 {
 		t.Errorf("dst custom_apps count = %d (%v), want 1", appsCount, err)
 	}
 	if err := dst.QueryRow(ctx, `SELECT count(*) FROM custom_app_media`).Scan(&mediaCount); err != nil || mediaCount != 0 {
 		t.Errorf("dst custom_app_media count = %d (%v), want 0", mediaCount, err)
 	}
-	if err := dst.QueryRow(ctx, `SELECT count(*) FROM tickets`).Scan(&ticketsCount); err != nil || ticketsCount != 3 {
-		t.Errorf("dst tickets count = %d (%v), want 3", ticketsCount, err)
+	if err := dst.QueryRow(ctx, `SELECT count(*) FROM chat_messages`).Scan(&msgsCount); err != nil || msgsCount != 3 {
+		t.Errorf("dst chat_messages count = %d (%v), want 3", msgsCount, err)
 	}
 	if _, err := dstBlobs.Get(ctx, "artifacts", "a/one.png"); err != nil {
 		t.Errorf("dst missing a/one.png: %v", err)
