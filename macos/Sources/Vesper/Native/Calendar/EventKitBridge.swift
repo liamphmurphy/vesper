@@ -44,11 +44,20 @@ struct EventKitSyncCounts: Sendable, Equatable {
 
 /// Bridges Apple's native EventKit (`EKEventStore`) with the Vesper Calendar API:
 /// requests permissions, pushes local Calendar events & Reminders into Vesper,
-/// writes back approved persona proposals into Apple Calendar / Reminders, and
-/// auto-debounces syncs when `.EKEventStoreChanged` fires.
+/// applies the changes Vesper queued for Apple (creates, edits, deletes, completions)
+/// and acknowledges them, and auto-debounces syncs when `.EKEventStoreChanged` fires.
+///
+/// One shared bridge runs for the whole app once Apple access was granted, so changes
+/// made in Vesper (by the person, a persona or the iOS companion) reach Apple without
+/// the Calendar screen being open.
 @MainActor
 @Observable
 final class EventKitBridge {
+    static let shared = EventKitBridge()
+
+    /// Catches Vesper changes whose live notification was missed (for example while asleep).
+    static let backgroundSyncInterval: Duration = .seconds(300)
+
     static let calendarFullAccessUsageKey = "NSCalendarsFullAccessUsageDescription"
     static let calendarLegacyUsageKey = "NSCalendarsUsageDescription"
     static let remindersFullAccessUsageKey = "NSRemindersFullAccessUsageDescription"
@@ -61,9 +70,12 @@ final class EventKitBridge {
     private(set) var lastError: String? = nil
     private(set) var lastSyncedCounts = EventKitSyncCounts()
 
-    @ObservationIgnored private var writtenProposalIds: Set<String> = []
-    @ObservationIgnored private var lastApprovedCursor: Date? = nil
     @ObservationIgnored private var autoSyncClient: APIClient? = nil
+    @ObservationIgnored private var periodicSyncTask: Task<Void, Never>? = nil
+    /// Acknowledgements for changes already applied to Apple that didn't reach the server.
+    /// They go out before the next sync asks for work, or the server would hand the same
+    /// creates back and Apple would get duplicates.
+    @ObservationIgnored private var unsentAcks: [CalendarWritebackAck] = []
     @ObservationIgnored private var onSyncCompleted: (@MainActor (EventKitSyncResponse) -> Void)? = nil
     @ObservationIgnored private var debounceTask: Task<Void, Never>? = nil
     @ObservationIgnored private var suppressStoreChangedUntil: Date = .distantPast
@@ -198,6 +210,8 @@ final class EventKitBridge {
     func stopObserving() {
         debounceTask?.cancel()
         debounceTask = nil
+        periodicSyncTask?.cancel()
+        periodicSyncTask = nil
         autoSyncClient = nil
         onSyncCompleted = nil
         if let observer = storeChangedObserver {
@@ -206,8 +220,39 @@ final class EventKitBridge {
         }
     }
 
-    private func scheduleDebouncedSync() {
-        guard Date() >= suppressStoreChangedUntil else { return }
+    /// Keeps Apple and Vesper in step for the whole app session, once the person granted
+    /// access earlier. Never prompts: a first-time grant happens from the Calendar screen.
+    func startBackgroundSync(using client: APIClient) {
+        if periodicSyncTask != nil, autoSyncClient === client { return }
+        refreshAuthorizationStatus()
+        guard calendarAuth.isAuthorized || remindersAuth.isAuthorized else { return }
+        startObserving(using: client, onSynced: onSyncCompleted)
+        periodicSyncTask?.cancel()
+        periodicSyncTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: Self.backgroundSyncInterval)
+                guard !Task.isCancelled, let self, let client = self.autoSyncClient else { return }
+                _ = await self.syncNow(using: client)
+            }
+        }
+        syncSoon()
+    }
+
+    /// The Calendar screen's reload hook; the background sync keeps running after it closes.
+    func setSyncCompletedHandler(_ handler: (@MainActor (EventKitSyncResponse) -> Void)?) {
+        onSyncCompleted = handler
+    }
+
+    /// Syncs shortly, e.g. when the server says Vesper queued a change for Apple. Unlike a
+    /// store-changed notification this isn't an echo of our own write, so it isn't suppressed.
+    func syncSoon() {
+        scheduleDebouncedSync(respectingSuppression: false)
+    }
+
+    private func scheduleDebouncedSync(respectingSuppression: Bool = true) {
+        if respectingSuppression {
+            guard Date() >= suppressStoreChangedUntil else { return }
+        }
         guard autoSyncClient != nil else { return }
         debounceTask?.cancel()
         debounceTask = Task { @MainActor [weak self] in
@@ -218,8 +263,8 @@ final class EventKitBridge {
     }
 
     /// Reads Apple Calendar events in `[-daysBack, +daysForward]` and Apple Reminders,
-    /// pushes them to Vesper via `CalendarAPI.syncEventKit`, and writes back any approved
-    /// `create_event` / `create_reminder` proposals returned by the server.
+    /// pushes them to Vesper via `CalendarAPI.syncEventKit`, applies the Vesper changes the
+    /// server returns to Apple, and acknowledges each one.
     @discardableResult
     func syncNow(
         using client: APIClient,
@@ -266,16 +311,33 @@ final class EventKitBridge {
             windowEnd: calendarAuth.isAuthorized ? CalendarLogic.isoString(from: windowEnd) : nil,
             events: eventPayloads,
             reminders: reminderPayloads,
-            pruneMissingReminders: remindersAuth.isAuthorized,
-            approvedSince: lastApprovedCursor.map { CalendarLogic.isoString(from: $0) }
+            pruneMissingReminders: remindersAuth.isAuthorized
         )
 
         do {
+            if !unsentAcks.isEmpty {
+                _ = try await client.send(CalendarAPI.ackEventKitWritebacks(CalendarWritebackAckBody(results: unsentAcks)))
+                unsentAcks = []
+            }
             let response = try await client.send(CalendarAPI.syncEventKit(request))
-            let writtenBack = writeBackApprovedProposals(response.approvedProposals)
+            let acks = applyWritebacks(response.writebacks)
+            if !acks.isEmpty {
+                do {
+                    _ = try await client.send(CalendarAPI.ackEventKitWritebacks(CalendarWritebackAckBody(results: acks)))
+                } catch {
+                    unsentAcks = acks
+                    throw error
+                }
+            }
+            let writtenBack = acks.filter(\.ok).count
+            if let failed = acks.first(where: { !$0.ok }), let message = failed.error {
+                lastError = "Couldn't update Apple: \(message)"
+            } else if response.writebacksFailed > 0 {
+                let n = response.writebacksFailed
+                lastError = "\(n) Vesper change\(n == 1 ? "" : "s") couldn't be written to Apple Calendar or Reminders."
+            }
 
             lastSyncedAt = Date()
-            lastApprovedCursor = APIDate.parse(response.syncedAt) ?? Date()
             lastSyncedCounts = EventKitSyncCounts(
                 eventsUpserted: response.eventsUpserted,
                 eventsDeleted: response.eventsDeleted,
@@ -406,7 +468,8 @@ final class EventKitBridge {
                     timezone: ev.timeZone?.identifier ?? TimeZone.current.identifier,
                     status: Self.mapEventStatus(ev.status),
                     attendees: attendees.isEmpty ? nil : attendees,
-                    recurrenceRule: ev.recurrenceRules?.first?.description
+                    recurrenceRule: ev.recurrenceRules?.first?.description,
+                    lastModifiedAt: ev.lastModifiedDate.map { isoFormatter.string(from: $0) }
                 )
             )
         }
@@ -470,143 +533,197 @@ final class EventKitBridge {
                     dueAt: dueISO,
                     priority: rem.priority,
                     completed: rem.isCompleted,
-                    completedAt: completedISO
+                    completedAt: completedISO,
+                    lastModifiedAt: rem.lastModifiedDate.map { isoFormatter.string(from: $0) }
                 )
             )
         }
         return out
     }
 
-    private func writeBackApprovedProposals(_ proposals: [CalendarProposal]) -> Int {
-        guard !proposals.isEmpty else { return 0 }
-        var written = 0
-
-        for proposal in proposals where !writtenProposalIds.contains(proposal.id) {
-            switch proposal.kind {
-            case "create_event":
+    /// Applies the changes Vesper queued for Apple and returns one acknowledgement per change
+    /// attempted. Changes for a store without access are left queued, unacknowledged.
+    private func applyWritebacks(_ writebacks: [CalendarWriteback]) -> [CalendarWritebackAck] {
+        guard !writebacks.isEmpty else { return [] }
+        var acks: [CalendarWritebackAck] = []
+        for wb in writebacks {
+            switch wb.itemKind {
+            case "event":
                 guard calendarAuth.isAuthorized else { continue }
-                if writeEventProposal(proposal) {
-                    writtenProposalIds.insert(proposal.id)
-                    written += 1
-                }
-            case "create_reminder":
+                acks.append(applyEventWriteback(wb))
+            case "reminder":
                 guard remindersAuth.isAuthorized else { continue }
-                if writeReminderProposal(proposal) {
-                    writtenProposalIds.insert(proposal.id)
-                    written += 1
-                }
+                acks.append(applyReminderWriteback(wb))
             default:
-                writtenProposalIds.insert(proposal.id)
+                acks.append(.failed(wb, "Unknown item kind \(wb.itemKind)"))
             }
         }
-
-        if written > 0 {
+        if acks.contains(where: \.ok) {
+            // Our own saves fire .EKEventStoreChanged; don't answer them with another sync.
             suppressStoreChangedUntil = Date().addingTimeInterval(3.0)
         }
-        return written
+        return acks
     }
 
-    private func writeEventProposal(_ proposal: CalendarProposal) -> Bool {
-        let payload = proposal.payload
-        guard let title = payload["title"]?.stringValue, !title.isEmpty,
-              let startISO = payload["start_at"]?.stringValue,
-              let startDate = APIDate.parse(startISO)
-        else {
-            return false
-        }
-
-        let allDay: Bool = {
-            if case .bool(let b) = payload["all_day"] { return b }
-            return false
-        }()
-        let endDate: Date = {
-            if let endISO = payload["end_at"]?.stringValue, let parsed = APIDate.parse(endISO), parsed > startDate {
-                return parsed
+    private func applyEventWriteback(_ wb: CalendarWriteback) -> CalendarWritebackAck {
+        do {
+            switch wb.op {
+            case "create":
+                guard let event = wb.event else { return .failed(wb, "Missing event") }
+                let ekEvent = EKEvent(eventStore: eventStore)
+                guard let target = writableCalendar(named: event.calendarName, for: .event)
+                    ?? eventStore.defaultCalendarForNewEvents
+                else {
+                    return .failed(wb, "No Apple calendar accepts new events")
+                }
+                ekEvent.calendar = target
+                guard fill(ekEvent, from: event) else { return .failed(wb, "Invalid event dates") }
+                try eventStore.save(ekEvent, span: .thisEvent, commit: true)
+                guard let id = ekEvent.eventIdentifier ?? ekEvent.calendarItemExternalIdentifier else {
+                    return .failed(wb, "Apple didn't return an identifier for the new event")
+                }
+                return .applied(wb, externalId: id, calendarName: target.title)
+            case "update":
+                guard let event = wb.event else { return .failed(wb, "Missing event") }
+                // Already gone from Apple: its next sync removes it from Vesper too.
+                guard let ekEvent = findEvent(externalId: wb.externalId) else { return .applied(wb) }
+                guard ekEvent.calendar?.allowsContentModifications ?? false else {
+                    return .failed(wb, "“\(ekEvent.calendar?.title ?? "Calendar")” is read-only in Apple Calendar")
+                }
+                if event.calendarName.caseInsensitiveCompare(ekEvent.calendar?.title ?? "") != .orderedSame,
+                   let moved = writableCalendar(named: event.calendarName, for: .event) {
+                    ekEvent.calendar = moved
+                }
+                guard fill(ekEvent, from: event) else { return .failed(wb, "Invalid event dates") }
+                try eventStore.save(ekEvent, span: .thisEvent, commit: true)
+                return .applied(wb)
+            case "delete":
+                guard let ekEvent = findEvent(externalId: wb.externalId) else { return .applied(wb) }
+                try eventStore.remove(ekEvent, span: .thisEvent, commit: true)
+                return .applied(wb)
+            default:
+                return .failed(wb, "Unknown change \(wb.op)")
             }
-            return startDate.addingTimeInterval(allDay ? 86_400 : 3600)
-        }()
+        } catch {
+            return .failed(wb, error.localizedDescription)
+        }
+    }
 
-        let targetCalendar: EKCalendar? = {
-            if let requested = payload["calendar_name"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !requested.isEmpty,
-               let match = eventStore.calendars(for: .event).first(where: {
-                   $0.allowsContentModifications && $0.title.caseInsensitiveCompare(requested) == .orderedSame
-               }) {
-                return match
+    private func applyReminderWriteback(_ wb: CalendarWriteback) -> CalendarWritebackAck {
+        do {
+            switch wb.op {
+            case "create":
+                guard let reminder = wb.reminder else { return .failed(wb, "Missing reminder") }
+                guard let list = writableCalendar(named: reminder.listName, for: .reminder)
+                    ?? eventStore.defaultCalendarForNewReminders()
+                else {
+                    return .failed(wb, "No Apple Reminders list accepts new reminders")
+                }
+                let ekReminder = EKReminder(eventStore: eventStore)
+                ekReminder.calendar = list
+                fill(ekReminder, from: reminder)
+                try eventStore.save(ekReminder, commit: true)
+                return .applied(wb, externalId: ekReminder.calendarItemIdentifier, calendarName: list.title)
+            case "update":
+                guard let reminder = wb.reminder else { return .failed(wb, "Missing reminder") }
+                guard let ekReminder = eventStore.calendarItem(withIdentifier: wb.externalId) as? EKReminder else {
+                    return .applied(wb)
+                }
+                guard ekReminder.calendar?.allowsContentModifications ?? false else {
+                    return .failed(wb, "“\(ekReminder.calendar?.title ?? "Reminders")” is read-only in Apple Reminders")
+                }
+                if reminder.listName.caseInsensitiveCompare(ekReminder.calendar?.title ?? "") != .orderedSame,
+                   let moved = writableCalendar(named: reminder.listName, for: .reminder) {
+                    ekReminder.calendar = moved
+                }
+                fill(ekReminder, from: reminder)
+                try eventStore.save(ekReminder, commit: true)
+                return .applied(wb)
+            case "delete":
+                guard let ekReminder = eventStore.calendarItem(withIdentifier: wb.externalId) as? EKReminder else {
+                    return .applied(wb)
+                }
+                try eventStore.remove(ekReminder, commit: true)
+                return .applied(wb)
+            default:
+                return .failed(wb, "Unknown change \(wb.op)")
             }
-            return eventStore.defaultCalendarForNewEvents
-        }()
-        guard let targetCalendar else { return false }
+        } catch {
+            return .failed(wb, error.localizedDescription)
+        }
+    }
 
-        let ekEvent = EKEvent(eventStore: eventStore)
-        ekEvent.calendar = targetCalendar
-        ekEvent.title = title
-        ekEvent.startDate = startDate
-        ekEvent.endDate = endDate
-        ekEvent.isAllDay = allDay
-        ekEvent.location = payload["location"]?.stringValue
-        if let lat = payload["location_lat"]?.doubleValue,
-           let lng = payload["location_lng"]?.doubleValue {
-            let locTitle = payload["location_title"]?.stringValue ?? payload["location"]?.stringValue ?? title
-            let structured = EKStructuredLocation(title: locTitle)
-            structured.geoLocation = CLLocation(latitude: lat, longitude: lng)
-            ekEvent.structuredLocation = structured
+    private func writableCalendar(named name: String, for type: EKEntityType) -> EKCalendar? {
+        let wanted = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !wanted.isEmpty else { return nil }
+        return eventStore.calendars(for: type).first {
+            $0.allowsContentModifications && $0.title.caseInsensitiveCompare(wanted) == .orderedSame
         }
-        ekEvent.notes = payload["notes"]?.stringValue
-        if let urlString = payload["url"]?.stringValue, let url = URL(string: urlString) {
-            ekEvent.url = url
+    }
+
+    /// Finds the Apple event (or the one occurrence of a repeating event) an external ID names.
+    private func findEvent(externalId: String) -> EKEvent? {
+        let (baseId, occurrenceStart) = CalendarLogic.splitOccurrenceExternalId(externalId)
+        guard let occurrenceStart else {
+            return eventStore.event(withIdentifier: baseId)
+                ?? eventStore.calendarItems(withExternalIdentifier: baseId).compactMap { $0 as? EKEvent }.first
         }
-        if let tzID = payload["timezone"]?.stringValue, let tz = TimeZone(identifier: tzID) {
+        let seconds = Int64(occurrenceStart.timeIntervalSince1970)
+        let predicate = eventStore.predicateForEvents(
+            withStart: occurrenceStart.addingTimeInterval(-1),
+            end: occurrenceStart.addingTimeInterval(1),
+            calendars: nil
+        )
+        return eventStore.events(matching: predicate).first { ev in
+            guard let start = ev.startDate else { return false }
+            let id = ev.eventIdentifier ?? ev.calendarItemExternalIdentifier ?? ""
+            return id == baseId && Int64(start.timeIntervalSince1970.rounded(.towardZero)) == seconds
+        }
+    }
+
+    /// Copies Vesper's event onto an Apple event. Returns false for unusable dates.
+    private func fill(_ ekEvent: EKEvent, from event: CalendarEvent) -> Bool {
+        guard let start = APIDate.parse(event.startAt) else { return false }
+        let end = APIDate.parse(event.endAt).flatMap { $0 > start ? $0 : nil }
+            ?? start.addingTimeInterval(event.allDay ? 86_400 : 3600)
+        ekEvent.title = event.title
+        ekEvent.notes = event.notes.isEmpty ? nil : event.notes
+        ekEvent.isAllDay = event.allDay
+        ekEvent.startDate = start
+        ekEvent.endDate = end
+        if !event.allDay, let tz = TimeZone(identifier: event.timezone) {
             ekEvent.timeZone = tz
         }
-
-        do {
-            try eventStore.save(ekEvent, span: .thisEvent, commit: true)
-            return true
-        } catch {
-            lastError = "Write-back event failed: \(error.localizedDescription)"
-            return false
+        ekEvent.url = event.url.isEmpty ? nil : URL(string: event.url)
+        if let lat = event.locationLat, let lng = event.locationLng {
+            let title = [event.locationTitle, event.location, event.title].first { !$0.isEmpty } ?? event.title
+            let structured = EKStructuredLocation(title: title)
+            structured.geoLocation = CLLocation(latitude: lat, longitude: lng)
+            ekEvent.structuredLocation = structured
+            ekEvent.location = event.location.isEmpty ? nil : event.location
+        } else {
+            ekEvent.structuredLocation = nil
+            ekEvent.location = event.location.isEmpty ? nil : event.location
         }
+        return true
     }
 
-    private func writeReminderProposal(_ proposal: CalendarProposal) -> Bool {
-        let payload = proposal.payload
-        guard let title = payload["title"]?.stringValue, !title.isEmpty else {
-            return false
-        }
-
-        let targetList: EKCalendar? = {
-            if let requested = payload["list_name"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !requested.isEmpty,
-               let match = eventStore.calendars(for: .reminder).first(where: {
-                   $0.allowsContentModifications && $0.title.caseInsensitiveCompare(requested) == .orderedSame
-               }) {
-                return match
+    /// Copies Vesper's reminder onto an Apple reminder. An unchanged due date is left alone,
+    /// so a date-only Apple reminder doesn't turn into one due at midnight.
+    private func fill(_ ekReminder: EKReminder, from reminder: CalendarReminder) {
+        ekReminder.title = reminder.title
+        ekReminder.notes = reminder.notes.isEmpty ? nil : reminder.notes
+        ekReminder.priority = max(0, min(9, reminder.priority))
+        let calendar = Calendar.current
+        let current = ekReminder.dueDateComponents.flatMap { calendar.date(from: $0) }
+        let wanted = reminder.dueAt.flatMap(APIDate.parse)
+        if current != wanted {
+            ekReminder.dueDateComponents = wanted.map {
+                calendar.dateComponents([.year, .month, .day, .hour, .minute], from: $0)
             }
-            return eventStore.defaultCalendarForNewReminders()
-        }()
-        guard let targetList else { return false }
-
-        let ekReminder = EKReminder(eventStore: eventStore)
-        ekReminder.calendar = targetList
-        ekReminder.title = title
-        ekReminder.notes = payload["notes"]?.stringValue
-        if case .int(let prio) = payload["priority"] {
-            ekReminder.priority = max(0, min(9, prio))
         }
-        if let dueISO = payload["due_at"]?.stringValue, let dueDate = APIDate.parse(dueISO) {
-            ekReminder.dueDateComponents = Calendar.current.dateComponents(
-                [.year, .month, .day, .hour, .minute],
-                from: dueDate
-            )
-        }
-
-        do {
-            try eventStore.save(ekReminder, commit: true)
-            return true
-        } catch {
-            lastError = "Write-back reminder failed: \(error.localizedDescription)"
-            return false
+        if ekReminder.isCompleted != reminder.completed {
+            ekReminder.isCompleted = reminder.completed
         }
     }
 
