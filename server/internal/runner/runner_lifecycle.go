@@ -29,6 +29,7 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/speech"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/tracker"
+	"github.com/liamphmurphy/vesper/server/internal/vmdeps"
 	"github.com/liamphmurphy/vesper/server/internal/warroom"
 )
 
@@ -163,7 +164,17 @@ type Runner struct {
 	// OnHeartbeat runs after a heartbeat succeeds; vesper app uses it to
 	// clear its startup flag once the runner is visible in LiveRunners.
 	OnHeartbeat func()
-	Log         *slog.Logger
+	// NixpkgsResolver resolves configured NixOS channels (e.g. nixos-unstable)
+	// against Hydra on startup bootstrap and periodic sweeps. Nil disables
+	// automatic upstream resolution (used on fake runners and unit tests).
+	NixpkgsResolver vmdeps.ChannelResolver
+	// NixCacheMaxAge and NixCacheMaxBytes configure periodic host Nix cache LRU
+	// eviction (0 uses microvm defaults; negative disables that bound).
+	NixCacheMaxAge   time.Duration
+	NixCacheMaxBytes int64
+	// NixpkgsNow overrides time.Now for nixpkgs refresh & cache LRU tests.
+	NixpkgsNow func() time.Time
+	Log        *slog.Logger
 
 	mu     sync.Mutex
 	active int
@@ -177,6 +188,12 @@ type Runner struct {
 	gcSweeping atomic.Bool
 	// scheduling keeps Run to one scheduled tick in flight off the poll loop.
 	scheduling atomic.Bool
+	// cacheJobBusy serializes runner_cache_jobs so prewarm/prune jobs never boot-storm microVMs.
+	cacheJobBusy atomic.Bool
+	// nixpkgsRefreshing prevents startup bootstrap and sweepGC from resolving concurrently.
+	nixpkgsRefreshing atomic.Bool
+	// lastNixLRUAt stores UnixNano of the last periodic cache-nix LRU sweep.
+	lastNixLRUAt atomic.Int64
 	// listenerUp reports whether the Postgres LISTEN connection is active, so
 	// Run can safely back off to IdlePoll while idle.
 	listenerUp atomic.Bool
@@ -250,9 +267,13 @@ func (r *Runner) Run(ctx context.Context) error {
 	if err := r.Recover(ctx); err != nil {
 		return err
 	}
+	// Hydrate persisted (or self-healed) nixpkgs pin before booting spares,
+	// playgrounds, or dev workspaces, then kick off async Hydra bootstrap.
+	r.syncNixpkgsRevFromDB(ctx)
 	if w, ok := r.Backend.(SpareWarmer); ok {
 		w.WarmSpares() // after Recover, which clears spares a previous runner left
 	}
+	r.refreshNixpkgsAsync(ctx)
 	r.expireModelListings(ctx)
 	r.ServePlaygrounds(ctx)
 	r.InitDevWorkspaces(ctx)

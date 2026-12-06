@@ -371,6 +371,20 @@ type CalendarSource struct {
 	UpdatedAt    time.Time
 }
 
+type CalendarWriteback struct {
+	ID          uuid.UUID
+	WorkspaceID uuid.UUID
+	UserID      uuid.UUID
+	ItemKind    string
+	Op          string
+	ItemID      uuid.UUID
+	ExternalID  string
+	QueuedAt    time.Time
+	Attempts    int32
+	LastError   string
+	CreatedAt   time.Time
+}
+
 type ChatAttachment struct {
 	ID          uuid.UUID
 	WorkspaceID uuid.UUID

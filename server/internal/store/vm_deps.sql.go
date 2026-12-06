@@ -541,6 +541,35 @@ func (q *Queries) ListRecentRunnerCacheJobs(ctx context.Context, workspaceID uui
 	return items, nil
 }
 
+const listWorkspacesVMDepsConfig = `-- name: ListWorkspacesVMDepsConfig :many
+SELECT id, vm_deps_config FROM workspaces ORDER BY created_at ASC
+`
+
+type ListWorkspacesVMDepsConfigRow struct {
+	ID           uuid.UUID
+	VmDepsConfig json.RawMessage
+}
+
+func (q *Queries) ListWorkspacesVMDepsConfig(ctx context.Context) ([]ListWorkspacesVMDepsConfigRow, error) {
+	rows, err := q.db.Query(ctx, listWorkspacesVMDepsConfig)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListWorkspacesVMDepsConfigRow{}
+	for rows.Next() {
+		var i ListWorkspacesVMDepsConfigRow
+		if err := rows.Scan(&i.ID, &i.VmDepsConfig); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const setPersonaVMDeps = `-- name: SetPersonaVMDeps :one
 UPDATE personas
 SET vm_deps = $1::jsonb, revision = revision + 1, updated_at = now()

@@ -3,11 +3,14 @@ package runner
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -22,13 +25,19 @@ import (
 type stubDepBackend struct {
 	*Fake
 
-	mu             sync.Mutex
-	installedCalls []stubInstallCall
-	prewarmed      []string
-	pruned         []string
-	dockerProxies  []string
-	nixpkgsRev     string
-	stats          microvm.CacheStats
+	mu              sync.Mutex
+	installedCalls  []stubInstallCall
+	prewarmed       []string
+	batchedPrewarms [][]string
+	pruned          []string
+	lruPruneCalls   int
+	lruMaxAge       time.Duration
+	lruMaxBytes     int64
+	dockerProxies   []string
+	nixpkgsRev      string
+	stats           microvm.CacheStats
+	activeCacheJobs atomic.Int32
+	maxCacheJobs    atomic.Int32
 }
 
 type stubInstallCall struct {
@@ -59,11 +68,48 @@ func (b *stubDepBackend) ListRunNixPackages(_ context.Context, _ string) ([]stri
 }
 
 func (b *stubDepBackend) PrewarmNixPackage(_ context.Context, _, attr string) (vmdeps.PackageProgress, error) {
+	cur := b.activeCacheJobs.Add(1)
+	defer b.activeCacheJobs.Add(-1)
+	for {
+		prev := b.maxCacheJobs.Load()
+		if cur <= prev || b.maxCacheJobs.CompareAndSwap(prev, cur) {
+			break
+		}
+	}
 	b.mu.Lock()
 	b.prewarmed = append(b.prewarmed, attr)
 	b.stats.NixClosures++
 	b.mu.Unlock()
 	return vmdeps.PackageProgress{Name: attr, Status: "installed", CacheState: "miss"}, nil
+}
+
+func (b *stubDepBackend) PrewarmNixPackages(_ context.Context, _ string, pkgs []string) (vmdeps.RequestProgress, error) {
+	cur := b.activeCacheJobs.Add(1)
+	defer b.activeCacheJobs.Add(-1)
+	for {
+		prev := b.maxCacheJobs.Load()
+		if cur <= prev || b.maxCacheJobs.CompareAndSwap(prev, cur) {
+			break
+		}
+	}
+	b.mu.Lock()
+	b.batchedPrewarms = append(b.batchedPrewarms, append([]string(nil), pkgs...))
+	b.stats.NixClosures += len(pkgs)
+	b.mu.Unlock()
+	out := make([]vmdeps.PackageProgress, 0, len(pkgs))
+	for _, p := range pkgs {
+		out = append(out, vmdeps.PackageProgress{Name: p, Status: "installed", CacheState: "miss"})
+	}
+	return vmdeps.RequestProgress{Packages: out, Message: "batched prewarm"}, nil
+}
+
+func (b *stubDepBackend) PruneCacheLRU(_ string, maxAge time.Duration, maxBytes int64) (int64, int, error) {
+	b.mu.Lock()
+	b.lruPruneCalls++
+	b.lruMaxAge = maxAge
+	b.lruMaxBytes = maxBytes
+	b.mu.Unlock()
+	return 1024, 2, nil
 }
 
 func (b *stubDepBackend) CacheStats() microvm.CacheStats {
@@ -343,5 +389,172 @@ func TestVMDepsTickRunsCacheJobsAndUpdatesHeartbeat(t *testing.T) {
 	}
 	if got.NixClosures != 2 || got.TotalBytes != 2048 {
 		t.Fatalf("unexpected heartbeat cache_stats: %+v", got)
+	}
+	if stub.maxCacheJobs.Load() > 1 {
+		t.Fatalf("cache jobs must run serialized, saw max concurrency %d", stub.maxCacheJobs.Load())
+	}
+}
+
+type stubChannelResolver struct {
+	mu      sync.Mutex
+	calls   int
+	channel string
+	rev     string
+	err     error
+}
+
+func (s *stubChannelResolver) ResolveChannel(_ context.Context, channel string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.calls++
+	s.channel = channel
+	if s.err != nil {
+		return "", s.err
+	}
+	return s.rev, nil
+}
+
+func TestNixpkgsAutoRefreshBootstrapCadenceAndBatchedToolboxPrewarm(t *testing.T) {
+	t.Parallel()
+	pool := testdb.New(t)
+	ctx := context.Background()
+	if _, err := seed.Run(ctx, pool, seed.Options{Demo: true}); err != nil {
+		t.Fatal(err)
+	}
+	q := store.New(pool)
+	me, err := q.GetLocalUser(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed a workspace with the legacy bogus SHA + toolbox so we verify self-heal + bootstrap.
+	legacyCfg := []byte(`{"nixpkgs_channel":"nixos-25.05","nixpkgs_rev":"` + vmdeps.LegacyInvalidNixpkgsRev + `","approved_toolbox":["jq","rustc"]}`)
+	if _, err := q.SetWorkspaceVMDepsConfig(ctx, store.SetWorkspaceVMDepsConfigParams{
+		ID:           me.WorkspaceID,
+		VmDepsConfig: legacyCfg,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	const rev1 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const rev2 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	clock := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	stub := &stubDepBackend{Fake: &Fake{Dir: t.TempDir()}}
+	resolver := &stubChannelResolver{err: errors.New("offline")}
+
+	r := &Runner{
+		Cfg:             Config{ID: "runner-nixpkgs-test"},
+		Pool:            pool,
+		Backend:         stub,
+		NixpkgsResolver: resolver,
+		NixpkgsNow:      func() time.Time { return clock },
+		Log:             slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+
+	// 1. Startup hydration self-heals to the compiled-in real fallback before network.
+	r.syncNixpkgsRevFromDB(ctx)
+	if stub.nixpkgsRev != vmdeps.DefaultNixpkgsRev {
+		t.Fatalf("startup sync rev = %q, want fallback %q", stub.nixpkgsRev, vmdeps.DefaultNixpkgsRev)
+	}
+
+	// 2. Offline bootstrap logs warning, keeps fallback, leaves PinnedAt nil for retry.
+	r.refreshNixpkgsPins(ctx)
+	if resolver.calls != 1 || resolver.channel != "nixos-unstable" {
+		t.Fatalf("expected 1 offline lookup on nixos-unstable, got calls=%d ch=%q", resolver.calls, resolver.channel)
+	}
+	if stub.nixpkgsRev != vmdeps.DefaultNixpkgsRev {
+		t.Fatalf("offline refresh changed rev to %q", stub.nixpkgsRev)
+	}
+
+	// 3. Online bootstrap resolves rev1, persists previous rev, updates backend, and queues 1 batched prewarm job.
+	resolver.err = nil
+	resolver.rev = rev1
+	r.refreshNixpkgsPins(ctx)
+	if stub.nixpkgsRev != rev1 {
+		t.Fatalf("backend rev = %q, want %q", stub.nixpkgsRev, rev1)
+	}
+	rawCfg, err := q.GetWorkspaceVMDepsConfig(ctx, me.WorkspaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed := vmdeps.ParseWorkspaceConfig(rawCfg)
+	if parsed.NixpkgsRev != rev1 || parsed.PreviousNixpkgsRev != vmdeps.DefaultNixpkgsRev || parsed.PinnedAt == nil {
+		t.Fatalf("unexpected persisted config after bootstrap: %+v", parsed)
+	}
+
+	// Drain the queued batched toolbox prewarm job and ensure it ran in one batched call.
+	r.tickRunnerCacheJobs(ctx)
+	r.wg.Wait()
+	if len(stub.batchedPrewarms) != 1 || !slices.Equal(stub.batchedPrewarms[0], []string{"jq", "rustc"}) {
+		t.Fatalf("expected single batched prewarm [jq rustc], got %+v", stub.batchedPrewarms)
+	}
+
+	// 4. Before 14 days elapse, sweep must not hit Hydra again.
+	clock = clock.Add(10 * 24 * time.Hour)
+	resolver.rev = rev2
+	r.refreshNixpkgsPins(ctx)
+	if resolver.calls != 2 {
+		t.Fatalf("expected no refresh at day 10 (calls=%d, want 2)", resolver.calls)
+	}
+
+	// 5. After 14 days elapse, sweep advances to rev2 and saves rev1 for rollback.
+	clock = clock.Add(4 * 24 * time.Hour)
+	r.refreshNixpkgsPins(ctx)
+	if resolver.calls != 3 || stub.nixpkgsRev != rev2 {
+		t.Fatalf("expected day-14 refresh to %q, got calls=%d rev=%q", rev2, resolver.calls, stub.nixpkgsRev)
+	}
+	rawCfg, err = q.GetWorkspaceVMDepsConfig(ctx, me.WorkspaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed = vmdeps.ParseWorkspaceConfig(rawCfg)
+	if parsed.NixpkgsRev != rev2 || parsed.PreviousNixpkgsRev != rev1 {
+		t.Fatalf("expected rev2 with previous=rev1, got %+v", parsed)
+	}
+
+	// 6. Disabling auto_update stops future sweeps even after another 30 days.
+	parsed.AutoUpdate = false
+	b, _ := json.Marshal(parsed)
+	if _, err := q.SetWorkspaceVMDepsConfig(ctx, store.SetWorkspaceVMDepsConfigParams{ID: me.WorkspaceID, VmDepsConfig: b}); err != nil {
+		t.Fatal(err)
+	}
+	clock = clock.Add(30 * 24 * time.Hour)
+	r.refreshNixpkgsPins(ctx)
+	if resolver.calls != 3 {
+		t.Fatalf("auto_update=false should skip Hydra lookup (calls=%d, want 3)", resolver.calls)
+	}
+}
+
+func TestNixCacheLRUSweepThrottledHourly(t *testing.T) {
+	t.Parallel()
+	pool := testdb.New(t)
+	ctx := context.Background()
+	clock := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	stub := &stubDepBackend{Fake: &Fake{Dir: t.TempDir()}}
+	r := &Runner{
+		Cfg:        Config{ID: "runner-lru-test"},
+		Pool:       pool,
+		Backend:    stub,
+		NixpkgsNow: func() time.Time { return clock },
+		Log:        slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+
+	r.pruneNixCacheLRU(ctx)
+	if stub.lruPruneCalls != 1 || stub.lruMaxAge != microvm.DefaultNixCacheMaxAge || stub.lruMaxBytes != microvm.DefaultNixCacheMaxBytes {
+		t.Fatalf("first LRU sweep = calls=%d age=%v bytes=%d", stub.lruPruneCalls, stub.lruMaxAge, stub.lruMaxBytes)
+	}
+
+	// Calling again 20 minutes later is throttled.
+	clock = clock.Add(20 * time.Minute)
+	r.pruneNixCacheLRU(ctx)
+	if stub.lruPruneCalls != 1 {
+		t.Fatalf("expected hourly throttle, got calls=%d", stub.lruPruneCalls)
+	}
+
+	// Calling after 1 hour runs again.
+	clock = clock.Add(45 * time.Minute)
+	r.pruneNixCacheLRU(ctx)
+	if stub.lruPruneCalls != 2 {
+		t.Fatalf("expected second LRU sweep after 1h, got calls=%d", stub.lruPruneCalls)
 	}
 }
