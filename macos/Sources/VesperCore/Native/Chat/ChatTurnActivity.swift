@@ -1329,7 +1329,7 @@ public struct ChatTurnActivity: Sendable, Equatable {
             return ChatStatusInfo(kind: .writingCode, phrase: "writing code")
         case "shell", "Bash", "bash", "exec_command", "shell_command", "run_command":
             let cmd = input["command"]?.stringValue ?? input["cmd"]?.stringValue ?? input["CommandLine"]?.stringValue ?? ""
-            return shellStatus(cmd)
+            return ShellCommandActivity.status(of: cmd)
         case replyBlockTool:
             return replyBlockStatus(input["kind"]?.stringValue ?? "")
         default:
@@ -1381,7 +1381,7 @@ public struct ChatTurnActivity: Sendable, Equatable {
                 return clean
             }
             let cmd = input["command"]?.stringValue ?? input["cmd"]?.stringValue ?? input["CommandLine"]?.stringValue ?? ""
-            return trimmedSingleLine(cmd, maxLength: 52)
+            return trimmedSingleLine(ShellCommandActivity.unwrapped(cmd), maxLength: 52)
         case "WebSearch", "web_search", "websearch":
             let q = input["query"]?.stringValue ?? input["q"]?.stringValue
             return q.flatMap { trimmedSingleLine($0, maxLength: 48) }
@@ -2852,28 +2852,6 @@ public struct ChatTurnActivity: Sendable, Equatable {
             }
         }
         return (steps, false)
-    }
-
-    private static func shellStatus(_ command: String) -> ChatStatusInfo {
-        let c = command.lowercased()
-        if c.contains(".vesper-run/outbox") || c.contains(".lazyagents/outbox") { return ChatStatusInfo(kind: .image, phrase: "saving the image") }
-        if c.contains("git ") && c.contains(" push") { return ChatStatusInfo(kind: .push, phrase: "pushing its branch") }
-        if c.contains("git ") && c.contains(" commit") { return ChatStatusInfo(kind: .commit, phrase: "committing changes") }
-        if c.contains("gh pr") { return ChatStatusInfo(kind: .pullRequest, phrase: "preparing a pull request") }
-        if c.contains("go test") || c.contains("npm test") || c.contains("npm run test") || c.contains("pytest") || c.contains("cargo test") || c.contains("swift test") {
-            return ChatStatusInfo(kind: .tests, phrase: "running tests")
-        }
-        if c.contains("npm ci") || c.contains("npm install") || c.contains("pip install") {
-            return ChatStatusInfo(kind: .install, phrase: "installing dependencies")
-        }
-        if c.contains("go build") || c.contains("go vet") || c.contains("npm run build") || c.contains("cargo build") || c.contains("swift build") {
-            return ChatStatusInfo(kind: .build, phrase: "checking the build")
-        }
-        if c.contains("git ") { return ChatStatusInfo(kind: .repoHistory, phrase: "looking over the repository") }
-        if c.hasPrefix("rg ") || c.hasPrefix("grep ") || c.hasPrefix("find ") {
-            return ChatStatusInfo(kind: .searchingCode, phrase: "searching the code")
-        }
-        return ChatStatusInfo(kind: .terminal, phrase: "working in the terminal")
     }
 
     private static func replyBlockStatus(_ kind: String) -> ChatStatusInfo {
