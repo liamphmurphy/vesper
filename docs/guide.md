@@ -197,8 +197,9 @@ home directory (harness sessions, the SSH key) stays in the VM's disk.
   turning the setting off leaves existing folders where they are.
 - **The folder goes away with the workspace.** Completed runs and chats idle for
   `RUNNER_CHAT_IDLE_TTL_S` are cleaned up as usual. Unpushed work is pushed to a
-  `vesper-checkpoint/...` branch first, so edits of yours that it hasn't pushed
-  are saved there.
+  hidden `refs/vesper/checkpoints/...` ref first, so edits of yours that it
+  hasn't pushed are saved there. It isn't a branch, so GitHub's branch list
+  doesn't show it; `git fetch origin refs/vesper/checkpoints/...` gets it.
 - **Edit between turns when you can.** While a turn runs, the agent writes to the
   same files, so expect your editor's "file changed" prompts. Running git at
   the same time as the agent can hit `index.lock`.
@@ -522,7 +523,7 @@ Upgrading from the removed `local` backend keeps your chats. A chat whose
 session was there continues on Docker in a new session with its recent messages (the last 40, up to
 24,000 characters in total), and says so in the chat. Its old workspace stays
 with the backend that made it. Before any chat workspace is removed, unpushed
-work goes to a `vesper-checkpoint/chat/<run>` branch. If that push fails the
+work goes to a hidden `refs/vesper/checkpoints/chat/...` ref. If that push fails the
 workspace is kept, and files with nowhere to push stay on disk.
 
 `RUNNER_BACKEND=fake` is for tests and disposable instances only (the e2e

@@ -627,7 +627,7 @@ logs/                       vesper, Postgres, Next, guest serial consoles
   `desktop/src/main.ts` so `getDisplayMedia()` (`docs/dev/playgrounds.md:100`)
   captures playground tabs (`desktop/src/routing.ts:48`) inside Electron.
 - **Quit:** Warns if runs are active, checkpoints unpushed work to
-  `vesper-checkpoint/...` (`docs/guide.md:170`), shuts down VMs, stops Postgres,
+  the hidden ref `refs/vesper/checkpoints/...` (`docs/guide.md:170`), shuts down VMs, stops Postgres,
   and exits cleanly.
 - **Crash recovery:** Electron restarts `vesper app`; runner startup `Cleanup`
   reaps orphaned VM state directories.

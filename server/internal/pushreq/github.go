@@ -130,8 +130,10 @@ func (g *GitHub) do(ctx context.Context, method, path string, in, out any) error
 	return nil
 }
 
-func refPath(owner, name, branch string) string {
-	return "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(name) + "/git/refs/heads/" + escapeBranch(branch)
+// gitRefPath is the path of ref (a full ref, such as refs/heads/main) under
+// one of GitHub's git endpoints: "ref" to read it, "refs" to change it.
+func gitRefPath(owner, name, endpoint, ref string) string {
+	return "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(name) + "/git/" + endpoint + "/" + escapeBranch(strings.TrimPrefix(ref, "refs/"))
 }
 
 // escapeBranch keeps a branch's slashes: GitHub's ref endpoints take them as path segments.
@@ -145,19 +147,23 @@ func escapeBranch(branch string) string {
 
 // BranchSHA is the commit a branch points at, or "" when it doesn't exist.
 func (g *GitHub) BranchSHA(ctx context.Context, owner, name, branch string) (string, error) {
-	var ref struct {
+	return g.RefSHA(ctx, owner, name, "refs/heads/"+branch)
+}
+
+// RefSHA is the commit any full ref points at, or "" when it doesn't exist.
+func (g *GitHub) RefSHA(ctx context.Context, owner, name, ref string) (string, error) {
+	var out struct {
 		Object struct {
 			SHA string `json:"sha"`
 		} `json:"object"`
 	}
-	path := "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(name) + "/git/ref/heads/" + escapeBranch(branch)
-	if err := g.do(ctx, "GET", path, nil, &ref); err != nil {
+	if err := g.do(ctx, "GET", gitRefPath(owner, name, "ref", ref), nil, &out); err != nil {
 		if errors.Is(err, ErrNotFound) {
 			return "", nil
 		}
 		return "", err
 	}
-	return ref.Object.SHA, nil
+	return out.Object.SHA, nil
 }
 
 // CreateBranch makes branch at sha.
@@ -169,17 +175,30 @@ func (g *GitHub) CreateBranch(ctx context.Context, owner, name, branch, sha stri
 // FastForward moves branch to sha. GitHub refuses (422) unless sha descends
 // from the branch's tip: shipping never rewrites what's already there.
 func (g *GitHub) FastForward(ctx context.Context, owner, name, branch, sha string) error {
-	return g.do(ctx, "PATCH", refPath(owner, name, branch), map[string]any{"sha": sha, "force": false}, nil)
+	return g.do(ctx, "PATCH", gitRefPath(owner, name, "refs", "refs/heads/"+branch), map[string]any{"sha": sha, "force": false}, nil)
 }
 
 // DeleteBranch removes branch; one already gone is fine.
 func (g *GitHub) DeleteBranch(ctx context.Context, owner, name, branch string) error {
-	err := g.do(ctx, "DELETE", refPath(owner, name, branch), nil, nil)
+	return g.DeleteRef(ctx, owner, name, "refs/heads/"+branch)
+}
+
+// DeleteRef removes any full ref; one already gone is fine.
+func (g *GitHub) DeleteRef(ctx context.Context, owner, name, ref string) error {
+	err := g.do(ctx, "DELETE", gitRefPath(owner, name, "refs", ref), nil, nil)
 	var api *APIError
 	if errors.Is(err, ErrNotFound) || (errors.As(err, &api) && api.Status == http.StatusUnprocessableEntity) {
 		return nil
 	}
 	return err
+}
+
+// deleteCheckpoint removes a stored checkpoint or staging name wherever it
+// may be (see CheckpointRefs), best effort.
+func (g *GitHub) deleteCheckpoint(ctx context.Context, owner, name, stored string) {
+	for _, ref := range CheckpointRefs(stored) {
+		_ = g.DeleteRef(ctx, owner, name, ref)
+	}
 }
 
 // PullRequest is the part of one shipping and checkpoint cleanup report.

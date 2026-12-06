@@ -90,8 +90,8 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		reply(200, map[string]any{"errors": []map[string]any{{"message": "pull request not found"}}})
-	case r.Method == "GET" && strings.HasPrefix(p, repo+"/git/ref/heads/"):
-		sha, err := f.git("rev-parse", "--verify", "-q", "refs/heads/"+strings.TrimPrefix(p, repo+"/git/ref/heads/"))
+	case r.Method == "GET" && strings.HasPrefix(p, repo+"/git/ref/"):
+		sha, err := f.git("rev-parse", "--verify", "-q", "refs/"+strings.TrimPrefix(p, repo+"/git/ref/"))
 		if err != nil {
 			reply(404, map[string]any{"message": "Not Found"})
 			return
@@ -103,16 +103,16 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		reply(201, map[string]any{})
-	case r.Method == "PATCH" && strings.HasPrefix(p, repo+"/git/refs/heads/"):
-		ref := "refs/heads/" + strings.TrimPrefix(p, repo+"/git/refs/heads/")
+	case r.Method == "PATCH" && strings.HasPrefix(p, repo+"/git/refs/"):
+		ref := "refs/" + strings.TrimPrefix(p, repo+"/git/refs/")
 		if _, err := f.git("merge-base", "--is-ancestor", ref, in["sha"].(string)); err != nil {
 			reply(422, map[string]any{"message": "Update is not a fast forward"})
 			return
 		}
 		_, _ = f.git("update-ref", ref, in["sha"].(string))
 		reply(200, map[string]any{})
-	case r.Method == "DELETE" && strings.HasPrefix(p, repo+"/git/refs/heads/"):
-		_, _ = f.git("update-ref", "-d", "refs/heads/"+strings.TrimPrefix(p, repo+"/git/refs/heads/"))
+	case r.Method == "DELETE" && strings.HasPrefix(p, repo+"/git/refs/"):
+		_, _ = f.git("update-ref", "-d", "refs/"+strings.TrimPrefix(p, repo+"/git/refs/"))
 		w.WriteHeader(204)
 	case r.Method == "GET" && p == repo+"/pulls":
 		head := r.URL.Query().Get("head")
@@ -357,9 +357,12 @@ func TestChatPushRequestIsStagedThenShipped(t *testing.T) {
 	if !strings.Contains(string(staged.Files), "two.txt") || strings.Contains(string(staged.Files), "README.md") {
 		t.Fatalf("staged files must be the commits only, not uncommitted work: %s", staged.Files)
 	}
-	stagingSHA, err := gh.git("rev-parse", "refs/heads/"+pushreq.StagingBranch(req.ID))
+	stagingSHA, err := gh.git("rev-parse", pushreq.StagingBranch(req.ID))
 	if err != nil || stagingSHA != *staged.HeadSha {
-		t.Fatalf("staging branch = %q (%v), want %s", stagingSHA, err, *staged.HeadSha)
+		t.Fatalf("staging ref = %q (%v), want %s", stagingSHA, err, *staged.HeadSha)
+	}
+	if branches, _ := gh.git("for-each-ref", "--format=%(refname)", "refs/heads/"); strings.Contains(branches, "vesper") {
+		t.Fatalf("staging must not create a branch:\n%s", branches)
 	}
 	if _, err := gh.git("rev-parse", "--verify", "-q", "refs/heads/feat/push-me"); err == nil {
 		t.Fatal("nothing may reach the branch before the person approves")
@@ -378,8 +381,8 @@ func TestChatPushRequestIsStagedThenShipped(t *testing.T) {
 	if sha, _ := gh.git("rev-parse", "refs/heads/feat/push-me"); sha != *staged.HeadSha {
 		t.Fatalf("branch at %s, want %s", sha, *staged.HeadSha)
 	}
-	if _, err := gh.git("rev-parse", "--verify", "-q", "refs/heads/"+pushreq.StagingBranch(req.ID)); err == nil {
-		t.Fatal("the staging branch should be gone")
+	if _, err := gh.git("rev-parse", "--verify", "-q", pushreq.StagingBranch(req.ID)); err == nil {
+		t.Fatal("the staging ref should be gone")
 	}
 	if len(gh.pulls) != 1 || gh.pulls[0]["title"] != "Add new and two" || gh.pulls[0]["draft"] != true || gh.pulls[0]["base"] != "main" {
 		t.Fatalf("pulls = %+v", gh.pulls)
@@ -652,9 +655,14 @@ func setupAlphaChatEnv(t *testing.T) (env, string, *fakeGitHub, *httptest.Server
 	return e, bare, gh, srv, chat, ".vesper-run/repos/acme/alpha"
 }
 
+// listCheckpointRefs lists the chat and ticket checkpoints on bare, and fails
+// the test if Vesper pushed any of them, or a staged commit, as a branch.
 func listCheckpointRefs(t *testing.T, bare string) []string {
 	t.Helper()
-	out := gitIn(t, bare, "for-each-ref", "--format=%(refname:short)", "refs/heads/vesper-checkpoint/")
+	if branches := gitIn(t, bare, "for-each-ref", "--format=%(refname)", "refs/heads/vesper-checkpoint/"); strings.TrimSpace(branches) != "" {
+		t.Fatalf("checkpoints must be hidden refs, not branches:\n%s", branches)
+	}
+	out := gitIn(t, bare, "for-each-ref", "--format=%(refname)", pushreq.CheckpointRefPrefix)
 	if strings.TrimSpace(out) == "" {
 		return nil
 	}
@@ -688,7 +696,7 @@ func TestChatCheckpointDeletedAfterPendingPushShipped(t *testing.T) {
 	// Chat goes idle before the person approves the push card -> checkpoint created.
 	e.endIdleChat()
 	ckpts := listCheckpointRefs(t, bare)
-	if len(ckpts) != 1 || !strings.HasPrefix(ckpts[0], "vesper-checkpoint/chat/") {
+	if len(ckpts) != 1 || !strings.HasPrefix(ckpts[0], pushreq.CheckpointRefPrefix+"chat/") {
 		t.Fatalf("expected 1 chat checkpoint on bare, got %v", ckpts)
 	}
 	open, err := e.q.OpenChatCheckpoints(e.ctx, store.OpenChatCheckpointsParams{ChatID: chat.ID, RepoUrl: repoURL})
@@ -974,7 +982,7 @@ func TestPushBundleScriptBlocksWorkflowChangesBeforeRemotePush(t *testing.T) {
 	if out, err := runSh(dir, runner.BundleScript(work, "refs/heads/feat/readme", ".vesper-run/push/ok.bundle")); err != nil {
 		t.Fatalf("bundle ok: %v\n%s", err, out)
 	}
-	if out, err := runSh(dir, runner.PushBundleScript(".vesper-run/push/ok.bundle", filepath.Join(dir, "stage-ok.git"), remote, "vesper-checkpoint/push/ok", true, true)); err != nil {
+	if out, err := runSh(dir, runner.PushBundleScript(".vesper-run/push/ok.bundle", filepath.Join(dir, "stage-ok.git"), remote, pushreq.StagingPrefix+"ok", true, true)); err != nil {
 		t.Fatalf("PushBundleScript normal commit failed: %v\n%s", err, out)
 	}
 
@@ -994,7 +1002,7 @@ func TestPushBundleScriptBlocksWorkflowChangesBeforeRemotePush(t *testing.T) {
 	if out, err := runSh(dir, runner.BundleScript(work, "refs/heads/feat/evil-wf", ".vesper-run/push/wf.bundle")); err != nil {
 		t.Fatalf("bundle wf: %v\n%s", err, out)
 	}
-	out, err := runSh(dir, runner.PushBundleScript(".vesper-run/push/wf.bundle", filepath.Join(dir, "stage-wf.git"), remote, "vesper-checkpoint/push/wf", true, true))
+	out, err := runSh(dir, runner.PushBundleScript(".vesper-run/push/wf.bundle", filepath.Join(dir, "stage-wf.git"), remote, pushreq.StagingPrefix+"wf", true, true))
 	if err == nil {
 		t.Fatalf("expected PushBundleScript to refuse .github/workflows/ change, got success:\n%s", out)
 	}
@@ -1002,16 +1010,16 @@ func TestPushBundleScriptBlocksWorkflowChangesBeforeRemotePush(t *testing.T) {
 		t.Fatalf("expected refusal reason mentioning .github/workflows/, got: %q", runner.PushErrorDetail(out, err))
 	}
 	// Verify the ref was NEVER pushed to remote.
-	if refs := gitIn(t, remote, "for-each-ref", "refs/heads/vesper-checkpoint/push/wf"); strings.TrimSpace(refs) != "" {
+	if refs := gitIn(t, remote, "for-each-ref", pushreq.StagingPrefix+"wf"); strings.TrimSpace(refs) != "" {
 		t.Fatalf("staging ref leaked to remote despite workflow refusal: %q", refs)
 	}
 
 	// 3. Checkpoint push touching .github/workflows/ must also be refused before remote push.
-	out, err = runSh(dir, runner.PushCheckpointBundleScript(".vesper-run/push/wf.bundle", filepath.Join(dir, "stage-ckpt.git"), remote, "vesper-checkpoint/chat/wf", true))
+	out, err = runSh(dir, runner.PushCheckpointBundleScript(".vesper-run/push/wf.bundle", filepath.Join(dir, "stage-ckpt.git"), remote, pushreq.CheckpointRefPrefix+"chat/wf", true))
 	if err == nil {
 		t.Fatalf("expected PushCheckpointBundleScript to refuse .github/workflows/ change, got success:\n%s", out)
 	}
-	if refs := gitIn(t, remote, "for-each-ref", "refs/heads/vesper-checkpoint/chat/wf"); strings.TrimSpace(refs) != "" {
+	if refs := gitIn(t, remote, "for-each-ref", pushreq.CheckpointRefPrefix+"chat/wf"); strings.TrimSpace(refs) != "" {
 		t.Fatalf("checkpoint ref leaked to remote despite workflow refusal: %q", refs)
 	}
 }

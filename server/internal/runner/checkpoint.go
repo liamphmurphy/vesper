@@ -18,9 +18,6 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/store"
 )
 
-// checkpointPrefix namespaces the branches Vesper pushes on its own behalf.
-const checkpointPrefix = "vesper-checkpoint/"
-
 const (
 	checkpointPushed            = "vesper-checkpoint: pushed"
 	checkpointRemoteHas         = "vesper-checkpoint: remote-has"
@@ -46,25 +43,26 @@ func parseCheckpointMeta(out string) checkpointMeta {
 	}
 }
 
-// CheckpointBranch is per run, so only that run ever writes it and a retried
-// push may safely replace an earlier attempt.
-func CheckpointBranch(key string, runID uuid.UUID) string {
-	return checkpointPrefix + strings.ToLower(key) + "/" + runID.String()
+// CheckpointRef is where a run's unsaved work is pushed: a hidden ref, not a
+// branch (see pushreq.CheckpointRefPrefix). It is per run, so only that run
+// ever writes it and a retried push may safely replace an earlier attempt.
+func CheckpointRef(key string, runID uuid.UUID) string {
+	return pushreq.CheckpointRefPrefix + strings.ToLower(key) + "/" + runID.String()
 }
 
-// CheckpointScript pushes the workspace's unsaved work to branch: a commit of
+// CheckpointScript pushes the workspace's unsaved work to ref: a commit of
 // the working tree on top of HEAD, built with a scratch copy of the index so
 // the checkout is left as it was. The copy keeps AGENTS.md's skip-worktree bit,
 // so Vesper's own section is not saved. Work already on a real remote branch
 // needs no checkpoint; earlier checkpoints don't count as saved, so work
 // recovered from one survives another run. It prints nothing when there is
 // nothing to save, and checkpointPushed after a push.
-func CheckpointScript(branch string) string {
+func CheckpointScript(ref string) string {
 	var b strings.Builder
 	b.WriteString(checkpointCommit)
-	b.WriteString(`if [ "$commit" = "$(git rev-parse HEAD)" ] && [ -z "$(git rev-list -1 HEAD --not --exclude='origin/` + checkpointPrefix + `*' --remotes)" ]; then exit 0; fi` + "\n")
-	b.WriteString(`if remote_heads=$(git ls-remote --heads origin 2>/dev/null) && printf '%s\n' "$remote_heads" | grep -v '[[:space:]]refs/heads/` + checkpointPrefix + `' | grep -q "^${commit}[[:space:]]"; then echo '` + checkpointRemoteHas + `'; exit 0; fi` + "\n")
-	b.WriteString(`git push --quiet --no-verify origin "+$commit:refs/heads/"` + shellQuote(branch) + "\n")
+	b.WriteString(`if [ "$commit" = "$(git rev-parse HEAD)" ] && [ -z "$(git rev-list -1 HEAD --not --exclude='origin/` + pushreq.LegacyCheckpointPrefix + `*' --remotes)" ]; then exit 0; fi` + "\n")
+	b.WriteString(`if remote_heads=$(git ls-remote --heads origin 2>/dev/null) && printf '%s\n' "$remote_heads" | grep -v '[[:space:]]refs/heads/` + pushreq.LegacyCheckpointPrefix + `' | grep -q "^${commit}[[:space:]]"; then echo '` + checkpointRemoteHas + `'; exit 0; fi` + "\n")
+	b.WriteString(`git push --quiet --no-verify origin "+$commit:"` + shellQuote(ref) + "\n")
 	b.WriteString("echo '" + checkpointPushed + "'\n")
 	return b.String()
 }
@@ -163,7 +161,7 @@ func (r *Runner) checkpoint(ctx context.Context, runID uuid.UUID) error {
 	case !errors.Is(err, apperr.ErrNotFound) && !errors.Is(err, secrets.ErrNoKey):
 		return r.checkpointFailed(ctx, c, err)
 	}
-	branch := CheckpointBranch(c.ticket.Key, c.run.ID)
+	branch := CheckpointRef(c.ticket.Key, c.run.ID)
 	var out string
 	if r.usesHostGitAuth() {
 		out, err = r.pushCheckpointOnHost(ctx, c.run.ID, ".", branch, *c.project.RepoUrl, env["GH_TOKEN"], nil)
@@ -244,7 +242,7 @@ for f in * .[!.]* ..?*; do
 done`
 
 // checkpointChat saves a chat's work before its workspace is given up: a
-// coding chat's to a checkpoint branch. Files with nowhere to go stay on disk,
+// coding chat's to a checkpoint ref. Files with nowhere to go stay on disk,
 // and the run stops tracking them so the sweep doesn't keep retrying. An error
 // means the workspace must not be removed. A deleted chat's goes with it.
 func (r *Runner) checkpointChat(ctx context.Context, run store.Run) error {
@@ -283,7 +281,7 @@ func (r *Runner) checkpointChat(ctx context.Context, run store.Run) error {
 			}
 		}
 		for _, repo := range repos {
-			branch := CheckpointBranch(fmt.Sprintf("chat/%x", sha256.Sum256([]byte(repo.RepoUrl)))[:21], c.run.ID)
+			branch := CheckpointRef(fmt.Sprintf("chat/%x", sha256.Sum256([]byte(repo.RepoUrl)))[:21], c.run.ID)
 			out, e := r.pushChatCheckpoint(ctx, c, chat.ID, repo, branch, env)
 			if e != nil {
 				return r.checkpointFailed(ctx, c, e)
