@@ -3,6 +3,7 @@ package db_test
 import (
 	"context"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/liamphmurphy/vesper/server/internal/db"
@@ -165,5 +166,30 @@ func TestReadOnlyRolePrivilegesAndAllowlist(t *testing.T) {
 	}
 	if txRO != "on" {
 		t.Fatalf("default_transaction_read_only = %q, want on", txRO)
+	}
+}
+
+func TestMigrateConcurrentAcrossDatabasesDoesNotRaceOnReadOnlyRole(t *testing.T) {
+	ctx := context.Background()
+	const workers = 4
+
+	// Create distinct unmigrated databases and migrate them concurrently to
+	// exercise cluster-wide pg_authid contention across separate databases.
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		p := testdb.NewUnmigrated(t)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := db.Migrate(ctx, p); err != nil {
+				errs <- err
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent db.Migrate failed: %v", err)
 	}
 }

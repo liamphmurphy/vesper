@@ -4,10 +4,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -266,18 +269,53 @@ func ConnectReadOnly(ctx context.Context, pool *pgxpool.Pool) (*pgx.Conn, error)
 	return conn, nil
 }
 
-// syncReadOnlyRole creates or updates ReadOnlyRole as a non-superuser login
-// role and refreshes its SELECT grants to exactly readOnlyAllowedTables
-// (minus readOnlyExcludedColumns).
-func syncReadOnlyRole(ctx context.Context, pool *pgxpool.Pool) error {
+// isConcurrentRoleUpdateErr reports PostgreSQL errors caused by concurrent
+// CREATE/ALTER/REVOKE operations on the shared cluster-wide pg_authid catalog
+// (e.g. parallel Go test binaries migrating separate template databases at once).
+func isConcurrentRoleUpdateErr(err error) bool {
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) {
+		return false
+	}
+	switch pgErr.Code {
+	case "XX000": // tuple concurrently updated
+		return strings.Contains(pgErr.Message, "concurrently updated")
+	case "23505", "40001", "40P01": // unique_violation on pg_authid_rolname_index, serialization_failure, deadlock_detected
+		return true
+	default:
+		return false
+	}
+}
+
+// ensureReadOnlyRoleCluster creates or updates the cluster-wide ReadOnlyRole
+// in a short transaction, retrying transient concurrent pg_authid update errors
+// across parallel processes sharing a Postgres cluster.
+func ensureReadOnlyRoleCluster(ctx context.Context, pool *pgxpool.Pool) (exists bool, err error) {
+	const maxAttempts = 12
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		exists, err = ensureReadOnlyRoleClusterOnce(ctx, pool)
+		if err == nil || !isConcurrentRoleUpdateErr(err) {
+			return exists, err
+		}
+		delay := time.Duration(25+attempt*20) * time.Millisecond
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-time.After(delay):
+		}
+	}
+	return false, err
+}
+
+func ensureReadOnlyRoleClusterOnce(ctx context.Context, pool *pgxpool.Pool) (bool, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer tx.Rollback(ctx)
 
 	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", readOnlyRoleAdvisoryLock); err != nil {
-		return err
+		return false, err
 	}
 
 	var isSuper, canCreateRole bool
@@ -286,7 +324,7 @@ func syncReadOnlyRole(ctx context.Context, pool *pgxpool.Pool) error {
 		FROM pg_roles
 		WHERE rolname = current_user
 	`).Scan(&isSuper, &canCreateRole); err != nil {
-		return fmt.Errorf("inspect current role privileges: %w", err)
+		return false, fmt.Errorf("inspect current role privileges: %w", err)
 	}
 	canManageRole := isSuper || canCreateRole
 
@@ -294,7 +332,7 @@ func syncReadOnlyRole(ctx context.Context, pool *pgxpool.Pool) error {
 	if err := tx.QueryRow(ctx, `
 		SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1)
 	`, ReadOnlyRole).Scan(&roleExists); err != nil {
-		return fmt.Errorf("check role %s: %w", ReadOnlyRole, err)
+		return false, fmt.Errorf("check role %s: %w", ReadOnlyRole, err)
 	}
 
 	roleIdent := pgx.Identifier{ReadOnlyRole}.Sanitize()
@@ -314,14 +352,14 @@ func syncReadOnlyRole(ctx context.Context, pool *pgxpool.Pool) error {
 			// Externally managed Postgres without CREATEROLE: skip creation
 			// rather than failing startup migrations. ConnectReadOnly will
 			// still fail closed if the role is missing.
-			return tx.Commit(ctx)
+			return false, tx.Commit(ctx)
 		}
 		stmt := fmt.Sprintf(
 			"CREATE ROLE %s LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS%s",
 			roleIdent, passwordClause,
 		)
 		if _, err := tx.Exec(ctx, stmt); err != nil {
-			return fmt.Errorf("create role %s: %w", ReadOnlyRole, err)
+			return false, fmt.Errorf("create role %s: %w", ReadOnlyRole, err)
 		}
 	} else if canManageRole {
 		stmt := fmt.Sprintf(
@@ -329,13 +367,13 @@ func syncReadOnlyRole(ctx context.Context, pool *pgxpool.Pool) error {
 			roleIdent, passwordClause,
 		)
 		if _, err := tx.Exec(ctx, stmt); err != nil {
-			return fmt.Errorf("alter role %s: %w", ReadOnlyRole, err)
+			return false, fmt.Errorf("alter role %s: %w", ReadOnlyRole, err)
 		}
 	}
 
 	if canManageRole {
 		if _, err := tx.Exec(ctx, fmt.Sprintf("ALTER ROLE %s SET default_transaction_read_only = on", roleIdent)); err != nil {
-			return fmt.Errorf("set default_transaction_read_only on %s: %w", ReadOnlyRole, err)
+			return false, fmt.Errorf("set default_transaction_read_only on %s: %w", ReadOnlyRole, err)
 		}
 	}
 	if isSuper {
@@ -345,9 +383,39 @@ func syncReadOnlyRole(ctx context.Context, pool *pgxpool.Pool) error {
 			"REVOKE pg_read_server_files, pg_write_server_files, pg_execute_server_program FROM %s",
 			roleIdent,
 		)); err != nil {
-			return fmt.Errorf("revoke server file/program roles from %s: %w", ReadOnlyRole, err)
+			return false, fmt.Errorf("revoke server file/program roles from %s: %w", ReadOnlyRole, err)
 		}
 	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// syncReadOnlyRole creates or updates ReadOnlyRole as a non-superuser login
+// role and refreshes its SELECT grants to exactly readOnlyAllowedTables
+// (minus readOnlyExcludedColumns).
+func syncReadOnlyRole(ctx context.Context, pool *pgxpool.Pool) error {
+	roleExists, err := ensureReadOnlyRoleCluster(ctx, pool)
+	if err != nil {
+		return err
+	}
+	if !roleExists {
+		return nil
+	}
+
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", readOnlyRoleAdvisoryLock); err != nil {
+		return err
+	}
+
+	roleIdent := pgx.Identifier{ReadOnlyRole}.Sanitize()
 
 	var dbName string
 	if err := tx.QueryRow(ctx, "SELECT current_database()").Scan(&dbName); err != nil {
