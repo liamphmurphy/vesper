@@ -153,4 +153,204 @@ final class CompanionTests: XCTestCase {
         XCTAssertEqual(seen.request?.value(forHTTPHeaderField: "Authorization"), "Bearer vcd_tok")
         XCTAssertTrue(seen.request?.value(forHTTPHeaderField: "Content-Type")?.hasPrefix("multipart/form-data; boundary=") == true)
     }
+
+    @MainActor
+    func testConnectionManagerFailsOverToTailscaleOnStreamDisconnect() async throws {
+        final class MemoryStore: CompanionCredentialStore, @unchecked Sendable {
+            var token: String? = "vcd_testtoken"
+            var host: CompanionPairedHost? = CompanionPairedHost(
+                deviceId: "dev-failover-1",
+                deviceName: "Test iPhone",
+                hostName: "Test-Mac",
+                port: 8443,
+                certSHA256: String(repeating: "c", count: 64),
+                lanHosts: ["192.168.1.42"],
+                tailscaleHosts: ["mac.tailnet.ts.net"],
+                bonjourService: "_vesper._tcp"
+            )
+            func loadToken() -> String? { token }
+            func saveToken(_ token: String) throws { self.token = token }
+            func deleteToken() throws { token = nil }
+            func loadHost() -> CompanionPairedHost? { host }
+            func saveHost(_ host: CompanionPairedHost) throws { self.host = host }
+            func deleteHost() throws { host = nil }
+        }
+
+        final class FailoverFixture: @unchecked Sendable {
+            private let lock = NSLock()
+            private var lanReachable = true
+            private var lanContinuation: AsyncThrowingStream<String, Error>.Continuation?
+            private var tsContinuation: AsyncThrowingStream<String, Error>.Continuation?
+
+            func setLANReachable(_ value: Bool) {
+                lock.withLock { lanReachable = value }
+            }
+
+            func isReachable(_ url: URL) -> Bool {
+                lock.withLock {
+                    if url.host == "192.168.1.42" { return lanReachable }
+                    return url.host == "mac.tailnet.ts.net"
+                }
+            }
+
+            func register(_ host: String?, continuation: AsyncThrowingStream<String, Error>.Continuation) {
+                lock.withLock {
+                    if host == "192.168.1.42" {
+                        lanContinuation = continuation
+                    } else if host == "mac.tailnet.ts.net" {
+                        tsContinuation = continuation
+                    }
+                }
+            }
+
+            func hasLANStream() -> Bool {
+                lock.withLock { lanContinuation != nil }
+            }
+
+            func dropLANStream() {
+                let c = lock.withLock {
+                    let current = lanContinuation
+                    lanContinuation = nil
+                    return current
+                }
+                c?.finish(throwing: URLError(.networkConnectionLost))
+            }
+
+            func finishAll() {
+                let (a, b) = lock.withLock {
+                    let pair = (lanContinuation, tsContinuation)
+                    lanContinuation = nil
+                    tsContinuation = nil
+                    return pair
+                }
+                a?.finish()
+                b?.finish()
+            }
+        }
+
+        let fixture = FailoverFixture()
+        let cacheDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vesper-companion-failover-1-\(UUID().uuidString)", isDirectory: true)
+        let manager = CompanionConnectionManager(
+            store: MemoryStore(),
+            cacheDirectory: cacheDir,
+            probeOverride: { url in fixture.isReachable(url) },
+            sseConnectorOverride: { req in
+                AsyncThrowingStream { continuation in
+                    fixture.register(req.url?.host, continuation: continuation)
+                }
+            },
+            disconnectFailoverDelay: .milliseconds(25)
+        )
+
+        await manager.reconnect()
+        XCTAssertEqual(manager.state, .connected(.lan, URL(string: "https://192.168.1.42:8443")!))
+
+        for _ in 0..<40 {
+            if fixture.hasLANStream() { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(fixture.hasLANStream(), "LAN SSE stream should be established before dropping")
+
+        // Simulate leaving home Wi-Fi: LAN becomes unreachable and the LAN SSE stream drops.
+        fixture.setLANReachable(false)
+        fixture.dropLANStream()
+
+        for _ in 0..<40 {
+            if manager.state == .connected(.tailscale, URL(string: "https://mac.tailnet.ts.net:8443")!) {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(15))
+        }
+
+        XCTAssertEqual(manager.state, .connected(.tailscale, URL(string: "https://mac.tailnet.ts.net:8443")!))
+        manager.unpair()
+        fixture.finishAll()
+    }
+
+    @MainActor
+    func testConnectionManagerFailsOverToTailscaleOnForegroundProbeFailure() async throws {
+        final class MemoryStore: CompanionCredentialStore, @unchecked Sendable {
+            var token: String? = "vcd_testtoken"
+            var host: CompanionPairedHost? = CompanionPairedHost(
+                deviceId: "dev-failover-2",
+                deviceName: "Test iPhone",
+                hostName: "Test-Mac",
+                port: 8443,
+                certSHA256: String(repeating: "d", count: 64),
+                lanHosts: ["192.168.1.42"],
+                tailscaleHosts: ["mac.tailnet.ts.net"],
+                bonjourService: "_vesper._tcp"
+            )
+            func loadToken() -> String? { token }
+            func saveToken(_ token: String) throws { self.token = token }
+            func deleteToken() throws { token = nil }
+            func loadHost() -> CompanionPairedHost? { host }
+            func saveHost(_ host: CompanionPairedHost) throws { self.host = host }
+            func deleteHost() throws { host = nil }
+        }
+
+        final class ProbeState: @unchecked Sendable {
+            private let lock = NSLock()
+            private var lanReachable = true
+            private var continuations: [AsyncThrowingStream<String, Error>.Continuation] = []
+
+            func setLANReachable(_ value: Bool) {
+                lock.withLock { lanReachable = value }
+            }
+
+            func isReachable(_ url: URL) -> Bool {
+                lock.withLock {
+                    if url.host == "192.168.1.42" { return lanReachable }
+                    return url.host == "mac.tailnet.ts.net"
+                }
+            }
+
+            func hold(_ c: AsyncThrowingStream<String, Error>.Continuation) {
+                lock.withLock { continuations.append(c) }
+            }
+
+            func finishAll() {
+                let all = lock.withLock {
+                    let copy = continuations
+                    continuations.removeAll()
+                    return copy
+                }
+                for c in all { c.finish() }
+            }
+        }
+
+        let probeState = ProbeState()
+        let cacheDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vesper-companion-failover-2-\(UUID().uuidString)", isDirectory: true)
+        let manager = CompanionConnectionManager(
+            store: MemoryStore(),
+            cacheDirectory: cacheDir,
+            probeOverride: { url in probeState.isReachable(url) },
+            sseConnectorOverride: { _ in
+                AsyncThrowingStream { continuation in
+                    probeState.hold(continuation)
+                }
+            },
+            disconnectFailoverDelay: .milliseconds(25)
+        )
+
+        await manager.reconnect()
+        XCTAssertEqual(manager.state, .connected(.lan, URL(string: "https://192.168.1.42:8443")!))
+
+        // App returns to foreground after leaving home Wi-Fi; current LAN endpoint fails health probe.
+        probeState.setLANReachable(false)
+        manager.notifyForeground()
+
+        for _ in 0..<40 {
+            if manager.state == .connected(.tailscale, URL(string: "https://mac.tailnet.ts.net:8443")!) {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(15))
+        }
+
+        XCTAssertEqual(manager.state, .connected(.tailscale, URL(string: "https://mac.tailnet.ts.net:8443")!))
+        manager.unpair()
+        probeState.finishAll()
+    }
 }

@@ -778,8 +778,16 @@ public final class ChatStreamStore {
     @ObservationIgnored private var completedTurnIds: Set<String> = []
     @ObservationIgnored private var completedTurnOrder: [String] = []
     @ObservationIgnored private var lastStreamedReplies: [String: StreamedReplyRecord] = [:]
+    @ObservationIgnored private var streamOrder: [String] = []
+    @ObservationIgnored private var ephemeralRunOrder: [String] = []
+    @ObservationIgnored private var lastStreamedReplyOrder: [String] = []
     private static let maxEphemeralEventsPerRun = 500
     private static let maxCompletedTurnIds = 128
+    static let maxTrackedStreams = 64
+    static let maxTrackedEphemeralRuns = 32
+    static let maxTrackedStreamedReplies = 64
+
+    var lastStreamedReplyCount: Int { lastStreamedReplies.count }
 
     public init(
         throttleInterval: Duration = .milliseconds(33),
@@ -941,6 +949,13 @@ public final class ChatStreamStore {
                 )
                 streams[delta.chatId] = turn
             }
+            Self.touchLRU(delta.chatId, in: &streamOrder)
+            while streamOrder.count > Self.maxTrackedStreams {
+                let evictedChatId = streamOrder.removeFirst()
+                if let evictedTurn = streams.removeValue(forKey: evictedChatId) {
+                    evictedTurn.cancel()
+                }
+            }
             turn.apply(delta, now: now())
             let trimmed = turn.rawText.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty {
@@ -949,17 +964,29 @@ public final class ChatStreamStore {
                     turnId: turn.turnId,
                     trimmedText: trimmed
                 )
+                Self.touchLRU(delta.chatId, in: &lastStreamedReplyOrder)
+                while lastStreamedReplyOrder.count > Self.maxTrackedStreamedReplies {
+                    let evictedChatId = lastStreamedReplyOrder.removeFirst()
+                    lastStreamedReplies.removeValue(forKey: evictedChatId)
+                }
             } else if delta.reset && delta.delta.isEmpty {
                 // Tool-start reset cleared an opening line before the final reply; drop any
                 // saved fingerprint for this turn so an unstreamed final reply isn't misclassified.
                 if let prev = lastStreamedReplies[delta.chatId],
                    prev.turnId == delta.turnId || delta.turnId.isEmpty {
                     lastStreamedReplies.removeValue(forKey: delta.chatId)
+                    Self.removeLRU(delta.chatId, from: &lastStreamedReplyOrder)
                 }
             }
             return
         }
         if let push = event.runEvent {
+            if Self.isTerminalRunLifecycle(push),
+               !streams.values.contains(where: { $0.runId == push.runId }) {
+                ephemeralRunEvents.removeValue(forKey: push.runId)
+                Self.removeLRU(push.runId, from: &ephemeralRunOrder)
+                return
+            }
             nextSyntheticSeq += 1
             let ev = ChatRunEvent(
                 seq: nextSyntheticSeq,
@@ -978,6 +1005,11 @@ public final class ChatStreamStore {
                 list.removeFirst(list.count - Self.maxEphemeralEventsPerRun)
             }
             ephemeralRunEvents[push.runId] = list
+            Self.touchLRU(push.runId, in: &ephemeralRunOrder)
+            while ephemeralRunOrder.count > Self.maxTrackedEphemeralRuns {
+                let evictedRunId = ephemeralRunOrder.removeFirst()
+                ephemeralRunEvents.removeValue(forKey: evictedRunId)
+            }
         }
     }
 
@@ -986,6 +1018,7 @@ public final class ChatStreamStore {
     public func beginNewTurn(chatId: String) {
         clear(chatId: chatId, markCompleted: true)
         lastStreamedReplies.removeValue(forKey: chatId)
+        Self.removeLRU(chatId, from: &lastStreamedReplyOrder)
     }
 
     /// True when `message` was already streamed live via `chat.delta` for `chatId`, so callers
@@ -1061,6 +1094,7 @@ public final class ChatStreamStore {
             }
             if isAuthoritative && messagesAuthoritative, let runId {
                 ephemeralRunEvents.removeValue(forKey: runId)
+                Self.removeLRU(runId, from: &ephemeralRunOrder)
             }
             return
         }
@@ -1148,7 +1182,31 @@ public final class ChatStreamStore {
         clear(chatId: chatId, markCompleted: false)
     }
 
+    private static func isTerminalRunLifecycle(_ push: RunEventPushPayload) -> Bool {
+        guard push.eventType == "lifecycle" else { return false }
+        if let subId = push.payload["subagent_id"]?.stringValue, !subId.isEmpty {
+            return false
+        }
+        guard let state = push.payload["state"]?.stringValue else { return false }
+        return state == "completed" || state == "failed" || state == "cancelled"
+    }
+
+    private static func touchLRU(_ key: String, in order: inout [String]) {
+        if let idx = order.firstIndex(of: key) {
+            if idx == order.count - 1 { return }
+            order.remove(at: idx)
+        }
+        order.append(key)
+    }
+
+    private static func removeLRU(_ key: String, from order: inout [String]) {
+        if let idx = order.firstIndex(of: key) {
+            order.remove(at: idx)
+        }
+    }
+
     private func clear(chatId: String, markCompleted: Bool) {
+        Self.removeLRU(chatId, from: &streamOrder)
         if let existing = streams.removeValue(forKey: chatId) {
             existing.cancel()
             if markCompleted {
@@ -1164,5 +1222,8 @@ public final class ChatStreamStore {
         completedTurnIds.removeAll()
         completedTurnOrder.removeAll()
         lastStreamedReplies.removeAll()
+        streamOrder.removeAll()
+        ephemeralRunOrder.removeAll()
+        lastStreamedReplyOrder.removeAll()
     }
 }
