@@ -48,13 +48,13 @@ final class CompanionPushLogicTests: XCTestCase {
         let approve = CompanionPushLogic.actionRequest(for: payload, actionIdentifier: CompanionPushAction.approve)
         XCTAssertEqual(
             approve,
-            APICall(method: "POST", path: "/api/v1/push-requests/\(prID)/decision", body: ["decision": .string("approve")])
+            APICall(method: "POST", path: "/api/v1/push-requests/\(prID)/decision", body: ["decision": .string("push")])
         )
 
         let decline = CompanionPushLogic.actionRequest(for: payload, actionIdentifier: CompanionPushAction.decline)
         XCTAssertEqual(
             decline,
-            APICall(method: "POST", path: "/api/v1/push-requests/\(prID)/decision", body: ["decision": .string("decline")])
+            APICall(method: "POST", path: "/api/v1/push-requests/\(prID)/decision", body: ["decision": .string("deny")])
         )
     }
 

@@ -106,7 +106,7 @@ public enum CompanionPushLogic {
                 return APICall(
                     method: "POST",
                     path: "/api/v1/push-requests/\(prID)/decision",
-                    body: ["decision": .string(approve ? "approve" : "decline")]
+                    body: ["decision": .string(approve ? "push" : "deny")]
                 )
             }
             let alert = desktopAlert(for: payload)

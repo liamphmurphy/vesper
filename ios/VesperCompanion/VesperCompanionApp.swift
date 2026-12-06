@@ -31,7 +31,10 @@ struct VesperCompanionApp: App {
                 }
             }
             .onChange(of: connection.state) { _, newState in
-                if newState.isConnected {
+                if newState == .unpaired {
+                    PushNotificationManager.shared.resetSyncedTokens()
+                    LiveActivityManager.shared.resetSyncedTokens()
+                } else if newState.isConnected {
                     Task {
                         await PushNotificationManager.shared.requestAuthorizationAndRegister()
                         await PushNotificationManager.shared.syncTokenIfReady(with: connection)
