@@ -29,11 +29,12 @@ import (
 )
 
 const (
-	prGateWorkerPoll     = 40 * time.Millisecond
-	prGateOutputTailSize = 4096
-	prGateMaxScanFiles   = 32
-	prGateMaxFileBytes   = 65536
-	prGateMaxTotalBytes  = 512 * 1024
+	prGateWorkerPoll        = 40 * time.Millisecond
+	prGateOutputTailSize    = 4096
+	prGateMaxScanFiles      = 32
+	prGateMaxFileBytes      = 65536
+	prGateMaxTotalBytes     = 512 * 1024
+	prGateHistoryMaxEntries = 512
 )
 
 // prGateTier2Cache stores passing Tier 2 gate results produced by in-turn
@@ -72,6 +73,122 @@ type cachedTier2Entry struct {
 	key string
 	res prgates.GateResult
 }
+
+// cachedPRGateCmd records a single passing Tier 2 verification command so both
+// same-turn staging and subsequent remediation turns can reuse passing commands
+// whose when_changed inputs did not change.
+type cachedPRGateCmd struct {
+	headSHA       string
+	baseSHA       string
+	dir           string
+	gateID        string
+	source        string
+	cmd           prgates.CommandSpec
+	matchedPaths  []string
+	affectedPaths []string
+	sub           prgates.SubcommandResult
+	fromRunTool   bool
+}
+
+type prGateCommandCache struct {
+	mu      sync.Mutex
+	order   []string
+	entries map[string]cachedPRGateCmd
+}
+
+func newPRGateCommandCache() *prGateCommandCache {
+	return &prGateCommandCache{entries: make(map[string]cachedPRGateCmd)}
+}
+
+func (c *prGateCommandCache) get(key string) (cachedPRGateCmd, bool) {
+	if c == nil || key == "" {
+		return cachedPRGateCmd{}, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	v, ok := c.entries[key]
+	return v, ok
+}
+
+func (c *prGateCommandCache) put(key string, entry cachedPRGateCmd) {
+	if c == nil || key == "" || entry.sub.Status != prgates.StatusPassed {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, exists := c.entries[key]; !exists {
+		c.order = append(c.order, key)
+	}
+	c.entries[key] = entry
+	for len(c.entries) > prGateHistoryMaxEntries && len(c.order) > 0 {
+		oldest := c.order[0]
+		c.order = c.order[1:]
+		delete(c.entries, oldest)
+	}
+}
+
+func (r *Runner) prGateHistoryCache() *prGateCommandCache {
+	r.prGateHistOnce.Do(func() {
+		r.prGateHist = newPRGateCommandCache()
+	})
+	return r.prGateHist
+}
+
+func prGateSingleCommandKey(wsKey, dir, baseSHA, gateID, source string, cmd prgates.CommandSpec) string {
+	if wsKey == "" || !commitRe.MatchString(baseSHA) || strings.TrimSpace(cmd.Run) == "" {
+		return ""
+	}
+	payload := struct {
+		WS      string              `json:"ws"`
+		Dir     string              `json:"dir"`
+		BaseSHA string              `json:"base_sha"`
+		GateID  string              `json:"gate_id"`
+		Source  string              `json:"source"`
+		Cmd     prgates.CommandSpec `json:"cmd"`
+	}{
+		WS:      wsKey,
+		Dir:     filepath.ToSlash(filepath.Clean(dir)),
+		BaseSHA: baseSHA,
+		GateID:  gateID,
+		Source:  source,
+		Cmd:     cmd,
+	}
+	b, err := json.Marshal(payload)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+func filterPathsForGlobs(globs, paths []string) []string {
+	if len(paths) == 0 {
+		return nil
+	}
+	var out []string
+	for _, p := range paths {
+		if len(globs) == 0 || prgates.MatchAnyGlob(globs, p) {
+			out = append(out, p)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+func shortGateSHA(sha string) string {
+	if len(sha) > 8 {
+		return sha[:8]
+	}
+	return sha
+}
+
+type laneSignal struct {
+	ch   chan struct{}
+	once sync.Once
+}
+
+func newLaneSignal() *laneSignal { return &laneSignal{ch: make(chan struct{})} }
+func (s *laneSignal) close()     { s.once.Do(func() { close(s.ch) }) }
 
 func prGateTier2CommandKey(dir, baseSHA, headSHA, gateID, source string, cmds []prgates.CommandSpec, changedPaths []string) string {
 	if !commitRe.MatchString(baseSHA) || !commitRe.MatchString(headSHA) || len(cmds) == 0 {
@@ -758,25 +875,68 @@ func (r *Runner) executePRGates(ctx context.Context, c runCtx, in prGateExecInpu
 		}
 	}
 
-	// Staging may reuse passing Tier 2 results produced by run_pr_gates earlier
-	// in the same turn only when both executions saw a clean worktree on the
-	// exact same (dir, baseSHA, headSHA) commit and base-only resolved config.
+	// Clean-worktree executions on an exact verified commit with base-only
+	// config may read and write both the same-turn cache (run_pr_gates ->
+	// staging) and the runner's cross-turn per-command cache (remediation turns
+	// skip commands whose when_changed inputs did not change).
 	canUseTier2Cache := false
 	canStoreTier2Cache := false
-	if needTier2 && c.prGateCache != nil && validSHAs && verifyDir == in.Dir && currentHead == in.HeadSHA && !usedWorkdirGatesYAML {
+	canUseCommandHistory := false
+	canStoreCommandHistory := false
+	if needTier2 && validSHAs && verifyDir == in.Dir && currentHead == in.HeadSHA && !usedWorkdirGatesYAML {
 		if !worktreeCleanChecked {
 			worktreeClean = r.checkCleanWorktree(ctx, c, in.Dir).Status == prgates.StatusPassed
 			worktreeCleanChecked = true
 		}
 		if worktreeClean {
-			if in.Staging {
-				canUseTier2Cache = true
-			} else {
-				canStoreTier2Cache = true
+			canUseCommandHistory = true
+			canStoreCommandHistory = true
+			if c.prGateCache != nil {
+				if in.Staging {
+					canUseTier2Cache = true
+				} else {
+					canStoreTier2Cache = true
+				}
 			}
 		}
 	}
-	var pendingCache []cachedTier2Entry
+	var (
+		pendingMu        sync.Mutex
+		pendingCache     []cachedTier2Entry
+		pendingCmdCache  []struct {
+			key   string
+			entry cachedPRGateCmd
+		}
+	)
+	wsKey := wsID(c.run)
+	histCache := r.prGateHistoryCache()
+
+	// Memoize `git diff --name-only prevSHA headSHA` across parallel commands
+	// checking cross-commit cache eligibility during remediation turns.
+	var (
+		commitDiffMu    sync.Mutex
+		commitDiffMemo  = map[string]struct{ paths []string; ok bool }{}
+	)
+	diffBetweenCommits := func(prevSHA, headSHA string) ([]string, bool) {
+		key := prevSHA + ".." + headSHA
+		commitDiffMu.Lock()
+		if cached, ok := commitDiffMemo[key]; ok {
+			commitDiffMu.Unlock()
+			return cached.paths, cached.ok
+		}
+		commitDiffMu.Unlock()
+
+		out, _, code, err := r.gitCmd(inRepository(ctx, in.Dir), c.run.ID.String(), nil, 256<<10, "diff", "--name-only", prevSHA, headSHA)
+		ok := err == nil && code == 0
+		var paths []string
+		if ok {
+			paths = splitNonEmptyLines(out)
+		}
+		commitDiffMu.Lock()
+		commitDiffMemo[key] = struct{ paths []string; ok bool }{paths: paths, ok: ok}
+		commitDiffMu.Unlock()
+		return paths, ok
+	}
 
 	// Lazily resolve the CodeGraph index at most once per gate execution so both
 	// affected-test discovery (VESPER_AFFECTED_TEST_FILES) and no_unwired_exports
@@ -788,7 +948,7 @@ func (r *Runner) executePRGates(ctx context.Context, c runCtx, in prGateExecInpu
 	)
 	getCodeGraph := func() (*codegraph.Index, error) {
 		cgOnce.Do(func() {
-			cgIdx, _, cgErr = r.resolveCodeGraphIndex(ctx, wsID(c.run), verifyDir, nil)
+			cgIdx, _, cgErr = r.resolveCodeGraphIndex(ctx, wsKey, verifyDir, nil)
 		})
 		return cgIdx, cgErr
 	}
@@ -813,8 +973,44 @@ func (r *Runner) executePRGates(ctx context.Context, c runCtx, in prGateExecInpu
 		return affectedTests
 	}
 
+	// Coordinate per-lane ordering between build and tests so distinct stacks
+	// (e.g. Linux Go tests vs macOS Swift build/tests vs iOS build) overlap
+	// while commands sharing a lane (such as swift build -> swift test on
+	// macos/.build) never collide on build locks.
+	buildLaneSignals := map[string]*laneSignal{}
+	if in.Policy.Build {
+		for _, cmd := range prgates.MatchChangedCommands(resolved.Config.Commands.Build, changedPaths) {
+			lane := prgates.EffectiveLane(cmd)
+			if buildLaneSignals[lane] == nil {
+				buildLaneSignals[lane] = newLaneSignal()
+			}
+		}
+	}
+	closeBuildLane := func(lane string) {
+		if sig := buildLaneSignals[lane]; sig != nil {
+			sig.close()
+		}
+	}
+	closeAllBuildLanes := func() {
+		for _, sig := range buildLaneSignals {
+			sig.close()
+		}
+	}
+	waitForBuildLane := func(waitCtx context.Context, lane string) error {
+		sig := buildLaneSignals[lane]
+		if sig == nil {
+			return nil
+		}
+		select {
+		case <-sig.ch:
+			return nil
+		case <-waitCtx.Done():
+			return waitCtx.Err()
+		}
+	}
+
 	// Tier 2 command-based gates (executed in credential-free workspace!).
-	runCmdGate := func(enabled bool, id, name string, cmds []prgates.CommandSpec) {
+	runCmdGate := func(enabled bool, id, name string, cmds []prgates.CommandSpec, waitLane func(context.Context, string) error, doneLane func(string)) {
 		if !enabled {
 			return
 		}
@@ -858,7 +1054,79 @@ func (r *Runner) executePRGates(ctx context.Context, c runCtx, in prGateExecInpu
 			if id == prgates.GateTests {
 				affected = getAffectedTests()
 			}
-			res := r.runGateCommands(ctx, c, verifyDir, matched, changedPaths, affected, in.BaseSHA, in.HeadSHA, src, func(update prgates.GateResult, forceStaging bool) {
+			lookupCmd := func(cmd prgates.CommandSpec) (prgates.SubcommandResult, string, bool, bool) {
+				if !canUseCommandHistory {
+					return prgates.SubcommandResult{}, "", false, false
+				}
+				ck := prGateSingleCommandKey(wsKey, in.Dir, in.BaseSHA, id, src, cmd)
+				entry, ok := histCache.get(ck)
+				if !ok {
+					return prgates.SubcommandResult{}, "", false, false
+				}
+				curMatched := filterPathsForGlobs(cmd.WhenChanged, changedPaths)
+				var curAffected []string
+				if id == prgates.GateTests {
+					curAffected = filterPathsForGlobs(cmd.WhenChanged, affected)
+				}
+				if !slices.Equal(entry.matchedPaths, curMatched) || !slices.Equal(entry.affectedPaths, curAffected) {
+					return prgates.SubcommandResult{}, "", false, false
+				}
+				if entry.headSHA == in.HeadSHA {
+					fromRun := entry.fromRunTool && in.Staging
+					if fromRun {
+						return entry.sub, "reused from run_pr_gates", true, true
+					}
+					return entry.sub, "reused", false, true
+				}
+				// Cross-commit reuse is only sound when when_changed explicitly
+				// bounds the command's dependency surface and nothing matching
+				// those globs changed between the passing commit and HEAD.
+				if len(cmd.WhenChanged) == 0 {
+					return prgates.SubcommandResult{}, "", false, false
+				}
+				between, diffOK := diffBetweenCommits(entry.headSHA, in.HeadSHA)
+				if !diffOK {
+					return prgates.SubcommandResult{}, "", false, false
+				}
+				for _, p := range between {
+					if prgates.MatchAnyGlob(cmd.WhenChanged, p) {
+						return prgates.SubcommandResult{}, "", false, false
+					}
+				}
+				return entry.sub, "reused from " + shortGateSHA(entry.headSHA), false, true
+			}
+			recordCmdPass := func(cmd prgates.CommandSpec, sub prgates.SubcommandResult) {
+				if !canStoreCommandHistory {
+					return
+				}
+				ck := prGateSingleCommandKey(wsKey, in.Dir, in.BaseSHA, id, src, cmd)
+				if ck == "" {
+					return
+				}
+				var curAffected []string
+				if id == prgates.GateTests {
+					curAffected = filterPathsForGlobs(cmd.WhenChanged, affected)
+				}
+				entry := cachedPRGateCmd{
+					headSHA:       in.HeadSHA,
+					baseSHA:       in.BaseSHA,
+					dir:           filepath.ToSlash(filepath.Clean(in.Dir)),
+					gateID:        id,
+					source:        src,
+					cmd:           cmd,
+					matchedPaths:  filterPathsForGlobs(cmd.WhenChanged, changedPaths),
+					affectedPaths: curAffected,
+					sub:           sub,
+					fromRunTool:   !in.Staging,
+				}
+				pendingMu.Lock()
+				pendingCmdCache = append(pendingCmdCache, struct {
+					key   string
+					entry cachedPRGateCmd
+				}{key: ck, entry: entry})
+				pendingMu.Unlock()
+			}
+			res := r.runGateCommands(ctx, c, verifyDir, matched, changedPaths, affected, in.BaseSHA, in.HeadSHA, src, lookupCmd, recordCmdPass, waitLane, doneLane, func(update prgates.GateResult, forceStaging bool) {
 				update.ID = id
 				update.Name = name
 				update.Tier = 2
@@ -873,48 +1141,86 @@ func (r *Runner) executePRGates(ctx context.Context, c runCtx, in prGateExecInpu
 				emitProgress(update, forceStaging)
 			})
 			if canStoreTier2Cache && res.Status == prgates.StatusPassed && cacheKey != "" {
+				pendingMu.Lock()
 				pendingCache = append(pendingCache, cachedTier2Entry{key: cacheKey, res: res})
+				pendingMu.Unlock()
 			}
 			return res
 		})
 	}
 
-	runCmdGate(in.Policy.Build, prgates.GateBuild, "Build / typecheck passes", resolved.Config.Commands.Build)
-	runCmdGate(in.Policy.Lint, prgates.GateLint, "Lint & format clean", resolved.Config.Commands.Lint)
-	runCmdGate(in.Policy.Tests, prgates.GateTests, "Tests pass", resolved.Config.Commands.Tests)
-	runCmdGate(in.Policy.CodegenSync, prgates.GateCodegenSync, "Codegen & lockfiles in sync", resolved.Config.Commands.Codegen)
-
-	// Tier 2 code-graph unwired export gate.
+	// Run independent Tier 2 verification gates concurrently: build, lint, tests
+	// (waiting per-lane for build), and codegraph unwired exports. Codegen sync
+	// runs afterwards on its own because generators can mutate files in place.
+	var tier2WG sync.WaitGroup
+	if in.Policy.Build {
+		tier2WG.Add(1)
+		go func() {
+			defer tier2WG.Done()
+			defer closeAllBuildLanes()
+			runCmdGate(true, prgates.GateBuild, "Build / typecheck passes", resolved.Config.Commands.Build, nil, closeBuildLane)
+		}()
+	}
+	if in.Policy.Lint {
+		tier2WG.Add(1)
+		go func() {
+			defer tier2WG.Done()
+			runCmdGate(true, prgates.GateLint, "Lint & format clean", resolved.Config.Commands.Lint, nil, nil)
+		}()
+	}
+	if in.Policy.Tests {
+		tier2WG.Add(1)
+		go func() {
+			defer tier2WG.Done()
+			runCmdGate(true, prgates.GateTests, "Tests pass", resolved.Config.Commands.Tests, waitForBuildLane, nil)
+		}()
+	}
 	if in.Policy.NoUnwiredExports {
-		runCheck(prgates.GateNoUnwiredExports, "No dead / unwired exports", 2, "verification", "codegraph", "", func() prgates.GateResult {
-			cacheKey := prGateTier2UnwiredKey(in.Dir, in.BaseSHA, in.HeadSHA, resolved.Config.TestGlobs, resolved.Config.IgnoreGlobs, changedPaths)
-			if canUseTier2Cache {
-				if cached, ok := c.prGateCache.get(cacheKey); ok {
-					return reusedTier2Result(cached)
+		tier2WG.Add(1)
+		go func() {
+			defer tier2WG.Done()
+			runCheck(prgates.GateNoUnwiredExports, "No dead / unwired exports", 2, "verification", "codegraph", "", func() prgates.GateResult {
+				cacheKey := prGateTier2UnwiredKey(in.Dir, in.BaseSHA, in.HeadSHA, resolved.Config.TestGlobs, resolved.Config.IgnoreGlobs, changedPaths)
+				if canUseTier2Cache {
+					if cached, ok := c.prGateCache.get(cacheKey); ok {
+						return reusedTier2Result(cached)
+					}
 				}
-			}
-			idx, err := getCodeGraph()
-			if err != nil {
-				return prgates.GateResult{
-					Status:  prgates.StatusSkipped,
-					Summary: "Could not build code-graph index: " + err.Error(),
+				idx, err := getCodeGraph()
+				if err != nil {
+					return prgates.GateResult{
+						Status:  prgates.StatusSkipped,
+						Summary: "Could not build code-graph index: " + err.Error(),
+					}
 				}
-			}
-			res := prgates.CheckUnwiredExports(idx, resolved.Config, in.Files)
-			if canStoreTier2Cache && res.Status == prgates.StatusPassed && cacheKey != "" {
-				pendingCache = append(pendingCache, cachedTier2Entry{key: cacheKey, res: res})
-			}
-			return res
-		})
+				res := prgates.CheckUnwiredExports(idx, resolved.Config, in.Files)
+				if canStoreTier2Cache && res.Status == prgates.StatusPassed && cacheKey != "" {
+					pendingMu.Lock()
+					pendingCache = append(pendingCache, cachedTier2Entry{key: cacheKey, res: res})
+					pendingMu.Unlock()
+				}
+				return res
+			})
+		}()
 	}
+	tier2WG.Wait()
+
+	runCmdGate(in.Policy.CodegenSync, prgates.GateCodegenSync, "Codegen & lockfiles in sync", resolved.Config.Commands.Codegen, nil, nil)
 
 	// Confirm HEAD did not move and the worktree stayed clean while Tier 2 ran
-	// before exposing results to end-of-turn staging.
-	if canStoreTier2Cache && len(pendingCache) > 0 {
+	// before exposing results to end-of-turn staging and future turns.
+	if (canStoreTier2Cache && len(pendingCache) > 0) || (canStoreCommandHistory && len(pendingCmdCache) > 0) {
 		postHead := r.gitLine(inRepository(ctx, in.Dir), c.run.ID.String(), "rev-parse", "--verify", "-q", "HEAD")
 		if postHead == in.HeadSHA && r.checkCleanWorktree(ctx, c, in.Dir).Status == prgates.StatusPassed {
-			for _, entry := range pendingCache {
-				c.prGateCache.put(entry.key, entry.res)
+			if canStoreTier2Cache {
+				for _, entry := range pendingCache {
+					c.prGateCache.put(entry.key, entry.res)
+				}
+			}
+			if canStoreCommandHistory {
+				for _, item := range pendingCmdCache {
+					histCache.put(item.key, item.entry)
+				}
 			}
 		}
 	}
@@ -1020,6 +1326,10 @@ func (r *Runner) runGateCommands(
 	changedPaths []string,
 	affectedTestFiles []string,
 	baseSHA, headSHA, source string,
+	lookupCmd func(cmd prgates.CommandSpec) (sub prgates.SubcommandResult, reuseNote string, fromRunTool bool, ok bool),
+	recordCmdPass func(cmd prgates.CommandSpec, sub prgates.SubcommandResult),
+	waitLane func(ctx context.Context, lane string) error,
+	doneLane func(lane string),
 	onProgress func(update prgates.GateResult, forceStaging bool),
 ) prgates.GateResult {
 	// Credential-free environment: include the turn's test-service endpoints
@@ -1038,17 +1348,86 @@ func (r *Runner) runGateCommands(
 
 	gateStart := time.Now().UTC()
 	subcmds := make([]prgates.SubcommandResult, len(cmds))
+	reusedNotes := make([]string, len(cmds))
+	reusedCount := 0
+	allFromRunTool := true
+
+	var laneOrder []string
+	laneIndices := map[string][]int{}
 	for i, cmd := range cmds {
 		subcmds[i] = prgates.SubcommandResult{
 			Name:    cmd.Name,
 			Command: cmd.Run,
 			Status:  prgates.StatusPending,
 		}
+		if lookupCmd != nil {
+			if cachedSub, note, fromRun, ok := lookupCmd(cmd); ok {
+				cachedSub.Name = cmd.Name
+				cachedSub.Command = cmd.Run
+				cachedSub.Status = prgates.StatusPassed
+				cachedSub.ActiveDetail = ""
+				subcmds[i] = cachedSub
+				reusedNotes[i] = note
+				reusedCount++
+				if !fromRun {
+					allFromRunTool = false
+				}
+				continue
+			}
+		}
+		lane := prgates.EffectiveLane(cmd)
+		if _, exists := laneIndices[lane]; !exists {
+			laneOrder = append(laneOrder, lane)
+		}
+		laneIndices[lane] = append(laneIndices[lane], i)
 	}
 
-	var passedNames []string
-	lastOut := gateStart
-	for i, cmd := range cmds {
+	if reusedCount == len(cmds) {
+		if doneLane != nil {
+			for _, cmd := range cmds {
+				doneLane(prgates.EffectiveLane(cmd))
+			}
+		}
+		names := make([]string, len(cmds))
+		for i, cmd := range cmds {
+			names[i] = cmd.Name
+		}
+		tag := "(reused — unchanged inputs)"
+		if allFromRunTool {
+			tag = "(reused from run_pr_gates)"
+		}
+		return prgates.GateResult{
+			Status:       prgates.StatusPassed,
+			Summary:      fmt.Sprintf("%d/%d passed (%s) %s", len(cmds), len(cmds), strings.Join(names, ", "), tag),
+			Source:       source,
+			StartedAt:    &gateStart,
+			LastOutputAt: &gateStart,
+			Subcommands:  subcmds,
+			Reused:       true,
+		}
+	}
+
+	// Signal any lanes whose commands were all satisfied from cache right away.
+	if doneLane != nil {
+		for _, cmd := range cmds {
+			lane := prgates.EffectiveLane(cmd)
+			if len(laneIndices[lane]) == 0 {
+				doneLane(lane)
+			}
+		}
+	}
+
+	gateCtx, cancelGate := context.WithCancel(ctx)
+	defer cancelGate()
+
+	var (
+		subMu     sync.Mutex
+		lastOut   = gateStart
+		firstFail *prgates.GateResult
+	)
+
+	runOne := func(i int) bool {
+		cmd := cmds[i]
 		timeout := time.Duration(cmd.TimeoutSeconds) * time.Second
 		if timeout <= 0 {
 			timeout = time.Duration(prgates.DefaultCommandTimeoutS) * time.Second
@@ -1068,7 +1447,9 @@ func (r *Runner) runGateCommands(
 		script += cmd.Run + "\n"
 
 		cmdStart := time.Now().UTC()
+		subMu.Lock()
 		subcmds[i].Status = prgates.StatusRunning
+		subMu.Unlock()
 		tracker := newLiveCommandTracker(env)
 
 		pushLive := func(forceStaging bool) {
@@ -1076,13 +1457,18 @@ func (r *Runner) runGateCommands(
 				return
 			}
 			snap := tracker.Snapshot(prGateLiveTailMaxLines)
+			subMu.Lock()
+			subcmds[i].DurationMs = max(0, time.Since(cmdStart).Milliseconds())
+			subcmds[i].ProgressLabel = snap.ProgressLabel
+			subcmds[i].ProgressDone = snap.ProgressDone
+			subcmds[i].ProgressTotal = snap.ProgressTotal
+			subcmds[i].ActiveDetail = snap.ActiveDetail
+			if snap.LastOutputAt.After(lastOut) {
+				lastOut = snap.LastOutputAt
+			}
 			subsCopy := append([]prgates.SubcommandResult(nil), subcmds...)
-			subsCopy[i].DurationMs = max(0, time.Since(cmdStart).Milliseconds())
-			subsCopy[i].ProgressLabel = snap.ProgressLabel
-			subsCopy[i].ProgressDone = snap.ProgressDone
-			subsCopy[i].ProgressTotal = snap.ProgressTotal
-			subsCopy[i].ActiveDetail = snap.ActiveDetail
-			lastAt := snap.LastOutputAt
+			lastAt := lastOut
+			subMu.Unlock()
 			onProgress(prgates.GateResult{
 				Status:         prgates.StatusRunning,
 				Command:        cmd.Run,
@@ -1112,7 +1498,7 @@ func (r *Runner) runGateCommands(
 				select {
 				case <-stopTicker:
 					return
-				case <-ctx.Done():
+				case <-gateCtx.Done():
 					return
 				case <-tk.C:
 					if tracker.ConsumeDirty() {
@@ -1122,12 +1508,15 @@ func (r *Runner) runGateCommands(
 			}
 		}()
 
-		out, err := r.runGateScriptStreaming(ctx, c.run.ID, "vesper-pr-gate", script, env, networks, timeout, tracker.ObserveLine)
+		out, err := r.runGateScriptStreaming(gateCtx, c.run.ID, "vesper-pr-gate", script, env, networks, timeout, tracker.ObserveLine)
 		close(stopTicker)
 		<-tickerDone
 
 		finalSnap := tracker.Snapshot(0)
-		lastOut = finalSnap.LastOutputAt
+		subMu.Lock()
+		if finalSnap.LastOutputAt.After(lastOut) {
+			lastOut = finalSnap.LastOutputAt
+		}
 		subcmds[i].DurationMs = max(0, time.Since(cmdStart).Milliseconds())
 		subcmds[i].ProgressLabel = finalSnap.ProgressLabel
 		subcmds[i].ProgressDone = finalSnap.ProgressDone
@@ -1135,35 +1524,104 @@ func (r *Runner) runGateCommands(
 		subcmds[i].ActiveDetail = ""
 
 		if err != nil {
+			if firstFail != nil && gateCtx.Err() != nil && ctx.Err() == nil {
+				// Cancelled because a sibling lane failed first.
+				subcmds[i].Status = prgates.StatusSkipped
+				subMu.Unlock()
+				return false
+			}
 			subcmds[i].Status = prgates.StatusFailed
 			detail := prgates.ClipTail(out, prGateOutputTailSize)
 			if detail == "" {
 				detail = err.Error()
 			}
-			return prgates.GateResult{
-				Status:       prgates.StatusFailed,
-				Summary:      fmt.Sprintf("%s failed (%s)", cmd.Name, lastLine(out, err)),
-				Detail:       detail,
-				Command:      cmd.Run,
-				Source:       source,
-				StartedAt:    &gateStart,
-				LastOutputAt: &lastOut,
-				Subcommands:  subcmds,
+			if firstFail == nil {
+				failAt := lastOut
+				firstFail = &prgates.GateResult{
+					Status:       prgates.StatusFailed,
+					Summary:      fmt.Sprintf("%s failed (%s)", cmd.Name, lastLine(out, err)),
+					Detail:       detail,
+					Command:      cmd.Run,
+					Source:       source,
+					StartedAt:    &gateStart,
+					LastOutputAt: &failAt,
+				}
 			}
+			subMu.Unlock()
+			cancelGate()
+			return false
 		}
 		subcmds[i].Status = prgates.StatusPassed
-		passedNames = append(passedNames, cmd.Name)
-		if i+1 < len(cmds) && onProgress != nil {
-			subsCopy := append([]prgates.SubcommandResult(nil), subcmds...)
+		passedSub := subcmds[i]
+		subsCopy := append([]prgates.SubcommandResult(nil), subcmds...)
+		lastAt := lastOut
+		subMu.Unlock()
+
+		if recordCmdPass != nil {
+			recordCmdPass(cmd, passedSub)
+		}
+		if len(cmds) > 1 && onProgress != nil {
 			onProgress(prgates.GateResult{
 				Status:       prgates.StatusRunning,
 				Command:      cmd.Run,
 				Source:       source,
 				DurationMs:   max(0, time.Since(gateStart).Milliseconds()),
 				StartedAt:    &gateStart,
-				LastOutputAt: &lastOut,
+				LastOutputAt: &lastAt,
 				Subcommands:  subsCopy,
 			}, true)
+		}
+		return true
+	}
+
+	runLane := func(lane string, idxs []int) {
+		if doneLane != nil {
+			defer doneLane(lane)
+		}
+		if waitLane != nil {
+			if err := waitLane(gateCtx, lane); err != nil {
+				return
+			}
+		}
+		for _, idx := range idxs {
+			if gateCtx.Err() != nil {
+				return
+			}
+			if !runOne(idx) {
+				return
+			}
+		}
+	}
+
+	if len(laneOrder) == 1 {
+		lane := laneOrder[0]
+		runLane(lane, laneIndices[lane])
+	} else {
+		var wg sync.WaitGroup
+		for _, lane := range laneOrder {
+			lane := lane
+			idxs := laneIndices[lane]
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				runLane(lane, idxs)
+			}()
+		}
+		wg.Wait()
+	}
+
+	if firstFail != nil {
+		firstFail.Subcommands = subcmds
+		firstFail.LastOutputAt = &lastOut
+		return *firstFail
+	}
+
+	passedNames := make([]string, 0, len(cmds))
+	for i, cmd := range cmds {
+		if note := reusedNotes[i]; note != "" {
+			passedNames = append(passedNames, cmd.Name+" ["+note+"]")
+		} else {
+			passedNames = append(passedNames, cmd.Name)
 		}
 	}
 	return prgates.GateResult{

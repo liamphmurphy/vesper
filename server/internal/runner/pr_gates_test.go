@@ -1764,3 +1764,265 @@ func TestRunnerPRGatesInjectsCodeGraphAffectedTestFiles(t *testing.T) {
 		t.Fatalf("VESPER_AFFECTED_TEST_FILES = %q, want pkg/api/handler_test.go without unrelated_test.go", got)
 	}
 }
+
+func TestRunnerPRGatesParallelLanesAndBuildBeforeTestOrdering(t *testing.T) {
+	for _, name := range []string{"GH_TOKEN", "GITHUB_TOKEN", "GIT_PAT"} {
+		t.Setenv(name, "")
+		os.Unsetenv(name)
+	}
+	e := setup(t)
+	e.setenv("FAKE_HARNESS_MODE", "chat")
+
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	syncDir := t.TempDir()
+	orderLog := filepath.Join(syncDir, "order.log")
+	bare := bareRepo(t)
+	gitIn(t, bare, "symbolic-ref", "HEAD", "refs/heads/main")
+	seedDir := t.TempDir()
+	gitIn(t, seedDir, "clone", "-q", bare, ".")
+	gitIn(t, seedDir, "config", "user.email", "test@example.com")
+	gitIn(t, seedDir, "config", "user.name", "Test")
+	must(os.MkdirAll(filepath.Join(seedDir, ".vesper"), 0o755))
+
+	// Deterministic concurrency proof: build-alpha creates alpha.ready and waits
+	// for beta.ready (created by build-beta), which can only succeed if distinct
+	// lanes run in parallel. Meanwhile test-alpha logs after build-alpha and
+	// asserts build-alpha already finished.
+	gatesYAML := "version: 1\ncommands:\n  build:\n" +
+		"    - name: Build alpha\n" +
+		"      lane: alpha\n" +
+		"      run: |\n" +
+		"        touch '" + filepath.Join(syncDir, "alpha.ready") + "'\n" +
+		"        i=0; while [ ! -f '" + filepath.Join(syncDir, "beta.ready") + "' ] && [ $i -lt 200 ]; do sleep 0.02; i=$((i+1)); done\n" +
+		"        test -f '" + filepath.Join(syncDir, "beta.ready") + "'\n" +
+		"        echo build-alpha-done >> '" + orderLog + "'\n" +
+		"    - name: Build beta\n" +
+		"      lane: beta\n" +
+		"      run: |\n" +
+		"        touch '" + filepath.Join(syncDir, "beta.ready") + "'\n" +
+		"        i=0; while [ ! -f '" + filepath.Join(syncDir, "alpha.ready") + "' ] && [ $i -lt 200 ]; do sleep 0.02; i=$((i+1)); done\n" +
+		"        test -f '" + filepath.Join(syncDir, "alpha.ready") + "'\n" +
+		"  tests:\n" +
+		"    - name: Test alpha\n" +
+		"      lane: alpha\n" +
+		"      run: |\n" +
+		"        grep -q '^build-alpha-done$' '" + orderLog + "'\n" +
+		"        echo test-alpha-done >> '" + orderLog + "'\n"
+	must(os.WriteFile(filepath.Join(seedDir, ".vesper", "gates.yaml"), []byte(gatesYAML), 0o644))
+	must(os.WriteFile(filepath.Join(seedDir, "app.go"), []byte("package app\n"), 0o644))
+	gitIn(t, seedDir, "add", ".")
+	gitIn(t, seedDir, "commit", "-qm", "Seed parallel lanes repo")
+	gitIn(t, seedDir, "push", "-q", "origin", "main")
+
+	config := filepath.Join(t.TempDir(), "gitconfig")
+	if out, err := exec.Command("git", "config", "--file", config, "url."+bare+".insteadOf", "https://github.com/acme/lanes.git").CombinedOutput(); err != nil {
+		t.Fatalf("rewrite: %v %s", err, out)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", config)
+	sec := e.runner.Secrets.(*secrets.Service)
+	_, err := sec.Set(e.ctx, e.ws, e.me.ID, secrets.SetInput{Name: "git:pat", Value: "ghp_testtoken123"})
+	must(err)
+
+	p := e.persona("ParallelBot", true, false)
+	pol := prgates.Policy{Preset: prgates.PresetCustom, Build: true, Tests: true}
+	polBytes, err := pol.MarshalJSONBytes()
+	must(err)
+	_, err = e.q.SetPersonaPRGates(e.ctx, store.SetPersonaPRGatesParams{
+		ID: p.ID, WorkspaceID: e.ws, UserID: e.me.ID, PrGates: polBytes,
+	})
+	must(err)
+
+	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{PersonaID: &p.ID})
+	must(err)
+	_, err = e.runs.SetChatRepository(e.ctx, e.ws, e.me.ID, chat.ID, "acme/lanes", nil)
+	must(err)
+	dir := ".vesper-run/repos/acme/lanes"
+	e.postSh(chat.ID, "cd "+dir+" && git checkout -q -b feat/lanes && printf '// edit\\n' >> app.go && git add app.go && git commit -qm 'Trigger parallel lanes'")
+	run := e.chatRun(chat.ID)
+
+	runParams, _ := json.Marshal(agentapi.PRGateRunJobParams{
+		Repository:  "https://github.com/acme/lanes.git",
+		Directory:   dir,
+		Branch:      "feat/lanes",
+		Policy:      pol,
+		PersonaName: "ParallelBot",
+		UserID:      e.me.ID.String(),
+	})
+	job, err := e.q.CreatePRGateJob(e.ctx, store.CreatePRGateJobParams{RunID: run.ID, Op: "run", Params: runParams})
+	must(err)
+	marker := filepath.Join(t.TempDir(), "done-lanes")
+	go func() {
+		deadline := time.Now().Add(15 * time.Second)
+		for time.Now().Before(deadline) {
+			if j, jerr := e.q.GetPRGateJob(e.ctx, job.ID); jerr == nil && (j.Status == "completed" || j.Status == "failed") {
+				_ = os.WriteFile(marker, []byte(j.Status), 0o644)
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		_ = os.WriteFile(marker, []byte("timeout"), 0o644)
+	}()
+	e.postSh(chat.ID, "i=0; while [ ! -f '"+marker+"' ] && [ $i -lt 500 ]; do sleep 0.02; i=$((i+1)); done")
+
+	doneJob, err := e.q.GetPRGateJob(e.ctx, job.ID)
+	must(err)
+	if doneJob.Status != "completed" {
+		t.Fatalf("job status=%q err=%q", doneJob.Status, doneJob.Error)
+	}
+	var rep prgates.Report
+	must(json.Unmarshal(doneJob.Result, &rep))
+	if rep.Status != prgates.StatusPassed {
+		t.Fatalf("expected parallel lane report to pass, got status=%q checks=%+v", rep.Status, rep.Checks)
+	}
+	rawOrder, err := os.ReadFile(orderLog)
+	must(err)
+	if strings.TrimSpace(string(rawOrder)) != "build-alpha-done\ntest-alpha-done" {
+		t.Fatalf("unexpected build->test ordering log: %q", string(rawOrder))
+	}
+}
+
+func TestRunnerPRGatesCrossTurnPerCommandCacheReuse(t *testing.T) {
+	for _, name := range []string{"GH_TOKEN", "GITHUB_TOKEN", "GIT_PAT"} {
+		t.Setenv(name, "")
+		os.Unsetenv(name)
+	}
+	e := setup(t)
+	e.setenv("FAKE_HARNESS_MODE", "chat")
+
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	countsDir := t.TempDir()
+	goCountFile := filepath.Join(countsDir, "go.count")
+	macCountFile := filepath.Join(countsDir, "mac.count")
+
+	bare := bareRepo(t)
+	gitIn(t, bare, "symbolic-ref", "HEAD", "refs/heads/main")
+	seedDir := t.TempDir()
+	gitIn(t, seedDir, "clone", "-q", bare, ".")
+	gitIn(t, seedDir, "config", "user.email", "test@example.com")
+	gitIn(t, seedDir, "config", "user.name", "Test")
+	must(os.MkdirAll(filepath.Join(seedDir, ".vesper"), 0o755))
+	must(os.MkdirAll(filepath.Join(seedDir, "server"), 0o755))
+	must(os.MkdirAll(filepath.Join(seedDir, "macos"), 0o755))
+	gatesYAML := "version: 1\ncommands:\n  tests:\n" +
+		"    - name: Go tests\n" +
+		"      lane: go\n" +
+		"      when_changed: [\"server/**\"]\n" +
+		"      run: |\n" +
+		"        echo x >> '" + goCountFile + "'\n" +
+		"        i=0; while [ ! -f '" + macCountFile + "' ] && [ $i -lt 100 ]; do sleep 0.02; i=$((i+1)); done\n" +
+		"        sleep 0.1\n" +
+		"        ! grep -q 'BROKEN' server/app.go\n" +
+		"    - name: Mac tests\n" +
+		"      lane: macos\n" +
+		"      when_changed: [\"macos/**\"]\n" +
+		"      run: echo x >> '" + macCountFile + "'\n"
+	must(os.WriteFile(filepath.Join(seedDir, ".vesper", "gates.yaml"), []byte(gatesYAML), 0o644))
+	must(os.WriteFile(filepath.Join(seedDir, "server/app.go"), []byte("package app\n"), 0o644))
+	must(os.WriteFile(filepath.Join(seedDir, "macos/App.swift"), []byte("let ok = true\n"), 0o644))
+	gitIn(t, seedDir, "add", ".")
+	gitIn(t, seedDir, "commit", "-qm", "Seed multi-stack repo")
+	gitIn(t, seedDir, "push", "-q", "origin", "main")
+
+	config := filepath.Join(t.TempDir(), "gitconfig")
+	if out, err := exec.Command("git", "config", "--file", config, "url."+bare+".insteadOf", "https://github.com/acme/xturn.git").CombinedOutput(); err != nil {
+		t.Fatalf("rewrite: %v %s", err, out)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", config)
+	sec := e.runner.Secrets.(*secrets.Service)
+	_, err := sec.Set(e.ctx, e.ws, e.me.ID, secrets.SetInput{Name: "git:pat", Value: "ghp_testtoken123"})
+	must(err)
+
+	p := e.persona("CrossTurnBot", true, false)
+	pol := prgates.Policy{Preset: prgates.PresetCustom, Tests: true}
+	polBytes, err := pol.MarshalJSONBytes()
+	must(err)
+	_, err = e.q.SetPersonaPRGates(e.ctx, store.SetPersonaPRGatesParams{
+		ID: p.ID, WorkspaceID: e.ws, UserID: e.me.ID, PrGates: polBytes,
+	})
+	must(err)
+
+	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{PersonaID: &p.ID})
+	must(err)
+	_, err = e.runs.SetChatRepository(e.ctx, e.ws, e.me.ID, chat.ID, "acme/xturn", nil)
+	must(err)
+	dir := ".vesper-run/repos/acme/xturn"
+
+	// Turn 1: modify both server/app.go (broken) and macos/App.swift (clean).
+	// Mac tests pass and get cached; Go tests fail.
+	e.postSh(chat.ID, "cd "+dir+" && git checkout -q -b feat/xturn && printf '// BROKEN\\n' >> server/app.go && printf '// ok\\n' >> macos/App.swift && git add . && git commit -qm 'Change both stacks'")
+	run := e.chatRun(chat.ID)
+
+	runGateTurn := func(tag string) prgates.Report {
+		t.Helper()
+		runParams, _ := json.Marshal(agentapi.PRGateRunJobParams{
+			Repository:  "https://github.com/acme/xturn.git",
+			Directory:   dir,
+			Branch:      "feat/xturn",
+			Policy:      pol,
+			PersonaName: "CrossTurnBot",
+			UserID:      e.me.ID.String(),
+		})
+		job, jerr := e.q.CreatePRGateJob(e.ctx, store.CreatePRGateJobParams{RunID: run.ID, Op: "run", Params: runParams})
+		must(jerr)
+		marker := filepath.Join(t.TempDir(), "done-"+tag)
+		go func() {
+			deadline := time.Now().Add(15 * time.Second)
+			for time.Now().Before(deadline) {
+				if j, gerr := e.q.GetPRGateJob(e.ctx, job.ID); gerr == nil && (j.Status == "completed" || j.Status == "failed") {
+					_ = os.WriteFile(marker, []byte(j.Status), 0o644)
+					return
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			_ = os.WriteFile(marker, []byte("timeout"), 0o644)
+		}()
+		e.postSh(chat.ID, "i=0; while [ ! -f '"+marker+"' ] && [ $i -lt 500 ]; do sleep 0.02; i=$((i+1)); done")
+		doneJob, gerr := e.q.GetPRGateJob(e.ctx, job.ID)
+		must(gerr)
+		if doneJob.Status != "completed" {
+			t.Fatalf("%s job status=%q err=%q", tag, doneJob.Status, doneJob.Error)
+		}
+		var rep prgates.Report
+		must(json.Unmarshal(doneJob.Result, &rep))
+		return rep
+	}
+
+	rep1 := runGateTurn("turn1")
+	if rep1.Status == prgates.StatusPassed {
+		t.Fatalf("turn1 should fail Go tests, got %+v", rep1.Checks)
+	}
+
+	// Turn 2: fix ONLY server/app.go and commit. Mac tests must be reused
+	// without executing a second time, while Go tests re-run and pass.
+	e.postSh(chat.ID, "cd "+dir+" && printf 'package app\\n// fixed\\n' > server/app.go && git add server/app.go && git commit -qm 'Fix Go only'")
+	rep2 := runGateTurn("turn2")
+	if rep2.Status != prgates.StatusPassed {
+		t.Fatalf("turn2 should pass, got status=%q checks=%+v", rep2.Status, rep2.Checks)
+	}
+
+	countLines := func(p string) int {
+		b, rerr := os.ReadFile(p)
+		if rerr != nil {
+			return 0
+		}
+		return len(strings.Split(strings.TrimSpace(string(b)), "\n"))
+	}
+	if got := countLines(goCountFile); got != 2 {
+		t.Fatalf("Go tests executions = %d, want 2 (ran in turn 1 and re-ran after Go fix in turn 2)", got)
+	}
+	if got := countLines(macCountFile); got != 1 {
+		t.Fatalf("Mac tests executions = %d, want 1 (should be reused across turns when macos/** did not change)", got)
+	}
+}
