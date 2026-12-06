@@ -986,7 +986,7 @@ struct MissionControlScreen: View {
                 }
 
                 if let report = req.gateReport {
-                    ChatPRGatesReceiptView(report: report, live: req.state == .staging)
+                    ChatPRGatesReceiptView(report: report, live: req.state == .staging, pushState: req.state)
                 }
 
                 if req.state == .pending {

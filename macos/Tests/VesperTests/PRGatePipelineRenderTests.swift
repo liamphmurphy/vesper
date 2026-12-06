@@ -1,0 +1,114 @@
+import AppKit
+import SwiftUI
+import Testing
+import VesperCore
+@testable import Vesper
+
+/// Renders the push card's two-stage gate pipeline from fixture reports, offscreen.
+///
+/// Set `VESPER_UI_SNAPSHOT_DIR` to keep the PNG and look at it:
+/// `mac -e VESPER_UI_SNAPSHOT_DIR=.build/ui --pull macos/.build/ui swift test --package-path macos --filter PRGatePipelineRender`
+@MainActor
+@Suite("PRGatePipelineRender")
+struct PRGatePipelineRenderTests {
+    private static let selfCheck = """
+      "self_check": {
+        "head_sha": "a1b2c3d4e5f6", "status": "passed",
+        "passed_count": 5, "failed_count": 0, "total_count": 5, "duration_ms": 1700,
+        "checks": [
+          { "id": "pr_contract", "tier": 1, "status": "passed", "duration_ms": 1 },
+          { "id": "clean_worktree", "tier": 1, "status": "passed", "duration_ms": 9 },
+          { "id": "no_secrets_and_patterns", "tier": 1, "status": "passed", "duration_ms": 12 },
+          { "id": "lint", "tier": 2, "status": "passed", "duration_ms": 30 },
+          { "id": "tests", "tier": 2, "status": "passed", "duration_ms": 1500 }
+        ]
+      },
+    """
+
+    private static func report(_ extra: String, lint: String, tests: String, status: String, passed: Int, running: Int) throws -> API.PRGateReport {
+        let json = """
+        {
+          "status": "\(status)", "duration_ms": 40, "head_sha": "a1b2c3d4e5f6", "preset": "custom",
+          \(extra)
+          \(selfCheck)
+          "passed_count": \(passed), "failed_count": 0, "skipped_count": 0, "running_count": \(running), "total_count": 5,
+          "block_auto_push": false, "require_override": false,
+          "checks": [
+            { "id": "pr_contract", "name": "PR contract", "tier": 1, "category": "structure", "status": "passed", "duration_ms": 2, "blocking": true },
+            { "id": "clean_worktree", "name": "Clean worktree", "tier": 1, "category": "structure", "status": "passed", "duration_ms": 8, "blocking": true },
+            { "id": "no_secrets_and_patterns", "name": "No secrets", "tier": 1, "category": "security", "status": "passed", "duration_ms": 14, "blocking": true },
+            \(lint),
+            \(tests)
+          ]
+        }
+        """
+        return try JSONDecoder().decode(API.PRGateReport.self, from: Data(json.utf8))
+    }
+
+    @Test("Reused and re-run staging both paint a stage row and gate grid")
+    func rendersPipelineStates() throws {
+        let reused = try Self.report(
+            "",
+            lint: #"{ "id": "lint", "name": "Lint & format clean", "tier": 2, "category": "verification", "status": "passed", "reused": true, "blocking": true }"#,
+            tests: #"{ "id": "tests", "name": "Tests pass", "tier": 2, "category": "verification", "status": "passed", "reused": true, "blocking": true }"#,
+            status: "passed", passed: 5, running: 0
+        )
+        let rerun = try Self.report(
+            #""reuse_miss_reason": "HEAD moved a1b2c3d4 → e4f5a6b7 after run_pr_gates","#,
+            lint: #"{ "id": "lint", "name": "Lint & format clean", "tier": 2, "category": "verification", "status": "running", "progress_label": "2/3", "blocking": true }"#,
+            tests: #"{ "id": "tests", "name": "Tests pass", "tier": 2, "category": "verification", "status": "pending", "blocking": true }"#,
+            status: "running", passed: 3, running: 1
+        )
+        let selfCheckLine = ChatPRGateLiveState(
+            phase: "finished", status: "passed", durationMs: 1700,
+            passedCount: 5, totalCount: 5,
+            checks: [ChatPRGateCheck(id: "lint", name: "Lint", status: .passed)],
+            stage: "self_check", headSHA: "a1b2c3d4e5f6"
+        )
+
+        let theme = ThemeTokens(mode: .dark)
+        let size = NSSize(width: 640, height: 760)
+        let host = NSHostingView(rootView: VStack(alignment: .leading, spacing: 18) {
+            ChatPRGatesSelfCheckLineView(state: selfCheckLine)
+            ChatPRGatesReceiptView(report: reused, pushState: .pending)
+            ChatPRGatesReceiptView(report: rerun, live: true, pushState: .staging)
+            Spacer(minLength: 0)
+        }
+            .padding(16)
+            .frame(width: size.width, height: size.height, alignment: .topLeading)
+            .background(theme.palette.background)
+            .foregroundStyle(theme.palette.text)
+            .tint(theme.palette.accent)
+            .environment(\.vesperTheme, theme)
+            .environment(\.colorScheme, .dark))
+        host.frame = NSRect(origin: .zero, size: size)
+        let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+
+        let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: rep)
+        #expect(Self.distinctColors(in: rep) > 12, "the pipeline cards are blank")
+
+        if let dir = ProcessInfo.processInfo.environment["VESPER_UI_SNAPSHOT_DIR"], !dir.isEmpty {
+            let url = URL(fileURLWithPath: dir, isDirectory: true)
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            let png = try #require(rep.representation(using: .png, properties: [:]))
+            try png.write(to: url.appendingPathComponent("pr-gate-pipeline.png"))
+        }
+    }
+
+    private static func distinctColors(in rep: NSBitmapImageRep) -> Int {
+        var seen = Set<String>()
+        for xi in 0..<40 {
+            for yi in 0..<40 {
+                let x = Int(Double(xi) / 39 * Double(rep.pixelsWide - 1))
+                let y = Int(Double(yi) / 39 * Double(rep.pixelsHigh - 1))
+                guard let color = rep.colorAt(x: x, y: y) else { continue }
+                seen.insert("\(Int(color.redComponent * 255)),\(Int(color.greenComponent * 255)),\(Int(color.blueComponent * 255))")
+            }
+        }
+        return seen.count
+    }
+}
