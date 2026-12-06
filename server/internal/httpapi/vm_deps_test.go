@@ -39,11 +39,14 @@ func TestVMDepsWorkspaceConfigToolboxAndPrune(t *testing.T) {
 		t.Fatalf("GET /vm-deps/config: %d %s", rec.Code, rec.Body)
 	}
 	var cfg struct {
-		NixpkgsChannel  string   `json:"nixpkgs_channel"`
-		NixpkgsRev      string   `json:"nixpkgs_rev"`
-		ShortRev        string   `json:"short_rev"`
-		ApprovedToolbox []string `json:"approved_toolbox"`
-		CacheStats      struct {
+		NixpkgsChannel      string   `json:"nixpkgs_channel"`
+		NixpkgsRev          string   `json:"nixpkgs_rev"`
+		ShortRev            string   `json:"short_rev"`
+		AutoUpdate          bool     `json:"auto_update"`
+		RefreshIntervalDays int      `json:"refresh_interval_days"`
+		PreviousNixpkgsRev  string   `json:"previous_nixpkgs_rev"`
+		ApprovedToolbox     []string `json:"approved_toolbox"`
+		CacheStats          struct {
 			TotalBytes  int64 `json:"total_bytes"`
 			NixClosures int   `json:"nix_closures"`
 		} `json:"cache_stats"`
@@ -56,16 +59,25 @@ func TestVMDepsWorkspaceConfigToolboxAndPrune(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &cfg); err != nil {
 		t.Fatal(err)
 	}
-	if cfg.NixpkgsRev != vmdeps.DefaultNixpkgsRev || cfg.CacheStats.NixClosures != 12 {
+	if cfg.NixpkgsChannel != vmdeps.DefaultNixpkgsChannel || cfg.NixpkgsRev != vmdeps.DefaultNixpkgsRev || !cfg.AutoUpdate || cfg.RefreshIntervalDays != 14 || cfg.CacheStats.NixClosures != 12 {
 		t.Fatalf("unexpected initial config: %+v", cfg)
 	}
 
-	// Update pin + reject invalid rev.
+	// Update pin + reject invalid rev; pasting a manual SHA automatically disables auto_update.
 	if rec := sendJSON(h, "PATCH", "/api/v1/vm-deps/config", `{"nixpkgs_rev":"not-a-sha!"}`); rec.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("invalid rev status=%d, want 422", rec.Code)
 	}
+	var hookedRev string
+	s.SetNixpkgsRevHook(func(rev string) { hookedRev = rev })
 	if rec := sendJSON(h, "PATCH", "/api/v1/vm-deps/config", `{"nixpkgs_channel":"nixos-25.05","nixpkgs_rev":"deadbeef1234"}`); rec.Code != http.StatusOK {
 		t.Fatalf("PATCH pin: %d %s", rec.Code, rec.Body)
+	} else {
+		if err := json.Unmarshal(rec.Body.Bytes(), &cfg); err != nil {
+			t.Fatal(err)
+		}
+		if cfg.AutoUpdate || cfg.NixpkgsRev != "deadbeef1234" || cfg.PreviousNixpkgsRev != vmdeps.DefaultNixpkgsRev || hookedRev != "deadbeef1234" {
+			t.Fatalf("manual pin should disable auto_update, save previous rev, and fire hook: cfg=%+v hook=%q", cfg, hookedRev)
+		}
 	}
 
 	// Add package with prewarm queues a runner_cache_job.
@@ -91,6 +103,103 @@ func TestVMDepsWorkspaceConfigToolboxAndPrune(t *testing.T) {
 	// Queue prune job.
 	if rec := sendJSON(h, "POST", "/api/v1/vm-deps/cache/prune", `{"kind":"nix"}`); rec.Code != http.StatusAccepted {
 		t.Fatalf("POST prune: %d %s", rec.Code, rec.Body)
+	}
+}
+
+type fakeChannelResolver struct {
+	rev string
+	err error
+}
+
+func (f fakeChannelResolver) ResolveChannel(_ context.Context, _ string) (string, error) {
+	if f.err != nil {
+		return "", f.err
+	}
+	return f.rev, nil
+}
+
+func TestVMDepsPinRefreshAndRollback(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, h := newServer(t)
+	if _, err := seed.Run(ctx, s.Pool, seed.Options{Demo: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Rollback with no previous rev returns 409 Conflict.
+	if rec := sendJSON(h, "POST", "/api/v1/vm-deps/pin/rollback", ""); rec.Code != http.StatusConflict {
+		t.Fatalf("rollback with no previous rev: status=%d, want 409", rec.Code)
+	}
+
+	// Seed two toolbox packages (no prewarm yet).
+	if rec := sendJSON(h, "PATCH", "/api/v1/vm-deps/config", `{"approved_toolbox":["jq","rustc"],"auto_update":true,"refresh_interval_days":14}`); rec.Code != http.StatusOK {
+		t.Fatalf("PATCH toolbox: %d %s", rec.Code, rec.Body)
+	}
+
+	const newSHA = "1234567890abcdef1234567890abcdef12345678"
+	s.NixpkgsResolver = fakeChannelResolver{rev: newSHA}
+	var hookedRev string
+	s.SetNixpkgsRevHook(func(rev string) { hookedRev = rev })
+
+	// Check now resolves newSHA, advances pin, notifies hook, and queues one batched toolbox prewarm.
+	rec := sendJSON(h, "POST", "/api/v1/vm-deps/pin/refresh", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST refresh: %d %s", rec.Code, rec.Body)
+	}
+	var res struct {
+		Updated     bool   `json:"updated"`
+		ResolvedRev string `json:"resolved_rev"`
+		PreviousRev string `json:"previous_rev"`
+		Config      struct {
+			NixpkgsRev         string `json:"nixpkgs_rev"`
+			PreviousNixpkgsRev string `json:"previous_nixpkgs_rev"`
+			AutoUpdate         bool   `json:"auto_update"`
+			RecentJobs         []struct {
+				Op     string `json:"op"`
+				Target string `json:"target"`
+			} `json:"recent_jobs"`
+		} `json:"config"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+		t.Fatal(err)
+	}
+	if !res.Updated || res.ResolvedRev != newSHA || res.PreviousRev != vmdeps.DefaultNixpkgsRev || hookedRev != newSHA {
+		t.Fatalf("unexpected refresh response: %+v hook=%q", res, hookedRev)
+	}
+	if !res.Config.AutoUpdate || res.Config.PreviousNixpkgsRev != vmdeps.DefaultNixpkgsRev {
+		t.Fatalf("unexpected refreshed config: %+v", res.Config)
+	}
+	if len(res.Config.RecentJobs) == 0 || res.Config.RecentJobs[0].Op != "prewarm_package" || res.Config.RecentJobs[0].Target != "jq,rustc" {
+		t.Fatalf("expected batched toolbox prewarm job 'jq,rustc', got %+v", res.Config.RecentJobs)
+	}
+
+	// Second refresh with same SHA is a no-op (updated=false).
+	rec = sendJSON(h, "POST", "/api/v1/vm-deps/pin/refresh", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("second POST refresh: %d %s", rec.Code, rec.Body)
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+		t.Fatal(err)
+	}
+	if res.Updated {
+		t.Fatalf("expected updated=false when rev unchanged: %+v", res)
+	}
+
+	// Roll back swaps back to DefaultNixpkgsRev and pauses auto_update.
+	rec = sendJSON(h, "POST", "/api/v1/vm-deps/pin/rollback", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST rollback: %d %s", rec.Code, rec.Body)
+	}
+	var rolled struct {
+		NixpkgsRev         string `json:"nixpkgs_rev"`
+		PreviousNixpkgsRev string `json:"previous_nixpkgs_rev"`
+		AutoUpdate         bool   `json:"auto_update"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &rolled); err != nil {
+		t.Fatal(err)
+	}
+	if rolled.NixpkgsRev != vmdeps.DefaultNixpkgsRev || rolled.PreviousNixpkgsRev != newSHA || rolled.AutoUpdate || hookedRev != vmdeps.DefaultNixpkgsRev {
+		t.Fatalf("unexpected rollback result: %+v hook=%q", rolled, hookedRev)
 	}
 }
 

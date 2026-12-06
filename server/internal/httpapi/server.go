@@ -49,6 +49,7 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/tracker"
 	"github.com/liamphmurphy/vesper/server/internal/transfer"
 	"github.com/liamphmurphy/vesper/server/internal/usage"
+	"github.com/liamphmurphy/vesper/server/internal/vmdeps"
 	"github.com/liamphmurphy/vesper/server/internal/warroom"
 	"github.com/liamphmurphy/vesper/server/internal/wiki"
 )
@@ -160,6 +161,11 @@ type Server struct {
 	// RunnerStarting reports whether an in-process runner (vesper app) is
 	// still initializing before its first heartbeat.
 	RunnerStarting func() bool
+	// NixpkgsResolver resolves NixOS channels (e.g. nixos-unstable) against Hydra
+	// for Settings -> Runners "Check now". Nil disables upstream lookups in tests.
+	NixpkgsResolver     vmdeps.ChannelResolver
+	nixpkgsRevHookMu    sync.RWMutex
+	onNixpkgsRevChanged func(rev string)
 	// Companion describes the opt-in LAN/Tailscale TLS listener for paired
 	// mobile devices; nil when companion access is disabled.
 	Companion *CompanionRuntimeInfo

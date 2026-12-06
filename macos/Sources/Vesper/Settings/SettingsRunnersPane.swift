@@ -63,7 +63,10 @@ struct SettingsRunnersPane: View {
                     statBox(
                         label: "Pinned nixpkgs",
                         value: vmDeps?.shortRev ?? "\u{2014}",
-                        sub: vmDeps?.nixpkgsChannel ?? "Loading pin\u{2026}"
+                        sub: vmDeps.map {
+                            let mode = $0.autoUpdate ? VMDepsDisplay.cadenceLabel(days: $0.refreshIntervalDays) : "Manual"
+                            return "\($0.nixpkgsChannel) · \(mode)"
+                        } ?? "Loading pin\u{2026}"
                     )
                     statBox(
                         label: "Shared Nix Cache",
@@ -388,7 +391,7 @@ struct SettingsRunnersPane: View {
 
         SettingsCard(
             "Shared Nix Cache & Flake Pinning",
-            subtitle: "Strictly downward host pull-through cache shared across every microVM, pinned to one reproducible nixpkgs commit."
+            subtitle: "Strictly downward host pull-through cache shared across every microVM, auto-pinned from Hydra (channels.nixos.org) with 30-day / 8 GB LRU eviction."
         ) {
             HStack(alignment: .center, spacing: 10) {
                 VStack(alignment: .leading, spacing: 3) {
@@ -400,24 +403,38 @@ struct SettingsRunnersPane: View {
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
                             .background(Color(nsColor: .controlBackgroundColor), in: Capsule())
+                        SettingsBadge(
+                            label: vmDeps.autoUpdate
+                                ? "Auto · \(VMDepsDisplay.cadenceLabel(days: vmDeps.refreshIntervalDays))"
+                                : "Manual pin",
+                            tone: vmDeps.autoUpdate ? .done : .neutral
+                        )
                         SettingsBadge(label: "\(stats.nixClosures) closures", tone: .done)
                     }
                     Text(vmDeps.flakeRef)
                         .font(.caption.monospaced())
                         .foregroundStyle(.secondary)
                         .textSelection(.enabled)
+                    Text(VMDepsDisplay.pinStatusSummary(
+                        autoUpdate: vmDeps.autoUpdate,
+                        refreshIntervalDays: vmDeps.refreshIntervalDays,
+                        pinnedAt: vmDeps.pinnedAt
+                    ))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button(editingPin ? "Cancel" : "Update Pin\u{2026}") {
-                    if editingPin {
-                        editingPin = false
-                    } else {
-                        pinChannelDraft = vmDeps.nixpkgsChannel
-                        pinRevDraft = vmDeps.nixpkgsRev
-                        editingPin = true
-                    }
+                Button("Check now") {
+                    checkNixPinNow()
                 }
                 .disabled(busy)
+
+                if let prevShort = vmDeps.previousShortRev, !prevShort.isEmpty {
+                    Button("Roll back (\(prevShort))") {
+                        rollbackNixPin()
+                    }
+                    .disabled(busy)
+                }
 
                 Menu("Prune") {
                     Button("Prune Nix store cache") { pruneCache(kind: "nix") }
@@ -431,22 +448,69 @@ struct SettingsRunnersPane: View {
                 .disabled(busy)
             }
 
+            Divider()
+
+            HStack(alignment: .center, spacing: 12) {
+                Toggle("Auto-update from Hydra", isOn: Binding(
+                    get: { vmDeps.autoUpdate },
+                    set: { next in setNixAutoUpdate(next) }
+                ))
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .disabled(busy)
+
+                if vmDeps.autoUpdate {
+                    let standardCadences = [7, 14, 30]
+                    Picker("Cadence", selection: Binding(
+                        get: { vmDeps.refreshIntervalDays },
+                        set: { days in setNixRefreshIntervalDays(days) }
+                    )) {
+                        Text("Weekly (7d)").tag(7)
+                        Text("Bi-weekly (14d)").tag(14)
+                        Text("Monthly (30d)").tag(30)
+                        if !standardCadences.contains(vmDeps.refreshIntervalDays) {
+                            Text(VMDepsDisplay.cadenceLabel(days: vmDeps.refreshIntervalDays))
+                                .tag(vmDeps.refreshIntervalDays)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .labelsHidden()
+                    .frame(width: 140)
+                    .disabled(busy)
+                }
+
+                Spacer()
+
+                Button(editingPin ? "Close" : "Manual override\u{2026}") {
+                    if editingPin {
+                        editingPin = false
+                    } else {
+                        pinChannelDraft = vmDeps.nixpkgsChannel
+                        pinRevDraft = vmDeps.nixpkgsRev
+                        editingPin = true
+                    }
+                }
+                .buttonStyle(.link)
+                .font(.caption)
+                .disabled(busy)
+            }
+
             if editingPin {
                 Divider()
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 8) {
-                        TextField("Channel (e.g. nixos-25.05)", text: $pinChannelDraft)
+                        TextField("Channel (e.g. nixos-unstable)", text: $pinChannelDraft)
                             .textFieldStyle(.roundedBorder)
                             .font(.caption.monospaced())
                             .frame(width: 180)
                         TextField("40-character nixpkgs commit SHA", text: $pinRevDraft)
                             .textFieldStyle(.roundedBorder)
                             .font(.caption.monospaced())
-                        Button("Save Pin") { saveNixPin() }
+                        Button("Save Manual Pin") { saveNixPin() }
                             .buttonStyle(.borderedProminent)
                             .disabled(busy || pinRevDraft.trimmingCharacters(in: .whitespacesAndNewlines).count < 7)
                     }
-                    Text("Updating the pin rewrites /etc/nix/registry.json on subsequent microVM turns and installs.")
+                    Text("Saving a manual commit SHA pauses automatic Hydra updates and rewrites /etc/nix/registry.json on subsequent microVM turns and installs.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -514,7 +578,7 @@ struct SettingsRunnersPane: View {
                         .foregroundStyle(.secondary)
                     ForEach(vmDeps.recentJobs.prefix(4), id: \.id) { job in
                         HStack(spacing: 8) {
-                            Text(job.op == "prewarm_package" ? "Pre-warm \(job.target)" : "Prune \(job.target.isEmpty ? "all" : job.target)")
+                            Text(VMDepsDisplay.jobDisplayTitle(op: job.op, target: job.target))
                                 .font(.caption.monospaced())
                             Spacer()
                             if !job.error.isEmpty {
@@ -812,7 +876,81 @@ struct SettingsRunnersPane: View {
                 ))
                 store.setData(updated, for: API.getVMDepsConfig())
                 editingPin = false
-                statusMessage = "Pinned nixpkgs to \(updated.shortRev)."
+                statusMessage = "Pinned nixpkgs manually to \(updated.shortRev) (auto-update paused)."
+            } catch {
+                errorMessage = settingsErrorText(error)
+            }
+        }
+    }
+
+    private func checkNixPinNow() {
+        guard let store else { return }
+        busy = true
+        errorMessage = nil
+        Task {
+            defer { busy = false }
+            do {
+                let res = try await store.mutate(API.refreshVMDepsPin())
+                store.setData(res.config, for: API.getVMDepsConfig())
+                if res.updated {
+                    statusMessage = "Updated nixpkgs (\(res.config.nixpkgsChannel)) to \(res.config.shortRev)."
+                } else {
+                    statusMessage = "Already on the latest \(res.config.nixpkgsChannel) revision (\(res.config.shortRev))."
+                }
+            } catch {
+                errorMessage = settingsErrorText(error)
+            }
+        }
+    }
+
+    private func rollbackNixPin() {
+        guard let store else { return }
+        busy = true
+        errorMessage = nil
+        Task {
+            defer { busy = false }
+            do {
+                let updated = try await store.mutate(API.rollbackVMDepsPin())
+                store.setData(updated, for: API.getVMDepsConfig())
+                statusMessage = "Rolled back nixpkgs to \(updated.shortRev) and paused auto-update."
+            } catch {
+                errorMessage = settingsErrorText(error)
+            }
+        }
+    }
+
+    private func setNixAutoUpdate(_ enabled: Bool) {
+        guard let store else { return }
+        busy = true
+        errorMessage = nil
+        Task {
+            defer { busy = false }
+            do {
+                let updated = try await store.mutate(API.updateVMDepsConfig(
+                    body: API.VMDepsWorkspaceConfigPatch(autoUpdate: enabled)
+                ))
+                store.setData(updated, for: API.getVMDepsConfig())
+                statusMessage = enabled
+                    ? "Enabled \(VMDepsDisplay.cadenceLabel(days: updated.refreshIntervalDays).lowercased()) Hydra auto-updates for \(updated.nixpkgsChannel)."
+                    : "Paused automatic Hydra updates (keeping \(updated.shortRev))."
+            } catch {
+                errorMessage = settingsErrorText(error)
+            }
+        }
+    }
+
+    private func setNixRefreshIntervalDays(_ days: Int) {
+        guard let store else { return }
+        busy = true
+        errorMessage = nil
+        Task {
+            defer { busy = false }
+            do {
+                let updated = try await store.mutate(API.updateVMDepsConfig(
+                    body: API.VMDepsWorkspaceConfigPatch(refreshIntervalDays: days)
+                ))
+                store.setData(updated, for: API.getVMDepsConfig())
+                statusMessage = "Set Hydra nixpkgs check cadence to \(VMDepsDisplay.cadenceLabel(days: updated.refreshIntervalDays).lowercased())."
             } catch {
                 errorMessage = settingsErrorText(error)
             }

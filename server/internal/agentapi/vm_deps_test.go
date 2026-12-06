@@ -115,8 +115,8 @@ func TestVMDepsToolsAutoToolboxBlockingApprovalAndCapabilities(t *testing.T) {
 	if !slices.Equal(listOut.ApprovedToolbox, []string{"jq"}) {
 		t.Fatalf("approved_toolbox = %v, want [jq]", listOut.ApprovedToolbox)
 	}
-	if listOut.PinnedNixpkgs["rev"] != vmdeps.DefaultNixpkgsRev {
-		t.Fatalf("pinned rev = %q, want %q", listOut.PinnedNixpkgs["rev"], vmdeps.DefaultNixpkgsRev)
+	if listOut.PinnedNixpkgs["rev"] != vmdeps.DefaultNixpkgsRev || listOut.PinnedNixpkgs["auto_update"] != "true" || listOut.PinnedNixpkgs["refresh_interval_days"] != "14" {
+		t.Fatalf("unexpected pinned nixpkgs metadata: %+v", listOut.PinnedNixpkgs)
 	}
 
 	// 2. Requesting a toolbox package bypasses user approval (inserts approved) and waits for runner install.

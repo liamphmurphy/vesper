@@ -4,6 +4,9 @@
 -- name: GetWorkspaceVMDepsConfig :one
 SELECT vm_deps_config FROM workspaces WHERE id = $1;
 
+-- name: ListWorkspacesVMDepsConfig :many
+SELECT id, vm_deps_config FROM workspaces ORDER BY created_at ASC;
+
 -- name: SetWorkspaceVMDepsConfig :one
 UPDATE workspaces
 SET vm_deps_config = sqlc.arg(vm_deps_config)::jsonb, updated_at = now()

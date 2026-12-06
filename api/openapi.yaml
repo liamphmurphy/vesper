@@ -4834,6 +4834,35 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/VMDepsWorkspaceConfig" }
         default: { $ref: "#/components/responses/Error" }
+  /vm-deps/pin/refresh:
+    post:
+      operationId: refreshVMDepsPin
+      summary: Resolve the configured NixOS channel from Hydra (channels.nixos.org) and update the workspace nixpkgs pin
+      tags: [runs]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/VMDepsPinRefreshRequest" }
+      responses:
+        "200":
+          description: Resolved pin result
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VMDepsPinRefreshResponse" }
+        default: { $ref: "#/components/responses/Error" }
+  /vm-deps/pin/rollback:
+    post:
+      operationId: rollbackVMDepsPin
+      summary: Roll back the workspace nixpkgs pin to the previous revision and pause automatic updates
+      tags: [runs]
+      responses:
+        "200":
+          description: Rolled back config
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VMDepsWorkspaceConfig" }
+        default: { $ref: "#/components/responses/Error" }
   /vm-deps/toolbox:
     post:
       operationId: addVMDepsToolboxPackage
@@ -13000,13 +13029,17 @@ components:
         completed_at: { type: string, format: date-time }
     VMDepsWorkspaceConfig:
       type: object
-      required: [nixpkgs_channel, nixpkgs_rev, short_rev, flake_ref, approved_toolbox, cache_stats, recent_jobs]
+      required: [nixpkgs_channel, nixpkgs_rev, short_rev, flake_ref, auto_update, refresh_interval_days, approved_toolbox, cache_stats, recent_jobs]
       properties:
         nixpkgs_channel: { type: string }
         nixpkgs_rev: { type: string }
         short_rev: { type: string }
         flake_ref: { type: string }
         pinned_at: { type: string, format: date-time }
+        auto_update: { type: boolean }
+        refresh_interval_days: { type: integer }
+        previous_nixpkgs_rev: { type: string }
+        previous_short_rev: { type: string }
         approved_toolbox: { type: array, items: { type: string } }
         cache_stats: { $ref: "#/components/schemas/RunnerCacheStats" }
         recent_jobs: { type: array, items: { $ref: "#/components/schemas/RunnerCacheJob" } }
@@ -13015,7 +13048,22 @@ components:
       properties:
         nixpkgs_channel: { type: string }
         nixpkgs_rev: { type: string }
+        auto_update: { type: boolean }
+        refresh_interval_days: { type: integer, minimum: 1, maximum: 90 }
         approved_toolbox: { type: array, items: { type: string } }
+    VMDepsPinRefreshRequest:
+      type: object
+      properties:
+        channel: { type: string, description: "Optional channel override (defaults to workspace nixpkgs_channel)" }
+        prewarm_toolbox: { type: boolean, description: "Queue a batched pre-warm of approved_toolbox when the revision advances (default true)" }
+    VMDepsPinRefreshResponse:
+      type: object
+      required: [config, updated, resolved_rev]
+      properties:
+        config: { $ref: "#/components/schemas/VMDepsWorkspaceConfig" }
+        updated: { type: boolean }
+        resolved_rev: { type: string }
+        previous_rev: { type: string }
     VMDepsToolboxAddRequest:
       type: object
       required: [package]

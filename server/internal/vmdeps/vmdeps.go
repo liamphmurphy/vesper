@@ -67,12 +67,18 @@ const (
 	ScopeDeny    = "deny"
 )
 
-// Default pinned nixpkgs channel and commit revision shipped with Vesper so
-// all microVMs resolve identical store hashes and hit the host pull-through
-// Nix cache (http://cache.vesper.internal/nix).
+// Default pinned nixpkgs channel, verified fallback commit revision, and
+// auto-refresh policy shipped with Vesper so all microVMs resolve identical
+// store hashes and hit the host pull-through Nix cache
+// (http://cache.vesper.internal/nix) even offline.
 const (
-	DefaultNixpkgsChannel = "nixos-25.05"
-	DefaultNixpkgsRev     = "8f3e2c1a9b4402e79c5a2c7c8d64024f50e1c9a2"
+	DefaultNixpkgsChannel      = "nixos-unstable"
+	DefaultNixpkgsRev          = "c555305170f8bdcc9d420912c04cdf3d6d61d08c"
+	LegacyInvalidNixpkgsRev    = "8f3e2c1a9b4402e79c5a2c7c8d64024f50e1c9a2"
+	DefaultAutoUpdate          = true
+	DefaultRefreshIntervalDays = 14
+	MinRefreshIntervalDays     = 1
+	MaxRefreshIntervalDays     = 90
 
 	MaxPreinstalledPackages = 32
 	MaxToolboxPackages      = 100
@@ -83,9 +89,10 @@ const (
 var (
 	// nixAttrRE allows nixpkgs attribute paths like "rustc", "pkg-config",
 	// "python3Packages.numpy", "nodePackages.typescript", "llvmPackages_19.clang".
-	nixAttrRE    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,95}$`)
-	nixpkgsRevRE = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
-	channelRE    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$`)
+	nixAttrRE        = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,95}$`)
+	nixpkgsRevRE     = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
+	nixpkgsFullRevRE = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	channelRE        = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$`)
 )
 
 // PersonaConfig stores per-persona microVM dependency and runtime capability
@@ -222,50 +229,162 @@ func (c PersonaConfig) WithCapabilityAllowed(capability string) PersonaConfig {
 	return out
 }
 
-// WorkspaceConfig stores workspace-wide nixpkgs pinning and the globally
-// approved Nix toolbox in workspaces.vm_deps_config (JSONB).
+// WorkspaceConfig stores workspace-wide nixpkgs pinning, auto-refresh policy,
+// rollback state, and the globally approved Nix toolbox in
+// workspaces.vm_deps_config (JSONB).
 type WorkspaceConfig struct {
-	NixpkgsChannel  string     `json:"nixpkgs_channel"`
-	NixpkgsRev      string     `json:"nixpkgs_rev"`
-	PinnedAt        *time.Time `json:"pinned_at,omitempty"`
-	ApprovedToolbox []string   `json:"approved_toolbox"`
+	NixpkgsChannel      string     `json:"nixpkgs_channel"`
+	NixpkgsRev          string     `json:"nixpkgs_rev"`
+	PinnedAt            *time.Time `json:"pinned_at,omitempty"`
+	AutoUpdate          bool       `json:"auto_update"`
+	RefreshIntervalDays int        `json:"refresh_interval_days"`
+	PreviousNixpkgsRev  string     `json:"previous_nixpkgs_rev,omitempty"`
+	ApprovedToolbox     []string   `json:"approved_toolbox"`
 }
 
-// DefaultWorkspaceConfig returns the default pinned nixpkgs revision and an
-// empty workspace toolbox.
+// DefaultWorkspaceConfig returns the default pinned nixpkgs revision, bi-weekly
+// Hydra auto-update policy, and an empty workspace toolbox.
 func DefaultWorkspaceConfig() WorkspaceConfig {
 	return WorkspaceConfig{
-		NixpkgsChannel:  DefaultNixpkgsChannel,
-		NixpkgsRev:      DefaultNixpkgsRev,
-		ApprovedToolbox: []string{},
+		NixpkgsChannel:      DefaultNixpkgsChannel,
+		NixpkgsRev:          DefaultNixpkgsRev,
+		AutoUpdate:          DefaultAutoUpdate,
+		RefreshIntervalDays: DefaultRefreshIntervalDays,
+		ApprovedToolbox:     []string{},
 	}
 }
 
-// ParseWorkspaceConfig decodes workspaces.vm_deps_config JSONB with defaults.
+// ParseWorkspaceConfig decodes workspaces.vm_deps_config JSONB with defaults
+// and self-heals the legacy placeholder nixpkgs revision.
 func ParseWorkspaceConfig(raw []byte) WorkspaceConfig {
 	def := DefaultWorkspaceConfig()
 	if len(raw) == 0 || string(raw) == "{}" || string(raw) == "null" {
 		return def
 	}
-	var cfg WorkspaceConfig
-	if err := json.Unmarshal(raw, &cfg); err != nil {
+	var wire struct {
+		NixpkgsChannel      string     `json:"nixpkgs_channel"`
+		NixpkgsRev          string     `json:"nixpkgs_rev"`
+		PinnedAt            *time.Time `json:"pinned_at,omitempty"`
+		AutoUpdate          *bool      `json:"auto_update"`
+		RefreshIntervalDays *int       `json:"refresh_interval_days"`
+		PreviousNixpkgsRev  string     `json:"previous_nixpkgs_rev,omitempty"`
+		ApprovedToolbox     []string   `json:"approved_toolbox"`
+	}
+	if err := json.Unmarshal(raw, &wire); err != nil {
 		return def
 	}
-	if strings.TrimSpace(cfg.NixpkgsChannel) == "" || !channelRE.MatchString(cfg.NixpkgsChannel) {
-		cfg.NixpkgsChannel = def.NixpkgsChannel
+	cfg := def
+	if ch := strings.TrimSpace(wire.NixpkgsChannel); ch != "" && channelRE.MatchString(ch) {
+		cfg.NixpkgsChannel = ch
 	}
-	if strings.TrimSpace(cfg.NixpkgsRev) == "" || !nixpkgsRevRE.MatchString(strings.ToLower(strings.TrimSpace(cfg.NixpkgsRev))) {
+	rev := strings.ToLower(strings.TrimSpace(wire.NixpkgsRev))
+	healedLegacyRev := rev == LegacyInvalidNixpkgsRev
+	if rev == "" || healedLegacyRev || !nixpkgsRevRE.MatchString(rev) {
 		cfg.NixpkgsRev = def.NixpkgsRev
+		if healedLegacyRev {
+			// Clear PinnedAt so the runner bootstraps a fresh Hydra pin immediately,
+			// and upgrade the old default channel paired with the broken placeholder.
+			cfg.PinnedAt = nil
+			if cfg.NixpkgsChannel == "nixos-25.05" {
+				cfg.NixpkgsChannel = def.NixpkgsChannel
+			}
+		} else {
+			cfg.PinnedAt = wire.PinnedAt
+		}
 	} else {
-		cfg.NixpkgsRev = strings.ToLower(strings.TrimSpace(cfg.NixpkgsRev))
+		cfg.NixpkgsRev = rev
+		cfg.PinnedAt = wire.PinnedAt
 	}
-	clean, err := NormalizeNixPackageList(cfg.ApprovedToolbox, MaxToolboxPackages)
+	if wire.AutoUpdate != nil {
+		cfg.AutoUpdate = *wire.AutoUpdate
+	}
+	if wire.RefreshIntervalDays != nil && *wire.RefreshIntervalDays >= MinRefreshIntervalDays && *wire.RefreshIntervalDays <= MaxRefreshIntervalDays {
+		cfg.RefreshIntervalDays = *wire.RefreshIntervalDays
+	}
+	prev := strings.ToLower(strings.TrimSpace(wire.PreviousNixpkgsRev))
+	if prev != "" && prev != LegacyInvalidNixpkgsRev && prev != cfg.NixpkgsRev && nixpkgsRevRE.MatchString(prev) {
+		cfg.PreviousNixpkgsRev = prev
+	}
+	clean, err := NormalizeNixPackageList(wire.ApprovedToolbox, MaxToolboxPackages)
 	if err != nil {
 		cfg.ApprovedToolbox = []string{}
 	} else {
 		cfg.ApprovedToolbox = clean
 	}
 	return cfg
+}
+
+// RefreshInterval returns the configured Hydra auto-refresh cadence.
+func (c WorkspaceConfig) RefreshInterval() time.Duration {
+	days := c.RefreshIntervalDays
+	if days < MinRefreshIntervalDays || days > MaxRefreshIntervalDays {
+		days = DefaultRefreshIntervalDays
+	}
+	return time.Duration(days) * 24 * time.Hour
+}
+
+// NeedsRefresh reports whether c is due for an automatic Hydra channel lookup
+// at now. Workspaces with auto_update disabled return false.
+func (c WorkspaceConfig) NeedsRefresh(now time.Time) bool {
+	if !c.AutoUpdate {
+		return false
+	}
+	if c.PinnedAt == nil || c.NixpkgsRev == "" || c.NixpkgsRev == LegacyInvalidNixpkgsRev {
+		return true
+	}
+	return now.Sub(*c.PinnedAt) >= c.RefreshInterval()
+}
+
+// ApplyResolvedRev applies a 40-character Hydra-resolved revision at now.
+// It always stamps PinnedAt so unchanged channels aren't re-polled immediately,
+// and records the previous valid revision for 1-click rollback when rev advances.
+func (c WorkspaceConfig) ApplyResolvedRev(rawRev string, now time.Time) (WorkspaceConfig, bool, error) {
+	rev, err := ValidateFullNixpkgsRev(rawRev)
+	if err != nil {
+		return c, false, err
+	}
+	ts := now.UTC()
+	out := c
+	out.PinnedAt = &ts
+	if rev == strings.ToLower(strings.TrimSpace(c.NixpkgsRev)) {
+		return out, false, nil
+	}
+	oldRev := strings.ToLower(strings.TrimSpace(c.NixpkgsRev))
+	if oldRev != "" && oldRev != LegacyInvalidNixpkgsRev && nixpkgsRevRE.MatchString(oldRev) {
+		out.PreviousNixpkgsRev = oldRev
+	}
+	out.NixpkgsRev = rev
+	return out, true, nil
+}
+
+// Rollback reverts NixpkgsRev to PreviousNixpkgsRev and pauses AutoUpdate so
+// the next background tick does not immediately advance back to the broken rev.
+func (c WorkspaceConfig) Rollback(now time.Time) (WorkspaceConfig, error) {
+	prev := strings.ToLower(strings.TrimSpace(c.PreviousNixpkgsRev))
+	if prev == "" || prev == LegacyInvalidNixpkgsRev || !nixpkgsRevRE.MatchString(prev) {
+		return c, apperr.Conflict("no previous nixpkgs revision is available to roll back to")
+	}
+	cur := strings.ToLower(strings.TrimSpace(c.NixpkgsRev))
+	ts := now.UTC()
+	out := c
+	out.NixpkgsRev = prev
+	if cur != "" && cur != prev && cur != LegacyInvalidNixpkgsRev && nixpkgsRevRE.MatchString(cur) {
+		out.PreviousNixpkgsRev = cur
+	} else {
+		out.PreviousNixpkgsRev = ""
+	}
+	out.AutoUpdate = false
+	out.PinnedAt = &ts
+	return out, nil
+}
+
+// PreviousShortRev returns the first 7 characters of PreviousNixpkgsRev, or "".
+func (c WorkspaceConfig) PreviousShortRev() string {
+	prev := strings.TrimSpace(c.PreviousNixpkgsRev)
+	if len(prev) > 7 {
+		return prev[:7]
+	}
+	return prev
 }
 
 // FlakeRef returns the canonical pinned GitHub flake reference for nixpkgs.
@@ -289,13 +408,31 @@ func (c WorkspaceConfig) ShortRev() string {
 	return rev
 }
 
-// ValidateNixpkgsRev checks a hex git commit SHA for nixpkgs pinning.
+// ValidateNixpkgsRev checks a hex git commit SHA for manual nixpkgs pinning.
 func ValidateNixpkgsRev(raw string) (string, error) {
 	rev := strings.ToLower(strings.TrimSpace(raw))
 	if !nixpkgsRevRE.MatchString(rev) {
 		return "", apperr.Invalid("nixpkgs_rev", "must be a 7–40 character lowercase hex commit hash")
 	}
 	return rev, nil
+}
+
+// ValidateFullNixpkgsRev checks a full 40-character lowercase hex git commit
+// SHA returned by channels.nixos.org.
+func ValidateFullNixpkgsRev(raw string) (string, error) {
+	rev := strings.ToLower(strings.TrimSpace(raw))
+	if !nixpkgsFullRevRE.MatchString(rev) {
+		return "", apperr.Invalid("nixpkgs_rev", "must be a 40-character lowercase hex commit hash")
+	}
+	return rev, nil
+}
+
+// ValidateRefreshIntervalDays checks a workspace nixpkgs refresh cadence in days.
+func ValidateRefreshIntervalDays(days int) (int, error) {
+	if days < MinRefreshIntervalDays || days > MaxRefreshIntervalDays {
+		return 0, apperr.Invalid("refresh_interval_days", "must be between %d and %d days", MinRefreshIntervalDays, MaxRefreshIntervalDays)
+	}
+	return days, nil
 }
 
 // ValidateNixpkgsChannel checks a nixpkgs channel label such as "nixos-25.05".

@@ -353,6 +353,24 @@ func (s *Server) DecideVMDependencyRequest(ctx context.Context, req api.DecideVM
 	return api.DecideVMDependencyRequest200JSONResponse(toAPIVMDependencyRequest(ctx, s, ws, u.ID, updated)), nil
 }
 
+// SetNixpkgsRevHook registers an optional callback (used by in-process vesper
+// app) that pushes updated nixpkgs revisions directly into the live MicroVM
+// backend without waiting for the next runner tick.
+func (s *Server) SetNixpkgsRevHook(fn func(rev string)) {
+	s.nixpkgsRevHookMu.Lock()
+	s.onNixpkgsRevChanged = fn
+	s.nixpkgsRevHookMu.Unlock()
+}
+
+func (s *Server) notifyNixpkgsRevChanged(rev string) {
+	s.nixpkgsRevHookMu.RLock()
+	fn := s.onNixpkgsRevChanged
+	s.nixpkgsRevHookMu.RUnlock()
+	if fn != nil && strings.TrimSpace(rev) != "" {
+		fn(rev)
+	}
+}
+
 func (s *Server) buildVMDepsWorkspaceConfig(ctx context.Context, ws uuid.UUID) (api.VMDepsWorkspaceConfig, error) {
 	rawCfg, err := s.Q.GetWorkspaceVMDepsConfig(ctx, ws)
 	if err != nil {
@@ -409,16 +427,25 @@ func (s *Server) buildVMDepsWorkspaceConfig(ctx context.Context, ws uuid.UUID) (
 	if toolbox == nil {
 		toolbox = []string{}
 	}
-	return api.VMDepsWorkspaceConfig{
-		NixpkgsChannel:  cfg.NixpkgsChannel,
-		NixpkgsRev:      cfg.NixpkgsRev,
-		ShortRev:        cfg.ShortRev(),
-		FlakeRef:        cfg.FlakeRef(),
-		PinnedAt:        cfg.PinnedAt,
-		ApprovedToolbox: toolbox,
-		CacheStats:      apiStats,
-		RecentJobs:      jobs,
-	}, nil
+	out := api.VMDepsWorkspaceConfig{
+		NixpkgsChannel:      cfg.NixpkgsChannel,
+		NixpkgsRev:          cfg.NixpkgsRev,
+		ShortRev:            cfg.ShortRev(),
+		FlakeRef:            cfg.FlakeRef(),
+		PinnedAt:            cfg.PinnedAt,
+		AutoUpdate:          cfg.AutoUpdate,
+		RefreshIntervalDays: cfg.RefreshIntervalDays,
+		ApprovedToolbox:     toolbox,
+		CacheStats:          apiStats,
+		RecentJobs:          jobs,
+	}
+	if cfg.PreviousNixpkgsRev != "" {
+		prev := cfg.PreviousNixpkgsRev
+		prevShort := cfg.PreviousShortRev()
+		out.PreviousNixpkgsRev = &prev
+		out.PreviousShortRev = &prevShort
+	}
+	return out, nil
 }
 
 func toAPIRunnerCacheJob(j store.RunnerCacheJob) api.RunnerCacheJob {
@@ -464,16 +491,37 @@ func (s *Server) UpdateVMDepsConfig(ctx context.Context, req api.UpdateVMDepsCon
 		}
 		cfg.NixpkgsChannel = ch
 	}
+	if req.Body.RefreshIntervalDays != nil {
+		days, verr := vmdeps.ValidateRefreshIntervalDays(*req.Body.RefreshIntervalDays)
+		if verr != nil {
+			return nil, verr
+		}
+		cfg.RefreshIntervalDays = days
+	}
+	if req.Body.AutoUpdate != nil {
+		cfg.AutoUpdate = *req.Body.AutoUpdate
+	}
 	if req.Body.NixpkgsRev != nil {
 		rev, verr := vmdeps.ValidateNixpkgsRev(*req.Body.NixpkgsRev)
 		if verr != nil {
 			return nil, verr
 		}
-		if rev != cfg.NixpkgsRev || cfg.PinnedAt == nil {
+		if rev != cfg.NixpkgsRev {
+			if cfg.NixpkgsRev != "" && cfg.NixpkgsRev != vmdeps.LegacyInvalidNixpkgsRev {
+				cfg.PreviousNixpkgsRev = cfg.NixpkgsRev
+			}
+			now := time.Now().UTC()
+			cfg.PinnedAt = &now
+		} else if cfg.PinnedAt == nil {
 			now := time.Now().UTC()
 			cfg.PinnedAt = &now
 		}
 		cfg.NixpkgsRev = rev
+		// Explicitly pasting a manual SHA pauses automatic updates unless the
+		// caller also turned auto_update on in the same patch.
+		if req.Body.AutoUpdate == nil {
+			cfg.AutoUpdate = false
+		}
 	}
 	if req.Body.ApprovedToolbox != nil {
 		clean, verr := vmdeps.NormalizeNixPackageList(*req.Body.ApprovedToolbox, vmdeps.MaxToolboxPackages)
@@ -492,11 +540,107 @@ func (s *Server) UpdateVMDepsConfig(ctx context.Context, req api.UpdateVMDepsCon
 	}); err != nil {
 		return nil, err
 	}
+	s.notifyNixpkgsRevChanged(cfg.NixpkgsRev)
 	out, err := s.buildVMDepsWorkspaceConfig(ctx, ws)
 	if err != nil {
 		return nil, err
 	}
 	return api.UpdateVMDepsConfig200JSONResponse(out), nil
+}
+
+func (s *Server) RefreshVMDepsPin(ctx context.Context, req api.RefreshVMDepsPinRequestObject) (api.RefreshVMDepsPinResponseObject, error) {
+	_, _, ws := me(ctx)
+	if s.NixpkgsResolver == nil {
+		return nil, apperr.Conflict("nixpkgs channel resolver is not configured")
+	}
+	rawCfg, err := s.Q.GetWorkspaceVMDepsConfig(ctx, ws)
+	if err != nil {
+		return nil, err
+	}
+	cfg := vmdeps.ParseWorkspaceConfig(rawCfg)
+	if req.Body != nil && req.Body.Channel != nil && strings.TrimSpace(*req.Body.Channel) != "" {
+		ch, verr := vmdeps.ValidateNixpkgsChannel(*req.Body.Channel)
+		if verr != nil {
+			return nil, verr
+		}
+		cfg.NixpkgsChannel = ch
+	}
+
+	resolvedRev, err := s.NixpkgsResolver.ResolveChannel(ctx, cfg.NixpkgsChannel)
+	if err != nil {
+		return nil, apperr.Conflict("failed to resolve %s from channels.nixos.org: %v", cfg.NixpkgsChannel, err)
+	}
+	prevRev := cfg.NixpkgsRev
+	next, updated, err := cfg.ApplyResolvedRev(resolvedRev, time.Now().UTC())
+	if err != nil {
+		return nil, err
+	}
+	b, err := json.Marshal(next)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.Q.SetWorkspaceVMDepsConfig(ctx, store.SetWorkspaceVMDepsConfigParams{
+		ID:           ws,
+		VmDepsConfig: b,
+	}); err != nil {
+		return nil, err
+	}
+	s.notifyNixpkgsRevChanged(next.NixpkgsRev)
+
+	prewarm := req.Body == nil || req.Body.PrewarmToolbox == nil || *req.Body.PrewarmToolbox
+	if updated && prewarm && len(next.ApprovedToolbox) > 0 {
+		if _, err := s.Q.CreateRunnerCacheJob(ctx, store.CreateRunnerCacheJobParams{
+			WorkspaceID: ws,
+			Op:          "prewarm_package",
+			Target:      strings.Join(next.ApprovedToolbox, ","),
+			FlakeRef:    next.FlakeRef(),
+		}); err != nil {
+			return nil, err
+		}
+	}
+
+	outCfg, err := s.buildVMDepsWorkspaceConfig(ctx, ws)
+	if err != nil {
+		return nil, err
+	}
+	resp := api.VMDepsPinRefreshResponse{
+		Config:      outCfg,
+		Updated:     updated,
+		ResolvedRev: resolvedRev,
+	}
+	if updated && prevRev != "" && prevRev != vmdeps.LegacyInvalidNixpkgsRev {
+		resp.PreviousRev = &prevRev
+	}
+	return api.RefreshVMDepsPin200JSONResponse(resp), nil
+}
+
+func (s *Server) RollbackVMDepsPin(ctx context.Context, _ api.RollbackVMDepsPinRequestObject) (api.RollbackVMDepsPinResponseObject, error) {
+	_, _, ws := me(ctx)
+	rawCfg, err := s.Q.GetWorkspaceVMDepsConfig(ctx, ws)
+	if err != nil {
+		return nil, err
+	}
+	cfg := vmdeps.ParseWorkspaceConfig(rawCfg)
+	rolled, err := cfg.Rollback(time.Now().UTC())
+	if err != nil {
+		return nil, err
+	}
+	b, err := json.Marshal(rolled)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.Q.SetWorkspaceVMDepsConfig(ctx, store.SetWorkspaceVMDepsConfigParams{
+		ID:           ws,
+		VmDepsConfig: b,
+	}); err != nil {
+		return nil, err
+	}
+	s.notifyNixpkgsRevChanged(rolled.NixpkgsRev)
+	out, err := s.buildVMDepsWorkspaceConfig(ctx, ws)
+	if err != nil {
+		return nil, err
+	}
+	return api.RollbackVMDepsPin200JSONResponse(out), nil
 }
 
 func (s *Server) AddVMDepsToolboxPackage(ctx context.Context, req api.AddVMDepsToolboxPackageRequestObject) (api.AddVMDepsToolboxPackageResponseObject, error) {

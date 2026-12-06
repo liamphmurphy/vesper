@@ -29,12 +29,14 @@ import (
 // at http://cache.vesper.internal (strictly downward: guest VMs can read-through
 // host upstream fetches but can never push or pollute shared caches).
 type CacheStoreConfig struct {
-	Dir         string
-	GoUpstream  string // default https://proxy.golang.org
-	NPMUpstream string // default https://registry.npmjs.org
-	NixUpstream string // default https://cache.nixos.org
-	OCIUpstream string // default https://registry-1.docker.io
-	HTTPClient  *http.Client
+	Dir              string
+	GoUpstream       string // default https://proxy.golang.org
+	NPMUpstream      string // default https://registry.npmjs.org
+	NixUpstream      string // default https://cache.nixos.org
+	OCIUpstream      string // default https://registry-1.docker.io
+	HTTPClient       *http.Client
+	HitTouchInterval time.Duration    // default DefaultCacheHitTouchInterval; <0 disables mtime touches
+	Now              func() time.Time // optional clock for tests; defaults to time.Now
 }
 
 type cacheCounters struct {
@@ -81,6 +83,17 @@ const (
 	CacheKindNPM   = "npm"
 	CacheKindNix   = "nix"
 	CacheKindOCI   = "oci"
+
+	// DefaultCacheHitTouchInterval throttles mtime updates on immutable cache hits
+	// so LRU/age eviction preserves actively used artifacts without per-hit syscall churn.
+	DefaultCacheHitTouchInterval = 6 * time.Hour
+
+	// DefaultNixCacheMaxAge keeps unreferenced Nix cache artifacts warm across at
+	// least two bi-weekly pin refreshes (so rollback stays fast) before eviction.
+	DefaultNixCacheMaxAge = 30 * 24 * time.Hour
+
+	// DefaultNixCacheMaxBytes caps the host pull-through Nix cache at 8 GiB.
+	DefaultNixCacheMaxBytes int64 = 8 << 30
 )
 
 type cacheOfflineOnlyKey struct{}
@@ -275,6 +288,147 @@ func (c *CacheStore) Prune(kind string) (int64, int, error) {
 	return freedBytes, removed, nil
 }
 
+func (c *CacheStore) now() time.Time {
+	if c != nil && c.cfg.Now != nil {
+		return c.cfg.Now()
+	}
+	return time.Now()
+}
+
+func (c *CacheStore) hitTouchInterval() time.Duration {
+	if c == nil {
+		return 0
+	}
+	if c.cfg.HitTouchInterval < 0 {
+		return 0
+	}
+	if c.cfg.HitTouchInterval == 0 {
+		return DefaultCacheHitTouchInterval
+	}
+	return c.cfg.HitTouchInterval
+}
+
+func (c *CacheStore) touchHitMtime(diskPath string, modTime, now time.Time) {
+	interval := c.hitTouchInterval()
+	if interval <= 0 || now.Sub(modTime) < interval {
+		return
+	}
+	_ = os.Chtimes(diskPath, now, now)
+}
+
+// PruneLRU evicts cached files in kind ("nix", "oci", "gomod", "npm", or ""/"all")
+// that have not been hit within maxAge, and then evicts least-recently-used files
+// (oldest mtime first) until total size is at or below maxBytes. Never touches
+// the Nix signing key, temporary in-flight writes, or EROFS snapshots.
+func (c *CacheStore) PruneLRU(kind string, maxAge time.Duration, maxBytes int64) (int64, int, error) {
+	if c == nil || (maxAge <= 0 && maxBytes <= 0) {
+		return 0, 0, nil
+	}
+	var kinds []string
+	switch strings.TrimSpace(strings.ToLower(kind)) {
+	case "", "all":
+		kinds = []string{CacheKindNix, CacheKindOCI, CacheKindGoMod, CacheKindNPM}
+	case CacheKindNix, CacheKindOCI, CacheKindGoMod, CacheKindNPM:
+		kinds = []string{strings.TrimSpace(strings.ToLower(kind))}
+	default:
+		return 0, 0, fmt.Errorf("unknown cache kind %q", kind)
+	}
+
+	type lruEntry struct {
+		path    string
+		size    int64
+		modTime time.Time
+	}
+
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+
+	now := c.now()
+	var entries []lruEntry
+	var dirs []string
+	for _, k := range kinds {
+		root := filepath.Join(c.cfg.Dir, k)
+		_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+			if err != nil || d == nil {
+				return nil
+			}
+			if d.IsDir() {
+				if p != root {
+					dirs = append(dirs, p)
+				}
+				return nil
+			}
+			if strings.HasPrefix(d.Name(), ".tmp-") {
+				return nil
+			}
+			info, serr := d.Info()
+			if serr != nil {
+				return nil
+			}
+			entries = append(entries, lruEntry{
+				path:    p,
+				size:    info.Size(),
+				modTime: info.ModTime(),
+			})
+			return nil
+		})
+	}
+
+	var freedBytes int64
+	var removed int
+	remaining := make([]lruEntry, 0, len(entries))
+	var remainingBytes int64
+
+	// Pass 1: age eviction.
+	for _, e := range entries {
+		if maxAge > 0 && now.Sub(e.modTime) > maxAge {
+			if err := os.Remove(e.path); err == nil {
+				freedBytes += e.size
+				removed++
+				continue
+			} else if os.IsNotExist(err) {
+				continue
+			}
+		}
+		remaining = append(remaining, e)
+		remainingBytes += e.size
+	}
+
+	// Pass 2: LRU size cap eviction (oldest mtime first).
+	if maxBytes > 0 && remainingBytes > maxBytes {
+		sort.Slice(remaining, func(i, j int) bool {
+			if !remaining[i].modTime.Equal(remaining[j].modTime) {
+				return remaining[i].modTime.Before(remaining[j].modTime)
+			}
+			return remaining[i].path < remaining[j].path
+		})
+		for _, e := range remaining {
+			if remainingBytes <= maxBytes {
+				break
+			}
+			if err := os.Remove(e.path); err == nil {
+				freedBytes += e.size
+				remainingBytes -= e.size
+				removed++
+			} else if os.IsNotExist(err) {
+				remainingBytes -= e.size
+			}
+		}
+	}
+
+	// Best-effort cleanup of empty subdirectories deepest-first.
+	if removed > 0 && len(dirs) > 0 {
+		sort.Slice(dirs, func(i, j int) bool {
+			return len(dirs[i]) > len(dirs[j])
+		})
+		for _, d := range dirs {
+			_ = os.Remove(d)
+		}
+	}
+
+	return freedBytes, removed, nil
+}
+
 func (c *CacheStore) NixPublicKey() string { return c.nixPubKey }
 
 func (c *CacheStore) loadOrCreateNixKey() error {
@@ -349,7 +503,11 @@ func (c *CacheStore) serveCachedOrFetch(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	if info, err := os.Stat(diskPath); err == nil && !info.IsDir() {
-		if ttl == 0 || time.Since(info.ModTime()) < ttl {
+		now := c.now()
+		if ttl == 0 || now.Sub(info.ModTime()) < ttl {
+			if ttl == 0 {
+				c.touchHitMtime(diskPath, info.ModTime(), now)
+			}
 			c.recordHit(kind)
 			w.Header().Set("X-Vesper-Cache", "HIT")
 			http.ServeFile(w, r, diskPath)
@@ -546,6 +704,7 @@ func (c *CacheStore) handleOCI(w http.ResponseWriter, r *http.Request) {
 		diskPath, ok := c.cachePathFor(CacheKindOCI, "blobs/"+hexDigest)
 		if ok {
 			if st, err := os.Stat(diskPath); err == nil && !st.IsDir() {
+				c.touchHitMtime(diskPath, st.ModTime(), c.now())
 				c.recordHit(CacheKindOCI)
 				w.Header().Set("X-Vesper-Cache", "HIT")
 				w.Header().Set("Docker-Content-Digest", digest)

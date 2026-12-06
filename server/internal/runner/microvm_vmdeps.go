@@ -27,7 +27,24 @@ type RunDependencyBackend interface {
 	SetNixpkgsRev(rev string)
 }
 
-var _ RunDependencyBackend = (*MicroVM)(nil)
+// BatchPrewarmBackend is optionally implemented by backends that can pre-warm
+// multiple nixpkgs attributes inside one ephemeral microVM boot instead of
+// booting a separate VM per package.
+type BatchPrewarmBackend interface {
+	PrewarmNixPackages(ctx context.Context, flakeRef string, pkgs []string) (vmdeps.RequestProgress, error)
+}
+
+// CacheLRUBackend is optionally implemented by backends whose host pull-through
+// caches support automatic age and size-cap LRU eviction.
+type CacheLRUBackend interface {
+	PruneCacheLRU(kind string, maxAge time.Duration, maxBytes int64) (int64, int, error)
+}
+
+var (
+	_ RunDependencyBackend = (*MicroVM)(nil)
+	_ BatchPrewarmBackend  = (*MicroVM)(nil)
+	_ CacheLRUBackend      = (*MicroVM)(nil)
+)
 
 const (
 	vmDepsInstallTimeout = 10 * time.Minute
@@ -38,7 +55,11 @@ const (
 // persistent /home/node/.nix-profile (backed by nix.ext4) via the in-guest
 // nix-daemon and Vesper's host pull-through binary cache.
 func (b *MicroVM) InstallNixPackages(ctx context.Context, runID, flakeRef string, pkgs []string, allowUnfree bool) (vmdeps.RequestProgress, error) {
-	cleanPkgs, err := vmdeps.NormalizeNixPackageList(pkgs, vmdeps.MaxRequestPackages)
+	return b.installNixPackagesWithLimit(ctx, runID, flakeRef, pkgs, allowUnfree, vmdeps.MaxRequestPackages)
+}
+
+func (b *MicroVM) installNixPackagesWithLimit(ctx context.Context, runID, flakeRef string, pkgs []string, allowUnfree bool, maxCount int) (vmdeps.RequestProgress, error) {
+	cleanPkgs, err := vmdeps.NormalizeNixPackageList(pkgs, maxCount)
 	if err != nil {
 		return vmdeps.RequestProgress{}, err
 	}
@@ -229,13 +250,7 @@ func (b *MicroVM) PrewarmNixPackage(ctx context.Context, flakeRef, pkg string) (
 	if err != nil {
 		return vmdeps.PackageProgress{}, err
 	}
-	prewarmRunID := "nix-prewarm-" + strings.ReplaceAll(clean, ".", "-")
-	defer func() {
-		cctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		_ = b.RemoveWorkspace(cctx, prewarmRunID)
-	}()
-	prog, err := b.InstallNixPackages(ctx, prewarmRunID, flakeRef, []string{clean}, false)
+	prog, err := b.PrewarmNixPackages(ctx, flakeRef, []string{clean})
 	if err != nil {
 		if len(prog.Packages) > 0 {
 			return prog.Packages[0], err
@@ -246,6 +261,29 @@ func (b *MicroVM) PrewarmNixPackage(ctx context.Context, flakeRef, pkg string) (
 		return prog.Packages[0], nil
 	}
 	return vmdeps.PackageProgress{Name: clean, Status: "installed"}, nil
+}
+
+// PrewarmNixPackages realizes one or more nixpkgs attributes in a single
+// ephemeral zero-data utility microVM so refreshing a multi-package toolbox
+// warms the host pull-through Nix cache without booting concurrent VMs.
+func (b *MicroVM) PrewarmNixPackages(ctx context.Context, flakeRef string, pkgs []string) (vmdeps.RequestProgress, error) {
+	clean, err := vmdeps.NormalizeNixPackageList(pkgs, vmdeps.MaxToolboxPackages)
+	if err != nil {
+		return vmdeps.RequestProgress{}, err
+	}
+	if len(clean) == 0 {
+		return vmdeps.RequestProgress{}, nil
+	}
+	prewarmRunID := "nix-prewarm-toolbox"
+	if len(clean) == 1 {
+		prewarmRunID = "nix-prewarm-" + strings.ReplaceAll(clean[0], ".", "-")
+	}
+	defer func() {
+		cctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		_ = b.RemoveWorkspace(cctx, prewarmRunID)
+	}()
+	return b.installNixPackagesWithLimit(ctx, prewarmRunID, flakeRef, clean, false, vmdeps.MaxToolboxPackages)
 }
 
 // CacheStats returns live host pull-through cache disk usage and hit rates.
@@ -262,6 +300,15 @@ func (b *MicroVM) PruneCache(kind string) (int64, int, error) {
 		return 0, 0, nil
 	}
 	return b.CacheStore.Prune(kind)
+}
+
+// PruneCacheLRU evicts stale and over-budget artifacts from kind using
+// throttled hit-mtime LRU tracking.
+func (b *MicroVM) PruneCacheLRU(kind string, maxAge time.Duration, maxBytes int64) (int64, int, error) {
+	if b.CacheStore == nil {
+		return 0, 0, nil
+	}
+	return b.CacheStore.PruneLRU(kind, maxAge, maxBytes)
 }
 
 func (b *MicroVM) nixCacheCounts() (hits, misses int64) {

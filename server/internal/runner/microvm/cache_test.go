@@ -8,9 +8,12 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestCacheStorePullThroughIsStrictlyDownward(t *testing.T) {
@@ -303,5 +306,117 @@ func TestCacheStoreStatsAndPrune(t *testing.T) {
 	}
 	if _, _, err := cs.Prune("unknown"); err == nil {
 		t.Fatal("expected error for unknown cache kind")
+	}
+}
+
+func TestCacheStorePruneLRUPreservesHotEntriesAndEnforcesAgeAndSizeCaps(t *testing.T) {
+	t.Parallel()
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/nix/hot.narinfo":
+			_, _ = io.WriteString(w, "StorePath: /nix/store/hot-pkg\nNarHash: sha256:1111\nNarSize: 100\n")
+		case "/nix/warm.narinfo":
+			_, _ = io.WriteString(w, "StorePath: /nix/store/warm-pkg\nNarHash: sha256:2222\nNarSize: 100\n")
+		case "/nix/cold.narinfo":
+			_, _ = io.WriteString(w, "StorePath: /nix/store/cold-pkg\nNarHash: sha256:3333\nNarSize: 100\n")
+		case "/nix/nar/big-old.nar":
+			_, _ = w.Write(bytes.Repeat([]byte("a"), 200))
+		case "/nix/nar/big-new.nar":
+			_, _ = w.Write(bytes.Repeat([]byte("b"), 200))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	baseNow := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	clock := baseNow
+	dir := t.TempDir()
+	cs, err := NewCacheStore(CacheStoreConfig{
+		Dir:              dir,
+		NixUpstream:      upstream.URL + "/nix",
+		HitTouchInterval: time.Hour,
+		Now:              func() time.Time { return clock },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	get := func(p string) (int, string) {
+		req := httptest.NewRequest(http.MethodGet, "http://"+InternalCacheHost+p, nil)
+		rec := httptest.NewRecorder()
+		cs.ServeHTTP(rec, req)
+		return rec.Code, rec.Header().Get("X-Vesper-Cache")
+	}
+
+	// Populate entries.
+	for _, p := range []string{"/nix/hot.narinfo", "/nix/warm.narinfo", "/nix/cold.narinfo", "/nix/nar/big-old.nar", "/nix/nar/big-new.nar"} {
+		if code, status := get(p); code != 200 || status != "MISS" {
+			t.Fatalf("seed %s: code=%d status=%q", p, code, status)
+		}
+	}
+
+	// Backdate all files to 40 days ago, then refresh hot.narinfo via a cache hit.
+	oldTime := baseNow.Add(-40 * 24 * time.Hour)
+	midTime := baseNow.Add(-10 * 24 * time.Hour)
+	for _, rel := range []string{"hot.narinfo", "cold.narinfo"} {
+		if err := os.Chtimes(filepath.Join(dir, CacheKindNix, rel), oldTime, oldTime); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chtimes(filepath.Join(dir, CacheKindNix, "warm.narinfo"), midTime, midTime); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(filepath.Join(dir, CacheKindNix, "nar", "big-old.nar"), midTime, midTime); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(filepath.Join(dir, CacheKindNix, "nar", "big-new.nar"), baseNow.Add(-2*24*time.Hour), baseNow.Add(-2*24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+
+	// A cache hit on hot.narinfo (which is >1h old) must bump its mtime to clock.
+	if code, status := get("/nix/hot.narinfo"); code != 200 || status != "HIT" {
+		t.Fatalf("hot hit: code=%d status=%q", code, status)
+	}
+	hotInfo, err := os.Stat(filepath.Join(dir, CacheKindNix, "hot.narinfo"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hotInfo.ModTime().Equal(baseNow) {
+		t.Fatalf("hot.narinfo mtime = %v, want %v", hotInfo.ModTime(), baseNow)
+	}
+
+	// Phase 1: Age eviction (30 days) removes cold.narinfo only, keeping hot.narinfo.
+	freed, removed, err := cs.PruneLRU(CacheKindNix, 30*24*time.Hour, 0)
+	if err != nil || removed != 1 || freed <= 0 {
+		t.Fatalf("PruneLRU(age): freed=%d removed=%d err=%v", freed, removed, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, CacheKindNix, "cold.narinfo")); !os.IsNotExist(err) {
+		t.Fatal("expected cold.narinfo to be evicted")
+	}
+	if _, err := os.Stat(filepath.Join(dir, CacheKindNix, "hot.narinfo")); err != nil {
+		t.Fatalf("expected hot.narinfo to survive age eviction: %v", err)
+	}
+
+	// Phase 2: Size cap eviction removes oldest entries (warm.narinfo + big-old.nar)
+	// while retaining newest entries (big-new.nar + hot.narinfo).
+	hotSize := hotInfo.Size()
+	capBytes := hotSize + 200
+	freed2, removed2, err := cs.PruneLRU(CacheKindNix, 0, capBytes)
+	if err != nil || removed2 != 2 || freed2 <= 0 {
+		t.Fatalf("PruneLRU(size): freed=%d removed=%d err=%v", freed2, removed2, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, CacheKindNix, "nar", "big-old.nar")); !os.IsNotExist(err) {
+		t.Fatal("expected big-old.nar to be evicted under size cap")
+	}
+	if _, err := os.Stat(filepath.Join(dir, CacheKindNix, "warm.narinfo")); !os.IsNotExist(err) {
+		t.Fatal("expected warm.narinfo to be evicted under size cap")
+	}
+	if _, err := os.Stat(filepath.Join(dir, CacheKindNix, "nar", "big-new.nar")); err != nil {
+		t.Fatalf("expected big-new.nar to survive size cap: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, CacheKindNix, "hot.narinfo")); err != nil {
+		t.Fatalf("expected hot.narinfo to survive size cap: %v", err)
 	}
 }

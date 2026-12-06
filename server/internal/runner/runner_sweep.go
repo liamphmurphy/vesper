@@ -51,6 +51,8 @@ func (r *Runner) sweepGC(ctx context.Context) {
 	defer r.sweepChatVideos(ctx)
 	defer r.sweepDeckBlobs(ctx)
 	defer r.sweepLinkPreviews(ctx)
+	defer r.refreshNixpkgsPins(ctx)
+	defer r.pruneNixCacheLRU(ctx)
 	r.refreshChatSuggestions(ctx, time.Now())
 }
 

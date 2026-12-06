@@ -310,6 +310,7 @@ func runApp(ctx context.Context, log *slog.Logger, args []string) error {
 		Usage:                  &usage.Service{Q: q, Log: log, Queued: true},
 		Exporter:               exporter(appCfg, pool, log),
 		RunnerStarting:         runnerStarting.Load,
+		NixpkgsResolver:        vmdeps.NewHydraChannelResolver(),
 		CustomAppNixScratchDir: filepath.Join(dataDir, "custom-app-nix"),
 	}
 	srv.Runs.CustomApps = srv.CustomApps()
@@ -422,7 +423,7 @@ func runApp(ctx context.Context, log *slog.Logger, args []string) error {
 		mediaSvc := srv.MediaService()
 		go func() {
 			defer runnerStarting.Store(false)
-			runnerDone <- runAppMicroVMRunner(appCtx, log, dataDir, exeDir, baseURL, designWorkerURL, designToken, pool, blobs, box, blobCfg.ArtifactBucket, appCfg, apiHandler, imgMgr, speechBroker, mediaSvc, events, semanticSvc, srv.SetCustomAppVM, func() {
+			runnerDone <- runAppMicroVMRunner(appCtx, log, dataDir, exeDir, baseURL, designWorkerURL, designToken, pool, blobs, box, blobCfg.ArtifactBucket, appCfg, apiHandler, imgMgr, speechBroker, mediaSvc, events, semanticSvc, srv.SetCustomAppVM, srv.SetNixpkgsRevHook, func() {
 				runnerStarting.Store(false)
 			})
 		}()
@@ -525,6 +526,7 @@ func runAppMicroVMRunner(
 	events *realtime.Hub,
 	semanticSvc *semantic.Service,
 	setCustomAppVM func(customapps.VMBackend),
+	setNixpkgsRevHook func(func(string)),
 	onHeartbeat func(),
 ) error {
 	kernel := ResolveKernelPath(cfg.Runner.KernelPath, dataDir, exeDir)
@@ -585,6 +587,9 @@ func runAppMicroVMRunner(
 		Log:              log,
 	}
 	defer func() {
+		if setNixpkgsRevHook != nil {
+			setNixpkgsRevHook(nil)
+		}
 		if setCustomAppVM != nil {
 			setCustomAppVM(nil)
 		}
@@ -592,6 +597,9 @@ func runAppMicroVMRunner(
 	}()
 	if setCustomAppVM != nil {
 		setCustomAppVM(m)
+	}
+	if setNixpkgsRevHook != nil {
+		setNixpkgsRevHook(m.SetNixpkgsRev)
 	}
 
 	host, _ := os.Hostname()
@@ -633,19 +641,20 @@ func runAppMicroVMRunner(
 				Origins: origins(baseURL, localhostURL(baseURL)),
 			},
 		},
-		Pool:         pool,
-		Backend:      m,
-		Secrets:      secretStore,
-		Tracker:      &tracker.Service{Pool: pool},
-		Blobs:        blobs,
-		Attachments:  blobs,
-		Log:          log,
-		SpeechBroker: speechBroker,
-		Media:        mediaSvc,
-		Events:       events,
-		Semantic:     semanticSvc,
-		Workflows:    workflows,
-		Designs:      &designs.Service{Pool: pool, Worker: &designs.Worker{URL: designWorkerURL, Token: designToken}, Blobs: blobs, Bucket: artifactBucket},
+		Pool:            pool,
+		Backend:         m,
+		Secrets:         secretStore,
+		Tracker:         &tracker.Service{Pool: pool},
+		Blobs:           blobs,
+		Attachments:     blobs,
+		Log:             log,
+		NixpkgsResolver: vmdeps.NewHydraChannelResolver(),
+		SpeechBroker:    speechBroker,
+		Media:           mediaSvc,
+		Events:          events,
+		Semantic:        semanticSvc,
+		Workflows:       workflows,
+		Designs:         &designs.Service{Pool: pool, Worker: &designs.Worker{URL: designWorkerURL, Token: designToken}, Blobs: blobs, Bucket: artifactBucket},
 		Scheduled: &runs.Service{
 			Pool:                  pool,
 			Secrets:               secretStore,
