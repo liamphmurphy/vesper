@@ -47,7 +47,7 @@ public struct DiagnosticsStore: Sendable {
     // MARK: Naming
 
     // DateFormatter is thread-safe; ISO8601FormatStyle can't drop the colons, which Finder shows as slashes.
-    nonisolated(unsafe) private static let stamp: DateFormatter = {
+    private static let stamp: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.timeZone = TimeZone(secondsFromGMT: 0)

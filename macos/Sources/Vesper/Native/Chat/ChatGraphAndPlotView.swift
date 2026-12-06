@@ -396,19 +396,23 @@ struct ChatPlotCardView: View {
     private func plotCanvas(height: CGFloat) -> some View {
         let palette = viz
         let vars = paramValues
+        let curXMin = xMin
+        let curXMax = xMax
+        let curYMin = yMin
+        let curYMax = yMax
 
         return GeometryReader { geo in
             Canvas { ctx, size in
                 let w = Double(size.width)
                 let h = Double(size.height)
-                let dx = max(xMax - xMin, 1e-9)
-                let dy = max(yMax - yMin, 1e-9)
+                let dx = max(curXMax - curXMin, 1e-9)
+                let dy = max(curYMax - curYMin, 1e-9)
 
-                func toScreenX(_ x: Double) -> CGFloat { CGFloat((x - xMin) / dx * w) }
-                func toScreenY(_ y: Double) -> CGFloat { CGFloat((1.0 - (y - yMin) / dy) * h) }
+                func toScreenX(_ x: Double) -> CGFloat { CGFloat((x - curXMin) / dx * w) }
+                func toScreenY(_ y: Double) -> CGFloat { CGFloat((1.0 - (y - curYMin) / dy) * h) }
 
                 // Gridlines & ticks
-                for tx in ChatChartSpec.niceTicks(min: xMin, max: xMax, count: 6) {
+                for tx in ChatChartSpec.niceTicks(min: curXMin, max: curXMax, count: 6) {
                     let sx = toScreenX(tx)
                     var grid = Path()
                     grid.move(to: CGPoint(x: sx, y: 0))
@@ -417,7 +421,7 @@ struct ChatPlotCardView: View {
                     let lbl = Text(ChatChartSpec.compactNumber(tx)).font(.system(size: 9.5, design: .monospaced)).foregroundStyle(palette.muted)
                     ctx.draw(ctx.resolve(lbl), at: CGPoint(x: sx, y: size.height - 10), anchor: .center)
                 }
-                for ty in ChatChartSpec.niceTicks(min: yMin, max: yMax, count: 5) {
+                for ty in ChatChartSpec.niceTicks(min: curYMin, max: curYMax, count: 5) {
                     let sy = toScreenY(ty)
                     var grid = Path()
                     grid.move(to: CGPoint(x: 0, y: sy))
@@ -428,14 +432,14 @@ struct ChatPlotCardView: View {
                 }
 
                 // Origin axes
-                if xMin <= 0 && xMax >= 0 {
+                if curXMin <= 0 && curXMax >= 0 {
                     let sx = toScreenX(0)
                     var axis = Path()
                     axis.move(to: CGPoint(x: sx, y: 0))
                     axis.addLine(to: CGPoint(x: sx, y: size.height))
                     ctx.stroke(axis, with: .color(palette.line), lineWidth: 1.4)
                 }
-                if yMin <= 0 && yMax >= 0 {
+                if curYMin <= 0 && curYMax >= 0 {
                     let sy = toScreenY(0)
                     var axis = Path()
                     axis.move(to: CGPoint(x: 0, y: sy))
@@ -453,7 +457,7 @@ struct ChatPlotCardView: View {
                     var lastY: Double?
                     var env = vars
                     for i in 0...samples {
-                        let x = xMin + (Double(i) / Double(samples)) * dx
+                        let x = curXMin + (Double(i) / Double(samples)) * dx
                         env["x"] = x
                         let y = ast.evaluate(variables: env)
                         guard y.isFinite, abs(y) < 1e9 else {

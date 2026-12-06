@@ -183,18 +183,13 @@ final class MapPlaceCompleter: NSObject, MKLocalSearchCompleterDelegate {
         do {
             let response = try await MKLocalSearch(request: request).start()
             return response.mapItems.prefix(8).map { item in
-                let coord = item.placemark.coordinate
-                let addr = [
-                    item.placemark.subThoroughfare,
-                    item.placemark.thoroughfare,
-                    item.placemark.locality,
-                    item.placemark.administrativeArea,
-                ]
-                .compactMap { $0 }
-                .joined(separator: " ")
+                let coord = item.location.coordinate
+                let addr = item.addressRepresentations?.fullAddress(includingRegion: true, singleLine: true)
+                    ?? item.address?.fullAddress
+                    ?? ""
                 return ResolvedMapPlace(
                     title: item.name ?? trimmed,
-                    address: addr.isEmpty ? (item.placemark.title ?? "") : addr,
+                    address: addr,
                     lat: coord.latitude,
                     lng: coord.longitude
                 )
@@ -216,8 +211,8 @@ enum VesperMapKit {
         gapMinutes: Int? = nil
     ) async -> RouteLegEstimate? {
         let req = MKDirections.Request()
-        req.source = MKMapItem(placemark: MKPlacemark(coordinate: CLLocationCoordinate2D(latitude: origin.lat, longitude: origin.lng)))
-        req.destination = MKMapItem(placemark: MKPlacemark(coordinate: CLLocationCoordinate2D(latitude: destination.lat, longitude: destination.lng)))
+        req.source = MKMapItem(location: CLLocation(latitude: origin.lat, longitude: origin.lng), address: nil)
+        req.destination = MKMapItem(location: CLLocation(latitude: destination.lat, longitude: destination.lng), address: nil)
         req.transportType = transport
         req.departureDate = Date()
 
@@ -260,8 +255,8 @@ enum VesperMapKit {
         transport: MKDirectionsTransportType = .automobile
     ) async -> [RouteRecommendation] {
         let req = MKDirections.Request()
-        req.source = MKMapItem(placemark: MKPlacemark(coordinate: CLLocationCoordinate2D(latitude: origin.lat, longitude: origin.lng)))
-        req.destination = MKMapItem(placemark: MKPlacemark(coordinate: CLLocationCoordinate2D(latitude: destination.lat, longitude: destination.lng)))
+        req.source = MKMapItem(location: CLLocation(latitude: origin.lat, longitude: origin.lng), address: nil)
+        req.destination = MKMapItem(location: CLLocation(latitude: destination.lat, longitude: destination.lng), address: nil)
         req.transportType = transport
         req.requestsAlternateRoutes = true
         req.departureDate = Date()
@@ -327,7 +322,7 @@ enum VesperMapKit {
     }
 
     static func openInAppleMaps(title: String, lat: Double, lng: Double) {
-        let item = MKMapItem(placemark: MKPlacemark(coordinate: CLLocationCoordinate2D(latitude: lat, longitude: lng)))
+        let item = MKMapItem(location: CLLocation(latitude: lat, longitude: lng), address: nil)
         item.name = title
         item.openInMaps(launchOptions: [
             MKLaunchOptionsDirectionsModeKey: MKLaunchOptionsDirectionsModeDriving,
@@ -336,7 +331,7 @@ enum VesperMapKit {
 
     static func openRouteInAppleMaps(stops: [(title: String, lat: Double, lng: Double)]) {
         let items = stops.map { stop -> MKMapItem in
-            let item = MKMapItem(placemark: MKPlacemark(coordinate: CLLocationCoordinate2D(latitude: stop.lat, longitude: stop.lng)))
+            let item = MKMapItem(location: CLLocation(latitude: stop.lat, longitude: stop.lng), address: nil)
             item.name = stop.title
             return item
         }
