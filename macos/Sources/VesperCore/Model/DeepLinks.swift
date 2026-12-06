@@ -1,7 +1,7 @@
 import Foundation
 
 // Port of desktop/src/deeplink.ts: vesper:// links, strictly validated. Only these shapes pass:
-//   run/<uuid> ticket/<KEY-1> epic/<uuid> page/<uuid> chat/<uuid> space/<uuid> spaces inbox mission capture
+//   run/<uuid> ticket/<KEY-1> epic/<uuid> page/<uuid> chat/<uuid> space/<uuid> spaces inbox mission calendar maps capture
 
 public let vesperScheme = "vesper"
 
@@ -56,6 +56,8 @@ public enum DeepLinks {
         if host == "inbox" && segments.isEmpty { return .ok(.navigate(path: "/inbox")) }
         if host == "mission" && segments.isEmpty { return .ok(.navigate(path: "/mission")) }
         if host == "spaces" && segments.isEmpty { return .ok(.navigate(path: "/spaces")) }
+        if host == "calendar" && segments.isEmpty { return .ok(.navigate(path: "/calendar")) }
+        if host == "maps" && segments.isEmpty { return .ok(.navigate(path: "/maps")) }
         if host == "capture" && segments.isEmpty { return .ok(.capture) }
         let normalizedHost = (host == "spaces" && !segments.isEmpty) ? "space" : host
         guard let route = idRoutes.first(where: { $0.host == normalizedHost }) else { return .rejected("unknown target \"\(host)\"") }
@@ -72,6 +74,8 @@ public enum DeepLinks {
         if clean == "/inbox" { return "\(vesperScheme)://inbox" }
         if clean == "/mission" { return "\(vesperScheme)://mission" }
         if clean == "/spaces" { return "\(vesperScheme)://spaces" }
+        if clean == "/calendar" { return "\(vesperScheme)://calendar" }
+        if clean == "/maps" { return "\(vesperScheme)://maps" }
         for route in idRoutes where clean.hasPrefix(route.prefix) {
             let id = String(clean.dropFirst(route.prefix.count))
             if route.valid(id) { return "\(vesperScheme)://\(route.host)/\(id)" }
