@@ -90,6 +90,80 @@ type Report struct {
 	// push; SkipReason quotes them. Such a report never auto-ships.
 	GatesSkipped bool   `json:"gates_skipped,omitempty"`
 	SkipReason   string `json:"skip_reason,omitempty"`
+
+	// HeadSHA is the commit these gates verified.
+	HeadSHA string `json:"head_sha,omitempty"`
+	// SelfCheck is the same turn's run_pr_gates pass on this branch, set on
+	// staging reports so the push card can show both stages side by side.
+	SelfCheck *SelfCheck `json:"self_check,omitempty"`
+	// ReuseMissReason says why staging re-ran slow gates that SelfCheck had
+	// already passed, so a full re-run is never silent.
+	ReuseMissReason string `json:"reuse_miss_reason,omitempty"`
+}
+
+// SelfCheck summarizes an in-turn run_pr_gates pass for one branch.
+type SelfCheck struct {
+	HeadSHA     string          `json:"head_sha,omitempty"`
+	Status      string          `json:"status"`
+	PassedCount int             `json:"passed_count"`
+	FailedCount int             `json:"failed_count"`
+	TotalCount  int             `json:"total_count"`
+	DurationMs  int64           `json:"duration_ms,omitempty"`
+	FinishedAt  *time.Time      `json:"finished_at,omitempty"`
+	Checks      []SelfCheckGate `json:"checks"`
+}
+
+// SelfCheckGate is one gate's outcome within a SelfCheck.
+type SelfCheckGate struct {
+	ID         string `json:"id"`
+	Tier       int    `json:"tier"`
+	Status     string `json:"status"`
+	DurationMs int64  `json:"duration_ms,omitempty"`
+}
+
+// SummarizeSelfCheck condenses a finished run_pr_gates report.
+func SummarizeSelfCheck(r Report) SelfCheck {
+	out := SelfCheck{
+		HeadSHA:     r.HeadSHA,
+		Status:      r.Status,
+		PassedCount: r.PassedCount,
+		FailedCount: r.FailedCount,
+		TotalCount:  r.TotalCount,
+		DurationMs:  r.DurationMs,
+		FinishedAt:  r.FinishedAt,
+		Checks:      make([]SelfCheckGate, 0, len(r.Checks)),
+	}
+	for _, c := range r.Checks {
+		out.Checks = append(out.Checks, SelfCheckGate{ID: c.ID, Tier: c.Tier, Status: c.Status, DurationMs: c.DurationMs})
+	}
+	return out
+}
+
+// PassedTier2 reports whether any slow (Tier 2) gate passed, i.e. whether
+// staging had anything to reuse.
+func (s *SelfCheck) PassedTier2() bool {
+	if s == nil {
+		return false
+	}
+	for _, g := range s.Checks {
+		if g.Tier == 2 && g.Status == StatusPassed {
+			return true
+		}
+	}
+	return false
+}
+
+// Gate returns the self-check outcome for gate id.
+func (s *SelfCheck) Gate(id string) (SelfCheckGate, bool) {
+	if s == nil {
+		return SelfCheckGate{}, false
+	}
+	for _, g := range s.Checks {
+		if g.ID == id {
+			return g, true
+		}
+	}
+	return SelfCheckGate{}, false
 }
 
 // DiffFile is the minimal language-agnostic view of one changed file in a diff.
