@@ -38,7 +38,6 @@ public enum KnowledgeInspectorLogic {
     public static let historyTabId = "history"
     public static let reviewsTabId = "reviews"
     public static let relatedTabId = "related"
-    public static let calendarTabId = "calendar"
     public static let jumpHeadingActionId = "jump_heading"
 
     public static let customNativeTabIds: Set<String> = [
@@ -223,13 +222,6 @@ public enum KnowledgeInspectorLogic {
                     width: .regular,
                     unread: pendingReviews > 0 ? true : nil
                 ),
-                InspectorTab(
-                    id: calendarTabId,
-                    label: "Calendar",
-                    icon: "calendar",
-                    kind: .native,
-                    width: .regular
-                ),
             ])
             tabs = pageTabs
         } else {
@@ -238,13 +230,6 @@ public enum KnowledgeInspectorLogic {
                     id: chatTabId,
                     label: "Chat",
                     icon: "msg",
-                    kind: .native,
-                    width: .regular
-                ),
-                InspectorTab(
-                    id: calendarTabId,
-                    label: "Calendar",
-                    icon: "calendar",
                     kind: .native,
                     width: .regular
                 ),

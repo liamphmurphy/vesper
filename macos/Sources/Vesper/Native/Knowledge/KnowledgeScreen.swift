@@ -193,14 +193,6 @@ struct KnowledgeScreen: View {
                             .environment(\.colorScheme, controller.colorScheme)
                     )
                 }
-                if tabId == KnowledgeInspectorLogic.calendarTabId {
-                    return AnyView(
-                        KnowledgeCalendarInspectorView()
-                            .environment(context)
-                            .environment(\.vesperTheme, controller.theme)
-                            .environment(\.colorScheme, controller.colorScheme)
-                    )
-                }
                 if tabId == KnowledgeInspectorLogic.relatedTabId,
                    case .page(let pageId) = controller.activeDestination {
                     return AnyView(
@@ -423,24 +415,32 @@ private struct KnowledgePageView: View {
 
         Group {
             if let page = entry.data {
-                KnowledgePageEditorSlot(
-                    page: page,
-                    query: context.match.query,
-                    headingJumpRequest: controller.headingJumpRequest,
-                    onHeadingsChange: { headings in
-                        controller.updateLiveHeadings(pageId: page.id, headings: headings, in: context)
-                    },
-                    onRegisterSave: { save in
-                        controller.registerEditorSave(pageId: page.id, save: save)
-                    },
-                    onMoveToPersonal: page.audience == .agent ? {
-                        controller.setPageAudience(page: page, audience: .private, in: context)
-                    } : nil,
-                    onSelectedEmbedChange: { selected, allEmbeds in
-                        controller.selectedInlineEmbed = selected
-                        controller.selectedPageEmbeds = allEmbeds
+                VStack(spacing: 0) {
+                    if KnowledgeInboxLogic.isInboxPage(path: page.path) {
+                        KnowledgeInboxFilingBar(page: page)
+                            .id("inbox-bar:\(page.id)")
+                        Divider().overlay(theme.palette.border)
                     }
-                )
+                    KnowledgePageEditorSlot(
+                        page: page,
+                        query: context.match.query,
+                        headingJumpRequest: controller.headingJumpRequest,
+                        onHeadingsChange: { headings in
+                            controller.updateLiveHeadings(pageId: page.id, headings: headings, in: context)
+                        },
+                        onRegisterSave: { save in
+                            controller.registerEditorSave(pageId: page.id, save: save)
+                        },
+                        onMoveToPersonal: page.audience == .agent ? {
+                            controller.setPageAudience(page: page, audience: .private, in: context)
+                        } : nil,
+                        onSelectedEmbedChange: { selected, allEmbeds in
+                            controller.selectedInlineEmbed = selected
+                            controller.selectedPageEmbeds = allEmbeds
+                        }
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let error = entry.error {
                 QueryErrorView(message: "This page isn\u{2019}t available: \(error.userMessage)") {
