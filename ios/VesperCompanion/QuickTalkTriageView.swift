@@ -318,6 +318,7 @@ struct QuickTalkTriageView: View {
     private func teardown() {
         silenceTask?.cancel()
         silenceTask = nil
+        recognizer.stop()
         audio.shutdown()
     }
 }
