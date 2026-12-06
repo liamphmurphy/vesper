@@ -269,6 +269,7 @@ private struct PersonaDetailView: View {
     @State private var gateRequireOverride = true
     @State private var gateAutoRemediate = true
     @State private var gateMaxRemediationAttempts = PRGateConfigDisplay.defaultMaxRemediationAttempts
+    @State private var gateAskBeforeRunning = false
 
     @State private var loadedRevision: Int?
     @State private var loadedId: String?
@@ -876,6 +877,7 @@ private struct PersonaDetailView: View {
                     }
                     Toggle("Block 'Always allow repo' auto-push when any gate fails", isOn: $gateBlockAutoPush)
                     Toggle("Require explicit human override to push when gates fail", isOn: $gateRequireOverride)
+                    Toggle("Ask me before running PR gates (I can still say \"skip PR gates\" any time)", isOn: $gateAskBeforeRunning)
                     Toggle("Automatically fix failed PR gates in a follow-up turn", isOn: $gateAutoRemediate)
                     if gateAutoRemediate {
                         Stepper("Max auto-remediation attempts: \(gateMaxRemediationAttempts)", value: $gateMaxRemediationAttempts, in: 1...5, step: 1)
@@ -999,6 +1001,7 @@ private struct PersonaDetailView: View {
             preset: includePreset ? detectedGatePreset() : nil,
             requireOverride: gateRequireOverride,
             requiredSections: PRGateConfigDisplay.parseRequiredSections(gateRequiredSectionsText),
+            runMode: gateAskBeforeRunning ? .ask : .always,
             testPaired: gateTestPaired,
             tests: gateTests
         )
@@ -1120,6 +1123,7 @@ private struct PersonaDetailView: View {
         gateRequireOverride = g?.requireOverride ?? true
         gateAutoRemediate = g?.autoRemediate ?? true
         gateMaxRemediationAttempts = g?.maxRemediationAttempts ?? PRGateConfigDisplay.defaultMaxRemediationAttempts
+        gateAskBeforeRunning = g?.runMode == .ask
     }
 
     private func patchPersona(_ patch: API.PersonaPatch) {

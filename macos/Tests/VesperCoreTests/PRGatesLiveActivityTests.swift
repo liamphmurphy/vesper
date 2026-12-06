@@ -162,7 +162,7 @@ final class PRGatesLiveActivityTests: XCTestCase {
         )
     }
 
-    func testPRGateConfigDisplayInspectionAndPresetDetection() {
+    func testPRGateConfigDisplayInspectionAndPresetDetection() throws {
         let cfg = API.RepositoryGateConfig(
             commands: API.PRGateCommandSet(
                 build: [API.PRGateCommandSpec(dir: "backend", name: "Go build", run: "go build ./...", whenChanged: ["backend/**"])],
@@ -211,6 +211,27 @@ final class PRGatesLiveActivityTests: XCTestCase {
         )
         XCTAssertFalse(PRGateConfigDisplay.canRemediateGates(autoFixed))
         XCTAssertEqual(PRGateConfigDisplay.remediationStatusLabel(for: autoFixed), "Auto-fixed (attempt 1/2)")
+        XCTAssertNil(PRGateConfigDisplay.skippedGatesNote(for: autoFixed))
+
+        // Asking first changes how the persona behaves, not which gates run.
+        var askFirst = API.PersonaPRGates(
+            blockAutoPush: true, build: true, cleanWorktree: true, diffBudget: true, lint: true,
+            noSecretsAndPatterns: true, prContract: true, requireOverride: true,
+            testPaired: true, tests: true
+        )
+        askFirst.runMode = .ask
+        XCTAssertEqual(PRGateConfigDisplay.detectedPreset(for: askFirst), .standard)
+
+        let skipped = try JSONDecoder().decode(API.PRGateReport.self, from: Data("""
+        {"status":"skipped","passed_count":1,"failed_count":0,"skipped_count":7,"running_count":0,
+         "total_count":8,"block_auto_push":true,"require_override":true,"checks":[],
+         "gates_skipped":true,"skip_reason":"  skip PR gates "}
+        """.utf8))
+        XCTAssertEqual(
+            PRGateConfigDisplay.skippedGatesNote(for: skipped),
+            "Gates skipped at your request. Only the secrets scan ran, so this push waits for you. You said: “skip PR gates”"
+        )
+        XCTAssertFalse(PRGateConfigDisplay.canRemediateGates(skipped))
     }
 
     func testFoldsStreamingPRGateProgressSubcommandsLivenessAndTail() throws {

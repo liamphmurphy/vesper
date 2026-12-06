@@ -95,6 +95,17 @@ public enum PRGateConfigDisplay {
         return report.status == .failed && report.failedCount > 0
     }
 
+    /// The note a push card shows when the person asked to skip the gates:
+    /// only the secrets scan ran, and the push waits for their approval.
+    public static func skippedGatesNote(for report: API.PRGateReport) -> String? {
+        guard report.gatesSkipped == true else { return nil }
+        let base = "Gates skipped at your request. Only the secrets scan ran, so this push waits for you."
+        guard let reason = report.skipReason?.trimmingCharacters(in: .whitespacesAndNewlines), !reason.isEmpty else {
+            return base
+        }
+        return "\(base) You said: “\(reason)”"
+    }
+
     public static func remediationStatusLabel(for report: API.PRGateReport) -> String? {
         guard let attempt = report.remediationAttempt, attempt > 0 else { return nil }
         if let maxAttempts = report.maxRemediationAttempts, maxAttempts > 0 {
