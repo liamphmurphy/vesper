@@ -59,6 +59,21 @@ jobs:
           export PATH="/tmp/sqlc-bin:$PATH"
           make gen-check
 
+  rust:
+    name: rust sidecars (fmt, clippy, test)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - name: Lint and test Rust sidecars
+        run: make lint-rust test-rust
+
   server:
     name: server tests (${{ matrix.shard }})
     runs-on: ubuntu-24.04-arm
@@ -86,6 +101,12 @@ jobs:
         with:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - name: Build Rust sidecars for server tests
+        run: cargo build --manifest-path rust/Cargo.toml --bins
       - name: Run server tests (${{ matrix.shard }})
         run: make test-server-shard SHARD=${{ matrix.shard }}
 
@@ -135,6 +156,12 @@ jobs:
         with:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - name: Build Rust sidecars for live stack E2E
+        run: cargo build --manifest-path rust/Cargo.toml --bins
       - name: Swift VesperCore ↔ live Go stack + fake-harness E2E
         run: |
           brew install postgresql@17

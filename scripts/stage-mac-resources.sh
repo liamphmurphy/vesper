@@ -82,6 +82,22 @@ elif [[ -x "${repo_root}/macos/.build/release/vesper-pdf" ]]; then
   chmod 0755 "${res_dir}/bin/vesper-pdf"
 fi
 
+# Stage the Rust sidecar helpers: vesper-sandbox (Code Mode JS sandbox) and
+# vesper-codegraph (polyglot tree-sitter symbol indexer + native grep).
+if command -v cargo >/dev/null 2>&1; then
+  echo "Building Rust sidecar helpers (vesper-sandbox, vesper-codegraph)..."
+  cargo build --manifest-path "${repo_root}/rust/Cargo.toml" --release --bins
+fi
+for rust_bin in vesper-sandbox vesper-codegraph; do
+  if [[ -x "${repo_root}/rust/target/release/${rust_bin}" ]]; then
+    cp -f "${repo_root}/rust/target/release/${rust_bin}" "${res_dir}/bin/${rust_bin}"
+    chmod 0755 "${res_dir}/bin/${rust_bin}"
+  elif [[ "${rust_bin}" == "vesper-sandbox" ]]; then
+    echo "Missing ${rust_bin} (install cargo/rustc and run make build-rust)" >&2
+    exit 1
+  fi
+done
+
 if [[ ! -s "${img_cache}/vmlinux" ]]; then
   echo "Missing ${img_cache}/vmlinux (run make mac-app or deploy/microvm/build-images.sh --auto)" >&2
   exit 1

@@ -82,6 +82,16 @@ pkgs="$(
         echo "./internal/checkpoints"
         echo "./internal/runner"
         ;;
+      rust/vesper-sandbox/*)
+        echo "./internal/codemode"
+        ;;
+      rust/vesper-codegraph/*)
+        echo "./internal/codegraph"
+        ;;
+      rust/Cargo.toml|rust/Cargo.lock)
+        echo "./internal/codemode"
+        echo "./internal/codegraph"
+        ;;
       server/internal/*|server/cmd/*)
         rel="${p#server/}"
         dir="$(dirname "$rel")"
@@ -290,6 +300,16 @@ if [ "$mode" = "plan" ]; then
     done <<<"$monolith_pkgs"
   fi
   exit 0
+fi
+
+# Build Rust sidecar binaries once when cargo is available so codemode and
+# codegraph tests exercise the live vesper-sandbox and vesper-codegraph helpers.
+if [ "$mode" = "run" ] && [ -f "$repo_root/rust/Cargo.toml" ] && command -v cargo >/dev/null 2>&1; then
+  if [ ! -x "$repo_root/rust/target/debug/vesper-sandbox" ] || \
+     [ ! -x "$repo_root/rust/target/debug/vesper-codegraph" ] || \
+     printf '%s\n' "$changed" | grep -q '^rust/'; then
+    cargo build --manifest-path "$repo_root/rust/Cargo.toml" --bins
+  fi
 fi
 
 # Preserve the exact `Testing Go packages:` block format parsed by
