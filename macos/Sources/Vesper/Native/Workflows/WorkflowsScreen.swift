@@ -52,44 +52,57 @@ struct WorkflowsScreen: View {
         let triggers = triggersEntry.data?.triggers ?? []
         let events = eventsEntry.data?.events ?? []
         let templates = templatesEntry.data?.templates ?? []
+        let findEntries = buildFindEntries(workflows: workflows, runs: runs, triggers: triggers, events: events, templates: templates)
+        let findTexts = findEntries.map(\.text)
 
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                header(workflows: workflows, triggers: triggers, events: events, templates: templates, p: p)
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    header(workflows: workflows, triggers: triggers, events: events, templates: templates, p: p)
 
-                tabBar(
-                    workflowCount: workflows.count,
-                    triggerCount: triggers.count,
-                    activeTriggerCount: triggers.filter(\.enabled).count,
-                    templateCount: templates.count,
-                    eventCount: events.count,
-                    p: p
-                )
+                    tabBar(
+                        workflowCount: workflows.count,
+                        triggerCount: triggers.count,
+                        activeTriggerCount: triggers.filter(\.enabled).count,
+                        templateCount: templates.count,
+                        eventCount: events.count,
+                        p: p
+                    )
 
-                if let message = actionError ?? workflowsEntry.error?.userMessage {
-                    errorBanner(message)
+                    if let message = actionError ?? workflowsEntry.error?.userMessage {
+                        errorBanner(message)
+                    }
+
+                    if let rotated = rotatedSecretBanner {
+                        rotatedSecretCard(triggerName: rotated.triggerName, secret: rotated.secret, p: p)
+                    }
+
+                    switch activeTab {
+                    case .workflows:
+                        workflowsTab(workflows: workflows, triggers: triggers, runs: runs, templates: templates, p: p)
+                    case .triggers:
+                        triggersTab(triggers: triggers, workflows: workflows, p: p)
+                    case .templates:
+                        templatesTab(templates: templates, p: p)
+                    case .activity:
+                        activityTab(events: events, p: p)
+                    }
                 }
-
-                if let rotated = rotatedSecretBanner {
-                    rotatedSecretCard(triggerName: rotated.triggerName, secret: rotated.secret, p: p)
-                }
-
-                switch activeTab {
-                case .workflows:
-                    workflowsTab(workflows: workflows, triggers: triggers, runs: runs, templates: templates, p: p)
-                case .triggers:
-                    triggersTab(triggers: triggers, workflows: workflows, p: p)
-                case .templates:
-                    templatesTab(templates: templates, p: p)
-                case .activity:
-                    activityTab(events: events, p: p)
+                .padding(.horizontal, 28)
+                .padding(.vertical, 24)
+                .frame(maxWidth: 980, alignment: .leading)
+            }
+            .onChange(of: context.find.current) { _, idx in
+                guard let idx, idx < findEntries.count else { return }
+                withAnimation(.easeOut(duration: 0.16)) {
+                    proxy.scrollTo(findEntries[idx].id, anchor: .center)
                 }
             }
-            .padding(.horizontal, 28)
-            .padding(.vertical, 24)
-            .frame(maxWidth: 980, alignment: .leading)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .onChange(of: findTexts, initial: true) { _, next in
+            context.find.texts = next
+        }
         .task {
             context.store.load(Self.workflowsRequest)
             context.store.load(Self.runsRequest)
@@ -113,6 +126,7 @@ struct WorkflowsScreen: View {
             publishChrome(workflows: workflows, runs: runs)
         }
         .onDisappear {
+            context.find.texts = []
             context.store.stopObserving(Self.workflowsRequest.key)
             context.store.stopObserving(Self.runsRequest.key)
             context.store.stopObserving(Self.triggersRequest.key)
@@ -177,6 +191,36 @@ struct WorkflowsScreen: View {
     }
 
     // MARK: - Header & Tab Bar
+
+    private func buildFindEntries(
+        workflows: [API.Workflow],
+        runs: [API.WorkflowRun],
+        triggers: [WorkflowTrigger],
+        events: [AutomationEvent],
+        templates: [AutomationTemplate]
+    ) -> [(id: String, text: String)] {
+        switch activeTab {
+        case .workflows:
+            let wf = workflows.map { ("wf:\($0.id)", $0.name) }
+            let rn = runs.map { ("wfrun:\($0.id)", "\($0.name) \($0.input)") }
+            return wf + rn
+        case .triggers:
+            return triggers.map { ("trig:\($0.id)", "\($0.name) \($0.workflowName) \($0.kind)") }
+        case .templates:
+            return templates.map { ("tpl:\($0.slug)", "\($0.name) \($0.tagline) \($0.description) \($0.category)") }
+        case .activity:
+            let filtered = events.filter { ev in
+                switch activityFilter {
+                case "fired": return ev.status == "fired"
+                case "dry_run": return ev.status == "dry_run"
+                case "filtered": return ev.status == "filtered" || ev.status == "deduped"
+                case "blocked": return ev.status == "error" || ev.status == "rate_limited" || ev.status == "loop_blocked"
+                default: return true
+                }
+            }
+            return filtered.map { ("act:\($0.id)", "\($0.triggerName) \($0.workflowName) \($0.detail) \($0.status)") }
+        }
+    }
 
     private func header(
         workflows: [API.Workflow],
@@ -480,6 +524,7 @@ struct WorkflowsScreen: View {
                 .padding(.vertical, 12)
                 .background(p.surface, in: RoundedRectangle(cornerRadius: 11))
                 .overlay(RoundedRectangle(cornerRadius: 11).stroke(p.border))
+                .id("wf:\(workflow.id)")
             }
         }
     }
@@ -516,6 +561,7 @@ struct WorkflowsScreen: View {
                     .buttonStyle(.plain)
                     .background(p.surface.opacity(0.75), in: RoundedRectangle(cornerRadius: 8))
                     .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border.opacity(0.6)))
+                    .id("wfrun:\(run.id)")
                 }
             }
         }
@@ -566,6 +612,7 @@ struct WorkflowsScreen: View {
             VStack(spacing: 10) {
                 ForEach(triggers) { trigger in
                     triggerCard(trigger, p: p)
+                        .id("trig:\(trigger.id)")
                 }
             }
         }
@@ -761,6 +808,7 @@ struct WorkflowsScreen: View {
                 VStack(spacing: 12) {
                     ForEach(templates) { tpl in
                         templateCard(tpl, p: p)
+                            .id("tpl:\(tpl.slug)")
                     }
                 }
             }
@@ -958,6 +1006,7 @@ struct WorkflowsScreen: View {
                             }
                         }
                         .padding(.horizontal, 12)
+                        .id("act:\(ev.id)")
                         .padding(.vertical, 9)
                         .background(p.surface, in: RoundedRectangle(cornerRadius: 9))
                         .overlay(RoundedRectangle(cornerRadius: 9).stroke(p.border))
