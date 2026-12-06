@@ -254,10 +254,10 @@ struct ChatVMDependencyCardView: View {
                             .font(.system(size: theme.pointSize(.mono), weight: .medium, design: .monospaced))
                             .foregroundStyle(p.text)
 
-                        if let cache = prog?.cacheState, !cache.isEmpty {
-                            Text(cache == "hit" ? "cached" : "fetch")
+                        if let cacheLabel = VMDepsDisplay.cacheStateLabel(prog?.cacheState) {
+                            Text(cacheLabel)
                                 .font(.system(size: 9, weight: .medium))
-                                .foregroundStyle(cache == "hit"
+                                .foregroundStyle(cacheLabel == "cached"
                                     ? theme.swiftUIColor("pill-done-fg", fallback: .green)
                                     : p.tertiaryText)
                         }
@@ -503,5 +503,296 @@ struct ChatVMHeaderPillView: View {
         .padding(14)
         .frame(width: 310)
         .background(p.background)
+    }
+}
+
+// MARK: - Inline Settled Turn Activity Chips (Scrolls With Turn)
+
+/// Compact inline receipt chips anchored to the chat turn that installed Nix packages
+/// or changed a microVM capability. Scrolls away with the conversation and supports
+/// inspecting details in a popover or dismissing individual receipts.
+struct ChatVMDependencyReceiptChipsView: View {
+    let requests: [API.VMDependencyRequest]
+    let onDismiss: (String) -> Void
+
+    var body: some View {
+        FlowLayout(spacing: 6) {
+            ForEach(requests, id: \.id) { req in
+                ChatVMDependencyReceiptChipView(request: req, onDismiss: onDismiss)
+            }
+        }
+    }
+}
+
+private struct ChatVMDependencyReceiptChipView: View {
+    @Environment(\.vesperTheme) private var theme
+
+    let request: API.VMDependencyRequest
+    let onDismiss: (String) -> Void
+
+    @State private var showPopover = false
+    @State private var isDismissHovered = false
+
+    var body: some View {
+        let p = theme.palette
+        let verb = VMDepsDisplay.receiptVerb(for: request)
+        let subject = VMDepsDisplay.receiptSubject(for: request)
+        let meta = VMDepsDisplay.receiptMetaSummary(for: request)
+
+        HStack(spacing: 5) {
+            Button {
+                showPopover.toggle()
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: statusIconName)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(statusColor)
+
+                    Text(verb)
+                        .font(.system(size: theme.pointSize(.micro), weight: .medium))
+                        .foregroundStyle(p.secondaryText)
+
+                    Text(subject)
+                        .font(.system(size: theme.pointSize(.micro), weight: .semibold, design: .monospaced))
+                        .foregroundStyle(p.text)
+                        .lineLimit(1)
+
+                    if !meta.isEmpty {
+                        Text("· \(meta)")
+                            .font(.system(size: theme.pointSize(.micro), design: .monospaced))
+                            .foregroundStyle(p.tertiaryText)
+                            .lineLimit(1)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Inspect package install receipt")
+
+            Button {
+                showPopover = false
+                onDismiss(request.id)
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .foregroundStyle(isDismissHovered ? p.text : p.tertiaryText)
+                    .frame(width: 16, height: 16)
+                    .background(
+                        isDismissHovered ? p.border.opacity(0.65) : Color.clear,
+                        in: Circle()
+                    )
+            }
+            .buttonStyle(.plain)
+            .onHover { isDismissHovered = $0 }
+            .help("Dismiss receipt")
+        }
+        .padding(.leading, 8)
+        .padding(.trailing, 5)
+        .padding(.vertical, 4)
+        .background(chipBackground, in: Capsule())
+        .overlay(Capsule().stroke(chipBorderColor, lineWidth: showPopover ? 1.2 : 1))
+        .popover(isPresented: $showPopover, arrowEdge: .bottom) {
+            detailPopover
+        }
+    }
+
+    private var statusIconName: String {
+        switch request.state {
+        case .installed: return "checkmark.circle.fill"
+        case .failed: return "xmark.circle.fill"
+        default: return "minus.circle.fill"
+        }
+    }
+
+    private var statusColor: Color {
+        switch request.state {
+        case .installed: return theme.swiftUIColor("pill-done-fg", fallback: .green)
+        case .failed: return theme.swiftUIColor("pill-blocked-fg", fallback: .red)
+        default: return theme.palette.tertiaryText
+        }
+    }
+
+    private var chipBackground: Color {
+        let p = theme.palette
+        if showPopover {
+            return p.accent.opacity(theme.mode == .dark ? 0.14 : 0.09)
+        }
+        if request.state == .failed {
+            return theme.swiftUIColor("pill-blocked-bg", fallback: Color.red.opacity(0.10))
+        }
+        return theme.swiftUIColor("surface-sunken", fallback: p.surface)
+    }
+
+    private var chipBorderColor: Color {
+        let p = theme.palette
+        if showPopover { return p.accent.opacity(0.55) }
+        if request.state == .failed {
+            return theme.swiftUIColor("pill-blocked-fg", fallback: .red).opacity(0.45)
+        }
+        return p.border
+    }
+
+    @ViewBuilder
+    private var stateBadge: some View {
+        switch request.state {
+        case .installed:
+            if request.decisionScope == "toolbox" || request.decisionScope == "auto" {
+                TonePill(label: "Toolbox hit", tone: "done")
+            } else {
+                TonePill(label: "Installed", tone: "done")
+            }
+        case .denied:
+            TonePill(label: "Denied", tone: "neutral")
+        case .failed:
+            TonePill(label: "Failed", tone: "blocked")
+        default:
+            TonePill(label: request.state.rawValue, tone: "neutral")
+        }
+    }
+
+    private var detailPopover: some View {
+        let p = theme.palette
+        let isCap = request.kind == .capability
+        let pkgProgress = Dictionary(uniqueKeysWithValues: (request.progress.packages ?? []).map { ($0.name, $0) })
+        let scope = VMDepsDisplay.scopeBadge(request.decisionScope)
+        let dur = VMDepsDisplay.formatDuration(ms: request.progress.durationMs)
+        let cacheSummary = VMDepsDisplay.receiptCacheSummary(for: request)
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Label(
+                    isCap ? "Capability Receipt" : "Package Receipt",
+                    systemImage: isCap ? VMDepsDisplay.capabilityIcon(request.capability) : "shippingbox.fill"
+                )
+                .font(.system(size: theme.pointSize(.body), weight: .semibold))
+                .foregroundStyle(p.text)
+                Spacer(minLength: 8)
+                stateBadge
+            }
+
+            Divider()
+
+            if isCap {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(VMDepsDisplay.capabilityLabel(request.capability))
+                        .font(.system(size: theme.pointSize(.body), weight: .semibold))
+                        .foregroundStyle(p.text)
+                    Text(request.capability)
+                        .font(.system(size: theme.pointSize(.micro), design: .monospaced))
+                        .foregroundStyle(p.tertiaryText)
+                }
+            } else {
+                FlowLayout(spacing: 6) {
+                    ForEach(request.packages, id: \.self) { pkg in
+                        let prog = pkgProgress[pkg]
+                        HStack(spacing: 4) {
+                            Image(systemName: prog?.status == "failed" ? "xmark.circle.fill" : statusIconName)
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(prog?.status == "failed"
+                                    ? theme.swiftUIColor("pill-blocked-fg", fallback: .red)
+                                    : statusColor)
+                            Text(pkg)
+                                .font(.system(size: theme.pointSize(.mono), weight: .medium, design: .monospaced))
+                                .foregroundStyle(p.text)
+                            if let label = VMDepsDisplay.cacheStateLabel(prog?.cacheState) {
+                                Text(label)
+                                    .font(.system(size: 9, weight: .medium))
+                                    .foregroundStyle(label == "cached"
+                                        ? theme.swiftUIColor("pill-done-fg", fallback: .green)
+                                        : p.tertiaryText)
+                            }
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(p.surface, in: RoundedRectangle(cornerRadius: 6))
+                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border.opacity(0.8)))
+                    }
+                }
+            }
+
+            if !request.reason.isEmpty {
+                Text(request.reason)
+                    .font(.system(size: theme.pointSize(.small)))
+                    .foregroundStyle(p.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            let hasMetadata = !scope.isEmpty
+                || !request.flakeRef.isEmpty
+                || !request.repoKey.isEmpty
+                || dur != nil
+                || !(request.progress.message ?? "").isEmpty
+            if hasMetadata {
+                VStack(alignment: .leading, spacing: 5) {
+                    if !scope.isEmpty {
+                        metaRow(label: "Scope", value: scope, mono: false)
+                    }
+                    if !request.flakeRef.isEmpty {
+                        metaRow(label: "Pin", value: "nixpkgs \(VMDepsDisplay.shortFlakeRev(request.flakeRef))", mono: true)
+                    }
+                    if !request.repoKey.isEmpty {
+                        metaRow(label: "Repo", value: request.repoKey, mono: true)
+                    }
+                    if let dur {
+                        let suffix = cacheSummary.map { " (\($0 == "cached" ? "cache hit" : "cache miss"))" } ?? ""
+                        metaRow(label: "Duration", value: "\(dur)\(suffix)", mono: true)
+                    }
+                    if let msg = request.progress.message, !msg.isEmpty {
+                        metaRow(label: "Result", value: msg, mono: false)
+                    }
+                }
+                .padding(9)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(theme.swiftUIColor("surface-sunken", fallback: p.surface), in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border.opacity(0.7)))
+            }
+
+            if request.state == .failed, let err = request.progress.error, !err.isEmpty {
+                Text(err)
+                    .font(.system(size: theme.pointSize(.micro), design: .monospaced))
+                    .foregroundStyle(theme.swiftUIColor("pill-blocked-fg", fallback: .red))
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            VStack(spacing: 6) {
+                Button {
+                    showPopover = false
+                    onDismiss(request.id)
+                } label: {
+                    Text("Dismiss receipt from turn")
+                        .font(.system(size: theme.pointSize(.small), weight: .medium))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 5)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(p.text)
+                .background(p.surface, in: RoundedRectangle(cornerRadius: 7))
+                .overlay(RoundedRectangle(cornerRadius: 7).stroke(p.border))
+
+                Text("Still inspectable anytime in the microVM header pill.")
+                    .font(.system(size: theme.pointSize(.micro)))
+                    .foregroundStyle(p.tertiaryText)
+            }
+        }
+        .padding(14)
+        .frame(width: 300)
+        .background(p.background)
+    }
+
+    @ViewBuilder
+    private func metaRow(label: String, value: String, mono: Bool) -> some View {
+        let p = theme.palette
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(label)
+                .font(.system(size: theme.pointSize(.micro)))
+                .foregroundStyle(p.tertiaryText)
+            Spacer(minLength: 6)
+            Text(value)
+                .font(.system(size: theme.pointSize(.micro), design: mono ? .monospaced : .default))
+                .foregroundStyle(p.text)
+                .multilineTextAlignment(.trailing)
+                .lineLimit(2)
+        }
     }
 }

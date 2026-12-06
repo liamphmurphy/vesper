@@ -94,9 +94,10 @@ final class VMDepsLogicTests: XCTestCase {
         XCTAssertEqual(pill?.pendingCount, 1)
         XCTAssertEqual(pill?.label, "microVM · 2 pkgs · Docker")
 
+        // Only active (pending/approved/installing) requests stay in the bottom proposals dock;
+        // settled receipts render inline on their turn via `placeSettledRequests`.
         let visible = VMDepsDisplay.visibleChatRequests([installedReq, pendingReq])
-        XCTAssertEqual(visible.first?.id, "req-1")
-        XCTAssertEqual(visible.count, 2)
+        XCTAssertEqual(visible.map(\.id), ["req-1"])
     }
 
     func testInboxTouchIdAndLiveUpdatesIntegration() {
@@ -165,5 +166,161 @@ final class VMDepsLogicTests: XCTestCase {
         )
         XCTAssertEqual(VMDepsDisplay.jobDisplayTitle(op: "prune_cache", target: "nix"), "Prune nix")
         XCTAssertEqual(VMDepsDisplay.jobDisplayTitle(op: "prune_cache", target: ""), "Prune all")
+    }
+
+    func testInlineReceiptPlacementDismissalAndFormatting() {
+        struct MockAnchor: ChatPushAnchorMessage {
+            let id: String
+            let isUser: Bool
+            let isAssistant: Bool
+            let createdAt: String
+            let runId: String?
+            let turnSeq: Int?
+        }
+
+        func makeReq(
+            id: String,
+            createdAt: String,
+            state: API.VMDependencyState = .installed,
+            kind: API.VMDependencyKind = .nixPackages,
+            packages: [String] = ["hyperfine"],
+            capability: String = "",
+            decisionScope: String = "once",
+            runId: String? = "run-1",
+            progress: API.VMDependencyProgress = API.VMDependencyProgress(durationMs: 838)
+        ) -> API.VMDependencyRequest {
+            API.VMDependencyRequest(
+                capability: capability,
+                chatId: "chat-1",
+                createdAt: createdAt,
+                decisionScope: decisionScope,
+                flakeRef: "github:NixOS/nixpkgs/c555305170f8bdcc9d420912c04cdf3d6d61d08c",
+                id: id,
+                kind: kind,
+                packages: packages,
+                progress: progress,
+                reason: "Test",
+                repoKey: "github.com/liamphmurphy/vesper",
+                runId: runId,
+                state: state
+            )
+        }
+
+        let messages = [
+            MockAnchor(id: "u1", isUser: true, isAssistant: false, createdAt: "2026-12-06T13:30:00Z", runId: nil, turnSeq: nil),
+            MockAnchor(id: "a1-open", isUser: false, isAssistant: true, createdAt: "2026-12-06T13:30:20Z", runId: "run-1", turnSeq: 1),
+            MockAnchor(id: "a1-final", isUser: false, isAssistant: true, createdAt: "2026-12-06T13:30:30Z", runId: "run-1", turnSeq: 1),
+            MockAnchor(id: "u2", isUser: true, isAssistant: false, createdAt: "2026-12-06T13:31:00Z", runId: nil, turnSeq: nil),
+            MockAnchor(id: "u3", isUser: true, isAssistant: false, createdAt: "2026-12-06T13:32:00Z", runId: nil, turnSeq: nil),
+            MockAnchor(id: "a3", isUser: false, isAssistant: true, createdAt: "2026-12-06T13:32:30Z", runId: "run-1", turnSeq: 3),
+        ]
+
+        // API returns newest-first; placement should sort oldest-first within each turn.
+        let reqEarlier = makeReq(id: "r-old", createdAt: "2026-12-06T13:20:00Z", packages: ["oldpkg"])
+        let reqTurn1First = makeReq(id: "r-t1-a", createdAt: "2026-12-06T13:30:05Z", packages: ["postgresql_17"])
+        let reqTurn1Second = makeReq(id: "r-t1-b", createdAt: "2026-12-06T13:30:10Z", packages: ["protobuf"])
+        let reqNoReplyTurn = makeReq(id: "r-u2", createdAt: "2026-12-06T13:31:15Z", state: .failed, packages: ["broken"])
+        let reqTurn3 = makeReq(id: "r-t3", createdAt: "2026-12-06T13:32:10Z", packages: ["hyperfine"])
+        let reqDismissed = makeReq(id: "r-dismissed", createdAt: "2026-12-06T13:32:12Z", packages: ["jq"])
+        let reqPending = makeReq(id: "r-pending", createdAt: "2026-12-06T13:32:15Z", state: .pending, packages: ["fd"])
+        let reqLive = makeReq(id: "r-live", createdAt: "2026-12-06T13:33:00Z", packages: ["ripgrep"])
+
+        let all = [reqLive, reqPending, reqDismissed, reqTurn3, reqNoReplyTurn, reqTurn1Second, reqTurn1First, reqEarlier]
+
+        // Running turn: r-live goes to .live; r-old hidden when hasMore == true; r-dismissed & r-pending excluded.
+        let placedRunning = VMDepsDisplay.placeSettledRequests(
+            all,
+            messages: messages,
+            dismissedIds: ["r-dismissed"],
+            running: true,
+            currentRunId: "run-1",
+            hasMore: true
+        )
+        XCTAssertEqual(placedRunning.byMessage["a1-final"]?.map(\.id), ["r-t1-a", "r-t1-b"])
+        XCTAssertNil(placedRunning.byMessage["a1-open"])
+        XCTAssertEqual(placedRunning.afterMessage["u2"]?.map(\.id), ["r-u2"])
+        XCTAssertEqual(placedRunning.byMessage["a3"]?.map(\.id), ["r-t3"])
+        XCTAssertEqual(placedRunning.live.map(\.id), ["r-live"])
+        XCTAssertTrue(placedRunning.trailing.isEmpty)
+
+        // Idle turn: r-live falls into .trailing until its reply lands.
+        let placedIdle = VMDepsDisplay.placeSettledRequests(
+            all,
+            messages: messages,
+            dismissedIds: ["r-dismissed"],
+            running: false,
+            currentRunId: "run-1",
+            hasMore: true
+        )
+        XCTAssertTrue(placedIdle.live.isEmpty)
+        XCTAssertEqual(placedIdle.trailing.map(\.id), ["r-live"])
+
+        // Active-only filter for bottom dock never includes settled requests.
+        let activeOnly = VMDepsDisplay.visibleChatRequests(all)
+        XCTAssertEqual(activeOnly.map(\.id), ["r-pending"])
+
+        // Dismissal encoding/decoding deduplicates and bounds to newest `limit`.
+        var dismissed: [String] = []
+        dismissed = VMDepsDisplay.addingDismissedReceiptId("r1", to: dismissed, limit: 3)
+        dismissed = VMDepsDisplay.addingDismissedReceiptId("r2", to: dismissed, limit: 3)
+        dismissed = VMDepsDisplay.addingDismissedReceiptId("r3", to: dismissed, limit: 3)
+        dismissed = VMDepsDisplay.addingDismissedReceiptId("r1", to: dismissed, limit: 3)
+        XCTAssertEqual(dismissed, ["r2", "r3", "r1"])
+        dismissed = VMDepsDisplay.addingDismissedReceiptId("r4", to: dismissed, limit: 3)
+        XCTAssertEqual(dismissed, ["r3", "r1", "r4"])
+        let encoded = VMDepsDisplay.encodeDismissedReceiptIds(dismissed, limit: 3)
+        XCTAssertEqual(VMDepsDisplay.parseDismissedReceiptIds(encoded), ["r3", "r1", "r4"])
+        XCTAssertEqual(VMDepsDisplay.parseDismissedReceiptIds("not-json"), [])
+
+        // Cache state & receipt formatting helpers.
+        XCTAssertEqual(VMDepsDisplay.cacheStateLabel("hit"), "cached")
+        XCTAssertEqual(VMDepsDisplay.cacheStateLabel("miss"), "fetch")
+        XCTAssertNil(VMDepsDisplay.cacheStateLabel("unknown"))
+        XCTAssertNil(VMDepsDisplay.cacheStateLabel(nil))
+
+        let missReq = makeReq(
+            id: "r-miss",
+            createdAt: "2026-12-06T13:32:10Z",
+            packages: ["hyperfine"],
+            decisionScope: "once",
+            progress: API.VMDependencyProgress(
+                cacheHits: 0,
+                cacheMisses: 1,
+                durationMs: 838,
+                packages: [API.VMDependencyPackageProgress(cacheState: "miss", name: "hyperfine", status: "installed")]
+            )
+        )
+        XCTAssertEqual(VMDepsDisplay.receiptVerb(for: missReq), "Installed")
+        XCTAssertEqual(VMDepsDisplay.receiptSubject(for: missReq), "hyperfine")
+        XCTAssertEqual(VMDepsDisplay.receiptCacheSummary(for: missReq), "fetch")
+        XCTAssertEqual(VMDepsDisplay.receiptMetaSummary(for: missReq), "fetch · This chat · 838ms")
+
+        let unknownCacheReq = makeReq(
+            id: "r-unk",
+            createdAt: "2026-12-06T13:32:10Z",
+            packages: ["rustc", "cargo", "clippy", "rustfmt"],
+            decisionScope: "repo",
+            progress: API.VMDependencyProgress(
+                durationMs: 189,
+                packages: [API.VMDependencyPackageProgress(cacheState: "unknown", name: "rustc", status: "installed")]
+            )
+        )
+        XCTAssertEqual(VMDepsDisplay.receiptSubject(for: unknownCacheReq), "rustc, cargo +2")
+        XCTAssertNil(VMDepsDisplay.receiptCacheSummary(for: unknownCacheReq))
+        XCTAssertEqual(VMDepsDisplay.receiptMetaSummary(for: unknownCacheReq), "Repo recipe · 189ms")
+
+        let capReq = makeReq(
+            id: "r-cap",
+            createdAt: "2026-12-06T13:32:10Z",
+            state: .installed,
+            kind: .capability,
+            packages: [],
+            capability: "vm:docker",
+            decisionScope: "chat",
+            progress: API.VMDependencyProgress(durationMs: 250)
+        )
+        XCTAssertEqual(VMDepsDisplay.receiptVerb(for: capReq), "Enabled")
+        XCTAssertEqual(VMDepsDisplay.receiptSubject(for: capReq), "Docker")
+        XCTAssertEqual(VMDepsDisplay.receiptMetaSummary(for: capReq), "This chat · 250ms")
     }
 }
