@@ -901,9 +901,9 @@ func (r *Runner) executePRGates(ctx context.Context, c runCtx, in prGateExecInpu
 		}
 	}
 	var (
-		pendingMu        sync.Mutex
-		pendingCache     []cachedTier2Entry
-		pendingCmdCache  []struct {
+		pendingMu       sync.Mutex
+		pendingCache    []cachedTier2Entry
+		pendingCmdCache []struct {
 			key   string
 			entry cachedPRGateCmd
 		}
@@ -914,8 +914,11 @@ func (r *Runner) executePRGates(ctx context.Context, c runCtx, in prGateExecInpu
 	// Memoize `git diff --name-only prevSHA headSHA` across parallel commands
 	// checking cross-commit cache eligibility during remediation turns.
 	var (
-		commitDiffMu    sync.Mutex
-		commitDiffMemo  = map[string]struct{ paths []string; ok bool }{}
+		commitDiffMu   sync.Mutex
+		commitDiffMemo = map[string]struct {
+			paths []string
+			ok    bool
+		}{}
 	)
 	diffBetweenCommits := func(prevSHA, headSHA string) ([]string, bool) {
 		key := prevSHA + ".." + headSHA
@@ -933,7 +936,10 @@ func (r *Runner) executePRGates(ctx context.Context, c runCtx, in prGateExecInpu
 			paths = splitNonEmptyLines(out)
 		}
 		commitDiffMu.Lock()
-		commitDiffMemo[key] = struct{ paths []string; ok bool }{paths: paths, ok: ok}
+		commitDiffMemo[key] = struct {
+			paths []string
+			ok    bool
+		}{paths: paths, ok: ok}
 		commitDiffMu.Unlock()
 		return paths, ok
 	}

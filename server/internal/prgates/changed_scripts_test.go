@@ -45,8 +45,8 @@ func TestVesperGatesYAMLValidAndInferredLanes(t *testing.T) {
 	}
 
 	wantTestLanes := map[string]string{
-		"Changed Go server tests": "go",
-		"Design worker tests":     "worker",
+		"Changed Go server tests":   "go",
+		"Design worker tests":       "worker",
 		"Changed macOS Swift tests": "macos",
 	}
 	for _, cmd := range cfg.Commands.Tests {
