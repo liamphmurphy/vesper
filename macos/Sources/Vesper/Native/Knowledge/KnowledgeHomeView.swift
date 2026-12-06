@@ -97,9 +97,9 @@ struct KnowledgeHomeView: View {
         .onChange(of: controller.viewMode) { oldMode, newMode in
             let oldAgent = oldMode == .agent
             let newAgent = newMode == .agent
-            context.store.stopObserving(KnowledgeAPI.listPages(audience: oldAgent ? .agent : nil, includeAgent: oldAgent, limit: 8, offset: 0).key)
+            context.store.stopObserving(KnowledgeShellController.recentPagesRequest(agent: oldAgent).key)
             context.store.stopObserving(KnowledgeAPI.getNetwork(includeAgent: oldAgent).key)
-            let nextRecent = KnowledgeAPI.listPages(audience: newAgent ? .agent : nil, includeAgent: newAgent, limit: 8, offset: 0)
+            let nextRecent = KnowledgeShellController.recentPagesRequest(agent: newAgent)
             let nextNet = KnowledgeAPI.getNetwork(includeAgent: newAgent)
             context.store.observe(nextRecent)
             context.store.observe(nextNet)
@@ -381,18 +381,29 @@ struct KnowledgeHomeView: View {
                     .foregroundStyle(p.tertiaryText)
                     .padding(.vertical, 12)
             } else {
-                VStack(spacing: 0) {
-                    ForEach(summary.otherRecentPages) { row in
-                        recentRow(row)
-                            .id("home-recent-\(row.id)")
-                        Divider().overlay(p.rowBorder)
+                // Grouping by day lets each row's time stay short ("3 h ago", "Dec 3").
+                VStack(alignment: .leading, spacing: 14) {
+                    ForEach(KnowledgeShellLogic.recentDayGroups(summary.otherRecentPages)) { group in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(group.day.title)
+                                .font(.system(size: theme.pointSize(.micro), weight: .semibold))
+                                .foregroundStyle(p.tertiaryText)
+                                .padding(.leading, 8)
+                            VStack(spacing: 0) {
+                                ForEach(group.rows) { row in
+                                    recentRow(row, day: group.day)
+                                        .id("home-recent-\(row.id)")
+                                    Divider().overlay(p.rowBorder)
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
     }
 
-    private func recentRow(_ row: KnowledgePageRow) -> some View {
+    private func recentRow(_ row: KnowledgePageRow, day: KnowledgeRecentGroup.Day) -> some View {
         let p = theme.palette
         let hit = context.find.matches(row.title)
         let untitled = KnowledgeShellLogic.isUntitled(row.title)
@@ -428,7 +439,7 @@ struct KnowledgeHomeView: View {
                         Image(systemName: symbol)
                             .font(.system(size: 11))
                     }
-                    Text(KnowledgeShellLogic.relativeAgo(row.updatedAt))
+                    Text(recentTime(row, day: day))
                         .font(.system(size: theme.pointSize(.small)))
                 }
                 .foregroundStyle(p.tertiaryText)
@@ -567,6 +578,14 @@ struct KnowledgeHomeView: View {
             .font(.system(size: theme.pointSize(.micro), weight: .bold))
             .tracking(0.6)
             .foregroundStyle(theme.palette.tertiaryText)
+    }
+
+    /// Under the Yesterday heading "Yesterday" says nothing new, so those rows show the time.
+    private func recentTime(_ row: KnowledgePageRow, day: KnowledgeRecentGroup.Day) -> String {
+        if day == .yesterday, let date = APIDate.parse(row.updatedAt) {
+            return date.formatted(date: .omitted, time: .shortened)
+        }
+        return KnowledgeShellLogic.relativeAgo(row.updatedAt)
     }
 
     private var allClearNote: some View {

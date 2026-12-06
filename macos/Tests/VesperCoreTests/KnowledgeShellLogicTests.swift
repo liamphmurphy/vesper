@@ -662,6 +662,26 @@ final class KnowledgeShellLogicTests: XCTestCase {
         XCTAssertEqual(nothing.otherRecentPages.map(\.id), ["blank", "stub"])
     }
 
+    func testRecentDayGroupsSplitsByCalendarDay() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "America/Los_Angeles")!
+        let now = APIDate.parse("2026-12-06T20:00:00Z")! // 12:00 PST
+        let rows = [
+            makeRow(id: "t1", path: "a", updatedAt: "2026-12-06T19:00:00Z"),
+            makeRow(id: "t2", path: "b", updatedAt: "2026-12-06T08:30:00Z"), // 00:30 PST, today
+            makeRow(id: "y1", path: "c", updatedAt: "2026-12-06T07:30:00Z"), // 23:30 PST, yesterday
+            makeRow(id: "e1", path: "d", updatedAt: "2026-12-03T10:00:00Z"),
+            makeRow(id: "e2", path: "e", updatedAt: "not a date"),
+        ]
+        let groups = KnowledgeShellLogic.recentDayGroups(rows, now: now, calendar: calendar)
+        XCTAssertEqual(groups.map(\.day), [.today, .yesterday, .earlier])
+        XCTAssertEqual(groups.map { $0.rows.map(\.id) }, [["t1", "t2"], ["y1"], ["e1", "e2"]])
+
+        let onlyEarlier = KnowledgeShellLogic.recentDayGroups([rows[3]], now: now, calendar: calendar)
+        XCTAssertEqual(onlyEarlier.map(\.day), [.earlier])
+        XCTAssertTrue(KnowledgeShellLogic.recentDayGroups([], now: now, calendar: calendar).isEmpty)
+    }
+
     func testHomeSummaryAndUnresolvedTargets() {
         let p1 = makeRow(id: "1", path: "A/P1", properties: ["tags": .array((0..<15).map { .string("tag\($0)") })], pending: 2)
         let p2 = makeRow(id: "2", path: "B/P2", kind: .deck)

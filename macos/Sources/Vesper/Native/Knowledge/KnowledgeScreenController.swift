@@ -101,12 +101,18 @@ final class KnowledgeShellController {
         )
     }
 
+    /// Enough for the resume card plus a Recent list that fills Home's first screen.
+    static let recentPagesLimit = 16
+
     var recentPagesRequest: APIRequest<KnowledgePageTable> {
-        let agent = viewMode == .agent
-        return KnowledgeAPI.listPages(
+        Self.recentPagesRequest(agent: viewMode == .agent)
+    }
+
+    static func recentPagesRequest(agent: Bool) -> APIRequest<KnowledgePageTable> {
+        KnowledgeAPI.listPages(
             audience: agent ? .agent : nil,
             includeAgent: agent,
-            limit: 8,
+            limit: recentPagesLimit,
             offset: 0
         )
     }

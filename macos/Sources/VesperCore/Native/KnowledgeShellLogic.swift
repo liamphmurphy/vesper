@@ -394,6 +394,25 @@ public struct KnowledgeHomeSummary: Sendable, Equatable {
     }
 }
 
+public struct KnowledgeRecentGroup: Sendable, Equatable, Identifiable {
+    public enum Day: String, Sendable, Equatable {
+        case today = "TODAY"
+        case yesterday = "YESTERDAY"
+        case earlier = "EARLIER"
+
+        public var title: String { rawValue.capitalized }
+    }
+
+    public var day: Day
+    public var rows: [KnowledgePageRow]
+    public var id: Day.RawValue { day.rawValue }
+
+    public init(day: Day, rows: [KnowledgePageRow]) {
+        self.day = day
+        self.rows = rows
+    }
+}
+
 public struct KnowledgeUnresolvedSource: Sendable, Equatable, Hashable, Identifiable {
     public var id: String
     public var title: String
@@ -1430,6 +1449,37 @@ public enum KnowledgeShellLogic: Sendable {
         }
         let titleWords = row.title.split(whereSeparator: \.isWhitespace).count
         return row.wordCount > titleWords
+    }
+
+    /// Splits recently edited pages, newest first, into Today, Yesterday and Earlier
+    /// (in the given calendar), dropping empty groups. Rows keep their order.
+    public static func recentDayGroups(
+        _ rows: [KnowledgePageRow],
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> [KnowledgeRecentGroup] {
+        var today: [KnowledgePageRow] = []
+        var yesterday: [KnowledgePageRow] = []
+        var earlier: [KnowledgePageRow] = []
+        let yesterdayDate = calendar.date(byAdding: .day, value: -1, to: now)
+        for row in rows {
+            guard let date = APIDate.parse(row.updatedAt) else {
+                earlier.append(row)
+                continue
+            }
+            if calendar.isDate(date, inSameDayAs: now) {
+                today.append(row)
+            } else if let yesterdayDate, calendar.isDate(date, inSameDayAs: yesterdayDate) {
+                yesterday.append(row)
+            } else {
+                earlier.append(row)
+            }
+        }
+        return [
+            KnowledgeRecentGroup(day: .today, rows: today),
+            KnowledgeRecentGroup(day: .yesterday, rows: yesterday),
+            KnowledgeRecentGroup(day: .earlier, rows: earlier),
+        ].filter { !$0.rows.isEmpty }
     }
 
     public static func unresolvedTargets(in network: KnowledgeNetwork) -> [KnowledgeUnresolvedTarget] {
