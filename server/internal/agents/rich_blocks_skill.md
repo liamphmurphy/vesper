@@ -1,6 +1,6 @@
 ## Rich blocks
 
-Vesper draws these fenced blocks as native cards in the chat. Use one whenever it shows the content better than prose, a table or a plain code block: a test run, a profile, a decision, a recipe or a stat block reads better as its card. Write the fence tag, then JSON (or the raw text where a section says so), then close the fence. Keys are camelCase. Leave out what you don't have rather than inventing values; every field but the ones marked required is optional. Keep one block to one subject, and put your explanation in prose around it, not inside it. A block that fails to parse shows the person an error with its source, so close every brace.
+Vesper draws these fenced blocks as native cards in Chat, Knowledge pages and Docs (except `ask`, which is chat-only). Use one whenever it shows the content better than prose, a table or a plain code block: a test run, a profile, a decision, a recipe or a stat block reads better as its card. Write the fence tag, then JSON (or the raw text where a section says so), then close the fence. Keys are camelCase. Leave out what you don't have rather than inventing values; every field but the ones marked required is optional. Keep one block to one subject, and put your explanation in prose around it, not inside it. A block that fails to parse shows the person an error with its source, so close every brace.
 
 ### Engineering
 
