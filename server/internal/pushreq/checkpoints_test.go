@@ -120,6 +120,10 @@ func (r *testRepo) pushBranch(branch string) string {
 	return r.git("rev-parse", "HEAD")
 }
 
+func (r *testRepo) pushRef(ref string) {
+	r.git("push", "-q", "-f", "origin", "HEAD:"+ref)
+}
+
 func (r *testRepo) githubHandler(compareCalls *atomic.Int32) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		const prefix = "/repos/acme/alpha"
@@ -129,22 +133,22 @@ func (r *testRepo) githubHandler(compareCalls *atomic.Int32) http.Handler {
 		}
 		p := req.URL.Path
 		switch {
-		case req.Method == "GET" && strings.HasPrefix(p, prefix+"/git/ref/heads/"):
-			branch := strings.TrimPrefix(p, prefix+"/git/ref/heads/")
-			sha, err := r.gitBare("rev-parse", "--verify", "-q", "refs/heads/"+branch)
+		case req.Method == "GET" && strings.HasPrefix(p, prefix+"/git/ref/"):
+			ref := "refs/" + strings.TrimPrefix(p, prefix+"/git/ref/")
+			sha, err := r.gitBare("rev-parse", "--verify", "-q", ref)
 			if err != nil {
 				reply(404, map[string]any{"message": "Not Found"})
 				return
 			}
 			reply(200, map[string]any{"object": map[string]any{"sha": sha}})
 
-		case req.Method == "DELETE" && strings.HasPrefix(p, prefix+"/git/refs/heads/"):
-			branch := strings.TrimPrefix(p, prefix+"/git/refs/heads/")
-			if _, err := r.gitBare("rev-parse", "--verify", "-q", "refs/heads/"+branch); err != nil {
+		case req.Method == "DELETE" && strings.HasPrefix(p, prefix+"/git/refs/"):
+			ref := "refs/" + strings.TrimPrefix(p, prefix+"/git/refs/")
+			if _, err := r.gitBare("rev-parse", "--verify", "-q", ref); err != nil {
 				reply(404, map[string]any{"message": "Not Found"})
 				return
 			}
-			_, _ = r.gitBare("update-ref", "-d", "refs/heads/"+branch)
+			_, _ = r.gitBare("update-ref", "-d", ref)
 			w.WriteHeader(204)
 
 		case req.Method == "GET" && strings.HasPrefix(p, prefix+"/git/commits/"):
@@ -780,5 +784,94 @@ func TestCleanupCheckpointsDeleteErrorAndMultiHopRecovery(t *testing.T) {
 	open, _ = q.OpenChatCheckpoints(ctx, store.OpenChatCheckpointsParams{ChatID: chat.ID, RepoUrl: repoURL})
 	if len(open) != 0 {
 		t.Fatalf("expected 0 open checkpoints, got %+v", open)
+	}
+}
+
+func TestCheckpointRefs(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		stored string
+		want   []string
+	}{
+		{"refs/vesper/checkpoints/chat/abc/run", []string{"refs/vesper/checkpoints/chat/abc/run"}},
+		{"vesper-checkpoint/chat/abc/run", []string{"refs/heads/vesper-checkpoint/chat/abc/run", "refs/vesper/checkpoints/chat/abc/run"}},
+		{"vesper-checkpoint/push/123", []string{"refs/heads/vesper-checkpoint/push/123", "refs/vesper/checkpoints/push/123"}},
+		{"feat/x", []string{"refs/heads/feat/x"}},
+	} {
+		if got := CheckpointRefs(tc.stored); !slices.Equal(got, tc.want) {
+			t.Errorf("CheckpointRefs(%q) = %v, want %v", tc.stored, got, tc.want)
+		}
+	}
+}
+
+// Checkpoints pushed as hidden refs, and branches saved before them that were
+// since moved to hidden refs, are found and deleted once a PR contains them.
+func TestCleanupCheckpointsFindsHiddenRefs(t *testing.T) {
+	pool := testdb.New(t)
+	ctx := context.Background()
+	if _, err := seed.Run(ctx, pool, seed.Options{Demo: true}); err != nil {
+		t.Fatal(err)
+	}
+	q := store.New(pool)
+	me, _ := q.GetLocalUser(ctx)
+	ws := me.WorkspaceID
+	agents, err := q.ListAgents(ctx, ws)
+	if err != nil || len(agents) == 0 {
+		t.Fatal(err)
+	}
+	chat, err := q.CreateChatSession(ctx, store.CreateChatSessionParams{
+		WorkspaceID: ws, CreatedBy: me.ID, AgentID: agents[0].ID, Title: "Hidden refs", Harness: "claude", Model: "claude-sonnet-4-6", Effort: "medium",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	repoURL := "https://github.com/acme/alpha.git"
+	if _, err := q.AttachChatRepository(ctx, store.AttachChatRepositoryParams{ChatID: chat.ID, RepoUrl: repoURL, Directory: "."}); err != nil {
+		t.Fatal(err)
+	}
+	run, err := q.CreateRun(ctx, store.CreateRunParams{
+		WorkspaceID: ws, AgentID: agents[0].ID, Mode: "managed", State: "completed", Harness: "claude", Model: "claude-sonnet-4-6", Purpose: "chat", ResolvedSpec: []byte("{}"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	r := newTestRepo(t)
+	r.git("checkout", "-qb", "feat/x")
+	r.write("a.txt", "a\n")
+	prSHA := r.commit("shipped commit")
+	r.pushBranch("feat/x")
+
+	hidden := "refs/vesper/checkpoints/chat/abc/new"
+	moved := "vesper-checkpoint/chat/abc/moved"
+	branch := "vesper-checkpoint/chat/abc/branch"
+	r.pushRef(hidden)
+	r.pushRef("refs/vesper/checkpoints/chat/abc/moved")
+	r.pushBranch(branch)
+	for _, name := range []string{hidden, moved, branch} {
+		sha := prSHA
+		if err := q.RecordRunCheckpoint(ctx, store.RecordRunCheckpointParams{
+			WorkspaceID: ws, RunID: &run.ID, ChatID: &chat.ID, RepoUrl: repoURL, Branch: name, CommitSha: &sha,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	srv := httptest.NewServer(r.githubHandler(nil))
+	defer srv.Close()
+	gh := &GitHub{BaseURL: srv.URL, Token: "t"}
+	deleted, err := CleanupChatCheckpointsAtPR(ctx, gh, q, chat.ID, repoURL, "https://github.com/acme/alpha/pull/1", "feat/x", prSHA, &run.ID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(deleted)
+	if want := []string{hidden, branch, moved}; !slices.Equal(deleted, want) {
+		t.Fatalf("deleted = %v, want %v", deleted, want)
+	}
+	if left, _ := r.gitBare("for-each-ref", "--format=%(refname)", "refs/vesper/", "refs/heads/vesper-checkpoint/"); left != "" {
+		t.Fatalf("checkpoint refs left on the remote:\n%s", left)
+	}
+	if open, _ := q.OpenChatCheckpoints(ctx, store.OpenChatCheckpointsParams{ChatID: chat.ID, RepoUrl: repoURL}); len(open) != 0 {
+		t.Fatalf("open checkpoints = %+v", open)
 	}
 }

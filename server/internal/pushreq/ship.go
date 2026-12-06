@@ -159,8 +159,8 @@ func Ship(ctx context.Context, gh *GitHub, r store.PushRequest) (Result, error) 
 		out.PRState = "open"
 	}
 	if r.StagingRef != nil && *r.StagingRef != "" {
-		// Best effort: the branch already shipped, a leftover staging branch is only clutter.
-		_ = gh.DeleteBranch(ctx, owner, name, *r.StagingRef)
+		// Best effort: the branch already shipped, a leftover staging ref is only clutter.
+		gh.deleteCheckpoint(ctx, owner, name, *r.StagingRef)
 	}
 	return out, nil
 }
@@ -184,13 +184,13 @@ func refuse(err error) error {
 	return err
 }
 
-// Discard drops a declined or replaced request's staging branch, best effort.
+// Discard drops a declined or replaced request's staging ref, best effort.
 func Discard(ctx context.Context, gh *GitHub, r store.PushRequest) {
 	owner, name, ok := ParseRepo(r.RepoUrl)
 	if !ok || r.StagingRef == nil || *r.StagingRef == "" {
 		return
 	}
-	_ = gh.DeleteBranch(ctx, owner, name, *r.StagingRef)
+	gh.deleteCheckpoint(ctx, owner, name, *r.StagingRef)
 }
 
 // Finish records how shipping a claimed request went: pushed with its pull
