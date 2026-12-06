@@ -1024,7 +1024,7 @@ public struct ChatTurnActivity: Sendable, Equatable {
         case "read_chat":
             return ChatStatusInfo(kind: .chatHistory, phrase: "rereading an earlier chat")
         case "search_workspace", "recall_context":
-            return ChatStatusInfo(kind: .memory, phrase: "pulling context from across your apps")
+            return ChatStatusInfo(kind: .recall, phrase: "pulling context from across your apps")
         // Web and browser
         case "WebSearch", "web_search", "websearch":
             return ChatStatusInfo(kind: .web, phrase: "searching the web")
@@ -1033,9 +1033,9 @@ public struct ChatTurnActivity: Sendable, Equatable {
         case "browser_snapshot":
             return ChatStatusInfo(kind: .webPage, phrase: "reading the browser tab you shared")
         case "browser_observe":
-            return ChatStatusInfo(kind: .webPage, phrase: "looking over the browser tab")
+            return ChatStatusInfo(kind: .copilot, phrase: "looking over the browser tab")
         case "browser_act":
-            return ChatStatusInfo(kind: .webPage, phrase: "driving the browser")
+            return ChatStatusInfo(kind: .copilot, phrase: "driving the browser")
         case "get_video_transcript":
             return ChatStatusInfo(kind: .video, phrase: "watching a video")
         // Saved links, Library and Home
@@ -1059,67 +1059,67 @@ public struct ChatTurnActivity: Sendable, Equatable {
             return ChatStatusInfo(kind: .inbox, phrase: "dismissing a Home card")
         // Mail
         case "mail_list_messages", "mail_search", "mail_list_mailboxes", "mail_triage_log":
-            return ChatStatusInfo(kind: .inbox, phrase: "checking your mail")
+            return ChatStatusInfo(kind: .mail, phrase: "checking your mail")
         case "mail_read_thread":
-            return ChatStatusInfo(kind: .inbox, phrase: "reading an email thread")
+            return ChatStatusInfo(kind: .mail, phrase: "reading an email thread")
         case "mail_propose_draft":
-            return ChatStatusInfo(kind: .inbox, phrase: "drafting an email")
+            return ChatStatusInfo(kind: .mail, phrase: "drafting an email")
         case "mail_extract_attachment":
-            return ChatStatusInfo(kind: .inbox, phrase: "saving an email attachment")
+            return ChatStatusInfo(kind: .mail, phrase: "saving an email attachment")
         case "mail_snooze_thread", "mail_track_followup":
-            return ChatStatusInfo(kind: .inbox, phrase: "setting a mail reminder")
+            return ChatStatusInfo(kind: .mail, phrase: "setting a mail reminder")
         case "mail_propose_unsubscribe":
-            return ChatStatusInfo(kind: .inbox, phrase: "lining up an unsubscribe")
+            return ChatStatusInfo(kind: .mail, phrase: "lining up an unsubscribe")
         case "mail_move_messages", "mail_undo_move", "mail_create_mailbox", "mail_rename_mailbox":
-            return ChatStatusInfo(kind: .inbox, phrase: "sorting your mail")
+            return ChatStatusInfo(kind: .mail, phrase: "sorting your mail")
         case "mail_list_rules", "mail_create_rule", "mail_delete_rule", "mail_clear_triage_log":
-            return ChatStatusInfo(kind: .inbox, phrase: "tidying your mail rules")
+            return ChatStatusInfo(kind: .mail, phrase: "tidying your mail rules")
         // Sheets
         case "sheet_list", "sheet_read":
-            return ChatStatusInfo(kind: .chart, phrase: "looking through your sheets")
+            return ChatStatusInfo(kind: .sheets, phrase: "looking through your sheets")
         case "sheet_evaluate_formula", "sheet_query_pivot":
-            return ChatStatusInfo(kind: .chart, phrase: "crunching numbers in a sheet")
+            return ChatStatusInfo(kind: .sheets, phrase: "crunching numbers in a sheet")
         case "sheet_create":
-            return ChatStatusInfo(kind: .chart, phrase: "starting a sheet")
+            return ChatStatusInfo(kind: .sheets, phrase: "starting a sheet")
         case "sheet_propose_edits":
-            return ChatStatusInfo(kind: .chart, phrase: "suggesting sheet edits")
+            return ChatStatusInfo(kind: .sheets, phrase: "suggesting sheet edits")
         case "sheet_bind_base":
-            return ChatStatusInfo(kind: .chart, phrase: "linking a sheet to Knowledge")
+            return ChatStatusInfo(kind: .sheets, phrase: "linking a sheet to Knowledge")
         case "sheet_add_chart":
             return ChatStatusInfo(kind: .chart, phrase: "charting a sheet")
         case "sheet_import_file":
             return ChatStatusInfo(kind: .financeSort, phrase: "importing a statement")
         // Calendar, reminders and places
         case "list_calendar_events", "find_free_slots":
-            return ChatStatusInfo(kind: .schedule, phrase: "checking your calendar")
+            return ChatStatusInfo(kind: .calendar, phrase: "checking your calendar")
         case "propose_calendar_event":
-            return ChatStatusInfo(kind: .schedule, phrase: "proposing a calendar event")
+            return ChatStatusInfo(kind: .calendar, phrase: "proposing a calendar event")
         case "list_reminders":
-            return ChatStatusInfo(kind: .schedule, phrase: "checking your reminders")
+            return ChatStatusInfo(kind: .calendar, phrase: "checking your reminders")
         case "create_reminder":
-            return ChatStatusInfo(kind: .schedule, phrase: "setting a reminder")
+            return ChatStatusInfo(kind: .calendar, phrase: "setting a reminder")
         case "complete_reminder":
-            return ChatStatusInfo(kind: .schedule, phrase: "checking off a reminder")
+            return ChatStatusInfo(kind: .calendar, phrase: "checking off a reminder")
         case "list_saved_places", "save_place":
-            return ChatStatusInfo(kind: .schedule, phrase: "checking your places")
+            return ChatStatusInfo(kind: .calendar, phrase: "checking your places")
         // Meetings and recordings
         case "list_recordings", "read_recording", "search_transcripts":
-            return ChatStatusInfo(kind: .audioRender, phrase: "going through your recordings")
+            return ChatStatusInfo(kind: .meeting, phrase: "going through your recordings")
         case "get_live_meeting_context":
-            return ChatStatusInfo(kind: .audioRender, phrase: "following the meeting")
+            return ChatStatusInfo(kind: .meeting, phrase: "following the meeting")
         case "append_meeting_note":
-            return ChatStatusInfo(kind: .audioRender, phrase: "taking meeting notes")
+            return ChatStatusInfo(kind: .meeting, phrase: "taking meeting notes")
         case "match_meeting_speakers":
-            return ChatStatusInfo(kind: .audioRender, phrase: "matching meeting speakers")
+            return ChatStatusInfo(kind: .meeting, phrase: "matching meeting speakers")
         case "extract_meeting_commitments":
-            return ChatStatusInfo(kind: .audioRender, phrase: "pulling out action items")
+            return ChatStatusInfo(kind: .meeting, phrase: "pulling out action items")
         case "update_recording_notes":
-            return ChatStatusInfo(kind: .audioRender, phrase: "writing up the meeting")
+            return ChatStatusInfo(kind: .meeting, phrase: "writing up the meeting")
         // Deep Reader and retention
         case "list_reader_annotations":
-            return ChatStatusInfo(kind: .webPage, phrase: "checking your highlights")
+            return ChatStatusInfo(kind: .reader, phrase: "checking your highlights")
         case "create_reader_annotation":
-            return ChatStatusInfo(kind: .webPage, phrase: "highlighting a passage")
+            return ChatStatusInfo(kind: .reader, phrase: "highlighting a passage")
         case "list_retention_cards":
             return ChatStatusInfo(kind: .learning, phrase: "checking your flashcards")
         case "create_retention_cards":
@@ -1161,27 +1161,27 @@ public struct ChatTurnActivity: Sendable, Equatable {
             return ChatStatusInfo(kind: .research, phrase: "writing up its research")
         // Skills
         case "list_skill_proposals", "list_skill_mining_jobs":
-            return ChatStatusInfo(kind: .learning, phrase: "checking its skills")
+            return ChatStatusInfo(kind: .skills, phrase: "checking its skills")
         case "propose_skill":
-            return ChatStatusInfo(kind: .learning, phrase: "writing up a skill")
+            return ChatStatusInfo(kind: .skills, phrase: "writing up a skill")
         case "trigger_skill_mining":
-            return ChatStatusInfo(kind: .learning, phrase: "learning from this chat")
+            return ChatStatusInfo(kind: .skills, phrase: "learning from this chat")
         // War room and decisions
         case "start_war_room":
-            return ChatStatusInfo(kind: .subagent, phrase: "convening a war room")
+            return ChatStatusInfo(kind: .warRoom, phrase: "convening a war room")
         case "get_war_room_synthesis":
-            return ChatStatusInfo(kind: .subagent, phrase: "reading the war room's verdict")
+            return ChatStatusInfo(kind: .warRoom, phrase: "reading the war room's verdict")
         case "list_due_decision_reviews":
-            return ChatStatusInfo(kind: .subagent, phrase: "checking decisions due for review")
+            return ChatStatusInfo(kind: .warRoom, phrase: "checking decisions due for review")
         case "record_decision_outcome":
-            return ChatStatusInfo(kind: .subagent, phrase: "scoring a past decision")
+            return ChatStatusInfo(kind: .warRoom, phrase: "scoring a past decision")
         // Eval lab
         case "list_eval_suites", "create_eval_suite":
-            return ChatStatusInfo(kind: .tests, phrase: "setting up an eval")
+            return ChatStatusInfo(kind: .eval, phrase: "setting up an eval")
         case "run_eval":
-            return ChatStatusInfo(kind: .tests, phrase: "running an eval")
+            return ChatStatusInfo(kind: .eval, phrase: "running an eval")
         case "compare_eval_runs":
-            return ChatStatusInfo(kind: .tests, phrase: "comparing eval runs")
+            return ChatStatusInfo(kind: .eval, phrase: "comparing eval runs")
         // Canvases, designs and playgrounds
         case "canvas_list", "canvas_read":
             return ChatStatusInfo(kind: .canvas, phrase: "looking at a canvas")

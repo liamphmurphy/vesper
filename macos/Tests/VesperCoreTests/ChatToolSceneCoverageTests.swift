@@ -64,6 +64,39 @@ final class ChatToolSceneCoverageTests: XCTestCase {
         }
     }
 
+    func testFeatureToolsPlayTheirOwnScenes() {
+        let cases: [(String, ActivitySceneKind)] = [
+            ("mail_read_thread", .mail),
+            ("mail_propose_draft", .mail),
+            ("sheet_read", .sheets),
+            ("sheet_propose_edits", .sheets),
+            ("list_calendar_events", .calendar),
+            ("create_reminder", .calendar),
+            ("save_place", .calendar),
+            ("read_recording", .meeting),
+            ("extract_meeting_commitments", .meeting),
+            ("browser_observe", .copilot),
+            ("browser_act", .copilot),
+            ("recall_context", .recall),
+            ("search_workspace", .recall),
+            ("start_war_room", .warRoom),
+            ("record_decision_outcome", .warRoom),
+            ("run_eval", .eval),
+            ("compare_eval_runs", .eval),
+            ("create_reader_annotation", .reader),
+            ("propose_skill", .skills),
+            ("trigger_skill_mining", .skills),
+            // Neighbours that keep the scenes that already fit them.
+            ("sheet_add_chart", .chart),
+            ("sheet_import_file", .financeSort),
+            ("create_retention_cards", .learning),
+            ("browser_snapshot", .webPage),
+        ]
+        for (tool, kind) in cases {
+            XCTAssertEqual(ChatTurnActivity.statusOf(tool: "mcp__vesper__\(tool)", input: .object([:])).kind, kind, tool)
+        }
+    }
+
     func testGitHubConnectorToolsGetTheGitHubScenes() {
         func kind(_ tool: String) -> ActivitySceneKind {
             ChatTurnActivity.statusOf(tool: tool, input: .object([:])).kind
