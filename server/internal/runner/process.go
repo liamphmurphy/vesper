@@ -183,15 +183,20 @@ func (r *Runner) supervise(ctx context.Context, c runCtx, proc Process, runtime 
 				case <-ctx.Done():
 					return
 				}
-				if runs.IsChatPurpose(c.run.Purpose) && run.State == "running" && control != nil && control() != nil {
-					sctx, sstop := context.WithTimeout(ctx, controlTimeout)
-					steer, serr := r.q().ClaimNextChatSteer(sctx, c.run.ID)
-					sstop()
-					if serr == nil {
-						select {
-						case steers <- steer:
-						case <-ctx.Done():
-							return
+				if runs.IsChatPurpose(c.run.Purpose) && run.State == "running" && control != nil {
+					if ctrl := control(); ctrl != nil {
+						ext, isExt := ctrl.(harness.ExternalSteerControl)
+						if !isExt || !ext.ExternalSteerDelivery() {
+							sctx, sstop := context.WithTimeout(ctx, controlTimeout)
+							steer, serr := r.q().ClaimNextChatSteer(sctx, c.run.ID)
+							sstop()
+							if serr == nil {
+								select {
+								case steers <- steer:
+								case <-ctx.Done():
+									return
+								}
+							}
 						}
 					}
 				}
@@ -294,6 +299,11 @@ func (r *Runner) deliverChatSteer(ctx context.Context, c runCtx, steer store.Cha
 			payload["line_number"] = *steer.LineNumber
 		}
 		r.event(context.WithoutCancel(ctx), c.run.ID, "lifecycle", payload)
+		return false
+	} else if errors.Is(err, harness.ErrSteerDeferred) {
+		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_ = r.q().MarkChatSteerState(fctx, store.MarkChatSteerStateParams{ID: steer.ID, State: "pending"})
 		return false
 	} else if errors.Is(err, harness.ErrSteerUnsupported) {
 		return r.fallbackChatSteer(ctx, c, steer)

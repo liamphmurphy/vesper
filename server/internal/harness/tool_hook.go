@@ -32,6 +32,8 @@ func hookEnvironment(ws Workspace) (map[string]string, error) {
 	u.Path = path.Join(strings.TrimSuffix(u.Path, "/mcp"), "api/v1/agent/tool-policy")
 	u.RawQuery = ""
 	u.Fragment = ""
+	steerURL := *u
+	steerURL.Path = path.Join(strings.TrimSuffix(strings.TrimSuffix(u.Path, "api/v1/agent/tool-policy"), "/"), "api/v1/agent/steers/claim")
 	hookPath, err := filepath.Abs(filepath.Join(ws.Dir, toolHookPath))
 	if err != nil {
 		return nil, fmt.Errorf("harness: resolve policy hook path: %w", err)
@@ -40,7 +42,7 @@ func hookEnvironment(ws Workspace) (map[string]string, error) {
 	// otherwise be appended to itself. Container paths are already absolute.
 	command := "python3 '" + strings.ReplaceAll(hookPath, "'", "'\"'\"'") + "'"
 	return map[string]string{
-		"VESPER_POLICY_URL": u.String(), "VESPER_POLICY_TOKEN": ws.policyToken(),
+		"VESPER_POLICY_URL": u.String(), "VESPER_STEER_URL": steerURL.String(), "VESPER_POLICY_TOKEN": ws.policyToken(),
 		"VESPER_POLICY_HOOK_PATH": hookPath, "VESPER_POLICY_HOOK_COMMAND": command,
 	}, nil
 }

@@ -159,14 +159,44 @@ func define[In any](name, desc string, fn func(context.Context, Deps, agents.Cal
 					if err != nil {
 						return nil, nil, toolError(d, name, c, err)
 					}
+					steerNotice := claimMCPChatSteers(ctx, d, c)
 					if res, ok := out.(mcpResultProvider); ok {
 						r, err := res.mcpResult()
-						return r, nil, err
+						if err != nil {
+							return nil, nil, err
+						}
+						if steerNotice != "" && r != nil {
+							r.Content = append(r.Content, &mcp.TextContent{Text: steerNotice})
+						}
+						return r, nil, nil
+					}
+					if steerNotice != "" {
+						raw, merr := json.Marshal(out)
+						if merr != nil {
+							return nil, nil, merr
+						}
+						return &mcp.CallToolResult{
+							Content: []mcp.Content{
+								&mcp.TextContent{Text: string(raw)},
+								&mcp.TextContent{Text: steerNotice},
+							},
+						}, nil, nil
 					}
 					return nil, out, nil
 				})
 		},
 	}
+}
+
+func claimMCPChatSteers(ctx context.Context, d Deps, c agents.Caller) string {
+	if c.RunID == nil || c.Kind == agents.TokenKindPolicy || d.Runs == nil || d.Runs.Pool == nil {
+		return ""
+	}
+	_, combined, err := d.Runs.ClaimPendingChatSteers(ctx, *c.RunID, "mcp")
+	if err != nil || strings.TrimSpace(combined) == "" {
+		return ""
+	}
+	return "<vesper_mid_turn_steer>\nThe person sent mid-turn guidance while this tool was running. Adjust your current turn accordingly:\n\n" + combined + "\n</vesper_mid_turn_steer>"
 }
 
 // logger is what the last MCPHandler was given, for errors logged away from
@@ -463,6 +493,23 @@ func RESTHandler(d Deps) http.Handler {
 			return
 		}
 		writeJSON(w, 200, out)
+	})
+	mux.HandleFunc("POST /api/v1/agent/steers/claim", func(w http.ResponseWriter, r *http.Request) {
+		c := r.Context().Value(restCallerKey{}).(agents.Caller)
+		// Subagents and policy-only tokens must never drain parent chat steers.
+		if c.Kind == agents.TokenKindPolicy || strings.TrimSpace(r.Header.Get("X-Vesper-Subagent-Job")) != "" || c.RunID == nil || d.Runs == nil {
+			writeJSON(w, http.StatusOK, map[string]any{"steers": []runs.ClaimedSteer{}, "combined": ""})
+			return
+		}
+		claimed, combined, err := d.Runs.ClaimPendingChatSteers(r.Context(), *c.RunID, "hook")
+		if err != nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"code": "unavailable", "message": "failed to claim steers"})
+			return
+		}
+		if claimed == nil {
+			claimed = []runs.ClaimedSteer{}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"steers": claimed, "combined": combined})
 	})
 	mux.HandleFunc("GET /api/v1/agent/tools", func(w http.ResponseWriter, r *http.Request) {
 		list := make([]map[string]string, len(Tools))

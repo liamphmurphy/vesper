@@ -69,6 +69,7 @@ var Capabilities = map[string]Caps{
 		ReportsContextTokens:    true,
 		MCPToolTimeoutSec:       cliMCPToolTimeoutSec,
 		SkillsDir:               ".agents/skills",
+		Steer:                   true,
 	},
 	HarnessLocal: {
 		ToolGating:           true,

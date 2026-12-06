@@ -673,8 +673,12 @@ func (c *agyControl) Interrupt() error {
 	})
 }
 
+func (c *agyControl) ExternalSteerDelivery() bool {
+	return true
+}
+
 func (c *agyControl) Steer(string) error {
-	return ErrSteerUnsupported
+	return ErrSteerDeferred
 }
 
 type agyRPCError struct {
