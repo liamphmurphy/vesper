@@ -14,93 +14,19 @@ import (
 
 const listInbox = `-- name: ListInbox :many
 WITH items AS (
- SELECT ('planning:'||pl.id)::text AS id,'planning'::text AS kind,pl.goal AS title,
- CASE WHEN pl.state='review' THEN 'Draft tickets are ready for your review' ELSE coalesce(r.outcome,'Planning run needs attention') END::text AS summary,
- ('/plans?id='||pl.id)::text AS href,p.key AS project,''::text AS ticket_key,greatest(pl.updated_at,r.updated_at)::timestamptz AS created_at,
- (pl.state IN ('accepted','dismissed')) AS resolved, r.agent_id::uuid AS agent_id, r.id AS run_id, NULL::uuid AS artifact_id, NULL::uuid AS chat_id, p.space_id AS space_id
- FROM planning_sessions pl LEFT JOIN runs r ON r.id=pl.run_id JOIN projects p ON p.id=pl.project_id
- WHERE pl.workspace_id=$4 AND (pl.state<>'planning' OR r.state IN ('failed','cancelled','blocked'))
- UNION ALL
- SELECT ('approval:'||a.id)::text AS id, 'approval'::text AS kind, t.title, a.action_summary AS summary,
- ('/tickets/'||t.key)::text AS href, p.key AS project, t.key AS ticket_key, a.created_at,
- a.state <> 'pending' AS resolved, a.agent_id, a.run_id, NULL::uuid, NULL::uuid, p.space_id::uuid
- FROM approval_requests a JOIN tickets t ON t.id=a.ticket_id JOIN projects p ON p.id=t.project_id
- WHERE a.workspace_id=$4
- UNION ALL
  SELECT ('approval:'||a.id)::text AS id, 'approval'::text AS kind,
  coalesce(nullif(cs.title, ''), 'Chat')::text AS title, a.action_summary AS summary,
  ('/chat/'||cs.id)::text AS href, ''::text AS project, ''::text AS ticket_key, a.created_at,
- a.state <> 'pending' AS resolved, a.agent_id, a.run_id, NULL::uuid, cs.id::uuid, cs.space_id::uuid
+ a.state <> 'pending' AS resolved, a.agent_id, a.run_id, NULL::uuid AS artifact_id, cs.id::uuid AS chat_id, cs.space_id::uuid AS space_id
  FROM approval_requests a JOIN chat_sessions cs ON cs.id=a.chat_id
- WHERE a.workspace_id=$4 AND a.ticket_id IS NULL AND cs.created_by=$1
- UNION ALL
- SELECT 'dispatch:'||t.id,'dispatch',t.title,ag.name||' is waiting for dispatch','/tickets/'||t.key,p.key,t.key,greatest(t.updated_at,(SELECT max(b.updated_at) FROM ticket_dependencies d JOIN tickets b ON b.id=d.blocker_id WHERE d.ticket_id=t.id))::timestamptz,false,
- ag.id,NULL::uuid,NULL::uuid,NULL::uuid,p.space_id::uuid
- FROM tickets t JOIN projects p ON p.id=t.project_id JOIN agents ag ON ag.id=t.assignee_agent_id
- WHERE t.workspace_id=$4 AND NOT p.archived AND t.status NOT IN ('done', 'canceled')
- AND NOT EXISTS(SELECT 1 FROM ticket_dependencies d JOIN tickets b ON b.id=d.blocker_id WHERE d.ticket_id=t.id AND b.status<>'done')
- AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.ticket_id=t.id AND r.state NOT IN ('completed','failed','cancelled'))
- UNION ALL
- SELECT 'review:'||t.id,'review',t.title,'Ready for your review','/tickets/'||t.key,p.key,t.key,t.updated_at,false,t.assignee_agent_id,NULL::uuid,NULL::uuid,NULL::uuid,p.space_id::uuid
- FROM tickets t JOIN projects p ON p.id=t.project_id
- WHERE t.workspace_id=$4 AND NOT p.archived AND t.status='in_review' AND t.reviewer_user_id=$1
- UNION ALL
- SELECT 'blocked:'||r.id,'blocked',t.title,coalesce(r.outcome,'Run needs a person'),'/runs/'||r.id,p.key,t.key,r.updated_at,false,r.agent_id,r.id,NULL::uuid,NULL::uuid,p.space_id::uuid
- FROM runs r JOIN tickets t ON t.id=r.ticket_id JOIN projects p ON p.id=t.project_id
- -- Ticket runs only: a delegated child's result goes to its parent, and Retry refuses children.
- WHERE r.workspace_id=$4 AND t.status NOT IN ('done', 'canceled') AND r.state IN ('blocked','failed') AND r.parent_run_id IS NULL AND r.ticket_id IS NOT NULL
- AND NOT EXISTS (SELECT 1 FROM runs newer WHERE newer.ticket_id=r.ticket_id AND newer.parent_run_id IS NULL AND newer.started_at>r.started_at)
- UNION ALL
- -- await_human: the summary is the agent's question.
- SELECT 'question:'||r.id,'question',t.title,
- coalesce((SELECT nullif(trim(e.payload->>'reason'),'') FROM activity_events e WHERE e.ticket_id=t.id AND e.verb='waiting_for_human' AND e.payload->>'run_id'=r.id::text ORDER BY e.created_at DESC LIMIT 1),'The agent is waiting for a reply'),
- '/runs/'||r.id,p.key,t.key,r.updated_at,false,r.agent_id,r.id,NULL::uuid,NULL::uuid,p.space_id::uuid
- FROM runs r JOIN tickets t ON t.id=r.ticket_id JOIN projects p ON p.id=t.project_id
- WHERE r.workspace_id=$4 AND t.status NOT IN ('done', 'canceled') AND r.state='waiting' AND r.wait_reason='human_reply' AND r.ticket_id IS NOT NULL
- UNION ALL
- -- Stalled: running with no event for 30 minutes. created_at is the last activity.
- SELECT 'stalled:'||r.id,'stalled',t.title,'Running, no activity since the last event','/runs/'||r.id,p.key,t.key,
- coalesce(le.at,r.started_at),false,r.agent_id,r.id,NULL::uuid,NULL::uuid,p.space_id::uuid
- FROM runs r JOIN tickets t ON t.id=r.ticket_id JOIN projects p ON p.id=t.project_id
- LEFT JOIN LATERAL (SELECT e.at FROM run_events e WHERE e.run_id=r.id ORDER BY e.seq DESC LIMIT 1) le ON true
- WHERE r.workspace_id=$4 AND r.state='running' AND r.ticket_id IS NOT NULL
- AND coalesce(le.at,r.started_at) < now()-interval '30 minutes'
- UNION ALL
- -- Up to 4000 characters: ListInbox reads them for a question, then shortens the summary.
- SELECT 'mention:'||c.id,'mention',t.title,left(c.body_md,4000),'/tickets/'||t.key,p.key,t.key,c.created_at,false,
- CASE WHEN c.author_type='agent' THEN c.author_id END,NULL::uuid,NULL::uuid,NULL::uuid,p.space_id::uuid
- FROM comments c JOIN tickets t ON t.id=c.ticket_id JOIN projects p ON p.id=t.project_id JOIN users u ON u.id=$1
- WHERE c.workspace_id=$4 AND NOT (c.author_type='user' AND c.author_id=u.id)
- AND strpos(c.body_md, '@') > 0
- AND (lower(c.body_md) ~ ('@'||regexp_replace(lower(split_part(u.email,'@',1)), '([^a-z0-9_])', '\\\1','g')||'\y')
- OR lower(c.body_md) LIKE CASE WHEN u.name = '' THEN 'A' ELSE '%@'||regexp_replace(lower(u.name), '([%_\\])', '\\\1', 'g')||'%' END ESCAPE '\')
- UNION ALL
- SELECT ('pr_ci_failed:ticket:'||t.id)::text, 'pr_ci_failed'::text, t.title,
- ('PR #'||coalesce(t.pr_number::text,'')||' has '||pf.failed_checks_count||' failing CI check'||CASE WHEN pf.failed_checks_count=1 THEN '' ELSE 's' END)::text,
- ('/tickets/'||t.key)::text, p.key, t.key, coalesce(pf.ci_failed_at, pf.updated_at)::timestamptz, false,
- t.assignee_agent_id, NULL::uuid, NULL::uuid, NULL::uuid, p.space_id::uuid
- FROM tickets t JOIN projects p ON p.id=t.project_id
- JOIN pr_feedback pf ON pf.workspace_id=t.workspace_id AND pf.pr_url=t.pr_url
- WHERE t.workspace_id=$4 AND NOT p.archived AND t.status NOT IN ('done', 'canceled')
- AND t.pr_url IS NOT NULL AND coalesce(t.pr_state, 'open') IN ('open', 'draft')
- AND pf.ci_state='failing' AND pf.failed_checks_count > 0
- UNION ALL
- SELECT ('pr_review_comments:ticket:'||t.id)::text, 'pr_review_comments'::text, t.title,
- ('PR #'||coalesce(t.pr_number::text,'')||' has '||pf.unresolved_threads||' unresolved review comment'||CASE WHEN pf.unresolved_threads=1 THEN '' ELSE 's' END)::text,
- ('/tickets/'||t.key)::text, p.key, t.key, coalesce(pf.review_updated_at, pf.updated_at)::timestamptz, false,
- t.assignee_agent_id, NULL::uuid, NULL::uuid, NULL::uuid, p.space_id::uuid
- FROM tickets t JOIN projects p ON p.id=t.project_id
- JOIN pr_feedback pf ON pf.workspace_id=t.workspace_id AND pf.pr_url=t.pr_url
- WHERE t.workspace_id=$4 AND NOT p.archived AND t.status NOT IN ('done', 'canceled')
- AND t.pr_url IS NOT NULL AND coalesce(t.pr_state, 'open') IN ('open', 'draft')
- AND pf.unresolved_threads > 0
+ WHERE a.workspace_id=$4 AND cs.created_by=$1
  UNION ALL
  SELECT ('pr_ci_failed:push:'||pr.id)::text, 'pr_ci_failed'::text,
  coalesce(nullif(pr.title,''), nullif(cs.title,''), 'Pull request')::text,
  ('PR #'||coalesce(pr.pr_number::text,'')||' has '||pf.failed_checks_count||' failing CI check'||CASE WHEN pf.failed_checks_count=1 THEN '' ELSE 's' END)::text,
- ('/chat/'||pr.chat_id)::text, coalesce(p.key,'')::text, ''::text, coalesce(pf.ci_failed_at, pf.updated_at)::timestamptz, false,
+ ('/chat/'||pr.chat_id)::text, ''::text, ''::text, coalesce(pf.ci_failed_at, pf.updated_at)::timestamptz, false,
  pr.agent_id, pr.run_id, NULL::uuid, cs.id::uuid, cs.space_id::uuid
- FROM push_requests pr JOIN chat_sessions cs ON cs.id=pr.chat_id LEFT JOIN projects p ON p.id=cs.project_id
+ FROM push_requests pr JOIN chat_sessions cs ON cs.id=pr.chat_id
  JOIN pr_feedback pf ON pf.workspace_id=pr.workspace_id AND pf.pr_url=pr.pr_url
  WHERE pr.workspace_id=$4 AND pr.user_id=$1
  AND NOT cs.archived AND pr.state='pushed' AND pr.pr_url IS NOT NULL AND coalesce(pr.pr_state, 'open') IN ('open', 'draft')
@@ -109,19 +35,13 @@ WITH items AS (
  SELECT ('pr_review_comments:push:'||pr.id)::text, 'pr_review_comments'::text,
  coalesce(nullif(pr.title,''), nullif(cs.title,''), 'Pull request')::text,
  ('PR #'||coalesce(pr.pr_number::text,'')||' has '||pf.unresolved_threads||' unresolved review comment'||CASE WHEN pf.unresolved_threads=1 THEN '' ELSE 's' END)::text,
- ('/chat/'||pr.chat_id)::text, coalesce(p.key,'')::text, ''::text, coalesce(pf.review_updated_at, pf.updated_at)::timestamptz, false,
+ ('/chat/'||pr.chat_id)::text, ''::text, ''::text, coalesce(pf.review_updated_at, pf.updated_at)::timestamptz, false,
  pr.agent_id, pr.run_id, NULL::uuid, cs.id::uuid, cs.space_id::uuid
- FROM push_requests pr JOIN chat_sessions cs ON cs.id=pr.chat_id LEFT JOIN projects p ON p.id=cs.project_id
+ FROM push_requests pr JOIN chat_sessions cs ON cs.id=pr.chat_id
  JOIN pr_feedback pf ON pf.workspace_id=pr.workspace_id AND pf.pr_url=pr.pr_url
  WHERE pr.workspace_id=$4 AND pr.user_id=$1
  AND NOT cs.archived AND pr.state='pushed' AND pr.pr_url IS NOT NULL AND coalesce(pr.pr_state, 'open') IN ('open', 'draft')
  AND pf.unresolved_threads > 0
- UNION ALL
- -- A pull request merged in the last two weeks: news for the Updates tab, nothing to act on.
- SELECT 'merged:'||e.id,'merged',t.title,'Pull request '||coalesce('#'||(e.payload->>'number')||' ','')||'merged','/tickets/'||t.key,p.key,t.key,e.created_at,false,
- t.assignee_agent_id,NULL::uuid,NULL::uuid,NULL::uuid,p.space_id::uuid
- FROM activity_events e JOIN tickets t ON t.id=e.ticket_id JOIN projects p ON p.id=t.project_id
- WHERE e.workspace_id=$4 AND NOT p.archived AND e.verb='pr_merged' AND e.created_at>now()-interval '14 days'
  UNION ALL
  -- A pull request you authored on GitHub was approved in the last two weeks: news, nothing to act on.
  -- The id carries the approval time, so a later approval of the same PR is a new item.
@@ -131,26 +51,25 @@ WITH items AS (
  FROM github_pr_approvals g
  WHERE g.workspace_id=$4 AND g.approved_at>now()-interval '14 days'
  UNION ALL
- SELECT 'suggestion:'||v.id,'suggestion',ar.title,v.note,'/wiki/'||ar.path,coalesce(p.key,''),'',v.created_at,v.state<>'suggested',
- CASE WHEN v.created_by_type='agent' THEN v.created_by_id END,NULL::uuid,ar.id,NULL::uuid,p.space_id::uuid
- FROM artifact_versions v JOIN artifacts ar ON ar.id=v.artifact_id LEFT JOIN projects p ON p.id=ar.project_id
+ SELECT 'suggestion:'||v.id,'suggestion',ar.title,v.note,'/wiki/'||ar.path,'','',v.created_at,v.state<>'suggested',
+ CASE WHEN v.created_by_type='agent' THEN v.created_by_id END,NULL::uuid,ar.id,NULL::uuid,NULL::uuid
+ FROM artifact_versions v JOIN artifacts ar ON ar.id=v.artifact_id
  WHERE artifact_visible(ar.audience, ar.owner_user_id, $1::uuid) AND ar.workspace_id=$4 AND v.state IN ('suggested','published','rejected') AND v.based_on_version_id IS NOT NULL
  UNION ALL
  SELECT 'mockup:'||v.id,'mockup',ar.title,
  CASE v.review_state WHEN 'pending' THEN 'Mockup '||v.label||' is waiting for your approval'
  WHEN 'approved' THEN 'Mockup '||v.label||' approved' ELSE 'Changes requested on mockup '||v.label END,
- '/artifacts/'||ar.id||'/review',coalesce(p.key,''),
- coalesce((SELECT t.key FROM ticket_artifacts ta JOIN tickets t ON t.id=ta.ticket_id WHERE ta.artifact_id=ar.id ORDER BY ta.created_at,t.key LIMIT 1),''),
+ '/artifacts/'||ar.id||'/review','','',
  v.created_at,(v.review_state<>'pending' OR v.id<>ar.current_version_id),
- CASE WHEN v.created_by_type='agent' THEN v.created_by_id END,NULL::uuid,ar.id,NULL::uuid,p.space_id::uuid
- FROM artifact_versions v JOIN artifacts ar ON ar.id=v.artifact_id LEFT JOIN projects p ON p.id=ar.project_id
+ CASE WHEN v.created_by_type='agent' THEN v.created_by_id END,NULL::uuid,ar.id,NULL::uuid,NULL::uuid
+ FROM artifact_versions v JOIN artifacts ar ON ar.id=v.artifact_id
  WHERE artifact_visible(ar.audience, ar.owner_user_id, $1::uuid) AND ar.workspace_id=$4 AND ar.type='mockup' AND v.review_state IS NOT NULL
  UNION ALL
  -- Workflow gates are private to the person who started the run.
  -- A scheduled task's result, and a connector tool waiting for a yes or no; both private.
  SELECT 'scheduled:'||r.id,'scheduled',st.name,CASE WHEN r.state='failed' THEN 'Failed: '||r.error ELSE left(r.summary,240) END,
- coalesce(CASE WHEN st.kind='custom_app' THEN coalesce('/apps/'||ca.slug,'/scheduled') WHEN r.workflow_run_id IS NOT NULL THEN '/workflows/runs/'||r.workflow_run_id WHEN r.chat_id IS NOT NULL AND r.trigger_message_id IS NOT NULL THEN '/chat/'||r.chat_id||'?message='||r.trigger_message_id ELSE '/chat/'||r.chat_id END,'/scheduled'),coalesce(p.key,''),'',r.finished_at,false,NULL::uuid,NULL::uuid,NULL::uuid,r.chat_id::uuid,coalesce(cs.space_id, p.space_id)::uuid
- FROM scheduled_task_runs r JOIN scheduled_tasks st ON st.id=r.task_id LEFT JOIN projects p ON p.id=st.project_id LEFT JOIN custom_apps ca ON ca.id=st.custom_app_id LEFT JOIN chat_sessions cs ON cs.id=r.chat_id
+ coalesce(CASE WHEN st.kind='custom_app' THEN coalesce('/apps/'||ca.slug,'/scheduled') WHEN r.workflow_run_id IS NOT NULL THEN '/workflows/runs/'||r.workflow_run_id WHEN r.chat_id IS NOT NULL AND r.trigger_message_id IS NOT NULL THEN '/chat/'||r.chat_id||'?message='||r.trigger_message_id ELSE '/chat/'||r.chat_id END,'/scheduled'),'','',r.finished_at,false,NULL::uuid,NULL::uuid,NULL::uuid,r.chat_id::uuid,cs.space_id::uuid
+ FROM scheduled_task_runs r JOIN scheduled_tasks st ON st.id=r.task_id LEFT JOIN custom_apps ca ON ca.id=st.custom_app_id LEFT JOIN chat_sessions cs ON cs.id=r.chat_id
  WHERE st.workspace_id=$4 AND st.user_id=$1 AND r.finished_at IS NOT NULL
  AND ((st.kind='custom_app' AND r.state='failed') OR (st.kind<>'custom_app' AND r.state IN ('done','failed')))
  UNION ALL
@@ -176,8 +95,8 @@ WITH items AS (
  FROM user_secrets us
  WHERE us.workspace_id=$4 AND us.user_id=$1 AND us.expires_at<now()+interval '1 day'
  UNION ALL
- SELECT 'workflow_gate:'||s.id,'workflow_gate',wr.name,'A workflow step is waiting for your approval','/workflows/runs/'||wr.id,coalesce(p.key,''),'',s.created_at,s.state<>'waiting',NULL::uuid,NULL::uuid,NULL::uuid,NULL::uuid,p.space_id::uuid
- FROM workflow_steps s JOIN workflow_runs wr ON wr.id=s.run_id LEFT JOIN projects p ON p.id=wr.project_id
+ SELECT 'workflow_gate:'||s.id,'workflow_gate',wr.name,'A workflow step is waiting for your approval','/workflows/runs/'||wr.id,'','',s.created_at,s.state<>'waiting',NULL::uuid,NULL::uuid,NULL::uuid,NULL::uuid,NULL::uuid
+ FROM workflow_steps s JOIN workflow_runs wr ON wr.id=s.run_id
  WHERE wr.workspace_id=$4 AND wr.user_id=$1 AND (s.state='waiting' OR s.decision<>'')
  UNION ALL
  -- Space Coordinator child threads paused on their token budget or a harness rate limit.
@@ -187,9 +106,9 @@ WITH items AS (
    WHEN 'rate_limit' THEN 'Paused after hitting a provider rate limit — continue when ready or stop & summarize'
    ELSE 'Paused after reaching its token budget cap (' || coalesce(cs.token_budget_cap::text, 'cap') || ' tokens) — continue with more tokens or stop & summarize'
  END::text,
- ('/chat/'||cs.id)::text, coalesce(p.key,'')::text, ''::text, cs.updated_at,
+ ('/chat/'||cs.id)::text, ''::text, ''::text, cs.updated_at,
  (cs.coordinator_state <> 'paused_budget'), cs.agent_id, cs.current_run_id, NULL::uuid, cs.id::uuid, cs.space_id::uuid
- FROM chat_sessions cs LEFT JOIN projects p ON p.id=cs.project_id
+ FROM chat_sessions cs
  WHERE cs.workspace_id=$4 AND cs.created_by=$1
    AND cs.parent_coordinator_chat_id IS NOT NULL AND NOT cs.archived
    AND cs.coordinator_state='paused_budget'
@@ -214,10 +133,9 @@ WITH items AS (
  CASE
    WHEN sp.chat_id IS NOT NULL THEN '/chat/'||sp.chat_id
    WHEN sp.scope='space' AND sp.target_id<>'' THEN '/spaces/'||sp.target_id
-   WHEN sp.scope='project' AND sp.target_id<>'' THEN '/agents/'||sp.target_id
    ELSE '/settings?section=personas'
  END::text,
- coalesce(sp.project_key,'')::text, ''::text, sp.created_at,
+ ''::text, ''::text, sp.created_at,
  (sp.status <> 'pending'), NULL::uuid, sp.source_run_id, NULL::uuid, sp.chat_id::uuid, cs.space_id::uuid
  FROM skill_proposals sp LEFT JOIN chat_sessions cs ON cs.id=sp.chat_id
  WHERE sp.workspace_id=$4 AND sp.status='pending'
@@ -254,10 +172,10 @@ type ListInboxRow struct {
 	TicketKey       string
 	CreatedAt       time.Time
 	Resolved        bool
-	RunID           *uuid.UUID
+	RunID           uuid.UUID
 	ArtifactID      *uuid.UUID
-	ChatID          *uuid.UUID
-	SpaceID         *uuid.UUID
+	ChatID          uuid.UUID
+	SpaceID         uuid.UUID
 	AgentID         *uuid.UUID
 	AgentHandle     string
 	AgentName       string
@@ -347,73 +265,56 @@ func (q *Queries) ReadInboxItems(ctx context.Context, arg ReadInboxItemsParams) 
 }
 
 const searchAttentionTargets = `-- name: SearchAttentionTargets :many
-WITH needle AS (SELECT lower(replace($7::text,'@','')) AS q)
+WITH needle AS (SELECT lower(replace($6::text,'@','')) AS q)
 SELECT kind,id,title,href,status,detail,at,score::float8 AS score,total::int AS total FROM (
 SELECT kind, id, title, href, status, detail, at, haystack, score, row_number() OVER (PARTITION BY kind ORDER BY score DESC,id DESC) AS n, count(*) OVER (PARTITION BY kind) AS total FROM (
 SELECT c.kind, c.id, c.title, c.href, c.status, c.detail, c.at, c.haystack, greatest(word_similarity(needle.q,lower(c.haystack)),similarity(needle.q,lower(c.haystack))) AS score
 FROM needle CROSS JOIN LATERAL (
- SELECT 'epic'::text AS kind,e.id,e.name AS title,('/epics?epic='||e.id)::text AS href,''::text AS status,p.key::text AS detail,e.updated_at::timestamptz AS at,e.name AS haystack
- FROM epics e JOIN projects p ON p.id=e.project_id
- WHERE e.workspace_id=$1
- AND ($2::text IS NULL OR p.key=$2)
- UNION ALL
- SELECT 'agent',a.id,a.name,'/agents/'||a.handle,'','@'||a.handle,a.updated_at,a.name||' '||a.handle
+ SELECT 'agent'::text AS kind,a.id,a.name AS title,('/agents/'||a.handle)::text AS href,''::text AS status,('@'||a.handle)::text AS detail,a.updated_at::timestamptz AS at,(a.name||' '||a.handle)::text AS haystack
  FROM agents a WHERE a.workspace_id=$1 AND a.archived_at IS NULL
- AND ($2::text IS NULL OR EXISTS (
- SELECT 1 FROM tickets t JOIN projects p ON p.id=t.project_id WHERE t.assignee_agent_id=a.id AND p.key=$2))
  UNION ALL
  -- Chats are private: only the asking user's, unarchived, matched by title.
  SELECT 'chat',c.id,c.title,'/chat/'||c.id,'',coalesce(pe.name,''),coalesce(c.last_message_at,c.updated_at),c.title
- FROM chat_sessions c LEFT JOIN projects p ON p.id=c.project_id LEFT JOIN personas pe ON pe.id=c.persona_id
- WHERE c.workspace_id=$1 AND c.created_by=$3 AND NOT c.archived AND NOT c.hidden
+ FROM chat_sessions c LEFT JOIN personas pe ON pe.id=c.persona_id
+ WHERE c.workspace_id=$1 AND c.created_by=$2 AND NOT c.archived AND NOT c.hidden
  AND NOT EXISTS (SELECT 1 FROM chat_spaces sp WHERE sp.id=c.space_id AND sp.app IS NOT NULL)
- AND ($2::text IS NULL OR p.key=$2)
- UNION ALL
- -- Ticket runs only: chat and workflow runs have their own pages.
- SELECT 'run',r.id,t.key||' · '||a.name,'/runs/'||r.id,r.state,t.title,r.updated_at,t.key||' '||t.title||' '||a.name
- FROM runs r JOIN tickets t ON t.id=r.ticket_id JOIN agents a ON a.id=r.agent_id JOIN projects p ON p.id=t.project_id
- WHERE r.workspace_id=$1
- AND ($2::text IS NULL OR p.key=$2)
  UNION ALL
  SELECT 'workflow',w.id,w.name,'/workflows/'||w.id,'','',w.updated_at,w.name
- FROM workflows w WHERE w.workspace_id=$1 AND w.user_id=$3
+ FROM workflows w WHERE w.workspace_id=$1 AND w.user_id=$2
  UNION ALL
  SELECT 'persona',pe.id,pe.name,'/settings?section=personas&persona='||pe.id,'','',pe.updated_at,pe.name
- FROM personas pe WHERE pe.workspace_id=$1 AND pe.user_id=$3
+ FROM personas pe WHERE pe.workspace_id=$1 AND pe.user_id=$2
  UNION ALL
  SELECT 'memory',m.id,m.title,'/settings?section=memory&id='||m.id,'',m.summary,m.updated_at,m.title||' '||m.summary
- FROM memories m WHERE m.workspace_id=$1 AND m.user_id=$3 AND m.superseded_by IS NULL
+ FROM memories m WHERE m.workspace_id=$1 AND m.user_id=$2 AND m.superseded_by IS NULL
  UNION ALL
  -- The Library's tab for each kind (library-screen.tsx KINDS), opened on the item.
  SELECT 'library',l.id,l.title,'/library?tab='||CASE l.kind WHEN 'audio' THEN 'audio' ELSE l.kind||'s' END||'&item='||l.id,'',l.kind,l.created_at,l.title
- FROM library_items l WHERE l.workspace_id=$1 AND l.user_id=$3
+ FROM library_items l WHERE l.workspace_id=$1 AND l.user_id=$2
  UNION ALL
- -- A space that tracks work is found by its project's key too.
- SELECT 'space',sp.id,sp.name,'/spaces/'||sp.id,'',coalesce(p.key,''),sp.updated_at,sp.name||' '||coalesce(p.key,'')
- FROM chat_spaces sp LEFT JOIN projects p ON p.space_id=sp.id
- WHERE sp.workspace_id=$1 AND sp.user_id=$3 AND sp.app IS NULL
- AND ($2::text IS NULL OR p.key=$2)
+ SELECT 'space',sp.id,sp.name,'/spaces/'||sp.id,'','',sp.updated_at,sp.name
+ FROM chat_spaces sp
+ WHERE sp.workspace_id=$1 AND sp.user_id=$2 AND sp.app IS NULL
  UNION ALL
  SELECT 'course',lc.id,lc.topic,'/learn/'||lc.id,lc.state,lc.goal,coalesce(lc.ready_at,lc.created_at),lc.topic
- FROM learning_courses lc WHERE lc.workspace_id=$1 AND lc.user_id=$3
+ FROM learning_courses lc WHERE lc.workspace_id=$1 AND lc.user_id=$2
  UNION ALL
  SELECT 'scheduled',st.id,st.name,coalesce('/chat/'||st.chat_id,'/scheduled'),'',st.frequency,st.updated_at,st.name
- FROM scheduled_tasks st WHERE st.workspace_id=$1 AND st.user_id=$3
+ FROM scheduled_tasks st WHERE st.workspace_id=$1 AND st.user_id=$2
  UNION ALL
  -- Text and SVG canvases live in their chat; decks and designs are pages already.
  SELECT 'canvas',cv.id,cv.title,'/chat/'||cv.session_id||'?canvas='||cv.id||'&canvas_view=full','',coalesce(nullif(c.title,''),'Untitled chat'),cv.updated_at,cv.title
  FROM chat_canvases cv JOIN chat_sessions c ON c.id=cv.session_id
- WHERE c.workspace_id=$1 AND c.created_by=$3 AND NOT c.archived AND NOT c.hidden AND cv.kind IN ('text','svg')
+ WHERE c.workspace_id=$1 AND c.created_by=$2 AND NOT c.archived AND NOT c.hidden AND cv.kind IN ('text','svg')
 ) c
-WHERE ($4::text IS NULL OR c.kind=$4)
+WHERE ($3::text IS NULL OR c.kind=$3)
 AND (lower(c.haystack) LIKE '%'||needle.q||'%' OR word_similarity(needle.q,lower(c.haystack))>=0.3)
 ) matches
-) results WHERE n<=$5::int ORDER BY score DESC,kind,title,id LIMIT $6
+) results WHERE n<=$4::int ORDER BY score DESC,kind,title,id LIMIT $5
 `
 
 type SearchAttentionTargetsParams struct {
 	WorkspaceID uuid.UUID
-	Project     *string
 	UserID      uuid.UUID
 	OnlyKind    *string
 	PerKind     int32
@@ -443,7 +344,6 @@ type SearchAttentionTargetsRow struct {
 func (q *Queries) SearchAttentionTargets(ctx context.Context, arg SearchAttentionTargetsParams) ([]SearchAttentionTargetsRow, error) {
 	rows, err := q.db.Query(ctx, searchAttentionTargets,
 		arg.WorkspaceID,
-		arg.Project,
 		arg.UserID,
 		arg.OnlyKind,
 		arg.PerKind,

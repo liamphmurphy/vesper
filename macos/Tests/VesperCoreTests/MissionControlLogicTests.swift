@@ -111,11 +111,9 @@ final class MissionControlLogicTests: XCTestCase {
             id: "approval:a1",
             kind: .approval,
             needsYou: true,
-            project: "Vesper",
             read: false,
             resolved: false,
             summary: "Run migration",
-            ticketKey: "",
             title: "Approve migration"
         )
         let push = MissionPushRequest(
@@ -228,11 +226,9 @@ final class MissionControlLogicTests: XCTestCase {
             id: "approval:a1",
             kind: .approval,
             needsYou: true,
-            project: "Vesper",
             read: false,
             resolved: false,
             summary: "Run migration",
-            ticketKey: "",
             title: "Approve migration"
         )
         let pendingPush = MissionPushRequest(

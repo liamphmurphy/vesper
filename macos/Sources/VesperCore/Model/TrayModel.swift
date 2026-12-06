@@ -126,8 +126,7 @@ public enum TrayModel {
         let needs = newestNeedsYou(input.items)
         out.append(.header(needs.isEmpty ? "Nothing needs you" : "Needs you (\(needs.count))"))
         for item in needs.prefix(max) {
-            let who = item.ticketKey.flatMap { $0.isEmpty ? nil : "\($0) · " } ?? ""
-            out.append(.item(label: clipLabel("\(who)\(item.title)"), action: .openHref(item.href.isEmpty ? "/inbox" : item.href)))
+            out.append(.item(label: clipLabel(item.title), action: .openHref(item.href.isEmpty ? "/inbox" : item.href)))
         }
         if needs.count > max { out.append(.item(label: "Show all \(needs.count) in Inbox…", action: .openHref("/inbox"))) }
 
@@ -136,7 +135,7 @@ public enum TrayModel {
             out.append(.separator)
             out.append(.header("Running (\(running.count))"))
             for run in running.prefix(max) {
-                let title = [run.workTitle, run.ticketKey].compactMap { $0 }.first { !$0.isEmpty } ?? "Run"
+                let title = run.workTitle.flatMap { $0.isEmpty ? nil : $0 } ?? "Run"
                 let who = run.agent?.name.flatMap { $0.isEmpty ? nil : "\($0): " } ?? ""
                 let paused = run.state == "paused" ? " (paused)" : ""
                 out.append(.item(label: clipLabel("\(who)\(title)\(paused)"), action: .openHref("/runs/\(run.id)")))

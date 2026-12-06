@@ -31,7 +31,7 @@ func setupHTTPClientChatCaller(t *testing.T) (context.Context, *store.Queries, *
 		t.Fatal(err)
 	}
 	ws := me.WorkspaceID
-	atlas, err := q.GetAgentByHandle(ctx, store.GetAgentByHandleParams{WorkspaceID: ws, Handle: "atlas"})
+	atlas, err := agents.EnsureAssistant(ctx, q, ws)
 	if err != nil {
 		t.Fatal(err)
 	}

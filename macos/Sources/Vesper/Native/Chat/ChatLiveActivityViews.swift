@@ -200,6 +200,7 @@ private struct ChatTargetTickerView: View {
         case .eval: "chart.bar.xaxis"
         case .reader: "highlighter"
         case .skills: "wand.and.stars"
+        case .machine: "desktopcomputer"
         default: "sparkle"
         }
     }

@@ -116,8 +116,6 @@ final class SettingsNavigation {
             self.spaceId = spaceId
             self.anchor = anchor
             self.runnerRunId = runnerRunId
-        case .spaceRedirect:
-            self.selection = .spaces
         }
     }
 

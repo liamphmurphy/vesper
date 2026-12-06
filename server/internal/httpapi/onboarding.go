@@ -143,7 +143,7 @@ func (s *Server) storeHarnessKey(ctx context.Context, cat chatmodels.Catalog, ws
 	var prev string
 	if had {
 		// An unreadable earlier value is nothing worth restoring.
-		if prev, err = s.Secrets.Reveal(ctx, ws, nil, secret); err != nil {
+		if prev, err = s.Secrets.Reveal(ctx, ws, secret); err != nil {
 			had = false
 		}
 	}

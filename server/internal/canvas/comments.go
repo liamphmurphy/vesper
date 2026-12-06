@@ -261,9 +261,6 @@ func writeVersion(ctx context.Context, q *store.Queries, c store.ChatCanvas, cur
 	if err := q.TouchChatCanvas(ctx, c.ID); err != nil {
 		return v, err
 	}
-	if err := syncFrameLinks(ctx, q, c, body); err != nil {
-		return v, err
-	}
 	return v, reanchor(ctx, q, c, v)
 }
 

@@ -77,32 +77,24 @@ final class EpicsScheduledReportsTests: XCTestCase {
     }
 
     func testReportsNavModelAndCommands() {
-        let projects = [
-            API.Project(archived: false, color: "green", defaultBranch: "main", id: "p1", key: "PAY", name: "Payments", revision: 1),
-            API.Project(archived: true, color: "gray", defaultBranch: "main", id: "p2", key: "OLD", name: "Archived", revision: 1),
-        ]
         let costsNav = ReportsLogic.navModel(
             tab: .costs,
             preset: .days30,
-            groupBy: .agents,
-            projectFilter: "PAY",
-            projects: projects
+            groupBy: .agents
         )
         XCTAssertEqual(costsNav.id, ReportsLogic.navId)
         XCTAssertEqual(costsNav.picker?.value, "costs")
         XCTAssertEqual(costsNav.filters?.map(\.id), [ReportsLogic.rangeFilterId, ReportsLogic.groupFilterId])
-        XCTAssertEqual(costsNav.sections.first?.items.map(\.id), ["space:", "space:PAY"])
-        XCTAssertEqual(costsNav.selectedId, "space:PAY")
+        XCTAssertTrue(costsNav.sections.isEmpty)
+        XCTAssertNil(costsNav.selectedId)
 
         let highlightsNav = ReportsLogic.navModel(
             tab: .highlights,
             preset: .days7,
-            groupBy: .models,
-            projectFilter: "",
-            projects: projects
+            groupBy: .models
         )
         XCTAssertEqual(highlightsNav.filters?.map(\.id), [ReportsLogic.rangeFilterId])
-        XCTAssertEqual(highlightsNav.selectedId, "space:")
+        XCTAssertNil(highlightsNav.selectedId)
 
         XCTAssertEqual(
             ReportsLogic.navAction(for: .navPicker(navigatorId: ReportsLogic.navId, pickerId: ReportsLogic.tabPickerId, value: "highlights")),
@@ -116,10 +108,6 @@ final class EpicsScheduledReportsTests: XCTestCase {
             ReportsLogic.navAction(for: .navFilter(navigatorId: ReportsLogic.navId, filterId: ReportsLogic.groupFilterId, value: "models", checked: true)),
             .selectGroup(.models)
         )
-        XCTAssertEqual(
-            ReportsLogic.navAction(for: .navActivate(navigatorId: ReportsLogic.navId, itemId: "space:PAY")),
-            .selectSpace("PAY")
-        )
-        XCTAssertNil(ReportsLogic.navAction(for: .navActivate(navigatorId: "other", itemId: "space:PAY")))
+        XCTAssertNil(ReportsLogic.navAction(for: .navActivate(navigatorId: "other", itemId: "x")))
     }
 }

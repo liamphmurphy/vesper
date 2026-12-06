@@ -84,13 +84,12 @@ func TestResearchStartsOneReadOnlyRunPerQuestionAndRejectsBadPlans(t *testing.T)
 
 	ids := e.researchRuns(t, job["id"].(string))
 	var purpose, state string
-	var ticket *uuid.UUID
 	var spec []byte
-	if err := e.pool.QueryRow(t.Context(), `SELECT purpose, state, ticket_id, resolved_spec FROM runs WHERE id = $1`, ids[0]).Scan(&purpose, &state, &ticket, &spec); err != nil {
+	if err := e.pool.QueryRow(t.Context(), `SELECT purpose, state, resolved_spec FROM runs WHERE id = $1`, ids[0]).Scan(&purpose, &state, &spec); err != nil {
 		t.Fatal(err)
 	}
-	if purpose != "research" || state != "queued" || ticket != nil {
-		t.Fatalf("%s %s %v", purpose, state, ticket)
+	if purpose != "research" || state != "queued" {
+		t.Fatalf("%s %s", purpose, state)
 	}
 	for _, want := range []string{`"readonly": "true"`, `"web_search": "true"`, `"max_runtime": "30m"`} {
 		if !containsBytes(spec, want) {
@@ -158,7 +157,7 @@ func TestResearchRunsThroughToAReport(t *testing.T) {
 		t.Fatalf("prompt %q", prompt)
 	}
 
-	key := e.want("GET", "/chats/"+chat, nil, 200)["project"].(string)
+	key := ""
 	var agent store.Agent
 	var err error
 	if agent, err = agents.EnsureAssistant(ctx, e.q, e.me.WorkspaceID); err != nil {

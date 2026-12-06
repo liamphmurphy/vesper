@@ -11,7 +11,6 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/seed"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/testdb"
-	"github.com/liamphmurphy/vesper/server/internal/tracker"
 )
 
 // A chat on another harness gets Codex's image allowances only while one of
@@ -24,8 +23,8 @@ func TestToolPolicyImageJobs(t *testing.T) {
 	}
 	q := store.New(pool)
 	me, _ := q.GetLocalUser(ctx)
-	svc := &runs.Service{Pool: pool, Tracker: &tracker.Service{Pool: pool}}
-	chat, err := svc.StartChat(ctx, me.WorkspaceID, me.ID, runs.ChatInput{Project: "PAY"})
+	svc := &runs.Service{Pool: pool}
+	chat, err := svc.StartChat(ctx, me.WorkspaceID, me.ID, runs.ChatInput{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +65,7 @@ func TestToolPolicyImageJobs(t *testing.T) {
 	cp := func(sid string) map[string]any {
 		return map[string]any{"command": "cp /home/u/.codex/generated_images/" + sid + "/exec-0a1b.png .vesper-run/outbox/exec-0a1b.png"}
 	}
-	const chatDenied = "This chat can't use that tool: it only reads project context (the persona's abilities don't include it)"
+	const chatDenied = "This chat can't use that tool: it only reads context (the persona's abilities don't include it)"
 
 	// Queued: nothing is granted, and the denial is about the chat, not planning.
 	if r := check("image_genimagegen", map[string]any{}, "deny"); r.Reason != chatDenied {
@@ -128,12 +127,12 @@ func TestToolPolicyImageJobs(t *testing.T) {
 	setSpec(runs.ChatSpec(base, runs.ChatCaps{Images: false}))
 	check("Agent", map[string]any{"subagent_type": "image-generator", "description": "Image Generator"}, "deny")
 
-	// Planning runs keep their own wording.
-	if _, err := pool.Exec(ctx, "UPDATE runs SET purpose='planning', ticket_id=NULL WHERE id=$1", runID); err != nil {
+	// Non-chat read-only runs keep their own wording.
+	if _, err := pool.Exec(ctx, "UPDATE runs SET purpose='workflow' WHERE id=$1", runID); err != nil {
 		t.Fatal(err)
 	}
-	if r := check("Bash", map[string]any{"command": "make"}, "deny"); r.Reason != "Planning runs may only read context" {
-		t.Fatalf("planning reason = %q", r.Reason)
+	if r := check("Bash", map[string]any{"command": "make"}, "deny"); r.Reason != "Read-only runs may only read context" {
+		t.Fatalf("read-only reason = %q", r.Reason)
 	}
 }
 

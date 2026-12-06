@@ -204,7 +204,7 @@ func (r *Runner) defaultModelForHarness(ctx context.Context, ws uuid.UUID, hName
 		if secretName == "" {
 			return "", fmt.Errorf("unknown harness %q", hName)
 		}
-		if _, err := r.Secrets.Reveal(ctx, ws, nil, secretName); err != nil {
+		if _, err := r.Secrets.Reveal(ctx, ws, secretName); err != nil {
 			return "", fmt.Errorf("%s isn't set up", hName)
 		}
 	}

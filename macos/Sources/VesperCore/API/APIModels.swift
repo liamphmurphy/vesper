@@ -72,7 +72,6 @@ public struct InboxItem: Sendable, Codable, Equatable {
     public var title: String
     public var summary: String?
     public var href: String
-    public var ticketKey: String?
     public var createdAt: String
     public var resolved: Bool
     public var read: Bool
@@ -83,7 +82,6 @@ public struct InboxItem: Sendable, Codable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case id, kind, title, summary, href, resolved, read, agent
-        case ticketKey = "ticket_key"
         case createdAt = "created_at"
         case needsYou = "needs_you"
         case runId = "run_id"
@@ -91,7 +89,7 @@ public struct InboxItem: Sendable, Codable, Equatable {
     }
 
     public init(
-        id: String, kind: String, title: String, summary: String? = nil, href: String = "", ticketKey: String? = nil,
+        id: String, kind: String, title: String, summary: String? = nil, href: String = "",
         createdAt: String = "", resolved: Bool = false, read: Bool = false, needsYou: Bool = false,
         agent: AgentRef? = nil, runId: String? = nil, spaceId: String? = nil
     ) {
@@ -100,7 +98,6 @@ public struct InboxItem: Sendable, Codable, Equatable {
         self.title = title
         self.summary = summary
         self.href = href
-        self.ticketKey = ticketKey
         self.createdAt = createdAt
         self.resolved = resolved
         self.read = read
@@ -117,7 +114,6 @@ public struct InboxItem: Sendable, Codable, Equatable {
         title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
         summary = try c.decodeIfPresent(String.self, forKey: .summary)
         href = try c.decodeIfPresent(String.self, forKey: .href) ?? ""
-        ticketKey = try c.decodeIfPresent(String.self, forKey: .ticketKey)
         createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
         resolved = try c.decodeIfPresent(Bool.self, forKey: .resolved) ?? false
         read = try c.decodeIfPresent(Bool.self, forKey: .read) ?? false
@@ -133,7 +129,6 @@ public struct RunSummary: Sendable, Codable, Equatable {
     public var id: String
     public var state: String
     public var purpose: String
-    public var ticketKey: String?
     public var workTitle: String?
     public var waitReason: String?
     public var outcome: String?
@@ -141,19 +136,17 @@ public struct RunSummary: Sendable, Codable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case id, state, purpose, outcome, agent
-        case ticketKey = "ticket_key"
         case workTitle = "work_title"
         case waitReason = "wait_reason"
     }
 
     public init(
-        id: String, state: String = "running", purpose: String = "ticket", ticketKey: String? = nil,
+        id: String, state: String = "running", purpose: String = "chat",
         workTitle: String? = nil, waitReason: String? = nil, outcome: String? = nil, agent: AgentRef? = nil
     ) {
         self.id = id
         self.state = state
         self.purpose = purpose
-        self.ticketKey = ticketKey
         self.workTitle = workTitle
         self.waitReason = waitReason
         self.outcome = outcome
@@ -165,7 +158,6 @@ public struct RunSummary: Sendable, Codable, Equatable {
         id = try c.decode(String.self, forKey: .id)
         state = try c.decodeIfPresent(String.self, forKey: .state) ?? ""
         purpose = try c.decodeIfPresent(String.self, forKey: .purpose) ?? ""
-        ticketKey = try c.decodeIfPresent(String.self, forKey: .ticketKey)
         workTitle = try c.decodeIfPresent(String.self, forKey: .workTitle)
         waitReason = try c.decodeIfPresent(String.self, forKey: .waitReason)
         outcome = try c.decodeIfPresent(String.self, forKey: .outcome)
@@ -184,12 +176,11 @@ public struct DesktopAlert: Sendable, Equatable {
     /// Inbox item id (e.g. "approval:<uuid>"); empty for run-finished alerts.
     public var itemId: String
     public var runId: String?
-    public var ticketKey: String?
     public var agentHandle: String?
 
     public init(
         title: String, body: String, href: String, signature: String, kind: String, itemId: String,
-        runId: String? = nil, ticketKey: String? = nil, agentHandle: String? = nil
+        runId: String? = nil, agentHandle: String? = nil
     ) {
         self.title = title
         self.body = body
@@ -198,7 +189,6 @@ public struct DesktopAlert: Sendable, Equatable {
         self.kind = kind
         self.itemId = itemId
         self.runId = runId
-        self.ticketKey = ticketKey
         self.agentHandle = agentHandle
     }
 }

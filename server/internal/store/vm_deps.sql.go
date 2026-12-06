@@ -574,7 +574,7 @@ const setPersonaVMDeps = `-- name: SetPersonaVMDeps :one
 UPDATE personas
 SET vm_deps = $1::jsonb, revision = revision + 1, updated_at = now()
 WHERE id = $2 AND workspace_id = $3 AND user_id = $4
-RETURNING id, workspace_id, user_id, name, tone, color, avatar_key, avatar_content_type, custom_instructions, is_default, last_used_at, revision, created_at, updated_at, can_code, can_generate_images, repos, can_create_personas, can_create_svgs, can_create_workflows, can_create_connectors, image_engine, ticket_edits, in_chat_list, default_harness, default_model, default_effort, character_svg, voice_mode, voice_name, voice_style, local_only, suggest_followups, pr_gates, code_mode, vm_deps
+RETURNING id, workspace_id, user_id, name, tone, color, avatar_key, avatar_content_type, custom_instructions, is_default, last_used_at, revision, created_at, updated_at, can_code, can_generate_images, repos, can_create_personas, can_create_svgs, can_create_workflows, can_create_connectors, image_engine, in_chat_list, default_harness, default_model, default_effort, character_svg, voice_mode, voice_name, voice_style, local_only, suggest_followups, pr_gates, code_mode, vm_deps
 `
 
 type SetPersonaVMDepsParams struct {
@@ -615,7 +615,6 @@ func (q *Queries) SetPersonaVMDeps(ctx context.Context, arg SetPersonaVMDepsPara
 		&i.CanCreateWorkflows,
 		&i.CanCreateConnectors,
 		&i.ImageEngine,
-		&i.TicketEdits,
 		&i.InChatList,
 		&i.DefaultHarness,
 		&i.DefaultModel,

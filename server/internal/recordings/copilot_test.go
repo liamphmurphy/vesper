@@ -21,7 +21,6 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/semantic"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/testdb"
-	"github.com/liamphmurphy/vesper/server/internal/tracker"
 	"github.com/liamphmurphy/vesper/server/internal/wiki"
 )
 
@@ -57,7 +56,6 @@ func setupCopilot(t *testing.T) copilotTestEnv {
 	wikiSvc := &wiki.Service{
 		Pool:      pool,
 		Artifacts: arts,
-		Tracker:   &tracker.Service{Pool: pool},
 	}
 	semSvc := semantic.New(q, semantic.NewLocalConceptEmbedder(), nil)
 	calSvc := &calendar.Service{Pool: pool}

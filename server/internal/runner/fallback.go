@@ -70,7 +70,7 @@ func (r *Runner) preferredTarget(ctx context.Context, c runCtx, limited map[stri
 			unusable = cmp.Or(unusable, err)
 			continue
 		}
-		plan, err := PlanSecrets(ctx, r.q(), c.run.WorkspaceID, &c.project.ID, cand)
+		plan, err := PlanSecrets(ctx, r.q(), c.run.WorkspaceID, nil, cand)
 		if err != nil {
 			return c.spec, false, unusable, err
 		}
@@ -162,9 +162,6 @@ func (r *Runner) handoffPrompt(ctx context.Context, c runCtx, previousHarness, p
 	var prompt strings.Builder
 	fmt.Fprintf(&prompt, "%s%s (%s) %s. You are using a fresh session in the same checkout; the run's current state follows, so you don't need to look it up again. Preserve completed work.\n\n", handoffPrefix, previousHarness, previousModel, why)
 	prompt.WriteString(brief)
-	if git := r.gitBrief(ctx, c, nil); git != "" {
-		prompt.WriteString("\n" + git)
-	}
 	for i := len(turns) - 1; i >= 0; i-- {
 		if !strings.HasPrefix(turns[i].InputMessage, handoffPrefix) {
 			prompt.WriteString("\n## Newest input\n\n" + harnessContext(turns[i].InputMessage, 12000) + "\n")

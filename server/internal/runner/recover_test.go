@@ -17,17 +17,11 @@ func TestRecoverReclaimsDeadRunnersTurns(t *testing.T) {
 	if _, err := e.pool.Exec(e.ctx, `INSERT INTO runners (id, backend, max_concurrent, running, version) VALUES ('other-live', 'fake', 1, 1, 'test')`); err != nil {
 		t.Fatal(err)
 	}
-	n := 0
+	agent := e.assistant()
 	turn := func(runnerID string) uuid.UUID {
-		// One active run per ticket: give each run its own idle ticket.
-		var ticket, run, id uuid.UUID
-		if err := e.pool.QueryRow(e.ctx, `SELECT id FROM tickets t WHERE workspace_id=$1
-			AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.ticket_id=t.id) ORDER BY number OFFSET $2 LIMIT 1`, e.ws, n).Scan(&ticket); err != nil {
-			t.Fatal(err)
-		}
-		n++
-		if err := e.pool.QueryRow(e.ctx, `INSERT INTO runs (workspace_id, ticket_id, agent_id, mode, state, resolved_spec, harness, model, purpose, runner_id)
-			VALUES ($1,$2,$3,'managed','running','{}','codex','test','ticket',$4) RETURNING id`, e.ws, ticket, e.atlas.ID, runnerID).Scan(&run); err != nil {
+		var run, id uuid.UUID
+		if err := e.pool.QueryRow(e.ctx, `INSERT INTO runs (workspace_id, agent_id, mode, state, resolved_spec, harness, model, purpose, runner_id)
+			VALUES ($1,$2,'managed','running','{}','codex','test','workflow',$3) RETURNING id`, e.ws, agent.ID, runnerID).Scan(&run); err != nil {
 			t.Fatal(err)
 		}
 		if err := e.pool.QueryRow(e.ctx, `INSERT INTO run_turns (run_id, seq, trigger, status, process_started_at) VALUES ($1, 1, 'start', 'running', now()) RETURNING id`, run).Scan(&id); err != nil {
@@ -61,16 +55,11 @@ func TestRecoverResumesStrandedRuns(t *testing.T) {
 	if _, err := e.pool.Exec(e.ctx, `INSERT INTO runners (id, backend, max_concurrent, running, version) VALUES ('other-live', 'fake', 1, 1, 'test')`); err != nil {
 		t.Fatal(err)
 	}
-	n := 0
+	agent := e.assistant()
 	stranded := func(runnerID string) uuid.UUID {
-		var ticket, run uuid.UUID
-		if err := e.pool.QueryRow(e.ctx, `SELECT id FROM tickets t WHERE workspace_id=$1
-			AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.ticket_id=t.id) ORDER BY number OFFSET $2 LIMIT 1`, e.ws, n).Scan(&ticket); err != nil {
-			t.Fatal(err)
-		}
-		n++
-		if err := e.pool.QueryRow(e.ctx, `INSERT INTO runs (workspace_id, ticket_id, agent_id, mode, state, resolved_spec, harness, model, purpose, runner_id)
-			VALUES ($1,$2,$3,'managed','running','{}','codex','test','ticket',$4) RETURNING id`, e.ws, ticket, e.atlas.ID, runnerID).Scan(&run); err != nil {
+		var run uuid.UUID
+		if err := e.pool.QueryRow(e.ctx, `INSERT INTO runs (workspace_id, agent_id, mode, state, resolved_spec, harness, model, purpose, runner_id)
+			VALUES ($1,$2,'managed','running','{}','codex','test','workflow',$3) RETURNING id`, e.ws, agent.ID, runnerID).Scan(&run); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := e.pool.Exec(e.ctx, `INSERT INTO run_turns (run_id, seq, trigger, status, process_started_at, ended_at, exit_code) VALUES ($1, 1, 'start', 'done', now(), now(), 137)`, run); err != nil {

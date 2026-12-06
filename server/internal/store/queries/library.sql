@@ -25,14 +25,13 @@ SELECT * FROM library_items WHERE workspace_id = $1 AND user_id = $2 AND blob_ke
 -- name: ListLibraryItems :many
 -- The caller's own items, newest first, with where each came from (the chat's
 -- title and the persona's name, while they still exist).
-SELECT l.*, c.title AS chat_title, p.name AS persona_name, pr.key AS project_key, rp.name AS reference_persona_name,
+SELECT l.*, c.title AS chat_title, p.name AS persona_name, rp.name AS reference_persona_name,
   sc.title AS source_title, sc.kind AS source_kind, sc.updated_at AS source_updated_at
 FROM library_items l
 LEFT JOIN chat_canvases sc ON sc.id = l.source_id
 LEFT JOIN chat_sessions c ON c.id = l.chat_id
 LEFT JOIN personas p ON p.id = l.persona_id
 LEFT JOIN personas rp ON rp.id = l.reference_persona_id
-LEFT JOIN projects pr ON pr.id = c.project_id
 WHERE l.workspace_id = sqlc.arg(workspace_id) AND l.user_id = sqlc.arg(user_id)
   AND (sqlc.narg(kind)::text IS NULL OR l.kind = sqlc.narg(kind))
 ORDER BY l.created_at DESC, l.id DESC
@@ -62,14 +61,13 @@ LIMIT 1;
 
 -- name: GetLibraryItemDetail :one
 -- One item of the caller's with its joined chat, persona and export source fields.
-SELECT l.*, c.title AS chat_title, p.name AS persona_name, pr.key AS project_key, rp.name AS reference_persona_name,
+SELECT l.*, c.title AS chat_title, p.name AS persona_name, rp.name AS reference_persona_name,
   sc.title AS source_title, sc.kind AS source_kind, sc.updated_at AS source_updated_at
 FROM library_items l
 LEFT JOIN chat_canvases sc ON sc.id = l.source_id
 LEFT JOIN chat_sessions c ON c.id = l.chat_id
 LEFT JOIN personas p ON p.id = l.persona_id
 LEFT JOIN personas rp ON rp.id = l.reference_persona_id
-LEFT JOIN projects pr ON pr.id = c.project_id
 WHERE l.id = $1 AND l.workspace_id = $2 AND l.user_id = $3;
 
 -- name: DeleteLibraryItem :one

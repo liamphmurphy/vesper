@@ -229,23 +229,9 @@ struct ScheduledScreen: View {
                         }
                     }
                     Picker("Space", selection: Binding(
-                        get: {
-                            if let spId = draft.spaceId, !spId.isEmpty { return spId }
-                            if let proj = draft.project, !proj.isEmpty,
-                               let matched = spaces.first(where: { $0.work?.key == proj || $0.project == proj }) {
-                                return matched.id
-                            }
-                            return ""
-                        },
+                        get: { draft.spaceId ?? "" },
                         set: { next in
-                            if next.isEmpty {
-                                draft.spaceId = nil
-                                draft.project = nil
-                            } else {
-                                draft.spaceId = next
-                                let sp = spaces.first(where: { $0.id == next })
-                                draft.project = sp?.work?.key ?? sp?.project
-                            }
+                            draft.spaceId = next.isEmpty ? nil : next
                         }
                     )) {
                         Text("Personal (no Space)").tag("")
@@ -457,12 +443,8 @@ struct ScheduledScreen: View {
     }
 
     private func resolvedDraft(from task: API.ScheduledTask, spaces: [API.ChatSpace]) -> ScheduledLogic.TaskDraft {
-        var next = ScheduledLogic.TaskDraft.from(task)
-        if next.spaceId == nil, let proj = next.project, !proj.isEmpty,
-           let matched = spaces.first(where: { $0.work?.key == proj || $0.project == proj }) {
-            next.spaceId = matched.id
-        }
-        return next
+        _ = spaces
+        return ScheduledLogic.TaskDraft.from(task)
     }
 
     private func beginNewTask() {

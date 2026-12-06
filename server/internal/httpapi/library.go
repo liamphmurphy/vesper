@@ -30,7 +30,7 @@ const libraryDiagramType = "image/svg+xml"
 func toLibraryItem(l store.ListLibraryItemsRow) api.LibraryItem {
 	out := api.LibraryItem{
 		Id: l.ID, Kind: api.LibraryItemKind(l.Kind), Title: l.Title, Filename: l.Filename, ContentType: l.ContentType, SizeBytes: l.SizeBytes,
-		ChatId: l.ChatID, ChatTitle: l.ChatTitle, ProjectKey: l.ProjectKey, PersonaId: l.PersonaID, PersonaName: l.PersonaName, CreatedAt: l.CreatedAt,
+		ChatId: l.ChatID, ChatTitle: l.ChatTitle, PersonaId: l.PersonaID, PersonaName: l.PersonaName, CreatedAt: l.CreatedAt,
 	}
 	if l.Kind == "link" {
 		out.Url, out.Note, out.Site, out.VideoId, out.Summary = &l.Url, &l.Note, &l.Site, &l.VideoID, &l.Summary

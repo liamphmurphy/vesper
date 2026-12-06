@@ -6,10 +6,10 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/liamphmurphy/vesper/server/internal/agents"
 	"github.com/liamphmurphy/vesper/server/internal/seed"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/testdb"
-	"github.com/liamphmurphy/vesper/server/internal/tracker"
 )
 
 func TestRunCacheBreakdownIncludesLegacyAndUnknownInput(t *testing.T) {
@@ -21,9 +21,11 @@ func TestRunCacheBreakdownIncludesLegacyAndUnknownInput(t *testing.T) {
 	}
 	q := store.New(pool)
 	me, _ := q.GetLocalUser(ctx)
-	agent, _ := q.GetAgentByHandle(ctx, store.GetAgentByHandleParams{WorkspaceID: me.WorkspaceID, Handle: "atlas"})
-	tk, _ := tracker.Get(ctx, q, me.WorkspaceID, "PAY-214")
-	run, err := q.CreateRun(ctx, store.CreateRunParams{WorkspaceID: me.WorkspaceID, TicketID: &tk.ID, AgentID: agent.ID, Mode: "managed", State: "completed", ResolvedSpec: json.RawMessage(`{}`), Harness: "codex", Model: "fake", Purpose: "ticket"})
+	agent, err := agents.EnsureAssistant(ctx, q, me.WorkspaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := q.CreateRun(ctx, store.CreateRunParams{WorkspaceID: me.WorkspaceID, AgentID: agent.ID, Mode: "managed", State: "completed", ResolvedSpec: json.RawMessage(`{}`), Harness: "codex", Model: "fake", Purpose: "chat"})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -217,7 +217,7 @@ func (r *Runner) runChatImageJob(ctx context.Context, c runCtx, turn store.RunTu
 	}
 	label := engineLabel(engine)
 	spec := imageStepSpec(c.spec, engine, job.Model)
-	plan, err := PlanSecrets(ctx, q, c.run.WorkspaceID, &c.project.ID, spec)
+	plan, err := PlanSecrets(ctx, q, c.run.WorkspaceID, nil, spec)
 	if err != nil {
 		r.Log.Warn("image step secrets", "run", c.run.ID, "err", err)
 		return finish(label + " isn't set up")
@@ -226,7 +226,7 @@ func (r *Runner) runChatImageJob(ctx context.Context, c runCtx, turn store.RunTu
 	if key, _ := HarnessKey(spec); r.Cfg.RequireHarnessKey && key.Secret != "" && !hasSecret(plan, key.Secret) {
 		return finish(label + " isn't set up")
 	}
-	env, err := SecretEnv(ctx, r.Secrets, c.run.WorkspaceID, &c.project.ID, plan)
+	env, err := SecretEnv(ctx, r.Secrets, c.run.WorkspaceID, nil, plan)
 	if err != nil {
 		r.Log.Warn("image step secrets", "run", c.run.ID, "err", err)
 		return finish(label + " isn't set up")
@@ -273,7 +273,7 @@ func (r *Runner) runChatImageJob(ctx context.Context, c runCtx, turn store.RunTu
 	}
 	sensitive := sensitiveEnv(env)
 	env["VESPER_RUN_ID"] = c.run.ID.String()
-	env["VESPER_TICKET"] = c.ticket.Key
+	env["VESPER_TICKET"] = c.label
 
 	before, err := r.outboxNames(ctx, c)
 	if err != nil {

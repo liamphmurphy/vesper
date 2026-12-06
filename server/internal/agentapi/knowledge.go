@@ -23,20 +23,17 @@ type ListPagesIn struct {
 	SavedPage string `json:"saved_page,omitempty"`
 }
 type PatchPageIn struct {
-	TicketArg
 	Ref         string           `json:"ref"`
 	BaseVersion uuid.UUID        `json:"base_version"`
 	Changes     []wiki.PagePatch `json:"changes"`
 }
 type PropertiesIn struct {
-	TicketArg
 	Ref         string               `json:"ref"`
 	BaseVersion uuid.UUID            `json:"base_version"`
 	Properties  artifacts.Properties `json:"properties"`
 	Note        string               `json:"note"`
 }
 type NewPageIn struct {
-	TicketArg
 	Title      string               `json:"title"`
 	Folder     string               `json:"folder,omitempty"`
 	Body       string               `json:"body"`
@@ -138,7 +135,7 @@ func patchPage(ctx context.Context, d Deps, c agents.Caller, in PatchPageIn) (an
 		body = strings.Replace(body, ch.Before, ch.After, 1)
 		reasons = append(reasons, ch.Why)
 	}
-	scopes, _, err := scopesFor(ctx, d, c, in.Ticket)
+	scopes, _, err := scopesFor(ctx, d, c)
 	if err != nil {
 		return nil, err
 	}
@@ -185,7 +182,7 @@ func setProperties(ctx context.Context, d Deps, c agents.Caller, in PropertiesIn
 	if in.BaseVersion != v.ID {
 		return nil, apperr.Conflict("this page changed; read it again before setting properties")
 	}
-	scopes, _, err := scopesFor(ctx, d, c, in.Ticket)
+	scopes, _, err := scopesFor(ctx, d, c)
 	if err != nil {
 		return nil, err
 	}
@@ -231,7 +228,7 @@ func createPage(ctx context.Context, d Deps, c agents.Caller, in NewPageIn) (any
 		}
 		body = wiki.RenderTemplate(body, in.Title, time.Now().UTC().Format("2006-01-02"), in.Properties)
 	}
-	scopes, _, err := scopesFor(ctx, d, c, in.Ticket)
+	scopes, _, err := scopesFor(ctx, d, c)
 	if err != nil {
 		return nil, err
 	}
@@ -404,7 +401,7 @@ func librarianPass(ctx context.Context, d Deps, c agents.Caller, in LibrarianIn)
 	if in.Limit <= 0 {
 		in.Limit = 20
 	}
-	scopes, _, err := scopesFor(ctx, d, c, "")
+	scopes, _, err := scopesFor(ctx, d, c)
 	if err != nil {
 		return nil, err
 	}

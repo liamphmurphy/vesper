@@ -83,16 +83,15 @@ func (q *Queries) CountWorkflowStepImages(ctx context.Context, stepID uuid.UUID)
 
 const createTriggeredWorkflowRun = `-- name: CreateTriggeredWorkflowRun :one
 INSERT INTO workflow_runs (
-  workspace_id, user_id, chat_id, project_id, workflow_id, message_id,
+  workspace_id, user_id, chat_id, workflow_id, message_id,
   name, version, graph, input, trigger_id, origin_workflow_run_id, causation_depth, untrusted_input
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING id, workspace_id, user_id, chat_id, project_id, workflow_id, message_id, name, version, graph, input, state, revision_note, error, created_at, finished_at, trigger_id, origin_workflow_run_id, causation_depth, untrusted_input
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING id, workspace_id, user_id, chat_id, workflow_id, message_id, name, version, graph, input, state, revision_note, error, created_at, finished_at, trigger_id, origin_workflow_run_id, causation_depth, untrusted_input
 `
 
 type CreateTriggeredWorkflowRunParams struct {
 	WorkspaceID         uuid.UUID
 	UserID              uuid.UUID
 	ChatID              uuid.UUID
-	ProjectID           *uuid.UUID
 	WorkflowID          *uuid.UUID
 	MessageID           *uuid.UUID
 	Name                string
@@ -110,7 +109,6 @@ func (q *Queries) CreateTriggeredWorkflowRun(ctx context.Context, arg CreateTrig
 		arg.WorkspaceID,
 		arg.UserID,
 		arg.ChatID,
-		arg.ProjectID,
 		arg.WorkflowID,
 		arg.MessageID,
 		arg.Name,
@@ -128,7 +126,6 @@ func (q *Queries) CreateTriggeredWorkflowRun(ctx context.Context, arg CreateTrig
 		&i.WorkspaceID,
 		&i.UserID,
 		&i.ChatID,
-		&i.ProjectID,
 		&i.WorkflowID,
 		&i.MessageID,
 		&i.Name,
@@ -281,15 +278,14 @@ func (q *Queries) CreateWorkflowProposal(ctx context.Context, arg CreateWorkflow
 }
 
 const createWorkflowRun = `-- name: CreateWorkflowRun :one
-INSERT INTO workflow_runs (workspace_id, user_id, chat_id, project_id, workflow_id, message_id, name, version, graph, input)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id, workspace_id, user_id, chat_id, project_id, workflow_id, message_id, name, version, graph, input, state, revision_note, error, created_at, finished_at, trigger_id, origin_workflow_run_id, causation_depth, untrusted_input
+INSERT INTO workflow_runs (workspace_id, user_id, chat_id, workflow_id, message_id, name, version, graph, input)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id, workspace_id, user_id, chat_id, workflow_id, message_id, name, version, graph, input, state, revision_note, error, created_at, finished_at, trigger_id, origin_workflow_run_id, causation_depth, untrusted_input
 `
 
 type CreateWorkflowRunParams struct {
 	WorkspaceID uuid.UUID
 	UserID      uuid.UUID
 	ChatID      uuid.UUID
-	ProjectID   *uuid.UUID
 	WorkflowID  *uuid.UUID
 	MessageID   *uuid.UUID
 	Name        string
@@ -303,7 +299,6 @@ func (q *Queries) CreateWorkflowRun(ctx context.Context, arg CreateWorkflowRunPa
 		arg.WorkspaceID,
 		arg.UserID,
 		arg.ChatID,
-		arg.ProjectID,
 		arg.WorkflowID,
 		arg.MessageID,
 		arg.Name,
@@ -317,7 +312,6 @@ func (q *Queries) CreateWorkflowRun(ctx context.Context, arg CreateWorkflowRunPa
 		&i.WorkspaceID,
 		&i.UserID,
 		&i.ChatID,
-		&i.ProjectID,
 		&i.WorkflowID,
 		&i.MessageID,
 		&i.Name,
@@ -489,7 +483,7 @@ func (q *Queries) GetWorkflow(ctx context.Context, arg GetWorkflowParams) (Workf
 }
 
 const getWorkflowRun = `-- name: GetWorkflowRun :one
-SELECT id, workspace_id, user_id, chat_id, project_id, workflow_id, message_id, name, version, graph, input, state, revision_note, error, created_at, finished_at, trigger_id, origin_workflow_run_id, causation_depth, untrusted_input FROM workflow_runs WHERE id = $1 AND workspace_id = $2 AND user_id = $3
+SELECT id, workspace_id, user_id, chat_id, workflow_id, message_id, name, version, graph, input, state, revision_note, error, created_at, finished_at, trigger_id, origin_workflow_run_id, causation_depth, untrusted_input FROM workflow_runs WHERE id = $1 AND workspace_id = $2 AND user_id = $3
 `
 
 type GetWorkflowRunParams struct {
@@ -506,7 +500,6 @@ func (q *Queries) GetWorkflowRun(ctx context.Context, arg GetWorkflowRunParams) 
 		&i.WorkspaceID,
 		&i.UserID,
 		&i.ChatID,
-		&i.ProjectID,
 		&i.WorkflowID,
 		&i.MessageID,
 		&i.Name,
@@ -631,7 +624,7 @@ func (q *Queries) LatestWorkflowSteps(ctx context.Context, runID uuid.UUID) ([]L
 }
 
 const listChatWorkflowRuns = `-- name: ListChatWorkflowRuns :many
-SELECT id, workspace_id, user_id, chat_id, project_id, workflow_id, message_id, name, version, graph, input, state, revision_note, error, created_at, finished_at, trigger_id, origin_workflow_run_id, causation_depth, untrusted_input FROM workflow_runs WHERE chat_id = $1 ORDER BY created_at
+SELECT id, workspace_id, user_id, chat_id, workflow_id, message_id, name, version, graph, input, state, revision_note, error, created_at, finished_at, trigger_id, origin_workflow_run_id, causation_depth, untrusted_input FROM workflow_runs WHERE chat_id = $1 ORDER BY created_at
 `
 
 func (q *Queries) ListChatWorkflowRuns(ctx context.Context, chatID uuid.UUID) ([]WorkflowRun, error) {
@@ -648,7 +641,6 @@ func (q *Queries) ListChatWorkflowRuns(ctx context.Context, chatID uuid.UUID) ([
 			&i.WorkspaceID,
 			&i.UserID,
 			&i.ChatID,
-			&i.ProjectID,
 			&i.WorkflowID,
 			&i.MessageID,
 			&i.Name,
@@ -841,7 +833,7 @@ func (q *Queries) ListWorkflowRunImages(ctx context.Context, runID uuid.UUID) ([
 }
 
 const listWorkflowRuns = `-- name: ListWorkflowRuns :many
-SELECT id, workspace_id, user_id, chat_id, project_id, workflow_id, message_id, name, version, graph, input, state, revision_note, error, created_at, finished_at, trigger_id, origin_workflow_run_id, causation_depth, untrusted_input FROM workflow_runs WHERE workspace_id = $1 AND user_id = $2 ORDER BY created_at DESC, id DESC LIMIT 100
+SELECT id, workspace_id, user_id, chat_id, workflow_id, message_id, name, version, graph, input, state, revision_note, error, created_at, finished_at, trigger_id, origin_workflow_run_id, causation_depth, untrusted_input FROM workflow_runs WHERE workspace_id = $1 AND user_id = $2 ORDER BY created_at DESC, id DESC LIMIT 100
 `
 
 type ListWorkflowRunsParams struct {
@@ -863,7 +855,6 @@ func (q *Queries) ListWorkflowRuns(ctx context.Context, arg ListWorkflowRunsPara
 			&i.WorkspaceID,
 			&i.UserID,
 			&i.ChatID,
-			&i.ProjectID,
 			&i.WorkflowID,
 			&i.MessageID,
 			&i.Name,
@@ -931,7 +922,7 @@ func (q *Queries) ListWorkflows(ctx context.Context, arg ListWorkflowsParams) ([
 }
 
 const liveWorkflowRunsForChat = `-- name: LiveWorkflowRunsForChat :many
-SELECT id, workspace_id, user_id, chat_id, project_id, workflow_id, message_id, name, version, graph, input, state, revision_note, error, created_at, finished_at, trigger_id, origin_workflow_run_id, causation_depth, untrusted_input FROM workflow_runs WHERE chat_id = $1 AND state IN ('running', 'waiting')
+SELECT id, workspace_id, user_id, chat_id, workflow_id, message_id, name, version, graph, input, state, revision_note, error, created_at, finished_at, trigger_id, origin_workflow_run_id, causation_depth, untrusted_input FROM workflow_runs WHERE chat_id = $1 AND state IN ('running', 'waiting')
 `
 
 func (q *Queries) LiveWorkflowRunsForChat(ctx context.Context, chatID uuid.UUID) ([]WorkflowRun, error) {
@@ -948,7 +939,6 @@ func (q *Queries) LiveWorkflowRunsForChat(ctx context.Context, chatID uuid.UUID)
 			&i.WorkspaceID,
 			&i.UserID,
 			&i.ChatID,
-			&i.ProjectID,
 			&i.WorkflowID,
 			&i.MessageID,
 			&i.Name,
@@ -1029,7 +1019,7 @@ func (q *Queries) LockWorkflowProposal(ctx context.Context, arg LockWorkflowProp
 }
 
 const lockWorkflowRun = `-- name: LockWorkflowRun :one
-SELECT id, workspace_id, user_id, chat_id, project_id, workflow_id, message_id, name, version, graph, input, state, revision_note, error, created_at, finished_at, trigger_id, origin_workflow_run_id, causation_depth, untrusted_input FROM workflow_runs WHERE id = $1 FOR UPDATE
+SELECT id, workspace_id, user_id, chat_id, workflow_id, message_id, name, version, graph, input, state, revision_note, error, created_at, finished_at, trigger_id, origin_workflow_run_id, causation_depth, untrusted_input FROM workflow_runs WHERE id = $1 FOR UPDATE
 `
 
 func (q *Queries) LockWorkflowRun(ctx context.Context, id uuid.UUID) (WorkflowRun, error) {
@@ -1040,7 +1030,6 @@ func (q *Queries) LockWorkflowRun(ctx context.Context, id uuid.UUID) (WorkflowRu
 		&i.WorkspaceID,
 		&i.UserID,
 		&i.ChatID,
-		&i.ProjectID,
 		&i.WorkflowID,
 		&i.MessageID,
 		&i.Name,
@@ -1163,7 +1152,7 @@ func (q *Queries) SetWorkflowRevisionNote(ctx context.Context, arg SetWorkflowRe
 const setWorkflowRunState = `-- name: SetWorkflowRunState :one
 UPDATE workflow_runs SET state = $2, error = $3,
   finished_at = CASE WHEN $2 IN ('done', 'failed', 'stopped') THEN now() ELSE finished_at END
-WHERE id = $1 RETURNING id, workspace_id, user_id, chat_id, project_id, workflow_id, message_id, name, version, graph, input, state, revision_note, error, created_at, finished_at, trigger_id, origin_workflow_run_id, causation_depth, untrusted_input
+WHERE id = $1 RETURNING id, workspace_id, user_id, chat_id, workflow_id, message_id, name, version, graph, input, state, revision_note, error, created_at, finished_at, trigger_id, origin_workflow_run_id, causation_depth, untrusted_input
 `
 
 type SetWorkflowRunStateParams struct {
@@ -1180,7 +1169,6 @@ func (q *Queries) SetWorkflowRunState(ctx context.Context, arg SetWorkflowRunSta
 		&i.WorkspaceID,
 		&i.UserID,
 		&i.ChatID,
-		&i.ProjectID,
 		&i.WorkflowID,
 		&i.MessageID,
 		&i.Name,
@@ -1241,7 +1229,7 @@ func (q *Queries) SupersedeWorkflowProposals(ctx context.Context, workflowID uui
 }
 
 const workflowRunForAgentRun = `-- name: WorkflowRunForAgentRun :one
-SELECT r.id, r.workspace_id, r.user_id, r.chat_id, r.project_id, r.workflow_id, r.message_id, r.name, r.version, r.graph, r.input, r.state, r.revision_note, r.error, r.created_at, r.finished_at, r.trigger_id, r.origin_workflow_run_id, r.causation_depth, r.untrusted_input FROM workflow_runs r JOIN workflow_steps s ON s.run_id = r.id WHERE s.agent_run_id = $1
+SELECT r.id, r.workspace_id, r.user_id, r.chat_id, r.workflow_id, r.message_id, r.name, r.version, r.graph, r.input, r.state, r.revision_note, r.error, r.created_at, r.finished_at, r.trigger_id, r.origin_workflow_run_id, r.causation_depth, r.untrusted_input FROM workflow_runs r JOIN workflow_steps s ON s.run_id = r.id WHERE s.agent_run_id = $1
 `
 
 func (q *Queries) WorkflowRunForAgentRun(ctx context.Context, agentRunID *uuid.UUID) (WorkflowRun, error) {
@@ -1252,7 +1240,6 @@ func (q *Queries) WorkflowRunForAgentRun(ctx context.Context, agentRunID *uuid.U
 		&i.WorkspaceID,
 		&i.UserID,
 		&i.ChatID,
-		&i.ProjectID,
 		&i.WorkflowID,
 		&i.MessageID,
 		&i.Name,
@@ -1273,7 +1260,7 @@ func (q *Queries) WorkflowRunForAgentRun(ctx context.Context, agentRunID *uuid.U
 }
 
 const workflowRunForMessage = `-- name: WorkflowRunForMessage :one
-SELECT id, workspace_id, user_id, chat_id, project_id, workflow_id, message_id, name, version, graph, input, state, revision_note, error, created_at, finished_at, trigger_id, origin_workflow_run_id, causation_depth, untrusted_input FROM workflow_runs WHERE message_id = $1
+SELECT id, workspace_id, user_id, chat_id, workflow_id, message_id, name, version, graph, input, state, revision_note, error, created_at, finished_at, trigger_id, origin_workflow_run_id, causation_depth, untrusted_input FROM workflow_runs WHERE message_id = $1
 `
 
 func (q *Queries) WorkflowRunForMessage(ctx context.Context, messageID *uuid.UUID) (WorkflowRun, error) {
@@ -1284,7 +1271,6 @@ func (q *Queries) WorkflowRunForMessage(ctx context.Context, messageID *uuid.UUI
 		&i.WorkspaceID,
 		&i.UserID,
 		&i.ChatID,
-		&i.ProjectID,
 		&i.WorkflowID,
 		&i.MessageID,
 		&i.Name,

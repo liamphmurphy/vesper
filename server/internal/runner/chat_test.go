@@ -42,7 +42,7 @@ func (e env) chatRun(id uuid.UUID) store.Run {
 }
 func (e env) startChat(body string) store.ChatSession {
 	e.t.Helper()
-	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Project: "PAY", Title: "Test chat", Message: &runs.ChatMessageInput{Body: body}})
+	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Title: "Test chat", Message: &runs.ChatMessageInput{Body: body}})
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -63,19 +63,16 @@ func TestChatTurnsResumeWithoutTools(t *testing.T) {
 			e := setup(t)
 			reader := e.persona("Read only", false, false)
 			e.setenv("FAKE_HARNESS_MODE", "chat")
-			if err := (&agents.Service{Pool: e.pool}).SetOverride(e.ctx, e.ws, e.me.ID, e.assistant().Handle, "PAY", agentdef.Override{Harness: name, Setup: []string{"exit 79"}, Budget: agentdef.Budget{MaxTurns: 1, MaxRuntime: "3s"}}); err != nil {
+			if err := e.setOverride(agentdef.Override{Harness: name, Setup: []string{"exit 79"}, Budget: agentdef.Budget{MaxTurns: 1, MaxRuntime: "3s"}}); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := e.pool.Exec(e.ctx, "UPDATE projects SET repo_url='https://invalid.example/must-not-clone.git' WHERE key='PAY'"); err != nil {
-				t.Fatal(err)
-			}
-			chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Project: "PAY", Title: "Test chat", PersonaID: &reader.ID, Message: &runs.ChatMessageInput{Body: "First question"}})
+			chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Title: "Test chat", PersonaID: &reader.ID, Message: &runs.ChatMessageInput{Body: "First question"}})
 			if err != nil {
 				t.Fatal(err)
 			}
 			e.until("first chat reply", func() bool { return e.chat(chat.ID).State == "idle" })
 			first := e.chatRun(chat.ID)
-			if first.State != "waiting" || deref(first.WaitReason) != "human_reply" || first.HarnessSessionID == nil || first.Purpose != "chat" || first.TicketID != nil {
+			if first.State != "waiting" || deref(first.WaitReason) != "human_reply" || first.HarnessSessionID == nil || first.Purpose != "chat" {
 				t.Fatalf("first run %+v", first)
 			}
 			spec, err := runs.Spec(first)
@@ -149,7 +146,7 @@ func TestChatTurnsResumeWithoutTools(t *testing.T) {
 func TestChatConcurrentPostsAndQueuedCancel(t *testing.T) {
 	t.Parallel()
 	e := setup(t)
-	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Project: "PAY"})
+	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -268,31 +265,6 @@ func TestChatCancelRunningAndRepost(t *testing.T) {
 	}
 }
 
-func TestChatDoesNotOccupyTicketDispatchSlot(t *testing.T) {
-	t.Parallel()
-	e := setup(t)
-	chat := e.startChat("Question")
-	chatRun := e.chatRun(chat.ID)
-	if _, err := e.pool.Exec(e.ctx, "UPDATE runs SET state='running' WHERE id=$1", chatRun.ID); err != nil {
-		t.Fatal(err)
-	}
-	e.dispatch("PAY-214")
-	ticket := e.run("PAY-214")
-	if _, err := e.pool.Exec(e.ctx, "UPDATE runs SET resolved_spec=jsonb_set(resolved_spec,'{max_concurrency}','1') WHERE id=$1", ticket.ID); err != nil {
-		t.Fatal(err)
-	}
-	claimed, err := e.q.ClaimQueuedRun(e.ctx, store.ClaimQueuedRunParams{})
-	if err != nil || claimed.ID != ticket.ID {
-		t.Fatalf("chat blocked ticket dispatch: %+v %v", claimed, err)
-	}
-	// Conversely, an occupied ticket slot cannot block another chat turn.
-	other := e.startChat("Another question")
-	claimed, err = e.q.ClaimQueuedRun(e.ctx, store.ClaimQueuedRunParams{})
-	if err != nil || claimed.ID != *other.CurrentRunID {
-		t.Fatalf("ticket blocked chat dispatch: %+v %v", claimed, err)
-	}
-}
-
 func TestChatFailureAndRuntimeLeaveChatUsable(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, body, runtime string }{{"quota", "quota", ""}, {"runtime", "slow", "150ms"}} {
@@ -300,7 +272,7 @@ func TestChatFailureAndRuntimeLeaveChatUsable(t *testing.T) {
 			e := setup(t)
 			e.setenv("FAKE_HARNESS_MODE", "chat")
 			if tc.runtime != "" {
-				if err := (&agents.Service{Pool: e.pool}).SetOverride(e.ctx, e.ws, e.me.ID, e.assistant().Handle, "PAY", agentdef.Override{Budget: agentdef.Budget{MaxRuntime: tc.runtime}}); err != nil {
+				if err := e.setOverride(agentdef.Override{Budget: agentdef.Budget{MaxRuntime: tc.runtime}}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -333,21 +305,17 @@ func TestChatValidationAndArchivedConflict(t *testing.T) {
 	t.Parallel()
 	e := setup(t)
 	for _, body := range []string{" ", strings.Repeat("é", 100001)} {
-		_, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Project: "PAY", Message: &runs.ChatMessageInput{Body: body}})
+		_, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Message: &runs.ChatMessageInput{Body: body}})
 		var validation *apperr.ValidationError
 		if !errors.As(err, &validation) || validation.Field != "body" {
 			t.Fatalf("invalid body error: %v", err)
 		}
 	}
-	p, err := e.q.GetProjectByKey(e.ctx, store.GetProjectByKeyParams{WorkspaceID: e.ws, Key: "PAY"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	chats, err := e.q.ListChatSessions(e.ctx, store.ListChatSessionsParams{WorkspaceID: e.ws, ProjectID: &p.ID, CreatedBy: e.me.ID, Limit: 20})
+	chats, err := e.q.ListChatSessions(e.ctx, store.ListChatSessionsParams{WorkspaceID: e.ws, CreatedBy: e.me.ID, Limit: 20})
 	if err != nil || len(chats) != 0 {
 		t.Fatalf("invalid first message left chat records: %+v %v", chats, err)
 	}
-	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Project: "PAY"})
+	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -430,13 +398,13 @@ func TestChatTurnCitations(t *testing.T) {
 	var anchor, label string
 	err := e.pool.QueryRow(e.ctx, `SELECT a.id, s.anchor, v.label FROM artifacts a JOIN artifact_versions v ON v.id = a.current_version_id
 		JOIN artifact_sections s ON s.version_id = v.id
-		WHERE a.type = 'prd' AND a.project_id = (SELECT id FROM projects WHERE key = 'PAY') ORDER BY a.id, s.position LIMIT 1`).Scan(&art, &anchor, &label)
+		WHERE a.type = 'prd' ORDER BY a.id, s.position LIMIT 1`).Scan(&art, &anchor, &label)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// A read from before the turn (e.g. an earlier segment) must not be cited.
 	if _, err := e.pool.Exec(e.ctx, `INSERT INTO artifact_reads (version_id, agent_id, run_id, read_at)
-		SELECT current_version_id, $2, NULL, now() - interval '1 hour' FROM artifacts WHERE id = $1`, art, e.atlas.ID); err != nil {
+		SELECT current_version_id, $2, NULL, now() - interval '1 hour' FROM artifacts WHERE id = $1`, art, e.assistant().ID); err != nil {
 		t.Fatal(err)
 	}
 	chat := e.startChat("read " + art.String() + " " + anchor)
@@ -491,7 +459,7 @@ func TestChatOpeningLinePersists(t *testing.T) {
 	e.setenv("FAKE_HARNESS_MODE", "chat-read")
 	e.setenv("FAKE_HARNESS_OPENING", "Let me read that for you.")
 	var art uuid.UUID
-	if err := e.pool.QueryRow(e.ctx, `SELECT id FROM artifacts WHERE type = 'prd' AND project_id = (SELECT id FROM projects WHERE key = 'PAY') LIMIT 1`).Scan(&art); err != nil {
+	if err := e.pool.QueryRow(e.ctx, `SELECT id FROM artifacts WHERE type = 'prd' LIMIT 1`).Scan(&art); err != nil {
 		t.Fatal(err)
 	}
 	chat := e.startChat("read " + art.String())
@@ -521,7 +489,30 @@ func TestChatOpeningLinePersists(t *testing.T) {
 }
 
 func (e env) setOverride(o agentdef.Override) error {
-	return (&agents.Service{Pool: e.pool}).SetOverride(e.ctx, e.ws, e.me.ID, e.assistant().Handle, "PAY", o)
+	a := e.assistant()
+	spec, v, err := agents.CurrentSpec(e.ctx, e.q, a)
+	if err != nil {
+		return err
+	}
+	res := agentdef.Resolve(spec, &o)
+	spec.Harness = res.Harness
+	spec.Model = res.Model
+	spec.Instructions = res.Instructions
+	spec.Budget = res.Budget
+	spec.MCPServers = res.MCPServers
+	spec.Skills = res.Skills
+	for k, m := range o.Scopes {
+		if spec.Scopes == nil {
+			spec.Scopes = map[string]agentdef.Mode{}
+		}
+		spec.Scopes[k] = m
+	}
+	raw, err := json.Marshal(spec)
+	if err != nil {
+		return err
+	}
+	_, err = e.pool.Exec(e.ctx, `UPDATE agent_definition_versions SET spec = $1 WHERE id = $2`, raw, v.ID)
+	return err
 }
 
 func (e env) workspace(run store.Run) string {

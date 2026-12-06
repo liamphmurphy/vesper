@@ -5,7 +5,7 @@ private let P1 = "6a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
 private let P2 = "0f9a3c1e-2b4d-4e6f-8a1b-3c5d7e9f1a2b"
 
 private func mkRun(_ id: String, _ edit: (inout RunSummary) -> Void = { _ in }) -> RunSummary {
-    var r = RunSummary(id: id, state: "running", purpose: "ticket", ticketKey: "PAY-1", workTitle: "Work \(id)", agent: AgentRef(name: "Pike"))
+    var r = RunSummary(id: id, state: "running", purpose: "scheduled", workTitle: "Work \(id)", agent: AgentRef(name: "Pike"))
     edit(&r)
     return r
 }
@@ -35,16 +35,16 @@ final class TrayModelTests: XCTestCase {
     func testBuildTrayMenuListsStatusNeedsYouRunningAndActionsInOrder() {
         let menu = TrayModel.buildTrayMenu(TrayMenuInput(
             health: running, localStack: true,
-            items: [item("1") { $0.ticketKey = "PAY-2" }, item("2")],
+            items: [item("1"), item("2")],
             runs: [mkRun("r1"), mkRun("r2") { $0.purpose = "chat" }, mkRun("r3") { $0.state = "paused" }],
             quickCapture: ShortcutSetting(enabled: true, shortcut: "Alt+Shift+Space")
         ))
         XCTAssertEqual(labels(menu), [
-            "● Vesper is running", "---", "Needs you (2)", "PAY-2 · Item 1", "Item 2", "---", "Running (2)",
+            "● Vesper is running", "---", "Needs you (2)", "Item 1", "Item 2", "---", "Running (2)",
             "Pike: Work r1", "Pike: Work r3 (paused)", "---", "Open Vesper", "Quick Capture…", "Pause Runs (1)", "---",
             "Restart Stack", "Show Logs…", "---", "Settings…", "Quit Vesper",
         ])
-        XCTAssertEqual(menu.first { $0.label == "PAY-2 · Item 1" }?.action, .openHref("/runs/1"))
+        XCTAssertEqual(menu.first { $0.label == "Item 1" }?.action, .openHref("/runs/1"))
         XCTAssertEqual(menu.first { $0.label == "Pike: Work r1" }?.action, .openHref("/runs/r1"))
     }
 
@@ -114,16 +114,16 @@ final class TrayModelTests: XCTestCase {
 final class DockModelTests: XCTestCase {
     func testDockMenuListsNeedsYouNewChatsPerPersonaAndCapture() {
         let menu = DockModel.buildDockMenu(DockMenuInput(
-            items: [item("1") { $0.ticketKey = "PAY-2" }, item("2") { $0.read = true }],
+            items: [item("1"), item("2") { $0.read = true }],
             personas: [PersonaSummary(id: P1, name: "Meow"), PersonaSummary(id: P2, name: "Elminster")],
             screenshot: true
         ))
         XCTAssertEqual(labels(menu), [
-            "Needs you (1)", "PAY-2 · Item 1", "---", "New Chat", "New Chat with Meow", "New Chat with Elminster", "---",
+            "Needs you (1)", "Item 1", "---", "New Chat", "New Chat with Meow", "New Chat with Elminster", "---",
             "Quick Capture…", "Screenshot to Chat…",
         ])
         XCTAssertEqual(menu.first { $0.label == "New Chat with Meow" }?.action, .openHref("/chat?new&persona=\(P1)"))
-        XCTAssertEqual(menu.first { $0.label == "PAY-2 · Item 1" }?.action, .openHref("/runs/1"))
+        XCTAssertEqual(menu.first { $0.label == "Item 1" }?.action, .openHref("/runs/1"))
     }
 
     func testDockMenuCapsItemsAndPersonasDropsBadIdsAndHidesEmptySections() {

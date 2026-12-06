@@ -90,7 +90,7 @@ func TestChatMessageSuggestedPromptsAndPersonaToggle(t *testing.T) {
 		t.Fatal(err)
 	}
 	propChat, err := e.runs.StartChat(ctx, ws, e.me.ID, runs.ChatInput{
-		Project: "PAY", PersonaID: &maker.ID, Message: &runs.ChatMessageInput{Body: "propose a roleplay persona"},
+		PersonaID: &maker.ID, Message: &runs.ChatMessageInput{Body: "propose a roleplay persona"},
 	})
 	if err != nil {
 		t.Fatal(err)

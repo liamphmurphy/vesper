@@ -75,27 +75,22 @@ func (q *Queries) DeleteSecret(ctx context.Context, arg DeleteSecretParams) (int
 }
 
 const findSecret = `-- name: FindSecret :one
-SELECT id, workspace_id, project_id, name, grants_scope, nonce, ciphertext, created_by_user_id, created_at, updated_at, last_used_at FROM secrets
+SELECT id, workspace_id, name, grants_scope, nonce, ciphertext, created_by_user_id, created_at, updated_at, last_used_at FROM secrets
 WHERE workspace_id = $1 AND name = $2
-  AND (project_id IS NULL OR project_id = $3)
-ORDER BY project_id IS NULL
 LIMIT 1
 `
 
 type FindSecretParams struct {
 	WorkspaceID uuid.UUID
 	Name        string
-	ProjectID   *uuid.UUID
 }
 
-// A project's own secret beats the workspace one.
 func (q *Queries) FindSecret(ctx context.Context, arg FindSecretParams) (Secret, error) {
-	row := q.db.QueryRow(ctx, findSecret, arg.WorkspaceID, arg.Name, arg.ProjectID)
+	row := q.db.QueryRow(ctx, findSecret, arg.WorkspaceID, arg.Name)
 	var i Secret
 	err := row.Scan(
 		&i.ID,
 		&i.WorkspaceID,
-		&i.ProjectID,
 		&i.Name,
 		&i.GrantsScope,
 		&i.Nonce,
@@ -146,24 +141,19 @@ func (q *Queries) ListAgentTokens(ctx context.Context, agentID uuid.UUID) ([]Age
 }
 
 const listSecrets = `-- name: ListSecrets :many
-SELECT s.id, s.project_id, s.name, s.grants_scope, s.created_at, s.updated_at, s.last_used_at,
-       p.key AS project_key, p.name AS project_name, p.color AS project_color
-FROM secrets s LEFT JOIN projects p ON p.id = s.project_id
-WHERE s.workspace_id = $1
-ORDER BY s.project_id NULLS FIRST, s.name
+SELECT id, name, grants_scope, created_at, updated_at, last_used_at
+FROM secrets
+WHERE workspace_id = $1
+ORDER BY name
 `
 
 type ListSecretsRow struct {
-	ID           uuid.UUID
-	ProjectID    *uuid.UUID
-	Name         string
-	GrantsScope  *string
-	CreatedAt    time.Time
-	UpdatedAt    time.Time
-	LastUsedAt   *time.Time
-	ProjectKey   *string
-	ProjectName  *string
-	ProjectColor *string
+	ID          uuid.UUID
+	Name        string
+	GrantsScope *string
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+	LastUsedAt  *time.Time
 }
 
 func (q *Queries) ListSecrets(ctx context.Context, workspaceID uuid.UUID) ([]ListSecretsRow, error) {
@@ -177,15 +167,11 @@ func (q *Queries) ListSecrets(ctx context.Context, workspaceID uuid.UUID) ([]Lis
 		var i ListSecretsRow
 		if err := rows.Scan(
 			&i.ID,
-			&i.ProjectID,
 			&i.Name,
 			&i.GrantsScope,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.LastUsedAt,
-			&i.ProjectKey,
-			&i.ProjectName,
-			&i.ProjectColor,
 		); err != nil {
 			return nil, err
 		}
@@ -279,7 +265,7 @@ func (q *Queries) SecretExists(ctx context.Context, arg SecretExistsParams) (boo
 }
 
 const secretVersion = `-- name: SecretVersion :one
-SELECT encode(nonce, 'hex') FROM secrets WHERE workspace_id = $1 AND name = $2 AND project_id IS NULL
+SELECT encode(nonce, 'hex') FROM secrets WHERE workspace_id = $1 AND name = $2
 `
 
 type SecretVersionParams struct {
@@ -316,18 +302,17 @@ func (q *Queries) TouchSecret(ctx context.Context, id uuid.UUID) error {
 }
 
 const upsertSecret = `-- name: UpsertSecret :one
-INSERT INTO secrets (id, workspace_id, project_id, name, grants_scope, nonce, ciphertext, created_by_user_id)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-ON CONFLICT (workspace_id, coalesce(project_id, '00000000-0000-0000-0000-000000000000'::uuid), name) DO UPDATE
+INSERT INTO secrets (id, workspace_id, name, grants_scope, nonce, ciphertext, created_by_user_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
+ON CONFLICT (workspace_id, name) DO UPDATE
 SET grants_scope = EXCLUDED.grants_scope, nonce = EXCLUDED.nonce, ciphertext = EXCLUDED.ciphertext,
     created_by_user_id = EXCLUDED.created_by_user_id
-RETURNING id, workspace_id, project_id, name, grants_scope, nonce, ciphertext, created_by_user_id, created_at, updated_at, last_used_at
+RETURNING id, workspace_id, name, grants_scope, nonce, ciphertext, created_by_user_id, created_at, updated_at, last_used_at
 `
 
 type UpsertSecretParams struct {
 	ID              uuid.UUID
 	WorkspaceID     uuid.UUID
-	ProjectID       *uuid.UUID
 	Name            string
 	GrantsScope     *string
 	Nonce           []byte
@@ -339,7 +324,6 @@ func (q *Queries) UpsertSecret(ctx context.Context, arg UpsertSecretParams) (Sec
 	row := q.db.QueryRow(ctx, upsertSecret,
 		arg.ID,
 		arg.WorkspaceID,
-		arg.ProjectID,
 		arg.Name,
 		arg.GrantsScope,
 		arg.Nonce,
@@ -350,7 +334,6 @@ func (q *Queries) UpsertSecret(ctx context.Context, arg UpsertSecretParams) (Sec
 	err := row.Scan(
 		&i.ID,
 		&i.WorkspaceID,
-		&i.ProjectID,
 		&i.Name,
 		&i.GrantsScope,
 		&i.Nonce,

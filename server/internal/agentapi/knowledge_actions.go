@@ -131,7 +131,7 @@ func restorePageVersion(ctx context.Context, d Deps, c agents.Caller, in Restore
 	if old.State != artifacts.Published {
 		return nil, apperr.Invalid("version_id", "only a published version can be restored, not a suggestion")
 	}
-	scopes, _, err := scopesFor(ctx, d, c, "")
+	scopes, _, err := scopesFor(ctx, d, c)
 	if err != nil {
 		return nil, err
 	}

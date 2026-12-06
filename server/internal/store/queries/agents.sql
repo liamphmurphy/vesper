@@ -23,26 +23,6 @@ UPDATE agents SET name = $2, role = $3, specialty = $4, color_index = $5, model 
   max_concurrency = $7, current_definition_version_id = $8
 WHERE id = $1 RETURNING *;
 
--- name: UpsertOverride :one
-INSERT INTO agent_project_overrides (agent_id, project_id, spec, updated_by_user_id)
-VALUES ($1, $2, $3, $4)
-ON CONFLICT (agent_id, project_id) DO UPDATE
-SET spec = EXCLUDED.spec, updated_by_user_id = EXCLUDED.updated_by_user_id,
-    version = agent_project_overrides.version + 1
-RETURNING *;
-
--- name: DeleteOverride :execrows
-DELETE FROM agent_project_overrides WHERE agent_id = $1 AND project_id = $2;
-
--- name: GetOverride :one
-SELECT * FROM agent_project_overrides WHERE agent_id = $1 AND project_id = $2;
-
--- name: ListOverrides :many
-SELECT o.*, p.key AS project_key, p.name AS project_name, p.color AS project_color
-FROM agent_project_overrides o JOIN projects p ON p.id = o.project_id
-WHERE o.agent_id = $1
-ORDER BY p.created_at;
-
 -- name: ArchiveAgent :exec
 UPDATE agents SET archived_at = now() WHERE id = $1;
 

@@ -16,8 +16,8 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/store"
 )
 
-// workflowTools is a workflow step's default MCP surface: read its project, then report.
-var workflowTools = []string{"submit_workflow_output", "search_knowledge", "read_page", "read_artifact", "get_ticket", "get_backlinks"}
+// workflowTools is a workflow step's default MCP surface: read knowledge, then report.
+var workflowTools = []string{"submit_workflow_output", "search_knowledge", "read_page", "read_artifact", "get_backlinks"}
 
 // workflowWebTools is the surface of a step that reads the web: it can't also
 // read the workspace, so a page's instructions have nothing to carry out.
@@ -69,8 +69,7 @@ func workflowToolsFor(run store.Run) []string {
 	return allowed
 }
 
-// workflowScope is a workflow step's chat scope: like the chat itself, it reads
-// every project, and its chat's project is the default for anything it creates.
+// workflowScope is a workflow step's chat scope.
 func workflowScope(ctx context.Context, d Deps, run store.Run) (*chatScope, error) {
 	wf, err := d.Q.WorkflowRunForAgentRun(ctx, &run.ID)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -79,11 +78,7 @@ func workflowScope(ctx context.Context, d Deps, run store.Run) (*chatScope, erro
 	if err != nil {
 		return nil, err
 	}
-	p, err := runs.OptionalProject(ctx, d.Q, wf.WorkspaceID, wf.ProjectID)
-	if err != nil {
-		return nil, err
-	}
-	return &chatScope{ChatID: wf.ChatID, ProjectKey: p.Key, UserID: wf.UserID}, nil
+	return &chatScope{ChatID: wf.ChatID, UserID: wf.UserID}, nil
 }
 
 func workflowChatScope(ctx context.Context, d Deps, c agents.Caller, tool string) (*chatScope, error) {

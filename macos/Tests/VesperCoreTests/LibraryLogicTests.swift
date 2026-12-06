@@ -187,7 +187,7 @@ final class LibraryLogicTests: XCTestCase {
 
         let agent = API.Actor(name: "Ada", type: .agent)
         let report = API.ArtifactSummary(author: agent, content: .init(contentType: "text/markdown", kind: .init(rawValue: "markdown"), sections: 5, sizeBytes: 10),
-                                         id: "a", summary: "", ticketCount: 0, title: "R", type: .report, updatedAt: "2026-11-07T12:00:00Z", versionLabel: "v2")
+                                         id: "a", summary: "", title: "R", type: .report, updatedAt: "2026-11-07T12:00:00Z", versionLabel: "v2")
         XCTAssertEqual(LibraryLogic.artifactMeta(report), "Generated · 5 sections")
         var file = report
         file.type = .design

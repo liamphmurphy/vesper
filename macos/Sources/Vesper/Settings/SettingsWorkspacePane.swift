@@ -63,10 +63,10 @@ struct SettingsWorkspacePane: View {
                     )
                     .id("compaction")
 
-                    let activeProjects = boot.projects.filter { !$0.archived }
-                    let reposCount = activeProjects.filter { $0.repoUrl?.isEmpty == false }.count
-                    let firstWorkSpaceId = activeProjects.first?.spaceId ?? spacesEntry?.data?.spaces.first(where: { $0.work != nil && !($0.work?.archived ?? true) })?.id
-                    let harnessSecretSet = (secretsEntry?.data?.secrets ?? []).contains { $0.name.hasPrefix("harness:") && $0.project == nil }
+                    let spaces = spacesEntry?.data?.spaces ?? []
+                    let reposCount = spaces.reduce(0) { $0 + ($1.repoCount ?? $1.repositories?.count ?? 0) }
+                    let firstWorkSpaceId = spaces.first(where: { ($0.repoCount ?? $0.repositories?.count ?? 0) > 0 })?.id ?? spaces.first?.id
+                    let harnessSecretSet = (secretsEntry?.data?.secrets ?? []).contains { $0.name.hasPrefix("harness:") }
                     let steps = WorkspaceSetupHelpers.checklist(
                         reposCount: reposCount,
                         firstWorkSpaceId: firstWorkSpaceId,

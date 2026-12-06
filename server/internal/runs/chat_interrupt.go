@@ -105,10 +105,6 @@ func RestartChatSegment(ctx context.Context, q *store.Queries, chat store.ChatSe
 	if err != nil {
 		return false, err
 	}
-	p, err := chatProject(ctx, q, chat)
-	if err != nil || p.Archived {
-		return false, err
-	}
 	outcome := "The chat's session wasn't available on this runner."
 	if _, err = q.SetRunState(ctx, store.SetRunStateParams{ID: run.ID, State: "completed", Outcome: &outcome}); err != nil {
 		return false, err
@@ -128,7 +124,7 @@ func RestartChatSegment(ctx context.Context, q *store.Queries, chat store.ChatSe
 	if chat, err = q.SetChatRunState(ctx, store.SetChatRunStateParams{ID: chat.ID, State: "idle"}); err != nil {
 		return false, err
 	}
-	_, next, nextTurn, err := startClassifiedChatTurn(ctx, q, chat, p.Key, msg.BodyMd, msg.BodyMd, false, false, 0)
+	_, next, nextTurn, err := startClassifiedChatTurn(ctx, q, chat, "", msg.BodyMd, msg.BodyMd, false, false, 0)
 	if err != nil {
 		return false, err
 	}
@@ -151,10 +147,6 @@ func ResumeInterruptedChat(ctx context.Context, q *store.Queries, chatID, runID 
 	if chat.Archived || chat.State == "running" {
 		return nil
 	}
-	p, err := chatProject(ctx, q, chat)
-	if err != nil || p.Archived {
-		return err
-	}
 	msg, err := q.GetChatMessage(ctx, msgID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
@@ -173,7 +165,7 @@ func ResumeInterruptedChat(ctx context.Context, q *store.Queries, chatID, runID 
 	if chat, err = q.SetChatSpeaker(ctx, store.SetChatSpeakerParams{ID: chat.ID, SpeakerPersonaID: speaker, QueuedPersonaIds: queue, RelayTurns: 0, RelayLimit: int32(RelayLimitIn(msg.BodyMd))}); err != nil {
 		return err
 	}
-	_, run, turn, err := startClassifiedChatTurn(ctx, q, chat, p.Key, note+msg.BodyMd, msg.BodyMd, true, false, handoffChars)
+	_, run, turn, err := startClassifiedChatTurn(ctx, q, chat, "", note+msg.BodyMd, msg.BodyMd, true, false, handoffChars)
 	if err != nil {
 		return err
 	}

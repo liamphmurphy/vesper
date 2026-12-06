@@ -69,10 +69,6 @@ func (s *Server) toChats(ctx context.Context, chats []store.ChatSession) ([]api.
 	if err != nil {
 		return nil, err
 	}
-	projects, err := s.Q.ListProjects(ctx, ws)
-	if err != nil {
-		return nil, err
-	}
 	agentRows, err := s.Q.ListAllAgents(ctx, ws)
 	if err != nil {
 		return nil, err
@@ -282,11 +278,6 @@ func (s *Server) toChats(ctx context.Context, chats []store.ChatSession) ([]api.
 		}
 		if c.AutoModel {
 			item.AutoModel = &c.AutoModel
-		}
-		if c.ProjectID != nil {
-			if i := slices.IndexFunc(projects, func(p store.Project) bool { return p.ID == *c.ProjectID }); i >= 0 {
-				item.Project = &projects[i].Key
-			}
 		}
 		if i := slices.IndexFunc(agentRows, func(a store.Agent) bool { return a.ID == c.AgentID }); i >= 0 {
 			item.Agent = *toAgentRef(agentRows[i])
@@ -617,7 +608,7 @@ func (s *Server) ListChats(ctx context.Context, req api.ListChatsRequestObject) 
 		return nil, err
 	}
 	chats, err := s.Q.ListChatsForUser(ctx, store.ListChatsForUserParams{
-		WorkspaceID: ws, CreatedBy: u.ID, Archived: deref(req.Params.Archived), ScheduledOnly: deref(req.Params.Scheduled), ProjectKey: req.Params.Project,
+		WorkspaceID: ws, CreatedBy: u.ID, Archived: deref(req.Params.Archived), ScheduledOnly: deref(req.Params.Scheduled),
 		PersonaFilter: filter, PersonaID: personaID, SpaceFilter: spaceFilter, SpaceID: spaceID, RowOffset: int32(offset), RowLimit: chatPageSize + 1,
 	})
 	if err != nil {
@@ -699,7 +690,7 @@ func (s *Server) CreateChat(ctx context.Context, req api.CreateChatRequestObject
 		return nil, apperr.Invalid("body", "required")
 	}
 	b := req.Body
-	in := runs.ChatInput{Project: deref(b.Project), Title: deref(b.Title), Model: deref(b.Model), PersonaID: b.PersonaId, RepoURL: deref(b.RepoUrl), RepoURLs: b.RepoUrls, NoRepo: deref(b.NoRepo), TaskID: b.TaskId, Hidden: deref(b.Hidden), Temporary: deref(b.Temporary), SpaceID: b.SpaceId, CommitEmail: deref(b.CommitEmail)}
+	in := runs.ChatInput{Title: deref(b.Title), Model: deref(b.Model), PersonaID: b.PersonaId, RepoURL: deref(b.RepoUrl), RepoURLs: b.RepoUrls, NoRepo: deref(b.NoRepo), TaskID: b.TaskId, Hidden: deref(b.Hidden), Temporary: deref(b.Temporary), SpaceID: b.SpaceId, CommitEmail: deref(b.CommitEmail)}
 	if b.Harness != nil {
 		in.Harness = string(*b.Harness)
 	}
@@ -742,7 +733,6 @@ func (s *Server) UpdateChat(ctx context.Context, req api.UpdateChatRequestObject
 		Revision: int32(req.Body.Revision),
 		Title:    req.Body.Title,
 		Archived: req.Body.Archived,
-		Project:  req.Body.Project,
 		Space:    req.Body.SpaceId,
 	}
 	if req.Body.AutoRolloverTokens.IsSpecified() {

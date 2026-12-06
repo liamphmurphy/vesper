@@ -364,8 +364,6 @@ func SubagentTypes(spec Resolved) []string {
 var EagerVesperTools = []string{
 	// Chats.
 	"set_chat_title", "request_push",
-	// Ticket runs.
-	"claim_ticket", "post_plan", "update_step", "check_criterion", "complete_run",
 	// Shared in-turn subagents.
 	"run_subagent", "run_subagents",
 }

@@ -8,7 +8,7 @@ extension RunLogic {
     /// States a run that was live can end in.
     public static let terminalStates: Set<String> = ["completed", "failed", "blocked", "cancelled"]
     /// Purposes whose end deserves an alert. A chat run ends after every reply, so it would be noise.
-    static let alertPurposes: Set<String> = ["ticket", "planning", "research", "workflow"]
+    static let alertPurposes: Set<String> = ["planning", "research", "workflow"]
 
     /// Finds runs that were live at the previous poll and have now ended, and returns one alert per
     /// run, never twice for the same run (`notified` is updated). Cancelled runs get no alert.
@@ -25,9 +25,9 @@ extension RunLogic {
             notified.insert(id)
             let purpose = after.purpose.isEmpty ? before.purpose : after.purpose
             if after.state == "cancelled" || !alertPurposes.contains(purpose) { continue }
-            let what = [after.workTitle, before.workTitle, after.ticketKey].compactMap { $0 }.first { !$0.isEmpty } ?? "Run"
+            let what = [after.workTitle, before.workTitle].compactMap { $0 }.first { !$0.isEmpty } ?? "Run"
             let verb = after.state == "completed" ? "Run finished" : after.state == "blocked" ? "Run blocked" : "Run failed"
-            let body = [after.agent?.name, after.ticketKey, after.outcome?.trimmingCharacters(in: .whitespacesAndNewlines)]
+            let body = [after.agent?.name, after.outcome?.trimmingCharacters(in: .whitespacesAndNewlines)]
                 .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
             alerts.append(DesktopAlert(
                 title: "\(verb): \(what)",
@@ -36,8 +36,7 @@ extension RunLogic {
                 signature: "run_finished:\(id)",
                 kind: "run_finished",
                 itemId: "",
-                runId: id,
-                ticketKey: after.ticketKey.flatMap { $0.isEmpty ? nil : $0 }
+                runId: id
             ))
         }
         return alerts

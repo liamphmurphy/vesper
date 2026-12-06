@@ -4,9 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -52,143 +49,6 @@ func (b *svcBackend) Start(ctx context.Context, runID string, spec runner.ExecSp
 	return b.Fake.Start(ctx, runID, spec)
 }
 
-func withServices(e env, key string) {
-	e.t.Helper()
-	svc, _ := json.Marshal([]agentdef.Service{{Name: "postgres", Image: "postgres:17-alpine",
-		Expose: map[string]string{"TEST_DATABASE_URL": "postgres://postgres@postgres:5432/postgres"}}})
-	if _, err := e.pool.Exec(e.ctx, `UPDATE runs SET resolved_spec = jsonb_set(resolved_spec, '{services}', $2::jsonb) WHERE id = $1`, e.run(key).ID, svc); err != nil {
-		e.t.Fatal(err)
-	}
-}
-
-// A turn runs with its services up, sees what they expose, joins their
-// network, and they are stopped when it ends.
-func TestTurnRunsWithItsServices(t *testing.T) {
-	t.Parallel()
-	e := setup(t)
-	b := &svcBackend{Fake: e.runner.Backend.(*runner.Fake)}
-	e.runner.Backend = b
-	e.dispatch("PAY-214")
-	withServices(e, "PAY-214")
-	e.until("waiting for approval", e.state("PAY-214=waiting"))
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if len(b.started) != 1 || b.stopped != 1 {
-		t.Fatalf("services started %v, stopped %d times", b.started, b.stopped)
-	}
-	if b.turnEnv["TEST_DATABASE_URL"] != "postgres://postgres@postgres:5432/postgres" || len(b.turnNets) != 1 || b.turnNets[0] != "net-"+b.started[0] {
-		t.Fatalf("turn env %q networks %v", b.turnEnv["TEST_DATABASE_URL"], b.turnNets)
-	}
-	if evs := e.eventTypes(e.run("PAY-214").ID); !strings.Contains(evs, "lifecycle:services_ready") {
-		t.Fatalf("no services_ready event: %s", evs)
-	}
-}
-
-// A service that can't start fails the run, saying which and why.
-func TestTurnFailsWhenItsServicesDont(t *testing.T) {
-	t.Parallel()
-	e := setup(t)
-	b := &svcBackend{Fake: e.runner.Backend.(*runner.Fake), fail: errors.New("service postgres: exited with code 1")}
-	e.runner.Backend = b
-	e.dispatch("PAY-214")
-	withServices(e, "PAY-214")
-	e.until("failed", e.state("PAY-214=failed"))
-	if r := e.run("PAY-214"); r.Outcome == nil || !strings.Contains(*r.Outcome, "Couldn't start the run's services: service postgres") {
-		t.Fatalf("outcome %v", r.Outcome)
-	}
-}
-
-// The fake runner can't start services: the turn runs anyway and says so.
-func TestFakeRunnerSkipsServices(t *testing.T) {
-	t.Parallel()
-	e := setup(t)
-	e.dispatch("PAY-214")
-	withServices(e, "PAY-214")
-	e.until("waiting for approval", e.state("PAY-214=waiting"))
-	if evs := e.eventTypes(e.run("PAY-214").ID); !strings.Contains(evs, "lifecycle:services_skipped") {
-		t.Fatalf("no services_skipped event: %s", evs)
-	}
-}
-
-// learnBackend is svcBackend whose turns report a Nix profile, as Docker
-// turns do once the agent installs something.
-type learnBackend struct {
-	*svcBackend
-	manifest []byte
-}
-
-type nixProc struct {
-	runner.Process
-	manifest []byte
-}
-
-func (p nixProc) NixManifest() []byte { return p.manifest }
-
-func (b *learnBackend) Start(ctx context.Context, runID string, spec runner.ExecSpec) (runner.Process, error) {
-	p, err := b.svcBackend.Start(ctx, runID, spec)
-	if err != nil || !strings.HasPrefix(spec.Name, "vesper-turn-") {
-		return p, err
-	}
-	return nixProc{Process: p, manifest: b.manifest}, nil
-}
-
-// A repository nobody configured for Vesper: its CI Postgres becomes the
-// turn's service before the first turn, and a tool the agent installs is
-// remembered for the next run.
-func TestTestEnvironmentIsInferredUsedAndLearned(t *testing.T) {
-	t.Parallel()
-	e := setup(t)
-	repo := t.TempDir()
-	ci := "jobs:\n  test:\n    services:\n      postgres:\n        image: postgres:17-alpine\n        ports: [\"5432:5432\"]\n" +
-		"    env:\n      TEST_DATABASE_URL: postgres://postgres:pw@localhost:5432/postgres\n"
-	if err := os.MkdirAll(filepath.Join(repo, ".github", "workflows"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(repo, ".github", "workflows", "ci.yml"), []byte(ci), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	for _, args := range [][]string{{"init", "-q", "-b", "main"}, {"add", "."}, {"-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "ci"}} {
-		if out, err := exec.Command("git", append([]string{"-C", repo}, args...)...).CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v %s", args, err, out)
-		}
-	}
-	if _, err := e.pool.Exec(e.ctx, "UPDATE projects SET repo_url = $1, default_branch = 'main'", repo); err != nil {
-		t.Fatal(err)
-	}
-	b := &learnBackend{svcBackend: &svcBackend{Fake: e.runner.Backend.(*runner.Fake)},
-		manifest: []byte(`{"version":2,"elements":[{"attrPath":"legacyPackages.x86_64-linux.protobuf","originalUrl":"flake:nixpkgs"}]}`)}
-	e.runner.Backend = b
-	e.dispatch("PAY-214")
-	e.until("waiting for approval", e.state("PAY-214=waiting"))
-
-	b.mu.Lock()
-	dbURL := b.turnEnv["TEST_DATABASE_URL"]
-	b.mu.Unlock()
-	if dbURL != "postgres://postgres:pw@postgres:5432/postgres" {
-		t.Fatalf("turn TEST_DATABASE_URL = %q, want the inferred service by name", dbURL)
-	}
-	row, err := e.q.GetTestEnvironment(e.ctx, store.GetTestEnvironmentParams{WorkspaceID: e.ws, Repo: testenv.RepoKey(repo)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var rec testenv.Recipe
-	if err := json.Unmarshal(row.Recipe, &rec); err != nil {
-		t.Fatal(err)
-	}
-	if len(rec.Services) != 1 || rec.Services[0].Name != "postgres" || strings.Join(rec.NixPackages, ",") != "nixpkgs#protobuf" {
-		t.Fatalf("recipe = %+v", rec)
-	}
-	if len(row.InferredFrom) != 1 || row.LearnedFromRunID == nil || *row.LearnedFromRunID != e.run("PAY-214").ID {
-		t.Fatalf("provenance: inferred from %v, learned from %v", row.InferredFrom, row.LearnedFromRunID)
-	}
-	evs := e.eventTypes(e.run("PAY-214").ID)
-	for _, want := range []string{"lifecycle:test_environment_inferred", "lifecycle:test_environment_learned"} {
-		if !strings.Contains(evs, want) {
-			t.Fatalf("no %s event: %s", want, evs)
-		}
-	}
-}
-
 // overlapBackend is svcBackend whose chat setup waits a while for the
 // services to be started, recording whether they were.
 type overlapBackend struct {
@@ -228,7 +88,7 @@ func codingChatWithRecipe(e env, repo string) uuid.UUID {
 		e.t.Fatal(err)
 	}
 	p := e.persona("Pair", true, false, "https://github.com/acme/app")
-	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Project: "PAY", Title: "Code", PersonaID: &p.ID})
+	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Title: "Code", PersonaID: &p.ID})
 	if err != nil {
 		e.t.Fatal(err)
 	}

@@ -1,6 +1,6 @@
 -- name: WorkspacesWithGitHubToken :many
 -- Workspaces that stored a workspace-wide git:pat, the token the PR feeds use.
-SELECT DISTINCT workspace_id FROM secrets WHERE name = 'git:pat' AND project_id IS NULL;
+SELECT DISTINCT workspace_id FROM secrets WHERE name = 'git:pat';
 
 -- name: UpsertGitHubPRApproval :exec
 -- Only a newer approval moves approved_at, so re-polling the same one changes nothing.

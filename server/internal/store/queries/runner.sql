@@ -2,20 +2,13 @@
 
 -- name: ClaimQueuedRun :one
 -- The oldest queued run whose agent has a free slot (max_concurrency from
--- the frozen definition; waiting runs don't hold a slot). A delegated run is
--- a copy of its parent's agent, bounded by the parent's own parallel limit
--- instead, so it neither needs nor holds a slot. A ticket run whose blocker
--- tickets aren't Done stays queued.
+-- the frozen definition; waiting runs don't hold a slot).
 UPDATE runs SET state = 'starting', runner_id = sqlc.arg(runner_id),
   execution_token = sqlc.narg(execution_token), execution_expires_at = sqlc.narg(execution_expires_at)
 WHERE id = (
   SELECT r.id FROM runs r
   WHERE r.state = 'queued'
-    AND NOT EXISTS (SELECT 1 FROM run_turns b WHERE b.run_id = r.parent_run_id AND (b.status = 'running' OR b.execution_expires_at > now()))
-    AND (r.parent_run_id IS NOT NULL OR NOT EXISTS (
-      SELECT 1 FROM ticket_dependencies d JOIN tickets bt ON bt.id = d.blocker_id
-      WHERE d.ticket_id = r.ticket_id AND bt.status <> 'done'))
-    AND (r.purpose IN ('chat', 'space_coordinator') OR r.parent_run_id IS NOT NULL OR (SELECT count(*) FROM runs o WHERE o.agent_id = r.agent_id AND o.purpose NOT IN ('chat', 'space_coordinator') AND o.parent_run_id IS NULL AND o.state IN ('starting', 'running'))
+    AND (r.purpose IN ('chat', 'space_coordinator') OR (SELECT count(*) FROM runs o WHERE o.agent_id = r.agent_id AND o.purpose NOT IN ('chat', 'space_coordinator') AND o.state IN ('starting', 'running'))
         < greatest(coalesce((r.resolved_spec->>'max_concurrency')::int, 1), 1))
   -- Research waits behind every other kind of run.
   ORDER BY r.purpose IN ('research', 'workflow', 'learning'), r.started_at
@@ -35,11 +28,6 @@ WHERE status = 'pending' AND id = (
   WHERE t.status = 'pending' AND r.mode = 'managed' AND r.state = 'running'
     AND (r.execution_expires_at IS NULL OR r.execution_expires_at <= now())
     AND NOT EXISTS (SELECT 1 FROM run_turns b WHERE b.run_id = t.run_id AND (b.status = 'running' OR b.execution_expires_at > now()))
-    -- A delegated run shares its parent's checkout: wait for the parent's process to exit.
-    AND NOT EXISTS (SELECT 1 FROM run_turns b WHERE b.run_id = r.parent_run_id AND (b.status = 'running' OR b.execution_expires_at > now()))
-    AND NOT EXISTS (
-      SELECT 1 FROM run_turns b JOIN runs c ON c.id = b.run_id
-      WHERE c.parent_run_id = r.id AND (b.status = 'running' OR b.execution_expires_at > now()))
   ORDER BY t.seq
   FOR UPDATE OF t SKIP LOCKED
   LIMIT 1
@@ -83,7 +71,7 @@ SELECT host_folder_workspaces FROM workspaces WHERE id = $1;
 UPDATE workspaces SET host_folder_workspaces = $2, updated_at = now() WHERE id = $1;
 
 -- name: WorkspaceRunnerSettings :one
-SELECT host_folder_workspaces, max_concurrent_subagents, max_parallel_delegations, subagent_tier_routing, subagent_tier_models, default_auto_rollover_tokens
+SELECT host_folder_workspaces, max_concurrent_subagents, subagent_tier_routing, subagent_tier_models, default_auto_rollover_tokens
 FROM workspaces
 WHERE id = $1;
 
@@ -99,7 +87,6 @@ WHERE id = $1;
 UPDATE workspaces
 SET host_folder_workspaces = coalesce(sqlc.narg(host_folder_workspaces)::boolean, host_folder_workspaces),
     max_concurrent_subagents = coalesce(sqlc.narg(max_concurrent_subagents)::int, max_concurrent_subagents),
-    max_parallel_delegations = coalesce(sqlc.narg(max_parallel_delegations)::int, max_parallel_delegations),
     subagent_tier_routing = coalesce(sqlc.narg(subagent_tier_routing)::boolean, subagent_tier_routing),
     subagent_tier_models = coalesce(sqlc.narg(subagent_tier_models)::jsonb, subagent_tier_models),
     updated_at = now()
@@ -138,7 +125,7 @@ WHERE status = 'running' AND (
   AND run_id IN (SELECT id FROM runs WHERE state <> 'paused');
 
 -- name: StrandedRuns :many
--- Managed runs left running with no turn to execute and no live delegated run:
+-- Managed runs left running with no turn to execute:
 -- a runner shut down mid-turn and finished the turn instead of leaving it for
 -- RequeueInterrupted. Only this runner's and dead runners' runs, since a live
 -- runner may be between a turn and its follow-up.
@@ -148,8 +135,7 @@ WHERE r.mode = 'managed' AND r.state = 'running' AND r.purpose NOT IN ('chat', '
     OR r.runner_id NOT IN (SELECT id FROM runners WHERE heartbeat_at > now() - interval '45 seconds'))
   AND NOT EXISTS (SELECT 1 FROM run_turns t WHERE t.run_id = r.id AND t.status IN ('pending', 'running'))
   AND (r.execution_expires_at IS NULL OR r.execution_expires_at <= now())
-  AND NOT EXISTS (SELECT 1 FROM run_turns t WHERE t.run_id = r.id AND t.execution_expires_at > now())
-  AND NOT EXISTS (SELECT 1 FROM runs c WHERE c.parent_run_id = r.id AND c.state NOT IN ('completed', 'failed', 'cancelled'));
+  AND NOT EXISTS (SELECT 1 FROM run_turns t WHERE t.run_id = r.id AND t.execution_expires_at > now());
 
 -- name: RequeueStarting :exec
 UPDATE runs SET state = 'queued', execution_token = NULL, execution_expires_at = NULL
@@ -225,30 +211,13 @@ SELECT count(*)::int FROM runs WHERE state IN ('starting', 'running') AND purpos
 SELECT count(*)::int FROM runs WHERE state = 'queued';
 
 -- name: SecretsForRun :many
--- Workspace secrets plus the project's own; a project secret shadows the
--- workspace one with the same name.
-SELECT DISTINCT ON (name) id, name, grants_scope, project_id FROM secrets
-WHERE workspace_id = $1 AND (project_id IS NULL OR project_id = sqlc.narg(project_id))
-ORDER BY name, project_id NULLS LAST;
-
--- name: TicketsWithOpenPRs :many
-SELECT t.id, t.workspace_id, t.key, t.epic_id, t.pr_url, t.pr_number, t.pr_state, t.status, t.project_id
-FROM tickets t
-WHERE t.pr_url IS NOT NULL AND coalesce(t.pr_state, 'open') IN ('draft', 'open')
-  AND (t.pr_synced_at IS NULL OR t.pr_synced_at < now() - make_interval(secs => sqlc.arg(min_age_s)::int))
-ORDER BY t.pr_synced_at NULLS FIRST
-LIMIT 50;
-
--- name: UpdatePRSync :exec
-UPDATE tickets SET pr_state = $2, pr_additions = $3, pr_deletions = $4, pr_synced_at = now(),
-  pr_closed_unmerged = $5
-WHERE id = $1;
-
--- name: TouchPRSync :exec
-UPDATE tickets SET pr_synced_at = now() WHERE id = $1;
+-- Workspace secrets for a run.
+SELECT DISTINCT ON (name) id, name, grants_scope FROM secrets
+WHERE workspace_id = $1
+ORDER BY name;
 
 -- name: PushRequestsWithOpenPRs :many
-SELECT p.id, p.workspace_id, p.chat_id, p.repo_url, p.branch, p.run_id, p.pr_url, p.pr_number, p.pr_state, cs.project_id
+SELECT p.id, p.workspace_id, p.chat_id, p.repo_url, p.branch, p.run_id, p.pr_url, p.pr_number, p.pr_state
 FROM push_requests p
 JOIN chat_sessions cs ON cs.id = p.chat_id
 WHERE p.pr_url IS NOT NULL AND coalesce(p.pr_state, 'open') IN ('draft', 'open')
@@ -258,7 +227,7 @@ LIMIT 50;
 
 -- name: SpacePushRequestsWithOpenPRs :many
 -- Open PRs in one space for on-demand refresh (bypasses min_age_s).
-SELECT p.id, p.workspace_id, p.chat_id, p.repo_url, p.branch, p.run_id, p.pr_url, p.pr_number, p.pr_state, cs.project_id
+SELECT p.id, p.workspace_id, p.chat_id, p.repo_url, p.branch, p.run_id, p.pr_url, p.pr_number, p.pr_state
 FROM push_requests p
 JOIN chat_sessions cs ON cs.id = p.chat_id
 WHERE cs.space_id = @space_id AND cs.workspace_id = @workspace_id AND cs.created_by = @user_id
@@ -297,20 +266,17 @@ ORDER BY r.checkpoint_error IS NOT NULL -- a stuck checkpoint must not starve th
 LIMIT 20;
 
 -- name: RunnerEnvironments :many
--- Latest observed setup per runner and project, or the exact run requested.
+-- Latest observed setup per runner, or the exact run requested.
 SELECT * FROM (
-  SELECT DISTINCT ON (coalesce(nullif(e.payload->>'runner_id', ''), r.runner_id, ''), t.project_id)
+  SELECT DISTINCT ON (coalesce(nullif(e.payload->>'runner_id', ''), r.runner_id, ''))
     r.id AS run_id, coalesce(nullif(e.payload->>'runner_id', ''), r.runner_id, '')::text AS runner_id,
-    e.at AS recorded_at, e.payload,
-    t.key AS ticket_key, p.key AS project_key, p.name AS project_name
+    e.at AS recorded_at, e.payload
   FROM run_events e
   JOIN runs r ON r.id = e.run_id
-  JOIN tickets t ON t.id = r.ticket_id
-  JOIN projects p ON p.id = t.project_id
   WHERE r.workspace_id = sqlc.arg(workspace_id)
     AND e.type = 'lifecycle' AND e.payload->>'state' = 'environment_snapshot'
     AND (sqlc.narg(run_id)::uuid IS NULL OR r.id = sqlc.narg(run_id))
-  ORDER BY coalesce(nullif(e.payload->>'runner_id', ''), r.runner_id, ''), t.project_id, e.at DESC, e.seq DESC
+  ORDER BY coalesce(nullif(e.payload->>'runner_id', ''), r.runner_id, ''), e.at DESC, e.seq DESC
 ) AS snapshots
 ORDER BY recorded_at DESC
 LIMIT 50;
@@ -353,20 +319,6 @@ UPDATE runs SET checkpoint_branch = sqlc.narg(branch), checkpoint_at = now(), ch
 -- name: SetRunCheckpointError :exec
 UPDATE runs SET checkpoint_error = sqlc.arg(error) WHERE id = sqlc.arg(id);
 
--- name: RunsToCheckpoint :many
--- Earlier ended runs of a ticket whose workspace has not been checkpointed; a new run on the ticket would otherwise start without them.
-SELECT id FROM runs
-WHERE ticket_id = sqlc.arg(ticket_id) AND id <> sqlc.arg(id) AND parent_run_id IS NULL AND purpose = 'ticket'
-  AND state IN ('completed', 'failed', 'cancelled') AND workspace_volume IS NOT NULL AND checkpoint_at IS NULL
-ORDER BY started_at;
-
--- name: LatestTicketCheckpoint :one
--- The checkpoint a new run on the ticket recovers from: only the latest earlier
--- run's, since a later run that left no checkpoint has superseded older ones.
-SELECT coalesce(checkpoint_branch, '')::text FROM runs
-WHERE ticket_id = sqlc.arg(ticket_id) AND id <> sqlc.arg(id) AND parent_run_id IS NULL AND purpose = 'ticket'
-ORDER BY started_at DESC LIMIT 1;
-
 -- name: RunToolOutputBytes :one
 -- What filled a run's context: its turns' tool output bytes, by group.
 SELECT
@@ -374,25 +326,6 @@ SELECT
   coalesce(sum((usage->>'shell_output_bytes')::bigint), 0)::bigint AS shell_output_bytes,
   coalesce(sum((usage->>'other_output_bytes')::bigint), 0)::bigint AS other_output_bytes
 FROM run_turns WHERE run_id = $1;
-
--- name: ClaimChecksRun :one
--- A delegated run that called complete_run and waits on its checks, once its
--- harness process has exited: this runner leases it to check the result. Only
--- runs this runner or a dead runner last held.
-UPDATE runs SET runner_id = sqlc.arg(runner_id),
-  execution_token = sqlc.narg(execution_token), execution_expires_at = sqlc.narg(execution_expires_at)
-WHERE id = (
-  SELECT r.id FROM runs r
-  WHERE r.state = 'waiting' AND r.wait_reason = 'checks' AND r.parent_run_id IS NOT NULL
-    AND (r.execution_expires_at IS NULL OR r.execution_expires_at <= now())
-    AND (r.runner_id = sqlc.arg(runner_id) OR r.runner_id IS NULL
-      OR r.runner_id NOT IN (SELECT id FROM runners WHERE heartbeat_at > now() - interval '45 seconds'))
-    AND NOT EXISTS (SELECT 1 FROM run_turns b WHERE b.run_id = r.id AND (b.status = 'running' OR b.execution_expires_at > now()))
-  ORDER BY r.started_at
-  LIMIT 1
-  FOR UPDATE SKIP LOCKED
-)
-RETURNING *;
 
 -- name: WorkspaceImageEngine :one
 SELECT image_engine FROM workspaces WHERE id = $1;

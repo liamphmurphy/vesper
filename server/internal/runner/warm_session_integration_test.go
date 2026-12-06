@@ -69,7 +69,6 @@ for raw in sys.stdin:
 	fakeBackend.Bins["claude"] = scriptPath
 
 	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{
-		Project: "PAY",
 		Title:   "Warm voice test",
 		Message: &runs.ChatMessageInput{Body: "first spoken question", Voice: true},
 	})

@@ -85,7 +85,7 @@ func (q *Queries) MarkCheckpointRecovered(ctx context.Context, arg MarkCheckpoin
 }
 
 const openChatCheckpoints = `-- name: OpenChatCheckpoints :many
-SELECT id, workspace_id, run_id, chat_id, ticket_id, repo_url, branch, commit_sha, tree_sha, source_branch, has_uncommitted, recovered_by_run_id, last_checked_pr_sha, created_at, deleted_at FROM run_checkpoints
+SELECT id, workspace_id, run_id, chat_id, repo_url, branch, commit_sha, tree_sha, source_branch, has_uncommitted, recovered_by_run_id, last_checked_pr_sha, created_at, deleted_at FROM run_checkpoints
 WHERE chat_id = $1::uuid AND repo_url = $2 AND deleted_at IS NULL
 ORDER BY created_at, id
 `
@@ -109,49 +109,6 @@ func (q *Queries) OpenChatCheckpoints(ctx context.Context, arg OpenChatCheckpoin
 			&i.WorkspaceID,
 			&i.RunID,
 			&i.ChatID,
-			&i.TicketID,
-			&i.RepoUrl,
-			&i.Branch,
-			&i.CommitSha,
-			&i.TreeSha,
-			&i.SourceBranch,
-			&i.HasUncommitted,
-			&i.RecoveredByRunID,
-			&i.LastCheckedPrSha,
-			&i.CreatedAt,
-			&i.DeletedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const openTicketCheckpoints = `-- name: OpenTicketCheckpoints :many
-SELECT id, workspace_id, run_id, chat_id, ticket_id, repo_url, branch, commit_sha, tree_sha, source_branch, has_uncommitted, recovered_by_run_id, last_checked_pr_sha, created_at, deleted_at FROM run_checkpoints
-WHERE ticket_id = $1::uuid AND deleted_at IS NULL
-ORDER BY created_at, id
-`
-
-func (q *Queries) OpenTicketCheckpoints(ctx context.Context, ticketID uuid.UUID) ([]RunCheckpoint, error) {
-	rows, err := q.db.Query(ctx, openTicketCheckpoints, ticketID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []RunCheckpoint{}
-	for rows.Next() {
-		var i RunCheckpoint
-		if err := rows.Scan(
-			&i.ID,
-			&i.WorkspaceID,
-			&i.RunID,
-			&i.ChatID,
-			&i.TicketID,
 			&i.RepoUrl,
 			&i.Branch,
 			&i.CommitSha,
@@ -174,8 +131,8 @@ func (q *Queries) OpenTicketCheckpoints(ctx context.Context, ticketID uuid.UUID)
 }
 
 const recordRunCheckpoint = `-- name: RecordRunCheckpoint :exec
-INSERT INTO run_checkpoints (workspace_id, run_id, chat_id, ticket_id, repo_url, branch, commit_sha, tree_sha, source_branch, has_uncommitted)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+INSERT INTO run_checkpoints (workspace_id, run_id, chat_id, repo_url, branch, commit_sha, tree_sha, source_branch, has_uncommitted)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 ON CONFLICT (repo_url, branch) DO UPDATE SET
   run_id = coalesce(EXCLUDED.run_id, run_checkpoints.run_id),
   commit_sha = coalesce(EXCLUDED.commit_sha, run_checkpoints.commit_sha),
@@ -190,7 +147,6 @@ type RecordRunCheckpointParams struct {
 	WorkspaceID    uuid.UUID
 	RunID          *uuid.UUID
 	ChatID         *uuid.UUID
-	TicketID       *uuid.UUID
 	RepoUrl        string
 	Branch         string
 	CommitSha      *string
@@ -204,7 +160,6 @@ func (q *Queries) RecordRunCheckpoint(ctx context.Context, arg RecordRunCheckpoi
 		arg.WorkspaceID,
 		arg.RunID,
 		arg.ChatID,
-		arg.TicketID,
 		arg.RepoUrl,
 		arg.Branch,
 		arg.CommitSha,

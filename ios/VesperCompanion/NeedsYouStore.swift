@@ -145,8 +145,7 @@ final class NeedsYouStore {
     }
 
     func reply(_ item: InboxItem, text: String) async -> Bool {
-        guard let call = NotificationLogic.replyRequest(CompanionNeedsYouLogic.alert(for: item), text) else { return false }
-        return await perform(item.id) { try await $0.send(call) }
+        false
     }
 
     func markDone(_ item: InboxItem) async -> Bool {

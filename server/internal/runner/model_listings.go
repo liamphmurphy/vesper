@@ -113,7 +113,7 @@ func (r *Runner) runModelListing(parent context.Context, ml ModelLister, l store
 			r.Log.Warn("fail model listing", "workspace", l.WorkspaceID, "harness", l.Harness, "err", err)
 		}
 	}
-	login, err := r.Secrets.Reveal(parent, l.WorkspaceID, nil, chatmodels.KeySecret[l.Harness])
+	login, err := r.Secrets.Reveal(parent, l.WorkspaceID, chatmodels.KeySecret[l.Harness])
 	if parent.Err() != nil {
 		return // shutting down: the claim times out and another runner retries
 	}

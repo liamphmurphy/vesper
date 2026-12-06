@@ -518,7 +518,7 @@ func (r *Runner) gitToken(ctx context.Context, c runCtx) (string, error) {
 	if r.Secrets == nil {
 		return "", nil
 	}
-	v, err := r.Secrets.Reveal(ctx, c.run.WorkspaceID, &c.project.ID, "git:pat")
+	v, err := r.Secrets.Reveal(ctx, c.run.WorkspaceID, "git:pat")
 	if errors.Is(err, apperr.ErrNotFound) || errors.Is(err, secrets.ErrNoKey) {
 		return "", nil
 	}

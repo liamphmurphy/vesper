@@ -132,7 +132,7 @@ func (e env) codingChat(bare string) store.ChatSession {
 		e.t.Fatal(err)
 	}
 	p := e.persona("Pair", true, false, "https://github.com/acme/app")
-	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Project: "PAY", Title: "Code", PersonaID: &p.ID})
+	chat, err := e.runs.StartChat(e.ctx, e.ws, e.me.ID, runs.ChatInput{Title: "Code", PersonaID: &p.ID})
 	if err != nil {
 		e.t.Fatal(err)
 	}

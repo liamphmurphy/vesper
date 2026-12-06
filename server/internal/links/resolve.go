@@ -20,8 +20,6 @@ import (
 const (
 	KindArtifact   = "artifact"
 	KindSection    = "section"
-	KindTicket     = "ticket"
-	KindEpic       = "epic"
 	KindAgent      = "agent"
 	KindUnresolved = "unresolved"
 )
@@ -40,10 +38,7 @@ type Target struct {
 	ColorIndex   int        `json:"color_index,omitempty"` // agents
 }
 
-var (
-	ticketKey = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9]{1,9})-(\d+)$`)
-	adrID     = regexp.MustCompile(`(?i)^ADR-(\d+)$`)
-)
+var adrID = regexp.MustCompile(`(?i)^ADR-(\d+)$`)
 
 // NoteHref is the wiki URL for a note path, one escaped segment per folder.
 func NoteHref(path string) string {
@@ -74,14 +69,6 @@ func ArtifactTarget(a store.Artifact, anchor string) Target {
 	return t
 }
 
-func TicketTarget(t store.Ticket) Target {
-	return Target{Kind: KindTicket, ID: &t.ID, Title: t.Title, DisplayID: t.Key, Href: "/tickets/" + t.Key, Status: t.Status}
-}
-
-func EpicTarget(e store.Epic) Target {
-	return Target{Kind: KindEpic, ID: &e.ID, Title: e.Name, Href: "/epics?epic=" + e.ID.String()}
-}
-
 func AgentTarget(a store.Agent) Target {
 	return Target{Kind: KindAgent, ID: &a.ID, Title: a.Name, DisplayID: "@" + a.Handle, Href: "/agents/" + a.Handle, ColorIndex: int(a.ColorIndex)}
 }
@@ -93,8 +80,8 @@ func found(err error) (bool, error) {
 	return err == nil, err
 }
 
-// Resolve finds what a link text points at. Order: @agent, ADR-NNN, ticket
-// key, note path, note title, another artifact's title, epic name, then a
+// Resolve finds what a link text points at. Order: @agent, ADR-NNN,
+// note path, note title, another artifact's title, then a
 // renamed note's old path. Nothing found is an unresolved (ghost) target.
 func Resolve(ctx context.Context, q *store.Queries, ws uuid.UUID, target, anchor string) (Target, error) {
 	// Links indexed before Parse dropped the prefix are stored with it.
@@ -126,12 +113,6 @@ func Resolve(ctx context.Context, q *store.Queries, ws uuid.UUID, target, anchor
 			return ArtifactTarget(a, slug), err
 		}
 	}
-	if ticketKey.MatchString(target) {
-		t, err := q.GetTicketByKey(ctx, store.GetTicketByKeyParams{WorkspaceID: ws, Key: strings.ToUpper(target)})
-		if ok, err := found(err); err != nil || ok {
-			return TicketTarget(t), err
-		}
-	}
 	path := NormalizePath(target)
 	a, err := q.GetNoteByPath(ctx, store.GetNoteByPathParams{WorkspaceID: ws, Path: path, Viewer: pageview.From(ctx).UserID})
 	if ok, err := found(err); err != nil {
@@ -149,10 +130,6 @@ func Resolve(ctx context.Context, q *store.Queries, ws uuid.UUID, target, anchor
 	a, err = q.FindArtifactByTitle(ctx, store.FindArtifactByTitleParams{WorkspaceID: ws, Title: target, Viewer: pageview.From(ctx).UserID})
 	if ok, err := found(err); err != nil || ok {
 		return ArtifactTarget(a, slug), err
-	}
-	e, err := q.FindEpicByName(ctx, store.FindEpicByNameParams{WorkspaceID: ws, Name: target})
-	if ok, err := found(err); err != nil || ok {
-		return EpicTarget(e), err
 	}
 	a, err = q.FindNoteByAlias(ctx, store.FindNoteByAliasParams{WorkspaceID: ws, Path: path, Viewer: pageview.From(ctx).UserID})
 	if ok, err := found(err); err != nil || ok {

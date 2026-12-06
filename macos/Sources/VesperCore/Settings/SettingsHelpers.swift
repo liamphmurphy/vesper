@@ -408,13 +408,8 @@ public enum ProviderSecretsHelpers {
     ]
 
     public static func connectionState(_ secrets: [API.SecretInfo], name: String) -> ProviderConnectionState {
-        let own = secrets.filter { $0.name == name }
-        if let ws = own.first(where: { $0.project == nil }) {
+        if let ws = secrets.first(where: { $0.name == name }) {
             return .set(ws)
-        }
-        let projectNames = own.compactMap { $0.project?.name }
-        if !projectNames.isEmpty {
-            return .projects(projectNames)
         }
         return .unset
     }
@@ -428,7 +423,7 @@ public enum ProviderSecretsHelpers {
     }
 
     public static func otherSecrets(_ secrets: [API.SecretInfo]) -> [API.SecretInfo] {
-        secrets.filter { !connectionNames.contains($0.name) || $0.project != nil }
+        secrets.filter { !connectionNames.contains($0.name) }
     }
 
     public static func savedMessage(name: String) -> String {

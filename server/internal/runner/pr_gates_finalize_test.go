@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/liamphmurphy/vesper/server/internal/agentapi"
+	"github.com/liamphmurphy/vesper/server/internal/agents"
 	"github.com/liamphmurphy/vesper/server/internal/codegraph"
 	"github.com/liamphmurphy/vesper/server/internal/prgates"
 	"github.com/liamphmurphy/vesper/server/internal/seed"
@@ -58,13 +59,13 @@ func TestJobFinalizeSurvivesSlowExecution(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		agents, err := q.ListAllAgents(ctx, me.WorkspaceID)
-		if err != nil || len(agents) == 0 {
-			t.Fatalf("ListAllAgents: %v (%d)", err, len(agents))
+		assistant, err := agents.EnsureAssistant(ctx, q, me.WorkspaceID)
+		if err != nil {
+			t.Fatal(err)
 		}
 		run, err := q.CreateRun(ctx, store.CreateRunParams{
 			WorkspaceID:  me.WorkspaceID,
-			AgentID:      agents[0].ID,
+			AgentID:      assistant.ID,
 			Mode:         "managed",
 			State:        "running",
 			ResolvedSpec: json.RawMessage(`{}`),

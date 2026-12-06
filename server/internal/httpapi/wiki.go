@@ -53,7 +53,7 @@ func (s *Server) ListWikiPages(ctx context.Context, req api.ListWikiPagesRequest
 		kind := pageKind(r.CanvasKind, r.SheetWorkbookID != nil)
 		out.Pages = append(out.Pages, api.WikiPageSummary{
 			Audience: &r.Audience, Id: r.ID, Path: deref(r.Path), Title: r.Title, Author: dir.actor(r.AuthorType, &r.AuthorID),
-			ProjectId: r.ProjectID, UpdatedAt: r.UpdatedAt, Published: r.Published, Suggestions: int(r.Suggestions),
+			UpdatedAt: r.UpdatedAt, Published: r.Published, Suggestions: int(r.Suggestions),
 			Kind: &kind, CanvasId: r.CanvasID, SheetWorkbookId: r.SheetWorkbookID,
 		})
 		out.Suggestions += int(r.Suggestions)
@@ -100,7 +100,7 @@ func (s *Server) noteDetail(ctx context.Context, ws, id uuid.UUID) (api.Artifact
 
 func (s *Server) CreateWikiPage(ctx context.Context, req api.CreateWikiPageRequestObject) (api.CreateWikiPageResponseObject, error) {
 	u, _, ws := me(ctx)
-	in := wiki.Save{Path: deref(req.Body.Path), Audience: string(deref(req.Body.Audience)), Title: req.Body.Title, Properties: artifacts.Properties(deref(req.Body.Properties)), Tags: req.Body.Tags, Aliases: req.Body.Aliases, Body: req.Body.BodyMd, Mode: wiki.ModeCreate, ProjectKey: deref(req.Body.ProjectKey)}
+	in := wiki.Save{Path: deref(req.Body.Path), Audience: string(deref(req.Body.Audience)), Title: req.Body.Title, Properties: artifacts.Properties(deref(req.Body.Properties)), Tags: req.Body.Tags, Aliases: req.Body.Aliases, Body: req.Body.BodyMd, Mode: wiki.ModeCreate}
 	if strings.TrimSpace(in.Body) == "" {
 		// A new page from a ghost link starts with its title.
 		title := links.TitleOf(links.NormalizePath(in.Path))
@@ -405,8 +405,7 @@ func (s *Server) GetWikiCitations(ctx context.Context, req api.GetWikiCitationsR
 	for _, r := range rows {
 		c := api.WikiCitation{
 			RunId: r.RunID, Purpose: api.WikiCitationPurpose(r.Purpose), Reads: int(r.Reads), LastReadAt: r.LastReadAt,
-			Agent:     api.AgentRef{Id: r.AgentID, Name: r.AgentName, Handle: r.AgentHandle, ColorIndex: int(r.AgentColorIndex)},
-			TicketKey: r.TicketKey, TicketTitle: r.TicketTitle,
+			Agent: api.AgentRef{Id: r.AgentID, Name: r.AgentName, Handle: r.AgentHandle, ColorIndex: int(r.AgentColorIndex)},
 		}
 		if id, err := uuid.Parse(r.ChatID); err == nil {
 			c.ChatId = &id

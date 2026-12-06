@@ -5,16 +5,16 @@ import XCTest
 /// go out, and what decodes from what the Go server sends.
 final class GeneratedAPITests: XCTestCase {
     func testPathParametersAreOneEscapedSegment() {
-        let request = API.getTicket(key: "PAY-1/../x y")
+        let request = API.getArtifact(id: "ART-1/../x y")
         XCTAssertEqual(request.method, "GET")
-        XCTAssertEqual(request.path, "/api/v1/tickets/PAY-1%2F..%2Fx%20y")
-        XCTAssertEqual(request.key.resources, ["tickets"])
+        XCTAssertEqual(request.path, "/api/v1/artifacts/ART-1%2F..%2Fx%20y")
+        XCTAssertEqual(request.key.resources, ["artifacts"])
     }
 
     func testQueryKeepsPlusSignsAndSkipsNils() {
-        let request = API.listTickets(status: .inProgress, ready: true, q: "a+b c&d")
-        XCTAssertEqual(request.pathAndQuery, "/api/v1/tickets?status=in_progress&ready=true&q=a%2Bb%20c%26d")
-        XCTAssertEqual(API.listTickets().pathAndQuery, "/api/v1/tickets")
+        let request = API.listArtifacts(type: .spec, q: "a+b c&d")
+        XCTAssertEqual(request.pathAndQuery, "/api/v1/artifacts?type=spec&q=a%2Bb%20c%26d")
+        XCTAssertEqual(API.listArtifacts().pathAndQuery, "/api/v1/artifacts")
     }
 
     func testHeaderParameters() {
@@ -29,27 +29,25 @@ final class GeneratedAPITests: XCTestCase {
     }
 
     func testUnknownEnumValuesStillDecodeAndRoundTrip() throws {
-        let status = try JSONDecoder().decode(API.TicketStatus.self, from: Data(#""someday""#.utf8))
-        XCTAssertEqual(status.rawValue, "someday")
-        XCTAssertFalse(API.TicketStatus.allKnown.contains(status))
-        XCTAssertEqual(String(decoding: try JSONEncoder().encode(status), as: UTF8.self), #""someday""#)
-        XCTAssertEqual(try JSONDecoder().decode(API.TicketStatus.self, from: Data(#""done""#.utf8)), .done)
+        let kind = try JSONDecoder().decode(API.ArtifactType.self, from: Data(#""someday""#.utf8))
+        XCTAssertEqual(kind.rawValue, "someday")
+        XCTAssertFalse(API.ArtifactType.allKnown.contains(kind))
+        XCTAssertEqual(String(decoding: try JSONEncoder().encode(kind), as: UTF8.self), #""someday""#)
+        XCTAssertEqual(try JSONDecoder().decode(API.ArtifactType.self, from: Data(#""spec""#.utf8)), .spec)
     }
 
     func testPatchBodiesTellNullFromAbsent() throws {
-        var patch = API.TicketPatch()
-        patch.dueDate = .null
-        patch.estimatePoints = .value(5)
-        patch.status = .done
+        var patch = API.UpdateArtifactBody()
+        patch.epicId = .null
+        patch.title = "Spec"
         let object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(patch)) as! [String: Any]
-        XCTAssertTrue(object["due_date"] is NSNull, "null clears the field")
-        XCTAssertNil(object["epic_id"], "absent leaves it alone")
-        XCTAssertEqual(object["estimate_points"] as? Int, 5)
-        XCTAssertEqual(object["status"] as? String, "done")
+        XCTAssertTrue(object["epic_id"] is NSNull, "null clears the field")
+        XCTAssertNil(object["summary"], "absent leaves it alone")
+        XCTAssertEqual(object["title"] as? String, "Spec")
 
-        let decoded = try JSONDecoder().decode(API.TicketPatch.self, from: Data(#"{"due_date":null,"title":"x"}"#.utf8))
-        XCTAssertEqual(decoded.dueDate, .null)
-        XCTAssertNil(decoded.epicId)
+        let decoded = try JSONDecoder().decode(API.UpdateArtifactBody.self, from: Data(#"{"epic_id":null,"title":"x"}"#.utf8))
+        XCTAssertEqual(decoded.epicId, .null)
+        XCTAssertNil(decoded.summary)
         XCTAssertEqual(decoded.title, "x")
     }
 
@@ -59,17 +57,17 @@ final class GeneratedAPITests: XCTestCase {
             seen.set(request)
             return (Data(), HTTPURLResponse(url: request.url!, statusCode: 204, httpVersion: nil, headerFields: nil)!)
         }
-        var patch = API.TicketPatch()
+        var patch = API.UpdateArtifactBody()
         patch.title = "New"
         let request = APIRequest<APIEmpty>(
-            method: "PATCH", template: "/tickets/{key}", path: "/api/v1/tickets/PAY-1",
+            method: "PATCH", template: "/artifacts/{id}", path: "/api/v1/artifacts/art-1",
             body: .json(patch), decode: .empty
         )
         let answer = try await client.send(request)
         XCTAssertEqual(answer, APIEmpty())
         let sent = try XCTUnwrap(seen.request)
         XCTAssertEqual(sent.httpMethod, "PATCH")
-        XCTAssertEqual(sent.url?.absoluteString, "http://localhost:8080/api/v1/tickets/PAY-1")
+        XCTAssertEqual(sent.url?.absoluteString, "http://localhost:8080/api/v1/artifacts/art-1")
         XCTAssertEqual(sent.value(forHTTPHeaderField: "Content-Type"), "application/json")
         XCTAssertEqual(String(decoding: sent.httpBody ?? Data(), as: UTF8.self), #"{"title":"New"}"#)
     }

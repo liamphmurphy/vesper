@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -47,7 +46,6 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/sheets"
 	"github.com/liamphmurphy/vesper/server/internal/skillproposals"
 	"github.com/liamphmurphy/vesper/server/internal/store"
-	"github.com/liamphmurphy/vesper/server/internal/tracker"
 	"github.com/liamphmurphy/vesper/server/internal/usersecrets"
 	"github.com/liamphmurphy/vesper/server/internal/warroom"
 	"github.com/liamphmurphy/vesper/server/internal/wiki"
@@ -58,7 +56,6 @@ type Deps struct {
 	Secrets        *usersecrets.Service
 	Q              *store.Queries
 	Runs           *runs.Service
-	Tracker        *tracker.Service
 	Wiki           *wiki.Service
 	FolderSync     *wiki.FolderSyncService
 	Designs        *designs.Service
@@ -109,12 +106,6 @@ type Tool struct {
 	schema func() *jsonschema.Schema
 }
 
-// TicketArg is shared by tools that act on a run: optional when the caller
-// has exactly one live run (or a run-scoped token).
-type TicketArg struct {
-	Ticket string `json:"ticket,omitempty" jsonschema:"Ticket key, e.g. PAY-214. Optional when you have one live run."`
-}
-
 type Empty struct{}
 
 type WhoamiOut struct {
@@ -127,16 +118,7 @@ type WhoamiOut struct {
 	Scopes       map[string]any `json:"scopes"`
 	Session      string         `json:"session"`
 	LiveRuns     []string       `json:"live_runs"`
-	Queue        []QueueItem    `json:"queue"`
-	Project      string         `json:"project,omitempty"` // chats only
 	ChatID       string         `json:"chat_id,omitempty"` // chats only
-}
-
-type QueueItem struct {
-	Key      string `json:"key"`
-	Title    string `json:"title"`
-	Status   string `json:"status"`
-	Priority string `json:"priority"`
 }
 
 func whoami(ctx context.Context, d Deps, c agents.Caller, _ Empty) (any, error) {
@@ -145,7 +127,7 @@ func whoami(ctx context.Context, d Deps, c agents.Caller, _ Empty) (any, error) 
 		return nil, err
 	}
 	out := WhoamiOut{ID: c.Agent.ID.String(), Name: c.Agent.Name, Handle: c.Agent.Handle, Role: c.Agent.Role, Model: spec.Model,
-		Instructions: spec.Instructions, Scopes: map[string]any{}, Session: c.Kind, LiveRuns: []string{}, Queue: []QueueItem{}}
+		Instructions: spec.Instructions, Scopes: map[string]any{}, Session: c.Kind, LiveRuns: []string{}}
 	for s, m := range spec.Scopes {
 		out.Scopes[s] = m
 	}
@@ -161,14 +143,13 @@ func whoami(ctx context.Context, d Deps, c agents.Caller, _ Empty) (any, error) 
 			}
 		}
 	}
-	// A chat has no tickets or queue: it answers a person from project context.
 	scope, err := chatScopeFor(ctx, d, c)
 	if err != nil {
 		return nil, err
 	}
 	if scope != nil {
 		out.Instructions = fmt.Sprintf(chatInstructions, scope.ChatID) + "\n\n" + out.Instructions
-		out.Project, out.ChatID = scope.ProjectKey, scope.ChatID.String()
+		out.ChatID = scope.ChatID.String()
 		return out, nil
 	}
 	live, err := d.Q.ActiveRunsForAgent(ctx, c.Agent.ID)
@@ -176,225 +157,18 @@ func whoami(ctx context.Context, d Deps, c agents.Caller, _ Empty) (any, error) 
 		return nil, err
 	}
 	for _, r := range live {
-		out.LiveRuns = append(out.LiveRuns, r.TicketKey)
-	}
-	q, err := d.Q.AgentQueue(ctx, &c.Agent.ID)
-	if err != nil {
-		return nil, err
-	}
-	for _, t := range q {
-		out.Queue = append(out.Queue, QueueItem{Key: t.Key, Title: t.Title, Status: t.Status, Priority: t.Priority})
-	}
-	return out, nil
-}
-
-// mockupInfo is the ticket's mockup gate as the agent sees it: what exists, what
-// a person approved, and (while it blocks finishing) what to do about it.
-func mockupInfo(ctx context.Context, d Deps, t store.Ticket) (map[string]any, error) {
-	g, err := artifacts.MockupGate(ctx, d.Q, t)
-	if err != nil {
-		return nil, err
-	}
-	items := make([]map[string]any, len(g.Mockups))
-	for i, m := range g.Mockups {
-		items[i] = map[string]any{"id": m.ID, "title": m.Title, "version": m.VersionLabel, "review_state": m.ReviewState, "review_note": m.ReviewNote}
-	}
-	out := map[string]any{"required": g.Required, "approved": g.Approved, "mockups": items}
-	if g.Required && !g.Approved {
-		out["instruction"] = "This ticket needs a person-approved UI mockup before implementation. Read an existing one with read_artifact, or draft one with create_mockup; your run pauses until a person reviews it. You can't call set_pr, check_criterion or complete_run until one is approved."
-	}
-	return out, nil
-}
-
-type ClaimIn struct {
-	Ticket string `json:"ticket" jsonschema:"Ticket key to start working on, e.g. PAY-214"`
-}
-
-func claim(ctx context.Context, d Deps, c agents.Caller, in ClaimIn) (any, error) {
-	run, err := d.Runs.Claim(ctx, c, in.Ticket)
-	if err != nil {
-		return nil, err
-	}
-	spec, _ := runs.Spec(run)
-	scopes := map[string]string{}
-	for _, s := range spec.Scopes {
-		scopes[s.Scope] = string(s.Mode)
-	}
-	// Wiki memory this run starts with (docs/dev/plan.md §12.3); delivered pages
-	// count as one read each.
-	memory := []wiki.ContextPage{}
-	if t, err := d.Q.GetTicketByID(ctx, *run.TicketID); err == nil && run.Mode != "managed" {
-		if memory, err = wiki.RunContext(ctx, d.Q, c.Agent, t, spec.Memory); err != nil {
-			return nil, err
-		}
-		if err := wiki.RecordContextReads(ctx, d.Q, c.Agent.WorkspaceID, c.Agent.ID, &run.ID, memory); err != nil {
-			return nil, err
-		}
-	}
-	details, err := getTicket(ctx, d, c, GetTicketIn{Ticket: in.Ticket})
-	if err != nil {
-		return nil, err
-	}
-	out := map[string]any{
-		"run_id": run.ID, "ticket": strings.ToUpper(in.Ticket), "state": run.State, "scopes": scopes, "agent": c.Agent.Handle,
-		"instructions": spec.Instructions,
-		"memory":       memory,
-		"next": "Read memory first: it's what you and others learned before. The ticket is in ticket_details, so skip get_ticket; read the attached artifacts with read_artifact, then post_plan before editing. " +
-			"Before implementing, look up conventions with find_pattern (e.g. find_pattern({q: \"error wrapping\"})) and follow what it returns. " +
-			"Don't log what you did. Only write_note under " + wiki.MemoryRoot(c.Agent.Handle) + " for a durable lesson that would help a future run on this codebase, linked with [[…]] to the tickets and documents it's about. " +
-			"A general lesson that applies beyond this codebase (an architecture pattern or coding style) goes through propose_pattern instead. Project-specific decisions belong in ADR/Architecture notes.",
-	}
-	out["ticket_details"] = details
-	if run.Mode == "managed" {
-		delete(out, "instructions")
-		delete(out, "memory")
-		out["next"] = "Your instructions and available context are already in AGENTS.md. The ticket is in ticket_details, so skip get_ticket; read only context relevant to this task, and post_plan before editing. Work directly by default; delegate only when justified. Reuse existing session context on resume."
-	}
-	// A retry would otherwise start cold and repeat the last attempt's dead end.
-	prior, err := priorRuns(ctx, d, run)
-	if err != nil {
-		return nil, err
-	}
-	if len(prior) > 0 {
-		out["prior_attempts"] = len(prior)
-		out["next"] = fmt.Sprintf("This ticket was tried %d time(s) before: call get_prior_attempts before post_plan to see how it ended and where its work was saved. ", len(prior)) + out["next"].(string)
-	}
-	if t, err := d.Q.GetTicketByID(ctx, *run.TicketID); err == nil {
-		out["requires_mockup"] = t.RequiresMockup
-		if out["mockup"], err = mockupInfo(ctx, d, t); err != nil {
-			return nil, err
-		}
-	}
-	return out, nil
-}
-
-type GetTicketIn struct {
-	Ticket string `json:"ticket" jsonschema:"Ticket key, e.g. PAY-214, or its bare number, e.g. 214, when only one active project has it"`
-}
-
-// resolveTicketKey turns what the agent passed into a ticket key. A bare
-// number ("251", "#251") is how people name tickets in conversation, so it
-// resolves to the chat's default project's ticket when there is one, else to
-// the only active project that has that number. Anything else is a key.
-func resolveTicketKey(ctx context.Context, d Deps, c agents.Caller, raw string) (string, error) {
-	key := strings.ToUpper(strings.TrimSpace(raw))
-	digits := strings.TrimPrefix(key, "#")
-	n, err := strconv.ParseInt(digits, 10, 32)
-	if err != nil || n <= 0 {
-		return key, nil
-	}
-	matches, err := d.Q.TicketKeysByNumber(ctx, store.TicketKeysByNumberParams{WorkspaceID: c.Agent.WorkspaceID, Number: int32(n)})
-	if err != nil {
-		return "", err
-	}
-	scope, err := chatScopeFor(ctx, d, c)
-	if err != nil {
-		return "", err
-	}
-	if scope != nil && scope.ProjectKey != "" {
-		for _, m := range matches {
-			if m.ProjectKey == scope.ProjectKey {
-				return m.Key, nil
-			}
-		}
-	}
-	switch len(matches) {
-	case 0:
-		return "", apperr.Invalid("ticket", "no active project has a ticket numbered %d; pass its full key, e.g. PAY-%d", n, n)
-	case 1:
-		return matches[0].Key, nil
-	}
-	keys := make([]string, len(matches))
-	for i, m := range matches {
-		keys[i] = m.Key
-	}
-	return "", apperr.Invalid("ticket", "%d is ambiguous: it matches %s; pass the full key", n, strings.Join(keys, ", "))
-}
-
-func getTicket(ctx context.Context, d Deps, c agents.Caller, in GetTicketIn) (any, error) {
-	ws := c.Agent.WorkspaceID
-	key, err := resolveTicketKey(ctx, d, c, in.Ticket)
-	if err != nil {
-		return nil, err
-	}
-	t, err := tracker.Get(ctx, d.Q, ws, key)
-	if err != nil {
-		return nil, apperr.Invalid("ticket", "no ticket %s", in.Ticket)
-	}
-	crit, err := d.Q.ListCriteria(ctx, t.ID)
-	if err != nil {
-		return nil, err
-	}
-	criteria := make([]map[string]any, len(crit))
-	for i, cr := range crit {
-		criteria[i] = map[string]any{"n": i + 1, "text": cr.Text, "done": cr.Done}
-	}
-	docs, err := d.Q.ListTicketArtifacts(ctx, store.ListTicketArtifactsParams{TicketID: t.ID, AssigneeAgentID: &c.Agent.ID, Viewer: pageview.From(ctx).UserID})
-	if err != nil {
-		return nil, err
-	}
-	arts := make([]map[string]any, len(docs))
-	for i, a := range docs {
-		m := map[string]any{"id": a.ID, "type": a.Type, "title": a.Title, "relation": a.Relation, "read_by_you": a.ReadByAssignee}
-		if id := artifacts.DisplayID(a.Type, a.Number); id != nil {
-			m["display_id"] = *id
-		}
-		arts[i] = m
-	}
-	deps, err := d.Q.TicketDependencies(ctx, t.ID)
-	if err != nil {
-		return nil, err
-	}
-	comments, err := d.Q.ListTicketComments(ctx, t.ID)
-	if err != nil {
-		return nil, err
-	}
-	cs := make([]map[string]any, len(comments))
-	for i := range comments {
-		cm := comments[len(comments)-1-i] // oldest first
-		cs[i] = map[string]any{"author": cm.Author, "author_type": cm.AuthorType, "body": cm.BodyMd, "at": cm.CreatedAt}
-	}
-	out := map[string]any{
-		"key": t.Key, "title": t.Title, "description": t.DescriptionMd, "status": t.Status, "priority": t.Priority,
-		"blocked_by": func() []map[string]any {
-			out := []map[string]any{}
-			for _, d := range deps {
-				out = append(out, map[string]any{"key": d.Key, "title": d.Title, "status": d.Status})
-			}
-			return out
-		}(), "criteria": criteria, "artifacts": arts, "comments": cs, "assigned_to_you": t.AssigneeAgentID != nil && *t.AssigneeAgentID == c.Agent.ID,
-	}
-	if t.Branch != nil {
-		out["branch"] = *t.Branch
-	}
-	if t.PrUrl != nil {
-		out["pr_url"] = *t.PrUrl
-	}
-	out["requires_mockup"] = t.RequiresMockup
-	if out["mockup"], err = mockupInfo(ctx, d, t); err != nil {
-		return nil, err
-	}
-	out["revision"] = t.Revision
-	out["estimate_points"] = t.EstimatePoints
-	out["estimate"] = ticketEstimate(t)
-	if out["epic"], err = ticketEpic(ctx, d, t); err != nil {
-		return nil, err
+		out.LiveRuns = append(out.LiveRuns, r.ID.String())
 	}
 	return out, nil
 }
 
 type ReadArtifactIn struct {
-	TicketArg
-	Artifact string `json:"artifact" jsonschema:"Artifact id from get_ticket, or an ADR id like ADR-012"`
+	Artifact string `json:"artifact" jsonschema:"Artifact id, or an ADR id like ADR-012"`
 	Section  string `json:"section,omitempty" jsonschema:"Optional section anchor from the outline, e.g. reconciliation-performance"`
 }
 
-// readRunID is the run a read is attributed to: the live run when there is
-// one, else the token's own run (chat runs have no ticket for Active to find).
-func readRunID(ctx context.Context, d Deps, c agents.Caller, ticket string) *uuid.UUID {
-	if run, _, err := d.Runs.Active(ctx, d.Q, c, ticket); err == nil {
-		return &run.ID
-	}
+// readRunID is the run a read is attributed to.
+func readRunID(c agents.Caller) *uuid.UUID {
 	return c.RunID
 }
 
@@ -430,7 +204,7 @@ func readArtifact(ctx context.Context, d Deps, c agents.Caller, in ReadArtifactI
 		return nil, err
 	}
 	if a.Type == "mockup" && v.BodyMd != nil {
-		runID := readRunID(ctx, d, c, in.Ticket)
+		runID := readRunID(c)
 		if err := artifacts.RecordRead(ctx, d.Q, a, c.Agent.ID, runID, "", nil); err != nil {
 			return nil, err
 		}
@@ -453,7 +227,7 @@ func readArtifact(ctx context.Context, d Deps, c agents.Caller, in ReadArtifactI
 		body = sec
 	}
 	// Reads are attributed to the run when there is one, for citation counts.
-	runID := readRunID(ctx, d, c, in.Ticket)
+	runID := readRunID(c)
 	if err := artifacts.RecordRead(ctx, d.Q, a, c.Agent.ID, runID, in.Section, nil); err != nil {
 		return nil, err
 	}
@@ -464,155 +238,11 @@ func readArtifact(ctx context.Context, d Deps, c agents.Caller, in ReadArtifactI
 	return map[string]any{"title": a.Title, "type": a.Type, "version": v.Label, "markdown": body, "outline": outline}, nil
 }
 
-type PlanIn struct {
-	TicketArg
-	Steps []string `json:"steps" jsonschema:"The plan, one short sentence per step, in order"`
-}
-
-type StepIn struct {
-	TicketArg
-	Step  int    `json:"step" jsonschema:"Step number, from 1"`
-	State string `json:"state" jsonschema:"pending, current, done, needs_human or failed"`
-	Note  string `json:"note,omitempty" jsonschema:"When marking a step done: what the next step needs to know that the code doesn't show, e.g. decisions made, gotchas, where things live. Up to 1,500 characters."`
-}
-
-type LogEventIn struct {
-	TicketArg
-	Kind    string         `json:"kind" jsonschema:"test_run for test results (payload: passed, failed, duration_s, command); anything else is logged to the run only"`
-	Payload map[string]any `json:"payload,omitempty"`
-}
-
-type UsageIn struct {
-	TicketArg
-	ToolCalls    int64   `json:"tool_calls,omitempty"`
-	InputTokens  int64   `json:"input_tokens,omitempty"`
-	OutputTokens int64   `json:"output_tokens,omitempty"`
-	CostUSD      float64 `json:"cost_usd,omitempty"`
-}
-
-type BranchIn struct {
-	TicketArg
-	Branch string `json:"branch" jsonschema:"Branch name, e.g. atlas/pay-214-partition-ledger"`
-}
-
-type PRIn struct {
-	TicketArg
-	URL   string `json:"url" jsonschema:"GitHub pull request URL"`
-	Draft bool   `json:"draft,omitempty"`
-}
-
-type CriterionIn struct {
-	TicketArg
-	N    int   `json:"n,omitempty" jsonschema:"Criterion number from get_ticket, from 1"`
-	Ns   []int `json:"ns,omitempty" jsonschema:"Several criterion numbers to tick (or untick) in one call; use instead of n"`
-	Done *bool `json:"done,omitempty" jsonschema:"Default true; false unticks"`
-}
-
-type ReportIn struct {
-	TicketArg
-	Title string `json:"title"`
-	Body  string `json:"body" jsonschema:"Markdown. Use ## headings so people and agents can cite sections."`
-}
-
-type CommentIn struct {
-	TicketArg
-	Body string `json:"body" jsonschema:"Markdown"`
-}
-
-type NewTicketIn struct {
-	TicketArg
-	Project           string     `json:"project,omitempty" jsonschema:"Chats only: project key, e.g. PAY; default the chat's default project"`
-	Agent             string     `json:"agent,omitempty" jsonschema:"Chats only: assign a persona that takes tickets, by its @handle, e.g. pike, so the ticket can be started"`
-	EpicID            *uuid.UUID `json:"epic_id,omitempty"`
-	Title             string     `json:"title"`
-	Description       string     `json:"description,omitempty"`
-	Priority          string     `json:"priority,omitempty" jsonschema:"none, low, medium, high or urgent"`
-	RequiresMockup    bool       `json:"requires_mockup,omitempty" jsonschema:"The ticket needs a person-approved UI mockup before it can be finished"`
-	Points            *int       `json:"points,omitempty" jsonschema:"Optional story points: 1, 2, 3, 5, 8 or 13"`
-	EstimateRationale string     `json:"estimate_rationale,omitempty" jsonschema:"Why that estimate, in a sentence"`
-	Criteria          []string   `json:"criteria,omitempty" jsonschema:"Acceptance criteria, one checkable sentence each. The run ticks them as it verifies them, and can't finish with any unticked"`
-	BlockedBy         []string   `json:"blocked_by,omitempty" jsonschema:"Keys of tickets that must be Done before this one starts, e.g. [PAY-12]. A started run queues until they are"`
-}
-
-// estimate is the optional estimate on create_ticket, validated up front.
-func (in NewTicketIn) estimate() (*int, *string, error) {
-	if in.Points == nil {
-		return nil, nil, nil
-	}
-	if !slices.Contains(tracker.EstimateScale, *in.Points) {
-		return nil, nil, apperr.Invalid("points", "%d is off the scale: use one of 1, 2, 3, 5, 8, 13", *in.Points)
-	}
-	r := strings.TrimSpace(in.EstimateRationale)
-	if len([]rune(r)) > 2000 {
-		return nil, nil, apperr.Invalid("estimate_rationale", "must be at most 2000 characters")
-	}
-	if r == "" {
-		return in.Points, nil, nil
-	}
-	return in.Points, &r, nil
-}
-
 type MockupIn struct {
-	Ticket   string `json:"ticket,omitempty" jsonschema:"Ticket key, e.g. PAY-214. In a run: optional when you have one live run."`
-	Project  string `json:"project,omitempty" jsonschema:"Chats only: optional project key for a new mockup; omit for a standalone chat mockup."`
 	Title    string `json:"title,omitempty" jsonschema:"Mockup title, e.g. Checkout screen. Required for a new mockup."`
 	SVG      string `json:"svg" jsonschema:"The complete SVG document at the screen's real size, with a viewBox. Mockup SVG profile v1: shapes (rect, circle, ellipse, line, polyline, polygon, path), g, text/tspan (one x, y, dx, dy each), image (data: URIs), use/symbol, gradients, clipPath, mask, pattern, marker; styled with presentation attributes (fill, stroke, font-size…). No style or class, filters, animation, foreignObject, textPath, nested svg, scripts or external links. Simple <style> rules (type, .class, #id) are converted; anything else is refused with what to change."`
-	MockupID string `json:"mockup_id,omitempty" jsonschema:"Revise this existing mockup (id from get_ticket, or in a chat one made in this chat) instead of creating a new one"`
+	MockupID string `json:"mockup_id,omitempty" jsonschema:"Revise this existing mockup (made in this chat) instead of creating a new one"`
 	Note     string `json:"note,omitempty" jsonschema:"One line on what changed in this revision"`
-}
-
-type ApprovalIn struct {
-	TicketArg
-	Scope  string         `json:"scope" jsonschema:"The scope that needs approval, e.g. db:migrate"`
-	Action string         `json:"action" jsonschema:"One sentence naming the exact action, e.g. Apply 0042_partition_ledger_entries to staging"`
-	Detail map[string]any `json:"detail,omitempty" jsonschema:"For brokered scopes, exactly what to run: db:migrate takes {sql}"`
-	Risk   string         `json:"risk,omitempty" jsonschema:"What could go wrong and how big it is"`
-}
-
-type WaitIn struct {
-	ApprovalID string `json:"approval_id"`
-	TimeoutS   int    `json:"timeout_s,omitempty" jsonschema:"Up to 50; call again if it returns pending"`
-}
-
-type GatedIn struct {
-	TicketArg
-	ApprovalID string `json:"approval_id" jsonschema:"An approved request from request_approval; runs exactly what was approved"`
-}
-
-type AwaitHumanIn struct {
-	TicketArg
-	Reason string `json:"reason" jsonschema:"What you need from a person"`
-}
-
-type SignalIn struct {
-	TicketArg
-	Since    string `json:"since,omitempty" jsonschema:"Cursor from the previous await_signal (RFC 3339); omit the first time"`
-	TimeoutS int    `json:"timeout_s,omitempty" jsonschema:"Up to 50"`
-}
-
-type CompleteIn struct {
-	TicketArg
-	Outcome        string `json:"outcome" jsonschema:"One or two sentences on what you did; for a delegated run, the headline; put detail in report"`
-	Report         string `json:"report,omitempty" jsonschema:"Delegated runs only: the full result for the main agent, in Markdown: findings with file:line, what you changed and why, open questions. Up to 8,000 characters. It is delivered to the main agent as is, so don't also post it as a ticket comment."`
-	Status         string `json:"status,omitempty" jsonschema:"in_review (default) or done require every acceptance criterion checked after verification; todo explicitly hands unfinished work back. done is accepted only after a delegated reviewer or QA agent gave the all clear"`
-	Verdict        string `json:"verdict,omitempty" jsonschema:"Reviewer/QA sub agents only: approved (all clear) or changes_requested"`
-	ReproCommand   string `json:"repro_command,omitempty" jsonschema:"Reviewer/QA only: the command that runs the failing tests you committed for your blocking findings, e.g. go test ./internal/deck -run TestInsertSlideGroupIDs. It must fail now and pass once they are fixed."`
-	ReproCoversAll bool   `json:"repro_covers_all,omitempty" jsonschema:"True only if every blocking finding has a failing test in repro_command."`
-}
-
-type RecheckReviewIn struct {
-	TicketArg
-	RunID string `json:"run_id" jsonschema:"run_id of the completed review whose failing tests (repro_command) were merged into your branch"`
-}
-
-type DelegateIn struct {
-	TicketArg
-	Task               string   `json:"task" jsonschema:"What it should do, with the context it needs: it can't see your conversation. Name files, constraints and the done condition."`
-	AcceptanceCriteria []string `json:"acceptance_criteria,omitempty" jsonschema:"Checkable conditions that make the task done. Shown to the copy; you verify them against the automated check results."`
-	ReadOnly           bool     `json:"read_only,omitempty" jsonschema:"Run the copy without repo:write, e.g. for a review: it reports findings instead of committing, so it takes no allowed_paths. A continued read-only run stays read-only."`
-	AllowedPaths       []string `json:"allowed_paths,omitempty" jsonschema:"Repo-relative files, directories (trailing slash) or globs the copy may change. Changes outside them fail the automated checks."`
-	TestCommand        string   `json:"test_command,omitempty" jsonschema:"Command that must exit 0 in the copy's worktree, e.g. go test ./internal/runs/. The server runs it when the copy finishes and reports the result to you."`
-	ContinueRunID      string   `json:"continue_run_id,omitempty" jsonschema:"run_id of a finished delegation to carry on, e.g. to send it fixes. Keeps that run's context: same worktree and branch, and its conversation is resumed. The server tells it which commits changed since its last run; don't paste SHAs."`
 }
 
 type SearchIn struct {
@@ -621,44 +251,38 @@ type SearchIn struct {
 	Audience   string               `json:"audience,omitempty"`
 	Properties artifacts.Properties `json:"properties,omitempty"`
 	Q          string               `json:"q" jsonschema:"What to look for; web-search syntax (quotes, OR, -word)"`
-	Kinds      []string             `json:"kinds,omitempty" jsonschema:"Limit to note, prd, spec, adr, report, design or ticket"`
-	Project    string               `json:"project,omitempty" jsonschema:"Project key; notes without a project always match"`
+	Kinds      []string             `json:"kinds,omitempty" jsonschema:"Limit to note, prd, spec, adr, report or design"`
 	Limit      int                  `json:"limit,omitempty" jsonschema:"Up to 50, default 10"`
 }
 
 type PageIn struct {
-	TicketArg
 	Ref     string `json:"ref" jsonschema:"A page title or path, ADR-012, an artifact id, or [[Page#Section]]"`
 	Section string `json:"section,omitempty" jsonschema:"Optional heading (or its anchor) to read just that section"`
 }
 
 type WriteNoteIn struct {
-	TicketArg
 	BaseVersion *uuid.UUID           `json:"base_version_id,omitempty"`
 	Properties  artifacts.Properties `json:"properties,omitempty"`
 	Path        string               `json:"path" jsonschema:"Page path, e.g. agents/atlas/Partition gotchas (a durable lesson in your memory) or Payments/Rollback runbook (shared)"`
-	Body        string               `json:"body" jsonschema:"Markdown. Link what it's about with [[PAY-214]], [[ADR-012]], [[Page title]] or [[Page#Section]]."`
+	Body        string               `json:"body" jsonschema:"Markdown. Link what it's about with [[ADR-012]], [[Page title]] or [[Page#Section]]."`
 	Mode        string               `json:"mode,omitempty" jsonschema:"create, replace (default) or append"`
 	Note        string               `json:"note,omitempty" jsonschema:"One line on what changed"`
 }
 
 type FindPatternIn struct {
-	TicketArg
 	Q     string `json:"q" jsonschema:"What the convention is about; typos and partial words are fine, e.g. error wrapping, pgx, ctx. Empty lists every pattern."`
 	Topic string `json:"topic,omitempty" jsonschema:"Limit to one topic: Go, React, Postgres, Testing, API, Architecture or Process"`
 	Limit int    `json:"limit,omitempty" jsonschema:"Up to 50, default 10"`
 }
 
 type ProposePatternIn struct {
-	Title        string   `json:"title" jsonschema:"Short and imperative, e.g. Wrap errors with context. Becomes the page name."`
-	Topic        string   `json:"topic" jsonschema:"Go, React, Postgres, Testing, API, Architecture or Process"`
-	Tags         []string `json:"tags" jsonschema:"2 to 5 lowercase tags people would search for, e.g. errors, context"`
-	Body         string   `json:"body" jsonschema:"Markdown with the sections ## When to use, ## Rule, ## Example, ## When not to use, ## Related. Don't add the Topic/Tags header: it is written for you."`
-	SourceTicket string   `json:"source_ticket,omitempty" jsonschema:"Ticket key the lesson came from, e.g. PAY-214. Linked in Related."`
+	Title string   `json:"title" jsonschema:"Short and imperative, e.g. Wrap errors with context. Becomes the page name."`
+	Topic string   `json:"topic" jsonschema:"Go, React, Postgres, Testing, API, Architecture or Process"`
+	Tags  []string `json:"tags" jsonschema:"2 to 5 lowercase tags people would search for, e.g. errors, context"`
+	Body  string   `json:"body" jsonschema:"Markdown with the sections ## When to use, ## Rule, ## Example, ## When not to use, ## Related. Don't add the Topic/Tags header: it is written for you."`
 }
 
 type PublishPatternIn struct {
-	TicketArg
 	ProposedTitle string `json:"proposed_title" jsonschema:"Title of a proposal from list_proposed_patterns"`
 	Title         string `json:"title,omitempty" jsonschema:"Publish under a different title"`
 	Topic         string `json:"topic,omitempty" jsonschema:"Publish under a different topic"`
@@ -666,28 +290,29 @@ type PublishPatternIn struct {
 }
 
 type RejectPatternIn struct {
-	TicketArg
 	ProposedTitle string `json:"proposed_title" jsonschema:"Title of a proposal from list_proposed_patterns"`
 	Reason        string `json:"reason" jsonschema:"Why it isn't being published (duplicate, too specific, wrong); relayed to the proposer"`
 }
 
 type BacklinksIn struct {
-	Ref string `json:"ref" jsonschema:"A page title or path, ADR-012, PAY-214, an epic name, @handle or an artifact id"`
+	Ref string `json:"ref" jsonschema:"A page title or path, ADR-012, @handle or an artifact id"`
 }
 
 // scopesFor is the caller's scope map: the live run's frozen definition if
 // there is one, else the agent's current definition.
-func scopesFor(ctx context.Context, d Deps, c agents.Caller, ticket string) (map[string]agentdef.Mode, *uuid.UUID, error) {
+func scopesFor(ctx context.Context, d Deps, c agents.Caller) (map[string]agentdef.Mode, *uuid.UUID, error) {
 	out := map[string]agentdef.Mode{}
-	if run, _, err := d.Runs.Active(ctx, d.Q, c, ticket); err == nil {
-		spec, err := runs.Spec(run)
-		if err != nil {
-			return nil, nil, err
+	if c.RunID != nil {
+		if run, err := d.Q.GetRun(ctx, store.GetRunParams{ID: *c.RunID, WorkspaceID: c.Agent.WorkspaceID}); err == nil {
+			spec, err := runs.Spec(run)
+			if err != nil {
+				return nil, nil, err
+			}
+			for _, s := range spec.Scopes {
+				out[s.Scope] = s.Mode
+			}
+			return out, &run.ID, nil
 		}
-		for _, s := range spec.Scopes {
-			out[s.Scope] = s.Mode
-		}
-		return out, &run.ID, nil
 	}
 	spec, _, err := agents.CurrentSpec(ctx, d.Q, c.Agent)
 	if err != nil {
@@ -703,11 +328,7 @@ func searchKnowledge(ctx context.Context, d Deps, c agents.Caller, in SearchIn) 
 	if strings.TrimSpace(in.Q) == "" {
 		return nil, apperr.Invalid("q", "is required")
 	}
-	project, err := projectFilter(ctx, d, c.Agent.WorkspaceID, in.Project)
-	if err != nil {
-		return nil, err
-	}
-	hits, err := wiki.Search(ctx, d.Q, c.Agent.WorkspaceID, in.Q, in.Kinds, project, in.Limit)
+	hits, err := wiki.Search(ctx, d.Q, c.Agent.WorkspaceID, in.Q, in.Kinds, nil, in.Limit)
 	if err != nil {
 		return nil, err
 	}
@@ -717,7 +338,7 @@ func searchKnowledge(ctx context.Context, d Deps, c agents.Caller, in SearchIn) 
 			limit = 10
 		}
 		pv := pageview.From(ctx)
-		if semMatches, serr := d.Semantic.SearchPages(ctx, c.Agent.WorkspaceID, pv.UserID, pv.IncludeAgent, project, in.Q, limit); serr == nil && len(semMatches) > 0 {
+		if semMatches, serr := d.Semantic.SearchPages(ctx, c.Agent.WorkspaceID, pv.UserID, pv.IncludeAgent, nil, in.Q, limit); serr == nil && len(semMatches) > 0 {
 			lexRanked := make([]semantic.RankedID, 0, len(hits))
 			lexByID := make(map[uuid.UUID]wiki.Hit, len(hits))
 			var nonPageHits []wiki.Hit
@@ -812,7 +433,7 @@ func readPage(ctx context.Context, d Deps, c agents.Caller, in PageIn) (any, err
 		}
 		body = sec
 	}
-	runID := readRunID(ctx, d, c, in.Ticket)
+	runID := readRunID(c)
 	if err := artifacts.RecordRead(ctx, d.Q, a, c.Agent.ID, runID, anchor, nil); err != nil {
 		return nil, err
 	}
@@ -841,7 +462,7 @@ func readPage(ctx context.Context, d Deps, c agents.Caller, in PageIn) (any, err
 }
 
 func writeNote(ctx context.Context, d Deps, c agents.Caller, in WriteNoteIn) (any, error) {
-	scopes, _, err := scopesFor(ctx, d, c, in.Ticket)
+	scopes, _, err := scopesFor(ctx, d, c)
 	if err != nil {
 		return nil, err
 	}
@@ -870,7 +491,7 @@ func findPattern(ctx context.Context, d Deps, c agents.Caller, in FindPatternIn)
 	}
 	// Patterns a search turned up count as read (citations); plain browsing doesn't.
 	if strings.TrimSpace(in.Q) != "" && len(ps) > 0 {
-		runID := readRunID(ctx, d, c, in.Ticket)
+		runID := readRunID(c)
 		for _, p := range ps {
 			a, err := d.Q.GetArtifact(ctx, store.GetArtifactParams{ID: p.ID, WorkspaceID: ws, Viewer: pageview.From(ctx).UserID})
 			if err != nil {
@@ -889,13 +510,7 @@ func findPattern(ctx context.Context, d Deps, c agents.Caller, in FindPatternIn)
 }
 
 func proposePattern(ctx context.Context, d Deps, c agents.Caller, in ProposePatternIn) (any, error) {
-	source := strings.ToUpper(strings.TrimSpace(in.SourceTicket))
-	if source != "" {
-		if _, err := tracker.Get(ctx, d.Q, c.Agent.WorkspaceID, source); err != nil {
-			return nil, apperr.Invalid("source_ticket", "no ticket %s", in.SourceTicket)
-		}
-	}
-	res, err := d.Wiki.ProposePattern(ctx, c.Agent, wiki.Proposal{Title: in.Title, Topic: in.Topic, Tags: in.Tags, Body: in.Body, SourceTicket: source})
+	res, err := d.Wiki.ProposePattern(ctx, c.Agent, wiki.Proposal{Title: in.Title, Topic: in.Topic, Tags: in.Tags, Body: in.Body})
 	if err != nil {
 		return nil, err
 	}
@@ -904,8 +519,8 @@ func proposePattern(ctx context.Context, d Deps, c agents.Caller, in ProposePatt
 }
 
 // curator is the caller's scopes when they may publish and reject patterns.
-func curator(ctx context.Context, d Deps, c agents.Caller, ticket string) (map[string]agentdef.Mode, error) {
-	scopes, _, err := scopesFor(ctx, d, c, ticket)
+func curator(ctx context.Context, d Deps, c agents.Caller) (map[string]agentdef.Mode, error) {
+	scopes, _, err := scopesFor(ctx, d, c)
 	if err != nil {
 		return nil, err
 	}
@@ -916,7 +531,7 @@ func curator(ctx context.Context, d Deps, c agents.Caller, ticket string) (map[s
 }
 
 func publishPattern(ctx context.Context, d Deps, c agents.Caller, in PublishPatternIn) (any, error) {
-	scopes, err := curator(ctx, d, c, in.Ticket)
+	scopes, err := curator(ctx, d, c)
 	if err != nil {
 		return nil, err
 	}
@@ -928,7 +543,7 @@ func publishPattern(ctx context.Context, d Deps, c agents.Caller, in PublishPatt
 }
 
 func rejectPattern(ctx context.Context, d Deps, c agents.Caller, in RejectPatternIn) (any, error) {
-	scopes, err := curator(ctx, d, c, in.Ticket)
+	scopes, err := curator(ctx, d, c)
 	if err != nil {
 		return nil, err
 	}
@@ -940,11 +555,11 @@ func rejectPattern(ctx context.Context, d Deps, c agents.Caller, in RejectPatter
 		return nil, err
 	}
 	return ok(map[string]any{"proposed_by": who, "reason": strings.TrimSpace(in.Reason),
-		"message": "The proposal was removed. Relay the reason to " + who + " (comment on a ticket or mention them) if it matters."}), nil
+		"message": "The proposal was removed. Relay the reason to " + who + " if it matters."}), nil
 }
 
 func listProposedPatterns(ctx context.Context, d Deps, c agents.Caller, _ Empty) (any, error) {
-	if _, err := curator(ctx, d, c, ""); err != nil {
+	if _, err := curator(ctx, d, c); err != nil {
 		return nil, err
 	}
 	ps, err := d.Wiki.ListProposed(ctx, c.Agent.WorkspaceID)
@@ -998,134 +613,9 @@ func ok(extra map[string]any) map[string]any {
 }
 
 // Tools is the whole Agent API.
-type TicketProposalIn struct {
-	Ref               string   `json:"ref,omitempty" jsonschema:"Unique stable proposal reference, such as schema or api"`
-	DependsOn         []string `json:"depends_on,omitempty" jsonschema:"Other proposal refs that must finish first"`
-	BlockedBy         []string `json:"blocked_by,omitempty" jsonschema:"Existing ticket keys that must be Done first"`
-	Title             string   `json:"title"`
-	Description       string   `json:"description"`
-	Criteria          []string `json:"criteria"`
-	AgentID           string   `json:"agent_id,omitempty" jsonschema:"Optional suggested agent UUID; omit for unassigned"`
-	RequiresMockup    bool     `json:"requires_mockup,omitempty" jsonschema:"the ticket changes UI: a person must approve a mockup before implementation"`
-	Points            *int     `json:"points,omitempty" jsonschema:"Story points: 1, 2, 3, 5, 8 or 13. Copied to the ticket when a person accepts the draft."`
-	EstimateRationale string   `json:"estimate_rationale,omitempty" jsonschema:"Why that estimate, in a sentence"`
-}
-
-type ProposeTicketsIn struct {
-	Tickets []TicketProposalIn `json:"tickets" jsonschema:"Draft tickets for a person to edit and accept"`
-}
-
 var Tools = []Tool{
-	define("propose_tickets", "Submit draft tickets for human review and finish this planning run. Creates no tickets.", func(ctx context.Context, d Deps, c agents.Caller, in ProposeTicketsIn) (any, error) {
-		items := make([]runs.Proposal, 0, len(in.Tickets))
-		for _, item := range in.Tickets {
-			p := runs.Proposal{Ref: item.Ref, DependsOn: item.DependsOn, BlockedBy: item.BlockedBy, Title: item.Title, Description: item.Description, Criteria: item.Criteria, RequiresMockup: item.RequiresMockup, EstimatePoints: item.Points}
-			if item.Points != nil && !slices.Contains(tracker.EstimateScale, *item.Points) {
-				return nil, apperr.Invalid("points", "%q: %d is off the scale: use one of 1, 2, 3, 5, 8, 13", item.Title, *item.Points)
-			}
-			if r := strings.TrimSpace(item.EstimateRationale); r != "" {
-				p.EstimateRationale = &r
-			}
-			if item.AgentID != "" {
-				id, err := parseUUID("agent_id", item.AgentID)
-				if err != nil {
-					return nil, err
-				}
-				p.AgentID = &id
-			}
-			items = append(items, p)
-		}
-		p, err := d.Runs.ProposeTickets(ctx, c, items)
-		if err != nil {
-			return nil, err
-		}
-		return map[string]any{"planning_id": p.ID, "state": p.State}, nil
-	}),
 	define("whoami", "Your identity, instructions, scopes and current context.", whoami),
-	define("next_ticket", "Assigned tickets ready to claim: blockers Done, project active and no live run. Most urgent first.",
-		func(ctx context.Context, d Deps, c agents.Caller, _ Empty) (any, error) {
-			q, err := d.Q.ListTickets(ctx, store.ListTicketsParams{WorkspaceID: c.Agent.WorkspaceID, AssigneeAgentID: &c.Agent.ID, Ready: true})
-			if err != nil {
-				return nil, err
-			}
-			items := make([]QueueItem, len(q))
-			for i, t := range q {
-				items[i] = QueueItem{Key: t.Key, Title: t.Title, Status: t.Status, Priority: t.Priority}
-			}
-			return map[string]any{"queue": items}, nil
-		}),
-	define("claim_ticket", "Start (or reconnect to) a run on a ticket assigned to you. Returns your scopes and the ticket (same as get_ticket), so you don't need get_ticket.", claim),
-	define("get_ticket", "A ticket: description, numbered acceptance criteria, estimate, the parent epic with its numbered criteria, attached artifacts and recent comments.", getTicket),
 	define("read_artifact", "Read a PRD, spec, ADR, report or UI mockup (SVG), optionally one section. Reads are recorded as citations.", readArtifact),
-	define("post_plan", "Post (or replace) your execution plan. Do this before editing anything. Step 1 starts current.",
-		func(ctx context.Context, d Deps, c agents.Caller, in PlanIn) (any, error) {
-			steps, err := d.Runs.PostPlan(ctx, c, in.Ticket, in.Steps)
-			if err != nil {
-				return nil, err
-			}
-			return ok(map[string]any{"steps": len(steps)}), nil
-		}),
-	define("update_step", "Mark a plan step done (the next pending step becomes current automatically), needs_human or failed, or current to jump to a step. One step is current at a time.",
-		func(ctx context.Context, d Deps, c agents.Caller, in StepIn) (any, error) {
-			r, err := d.Runs.UpdateStep(ctx, c, in.Ticket, in.Step, in.State, in.Note)
-			if err != nil {
-				return nil, err
-			}
-			if r.Rollover {
-				return map[string]any{"rollover": true, "message": fmt.Sprintf("Step %d is done. Your context is large (%d tokens). "+
-					"Commit your work, then end your turn now without calling other tools: you will continue from step %d in a fresh session "+
-					"that gets your plan, notes, criteria and commits. If your note is missing something the next step needs, "+
-					"call update_step for this step again with a fuller note first.", in.Step, r.ContextTokens, r.Current)}, nil
-			}
-			if r.Current > 0 {
-				return ok(map[string]any{"current": r.Current}), nil
-			}
-			return ok(nil), nil
-		}),
-	define("log_event", "Record a timeline event, e.g. kind test_run with {passed, failed, duration_s, command}.",
-		func(ctx context.Context, d Deps, c agents.Caller, in LogEventIn) (any, error) {
-			return ok(nil), d.Runs.LogEvent(ctx, c, in.Ticket, in.Kind, in.Payload)
-		}),
-	define("report_usage", "Unmanaged sessions only: add tool calls, tokens and cost for the run card.",
-		func(ctx context.Context, d Deps, c agents.Caller, in UsageIn) (any, error) {
-			return ok(nil), d.Runs.ReportUsage(ctx, c, in.Ticket, in.ToolCalls, in.InputTokens, in.OutputTokens, in.CostUSD)
-		}),
-	define("set_branch", "Record the branch you're working on.",
-		func(ctx context.Context, d Deps, c agents.Caller, in BranchIn) (any, error) {
-			return ok(nil), d.Runs.SetBranch(ctx, c, in.Ticket, in.Branch)
-		}),
-	define("set_pr", "Record the ticket's pull request once you've opened it.",
-		func(ctx context.Context, d Deps, c agents.Caller, in PRIn) (any, error) {
-			return ok(nil), d.Runs.SetPR(ctx, c, in.Ticket, in.URL, in.Draft)
-		}),
-	define("get_prior_attempts", "Earlier runs on your ticket, newest first: how each ended and why, its plan, and the branch its work was saved to. Read it before planning when your ticket was tried before, so you don't repeat a dead end.", getPriorAttempts),
-	define("check_criterion", "Tick acceptance criteria once you've verified them; pass ns to tick several in one call.",
-		func(ctx context.Context, d Deps, c agents.Caller, in CriterionIn) (any, error) {
-			if (in.N != 0) == (len(in.Ns) > 0) {
-				return nil, apperr.Invalid("n", "give exactly one of n or ns")
-			}
-			ns := in.Ns
-			if in.N != 0 {
-				ns = []int{in.N}
-			}
-			done := in.Done == nil || *in.Done
-			return ok(nil), d.Runs.CheckCriteria(ctx, c, in.Ticket, ns, done)
-		}),
-	define("estimate_ticket", "Set story points (1, 2, 3, 5, 8 or 13) with a short rationale on your ticket or another open ticket in its project. A person's estimate can't be overwritten: comment instead.", estimateTicket),
-	define("check_epic_criterion", "Tick an acceptance criterion of an epic in your ticket's project (numbered as in get_ticket's epic) once you've verified it. Only for agents whose tracker:epics scope is allowed.", checkEpicCriterion),
-	define("create_artifact", "Attach a REPORT you wrote (dry-run results, analysis). Agents only create reports.",
-		func(ctx context.Context, d Deps, c agents.Caller, in ReportIn) (any, error) {
-			a, err := d.Runs.CreateReport(ctx, c, in.Ticket, in.Title, in.Body)
-			if err != nil {
-				return nil, err
-			}
-			return ok(map[string]any{"artifact_id": a.ID}), nil
-		}),
-	define("comment", "Comment on the ticket as yourself. People reply in comments; mention them by name.",
-		func(ctx context.Context, d Deps, c agents.Caller, in CommentIn) (any, error) {
-			_, err := d.Runs.Comment(ctx, c, in.Ticket, in.Body)
-			return ok(nil), err
-		}),
 	define("search_memory", "Search your memory of this person (or, with about: persona, your own memory as this chat's persona): ranked over titles, tags, summaries and bodies. Returns entries without bodies; open one with read_memory.", searchMemory),
 	define("read_memory", "Read one memory entry in full.", readMemory),
 	define("save_memory", "Remember a durable fact or preference about this person (never PR/branch status, code-change logs, or technical/architecture decisions — put durable project knowledge in Knowledge instead), or with about: persona something about yourself as this chat's persona (identity, traits, history, appearance) or a shared moment (type moment). Updates a near-duplicate entry instead of adding another. Never include secrets (credentials, tokens, passwords): they are refused. Tell the person what you saved.", saveMemory),
@@ -1174,7 +664,6 @@ var Tools = []Tool{
 	define("design_components", "A design's main components ({id, name, page, instances}). Place one with the instantiate op and change per-instance text, fill or visibility with set_overrides; editing the main changes every instance.", designComponents),
 	define("design_tokens", "A design's token sets (its own snapshot of tokens.css plus per-design sets), the set in use (tokens_ref), the tokens it uses, and whether tokens.css has changed since the person last synced. Use these $tokens for colours; propose set_token edits only on sets whose source is null.", designTokens),
 	define("design_inspect", "A node (usually a frame) as code to build from: target css, tailwind or react (default), with its box, spacing, type styles, the tokens it uses with their values, and its images. Components appear as React components with text overrides as props.", designInspect),
-	define("design_link_ticket", "Link a frame (or component) of a design to a ticket, or unlink it. Like design_patch it's a suggestion the person reviews unless they let you edit directly. Runs on a linked ticket receive the frame's PNG and Inspect output.", designLinkTicket),
 	define("list_saved_links", "List the pages and videos this person saved to their Library, newest first: what's still to read and what they've finished. Use it when it's useful to bring up something they saved.", listSavedLinks),
 	define("mail_list_mailboxes", "List the person's IMAP mail folders (reflected in Apple Mail) with message and unread counts. Requires Mail Butler to be enabled in Settings -> Mail.", mailListMailboxes),
 	define("mail_create_mailbox", "Create a new IMAP mail folder (e.g. 'Taxes 2026' or 'Finance/Taxes 2026'); reflected automatically in Apple Mail on Mac, iPhone, and iCloud.", mailCreateMailbox),
@@ -1220,68 +709,6 @@ var Tools = []Tool{
 	define("get_learning_progress", "Where the person is in a learning module you tutor: each lesson's progress (complete once every check is right, solid if right first time), the lesson they're on, and checks they've missed and not yet got right.", getLearningProgress),
 	define("propose_persona", "Propose a new persona for the person (another voice of their assistant). Only when the person asks for one and your instructions allow it. Nothing is created until the person approves it in the chat; it starts with no coding or image permissions. If you can make images, give it a profile picture with avatar_prompt (or an animated 64x64 SVG character with character_svg after reading the vesper-persona-character skill). Tell the person you proposed it.", proposePersona),
 	define("propose_persona_character", "Propose an animated 64x64 SVG character for yourself or another persona in this chat. Read the vesper-persona-character skill first so your SVG uses the 64x64 viewBox, bold readable silhouette, and action-aware data-motion-* / data-show animations. Nothing changes until the person approves the preview card in chat; calling it again for the same persona replaces your earlier pending draft so you can iterate smoothly.", proposePersonaCharacter),
-	define("reply_to_run", "Pass the person's answer to a run this chat started that asked them something. Only after they've answered in this chat.", replyToRun),
-	define("list_runs", "List ticket runs in every project, newest first: live runs by default, or finished/all. Filter by project, ticket or agent; open one with get_run.", listChatRuns),
-	define("get_run", "One ticket run, in any project: state, outcome, plan steps, cost, the sub agent runs it delegated, its latest context size in tokens and its tool output bytes by group (all 0 when the harness doesn't report them, as with Codex), and an efficiency summary from its events: setup wall time, tool calls before the first edit, test commands and their wall time, and (for runs recorded with per-call context) peak context and the call at which it crossed 100k/150k/200k tokens.", getChatRun),
-	define("list_epics", "List epics, in every project unless you name one.", listChatEpics),
-	define("list_tickets", "List tickets in every active project, most urgent first: the open ones unless you pass status. Filter by project, status, epic, assigned agent or words; open one with get_ticket.", listChatTickets),
-	define("update_ticket", "Edit an existing ticket from this chat: title, description, status (canceling or reopening a canceled ticket always waits for the person), priority, estimate, epic (or remove_from_epic), agent, labels, due date, mockup requirement, acceptance criteria (replace them, or tick_criteria by number), and link the pull request for work you did here (pr_url). Pass the revision from get_ticket. Only when the person asks, or to keep a ticket you're working on in this chat current. Unless the person lets you edit tickets without asking, this proposes the change: they apply or decline it on a card in the chat, so say it's proposed, not done.", updateChatTicket),
-	define("comment_ticket", "Comment on a ticket as yourself, linked back to this chat: findings, repro details, corrections. Only when the person asks, or to record what you learned working on it here. Unless the person lets you edit tickets without asking, this proposes the change: they apply or decline it on a card in the chat, so say it's proposed, not done.", commentChatTicket),
-	define("update_ticket_blockers", "Add or remove the tickets a ticket waits on: a started run of it queues until every blocker is Done. Returns what it's blocked by afterwards. Refused while the ticket has a live run, or when it would make a cycle. Unless the person lets you edit tickets without asking, this proposes the change: they apply or decline it on a card in the chat, so say it's proposed, not done.", updateTicketBlockers),
-	define("get_epic", "One epic: objective, status, mockup requirement, its numbered acceptance criteria and its tickets.", getChatEpic),
-	define("update_epic", "Change an epic when the person asks: its mockup requirement, status (open or done; done needs every criterion ticked and every ticket closed), and its acceptance criteria, numbered as in get_epic. Returns the epic afterwards.", updateChatEpic),
-	define("create_epic", "Create an epic in the chat's default project unless you pass project.", createChatEpic),
-	define("create_ticket", "Open a ticket in the backlog, with its acceptance criteria and any tickets it waits on (blocked_by). From a run it's a follow-up in the run's project; from a chat it goes to the chat's default project unless you pass project.",
-		func(ctx context.Context, d Deps, c agents.Caller, in NewTicketIn) (any, error) {
-			points, rationale, err := in.estimate()
-			if err != nil {
-				return nil, err
-			}
-			criteria, err := criteriaTexts(in.Criteria)
-			if err != nil {
-				return nil, err
-			}
-			scope, err := chatScopeFor(ctx, d, c)
-			if err != nil {
-				return nil, err
-			}
-			if scope != nil {
-				p, err := scope.targetProject(ctx, d, c.Agent.WorkspaceID, in.Project)
-				if err != nil {
-					return nil, err
-				}
-				assignee, err := mainAgent(ctx, d, c.Agent.WorkspaceID, in.Agent)
-				if err != nil {
-					return nil, err
-				}
-				nt, err := d.Tracker.Create(ctx, c.Agent.WorkspaceID, tracker.AgentActor(c.Agent.ID), tracker.NewTicket{ProjectKey: p.Key, Title: in.Title, DescriptionMd: in.Description, Priority: in.Priority, EpicID: in.EpicID, RequiresMockup: in.RequiresMockup,
-					AssigneeAgentID: assignee, EstimatePoints: points, EstimateRationale: rationale, Criteria: criteria, BlockedBy: in.BlockedBy})
-				if err != nil {
-					return nil, err
-				}
-				return ok(map[string]any{"ticket": nt.Key}), nil
-			}
-			if in.Project != "" || in.Agent != "" {
-				return nil, apperr.Invalid("project", "a run's follow-up tickets stay in its project, unassigned; project and agent are for chats")
-			}
-			_, t, err := d.Runs.Active(ctx, d.Q, c, in.Ticket)
-			if err != nil {
-				return nil, err
-			}
-			p, err := d.Q.GetProject(ctx, store.GetProjectParams{ID: t.ProjectID, WorkspaceID: t.WorkspaceID})
-			if err != nil {
-				return nil, err
-			}
-			nt, err := d.Tracker.Create(ctx, t.WorkspaceID, tracker.AgentActor(c.Agent.ID), tracker.NewTicket{
-				ProjectKey: p.Key, Title: in.Title, DescriptionMd: in.Description + "\n\nOpened by @" + c.Agent.Handle + " from " + t.Key + ".",
-				Priority: in.Priority, EpicID: t.EpicID, RequiresMockup: in.RequiresMockup,
-				EstimatePoints: points, EstimateRationale: rationale, Criteria: criteria, BlockedBy: in.BlockedBy,
-			})
-			if err != nil {
-				return nil, err
-			}
-			return ok(map[string]any{"ticket": nt.Key}), nil
-		}),
 	define("create_mockup", "Draft or revise a UI mockup as SVG in mockup SVG profile v1 (see the svg field), wireframed at the screen's real size. The person reviews exactly what the Mac app draws. "+
 		"In a chat, it returns a card: a ```mockup fence to put in your reply, where the person approves or requests changes in place; their decision reaches you with their next message.",
 		func(ctx context.Context, d Deps, c agents.Caller, in MockupIn) (any, error) {
@@ -1299,104 +726,10 @@ var Tools = []Tool{
 			if err != nil {
 				return nil, err
 			}
-			if scope != nil {
-				return createChatMockup(ctx, d, c, scope, in, id)
+			if scope == nil {
+				return nil, apperr.Conflict("create_mockup only works in a chat")
 			}
-			if err := chatOnlyMockupArgs(in); err != nil {
-				return nil, err
-			}
-			out, err := d.Runs.CreateMockup(ctx, c, in.Ticket, strings.TrimSpace(in.Title), in.SVG, strings.TrimSpace(in.Note), id)
-			if err != nil {
-				return nil, err
-			}
-			res := map[string]any{"artifact_id": out.Artifact.ID, "version": out.Version.Label, "review_state": artifacts.ReviewPending, "state": "created"}
-			if out.Waiting {
-				res["state"] = "waiting_for_review"
-				res["message"] = "A person has been asked to review this version. The run waits for that review even if another mockup is already approved, because this new version needs a decision. End your turn now (managed), or call await_signal to wait for the decision (unmanaged)."
-			} else if out.ChildRun {
-				res["message"] = "Mockup saved. Delegated runs don't wait: the main agent owns the review of this mockup."
-			}
-			return res, nil
-		}),
-	define("request_approval", "Ask a person before using a scope that requires approval. If it returns pending, your turn should end: call wait_for_approval (or stop, if you're managed).",
-		func(ctx context.Context, d Deps, c agents.Caller, in ApprovalIn) (any, error) {
-			out, err := d.Runs.RequestApproval(ctx, c, in.Ticket, in.Scope, in.Action, in.Detail, in.Risk)
-			if err != nil {
-				return nil, err
-			}
-			if out.NotRequired {
-				return map[string]any{"state": "not_required", "message": in.Scope + " is allowed for you here; go ahead."}, nil
-			}
-			msg := "A person has been asked. Call wait_for_approval with this approval_id."
-			if _, brokered := brokerFor(in.Scope); brokered {
-				msg += " Once approved, call run_gated: Vesper runs the approved action itself."
-			}
-			return map[string]any{"state": "pending", "approval_id": out.Approval.ID, "message": msg}, nil
-		}),
-	define("wait_for_approval", "Wait (up to 50s per call) for a person to decide. Repeat while it returns pending.",
-		func(ctx context.Context, d Deps, c agents.Caller, in WaitIn) (any, error) {
-			id, err := parseUUID("approval_id", in.ApprovalID)
-			if err != nil {
-				return nil, err
-			}
-			ap, err := d.Runs.WaitApproval(ctx, c, id, timeoutOf(in.TimeoutS))
-			if err != nil {
-				return nil, err
-			}
-			return map[string]any{"state": ap.State, "note": ap.DecisionNote}, nil
-		}),
-	define("run_gated", "Execute an approved brokered action (e.g. db:migrate). You never see the credential; the result is returned.",
-		func(ctx context.Context, d Deps, c agents.Caller, in GatedIn) (any, error) {
-			id, err := parseUUID("approval_id", in.ApprovalID)
-			if err != nil {
-				return nil, err
-			}
-			res, err := d.Runs.RunGated(ctx, c, in.Ticket, id)
-			if err != nil {
-				return nil, err
-			}
-			return res, nil
-		}),
-	define("await_human", "End your turn until a person replies. A comment mentioning you resumes the run.",
-		func(ctx context.Context, d Deps, c agents.Caller, in AwaitHumanIn) (any, error) {
-			if err := d.Runs.AwaitHuman(ctx, c, in.Ticket, in.Reason); err != nil {
-				return nil, err
-			}
-			return ok(map[string]any{"message": "Waiting. Unmanaged sessions: call await_signal to wait for the reply."}), nil
-		}),
-	define("await_signal", "Unmanaged sessions: wait (up to 50s) for a decision, a comment, or a pause/resume/cancel. Pass the returned cursor next time.",
-		func(ctx context.Context, d Deps, c agents.Caller, in SignalIn) (any, error) {
-			since := time.Time{}
-			if in.Since != "" {
-				t, err := time.Parse(time.RFC3339Nano, in.Since)
-				if err != nil {
-					return nil, apperr.Invalid("since", "use the cursor from the previous call")
-				}
-				since = t
-			}
-			sig, err := d.Runs.AwaitSignal(ctx, c, in.Ticket, since, timeoutOf(in.TimeoutS))
-			if err != nil {
-				return nil, err
-			}
-			comments := make([]map[string]any, len(sig.Comments))
-			for i, cm := range sig.Comments {
-				comments[i] = map[string]any{"author": cm.Author, "body": cm.BodyMd, "at": cm.CreatedAt}
-			}
-			decisions := make([]map[string]any, len(sig.Decisions))
-			for i, ap := range sig.Decisions {
-				decisions[i] = map[string]any{"approval_id": ap.ID, "state": ap.State, "note": ap.DecisionNote}
-			}
-			mockups := make([]map[string]any, len(sig.MockupReviews))
-			for i, rv := range sig.MockupReviews {
-				state := ""
-				if rv.ReviewState != nil {
-					state = *rv.ReviewState
-				}
-				mockups[i] = map[string]any{"artifact_id": rv.ArtifactID, "title": rv.Title, "version": rv.VersionLabel,
-					"state": state, "note": rv.ReviewNote, "reviewed_at": rv.ReviewedAt}
-			}
-			return map[string]any{"run_state": sig.State, "wait_reason": sig.WaitReason, "comments": comments, "decisions": decisions, "mockup_reviews": mockups,
-				"cursor": sig.Cursor.Format(time.RFC3339Nano)}, nil
+			return createChatMockup(ctx, d, c, scope, in, id)
 		}),
 	define("search_knowledge", "Search Knowledge pages, agent memory and documents. Well-linked pages rank higher.", searchKnowledge),
 	define("find_pattern", "Look up published team conventions (architecture patterns, coding styles) before implementing. Fuzzy: typos and partial words work. Returns ref, title, topic, tags and a one-line summary; open one with read_page(ref). Empty q lists them all.", findPattern),
@@ -1439,22 +772,6 @@ var Tools = []Tool{
 	define("suggest_links", "Find unlinked mentions and related pages; submit chosen changes with patch_page for review.", suggestLinks),
 	define("write_note", "Write a wiki note. Under agents/<your handle>/ (always writable) keep only durable lessons that would help a future run on this codebase, not a log of what you did. General, reusable lessons go through propose_pattern; project decisions go in ADR/Architecture notes. Other pages follow your wiki:write scope (allowed edits directly, requires_approval saves a suggestion). Link what it's about with [[…]].", writeNote),
 	define("get_backlinks", "What links to a page or document, with the sentence around each link.", getBacklinks),
-	define("delegate", "Hand a self-contained part of your ticket (implementation, docs, tests, a review) to a fresh copy of yourself: same persona, instructions and scopes, none of your conversation. For a quick search or a second opinion that changes no files, use run_subagent instead; delegate is for work that needs its own branch and checks. Commit your work first: a delegated run fails to start if your checkout has uncommitted changes. The copy works in its own git worktree on its own branch cut from yours, and the server merges that branch into yours automatically when its checks pass. You can run multiple delegations in parallel (up to the workspace's configured limit): call delegate once per part in the same turn, each with non-empty allowed_paths that don't overlap (a delegation without disjoint allowed_paths is refused while another is running; delegate sequentially instead). Then end your turn: you're resumed once, when all of them have finished, with a report covering each (summary, checks, merge result). Unmerged work (failed checks, conflicts) stays on its branch for you to inspect and merge. To send fixes back to the same copy, pass its earlier run_id as continue_run_id: that keeps its context (same worktree and branch, conversation resumed) instead of starting a fresh one. Delegating costs a fresh agent startup, a handoff and a verification pass, so keep small or tightly coupled changes (a few lines, one file) to yourself and delegate work that is substantial or independent. Pass acceptance_criteria, allowed_paths and test_command so the server can check the result for you: you're resumed with those results and a diff summary, and should read the diff only for what they can't judge. For an independent review, pass read_only to get findings without commits, or pass allowed_paths limited to test files (e.g. *_test.go) and ask for a failing test per blocking finding (and give it no test_command that runs them): it returns repro_command, the server merges those tests into your branch when they fail, and recheck_review verifies your fix without another review run.",
-		func(ctx context.Context, d Deps, c agents.Caller, in DelegateIn) (any, error) {
-			dg, err := d.Runs.DelegateWithContract(ctx, c, in.Ticket, in.Task, runs.Contract{
-				AcceptanceCriteria: in.AcceptanceCriteria, ReadOnly: in.ReadOnly, AllowedPaths: in.AllowedPaths, TestCommand: in.TestCommand, ContinueRunID: in.ContinueRunID})
-			if err != nil {
-				return nil, err
-			}
-			msg := "A copy of you is working on it in its own worktree. Delegate any other disjoint parts now, then end your turn: you'll be resumed once, when every delegated run has finished."
-			out := map[string]any{"state": "delegated", "agent": dg.Agent.Handle, "run_id": dg.Run.ID}
-			if dg.ReadOnly {
-				msg += " It can't change files, so it will report findings instead of committing."
-				out["read_only"] = true
-			}
-			out["message"] = msg
-			return out, nil
-		}),
 	define("run_subagent", "Run a single in-turn explorer (read-only code search, fast tier default) or helper (self-contained task using your workspace permissions, without Vesper MCP tools; standard tier default) and wait for its short report. Set tier (`fast`, `standard`, or `deep`, capped at your own tier) when the task calls for faster or deeper reasoning. Pass `isolated: true` on a helper to run it in an ephemeral git worktree and 3-way synthesize its diff back cleanly. Each runs in a fresh isolated session with no access to your conversation, so make the prompt complete. For 2 or more independent subagents in parallel, use run_subagents instead.", runSubagentTool),
 	define("run_subagents", "Run multiple independent in-turn explorer or helper subagents in parallel in a single call (picking `tier`: `fast`, `standard`, or `deep` per task, capped at your own tier) and wait for all of their short reports. Always use this instead of separate run_subagent calls when launching 2 or more subagents (required for true parallelism on Antigravity, where separate MCP tool calls run sequentially). When a batch includes 2 or more helper subagents, each helper automatically runs in an ephemeral git worktree (unless `isolated: false` is set) and its edits are 3-way synthesized back into your checkout with diff stats and conflict patches if hunks collide. Tasks run concurrently up to the workspace's configured limit (extra tasks wait in the queue) and results return in input order without discarding completed jobs if one fails.", runSubagentsTool),
 	define("code_symbols", "Search structural symbol declarations (Go, Swift, TypeScript, JavaScript, Kotlin, Python, Rust) in the active workspace using the runner's commit-cached symbol graph with live dirty-file overlay. Faster and more precise than regex grep for finding functions, methods, structs, interfaces, classes, protocols, and types.", codeSymbolsTool),
@@ -1462,18 +779,6 @@ var Tools = []Tool{
 	define("code_callers", "Find call sites, type references, and conformances referencing a symbol across the active workspace, ranked by receiver/container and reference kind.", codeCallersTool),
 	define("code_grep", "Symbol-enriched text/regex search across all repository files (code, SQL, YAML, JSON, Markdown, configs). Wraps ripgrep, ranks production code above tests and generated files, and annotates/groups hits by their enclosing function or type so you skip follow-up file reads.", codeGrepTool),
 	define("code_search", "Conceptual hybrid code search combining BM25 lexical matching and local semantic embeddings (Reciprocal Rank Fusion) over indexed symbols. Use when you know what a feature does but not the exact symbol name.", codeSearchTool),
-	define("complete_run", "Finish the run: In Review and Done require all acceptance criteria verified and checked. Implement or delegate remaining work before finishing; use todo only to explicitly hand unfinished work back. Use status=done only when every review you delegated completed with verdict=approved. If you were delegated a task, this reports your summary back to the main agent instead and leaves the ticket alone; a delegated review sets verdict=approved or changes_requested.",
-		func(ctx context.Context, d Deps, c agents.Caller, in CompleteIn) (any, error) {
-			return ok(nil), d.Runs.CompleteWithRepro(ctx, c, in.Ticket, in.Outcome, in.Report, in.Status, in.Verdict,
-				runs.Repro{Command: in.ReproCommand, CoversAll: in.ReproCoversAll})
-		}),
-	define("recheck_review", "Verify your fixes for a review without another review run: the server runs that review's repro_command (the failing tests it committed, already merged into your branch) in your checkout. Commit your fix first. Then end your turn: you're resumed with the result. A passing recheck clears the review's changes_requested for Done when the reviewer set repro_covers_all. Main agents only.",
-		func(ctx context.Context, d Deps, c agents.Caller, in RecheckReviewIn) (any, error) {
-			if err := d.Runs.RecheckReview(ctx, c, in.Ticket, in.RunID); err != nil {
-				return nil, err
-			}
-			return map[string]any{"state": "rechecking", "message": "End your turn; you'll be resumed with the result."}, nil
-		}),
 	define("list_custom_apps", "List the person's user-built Custom Apps (/apps/<slug>): slug, name, description, version, dependencies, nix_packages, capabilities, tool_scope, and URL.", listCustomApps),
 	define("get_custom_app", "Read one Custom App's manifest, builtin_packages (pre-bundled React 19 fast-tier versions), capabilities, configured_mounts (names only), nix_profile, vm_status, source files, file sizes, version history (newest 10 versions), and SQLite table schema. Pass files to read only some files, or omit_files for sizes only.", getCustomApp),
 	define("create_custom_app", "Create a persistent user-built Custom App at /apps/<slug> with its own SQLite database (up to 100 MB), real React 19 + built-in fast-tier libraries (recharts, @tanstack/react-table, lucide-react, clsx) + optional manifest.dependencies + @vesper/bridge UI (sql, sqlBatch, api, mcp, server, openUrl, playVideo, loadImage, useImageUrl), optional server.ts MCP backend (@vesper/server: defineServer, sql + sql.batch, fetch, secretFetch, api, media, nix), and optional manifest.nix_packages + polyglot source files.", createCustomApp),

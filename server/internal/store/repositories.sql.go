@@ -14,7 +14,7 @@ import (
 const activateChatRepository = `-- name: ActivateChatRepository :one
 UPDATE chat_sessions SET repo_url = r.repo_url, work_branches = r.work_branches, revision = revision + 1, updated_at = now()
 FROM chat_repositories r WHERE chat_sessions.id = $1 AND r.chat_id = chat_sessions.id AND r.repo_url = $2
-RETURNING chat_sessions.id, chat_sessions.workspace_id, chat_sessions.project_id, chat_sessions.title, chat_sessions.created_by, chat_sessions.agent_id, chat_sessions.harness, chat_sessions.model, chat_sessions.current_run_id, chat_sessions.state, chat_sessions.archived, chat_sessions.revision, chat_sessions.created_at, chat_sessions.updated_at, chat_sessions.last_message_at, chat_sessions.persona_id, chat_sessions.repo_url, chat_sessions.effort, chat_sessions.speaker_persona_id, chat_sessions.queued_persona_ids, chat_sessions.relay_turns, chat_sessions.relay_limit, chat_sessions.interrupt_message_id, chat_sessions.last_read_seq, chat_sessions.hidden, chat_sessions.connector_ids, chat_sessions.space_id, chat_sessions.work_branches, chat_sessions.commit_email, chat_sessions.secret_ids, chat_sessions.temporary, chat_sessions.pending_repo_url, chat_sessions.parent_chat_id, chat_sessions.auto_model, chat_sessions.anchor_message_id, chat_sessions.second_opinion, chat_sessions.last_assistant_seq, chat_sessions.compact_pending, chat_sessions.compact_focus, chat_sessions.auto_rollover_tokens, chat_sessions.forked_from_chat_id, chat_sessions.forked_from_message_id, chat_sessions.local_only, chat_sessions.parent_coordinator_chat_id, chat_sessions.coordinator_state, chat_sessions.coordinator_brief, chat_sessions.coordinator_tier, chat_sessions.coordinator_resolution_note, chat_sessions.coordinator_digest, chat_sessions.token_budget_cap, chat_sessions.budget_paused_reason
+RETURNING chat_sessions.id, chat_sessions.workspace_id, chat_sessions.title, chat_sessions.created_by, chat_sessions.agent_id, chat_sessions.harness, chat_sessions.model, chat_sessions.current_run_id, chat_sessions.state, chat_sessions.archived, chat_sessions.revision, chat_sessions.created_at, chat_sessions.updated_at, chat_sessions.last_message_at, chat_sessions.persona_id, chat_sessions.repo_url, chat_sessions.effort, chat_sessions.speaker_persona_id, chat_sessions.queued_persona_ids, chat_sessions.relay_turns, chat_sessions.relay_limit, chat_sessions.interrupt_message_id, chat_sessions.last_read_seq, chat_sessions.hidden, chat_sessions.connector_ids, chat_sessions.space_id, chat_sessions.work_branches, chat_sessions.commit_email, chat_sessions.secret_ids, chat_sessions.temporary, chat_sessions.pending_repo_url, chat_sessions.parent_chat_id, chat_sessions.auto_model, chat_sessions.anchor_message_id, chat_sessions.second_opinion, chat_sessions.last_assistant_seq, chat_sessions.compact_pending, chat_sessions.compact_focus, chat_sessions.auto_rollover_tokens, chat_sessions.forked_from_chat_id, chat_sessions.forked_from_message_id, chat_sessions.local_only, chat_sessions.parent_coordinator_chat_id, chat_sessions.coordinator_state, chat_sessions.coordinator_brief, chat_sessions.coordinator_tier, chat_sessions.coordinator_resolution_note, chat_sessions.coordinator_digest, chat_sessions.token_budget_cap, chat_sessions.budget_paused_reason
 `
 
 type ActivateChatRepositoryParams struct {
@@ -28,7 +28,6 @@ func (q *Queries) ActivateChatRepository(ctx context.Context, arg ActivateChatRe
 	err := row.Scan(
 		&i.ID,
 		&i.WorkspaceID,
-		&i.ProjectID,
 		&i.Title,
 		&i.CreatedBy,
 		&i.AgentID,
@@ -290,7 +289,7 @@ func (q *Queries) ListRepositorySources(ctx context.Context, arg ListRepositoryS
 }
 
 const previousChatWorkspaces = `-- name: PreviousChatWorkspaces :many
-SELECT id, workspace_id, ticket_id, agent_id, mode, state, wait_reason, resolved_spec, definition_version_id, harness, model, harness_session_id, outcome, tool_calls, input_tokens, output_tokens, cost_usd_micros, cost_source, started_at, ended_at, created_at, updated_at, dispatched_by_user_id, runner_id, workspace_volume, idle_turns, parent_run_id, purpose, contract, checks, setup_ms, harness_ms, checks_ms, hold_until, hold_started_at, hold_attempts, hold_reset_known, checkpoint_branch, checkpoint_at, checkpoint_error, workspace_host_path, execution_token, execution_expires_at, context_tokens, report, rollover_requested, chat_tool_names FROM runs r WHERE r.id <> $1 AND r.purpose = 'chat'
+SELECT id, workspace_id, agent_id, mode, state, wait_reason, resolved_spec, definition_version_id, harness, model, harness_session_id, outcome, tool_calls, input_tokens, output_tokens, cost_usd_micros, cost_source, started_at, ended_at, created_at, updated_at, dispatched_by_user_id, runner_id, workspace_volume, idle_turns, purpose, setup_ms, harness_ms, hold_until, hold_started_at, hold_attempts, hold_reset_known, checkpoint_branch, checkpoint_at, checkpoint_error, workspace_host_path, execution_token, execution_expires_at, context_tokens, report, rollover_requested, chat_tool_names FROM runs r WHERE r.id <> $1 AND r.purpose = 'chat'
 AND r.state IN ('completed', 'failed', 'cancelled') AND r.workspace_volume IS NOT NULL AND r.checkpoint_at IS NULL
 AND r.id IN (SELECT m.run_id FROM chat_messages m WHERE m.session_id = $2)
 ORDER BY r.ended_at, r.id
@@ -313,7 +312,6 @@ func (q *Queries) PreviousChatWorkspaces(ctx context.Context, arg PreviousChatWo
 		if err := rows.Scan(
 			&i.ID,
 			&i.WorkspaceID,
-			&i.TicketID,
 			&i.AgentID,
 			&i.Mode,
 			&i.State,
@@ -337,13 +335,9 @@ func (q *Queries) PreviousChatWorkspaces(ctx context.Context, arg PreviousChatWo
 			&i.RunnerID,
 			&i.WorkspaceVolume,
 			&i.IdleTurns,
-			&i.ParentRunID,
 			&i.Purpose,
-			&i.Contract,
-			&i.Checks,
 			&i.SetupMs,
 			&i.HarnessMs,
-			&i.ChecksMs,
 			&i.HoldUntil,
 			&i.HoldStartedAt,
 			&i.HoldAttempts,
@@ -370,7 +364,7 @@ func (q *Queries) PreviousChatWorkspaces(ctx context.Context, arg PreviousChatWo
 }
 
 const queueChatRepository = `-- name: QueueChatRepository :one
-UPDATE chat_sessions SET pending_repo_url = $2, revision = revision + 1, updated_at = now() WHERE id = $1 RETURNING id, workspace_id, project_id, title, created_by, agent_id, harness, model, current_run_id, state, archived, revision, created_at, updated_at, last_message_at, persona_id, repo_url, effort, speaker_persona_id, queued_persona_ids, relay_turns, relay_limit, interrupt_message_id, last_read_seq, hidden, connector_ids, space_id, work_branches, commit_email, secret_ids, temporary, pending_repo_url, parent_chat_id, auto_model, anchor_message_id, second_opinion, last_assistant_seq, compact_pending, compact_focus, auto_rollover_tokens, forked_from_chat_id, forked_from_message_id, local_only, parent_coordinator_chat_id, coordinator_state, coordinator_brief, coordinator_tier, coordinator_resolution_note, coordinator_digest, token_budget_cap, budget_paused_reason
+UPDATE chat_sessions SET pending_repo_url = $2, revision = revision + 1, updated_at = now() WHERE id = $1 RETURNING id, workspace_id, title, created_by, agent_id, harness, model, current_run_id, state, archived, revision, created_at, updated_at, last_message_at, persona_id, repo_url, effort, speaker_persona_id, queued_persona_ids, relay_turns, relay_limit, interrupt_message_id, last_read_seq, hidden, connector_ids, space_id, work_branches, commit_email, secret_ids, temporary, pending_repo_url, parent_chat_id, auto_model, anchor_message_id, second_opinion, last_assistant_seq, compact_pending, compact_focus, auto_rollover_tokens, forked_from_chat_id, forked_from_message_id, local_only, parent_coordinator_chat_id, coordinator_state, coordinator_brief, coordinator_tier, coordinator_resolution_note, coordinator_digest, token_budget_cap, budget_paused_reason
 `
 
 type QueueChatRepositoryParams struct {
@@ -384,7 +378,6 @@ func (q *Queries) QueueChatRepository(ctx context.Context, arg QueueChatReposito
 	err := row.Scan(
 		&i.ID,
 		&i.WorkspaceID,
-		&i.ProjectID,
 		&i.Title,
 		&i.CreatedBy,
 		&i.AgentID,
