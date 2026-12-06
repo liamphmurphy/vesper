@@ -1384,8 +1384,8 @@ public enum KnowledgeShellLogic: Sendable {
         network: KnowledgeNetwork? = nil
     ) -> KnowledgeHomeSummary {
         let toReview = allPages.filter { $0.pending > 0 }
-        let latest = recentPages.first
-        let rest = recentPages.count > 1 ? Array(recentPages.dropFirst()) : []
+        let latest = recentPages.first(where: isResumable)
+        let rest = recentPages.filter { $0.id != latest?.id }
         var counts: [KnowledgePageKind: Int] = [.document: 0, .sheet: 0, .deck: 0, .design: 0]
         for row in allPages {
             counts[row.kind, default: 0] += 1
@@ -1408,6 +1408,28 @@ public enum KnowledgeShellLogic: Sendable {
             unresolvedCount: unresolvedCount,
             orphanCount: orphanCount
         )
+    }
+
+    /// The names new sheets, decks and designs get ("Untitled sheet", "Untitled deck 2"),
+    /// which `isUntitled` doesn't cover because it's about documents.
+    static func isDefaultKindTitle(_ title: String) -> Bool {
+        let words = title.lowercased().split(whereSeparator: \.isWhitespace)
+        guard words.count >= 2, words[0] == "untitled", ["sheet", "deck", "design"].contains(words[1]) else { return false }
+        return words.count == 2 || (words.count == 3 && words[2].allSatisfy(\.isNumber))
+    }
+
+    /// Whether "Pick up where you left off" may offer this page. A page with nothing past its
+    /// title is usually one just created or created by mistake, not work in progress. A new page's
+    /// body is often just its title as a heading, which the word count includes, so a document
+    /// needs prose (a summary) or more words than its title. Sheets, decks and designs carry no
+    /// word count, so a named one counts; an untitled empty one doesn't.
+    public static func isResumable(_ row: KnowledgePageRow) -> Bool {
+        if !row.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
+        if row.kind != .document {
+            return !row.title.isEmpty && !isUntitled(row.title) && !isDefaultKindTitle(row.title)
+        }
+        let titleWords = row.title.split(whereSeparator: \.isWhitespace).count
+        return row.wordCount > titleWords
     }
 
     public static func unresolvedTargets(in network: KnowledgeNetwork) -> [KnowledgeUnresolvedTarget] {

@@ -628,6 +628,40 @@ final class KnowledgeShellLogicTests: XCTestCase {
         XCTAssertEqual(KnowledgeShellLogic.pageSymbol(for: makeRow(id: "p", path: "P")), "doc.text")
     }
 
+    func testResumeCardSkipsPagesWithNothingToResume() {
+        let blank = makeRow(id: "blank", title: "Untitled", path: "Untitled")
+        // Body is just "# <title>": the word count sees the heading, but there's nothing to resume.
+        let emptyTitled = makeRow(
+            id: "stub",
+            title: "2026-12-05 \u{2014} Next-Wave Feature & UX Roadmap: Step Into Run and Live Turn Workbench First",
+            path: "page:Decisions/Roadmap",
+            wordCount: 13
+        )
+        let listOnly = makeRow(id: "list", title: "Groceries", path: "Groceries", wordCount: 6)
+        let emptySheet = makeRow(id: "sheet", title: "Untitled sheet", path: "Sheets/Untitled sheet", kind: .sheet)
+        let namedDeck = makeRow(id: "deck", title: "Q4 update", path: "Decks/Q4 update", kind: .deck)
+        let note = makeRow(id: "note", title: "Notes", path: "Notes", summary: "Real text.", wordCount: 2)
+
+        let summary = KnowledgeShellLogic.homeSummary(
+            allPages: [],
+            recentPages: [blank, emptyTitled, emptySheet, note, namedDeck],
+            inboxPages: [],
+            proposalPages: []
+        )
+        XCTAssertEqual(summary.latestPage?.id, "note")
+        XCTAssertEqual(summary.otherRecentPages.map(\.id), ["blank", "stub", "sheet", "deck"])
+
+        XCTAssertTrue(KnowledgeShellLogic.isResumable(namedDeck))
+        XCTAssertTrue(KnowledgeShellLogic.isResumable(listOnly))
+        XCTAssertFalse(KnowledgeShellLogic.isResumable(emptySheet))
+        XCTAssertFalse(KnowledgeShellLogic.isResumable(makeRow(id: "d2", title: "Untitled design 2", path: "d", kind: .design)))
+        XCTAssertTrue(KnowledgeShellLogic.isResumable(makeRow(id: "d3", title: "Untitled designs of mine", path: "e", kind: .design)))
+
+        let nothing = KnowledgeShellLogic.homeSummary(allPages: [], recentPages: [blank, emptyTitled], inboxPages: [], proposalPages: [])
+        XCTAssertNil(nothing.latestPage)
+        XCTAssertEqual(nothing.otherRecentPages.map(\.id), ["blank", "stub"])
+    }
+
     func testHomeSummaryAndUnresolvedTargets() {
         let p1 = makeRow(id: "1", path: "A/P1", properties: ["tags": .array((0..<15).map { .string("tag\($0)") })], pending: 2)
         let p2 = makeRow(id: "2", path: "B/P2", kind: .deck)
