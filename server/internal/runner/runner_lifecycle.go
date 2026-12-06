@@ -25,6 +25,7 @@ import (
 	"github.com/liamphmurphy/vesper/server/internal/media"
 	"github.com/liamphmurphy/vesper/server/internal/runs"
 	"github.com/liamphmurphy/vesper/server/internal/semantic"
+	"github.com/liamphmurphy/vesper/server/internal/skillproposals"
 	"github.com/liamphmurphy/vesper/server/internal/speech"
 	"github.com/liamphmurphy/vesper/server/internal/store"
 	"github.com/liamphmurphy/vesper/server/internal/tracker"
@@ -396,7 +397,7 @@ func (r *Runner) listenOnce(ctx context.Context, wake, scheduleWake, slotLimitWa
 func classifyRunnerNotify(channel, payload string) (wakeTick, wakeSchedule, wakeSlotLimit bool) {
 	if channel == "vesper_work" {
 		switch payload {
-		case "sign_in", "model_listing", "usage_check", "dev_workspace", "war_room":
+		case "sign_in", "model_listing", "usage_check", "dev_workspace", "war_room", "skill_mining":
 			return true, false, false
 		case "scheduled_task":
 			return false, true, false
@@ -435,6 +436,9 @@ func (r *Runner) Recover(ctx context.Context) error {
 	if r.Pool != nil {
 		if err := (&warroom.Service{Pool: r.Pool}).RecoverStuckSessions(ctx); err != nil {
 			r.Log.Warn("recover war room sessions", "err", err)
+		}
+		if err := skillproposals.NewService(r.Pool).RecoverStuckMiningJobs(ctx); err != nil {
+			r.Log.Warn("recover skill mining jobs", "err", err)
 		}
 	}
 	return r.reconcile(ctx)
@@ -638,6 +642,8 @@ func (r *Runner) Tick(ctx context.Context) {
 			r.execute(ctx, turn.ID, true, turn.ExecutionToken, turn.ExecutionExpiresAt, func(ctx context.Context) { r.turn(ctx, turn) })
 		}()
 	}
+	// Run ready skill-mining jobs only after live runs and turns have claimed slots.
+	r.processSkillMining(ctx)
 }
 
 // Wait blocks until in-flight work finishes (tests).

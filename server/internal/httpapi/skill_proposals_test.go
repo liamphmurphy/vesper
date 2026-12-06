@@ -131,4 +131,40 @@ func TestSkillProposalApprovePersistsActiveSkillsAndMergesOverrides(t *testing.T
 	if prop["status"] != "rejected" || prop["reject_reason"] != "Too narrow" {
 		t.Fatalf("unexpected rejected proposal: %+v", prop)
 	}
+
+	// 4. Manual skill mining trigger and rollback hook enqueue skill_mining_jobs.
+	createdChat := e.want("POST", "/chats", map[string]any{"title": "Mining API Test"}, http.StatusCreated)
+	chatID := createdChat["id"].(string)
+
+	trig := e.want("POST", "/skill-mining-jobs/trigger", map[string]any{
+		"chat_id": chatID,
+		"note":    "Extract Go test flags",
+	}, http.StatusOK)
+	if trig["created"] != true {
+		t.Fatalf("expected manual trigger created=true, got %+v", trig)
+	}
+	jobList := e.want("GET", "/skill-mining-jobs?chat_id="+chatID, nil, http.StatusOK)
+	jobs := jobList["jobs"].([]any)
+	if len(jobs) != 1 || jobs[0].(map[string]any)["source_kind"] != "manual" {
+		t.Fatalf("expected 1 manual mining job, got %+v", jobs)
+	}
+
+	// Checkpoint rollback automatically enqueues a turn_rollback skill mining job.
+	cpResp := e.want("POST", "/chats/"+chatID+"/checkpoints", map[string]any{
+		"turn_index": 2,
+	}, http.StatusOK)
+	cpID := cpResp["checkpoint"].(map[string]any)["id"].(string)
+	e.want("POST", "/checkpoints/"+cpID+"/rollback", map[string]any{}, http.StatusOK)
+
+	jobList2 := e.want("GET", "/skill-mining-jobs?chat_id="+chatID, nil, http.StatusOK)
+	jobs2 := jobList2["jobs"].([]any)
+	foundRollback := false
+	for _, raw := range jobs2 {
+		if raw.(map[string]any)["source_kind"] == "turn_rollback" {
+			foundRollback = true
+		}
+	}
+	if !foundRollback {
+		t.Fatalf("expected turn_rollback mining job after checkpoint rollback, got %+v", jobs2)
+	}
 }

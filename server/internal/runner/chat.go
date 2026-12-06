@@ -262,8 +262,14 @@ func (r *Runner) finishChatTurn(ctx context.Context, c runCtx, turn store.RunTur
 		imgs = r.harvestChatImages(ctx, c, jobs.direct)
 	}
 	bound := false
+	finalReplied := false
+	finalReply := ""
+	finalRemediationAttempt := 0
 	err := r.retryChatTransaction(ctx, func(ctx context.Context, q *store.Queries) error {
 		bound = false
+		finalReplied = false
+		finalReply = ""
+		finalRemediationAttempt = 0
 		chat, err := lockRunChat(ctx, q, c.run)
 		if err != nil {
 			return err
@@ -517,6 +523,9 @@ func (r *Runner) finishChatTurn(ctx context.Context, c runCtx, turn store.RunTur
 			}
 		}
 		ended := map[string]any{"state": "turn_ended", "turn": turn.Seq, "exit_code": code}
+		finalReplied = replied
+		finalReply = reply
+		finalRemediationAttempt = remediationAttempt
 		if imageFollowup {
 			ended["image_followup"] = true
 		}
@@ -613,6 +622,9 @@ func (r *Runner) finishChatTurn(ctx context.Context, c runCtx, turn store.RunTur
 	// effort: opening the design publishes whatever this misses.
 	if err := (&designs.Service{Pool: r.Pool}).PublishSettled(context.WithoutCancel(ctx), nil, &turn.ID); err != nil {
 		r.Log.Error("publish design drafts", "run", c.run.ID, "turn", turn.ID, "err", err)
+	}
+	if err == nil && code == 0 && !res.IsError && !res.UsageLimited && finalReplied {
+		r.enqueueFrictionSkillMining(ctx, c, turn, finalReply, work, finalRemediationAttempt)
 	}
 	switch {
 	case len(imgs) == 0:

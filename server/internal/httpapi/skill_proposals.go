@@ -6,7 +6,9 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -227,5 +229,154 @@ func (s *Server) skillProposalsRoutes(mux *http.ServeMux) {
 			return
 		}
 		writeSemanticJSON(w, map[string]any{"disabled": true, "id": id})
+	})
+
+	mux.HandleFunc("GET /api/v1/skill-mining-jobs", func(w http.ResponseWriter, r *http.Request) {
+		_, _, ws := me(r.Context())
+		var chatID *uuid.UUID
+		if rawChat := strings.TrimSpace(r.URL.Query().Get("chat_id")); rawChat != "" {
+			parsed, err := uuid.Parse(rawChat)
+			if err != nil {
+				writeError(w, http.StatusBadRequest, "invalid", "invalid chat_id", "")
+				return
+			}
+			chatID = &parsed
+		}
+		limit := 20
+		if rawLimit := strings.TrimSpace(r.URL.Query().Get("limit")); rawLimit != "" {
+			if n, err := strconv.Atoi(rawLimit); err == nil && n > 0 && n <= 100 {
+				limit = n
+			}
+		}
+		jobs, err := s.skillProposalsService().ListMiningJobs(r.Context(), ws, chatID, limit)
+		if err != nil {
+			s.responseError(w, r, err)
+			return
+		}
+		writeSemanticJSON(w, map[string]any{"jobs": jobs})
+	})
+
+	mux.HandleFunc("POST /api/v1/skill-mining-jobs/trigger", func(w http.ResponseWriter, r *http.Request) {
+		u, _, ws := me(r.Context())
+		var in struct {
+			ChatID string `json:"chat_id"`
+			Note   string `json:"note"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid", "invalid json", "")
+			return
+		}
+		chatID, err := uuid.Parse(strings.TrimSpace(in.ChatID))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid", "invalid chat_id", "")
+			return
+		}
+		chat, err := s.Q.GetChatSession(r.Context(), store.GetChatSessionParams{ID: chatID, WorkspaceID: ws})
+		if err != nil {
+			s.responseError(w, r, err)
+			return
+		}
+		if chat.CreatedBy != u.ID {
+			writeError(w, http.StatusForbidden, "forbidden", "chat belongs to another user", "")
+			return
+		}
+		if chat.Temporary {
+			writeError(w, http.StatusConflict, "conflict", "temporary chats cannot be mined for skills", "")
+			return
+		}
+		job, created, err := s.enqueueManualSkillMining(r.Context(), ws, chat, in.Note)
+		if err != nil {
+			s.responseError(w, r, err)
+			return
+		}
+		writeSemanticJSON(w, map[string]any{"job": job, "created": created})
+	})
+}
+
+func (s *Server) enqueueManualSkillMining(ctx context.Context, ws uuid.UUID, chat store.ChatSession, note string) (skillproposals.MiningJob, bool, error) {
+	personaID := chat.PersonaID
+	if chat.SpeakerPersonaID != nil {
+		personaID = chat.SpeakerPersonaID
+	}
+	var personaName, spaceName string
+	localOnly := chat.LocalOnly
+	if personaID != nil {
+		if p, perr := s.Q.GetPersona(ctx, store.GetPersonaParams{ID: *personaID, WorkspaceID: ws, UserID: chat.CreatedBy}); perr == nil {
+			personaName = p.Name
+			if p.LocalOnly {
+				localOnly = true
+			}
+		}
+	}
+	if chat.SpaceID != nil {
+		if sp, serr := s.Q.GetChatSpace(ctx, store.GetChatSpaceParams{ID: *chat.SpaceID, WorkspaceID: ws, UserID: chat.CreatedBy}); serr == nil {
+			spaceName = sp.Name
+		}
+	}
+	harnessName := strings.TrimSpace(chat.Harness)
+	modelName := strings.TrimSpace(chat.Model)
+	if chat.CurrentRunID != nil {
+		if run, rerr := s.Q.GetRun(ctx, store.GetRunParams{ID: *chat.CurrentRunID, WorkspaceID: ws}); rerr == nil {
+			if run.Harness != "" {
+				harnessName = run.Harness
+			}
+			if run.Model != "" {
+				modelName = run.Model
+			}
+		}
+	}
+
+	var excerpts []string
+	if s.Pool != nil {
+		rows, err := s.Pool.Query(ctx, `
+			SELECT role, body_md FROM chat_messages
+			WHERE session_id = $1 AND role IN ('user', 'assistant')
+			ORDER BY seq DESC
+			LIMIT 6
+		`, chat.ID)
+		if err != nil {
+			return skillproposals.MiningJob{}, false, err
+		}
+		defer rows.Close()
+		var rev []string
+		for rows.Next() {
+			var role, body string
+			if serr := rows.Scan(&role, &body); serr != nil {
+				return skillproposals.MiningJob{}, false, serr
+			}
+			rev = append(rev, strings.ToUpper(role)+": "+body)
+		}
+		if err := rows.Err(); err != nil {
+			return skillproposals.MiningJob{}, false, err
+		}
+		for i := len(rev) - 1; i >= 0; i-- {
+			excerpts = append(excerpts, rev[i])
+		}
+	}
+	chatID := chat.ID
+	triggerSummary := "Manual skill extraction from chat"
+	if n := strings.TrimSpace(note); n != "" {
+		triggerSummary = "Manual extraction: " + n
+	}
+	return s.skillProposalsService().EnqueueMiningJob(ctx, skillproposals.EnqueueMiningJobRequest{
+		WorkspaceID:   ws,
+		ChatID:        &chatID,
+		RunID:         chat.CurrentRunID,
+		PersonaID:     personaID,
+		SpaceID:       chat.SpaceID,
+		Harness:       harnessName,
+		Model:         modelName,
+		LocalOnly:     localOnly,
+		SourceKind:    "manual",
+		SourceEventID: "manual:" + chat.ID.String() + ":" + uuid.NewString(),
+		RunAfter:      time.Now().UTC(),
+		Payload: skillproposals.MiningPayload{
+			TriggerSummary:    triggerSummary,
+			UserCorrection:    note,
+			ResolutionSummary: strings.Join(excerpts, "\n\n"),
+			ChatTitle:         chat.Title,
+			SpaceName:         spaceName,
+			PersonaName:       personaName,
+		},
 	})
 }
