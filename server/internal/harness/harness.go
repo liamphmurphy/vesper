@@ -429,6 +429,8 @@ func ChatAgentsMDInSpace(spec agentdef.Resolved, contextFiles []string, _ string
 		b.WriteString(webGuide(agentdef.CapsOf(spec.Harness).SearchResultURLs))
 	}
 	b.WriteString("Files the person attaches are listed in their message under `.vesper-run/attachments/`; read them with your file-reading tool.\n\n")
+	b.WriteString("## Creating skills\n\n")
+	b.WriteString("Check your loaded skills before repeating a multi-step procedure. If you work out a reusable playbook, hit a non-obvious repo/tool gotcha, or get corrected on how to handle a recurring task — and no loaded skill or pending proposal (`list_skill_proposals`) covers it yet — proactively stage a concise `SKILL.md` with `propose_skill` for the person to approve. Keep the boundary clear: Knowledge is for reference facts and runbooks, Workflows are for fixed multi-node pipelines, and Skills are for reusable agent instructions.\n\n")
 	if temporary {
 		b.WriteString(temporaryChatGuide)
 	} else {

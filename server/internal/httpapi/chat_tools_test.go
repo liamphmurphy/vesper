@@ -140,6 +140,7 @@ func TestChatRunToolAuthorization(t *testing.T) {
 		"http_list_workspaces":   map[string]any{},
 		"list_messaging_bridges": map[string]any{},
 		"list_skill_proposals":   map[string]any{},
+		"list_skill_mining_jobs": map[string]any{},
 		"set_plan":               map[string]any{"steps": []any{}},
 	}
 	// Every registered tool: the chat allowlist (runs.ChatTools) admits every

@@ -14,6 +14,7 @@ struct ChatProposalsSectionView: View {
     let personaProposals: [API.PersonaProposal]
     let characterProposals: [API.PersonaCharacterProposal]
     var prGateProposals: [API.PRGateProposal] = []
+    var skillMiningJobs: [SkillMiningJob] = []
     var skillProposals: [SkillProposal] = []
     var onSkillProposalsChanged: (@MainActor () -> Void)? = nil
     var calendarProposals: [CalendarProposal] = []
@@ -23,12 +24,17 @@ struct ChatProposalsSectionView: View {
         VMDepsDisplay.visibleChatRequests(vmDepRequests)
     }
 
+    private var activeSkillMiningJobs: [SkillMiningJob] {
+        skillMiningJobs.filter(\.isActive)
+    }
+
     private var hasAny: Bool {
         !approvals.isEmpty || !connectorApprovals.isEmpty || !secretApprovals.isEmpty
             || !visibleVMDepRequests.isEmpty
             || !connectorProposals.isEmpty || !secretProposals.isEmpty
             || !personaProposals.isEmpty || !characterProposals.isEmpty
             || !prGateProposals.isEmpty
+            || !activeSkillMiningJobs.isEmpty
             || !skillProposals.isEmpty
             || !calendarProposals.isEmpty
             || !canvases.isEmpty
@@ -63,6 +69,9 @@ struct ChatProposalsSectionView: View {
                 }
                 ForEach(prGateProposals, id: \.id) { proposal in
                     ChatPRGateProposalCardView(chatId: chatId, proposal: proposal)
+                }
+                ForEach(activeSkillMiningJobs) { job in
+                    ChatSkillLearningBannerView(job: job)
                 }
                 ForEach(skillProposals) { proposal in
                     ChatSkillProposalCardView(proposal: proposal) {
@@ -1004,13 +1013,11 @@ struct ChatSkillProposalCardView: View {
 
     var body: some View {
         let p = theme.palette
-        let targetLabel = proposal.scope == "project" && !(proposal.projectKey ?? "").isEmpty
-            ? "project · \(proposal.targetId) (\(proposal.projectKey ?? ""))"
-            : "\(proposal.scope) · \(proposal.targetId)"
+        let targetLabel = proposal.scopeDisplayLabel
 
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Image(systemName: proposal.isCuratorCleanup ? "sparkles.rectangle.stack" : "wand.and.stars")
+                Image(systemName: proposal.isCuratorCleanup ? "sparkles.rectangle.stack" : (proposal.isAutoMined ? "sparkles" : "wand.and.stars"))
                     .foregroundStyle(proposal.isFlagged ? Color.red : p.accent)
                 Text(proposal.name)
                     .font(.system(size: theme.pointSize(.body), weight: .semibold, design: .monospaced))
@@ -1021,6 +1028,9 @@ struct ChatSkillProposalCardView: View {
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
                     .background(p.background, in: RoundedRectangle(cornerRadius: 4))
+                if let sourceLabel = proposal.sourceBadgeLabel {
+                    TonePill(label: sourceLabel, tone: "info")
+                }
                 Spacer(minLength: 8)
                 TonePill(
                     label: proposal.isFlagged ? "Guard Flagged" : "Guard Clean",
@@ -1032,6 +1042,24 @@ struct ChatSkillProposalCardView: View {
                 Text(proposal.description)
                     .font(.system(size: theme.pointSize(.small)))
                     .foregroundStyle(p.secondaryText)
+            }
+
+            if let evidence = proposal.evidenceSummary?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !evidence.isEmpty {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "bolt.horizontal.circle")
+                        .font(.system(size: 11))
+                        .foregroundStyle(p.accent)
+                        .padding(.top, 1)
+                    Text(evidence)
+                        .font(.system(size: theme.pointSize(.micro)))
+                        .foregroundStyle(p.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(p.background, in: RoundedRectangle(cornerRadius: 6))
             }
 
             if !proposal.rationale.isEmpty {
@@ -1102,12 +1130,14 @@ struct ChatSkillProposalCardView: View {
                     .buttonStyle(.vesper(.danger))
                     .disabled(busy)
 
-                    Button("Edit in override\u{2026}") {
-                        Task { await openOverrideSheet() }
+                    if proposal.scope == "project" {
+                        Button("Edit in override\u{2026}") {
+                            Task { await openOverrideSheet() }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(busy || openingOverride)
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .disabled(busy || openingOverride)
 
                     if busy || openingOverride { ProgressView().controlSize(.small) }
                     Spacer()
@@ -1181,9 +1211,222 @@ struct ChatSkillProposalCardView: View {
             } else {
                 _ = try await client.rejectSkillProposal(id: proposal.id)
             }
+            context.store.invalidate(QueryInvalidation(resources: ["skill-proposals", "active-skills", "inbox", "bootstrap"]))
             onResolved?()
         } catch {
             errorMessage = error.localizedDescription
+        }
+    }
+}
+
+// MARK: - Live Skill Learning Inline Banner
+
+struct ChatSkillLearningBannerView: View {
+    @Environment(\.vesperTheme) private var theme
+
+    let job: SkillMiningJob
+
+    var body: some View {
+        let p = theme.palette
+        HStack(spacing: 10) {
+            if job.isRunning {
+                ProgressView()
+                    .controlSize(.small)
+            } else {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 13))
+                    .foregroundStyle(p.accent)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(job.activityHeadline)
+                    .font(.system(size: theme.pointSize(.small), weight: .semibold))
+                    .foregroundStyle(p.text)
+                if let summary = job.payload?.triggerSummary, !summary.isEmpty {
+                    Text(summary)
+                        .font(.system(size: theme.pointSize(.micro)))
+                        .foregroundStyle(p.secondaryText)
+                        .lineLimit(2)
+                }
+            }
+            Spacer(minLength: 8)
+            TonePill(
+                label: job.isRunning ? "Learning" : "Queued",
+                tone: job.isRunning ? "info" : "human"
+            )
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(theme.swiftUIColor("surface-sunken", fallback: p.surface), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(job.isRunning ? p.accent.opacity(0.45) : p.border, lineWidth: 1)
+        )
+    }
+}
+
+// MARK: - Compact Chat Header Skill Learning Pill + Popover
+
+struct ChatSkillLearningHeaderPill: View {
+    @Environment(NativeScreenContext.self) private var context
+    @Environment(\.vesperTheme) private var theme
+
+    let chatId: String
+    let jobs: [SkillMiningJob]
+    let pendingProposals: [SkillProposal]
+    let summary: SkillLearningDisplay.HeaderPillSummary
+
+    @State private var showPopover = false
+    @State private var triggering = false
+    @State private var triggerError: String?
+
+    var body: some View {
+        let p = theme.palette
+        Button {
+            showPopover.toggle()
+        } label: {
+            HStack(spacing: 5) {
+                if summary.phase == .learning {
+                    ProgressView()
+                        .controlSize(.mini)
+                } else {
+                    Image(systemName: summary.phase == .learned ? "wand.and.stars" : "sparkles")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(pillAccentColor(palette: p))
+                }
+                Text(summary.label)
+                    .font(.system(size: theme.pointSize(.micro), weight: .semibold))
+                    .foregroundStyle(summary.phase == .learning ? p.accent : p.secondaryText)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(
+                summary.phase == .learning ? p.accent.opacity(0.12) : p.surface,
+                in: Capsule()
+            )
+            .overlay(
+                Capsule().stroke(
+                    summary.phase == .learning ? p.accent.opacity(0.5) : p.border,
+                    lineWidth: 1
+                )
+            )
+        }
+        .buttonStyle(.plain)
+        .help(summary.detail)
+        .popover(isPresented: $showPopover, arrowEdge: .bottom) {
+            popoverContent
+        }
+    }
+
+    private func pillAccentColor(palette p: NativePalette) -> Color {
+        switch summary.phase {
+        case .learning: return p.accent
+        case .queued: return theme.swiftUIColor("state-human", fallback: .orange)
+        case .learned: return theme.swiftUIColor("pill-done-fg", fallback: .green)
+        }
+    }
+
+    private var popoverContent: some View {
+        let p = theme.palette
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("Skill Learning", systemImage: "sparkles")
+                    .font(.system(size: theme.pointSize(.body), weight: .semibold))
+                    .foregroundStyle(p.text)
+                Spacer()
+                if summary.pendingProposalCount > 0 {
+                    TonePill(label: "\(summary.pendingProposalCount) pending", tone: "done")
+                }
+            }
+
+            if jobs.isEmpty {
+                Text("No background learning passes recorded on this chat yet.")
+                    .font(.system(size: theme.pointSize(.small)))
+                    .foregroundStyle(p.secondaryText)
+            } else {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(jobs.prefix(5)) { job in
+                        HStack(alignment: .top, spacing: 7) {
+                            if job.isRunning {
+                                ProgressView().controlSize(.mini).padding(.top, 2)
+                            } else {
+                                Image(systemName: icon(for: job.status))
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(tint(for: job.status, palette: p))
+                                    .padding(.top, 2)
+                            }
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(job.activityHeadline)
+                                    .font(.system(size: theme.pointSize(.small), weight: .medium))
+                                    .foregroundStyle(p.text)
+                                if let reason = job.skipReason, !reason.isEmpty {
+                                    Text(reason)
+                                        .font(.system(size: theme.pointSize(.micro), design: .monospaced))
+                                        .foregroundStyle(p.tertiaryText)
+                                } else if let err = job.lastError, !err.isEmpty {
+                                    Text(err)
+                                        .font(.system(size: theme.pointSize(.micro)))
+                                        .foregroundStyle(Color.red)
+                                        .lineLimit(2)
+                                }
+                            }
+                            Spacer(minLength: 4)
+                        }
+                    }
+                }
+            }
+
+            if let triggerError {
+                Text(triggerError)
+                    .font(.system(size: theme.pointSize(.micro)))
+                    .foregroundStyle(Color.red)
+            }
+
+            Divider()
+
+            HStack {
+                Button(triggering ? "Queueing…" : "Learn from this chat now") {
+                    Task { await triggerNow() }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(triggering || jobs.contains(where: \.isActive))
+                Spacer()
+            }
+        }
+        .padding(12)
+        .frame(width: 310)
+    }
+
+    private func icon(for status: String) -> String {
+        switch status {
+        case "queued": return "clock"
+        case "proposed": return "checkmark.circle.fill"
+        case "skipped": return "minus.circle"
+        case "failed": return "exclamationmark.triangle.fill"
+        default: return "sparkles"
+        }
+    }
+
+    private func tint(for status: String, palette p: NativePalette) -> Color {
+        switch status {
+        case "queued": return theme.swiftUIColor("state-human", fallback: .orange)
+        case "proposed": return theme.swiftUIColor("pill-done-fg", fallback: .green)
+        case "failed": return Color.red
+        default: return p.secondaryText
+        }
+    }
+
+    private func triggerNow() async {
+        guard let client = context.store.client else { return }
+        triggering = true
+        triggerError = nil
+        defer { triggering = false }
+        do {
+            _ = try await client.triggerSkillMining(chatId: chatId)
+            context.store.invalidate(QueryInvalidation(resources: ["skill-mining-jobs", "skill-proposals"]))
+        } catch {
+            triggerError = (error as? APIError)?.userMessage ?? error.localizedDescription
         }
     }
 }

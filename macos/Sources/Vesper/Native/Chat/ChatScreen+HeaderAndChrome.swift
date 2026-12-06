@@ -69,6 +69,21 @@ extension ChatScreen {
                     ChatVMHeaderPillView(response: vmDepsResp, summary: vmPill)
                 }
 
+                let chatMiningJobs = context.store.entry(SkillProposalsAPI.listMiningJobs(chatId: session.id, limit: 10)).data?.jobs ?? []
+                let chatPendingSkillProposals = (context.store.entry(SkillProposalsAPI.list(status: "pending")).data?.proposals ?? [])
+                    .filter { $0.chatId == session.id }
+                if let learningPill = SkillLearningDisplay.headerPillSummary(
+                    jobs: chatMiningJobs,
+                    pendingProposals: chatPendingSkillProposals
+                ) {
+                    ChatSkillLearningHeaderPill(
+                        chatId: session.id,
+                        jobs: chatMiningJobs,
+                        pendingProposals: chatPendingSkillProposals,
+                        summary: learningPill
+                    )
+                }
+
                 if let space = session.space,
                    session.isCoordinator != true,
                    (session.parentCoordinatorChatId ?? "").isEmpty {

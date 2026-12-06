@@ -115,6 +115,7 @@ func (r *Runner) runSession(ctx context.Context, c runCtx, sh harness.SessionHar
 			OnEvent: harness.TrackPlans(func(e harness.Event) {
 				payload, b := redactPayload(e.Payload, env)
 				opening.see(e.Type, payload)
+				c.skillReads.observe(e.Type, payload)
 				if e.Type == "tool_call" || e.Type == "tool_use" {
 					c.streamer.Reset()
 				}

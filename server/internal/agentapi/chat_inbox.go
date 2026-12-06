@@ -27,7 +27,7 @@ const (
 type ListInboxIn struct {
 	Project         string `json:"project,omitempty" jsonschema:"Only items in this project key, e.g. PAY"`
 	SpaceID         string `json:"space_id,omitempty" jsonschema:"Only items belonging to this Space UUID"`
-	Kind            string `json:"kind,omitempty" jsonschema:"Only one kind, e.g. approval, question, review, blocked, mockup, suggestion, scheduled, workflow_gate, budget_paused, or space_memory_proposal"`
+	Kind            string `json:"kind,omitempty" jsonschema:"Only one kind, e.g. approval, question, review, blocked, mockup, suggestion, scheduled, workflow_gate, budget_paused, space_memory_proposal, or skill_proposal"`
 	IncludeResolved bool   `json:"include_resolved,omitempty" jsonschema:"Also list items already decided or done"`
 	Limit           int    `json:"limit,omitempty" jsonschema:"Up to 100, default 30"`
 }

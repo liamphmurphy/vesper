@@ -1965,7 +1965,6 @@ private struct ChatTranscriptProposalsSlot: View {
     let canvases: [API.ChatCanvasSummary]
 
     @State private var watched: [QueryKey] = []
-    @State private var skillProposals: [SkillProposal] = []
 
     private var approvalsRequest: APIRequest<API.ChatToolApprovalList> {
         API.listChatToolApprovals(id: chatId)
@@ -1994,12 +1993,21 @@ private struct ChatTranscriptProposalsSlot: View {
     private var prGateProposalsRequest: APIRequest<API.ListPRGateProposalsResponse> {
         API.listPRGateProposals(id: chatId)
     }
+    private var skillProposalsRequest: APIRequest<SkillProposalListResponse> {
+        SkillProposalsAPI.list(status: "pending")
+    }
+    private var skillMiningJobsRequest: APIRequest<SkillMiningJobListResponse> {
+        SkillProposalsAPI.listMiningJobs(chatId: chatId, limit: 10)
+    }
     private var calendarProposalsRequest: APIRequest<CalendarProposalListResponse> {
         CalendarAPI.listProposals(status: "pending", limit: 50, sessionId: chatId)
     }
 
     var body: some View {
         let store = context.store
+        let chatSkillProposals = (store.entry(skillProposalsRequest).data?.proposals ?? [])
+            .filter { $0.chatId == nil || $0.chatId == chatId }
+        let chatSkillMiningJobs = store.entry(skillMiningJobsRequest).data?.jobs ?? []
         // The section renders nothing until a query answers, and a view with no content never
         // appears, so `.task` would never start the queries that fill it. The stack always appears.
         VStack(alignment: .leading, spacing: 0) {
@@ -2014,9 +2022,10 @@ private struct ChatTranscriptProposalsSlot: View {
                 personaProposals: store.entry(personaProposalsRequest).data?.proposals ?? [],
                 characterProposals: store.entry(characterProposalsRequest).data?.proposals ?? [],
                 prGateProposals: store.entry(prGateProposalsRequest).data?.proposals ?? [],
-                skillProposals: skillProposals,
+                skillMiningJobs: chatSkillMiningJobs,
+                skillProposals: chatSkillProposals,
                 onSkillProposalsChanged: {
-                    Task { await loadSkillProposals() }
+                    store.invalidate(QueryInvalidation(resources: ["skill-proposals", "skill-mining-jobs", "active-skills", "inbox"]))
                 },
                 calendarProposals: store.entry(calendarProposalsRequest).data?.proposals ?? [],
                 canvases: canvases
@@ -2024,7 +2033,6 @@ private struct ChatTranscriptProposalsSlot: View {
         }
         .task(id: chatId) {
             watch()
-            await loadSkillProposals()
         }
         .onDisappear {
             for key in watched { context.store.stopObserving(key) }
@@ -2052,14 +2060,9 @@ private struct ChatTranscriptProposalsSlot: View {
         track(personaProposalsRequest)
         track(characterProposalsRequest)
         track(prGateProposalsRequest)
+        track(skillProposalsRequest)
+        track(skillMiningJobsRequest)
         track(calendarProposalsRequest)
         watched = keys
-    }
-
-    private func loadSkillProposals() async {
-        guard let client = context.store.client else { return }
-        if let all = try? await client.listSkillProposals(status: "pending") {
-            skillProposals = all.filter { $0.chatId == nil || $0.chatId == chatId }
-        }
     }
 }

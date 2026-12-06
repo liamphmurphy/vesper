@@ -40,6 +40,7 @@ public enum InboxLogic {
         ("planning", "Proposals", ["planning"]),
         ("budget_paused", "Budget paused", ["budget_paused"]),
         ("space_memory_proposal", "Space memory", ["space_memory_proposal"]),
+        ("skill_proposal", "Learned skills", ["skill_proposal"]),
         ("review", "Reviews", ["review"]),
         ("dispatch", "Dispatch", ["dispatch"]),
         ("mention", "Mentions", ["mention"]),
@@ -58,6 +59,7 @@ public enum InboxLogic {
         "scheduled": ("Scheduled", .info), "connector_approval": ("Connector", .human),
         "secret_approval": ("Secret", .human), "vm_dep_approval": ("VM Deps", .human), "secret_expiring": ("Expiring", .human),
         "budget_paused": ("Budget paused", .human), "space_memory_proposal": ("Space memory", .human),
+        "skill_proposal": ("Learned skill", .human),
         "merged": ("Merged", .info), "pr_approved": ("Approved", .info),
     ]
 

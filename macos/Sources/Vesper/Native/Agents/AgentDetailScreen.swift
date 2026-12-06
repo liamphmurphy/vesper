@@ -24,6 +24,7 @@ struct AgentDetailScreen: View {
     @State private var expandedSkillName: String?
     @State private var newSkillName = ""
     @State private var agentSkillProposals: [SkillProposal] = []
+    @State private var recentMiningJobs: [SkillMiningJob] = []
     @State private var runningCurator = false
     @State private var curatorMessage: String?
     @State private var runsOffset = 0
@@ -1663,6 +1664,14 @@ struct AgentDetailScreen: View {
 
     @ViewBuilder
     private func skillCuratorProposalsSection(handle: String, p: NativePalette) -> some View {
+        let activeLearning = recentMiningJobs.filter(\.isActive)
+        if !activeLearning.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(activeLearning) { job in
+                    ChatSkillLearningBannerView(job: job)
+                }
+            }
+        }
         if let curatorMessage {
             Text(curatorMessage)
                 .font(.system(size: 12))
@@ -1697,7 +1706,10 @@ struct AgentDetailScreen: View {
     private func refreshAgentSkillProposals(handle: String) async {
         guard let client = context.store.client else { return }
         if let all = try? await client.listSkillProposals(status: "pending") {
-            agentSkillProposals = all.filter { $0.targetId == handle }
+            agentSkillProposals = all.filter { $0.targetId == handle || $0.scope == "workspace" || $0.scope == "space" }
+        }
+        if let jobs = try? await client.listSkillMiningJobs(limit: 10) {
+            recentMiningJobs = jobs
         }
     }
 }

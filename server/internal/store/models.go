@@ -11,6 +11,20 @@ import (
 	"github.com/google/uuid"
 )
 
+type ActiveSkill struct {
+	ID               uuid.UUID
+	WorkspaceID      uuid.UUID
+	Scope            string
+	TargetID         string
+	Name             string
+	Description      string
+	Body             string
+	Enabled          bool
+	SourceProposalID *uuid.UUID
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
+}
+
 type ActivityEvent struct {
 	ID          uuid.UUID
 	WorkspaceID uuid.UUID
@@ -2890,6 +2904,31 @@ type SignIn struct {
 	ExpiresAt   time.Time
 }
 
+type SkillMiningJob struct {
+	ID            uuid.UUID
+	WorkspaceID   uuid.UUID
+	ChatID        *uuid.UUID
+	RunID         *uuid.UUID
+	TurnID        *uuid.UUID
+	PersonaID     *uuid.UUID
+	SpaceID       *uuid.UUID
+	Harness       string
+	Model         string
+	LocalOnly     bool
+	SourceKind    string
+	SourceEventID string
+	Status        string
+	SkipReason    string
+	ProposalID    *uuid.UUID
+	Payload       json.RawMessage
+	RunAfter      time.Time
+	Attempts      int32
+	LastError     string
+	CreatedAt     time.Time
+	StartedAt     *time.Time
+	FinishedAt    *time.Time
+}
+
 type SkillProposal struct {
 	ID                 uuid.UUID
 	WorkspaceID        uuid.UUID
@@ -2910,6 +2949,14 @@ type SkillProposal struct {
 	Status             string
 	CreatedAt          time.Time
 	ResolvedAt         *time.Time
+	SourceKind         string
+	SourceRunID        *uuid.UUID
+	SourceTurnID       *uuid.UUID
+	SourceEventID      string
+	EvidenceSummary    string
+	Fingerprint        string
+	ModelUsed          string
+	RejectReason       string
 }
 
 type SkillUsageTelemetry struct {

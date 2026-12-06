@@ -51,6 +51,7 @@ var excluded = map[string]string{
 	"codegraph_watched_repos":         "machine-local filesystem checkout paths watched by the CodeGraph Explorer; re-attach local repos on the target machine",
 	"pr_gate_jobs":                    "ephemeral in-turn PR quality gate inspection and verification jobs claimed by the runner",
 	"runner_cache_jobs":               "ephemeral host pull-through cache maintenance jobs (prewarm/prune) claimed by the runner",
+	"skill_mining_jobs":               "ephemeral background friction-based skill mining jobs claimed by the runner",
 }
 
 // excludedPrefixes are table-name prefixes owned by a library with its own

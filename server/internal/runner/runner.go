@@ -9,7 +9,6 @@ import (
 	"maps"
 	"math"
 	"path"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -451,17 +450,18 @@ func (r *Runner) turn(ctx context.Context, turn store.RunTurn) {
 	if backend, ok := r.Backend.(CacheBackend); ok {
 		cacheDir = backend.DependencyCacheDir()
 	}
-	section, skills, failMsg, err := agentsSection(ctx, q, c, paths)
+	section, skills, failMsg, err := agentsSectionWithPool(ctx, r.Pool, q, c, paths)
 	if err != nil {
 		r.Log.Warn("agents section", "run", c.run.ID, "err", err)
 		r.failChat(ctx, c, failMsg)
 		return
 	}
-	// A chat's feature playbooks reach the harness as skills for this turn
-	// only; the run's stored spec keeps the persona's own.
+	c.skillReads = newSkillReadTracker()
+	// A chat's feature playbooks and learned active_skills reach the harness for
+	// this turn only; the run's stored spec keeps the persona's own.
 	turnSpec := c.spec
 	if len(skills) > 0 {
-		turnSpec.Skills = append(slices.Clone(c.spec.Skills), skills...)
+		turnSpec.Skills = harness.MergeSkills(c.spec.Skills, skills)
 	}
 	if c.spec.Harness == agentdef.HarnessLocal {
 		r.finishLocalTurn(ctx, q, c, turn, section, prompt, token, env, maxRuntime-used, turnClaimedAt, queueWaitMS)
@@ -785,6 +785,7 @@ func (r *Runner) turn(ctx context.Context, turn store.RunTurn) {
 		})
 	}
 	r.learnTestEnv(ctx, c, proc)
+	r.flushSkillUsage(ctx, q, c, c.skillReads)
 	if videos != nil {
 		if ctx.Err() != nil {
 			stopVideos() // shutting down: the turn re-runs and its jobs carry on
