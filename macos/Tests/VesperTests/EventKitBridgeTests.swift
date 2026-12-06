@@ -110,4 +110,107 @@ struct EventKitBridgeTests {
             #expect(value != nil && !(value ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
     }
+
+    @Test("canonicalEventExternalId updates timestamp when a recurring occurrence is rescheduled")
+    func canonicalEventExternalIdTracksRescheduledOccurrence() {
+        let originalStart = Date(timeIntervalSince1970: 1_764_460_800)
+        let movedStart = Date(timeIntervalSince1970: 1_764_464_400)
+
+        let before = EventKitBridge.canonicalEventExternalId(
+            baseId: "series-1",
+            startDate: originalStart,
+            hasRecurrenceRules: true
+        )
+        let after = EventKitBridge.canonicalEventExternalId(
+            baseId: "series-1",
+            startDate: movedStart,
+            hasRecurrenceRules: true
+        )
+        #expect(before == "series-1@1764460800")
+        #expect(after == "series-1@1764464400")
+        #expect(before != after)
+
+        // Non-recurring events (or detached occurrences without recurrence rules) keep their base ID.
+        #expect(
+            EventKitBridge.canonicalEventExternalId(
+                baseId: "single-1",
+                startDate: movedStart,
+                hasRecurrenceRules: false
+            ) == "single-1"
+        )
+        #expect(
+            EventKitBridge.canonicalEventExternalId(
+                baseId: "series-nil-date",
+                startDate: nil,
+                hasRecurrenceRules: true
+            ) == "series-nil-date"
+        )
+    }
+
+    @Test("readOnlyErrorMessage formats clear messages for read-only calendars and reminder lists")
+    func readOnlyErrorMessages() {
+        #expect(
+            EventKitBridge.readOnlyErrorMessage(calendarTitle: "US Holidays", kind: "event")
+                == "\u{201C}US Holidays\u{201D} is read-only in Apple Calendar"
+        )
+        #expect(
+            EventKitBridge.readOnlyErrorMessage(calendarTitle: nil, kind: "event")
+                == "\u{201C}Calendar\u{201D} is read-only in Apple Calendar"
+        )
+        #expect(
+            EventKitBridge.readOnlyErrorMessage(calendarTitle: "Shared List", kind: "reminder")
+                == "\u{201C}Shared List\u{201D} is read-only in Apple Reminders"
+        )
+        #expect(
+            EventKitBridge.readOnlyErrorMessage(calendarTitle: nil, kind: "reminder")
+                == "\u{201C}Reminders\u{201D} is read-only in Apple Reminders"
+        )
+    }
+
+    @Test("EventKitSyncCoalescer latches concurrent triggers into one follow-up sync pass")
+    func syncCoalescerLatchesConcurrentTriggers() {
+        var coalescer = EventKitSyncCoalescer()
+        #expect(!coalescer.isSyncing)
+        #expect(!coalescer.needsResync)
+
+        // Trigger while idle allows immediate scheduling.
+        let canSchedule = coalescer.requestSync()
+        #expect(canSchedule)
+        let startedFirst = coalescer.beginSync()
+        #expect(startedFirst)
+        #expect(coalescer.isSyncing)
+        #expect(!coalescer.needsResync)
+
+        // Concurrent syncSoon() and syncNow() triggers while syncing latch needsResync.
+        let concurrentRequest = coalescer.requestSync()
+        #expect(!concurrentRequest)
+        #expect(coalescer.needsResync)
+        let concurrentBegin = coalescer.beginSync()
+        #expect(!concurrentBegin)
+        #expect(coalescer.needsResync)
+
+        // Ending the pass reports a single follow-up is needed and clears the latch.
+        let needsFollowUp = coalescer.endSync()
+        #expect(needsFollowUp)
+        #expect(!coalescer.isSyncing)
+        #expect(!coalescer.needsResync)
+
+        // Running the follow-up pass with no new triggers completes cleanly with no extra pass.
+        let startedSecond = coalescer.beginSync()
+        #expect(startedSecond)
+        let secondFollowUp = coalescer.endSync()
+        #expect(!secondFollowUp)
+        #expect(!coalescer.isSyncing)
+        #expect(!coalescer.needsResync)
+
+        // reset() clears any pending latch (e.g. on stopObserving or missing authorization).
+        let startedThird = coalescer.beginSync()
+        #expect(startedThird)
+        let thirdConcurrent = coalescer.requestSync()
+        #expect(!thirdConcurrent)
+        #expect(coalescer.needsResync)
+        coalescer.reset()
+        let afterResetFollowUp = coalescer.endSync()
+        #expect(!afterResetFollowUp)
+    }
 }
