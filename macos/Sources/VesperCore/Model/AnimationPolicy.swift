@@ -60,17 +60,17 @@ public enum AnimationPolicy {
     ///
     /// - Normal power, working: requests 80–120 Hz (preferred 120 Hz) so ProMotion ramps cleanly to
     ///   120 Hz and resists VRR step-downs on small canvases while still clamping to 60 Hz on 60 Hz panels.
-    /// - Normal power, idle (foreground & visible): requests 60–120 Hz (preferred 120 Hz) for smooth
-    ///   ambient motion alongside 120 Hz UI transitions, pausing completely when hidden/backgrounded.
-    /// - Low Power Mode: caps to 30–60 Hz (preferred 30 Hz) to preserve battery.
+    /// - Idle (foreground & visible): requests 24–30 Hz (preferred 30 Hz) so slow ambient breathing and
+    ///   blinking stay smooth without pinning ProMotion displays at 60–120 Hz while reading.
+    /// - Low Power Mode, working: caps to 30–60 Hz (preferred 30 Hz) to preserve battery.
     public static func displayLinkFrameRate(working: Bool, lowPowerMode: Bool = false) -> FrameRateProfile {
+        if !working {
+            return FrameRateProfile(minimum: 24, maximum: 30, preferred: 30)
+        }
         if lowPowerMode {
             return FrameRateProfile(minimum: 30, maximum: 60, preferred: 30)
         }
-        if working {
-            return FrameRateProfile(minimum: 80, maximum: 120, preferred: 120)
-        }
-        return FrameRateProfile(minimum: 60, maximum: 120, preferred: 120)
+        return FrameRateProfile(minimum: 80, maximum: 120, preferred: 120)
     }
 
     /// Target `CADisplayLink` frame-rate profile for authored frame-based loops (Animated WebP/GIF)

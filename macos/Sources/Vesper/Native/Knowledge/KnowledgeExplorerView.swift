@@ -414,6 +414,7 @@ struct KnowledgeExplorerView: View {
             .padding(.horizontal, 6)
             .frame(height: 22)
             .background(selected ? p.selected : .clear, in: RoundedRectangle(cornerRadius: 5))
+            .knowledgeHoverFill()
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -481,6 +482,7 @@ struct KnowledgeExplorerView: View {
             .padding(.horizontal, 6)
             .frame(height: 22)
             .background(active ? p.selected : .clear, in: RoundedRectangle(cornerRadius: 5))
+            .knowledgeHoverFill()
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -541,6 +543,7 @@ struct KnowledgeExplorerView: View {
             .padding(.horizontal, 6)
             .frame(height: 22)
             .background(active ? p.selected : .clear, in: RoundedRectangle(cornerRadius: 5))
+            .knowledgeHoverFill()
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -688,6 +691,7 @@ struct KnowledgeExplorerView: View {
             RoundedRectangle(cornerRadius: 5)
                 .stroke(isDropTarget ? p.accent : .clear, lineWidth: 1)
         )
+        .knowledgeHoverFill()
         .contentShape(Rectangle())
         .onTapGesture {
             if isAttachments {
@@ -802,6 +806,7 @@ struct KnowledgeExplorerView: View {
         .padding(.trailing, 6)
         .frame(height: 22)
         .background((active || isSelected) ? p.selected : .clear, in: RoundedRectangle(cornerRadius: 5))
+        .knowledgeHoverFill()
         .contentShape(Rectangle())
         .help(pageTooltip(page))
         .onTapGesture {
@@ -892,6 +897,7 @@ struct KnowledgeExplorerView: View {
         .padding(.trailing, 6)
         .frame(height: 22)
         .background(active ? p.selected : .clear, in: RoundedRectangle(cornerRadius: 5))
+        .knowledgeHoverFill()
         .contentShape(Rectangle())
         .onTapGesture {
             guard !isRenaming else { return }
@@ -1207,6 +1213,7 @@ struct KnowledgeExplorerView: View {
                 }
                 .padding(.horizontal, 6)
                 .frame(height: 22)
+                .knowledgeHoverFill()
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -1234,6 +1241,7 @@ struct KnowledgeExplorerView: View {
             }
             .padding(.horizontal, 6)
             .frame(height: 22)
+            .knowledgeHoverFill()
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
